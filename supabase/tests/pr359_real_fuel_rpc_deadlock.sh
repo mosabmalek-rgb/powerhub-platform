@@ -530,6 +530,7 @@ if ! wait "$b_pid"; then cat "$tmp/candidate-b.err" >&2; exit 1; fi
 b_pid=''
 [[ "$(cat "$tmp/candidate-b.out")" == "$(printf '%s\n' LOCKED "$candidate_reading" "$candidate_fuel")" ]] || exit 1
 [[ "$(cursor_fingerprint)" == "$candidate_before" ]] || { echo 'candidate prelock rollback leaked journal or state' >&2; exit 1; }
+echo PR359_REAL_MULTI_SCOPE_PRELOCK_REVERSE_APPEND_CANDIDATE_PASS
 # Commit acceptance is distinct from rollback characterization. Use unique
 # synthetic tombstones, never source deletions, and pin both cursor increments.
 commit_seed="$(run_sql <<'SQL'
@@ -588,7 +589,6 @@ echo PR359_REAL_MULTI_SCOPE_PRELOCK_REVERSE_APPEND_COMMIT_CANDIDATE_PASS
 run_sql <<'SQL'
 DROP FUNCTION public.pr359_fixture_prelock_existing_delta_scopes(bigint,bigint,text[]);
 SQL
-echo PR359_REAL_MULTI_SCOPE_PRELOCK_REVERSE_APPEND_CANDIDATE_PASS
 echo PR359_REAL_MULTI_SCOPE_PRELOCK_GLOBAL_LOCK_ORDER_APPROVED=FALSE
 
 # Missing-scope candidate: cooperate on transaction-scoped advisory keys
@@ -664,3 +664,80 @@ DROP FUNCTION public.pr359_fixture_prelock_delta_keys(bigint,bigint,text[]);
 SQL
 echo PR359_REAL_MISSING_SCOPE_ADVISORY_PRELOCK_ROLLBACK_COMMIT_CANDIDATE_PASS
 echo PR359_REAL_MISSING_SCOPE_GLOBAL_LOCK_ORDER_APPROVED=FALSE
+
+# Explicit cooperative transaction prelude, disposable only. The business
+# RPCs remain unchanged, and uncooperative callers are not certified.
+run_sql <<'SQL'
+CREATE FUNCTION public.pr359_fixture_prelock_fuel_rpc(p_entities text[])
+RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path TO pg_catalog,public,pg_temp AS $fn$
+DECLARE v_key bigint;
+BEGIN
+ IF current_database()<>'maintenance_phase_c_test' OR p_entities IS NULL
+ OR cardinality(p_entities)<>2 OR NOT (p_entities @> ARRAY['fuel_events','fuel_readings']::text[])
+ THEN RAISE EXCEPTION 'invalid disposable scope declaration'; END IF;
+ FOR v_key IN SELECT DISTINCT hashtextextended('pr359-fixture-delta-key:10:100:'||e,0) AS k
+ FROM unnest(p_entities) e ORDER BY k
+ LOOP PERFORM pg_advisory_xact_lock(v_key); END LOOP;
+END $fn$;
+REVOKE ALL ON FUNCTION public.pr359_fixture_prelock_fuel_rpc(text[]) FROM PUBLIC;
+SQL
+pa="SELECT 'LOCKED' FROM public.pr359_fixture_prelock_fuel_rpc(ARRAY['fuel_events','fuel_readings']);"
+pb="SELECT 'LOCKED' FROM public.pr359_fixture_prelock_fuel_rpc(ARRAY['fuel_readings','fuel_events']);"
+fa="SELECT fuel_event_id::text||'|'||replayed::text FROM public.powerhub_inventory_record_fuel_fill(10,100,1,31003,$read_item,1,$read_tank_a,1,('$occurred'::timestamptz+interval '1 second'),3,4,11,'Candidate fill A',null,'pr359-prelock-producer-fill-a');"
+fb="SELECT fuel_event_id::text||'|'||replayed::text FROM public.powerhub_inventory_record_fuel_fill(10,100,1,31003,$read_item,1,$read_tank_a,1,('$occurred'::timestamptz+interval '2 seconds'),4,5,12,'Candidate fill B',null,'pr359-prelock-producer-fill-b');"
+ra="SELECT reading_id::text||'|'||replayed::text FROM public.powerhub_inventory_record_fuel_reading(10,100,1,31004,'tank_level',$read_tank_b,5,('$occurred'::timestamptz+interval '1 second'),'Candidate reading A',null,null,null,'pr359-prelock-producer-read-a');"
+rb="SELECT reading_id::text||'|'||replayed::text FROM public.powerhub_inventory_record_fuel_reading(10,100,1,31004,'tank_level',$read_tank_b,6,('$occurred'::timestamptz+interval '2 seconds'),'Candidate reading B',null,null,null,'pr359-prelock-producer-read-b');"
+coproc WRITER { run_sql 2>"$tmp/producer-a.err"; }
+a_pid="$WRITER_PID"; a_in="${WRITER[1]}"; a_out="${WRITER[0]}"
+printf '%s\n' "SET application_name='pr359_cursor_a';" "SET statement_timeout='30s';" "SET lock_timeout='20s';" 'BEGIN;' "$pa" >&"$a_in"
+IFS= read -r -t 20 locked <&"$a_out"
+[[ "$locked" == LOCKED ]] || exit 1
+{
+ printf '%s\n' "SET application_name='pr359_cursor_b';" "SET statement_timeout='30s';" "SET lock_timeout='20s';" 'BEGIN;' "$pb" "$rb" "$fb" 'COMMIT;'
+} | run_sql >"$tmp/producer-b.out" 2>"$tmp/producer-b.err" &
+b_pid="$!"
+cursor_wait
+printf '%s\n' "$fa" "$ra" >&"$a_in"
+IFS= read -r -t 20 first_fill <&"$a_out"
+IFS= read -r -t 20 first_read <&"$a_out"
+[[ "$first_fill" =~ ^[1-9][0-9]*\|false$ && "$first_read" =~ ^[1-9][0-9]*\|false$ ]] || exit 1
+printf '%s\n' 'COMMIT;' '\q' >&"$a_in"
+if ! wait "$a_pid"; then cat "$tmp/producer-a.err" >&2; exit 1; fi
+a_pid=''
+if ! wait "$b_pid"; then cat "$tmp/producer-b.err" >&2; exit 1; fi
+b_pid=''
+mapfile -t producer_b <"$tmp/producer-b.out"
+[[ "${#producer_b[@]}" == 3 && "${producer_b[0]}" == LOCKED && "${producer_b[1]}" =~ ^[1-9][0-9]*\|false$ && "${producer_b[2]}" =~ ^[1-9][0-9]*\|false$ ]] || exit 1
+producer_verify() {
+ run_sql <<SQL
+DO \$verify\$
+BEGIN
+ IF (SELECT count(*) FROM public.generator_fuel_events WHERE tenant_id=10 AND site_id=100 AND generator_id=31003 AND fuel_item_id=$read_item AND operation_key IN ('pr359-prelock-producer-fill-a','pr359-prelock-producer-fill-b') AND total_cost_amount=8)<>2
+ OR (SELECT count(*) FROM public.inventory_stock_movements WHERE tenant_id=10 AND site_id=100 AND item_id=$read_item)<>4
+ OR (SELECT sum(CASE WHEN movement_type='adjustment_in' THEN quantity ELSE -quantity END) FROM public.inventory_stock_movements WHERE tenant_id=10 AND site_id=100 AND warehouse_id=1 AND item_id=$read_item) IS DISTINCT FROM 2::numeric
+ OR (SELECT count(*) FROM public.generator_fuel_readings WHERE tenant_id=10 AND site_id=100 AND generator_id=31003 AND operation_key LIKE 'pr359-prelock-producer-fill-%')<>6
+ OR (SELECT count(*) FROM public.generator_fuel_readings WHERE tenant_id=10 AND site_id=100 AND generator_id=31004 AND tank_warehouse_id=$read_tank_b AND operation_key IN ('pr359-prelock-producer-read-a','pr359-prelock-producer-read-b'))<>2
+ OR NOT EXISTS(SELECT 1 FROM public.generators WHERE id=31003 AND tenant_id=10 AND site_id=100 AND operating_hours=12 AND fuel_level_liters=5)
+ OR NOT EXISTS(SELECT 1 FROM public.generators WHERE id=31004 AND tenant_id=10 AND site_id=100 AND fuel_level_liters=6)
+ OR (SELECT count(*) FROM public.audit_logs WHERE tenant_id=10 AND site_id=100 AND entity_type='generator_fuel_event' AND metadata->>'operationKey' IN ('pr359-prelock-producer-fill-a','pr359-prelock-producer-fill-b'))<>2
+ OR (SELECT count(*) FROM public.audit_logs WHERE tenant_id=10 AND site_id=100 AND entity_type='generator_fuel_reading' AND metadata->>'operationKey' LIKE 'pr359-prelock-producer-%')<>8
+ OR EXISTS(SELECT 1 FROM public.generator_fuel_events e WHERE e.tenant_id=10 AND e.site_id=100 AND e.operation_key IN ('pr359-prelock-producer-fill-a','pr359-prelock-producer-fill-b') AND NOT EXISTS(SELECT 1 FROM public.powerhub_sync_changes c WHERE c.tenant_id=e.tenant_id AND c.site_id=e.site_id AND c.entity_type='fuel_events' AND c.entity_id=e.id::text AND c.change_type='upsert' AND c.row_data=public.powerhub_project_fuel_event_delta_row(e.tenant_id,e.site_id,e.id)))
+ OR EXISTS(SELECT 1 FROM public.generator_fuel_readings r WHERE r.tenant_id=10 AND r.site_id=100 AND r.operation_key LIKE 'pr359-prelock-producer-%' AND NOT EXISTS(SELECT 1 FROM public.powerhub_sync_changes c WHERE c.tenant_id=r.tenant_id AND c.site_id=r.site_id AND c.entity_type='fuel_readings' AND c.entity_id=r.id::text AND c.change_type='upsert' AND c.row_data=public.powerhub_project_fuel_reading_delta_row(r.tenant_id,r.site_id,r.id)))
+ THEN RAISE EXCEPTION 'candidate real producer effects mismatch'; END IF;
+END \$verify\$;
+SQL
+}
+producer_verify
+echo PR359_REAL_RPC_ADVISORY_PRELOCK_REVERSE_BUSINESS_COMMIT_CANDIDATE_PASS
+producer_after="$(cursor_fingerprint)"
+[[ "$(printf '%s\n' "$fa" | run_sql)" == "${first_fill%|false}|true" ]]
+[[ "$(printf '%s\n' "$ra" | run_sql)" == "${first_read%|false}|true" ]]
+[[ "$(printf '%s\n' "$rb" | run_sql)" == "${producer_b[1]%|false}|true" ]]
+[[ "$(printf '%s\n' "$fb" | run_sql)" == "${producer_b[2]%|false}|true" ]]
+producer_verify
+[[ "$(cursor_fingerprint)" == "$producer_after" ]] || exit 1
+echo PR359_REAL_RPC_ADVISORY_PRELOCK_EXACT_REPLAY_CANDIDATE_PASS
+run_sql <<'SQL'
+DROP FUNCTION public.pr359_fixture_prelock_fuel_rpc(text[]);
+SQL
+echo PR359_REAL_RPC_ADVISORY_PRELOCK_GLOBAL_LOCK_ORDER_APPROVED=FALSE

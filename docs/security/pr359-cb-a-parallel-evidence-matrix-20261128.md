@@ -100,3 +100,7 @@ Adds two committed transactions with opposite declaration and append order, exac
 ### Missing-scope candidate and session replacement regression
 
 A separate disposable candidate acquires deterministic transaction advisory keys (sorted actual bigint hash identities) before actual appenders create two previously absent maintenance-part scope states. No empty state or notification is intentionally emitted by prelock; prove no scope rows inside the prelocked transaction, A rollback, B commit in reverse order, exact cursor 1 per scope and two journal rows. Reject mismatched tenant/site. All writers would have to cooperate for this strategy; no integration into actual RPC/trigger paths, hosted Realtime, or global lock approval. Also add unit regression for superseded repair session during cache persistence before durable snapshot checkpoint. Pending CI.
+
+### Actual fuel RPC cooperative prelock candidate
+
+Two independent transactions declare both fuel scopes, then call actual measured fill and standalone reading RPCs in opposite business order. Verify lock wait, commits, stock/cost, readings, audit, actual Delta projections and exact replay with stable scope/journal fingerprint. Explicit fixture-only transaction prelude; other writers and financial/FK lock families remain outside proof. Distinct rollback/commit markers. Pending CI.
