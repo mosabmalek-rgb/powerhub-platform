@@ -4,7 +4,7 @@ import { captureSnapshotQueryBoundary } from "../../client/src/lib/offline-snaps
 import superjson from "superjson";
 import { hydrateOfflineQueryCache, offlineQueryCacheKey, persistOfflineQueryForDeltaSync, pruneOfflineQueryCache } from "../../client/src/lib/offline-query-cache";
 import { openOfflineWorkspaceDatabase } from "../../client/src/lib/offline-workspace-db";
-import { replaceDeltaSnapshot, getDeltaRepairCheckpoint, listDeltaEntities, pullDeltaPages, withDeltaSyncLock, saveDeltaSyncStatus, getDeltaSyncStatus, type DeltaCursorScope, type DeltaPage } from "../../client/src/lib/offline-delta-sync";
+import { commitDeltaPage, replaceDeltaSnapshot, getDeltaRepairCheckpoint, listDeltaEntities, pullDeltaPages, withDeltaSyncLock, saveDeltaSyncStatus, getDeltaSyncStatus, type DeltaCursorScope, type DeltaPage } from "../../client/src/lib/offline-delta-sync";
 
 const scope: DeltaCursorScope = { userId: 1, tenantId: 2, siteId: 3, entityType: "maintenance_work_order_parts:42" };
 const other = { ...scope, userId: 9 };
@@ -397,6 +397,62 @@ async function nativeStatusAndCacheFence() {
   sessionStorage.setItem("status-cache-fence-verified", "yes");
 }
 
+async function nativeFinalWriteFence() {
+  const before = await readProtected();
+  const target: DeltaCursorScope = { ...scope, entityType: "maintenance_work_order_parts:46" };
+  const originalRow = { ...row, workOrderId: 46 };
+  await replaceDeltaSnapshot(target, [originalRow], "3", 1, undefined, 1);
+  for (const kind of ["page", "snapshot"] as const) {
+    let current = true;
+    let injected = false;
+    const original = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function(value: any, key?: IDBValidKey) {
+      const request = key === undefined ? original.call(this, value) : original.call(this, value, key);
+      if (this.name === "cursors" && value?.entityType === target.entityType && value?.cursor === "4") {
+        request.addEventListener("success", () => { injected = true; current = false; }, { once: true });
+      }
+      return request;
+    };
+    const updated = { ...originalRow, itemName: "obsolete-final-write" };
+    const page: DeltaPage = { status: "ok", entity_type: target.entityType, current_cursor: "4",
+      retained_from_cursor: "0", snapshot_cursor: null, through_cursor: "4", next_cursor: "4", has_more: false,
+      changes: [{ cursor: "4", entity_type: target.entityType, entity_id: String(updated.id), operation: "upsert",
+        row_data: updated, changed_at: "2026-11-28T00:00:00Z" }] };
+    try {
+      await rejectAction(kind === "page"
+        ? commitDeltaPage(target, page, "4", 2, () => current)
+        : replaceDeltaSnapshot(target, [updated], "4", 2, () => current, 2),
+        "obsolete final cursor write committed: " + kind);
+    } finally { IDBObjectStore.prototype.put = original; }
+    check(injected, "final cursor guard race missing: " + kind);
+    equal(await getDeltaRepairCheckpoint(target), { cursor: "3", repairVersion: 1 }, "final write advanced checkpoint");
+    equal((await listDeltaEntities(target)).map(x => x.rowData), [originalRow], "final write changed entities");
+  }
+  const client = new QueryClient();
+  try {
+    client.setQueryData(cacheKey, cacheData("final-fence-before"));
+    const query = client.getQueryCache().find({ queryKey: cacheKey, exact: true });
+    check(query, "missing final fence query");
+    await persistOfflineQueryForDeltaSync(query, "106");
+    client.setQueryData(cacheKey, cacheData("final-fence-obsolete"));
+    let injected = false;
+    const original = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function(value: any, key?: IDBValidKey) {
+      const request = key === undefined ? original.call(this, value) : original.call(this, value, key);
+      if (this.name === "queries" && value?.userId === "106") {
+        request.addEventListener("success", () => { injected = true; query.invalidate(); }, { once: true });
+      }
+      return request;
+    };
+    try { await rejectAction(persistOfflineQueryForDeltaSync(query, "106"), "obsolete final cache write committed"); }
+    finally { IDBObjectStore.prototype.put = original; }
+    check(injected, "final cache guard race missing");
+    await assertHydratedCache("106", "final-fence-before");
+  } finally { client.clear(); }
+  equal(await readProtected(), before, "final write fence changed protected stores");
+  sessionStorage.setItem("final-write-fence-verified", "yes");
+}
+
 async function run() {
   check(location.hostname === "127.0.0.1", "local fixture only");
   if (sessionStorage.getItem("repair-phase") === "reload") {
@@ -448,6 +504,9 @@ async function run() {
     equal(await readProtected(), JSON.parse(baseline), "retention reset modified protected stores");
     check(sessionStorage.getItem("obsolete-run-verified") === "yes", "missing obsolete-run proof");
     check(sessionStorage.getItem("status-cache-fence-verified") === "yes", "missing status/cache fence proof");
+    check(sessionStorage.getItem("final-write-fence-verified") === "yes", "missing final write fence proof");
+    await assertHydratedCache("106", "final-fence-before");
+    equal(await getDeltaRepairCheckpoint({ ...scope, entityType: "maintenance_work_order_parts:46" }), { cursor: "3", repairVersion: 1 }, "final write checkpoint changed after reload");
     await assertHydratedCache("105", "status-fence-before");
     const storedStatus = await getDeltaSyncStatus({ ...scope, entityType: "maintenance_work_order_parts:45" });
     equal(storedStatus?.cursor, "3", "obsolete status survived reload");
@@ -462,7 +521,7 @@ async function run() {
     check(sessionStorage.getItem("prune-race-verified") === "yes", "missing prune race proof");
     await assertHydratedCache("103", "fresh");
     check(sessionStorage.getItem("hydration-races-verified") === "yes", "missing hydration race proof");
-    await report({ ok: true, markers: ["PR359_NATIVE_IDB_ATOMIC_ABORT_PASS", "PR359_NATIVE_IDB_RELOAD_REPAIR_PASS", "PR359_NATIVE_IDB_OUTBOX_ISOLATION_PASS", "PR359_NATIVE_WEB_LOCK_CROSS_CONTEXT_PASS", "PR359_NATIVE_OBSOLETE_RUN_REJECTED_PASS", "PR359_NATIVE_CACHE_FAILURE_RETRY_PASS", "PR359_NATIVE_REAL_QUERY_CACHE_ABORT_RETRY_RELOAD_PASS", "PR359_NATIVE_HYDRATION_LIVE_AND_IDENTITY_RACE_PASS", "PR359_NATIVE_TOP_LEVEL_WINDOW_LOCK_PASS", "PR359_NATIVE_PRUNE_REFRESH_RACE_PASS", "PR359_NATIVE_CACHE_AHEAD_CHECKPOINT_ABORT_REPLAY_PASS", "PR359_NATIVE_RETENTION_REPAIR_VERSION_PASS", "PR359_NATIVE_SNAPSHOT_LIVE_QUERY_BOUNDARY_PASS", "PR359_NATIVE_STATUS_CACHE_FENCE_PASS"] });
+    await report({ ok: true, markers: ["PR359_NATIVE_IDB_ATOMIC_ABORT_PASS", "PR359_NATIVE_IDB_RELOAD_REPAIR_PASS", "PR359_NATIVE_IDB_OUTBOX_ISOLATION_PASS", "PR359_NATIVE_WEB_LOCK_CROSS_CONTEXT_PASS", "PR359_NATIVE_OBSOLETE_RUN_REJECTED_PASS", "PR359_NATIVE_CACHE_FAILURE_RETRY_PASS", "PR359_NATIVE_REAL_QUERY_CACHE_ABORT_RETRY_RELOAD_PASS", "PR359_NATIVE_HYDRATION_LIVE_AND_IDENTITY_RACE_PASS", "PR359_NATIVE_TOP_LEVEL_WINDOW_LOCK_PASS", "PR359_NATIVE_PRUNE_REFRESH_RACE_PASS", "PR359_NATIVE_CACHE_AHEAD_CHECKPOINT_ABORT_REPLAY_PASS", "PR359_NATIVE_RETENTION_REPAIR_VERSION_PASS", "PR359_NATIVE_SNAPSHOT_LIVE_QUERY_BOUNDARY_PASS", "PR359_NATIVE_STATUS_CACHE_FENCE_PASS", "PR359_NATIVE_FINAL_WRITE_FENCE_PASS"] });
     return;
   }
   await seedProtected();
@@ -525,6 +584,7 @@ async function run() {
   sessionStorage.setItem("cache-retry-verified", "yes");
   await actualCacheRepair();
   await nativeStatusAndCacheFence();
+  await nativeFinalWriteFence();
   await hydrationRaceAcceptance();
   sessionStorage.setItem("hydration-races-verified", "yes");
   await pruneRaceAcceptance();

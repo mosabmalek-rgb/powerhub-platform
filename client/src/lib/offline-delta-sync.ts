@@ -705,7 +705,7 @@ export async function commitDeltaPage<Row extends Record<string, unknown>>(
   if (page.status !== "ok" || page.entity_type !== scope.entityType) throw new Error("صفحة المزامنة لا تطابق نطاقها.");
   validateDeltaPageChanges(scope, page, nextCursor);
   const db = await openDatabase();
-  assertDeltaSyncRunActive(isCurrent);
+  try { assertDeltaSyncRunActive(isCurrent); } catch (error) { db.close(); throw error; }
   return new Promise<void>((resolve, reject) => {
     const tx = db.transaction([CURSOR_STORE, ENTITY_STORE], "readwrite");
     const cursors = tx.objectStore(CURSOR_STORE);
@@ -772,10 +772,16 @@ export async function commitDeltaPage<Row extends Record<string, unknown>>(
             const entityId = String(record.entityId);
             if (!retainedIds.has(entityId)) entities.delete([key, entityId]);
           }
-          cursors.put({ ...scope, cursor: nextCursor, updatedAt: now, ...(previous?.repairVersion !== undefined ? { repairVersion: previous.repairVersion } : {}) } satisfies DeltaCursorRecord);
+          const write = cursors.put({ ...scope, cursor: nextCursor, updatedAt: now, ...(previous?.repairVersion !== undefined ? { repairVersion: previous.repairVersion } : {}) } satisfies DeltaCursorRecord);
+          write.onsuccess = () => {
+            if (isCurrent && !isCurrent()) failTransaction("تغيّرت هوية التشغيل قبل اكتمال تثبيت مؤشر Delta.");
+          };
         };
       } else {
-        cursors.put({ ...scope, cursor: nextCursor, updatedAt: now, ...(previous?.repairVersion !== undefined ? { repairVersion: previous.repairVersion } : {}) } satisfies DeltaCursorRecord);
+        const write = cursors.put({ ...scope, cursor: nextCursor, updatedAt: now, ...(previous?.repairVersion !== undefined ? { repairVersion: previous.repairVersion } : {}) } satisfies DeltaCursorRecord);
+          write.onsuccess = () => {
+            if (isCurrent && !isCurrent()) failTransaction("تغيّرت هوية التشغيل قبل اكتمال تثبيت مؤشر Delta.");
+          };
       }
     };
     tx.oncomplete = () => { db.close(); if (!rejected) resolve(); };
@@ -827,7 +833,7 @@ export async function replaceDeltaSnapshot<Row extends Record<string, unknown>>(
     boundedRows.map((row) => [String(row.id), row]),
   );
   const db = await openDatabase();
-  assertDeltaSyncRunActive(isCurrent);
+  try { assertDeltaSyncRunActive(isCurrent); } catch (error) { db.close(); throw error; }
   return new Promise<void>((resolve, reject) => {
     const tx = db.transaction([CURSOR_STORE, ENTITY_STORE], "readwrite");
     const cursors = tx.objectStore(CURSOR_STORE);
@@ -873,7 +879,10 @@ export async function replaceDeltaSnapshot<Row extends Record<string, unknown>>(
         // An ordinary retention snapshot must not erase a completed repair.
         // It cannot certify a new version; only an explicitly versioned repair can do that.
         const committedRepairVersion = repairVersion ?? previous?.repairVersion;
-        cursors.put({ ...scope, cursor, updatedAt: now, ...(committedRepairVersion !== undefined ? { repairVersion: committedRepairVersion } : {}) } satisfies DeltaCursorRecord);
+        const write = cursors.put({ ...scope, cursor, updatedAt: now, ...(committedRepairVersion !== undefined ? { repairVersion: committedRepairVersion } : {}) } satisfies DeltaCursorRecord);
+        write.onsuccess = () => {
+          if (isCurrent && !isCurrent()) failTransaction("تغيّرت هوية التشغيل قبل اكتمال تثبيت لقطة Delta.");
+        };
       };
     };
     tx.oncomplete = () => { db.close(); if (!rejected) resolve(); };

@@ -102,6 +102,7 @@ async function withCommittedStore<T>(
   storeName: string,
   mode: IDBTransactionMode,
   action: (store: IDBObjectStore) => IDBRequest<T>,
+  beforeCommit?: () => void,
 ): Promise<T> {
   const database = await openDatabase();
   return new Promise<T>((resolve, reject) => {
@@ -125,6 +126,11 @@ async function withCommittedStore<T>(
       transaction = tx;
       const request = action(tx.objectStore(storeName));
       request.onsuccess = () => {
+        try { beforeCommit?.(); } catch (error) {
+          try { tx.abort(); } catch {}
+          fail(error, "تغيّر سياق الحفظ قبل اكتمال المعاملة.");
+          return;
+        }
         requestSucceeded = true;
         requestResult = request.result;
       };
@@ -965,7 +971,7 @@ async function persistOfflineQueryWithPolicy(
       await withCommittedStore("queries", "readwrite", (store) => {
         assertCurrentRun();
         return store.put(record);
-      });
+      }, assertCurrentRun);
       assertCurrentRun();
     } else {
       await withStore("queries", "readwrite", (store) => store.put(record));

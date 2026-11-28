@@ -117,3 +117,7 @@ Two independent transactions declare both fuel scopes, then call actual measured
 - Required Delta cache persistence rejects invalidated, fetching, paused or changed query state across async storage boundaries, and incomplete supplier aging snapshots fail closed rather than silently deleting and allowing a checkpoint. Native regression verifies invalidated query cannot overwrite the previously durable record.
 - Pin all eight captured RPC identity/fingerprint pairs in independent assertions; reject a syntactically valid but changed digest. Still only archived catalog hashes, not full DDL proof or ownership approval.
 - Pending CI; no hosted change, no activation of repairVersion or global lock authorization.
+
+### Final request-success fences
+
+Extend existing identity fencing to the final cursor put success event for incremental pages (bounded and unbounded) and snapshot replacement; close database connections if the run becomes obsolete during open. Required query-cache transactions now recheck query/identity at put success and abort before commit if superseded. Native Chromium exercises the actual transaction success race for page, snapshot, and query cache; verifies rollback, other protected stores and reload. This covers observed event boundaries, not an atomic cross-database session guarantee or hosted authorization. Pending CI.
