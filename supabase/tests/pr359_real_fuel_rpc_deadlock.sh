@@ -201,3 +201,106 @@ verify_measured
 echo PR359_REAL_FUEL_RPC_MEASURED_REPLAY_STABLE_EFFECTS_PASS
 
 echo PR359_REAL_FUEL_GLOBAL_LOCK_ORDER_APPROVED=FALSE
+
+# Cross-producer contention: both RPCs use the same warehouse/item stock lock.
+# Use a fresh fuel item so the existing measured replay assertions stay independent.
+mixed_seed="$(run_sql <<'SQL'
+INSERT INTO public.inventory_items(tenant_id,sku,name,category,base_unit,reorder_point,created_by_user_id)
+VALUES(10,'PR359-FUEL-STOCK-MIXED','Fuel stock mixed fixture','fuel','liter',0,1) RETURNING id \gset
+SELECT movement_id FROM public.powerhub_inventory_record_stock_movement(10,100,1,1,:id,'adjustment_in',3,8,null,'PR359-MIXED','Disposable stock','pr359-fuel-stock-mixed-seed') \gset
+SELECT :id;
+SQL
+)"
+[[ "$mixed_seed" =~ ^[1-9][0-9]*$ ]] || exit 1
+mixed_fuel="SELECT fuel_event_id::text||'|'||replayed::text FROM public.powerhub_inventory_record_fuel_fill(10,100,1,31002,$mixed_seed,1,$tank_b,2,'$occurred'::timestamptz,null,null,null,'Mixed fill',null,'pr359-fuel-stock-mixed-fill');"
+mixed_out="SELECT movement_id::text||'|'||replayed::text FROM public.powerhub_inventory_record_stock_movement(10,100,1,1,$mixed_seed,'adjustment_out',2,null,null,'PR359-MIXED','Mixed stock out','pr359-fuel-stock-mixed-out');"
+mixed_pair() {
+ local first="$1" second="$2" finish="$3" expected="$4" blocked=0 n status=0
+ coproc WRITER { run_sql 2>"$tmp/mixed-a.err"; }
+ a_pid="$WRITER_PID"
+ local a_in="${WRITER[1]}" a_out="${WRITER[0]}"
+ printf '%s\n' "SET application_name='pr359_mixed_stock_a';" "SET statement_timeout='30s';" "SET lock_timeout='20s';" 'BEGIN;' "$first" >&"$a_in"
+ IFS= read -r -t 20 mixed_a <&"$a_out"
+ [[ "$mixed_a" =~ ^[1-9][0-9]*\|false$ ]] || exit 1
+ {
+  printf '%s\n' "SET application_name='pr359_mixed_stock_b';" "SET statement_timeout='30s';" "SET lock_timeout='20s';" 'BEGIN;' "$second" 'COMMIT;'
+ } | run_sql >"$tmp/mixed-b.out" 2>"$tmp/mixed-b.err" &
+ b_pid="$!"
+ for i in $(seq 1 100); do
+  n="$(run_sql <<'SQL'
+SELECT count(*) FROM pg_stat_activity b JOIN pg_stat_activity a ON a.pid=ANY(pg_blocking_pids(b.pid))
+WHERE b.datname=current_database() AND a.datname=current_database()
+AND b.application_name='pr359_mixed_stock_b' AND a.application_name='pr359_mixed_stock_a'
+AND b.wait_event_type='Lock' AND b.wait_event='advisory';
+SQL
+)"
+  if [[ "$n" == 1 ]]; then blocked=1; break; fi
+  sleep 0.1
+ done
+ [[ "$blocked" == 1 ]] || { cat "$tmp/mixed-a.err" "$tmp/mixed-b.err" >&2; exit 1; }
+ printf '%s\n' "$finish;" '\q' >&"$a_in"
+ if ! wait "$a_pid"; then cat "$tmp/mixed-a.err" >&2; exit 1; fi
+ a_pid=''
+ if wait "$b_pid"; then :; else status=$?; fi
+ b_pid=''
+ if [[ "$expected" == insufficient ]]; then
+  [[ "$status" != 0 ]] && grep -q 'P0001:.*INSUFFICIENT_STOCK' "$tmp/mixed-b.err" || { cat "$tmp/mixed-b.err" >&2; exit 1; }
+ else
+  [[ "$status" == 0 ]] || { cat "$tmp/mixed-b.err" >&2; exit 1; }
+  mixed_b="$(cat "$tmp/mixed-b.out")"
+  [[ "$mixed_b" =~ ^[1-9][0-9]*\|false$ ]] || exit 1
+ fi
+}
+# Stock adjustment first rolls back; waiting fill must read the restored stock.
+mixed_pair "$mixed_out" "$mixed_fuel" ROLLBACK success
+mixed_fuel_id="${mixed_b%%|*}"
+# The committed fill leaves one litre; another two-litre adjustment must fail.
+if printf '%s\n' "$mixed_out" | run_sql >"$tmp/mixed-rejected.out" 2>"$tmp/mixed-rejected.err"; then
+ echo 'unexpected successful stock adjustment after fill' >&2; exit 1
+fi
+grep -q 'P0001:.*INSUFFICIENT_STOCK' "$tmp/mixed-rejected.err"
+mixed_verify() {
+ run_sql <<SQL
+DO \$verify\$ BEGIN
+ IF (SELECT count(*) FROM public.generator_fuel_events WHERE tenant_id=10 AND site_id=100 AND fuel_item_id=$mixed_seed AND id=$mixed_fuel_id AND operation_key='pr359-fuel-stock-mixed-fill' AND total_cost_amount=16)<>1
+ OR (SELECT count(*) FROM public.inventory_stock_movements WHERE tenant_id=10 AND site_id=100 AND item_id=$mixed_seed)<>2
+ OR (SELECT count(*) FROM public.inventory_stock_movements WHERE tenant_id=10 AND site_id=100 AND item_id=$mixed_seed AND movement_type='fuel_consumption' AND quantity=2 AND total_cost_amount=16)<>1
+ OR (SELECT sum(CASE WHEN movement_type='adjustment_in' THEN quantity ELSE -quantity END) FROM public.inventory_stock_movements WHERE tenant_id=10 AND site_id=100 AND warehouse_id=1 AND item_id=$mixed_seed) IS DISTINCT FROM 1::numeric
+ OR (SELECT sum(CASE WHEN movement_type='adjustment_in' THEN total_cost_amount ELSE -total_cost_amount END) FROM public.inventory_stock_movements WHERE tenant_id=10 AND site_id=100 AND warehouse_id=1 AND item_id=$mixed_seed) IS DISTINCT FROM 8::numeric
+ OR (SELECT count(*) FROM public.audit_logs WHERE tenant_id=10 AND site_id=100 AND entity_type='generator_fuel_event' AND action='create' AND metadata->>'operationKey'='pr359-fuel-stock-mixed-fill')<>1
+ OR (SELECT count(*) FROM public.powerhub_sync_changes WHERE tenant_id=10 AND site_id=100 AND entity_type='fuel_events' AND entity_id='$mixed_fuel_id' AND change_type='upsert' AND row_data=public.powerhub_project_fuel_event_delta_row(10,100,$mixed_fuel_id))<>1
+ THEN RAISE EXCEPTION 'mixed fuel/stock effect mismatch'; END IF;
+END \$verify\$;
+SQL
+}
+mixed_verify
+echo PR359_REAL_FUEL_STOCK_SHARED_LOCK_ROLLBACK_PASS
+[[ "$(printf '%s\n' "$mixed_fuel" | run_sql)" == "$mixed_fuel_id|true" ]]
+mixed_verify
+echo PR359_REAL_FUEL_STOCK_REPLAY_STABLE_EFFECTS_PASS
+
+# Independent item: committed fuel fill wins over a simultaneously waiting adjustment.
+mixed_seed2="$(run_sql <<'SQL'
+INSERT INTO public.inventory_items(tenant_id,sku,name,category,base_unit,reorder_point,created_by_user_id)
+VALUES(10,'PR359-FUEL-STOCK-COMMIT','Fuel stock commit fixture','fuel','liter',0,1) RETURNING id \gset
+SELECT movement_id FROM public.powerhub_inventory_record_stock_movement(10,100,1,1,:id,'adjustment_in',3,8,null,'PR359-MIXED','Disposable stock','pr359-fuel-stock-commit-seed') \gset
+SELECT :id;
+SQL
+)"
+[[ "$mixed_seed2" =~ ^[1-9][0-9]*$ ]] || exit 1
+mixed_fuel2="SELECT fuel_event_id::text||'|'||replayed::text FROM public.powerhub_inventory_record_fuel_fill(10,100,1,31002,$mixed_seed2,1,$tank_b,2,'$occurred'::timestamptz,null,null,null,'Mixed fill commit',null,'pr359-fuel-stock-commit-fill');"
+mixed_out2="SELECT movement_id::text||'|'||replayed::text FROM public.powerhub_inventory_record_stock_movement(10,100,1,1,$mixed_seed2,'adjustment_out',2,null,null,'PR359-MIXED','Mixed stock out','pr359-fuel-stock-commit-out');"
+mixed_pair "$mixed_fuel2" "$mixed_out2" COMMIT insufficient
+mixed_fuel_id2="${mixed_a%%|*}"
+run_sql <<SQL
+DO \$verify\$ BEGIN
+ IF (SELECT count(*) FROM public.generator_fuel_events WHERE tenant_id=10 AND site_id=100 AND fuel_item_id=$mixed_seed2 AND id=$mixed_fuel_id2 AND total_cost_amount=16)<>1
+ OR (SELECT count(*) FROM public.inventory_stock_movements WHERE tenant_id=10 AND site_id=100 AND item_id=$mixed_seed2)<>2
+ OR (SELECT sum(CASE WHEN movement_type='adjustment_in' THEN quantity ELSE -quantity END) FROM public.inventory_stock_movements WHERE tenant_id=10 AND site_id=100 AND warehouse_id=1 AND item_id=$mixed_seed2) IS DISTINCT FROM 1::numeric
+ OR (SELECT sum(CASE WHEN movement_type='adjustment_in' THEN total_cost_amount ELSE -total_cost_amount END) FROM public.inventory_stock_movements WHERE tenant_id=10 AND site_id=100 AND warehouse_id=1 AND item_id=$mixed_seed2) IS DISTINCT FROM 8::numeric
+ OR (SELECT count(*) FROM public.powerhub_sync_changes WHERE tenant_id=10 AND site_id=100 AND entity_type='fuel_events' AND entity_id='$mixed_fuel_id2' AND change_type='upsert' AND row_data=public.powerhub_project_fuel_event_delta_row(10,100,$mixed_fuel_id2))<>1
+ THEN RAISE EXCEPTION 'mixed committed stock contention effect mismatch'; END IF;
+END \$verify\$;
+SQL
+echo PR359_REAL_FUEL_STOCK_CONCURRENT_OVERSPEND_REJECTED_PASS
+echo PR359_REAL_FUEL_STOCK_GLOBAL_LOCK_ORDER_APPROVED=FALSE
