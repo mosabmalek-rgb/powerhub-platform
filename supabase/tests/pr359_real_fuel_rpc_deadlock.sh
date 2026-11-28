@@ -392,3 +392,73 @@ echo PR359_REAL_MULTI_SCOPE_CURSOR_REVERSE_ORDER_DEADLOCK_CHARACTERIZED
 cursor_pair ordered
 echo PR359_REAL_MULTI_SCOPE_CURSOR_ORDERED_CONTENTION_ROLLBACK_PASS
 echo PR359_REAL_MULTI_SCOPE_CURSOR_GLOBAL_LOCK_ORDER_APPROVED=FALSE
+
+# Real cross-producer test: measured fuel fill and a standalone tank reading
+# for distinct generators, same operational journal scope. No artificial locks.
+mixed_read_seed="$(run_sql <<'SQL'
+INSERT INTO public.generators(id,tenant_id,site_id,name,fuel_type,operating_hours)
+VALUES (31003,10,100,'Mixed measurement A','diesel',0),(31004,10,100,'Mixed measurement B','diesel',0);
+INSERT INTO public.inventory_items(tenant_id,sku,name,category,base_unit,reorder_point,created_by_user_id)
+VALUES(10,'PR359-FILL-READING-MIXED','Mixed measurement fuel','fuel','liter',0,1) RETURNING id \gset
+SELECT movement_id FROM public.powerhub_inventory_record_stock_movement(10,100,1,1,:id,'adjustment_in',5,8,null,'PR359-MEASURE','Disposable stock','pr359-fill-reading-seed') \gset
+INSERT INTO public.inventory_warehouses(tenant_id,site_id,code,name,location_type,generator_id,created_by_user_id)
+VALUES(10,100,'PR359-MEASURE-A','Mixed measurement tank A','generator_fuel_tank',31003,1) RETURNING id AS tank_a \gset
+INSERT INTO public.inventory_warehouses(tenant_id,site_id,code,name,location_type,generator_id,created_by_user_id)
+VALUES(10,100,'PR359-MEASURE-B','Mixed measurement tank B','generator_fuel_tank',31004,1) RETURNING id AS tank_b \gset
+SELECT :id,:tank_a,:tank_b;
+SQL
+)"
+IFS='|' read -r read_item read_tank_a read_tank_b <<< "$mixed_read_seed"
+for value in "$read_item" "$read_tank_a" "$read_tank_b"; do [[ "$value" =~ ^[1-9][0-9]*$ ]] || exit 1; done
+read_fill="SELECT fuel_event_id::text||'|'||replayed::text FROM public.powerhub_inventory_record_fuel_fill(10,100,1,31003,$read_item,1,$read_tank_a,1,'$occurred'::timestamptz,2,3,10,'Mixed measured fill',null,'pr359-fill-reading-mixed-fill');"
+read_direct="SELECT reading_id::text||'|'||replayed::text FROM public.powerhub_inventory_record_fuel_reading(10,100,1,31004,'tank_level',$read_tank_b,4,'$occurred'::timestamptz,'Mixed reading',null,null,null,'pr359-fill-reading-mixed-direct');"
+# The existing mixed_pair waits for advisory locks only; use cursor_wait here
+# because the observed shared lock can instead be a scope-state tuple/transaction.
+coproc WRITER { run_sql 2>"$tmp/read-a.err"; }
+a_pid="$WRITER_PID"; a_in="${WRITER[1]}"; a_out="${WRITER[0]}"
+printf '%s\n' "SET application_name='pr359_cursor_a';" "SET statement_timeout='30s';" "SET lock_timeout='20s';" 'BEGIN;' "$read_fill" >&"$a_in"
+IFS= read -r -t 20 read_first <&"$a_out"
+[[ "$read_first" =~ ^[1-9][0-9]*\|false$ ]] || exit 1
+read_fill_id="${read_first%%|*}"
+{
+ printf '%s\n' "SET application_name='pr359_cursor_b';" "SET statement_timeout='30s';" "SET lock_timeout='20s';" 'BEGIN;' "$read_direct" 'COMMIT;'
+} | run_sql >"$tmp/read-b.out" 2>"$tmp/read-b.err" &
+b_pid="$!"
+if ! cursor_wait; then cat "$tmp/read-a.err" "$tmp/read-b.err" >&2; exit 1; fi
+printf '%s\n' 'COMMIT;' '\q' >&"$a_in"
+if ! wait "$a_pid"; then cat "$tmp/read-a.err" >&2; exit 1; fi
+a_pid=''
+if ! wait "$b_pid"; then cat "$tmp/read-b.err" >&2; exit 1; fi
+b_pid=''
+read_second="$(cat "$tmp/read-b.out")"
+[[ "$read_second" =~ ^[1-9][0-9]*\|false$ ]] || exit 1
+read_direct_id="${read_second%%|*}"
+read_verify() {
+ run_sql <<SQL
+DO \$verify\$ BEGIN
+ IF (SELECT count(*) FROM public.generator_fuel_events WHERE tenant_id=10 AND site_id=100 AND generator_id=31003 AND id=$read_fill_id AND fuel_item_id=$read_item AND operation_key='pr359-fill-reading-mixed-fill' AND total_cost_amount=8)<>1
+ OR (SELECT count(*) FROM public.inventory_stock_movements WHERE tenant_id=10 AND site_id=100 AND item_id=$read_item)<>2
+ OR (SELECT sum(CASE WHEN movement_type='adjustment_in' THEN quantity ELSE -quantity END) FROM public.inventory_stock_movements WHERE tenant_id=10 AND site_id=100 AND warehouse_id=1 AND item_id=$read_item) IS DISTINCT FROM 4::numeric
+ OR (SELECT count(*) FROM public.generator_fuel_readings WHERE tenant_id=10 AND site_id=100 AND generator_id=31003 AND operation_key IN ('pr359-fill-reading-mixed-fill:level-before','pr359-fill-reading-mixed-fill:level-after','pr359-fill-reading-mixed-fill:operating-hours'))<>3
+ OR (SELECT count(*) FROM public.generator_fuel_readings WHERE tenant_id=10 AND site_id=100 AND generator_id=31004 AND id=$read_direct_id AND operation_key='pr359-fill-reading-mixed-direct' AND tank_warehouse_id=$read_tank_b AND reading_value=4)<>1
+ OR (SELECT count(*) FROM public.generator_fuel_readings WHERE tenant_id=10 AND site_id=100 AND generator_id IN (31003,31004))<>4
+ OR NOT EXISTS(SELECT 1 FROM public.generators WHERE tenant_id=10 AND site_id=100 AND id=31003 AND operating_hours=10 AND fuel_level_liters=3)
+ OR NOT EXISTS(SELECT 1 FROM public.generators WHERE tenant_id=10 AND site_id=100 AND id=31004 AND operating_hours=0 AND fuel_level_liters=4)
+ OR (SELECT count(*) FROM public.audit_logs WHERE tenant_id=10 AND site_id=100 AND entity_type='generator_fuel_event' AND metadata->>'operationKey'='pr359-fill-reading-mixed-fill')<>1
+ OR (SELECT count(*) FROM public.audit_logs WHERE tenant_id=10 AND site_id=100 AND entity_type='generator_fuel_reading' AND metadata->>'operationKey' IN ('pr359-fill-reading-mixed-fill:level-before','pr359-fill-reading-mixed-fill:level-after','pr359-fill-reading-mixed-fill:operating-hours','pr359-fill-reading-mixed-direct'))<>4
+ OR (SELECT count(*) FROM public.powerhub_sync_changes WHERE tenant_id=10 AND site_id=100 AND entity_type='fuel_events' AND entity_id='$read_fill_id' AND change_type='upsert' AND row_data=public.powerhub_project_fuel_event_delta_row(10,100,$read_fill_id))<>1
+ OR NOT EXISTS(SELECT 1 FROM public.powerhub_sync_changes WHERE tenant_id=10 AND site_id=100 AND entity_type='fuel_readings' AND entity_id='$read_direct_id' AND change_type='upsert' AND row_data=public.powerhub_project_fuel_reading_delta_row(10,100,$read_direct_id))
+ OR EXISTS(SELECT 1 FROM public.generator_fuel_readings r WHERE r.tenant_id=10 AND r.site_id=100 AND r.generator_id IN (31003,31004) AND NOT EXISTS(SELECT 1 FROM public.powerhub_sync_changes c WHERE c.tenant_id=r.tenant_id AND c.site_id=r.site_id AND c.entity_type='fuel_readings' AND c.entity_id=r.id::text AND c.change_type='upsert' AND c.row_data=public.powerhub_project_fuel_reading_delta_row(r.tenant_id,r.site_id,r.id)))
+ THEN RAISE EXCEPTION 'mixed measured fill and direct reading effect mismatch'; END IF;
+END \$verify\$;
+SQL
+}
+read_verify
+echo PR359_REAL_FILL_READING_CONCURRENT_COMMIT_PASS
+read_after="$(cursor_fingerprint)"
+[[ "$(printf '%s\n' "$read_fill" | run_sql)" == "$read_fill_id|true" ]]
+[[ "$(printf '%s\n' "$read_direct" | run_sql)" == "$read_direct_id|true" ]]
+read_verify
+[[ "$(cursor_fingerprint)" == "$read_after" ]] || { echo 'mixed producer replay changed delta state' >&2; exit 1; }
+echo PR359_REAL_FILL_READING_REPLAY_STABLE_EFFECTS_PASS
+echo PR359_REAL_FILL_READING_GLOBAL_LOCK_ORDER_APPROVED=FALSE
