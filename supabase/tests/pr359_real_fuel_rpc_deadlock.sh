@@ -304,3 +304,91 @@ END \$verify\$;
 SQL
 echo PR359_REAL_FUEL_STOCK_CONCURRENT_OVERSPEND_REJECTED_PASS
 echo PR359_REAL_FUEL_STOCK_GLOBAL_LOCK_ORDER_APPROVED=FALSE
+
+# Multi-scope cursor ordering characterization. Both actual migration appenders
+# run only in this disposable database. Use synthetic DELETE journal entries,
+# never source-row deletes. Both transactions roll back in every scenario.
+run_sql <<'SQL'
+DO $guard$ BEGIN
+ IF current_database()<>'maintenance_phase_c_test'
+ OR to_regprocedure('public.powerhub_append_operational_delta_sync_change(bigint,bigint,text,text,text,jsonb)') IS NULL
+ OR to_regprocedure('public.powerhub_append_fuel_maintenance_delta_sync_change(bigint,bigint,text,text,text,jsonb)') IS NULL
+ THEN RAISE EXCEPTION 'disposable mixed cursor fixture required'; END IF;
+END $guard$;
+SQL
+cursor_fuel="SELECT public.powerhub_append_fuel_maintenance_delta_sync_change(10,100,'fuel_events','pr359-multi-scope-fixture','delete',NULL);"
+cursor_reading="SELECT public.powerhub_append_operational_delta_sync_change(10,100,'fuel_readings','pr359-multi-scope-fixture','delete',NULL);"
+cursor_fingerprint() {
+ run_sql <<'SQL'
+SELECT md5(COALESCE((SELECT jsonb_agg(to_jsonb(s) ORDER BY s.entity_type)::text FROM public.powerhub_sync_scope_state s WHERE tenant_id=10 AND site_id=100 AND entity_type IN ('fuel_events','fuel_readings')),''))||'|'||
+md5(COALESCE((SELECT jsonb_agg(to_jsonb(c) ORDER BY c.entity_type,c.cursor)::text FROM public.powerhub_sync_changes c WHERE tenant_id=10 AND site_id=100 AND entity_type IN ('fuel_events','fuel_readings')),''));
+SQL
+}
+cursor_before="$(cursor_fingerprint)"
+[[ "$cursor_before" =~ ^[a-f0-9]{32}\|[a-f0-9]{32}$ ]] || exit 1
+cursor_wait() {
+ local n
+ for i in $(seq 1 100); do
+  n="$(run_sql <<'SQL'
+SELECT count(*) FROM pg_stat_activity b JOIN pg_stat_activity a ON a.pid=ANY(pg_blocking_pids(b.pid))
+WHERE b.datname=current_database() AND a.datname=current_database()
+AND b.application_name='pr359_cursor_b' AND a.application_name='pr359_cursor_a'
+AND b.wait_event_type='Lock';
+SQL
+)"
+  [[ "$n" != 1 ]] || return 0
+  sleep 0.1
+ done
+ cat "$tmp/cursor-a.err" "$tmp/cursor-b.err" >&2
+ return 1
+}
+cursor_pair() {
+ local mode="$1" a_in a_out a_first a_second a_status=0 b_status=0
+ coproc WRITER { run_sql 2>"$tmp/cursor-a.err"; }
+ a_pid="$WRITER_PID"; a_in="${WRITER[1]}"; a_out="${WRITER[0]}"
+ printf '%s\n' "SET application_name='pr359_cursor_a';" "SET statement_timeout='30s';" "SET lock_timeout='20s';" "SET deadlock_timeout='1s';" 'BEGIN;' "$cursor_fuel" >&"$a_in"
+ IFS= read -r -t 20 a_first <&"$a_out"
+ [[ "$a_first" =~ ^[1-9][0-9]*$ ]] || exit 1
+ if [[ "$mode" == reverse ]]; then
+  {
+   printf '%s\n' "SET application_name='pr359_cursor_b';" "SET statement_timeout='30s';" "SET lock_timeout='20s';" "SET deadlock_timeout='1s';" 'BEGIN;' "$cursor_reading" "$cursor_fuel" 'ROLLBACK;'
+  } | run_sql >"$tmp/cursor-b.out" 2>"$tmp/cursor-b.err" &
+  b_pid="$!"
+  cursor_wait
+  # B already holds reading scope and waits for fuel; A now requests reading.
+  printf '%s\n' "$cursor_reading" 'ROLLBACK;' '\q' >&"$a_in"
+ else
+  printf '%s\n' "$cursor_reading" >&"$a_in"
+  IFS= read -r -t 20 a_second <&"$a_out"
+  [[ "$a_second" =~ ^[1-9][0-9]*$ ]] || exit 1
+  {
+   printf '%s\n' "SET application_name='pr359_cursor_b';" "SET statement_timeout='30s';" "SET lock_timeout='20s';" "SET deadlock_timeout='1s';" 'BEGIN;' "$cursor_fuel" "$cursor_reading" 'ROLLBACK;'
+  } | run_sql >"$tmp/cursor-b.out" 2>"$tmp/cursor-b.err" &
+  b_pid="$!"
+  cursor_wait
+  printf '%s\n' 'ROLLBACK;' '\q' >&"$a_in"
+ fi
+ if wait "$a_pid"; then :; else a_status=$?; fi
+ a_pid=''
+ if wait "$b_pid"; then :; else b_status=$?; fi
+ b_pid=''
+ if [[ "$mode" == reverse ]]; then
+  if [[ "$a_status" != 0 && "$b_status" == 0 ]] && grep -q '40P01:' "$tmp/cursor-a.err"; then :
+  elif [[ "$b_status" != 0 && "$a_status" == 0 ]] && grep -q '40P01:' "$tmp/cursor-b.err"; then :
+  else
+   echo "expected real multi-scope deadlock A=$a_status B=$b_status" >&2
+   cat "$tmp/cursor-a.err" "$tmp/cursor-b.err" >&2
+   exit 1
+  fi
+ else
+  [[ "$a_status" == 0 && "$b_status" == 0 ]] || { cat "$tmp/cursor-a.err" "$tmp/cursor-b.err" >&2; exit 1; }
+  # Both transactions roll back: B must obtain the very same next cursors.
+  [[ "$(cat "$tmp/cursor-b.out")" == "$(printf '%s\n' "$a_first" "$a_second")" ]] || exit 1
+ fi
+ [[ "$(cursor_fingerprint)" == "$cursor_before" ]] || { echo 'multi-scope rollback leaked journal or state' >&2; exit 1; }
+}
+cursor_pair reverse
+echo PR359_REAL_MULTI_SCOPE_CURSOR_REVERSE_ORDER_DEADLOCK_CHARACTERIZED
+cursor_pair ordered
+echo PR359_REAL_MULTI_SCOPE_CURSOR_ORDERED_CONTENTION_ROLLBACK_PASS
+echo PR359_REAL_MULTI_SCOPE_CURSOR_GLOBAL_LOCK_ORDER_APPROVED=FALSE
