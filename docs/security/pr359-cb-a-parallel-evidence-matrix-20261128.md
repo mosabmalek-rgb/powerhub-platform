@@ -92,3 +92,7 @@ Downloaded actual artifact 15274952037 from CI 46173643921: nine candidates on f
 ### Existing-scope prelock candidate (2026-11-28)
 
 Disposable PostgreSQL candidate, not a migration: acquire actual `powerhub_sync_scope_state` row locks in deterministic `C` order over the complete declared existing-scope set before either real appender runs. A/B declare opposite input order and append in opposite business order; observe B blocked before any append, require both rollbacks and exact cursor reuse/fingerprint stability. Missing existing scope fails closed. No new scope creation, ACL/JWT acceptance, commit/replay or broader stock/financial/FK/trigger lock order is certified by this candidate. Pending CI. All approval flags remain false.
+
+### Existing-scope prelock committed counterpart
+
+Adds two committed transactions with opposite declaration and append order, exact per-scope cursor increments, four distinct synthetic tombstones, and persisted journal identity/cursor/payload checks. The existing rollback candidate remains intact. Disposable only; no new scope initialization, global lock order or hosted authorization. Pending CI.

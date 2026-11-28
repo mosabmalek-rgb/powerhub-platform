@@ -530,6 +530,61 @@ if ! wait "$b_pid"; then cat "$tmp/candidate-b.err" >&2; exit 1; fi
 b_pid=''
 [[ "$(cat "$tmp/candidate-b.out")" == "$(printf '%s\n' LOCKED "$candidate_reading" "$candidate_fuel")" ]] || exit 1
 [[ "$(cursor_fingerprint)" == "$candidate_before" ]] || { echo 'candidate prelock rollback leaked journal or state' >&2; exit 1; }
+# Commit acceptance is distinct from rollback characterization. Use unique
+# synthetic tombstones, never source deletions, and pin both cursor increments.
+commit_seed="$(run_sql <<'SQL'
+SELECT f.last_cursor,r.last_cursor
+FROM public.powerhub_sync_scope_state f CROSS JOIN public.powerhub_sync_scope_state r
+WHERE f.tenant_id=10 AND f.site_id=100 AND f.entity_type='fuel_events'
+AND r.tenant_id=10 AND r.site_id=100 AND r.entity_type='fuel_readings';
+SQL
+)"
+IFS='|' read -r commit_fuel_before commit_reading_before <<< "$commit_seed"
+for c in "$commit_fuel_before" "$commit_reading_before"; do [[ "$c" =~ ^[1-9][0-9]*$ ]] || exit 1; done
+commit_fuel_a="SELECT public.powerhub_append_fuel_maintenance_delta_sync_change(10,100,'fuel_events','pr359-prelock-commit-a','delete',NULL);"
+commit_reading_a="SELECT public.powerhub_append_operational_delta_sync_change(10,100,'fuel_readings','pr359-prelock-commit-a','delete',NULL);"
+commit_fuel_b="SELECT public.powerhub_append_fuel_maintenance_delta_sync_change(10,100,'fuel_events','pr359-prelock-commit-b','delete',NULL);"
+commit_reading_b="SELECT public.powerhub_append_operational_delta_sync_change(10,100,'fuel_readings','pr359-prelock-commit-b','delete',NULL);"
+coproc WRITER { run_sql 2>"$tmp/prelock-commit-a.err"; }
+a_pid="$WRITER_PID"; a_in="${WRITER[1]}"; a_out="${WRITER[0]}"
+printf '%s\n' "SET application_name='pr359_cursor_a';" "SET statement_timeout='30s';" "SET lock_timeout='20s';" 'BEGIN;' "$prelock_a" >&"$a_in"
+IFS= read -r -t 20 commit_locked <&"$a_out"
+[[ "$commit_locked" == LOCKED ]] || exit 1
+{
+ printf '%s\n' "SET application_name='pr359_cursor_b';" "SET statement_timeout='30s';" "SET lock_timeout='20s';" 'BEGIN;' "$prelock_b" "$commit_reading_b" "$commit_fuel_b" 'COMMIT;'
+} | run_sql >"$tmp/prelock-commit-b.out" 2>"$tmp/prelock-commit-b.err" &
+b_pid="$!"
+cursor_wait
+printf '%s\n' "$commit_fuel_a" "$commit_reading_a" >&"$a_in"
+IFS= read -r -t 20 commit_fuel_first <&"$a_out"
+IFS= read -r -t 20 commit_reading_first <&"$a_out"
+[[ "$commit_fuel_first" == "$((commit_fuel_before+1))" && "$commit_reading_first" == "$((commit_reading_before+1))" ]] || exit 1
+printf '%s\n' 'COMMIT;' '\q' >&"$a_in"
+if ! wait "$a_pid"; then cat "$tmp/prelock-commit-a.err" >&2; exit 1; fi
+a_pid=''
+if ! wait "$b_pid"; then cat "$tmp/prelock-commit-b.err" >&2; exit 1; fi
+b_pid=''
+[[ "$(cat "$tmp/prelock-commit-b.out")" == "$(printf '%s\n' LOCKED "$((commit_reading_before+2))" "$((commit_fuel_before+2))")" ]] || exit 1
+run_sql <<SQL
+DO \$verify\$
+BEGIN
+ IF (SELECT last_cursor FROM public.powerhub_sync_scope_state WHERE tenant_id=10 AND site_id=100 AND entity_type='fuel_events') IS DISTINCT FROM ($commit_fuel_before+2)::bigint
+ OR (SELECT last_cursor FROM public.powerhub_sync_scope_state WHERE tenant_id=10 AND site_id=100 AND entity_type='fuel_readings') IS DISTINCT FROM ($commit_reading_before+2)::bigint
+ OR (SELECT count(*) FROM public.powerhub_sync_changes WHERE tenant_id=10 AND site_id=100 AND entity_type IN ('fuel_events','fuel_readings') AND entity_id IN ('pr359-prelock-commit-a','pr359-prelock-commit-b'))<>4
+ OR EXISTS(
+ SELECT 1 FROM (VALUES
+ ('fuel_events','pr359-prelock-commit-a',($commit_fuel_before+1)::bigint),
+ ('fuel_events','pr359-prelock-commit-b',($commit_fuel_before+2)::bigint),
+ ('fuel_readings','pr359-prelock-commit-a',($commit_reading_before+1)::bigint),
+ ('fuel_readings','pr359-prelock-commit-b',($commit_reading_before+2)::bigint)
+ ) AS expected(entity_type,entity_id,cursor)
+ WHERE NOT EXISTS(SELECT 1 FROM public.powerhub_sync_changes c
+ WHERE c.tenant_id=10 AND c.site_id=100 AND c.entity_type=expected.entity_type
+ AND c.entity_id=expected.entity_id AND c.cursor=expected.cursor AND c.change_type='delete' AND c.row_data IS NULL))
+ THEN RAISE EXCEPTION 'candidate committed cursor or journal mismatch'; END IF;
+END \$verify\$;
+SQL
+echo PR359_REAL_MULTI_SCOPE_PRELOCK_REVERSE_APPEND_COMMIT_CANDIDATE_PASS
 run_sql <<'SQL'
 DROP FUNCTION public.pr359_fixture_prelock_existing_delta_scopes(bigint,bigint,text[]);
 SQL
