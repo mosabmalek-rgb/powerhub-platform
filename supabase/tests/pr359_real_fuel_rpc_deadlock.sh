@@ -462,3 +462,76 @@ read_verify
 [[ "$(cursor_fingerprint)" == "$read_after" ]] || { echo 'mixed producer replay changed delta state' >&2; exit 1; }
 echo PR359_REAL_FILL_READING_REPLAY_STABLE_EFFECTS_PASS
 echo PR359_REAL_FILL_READING_GLOBAL_LOCK_ORDER_APPROVED=FALSE
+
+# Candidate remedy: prelock the complete declared set of existing scope-state
+# rows in a deterministic order, then allow the actual appenders to execute in
+# their original business order. This is NOT a hosted function or a new migration.
+# Missing scope initialization and non-cursor locks remain outside this fixture.
+run_sql <<'SQL'
+CREATE FUNCTION public.pr359_fixture_prelock_existing_delta_scopes(
+ p_tenant bigint,p_site bigint,p_entities text[]
+) RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path TO pg_catalog,public,pg_temp AS $fn$
+DECLARE v_scope text; v_count integer:=0; v_expected integer;
+BEGIN
+ IF current_database()<>'maintenance_phase_c_test' THEN
+  RAISE EXCEPTION 'disposable candidate only' USING ERRCODE='42501';
+ END IF;
+ IF p_tenant IS NULL OR p_tenant<=0 OR p_site IS NULL OR p_site<=0
+ OR p_entities IS NULL OR cardinality(p_entities)=0
+ OR array_ndims(p_entities)<>1
+ OR EXISTS(SELECT 1 FROM unnest(p_entities) e WHERE e IS NULL OR btrim(e)='') THEN
+  RAISE EXCEPTION 'invalid declared scope set' USING ERRCODE='22023';
+ END IF;
+ SELECT count(DISTINCT e) INTO v_expected FROM unnest(p_entities) e;
+ FOR v_scope IN
+  SELECT s.entity_type FROM public.powerhub_sync_scope_state s
+   WHERE s.tenant_id=p_tenant AND s.site_id=p_site AND s.entity_type=ANY(p_entities)
+   ORDER BY s.entity_type COLLATE "C" FOR UPDATE OF s
+ LOOP
+  v_count:=v_count+1;
+ END LOOP;
+ IF v_count<>v_expected THEN
+  RAISE EXCEPTION 'PR359_CANDIDATE_MISSING_EXISTING_SCOPE' USING ERRCODE='22023';
+ END IF;
+END $fn$;
+REVOKE ALL ON FUNCTION public.pr359_fixture_prelock_existing_delta_scopes(bigint,bigint,text[]) FROM PUBLIC;
+DO $negative$
+BEGIN
+ BEGIN
+  PERFORM public.pr359_fixture_prelock_existing_delta_scopes(10,100,ARRAY['fuel_events','pr359-missing-fixture-scope']);
+  RAISE EXCEPTION 'missing scope accepted';
+ EXCEPTION WHEN invalid_parameter_value THEN
+  IF SQLERRM<>'PR359_CANDIDATE_MISSING_EXISTING_SCOPE' THEN RAISE; END IF;
+ END;
+END $negative$;
+SQL
+candidate_before="$(cursor_fingerprint)"
+prelock_a="SELECT 'LOCKED' FROM public.pr359_fixture_prelock_existing_delta_scopes(10,100,ARRAY['fuel_events','fuel_readings']);"
+prelock_b="SELECT 'LOCKED' FROM public.pr359_fixture_prelock_existing_delta_scopes(10,100,ARRAY['fuel_readings','fuel_events']);"
+coproc WRITER { run_sql 2>"$tmp/candidate-a.err"; }
+a_pid="$WRITER_PID"; a_in="${WRITER[1]}"; a_out="${WRITER[0]}"
+printf '%s\n' "SET application_name='pr359_cursor_a';" "SET statement_timeout='30s';" "SET lock_timeout='20s';" 'BEGIN;' "$prelock_a" >&"$a_in"
+IFS= read -r -t 20 candidate_locked <&"$a_out"
+[[ "$candidate_locked" == LOCKED ]] || exit 1
+{
+ printf '%s\n' "SET application_name='pr359_cursor_b';" "SET statement_timeout='30s';" "SET lock_timeout='20s';" 'BEGIN;' "$prelock_b" "$cursor_reading" "$cursor_fuel" 'ROLLBACK;'
+} | run_sql >"$tmp/candidate-b.out" 2>"$tmp/candidate-b.err" &
+b_pid="$!"
+if ! cursor_wait; then cat "$tmp/candidate-a.err" "$tmp/candidate-b.err" >&2; exit 1; fi
+# B is blocked BEFORE it writes either journal. A can now append both scopes.
+printf '%s\n' "$cursor_fuel" "$cursor_reading" >&"$a_in"
+IFS= read -r -t 20 candidate_fuel <&"$a_out"
+IFS= read -r -t 20 candidate_reading <&"$a_out"
+[[ "$candidate_fuel" =~ ^[1-9][0-9]*$ && "$candidate_reading" =~ ^[1-9][0-9]*$ ]] || exit 1
+printf '%s\n' 'ROLLBACK;' '\q' >&"$a_in"
+if ! wait "$a_pid"; then cat "$tmp/candidate-a.err" >&2; exit 1; fi
+a_pid=''
+if ! wait "$b_pid"; then cat "$tmp/candidate-b.err" >&2; exit 1; fi
+b_pid=''
+[[ "$(cat "$tmp/candidate-b.out")" == "$(printf '%s\n' LOCKED "$candidate_reading" "$candidate_fuel")" ]] || exit 1
+[[ "$(cursor_fingerprint)" == "$candidate_before" ]] || { echo 'candidate prelock rollback leaked journal or state' >&2; exit 1; }
+run_sql <<'SQL'
+DROP FUNCTION public.pr359_fixture_prelock_existing_delta_scopes(bigint,bigint,text[]);
+SQL
+echo PR359_REAL_MULTI_SCOPE_PRELOCK_REVERSE_APPEND_CANDIDATE_PASS
+echo PR359_REAL_MULTI_SCOPE_PRELOCK_GLOBAL_LOCK_ORDER_APPROVED=FALSE
