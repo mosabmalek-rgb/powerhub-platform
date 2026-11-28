@@ -590,3 +590,77 @@ DROP FUNCTION public.pr359_fixture_prelock_existing_delta_scopes(bigint,bigint,t
 SQL
 echo PR359_REAL_MULTI_SCOPE_PRELOCK_REVERSE_APPEND_CANDIDATE_PASS
 echo PR359_REAL_MULTI_SCOPE_PRELOCK_GLOBAL_LOCK_ORDER_APPROVED=FALSE
+
+# Missing-scope candidate: cooperate on transaction-scoped advisory keys
+# BEFORE touching scope rows. No empty scope rows or synthetic initial broadcast.
+# This is a disposable protocol test, not a modification of the actual appenders.
+run_sql <<'SQL'
+CREATE FUNCTION public.pr359_fixture_prelock_delta_keys(p_tenant bigint,p_site bigint,p_entities text[])
+RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path TO pg_catalog,public,pg_temp AS $fn$
+DECLARE v_key bigint;
+BEGIN
+ IF current_database()<>'maintenance_phase_c_test' THEN RAISE EXCEPTION 'disposable candidate only'; END IF;
+ IF p_tenant IS NULL OR p_tenant<=0 OR p_site IS NULL OR p_site<=0
+ OR p_entities IS NULL OR cardinality(p_entities)=0 OR array_ndims(p_entities)<>1
+ OR EXISTS(SELECT 1 FROM unnest(p_entities) e WHERE e IS NULL OR e !~ '^maintenance_work_order_parts:[1-9][0-9]{0,15}$')
+ OR NOT EXISTS(SELECT 1 FROM public.sites s WHERE s.tenant_id=p_tenant AND s.id=p_site)
+ THEN RAISE EXCEPTION 'invalid candidate scope declaration' USING ERRCODE='22023'; END IF;
+ -- Sort the actual lock identities, not just strings, including hash collisions.
+ FOR v_key IN SELECT DISTINCT hashtextextended('pr359-fixture-delta-key:'||p_tenant||':'||p_site||':'||e,0) AS k
+ FROM unnest(p_entities) e ORDER BY k
+ LOOP PERFORM pg_advisory_xact_lock(v_key); END LOOP;
+END $fn$;
+REVOKE ALL ON FUNCTION public.pr359_fixture_prelock_delta_keys(bigint,bigint,text[]) FROM PUBLIC;
+DO $guard$
+BEGIN
+ IF EXISTS(SELECT 1 FROM public.powerhub_sync_scope_state WHERE tenant_id=10 AND site_id=100 AND entity_type IN ('maintenance_work_order_parts:999999991','maintenance_work_order_parts:999999992'))
+ OR EXISTS(SELECT 1 FROM public.powerhub_sync_changes WHERE tenant_id=10 AND site_id=100 AND entity_type IN ('maintenance_work_order_parts:999999991','maintenance_work_order_parts:999999992'))
+ THEN RAISE EXCEPTION 'candidate requires two absent scope keys'; END IF;
+ BEGIN
+  PERFORM public.pr359_fixture_prelock_delta_keys(999999991,100,ARRAY['maintenance_work_order_parts:999999991']);
+  RAISE EXCEPTION 'foreign tenant accepted';
+ EXCEPTION WHEN invalid_parameter_value THEN NULL;
+ END;
+END $guard$;
+SQL
+new_lock_a="SELECT 'LOCKED' FROM public.pr359_fixture_prelock_delta_keys(10,100,ARRAY['maintenance_work_order_parts:999999991','maintenance_work_order_parts:999999992']);"
+new_lock_b="SELECT 'LOCKED' FROM public.pr359_fixture_prelock_delta_keys(10,100,ARRAY['maintenance_work_order_parts:999999992','maintenance_work_order_parts:999999991']);"
+new_a1="SELECT public.powerhub_append_fuel_maintenance_delta_sync_change(10,100,'maintenance_work_order_parts:999999991','pr359-new-scope-a','delete',NULL);"
+new_a2="SELECT public.powerhub_append_fuel_maintenance_delta_sync_change(10,100,'maintenance_work_order_parts:999999992','pr359-new-scope-a','delete',NULL);"
+new_b1="SELECT public.powerhub_append_fuel_maintenance_delta_sync_change(10,100,'maintenance_work_order_parts:999999992','pr359-new-scope-b','delete',NULL);"
+new_b2="SELECT public.powerhub_append_fuel_maintenance_delta_sync_change(10,100,'maintenance_work_order_parts:999999991','pr359-new-scope-b','delete',NULL);"
+coproc WRITER { run_sql 2>"$tmp/new-scope-a.err"; }
+a_pid="$WRITER_PID"; a_in="${WRITER[1]}"; a_out="${WRITER[0]}"
+printf '%s\n' "SET application_name='pr359_cursor_a';" "SET statement_timeout='30s';" "SET lock_timeout='20s';" 'BEGIN;' "$new_lock_a" >&"$a_in"
+IFS= read -r -t 20 new_locked <&"$a_out"
+[[ "$new_locked" == LOCKED ]] || exit 1
+printf '%s\n' "SELECT count(*) FROM public.powerhub_sync_scope_state WHERE tenant_id=10 AND site_id=100 AND entity_type IN ('maintenance_work_order_parts:999999991','maintenance_work_order_parts:999999992');" >&"$a_in"
+IFS= read -r -t 20 new_count <&"$a_out"
+[[ "$new_count" == 0 ]] || exit 1
+{
+ printf '%s\n' "SET application_name='pr359_cursor_b';" "SET statement_timeout='30s';" "SET lock_timeout='20s';" 'BEGIN;' "$new_lock_b" "$new_b1" "$new_b2" 'COMMIT;'
+} | run_sql >"$tmp/new-scope-b.out" 2>"$tmp/new-scope-b.err" &
+b_pid="$!"
+cursor_wait
+printf '%s\n' "$new_a1" "$new_a2" >&"$a_in"
+IFS= read -r -t 20 new_first <&"$a_out"
+IFS= read -r -t 20 new_second <&"$a_out"
+[[ "$new_first" == 1 && "$new_second" == 1 ]] || exit 1
+printf '%s\n' 'ROLLBACK;' '\q' >&"$a_in"
+if ! wait "$a_pid"; then cat "$tmp/new-scope-a.err" >&2; exit 1; fi
+a_pid=''
+if ! wait "$b_pid"; then cat "$tmp/new-scope-b.err" >&2; exit 1; fi
+b_pid=''
+[[ "$(cat "$tmp/new-scope-b.out")" == "$(printf '%s\n' LOCKED 1 1)" ]] || exit 1
+run_sql <<'SQL'
+DO $verify$
+BEGIN
+ IF (SELECT count(*) FROM public.powerhub_sync_scope_state WHERE tenant_id=10 AND site_id=100 AND entity_type IN ('maintenance_work_order_parts:999999991','maintenance_work_order_parts:999999992') AND last_cursor=1 AND retained_from_cursor=0)<>2
+ OR (SELECT count(*) FROM public.powerhub_sync_changes WHERE tenant_id=10 AND site_id=100 AND entity_type IN ('maintenance_work_order_parts:999999991','maintenance_work_order_parts:999999992'))<>2
+ OR (SELECT count(*) FROM public.powerhub_sync_changes WHERE tenant_id=10 AND site_id=100 AND entity_type IN ('maintenance_work_order_parts:999999991','maintenance_work_order_parts:999999992') AND cursor=1 AND entity_id='pr359-new-scope-b' AND change_type='delete' AND row_data IS NULL)<>2
+ THEN RAISE EXCEPTION 'missing-scope rollback/commit effects mismatch'; END IF;
+END $verify$;
+DROP FUNCTION public.pr359_fixture_prelock_delta_keys(bigint,bigint,text[]);
+SQL
+echo PR359_REAL_MISSING_SCOPE_ADVISORY_PRELOCK_ROLLBACK_COMMIT_CANDIDATE_PASS
+echo PR359_REAL_MISSING_SCOPE_GLOBAL_LOCK_ORDER_APPROVED=FALSE

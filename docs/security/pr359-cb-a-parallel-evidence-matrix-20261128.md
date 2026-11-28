@@ -96,3 +96,7 @@ Disposable PostgreSQL candidate, not a migration: acquire actual `powerhub_sync_
 ### Existing-scope prelock committed counterpart
 
 Adds two committed transactions with opposite declaration and append order, exact per-scope cursor increments, four distinct synthetic tombstones, and persisted journal identity/cursor/payload checks. The existing rollback candidate remains intact. Disposable only; no new scope initialization, global lock order or hosted authorization. Pending CI.
+
+### Missing-scope candidate and session replacement regression
+
+A separate disposable candidate acquires deterministic transaction advisory keys (sorted actual bigint hash identities) before actual appenders create two previously absent maintenance-part scope states. No empty state or notification is intentionally emitted by prelock; prove no scope rows inside the prelocked transaction, A rollback, B commit in reverse order, exact cursor 1 per scope and two journal rows. Reject mismatched tenant/site. All writers would have to cooperate for this strategy; no integration into actual RPC/trigger paths, hosted Realtime, or global lock approval. Also add unit regression for superseded repair session during cache persistence before durable snapshot checkpoint. Pending CI.

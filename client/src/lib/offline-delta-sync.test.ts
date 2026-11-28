@@ -1105,3 +1105,21 @@ describe("Validated snapshot cache application boundary", () => {
     expect(applyCache).not.toHaveBeenCalled();
     expect(await storage.getCursor(scope)).toBe("3");
   });
+
+describe("Snapshot repair session replacement boundaries", () => {
+  const target: DeltaCursorScope = { ...scope, entityType: "maintenance_work_order_parts:42" };
+  const valid = { id: 5, tenantId: 1, siteId: 7, workOrderId: 42 };
+  it("does not checkpoint a snapshot after the authenticated session is superseded during cache persistence", async () => {
+    const storage = memoryStorage("10", [valid]);
+    let current = true;
+    const replace = vi.spyOn(storage, "replaceSnapshot");
+    const pull = vi.fn(async () => page({ entity_type: target.entityType, current_cursor: "12", through_cursor: "12", next_cursor: "12" }));
+    const rebuildSnapshot = vi.fn(async () => ({ cursor: "12", rows: [valid], applyCache: async () => { current = false; } }));
+    await expect(pullDeltaPages({ scope: target, storage, afterCursor: "10", repairSnapshot: true, repairVersion: 1,
+      isCurrent: () => current, pull, rebuildSnapshot })).rejects.toMatchObject({ name: "PowerHubDeltaSyncRunSupersededError" });
+    expect(replace).not.toHaveBeenCalled();
+    expect(pull).not.toHaveBeenCalled();
+    expect(await storage.getCursor(target)).toBe("10");
+    expect(await storage.getRepairVersion!(target)).toBeUndefined();
+  });
+});
