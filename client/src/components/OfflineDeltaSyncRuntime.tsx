@@ -12,6 +12,7 @@ import {
   assertDeltaRowWithinScope,
   compareDeltaCursors,
   isDeltaSyncRunCurrent,
+  createDeltaRunGate,
   applyDeltaChanges,
   compareMaintenanceWorkOrderNewestFirst,
   listDeltaEntities,
@@ -494,8 +495,6 @@ export function OfflineDeltaSyncRuntime() {
   const auth = useAuth();
   const queryClient = useQueryClient();
   const utils = trpc.useUtils();
-  const currentRun = useRef(false);
-  const rerunRequested = useRef(false);
   const lastOnlineUserId = useRef<number | null>(null);
   const activeUserId = Number(auth.user?.id);
   const activeUserIdRef = useRef<number | null>(Number.isSafeInteger(activeUserId) && activeUserId > 0 ? activeUserId : null);
@@ -503,10 +502,14 @@ export function OfflineDeltaSyncRuntime() {
   const isAuthorizedOnline = auth.isOnlineAuthenticated && !auth.isLoggingOut &&
     auth.powerHubReachable && onlineManager.isOnline() &&
     Number.isSafeInteger(activeUserId) && activeUserId > 0;
+  const authorizedOnlineRef = useRef(isAuthorizedOnline);
+  authorizedOnlineRef.current = isAuthorizedOnline;
 
   useEffect(() => {
     if (!isAuthorizedOnline || !Number.isSafeInteger(activeUserId) || activeUserId < 1) return;
     let disposed = false;
+    // Effect-local scheduling; per-user Delta locks still serialize storage work.
+    const runGate = createDeltaRunGate();
     let debounce: ReturnType<typeof setTimeout> | null = null;
     let interval: ReturnType<typeof setInterval> | null = null;
     const priorOnlineUserId = lastOnlineUserId.current;
@@ -515,7 +518,8 @@ export function OfflineDeltaSyncRuntime() {
     }
     lastOnlineUserId.current = activeUserId;
 
-    const isRunCurrent = () => isDeltaSyncRunCurrent(activeUserId, activeUserIdRef.current, disposed);
+    const isRunCurrent = () => authorizedOnlineRef.current && onlineManager.isOnline() &&
+      isDeltaSyncRunCurrent(activeUserId, activeUserIdRef.current, disposed);
 
     const syncOne = async (candidate: Candidate, cacheOwnerId: string) => {
       assertDeltaRuntimeCurrent(isRunCurrent);
@@ -784,13 +788,9 @@ export function OfflineDeltaSyncRuntime() {
 
     const run = async () => {
       if (disposed) return;
-      if (currentRun.current) {
-        rerunRequested.current = true;
-        return;
-      }
-      if (!onlineManager.isOnline() || !auth.powerHubReachable) return;
-      currentRun.current = true;
-      rerunRequested.current = false;
+      if (runGate.requestIfRunning()) return;
+      if (!isRunCurrent() || !auth.powerHubReachable) return;
+      if (!runGate.begin()) return;
       try {
         const session = await getSupabaseSession();
         if (!isRunCurrent() || !session?.user.id) return;
@@ -808,17 +808,13 @@ export function OfflineDeltaSyncRuntime() {
           }
         }
       } finally {
-        currentRun.current = false;
-        if (rerunRequested.current && !disposed) schedule();
+        if (runGate.finish() && !disposed) schedule();
       }
     };
 
     const schedule = () => {
       if (disposed) return;
-      if (currentRun.current) {
-        rerunRequested.current = true;
-        return;
-      }
+      if (runGate.requestIfRunning()) return;
       if (debounce) clearTimeout(debounce);
       debounce = setTimeout(() => { void run(); }, SYNC_DEBOUNCE_MS);
     };

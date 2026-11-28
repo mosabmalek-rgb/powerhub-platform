@@ -28,6 +28,19 @@ describe("snapshot query boundary", () => {
       expect(() => boundary.assertUnchanged()).toThrow();
     } finally { client.clear(); }
   });
+  it("rejects an invalidation between the snapshot write and its acknowledgement", () => {
+    const client = new QueryClient();
+    try {
+      client.setQueryData(["list"], ["old"]);
+      const boundary = captureSnapshotQueryBoundary(() => client.getQueryCache().findAll());
+      const query = client.getQueryCache().find({ queryKey: ["list"], exact: true })!;
+      client.setQueryData(["list"], ["snapshot"]);
+      query.invalidate();
+      expect(query.state.isInvalidated).toBe(true);
+      expect(() => boundary.acceptLocalWrite(query)).toThrow(/superseded/);
+      expect(boundary.isUnchanged()).toBe(false);
+    } finally { client.clear(); }
+  });
   it("rejects a newly added or recreated matching query", () => {
     const client = new QueryClient();
     try {

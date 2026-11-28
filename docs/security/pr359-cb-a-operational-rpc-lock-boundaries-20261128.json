@@ -1,0 +1,191 @@
+{
+  "format": "PR359_CB_A_OPERATIONAL_RPC_LOCK_BOUNDARIES_V1",
+  "project_ref": "iyuryuhaylhisjfcrwkz",
+  "read_only": true,
+  "review_parent": "1d096c1a6944fdb62d9b81f5f05a750d60acc3f9",
+  "query": "SELECT n.nspname||'.'||p.proname||'('||pg_get_function_identity_arguments(p.oid)||')' AS identity, pg_get_userbyid(p.proowner) AS owner, p.prosecdef AS security_definer,p.proconfig AS config,has_function_privilege('anon',p.oid,'EXECUTE') AS anon_execute,has_function_privilege('authenticated',p.oid,'EXECUTE') AS authenticated_execute,has_function_privilege('service_role',p.oid,'EXECUTE') AS service_execute,encode(sha256(convert_to(pg_get_functiondef(p.oid),'UTF8')),'hex') AS definition_sha256,ARRAY(SELECT trim(s.line) FROM regexp_split_to_table(p.prosrc,E'\\n') WITH ORDINALITY s(line,ord) WHERE s.line ~* 'advisory|for (no key )?update|for (key )?share|insert into|perform public\\.|from public\\.powerhub_' ORDER BY s.ord) AS lock_and_write_lines FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND p.prokind='f' AND p.proname IN ('powerhub_inventory_post_stocktake','powerhub_inventory_receive_purchase','powerhub_inventory_record_fuel_fill','powerhub_inventory_record_fuel_reading','powerhub_inventory_record_stock_movement','powerhub_inventory_return_to_supplier','powerhub_inventory_transfer_stock','powerhub_maintenance_add_part') ORDER BY identity",
+  "functions": [
+    {
+      "identity": "public.powerhub_inventory_post_stocktake(p_tenant_id bigint, p_site_id bigint, p_user_id bigint, p_stocktake_id bigint)",
+      "owner": "postgres",
+      "security_definer": false,
+      "config": [
+        "search_path=public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "definition_sha256": "d28af33875312d97199abd2cbe30e3c09aba6222f4aef4db1d13b47084fb9f58",
+      "lock_and_write_lines": [
+        "where st.tenant_id=p_tenant_id and st.site_id=p_site_id and st.id=p_stocktake_id for update;",
+        "where w.tenant_id=p_tenant_id and w.site_id=p_site_id and w.id=v_stocktake.warehouse_id for update;",
+        "perform pg_advisory_xact_lock(hashtextextended(",
+        "order by l.item_id for update",
+        "select movement_id into v_movement_id from public.powerhub_inventory_record_stock_movement(",
+        "select movement_id into v_movement_id from public.powerhub_inventory_record_stock_movement(",
+        "insert into public.audit_logs("
+      ]
+    },
+    {
+      "identity": "public.powerhub_inventory_receive_purchase(p_tenant_id bigint, p_site_id bigint, p_user_id bigint, p_purchase_id bigint, p_receipt_date date, p_operation_key text, p_notes text, p_lines jsonb)",
+      "owner": "postgres",
+      "security_definer": false,
+      "config": [
+        "search_path=public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "definition_sha256": "b6e29d458d800ad8720382897a37b553e501dcf6c93d1c226075453c23c13095",
+      "lock_and_write_lines": [
+        "perform pg_advisory_xact_lock(hashtextextended(p_tenant_id::text || ':receipt:' || btrim(p_operation_key), 0));",
+        "for update;",
+        "for update;",
+        "insert into public.supplier_purchase_receipts(",
+        "for update;",
+        "perform pg_advisory_xact_lock(hashtextextended(",
+        "insert into public.inventory_stock_movements(",
+        "insert into public.supplier_purchase_receipt_lines(",
+        "insert into public.audit_logs("
+      ]
+    },
+    {
+      "identity": "public.powerhub_inventory_record_fuel_fill(p_tenant_id bigint, p_site_id bigint, p_user_id bigint, p_generator_id bigint, p_fuel_item_id bigint, p_source_warehouse_id bigint, p_destination_warehouse_id bigint, p_litres numeric, p_occurred_at timestamp with time zone, p_level_before_liters numeric, p_level_after_liters numeric, p_operating_hours numeric, p_reference_no text, p_notes text, p_operation_key text)",
+      "owner": "postgres",
+      "security_definer": true,
+      "config": [
+        "search_path=public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "definition_sha256": "7c7a4e45ffe66ee720c7a69ef2c16cc86d18175738f6cd72083d4cb208cfb36f",
+      "lock_and_write_lines": [
+        "perform pg_advisory_xact_lock(hashtextextended(p_tenant_id::text||':fuel-fill:'||trim(p_operation_key),0));",
+        "where g.tenant_id=p_tenant_id and g.site_id=p_site_id and g.id=p_generator_id for update;",
+        "perform pg_advisory_xact_lock(hashtextextended(",
+        "insert into public.inventory_stock_movements(",
+        "insert into public.generator_fuel_events(",
+        "perform * from public.powerhub_inventory_record_fuel_reading(",
+        "perform * from public.powerhub_inventory_record_fuel_reading(",
+        "perform * from public.powerhub_inventory_record_fuel_reading(",
+        "insert into public.audit_logs(tenant_id,site_id,user_id,actor_platform_role,entity_type,entity_id,action,after_data,metadata)"
+      ]
+    },
+    {
+      "identity": "public.powerhub_inventory_record_fuel_reading(p_tenant_id bigint, p_site_id bigint, p_user_id bigint, p_generator_id bigint, p_reading_type text, p_tank_warehouse_id bigint, p_reading_value numeric, p_recorded_at timestamp with time zone, p_reference_no text, p_notes text, p_corrects_reading_id bigint, p_correction_reason text, p_operation_key text)",
+      "owner": "postgres",
+      "security_definer": true,
+      "config": [
+        "search_path=public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "definition_sha256": "3cf3f63c4a01040a1018c56743f41097886d625240a79b7a2e5774a7f1f267bf",
+      "lock_and_write_lines": [
+        "perform pg_advisory_xact_lock(hashtextextended(p_tenant_id::text||':fuel-reading:'||trim(p_operation_key),0));",
+        "where g.tenant_id=p_tenant_id and g.site_id=p_site_id and g.id=p_generator_id for update;",
+        "order by r.recorded_at desc,r.id desc limit 1 for update;",
+        "order by r.recorded_at desc,r.id desc limit 1 for update;",
+        "insert into public.generator_fuel_readings(",
+        "insert into public.audit_logs(tenant_id,site_id,user_id,actor_platform_role,entity_type,entity_id,action,after_data,metadata)"
+      ]
+    },
+    {
+      "identity": "public.powerhub_inventory_record_stock_movement(p_tenant_id bigint, p_site_id bigint, p_user_id bigint, p_warehouse_id bigint, p_item_id bigint, p_movement_type text, p_quantity numeric, p_unit_cost numeric, p_generator_id bigint, p_reference_no text, p_notes text, p_operation_key text)",
+      "owner": "postgres",
+      "security_definer": false,
+      "config": [
+        "search_path=public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "definition_sha256": "64b2ccc94784774750d24324cec537093c4a306b31667f1fdd4314c2c8e68c06",
+      "lock_and_write_lines": [
+        "perform pg_advisory_xact_lock(hashtextextended(",
+        "for update;",
+        "perform pg_advisory_xact_lock(hashtextextended(",
+        "insert into public.inventory_stock_movements(",
+        "insert into public.audit_logs("
+      ]
+    },
+    {
+      "identity": "public.powerhub_inventory_return_to_supplier(p_tenant_id bigint, p_site_id bigint, p_user_id bigint, p_purchase_id bigint, p_return_date date, p_operation_key text, p_reason text, p_notes text, p_lines jsonb, p_refund_amount numeric, p_refund_company_account_id bigint)",
+      "owner": "postgres",
+      "security_definer": false,
+      "config": [
+        "search_path=public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "definition_sha256": "17479ddd21725fdc60a0ef52c5167b4fc58f889e3fddd9f66c441aa4644db528",
+      "lock_and_write_lines": [
+        "perform pg_advisory_xact_lock(hashtextextended(",
+        "for update;",
+        "perform pg_advisory_xact_lock(p_refund_company_account_id);",
+        "for update;",
+        "for update;",
+        "for update;",
+        "perform pg_advisory_xact_lock(hashtextextended(",
+        "insert into public.supplier_purchase_returns(",
+        "insert into public.inventory_stock_movements(",
+        "insert into public.supplier_purchase_return_lines(",
+        "insert into public.audit_logs(",
+        "insert into public.supplier_ledger_entries(",
+        "insert into public.supplier_ledger_entries(",
+        "insert into public.account_transactions(",
+        "insert into public.audit_logs("
+      ]
+    },
+    {
+      "identity": "public.powerhub_inventory_transfer_stock(p_tenant_id bigint, p_site_id bigint, p_user_id bigint, p_item_id bigint, p_source_warehouse_id bigint, p_destination_warehouse_id bigint, p_quantity numeric, p_operation_key text, p_reference_no text, p_notes text)",
+      "owner": "postgres",
+      "security_definer": true,
+      "config": [
+        "search_path=public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "definition_sha256": "7d7d4f5d18dec55e049575494df8fdb746a5044147b706b9dd841bf9462e2f7e",
+      "lock_and_write_lines": [
+        "perform pg_advisory_xact_lock(hashtextextended(",
+        "perform pg_advisory_xact_lock(hashtextextended(",
+        "perform pg_advisory_xact_lock(hashtextextended(",
+        "insert into public.inventory_stock_transfers(",
+        "insert into public.inventory_stock_movements(",
+        "insert into public.inventory_stock_movements(",
+        "insert into public.audit_logs("
+      ]
+    },
+    {
+      "identity": "public.powerhub_maintenance_add_part(p_tenant_id bigint, p_site_id bigint, p_user_id bigint, p_work_order_id bigint, p_item_id bigint, p_warehouse_id bigint, p_quantity numeric, p_notes text, p_operation_key text)",
+      "owner": "postgres",
+      "security_definer": false,
+      "config": [
+        "search_path=public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "definition_sha256": "6cca2248e141361ad066000ceef8756d4dfd8f745cfb41401baf44b846ec1cbb",
+      "lock_and_write_lines": [
+        "perform pg_advisory_xact_lock(hashtextextended(p_tenant_id::text||':maintenance-part:'||btrim(p_operation_key),0));",
+        "where tenant_id=p_tenant_id and operation_key=btrim(p_operation_key) for update;",
+        "where tenant_id=p_tenant_id and site_id=p_site_id and id=p_work_order_id for update;",
+        "where i.tenant_id=p_tenant_id and i.id=p_item_id and i.is_active=true for share;",
+        "select * into v_move from public.powerhub_inventory_record_stock_movement(",
+        "insert into public.generator_maintenance_work_order_parts(",
+        "insert into public.generator_maintenance_audit_events(tenant_id,site_id,actor_user_id,entity_type,entity_id,action,after_data,operation_key)"
+      ]
+    }
+  ],
+  "scope": "Catalog definition SHA-256 and selected lexical lock/write lines, effective EXECUTE for eight RPCs. Not full DDL, runtime lock graph, ownership or hosted approval.",
+  "full_caller_closure_approved": false,
+  "global_lock_order_approved": false,
+  "ownership_approved": false,
+  "destructive_allowlist": []
+}

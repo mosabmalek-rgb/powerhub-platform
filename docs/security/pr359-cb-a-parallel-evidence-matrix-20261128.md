@@ -104,3 +104,9 @@ A separate disposable candidate acquires deterministic transaction advisory keys
 ### Actual fuel RPC cooperative prelock candidate
 
 Two independent transactions declare both fuel scopes, then call actual measured fill and standalone reading RPCs in opposite business order. Verify lock wait, commits, stock/cost, readings, audit, actual Delta projections and exact replay with stable scope/journal fingerprint. Explicit fixture-only transaction prelude; other writers and financial/FK lock families remain outside proof. Distinct rollback/commit markers. Pending CI.
+
+### Batched runtime fencing and operational RPC boundaries
+- Effect-local scheduling: a disposed run must not consume a new effect's rerun; existing per-user locks serialize storage work. Check current authorization/online status before continuing old work. Unit tests cover gate coalescing and independent effect generations; not full hosted acceptance.
+- Reject query invalidation between snapshot cache write and acknowledgement, with regression. No repairVersion activation.
+- Read-only Staging capture of eight RPC definition SHA-256 fingerprints, selected lexical lock/write lines, owner, security mode and effective EXECUTE. Evidence checks are not full-definition integrity, fresh drift verification, ownership signatures or global lock approval. Stock, generator, purchase, account, financial triggers and noncooperating producers remain open.
+- No hosted DDL, no migrations. Pending CI.

@@ -21,7 +21,7 @@ export function captureSnapshotQueryBoundary(getQueries: () => Query[]) {
     acceptLocalWrite(query: Query) {
       const previous = states.get(query);
       if (!previous || query.state.dataUpdateCount !== previous.dataUpdateCount + 1 ||
-          query.state.fetchStatus !== "idle" || query.state.status !== "success") {
+          query.state.fetchStatus !== "idle" || query.state.status !== "success" || query.state.isInvalidated) {
         throw new Error("Delta snapshot query write was superseded.");
       }
       states.set(query, query.state);

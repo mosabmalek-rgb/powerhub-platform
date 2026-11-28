@@ -327,6 +327,32 @@ export async function withDeltaSyncLock<T>(
   }
 }
 
+/** Effect-local scheduling state. A disposed effect cannot consume a new effect's wake-up. */
+export function createDeltaRunGate() {
+  let running = false;
+  let rerun = false;
+  const requestIfRunning = () => {
+    if (!running) return false;
+    rerun = true;
+    return true;
+  };
+  return {
+    requestIfRunning,
+    begin() {
+      if (requestIfRunning()) return false;
+      running = true;
+      rerun = false;
+      return true;
+    },
+    finish() {
+      running = false;
+      const requested = rerun;
+      rerun = false;
+      return requested;
+    },
+  };
+}
+
 /** A run may mutate the live QueryCache only while its authenticated owner is still active. */
 export function isDeltaSyncRunCurrent(
   runUserId: number,

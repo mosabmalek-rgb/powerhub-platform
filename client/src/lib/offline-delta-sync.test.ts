@@ -9,6 +9,7 @@ import {
   limitDeltaEntityRows,
   isBoundedDeltaEntityType,
   isDeltaSyncRunCurrent,
+  createDeltaRunGate,
   pullDeltaPages,
   withDeltaSyncLock,
   type DeltaPage,
@@ -1121,5 +1122,29 @@ describe("Snapshot repair session replacement boundaries", () => {
     expect(pull).not.toHaveBeenCalled();
     expect(await storage.getCursor(target)).toBe("10");
     expect(await storage.getRepairVersion!(target)).toBeUndefined();
+  });
+});
+
+describe("Effect-local Delta scheduling", () => {
+  it("coalesces repeated requests into a single rerun", () => {
+    const gate = createDeltaRunGate();
+    expect(gate.requestIfRunning()).toBe(false);
+    expect(gate.begin()).toBe(true);
+    expect(gate.begin()).toBe(false);
+    expect(gate.requestIfRunning()).toBe(true);
+    expect(gate.finish()).toBe(true);
+    expect(gate.begin()).toBe(true);
+    expect(gate.finish()).toBe(false);
+  });
+  it("does not let an obsolete effect consume the new effect's wake-up", () => {
+    const old = createDeltaRunGate();
+    const next = createDeltaRunGate();
+    expect(old.begin()).toBe(true);
+    expect(next.begin()).toBe(true);
+    expect(next.requestIfRunning()).toBe(true);
+    expect(old.finish()).toBe(false);
+    expect(next.finish()).toBe(true);
+    expect(next.begin()).toBe(true);
+    expect(next.finish()).toBe(false);
   });
 });
