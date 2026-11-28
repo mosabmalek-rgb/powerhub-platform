@@ -93,6 +93,7 @@ jobs:
 
       - name: CB-A writer inventory (source candidates only)
         run: |
+          node --test scripts/pr359-canonical/cb-a-writer-trigger-function-review.test.mjs
           node --check scripts/pr359-canonical/cb-a-writer-inventory.mjs
           node scripts/pr359-canonical/cb-a-writer-inventory.mjs --out pr359-cb-a-writer-inventory.json
 
