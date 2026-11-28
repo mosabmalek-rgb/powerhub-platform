@@ -122,3 +122,18 @@ test('pins the 48 detailed managed reverse edges without approving dependency cl
  assert.throws(()=>parsePinned(Buffer.concat([raw,Buffer.from(' ')]),managedEdgeDetailSource[1]));
  for(const change of [x=>{x.edges.pop()},x=>{x.edges[0].source_schema='public'},x=>{x.ownership_approved=true},x=>{x.identity_sha256='f'.repeat(64)}]){const altered=structuredClone(e);change(altered);assert.throws(()=>assessManagedEdgeDetail(altered));}
 });
+
+test('rejects managed target schema lookalikes and non-dot separators',()=>{
+ const capture=parsePinned(readFileSync('docs/security/'+managedEdgeDetailSource[0]),managedEdgeDetailSource[1]);
+ const validSchemas=new Set(capture.edges.map(e=>e.target_object.split('.')[0]));
+ assert.deepEqual([...validSchemas].sort(),['powerhub_private','private','public']);
+ assert.equal(assessManagedEdgeDetail(capture).target_count,9);
+ for(const invalid of ['publicX.object','private_extra.object','powerhub_privateX.object','public/object','private:object','powerhub_private/object','public\\Xobject','private\\Xobject','powerhub_private\\Xobject','realtime.object','storage.object','PUBLIC.object']){
+  const altered=structuredClone(capture);
+  // Replace all instances of one target so the number of distinct targets
+  // remains unchanged; rejection must come from the schema boundary.
+  const original=altered.edges[0].target_object;
+  for(const edge of altered.edges)if(edge.target_object===original)edge.target_object=invalid;
+  assert.throws(()=>assessManagedEdgeDetail(altered),{code:'ERR_ASSERTION'},invalid);
+ }
+});

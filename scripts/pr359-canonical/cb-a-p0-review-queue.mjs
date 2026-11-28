@@ -262,7 +262,7 @@ export function assessManagedEdgeDetail(capture){
   assert.ok(['realtime','storage'].includes(e.source_schema));
   assert.ok(e.source_object.startsWith(e.source_schema+'.'));
   assert.ok(['pg_class','pg_proc'].includes(e.target_catalog));
-  assert.ok(/^(public|private|powerhub_private)\\./.test(e.target_object));
+  assert.ok(/^(public|private|powerhub_private)\./.test(e.target_object));
   assert.equal(e.deptype,'n');
   assert.ok(Number.isSafeInteger(e.refobjsubid)&&e.refobjsubid>=0);
   const group=e.source_schema+':'+e.target_catalog;
