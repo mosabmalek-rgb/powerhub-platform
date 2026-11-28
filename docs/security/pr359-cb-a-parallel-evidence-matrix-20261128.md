@@ -40,3 +40,11 @@ All six workflows passed: CI 46169728829, PostgreSQL 46169728873, Admin Guard 46
 ## Trigger function first-hop review
 
 New read-only Staging evidence: `docs/security/pr359-cb-a-writer-trigger-function-review-20261128.json`. All 34 previously recorded bindings reconcile to 28 unique function identities and exact SHA-256 definitions. Effective anon/authenticated EXECUTE absent for all 28; service-role and security-definer metadata captured. First-hop lexical candidates include 20 distinct function identities and 20 relations. This does not resolve overloads, unqualified calls, dynamic SQL, comments, FK internal triggers, external runtime callers or transitive lock order. The new CI test binds the original trigger capture Git blob, validates hashes and candidate boundaries, and rejects malformed/unauthorized evidence. **Pending CI on the new head.** No hosted changes or approval.
+
+## Verified checkpoint: 7e920ce0ffffdc1689e576cae7191e0fc4ed0a13
+
+All six workflows passed: CI 46170572779, PostgreSQL 46170572882, Admin Guard 46170572758, Security 46170572734, B5 46170572851, Docker Shadow 46170572818. [CI job 141057832454](https://github.com/mosabmalek-rgb/powerhub-platform/actions/runs/46170572779/job/141057832454) confirmed 34 bindings / 28 definitions and tampering rejection tests.
+
+## First-hop definition and cursor-lock review
+
+Read-only Staging capture: `docs/security/pr359-cb-a-writer-first-hop-review-20261128.json`, exactly 20 prior lexical candidate identities, 18 SECURITY DEFINER; all 20 effective anon/authenticated EXECUTE denied, service_role allowed. 27 distinct qualified relation candidates; 14 additional function identities not yet reviewed. The lexical lock evidence identifies four delta appenders (core, inventory, operational, fuel/maintenance) writing scope state before journal insertion and retention, and supplier ledger revision incrementing a separate scope without journal insertion. Fuel-alert evaluator contains SKIP LOCKED and alert-state row lock. CI tests validate identity coverage, definition digests, lexical candidate/lock evidence, cursor sequence and rejection of false approval. Pending new-head CI; neither lexical lock order nor absence of direct EXECUTE certifies all callers, cross-transaction lock ordering, hosted tenant isolation, alert processing completeness, or ownership.
