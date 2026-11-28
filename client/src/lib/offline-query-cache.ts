@@ -871,7 +871,11 @@ async function persistOfflineQueryWithPolicy(
   requiredForDeltaSync: boolean,
   isStillCurrent?: () => boolean,
 ): Promise<void> {
+  const capturedState = query.state;
   const assertCurrentRun = () => {
+    if (requiredForDeltaSync && (query.state !== capturedState || query.state.isInvalidated || query.state.fetchStatus === "fetching" || query.state.fetchStatus === "paused")) {
+      throw new Error("تغيّر استعلام Delta قبل اكتمال الحفظ؛ لم يُثبّت المؤشر.");
+    }
     if (requiredForDeltaSync && isStillCurrent && !isStillCurrent()) {
       throw Object.assign(new Error("توقف حفظ كاش Delta لأن هوية الجلسة أو نطاق التشغيل تغيّر."), {
         name: "PowerHubDeltaSyncRunSupersededError",
@@ -895,6 +899,7 @@ async function persistOfflineQueryWithPolicy(
       ? (safeData as Record<string, unknown>).rows : null;
     if (!Array.isArray(rows) || rows.length > 500 ||
         (safeData as Record<string, unknown>).complete !== true) {
+      if (requiredForDeltaSync) throw new Error("لقطة ذمم الموردين غير مكتملة؛ لم يُثبّت مؤشر Delta.");
       await deleteQueryCacheKeys([userId + ":" + offlineQueryCacheKey(query.queryKey)]).catch(() => undefined);
       return;
     }

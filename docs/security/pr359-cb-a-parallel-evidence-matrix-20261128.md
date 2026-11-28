@@ -110,3 +110,10 @@ Two independent transactions declare both fuel scopes, then call actual measured
 - Reject query invalidation between snapshot cache write and acknowledgement, with regression. No repairVersion activation.
 - Read-only Staging capture of eight RPC definition SHA-256 fingerprints, selected lexical lock/write lines, owner, security mode and effective EXECUTE. Evidence checks are not full-definition integrity, fresh drift verification, ownership signatures or global lock approval. Stock, generator, purchase, account, financial triggers and noncooperating producers remain open.
 - No hosted DDL, no migrations. Pending CI.
+
+### Batched local durable fencing and evidence pinning
+
+- Fence syncState writes before open, at queued IndexedDB transaction activation and after put success; pass the active-run guard from both success and failure paths. A native browser regression injects session replacement at request success and verifies rollback and reload, isolated from Outbox.
+- Required Delta cache persistence rejects invalidated, fetching, paused or changed query state across async storage boundaries, and incomplete supplier aging snapshots fail closed rather than silently deleting and allowing a checkpoint. Native regression verifies invalidated query cannot overwrite the previously durable record.
+- Pin all eight captured RPC identity/fingerprint pairs in independent assertions; reject a syntactically valid but changed digest. Still only archived catalog hashes, not full DDL proof or ownership approval.
+- Pending CI; no hosted change, no activation of repairVersion or global lock authorization.

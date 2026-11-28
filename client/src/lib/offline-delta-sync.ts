@@ -585,15 +585,35 @@ export async function getDeltaSyncStatus(scope: DeltaCursorScope): Promise<Delta
   });
 }
 
-export async function saveDeltaSyncStatus(record: DeltaSyncStatusRecord): Promise<void> {
+export async function saveDeltaSyncStatus(record: DeltaSyncStatusRecord, isCurrent?: () => boolean): Promise<void> {
   assertCursor(record.cursor);
+  scopeKey(record);
+  assertDeltaSyncRunActive(isCurrent);
   const db = await openDatabase();
+  try { assertDeltaSyncRunActive(isCurrent); } catch (error) { db.close(); throw error; }
   return new Promise((resolve, reject) => {
     const tx = db.transaction("syncState", "readwrite");
-    tx.objectStore("syncState").put(record);
-    tx.oncomplete = () => { db.close(); resolve(); };
-    tx.onerror = () => { db.close(); reject(tx.error ?? new Error("تعذر حفظ حالة المزامنة.")); };
-    tx.onabort = () => { db.close(); reject(tx.error ?? new Error("أُلغي حفظ حالة المزامنة.")); };
+    const store = tx.objectStore("syncState");
+    let guardError: unknown;
+    const checkRun = () => {
+      try { assertDeltaSyncRunActive(isCurrent); return true; }
+      catch (error) {
+        guardError = error;
+        try { tx.abort(); } catch {}
+        return false;
+      }
+    };
+    // Read in the same transaction: a queued transaction may become active only
+    // after logout or another effect replaces this run.
+    const read = store.get(cursorKey(record));
+    read.onsuccess = () => {
+      if (!checkRun()) return;
+      const write = store.put(record);
+      write.onsuccess = () => { checkRun(); };
+    };
+    tx.oncomplete = () => { db.close(); if (guardError) reject(guardError); else resolve(); };
+    tx.onerror = () => { db.close(); reject(guardError ?? tx.error ?? new Error("تعذر حفظ حالة المزامنة.")); };
+    tx.onabort = () => { db.close(); reject(guardError ?? tx.error ?? new Error("أُلغي حفظ حالة المزامنة.")); };
   });
 }
 

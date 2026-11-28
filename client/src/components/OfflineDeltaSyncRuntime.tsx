@@ -754,7 +754,7 @@ export function OfflineDeltaSyncRuntime() {
           lastSyncedAt: now,
           lastAttemptAt: now,
           outcome: "success",
-        });
+        }, isRunCurrent);
       } catch (error) {
         if (!isRunCurrent()) throw error;
         const now = Date.now();
@@ -769,7 +769,7 @@ export function OfflineDeltaSyncRuntime() {
           lastAttemptAt: now,
           outcome: "failed",
           lastError: error instanceof Error ? error.message : "تعذر تنفيذ المزامنة التفاضلية.",
-        }).catch((statusError) => console.warn("[PowerHub] Could not persist Delta sync status", statusError));
+        }, isRunCurrent).catch((statusError) => console.warn("[PowerHub] Could not persist Delta sync status", statusError));
         if (isRunCurrent() && typeof window !== "undefined") {
           window.dispatchEvent(new CustomEvent("powerhub:delta-sync-status-changed", {
             detail: { userId: activeUserId, siteId: candidate.siteId },

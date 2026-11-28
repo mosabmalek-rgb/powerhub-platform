@@ -4,7 +4,7 @@ import { captureSnapshotQueryBoundary } from "../../client/src/lib/offline-snaps
 import superjson from "superjson";
 import { hydrateOfflineQueryCache, offlineQueryCacheKey, persistOfflineQueryForDeltaSync, pruneOfflineQueryCache } from "../../client/src/lib/offline-query-cache";
 import { openOfflineWorkspaceDatabase } from "../../client/src/lib/offline-workspace-db";
-import { replaceDeltaSnapshot, getDeltaRepairCheckpoint, listDeltaEntities, pullDeltaPages, withDeltaSyncLock, type DeltaCursorScope, type DeltaPage } from "../../client/src/lib/offline-delta-sync";
+import { replaceDeltaSnapshot, getDeltaRepairCheckpoint, listDeltaEntities, pullDeltaPages, withDeltaSyncLock, saveDeltaSyncStatus, getDeltaSyncStatus, type DeltaCursorScope, type DeltaPage } from "../../client/src/lib/offline-delta-sync";
 
 const scope: DeltaCursorScope = { userId: 1, tenantId: 2, siteId: 3, entityType: "maintenance_work_order_parts:42" };
 const other = { ...scope, userId: 9 };
@@ -361,6 +361,42 @@ async function actualCacheRepair() {
   } finally { client.clear(); }
 }
 
+async function nativeStatusAndCacheFence() {
+  const before = await readProtected();
+  const statusScope: DeltaCursorScope = { ...scope, entityType: "maintenance_work_order_parts:45" };
+  const first = { ...statusScope, cursor: "3", lastAttemptAt: 1, lastSyncedAt: 1, outcome: "success" as const };
+  await saveDeltaSyncStatus(first);
+  let current = true;
+  let injected = false;
+  const original = IDBObjectStore.prototype.put;
+  IDBObjectStore.prototype.put = function(value: any, key?: IDBValidKey) {
+    const request = key === undefined ? original.call(this, value) : original.call(this, value, key);
+    if (this.name === "syncState" && value?.entityType === statusScope.entityType) {
+      request.addEventListener("success", () => { injected = true; current = false; }, { once: true });
+    }
+    return request;
+  };
+  try {
+    await rejectAction(saveDeltaSyncStatus({ ...first, cursor: "4", lastAttemptAt: 2 }, () => current),
+      "obsolete status write unexpectedly committed");
+  } finally { IDBObjectStore.prototype.put = original; }
+  check(injected, "status write identity race not injected");
+  equal(await getDeltaSyncStatus(statusScope), first, "obsolete status overwrote prior status");
+  const client = new QueryClient();
+  try {
+    client.setQueryData(cacheKey, cacheData("status-fence-before"));
+    const query = client.getQueryCache().find({ queryKey: cacheKey, exact: true });
+    check(query, "missing query");
+    await persistOfflineQueryForDeltaSync(query, "105");
+    client.setQueryData(cacheKey, cacheData("status-fence-stale"));
+    query.invalidate();
+    await rejectAction(persistOfflineQueryForDeltaSync(query, "105"), "invalidated query unexpectedly persisted");
+    await assertHydratedCache("105", "status-fence-before");
+  } finally { client.clear(); }
+  equal(await readProtected(), before, "status or cache fence changed protected stores");
+  sessionStorage.setItem("status-cache-fence-verified", "yes");
+}
+
 async function run() {
   check(location.hostname === "127.0.0.1", "local fixture only");
   if (sessionStorage.getItem("repair-phase") === "reload") {
@@ -411,6 +447,10 @@ async function run() {
     await assertScope("7", 2, "retention");
     equal(await readProtected(), JSON.parse(baseline), "retention reset modified protected stores");
     check(sessionStorage.getItem("obsolete-run-verified") === "yes", "missing obsolete-run proof");
+    check(sessionStorage.getItem("status-cache-fence-verified") === "yes", "missing status/cache fence proof");
+    await assertHydratedCache("105", "status-fence-before");
+    const storedStatus = await getDeltaSyncStatus({ ...scope, entityType: "maintenance_work_order_parts:45" });
+    equal(storedStatus?.cursor, "3", "obsolete status survived reload");
     check(sessionStorage.getItem("cache-retry-verified") === "yes", "missing cache retry proof");
     check(sessionStorage.getItem("cache-ahead-checkpoint-replay-verified") === "yes", "missing cache-ahead checkpoint replay proof");
     check(sessionStorage.getItem("snapshot-query-boundary-verified") === "yes", "missing snapshot query boundary proof");
@@ -422,7 +462,7 @@ async function run() {
     check(sessionStorage.getItem("prune-race-verified") === "yes", "missing prune race proof");
     await assertHydratedCache("103", "fresh");
     check(sessionStorage.getItem("hydration-races-verified") === "yes", "missing hydration race proof");
-    await report({ ok: true, markers: ["PR359_NATIVE_IDB_ATOMIC_ABORT_PASS", "PR359_NATIVE_IDB_RELOAD_REPAIR_PASS", "PR359_NATIVE_IDB_OUTBOX_ISOLATION_PASS", "PR359_NATIVE_WEB_LOCK_CROSS_CONTEXT_PASS", "PR359_NATIVE_OBSOLETE_RUN_REJECTED_PASS", "PR359_NATIVE_CACHE_FAILURE_RETRY_PASS", "PR359_NATIVE_REAL_QUERY_CACHE_ABORT_RETRY_RELOAD_PASS", "PR359_NATIVE_HYDRATION_LIVE_AND_IDENTITY_RACE_PASS", "PR359_NATIVE_TOP_LEVEL_WINDOW_LOCK_PASS", "PR359_NATIVE_PRUNE_REFRESH_RACE_PASS", "PR359_NATIVE_CACHE_AHEAD_CHECKPOINT_ABORT_REPLAY_PASS", "PR359_NATIVE_RETENTION_REPAIR_VERSION_PASS", "PR359_NATIVE_SNAPSHOT_LIVE_QUERY_BOUNDARY_PASS"] });
+    await report({ ok: true, markers: ["PR359_NATIVE_IDB_ATOMIC_ABORT_PASS", "PR359_NATIVE_IDB_RELOAD_REPAIR_PASS", "PR359_NATIVE_IDB_OUTBOX_ISOLATION_PASS", "PR359_NATIVE_WEB_LOCK_CROSS_CONTEXT_PASS", "PR359_NATIVE_OBSOLETE_RUN_REJECTED_PASS", "PR359_NATIVE_CACHE_FAILURE_RETRY_PASS", "PR359_NATIVE_REAL_QUERY_CACHE_ABORT_RETRY_RELOAD_PASS", "PR359_NATIVE_HYDRATION_LIVE_AND_IDENTITY_RACE_PASS", "PR359_NATIVE_TOP_LEVEL_WINDOW_LOCK_PASS", "PR359_NATIVE_PRUNE_REFRESH_RACE_PASS", "PR359_NATIVE_CACHE_AHEAD_CHECKPOINT_ABORT_REPLAY_PASS", "PR359_NATIVE_RETENTION_REPAIR_VERSION_PASS", "PR359_NATIVE_SNAPSHOT_LIVE_QUERY_BOUNDARY_PASS", "PR359_NATIVE_STATUS_CACHE_FENCE_PASS"] });
     return;
   }
   await seedProtected();
@@ -484,6 +524,7 @@ async function run() {
   equal(await readProtected(), before, "outbox changed during cache failure");
   sessionStorage.setItem("cache-retry-verified", "yes");
   await actualCacheRepair();
+  await nativeStatusAndCacheFence();
   await hydrationRaceAcceptance();
   sessionStorage.setItem("hydration-races-verified", "yes");
   await pruneRaceAcceptance();
