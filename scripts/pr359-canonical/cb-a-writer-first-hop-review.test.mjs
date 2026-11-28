@@ -25,7 +25,11 @@ function validate(e){
  const known=new Set([...expected,...parent.functions.map(f=>f.identity)]);
  for(const f of e.functions){
   assert.match(f.identity,/^public\.[a-z0-9_]+\(/);
-  assert.ok(f.definition.startsWith('CREATE OR REPLACE FUNCTION '+f.identity));
+  // Identity arguments omit default expressions; pin the one observed default-bearing header exactly.
+  const header=f.identity==="public.powerhub_inventory_evaluate_fuel_alerts(p_tenant_id bigint, p_site_id bigint)"
+    ? "CREATE OR REPLACE FUNCTION public.powerhub_inventory_evaluate_fuel_alerts(p_tenant_id bigint DEFAULT NULL::bigint, p_site_id bigint DEFAULT NULL::bigint)"
+    : 'CREATE OR REPLACE FUNCTION '+f.identity;
+  assert.equal(f.definition.split('\n')[0],header);
   assert.equal(createHash('sha256').update(f.definition,'utf8').digest('hex'),f.sha256);
   assert.equal(f.anon_execute,false);
   assert.equal(f.authenticated_execute,false);
@@ -93,4 +97,12 @@ test('rejects missing definitions, forged lock lines, missing frontier, ACL drif
  const f=copy.functions.find(f=>f.identity.startsWith('public.powerhub_append_sync_change('));
  f.definition=f.definition.replace('returning last_cursor into v_cursor','returning last_cursor into v_cutoff');
  assert.throws(()=>checkCursorShape(copy));
+});
+
+test('rejects altered fuel-alert argument defaults even with a recomputed digest',()=>{
+ const copy=structuredClone(evidence);
+ const f=copy.functions.find(f=>f.identity==="public.powerhub_inventory_evaluate_fuel_alerts(p_tenant_id bigint, p_site_id bigint)");
+ f.definition=f.definition.replace('DEFAULT NULL::bigint','DEFAULT 1::bigint');
+ f.sha256=createHash('sha256').update(f.definition,'utf8').digest('hex');
+ assert.throws(()=>validate(copy));
 });
