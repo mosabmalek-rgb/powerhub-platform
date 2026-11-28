@@ -40,3 +40,35 @@ test('rejects malformed fingerprints, public execute and false approval',()=>{
   const copy=structuredClone(report);mutate(copy);assert.throws(()=>validate(copy));
  }
 });
+
+import {createHash} from 'node:crypto';
+const fullDefinitions=JSON.parse(readFileSync('docs/security/pr359-cb-a-operational-rpc-full-definitions-20261128.json','utf8'));
+function validateFullDefinitions(r){
+ assert.equal(r.format,'PR359_CB_A_OPERATIONAL_RPC_FULL_DEFINITIONS_V1');
+ assert.equal(r.project_ref,report.project_ref);
+ assert.equal(r.read_only,true);
+ assert.equal(r.source_review_blob,'2111cd55923db215023a03b9b00a2f75dc6f0ec7');
+ for(const key of ['full_caller_closure_approved','global_lock_order_approved','ownership_approved'])assert.equal(r[key],false);
+ assert.deepEqual(r.destructive_allowlist,[]);
+ assert.deepEqual(r.functions.map(f=>f.identity).sort(),Object.keys(pinnedFingerprints).sort());
+ for(const f of r.functions){
+  const original=report.functions.find(x=>x.identity===f.identity);
+  assert.equal(f.name,f.identity.split('(')[0].split('.')[1]);
+  assert.ok(f.definition.startsWith('CREATE OR REPLACE FUNCTION public.'+f.name+'('));
+  assert.equal(createHash('sha256').update(f.definition,'utf8').digest('hex'),pinnedFingerprints[f.identity]);
+  for(const key of ['owner','security_definer','config','anon_execute','authenticated_execute','service_execute','definition_sha256'])assert.deepEqual(f[key],original[key]);
+ }
+}
+test('complete operational RPC definitions match independent pinned digests and original catalog metadata',()=>validateFullDefinitions(fullDefinitions));
+test('rejects changed SQL even with recomputed digest, changed ACL, missing identity or false approval',()=>{
+ for(const mutate of [r=>{const f=r.functions[0];f.definition+='-- altered\\n';f.definition_sha256=createHash('sha256').update(f.definition).digest('hex');},r=>{r.functions[0].service_execute=false;},r=>{r.functions.pop();},r=>{r.ownership_approved=true;}]){
+  const copy=structuredClone(fullDefinitions);mutate(copy);assert.throws(()=>validateFullDefinitions(copy));
+ }
+});
+test('SQL key contracts for retry-enabled operations remain at 150 while other writers retain their distinct limits',()=>{
+ const get=name=>fullDefinitions.functions.find(f=>f.name===name).definition;
+ for(const name of ['powerhub_inventory_record_fuel_fill','powerhub_maintenance_add_part'])assert.match(get(name),/length\((?:btrim|trim)\(p_operation_key\)\) not between 1 and 150/i);
+ for(const name of ['powerhub_inventory_receive_purchase','powerhub_inventory_record_stock_movement','powerhub_inventory_record_fuel_reading'])assert.match(get(name),/length\((?:btrim|trim)\(p_operation_key\)\) not between 1 and 180/i);
+ assert.match(get('powerhub_inventory_transfer_stock'),/length\(trim\(p_operation_key\)\) not between 1 and 170/i);
+ assert.match(get('powerhub_inventory_return_to_supplier'),/length\(v_operation_key\)>120/i);
+});
