@@ -20,3 +20,15 @@ At the pinned runtime source, syncOne obtains a scope Web Lock and guards the cu
 ## Negative gates
 
 FULL_CALLER_CLOSURE_APPROVED=FALSE; GLOBAL_LOCK_ORDER_APPROVED=FALSE; SERVER_REPAIR_VERSION_ACTIVATED=FALSE; FULL_RUNTIME_BROWSER_ACCEPTANCE=FALSE; APP_OWNED_APPROVED=FALSE; SIGNED_OWNERSHIP_APPROVALS=0; CB_A_FINAL_APPROVED=FALSE; CB_B_CANONICAL_SQL_APPROVED=FALSE; MIGRATION_EPOCH_V2_APPROVED=FALSE; STAGING_INPLACE_GO=FALSE; PRODUCTION_INPLACE_GO=FALSE; PR359_MERGE_GO=FALSE.
+
+## Verified checkpoints (2026-11-28; historical, exact heads)
+
+- `02e7a518075ef0efdbed7a017a84ec5f66ea8225`: six green workflows, managed-edge schema boundary fixed; 14 real producer acceptance markers, 13 native Chromium markers, 48 managed reverse edges validated.
+- `69658aa0c34f0349fb09bc18a639af90fb42f0a9`: six green workflows. [PostgreSQL job 141049241041](https://github.com/mosabmalek-rgb/powerhub-platform/actions/runs/46167836735/job/141049241041) emitted three historical assignment/transition characterization and six candidate acceptance markers. Conversation-first locking and same-active-assignee no-op are candidate only; synthetic identity, capability, SLA and notification helpers do not establish real JWT, RLS, live broadcast, dynamic eligibility or global lock order.
+- `9df873af0e9dbfdbd7e7fb679d42071c486ac85b`: six green workflows (CI 46168619216, PostgreSQL 46168619205, Admin Guard 46168619202, Security 46168619161, B5 46168619187, Docker Shadow 46168619191). [PostgreSQL job 141051712587](https://github.com/mosabmalek-rgb/powerhub-platform/actions/runs/46168619205/job/141051712587) emitted three new real fuel/stock mixed markers (17 producer markers total). Shared advisory lock contention, rollback, overspend rejection and replay effects verified in disposable fixture, not full global lock order or hosted acceptance.
+
+## Writer-root catalog capture and mixed maintenance/stock candidate
+
+Read-only Staging capture: `docs/security/pr359-cb-a-writer-trigger-fk-capture-20261128.json`. Nine public relations, 34 enabled non-internal trigger bindings (exact function identity and definition SHA-256), 72 distinct FK constraints touching the roots (24 referencing relations, 14 referenced relations); all validated and non-deferrable. Delete actions: 43 RESTRICT, 14 SET NULL, 7 NO ACTION, 8 CASCADE; update actions all NO ACTION. Separate SELECTs, not an atomic snapshot. These are direct catalog edges, not transitive caller closure, and do not authorize cascades or destructive actions. Includes financial guard, inventory delta, operational delta, purchase/stocktake refresh and supplier-ledger trigger families. Review actual definitions, dynamic SQL, runtime call sites, internal FK enforcement and indirect trigger chains before accepting ownership/lock order.
+
+New mixed maintenance/stock fixture in `supabase/tests/pr359_real_part_rpc_deadlock.sh` tests real add-part vs direct inventory adjustment with lock wait verified using pg_blocking_pids, rollback, moving-average costs, work-order totals, audit and delta, repeat replay and committed overspend rejection. **Pending CI on the new head.** All negative gates remain unchanged.
