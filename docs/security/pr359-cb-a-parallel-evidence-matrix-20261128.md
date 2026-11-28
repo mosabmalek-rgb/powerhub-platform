@@ -64,3 +64,15 @@ Read-only reverse search of public/private routine bodies and routine-to-routine
 ## Parallel financial/delta lock characterization candidate
 
 `docs/security/pr359-cb-a-financial-delta-lock-review-20261128.md` records the accrual-period and settlement-site advisory namespaces, source/stock/delta boundary, and the actual scope-state broadcast helper. The real appender test in `supabase/tests/pr359_real_fuel_rpc_deadlock.sh` intentionally reverses fuel-event and fuel-reading cursor scopes, requires 40P01 and complete rollback, then tests consistent order with identical next cursors and unchanged fingerprints. This tests direct appender calls in a disposable database, not a real end-to-end financial producer transaction. Pending CI; no global lock order or hosted authorization.
+
+## Verified reverse-caller checkpoint and application caller review
+
+Head `d0ed3f099c26672558a6a9af2e4a484d4843a480` completed all six workflows (CI 46172782348, PostgreSQL 46172782428, Security 46172782359, Admin Guard 46172782391, B5 46172782374, Docker Shadow 46172782400). CI job 141064697521 emitted both reverse-caller evidence tests. Earlier head 2607f340 had five green gates and Docker Shadow cancelled; do not call it six-green.
+
+Application source observed at this pinned head:
+- `server/powerhub-maintenance-router.ts` blob 0071cfab43b16a3a1c691b6bfa5d0dc601e0f8bf: wrapper delegates to supabaseAdmin().rpc; only add-part uses bounded whole-RPC rollback retry.
+- `server/powerhub-inventory-router.ts` blob fcf9e9ac33aac450a380831742b6ff1fc22d7dc6: direct stock, purchase, supplier, fuel and stocktake RPCs; fuel-fill opts into bounded rollback retry.
+- `server/rolled-back-rpc-retry.ts` blob ef7c0b2f554db6c72281fdcb2799368e1c5ef38c: maximum three attempts, only 40P01/40001 with nonempty bounded key, no ambiguous transport retry. Do not extend opt-in to unproven operations.
+- `client/src/components/OfflineDeltaSyncRuntime.tsx` blob 663a57d222c558c412ab2d9552fae6e48058bed5: rebuildSnapshot returns rows/cursor and deferred applyCache, captures competing query boundary, guards user/runtime and each persistence. This is newer than the original matrix observation; hosted acceptance, cross-tab/session, interrupted persistence and certified repair activation still open.
+
+New runtime caller inventory scans the pinned tracked commit for names from all 88 reviewed identities, existing writer roots and selected inventory RPC roots. Records file/blob/line, literal and unparsed/nonliteral RPC candidates without source text; excludes tests, migrations, documentation and canonical audit tooling. CI requires known literal candidates for stock movement, fuel fill, maintenance part and inventory snapshot, and uploads the report with the earlier inventory. Scope remains lexical, not runtime/auth/transaction closure. Pending CI on combined head. Financial/delta appender tests from prepared commit remain pending as well.
