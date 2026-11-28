@@ -1,0 +1,1914 @@
+{
+  "format": "PR359_CB_A_WRITER_REVERSE_CALLER_REVIEW_V1",
+  "date": "2026-11-28",
+  "project_ref": "iyuryuhaylhisjfcrwkz",
+  "review_parent": "2607f340bfbd39872a2554df001144a8247412ab",
+  "read_only": true,
+  "source_review_blobs": [
+    "ce9c0ebe84bf3caa8397be43f0bbe0fcc7feb617",
+    "65f00c46d616ec7deaf644efa5085a504f5512d3",
+    "d6cd4a620d6812cf0a0cd860147075a8bc04fae2"
+  ],
+  "scope": "Reverse lexical body references to 62 reviewed identities, public/private routines only; pg_depend routine-to-routine edges checked; no actual runtime resolution or recursive reverse closure. Three separate read-only SELECTs.",
+  "queries": {
+    "callers": "WITH funcs AS MATERIALIZED (SELECT p.oid,n.nspname,p.proname,n.nspname||'.'||p.proname||'('||pg_get_function_identity_arguments(p.oid)||')' identity,p.prosrc,p.prosecdef,p.proconfig FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname IN ('public','private') AND p.prokind IN ('f','p')), targets AS (SELECT * FROM funcs WHERE identity IN ('public.powerhub_append_fuel_maintenance_delta_sync_change(p_tenant_id bigint, p_site_id bigint, p_entity_type text, p_entity_id text, p_change_type text, p_row_data jsonb)','public.powerhub_append_inventory_sync_change(p_tenant_id bigint, p_site_id bigint, p_entity_type text, p_entity_id text, p_change_type text, p_row_data jsonb)','public.powerhub_append_operational_delta_sync_change(p_tenant_id bigint, p_site_id bigint, p_entity_type text, p_entity_id text, p_change_type text, p_row_data jsonb)','public.powerhub_append_sync_change(p_tenant_id bigint, p_site_id bigint, p_entity_type text, p_entity_id text, p_change_type text, p_row_data jsonb)','public.powerhub_bump_supplier_ledger_revision(p_tenant_id bigint, p_site_id bigint, p_supplier_id bigint)','public.powerhub_capture_delta_sync_change()','public.powerhub_capture_fuel_maintenance_delta_sync_change()','public.powerhub_capture_inventory_delta_sync_change()','public.powerhub_capture_operational_delta_sync_change()','public.powerhub_delta_sync_project_inventory_row(p_entity_type text, p_row jsonb)','public.powerhub_delta_sync_project_payment(p_tenant_id bigint, p_site_id bigint, p_payment_id bigint)','public.powerhub_delta_sync_project_purchase_header_row(p_row jsonb)','public.powerhub_delta_sync_project_purchase_receipt_header_row(p_row jsonb)','public.powerhub_delta_sync_project_row(p_entity_type text, p_row jsonb)','public.powerhub_delta_sync_project_stocktake_row(p_row jsonb)','public.powerhub_delta_sync_project_supplier_return_header_row(p_row jsonb)','public.powerhub_emit_fuel_maintenance_delta_sync_change(p_tenant_id bigint, p_site_id bigint, p_entity_type text, p_entity_id bigint)','public.powerhub_emit_inventory_purchase_header_sync_change(p_tenant_id bigint, p_purchase_id bigint)','public.powerhub_emit_inventory_purchase_receipt_header_sync_change(p_tenant_id bigint, p_receipt_id bigint)','public.powerhub_emit_inventory_stocktake_sync_change(p_tenant_id bigint, p_stocktake_id bigint)','public.powerhub_emit_inventory_supplier_return_header_sync_change(p_tenant_id bigint, p_return_id bigint)','public.powerhub_emit_operational_delta_sync_change(p_tenant_id bigint, p_site_id bigint, p_entity_type text, p_entity_id bigint)','public.powerhub_financial_accrual_guard_d4_sources()','public.powerhub_financial_d5_guard_inventory_item_classification()','public.powerhub_guard_financial_settlement_source_write()','public.powerhub_guard_inventory_item_accounting_treatment_write()','public.powerhub_inventory_after_fuel_insert_evaluate_alerts()','public.powerhub_inventory_default_stock_movement_cost()','public.powerhub_inventory_evaluate_fuel_alerts(p_tenant_id bigint, p_site_id bigint)','public.powerhub_inventory_fuel_consumption_report_window(p_tenant_id bigint, p_site_id bigint, p_start_at timestamp with time zone, p_end_at timestamp with time zone, p_generator_id bigint, p_tank_warehouse_id bigint)','public.powerhub_inventory_guard_base_unit_change()','public.powerhub_inventory_reject_stock_movement_mutation()','public.powerhub_inventory_set_default_accounting_treatment()','public.powerhub_inventory_validate_location_item()','public.powerhub_project_fuel_event_delta_row(p_tenant_id bigint, p_site_id bigint, p_event_id bigint)','public.powerhub_project_fuel_reading_delta_row(p_tenant_id bigint, p_site_id bigint, p_reading_id bigint)','public.powerhub_project_maintenance_plan_delta_row(p_tenant_id bigint, p_site_id bigint, p_plan_id bigint)','public.powerhub_project_maintenance_work_order_delta_row(p_tenant_id bigint, p_site_id bigint, p_work_order_id bigint)','public.powerhub_project_maintenance_work_order_part_delta_row(p_tenant_id bigint, p_site_id bigint, p_work_order_id bigint, p_part_id bigint)','public.powerhub_refresh_fuel_event_delta_after_item_update()','public.powerhub_refresh_fuel_event_delta_after_warehouse_update()','public.powerhub_refresh_fuel_event_delta_scope(p_tenant_id bigint, p_site_id bigint)','public.powerhub_refresh_fuel_maintenance_delta_after_generator_name_up()','public.powerhub_refresh_fuel_reading_delta_after_warehouse_update()','public.powerhub_refresh_fuel_reading_delta_scope(p_tenant_id bigint, p_site_id bigint)','public.powerhub_refresh_inventory_purchase_header_delta_scope(p_tenant_id bigint, p_site_id bigint)','public.powerhub_refresh_inventory_purchase_receipt_header_delta_scope(p_tenant_id bigint, p_site_id bigint)','public.powerhub_refresh_inventory_stocktake_delta_scope(p_tenant_id bigint, p_site_id bigint)','public.powerhub_refresh_inventory_supplier_return_header_delta_scope(p_tenant_id bigint, p_site_id bigint)','public.powerhub_refresh_maintenance_order_delta_after_supplier_update()','public.powerhub_refresh_maintenance_part_delta_after_warehouse_update()','public.powerhub_refresh_maintenance_part_delta_order(p_tenant_id bigint, p_site_id bigint, p_work_order_id bigint)','public.powerhub_refresh_maintenance_plan_delta_scope(p_tenant_id bigint, p_site_id bigint)','public.powerhub_refresh_maintenance_work_order_delta_scope(p_tenant_id bigint, p_site_id bigint)','public.powerhub_refresh_operational_delta_after_generator_update()','public.powerhub_refresh_purchase_child_headers_after_supplier_update()','public.powerhub_refresh_purchase_child_headers_after_warehouse_update()','public.powerhub_refresh_purchase_headers_after_supplier_update()','public.powerhub_refresh_purchase_headers_after_warehouse_update()','public.powerhub_refresh_stocktake_delta_after_warehouse_update()','public.powerhub_refresh_supplier_ledger_revision_after_supplier_update()','public.powerhub_set_updated_at()')), hits AS (SELECT c.oid,c.identity caller,t.identity callee,lower(c.prosrc) ~ ('(^|[^a-z0-9_$])'||t.nspname||'\\s*\\.\\s*'||t.proname||'[[:space:]]*\\(') qualified, lower(c.prosrc) ~ ('(^|[^a-z0-9_$.])'||t.proname||'[[:space:]]*\\(') unqualified, EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_proc'::regclass AND d.objid=c.oid AND d.refclassid='pg_proc'::regclass AND d.refobjid=t.oid) catalog_edge FROM funcs c CROSS JOIN targets t WHERE c.oid<>t.oid AND (lower(c.prosrc) ~ ('(^|[^a-z0-9_$])'||t.proname||'[[:space:]]*\\(') OR EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_proc'::regclass AND d.objid=c.oid AND d.refclassid='pg_proc'::regclass AND d.refobjid=t.oid))) SELECT c.identity caller,encode(sha256(convert_to(pg_get_functiondef(c.oid),'UTF8')),'hex') sha256,c.prosecdef security_definer,c.proconfig config,has_function_privilege('anon',c.oid,'EXECUTE') anon_execute,has_function_privilege('authenticated',c.oid,'EXECUTE') authenticated_execute,has_function_privilege('service_role',c.oid,'EXECUTE') service_execute,lower(c.prosrc) ~ '\\mexecute\\M[[:space:]]' dynamic_execute_candidate,jsonb_agg(jsonb_build_object('callee',h.callee,'qualified',h.qualified,'unqualified',h.unqualified,'catalog_edge',h.catalog_edge) ORDER BY h.callee) edges FROM hits h JOIN funcs c ON c.oid=h.oid GROUP BY c.oid,c.identity,c.prosecdef,c.proconfig,c.prosrc ORDER BY c.identity;",
+    "external_trigger_bindings": "SELECT n.nspname||'.'||c.relname AS relation,t.tgname AS trigger_name,t.tgenabled AS enabled,np.nspname||'.'||p.proname||'('||pg_get_function_identity_arguments(p.oid)||')' AS function_identity,pg_get_triggerdef(t.oid) AS definition,encode(sha256(convert_to(pg_get_functiondef(p.oid),'UTF8')),'hex') AS function_sha256 FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_proc p ON p.oid=t.tgfoid JOIN pg_namespace np ON np.oid=p.pronamespace WHERE NOT t.tgisinternal AND np.nspname||'.'||p.proname||'('||pg_get_function_identity_arguments(p.oid)||')' IN ('public.powerhub_bump_supplier_ledger_revision_for_allocation(p_tenant_id bigint, p_purchase_id bigint, p_entry_id bigint)','public.powerhub_bump_supplier_ledger_revision_for_purchase(p_tenant_id bigint, p_purchase_id bigint)','public.powerhub_capture_inventory_purchase_header_delta_sync_change()','public.powerhub_capture_inventory_stocktake_delta_sync_change()','public.powerhub_capture_inventory_stocktake_line_delta_sync_change()','public.powerhub_capture_purchase_children_delta_after_parent_update()','public.powerhub_capture_purchase_header_line_delta_sync_change()','public.powerhub_capture_purchase_receipt_header_delta_sync_change()','public.powerhub_capture_purchase_receipt_line_delta_sync_change()','public.powerhub_capture_supplier_ledger_entry_revision()','public.powerhub_capture_supplier_payment_revision()','public.powerhub_capture_supplier_purchase_revision()','public.powerhub_capture_supplier_return_header_delta_sync_change()','public.powerhub_capture_supplier_return_line_delta_sync_change()','public.powerhub_capture_supplier_return_line_revision()','public.powerhub_capture_supplier_return_revision()','public.powerhub_capture_tenant_name_delta_sync_change()','public.powerhub_get_fuel_maintenance_sync_snapshot(p_tenant_id bigint, p_site_id bigint, p_entity_type text)','public.powerhub_get_inventory_sync_snapshot(p_tenant_id bigint, p_site_id bigint, p_entity_type text)','public.powerhub_get_operational_sync_snapshot(p_tenant_id bigint, p_site_id bigint, p_entity_type text)','public.powerhub_get_sync_snapshot(p_tenant_id bigint, p_site_id bigint, p_entity_type text)','public.powerhub_inventory_fuel_consumption_report(p_tenant_id bigint, p_site_id bigint, p_from_date date, p_to_date date, p_generator_id bigint)','public.powerhub_inventory_fuel_consumption_report_period(p_tenant_id bigint, p_site_id bigint, p_period_type text, p_anchor_date date, p_from_date date, p_to_date date, p_generator_id bigint, p_tank_warehouse_id bigint)','public.powerhub_inventory_upsert_fuel_alert_settings(p_tenant_id bigint, p_site_id bigint, p_user_id bigint, p_generator_id bigint, p_tank_warehouse_id bigint, p_low_level_threshold_liters numeric, p_abnormal_litres_per_hour_threshold numeric, p_minimum_hours_delta numeric, p_is_enabled boolean, p_operation_key text)','public.powerhub_publish_company_account_delta(p_tenant_id bigint, p_account_id bigint, p_extra_site_ids bigint[], p_deleted boolean)','public.powerhub_refresh_maintenance_plan_delta_after_alert_change()') ORDER BY relation,trigger_name;",
+    "external_definitions": "SELECT n.nspname||'.'||p.proname||'('||pg_get_function_identity_arguments(p.oid)||')' identity,pg_get_functiondef(p.oid) definition,encode(sha256(convert_to(pg_get_functiondef(p.oid),'UTF8')),'hex') sha256,p.prosrc body FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE p.prokind IN ('f','p') AND n.nspname||'.'||p.proname||'('||pg_get_function_identity_arguments(p.oid)||')' IN ('public.powerhub_bump_supplier_ledger_revision_for_allocation(p_tenant_id bigint, p_purchase_id bigint, p_entry_id bigint)','public.powerhub_bump_supplier_ledger_revision_for_purchase(p_tenant_id bigint, p_purchase_id bigint)','public.powerhub_capture_inventory_purchase_header_delta_sync_change()','public.powerhub_capture_inventory_stocktake_delta_sync_change()','public.powerhub_capture_inventory_stocktake_line_delta_sync_change()','public.powerhub_capture_purchase_children_delta_after_parent_update()','public.powerhub_capture_purchase_header_line_delta_sync_change()','public.powerhub_capture_purchase_receipt_header_delta_sync_change()','public.powerhub_capture_purchase_receipt_line_delta_sync_change()','public.powerhub_capture_supplier_ledger_entry_revision()','public.powerhub_capture_supplier_payment_revision()','public.powerhub_capture_supplier_purchase_revision()','public.powerhub_capture_supplier_return_header_delta_sync_change()','public.powerhub_capture_supplier_return_line_delta_sync_change()','public.powerhub_capture_supplier_return_line_revision()','public.powerhub_capture_supplier_return_revision()','public.powerhub_capture_tenant_name_delta_sync_change()','public.powerhub_get_fuel_maintenance_sync_snapshot(p_tenant_id bigint, p_site_id bigint, p_entity_type text)','public.powerhub_get_inventory_sync_snapshot(p_tenant_id bigint, p_site_id bigint, p_entity_type text)','public.powerhub_get_operational_sync_snapshot(p_tenant_id bigint, p_site_id bigint, p_entity_type text)','public.powerhub_get_sync_snapshot(p_tenant_id bigint, p_site_id bigint, p_entity_type text)','public.powerhub_inventory_fuel_consumption_report(p_tenant_id bigint, p_site_id bigint, p_from_date date, p_to_date date, p_generator_id bigint)','public.powerhub_inventory_fuel_consumption_report_period(p_tenant_id bigint, p_site_id bigint, p_period_type text, p_anchor_date date, p_from_date date, p_to_date date, p_generator_id bigint, p_tank_warehouse_id bigint)','public.powerhub_inventory_upsert_fuel_alert_settings(p_tenant_id bigint, p_site_id bigint, p_user_id bigint, p_generator_id bigint, p_tank_warehouse_id bigint, p_low_level_threshold_liters numeric, p_abnormal_litres_per_hour_threshold numeric, p_minimum_hours_delta numeric, p_is_enabled boolean, p_operation_key text)','public.powerhub_publish_company_account_delta(p_tenant_id bigint, p_account_id bigint, p_extra_site_ids bigint[], p_deleted boolean)','public.powerhub_refresh_maintenance_plan_delta_after_alert_change()') ORDER BY identity;"
+  },
+  "target_identities": [
+    "public.powerhub_append_fuel_maintenance_delta_sync_change(p_tenant_id bigint, p_site_id bigint, p_entity_type text, p_entity_id text, p_change_type text, p_row_data jsonb)",
+    "public.powerhub_append_inventory_sync_change(p_tenant_id bigint, p_site_id bigint, p_entity_type text, p_entity_id text, p_change_type text, p_row_data jsonb)",
+    "public.powerhub_append_operational_delta_sync_change(p_tenant_id bigint, p_site_id bigint, p_entity_type text, p_entity_id text, p_change_type text, p_row_data jsonb)",
+    "public.powerhub_append_sync_change(p_tenant_id bigint, p_site_id bigint, p_entity_type text, p_entity_id text, p_change_type text, p_row_data jsonb)",
+    "public.powerhub_bump_supplier_ledger_revision(p_tenant_id bigint, p_site_id bigint, p_supplier_id bigint)",
+    "public.powerhub_capture_delta_sync_change()",
+    "public.powerhub_capture_fuel_maintenance_delta_sync_change()",
+    "public.powerhub_capture_inventory_delta_sync_change()",
+    "public.powerhub_capture_operational_delta_sync_change()",
+    "public.powerhub_delta_sync_project_inventory_row(p_entity_type text, p_row jsonb)",
+    "public.powerhub_delta_sync_project_payment(p_tenant_id bigint, p_site_id bigint, p_payment_id bigint)",
+    "public.powerhub_delta_sync_project_purchase_header_row(p_row jsonb)",
+    "public.powerhub_delta_sync_project_purchase_receipt_header_row(p_row jsonb)",
+    "public.powerhub_delta_sync_project_row(p_entity_type text, p_row jsonb)",
+    "public.powerhub_delta_sync_project_stocktake_row(p_row jsonb)",
+    "public.powerhub_delta_sync_project_supplier_return_header_row(p_row jsonb)",
+    "public.powerhub_emit_fuel_maintenance_delta_sync_change(p_tenant_id bigint, p_site_id bigint, p_entity_type text, p_entity_id bigint)",
+    "public.powerhub_emit_inventory_purchase_header_sync_change(p_tenant_id bigint, p_purchase_id bigint)",
+    "public.powerhub_emit_inventory_purchase_receipt_header_sync_change(p_tenant_id bigint, p_receipt_id bigint)",
+    "public.powerhub_emit_inventory_stocktake_sync_change(p_tenant_id bigint, p_stocktake_id bigint)",
+    "public.powerhub_emit_inventory_supplier_return_header_sync_change(p_tenant_id bigint, p_return_id bigint)",
+    "public.powerhub_emit_operational_delta_sync_change(p_tenant_id bigint, p_site_id bigint, p_entity_type text, p_entity_id bigint)",
+    "public.powerhub_financial_accrual_guard_d4_sources()",
+    "public.powerhub_financial_d5_guard_inventory_item_classification()",
+    "public.powerhub_guard_financial_settlement_source_write()",
+    "public.powerhub_guard_inventory_item_accounting_treatment_write()",
+    "public.powerhub_inventory_after_fuel_insert_evaluate_alerts()",
+    "public.powerhub_inventory_default_stock_movement_cost()",
+    "public.powerhub_inventory_evaluate_fuel_alerts(p_tenant_id bigint, p_site_id bigint)",
+    "public.powerhub_inventory_fuel_consumption_report_window(p_tenant_id bigint, p_site_id bigint, p_start_at timestamp with time zone, p_end_at timestamp with time zone, p_generator_id bigint, p_tank_warehouse_id bigint)",
+    "public.powerhub_inventory_guard_base_unit_change()",
+    "public.powerhub_inventory_reject_stock_movement_mutation()",
+    "public.powerhub_inventory_set_default_accounting_treatment()",
+    "public.powerhub_inventory_validate_location_item()",
+    "public.powerhub_project_fuel_event_delta_row(p_tenant_id bigint, p_site_id bigint, p_event_id bigint)",
+    "public.powerhub_project_fuel_reading_delta_row(p_tenant_id bigint, p_site_id bigint, p_reading_id bigint)",
+    "public.powerhub_project_maintenance_plan_delta_row(p_tenant_id bigint, p_site_id bigint, p_plan_id bigint)",
+    "public.powerhub_project_maintenance_work_order_delta_row(p_tenant_id bigint, p_site_id bigint, p_work_order_id bigint)",
+    "public.powerhub_project_maintenance_work_order_part_delta_row(p_tenant_id bigint, p_site_id bigint, p_work_order_id bigint, p_part_id bigint)",
+    "public.powerhub_refresh_fuel_event_delta_after_item_update()",
+    "public.powerhub_refresh_fuel_event_delta_after_warehouse_update()",
+    "public.powerhub_refresh_fuel_event_delta_scope(p_tenant_id bigint, p_site_id bigint)",
+    "public.powerhub_refresh_fuel_maintenance_delta_after_generator_name_up()",
+    "public.powerhub_refresh_fuel_reading_delta_after_warehouse_update()",
+    "public.powerhub_refresh_fuel_reading_delta_scope(p_tenant_id bigint, p_site_id bigint)",
+    "public.powerhub_refresh_inventory_purchase_header_delta_scope(p_tenant_id bigint, p_site_id bigint)",
+    "public.powerhub_refresh_inventory_purchase_receipt_header_delta_scope(p_tenant_id bigint, p_site_id bigint)",
+    "public.powerhub_refresh_inventory_stocktake_delta_scope(p_tenant_id bigint, p_site_id bigint)",
+    "public.powerhub_refresh_inventory_supplier_return_header_delta_scope(p_tenant_id bigint, p_site_id bigint)",
+    "public.powerhub_refresh_maintenance_order_delta_after_supplier_update()",
+    "public.powerhub_refresh_maintenance_part_delta_after_warehouse_update()",
+    "public.powerhub_refresh_maintenance_part_delta_order(p_tenant_id bigint, p_site_id bigint, p_work_order_id bigint)",
+    "public.powerhub_refresh_maintenance_plan_delta_scope(p_tenant_id bigint, p_site_id bigint)",
+    "public.powerhub_refresh_maintenance_work_order_delta_scope(p_tenant_id bigint, p_site_id bigint)",
+    "public.powerhub_refresh_operational_delta_after_generator_update()",
+    "public.powerhub_refresh_purchase_child_headers_after_supplier_update()",
+    "public.powerhub_refresh_purchase_child_headers_after_warehouse_update()",
+    "public.powerhub_refresh_purchase_headers_after_supplier_update()",
+    "public.powerhub_refresh_purchase_headers_after_warehouse_update()",
+    "public.powerhub_refresh_stocktake_delta_after_warehouse_update()",
+    "public.powerhub_refresh_supplier_ledger_revision_after_supplier_update()",
+    "public.powerhub_set_updated_at()"
+  ],
+  "callers": [
+    {
+      "caller": "public.powerhub_bump_supplier_ledger_revision_for_allocation(p_tenant_id bigint, p_purchase_id bigint, p_entry_id bigint)",
+      "sha256": "655a6e8df0f66b5b40da0a68c873efe9d40e76a499404fed898311d24c2b8390",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_bump_supplier_ledger_revision(p_tenant_id bigint, p_site_id bigint, p_supplier_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_bump_supplier_ledger_revision_for_purchase(p_tenant_id bigint, p_purchase_id bigint)",
+      "sha256": "9109b67f4b8df97e2f4b06d608bf0468b0c04946a29857635f2c4889b800d9ce",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_bump_supplier_ledger_revision(p_tenant_id bigint, p_site_id bigint, p_supplier_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_capture_delta_sync_change()",
+      "sha256": "22048ea2abc260d49fb2a4c42a7de3c87bb5df64249fc2051a936337cb199ca5",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_append_sync_change(p_tenant_id bigint, p_site_id bigint, p_entity_type text, p_entity_id text, p_change_type text, p_row_data jsonb)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        },
+        {
+          "callee": "public.powerhub_delta_sync_project_payment(p_tenant_id bigint, p_site_id bigint, p_payment_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        },
+        {
+          "callee": "public.powerhub_delta_sync_project_row(p_entity_type text, p_row jsonb)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_capture_fuel_maintenance_delta_sync_change()",
+      "sha256": "6a7332aa766d5ebc004b04e0a6b22390a2a304ee73556d174a18902fa5a4a22c",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_append_fuel_maintenance_delta_sync_change(p_tenant_id bigint, p_site_id bigint, p_entity_type text, p_entity_id text, p_change_type text, p_row_data jsonb)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        },
+        {
+          "callee": "public.powerhub_emit_fuel_maintenance_delta_sync_change(p_tenant_id bigint, p_site_id bigint, p_entity_type text, p_entity_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        },
+        {
+          "callee": "public.powerhub_refresh_fuel_event_delta_scope(p_tenant_id bigint, p_site_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        },
+        {
+          "callee": "public.powerhub_refresh_maintenance_work_order_delta_scope(p_tenant_id bigint, p_site_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_capture_inventory_delta_sync_change()",
+      "sha256": "2d6b8d618314cb13899ab7c4bb0c3d5d93782fa30920e7352d4c4e90866af0ce",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_append_inventory_sync_change(p_tenant_id bigint, p_site_id bigint, p_entity_type text, p_entity_id text, p_change_type text, p_row_data jsonb)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        },
+        {
+          "callee": "public.powerhub_delta_sync_project_inventory_row(p_entity_type text, p_row jsonb)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_capture_inventory_purchase_header_delta_sync_change()",
+      "sha256": "905db3a91b3c181e1b206063a5c99f1b9c81d8804eba488e90d1b2571f4a854c",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_append_inventory_sync_change(p_tenant_id bigint, p_site_id bigint, p_entity_type text, p_entity_id text, p_change_type text, p_row_data jsonb)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        },
+        {
+          "callee": "public.powerhub_emit_inventory_purchase_header_sync_change(p_tenant_id bigint, p_purchase_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        },
+        {
+          "callee": "public.powerhub_refresh_inventory_purchase_header_delta_scope(p_tenant_id bigint, p_site_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_capture_inventory_stocktake_delta_sync_change()",
+      "sha256": "d3413d39f76bc42d350e430cc11da395296bb749dd57bbb1d208d7677db33088",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_append_inventory_sync_change(p_tenant_id bigint, p_site_id bigint, p_entity_type text, p_entity_id text, p_change_type text, p_row_data jsonb)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        },
+        {
+          "callee": "public.powerhub_emit_inventory_stocktake_sync_change(p_tenant_id bigint, p_stocktake_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        },
+        {
+          "callee": "public.powerhub_refresh_inventory_stocktake_delta_scope(p_tenant_id bigint, p_site_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_capture_inventory_stocktake_line_delta_sync_change()",
+      "sha256": "043894aa4700d7b6764c328c6faadcd7ebb925894e0fdaac6070029e983d2db8",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_emit_inventory_stocktake_sync_change(p_tenant_id bigint, p_stocktake_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_capture_operational_delta_sync_change()",
+      "sha256": "54ceb6ee9cddbc2c21ccdd3edebc87b5f776b4d8ba7559ccd250453c3b9760b4",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_append_operational_delta_sync_change(p_tenant_id bigint, p_site_id bigint, p_entity_type text, p_entity_id text, p_change_type text, p_row_data jsonb)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        },
+        {
+          "callee": "public.powerhub_emit_operational_delta_sync_change(p_tenant_id bigint, p_site_id bigint, p_entity_type text, p_entity_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        },
+        {
+          "callee": "public.powerhub_refresh_fuel_reading_delta_scope(p_tenant_id bigint, p_site_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        },
+        {
+          "callee": "public.powerhub_refresh_maintenance_plan_delta_scope(p_tenant_id bigint, p_site_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_capture_purchase_children_delta_after_parent_update()",
+      "sha256": "86c12370a9ef1e6c5675f615ab3a5861bb9dccd635b6287c4f5c3a6cf446ecc8",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_append_inventory_sync_change(p_tenant_id bigint, p_site_id bigint, p_entity_type text, p_entity_id text, p_change_type text, p_row_data jsonb)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        },
+        {
+          "callee": "public.powerhub_refresh_inventory_purchase_receipt_header_delta_scope(p_tenant_id bigint, p_site_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        },
+        {
+          "callee": "public.powerhub_refresh_inventory_supplier_return_header_delta_scope(p_tenant_id bigint, p_site_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_capture_purchase_header_line_delta_sync_change()",
+      "sha256": "c327d1c092958632c2a79bba0fb642ef50b09fd7856a5d6ef8cff888cbc794fb",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_emit_inventory_purchase_header_sync_change(p_tenant_id bigint, p_purchase_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_capture_purchase_receipt_header_delta_sync_change()",
+      "sha256": "bdee2d53171256cdfe6ca9a96a1ca0dea14fbcd85be48a2c5fdc4d3d934b8d20",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_append_inventory_sync_change(p_tenant_id bigint, p_site_id bigint, p_entity_type text, p_entity_id text, p_change_type text, p_row_data jsonb)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        },
+        {
+          "callee": "public.powerhub_emit_inventory_purchase_receipt_header_sync_change(p_tenant_id bigint, p_receipt_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        },
+        {
+          "callee": "public.powerhub_refresh_inventory_purchase_receipt_header_delta_scope(p_tenant_id bigint, p_site_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_capture_purchase_receipt_line_delta_sync_change()",
+      "sha256": "2a3ee6bcee87801437634e8e20fe426e4a14bb8dd9bb9aa09591fc338a0d2787",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_emit_inventory_purchase_receipt_header_sync_change(p_tenant_id bigint, p_receipt_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_capture_supplier_ledger_entry_revision()",
+      "sha256": "d9d433fa82f5a24bd9898707b844eeb3527ad15bf4f5322cc2369a9c5b868da1",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_bump_supplier_ledger_revision(p_tenant_id bigint, p_site_id bigint, p_supplier_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_capture_supplier_payment_revision()",
+      "sha256": "467b0f4c89384ee817363bfa573f223e61f52a9667dc540e807f0e9cec7f2fe2",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_bump_supplier_ledger_revision(p_tenant_id bigint, p_site_id bigint, p_supplier_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_capture_supplier_purchase_revision()",
+      "sha256": "b2ca690aade78012a8b854b097e65a237f778aaeb66443fc3c4d22322e5f30a1",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_bump_supplier_ledger_revision(p_tenant_id bigint, p_site_id bigint, p_supplier_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_capture_supplier_return_header_delta_sync_change()",
+      "sha256": "c1d2bac762f97e50501c27a26924e85676407d2782051bba228746de1d2d048c",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_append_inventory_sync_change(p_tenant_id bigint, p_site_id bigint, p_entity_type text, p_entity_id text, p_change_type text, p_row_data jsonb)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        },
+        {
+          "callee": "public.powerhub_emit_inventory_supplier_return_header_sync_change(p_tenant_id bigint, p_return_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        },
+        {
+          "callee": "public.powerhub_refresh_inventory_supplier_return_header_delta_scope(p_tenant_id bigint, p_site_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_capture_supplier_return_line_delta_sync_change()",
+      "sha256": "0a2f259a0bd0f193ff0dcd3a5dff83f7219bd473f9faaa3eca9af7a03981304c",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_emit_inventory_supplier_return_header_sync_change(p_tenant_id bigint, p_return_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_capture_supplier_return_line_revision()",
+      "sha256": "24ae73f2ba5d35100403e38ecfde417ef6c9adb390c4b6fb58d56eba45213e04",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_bump_supplier_ledger_revision(p_tenant_id bigint, p_site_id bigint, p_supplier_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_capture_supplier_return_revision()",
+      "sha256": "37de45cf97ea324cc214810d61f9405da1d40d80af0fca6b07bb751614d4f03f",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_bump_supplier_ledger_revision(p_tenant_id bigint, p_site_id bigint, p_supplier_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_capture_tenant_name_delta_sync_change()",
+      "sha256": "84ec86412ce0279a69268c2417e02ba4404c961aa286f65f64dcc2e4344eee6a",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_append_sync_change(p_tenant_id bigint, p_site_id bigint, p_entity_type text, p_entity_id text, p_change_type text, p_row_data jsonb)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        },
+        {
+          "callee": "public.powerhub_delta_sync_project_row(p_entity_type text, p_row jsonb)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_delta_sync_project_inventory_row(p_entity_type text, p_row jsonb)",
+      "sha256": "21a09a84352d0e03e6d0d282b622e544541c5103a34227ad2ca91e08117ed978",
+      "security_definer": false,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_delta_sync_project_purchase_header_row(p_row jsonb)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        },
+        {
+          "callee": "public.powerhub_delta_sync_project_purchase_receipt_header_row(p_row jsonb)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        },
+        {
+          "callee": "public.powerhub_delta_sync_project_stocktake_row(p_row jsonb)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        },
+        {
+          "callee": "public.powerhub_delta_sync_project_supplier_return_header_row(p_row jsonb)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_delta_sync_project_payment(p_tenant_id bigint, p_site_id bigint, p_payment_id bigint)",
+      "sha256": "e49a73cff20a4f8e2a6585a57d8f88241c2147943cff80073109e9924d0c057e",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_delta_sync_project_row(p_entity_type text, p_row jsonb)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_emit_fuel_maintenance_delta_sync_change(p_tenant_id bigint, p_site_id bigint, p_entity_type text, p_entity_id bigint)",
+      "sha256": "63d0076816fe0f4037b201c25e0ac94418a6a90967e5e9838504340a1045741d",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_append_fuel_maintenance_delta_sync_change(p_tenant_id bigint, p_site_id bigint, p_entity_type text, p_entity_id text, p_change_type text, p_row_data jsonb)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        },
+        {
+          "callee": "public.powerhub_project_fuel_event_delta_row(p_tenant_id bigint, p_site_id bigint, p_event_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        },
+        {
+          "callee": "public.powerhub_project_maintenance_work_order_delta_row(p_tenant_id bigint, p_site_id bigint, p_work_order_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        },
+        {
+          "callee": "public.powerhub_project_maintenance_work_order_part_delta_row(p_tenant_id bigint, p_site_id bigint, p_work_order_id bigint, p_part_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_emit_inventory_purchase_header_sync_change(p_tenant_id bigint, p_purchase_id bigint)",
+      "sha256": "cf8a7414343b69f015136a920d812aae7a927c8eef9de05fd145b3c4a7e39d8d",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_append_inventory_sync_change(p_tenant_id bigint, p_site_id bigint, p_entity_type text, p_entity_id text, p_change_type text, p_row_data jsonb)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        },
+        {
+          "callee": "public.powerhub_delta_sync_project_purchase_header_row(p_row jsonb)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_emit_inventory_purchase_receipt_header_sync_change(p_tenant_id bigint, p_receipt_id bigint)",
+      "sha256": "d2e6372de761791acb81362dd3939d4faf1ae3e209e0abbb05351c06aca89da1",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_append_inventory_sync_change(p_tenant_id bigint, p_site_id bigint, p_entity_type text, p_entity_id text, p_change_type text, p_row_data jsonb)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        },
+        {
+          "callee": "public.powerhub_delta_sync_project_purchase_receipt_header_row(p_row jsonb)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_emit_inventory_stocktake_sync_change(p_tenant_id bigint, p_stocktake_id bigint)",
+      "sha256": "fc559ab97ad78629e79a2e4659f9a00af6e5de8dd53426bc2223162f32713bd0",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_append_inventory_sync_change(p_tenant_id bigint, p_site_id bigint, p_entity_type text, p_entity_id text, p_change_type text, p_row_data jsonb)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        },
+        {
+          "callee": "public.powerhub_delta_sync_project_stocktake_row(p_row jsonb)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_emit_inventory_supplier_return_header_sync_change(p_tenant_id bigint, p_return_id bigint)",
+      "sha256": "31dbad83341e095eef6d893b0f1578526223ac88c2d8e3ce0708ed10dfee3732",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_append_inventory_sync_change(p_tenant_id bigint, p_site_id bigint, p_entity_type text, p_entity_id text, p_change_type text, p_row_data jsonb)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        },
+        {
+          "callee": "public.powerhub_delta_sync_project_supplier_return_header_row(p_row jsonb)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_emit_operational_delta_sync_change(p_tenant_id bigint, p_site_id bigint, p_entity_type text, p_entity_id bigint)",
+      "sha256": "45150717c68b651448d2912966fee9fff8292432fe2c00f49a9a4d5c031b7588",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_append_operational_delta_sync_change(p_tenant_id bigint, p_site_id bigint, p_entity_type text, p_entity_id text, p_change_type text, p_row_data jsonb)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        },
+        {
+          "callee": "public.powerhub_project_fuel_reading_delta_row(p_tenant_id bigint, p_site_id bigint, p_reading_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        },
+        {
+          "callee": "public.powerhub_project_maintenance_plan_delta_row(p_tenant_id bigint, p_site_id bigint, p_plan_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_get_fuel_maintenance_sync_snapshot(p_tenant_id bigint, p_site_id bigint, p_entity_type text)",
+      "sha256": "7a8df075959919bf93553d18714f33707fc84a4e7800d4d1c0be72f21b702ae9",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_project_fuel_event_delta_row(p_tenant_id bigint, p_site_id bigint, p_event_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        },
+        {
+          "callee": "public.powerhub_project_maintenance_work_order_delta_row(p_tenant_id bigint, p_site_id bigint, p_work_order_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        },
+        {
+          "callee": "public.powerhub_project_maintenance_work_order_part_delta_row(p_tenant_id bigint, p_site_id bigint, p_work_order_id bigint, p_part_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_get_inventory_sync_snapshot(p_tenant_id bigint, p_site_id bigint, p_entity_type text)",
+      "sha256": "302d20e10854864811c176f5578b9a22cb57fef7c818d76bedb4eca176920fcf",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_delta_sync_project_inventory_row(p_entity_type text, p_row jsonb)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        },
+        {
+          "callee": "public.powerhub_delta_sync_project_purchase_header_row(p_row jsonb)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        },
+        {
+          "callee": "public.powerhub_delta_sync_project_purchase_receipt_header_row(p_row jsonb)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        },
+        {
+          "callee": "public.powerhub_delta_sync_project_stocktake_row(p_row jsonb)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        },
+        {
+          "callee": "public.powerhub_delta_sync_project_supplier_return_header_row(p_row jsonb)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_get_operational_sync_snapshot(p_tenant_id bigint, p_site_id bigint, p_entity_type text)",
+      "sha256": "25dbee5f6ac891ac75fe50b3733ea3fbfeb63d7da5e0f80639fca25aa0196ac7",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_project_fuel_reading_delta_row(p_tenant_id bigint, p_site_id bigint, p_reading_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        },
+        {
+          "callee": "public.powerhub_project_maintenance_plan_delta_row(p_tenant_id bigint, p_site_id bigint, p_plan_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_get_sync_snapshot(p_tenant_id bigint, p_site_id bigint, p_entity_type text)",
+      "sha256": "56960f0ef4105db80009dfe7a58fbef02f67134e6cd2ef4e6e5cedc7169861c3",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_delta_sync_project_payment(p_tenant_id bigint, p_site_id bigint, p_payment_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        },
+        {
+          "callee": "public.powerhub_delta_sync_project_row(p_entity_type text, p_row jsonb)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_inventory_after_fuel_insert_evaluate_alerts()",
+      "sha256": "074bcdbb6b847c663812939252b969771bde5a1f1b956490bfe4a53ca65999d0",
+      "security_definer": true,
+      "config": [
+        "search_path=public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_inventory_evaluate_fuel_alerts(p_tenant_id bigint, p_site_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_inventory_evaluate_fuel_alerts(p_tenant_id bigint, p_site_id bigint)",
+      "sha256": "f378153d33577bbfb51f3124e9e51ad1e42ec780c9cc5045a33e74f953a613b8",
+      "security_definer": true,
+      "config": [
+        "search_path=public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_inventory_fuel_consumption_report_window(p_tenant_id bigint, p_site_id bigint, p_start_at timestamp with time zone, p_end_at timestamp with time zone, p_generator_id bigint, p_tank_warehouse_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_inventory_fuel_consumption_report(p_tenant_id bigint, p_site_id bigint, p_from_date date, p_to_date date, p_generator_id bigint)",
+      "sha256": "4838860ddca236a7430404fe492915307f5a5d9b35f1bf04252ede20eb411e43",
+      "security_definer": true,
+      "config": [
+        "search_path=public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_inventory_fuel_consumption_report_window(p_tenant_id bigint, p_site_id bigint, p_start_at timestamp with time zone, p_end_at timestamp with time zone, p_generator_id bigint, p_tank_warehouse_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_inventory_fuel_consumption_report_period(p_tenant_id bigint, p_site_id bigint, p_period_type text, p_anchor_date date, p_from_date date, p_to_date date, p_generator_id bigint, p_tank_warehouse_id bigint)",
+      "sha256": "a1b4a69d0dee3480a2bcd80db87c9eb8a5173d41c3b46f037b3f83a907dbe2d5",
+      "security_definer": true,
+      "config": [
+        "search_path=public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_inventory_fuel_consumption_report_window(p_tenant_id bigint, p_site_id bigint, p_start_at timestamp with time zone, p_end_at timestamp with time zone, p_generator_id bigint, p_tank_warehouse_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_inventory_upsert_fuel_alert_settings(p_tenant_id bigint, p_site_id bigint, p_user_id bigint, p_generator_id bigint, p_tank_warehouse_id bigint, p_low_level_threshold_liters numeric, p_abnormal_litres_per_hour_threshold numeric, p_minimum_hours_delta numeric, p_is_enabled boolean, p_operation_key text)",
+      "sha256": "c67f049ed96b298348f7d82032d181607c2534e94ed3b273f0f6d8821e56725c",
+      "security_definer": true,
+      "config": [
+        "search_path=public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_inventory_evaluate_fuel_alerts(p_tenant_id bigint, p_site_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_publish_company_account_delta(p_tenant_id bigint, p_account_id bigint, p_extra_site_ids bigint[], p_deleted boolean)",
+      "sha256": "52180c7dd10f69e24663efaddb2c921ecb93ef9652681f4e22b10bc29e52a477",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_append_sync_change(p_tenant_id bigint, p_site_id bigint, p_entity_type text, p_entity_id text, p_change_type text, p_row_data jsonb)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_refresh_fuel_event_delta_after_item_update()",
+      "sha256": "e5a84b1c25f09a3708bb4dea1fc2cfd92515d5e95cd7b9472f41884483b9b395",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_emit_fuel_maintenance_delta_sync_change(p_tenant_id bigint, p_site_id bigint, p_entity_type text, p_entity_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        },
+        {
+          "callee": "public.powerhub_refresh_maintenance_part_delta_order(p_tenant_id bigint, p_site_id bigint, p_work_order_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_refresh_fuel_event_delta_after_warehouse_update()",
+      "sha256": "a9fcce24d6a32c7df32a949981e4f363adbc4a05247ab64148adaf7e65d3c817",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_emit_fuel_maintenance_delta_sync_change(p_tenant_id bigint, p_site_id bigint, p_entity_type text, p_entity_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        },
+        {
+          "callee": "public.powerhub_refresh_maintenance_part_delta_order(p_tenant_id bigint, p_site_id bigint, p_work_order_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_refresh_fuel_event_delta_scope(p_tenant_id bigint, p_site_id bigint)",
+      "sha256": "6a6f7daeeb689a3085be3870e50fc644e3142bbeee5750c168ebf50b47af756e",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_emit_fuel_maintenance_delta_sync_change(p_tenant_id bigint, p_site_id bigint, p_entity_type text, p_entity_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_refresh_fuel_maintenance_delta_after_generator_name_up()",
+      "sha256": "31a052a3bfd92dfcaf5d9d5b19032e07ba215de24bf78135115d64d1138a5f6c",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_emit_fuel_maintenance_delta_sync_change(p_tenant_id bigint, p_site_id bigint, p_entity_type text, p_entity_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_refresh_fuel_reading_delta_after_warehouse_update()",
+      "sha256": "576df1a20d86b6a4e9f2b169170657e7248d8f253ad3d1fcf283c9b65a878b5f",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_emit_operational_delta_sync_change(p_tenant_id bigint, p_site_id bigint, p_entity_type text, p_entity_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_refresh_fuel_reading_delta_scope(p_tenant_id bigint, p_site_id bigint)",
+      "sha256": "c852df1b9f82c677f3bb851d495a0ac6dd4893ea260de06c6641a29599168dfe",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_emit_operational_delta_sync_change(p_tenant_id bigint, p_site_id bigint, p_entity_type text, p_entity_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_refresh_inventory_purchase_header_delta_scope(p_tenant_id bigint, p_site_id bigint)",
+      "sha256": "8d2760b20df159b010b464d4b4927b5a7dca91c8642f2d4e78aff250bb9ba7dc",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_emit_inventory_purchase_header_sync_change(p_tenant_id bigint, p_purchase_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_refresh_inventory_purchase_receipt_header_delta_scope(p_tenant_id bigint, p_site_id bigint)",
+      "sha256": "88100ebd1ab9e554e9e2b3bb03e122d04f455f23758152a90a61d1da5a5568c2",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_emit_inventory_purchase_receipt_header_sync_change(p_tenant_id bigint, p_receipt_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_refresh_inventory_stocktake_delta_scope(p_tenant_id bigint, p_site_id bigint)",
+      "sha256": "c5ad93729dc00ba89adc0d991aa9a38bfbf004bee077524e6ce85ca7c68f4694",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_emit_inventory_stocktake_sync_change(p_tenant_id bigint, p_stocktake_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_refresh_inventory_supplier_return_header_delta_scope(p_tenant_id bigint, p_site_id bigint)",
+      "sha256": "a63aa4a12e1e6d3a4cb289ed87bd2433fffb20b4ad2f107dfd8e7efdd4c8ddb6",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_emit_inventory_supplier_return_header_sync_change(p_tenant_id bigint, p_return_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_refresh_maintenance_order_delta_after_supplier_update()",
+      "sha256": "040cc4fe444ca1f204a832d06cabea83d2fd2a8eb48280c80f495e0e911bddfc",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_emit_fuel_maintenance_delta_sync_change(p_tenant_id bigint, p_site_id bigint, p_entity_type text, p_entity_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_refresh_maintenance_part_delta_after_warehouse_update()",
+      "sha256": "9b416a968799404208ad91bb4ac907fc84c5e2fa7a2ed71a4bd7b516944c9822",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_refresh_maintenance_part_delta_order(p_tenant_id bigint, p_site_id bigint, p_work_order_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_refresh_maintenance_part_delta_order(p_tenant_id bigint, p_site_id bigint, p_work_order_id bigint)",
+      "sha256": "95bb604f2e8940a84c29f0f9c486f63ca57ae7ccf2309e148d322ceb1ca3528f",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_emit_fuel_maintenance_delta_sync_change(p_tenant_id bigint, p_site_id bigint, p_entity_type text, p_entity_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_refresh_maintenance_plan_delta_after_alert_change()",
+      "sha256": "f3c29731200c3baf55e00fc4f4852261557de0ddca034e70babc9def7a04e735",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_emit_operational_delta_sync_change(p_tenant_id bigint, p_site_id bigint, p_entity_type text, p_entity_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        },
+        {
+          "callee": "public.powerhub_refresh_maintenance_plan_delta_scope(p_tenant_id bigint, p_site_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_refresh_maintenance_plan_delta_scope(p_tenant_id bigint, p_site_id bigint)",
+      "sha256": "a8bf48503243212a05e8804bbc415640b722a5b4c8ea54cba9315f016a48ab03",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_emit_operational_delta_sync_change(p_tenant_id bigint, p_site_id bigint, p_entity_type text, p_entity_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_refresh_maintenance_work_order_delta_scope(p_tenant_id bigint, p_site_id bigint)",
+      "sha256": "1b209e315293dca9d2692a193ae257977d26aca7ba9744f546b4c675635b4014",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_emit_fuel_maintenance_delta_sync_change(p_tenant_id bigint, p_site_id bigint, p_entity_type text, p_entity_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_refresh_operational_delta_after_generator_update()",
+      "sha256": "981f6dff5e734ba0f75a02c3ff786306e99a80202e148184ecff5c02f2df49ef",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_emit_operational_delta_sync_change(p_tenant_id bigint, p_site_id bigint, p_entity_type text, p_entity_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_refresh_purchase_child_headers_after_supplier_update()",
+      "sha256": "db6876c70b30206c02d94bd30396477d7553fbcc1604b2d3a57b3a7fb21fe8c3",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_refresh_inventory_purchase_receipt_header_delta_scope(p_tenant_id bigint, p_site_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        },
+        {
+          "callee": "public.powerhub_refresh_inventory_supplier_return_header_delta_scope(p_tenant_id bigint, p_site_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_refresh_purchase_child_headers_after_warehouse_update()",
+      "sha256": "b603c664b7192f24e590ce35ea037665a7e6f47e71b30f0431d9ca7d19c7107e",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_refresh_inventory_purchase_receipt_header_delta_scope(p_tenant_id bigint, p_site_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        },
+        {
+          "callee": "public.powerhub_refresh_inventory_supplier_return_header_delta_scope(p_tenant_id bigint, p_site_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_refresh_purchase_headers_after_supplier_update()",
+      "sha256": "975baa317e3c59fd755dc8a29d2ef0341e872d6e81f0b94725d93baa1ea63d27",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_refresh_inventory_purchase_header_delta_scope(p_tenant_id bigint, p_site_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_refresh_purchase_headers_after_warehouse_update()",
+      "sha256": "d975af30e627bad96c34fac2b8e5de2bc22c6e536bb185f2f94befc2ae342b17",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_refresh_inventory_purchase_header_delta_scope(p_tenant_id bigint, p_site_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_refresh_stocktake_delta_after_warehouse_update()",
+      "sha256": "64160dda03a922bb3bbbce249a6cff9919dabfa9b5929ff4236585dc233ff5d4",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_refresh_inventory_stocktake_delta_scope(p_tenant_id bigint, p_site_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    },
+    {
+      "caller": "public.powerhub_refresh_supplier_ledger_revision_after_supplier_update()",
+      "sha256": "149ff533b66e5bc129daa5826b2d302327e783ef01b575e21c15e3abafe2a0cf",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "dynamic_execute_candidate": false,
+      "edges": [
+        {
+          "callee": "public.powerhub_bump_supplier_ledger_revision(p_tenant_id bigint, p_site_id bigint, p_supplier_id bigint)",
+          "qualified": true,
+          "unqualified": false,
+          "catalog_edge": false
+        }
+      ]
+    }
+  ],
+  "external_caller_identities": [
+    "public.powerhub_bump_supplier_ledger_revision_for_allocation(p_tenant_id bigint, p_purchase_id bigint, p_entry_id bigint)",
+    "public.powerhub_bump_supplier_ledger_revision_for_purchase(p_tenant_id bigint, p_purchase_id bigint)",
+    "public.powerhub_capture_inventory_purchase_header_delta_sync_change()",
+    "public.powerhub_capture_inventory_stocktake_delta_sync_change()",
+    "public.powerhub_capture_inventory_stocktake_line_delta_sync_change()",
+    "public.powerhub_capture_purchase_children_delta_after_parent_update()",
+    "public.powerhub_capture_purchase_header_line_delta_sync_change()",
+    "public.powerhub_capture_purchase_receipt_header_delta_sync_change()",
+    "public.powerhub_capture_purchase_receipt_line_delta_sync_change()",
+    "public.powerhub_capture_supplier_ledger_entry_revision()",
+    "public.powerhub_capture_supplier_payment_revision()",
+    "public.powerhub_capture_supplier_purchase_revision()",
+    "public.powerhub_capture_supplier_return_header_delta_sync_change()",
+    "public.powerhub_capture_supplier_return_line_delta_sync_change()",
+    "public.powerhub_capture_supplier_return_line_revision()",
+    "public.powerhub_capture_supplier_return_revision()",
+    "public.powerhub_capture_tenant_name_delta_sync_change()",
+    "public.powerhub_get_fuel_maintenance_sync_snapshot(p_tenant_id bigint, p_site_id bigint, p_entity_type text)",
+    "public.powerhub_get_inventory_sync_snapshot(p_tenant_id bigint, p_site_id bigint, p_entity_type text)",
+    "public.powerhub_get_operational_sync_snapshot(p_tenant_id bigint, p_site_id bigint, p_entity_type text)",
+    "public.powerhub_get_sync_snapshot(p_tenant_id bigint, p_site_id bigint, p_entity_type text)",
+    "public.powerhub_inventory_fuel_consumption_report(p_tenant_id bigint, p_site_id bigint, p_from_date date, p_to_date date, p_generator_id bigint)",
+    "public.powerhub_inventory_fuel_consumption_report_period(p_tenant_id bigint, p_site_id bigint, p_period_type text, p_anchor_date date, p_from_date date, p_to_date date, p_generator_id bigint, p_tank_warehouse_id bigint)",
+    "public.powerhub_inventory_upsert_fuel_alert_settings(p_tenant_id bigint, p_site_id bigint, p_user_id bigint, p_generator_id bigint, p_tank_warehouse_id bigint, p_low_level_threshold_liters numeric, p_abnormal_litres_per_hour_threshold numeric, p_minimum_hours_delta numeric, p_is_enabled boolean, p_operation_key text)",
+    "public.powerhub_publish_company_account_delta(p_tenant_id bigint, p_account_id bigint, p_extra_site_ids bigint[], p_deleted boolean)",
+    "public.powerhub_refresh_maintenance_plan_delta_after_alert_change()"
+  ],
+  "external_definitions": [
+    {
+      "identity": "public.powerhub_bump_supplier_ledger_revision_for_allocation(p_tenant_id bigint, p_purchase_id bigint, p_entry_id bigint)",
+      "definition": "CREATE OR REPLACE FUNCTION public.powerhub_bump_supplier_ledger_revision_for_allocation(p_tenant_id bigint, p_purchase_id bigint, p_entry_id bigint)\n RETURNS void\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'public', 'pg_temp'\nAS $function$\ndeclare v record;\nbegin\n  if p_purchase_id is not null then\n    select tenant_id,site_id,supplier_id into v from public.supplier_purchases where tenant_id=p_tenant_id and id=p_purchase_id;\n  elsif p_entry_id is not null then\n    select tenant_id,site_id,supplier_id into v from public.supplier_ledger_entries where tenant_id=p_tenant_id and id=p_entry_id;\n  else raise exception 'SUPPLIER_LEDGER_ALLOCATION_TARGET_REQUIRED' using errcode='P0001';\n  end if;\n  if found then perform public.powerhub_bump_supplier_ledger_revision(v.tenant_id,v.site_id,v.supplier_id); end if;\nend $function$\n",
+      "sha256": "655a6e8df0f66b5b40da0a68c873efe9d40e76a499404fed898311d24c2b8390",
+      "body": "\ndeclare v record;\nbegin\n  if p_purchase_id is not null then\n    select tenant_id,site_id,supplier_id into v from public.supplier_purchases where tenant_id=p_tenant_id and id=p_purchase_id;\n  elsif p_entry_id is not null then\n    select tenant_id,site_id,supplier_id into v from public.supplier_ledger_entries where tenant_id=p_tenant_id and id=p_entry_id;\n  else raise exception 'SUPPLIER_LEDGER_ALLOCATION_TARGET_REQUIRED' using errcode='P0001';\n  end if;\n  if found then perform public.powerhub_bump_supplier_ledger_revision(v.tenant_id,v.site_id,v.supplier_id); end if;\nend "
+    },
+    {
+      "identity": "public.powerhub_bump_supplier_ledger_revision_for_purchase(p_tenant_id bigint, p_purchase_id bigint)",
+      "definition": "CREATE OR REPLACE FUNCTION public.powerhub_bump_supplier_ledger_revision_for_purchase(p_tenant_id bigint, p_purchase_id bigint)\n RETURNS void\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'public', 'pg_temp'\nAS $function$\ndeclare v record;\nbegin\n  select tenant_id,site_id,supplier_id,status into v from public.supplier_purchases\n  where tenant_id=p_tenant_id and id=p_purchase_id;\n  if found and v.status in ('confirmed','partially_received','received') then\n    perform public.powerhub_bump_supplier_ledger_revision(v.tenant_id,v.site_id,v.supplier_id);\n  end if;\nend $function$\n",
+      "sha256": "9109b67f4b8df97e2f4b06d608bf0468b0c04946a29857635f2c4889b800d9ce",
+      "body": "\ndeclare v record;\nbegin\n  select tenant_id,site_id,supplier_id,status into v from public.supplier_purchases\n  where tenant_id=p_tenant_id and id=p_purchase_id;\n  if found and v.status in ('confirmed','partially_received','received') then\n    perform public.powerhub_bump_supplier_ledger_revision(v.tenant_id,v.site_id,v.supplier_id);\n  end if;\nend "
+    },
+    {
+      "identity": "public.powerhub_capture_inventory_purchase_header_delta_sync_change()",
+      "definition": "CREATE OR REPLACE FUNCTION public.powerhub_capture_inventory_purchase_header_delta_sync_change()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'public', 'pg_temp'\nAS $function$\ndeclare\n  v_old_visible boolean:=false;\n  v_new_visible boolean:=false;\n  v_scope_changed boolean:=false;\n  v_rank_changed boolean:=false;\nbegin\n  if TG_OP<>'INSERT' then\n    v_old_visible:=OLD.status in ('confirmed','partially_received','received');\n  end if;\n  if TG_OP<>'DELETE' then\n    v_new_visible:=NEW.status in ('confirmed','partially_received','received');\n  end if;\n  if TG_OP='UPDATE' then\n    v_scope_changed:=OLD.tenant_id is distinct from NEW.tenant_id\n      or OLD.site_id is distinct from NEW.site_id;\n    v_rank_changed:=OLD.invoice_date is distinct from NEW.invoice_date;\n    if to_jsonb(OLD) is not distinct from to_jsonb(NEW) then return NEW; end if;\n  end if;\n\n  if v_old_visible and (TG_OP='DELETE' or not v_new_visible or v_scope_changed) then\n    perform public.powerhub_append_inventory_sync_change(\n      OLD.tenant_id,OLD.site_id,'inventory_purchase_headers',OLD.id::text,'delete',null\n    );\n    perform public.powerhub_refresh_inventory_purchase_header_delta_scope(OLD.tenant_id,OLD.site_id);\n  end if;\n\n  if v_new_visible then\n    perform public.powerhub_emit_inventory_purchase_header_sync_change(NEW.tenant_id,NEW.id);\n    if TG_OP='UPDATE' and (not v_old_visible or v_scope_changed or v_rank_changed) then\n      perform public.powerhub_refresh_inventory_purchase_header_delta_scope(NEW.tenant_id,NEW.site_id);\n    end if;\n  end if;\n\n  if TG_OP='DELETE' then return OLD; else return NEW; end if;\nend $function$\n",
+      "sha256": "905db3a91b3c181e1b206063a5c99f1b9c81d8804eba488e90d1b2571f4a854c",
+      "body": "\ndeclare\n  v_old_visible boolean:=false;\n  v_new_visible boolean:=false;\n  v_scope_changed boolean:=false;\n  v_rank_changed boolean:=false;\nbegin\n  if TG_OP<>'INSERT' then\n    v_old_visible:=OLD.status in ('confirmed','partially_received','received');\n  end if;\n  if TG_OP<>'DELETE' then\n    v_new_visible:=NEW.status in ('confirmed','partially_received','received');\n  end if;\n  if TG_OP='UPDATE' then\n    v_scope_changed:=OLD.tenant_id is distinct from NEW.tenant_id\n      or OLD.site_id is distinct from NEW.site_id;\n    v_rank_changed:=OLD.invoice_date is distinct from NEW.invoice_date;\n    if to_jsonb(OLD) is not distinct from to_jsonb(NEW) then return NEW; end if;\n  end if;\n\n  if v_old_visible and (TG_OP='DELETE' or not v_new_visible or v_scope_changed) then\n    perform public.powerhub_append_inventory_sync_change(\n      OLD.tenant_id,OLD.site_id,'inventory_purchase_headers',OLD.id::text,'delete',null\n    );\n    perform public.powerhub_refresh_inventory_purchase_header_delta_scope(OLD.tenant_id,OLD.site_id);\n  end if;\n\n  if v_new_visible then\n    perform public.powerhub_emit_inventory_purchase_header_sync_change(NEW.tenant_id,NEW.id);\n    if TG_OP='UPDATE' and (not v_old_visible or v_scope_changed or v_rank_changed) then\n      perform public.powerhub_refresh_inventory_purchase_header_delta_scope(NEW.tenant_id,NEW.site_id);\n    end if;\n  end if;\n\n  if TG_OP='DELETE' then return OLD; else return NEW; end if;\nend "
+    },
+    {
+      "identity": "public.powerhub_capture_inventory_stocktake_delta_sync_change()",
+      "definition": "CREATE OR REPLACE FUNCTION public.powerhub_capture_inventory_stocktake_delta_sync_change()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'public', 'pg_temp'\nAS $function$\ndeclare v_scope_changed boolean:=false; v_rank_changed boolean:=false;\nbegin\n  if TG_OP='DELETE' then\n    perform public.powerhub_append_inventory_sync_change(\n      OLD.tenant_id,OLD.site_id,'inventory_stocktakes',OLD.id::text,'delete',null\n    );\n    perform public.powerhub_refresh_inventory_stocktake_delta_scope(OLD.tenant_id,OLD.site_id);\n    return OLD;\n  end if;\n\n  if TG_OP='UPDATE' then\n    if to_jsonb(OLD) is not distinct from to_jsonb(NEW) then return NEW; end if;\n    v_scope_changed:=OLD.tenant_id is distinct from NEW.tenant_id\n      or OLD.site_id is distinct from NEW.site_id;\n    v_rank_changed:=OLD.created_at is distinct from NEW.created_at;\n    if v_scope_changed then\n      perform public.powerhub_append_inventory_sync_change(\n        OLD.tenant_id,OLD.site_id,'inventory_stocktakes',OLD.id::text,'delete',null\n      );\n      perform public.powerhub_refresh_inventory_stocktake_delta_scope(OLD.tenant_id,OLD.site_id);\n    end if;\n  end if;\n\n  perform public.powerhub_emit_inventory_stocktake_sync_change(NEW.tenant_id,NEW.id);\n  if TG_OP='UPDATE' and (v_scope_changed or v_rank_changed) then\n    perform public.powerhub_refresh_inventory_stocktake_delta_scope(NEW.tenant_id,NEW.site_id);\n  end if;\n  return NEW;\nend $function$\n",
+      "sha256": "d3413d39f76bc42d350e430cc11da395296bb749dd57bbb1d208d7677db33088",
+      "body": "\ndeclare v_scope_changed boolean:=false; v_rank_changed boolean:=false;\nbegin\n  if TG_OP='DELETE' then\n    perform public.powerhub_append_inventory_sync_change(\n      OLD.tenant_id,OLD.site_id,'inventory_stocktakes',OLD.id::text,'delete',null\n    );\n    perform public.powerhub_refresh_inventory_stocktake_delta_scope(OLD.tenant_id,OLD.site_id);\n    return OLD;\n  end if;\n\n  if TG_OP='UPDATE' then\n    if to_jsonb(OLD) is not distinct from to_jsonb(NEW) then return NEW; end if;\n    v_scope_changed:=OLD.tenant_id is distinct from NEW.tenant_id\n      or OLD.site_id is distinct from NEW.site_id;\n    v_rank_changed:=OLD.created_at is distinct from NEW.created_at;\n    if v_scope_changed then\n      perform public.powerhub_append_inventory_sync_change(\n        OLD.tenant_id,OLD.site_id,'inventory_stocktakes',OLD.id::text,'delete',null\n      );\n      perform public.powerhub_refresh_inventory_stocktake_delta_scope(OLD.tenant_id,OLD.site_id);\n    end if;\n  end if;\n\n  perform public.powerhub_emit_inventory_stocktake_sync_change(NEW.tenant_id,NEW.id);\n  if TG_OP='UPDATE' and (v_scope_changed or v_rank_changed) then\n    perform public.powerhub_refresh_inventory_stocktake_delta_scope(NEW.tenant_id,NEW.site_id);\n  end if;\n  return NEW;\nend "
+    },
+    {
+      "identity": "public.powerhub_capture_inventory_stocktake_line_delta_sync_change()",
+      "definition": "CREATE OR REPLACE FUNCTION public.powerhub_capture_inventory_stocktake_line_delta_sync_change()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'public', 'pg_temp'\nAS $function$\nbegin\n  if TG_OP='DELETE' then\n    perform public.powerhub_emit_inventory_stocktake_sync_change(OLD.tenant_id,OLD.stocktake_id);\n    return OLD;\n  end if;\n  if TG_OP='UPDATE' and (OLD.tenant_id is distinct from NEW.tenant_id or OLD.stocktake_id is distinct from NEW.stocktake_id) then\n    perform public.powerhub_emit_inventory_stocktake_sync_change(OLD.tenant_id,OLD.stocktake_id);\n  end if;\n  perform public.powerhub_emit_inventory_stocktake_sync_change(NEW.tenant_id,NEW.stocktake_id);\n  return NEW;\nend $function$\n",
+      "sha256": "043894aa4700d7b6764c328c6faadcd7ebb925894e0fdaac6070029e983d2db8",
+      "body": "\nbegin\n  if TG_OP='DELETE' then\n    perform public.powerhub_emit_inventory_stocktake_sync_change(OLD.tenant_id,OLD.stocktake_id);\n    return OLD;\n  end if;\n  if TG_OP='UPDATE' and (OLD.tenant_id is distinct from NEW.tenant_id or OLD.stocktake_id is distinct from NEW.stocktake_id) then\n    perform public.powerhub_emit_inventory_stocktake_sync_change(OLD.tenant_id,OLD.stocktake_id);\n  end if;\n  perform public.powerhub_emit_inventory_stocktake_sync_change(NEW.tenant_id,NEW.stocktake_id);\n  return NEW;\nend "
+    },
+    {
+      "identity": "public.powerhub_capture_purchase_children_delta_after_parent_update()",
+      "definition": "CREATE OR REPLACE FUNCTION public.powerhub_capture_purchase_children_delta_after_parent_update()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'public', 'pg_temp'\nAS $function$\ndeclare\n  v_old_visible boolean;\n  v_new_visible boolean;\n  v_scope_changed boolean;\n  v_child record;\nbegin\n  v_old_visible:=OLD.status in ('confirmed','partially_received','received');\n  v_new_visible:=NEW.status in ('confirmed','partially_received','received');\n  v_scope_changed:=OLD.tenant_id is distinct from NEW.tenant_id\n    or OLD.site_id is distinct from NEW.site_id;\n\n  if v_old_visible and (not v_new_visible or v_scope_changed) then\n    for v_child in\n      select r.id,r.site_id from public.supplier_purchase_receipts r\n      where r.tenant_id=OLD.tenant_id and r.purchase_id=OLD.id and r.site_id=OLD.site_id\n      order by r.id\n    loop\n      perform public.powerhub_append_inventory_sync_change(\n        OLD.tenant_id,v_child.site_id,'inventory_purchase_receipt_headers',v_child.id::text,'delete',null\n      );\n    end loop;\n    for v_child in\n      select r.id,r.site_id from public.supplier_purchase_returns r\n      where r.tenant_id=OLD.tenant_id and r.purchase_id=OLD.id and r.site_id=OLD.site_id\n      order by r.id\n    loop\n      perform public.powerhub_append_inventory_sync_change(\n        OLD.tenant_id,v_child.site_id,'inventory_supplier_return_headers',v_child.id::text,'delete',null\n      );\n    end loop;\n    perform public.powerhub_refresh_inventory_purchase_receipt_header_delta_scope(OLD.tenant_id,OLD.site_id);\n    perform public.powerhub_refresh_inventory_supplier_return_header_delta_scope(OLD.tenant_id,OLD.site_id);\n  end if;\n\n  if v_new_visible then\n    perform public.powerhub_refresh_inventory_purchase_receipt_header_delta_scope(NEW.tenant_id,NEW.site_id);\n    perform public.powerhub_refresh_inventory_supplier_return_header_delta_scope(NEW.tenant_id,NEW.site_id);\n  end if;\n  return NEW;\nend $function$\n",
+      "sha256": "86c12370a9ef1e6c5675f615ab3a5861bb9dccd635b6287c4f5c3a6cf446ecc8",
+      "body": "\ndeclare\n  v_old_visible boolean;\n  v_new_visible boolean;\n  v_scope_changed boolean;\n  v_child record;\nbegin\n  v_old_visible:=OLD.status in ('confirmed','partially_received','received');\n  v_new_visible:=NEW.status in ('confirmed','partially_received','received');\n  v_scope_changed:=OLD.tenant_id is distinct from NEW.tenant_id\n    or OLD.site_id is distinct from NEW.site_id;\n\n  if v_old_visible and (not v_new_visible or v_scope_changed) then\n    for v_child in\n      select r.id,r.site_id from public.supplier_purchase_receipts r\n      where r.tenant_id=OLD.tenant_id and r.purchase_id=OLD.id and r.site_id=OLD.site_id\n      order by r.id\n    loop\n      perform public.powerhub_append_inventory_sync_change(\n        OLD.tenant_id,v_child.site_id,'inventory_purchase_receipt_headers',v_child.id::text,'delete',null\n      );\n    end loop;\n    for v_child in\n      select r.id,r.site_id from public.supplier_purchase_returns r\n      where r.tenant_id=OLD.tenant_id and r.purchase_id=OLD.id and r.site_id=OLD.site_id\n      order by r.id\n    loop\n      perform public.powerhub_append_inventory_sync_change(\n        OLD.tenant_id,v_child.site_id,'inventory_supplier_return_headers',v_child.id::text,'delete',null\n      );\n    end loop;\n    perform public.powerhub_refresh_inventory_purchase_receipt_header_delta_scope(OLD.tenant_id,OLD.site_id);\n    perform public.powerhub_refresh_inventory_supplier_return_header_delta_scope(OLD.tenant_id,OLD.site_id);\n  end if;\n\n  if v_new_visible then\n    perform public.powerhub_refresh_inventory_purchase_receipt_header_delta_scope(NEW.tenant_id,NEW.site_id);\n    perform public.powerhub_refresh_inventory_supplier_return_header_delta_scope(NEW.tenant_id,NEW.site_id);\n  end if;\n  return NEW;\nend "
+    },
+    {
+      "identity": "public.powerhub_capture_purchase_header_line_delta_sync_change()",
+      "definition": "CREATE OR REPLACE FUNCTION public.powerhub_capture_purchase_header_line_delta_sync_change()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'public', 'pg_temp'\nAS $function$\nbegin\n  if TG_OP='UPDATE' and OLD.tenant_id=NEW.tenant_id and OLD.purchase_id=NEW.purchase_id then\n    perform public.powerhub_emit_inventory_purchase_header_sync_change(NEW.tenant_id,NEW.purchase_id);\n    return NEW;\n  end if;\n  if TG_OP<>'INSERT' then perform public.powerhub_emit_inventory_purchase_header_sync_change(OLD.tenant_id,OLD.purchase_id); end if;\n  if TG_OP<>'DELETE' then perform public.powerhub_emit_inventory_purchase_header_sync_change(NEW.tenant_id,NEW.purchase_id); end if;\n  if TG_OP='DELETE' then return OLD; else return NEW; end if;\nend $function$\n",
+      "sha256": "c327d1c092958632c2a79bba0fb642ef50b09fd7856a5d6ef8cff888cbc794fb",
+      "body": "\nbegin\n  if TG_OP='UPDATE' and OLD.tenant_id=NEW.tenant_id and OLD.purchase_id=NEW.purchase_id then\n    perform public.powerhub_emit_inventory_purchase_header_sync_change(NEW.tenant_id,NEW.purchase_id);\n    return NEW;\n  end if;\n  if TG_OP<>'INSERT' then perform public.powerhub_emit_inventory_purchase_header_sync_change(OLD.tenant_id,OLD.purchase_id); end if;\n  if TG_OP<>'DELETE' then perform public.powerhub_emit_inventory_purchase_header_sync_change(NEW.tenant_id,NEW.purchase_id); end if;\n  if TG_OP='DELETE' then return OLD; else return NEW; end if;\nend "
+    },
+    {
+      "identity": "public.powerhub_capture_purchase_receipt_header_delta_sync_change()",
+      "definition": "CREATE OR REPLACE FUNCTION public.powerhub_capture_purchase_receipt_header_delta_sync_change()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'public', 'pg_temp'\nAS $function$\ndeclare v_scope_changed boolean:=false; v_rank_changed boolean:=false;\nbegin\n  if TG_OP='DELETE' then\n    perform public.powerhub_append_inventory_sync_change(\n      OLD.tenant_id,OLD.site_id,'inventory_purchase_receipt_headers',OLD.id::text,'delete',null\n    );\n    perform public.powerhub_refresh_inventory_purchase_receipt_header_delta_scope(OLD.tenant_id,OLD.site_id);\n    return OLD;\n  end if;\n\n  if TG_OP='UPDATE' then\n    if to_jsonb(OLD) is not distinct from to_jsonb(NEW) then return NEW; end if;\n    v_scope_changed:=OLD.tenant_id is distinct from NEW.tenant_id\n      or OLD.site_id is distinct from NEW.site_id;\n    v_rank_changed:=OLD.received_at is distinct from NEW.received_at;\n    if v_scope_changed then\n      perform public.powerhub_append_inventory_sync_change(\n        OLD.tenant_id,OLD.site_id,'inventory_purchase_receipt_headers',OLD.id::text,'delete',null\n      );\n      perform public.powerhub_refresh_inventory_purchase_receipt_header_delta_scope(OLD.tenant_id,OLD.site_id);\n    end if;\n  end if;\n\n  perform public.powerhub_emit_inventory_purchase_receipt_header_sync_change(NEW.tenant_id,NEW.id);\n  if TG_OP='UPDATE' and (v_scope_changed or v_rank_changed) then\n    perform public.powerhub_refresh_inventory_purchase_receipt_header_delta_scope(NEW.tenant_id,NEW.site_id);\n  end if;\n  return NEW;\nend $function$\n",
+      "sha256": "bdee2d53171256cdfe6ca9a96a1ca0dea14fbcd85be48a2c5fdc4d3d934b8d20",
+      "body": "\ndeclare v_scope_changed boolean:=false; v_rank_changed boolean:=false;\nbegin\n  if TG_OP='DELETE' then\n    perform public.powerhub_append_inventory_sync_change(\n      OLD.tenant_id,OLD.site_id,'inventory_purchase_receipt_headers',OLD.id::text,'delete',null\n    );\n    perform public.powerhub_refresh_inventory_purchase_receipt_header_delta_scope(OLD.tenant_id,OLD.site_id);\n    return OLD;\n  end if;\n\n  if TG_OP='UPDATE' then\n    if to_jsonb(OLD) is not distinct from to_jsonb(NEW) then return NEW; end if;\n    v_scope_changed:=OLD.tenant_id is distinct from NEW.tenant_id\n      or OLD.site_id is distinct from NEW.site_id;\n    v_rank_changed:=OLD.received_at is distinct from NEW.received_at;\n    if v_scope_changed then\n      perform public.powerhub_append_inventory_sync_change(\n        OLD.tenant_id,OLD.site_id,'inventory_purchase_receipt_headers',OLD.id::text,'delete',null\n      );\n      perform public.powerhub_refresh_inventory_purchase_receipt_header_delta_scope(OLD.tenant_id,OLD.site_id);\n    end if;\n  end if;\n\n  perform public.powerhub_emit_inventory_purchase_receipt_header_sync_change(NEW.tenant_id,NEW.id);\n  if TG_OP='UPDATE' and (v_scope_changed or v_rank_changed) then\n    perform public.powerhub_refresh_inventory_purchase_receipt_header_delta_scope(NEW.tenant_id,NEW.site_id);\n  end if;\n  return NEW;\nend "
+    },
+    {
+      "identity": "public.powerhub_capture_purchase_receipt_line_delta_sync_change()",
+      "definition": "CREATE OR REPLACE FUNCTION public.powerhub_capture_purchase_receipt_line_delta_sync_change()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'public', 'pg_temp'\nAS $function$\nbegin\n  if TG_OP='DELETE' then\n    perform public.powerhub_emit_inventory_purchase_receipt_header_sync_change(OLD.tenant_id,OLD.receipt_id);\n    return OLD;\n  end if;\n  if TG_OP='UPDATE' and OLD.tenant_id=NEW.tenant_id and OLD.receipt_id=NEW.receipt_id then\n    perform public.powerhub_emit_inventory_purchase_receipt_header_sync_change(NEW.tenant_id,NEW.receipt_id);\n    return NEW;\n  end if;\n  if TG_OP='UPDATE' then perform public.powerhub_emit_inventory_purchase_receipt_header_sync_change(OLD.tenant_id,OLD.receipt_id); end if;\n  perform public.powerhub_emit_inventory_purchase_receipt_header_sync_change(NEW.tenant_id,NEW.receipt_id);\n  return NEW;\nend $function$\n",
+      "sha256": "2a3ee6bcee87801437634e8e20fe426e4a14bb8dd9bb9aa09591fc338a0d2787",
+      "body": "\nbegin\n  if TG_OP='DELETE' then\n    perform public.powerhub_emit_inventory_purchase_receipt_header_sync_change(OLD.tenant_id,OLD.receipt_id);\n    return OLD;\n  end if;\n  if TG_OP='UPDATE' and OLD.tenant_id=NEW.tenant_id and OLD.receipt_id=NEW.receipt_id then\n    perform public.powerhub_emit_inventory_purchase_receipt_header_sync_change(NEW.tenant_id,NEW.receipt_id);\n    return NEW;\n  end if;\n  if TG_OP='UPDATE' then perform public.powerhub_emit_inventory_purchase_receipt_header_sync_change(OLD.tenant_id,OLD.receipt_id); end if;\n  perform public.powerhub_emit_inventory_purchase_receipt_header_sync_change(NEW.tenant_id,NEW.receipt_id);\n  return NEW;\nend "
+    },
+    {
+      "identity": "public.powerhub_capture_supplier_ledger_entry_revision()",
+      "definition": "CREATE OR REPLACE FUNCTION public.powerhub_capture_supplier_ledger_entry_revision()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'public', 'pg_temp'\nAS $function$\nbegin\n  if TG_OP='INSERT' then perform public.powerhub_bump_supplier_ledger_revision(NEW.tenant_id,NEW.site_id,NEW.supplier_id); return NEW;\n  elsif TG_OP='DELETE' then perform public.powerhub_bump_supplier_ledger_revision(OLD.tenant_id,OLD.site_id,OLD.supplier_id); return OLD; end if;\n  perform public.powerhub_bump_supplier_ledger_revision(OLD.tenant_id,OLD.site_id,OLD.supplier_id);\n  if OLD.tenant_id is distinct from NEW.tenant_id or OLD.site_id is distinct from NEW.site_id or OLD.supplier_id is distinct from NEW.supplier_id\n  then perform public.powerhub_bump_supplier_ledger_revision(NEW.tenant_id,NEW.site_id,NEW.supplier_id); end if;\n  return NEW;\nend $function$\n",
+      "sha256": "d9d433fa82f5a24bd9898707b844eeb3527ad15bf4f5322cc2369a9c5b868da1",
+      "body": "\nbegin\n  if TG_OP='INSERT' then perform public.powerhub_bump_supplier_ledger_revision(NEW.tenant_id,NEW.site_id,NEW.supplier_id); return NEW;\n  elsif TG_OP='DELETE' then perform public.powerhub_bump_supplier_ledger_revision(OLD.tenant_id,OLD.site_id,OLD.supplier_id); return OLD; end if;\n  perform public.powerhub_bump_supplier_ledger_revision(OLD.tenant_id,OLD.site_id,OLD.supplier_id);\n  if OLD.tenant_id is distinct from NEW.tenant_id or OLD.site_id is distinct from NEW.site_id or OLD.supplier_id is distinct from NEW.supplier_id\n  then perform public.powerhub_bump_supplier_ledger_revision(NEW.tenant_id,NEW.site_id,NEW.supplier_id); end if;\n  return NEW;\nend "
+    },
+    {
+      "identity": "public.powerhub_capture_supplier_payment_revision()",
+      "definition": "CREATE OR REPLACE FUNCTION public.powerhub_capture_supplier_payment_revision()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'public', 'pg_temp'\nAS $function$\nbegin\n  if TG_OP='INSERT' then perform public.powerhub_bump_supplier_ledger_revision(NEW.tenant_id,NEW.site_id,NEW.supplier_id); return NEW;\n  elsif TG_OP='DELETE' then perform public.powerhub_bump_supplier_ledger_revision(OLD.tenant_id,OLD.site_id,OLD.supplier_id); return OLD; end if;\n  perform public.powerhub_bump_supplier_ledger_revision(OLD.tenant_id,OLD.site_id,OLD.supplier_id);\n  if OLD.tenant_id is distinct from NEW.tenant_id or OLD.site_id is distinct from NEW.site_id or OLD.supplier_id is distinct from NEW.supplier_id\n    then perform public.powerhub_bump_supplier_ledger_revision(NEW.tenant_id,NEW.site_id,NEW.supplier_id); end if;\n  return NEW;\nend $function$\n",
+      "sha256": "467b0f4c89384ee817363bfa573f223e61f52a9667dc540e807f0e9cec7f2fe2",
+      "body": "\nbegin\n  if TG_OP='INSERT' then perform public.powerhub_bump_supplier_ledger_revision(NEW.tenant_id,NEW.site_id,NEW.supplier_id); return NEW;\n  elsif TG_OP='DELETE' then perform public.powerhub_bump_supplier_ledger_revision(OLD.tenant_id,OLD.site_id,OLD.supplier_id); return OLD; end if;\n  perform public.powerhub_bump_supplier_ledger_revision(OLD.tenant_id,OLD.site_id,OLD.supplier_id);\n  if OLD.tenant_id is distinct from NEW.tenant_id or OLD.site_id is distinct from NEW.site_id or OLD.supplier_id is distinct from NEW.supplier_id\n    then perform public.powerhub_bump_supplier_ledger_revision(NEW.tenant_id,NEW.site_id,NEW.supplier_id); end if;\n  return NEW;\nend "
+    },
+    {
+      "identity": "public.powerhub_capture_supplier_purchase_revision()",
+      "definition": "CREATE OR REPLACE FUNCTION public.powerhub_capture_supplier_purchase_revision()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'public', 'pg_temp'\nAS $function$\ndeclare old_visible boolean:=false; new_visible boolean:=false; scope_changed boolean:=false;\nbegin\n  if TG_OP<>'INSERT' then old_visible:=OLD.status in ('confirmed','partially_received','received'); end if;\n  if TG_OP<>'DELETE' then new_visible:=NEW.status in ('confirmed','partially_received','received'); end if;\n  if TG_OP='UPDATE' then scope_changed:=OLD.tenant_id is distinct from NEW.tenant_id or OLD.site_id is distinct from NEW.site_id or OLD.supplier_id is distinct from NEW.supplier_id; end if;\n  if old_visible and (TG_OP='DELETE' or not new_visible or scope_changed) then\n    perform public.powerhub_bump_supplier_ledger_revision(OLD.tenant_id,OLD.site_id,OLD.supplier_id);\n  elsif TG_OP='UPDATE' and old_visible and new_visible and not scope_changed and to_jsonb(OLD) is distinct from to_jsonb(NEW) then\n    perform public.powerhub_bump_supplier_ledger_revision(NEW.tenant_id,NEW.site_id,NEW.supplier_id); return NEW;\n  end if;\n  if new_visible and (TG_OP='INSERT' or not old_visible or scope_changed) then\n    perform public.powerhub_bump_supplier_ledger_revision(NEW.tenant_id,NEW.site_id,NEW.supplier_id);\n  end if;\n  if TG_OP='DELETE' then return OLD; else return NEW; end if;\nend $function$\n",
+      "sha256": "b2ca690aade78012a8b854b097e65a237f778aaeb66443fc3c4d22322e5f30a1",
+      "body": "\ndeclare old_visible boolean:=false; new_visible boolean:=false; scope_changed boolean:=false;\nbegin\n  if TG_OP<>'INSERT' then old_visible:=OLD.status in ('confirmed','partially_received','received'); end if;\n  if TG_OP<>'DELETE' then new_visible:=NEW.status in ('confirmed','partially_received','received'); end if;\n  if TG_OP='UPDATE' then scope_changed:=OLD.tenant_id is distinct from NEW.tenant_id or OLD.site_id is distinct from NEW.site_id or OLD.supplier_id is distinct from NEW.supplier_id; end if;\n  if old_visible and (TG_OP='DELETE' or not new_visible or scope_changed) then\n    perform public.powerhub_bump_supplier_ledger_revision(OLD.tenant_id,OLD.site_id,OLD.supplier_id);\n  elsif TG_OP='UPDATE' and old_visible and new_visible and not scope_changed and to_jsonb(OLD) is distinct from to_jsonb(NEW) then\n    perform public.powerhub_bump_supplier_ledger_revision(NEW.tenant_id,NEW.site_id,NEW.supplier_id); return NEW;\n  end if;\n  if new_visible and (TG_OP='INSERT' or not old_visible or scope_changed) then\n    perform public.powerhub_bump_supplier_ledger_revision(NEW.tenant_id,NEW.site_id,NEW.supplier_id);\n  end if;\n  if TG_OP='DELETE' then return OLD; else return NEW; end if;\nend "
+    },
+    {
+      "identity": "public.powerhub_capture_supplier_return_header_delta_sync_change()",
+      "definition": "CREATE OR REPLACE FUNCTION public.powerhub_capture_supplier_return_header_delta_sync_change()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'public', 'pg_temp'\nAS $function$\ndeclare\n  v_old_visible boolean:=false;\n  v_new_visible boolean:=false;\n  v_scope_changed boolean:=false;\n  v_rank_changed boolean:=false;\nbegin\n  if TG_OP<>'INSERT' then v_old_visible:=OLD.status='posted'; end if;\n  if TG_OP<>'DELETE' then v_new_visible:=NEW.status='posted'; end if;\n\n  if TG_OP='DELETE' then\n    if v_old_visible then\n      perform public.powerhub_append_inventory_sync_change(\n        OLD.tenant_id,OLD.site_id,'inventory_supplier_return_headers',OLD.id::text,'delete',null\n      );\n      perform public.powerhub_refresh_inventory_supplier_return_header_delta_scope(OLD.tenant_id,OLD.site_id);\n    end if;\n    return OLD;\n  end if;\n\n  if TG_OP='UPDATE' then\n    if to_jsonb(OLD) is not distinct from to_jsonb(NEW) then return NEW; end if;\n    v_scope_changed:=OLD.tenant_id is distinct from NEW.tenant_id\n      or OLD.site_id is distinct from NEW.site_id;\n    v_rank_changed:=OLD.return_date is distinct from NEW.return_date;\n    if v_old_visible and (not v_new_visible or v_scope_changed) then\n      perform public.powerhub_append_inventory_sync_change(\n        OLD.tenant_id,OLD.site_id,'inventory_supplier_return_headers',OLD.id::text,'delete',null\n      );\n      perform public.powerhub_refresh_inventory_supplier_return_header_delta_scope(OLD.tenant_id,OLD.site_id);\n    end if;\n  end if;\n\n  if v_new_visible then\n    perform public.powerhub_emit_inventory_supplier_return_header_sync_change(NEW.tenant_id,NEW.id);\n    if TG_OP='UPDATE' and (not v_old_visible or v_scope_changed or v_rank_changed) then\n      perform public.powerhub_refresh_inventory_supplier_return_header_delta_scope(NEW.tenant_id,NEW.site_id);\n    end if;\n  end if;\n  return NEW;\nend $function$\n",
+      "sha256": "c1d2bac762f97e50501c27a26924e85676407d2782051bba228746de1d2d048c",
+      "body": "\ndeclare\n  v_old_visible boolean:=false;\n  v_new_visible boolean:=false;\n  v_scope_changed boolean:=false;\n  v_rank_changed boolean:=false;\nbegin\n  if TG_OP<>'INSERT' then v_old_visible:=OLD.status='posted'; end if;\n  if TG_OP<>'DELETE' then v_new_visible:=NEW.status='posted'; end if;\n\n  if TG_OP='DELETE' then\n    if v_old_visible then\n      perform public.powerhub_append_inventory_sync_change(\n        OLD.tenant_id,OLD.site_id,'inventory_supplier_return_headers',OLD.id::text,'delete',null\n      );\n      perform public.powerhub_refresh_inventory_supplier_return_header_delta_scope(OLD.tenant_id,OLD.site_id);\n    end if;\n    return OLD;\n  end if;\n\n  if TG_OP='UPDATE' then\n    if to_jsonb(OLD) is not distinct from to_jsonb(NEW) then return NEW; end if;\n    v_scope_changed:=OLD.tenant_id is distinct from NEW.tenant_id\n      or OLD.site_id is distinct from NEW.site_id;\n    v_rank_changed:=OLD.return_date is distinct from NEW.return_date;\n    if v_old_visible and (not v_new_visible or v_scope_changed) then\n      perform public.powerhub_append_inventory_sync_change(\n        OLD.tenant_id,OLD.site_id,'inventory_supplier_return_headers',OLD.id::text,'delete',null\n      );\n      perform public.powerhub_refresh_inventory_supplier_return_header_delta_scope(OLD.tenant_id,OLD.site_id);\n    end if;\n  end if;\n\n  if v_new_visible then\n    perform public.powerhub_emit_inventory_supplier_return_header_sync_change(NEW.tenant_id,NEW.id);\n    if TG_OP='UPDATE' and (not v_old_visible or v_scope_changed or v_rank_changed) then\n      perform public.powerhub_refresh_inventory_supplier_return_header_delta_scope(NEW.tenant_id,NEW.site_id);\n    end if;\n  end if;\n  return NEW;\nend "
+    },
+    {
+      "identity": "public.powerhub_capture_supplier_return_line_delta_sync_change()",
+      "definition": "CREATE OR REPLACE FUNCTION public.powerhub_capture_supplier_return_line_delta_sync_change()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'public', 'pg_temp'\nAS $function$\nbegin\n  if TG_OP='DELETE' then\n    perform public.powerhub_emit_inventory_supplier_return_header_sync_change(OLD.tenant_id,OLD.return_id);\n    return OLD;\n  end if;\n  if TG_OP='UPDATE' and OLD.tenant_id=NEW.tenant_id and OLD.return_id=NEW.return_id then\n    perform public.powerhub_emit_inventory_supplier_return_header_sync_change(NEW.tenant_id,NEW.return_id);\n    return NEW;\n  end if;\n  if TG_OP='UPDATE' then perform public.powerhub_emit_inventory_supplier_return_header_sync_change(OLD.tenant_id,OLD.return_id); end if;\n  perform public.powerhub_emit_inventory_supplier_return_header_sync_change(NEW.tenant_id,NEW.return_id);\n  return NEW;\nend $function$\n",
+      "sha256": "0a2f259a0bd0f193ff0dcd3a5dff83f7219bd473f9faaa3eca9af7a03981304c",
+      "body": "\nbegin\n  if TG_OP='DELETE' then\n    perform public.powerhub_emit_inventory_supplier_return_header_sync_change(OLD.tenant_id,OLD.return_id);\n    return OLD;\n  end if;\n  if TG_OP='UPDATE' and OLD.tenant_id=NEW.tenant_id and OLD.return_id=NEW.return_id then\n    perform public.powerhub_emit_inventory_supplier_return_header_sync_change(NEW.tenant_id,NEW.return_id);\n    return NEW;\n  end if;\n  if TG_OP='UPDATE' then perform public.powerhub_emit_inventory_supplier_return_header_sync_change(OLD.tenant_id,OLD.return_id); end if;\n  perform public.powerhub_emit_inventory_supplier_return_header_sync_change(NEW.tenant_id,NEW.return_id);\n  return NEW;\nend "
+    },
+    {
+      "identity": "public.powerhub_capture_supplier_return_line_revision()",
+      "definition": "CREATE OR REPLACE FUNCTION public.powerhub_capture_supplier_return_line_revision()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'public', 'pg_temp'\nAS $function$\ndeclare v_return record;\nbegin\n  if TG_OP<>'INSERT' then\n    select tenant_id,site_id,supplier_id into v_return from public.supplier_purchase_returns\n      where tenant_id=OLD.tenant_id and id=OLD.return_id;\n    if found then perform public.powerhub_bump_supplier_ledger_revision(v_return.tenant_id,v_return.site_id,v_return.supplier_id); end if;\n  end if;\n  if TG_OP='UPDATE' and (OLD.tenant_id is distinct from NEW.tenant_id or OLD.return_id is distinct from NEW.return_id) then\n    select tenant_id,site_id,supplier_id into v_return from public.supplier_purchase_returns\n      where tenant_id=NEW.tenant_id and id=NEW.return_id;\n    if found then perform public.powerhub_bump_supplier_ledger_revision(v_return.tenant_id,v_return.site_id,v_return.supplier_id); end if;\n  elsif TG_OP='INSERT' then\n    select tenant_id,site_id,supplier_id into v_return from public.supplier_purchase_returns\n      where tenant_id=NEW.tenant_id and id=NEW.return_id;\n    if found then perform public.powerhub_bump_supplier_ledger_revision(v_return.tenant_id,v_return.site_id,v_return.supplier_id); end if;\n  end if;\n  if TG_OP='DELETE' then return OLD; else return NEW; end if;\nend $function$\n",
+      "sha256": "24ae73f2ba5d35100403e38ecfde417ef6c9adb390c4b6fb58d56eba45213e04",
+      "body": "\ndeclare v_return record;\nbegin\n  if TG_OP<>'INSERT' then\n    select tenant_id,site_id,supplier_id into v_return from public.supplier_purchase_returns\n      where tenant_id=OLD.tenant_id and id=OLD.return_id;\n    if found then perform public.powerhub_bump_supplier_ledger_revision(v_return.tenant_id,v_return.site_id,v_return.supplier_id); end if;\n  end if;\n  if TG_OP='UPDATE' and (OLD.tenant_id is distinct from NEW.tenant_id or OLD.return_id is distinct from NEW.return_id) then\n    select tenant_id,site_id,supplier_id into v_return from public.supplier_purchase_returns\n      where tenant_id=NEW.tenant_id and id=NEW.return_id;\n    if found then perform public.powerhub_bump_supplier_ledger_revision(v_return.tenant_id,v_return.site_id,v_return.supplier_id); end if;\n  elsif TG_OP='INSERT' then\n    select tenant_id,site_id,supplier_id into v_return from public.supplier_purchase_returns\n      where tenant_id=NEW.tenant_id and id=NEW.return_id;\n    if found then perform public.powerhub_bump_supplier_ledger_revision(v_return.tenant_id,v_return.site_id,v_return.supplier_id); end if;\n  end if;\n  if TG_OP='DELETE' then return OLD; else return NEW; end if;\nend "
+    },
+    {
+      "identity": "public.powerhub_capture_supplier_return_revision()",
+      "definition": "CREATE OR REPLACE FUNCTION public.powerhub_capture_supplier_return_revision()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'public', 'pg_temp'\nAS $function$\nbegin\n  if TG_OP='INSERT' then perform public.powerhub_bump_supplier_ledger_revision(NEW.tenant_id,NEW.site_id,NEW.supplier_id); return NEW;\n  elsif TG_OP='DELETE' then perform public.powerhub_bump_supplier_ledger_revision(OLD.tenant_id,OLD.site_id,OLD.supplier_id); return OLD; end if;\n  perform public.powerhub_bump_supplier_ledger_revision(OLD.tenant_id,OLD.site_id,OLD.supplier_id);\n  if OLD.tenant_id is distinct from NEW.tenant_id or OLD.site_id is distinct from NEW.site_id or OLD.supplier_id is distinct from NEW.supplier_id\n    then perform public.powerhub_bump_supplier_ledger_revision(NEW.tenant_id,NEW.site_id,NEW.supplier_id); end if;\n  return NEW;\nend $function$\n",
+      "sha256": "37de45cf97ea324cc214810d61f9405da1d40d80af0fca6b07bb751614d4f03f",
+      "body": "\nbegin\n  if TG_OP='INSERT' then perform public.powerhub_bump_supplier_ledger_revision(NEW.tenant_id,NEW.site_id,NEW.supplier_id); return NEW;\n  elsif TG_OP='DELETE' then perform public.powerhub_bump_supplier_ledger_revision(OLD.tenant_id,OLD.site_id,OLD.supplier_id); return OLD; end if;\n  perform public.powerhub_bump_supplier_ledger_revision(OLD.tenant_id,OLD.site_id,OLD.supplier_id);\n  if OLD.tenant_id is distinct from NEW.tenant_id or OLD.site_id is distinct from NEW.site_id or OLD.supplier_id is distinct from NEW.supplier_id\n    then perform public.powerhub_bump_supplier_ledger_revision(NEW.tenant_id,NEW.site_id,NEW.supplier_id); end if;\n  return NEW;\nend "
+    },
+    {
+      "identity": "public.powerhub_capture_tenant_name_delta_sync_change()",
+      "definition": "CREATE OR REPLACE FUNCTION public.powerhub_capture_tenant_name_delta_sync_change()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'public', 'pg_temp'\nAS $function$\ndeclare v_site record;\nbegin\n  if new.name is not distinct from old.name then return new; end if;\n  for v_site in\n    select s.id as site_id,\n           to_jsonb(s) || jsonb_build_object('tenant_name', new.name) as row_data\n    from public.sites s where s.tenant_id = new.id\n  loop\n    perform public.powerhub_append_sync_change(\n      new.id, v_site.site_id, 'sites', v_site.site_id::text, 'upsert',\n      public.powerhub_delta_sync_project_row('sites', v_site.row_data)\n    );\n  end loop;\n  return new;\nend;\n$function$\n",
+      "sha256": "84ec86412ce0279a69268c2417e02ba4404c961aa286f65f64dcc2e4344eee6a",
+      "body": "\ndeclare v_site record;\nbegin\n  if new.name is not distinct from old.name then return new; end if;\n  for v_site in\n    select s.id as site_id,\n           to_jsonb(s) || jsonb_build_object('tenant_name', new.name) as row_data\n    from public.sites s where s.tenant_id = new.id\n  loop\n    perform public.powerhub_append_sync_change(\n      new.id, v_site.site_id, 'sites', v_site.site_id::text, 'upsert',\n      public.powerhub_delta_sync_project_row('sites', v_site.row_data)\n    );\n  end loop;\n  return new;\nend;\n"
+    },
+    {
+      "identity": "public.powerhub_get_fuel_maintenance_sync_snapshot(p_tenant_id bigint, p_site_id bigint, p_entity_type text)",
+      "definition": "CREATE OR REPLACE FUNCTION public.powerhub_get_fuel_maintenance_sync_snapshot(p_tenant_id bigint, p_site_id bigint, p_entity_type text)\n RETURNS jsonb\n LANGUAGE plpgsql\n STABLE SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'public', 'pg_temp'\nAS $function$\ndeclare v_cursor bigint:=0; v_retained bigint:=0; v_rows jsonb:='[]'::jsonb; v_work_order_id bigint;\nbegin\n  if p_tenant_id is null or p_tenant_id<1 or p_site_id is null or p_site_id<1 then\n    raise exception 'POWERHUB_SYNC_SCOPE_REQUIRED' using errcode='P0001';\n  end if;\n  if not (\n    p_entity_type in ('fuel_events','maintenance_work_orders')\n    or p_entity_type ~ '^maintenance_work_order_parts:[1-9][0-9]{0,15}$'\n  ) then raise exception 'POWERHUB_SYNC_ENTITY_UNSUPPORTED' using errcode='P0001'; end if;\n  if not exists(select 1 from public.sites s where s.id=p_site_id and s.tenant_id=p_tenant_id) then\n    raise exception 'SITE_OUT_OF_SCOPE' using errcode='P0001';\n  end if;\n  if p_entity_type like 'maintenance_work_order_parts:%' then\n    v_work_order_id:=substring(p_entity_type from '^maintenance_work_order_parts:([1-9][0-9]{0,15})$')::bigint;\n    if not exists(select 1 from public.generator_maintenance_work_orders w\n      where w.tenant_id=p_tenant_id and w.site_id=p_site_id and w.id=v_work_order_id) then\n      raise exception 'POWERHUB_SYNC_WORK_ORDER_OUT_OF_SCOPE' using errcode='P0001';\n    end if;\n  end if;\n  select s.last_cursor,s.retained_from_cursor into v_cursor,v_retained\n    from public.powerhub_sync_scope_state s\n    where s.tenant_id=p_tenant_id and s.site_id=p_site_id and s.entity_type=p_entity_type;\n  if not found then v_cursor:=0; v_retained:=0; end if;\n\n  if p_entity_type='fuel_events' then\n    select coalesce(jsonb_agg(public.powerhub_project_fuel_event_delta_row(p_tenant_id,p_site_id,r.id)\n      order by r.occurred_at desc,r.id desc),'[]'::jsonb) into v_rows\n    from (\n      select e.id,e.occurred_at from public.generator_fuel_events e\n      where e.tenant_id=p_tenant_id and e.site_id=p_site_id\n      order by e.occurred_at desc,e.id desc limit 500\n    ) r;\n  elsif p_entity_type='maintenance_work_orders' then\n    select coalesce(jsonb_agg(public.powerhub_project_maintenance_work_order_delta_row(p_tenant_id,p_site_id,r.id)\n      order by r.reported_at desc,r.id desc),'[]'::jsonb) into v_rows\n    from (\n      select w.id,coalesce(w.reported_at,w.created_at) as reported_at\n      from public.generator_maintenance_work_orders w\n      where w.tenant_id=p_tenant_id and w.site_id=p_site_id\n      order by coalesce(w.reported_at,w.created_at) desc,w.id desc limit 200\n    ) r;\n  elsif p_entity_type like 'maintenance_work_order_parts:%' then\n    select coalesce(jsonb_agg(public.powerhub_project_maintenance_work_order_part_delta_row(\n      p_tenant_id,p_site_id,v_work_order_id,p.id\n    ) order by p.issued_at,p.id),'[]'::jsonb) into v_rows\n    from public.generator_maintenance_work_order_parts p\n    where p.tenant_id=p_tenant_id and p.site_id=p_site_id and p.work_order_id=v_work_order_id;\n  end if;\n  return jsonb_build_object('status','ok','entity_type',p_entity_type,\n    'snapshot_cursor',v_cursor::text,'retained_from_cursor',v_retained::text,'rows',v_rows);\nend $function$\n",
+      "sha256": "7a8df075959919bf93553d18714f33707fc84a4e7800d4d1c0be72f21b702ae9",
+      "body": "\ndeclare v_cursor bigint:=0; v_retained bigint:=0; v_rows jsonb:='[]'::jsonb; v_work_order_id bigint;\nbegin\n  if p_tenant_id is null or p_tenant_id<1 or p_site_id is null or p_site_id<1 then\n    raise exception 'POWERHUB_SYNC_SCOPE_REQUIRED' using errcode='P0001';\n  end if;\n  if not (\n    p_entity_type in ('fuel_events','maintenance_work_orders')\n    or p_entity_type ~ '^maintenance_work_order_parts:[1-9][0-9]{0,15}$'\n  ) then raise exception 'POWERHUB_SYNC_ENTITY_UNSUPPORTED' using errcode='P0001'; end if;\n  if not exists(select 1 from public.sites s where s.id=p_site_id and s.tenant_id=p_tenant_id) then\n    raise exception 'SITE_OUT_OF_SCOPE' using errcode='P0001';\n  end if;\n  if p_entity_type like 'maintenance_work_order_parts:%' then\n    v_work_order_id:=substring(p_entity_type from '^maintenance_work_order_parts:([1-9][0-9]{0,15})$')::bigint;\n    if not exists(select 1 from public.generator_maintenance_work_orders w\n      where w.tenant_id=p_tenant_id and w.site_id=p_site_id and w.id=v_work_order_id) then\n      raise exception 'POWERHUB_SYNC_WORK_ORDER_OUT_OF_SCOPE' using errcode='P0001';\n    end if;\n  end if;\n  select s.last_cursor,s.retained_from_cursor into v_cursor,v_retained\n    from public.powerhub_sync_scope_state s\n    where s.tenant_id=p_tenant_id and s.site_id=p_site_id and s.entity_type=p_entity_type;\n  if not found then v_cursor:=0; v_retained:=0; end if;\n\n  if p_entity_type='fuel_events' then\n    select coalesce(jsonb_agg(public.powerhub_project_fuel_event_delta_row(p_tenant_id,p_site_id,r.id)\n      order by r.occurred_at desc,r.id desc),'[]'::jsonb) into v_rows\n    from (\n      select e.id,e.occurred_at from public.generator_fuel_events e\n      where e.tenant_id=p_tenant_id and e.site_id=p_site_id\n      order by e.occurred_at desc,e.id desc limit 500\n    ) r;\n  elsif p_entity_type='maintenance_work_orders' then\n    select coalesce(jsonb_agg(public.powerhub_project_maintenance_work_order_delta_row(p_tenant_id,p_site_id,r.id)\n      order by r.reported_at desc,r.id desc),'[]'::jsonb) into v_rows\n    from (\n      select w.id,coalesce(w.reported_at,w.created_at) as reported_at\n      from public.generator_maintenance_work_orders w\n      where w.tenant_id=p_tenant_id and w.site_id=p_site_id\n      order by coalesce(w.reported_at,w.created_at) desc,w.id desc limit 200\n    ) r;\n  elsif p_entity_type like 'maintenance_work_order_parts:%' then\n    select coalesce(jsonb_agg(public.powerhub_project_maintenance_work_order_part_delta_row(\n      p_tenant_id,p_site_id,v_work_order_id,p.id\n    ) order by p.issued_at,p.id),'[]'::jsonb) into v_rows\n    from public.generator_maintenance_work_order_parts p\n    where p.tenant_id=p_tenant_id and p.site_id=p_site_id and p.work_order_id=v_work_order_id;\n  end if;\n  return jsonb_build_object('status','ok','entity_type',p_entity_type,\n    'snapshot_cursor',v_cursor::text,'retained_from_cursor',v_retained::text,'rows',v_rows);\nend "
+    },
+    {
+      "identity": "public.powerhub_get_inventory_sync_snapshot(p_tenant_id bigint, p_site_id bigint, p_entity_type text)",
+      "definition": "CREATE OR REPLACE FUNCTION public.powerhub_get_inventory_sync_snapshot(p_tenant_id bigint, p_site_id bigint, p_entity_type text)\n RETURNS jsonb\n LANGUAGE plpgsql\n STABLE SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'public', 'pg_temp'\nAS $function$\ndeclare v_cursor bigint:=0; v_retained bigint:=0; v_rows jsonb:='[]'::jsonb;\nbegin\n if p_tenant_id is null or p_tenant_id<1 or p_site_id is null or p_site_id<1 then raise exception 'POWERHUB_SYNC_SCOPE_REQUIRED' using errcode='P0001'; end if;\n if p_entity_type not in ('inventory_items','inventory_item_units','suppliers','inventory_warehouses','inventory_stock_movements','inventory_stocktakes','inventory_purchase_headers','inventory_purchase_receipt_headers','inventory_supplier_return_headers') then raise exception 'POWERHUB_SYNC_ENTITY_UNSUPPORTED' using errcode='P0001'; end if;\n if not exists(select 1 from public.sites s where s.id=p_site_id and s.tenant_id=p_tenant_id) then raise exception 'SITE_OUT_OF_SCOPE' using errcode='P0001'; end if;\n select s.last_cursor,s.retained_from_cursor into v_cursor,v_retained from public.powerhub_sync_scope_state s where s.tenant_id=p_tenant_id and s.site_id=p_site_id and s.entity_type=p_entity_type;\n if not found then v_cursor:=0; v_retained:=0; end if;\n case p_entity_type\n when 'inventory_items' then\n  select coalesce(jsonb_agg(public.powerhub_delta_sync_project_inventory_row('inventory_items',to_jsonb(i)) order by lower(i.name),i.id),'[]'::jsonb) into v_rows\n  from public.inventory_items i where i.tenant_id=p_tenant_id and i.is_active=true;\n when 'inventory_item_units' then\n  select coalesce(jsonb_agg(public.powerhub_delta_sync_project_inventory_row('inventory_item_units',to_jsonb(u)) order by u.item_id,lower(u.unit_label),u.id),'[]'::jsonb) into v_rows\n  from public.inventory_item_units u where u.tenant_id=p_tenant_id and u.is_active=true;\n when 'suppliers' then\n  select coalesce(jsonb_agg(public.powerhub_delta_sync_project_inventory_row('suppliers',to_jsonb(s)) order by lower(s.name),s.id),'[]'::jsonb) into v_rows\n  from public.suppliers s where s.tenant_id=p_tenant_id and s.is_active=true;\n when 'inventory_warehouses' then\n  select coalesce(jsonb_agg(public.powerhub_delta_sync_project_inventory_row('inventory_warehouses',to_jsonb(w)) order by lower(w.name),w.id),'[]'::jsonb) into v_rows\n  from public.inventory_warehouses w where w.tenant_id=p_tenant_id and w.site_id=p_site_id and w.is_active=true;\n when 'inventory_stock_movements' then\n  select coalesce(jsonb_agg(public.powerhub_delta_sync_project_inventory_row('inventory_stock_movements',to_jsonb(m))\n    order by m.occurred_at desc,m.id desc),'[]'::jsonb) into v_rows\n  from (\n    select movement.* from public.inventory_stock_movements movement\n    where movement.tenant_id=p_tenant_id and movement.site_id=p_site_id\n    order by movement.occurred_at desc,movement.id desc limit 500\n  ) m;\n when 'inventory_stocktakes' then\n   select coalesce(jsonb_agg(public.powerhub_delta_sync_project_stocktake_row(to_jsonb(st))\n     order by st.created_at desc,st.id desc),'[]'::jsonb) into v_rows\n   from (\n     select stocktake.* from public.inventory_stocktakes stocktake\n     where stocktake.tenant_id=p_tenant_id and stocktake.site_id=p_site_id\n     order by stocktake.created_at desc,stocktake.id desc limit 200\n   ) st;\n  when 'inventory_purchase_headers' then\n   select coalesce(jsonb_agg(public.powerhub_delta_sync_project_purchase_header_row(to_jsonb(p))\n     order by p.invoice_date desc,p.id desc),'[]'::jsonb) into v_rows\n   from (\n     select purchase.*\n     from public.supplier_purchases purchase\n     where purchase.tenant_id=p_tenant_id and purchase.site_id=p_site_id\n       and purchase.status in ('confirmed','partially_received','received')\n     order by purchase.invoice_date desc,purchase.id desc\n     limit 200\n   ) p;\n  when 'inventory_purchase_receipt_headers' then\n   select coalesce(jsonb_agg(public.powerhub_delta_sync_project_purchase_receipt_header_row(to_jsonb(r))\n     order by r.received_at desc,r.id desc),'[]'::jsonb) into v_rows\n   from (\n     select receipt.*\n     from public.supplier_purchase_receipts receipt\n     join public.supplier_purchases purchase\n       on purchase.tenant_id=receipt.tenant_id and purchase.id=receipt.purchase_id and purchase.site_id=receipt.site_id\n     where receipt.tenant_id=p_tenant_id and receipt.site_id=p_site_id\n       and purchase.status in ('confirmed','partially_received','received')\n     order by receipt.received_at desc,receipt.id desc limit 200\n   ) r;\n  when 'inventory_supplier_return_headers' then\n   select coalesce(jsonb_agg(public.powerhub_delta_sync_project_supplier_return_header_row(to_jsonb(r))\n     order by r.return_date desc,r.id desc),'[]'::jsonb) into v_rows\n   from (\n     select ret.*\n     from public.supplier_purchase_returns ret\n     join public.supplier_purchases purchase\n       on purchase.tenant_id=ret.tenant_id and purchase.id=ret.purchase_id and purchase.site_id=ret.site_id\n     where ret.tenant_id=p_tenant_id and ret.site_id=p_site_id\n       and ret.status='posted' and purchase.status in ('confirmed','partially_received','received')\n     order by ret.return_date desc,ret.id desc limit 200\n   ) r;\n  end case;\n return jsonb_build_object('status','ok','entity_type',p_entity_type,'snapshot_cursor',v_cursor::text,'retained_from_cursor',v_retained::text,'rows',v_rows);\nend $function$\n",
+      "sha256": "302d20e10854864811c176f5578b9a22cb57fef7c818d76bedb4eca176920fcf",
+      "body": "\ndeclare v_cursor bigint:=0; v_retained bigint:=0; v_rows jsonb:='[]'::jsonb;\nbegin\n if p_tenant_id is null or p_tenant_id<1 or p_site_id is null or p_site_id<1 then raise exception 'POWERHUB_SYNC_SCOPE_REQUIRED' using errcode='P0001'; end if;\n if p_entity_type not in ('inventory_items','inventory_item_units','suppliers','inventory_warehouses','inventory_stock_movements','inventory_stocktakes','inventory_purchase_headers','inventory_purchase_receipt_headers','inventory_supplier_return_headers') then raise exception 'POWERHUB_SYNC_ENTITY_UNSUPPORTED' using errcode='P0001'; end if;\n if not exists(select 1 from public.sites s where s.id=p_site_id and s.tenant_id=p_tenant_id) then raise exception 'SITE_OUT_OF_SCOPE' using errcode='P0001'; end if;\n select s.last_cursor,s.retained_from_cursor into v_cursor,v_retained from public.powerhub_sync_scope_state s where s.tenant_id=p_tenant_id and s.site_id=p_site_id and s.entity_type=p_entity_type;\n if not found then v_cursor:=0; v_retained:=0; end if;\n case p_entity_type\n when 'inventory_items' then\n  select coalesce(jsonb_agg(public.powerhub_delta_sync_project_inventory_row('inventory_items',to_jsonb(i)) order by lower(i.name),i.id),'[]'::jsonb) into v_rows\n  from public.inventory_items i where i.tenant_id=p_tenant_id and i.is_active=true;\n when 'inventory_item_units' then\n  select coalesce(jsonb_agg(public.powerhub_delta_sync_project_inventory_row('inventory_item_units',to_jsonb(u)) order by u.item_id,lower(u.unit_label),u.id),'[]'::jsonb) into v_rows\n  from public.inventory_item_units u where u.tenant_id=p_tenant_id and u.is_active=true;\n when 'suppliers' then\n  select coalesce(jsonb_agg(public.powerhub_delta_sync_project_inventory_row('suppliers',to_jsonb(s)) order by lower(s.name),s.id),'[]'::jsonb) into v_rows\n  from public.suppliers s where s.tenant_id=p_tenant_id and s.is_active=true;\n when 'inventory_warehouses' then\n  select coalesce(jsonb_agg(public.powerhub_delta_sync_project_inventory_row('inventory_warehouses',to_jsonb(w)) order by lower(w.name),w.id),'[]'::jsonb) into v_rows\n  from public.inventory_warehouses w where w.tenant_id=p_tenant_id and w.site_id=p_site_id and w.is_active=true;\n when 'inventory_stock_movements' then\n  select coalesce(jsonb_agg(public.powerhub_delta_sync_project_inventory_row('inventory_stock_movements',to_jsonb(m))\n    order by m.occurred_at desc,m.id desc),'[]'::jsonb) into v_rows\n  from (\n    select movement.* from public.inventory_stock_movements movement\n    where movement.tenant_id=p_tenant_id and movement.site_id=p_site_id\n    order by movement.occurred_at desc,movement.id desc limit 500\n  ) m;\n when 'inventory_stocktakes' then\n   select coalesce(jsonb_agg(public.powerhub_delta_sync_project_stocktake_row(to_jsonb(st))\n     order by st.created_at desc,st.id desc),'[]'::jsonb) into v_rows\n   from (\n     select stocktake.* from public.inventory_stocktakes stocktake\n     where stocktake.tenant_id=p_tenant_id and stocktake.site_id=p_site_id\n     order by stocktake.created_at desc,stocktake.id desc limit 200\n   ) st;\n  when 'inventory_purchase_headers' then\n   select coalesce(jsonb_agg(public.powerhub_delta_sync_project_purchase_header_row(to_jsonb(p))\n     order by p.invoice_date desc,p.id desc),'[]'::jsonb) into v_rows\n   from (\n     select purchase.*\n     from public.supplier_purchases purchase\n     where purchase.tenant_id=p_tenant_id and purchase.site_id=p_site_id\n       and purchase.status in ('confirmed','partially_received','received')\n     order by purchase.invoice_date desc,purchase.id desc\n     limit 200\n   ) p;\n  when 'inventory_purchase_receipt_headers' then\n   select coalesce(jsonb_agg(public.powerhub_delta_sync_project_purchase_receipt_header_row(to_jsonb(r))\n     order by r.received_at desc,r.id desc),'[]'::jsonb) into v_rows\n   from (\n     select receipt.*\n     from public.supplier_purchase_receipts receipt\n     join public.supplier_purchases purchase\n       on purchase.tenant_id=receipt.tenant_id and purchase.id=receipt.purchase_id and purchase.site_id=receipt.site_id\n     where receipt.tenant_id=p_tenant_id and receipt.site_id=p_site_id\n       and purchase.status in ('confirmed','partially_received','received')\n     order by receipt.received_at desc,receipt.id desc limit 200\n   ) r;\n  when 'inventory_supplier_return_headers' then\n   select coalesce(jsonb_agg(public.powerhub_delta_sync_project_supplier_return_header_row(to_jsonb(r))\n     order by r.return_date desc,r.id desc),'[]'::jsonb) into v_rows\n   from (\n     select ret.*\n     from public.supplier_purchase_returns ret\n     join public.supplier_purchases purchase\n       on purchase.tenant_id=ret.tenant_id and purchase.id=ret.purchase_id and purchase.site_id=ret.site_id\n     where ret.tenant_id=p_tenant_id and ret.site_id=p_site_id\n       and ret.status='posted' and purchase.status in ('confirmed','partially_received','received')\n     order by ret.return_date desc,ret.id desc limit 200\n   ) r;\n  end case;\n return jsonb_build_object('status','ok','entity_type',p_entity_type,'snapshot_cursor',v_cursor::text,'retained_from_cursor',v_retained::text,'rows',v_rows);\nend "
+    },
+    {
+      "identity": "public.powerhub_get_operational_sync_snapshot(p_tenant_id bigint, p_site_id bigint, p_entity_type text)",
+      "definition": "CREATE OR REPLACE FUNCTION public.powerhub_get_operational_sync_snapshot(p_tenant_id bigint, p_site_id bigint, p_entity_type text)\n RETURNS jsonb\n LANGUAGE plpgsql\n STABLE SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'public', 'pg_temp'\nAS $function$\ndeclare v_cursor bigint:=0; v_retained bigint:=0; v_rows jsonb:='[]'::jsonb;\nbegin\n  if p_tenant_id is null or p_tenant_id<1 or p_site_id is null or p_site_id<1 then\n    raise exception 'POWERHUB_SYNC_SCOPE_REQUIRED' using errcode='P0001';\n  end if;\n  if p_entity_type not in ('fuel_readings','maintenance_preventive_plans') then\n    raise exception 'POWERHUB_SYNC_ENTITY_UNSUPPORTED' using errcode='P0001';\n  end if;\n  if not exists(select 1 from public.sites s where s.id=p_site_id and s.tenant_id=p_tenant_id) then\n    raise exception 'SITE_OUT_OF_SCOPE' using errcode='P0001';\n  end if;\n  select s.last_cursor,s.retained_from_cursor into v_cursor,v_retained\n    from public.powerhub_sync_scope_state s\n    where s.tenant_id=p_tenant_id and s.site_id=p_site_id and s.entity_type=p_entity_type;\n  if not found then v_cursor:=0; v_retained:=0; end if;\n\n  if p_entity_type='fuel_readings' then\n    select coalesce(jsonb_agg(public.powerhub_project_fuel_reading_delta_row(p_tenant_id,p_site_id,r.id)\n      order by r.recorded_at desc,r.id desc),'[]'::jsonb) into v_rows\n    from (\n      select id,recorded_at from public.generator_fuel_readings\n      where tenant_id=p_tenant_id and site_id=p_site_id\n      order by recorded_at desc,id desc limit 500\n    ) r;\n  elsif p_entity_type='maintenance_preventive_plans' then\n    select coalesce(jsonb_agg(public.powerhub_project_maintenance_plan_delta_row(p_tenant_id,p_site_id,p.id)\n      order by case when p.alert_type='overdue' then 0 when p.alert_type='due_soon' then 1 else 2 end,\n        coalesce(p.next_due_at,'infinity'::timestamptz),p.id),'[]'::jsonb) into v_rows\n    from (\n      select plan.id,plan.next_due_at,plan_row.alert_type\n      from public.generator_maintenance_preventive_plans plan\n      left join lateral (\n        select e.alert_type from public.generator_maintenance_alert_events e\n        where e.tenant_id=plan.tenant_id and e.site_id=plan.site_id and e.plan_id=plan.id\n          and e.alert_type in ('due_soon','overdue')\n        order by e.updated_at desc,e.id desc limit 1\n      ) plan_row on true\n      where plan.tenant_id=p_tenant_id and plan.site_id=p_site_id\n      order by case when plan_row.alert_type='overdue' then 0 when plan_row.alert_type='due_soon' then 1 else 2 end,\n        coalesce(plan.next_due_at,'infinity'::timestamptz),plan.id\n      limit 500\n    ) p;\n  end if;\n\n  return jsonb_build_object('status','ok','entity_type',p_entity_type,\n    'snapshot_cursor',v_cursor::text,'retained_from_cursor',v_retained::text,'rows',v_rows);\nend $function$\n",
+      "sha256": "25dbee5f6ac891ac75fe50b3733ea3fbfeb63d7da5e0f80639fca25aa0196ac7",
+      "body": "\ndeclare v_cursor bigint:=0; v_retained bigint:=0; v_rows jsonb:='[]'::jsonb;\nbegin\n  if p_tenant_id is null or p_tenant_id<1 or p_site_id is null or p_site_id<1 then\n    raise exception 'POWERHUB_SYNC_SCOPE_REQUIRED' using errcode='P0001';\n  end if;\n  if p_entity_type not in ('fuel_readings','maintenance_preventive_plans') then\n    raise exception 'POWERHUB_SYNC_ENTITY_UNSUPPORTED' using errcode='P0001';\n  end if;\n  if not exists(select 1 from public.sites s where s.id=p_site_id and s.tenant_id=p_tenant_id) then\n    raise exception 'SITE_OUT_OF_SCOPE' using errcode='P0001';\n  end if;\n  select s.last_cursor,s.retained_from_cursor into v_cursor,v_retained\n    from public.powerhub_sync_scope_state s\n    where s.tenant_id=p_tenant_id and s.site_id=p_site_id and s.entity_type=p_entity_type;\n  if not found then v_cursor:=0; v_retained:=0; end if;\n\n  if p_entity_type='fuel_readings' then\n    select coalesce(jsonb_agg(public.powerhub_project_fuel_reading_delta_row(p_tenant_id,p_site_id,r.id)\n      order by r.recorded_at desc,r.id desc),'[]'::jsonb) into v_rows\n    from (\n      select id,recorded_at from public.generator_fuel_readings\n      where tenant_id=p_tenant_id and site_id=p_site_id\n      order by recorded_at desc,id desc limit 500\n    ) r;\n  elsif p_entity_type='maintenance_preventive_plans' then\n    select coalesce(jsonb_agg(public.powerhub_project_maintenance_plan_delta_row(p_tenant_id,p_site_id,p.id)\n      order by case when p.alert_type='overdue' then 0 when p.alert_type='due_soon' then 1 else 2 end,\n        coalesce(p.next_due_at,'infinity'::timestamptz),p.id),'[]'::jsonb) into v_rows\n    from (\n      select plan.id,plan.next_due_at,plan_row.alert_type\n      from public.generator_maintenance_preventive_plans plan\n      left join lateral (\n        select e.alert_type from public.generator_maintenance_alert_events e\n        where e.tenant_id=plan.tenant_id and e.site_id=plan.site_id and e.plan_id=plan.id\n          and e.alert_type in ('due_soon','overdue')\n        order by e.updated_at desc,e.id desc limit 1\n      ) plan_row on true\n      where plan.tenant_id=p_tenant_id and plan.site_id=p_site_id\n      order by case when plan_row.alert_type='overdue' then 0 when plan_row.alert_type='due_soon' then 1 else 2 end,\n        coalesce(plan.next_due_at,'infinity'::timestamptz),plan.id\n      limit 500\n    ) p;\n  end if;\n\n  return jsonb_build_object('status','ok','entity_type',p_entity_type,\n    'snapshot_cursor',v_cursor::text,'retained_from_cursor',v_retained::text,'rows',v_rows);\nend "
+    },
+    {
+      "identity": "public.powerhub_get_sync_snapshot(p_tenant_id bigint, p_site_id bigint, p_entity_type text)",
+      "definition": "CREATE OR REPLACE FUNCTION public.powerhub_get_sync_snapshot(p_tenant_id bigint, p_site_id bigint, p_entity_type text)\n RETURNS jsonb\n LANGUAGE plpgsql\n STABLE SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'public', 'pg_temp'\nAS $function$\ndeclare v_cursor bigint := 0; v_retained bigint := 0; v_rows jsonb := '[]'::jsonb;\nbegin\n  if p_tenant_id is null or p_tenant_id < 1 or p_site_id is null or p_site_id < 1 then\n    raise exception 'POWERHUB_SYNC_SCOPE_REQUIRED' using errcode = 'P0001';\n  end if;\n  if p_entity_type not in ('sites','subscribers','generators','readings','tariffs','invoices','payments','expenses','company_accounts','company_accounts_all') then\n    raise exception 'POWERHUB_SYNC_ENTITY_UNSUPPORTED' using errcode = 'P0001';\n  end if;\n  if not exists (select 1 from public.sites where id=p_site_id and tenant_id=p_tenant_id) then\n    raise exception 'SITE_OUT_OF_SCOPE' using errcode = 'P0001';\n  end if;\n  select last_cursor, retained_from_cursor into v_cursor, v_retained\n    from public.powerhub_sync_scope_state\n    where tenant_id=p_tenant_id and site_id=p_site_id and entity_type=p_entity_type;\n  if not found then v_cursor := 0; v_retained := 0; end if;\n  case p_entity_type\n    when 'sites' then\n      select coalesce(jsonb_agg(\n        public.powerhub_delta_sync_project_row('sites',\n          to_jsonb(s) || jsonb_build_object('tenant_name', t.name))\n        order by s.created_at desc, s.id desc), '[]'::jsonb)\n        into v_rows\n      from public.sites s\n      join public.tenants t on t.id = s.tenant_id\n      where s.tenant_id = p_tenant_id and s.id = p_site_id;\n    when 'subscribers' then\n      select coalesce(jsonb_agg(public.powerhub_delta_sync_project_row('subscribers',to_jsonb(s)) order by s.created_at desc,s.id desc),'[]'::jsonb)\n        into v_rows from public.subscribers s\n        where s.tenant_id=p_tenant_id and s.site_id=p_site_id and s.archived_at is null;\n    when 'generators' then\n      select coalesce(jsonb_agg(public.powerhub_delta_sync_project_row('generators',to_jsonb(g)) order by g.created_at desc,g.id desc),'[]'::jsonb)\n        into v_rows from public.generators g\n        where g.tenant_id=p_tenant_id and g.site_id=p_site_id;\n    when 'readings' then\n      select coalesce(jsonb_agg(jsonb_build_object('reading',public.powerhub_delta_sync_project_row('readings',to_jsonb(r) || jsonb_build_object('site_id',s.site_id)),'subscriber',public.powerhub_delta_sync_project_row('subscribers',to_jsonb(s)))\n        order by r.reading_at desc,r.id desc),'[]'::jsonb)\n        into v_rows from public.meter_readings r\n        join public.subscribers s on s.id=r.subscriber_id and s.tenant_id=r.tenant_id\n        where r.tenant_id=p_tenant_id and s.site_id=p_site_id;\n    when 'invoices' then\n      select coalesce(jsonb_agg(public.powerhub_delta_sync_project_row('invoices',to_jsonb(i))\n        order by i.issue_date desc,i.id desc),'[]'::jsonb)\n        into v_rows from public.invoices i\n        where i.tenant_id=p_tenant_id and i.site_id=p_site_id;\n    when 'expenses' then\n      select coalesce(jsonb_agg(public.powerhub_delta_sync_project_row('expenses',to_jsonb(e)) order by e.occurred_at desc,e.id desc),'[]'::jsonb)\n        into v_rows from public.expenses e where e.tenant_id=p_tenant_id and e.site_id=p_site_id;\n    when 'payments' then\n      select coalesce(jsonb_agg(public.powerhub_delta_sync_project_payment(p_tenant_id,p_site_id,p.id)\n        order by p.paid_at desc,p.id desc),'[]'::jsonb)\n        into v_rows\n      from public.payments p\n      where p.tenant_id = p_tenant_id and p.site_id = p_site_id\n        and exists (\n          select 1 from public.subscribers s\n          where s.id = p.subscriber_id and s.tenant_id = p.tenant_id and s.site_id = p.site_id\n        );\n    when 'company_accounts' then\n      select coalesce(jsonb_agg(\n        public.powerhub_delta_sync_project_company_account(p_tenant_id,p_site_id,ca.id)\n        order by ca.id), '[]'::jsonb)\n        into v_rows\n      from public.company_accounts ca\n      where ca.tenant_id=p_tenant_id and ca.is_active=true\n        and exists (\n          select 1 from public.company_account_sites link\n          where link.tenant_id=ca.tenant_id and link.account_id=ca.id and link.site_id=p_site_id\n        );\n    when 'company_accounts_all' then\n      select coalesce(jsonb_agg(\n        public.powerhub_delta_sync_project_company_account(p_tenant_id,null,ca.id)\n        order by ca.id), '[]'::jsonb)\n        into v_rows\n      from public.company_accounts ca\n      where ca.tenant_id=p_tenant_id and ca.is_active=true;\n    when 'tariffs' then\n      select coalesce(jsonb_agg(public.powerhub_delta_sync_project_row('tariffs',to_jsonb(t)) order by t.effective_from desc,t.id desc),'[]'::jsonb)\n        into v_rows from public.tariffs t\n        where t.tenant_id=p_tenant_id and t.site_id=p_site_id;\n  end case;\n  return jsonb_build_object('status','ok','entity_type',p_entity_type,\n    'snapshot_cursor',v_cursor::text,'retained_from_cursor',v_retained::text,'rows',v_rows);\nend;\n$function$\n",
+      "sha256": "56960f0ef4105db80009dfe7a58fbef02f67134e6cd2ef4e6e5cedc7169861c3",
+      "body": "\ndeclare v_cursor bigint := 0; v_retained bigint := 0; v_rows jsonb := '[]'::jsonb;\nbegin\n  if p_tenant_id is null or p_tenant_id < 1 or p_site_id is null or p_site_id < 1 then\n    raise exception 'POWERHUB_SYNC_SCOPE_REQUIRED' using errcode = 'P0001';\n  end if;\n  if p_entity_type not in ('sites','subscribers','generators','readings','tariffs','invoices','payments','expenses','company_accounts','company_accounts_all') then\n    raise exception 'POWERHUB_SYNC_ENTITY_UNSUPPORTED' using errcode = 'P0001';\n  end if;\n  if not exists (select 1 from public.sites where id=p_site_id and tenant_id=p_tenant_id) then\n    raise exception 'SITE_OUT_OF_SCOPE' using errcode = 'P0001';\n  end if;\n  select last_cursor, retained_from_cursor into v_cursor, v_retained\n    from public.powerhub_sync_scope_state\n    where tenant_id=p_tenant_id and site_id=p_site_id and entity_type=p_entity_type;\n  if not found then v_cursor := 0; v_retained := 0; end if;\n  case p_entity_type\n    when 'sites' then\n      select coalesce(jsonb_agg(\n        public.powerhub_delta_sync_project_row('sites',\n          to_jsonb(s) || jsonb_build_object('tenant_name', t.name))\n        order by s.created_at desc, s.id desc), '[]'::jsonb)\n        into v_rows\n      from public.sites s\n      join public.tenants t on t.id = s.tenant_id\n      where s.tenant_id = p_tenant_id and s.id = p_site_id;\n    when 'subscribers' then\n      select coalesce(jsonb_agg(public.powerhub_delta_sync_project_row('subscribers',to_jsonb(s)) order by s.created_at desc,s.id desc),'[]'::jsonb)\n        into v_rows from public.subscribers s\n        where s.tenant_id=p_tenant_id and s.site_id=p_site_id and s.archived_at is null;\n    when 'generators' then\n      select coalesce(jsonb_agg(public.powerhub_delta_sync_project_row('generators',to_jsonb(g)) order by g.created_at desc,g.id desc),'[]'::jsonb)\n        into v_rows from public.generators g\n        where g.tenant_id=p_tenant_id and g.site_id=p_site_id;\n    when 'readings' then\n      select coalesce(jsonb_agg(jsonb_build_object('reading',public.powerhub_delta_sync_project_row('readings',to_jsonb(r) || jsonb_build_object('site_id',s.site_id)),'subscriber',public.powerhub_delta_sync_project_row('subscribers',to_jsonb(s)))\n        order by r.reading_at desc,r.id desc),'[]'::jsonb)\n        into v_rows from public.meter_readings r\n        join public.subscribers s on s.id=r.subscriber_id and s.tenant_id=r.tenant_id\n        where r.tenant_id=p_tenant_id and s.site_id=p_site_id;\n    when 'invoices' then\n      select coalesce(jsonb_agg(public.powerhub_delta_sync_project_row('invoices',to_jsonb(i))\n        order by i.issue_date desc,i.id desc),'[]'::jsonb)\n        into v_rows from public.invoices i\n        where i.tenant_id=p_tenant_id and i.site_id=p_site_id;\n    when 'expenses' then\n      select coalesce(jsonb_agg(public.powerhub_delta_sync_project_row('expenses',to_jsonb(e)) order by e.occurred_at desc,e.id desc),'[]'::jsonb)\n        into v_rows from public.expenses e where e.tenant_id=p_tenant_id and e.site_id=p_site_id;\n    when 'payments' then\n      select coalesce(jsonb_agg(public.powerhub_delta_sync_project_payment(p_tenant_id,p_site_id,p.id)\n        order by p.paid_at desc,p.id desc),'[]'::jsonb)\n        into v_rows\n      from public.payments p\n      where p.tenant_id = p_tenant_id and p.site_id = p_site_id\n        and exists (\n          select 1 from public.subscribers s\n          where s.id = p.subscriber_id and s.tenant_id = p.tenant_id and s.site_id = p.site_id\n        );\n    when 'company_accounts' then\n      select coalesce(jsonb_agg(\n        public.powerhub_delta_sync_project_company_account(p_tenant_id,p_site_id,ca.id)\n        order by ca.id), '[]'::jsonb)\n        into v_rows\n      from public.company_accounts ca\n      where ca.tenant_id=p_tenant_id and ca.is_active=true\n        and exists (\n          select 1 from public.company_account_sites link\n          where link.tenant_id=ca.tenant_id and link.account_id=ca.id and link.site_id=p_site_id\n        );\n    when 'company_accounts_all' then\n      select coalesce(jsonb_agg(\n        public.powerhub_delta_sync_project_company_account(p_tenant_id,null,ca.id)\n        order by ca.id), '[]'::jsonb)\n        into v_rows\n      from public.company_accounts ca\n      where ca.tenant_id=p_tenant_id and ca.is_active=true;\n    when 'tariffs' then\n      select coalesce(jsonb_agg(public.powerhub_delta_sync_project_row('tariffs',to_jsonb(t)) order by t.effective_from desc,t.id desc),'[]'::jsonb)\n        into v_rows from public.tariffs t\n        where t.tenant_id=p_tenant_id and t.site_id=p_site_id;\n  end case;\n  return jsonb_build_object('status','ok','entity_type',p_entity_type,\n    'snapshot_cursor',v_cursor::text,'retained_from_cursor',v_retained::text,'rows',v_rows);\nend;\n"
+    },
+    {
+      "identity": "public.powerhub_inventory_fuel_consumption_report(p_tenant_id bigint, p_site_id bigint, p_from_date date, p_to_date date, p_generator_id bigint)",
+      "definition": "CREATE OR REPLACE FUNCTION public.powerhub_inventory_fuel_consumption_report(p_tenant_id bigint, p_site_id bigint, p_from_date date, p_to_date date, p_generator_id bigint DEFAULT NULL::bigint)\n RETURNS TABLE(generator_id bigint, generator_name text, tank_warehouse_id bigint, tank_name text, fuel_filled_liters numeric, fuel_filled_cost numeric, recorded_consumption_liters numeric, opening_level_liters numeric, ending_level_liters numeric, actual_consumption_liters numeric, opening_operating_hours numeric, ending_operating_hours numeric, operating_hours_delta numeric, litres_per_hour numeric, measurement_status text)\n LANGUAGE sql\n STABLE SECURITY DEFINER\n SET search_path TO 'public', 'pg_temp'\nAS $function$\n  select r.*\n  from public.powerhub_inventory_fuel_consumption_report_window(\n    p_tenant_id,p_site_id,\n    p_from_date::timestamp at time zone coalesce(\n      (select c.timezone from public.tenant_reading_cycle_configurations c where c.tenant_id=p_tenant_id and c.site_id=p_site_id),\n      'Asia/Gaza'\n    ),\n    (p_to_date+1)::timestamp at time zone coalesce(\n      (select c.timezone from public.tenant_reading_cycle_configurations c where c.tenant_id=p_tenant_id and c.site_id=p_site_id),\n      'Asia/Gaza'\n    ),p_generator_id,null\n  ) r;\n$function$\n",
+      "sha256": "4838860ddca236a7430404fe492915307f5a5d9b35f1bf04252ede20eb411e43",
+      "body": "\n  select r.*\n  from public.powerhub_inventory_fuel_consumption_report_window(\n    p_tenant_id,p_site_id,\n    p_from_date::timestamp at time zone coalesce(\n      (select c.timezone from public.tenant_reading_cycle_configurations c where c.tenant_id=p_tenant_id and c.site_id=p_site_id),\n      'Asia/Gaza'\n    ),\n    (p_to_date+1)::timestamp at time zone coalesce(\n      (select c.timezone from public.tenant_reading_cycle_configurations c where c.tenant_id=p_tenant_id and c.site_id=p_site_id),\n      'Asia/Gaza'\n    ),p_generator_id,null\n  ) r;\n"
+    },
+    {
+      "identity": "public.powerhub_inventory_fuel_consumption_report_period(p_tenant_id bigint, p_site_id bigint, p_period_type text, p_anchor_date date, p_from_date date, p_to_date date, p_generator_id bigint, p_tank_warehouse_id bigint)",
+      "definition": "CREATE OR REPLACE FUNCTION public.powerhub_inventory_fuel_consumption_report_period(p_tenant_id bigint, p_site_id bigint, p_period_type text, p_anchor_date date, p_from_date date, p_to_date date, p_generator_id bigint DEFAULT NULL::bigint, p_tank_warehouse_id bigint DEFAULT NULL::bigint)\n RETURNS TABLE(generator_id bigint, generator_name text, tank_warehouse_id bigint, tank_name text, fuel_filled_liters numeric, fuel_filled_cost numeric, recorded_consumption_liters numeric, opening_level_liters numeric, ending_level_liters numeric, actual_consumption_liters numeric, opening_operating_hours numeric, ending_operating_hours numeric, operating_hours_delta numeric, litres_per_hour numeric, measurement_status text)\n LANGUAGE plpgsql\n STABLE SECURITY DEFINER\n SET search_path TO 'public', 'pg_temp'\nAS $function$\ndeclare v_timezone text; v_start_at timestamptz; v_end_at timestamptz; v_cycle record;\nbegin\n  if p_tenant_id is null or p_site_id is null or p_period_type not in ('day','cycle','month','custom') or p_period_type is null then\n    raise exception 'INVALID_FUEL_REPORT_PERIOD' using errcode='P0001';\n  end if;\n  select coalesce((select c.timezone from public.tenant_reading_cycle_configurations c where c.tenant_id=p_tenant_id and c.site_id=p_site_id),'Asia/Gaza')\n    into v_timezone;\n  if p_period_type in ('day','cycle','month') and p_anchor_date is null then\n    raise exception 'FUEL_REPORT_ANCHOR_DATE_REQUIRED' using errcode='P0001';\n  end if;\n  if p_tank_warehouse_id is not null and not exists (\n    select 1 from public.inventory_warehouses w\n    where w.tenant_id=p_tenant_id and w.site_id=p_site_id and w.id=p_tank_warehouse_id\n      and w.location_type='generator_fuel_tank'\n      and (p_generator_id is null or w.generator_id=p_generator_id)\n  ) then\n    raise exception 'FUEL_REPORT_TANK_OUT_OF_SCOPE' using errcode='P0001';\n  end if;\n  if p_period_type='day' then\n    v_start_at:=p_anchor_date::timestamp at time zone v_timezone;\n    v_end_at:=(p_anchor_date+1)::timestamp at time zone v_timezone;\n  elsif p_period_type='month' then\n    v_start_at:=date_trunc('month',p_anchor_date::timestamp) at time zone v_timezone;\n    v_end_at:=(date_trunc('month',p_anchor_date::timestamp)+interval '1 month') at time zone v_timezone;\n  elsif p_period_type='cycle' then\n    select * into v_cycle from public.powerhub_cycle_for_reading(p_tenant_id,p_site_id,p_anchor_date::timestamp at time zone v_timezone);\n    if v_cycle.cycle_start_at is null or v_cycle.cycle_end_at is null then raise exception 'FUEL_REPORT_CYCLE_UNAVAILABLE' using errcode='P0001'; end if;\n    v_start_at:=v_cycle.cycle_start_at;\n    v_end_at:=v_cycle.cycle_end_at+interval '1 microsecond';\n  else\n    if p_from_date is null or p_to_date is null or p_from_date>p_to_date then raise exception 'INVALID_FUEL_REPORT_DATE_RANGE' using errcode='P0001'; end if;\n    v_start_at:=p_from_date::timestamp at time zone v_timezone;\n    v_end_at:=(p_to_date+1)::timestamp at time zone v_timezone;\n  end if;\n  if v_end_at<=v_start_at then raise exception 'INVALID_FUEL_REPORT_DATE_RANGE' using errcode='P0001'; end if;\n  return query select r.* from public.powerhub_inventory_fuel_consumption_report_window(\n    p_tenant_id,p_site_id,v_start_at,v_end_at,p_generator_id,p_tank_warehouse_id\n  ) r;\nend;\n$function$\n",
+      "sha256": "a1b4a69d0dee3480a2bcd80db87c9eb8a5173d41c3b46f037b3f83a907dbe2d5",
+      "body": "\ndeclare v_timezone text; v_start_at timestamptz; v_end_at timestamptz; v_cycle record;\nbegin\n  if p_tenant_id is null or p_site_id is null or p_period_type not in ('day','cycle','month','custom') or p_period_type is null then\n    raise exception 'INVALID_FUEL_REPORT_PERIOD' using errcode='P0001';\n  end if;\n  select coalesce((select c.timezone from public.tenant_reading_cycle_configurations c where c.tenant_id=p_tenant_id and c.site_id=p_site_id),'Asia/Gaza')\n    into v_timezone;\n  if p_period_type in ('day','cycle','month') and p_anchor_date is null then\n    raise exception 'FUEL_REPORT_ANCHOR_DATE_REQUIRED' using errcode='P0001';\n  end if;\n  if p_tank_warehouse_id is not null and not exists (\n    select 1 from public.inventory_warehouses w\n    where w.tenant_id=p_tenant_id and w.site_id=p_site_id and w.id=p_tank_warehouse_id\n      and w.location_type='generator_fuel_tank'\n      and (p_generator_id is null or w.generator_id=p_generator_id)\n  ) then\n    raise exception 'FUEL_REPORT_TANK_OUT_OF_SCOPE' using errcode='P0001';\n  end if;\n  if p_period_type='day' then\n    v_start_at:=p_anchor_date::timestamp at time zone v_timezone;\n    v_end_at:=(p_anchor_date+1)::timestamp at time zone v_timezone;\n  elsif p_period_type='month' then\n    v_start_at:=date_trunc('month',p_anchor_date::timestamp) at time zone v_timezone;\n    v_end_at:=(date_trunc('month',p_anchor_date::timestamp)+interval '1 month') at time zone v_timezone;\n  elsif p_period_type='cycle' then\n    select * into v_cycle from public.powerhub_cycle_for_reading(p_tenant_id,p_site_id,p_anchor_date::timestamp at time zone v_timezone);\n    if v_cycle.cycle_start_at is null or v_cycle.cycle_end_at is null then raise exception 'FUEL_REPORT_CYCLE_UNAVAILABLE' using errcode='P0001'; end if;\n    v_start_at:=v_cycle.cycle_start_at;\n    v_end_at:=v_cycle.cycle_end_at+interval '1 microsecond';\n  else\n    if p_from_date is null or p_to_date is null or p_from_date>p_to_date then raise exception 'INVALID_FUEL_REPORT_DATE_RANGE' using errcode='P0001'; end if;\n    v_start_at:=p_from_date::timestamp at time zone v_timezone;\n    v_end_at:=(p_to_date+1)::timestamp at time zone v_timezone;\n  end if;\n  if v_end_at<=v_start_at then raise exception 'INVALID_FUEL_REPORT_DATE_RANGE' using errcode='P0001'; end if;\n  return query select r.* from public.powerhub_inventory_fuel_consumption_report_window(\n    p_tenant_id,p_site_id,v_start_at,v_end_at,p_generator_id,p_tank_warehouse_id\n  ) r;\nend;\n"
+    },
+    {
+      "identity": "public.powerhub_inventory_upsert_fuel_alert_settings(p_tenant_id bigint, p_site_id bigint, p_user_id bigint, p_generator_id bigint, p_tank_warehouse_id bigint, p_low_level_threshold_liters numeric, p_abnormal_litres_per_hour_threshold numeric, p_minimum_hours_delta numeric, p_is_enabled boolean, p_operation_key text)",
+      "definition": "CREATE OR REPLACE FUNCTION public.powerhub_inventory_upsert_fuel_alert_settings(p_tenant_id bigint, p_site_id bigint, p_user_id bigint, p_generator_id bigint, p_tank_warehouse_id bigint, p_low_level_threshold_liters numeric, p_abnormal_litres_per_hour_threshold numeric, p_minimum_hours_delta numeric, p_is_enabled boolean, p_operation_key text)\n RETURNS TABLE(setting_id bigint, generator_id bigint, tank_warehouse_id bigint, low_level_threshold_liters numeric, abnormal_litres_per_hour_threshold numeric, minimum_hours_delta numeric, is_enabled boolean, updated_at timestamp with time zone, replayed boolean)\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'public', 'pg_temp'\nAS $function$\ndeclare\n  v_setting public.generator_fuel_alert_settings%rowtype;\n  v_before jsonb;\n  v_payload_hash text;\n  v_prior_hash text;\n  v_prior_setting_id bigint;\nbegin\n  if p_tenant_id is null or p_site_id is null or p_user_id is null\n    or p_generator_id is null or p_tank_warehouse_id is null\n    or p_minimum_hours_delta is null or p_minimum_hours_delta<=0 or p_minimum_hours_delta>1000000\n    or (p_low_level_threshold_liters is not null and (p_low_level_threshold_liters<0 or p_low_level_threshold_liters>1000000000))\n    or (p_abnormal_litres_per_hour_threshold is not null and (p_abnormal_litres_per_hour_threshold<0.001 or p_abnormal_litres_per_hour_threshold>1000000000))\n    or coalesce(p_is_enabled,false) and p_low_level_threshold_liters is null and p_abnormal_litres_per_hour_threshold is null\n    or p_operation_key is null or length(trim(p_operation_key)) not between 1 and 180 then\n    raise exception 'INVALID_FUEL_ALERT_SETTINGS' using errcode='P0001';\n  end if;\n  perform pg_advisory_xact_lock(hashtextextended(p_tenant_id::text||':'||p_site_id::text||':fuel-alert:'||trim(p_operation_key),0));\n  v_payload_hash:=md5(jsonb_build_object(\n    'generatorId',p_generator_id,'tankWarehouseId',p_tank_warehouse_id,\n    'lowLevel',p_low_level_threshold_liters,'litresPerHour',p_abnormal_litres_per_hour_threshold,\n    'minimumHours',p_minimum_hours_delta,'enabled',p_is_enabled\n  )::text);\n\n  select o.payload_hash,o.settings_id into v_prior_hash,v_prior_setting_id\n  from public.generator_fuel_alert_setting_operations o\n  where o.tenant_id=p_tenant_id and o.site_id=p_site_id and o.operation_key=trim(p_operation_key);\n  if found then\n    if v_prior_hash is distinct from v_payload_hash then\n      raise exception 'FUEL_ALERT_IDEMPOTENCY_KEY_REUSED' using errcode='P0001';\n    end if;\n    select * into v_setting from public.generator_fuel_alert_settings s\n    where s.tenant_id=p_tenant_id and s.site_id=p_site_id and s.id=v_prior_setting_id;\n    if not found then raise exception 'FUEL_ALERT_SETTING_NOT_FOUND' using errcode='P0001'; end if;\n    return query select v_setting.id,v_setting.generator_id,v_setting.tank_warehouse_id,\n      v_setting.low_level_threshold_liters,v_setting.abnormal_litres_per_hour_threshold,\n      v_setting.minimum_hours_delta,v_setting.is_enabled,v_setting.updated_at,true;\n    return;\n  end if;\n\n  if not exists(select 1 from public.generators g\n    where g.tenant_id=p_tenant_id and g.site_id=p_site_id and g.id=p_generator_id) then\n    raise exception 'FUEL_GENERATOR_OUT_OF_SCOPE' using errcode='P0001';\n  end if;\n  if not exists(select 1 from public.inventory_warehouses w\n    where w.tenant_id=p_tenant_id and w.site_id=p_site_id and w.id=p_tank_warehouse_id\n      and w.location_type='generator_fuel_tank' and w.generator_id=p_generator_id and w.is_active) then\n    raise exception 'FUEL_TANK_OUT_OF_SCOPE' using errcode='P0001';\n  end if;\n\n  select to_jsonb(s) into v_before from public.generator_fuel_alert_settings s\n  where s.tenant_id=p_tenant_id and s.site_id=p_site_id and s.generator_id=p_generator_id\n    and s.tank_warehouse_id=p_tank_warehouse_id;\n  insert into public.generator_fuel_alert_settings(\n    tenant_id,site_id,generator_id,tank_warehouse_id,low_level_threshold_liters,\n    abnormal_litres_per_hour_threshold,minimum_hours_delta,is_enabled,updated_by_user_id,updated_at\n  ) values(\n    p_tenant_id,p_site_id,p_generator_id,p_tank_warehouse_id,p_low_level_threshold_liters,\n    p_abnormal_litres_per_hour_threshold,p_minimum_hours_delta,p_is_enabled,p_user_id,now()\n  )\n  on conflict on constraint generator_fuel_alert_settings_scope_unique do update set\n    low_level_threshold_liters=excluded.low_level_threshold_liters,\n    abnormal_litres_per_hour_threshold=excluded.abnormal_litres_per_hour_threshold,\n    minimum_hours_delta=excluded.minimum_hours_delta,is_enabled=excluded.is_enabled,\n    updated_by_user_id=excluded.updated_by_user_id,updated_at=now()\n  returning * into v_setting;\n\n  insert into public.generator_fuel_alert_setting_operations(\n    tenant_id,site_id,operation_key,payload_hash,settings_id,created_by_user_id\n  ) values(p_tenant_id,p_site_id,trim(p_operation_key),v_payload_hash,v_setting.id,p_user_id);\n\n  if not v_setting.is_enabled then\n    update public.powerhub_fuel_alert_states st set is_active=false,last_evaluated_at=now(),updated_at=now()\n    where st.tenant_id=p_tenant_id and st.site_id=p_site_id and st.setting_id=v_setting.id;\n  end if;\n\n  insert into public.audit_logs(tenant_id,site_id,user_id,entity_type,entity_id,action,before_data,after_data,metadata)\n  values(p_tenant_id,p_site_id,p_user_id,'generator_fuel_alert_setting',v_setting.id::text,'configure',\n    v_before,to_jsonb(v_setting),jsonb_build_object('operationKey',trim(p_operation_key)));\n\n  perform * from public.powerhub_inventory_evaluate_fuel_alerts(p_tenant_id,p_site_id);\n  return query select v_setting.id,v_setting.generator_id,v_setting.tank_warehouse_id,\n    v_setting.low_level_threshold_liters,v_setting.abnormal_litres_per_hour_threshold,\n    v_setting.minimum_hours_delta,v_setting.is_enabled,v_setting.updated_at,false;\nend;\n$function$\n",
+      "sha256": "c67f049ed96b298348f7d82032d181607c2534e94ed3b273f0f6d8821e56725c",
+      "body": "\ndeclare\n  v_setting public.generator_fuel_alert_settings%rowtype;\n  v_before jsonb;\n  v_payload_hash text;\n  v_prior_hash text;\n  v_prior_setting_id bigint;\nbegin\n  if p_tenant_id is null or p_site_id is null or p_user_id is null\n    or p_generator_id is null or p_tank_warehouse_id is null\n    or p_minimum_hours_delta is null or p_minimum_hours_delta<=0 or p_minimum_hours_delta>1000000\n    or (p_low_level_threshold_liters is not null and (p_low_level_threshold_liters<0 or p_low_level_threshold_liters>1000000000))\n    or (p_abnormal_litres_per_hour_threshold is not null and (p_abnormal_litres_per_hour_threshold<0.001 or p_abnormal_litres_per_hour_threshold>1000000000))\n    or coalesce(p_is_enabled,false) and p_low_level_threshold_liters is null and p_abnormal_litres_per_hour_threshold is null\n    or p_operation_key is null or length(trim(p_operation_key)) not between 1 and 180 then\n    raise exception 'INVALID_FUEL_ALERT_SETTINGS' using errcode='P0001';\n  end if;\n  perform pg_advisory_xact_lock(hashtextextended(p_tenant_id::text||':'||p_site_id::text||':fuel-alert:'||trim(p_operation_key),0));\n  v_payload_hash:=md5(jsonb_build_object(\n    'generatorId',p_generator_id,'tankWarehouseId',p_tank_warehouse_id,\n    'lowLevel',p_low_level_threshold_liters,'litresPerHour',p_abnormal_litres_per_hour_threshold,\n    'minimumHours',p_minimum_hours_delta,'enabled',p_is_enabled\n  )::text);\n\n  select o.payload_hash,o.settings_id into v_prior_hash,v_prior_setting_id\n  from public.generator_fuel_alert_setting_operations o\n  where o.tenant_id=p_tenant_id and o.site_id=p_site_id and o.operation_key=trim(p_operation_key);\n  if found then\n    if v_prior_hash is distinct from v_payload_hash then\n      raise exception 'FUEL_ALERT_IDEMPOTENCY_KEY_REUSED' using errcode='P0001';\n    end if;\n    select * into v_setting from public.generator_fuel_alert_settings s\n    where s.tenant_id=p_tenant_id and s.site_id=p_site_id and s.id=v_prior_setting_id;\n    if not found then raise exception 'FUEL_ALERT_SETTING_NOT_FOUND' using errcode='P0001'; end if;\n    return query select v_setting.id,v_setting.generator_id,v_setting.tank_warehouse_id,\n      v_setting.low_level_threshold_liters,v_setting.abnormal_litres_per_hour_threshold,\n      v_setting.minimum_hours_delta,v_setting.is_enabled,v_setting.updated_at,true;\n    return;\n  end if;\n\n  if not exists(select 1 from public.generators g\n    where g.tenant_id=p_tenant_id and g.site_id=p_site_id and g.id=p_generator_id) then\n    raise exception 'FUEL_GENERATOR_OUT_OF_SCOPE' using errcode='P0001';\n  end if;\n  if not exists(select 1 from public.inventory_warehouses w\n    where w.tenant_id=p_tenant_id and w.site_id=p_site_id and w.id=p_tank_warehouse_id\n      and w.location_type='generator_fuel_tank' and w.generator_id=p_generator_id and w.is_active) then\n    raise exception 'FUEL_TANK_OUT_OF_SCOPE' using errcode='P0001';\n  end if;\n\n  select to_jsonb(s) into v_before from public.generator_fuel_alert_settings s\n  where s.tenant_id=p_tenant_id and s.site_id=p_site_id and s.generator_id=p_generator_id\n    and s.tank_warehouse_id=p_tank_warehouse_id;\n  insert into public.generator_fuel_alert_settings(\n    tenant_id,site_id,generator_id,tank_warehouse_id,low_level_threshold_liters,\n    abnormal_litres_per_hour_threshold,minimum_hours_delta,is_enabled,updated_by_user_id,updated_at\n  ) values(\n    p_tenant_id,p_site_id,p_generator_id,p_tank_warehouse_id,p_low_level_threshold_liters,\n    p_abnormal_litres_per_hour_threshold,p_minimum_hours_delta,p_is_enabled,p_user_id,now()\n  )\n  on conflict on constraint generator_fuel_alert_settings_scope_unique do update set\n    low_level_threshold_liters=excluded.low_level_threshold_liters,\n    abnormal_litres_per_hour_threshold=excluded.abnormal_litres_per_hour_threshold,\n    minimum_hours_delta=excluded.minimum_hours_delta,is_enabled=excluded.is_enabled,\n    updated_by_user_id=excluded.updated_by_user_id,updated_at=now()\n  returning * into v_setting;\n\n  insert into public.generator_fuel_alert_setting_operations(\n    tenant_id,site_id,operation_key,payload_hash,settings_id,created_by_user_id\n  ) values(p_tenant_id,p_site_id,trim(p_operation_key),v_payload_hash,v_setting.id,p_user_id);\n\n  if not v_setting.is_enabled then\n    update public.powerhub_fuel_alert_states st set is_active=false,last_evaluated_at=now(),updated_at=now()\n    where st.tenant_id=p_tenant_id and st.site_id=p_site_id and st.setting_id=v_setting.id;\n  end if;\n\n  insert into public.audit_logs(tenant_id,site_id,user_id,entity_type,entity_id,action,before_data,after_data,metadata)\n  values(p_tenant_id,p_site_id,p_user_id,'generator_fuel_alert_setting',v_setting.id::text,'configure',\n    v_before,to_jsonb(v_setting),jsonb_build_object('operationKey',trim(p_operation_key)));\n\n  perform * from public.powerhub_inventory_evaluate_fuel_alerts(p_tenant_id,p_site_id);\n  return query select v_setting.id,v_setting.generator_id,v_setting.tank_warehouse_id,\n    v_setting.low_level_threshold_liters,v_setting.abnormal_litres_per_hour_threshold,\n    v_setting.minimum_hours_delta,v_setting.is_enabled,v_setting.updated_at,false;\nend;\n"
+    },
+    {
+      "identity": "public.powerhub_publish_company_account_delta(p_tenant_id bigint, p_account_id bigint, p_extra_site_ids bigint[], p_deleted boolean)",
+      "definition": "CREATE OR REPLACE FUNCTION public.powerhub_publish_company_account_delta(p_tenant_id bigint, p_account_id bigint, p_extra_site_ids bigint[] DEFAULT ARRAY[]::bigint[], p_deleted boolean DEFAULT false)\n RETURNS void\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'public', 'pg_temp'\nAS $function$\ndeclare\n  v_account public.company_accounts%rowtype;\n  v_account_exists boolean := false;\n  v_deleted boolean := coalesce(p_deleted,false);\n  v_site_id bigint;\n  v_branch_sites bigint[];\n  v_row jsonb;\nbegin\n  if p_tenant_id is null or p_tenant_id < 1 or p_account_id is null or p_account_id < 1 then\n    raise exception 'POWERHUB_SYNC_ACCOUNT_SCOPE_REQUIRED' using errcode='P0001';\n  end if;\n\n  select * into v_account\n  from public.company_accounts ca\n  where ca.tenant_id=p_tenant_id and ca.id=p_account_id;\n  v_account_exists := found;\n  if not v_account_exists or not coalesce(v_account.is_active,false) then\n    v_deleted := true;\n  end if;\n\n  if coalesce(cardinality(p_extra_site_ids),0) > 0 then\n    select coalesce(array_agg(distinct requested.site_id order by requested.site_id),array[]::bigint[])\n      into v_branch_sites\n    from unnest(p_extra_site_ids) requested(site_id)\n    where requested.site_id is not null\n      and exists(select 1 from public.sites s where s.id=requested.site_id and s.tenant_id=p_tenant_id);\n  else\n    select coalesce(array_agg(link.site_id order by link.site_id),array[]::bigint[])\n      into v_branch_sites\n    from public.company_account_sites link\n    where link.tenant_id=p_tenant_id and link.account_id=p_account_id;\n  end if;\n\n  -- Branch feeds contain only accounts explicitly linked to that branch.\n  foreach v_site_id in array v_branch_sites loop\n    if not v_deleted and exists (\n      select 1 from public.company_account_sites link\n      where link.tenant_id=p_tenant_id and link.account_id=p_account_id and link.site_id=v_site_id\n    ) then\n      v_row := public.powerhub_delta_sync_project_company_account(p_tenant_id,v_site_id,p_account_id);\n      if v_row is null then\n        perform public.powerhub_append_sync_change(p_tenant_id,v_site_id,'company_accounts',p_account_id::text,'delete',null);\n      else\n        perform public.powerhub_append_sync_change(p_tenant_id,v_site_id,'company_accounts',p_account_id::text,'upsert',v_row);\n      end if;\n    else\n      perform public.powerhub_append_sync_change(p_tenant_id,v_site_id,'company_accounts',p_account_id::text,'delete',null);\n    end if;\n  end loop;\n\n  -- The all-branches stream is tenant-wide but uses an existing site as its cursor\n  -- anchor. Publish to every tenant site so whichever authorized anchor is used\n  -- observes the change without relying on a full refresh.\n  for v_site_id in\n    select s.id from public.sites s where s.tenant_id=p_tenant_id order by s.id\n  loop\n    if not v_deleted then\n      v_row := public.powerhub_delta_sync_project_company_account(p_tenant_id,null,p_account_id);\n    else\n      v_row := null;\n    end if;\n    if v_row is null then\n      perform public.powerhub_append_sync_change(p_tenant_id,v_site_id,'company_accounts_all',p_account_id::text,'delete',null);\n    else\n      perform public.powerhub_append_sync_change(p_tenant_id,v_site_id,'company_accounts_all',p_account_id::text,'upsert',v_row);\n    end if;\n  end loop;\nend;\n$function$\n",
+      "sha256": "52180c7dd10f69e24663efaddb2c921ecb93ef9652681f4e22b10bc29e52a477",
+      "body": "\ndeclare\n  v_account public.company_accounts%rowtype;\n  v_account_exists boolean := false;\n  v_deleted boolean := coalesce(p_deleted,false);\n  v_site_id bigint;\n  v_branch_sites bigint[];\n  v_row jsonb;\nbegin\n  if p_tenant_id is null or p_tenant_id < 1 or p_account_id is null or p_account_id < 1 then\n    raise exception 'POWERHUB_SYNC_ACCOUNT_SCOPE_REQUIRED' using errcode='P0001';\n  end if;\n\n  select * into v_account\n  from public.company_accounts ca\n  where ca.tenant_id=p_tenant_id and ca.id=p_account_id;\n  v_account_exists := found;\n  if not v_account_exists or not coalesce(v_account.is_active,false) then\n    v_deleted := true;\n  end if;\n\n  if coalesce(cardinality(p_extra_site_ids),0) > 0 then\n    select coalesce(array_agg(distinct requested.site_id order by requested.site_id),array[]::bigint[])\n      into v_branch_sites\n    from unnest(p_extra_site_ids) requested(site_id)\n    where requested.site_id is not null\n      and exists(select 1 from public.sites s where s.id=requested.site_id and s.tenant_id=p_tenant_id);\n  else\n    select coalesce(array_agg(link.site_id order by link.site_id),array[]::bigint[])\n      into v_branch_sites\n    from public.company_account_sites link\n    where link.tenant_id=p_tenant_id and link.account_id=p_account_id;\n  end if;\n\n  -- Branch feeds contain only accounts explicitly linked to that branch.\n  foreach v_site_id in array v_branch_sites loop\n    if not v_deleted and exists (\n      select 1 from public.company_account_sites link\n      where link.tenant_id=p_tenant_id and link.account_id=p_account_id and link.site_id=v_site_id\n    ) then\n      v_row := public.powerhub_delta_sync_project_company_account(p_tenant_id,v_site_id,p_account_id);\n      if v_row is null then\n        perform public.powerhub_append_sync_change(p_tenant_id,v_site_id,'company_accounts',p_account_id::text,'delete',null);\n      else\n        perform public.powerhub_append_sync_change(p_tenant_id,v_site_id,'company_accounts',p_account_id::text,'upsert',v_row);\n      end if;\n    else\n      perform public.powerhub_append_sync_change(p_tenant_id,v_site_id,'company_accounts',p_account_id::text,'delete',null);\n    end if;\n  end loop;\n\n  -- The all-branches stream is tenant-wide but uses an existing site as its cursor\n  -- anchor. Publish to every tenant site so whichever authorized anchor is used\n  -- observes the change without relying on a full refresh.\n  for v_site_id in\n    select s.id from public.sites s where s.tenant_id=p_tenant_id order by s.id\n  loop\n    if not v_deleted then\n      v_row := public.powerhub_delta_sync_project_company_account(p_tenant_id,null,p_account_id);\n    else\n      v_row := null;\n    end if;\n    if v_row is null then\n      perform public.powerhub_append_sync_change(p_tenant_id,v_site_id,'company_accounts_all',p_account_id::text,'delete',null);\n    else\n      perform public.powerhub_append_sync_change(p_tenant_id,v_site_id,'company_accounts_all',p_account_id::text,'upsert',v_row);\n    end if;\n  end loop;\nend;\n"
+    },
+    {
+      "identity": "public.powerhub_refresh_maintenance_plan_delta_after_alert_change()",
+      "definition": "CREATE OR REPLACE FUNCTION public.powerhub_refresh_maintenance_plan_delta_after_alert_change()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'public', 'pg_temp'\nAS $function$\nbegin\n  if TG_OP='DELETE' then\n    -- Emit the changed row first (or a tombstone if its plan was deleted),\n    -- then refresh the current top-500 projection to fill any freed slot.\n    perform public.powerhub_emit_operational_delta_sync_change(\n      OLD.tenant_id,OLD.site_id,'maintenance_preventive_plans',OLD.plan_id\n    );\n    perform public.powerhub_refresh_maintenance_plan_delta_scope(OLD.tenant_id,OLD.site_id);\n    return OLD;\n  end if;\n\n  if TG_OP='UPDATE' and (\n      OLD.tenant_id is distinct from NEW.tenant_id\n      or OLD.site_id is distinct from NEW.site_id\n      or OLD.plan_id is distinct from NEW.plan_id\n  ) then\n    perform public.powerhub_emit_operational_delta_sync_change(\n      OLD.tenant_id,OLD.site_id,'maintenance_preventive_plans',OLD.plan_id\n    );\n    perform public.powerhub_refresh_maintenance_plan_delta_scope(OLD.tenant_id,OLD.site_id);\n  end if;\n\n  -- Include a changed plan even if it falls outside the current top 500 so\n  -- its new projection replaces any previously cached high-priority version.\n  perform public.powerhub_emit_operational_delta_sync_change(\n    NEW.tenant_id,NEW.site_id,'maintenance_preventive_plans',NEW.plan_id\n  );\n  perform public.powerhub_refresh_maintenance_plan_delta_scope(NEW.tenant_id,NEW.site_id);\n  return NEW;\nend $function$\n",
+      "sha256": "f3c29731200c3baf55e00fc4f4852261557de0ddca034e70babc9def7a04e735",
+      "body": "\nbegin\n  if TG_OP='DELETE' then\n    -- Emit the changed row first (or a tombstone if its plan was deleted),\n    -- then refresh the current top-500 projection to fill any freed slot.\n    perform public.powerhub_emit_operational_delta_sync_change(\n      OLD.tenant_id,OLD.site_id,'maintenance_preventive_plans',OLD.plan_id\n    );\n    perform public.powerhub_refresh_maintenance_plan_delta_scope(OLD.tenant_id,OLD.site_id);\n    return OLD;\n  end if;\n\n  if TG_OP='UPDATE' and (\n      OLD.tenant_id is distinct from NEW.tenant_id\n      or OLD.site_id is distinct from NEW.site_id\n      or OLD.plan_id is distinct from NEW.plan_id\n  ) then\n    perform public.powerhub_emit_operational_delta_sync_change(\n      OLD.tenant_id,OLD.site_id,'maintenance_preventive_plans',OLD.plan_id\n    );\n    perform public.powerhub_refresh_maintenance_plan_delta_scope(OLD.tenant_id,OLD.site_id);\n  end if;\n\n  -- Include a changed plan even if it falls outside the current top 500 so\n  -- its new projection replaces any previously cached high-priority version.\n  perform public.powerhub_emit_operational_delta_sync_change(\n    NEW.tenant_id,NEW.site_id,'maintenance_preventive_plans',NEW.plan_id\n  );\n  perform public.powerhub_refresh_maintenance_plan_delta_scope(NEW.tenant_id,NEW.site_id);\n  return NEW;\nend "
+    }
+  ],
+  "external_trigger_bindings": [
+    {
+      "relation": "public.generator_maintenance_alert_events",
+      "trigger_name": "powerhub_delta_operational_maintenance_plans_after_alert_change",
+      "enabled": "O",
+      "function_identity": "public.powerhub_refresh_maintenance_plan_delta_after_alert_change()",
+      "definition": "CREATE TRIGGER powerhub_delta_operational_maintenance_plans_after_alert_change AFTER INSERT OR DELETE OR UPDATE ON public.generator_maintenance_alert_events FOR EACH ROW EXECUTE FUNCTION powerhub_refresh_maintenance_plan_delta_after_alert_change()",
+      "function_sha256": "f3c29731200c3baf55e00fc4f4852261557de0ddca034e70babc9def7a04e735"
+    },
+    {
+      "relation": "public.inventory_stocktake_lines",
+      "trigger_name": "powerhub_delta_sync_inventory_stocktake_lines",
+      "enabled": "O",
+      "function_identity": "public.powerhub_capture_inventory_stocktake_line_delta_sync_change()",
+      "definition": "CREATE TRIGGER powerhub_delta_sync_inventory_stocktake_lines AFTER INSERT OR DELETE OR UPDATE ON public.inventory_stocktake_lines FOR EACH ROW EXECUTE FUNCTION powerhub_capture_inventory_stocktake_line_delta_sync_change()",
+      "function_sha256": "043894aa4700d7b6764c328c6faadcd7ebb925894e0fdaac6070029e983d2db8"
+    },
+    {
+      "relation": "public.inventory_stocktakes",
+      "trigger_name": "powerhub_delta_sync_inventory_stocktakes",
+      "enabled": "O",
+      "function_identity": "public.powerhub_capture_inventory_stocktake_delta_sync_change()",
+      "definition": "CREATE TRIGGER powerhub_delta_sync_inventory_stocktakes AFTER INSERT OR DELETE OR UPDATE ON public.inventory_stocktakes FOR EACH ROW EXECUTE FUNCTION powerhub_capture_inventory_stocktake_delta_sync_change()",
+      "function_sha256": "d3413d39f76bc42d350e430cc11da395296bb749dd57bbb1d208d7677db33088"
+    },
+    {
+      "relation": "public.supplier_ledger_entries",
+      "trigger_name": "powerhub_supplier_ledger_revision_entries",
+      "enabled": "O",
+      "function_identity": "public.powerhub_capture_supplier_ledger_entry_revision()",
+      "definition": "CREATE TRIGGER powerhub_supplier_ledger_revision_entries AFTER INSERT OR DELETE OR UPDATE ON public.supplier_ledger_entries FOR EACH ROW EXECUTE FUNCTION powerhub_capture_supplier_ledger_entry_revision()",
+      "function_sha256": "d9d433fa82f5a24bd9898707b844eeb3527ad15bf4f5322cc2369a9c5b868da1"
+    },
+    {
+      "relation": "public.supplier_payments",
+      "trigger_name": "powerhub_supplier_ledger_revision_payments",
+      "enabled": "O",
+      "function_identity": "public.powerhub_capture_supplier_payment_revision()",
+      "definition": "CREATE TRIGGER powerhub_supplier_ledger_revision_payments AFTER INSERT OR DELETE OR UPDATE ON public.supplier_payments FOR EACH ROW EXECUTE FUNCTION powerhub_capture_supplier_payment_revision()",
+      "function_sha256": "467b0f4c89384ee817363bfa573f223e61f52a9667dc540e807f0e9cec7f2fe2"
+    },
+    {
+      "relation": "public.supplier_purchase_lines",
+      "trigger_name": "powerhub_delta_sync_supplier_purchase_lines",
+      "enabled": "O",
+      "function_identity": "public.powerhub_capture_purchase_header_line_delta_sync_change()",
+      "definition": "CREATE TRIGGER powerhub_delta_sync_supplier_purchase_lines AFTER INSERT OR DELETE OR UPDATE ON public.supplier_purchase_lines FOR EACH ROW EXECUTE FUNCTION powerhub_capture_purchase_header_line_delta_sync_change()",
+      "function_sha256": "c327d1c092958632c2a79bba0fb642ef50b09fd7856a5d6ef8cff888cbc794fb"
+    },
+    {
+      "relation": "public.supplier_purchase_receipt_lines",
+      "trigger_name": "powerhub_delta_sync_purchase_receipt_lines",
+      "enabled": "O",
+      "function_identity": "public.powerhub_capture_purchase_receipt_line_delta_sync_change()",
+      "definition": "CREATE TRIGGER powerhub_delta_sync_purchase_receipt_lines AFTER INSERT OR DELETE OR UPDATE ON public.supplier_purchase_receipt_lines FOR EACH ROW EXECUTE FUNCTION powerhub_capture_purchase_receipt_line_delta_sync_change()",
+      "function_sha256": "2a3ee6bcee87801437634e8e20fe426e4a14bb8dd9bb9aa09591fc338a0d2787"
+    },
+    {
+      "relation": "public.supplier_purchase_receipts",
+      "trigger_name": "powerhub_delta_sync_purchase_receipt_headers",
+      "enabled": "O",
+      "function_identity": "public.powerhub_capture_purchase_receipt_header_delta_sync_change()",
+      "definition": "CREATE TRIGGER powerhub_delta_sync_purchase_receipt_headers AFTER INSERT OR DELETE OR UPDATE ON public.supplier_purchase_receipts FOR EACH ROW EXECUTE FUNCTION powerhub_capture_purchase_receipt_header_delta_sync_change()",
+      "function_sha256": "bdee2d53171256cdfe6ca9a96a1ca0dea14fbcd85be48a2c5fdc4d3d934b8d20"
+    },
+    {
+      "relation": "public.supplier_purchase_return_lines",
+      "trigger_name": "powerhub_delta_sync_supplier_return_lines",
+      "enabled": "O",
+      "function_identity": "public.powerhub_capture_supplier_return_line_delta_sync_change()",
+      "definition": "CREATE TRIGGER powerhub_delta_sync_supplier_return_lines AFTER INSERT OR DELETE OR UPDATE ON public.supplier_purchase_return_lines FOR EACH ROW EXECUTE FUNCTION powerhub_capture_supplier_return_line_delta_sync_change()",
+      "function_sha256": "0a2f259a0bd0f193ff0dcd3a5dff83f7219bd473f9faaa3eca9af7a03981304c"
+    },
+    {
+      "relation": "public.supplier_purchase_return_lines",
+      "trigger_name": "powerhub_supplier_ledger_revision_return_lines",
+      "enabled": "O",
+      "function_identity": "public.powerhub_capture_supplier_return_line_revision()",
+      "definition": "CREATE TRIGGER powerhub_supplier_ledger_revision_return_lines AFTER INSERT OR DELETE OR UPDATE ON public.supplier_purchase_return_lines FOR EACH ROW EXECUTE FUNCTION powerhub_capture_supplier_return_line_revision()",
+      "function_sha256": "24ae73f2ba5d35100403e38ecfde417ef6c9adb390c4b6fb58d56eba45213e04"
+    },
+    {
+      "relation": "public.supplier_purchase_returns",
+      "trigger_name": "powerhub_delta_sync_supplier_return_headers",
+      "enabled": "O",
+      "function_identity": "public.powerhub_capture_supplier_return_header_delta_sync_change()",
+      "definition": "CREATE TRIGGER powerhub_delta_sync_supplier_return_headers AFTER INSERT OR DELETE OR UPDATE ON public.supplier_purchase_returns FOR EACH ROW EXECUTE FUNCTION powerhub_capture_supplier_return_header_delta_sync_change()",
+      "function_sha256": "c1d2bac762f97e50501c27a26924e85676407d2782051bba228746de1d2d048c"
+    },
+    {
+      "relation": "public.supplier_purchase_returns",
+      "trigger_name": "powerhub_supplier_ledger_revision_returns",
+      "enabled": "O",
+      "function_identity": "public.powerhub_capture_supplier_return_revision()",
+      "definition": "CREATE TRIGGER powerhub_supplier_ledger_revision_returns AFTER INSERT OR DELETE OR UPDATE ON public.supplier_purchase_returns FOR EACH ROW EXECUTE FUNCTION powerhub_capture_supplier_return_revision()",
+      "function_sha256": "37de45cf97ea324cc214810d61f9405da1d40d80af0fca6b07bb751614d4f03f"
+    },
+    {
+      "relation": "public.supplier_purchases",
+      "trigger_name": "powerhub_delta_sync_purchase_children",
+      "enabled": "O",
+      "function_identity": "public.powerhub_capture_purchase_children_delta_after_parent_update()",
+      "definition": "CREATE TRIGGER powerhub_delta_sync_purchase_children AFTER UPDATE OF site_id, status, warehouse_id, supplier_id, purchase_number ON public.supplier_purchases FOR EACH ROW EXECUTE FUNCTION powerhub_capture_purchase_children_delta_after_parent_update()",
+      "function_sha256": "86c12370a9ef1e6c5675f615ab3a5861bb9dccd635b6287c4f5c3a6cf446ecc8"
+    },
+    {
+      "relation": "public.supplier_purchases",
+      "trigger_name": "powerhub_delta_sync_supplier_purchases",
+      "enabled": "O",
+      "function_identity": "public.powerhub_capture_inventory_purchase_header_delta_sync_change()",
+      "definition": "CREATE TRIGGER powerhub_delta_sync_supplier_purchases AFTER INSERT OR DELETE OR UPDATE ON public.supplier_purchases FOR EACH ROW EXECUTE FUNCTION powerhub_capture_inventory_purchase_header_delta_sync_change()",
+      "function_sha256": "905db3a91b3c181e1b206063a5c99f1b9c81d8804eba488e90d1b2571f4a854c"
+    },
+    {
+      "relation": "public.supplier_purchases",
+      "trigger_name": "powerhub_supplier_ledger_revision_purchases",
+      "enabled": "O",
+      "function_identity": "public.powerhub_capture_supplier_purchase_revision()",
+      "definition": "CREATE TRIGGER powerhub_supplier_ledger_revision_purchases AFTER INSERT OR DELETE OR UPDATE ON public.supplier_purchases FOR EACH ROW EXECUTE FUNCTION powerhub_capture_supplier_purchase_revision()",
+      "function_sha256": "b2ca690aade78012a8b854b097e65a237f778aaeb66443fc3c4d22322e5f30a1"
+    },
+    {
+      "relation": "public.tenants",
+      "trigger_name": "powerhub_delta_sync_tenant_name",
+      "enabled": "O",
+      "function_identity": "public.powerhub_capture_tenant_name_delta_sync_change()",
+      "definition": "CREATE TRIGGER powerhub_delta_sync_tenant_name AFTER UPDATE OF name ON public.tenants FOR EACH ROW EXECUTE FUNCTION powerhub_capture_tenant_name_delta_sync_change()",
+      "function_sha256": "84ec86412ce0279a69268c2417e02ba4404c961aa286f65f64dcc2e4344eee6a"
+    }
+  ],
+  "full_caller_closure_approved": false,
+  "global_lock_order_approved": false,
+  "ownership_approved": false,
+  "destructive_allowlist": []
+}
