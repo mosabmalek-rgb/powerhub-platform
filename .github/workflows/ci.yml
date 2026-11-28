@@ -101,6 +101,7 @@ jobs:
           node scripts/pr359-canonical/cb-a-writer-inventory.mjs --out pr359-cb-a-writer-inventory.json
           node --test scripts/pr359-canonical/cb-a-runtime-caller-inventory.test.mjs
           node scripts/pr359-canonical/cb-a-runtime-caller-inventory.mjs --out pr359-cb-a-runtime-caller-inventory.json
+          node --test scripts/pr359-canonical/cb-a-nonliteral-rpc-review.test.mjs
 
       - name: Upload CB-A writer candidate inventory
         uses: actions/upload-artifact@v4

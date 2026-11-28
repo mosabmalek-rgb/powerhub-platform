@@ -1,0 +1,113 @@
+{
+  "format": "PR359_CB_A_NONLITERAL_RPC_REVIEW_V1",
+  "review_parent": "cba0b460b2d129f91fba0d5e3b39e439e4fb1cfe",
+  "source_ci_run": 46173643921,
+  "source_artifact": 15274952037,
+  "source_scan_commit": "60de3dc1ae309397e04ee8924336a98d7833248b",
+  "scope": "Nine artifact candidates across five pinned files. Seven literal-union/wrapper callsites, one apparently unused local helper, one type signature. Not runtime or authorization closure.",
+  "review": [
+    {
+      "file": "client/src/pages/SupportCenterPage.tsx",
+      "blob": "af2dd538c89d5a8fbe7a51af895f678ad87af507",
+      "line": 405,
+      "classification": "unused_local_helper_candidate",
+      "targets": []
+    },
+    {
+      "file": "client/src/pages/SupportCenterPage.tsx",
+      "blob": "af2dd538c89d5a8fbe7a51af895f678ad87af507",
+      "line": 452,
+      "classification": "local_literal_union",
+      "targets": [
+        "chat_send_internal_note",
+        "chat_send_message"
+      ]
+    },
+    {
+      "file": "server/powerhub-maintenance-router.ts",
+      "blob": "0071cfab43b16a3a1c691b6bfa5d0dc601e0f8bf",
+      "line": 147,
+      "classification": "local_wrapper_literal_callers",
+      "targets": [
+        "powerhub_maintenance_report_by_generator",
+        "powerhub_maintenance_assign_supplier",
+        "powerhub_maintenance_list_work_orders",
+        "powerhub_maintenance_list_preventive_plans",
+        "powerhub_maintenance_evaluate_due_plans",
+        "powerhub_maintenance_list_parts",
+        "powerhub_maintenance_create_work_order",
+        "powerhub_maintenance_add_part",
+        "powerhub_maintenance_reopen_completed_work_order",
+        "powerhub_maintenance_transition_work_order",
+        "powerhub_maintenance_create_preventive_plan"
+      ]
+    },
+    {
+      "file": "server/powerhub.ts",
+      "blob": "4a19352875df5553c7e98689eacaf29a19925f51",
+      "line": 877,
+      "classification": "inline_literal_union",
+      "targets": [
+        "powerhub_pull_hr_sync_delta",
+        "powerhub_pull_fuel_maintenance_sync_delta",
+        "powerhub_pull_operational_sync_delta",
+        "powerhub_pull_inventory_sync_delta",
+        "powerhub_pull_sync_delta"
+      ]
+    },
+    {
+      "file": "server/powerhub.ts",
+      "blob": "4a19352875df5553c7e98689eacaf29a19925f51",
+      "line": 978,
+      "classification": "inline_literal_union",
+      "targets": [
+        "powerhub_get_hr_sync_snapshot",
+        "powerhub_get_fuel_maintenance_sync_snapshot",
+        "powerhub_get_operational_sync_snapshot",
+        "powerhub_get_inventory_sync_snapshot",
+        "powerhub_get_sync_snapshot"
+      ]
+    },
+    {
+      "file": "server/powerhub.ts",
+      "blob": "4a19352875df5553c7e98689eacaf29a19925f51",
+      "line": 1963,
+      "classification": "inline_literal_union",
+      "targets": [
+        "powerhub_assign_existing_staff",
+        "powerhub_assign_existing_staff_with_permissions"
+      ]
+    },
+    {
+      "file": "server/powerhub.ts",
+      "blob": "4a19352875df5553c7e98689eacaf29a19925f51",
+      "line": 2867,
+      "classification": "local_literal_union",
+      "targets": [
+        "powerhub_create_subscriber_with_opening_reading",
+        "powerhub_create_subscriber"
+      ]
+    },
+    {
+      "file": "server/staff-auth-provisioning.ts",
+      "blob": "3a9bc8b4799f0edbcb81ee6926e43349ef7c9a9a",
+      "line": 17,
+      "classification": "inline_literal_union",
+      "targets": [
+        "powerhub_assign_existing_staff",
+        "powerhub_assign_existing_staff_with_permissions"
+      ]
+    },
+    {
+      "file": "server/storage-image-retention.ts",
+      "blob": "1ac4f879163a530976461b3ef749422d952059ef",
+      "line": 9,
+      "classification": "type_declaration_not_invocation",
+      "targets": []
+    }
+  ],
+  "full_caller_closure_approved": false,
+  "global_lock_order_approved": false,
+  "ownership_approved": false,
+  "destructive_allowlist": []
+}
