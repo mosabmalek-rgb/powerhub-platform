@@ -301,3 +301,39 @@ begin
  end if;
 end
 $acl$;
+
+
+-- Reconciliation rollback must restore assignments, settings and audit together.
+-- Existing fixture ends with readers 11 and 12 enabled at site 11.
+DO $reconcile_rollback$
+DECLARE
+ before_state jsonb;
+ after_state jsonb;
+BEGIN
+ SELECT jsonb_build_array(
+  (SELECT jsonb_agg(to_jsonb(s) ORDER BY s.tenant_id,s.site_id) FROM public.field_reading_distribution_settings s),
+  (SELECT jsonb_agg(to_jsonb(s) ORDER BY s.id) FROM public.subscribers s),
+  (SELECT jsonb_agg(to_jsonb(s) ORDER BY s.id) FROM public.staff_profiles s),
+  (SELECT jsonb_agg(to_jsonb(a) ORDER BY a.id) FROM public.audit_logs a)
+ ) INTO before_state;
+ IF NOT EXISTS(SELECT 1 FROM public.field_reading_distribution_settings WHERE tenant_id=1 AND site_id=11 AND is_enabled AND reader_user_ids @> ARRAY[11,12]::bigint[])
+ THEN RAISE EXCEPTION 'reconciliation rollback precondition'; END IF;
+ BEGIN
+  UPDATE public.staff_profiles SET is_active=false WHERE tenant_id=1 AND site_id=11 AND user_id=11;
+  IF EXISTS(SELECT 1 FROM public.field_reading_distribution_settings WHERE tenant_id=1 AND site_id=11 AND is_enabled)
+  OR EXISTS(SELECT 1 FROM public.subscribers WHERE tenant_id=1 AND site_id=11 AND assigned_reader_user_id IS NOT NULL)
+  OR NOT EXISTS(SELECT 1 FROM public.audit_logs WHERE tenant_id=1 AND site_id=11 AND action='auto_disable_no_active_readers' AND after_data->>'disabledUserId'='11')
+  THEN RAISE EXCEPTION 'reconciliation effects incomplete'; END IF;
+  RAISE EXCEPTION 'PR359_FORCED_RECONCILE_ROLLBACK' USING ERRCODE='P0001';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN
+  IF SQLERRM<>'PR359_FORCED_RECONCILE_ROLLBACK' THEN RAISE; END IF;
+ END;
+ SELECT jsonb_build_array(
+  (SELECT jsonb_agg(to_jsonb(s) ORDER BY s.tenant_id,s.site_id) FROM public.field_reading_distribution_settings s),
+  (SELECT jsonb_agg(to_jsonb(s) ORDER BY s.id) FROM public.subscribers s),
+  (SELECT jsonb_agg(to_jsonb(s) ORDER BY s.id) FROM public.staff_profiles s),
+  (SELECT jsonb_agg(to_jsonb(a) ORDER BY a.id) FROM public.audit_logs a)
+ ) INTO after_state;
+ IF before_state IS DISTINCT FROM after_state THEN RAISE EXCEPTION 'reconciliation rollback leaked durable effects'; END IF;
+END $reconcile_rollback$;
+SELECT 'PR359_FIELD_RECONCILIATION_ATOMIC_ROLLBACK_PASS';

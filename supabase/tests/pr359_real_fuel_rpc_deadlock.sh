@@ -1632,3 +1632,6 @@ SELECT pg_get_functiondef('public.powerhub_inventory_record_fuel_fill(bigint,big
 SQL
 cmp "$tmp/fill-original.sql" "$tmp/fill-restored.sql"
 echo PR359_REAL_FUEL_INTEGRATED_DEFINITION_RESTORED_PASS
+
+# Run independent producer fixtures only after the original fuel body is restored.
+bash supabase/tests/pr359_delta_producer_concurrency.sh
