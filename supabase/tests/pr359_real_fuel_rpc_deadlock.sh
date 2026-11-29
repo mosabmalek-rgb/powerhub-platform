@@ -1504,6 +1504,127 @@ integrated_stock_after="$(derived_fingerprint)"
 [[ "$(derived_fingerprint)" == "$integrated_stock_after" ]]
 echo PR359_REAL_FUEL_INTEGRATED_MEASURED_STOCK_DELTA_REPLAY_PASS
 
+
+# Combine the actual versioned D4 guard with the actual fuel RPC candidate.
+# The review table/close status writer are deliberately minimal fixture only.
+# This is a source-guard concurrency proof, NOT real financial close acceptance.
+run_sql <<'SQL'
+DO $guard$ BEGIN
+ IF current_database()<>'maintenance_phase_c_test'
+ OR to_regclass('public.financial_accrual_period_reviews') IS NOT NULL
+ OR to_regprocedure('public.powerhub_financial_accrual_guard_d4_sources()') IS NOT NULL
+ THEN RAISE EXCEPTION 'isolated D4 composition fixture required'; END IF;
+END $guard$;
+CREATE TABLE public.financial_accrual_period_reviews (
+ tenant_id bigint NOT NULL, site_id bigint NOT NULL, period text NOT NULL,
+ status text NOT NULL, PRIMARY KEY(tenant_id,site_id,period)
+);
+SQL
+# Extract exactly the first versioned function body; do not install unrelated payroll triggers.
+sed -n '1,/^\$guard\$;/p' supabase/migrations/20261114130000_powerhub_financial_d4_operational_source_period_guard.sql >"$tmp/d4-source-guard.sql"
+grep -q '^\$guard\$;$' "$tmp/d4-source-guard.sql"
+run_sql <"$tmp/d4-source-guard.sql"
+run_sql <<'SQL'
+CREATE TRIGGER d4_accrual_inventory_movements_guard
+ BEFORE INSERT OR UPDATE OR DELETE ON public.inventory_stock_movements
+ FOR EACH ROW EXECUTE FUNCTION public.powerhub_financial_accrual_guard_d4_sources();
+SQL
+d4_item="$(run_sql <<'SQL'
+INSERT INTO public.inventory_items(tenant_id,sku,name,category,base_unit,reorder_point,created_by_user_id)
+VALUES(10,'PR359-INTEGRATED-D4','D4 fuel fixture','fuel','liter',0,1) RETURNING id \gset
+SELECT movement_id FROM public.powerhub_inventory_record_stock_movement(10,100,1,1,:id,'adjustment_in',3,8,null,'D4 fixture','Disposable D4 seed','pr359-integrated-d4-seed') \gset
+SELECT :id;
+SQL
+)"
+[[ "$d4_item" =~ ^[1-9][0-9]*$ ]]
+d4_at="('$occurred'::timestamptz+interval '14 seconds')"
+d4_period="$(printf '%s\n' "SELECT to_char($d4_at AT TIME ZONE 'Asia/Gaza','YYYY-MM');" | run_sql)"
+[[ "$d4_period" =~ ^[0-9]{4}-[0-9]{2}$ ]]
+d4_fingerprint() {
+ run_sql <<SQL
+SELECT md5(jsonb_build_array(
+ (SELECT to_jsonb(g) FROM public.generators g WHERE id=31006),
+ (SELECT jsonb_agg(to_jsonb(m) ORDER BY m.id) FROM public.inventory_stock_movements m WHERE tenant_id=10 AND site_id=100 AND item_id=$d4_item),
+ (SELECT jsonb_agg(to_jsonb(e) ORDER BY e.id) FROM public.generator_fuel_events e WHERE tenant_id=10 AND site_id=100 AND generator_id=31006),
+ (SELECT jsonb_agg(to_jsonb(r) ORDER BY r.id) FROM public.generator_fuel_readings r WHERE tenant_id=10 AND site_id=100 AND generator_id=31006),
+ (SELECT jsonb_agg(to_jsonb(a) ORDER BY a.id) FROM public.audit_logs a WHERE tenant_id=10 AND site_id=100 AND metadata->>'operationKey' LIKE 'pr359-integrated-d4-%'),
+ (SELECT jsonb_agg(to_jsonb(s) ORDER BY s.entity_type) FROM public.powerhub_sync_scope_state s WHERE tenant_id=10 AND site_id=100),
+ (SELECT jsonb_agg(to_jsonb(c) ORDER BY c.entity_type,c.cursor) FROM public.powerhub_sync_changes c WHERE tenant_id=10 AND site_id=100)
+)::text);
+SQL
+}
+d4_pair() {
+ local finish="$1" key="$2" fill n blocked=0 status=0
+ fill="SELECT fuel_event_id::text||'|'||replayed::text FROM public.powerhub_inventory_record_fuel_fill(10,100,1,31006,$d4_item,1,$derived_tank,1,$d4_at,6,7,14,'D4 fixture',null,'$key');"
+ coproc WRITER { run_sql 2>"$tmp/d4-a.err"; }
+ a_pid="$WRITER_PID"
+ local a_in="${WRITER[1]}" a_out="${WRITER[0]}"
+ printf '%s\n' "SET application_name='pr359_d4_close_fixture';" "SET statement_timeout='30s';" 'BEGIN;' "SELECT pg_advisory_xact_lock(hashtextextended('powerhub:accrual-period:10:100:$d4_period',0));" "INSERT INTO public.financial_accrual_period_reviews VALUES(10,100,'$d4_period','locked');" "SELECT 'CLOSE_HELD';" >&"$a_in"
+ IFS= read -r -t 20 n <&"$a_out"
+ [[ -z "$n" ]]
+ IFS= read -r -t 20 n <&"$a_out"
+ [[ "$n" == CLOSE_HELD ]]
+ local before="$(d4_fingerprint)"
+ {
+  printf '%s\n' "SET application_name='pr359_d4_fuel_candidate';" "SET statement_timeout='30s';" "SET lock_timeout='20s';" 'BEGIN;' "$fill" 'COMMIT;'
+ } | run_sql >"$tmp/d4-b.out" 2>"$tmp/d4-b.err" &
+ b_pid="$!"
+ for i in $(seq 1 100); do
+  n="$(run_sql <<SQL
+SELECT count(*) FROM pg_stat_activity b JOIN pg_stat_activity a ON a.pid=ANY(pg_blocking_pids(b.pid))
+WHERE a.datname=current_database() AND b.datname=current_database()
+ AND a.application_name='pr359_d4_close_fixture' AND b.application_name='pr359_d4_fuel_candidate'
+ AND b.wait_event_type='Lock' AND b.wait_event='advisory'
+ AND EXISTS(SELECT 1 FROM pg_locks l WHERE l.pid=b.pid AND l.locktype='advisory' AND NOT l.granted AND l.objsubid=1
+ AND l.classid::bigint=((hashtextextended('powerhub:accrual-period:10:100:$d4_period',0)>>32)&4294967295::bigint)
+ AND l.objid::bigint=(hashtextextended('powerhub:accrual-period:10:100:$d4_period',0)&4294967295::bigint));
+SQL
+)"
+  if [[ "$n" == 1 ]]; then blocked=1; break; fi
+  sleep 0.1
+ done
+ [[ "$blocked" == 1 ]] || { cat "$tmp/d4-a.err" "$tmp/d4-b.err" >&2; exit 1; }
+ [[ "$(d4_fingerprint)" == "$before" ]]
+ printf '%s\n' "$finish;" '\q' >&"$a_in"
+ if ! wait "$a_pid"; then cat "$tmp/d4-a.err" >&2; exit 1; fi
+ a_pid=''
+ if wait "$b_pid"; then :; else status=$?; fi
+ b_pid=''
+ if [[ "$finish" == COMMIT ]]; then
+  [[ "$status" != 0 ]] && grep -q '22023:.*D4_ACCRUAL_SOURCE_PERIOD_LOCKED' "$tmp/d4-b.err" || { cat "$tmp/d4-b.err" >&2; exit 1; }
+  [[ "$(d4_fingerprint)" == "$before" ]]
+  echo PR359_REAL_FUEL_INTEGRATED_D4_GUARD_COMMIT_REJECT_PASS
+ else
+  [[ "$status" == 0 ]] || { cat "$tmp/d4-b.err" >&2; exit 1; }
+  local result="$(cat "$tmp/d4-b.out")"
+  [[ "$result" =~ ^[1-9][0-9]*\|false$ ]]
+  local id="${result%%|*}"
+  run_sql <<SQL
+DO \$verify\$ BEGIN
+ IF (SELECT count(*) FROM public.generator_fuel_events e WHERE e.id=$id AND e.tenant_id=10 AND e.site_id=100 AND e.total_cost_amount=8 AND e.operation_key='$key')<>1
+ OR (SELECT count(*) FROM public.inventory_stock_movements m WHERE m.tenant_id=10 AND m.site_id=100 AND m.item_id=$d4_item)<>2
+ OR (SELECT count(*) FROM public.generator_fuel_readings r WHERE r.tenant_id=10 AND r.site_id=100 AND r.generator_id=31006 AND r.operation_key LIKE '$key:%')<>3
+ OR NOT EXISTS(SELECT 1 FROM public.generators g WHERE g.id=31006 AND g.fuel_level_liters=7 AND g.operating_hours=14)
+ OR (SELECT count(*) FROM public.audit_logs a WHERE a.tenant_id=10 AND a.site_id=100 AND a.entity_type='generator_fuel_event' AND a.metadata->>'operationKey'='$key')<>1
+ OR NOT EXISTS(SELECT 1 FROM public.powerhub_sync_changes c WHERE c.tenant_id=10 AND c.site_id=100 AND c.entity_type='fuel_events' AND c.entity_id='$id' AND c.row_data=public.powerhub_project_fuel_event_delta_row(10,100,$id))
+ THEN RAISE EXCEPTION 'D4 fuel committed effects mismatch'; END IF;
+END \$verify\$;
+SQL
+  local after="$(d4_fingerprint)"
+  [[ "$(printf '%s\n' "$fill" | run_sql)" == "$id|true" ]]
+  [[ "$(d4_fingerprint)" == "$after" ]]
+  echo PR359_REAL_FUEL_INTEGRATED_D4_GUARD_ROLLBACK_REPLAY_PASS
+ fi
+}
+d4_pair ROLLBACK pr359-integrated-d4-rollback
+d4_pair COMMIT pr359-integrated-d4-commit
+run_sql <<'SQL'
+DROP TRIGGER d4_accrual_inventory_movements_guard ON public.inventory_stock_movements;
+DROP FUNCTION public.powerhub_financial_accrual_guard_d4_sources();
+DROP TABLE public.financial_accrual_period_reviews;
+SQL
+echo PR359_REAL_FUEL_FULL_FINANCIAL_CLOSE_APPROVED=FALSE
+
 run_sql < "$tmp/fill-original.sql"
 [[ "$(printf '%s\n' "$fill_metadata_sql" | run_sql)" == "$fill_metadata_before" ]]
 run_sql <<'SQL' > "$tmp/fill-restored.sql"

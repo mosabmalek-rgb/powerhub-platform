@@ -1,0 +1,204 @@
+{
+  "format": "PR359_CB_A_FUEL_REPLAY_MUTATION_FRONTIER_V1",
+  "project_ref": "iyuryuhaylhisjfcrwkz",
+  "review_parent": "4c43270cead429eac459465f671a2bbaf2ab7aa0",
+  "read_only": true,
+  "queries": {
+    "acl": "SELECT c.relname,c.relrowsecurity,c.relforcerowsecurity,pg_get_userbyid(c.relowner) AS owner,(SELECT jsonb_object_agg(r,jsonb_build_object('select',has_table_privilege(r,c.oid,'SELECT'),'insert',has_table_privilege(r,c.oid,'INSERT'),'update',has_table_privilege(r,c.oid,'UPDATE'),'delete',has_table_privilege(r,c.oid,'DELETE'),'truncate',has_table_privilege(r,c.oid,'TRUNCATE'),'any_column_update',has_any_column_privilege(r,c.oid,'UPDATE'))) FROM unnest(ARRAY['anon','authenticated','service_role']) r) AS effective_grants,(SELECT count(*) FROM pg_policies p WHERE p.schemaname='public' AND p.tablename=c.relname) AS policy_count FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relname IN ('generator_fuel_events','generator_fuel_readings') ORDER BY c.relname",
+    "fk": "SELECT con.conname,con.conrelid::regclass::text AS source,con.confrelid::regclass::text AS target,con.confdeltype AS delete_action,con.confupdtype AS update_action,pg_get_constraintdef(con.oid) AS definition FROM pg_constraint con WHERE con.contype='f' AND con.conrelid IN ('public.generator_fuel_events'::regclass,'public.generator_fuel_readings'::regclass) ORDER BY 2,1",
+    "lexical": "SELECT n.nspname AS schema,p.proname AS name,pg_get_function_identity_arguments(p.oid) AS args FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname IN ('public','private') AND p.prokind='f' AND p.prosrc ~* '(update|delete[[:space:]]+from|truncate)[[:space:]]+(public[.])?generator_fuel_(events|readings)([^a-z_]|$)' ORDER BY 1,2,3"
+  },
+  "relations": [
+    {
+      "relname": "generator_fuel_events",
+      "relrowsecurity": true,
+      "relforcerowsecurity": false,
+      "owner": "postgres",
+      "effective_grants": {
+        "anon": {
+          "delete": false,
+          "insert": false,
+          "select": false,
+          "update": false,
+          "truncate": false,
+          "any_column_update": false
+        },
+        "service_role": {
+          "delete": false,
+          "insert": true,
+          "select": true,
+          "update": false,
+          "truncate": false,
+          "any_column_update": false
+        },
+        "authenticated": {
+          "delete": false,
+          "insert": false,
+          "select": false,
+          "update": false,
+          "truncate": false,
+          "any_column_update": false
+        }
+      },
+      "policy_count": 0
+    },
+    {
+      "relname": "generator_fuel_readings",
+      "relrowsecurity": true,
+      "relforcerowsecurity": false,
+      "owner": "postgres",
+      "effective_grants": {
+        "anon": {
+          "delete": false,
+          "insert": false,
+          "select": false,
+          "update": false,
+          "truncate": false,
+          "any_column_update": false
+        },
+        "service_role": {
+          "delete": false,
+          "insert": true,
+          "select": true,
+          "update": false,
+          "truncate": false,
+          "any_column_update": false
+        },
+        "authenticated": {
+          "delete": false,
+          "insert": false,
+          "select": false,
+          "update": false,
+          "truncate": false,
+          "any_column_update": false
+        }
+      },
+      "policy_count": 0
+    }
+  ],
+  "source_foreign_keys": [
+    {
+      "conname": "generator_fuel_events_created_by_user_id_fkey",
+      "source": "generator_fuel_events",
+      "target": "users",
+      "delete_action": "n",
+      "update_action": "a",
+      "definition": "FOREIGN KEY (created_by_user_id) REFERENCES users(id) ON DELETE SET NULL"
+    },
+    {
+      "conname": "generator_fuel_events_destination_movement_fk",
+      "source": "generator_fuel_events",
+      "target": "inventory_stock_movements",
+      "delete_action": "r",
+      "update_action": "a",
+      "definition": "FOREIGN KEY (tenant_id, destination_movement_id) REFERENCES inventory_stock_movements(tenant_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "generator_fuel_events_destination_warehouse_fk",
+      "source": "generator_fuel_events",
+      "target": "inventory_warehouses",
+      "delete_action": "r",
+      "update_action": "a",
+      "definition": "FOREIGN KEY (tenant_id, site_id, destination_warehouse_id) REFERENCES inventory_warehouses(tenant_id, site_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "generator_fuel_events_generator_fk",
+      "source": "generator_fuel_events",
+      "target": "generators",
+      "delete_action": "r",
+      "update_action": "a",
+      "definition": "FOREIGN KEY (tenant_id, site_id, generator_id) REFERENCES generators(tenant_id, site_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "generator_fuel_events_item_fk",
+      "source": "generator_fuel_events",
+      "target": "inventory_items",
+      "delete_action": "r",
+      "update_action": "a",
+      "definition": "FOREIGN KEY (tenant_id, fuel_item_id) REFERENCES inventory_items(tenant_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "generator_fuel_events_site_fk",
+      "source": "generator_fuel_events",
+      "target": "sites",
+      "delete_action": "r",
+      "update_action": "a",
+      "definition": "FOREIGN KEY (tenant_id, site_id) REFERENCES sites(tenant_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "generator_fuel_events_source_movement_fk",
+      "source": "generator_fuel_events",
+      "target": "inventory_stock_movements",
+      "delete_action": "r",
+      "update_action": "a",
+      "definition": "FOREIGN KEY (tenant_id, source_movement_id) REFERENCES inventory_stock_movements(tenant_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "generator_fuel_events_source_warehouse_fk",
+      "source": "generator_fuel_events",
+      "target": "inventory_warehouses",
+      "delete_action": "r",
+      "update_action": "a",
+      "definition": "FOREIGN KEY (tenant_id, site_id, source_warehouse_id) REFERENCES inventory_warehouses(tenant_id, site_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "generator_fuel_events_transfer_fk",
+      "source": "generator_fuel_events",
+      "target": "inventory_stock_transfers",
+      "delete_action": "r",
+      "update_action": "a",
+      "definition": "FOREIGN KEY (tenant_id, stock_transfer_id) REFERENCES inventory_stock_transfers(tenant_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "generator_fuel_readings_corrects_fk",
+      "source": "generator_fuel_readings",
+      "target": "generator_fuel_readings",
+      "delete_action": "r",
+      "update_action": "a",
+      "definition": "FOREIGN KEY (tenant_id, corrects_reading_id) REFERENCES generator_fuel_readings(tenant_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "generator_fuel_readings_created_by_user_id_fkey",
+      "source": "generator_fuel_readings",
+      "target": "users",
+      "delete_action": "n",
+      "update_action": "a",
+      "definition": "FOREIGN KEY (created_by_user_id) REFERENCES users(id) ON DELETE SET NULL"
+    },
+    {
+      "conname": "generator_fuel_readings_generator_fk",
+      "source": "generator_fuel_readings",
+      "target": "generators",
+      "delete_action": "r",
+      "update_action": "a",
+      "definition": "FOREIGN KEY (tenant_id, site_id, generator_id) REFERENCES generators(tenant_id, site_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "generator_fuel_readings_site_fk",
+      "source": "generator_fuel_readings",
+      "target": "sites",
+      "delete_action": "r",
+      "update_action": "a",
+      "definition": "FOREIGN KEY (tenant_id, site_id) REFERENCES sites(tenant_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "generator_fuel_readings_tank_fk",
+      "source": "generator_fuel_readings",
+      "target": "inventory_warehouses",
+      "delete_action": "r",
+      "update_action": "a",
+      "definition": "FOREIGN KEY (tenant_id, site_id, tank_warehouse_id) REFERENCES inventory_warehouses(tenant_id, site_id, id) ON DELETE RESTRICT"
+    }
+  ],
+  "lexical_mutation_candidates": [],
+  "limitations": [
+    "Effective table and column grants only for three named roles; owner and indirect SECURITY DEFINER/dynamic SQL paths remain open.",
+    "FK actions can mutate or remove rows independently of caller table grants.",
+    "Lexical pattern does not resolve quoted identifiers, dynamic SQL, or all callers."
+  ],
+  "unlocked_replay_approved": false,
+  "full_caller_closure_approved": false,
+  "global_lock_order_approved": false,
+  "ownership_approved": false,
+  "destructive_allowlist": []
+}
