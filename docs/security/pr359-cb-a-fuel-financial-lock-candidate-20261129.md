@@ -16,3 +16,13 @@ Source head: 443a8c40cf85b043aca0bef54e8b97828cd93cad. Captured definitions: pr3
 | Field reader reconciliation | settings rows FOR UPDATE without explicit order | concurrent multi-user/site reconciliation and audit isolation |
 
 No runtime callers or ownership are approved by this matrix. No new retry targets, no destructive allowlist, no hosted changes. Candidate must remain disposable until independently reviewed and verified.
+
+## Expanded cross-family review
+
+The existing D4 source guard sorts logical tenant/site/period scopes before acquiring `powerhub:accrual-period:` hash keys. The settlement source guard uses a different `powerhub-financial-settlement-site:` hash family from the raw bigint `NEW.site_id` locked-settlement guard; do not conflate them or infer mutual exclusion from their names. All single-bigint advisory locks share a lock identity space, including hashed fuel keys; signed numeric sorting of only fuel keys cannot certify order across those families.
+
+Supplier purchase revision selects purchase tenant/site/supplier/status then delegates for confirmed, partially received and received states. `powerhub_bump_supplier_ledger_revision` validates the site and supplier and upserts `(tenant_id,site_id,'supplier_ledger')` in `powerhub_sync_scope_state`; this is a row/unique-index lock, not an advisory family. Review receipt, return and payment paths before prelocking scopes, particularly initialization and trigger ordering.
+
+`powerhub_publish_company_account_delta` filters extra site IDs to the tenant, deduplicates and sorts them, publishes `company_accounts` branch scopes first, then `company_accounts_all` for every tenant site sorted by site ID. This is not a general lexicographic order across all Delta scopes. Need actual account link/unlink, account mutation and financial posting transactions with both scope families; verify tombstones, projections, rollback and exact replay, not merely direct appender calls. Reconciliation locks settings rows with no ORDER BY and may clear subscriber assignments tenant/site-wide when fewer than two eligible readers remain; test real membership/profile changes with overlapping settings and verify audit behavior before any order rewrite.
+
+Source evidence: `pr359-cb-a-financial-delta-lock-review-20261128.md`, `pr359-cb-a-writer-first-hop-review-20261128.json`, `pr359-cb-a-operational-trigger-definitions-20261129.json` and `pr359-cb-a-operational-trigger-call-frontier-20261129.json`. These are archived read-only definitions, not fresh hosted verification. No full caller closure or global lock approval.

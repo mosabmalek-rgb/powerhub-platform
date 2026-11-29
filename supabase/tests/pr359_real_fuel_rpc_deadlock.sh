@@ -1240,6 +1240,142 @@ derived_reverse_pair rollback reverse-rollback 3 10 ROLLBACK
 echo PR359_REAL_FUEL_INTEGRATED_GLOBAL_LOCK_ORDER_APPROVED=FALSE
 
 
+
+# Four optional reading combinations with actual advisory lock identity checks.
+# No caller-side locks; all calls exercise the modified production-shaped RPC.
+run_sql <<'SQL'
+DO $optional$
+DECLARE
+ v_item_id bigint; tank_id bigint; v_case integer; v_key text;
+ v_before numeric; v_after numeric; v_hours numeric; v_at timestamptz;
+ v_result record; v_replay record; v_lock record; v_actual boolean;
+ v_expected_readings integer; v_fingerprint jsonb; v_replayed_fingerprint jsonb;
+ v_scope_site bigint; v_scope_tenant bigint; v_message text;
+BEGIN
+ INSERT INTO public.generators(id,tenant_id,site_id,name,fuel_type,operating_hours)
+ VALUES(31007,10,100,'Optional reading lock fixture','diesel',0);
+ INSERT INTO public.inventory_items(tenant_id,sku,name,category,base_unit,reorder_point,created_by_user_id)
+ VALUES(10,'PR359-OPTIONAL-FUEL','Optional reading fixture','fuel','liter',0,1)
+ RETURNING id INTO v_item_id;
+ PERFORM * FROM public.powerhub_inventory_record_stock_movement(
+  10,100,1,1,v_item_id,'adjustment_in',4,8,null,'Optional fixture','Disposable optional fuel stock','pr359-optional-stock-seed');
+ INSERT INTO public.inventory_warehouses(tenant_id,site_id,code,name,location_type,generator_id,created_by_user_id)
+ VALUES(10,100,'PR359-OPTIONAL-TANK','Optional fuel tank','generator_fuel_tank',31007,1)
+ RETURNING id INTO tank_id;
+ FOR v_case IN 0..3 LOOP
+  v_key := 'pr359-optional-fill-'||v_case;
+  v_at := now()+v_case*interval '1 second';
+  v_before := CASE WHEN (v_case & 1)=1 THEN v_case::numeric END;
+  v_after := CASE WHEN (v_case & 1)=1 THEN v_case::numeric+1 END;
+  v_hours := CASE WHEN (v_case & 2)=2 THEN v_case::numeric+10 END;
+  v_expected_readings := (CASE WHEN v_before IS NOT NULL THEN 2 ELSE 0 END)+(CASE WHEN v_hours IS NOT NULL THEN 1 ELSE 0 END);
+  SELECT * INTO STRICT v_result FROM public.powerhub_inventory_record_fuel_fill(
+   10,100,1,31007,v_item_id,1,tank_id,1,v_at,v_before,v_after,v_hours,'Optional matrix',null,v_key);
+  IF v_result.replayed OR v_result.total_cost_amount IS DISTINCT FROM 8::numeric OR v_result.litres IS DISTINCT FROM 1::numeric THEN
+   RAISE EXCEPTION 'optional fill result mismatch case %',v_case;
+  END IF;
+  -- The expected identities are calculated independently from the candidate loop.
+  FOR v_lock IN SELECT * FROM (VALUES
+   (hashtextextended('10:fuel-fill:'||v_key,0),true),
+   (hashtextextended('10:fuel-reading:'||v_key||':level-before',0),v_before IS NOT NULL),
+   (hashtextextended('10:fuel-reading:'||v_key||':level-after',0),v_before IS NOT NULL),
+   (hashtextextended('10:fuel-reading:'||v_key||':operating-hours',0),v_hours IS NOT NULL)
+  ) AS keys(lock_id,expected) LOOP
+   SELECT EXISTS(SELECT 1 FROM pg_locks l WHERE l.pid=pg_backend_pid()
+    AND l.locktype='advisory' AND l.granted AND l.objsubid=1
+    AND l.classid::bigint=((v_lock.lock_id>>32)&4294967295::bigint)
+    AND l.objid::bigint=(v_lock.lock_id&4294967295::bigint)) INTO v_actual;
+   IF v_actual IS DISTINCT FROM v_lock.expected THEN
+    RAISE EXCEPTION 'optional advisory lock mismatch case %, id %',v_case,v_lock.lock_id;
+   END IF;
+  END LOOP;
+  IF (SELECT count(*) FROM public.generator_fuel_events e WHERE e.tenant_id=10 AND e.site_id=100
+       AND e.generator_id=31007 AND e.operation_key=v_key AND e.level_before_liters IS NOT DISTINCT FROM v_before
+       AND e.level_after_liters IS NOT DISTINCT FROM v_after AND e.operating_hours IS NOT DISTINCT FROM v_hours)<>1
+   OR (SELECT count(*) FROM public.generator_fuel_readings r WHERE r.tenant_id=10 AND r.site_id=100
+       AND r.generator_id=31007 AND r.operation_key LIKE v_key||':%')<>v_expected_readings
+   OR (v_before IS NOT NULL AND (SELECT count(*) FROM public.generator_fuel_readings r WHERE r.tenant_id=10 AND r.site_id=100
+       AND r.generator_id=31007 AND ((r.operation_key=v_key||':level-before' AND r.reading_value=v_before)
+       OR (r.operation_key=v_key||':level-after' AND r.reading_value=v_after)))<>2)
+   OR (v_hours IS NOT NULL AND NOT EXISTS(SELECT 1 FROM public.generator_fuel_readings r WHERE r.tenant_id=10 AND r.site_id=100
+       AND r.generator_id=31007 AND r.operation_key=v_key||':operating-hours' AND r.reading_value=v_hours))
+   OR (SELECT count(*) FROM public.inventory_stock_movements m WHERE m.tenant_id=10 AND m.site_id=100
+       AND m.item_id=v_item_id AND m.operation_key='fuel-fill:'||v_key||':issue' AND m.total_cost_amount=8)<>1
+   OR (SELECT count(*) FROM public.audit_logs a WHERE a.tenant_id=10 AND a.site_id=100 AND a.entity_type='generator_fuel_event'
+       AND a.metadata->>'operationKey'=v_key)<>1
+   OR (SELECT count(*) FROM public.audit_logs a WHERE a.tenant_id=10 AND a.site_id=100 AND a.entity_type='generator_fuel_reading'
+       AND a.metadata->>'operationKey' LIKE v_key||':%')<>v_expected_readings
+   OR NOT EXISTS(SELECT 1 FROM public.powerhub_sync_changes c WHERE c.tenant_id=10 AND c.site_id=100
+       AND c.entity_type='fuel_events' AND c.entity_id=v_result.fuel_event_id::text AND c.change_type='upsert'
+       AND c.row_data=public.powerhub_project_fuel_event_delta_row(10,100,v_result.fuel_event_id))
+   OR EXISTS(SELECT 1 FROM public.generator_fuel_readings r WHERE r.tenant_id=10 AND r.site_id=100
+       AND r.generator_id=31007 AND r.operation_key LIKE v_key||':%' AND NOT EXISTS(
+        SELECT 1 FROM public.powerhub_sync_changes c WHERE c.tenant_id=10 AND c.site_id=100
+        AND c.entity_type='fuel_readings' AND c.entity_id=r.id::text AND c.change_type='upsert'
+        AND c.row_data=public.powerhub_project_fuel_reading_delta_row(10,100,r.id)))
+   THEN RAISE EXCEPTION 'optional business effects mismatch case %',v_case;
+  END IF;
+  SELECT jsonb_build_array(
+    (SELECT jsonb_agg(to_jsonb(x) ORDER BY x.id) FROM public.generator_fuel_events x WHERE x.generator_id=31007),
+    (SELECT jsonb_agg(to_jsonb(x) ORDER BY x.id) FROM public.generator_fuel_readings x WHERE x.generator_id=31007),
+    (SELECT jsonb_agg(to_jsonb(x) ORDER BY x.id) FROM public.inventory_stock_movements x WHERE x.tenant_id=10 AND x.item_id=v_item_id),
+    (SELECT jsonb_agg(to_jsonb(x) ORDER BY x.id) FROM public.audit_logs x WHERE x.tenant_id=10 AND x.metadata->>'operationKey' LIKE 'pr359-optional-fill-%'),
+    (SELECT jsonb_agg(to_jsonb(x) ORDER BY x.entity_type) FROM public.powerhub_sync_scope_state x WHERE x.tenant_id=10 AND x.site_id=100),
+    (SELECT jsonb_agg(to_jsonb(x) ORDER BY x.entity_type,x.cursor) FROM public.powerhub_sync_changes x WHERE x.tenant_id=10 AND x.site_id=100)
+  ) INTO v_fingerprint;
+  SELECT * INTO STRICT v_replay FROM public.powerhub_inventory_record_fuel_fill(
+   10,100,1,31007,v_item_id,1,tank_id,1,v_at,v_before,v_after,v_hours,'Optional matrix',null,v_key);
+  IF NOT v_replay.replayed OR v_replay.fuel_event_id IS DISTINCT FROM v_result.fuel_event_id
+   OR v_replay.total_cost_amount IS DISTINCT FROM v_result.total_cost_amount THEN
+   RAISE EXCEPTION 'optional replay mismatch case %',v_case;
+  END IF;
+  BEGIN
+   PERFORM * FROM public.powerhub_inventory_record_fuel_fill(
+    10,100,1,31007,v_item_id,1,tank_id,2,v_at,v_before,v_after,v_hours,'Optional matrix',null,v_key);
+   RAISE EXCEPTION 'optional payload collision accepted';
+  EXCEPTION WHEN SQLSTATE 'P0001' THEN
+   GET STACKED DIAGNOSTICS v_message=MESSAGE_TEXT;
+   IF v_message<>'IDEMPOTENCY_KEY_REUSED' THEN RAISE; END IF;
+  END;
+  SELECT jsonb_build_array(
+    (SELECT jsonb_agg(to_jsonb(x) ORDER BY x.id) FROM public.generator_fuel_events x WHERE x.generator_id=31007),
+    (SELECT jsonb_agg(to_jsonb(x) ORDER BY x.id) FROM public.generator_fuel_readings x WHERE x.generator_id=31007),
+    (SELECT jsonb_agg(to_jsonb(x) ORDER BY x.id) FROM public.inventory_stock_movements x WHERE x.tenant_id=10 AND x.item_id=v_item_id),
+    (SELECT jsonb_agg(to_jsonb(x) ORDER BY x.id) FROM public.audit_logs x WHERE x.tenant_id=10 AND x.metadata->>'operationKey' LIKE 'pr359-optional-fill-%'),
+    (SELECT jsonb_agg(to_jsonb(x) ORDER BY x.entity_type) FROM public.powerhub_sync_scope_state x WHERE x.tenant_id=10 AND x.site_id=100),
+    (SELECT jsonb_agg(to_jsonb(x) ORDER BY x.entity_type,x.cursor) FROM public.powerhub_sync_changes x WHERE x.tenant_id=10 AND x.site_id=100)
+  ) INTO v_replayed_fingerprint;
+  IF v_fingerprint IS DISTINCT FROM v_replayed_fingerprint THEN RAISE EXCEPTION 'optional replay changed durable effects case %',v_case; END IF;
+ END LOOP;
+ IF (SELECT count(*) FROM public.generator_fuel_events e WHERE e.generator_id=31007)<>4
+ OR (SELECT count(*) FROM public.generator_fuel_readings r WHERE r.generator_id=31007)<>6
+ OR (SELECT sum(CASE WHEN m.movement_type='adjustment_in' THEN m.quantity ELSE -m.quantity END)
+     FROM public.inventory_stock_movements m WHERE m.tenant_id=10 AND m.site_id=100 AND m.item_id=v_item_id) IS DISTINCT FROM 0::numeric
+ OR NOT EXISTS(SELECT 1 FROM public.generators g WHERE g.id=31007 AND g.fuel_level_liters=4 AND g.operating_hours=13)
+ THEN RAISE EXCEPTION 'optional aggregate effects mismatch'; END IF;
+ -- A mismatched generator tenant/site must be rejected before any mutation.
+ -- This is an RPC guard assertion, not full authenticated multi-tenant proof.
+ FOR v_case IN 0..1 LOOP
+  v_scope_tenant := CASE WHEN v_case=0 THEN 11 ELSE 10 END;
+  v_scope_site := CASE WHEN v_case=0 THEN 100 ELSE 101 END;
+  BEGIN
+   PERFORM * FROM public.powerhub_inventory_record_fuel_fill(
+    v_scope_tenant,v_scope_site,1,31007,v_item_id,1,tank_id,1,now(),null,null,null,null,null,'pr359-optional-scope-'||v_case);
+   RAISE EXCEPTION 'mismatched generator scope accepted';
+  EXCEPTION WHEN SQLSTATE 'P0001' THEN
+   GET STACKED DIAGNOSTICS v_message=MESSAGE_TEXT;
+   IF v_message<>'FUEL_GENERATOR_OUT_OF_SCOPE' THEN RAISE; END IF;
+  END;
+ END LOOP;
+ IF EXISTS(SELECT 1 FROM public.generator_fuel_events e WHERE e.operation_key LIKE 'pr359-optional-scope-%')
+ OR EXISTS(SELECT 1 FROM public.inventory_stock_movements m WHERE m.operation_key LIKE 'fuel-fill:pr359-optional-scope-%')
+ OR EXISTS(SELECT 1 FROM public.audit_logs a WHERE a.metadata->>'operationKey' LIKE 'pr359-optional-scope-%')
+ THEN RAISE EXCEPTION 'scope rejection leaked effects'; END IF;
+END $optional$;
+SQL
+echo PR359_REAL_FUEL_INTEGRATED_OPTIONAL_LOCK_MATRIX_PASS
+echo PR359_REAL_FUEL_INTEGRATED_SCOPE_GUARD_PASS
+
 run_sql < "$tmp/fill-original.sql"
 [[ "$(printf '%s\n' "$fill_metadata_sql" | run_sql)" == "$fill_metadata_before" ]]
 run_sql <<'SQL' > "$tmp/fill-restored.sql"
