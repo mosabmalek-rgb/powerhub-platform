@@ -905,3 +905,97 @@ candidate_after="$(derived_fingerprint)"
 [[ "$(derived_fingerprint)" == "$candidate_after" ]] || exit 1
 echo PR359_REAL_FUEL_DERIVED_KEY_PRELOCK_COLLISION_COMMIT_REPLAY_CANDIDATE_PASS
 echo PR359_REAL_FUEL_DERIVED_KEY_PRELOCK_GLOBAL_LOCK_ORDER_APPROVED=FALSE
+
+# Reverse schedule: direct operating-hours reading first, then measured fill
+# prelocks all three derived keys. Exercise both commit-conflict and rollback.
+# No change to hosted RPCs; all setup uses disposable CI data.
+derived_reverse_pair() {
+ local mode="$1" suffix="$2" seconds="$3" hours="$4" finish="$5"
+ local key="pr359-derived-key-$suffix" direct fill prelock n blocked=0 b_status=0
+ direct="SELECT reading_id::text||'|'||replayed::text FROM public.powerhub_inventory_record_fuel_reading(10,100,1,31005,'operating_hours',null,$hours,('$occurred'::timestamptz+interval '$seconds seconds'),'Reverse direct',null,null,null,'$key:operating-hours');"
+ fill="SELECT fuel_event_id::text||'|'||replayed::text FROM public.powerhub_inventory_record_fuel_fill(10,100,1,31005,$derived_item,1,$derived_tank,1,('$occurred'::timestamptz+interval '$seconds seconds'),3,4,11,'Reverse fill',null,'$key');"
+ prelock="SELECT 'KEYS_LOCKED' FROM (SELECT pg_advisory_xact_lock(k) FROM (SELECT DISTINCT hashtextextended('10:fuel-reading:$key:'||suffix,0) AS k FROM unnest(ARRAY['level-before','level-after','operating-hours']) AS suffix ORDER BY k) keys) locked HAVING count(*)=3;"
+ coproc WRITER { run_sql 2>"$tmp/reverse-derived-a.err"; }
+ a_pid="$WRITER_PID"
+ local a_in="${WRITER[1]}" a_out="${WRITER[0]}"
+ printf '%s\n' "SET application_name='pr359_reverse_derived_a';" "SET statement_timeout='30s';" "SET lock_timeout='20s';" 'BEGIN;' "$direct" >&"$a_in"
+ IFS= read -r -t 20 reverse_direct_result <&"$a_out"
+ [[ "$reverse_direct_result" =~ ^[1-9][0-9]*\|false$ ]]
+ {
+  printf '%s\n' "SET application_name='pr359_reverse_derived_b';" "SET statement_timeout='30s';" "SET lock_timeout='20s';" 'BEGIN;' "$prelock" "$fill" 'COMMIT;'
+ } | run_sql >"$tmp/reverse-derived-b.out" 2>"$tmp/reverse-derived-b.err" &
+ b_pid="$!"
+ for i in $(seq 1 100); do
+  n="$(run_sql <<SQL
+SELECT count(*) FROM pg_stat_activity b JOIN pg_stat_activity a ON a.pid=ANY(pg_blocking_pids(b.pid))
+WHERE b.datname=current_database() AND a.datname=current_database()
+AND b.application_name='pr359_reverse_derived_b' AND a.application_name='pr359_reverse_derived_a'
+AND b.wait_event_type='Lock' AND b.wait_event='advisory'
+AND EXISTS(SELECT 1 FROM pg_locks l WHERE l.pid=b.pid AND l.locktype='advisory' AND NOT l.granted AND l.objsubid=1
+ AND l.classid::bigint=((hashtextextended('10:fuel-reading:$key:operating-hours',0)>>32)&4294967295::bigint)
+ AND l.objid::bigint=(hashtextextended('10:fuel-reading:$key:operating-hours',0)&4294967295::bigint));
+SQL
+)"
+  if [[ "$n" == 1 ]]; then blocked=1; break; fi
+  sleep 0.1
+ done
+ [[ "$blocked" == 1 ]] || { cat "$tmp/reverse-derived-a.err" "$tmp/reverse-derived-b.err" >&2; exit 1; }
+ printf '%s\n' "$finish;" '\q' >&"$a_in"
+ if ! wait "$a_pid"; then cat "$tmp/reverse-derived-a.err" >&2; exit 1; fi
+ a_pid=''
+ if wait "$b_pid"; then :; else b_status=$?; fi
+ b_pid=''
+ if [[ "$mode" == conflict ]]; then
+  [[ "$b_status" != 0 ]] && grep -q 'P0001:.*IDEMPOTENCY_KEY_REUSED' "$tmp/reverse-derived-b.err" || { cat "$tmp/reverse-derived-b.err" >&2; exit 1; }
+  [[ "$(cat "$tmp/reverse-derived-b.out")" == KEYS_LOCKED ]]
+  local direct_id="${reverse_direct_result%%|*}"
+  run_sql <<SQL
+DO \$verify\$ BEGIN
+ IF (SELECT count(*) FROM public.generator_fuel_events WHERE tenant_id=10 AND site_id=100 AND generator_id=31005)<>2
+ OR (SELECT count(*) FROM public.inventory_stock_movements WHERE tenant_id=10 AND site_id=100 AND item_id=$derived_item)<>3
+ OR (SELECT count(*) FROM public.generator_fuel_readings WHERE tenant_id=10 AND site_id=100 AND generator_id=31005)<>5
+ OR NOT EXISTS(SELECT 1 FROM public.generator_fuel_readings WHERE tenant_id=10 AND site_id=100 AND id=$direct_id AND operation_key='$key:operating-hours' AND reading_value=$hours)
+ OR NOT EXISTS(SELECT 1 FROM public.generators WHERE id=31005 AND operating_hours=$hours AND fuel_level_liters=3)
+ OR EXISTS(SELECT 1 FROM public.audit_logs WHERE tenant_id=10 AND site_id=100 AND metadata->>'operationKey' IN ('$key','$key:level-before','$key:level-after'))
+ OR (SELECT count(*) FROM public.audit_logs WHERE tenant_id=10 AND site_id=100 AND entity_type='generator_fuel_reading' AND metadata->>'operationKey'='$key:operating-hours')<>1
+ OR NOT EXISTS(SELECT 1 FROM public.powerhub_sync_changes c WHERE c.tenant_id=10 AND c.site_id=100 AND c.entity_type='fuel_readings' AND c.entity_id='$direct_id' AND c.change_type='upsert' AND c.row_data=public.powerhub_project_fuel_reading_delta_row(10,100,$direct_id))
+ THEN RAISE EXCEPTION 'reverse derived conflict effects mismatch'; END IF;
+END \$verify\$;
+SQL
+  local after="$(derived_fingerprint)"
+  [[ "$(printf '%s\n' "$direct" | run_sql)" == "$direct_id|true" ]]
+  if printf '%s\n' "$fill" | run_sql >"$tmp/reverse-derived-retry.out" 2>"$tmp/reverse-derived-retry.err"; then exit 1; fi
+  grep -q 'P0001:.*IDEMPOTENCY_KEY_REUSED' "$tmp/reverse-derived-retry.err"
+  [[ "$(derived_fingerprint)" == "$after" ]]
+  echo PR359_REAL_FUEL_DERIVED_KEY_PRELOCK_READING_FIRST_CONFLICT_CANDIDATE_PASS
+ else
+  [[ "$b_status" == 0 ]] || { cat "$tmp/reverse-derived-b.err" >&2; exit 1; }
+  local out=()
+  mapfile -t out <"$tmp/reverse-derived-b.out"
+  [[ "${#out[@]}" == 2 && "${out[0]}" == KEYS_LOCKED && "${out[1]}" =~ ^[1-9][0-9]*\|false$ ]]
+  local id="${out[1]%%|*}"
+  run_sql <<SQL
+DO \$verify\$ BEGIN
+ IF (SELECT count(*) FROM public.generator_fuel_events WHERE tenant_id=10 AND site_id=100 AND generator_id=31005 AND id=$id AND total_cost_amount=8)<>1
+ OR (SELECT count(*) FROM public.generator_fuel_events WHERE tenant_id=10 AND site_id=100 AND generator_id=31005)<>3
+ OR (SELECT count(*) FROM public.inventory_stock_movements WHERE tenant_id=10 AND site_id=100 AND item_id=$derived_item)<>4
+ OR (SELECT sum(CASE WHEN movement_type='adjustment_in' THEN quantity ELSE -quantity END) FROM public.inventory_stock_movements WHERE tenant_id=10 AND site_id=100 AND item_id=$derived_item) IS DISTINCT FROM 0::numeric
+ OR (SELECT count(*) FROM public.generator_fuel_readings WHERE tenant_id=10 AND site_id=100 AND generator_id=31005)<>8
+ OR (SELECT count(*) FROM public.generator_fuel_readings WHERE tenant_id=10 AND site_id=100 AND generator_id=31005 AND ((operation_key='$key:level-before' AND reading_value=3) OR (operation_key='$key:level-after' AND reading_value=4) OR (operation_key='$key:operating-hours' AND reading_value=11)))<>3
+ OR NOT EXISTS(SELECT 1 FROM public.generators WHERE id=31005 AND operating_hours=11 AND fuel_level_liters=4)
+ OR (SELECT count(*) FROM public.audit_logs WHERE tenant_id=10 AND site_id=100 AND entity_type='generator_fuel_event' AND metadata->>'operationKey'='$key')<>1
+ OR (SELECT count(*) FROM public.audit_logs WHERE tenant_id=10 AND site_id=100 AND entity_type='generator_fuel_reading' AND metadata->>'operationKey' LIKE '$key:%')<>3
+ OR NOT EXISTS(SELECT 1 FROM public.powerhub_sync_changes c WHERE c.tenant_id=10 AND c.site_id=100 AND c.entity_type='fuel_events' AND c.entity_id='$id' AND c.change_type='upsert' AND c.row_data=public.powerhub_project_fuel_event_delta_row(10,100,$id))
+ OR EXISTS(SELECT 1 FROM public.generator_fuel_readings r WHERE r.tenant_id=10 AND r.site_id=100 AND r.operation_key LIKE '$key:%' AND NOT EXISTS(SELECT 1 FROM public.powerhub_sync_changes c WHERE c.tenant_id=r.tenant_id AND c.site_id=r.site_id AND c.entity_type='fuel_readings' AND c.entity_id=r.id::text AND c.change_type='upsert' AND c.row_data=public.powerhub_project_fuel_reading_delta_row(r.tenant_id,r.site_id,r.id)))
+ THEN RAISE EXCEPTION 'reverse derived rollback effects mismatch'; END IF;
+END \$verify\$;
+SQL
+  local after="$(derived_fingerprint)"
+  [[ "$(printf '%s\n' "$fill" | run_sql)" == "$id|true" ]]
+  [[ "$(derived_fingerprint)" == "$after" ]]
+  echo PR359_REAL_FUEL_DERIVED_KEY_PRELOCK_READING_FIRST_ROLLBACK_CANDIDATE_PASS
+ fi
+}
+derived_reverse_pair conflict reverse-conflict 2 9 COMMIT
+derived_reverse_pair rollback reverse-rollback 3 10 ROLLBACK
+echo PR359_REAL_FUEL_DERIVED_KEY_REVERSE_GLOBAL_LOCK_ORDER_APPROVED=FALSE

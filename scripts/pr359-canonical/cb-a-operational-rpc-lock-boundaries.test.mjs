@@ -237,3 +237,109 @@ test('rejects lost call edges, false coverage, altered callee SQL or approval',(
   const copy=structuredClone(triggerCalls);mutate(copy);assert.throws(()=>validateTriggerCalls(copy));
  }
 });
+
+const triggerBindings=JSON.parse(readFileSync('docs/security/pr359-cb-a-operational-trigger-bindings-20261129.json','utf8'));
+const triggerBindingPins={
+  "account_transactions:account_transactions_resolve_site_before_write": "37c1600e4d185a7207416e720776aa994c9a4025e3324dba0a7f717b75a3460d",
+  "account_transactions:account_transactions_site_required_deferred": "598cf838fa8b37ad7c120ffe24d325510d43f7c483ebb7f4b72c68565e4496e1",
+  "account_transactions:powerhub_delta_sync_account_transactions": "ccb1bb8b42ed5002c7a60d486a5ea1503f3f2853cb49133175708462ebebdaca",
+  "account_transactions:powerhub_financial_gl_fixture_freeze_truncate": "716445b57dcf73d423a74cba2af2c1459b85614fe3e4de25272a6dc8f663fb73",
+  "account_transactions:powerhub_financial_gl_fixture_freeze_write": "ff5521cae5bd59f307607f69ee5e9c013c818c1fe05ad40237c2b14aa68dfbc2",
+  "account_transactions:zz_powerhub_financial_settlement_source_write_guard": "878b4d5638471894a089456299b5ef1bcaa73816d4e126e8e1935bba0c8f1ba0",
+  "audit_logs:audit_logs_scope_account_transactions": "848b8218af0cd24e798cbcee1b7c5a7cfcf889e86a81b8456b8a3087a7f7ed48",
+  "company_account_sites:powerhub_delta_sync_company_account_sites": "eaccc1fadeeb3dc56208fda7c1e0f0bd972b02b5f891f050b1d9c0dd6dc7cd4e",
+  "company_account_sites:zz_powerhub_financial_settlement_source_write_guard": "9af0869fc6b8d015b9ac045e9dd47a349684883a8fdb63040d1d9d043270fcb1",
+  "company_accounts:company_accounts_set_updated_at": "e6d4aa7e58047d26616dbeeb5ff9e5d344713fcb13f607522530e9e0d6bdab8c",
+  "company_accounts:powerhub_delta_sync_company_accounts": "210e19694b53041ac50193ab69b9813c5ac79a148b241cff0abc7dcc4d6e99f6",
+  "company_accounts:powerhub_delta_sync_company_accounts_delete": "9bc97880b2e3516a47997e8cd2f9445a480d06650de46bd63b77e64cfc7fdcc1",
+  "company_accounts:zz_powerhub_financial_settlement_source_write_guard": "1fa9062b8c80bfa00d0cf1f8af422c71640eba9c13a961b8d6589975062e5d5a",
+  "financial_settlements:financial_settlements_set_updated_at": "9f3bc4d03339b2ccbf9d3abb21fb14551e0e88849e9367cbe80f4e07fefc345b",
+  "financial_settlements:trg_powerhub_guard_locked_financial_settlement": "658c3b89aeddaef060bb3ad5e8860135645279b78ace81e6528d04821af6bf5f",
+  "generator_fuel_events:generator_fuel_events_evaluate_alerts_after_insert": "fe270c16e252bde7869474a4948bd4b8cefe97d1d4e047678480a498573d4753",
+  "generator_fuel_events:powerhub_delta_fuel_events_operational": "ed674fe9cd3b7fde25617217863894528f9012a2e890b897ee7573300affbefb",
+  "generator_fuel_readings:generator_fuel_readings_evaluate_alerts_after_insert": "d4a8832acc731bafaab4a4730eb95e3b26e5d0bfa856b128da2efa8b88a3fad8",
+  "generator_fuel_readings:powerhub_delta_operational_readings": "b6dfcf71515f40ce624661e3b3ef2072789d40df4003b9a0e3f745d0dcc25277",
+  "generator_maintenance_work_order_parts:powerhub_delta_maintenance_work_order_parts_operational": "005637a5f2e14abffb521e2f3b864178c5436dc61dc63f89dfd80b74ffbc9920",
+  "generator_maintenance_work_orders:powerhub_delta_maintenance_work_orders_operational": "81687ea31ac6a54fce930b1b0457f85ab406c9d39fdc9800140efa6f605149ca",
+  "generators:generators_set_updated_at": "ffae8870fd50c939376a0a7b946edef164bcd751072da0787644bee45487c8ae",
+  "generators:powerhub_delta_fuel_maintenance_generator_name": "742202e668f3a2b36bf639825255bdd5c4b533d6036297574f4d3acdfc28db57",
+  "generators:powerhub_delta_operational_generator_related_rows": "80737719c8c3343df812eb050e6de86e9e5af271708c54e0a5100352864a477e",
+  "generators:powerhub_delta_sync_changes": "ff4de4b9f81cd8036d871048466ae99fcf898c587e82d3f47c23aa3b3b252714",
+  "inventory_items:d5_inventory_item_accrual_classification_guard": "8b0319cf11d57f9fa0840677b4670ff9baa801a2645adccaebcd63447be92d68",
+  "inventory_items:inventory_items_guard_base_unit_change_trg": "c6e6f70691dcba8971c9e693b7dc5c580acb16c1c701518e115b2a0f9c772376",
+  "inventory_items:powerhub_delta_fuel_event_item_name": "1fb9654640d93c301a4964a8321bb456d16bb0b5880a2121299b6c25760be2b1",
+  "inventory_items:powerhub_delta_sync_inventory_items": "6af031f90e616e1799f015e8ad106dd09708fb0355f0a6f84e3a87502aa3612d",
+  "inventory_items:powerhub_inventory_item_accounting_defaults": "c84b0ab392ea92c18e968301281a83cf13fb116ce206e40cb9ea522e681bfcf4",
+  "inventory_items:powerhub_inventory_item_accounting_lock_guard": "ab9d7d8ed7f708e8dc151d791af5ddae4a0d37c25c51d0df6e388e5216b5c4cb",
+  "inventory_stock_movements:d4_accrual_inventory_movements_guard": "7a194769cc851d42fcb2d760208a92c71a7552f94ac5b7f636f7f78d0f7109a0",
+  "inventory_stock_movements:inventory_stock_movement_append_only": "416ade5617652242d31b0d2b643ab092bb6016570249e018f1a27569c19740f8",
+  "inventory_stock_movements:inventory_stock_movement_default_cost": "fa2d954305c570a735e1854a77f2592c7a22994972e1d41f5a76db75938f4e9d",
+  "inventory_stock_movements:inventory_stock_movements_location_item_guard": "81a6c4e679f22069f4e63d7d6aaf7927cab3981d41005611b5fc2e5e6b42ec6b",
+  "inventory_stock_movements:powerhub_delta_sync_inventory_stock_movements": "84dd4987d02d2d568291c6260934195f6f529d07a8291ab49425a397ff67a624",
+  "inventory_stock_movements:zz_powerhub_financial_settlement_source_write_guard": "09ccd70921573232a3818789418a9f4c42cd556e5f1e258480c7049d329cc0e1",
+  "inventory_stocktake_lines:powerhub_delta_sync_inventory_stocktake_lines": "a5d6f5acbd57375e4e0aa3b1141bedbbf65cce86fefe0d6af106e29cf1a17924",
+  "inventory_stocktakes:powerhub_delta_sync_inventory_stocktakes": "8965383d9b6b8d986a4f508bbed697e159fbc002fca6e02caf84015d2c292762",
+  "inventory_warehouses:powerhub_delta_fuel_event_warehouse_name": "5b17afd41b7cdccf324e3e5dd8f75c9902b4fbbafd0436bbac9c2ad4587627f0",
+  "inventory_warehouses:powerhub_delta_maintenance_part_warehouse_name": "7eaf20a88dcbc528f4629e70e277e5ee4dca488601c68747b123ac11d8b0ab70",
+  "inventory_warehouses:powerhub_delta_operational_fuel_readings_after_warehouse_update": "0e17928ef68677f7ddb3fb47454ed9aae60782d8beddc96c576cc7a05698c153",
+  "inventory_warehouses:powerhub_delta_sync_inventory_warehouses": "6d821c034ae30d5d3eb66476b6c918eb91cbc109463e408013efe1803deadf9d",
+  "inventory_warehouses:powerhub_delta_sync_purchase_children_from_warehouse": "fa46644ab6c2ae72f0ce1520b00788d7858f1db0efd5c31fb6edc0e47acc4848",
+  "inventory_warehouses:powerhub_delta_sync_stocktakes_from_warehouse": "8a0b5e96318a721233e94eaef567208088aca204fc09d6823e15431a9fa70289",
+  "inventory_warehouses:powerhub_delta_sync_supplier_purchase_headers_from_warehouse": "4e61753bee1d9187b3d98f410cdf861c1d3ea44b30b70efc0c7a077304af7f3c",
+  "sites:powerhub_delta_sync_changes": "e93669a9cb72bf1e51cbc4e936cebf351d57d2f4d332cd6378484d3b76b929c8",
+  "sites:powerhub_sync_invoice_due_interval_trigger": "f246cd23d4f1ed371c5539912cf7e24ec40a9450633eabdb318e649a56893a29",
+  "sites:sites_set_updated_at": "1973a8a08df83c0174c4cdc883454c9cf202e4060d95238f0f0f30730d829e12",
+  "supplier_ledger_entries:powerhub_supplier_ledger_revision_entries": "c19288b498459f2f250ef419bb8decdac6df28a756f6ab67c143683cbf0ead97",
+  "supplier_purchase_lines:powerhub_delta_sync_supplier_purchase_lines": "a33962e78e7926a004fa7e5e00ddca56972cc432c3ead362fdc7b0d20ffaeca7",
+  "supplier_purchase_lines:powerhub_supplier_ledger_revision_purchase_lines": "040a78a651ae66824d1b7f92b8801e554ede9a392f3d6ed8ab4fdc9bfbac759a",
+  "supplier_purchase_lines:supplier_purchase_lines_validate_item_unit_trg": "7f0a54d29c8b1aa0f7e153fd374ad6bc6120384495b0add5a02efb44b767c8a9",
+  "supplier_purchase_receipt_lines:powerhub_delta_sync_purchase_receipt_lines": "347b24c5e099ed3e19155df1cc136d3a9ca66cc2c92b6ab393dea6a09c50e19a",
+  "supplier_purchase_receipts:powerhub_delta_sync_purchase_receipt_headers": "410bda9517e7ac9a3b8dbade9a53de6b3b6cd99ddc7840542d55f494327c4783",
+  "supplier_purchase_return_lines:powerhub_delta_sync_supplier_return_lines": "c1c331241b9fae2085bb4d523e11d4e8cf1b69266a74f7bf6bf4beace3d8245a",
+  "supplier_purchase_return_lines:powerhub_supplier_ledger_revision_return_lines": "2cfe4b38b8d0907b1eff4ba165f01f0b7dd0d5513eff46a535a7b605626cdcf8",
+  "supplier_purchase_returns:powerhub_delta_sync_supplier_return_headers": "63e5cb973222fbe0757025b29a70ac763ddcbff6b2a85858f908700dc9f9a4a4",
+  "supplier_purchase_returns:powerhub_supplier_ledger_revision_returns": "b3fbeadcbc45defaeb1781df66f2ddfbda77c4a4f66ff1a497d7fde33558e583",
+  "supplier_purchase_returns:zz_powerhub_financial_settlement_source_write_guard": "47b68bccda3b7bbccd8d3fb6e71772b38ef774036d4778cd7576894e78577501",
+  "supplier_purchases:d4_accrual_supplier_purchases_guard": "b1d0b743489da1b57e5f43f84457c2d8072f6c1d274e77775f892a56d172ecac",
+  "supplier_purchases:powerhub_delta_sync_purchase_children": "ae7c494ccfa0cbf4186e1707aef636fa2507f953f18f7e6d45af79754b09e446",
+  "supplier_purchases:powerhub_delta_sync_supplier_purchases": "44647ccfdd5443952f1d51844dd428a97105a0fa8e3093a2f0dc66a17da6bd5a",
+  "supplier_purchases:powerhub_supplier_ledger_revision_purchases": "950566509e87fb743b7acf7b6ba76f2001a3415ea47300f4afef5242d0abbb6e",
+  "supplier_purchases:zz_powerhub_financial_settlement_source_write_guard": "286b385cfc3c6c4daac41ad322894ff3093520eeba571ddd43ff22f0211ac8ad",
+  "users:powerhub_reconcile_field_reader_after_user_change": "60431e973077ddf467ab804d39ba29fb88fd9424906c5bfd7717a4892d3ffae8",
+  "users:users_set_updated_at": "f3252ecd2c6a36b40d414bba69176450d30827112088c0c9bffb9557a396c221"
+};
+
+function validateTriggerBindings(f){
+ assert.equal(f.format,'PR359_CB_A_OPERATIONAL_TRIGGER_BINDINGS_V1');
+ assert.equal(f.project_ref,frontier.project_ref);assert.equal(f.read_only,true);
+ assert.equal(f.source_frontier_blob,'dd5f4f5f6298d98a70fb1f468ad2028f1ebda6aa');
+ for(const k of ['full_caller_closure_approved','global_lock_order_approved','ownership_approved'])assert.equal(f[k],false);
+ assert.deepEqual(f.destructive_allowlist,[]);
+ const key=x=>x.relation+':'+x.name;
+ assert.deepEqual(f.bindings.map(key).sort(),Object.keys(triggerBindingPins).sort());
+ assert.equal(f.bindings.length,67);
+ for(const x of f.bindings){
+  const old=frontier.external_triggers.find(y=>key(y)===key(x));assert.ok(old);
+  assert.equal(x.function_identity,old.function_identity);assert.equal(x.enabled,old.enabled);
+  assert.equal(x.sha256,triggerBindingPins[key(x)]);assert.equal(createHash('sha256').update(x.definition,'utf8').digest('hex'),x.sha256);
+  assert.equal(x.enabled,'O');assert.ok(Number.isInteger(x.type_mask)&&x.type_mask>0);
+  assert.equal(Boolean(x.type_mask&1),/FOR EACH ROW/i.test(x.definition));
+  assert.equal(Boolean(x.type_mask&2),/\bBEFORE\b/i.test(x.definition.split(' ON ')[0]));
+  assert.equal(Boolean(x.type_mask&4),/\bINSERT\b/i.test(x.definition.split(' ON ')[0]));
+  assert.equal(Boolean(x.type_mask&8),/\bDELETE\b/i.test(x.definition.split(' ON ')[0]));
+  assert.equal(Boolean(x.type_mask&16),/\bUPDATE\b/i.test(x.definition.split(' ON ')[0]));
+  assert.equal(Boolean(x.type_mask&32),/\bTRUNCATE\b/i.test(x.definition.split(' ON ')[0]));
+  assert.equal(x.deferrable,/\bDEFERRABLE\b/.test(x.definition)&&!/\bNOT DEFERRABLE\b/.test(x.definition));
+  assert.equal(x.initially_deferred,/\bINITIALLY DEFERRED\b/.test(x.definition));
+ }
+ assert.equal(f.bindings.filter(x=>x.type_mask&1).length,66);
+ assert.equal(f.bindings.filter(x=>x.type_mask&2).length,27);
+ assert.equal(f.bindings.filter(x=>!(x.type_mask&2)&&!(x.type_mask&64)).length,40);
+ assert.deepEqual(f.bindings.filter(x=>x.deferrable).map(key),['account_transactions:account_transactions_site_required_deferred']);
+}
+test('operational trigger bindings preserve all 67 pinned definitions and firing metadata',()=>validateTriggerBindings(triggerBindings));
+test('rejects removed binding, forged DDL, changed event flags or unauthorized approval',()=>{
+ for(const mutate of [f=>f.bindings.pop(),f=>{f.bindings[0].definition+='-- forged';f.bindings[0].sha256=createHash('sha256').update(f.bindings[0].definition).digest('hex');},f=>{f.bindings[0].type_mask^=4;},f=>{f.global_lock_order_approved=true;}]){
+  const copy=structuredClone(triggerBindings);mutate(copy);assert.throws(()=>validateTriggerBindings(copy));
+ }
+});
