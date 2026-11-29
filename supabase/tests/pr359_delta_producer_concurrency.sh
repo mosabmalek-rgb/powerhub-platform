@@ -724,3 +724,156 @@ supplier_before="$(supplier_fingerprint)"
 [[ "$(supplier_fingerprint)" == "$supplier_before" ]]
 echo PR359_SUPPLIER_BATCH_REVERSAL_CONCURRENCY_REPLAY_PASS
 echo PR359_SUPPLIER_FULL_PRODUCER_APPROVED=FALSE
+
+# Actual return producers: shared warehouse/item, cash and non-cash returns.
+return_call() {
+ local purchase="$1" key="$2" refund="$3" account="$4" line
+ line="$(printf '%s\n' "SELECT id FROM public.supplier_purchase_lines WHERE tenant_id=10 AND purchase_id=$purchase;" | run_sql)"
+ [[ "$line" =~ ^[1-9][0-9]*$ ]]
+ printf "SELECT return_id::text||'|'||replayed::text FROM public.powerhub_inventory_return_to_supplier(10,100,1,%s,'%s'::date,'%s','PR359 concurrent return',null,jsonb_build_array(jsonb_build_object('purchase_line_id',%s,'quantity',0.5)),%s,%s);" "$purchase" "$pay_date" "$key" "$line" "$refund" "$account"
+}
+ret1="$(return_call "$p2" pr359-return-a 0 null)"
+ret2="$(return_call "$p3" pr359-return-b 5 390021)"
+ret3="$(return_call "$p3" pr359-return-c 0 null)"
+ret4="$(return_call "$p3" pr359-return-excess 0 null)"
+stock_state() {
+ run_sql <<'SQL'
+SELECT coalesce(sum(CASE WHEN m.movement_type IN ('opening_balance','purchase_receipt','adjustment_in','return_from_issue') THEN m.quantity ELSE -m.quantity END),0)::text||'|'||
+ coalesce(sum(CASE WHEN m.movement_type IN ('opening_balance','purchase_receipt','adjustment_in','return_from_issue') THEN m.total_cost_amount ELSE -m.total_cost_amount END),0)::text
+FROM public.inventory_stock_movements m
+WHERE m.tenant_id=10 AND m.site_id=100
+ AND m.warehouse_id=(SELECT id FROM public.inventory_warehouses WHERE tenant_id=10 AND site_id=100 AND code='PUR-WF-MAIN')
+ AND m.item_id=(SELECT id FROM public.inventory_items WHERE tenant_id=10 AND sku='PUR-WF-ITEM-01');
+SQL
+}
+IFS='|' read -r stock_quantity_before stock_value_before <<<"$(stock_state)"
+[[ "$stock_quantity_before" =~ ^[0-9]+(\.[0-9]+)?$ && "$stock_value_before" =~ ^[0-9]+(\.[0-9]+)?$ ]]
+before="$(revision)"
+wait_pair "$(wrap_receive "$ret1")" "$(wrap_receive "$ret2")" ROLLBACK
+[[ "$(revision)" == "$((before+5))" ]]
+run_sql <<SQL
+DO \$verify\$ BEGIN
+ IF EXISTS(SELECT 1 FROM public.supplier_purchase_returns WHERE tenant_id=10 AND operation_key='pr359-return-a')
+ OR EXISTS(SELECT 1 FROM public.supplier_purchase_return_lines WHERE tenant_id=10 AND purchase_id=$p2)
+ OR EXISTS(SELECT 1 FROM public.inventory_stock_movements WHERE tenant_id=10 AND purchase_id=$p2 AND movement_type='supplier_return')
+ OR EXISTS(SELECT 1 FROM public.audit_logs WHERE tenant_id=10 AND metadata->>'operationKey'='pr359-return-a')
+ THEN RAISE EXCEPTION 'supplier return rollback leaked effects'; END IF;
+END \$verify\$;
+SQL
+# Returning half of p2 reduces its unpaid balance from 6 to 1. A payment
+# of 2 was affordable before the return but must fail after purchase-row wait.
+mixed_payment="DO \$reject\$ BEGIN BEGIN PERFORM * FROM public.powerhub_inventory_record_supplier_payment(10,100,1,$p2,390021,2,'$pay_date'::date,'pr359-return-payment-race','PR359 concurrent payment','pr359-return-payment-race'); RAISE EXCEPTION 'unexpected payment success'; EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'PURCHASE_BALANCE_EXCEEDED' THEN RAISE; END IF; END; END \$reject\$;"
+before="$(revision)"
+wait_pair "$(wrap_receive "$ret1")" "$mixed_payment" COMMIT
+[[ "$(revision)" == "$((before+4))" ]]
+echo PR359_SUPPLIER_RETURN_PAYMENT_CONCURRENT_BALANCE_PASS
+# The remaining half of p3 can be returned once, never twice.
+reject_return="DO \$reject\$ BEGIN BEGIN PERFORM * FROM (${ret4%;}) r; RAISE EXCEPTION 'unexpected excess return success'; EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'SUPPLIER_RETURN_EXCEEDS_UNRETURNED_RECEIPT' THEN RAISE; END IF; END; END \$reject\$;"
+before="$(revision)"
+wait_pair "$(wrap_receive "$ret3")" "$reject_return" COMMIT
+[[ "$(revision)" == "$((before+4))" ]]
+run_sql <<SQL
+DO \$verify\$ BEGIN
+ IF (SELECT count(*) FROM public.supplier_purchase_returns WHERE tenant_id=10 AND operation_key IN ('pr359-return-a','pr359-return-b','pr359-return-c') AND status='posted' AND total_credit_amount=5)<>3
+ OR EXISTS(SELECT 1 FROM public.supplier_purchase_returns WHERE tenant_id=10 AND operation_key='pr359-return-excess')
+ OR EXISTS(SELECT 1 FROM public.supplier_payments WHERE tenant_id=10 AND operation_key='pr359-return-payment-race')
+ OR EXISTS(SELECT 1 FROM public.audit_logs WHERE tenant_id=10 AND metadata->>'operationKey' IN ('pr359-return-excess','pr359-return-payment-race'))
+ OR (SELECT count(*) FROM public.supplier_purchase_return_lines l JOIN public.supplier_purchase_returns r ON r.tenant_id=l.tenant_id AND r.id=l.return_id WHERE r.tenant_id=10 AND r.operation_key IN ('pr359-return-a','pr359-return-b','pr359-return-c') AND l.quantity=0.5 AND l.base_quantity=0.5 AND l.supplier_credit_amount=5)<>3
+ OR EXISTS(SELECT 1 FROM public.supplier_purchase_returns r WHERE r.tenant_id=10 AND r.operation_key IN ('pr359-return-a','pr359-return-b','pr359-return-c') AND (
+   (SELECT sum(l.stock_cost_amount) FROM public.supplier_purchase_return_lines l WHERE l.tenant_id=r.tenant_id AND l.return_id=r.id) IS DISTINCT FROM r.stock_cost_amount
+   OR (SELECT count(*) FROM public.supplier_ledger_entries e WHERE e.tenant_id=r.tenant_id AND e.supplier_return_id=r.id AND e.entry_type='supplier_return' AND e.debit_amount=5)<>1
+   OR (SELECT count(*) FROM public.audit_logs a WHERE a.tenant_id=r.tenant_id AND a.entity_type='supplier_purchase_return' AND a.entity_id=r.id::text AND a.action='post')<>1))
+ OR EXISTS(SELECT 1 FROM public.supplier_purchase_return_lines l JOIN public.supplier_purchase_returns r ON r.tenant_id=l.tenant_id AND r.id=l.return_id LEFT JOIN public.inventory_stock_movements m ON m.tenant_id=l.tenant_id AND m.id=l.stock_movement_id WHERE r.tenant_id=10 AND r.operation_key IN ('pr359-return-a','pr359-return-b','pr359-return-c') AND (m.id IS NULL OR m.movement_type<>'supplier_return' OR m.quantity IS DISTINCT FROM l.base_quantity OR m.total_cost_amount IS DISTINCT FROM l.stock_cost_amount))
+ OR (SELECT count(*) FROM public.account_transactions t JOIN public.supplier_purchase_returns r ON r.tenant_id=t.tenant_id AND r.id=t.related_supplier_return_id WHERE r.tenant_id=10 AND r.operation_key IN ('pr359-return-a','pr359-return-b','pr359-return-c') AND t.account_id=390021 AND t.transaction_type='deposit' AND t.amount=5)<>1
+ OR (SELECT count(*) FROM public.supplier_ledger_entries e JOIN public.supplier_purchase_returns r ON r.tenant_id=e.tenant_id AND r.id=e.supplier_return_id WHERE r.tenant_id=10 AND r.operation_key IN ('pr359-return-a','pr359-return-b','pr359-return-c') AND e.entry_type='credit_note' AND e.credit_amount=5)<>1
+ OR (SELECT 100+sum(CASE WHEN transaction_type='deposit' THEN amount ELSE -amount END) FROM public.account_transactions WHERE tenant_id=10 AND account_id=390021) IS DISTINCT FROM 93::numeric
+ THEN RAISE EXCEPTION 'supplier return concurrent effects mismatch'; END IF;
+END \$verify\$;
+SQL
+IFS='|' read -r stock_quantity_after stock_value_after <<<"$(stock_state)"
+[[ "$stock_quantity_after" =~ ^[0-9]+(\.[0-9]+)?$ && "$stock_value_after" =~ ^[0-9]+(\.[0-9]+)?$ ]]
+run_sql <<SQL
+DO \$verify\$ BEGIN
+ IF $stock_quantity_before::numeric-$stock_quantity_after::numeric IS DISTINCT FROM 1.5::numeric
+ OR $stock_value_before::numeric-$stock_value_after::numeric IS DISTINCT FROM
+  (SELECT sum(stock_cost_amount) FROM public.supplier_purchase_returns WHERE tenant_id=10 AND operation_key IN ('pr359-return-a','pr359-return-b','pr359-return-c'))
+ THEN RAISE EXCEPTION 'supplier return stock quantity/value mismatch'; END IF;
+END \$verify\$;
+SQL
+return_fingerprint() {
+ run_sql <<'SQL'
+SELECT md5(jsonb_build_array(
+ (SELECT jsonb_agg(to_jsonb(r) ORDER BY r.id) FROM public.supplier_purchase_returns r WHERE r.tenant_id=10),
+ (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM public.supplier_purchase_return_lines l WHERE l.tenant_id=10),
+ (SELECT jsonb_agg(to_jsonb(m) ORDER BY m.id) FROM public.inventory_stock_movements m WHERE m.tenant_id=10),
+ (SELECT jsonb_agg(to_jsonb(e) ORDER BY e.id) FROM public.supplier_ledger_entries e WHERE e.tenant_id=10),
+ (SELECT jsonb_agg(to_jsonb(a) ORDER BY a.id) FROM public.audit_logs a WHERE a.tenant_id=10),
+ (SELECT jsonb_agg(to_jsonb(s) ORDER BY s.site_id,s.entity_type) FROM public.powerhub_sync_scope_state s WHERE s.tenant_id=10)
+)::text);
+SQL
+}
+return_before="$(return_fingerprint)"
+cash_before="$(supplier_fingerprint)"
+for sql in "$ret1" "$ret2" "$ret3"; do
+ result="$(printf '%s\n' "$sql" | run_sql)"
+ [[ "$result" =~ ^[1-9][0-9]*\|true$ ]]
+done
+[[ "$(return_fingerprint)" == "$return_before" && "$(supplier_fingerprint)" == "$cash_before" ]]
+echo PR359_SUPPLIER_RETURN_STOCK_REFUND_CONCURRENCY_REPLAY_PASS
+echo PR359_SUPPLIER_FULL_PRODUCER_APPROVED=FALSE
+
+# Independent real trigger composition in field reader fixture.
+db=field_reading_distribution_test
+run_sql <<'SQL'
+DO $guard$ BEGIN
+ IF current_database()<>'field_reading_distribution_test'
+ OR EXISTS(SELECT 1 FROM public.sites WHERE id=12)
+ OR NOT EXISTS(SELECT 1 FROM public.field_reading_distribution_settings WHERE tenant_id=1 AND site_id=11 AND is_enabled AND reader_user_ids @> ARRAY[11,12]::bigint[])
+ THEN RAISE EXCEPTION 'field multi-site disposable fixture required'; END IF;
+END $guard$;
+INSERT INTO public.sites(id,tenant_id) VALUES(12,1);
+INSERT INTO public.staff_profiles(tenant_id,site_id,user_id,role,permissions) VALUES
+ (1,12,11,'technician','["recordReadings","accessFieldApp"]'),
+ (1,12,12,'technician','["recordReadings","accessFieldApp"]');
+INSERT INTO public.subscribers(id,tenant_id,site_id,address) VALUES(1201,1,12,'PR359 A'),(1202,1,12,'PR359 B');
+SELECT * FROM public.powerhub_configure_field_reading_distribution(1,12,1,true,ARRAY[11,12]::bigint[]);
+SQL
+field_other() {
+ run_sql <<'SQL'
+SELECT md5(jsonb_build_array(
+ (SELECT jsonb_agg(to_jsonb(s) ORDER BY s.site_id) FROM public.field_reading_distribution_settings s WHERE s.tenant_id=2),
+ (SELECT jsonb_agg(to_jsonb(s) ORDER BY s.id) FROM public.subscribers s WHERE s.tenant_id=2),
+ (SELECT jsonb_agg(to_jsonb(a) ORDER BY a.id) FROM public.audit_logs a WHERE a.tenant_id=2)
+)::text);
+SQL
+}
+field_other_before="$(field_other)"
+member_disable="UPDATE public.tenant_members SET is_active=false WHERE tenant_id=1 AND user_id=11;"
+profile_disable="UPDATE public.staff_profiles SET is_active=false WHERE tenant_id=1 AND site_id=12 AND user_id=12;"
+wait_pair "$member_disable" "$profile_disable" ROLLBACK
+run_sql <<'SQL'
+DO $verify$ BEGIN
+ IF NOT EXISTS(SELECT 1 FROM public.tenant_members WHERE tenant_id=1 AND user_id=11 AND is_active)
+ OR NOT EXISTS(SELECT 1 FROM public.field_reading_distribution_settings WHERE tenant_id=1 AND site_id=11 AND is_enabled AND reader_user_ids @> ARRAY[11,12]::bigint[])
+ OR NOT EXISTS(SELECT 1 FROM public.field_reading_distribution_settings WHERE tenant_id=1 AND site_id=12 AND NOT is_enabled AND cardinality(reader_user_ids)=0)
+ OR EXISTS(SELECT 1 FROM public.subscribers WHERE tenant_id=1 AND site_id=12 AND assigned_reader_user_id IS NOT NULL)
+ OR (SELECT count(*) FROM public.audit_logs WHERE tenant_id=1 AND site_id=12 AND action='auto_disable_no_active_readers' AND after_data->>'disabledUserId'='12')<>1
+ OR EXISTS(SELECT 1 FROM public.audit_logs WHERE tenant_id=1 AND site_id=12 AND action='auto_disable_no_active_readers' AND after_data->>'disabledUserId'='11')
+ THEN RAISE EXCEPTION 'field multi-site rollback mismatch'; END IF;
+END $verify$;
+UPDATE public.staff_profiles SET is_active=true WHERE tenant_id=1 AND site_id=12 AND user_id=12;
+SELECT * FROM public.powerhub_configure_field_reading_distribution(1,12,1,true,ARRAY[11,12]::bigint[]);
+SQL
+wait_pair "$member_disable" "$profile_disable" COMMIT
+run_sql <<'SQL'
+DO $verify$ BEGIN
+ IF EXISTS(SELECT 1 FROM public.tenant_members WHERE tenant_id=1 AND user_id=11 AND is_active)
+ OR (SELECT count(*) FROM public.field_reading_distribution_settings WHERE tenant_id=1 AND site_id IN(11,12) AND NOT is_enabled AND cardinality(reader_user_ids)=0)<>2
+ OR EXISTS(SELECT 1 FROM public.subscribers WHERE tenant_id=1 AND site_id IN(11,12) AND assigned_reader_user_id IS NOT NULL)
+ OR (SELECT count(*) FROM public.audit_logs WHERE tenant_id=1 AND site_id=12 AND action='auto_disable_no_active_readers' AND after_data->>'disabledUserId'='11')<>1
+ THEN RAISE EXCEPTION 'field multi-site commit mismatch'; END IF;
+END $verify$;
+SQL
+[[ "$(field_other)" == "$field_other_before" ]]
+echo PR359_FIELD_MULTISITE_MEMBERSHIP_PROFILE_CONCURRENCY_PASS
+echo PR359_FIELD_GLOBAL_LOCK_ORDER_APPROVED=FALSE
