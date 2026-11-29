@@ -750,7 +750,7 @@ INSERT INTO public.generators(id,tenant_id,site_id,name,fuel_type,operating_hour
 VALUES(31005,10,100,'Derived key race fixture','diesel',0);
 INSERT INTO public.inventory_items(tenant_id,sku,name,category,base_unit,reorder_point,created_by_user_id)
 VALUES(10,'PR359-DERIVED-KEY','Derived key fuel fixture','fuel','liter',0,1) RETURNING id \gset
-SELECT movement_id FROM public.powerhub_inventory_record_stock_movement(10,100,1,1,:id,'adjustment_in',3,8,null,'Derived fixture',null,'pr359-derived-key-seed') \gset
+SELECT movement_id FROM public.powerhub_inventory_record_stock_movement(10,100,1,1,:id,'adjustment_in',3,8,null,'Derived fixture','Disposable derived-key stock seed','pr359-derived-key-seed') \gset
 INSERT INTO public.inventory_warehouses(tenant_id,site_id,code,name,location_type,generator_id,created_by_user_id)
 VALUES(10,100,'PR359-DERIVED-TANK','Derived tank','generator_fuel_tank',31005,1) RETURNING id AS derived_tank \gset
 SELECT :id,:derived_tank;

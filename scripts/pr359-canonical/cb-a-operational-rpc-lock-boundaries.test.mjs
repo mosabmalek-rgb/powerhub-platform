@@ -153,3 +153,53 @@ test('rejects missing FK, duplicate edge, altered trigger count, lost auth bound
   const copy=structuredClone(fkFrontier);mutate(copy);assert.throws(()=>validateFkFrontier(copy));
  }
 });
+
+const triggerDefinitions=JSON.parse(readFileSync('docs/security/pr359-cb-a-operational-trigger-definitions-20261129.json','utf8'));
+const priorTriggerSources=[{"path":"docs/security/pr359-cb-a-writer-trigger-function-review-20261128.json","blob":"ce9c0ebe84bf3caa8397be43f0bbe0fcc7feb617"},{"path":"docs/security/pr359-cb-a-writer-first-hop-review-20261128.json","blob":"65f00c46d616ec7deaf644efa5085a504f5512d3"},{"path":"docs/security/pr359-cb-a-writer-second-hop-review-20261128.json","blob":"d6cd4a620d6812cf0a0cd860147075a8bc04fae2"},{"path":"docs/security/pr359-cb-a-writer-reverse-caller-review-20261128.json","blob":"d4a294cc0181472586713abde63e049ac0f0d628"}];
+const newTriggerPins={
+  "public.powerhub_apply_account_transaction_audit_site()": "ea18cea450a55eeb0ab9d6ac689f92bc662dc6c65fb1fc64212da17e52d90df4",
+  "public.powerhub_assert_account_transaction_site()": "c3f61bf327888cbff006de3b6d599200e7bb48a4c1d6b812cb8e2fee204a975f",
+  "public.powerhub_capture_company_account_delta_sync_change()": "673837bb4f37021c3b1c7a03f0421db4580b2e67a87a4c31451d4d6dc39d04bc",
+  "public.powerhub_capture_supplier_purchase_line_revision()": "b40b92910a78dcd89352cc57619971e6f7f772c49bef7a3759f6987bf61d34f0",
+  "public.powerhub_financial_gl_fixture_cohort_freeze()": "cbc84d658660456f6d5cafaa01c1fb08efd5082e50bdc719493601d5a4a5a56a",
+  "public.powerhub_guard_locked_financial_settlement()": "3cec9832f31b1efd08b1050dfb0a7b8417493a8e82d1a618a950344e22cd145f",
+  "public.powerhub_inventory_validate_purchase_line_unit()": "83b002b1ea5414fd43184dd570f054f6ad6056d9c81b5fe29be32e60c6d2701a",
+  "public.powerhub_reconcile_field_reader_after_user_change()": "f668a31a65becfa5f67ed9e85285d1867ec995c407e23eefb5415b9c6429878e",
+  "public.powerhub_set_account_transaction_site_scope()": "33b733d53baf54b253da0f461fa002619520bf4dc37cfde703ac9de40a984979",
+  "public.powerhub_sync_invoice_due_interval()": "72832c69246d73053b0a554f7194dd4688277a175593ffeaf225e1e7621eaf59"
+};
+
+function validateTriggerDefinitions(f){
+ assert.equal(f.format,'PR359_CB_A_OPERATIONAL_TRIGGER_DEFINITIONS_V1');
+ assert.equal(f.project_ref,frontier.project_ref);assert.equal(f.read_only,true);
+ assert.equal(f.source_frontier_blob,'dd5f4f5f6298d98a70fb1f468ad2028f1ebda6aa');
+ assert.deepEqual(f.prior_sources,priorTriggerSources);
+ for(const k of ['full_caller_closure_approved','global_lock_order_approved','ownership_approved'])assert.equal(f[k],false);
+ assert.deepEqual(f.destructive_allowlist,[]);
+ const previous=new Map();
+ for(const src of priorTriggerSources){
+  const doc=JSON.parse(readFileSync(src.path,'utf8'));
+  for(const x of doc.functions??doc.external_definitions)previous.set(x.identity,{sha256:x.sha256,path:src.path,blob:src.blob});
+ }
+ const expected=[...new Set(frontier.external_triggers.map(x=>x.function_identity))].sort();
+ assert.equal(expected.length,47);
+ assert.deepEqual(f.functions.map(x=>x.identity).sort(),expected);
+ assert.equal(f.functions.filter(x=>x.prior_review!==null).length,37);
+ assert.equal(f.functions.filter(x=>x.prior_review===null).length,10);
+ for(const x of f.functions){
+  const old=previous.get(x.identity);
+  assert.deepEqual(x.prior_review,old??null);
+  const digest=old?.sha256??newTriggerPins[x.identity];
+  assert.equal(x.sha256,digest);
+  assert.equal(createHash('sha256').update(x.definition,'utf8').digest('hex'),digest);
+  assert.equal(x.owner,'postgres');assert.equal(x.anon_execute,false);assert.equal(x.authenticated_execute,false);
+  assert.equal(typeof x.service_execute,'boolean');
+ }
+ assert.equal(f.functions.find(x=>x.identity==='public.powerhub_financial_gl_fixture_cohort_freeze()').service_execute,false);
+}
+test('operational trigger definitions cover all 47 identities with 37 prior matches and ten independently pinned additions',()=>validateTriggerDefinitions(triggerDefinitions));
+test('rejects missing trigger definition, forged SQL digest, public execute or false approval',()=>{
+ for(const mutate of [f=>f.functions.pop(),f=>{const x=f.functions.find(x=>x.prior_review===null);x.definition+='-- altered';x.sha256=createHash('sha256').update(x.definition).digest('hex');},f=>{f.functions[0].authenticated_execute=true;},f=>{f.global_lock_order_approved=true;}]){
+  const copy=structuredClone(triggerDefinitions);mutate(copy);assert.throws(()=>validateTriggerDefinitions(copy));
+ }
+});
