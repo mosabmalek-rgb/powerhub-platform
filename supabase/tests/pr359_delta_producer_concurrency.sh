@@ -877,3 +877,117 @@ SQL
 [[ "$(field_other)" == "$field_other_before" ]]
 echo PR359_FIELD_MULTISITE_MEMBERSHIP_PROFILE_CONCURRENCY_PASS
 echo PR359_FIELD_GLOBAL_LOCK_ORDER_APPROVED=FALSE
+
+# Actual mobile RPC vs owner reassignment. Re-enable two eligible readers
+# after the previous membership/profile races. Fixture only, no Android claim.
+run_sql <<'SQL'
+UPDATE public.tenant_members SET is_active=true WHERE tenant_id=1 AND user_id=11;
+UPDATE public.staff_profiles SET is_active=true WHERE tenant_id=1 AND site_id=12 AND user_id=12;
+SELECT * FROM public.powerhub_configure_field_reading_distribution(1,12,1,true,ARRAY[11,12]::bigint[]);
+UPDATE public.subscribers SET assigned_reader_user_id=11 WHERE tenant_id=1 AND site_id=12 AND id IN(1201,1202);
+SQL
+reading_at="$(run_sql <<'SQL'
+SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"');
+SQL
+)"
+[[ "$reading_at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z$ ]]
+mobile() {
+ printf "SELECT reading_id::text||'|'||replayed::text FROM public.powerhub_mobile_create_field_reading(1,12,11,%s,'a3590000-0000-4000-9000-%012d','%s'::timestamptz,125.50,'manual',null,null,'',false,false,'technician',null,null);" "$1" "$2" "$reading_at"
+}
+move() {
+ printf "DO \$move\$ BEGIN PERFORM * FROM public.powerhub_move_subscriber_field_reader(1,12,1,%s,12); END \$move\$;" "$1"
+}
+mob1="$(mobile 1201 1)"
+mob2="$(mobile 1202 2)"
+# Transfer holds the actual subscriber row; old actor must be rejected on commit.
+reject_mobile="DO \$reject\$ BEGIN BEGIN PERFORM * FROM (${mob1%;}) r; RAISE EXCEPTION 'unexpected stale reader success'; EXCEPTION WHEN SQLSTATE '42501' THEN IF SQLERRM<>'FIELD_READER_ASSIGNMENT_CHANGED' THEN RAISE; END IF; END; END \$reject\$;"
+wait_pair "$(move 1201)" "$reject_mobile" COMMIT
+# If transfer rolls back, the original reader must still be able to submit.
+wait_pair "$(move 1202)" "$(wrap_receive "$mob2")" ROLLBACK
+run_sql <<'SQL'
+DO $verify$ BEGIN
+ IF NOT EXISTS(SELECT 1 FROM public.subscribers WHERE tenant_id=1 AND site_id=12 AND id=1201 AND assigned_reader_user_id=12)
+ OR NOT EXISTS(SELECT 1 FROM public.subscribers WHERE tenant_id=1 AND site_id=12 AND id=1202 AND assigned_reader_user_id=11)
+ OR EXISTS(SELECT 1 FROM public.meter_readings WHERE client_operation_id='a3590000-0000-4000-9000-000000000001')
+ OR (SELECT count(*) FROM public.meter_readings WHERE tenant_id=1 AND subscriber_id=1202 AND entered_by_user_id=11 AND reading_value=125.50 AND client_operation_id='a3590000-0000-4000-9000-000000000002')<>1
+ OR (SELECT count(*) FROM public.audit_logs WHERE tenant_id=1 AND site_id=12 AND entity_type='meter_reading' AND action='mobile_create' AND after_data->>'clientOperationId'='a3590000-0000-4000-9000-000000000002')<>1
+ OR EXISTS(SELECT 1 FROM public.audit_logs WHERE tenant_id=1 AND site_id=12 AND entity_type='meter_reading' AND after_data->>'clientOperationId'='a3590000-0000-4000-9000-000000000001')
+ THEN RAISE EXCEPTION 'mobile assignment race effects mismatch'; END IF;
+END $verify$;
+SQL
+echo PR359_FIELD_MOBILE_TRANSFER_COMMIT_ROLLBACK_PASS
+# Reading-first: owner transfer waits for a new reading's subscriber lock.
+mob3="$(mobile 1202 3)"
+ # The existing fixture has no same-cycle constraint; this is assignment/replay proof only.
+wait_pair "$(wrap_receive "$mob3")" "$(move 1202)" COMMIT
+field_reading_id="$(run_sql <<'SQL'
+SELECT id FROM public.meter_readings WHERE client_operation_id='a3590000-0000-4000-9000-000000000003';
+SQL
+)"
+[[ "$field_reading_id" =~ ^[1-9][0-9]*$ ]]
+field_reading_fingerprint() {
+ run_sql <<'SQL'
+SELECT md5(jsonb_build_array(
+ (SELECT jsonb_agg(to_jsonb(r) ORDER BY r.id) FROM public.meter_readings r),
+ (SELECT jsonb_agg(to_jsonb(s) ORDER BY s.id) FROM public.subscribers s),
+ (SELECT jsonb_agg(to_jsonb(a) ORDER BY a.id) FROM public.audit_logs a)
+)::text);
+SQL
+}
+field_before="$(field_reading_fingerprint)"
+[[ "$(printf '%s\n' "$mob3" | run_sql)" == "$field_reading_id|true" ]]
+[[ "$(field_reading_fingerprint)" == "$field_before" ]]
+[[ "$(field_other)" == "$field_other_before" ]]
+echo PR359_FIELD_MOBILE_READING_FIRST_REPLAY_PASS
+echo PR359_FIELD_ANDROID_RUNTIME_APPROVED=FALSE
+
+# Actual C4 close versus D4 guarded source writes. This database retains the
+# existing synthetic source aggregator; not production statement acceptance.
+db=financial_d4_source_guard_test
+run_sql <<'SQL'
+DO $guard$ BEGIN
+ IF current_database()<>'financial_d4_source_guard_test'
+ OR (SELECT count(*) FROM public.financial_accrual_period_reviews WHERE tenant_id=901 AND site_id=9101 AND period IN('2026-09','2026-10') AND status='draft')<>2
+ THEN RAISE EXCEPTION 'D4 disposable review prerequisites missing'; END IF;
+END $guard$;
+-- Make the synthetic aggregate report stock source changes, not a fabricated
+-- success. An inserted invalid source must prevent C4 from closing.
+CREATE FUNCTION public.pr359_d4_stock_dirty() RETURNS trigger LANGUAGE plpgsql AS $fixture$
+BEGIN
+ IF NEW.tenant_id=901 AND NEW.site_id=9101 THEN
+ UPDATE public.d2_sources SET blockers='{"invalidInventoryCount":1}'::jsonb
+ WHERE tenant_id=NEW.tenant_id AND site_id=NEW.site_id
+ AND period=to_char(NEW.occurred_at AT TIME ZONE 'Asia/Gaza','YYYY-MM');
+ END IF;
+ RETURN NEW;
+END $fixture$;
+CREATE TRIGGER pr359_d4_stock_dirty AFTER INSERT ON public.inventory_stock_movements
+FOR EACH ROW EXECUTE FUNCTION public.pr359_d4_stock_dirty();
+SQL
+close9="DO \$close\$ BEGIN PERFORM public.powerhub_financial_accrual_period_lock(901,9101,'2026-09',9902); END \$close\$;"
+close10="DO \$close\$ BEGIN PERFORM public.powerhub_financial_accrual_period_lock(901,9101,'2026-10',9902); END \$close\$;"
+stock9="INSERT INTO public.inventory_stock_movements(id,tenant_id,site_id,item_id,warehouse_id,movement_type,quantity,unit_cost,total_cost_amount,occurred_at,operation_key) VALUES(390091,901,9101,7,2,'issue',1,4,4,'2026-09-12 12:00+03','PR359-D4-STOCK-SEP');"
+purchase10="INSERT INTO public.supplier_purchases(id,tenant_id,site_id,supplier_id,warehouse_id,invoice_date,status,subtotal_amount,discount_amount,tax_amount,other_charges_amount,total_amount,payment_mode) VALUES(390092,901,9101,25,2,'2026-10-12','confirmed',10,0,0,0,10,'credit');"
+reject_close9="DO \$reject\$ BEGIN BEGIN PERFORM public.powerhub_financial_accrual_period_lock(901,9101,'2026-09',9902); RAISE EXCEPTION 'unexpected close success'; EXCEPTION WHEN SQLSTATE '22023' THEN IF SQLERRM<>'ACCRUAL_CLOSE_UNRESOLVED_SOURCE_invalidInventoryCount' THEN RAISE; END IF; END; END \$reject\$;"
+wait_pair "$stock9" "$reject_close9" COMMIT
+run_sql <<'SQL'
+DO $verify$ BEGIN
+ IF NOT EXISTS(SELECT 1 FROM public.inventory_stock_movements WHERE id=390091 AND tenant_id=901 AND site_id=9101)
+ OR NOT EXISTS(SELECT 1 FROM public.financial_accrual_period_reviews WHERE tenant_id=901 AND site_id=9101 AND period='2026-09' AND status='draft' AND source_fingerprint IS NULL)
+ THEN RAISE EXCEPTION 'stock-first C4 close mismatch'; END IF;
+END $verify$;
+SQL
+# Real C4 transaction holds the period key, purchase writer waits then rejects.
+reject_purchase10="DO \$reject\$ BEGIN BEGIN $purchase10 RAISE EXCEPTION 'unexpected purchase success'; EXCEPTION WHEN SQLSTATE '22023' THEN IF SQLERRM<>'D4_ACCRUAL_SOURCE_PERIOD_LOCKED' THEN RAISE; END IF; END; END \$reject\$;"
+wait_pair "$close10" "$reject_purchase10" COMMIT
+run_sql <<'SQL'
+DO $verify$ BEGIN
+ IF EXISTS(SELECT 1 FROM public.supplier_purchases WHERE id=390092)
+ OR NOT EXISTS(SELECT 1 FROM public.financial_accrual_period_reviews WHERE tenant_id=901 AND site_id=9101 AND period='2026-10' AND status='locked' AND locked_by_user_id=9902 AND source_fingerprint IS NOT NULL AND locked_snapshot IS NOT NULL)
+ OR (public.powerhub_financial_accrual_period_review_status(901,9101,'2026-10')->>'driftDetected')::boolean IS DISTINCT FROM false
+ OR (public.powerhub_financial_accrual_period_lock(901,9101,'2026-10',9902)->>'alreadyLocked')::boolean IS DISTINCT FROM true
+ THEN RAISE EXCEPTION 'close-first purchase rejection or replay mismatch'; END IF;
+END $verify$;
+SQL
+echo PR359_D4_ACTUAL_CLOSE_STOCK_PURCHASE_RACE_PASS
+echo PR359_FULL_FINANCIAL_CLOSE_APPROVED=FALSE
