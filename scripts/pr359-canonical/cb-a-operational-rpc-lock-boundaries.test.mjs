@@ -117,3 +117,39 @@ test('operational frontier rejects omitted token, changed helper SQL, duplicate 
   const copy=structuredClone(frontier);mutate(copy);assert.throws(()=>validateFrontier(copy));
  }
 });
+
+const fkFrontier=JSON.parse(readFileSync('docs/security/pr359-cb-a-operational-fk-frontier-20261129.json','utf8'));
+function validateFkFrontier(f){
+ assert.equal(f.format,'PR359_CB_A_OPERATIONAL_FK_FRONTIER_V1');
+ assert.equal(f.project_ref,frontier.project_ref);assert.equal(f.read_only,true);
+ assert.equal(f.source_frontier_blob,'dd5f4f5f6298d98a70fb1f468ad2028f1ebda6aa');
+ for(const k of ['full_caller_closure_approved','global_lock_order_approved','ownership_approved'])assert.equal(f[k],false);
+ assert.deepEqual(f.destructive_allowlist,[]);
+ assert.deepEqual([...f.roots].sort(),frontier.relations.filter(r=>r.kind==='r').map(r=>'public.'+r.name).sort());
+ const roots=new Set(f.roots), keys=new Set(), counts={a:0,c:0,n:0,r:0};
+ assert.equal(f.edges.length,351);
+ for(const e of f.edges){
+  assert.ok(roots.has(e.source)||roots.has(e.target));
+  const key=JSON.stringify([e.source,e.name,e.target]);assert.ok(!keys.has(key));keys.add(key);
+  assert.ok(e.source_columns.length>0);assert.equal(e.source_columns.length,e.target_columns.length);
+  assert.ok(e.source_columns.every(x=>typeof x==='string'&&x.length>0));assert.ok(e.target_columns.every(x=>typeof x==='string'&&x.length>0));
+  assert.match(e.definition,/^FOREIGN KEY \(/);assert.equal(e.validated,true);assert.equal(e.deferrable,false);assert.equal(e.deferred,false);
+  assert.equal(e.on_update,'a');assert.ok(Object.hasOwn(counts,e.on_delete));counts[e.on_delete]++;
+  assert.ok(Number.isSafeInteger(e.internal_root_triggers)&&e.internal_root_triggers>0);
+ }
+ assert.deepEqual(counts,{a:49,c:61,n:113,r:128});
+ assert.equal(new Set(f.edges.map(e=>e.source)).size,141);
+ assert.equal(new Set(f.edges.map(e=>e.target)).size,24);
+ assert.equal(f.edges.reduce((n,e)=>n+e.internal_root_triggers,0),frontier.internal_trigger_groups.filter(g=>g.constraint_type==='f').reduce((n,g)=>n+g.count,0));
+ assert.equal(f.edges.reduce((n,e)=>n+e.internal_root_triggers,0),896);
+ const cross=f.edges.filter(e=>!e.source.startsWith('public.')||!e.target.startsWith('public.'));
+ assert.equal(cross.length,7);
+ assert.equal(cross.filter(e=>e.source.startsWith('private.')&&e.target==='public.users').length,6);
+ assert.equal(cross.filter(e=>e.source==='public.users'&&e.target==='auth.users'&&e.name==='users_auth_user_id_fkey').length,1);
+}
+test('incident operational FK constraints reconcile to the prior internal trigger inventory and managed auth boundary',()=>validateFkFrontier(fkFrontier));
+test('rejects missing FK, duplicate edge, altered trigger count, lost auth boundary and unauthorized approval',()=>{
+ for(const mutate of [f=>f.edges.pop(),f=>{f.edges[0]=f.edges[1];},f=>{f.edges[0].internal_root_triggers++;},f=>{f.edges.find(e=>e.target==='auth.users').target='public.users';},f=>{f.ownership_approved=true;}]){
+  const copy=structuredClone(fkFrontier);mutate(copy);assert.throws(()=>validateFkFrontier(copy));
+ }
+});
