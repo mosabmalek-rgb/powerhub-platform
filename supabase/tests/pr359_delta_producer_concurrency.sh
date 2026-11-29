@@ -379,6 +379,78 @@ if printf '%s\n' 'SET ROLE service_role;' "$(movement 390011 6 1)" | run_sql >"$
 grep -q 'P0001:.*IDEMPOTENCY_KEY_REUSED' "$tmp/company-conflict.err"
 [[ "$(rpc_fingerprint)" == "$rpc_before" ]]
 echo PR359_COMPANY_ACTUAL_RPC_PRELOCK_CONFLICT_PASS
+
+# Committed exact replay must wait on the tenant publication lock, but return
+# the original IDs without changing ledger, audit, or either Delta stream.
+replay_movement="DO \$replay\$ DECLARE r record; BEGIN SELECT * INTO STRICT r FROM public.powerhub_add_account_movement_idempotent(1,10,7,390011,'deposit',5,'PR359 RPC deposit','PR359-RPC-1','a3590000-0000-4000-8000-000000000001'); IF r.replayed IS DISTINCT FROM true OR r.transaction_id IS DISTINCT FROM (SELECT primary_transaction_id FROM public.company_account_movement_operations WHERE tenant_id=1 AND operation_key='a3590000-0000-4000-8000-000000000001') THEN RAISE EXCEPTION 'movement replay identity mismatch'; END IF; END \$replay\$;"
+replay_transfer="DO \$replay\$ DECLARE r record; BEGIN SELECT * INTO STRICT r FROM public.powerhub_transfer_company_accounts_idempotent(1,10,7,390012,390011,2,'PR359 RPC transfer','a3590000-0000-4000-8000-000000000003'); IF r.replayed IS DISTINCT FROM true OR r.from_transaction_id IS DISTINCT FROM (SELECT primary_transaction_id FROM public.company_account_movement_operations WHERE tenant_id=1 AND operation_key='a3590000-0000-4000-8000-000000000003') OR r.to_transaction_id IS DISTINCT FROM (SELECT counterpart_transaction_id FROM public.company_account_movement_operations WHERE tenant_id=1 AND operation_key='a3590000-0000-4000-8000-000000000003') THEN RAISE EXCEPTION 'transfer replay identity mismatch'; END IF; END \$replay\$;"
+wait_pair "$prelock" "SET LOCAL ROLE service_role; $replay_movement" COMMIT tenant
+[[ "$(rpc_fingerprint)" == "$rpc_before" ]]
+wait_pair "$prelock" "SET LOCAL ROLE service_role; $replay_transfer" ROLLBACK tenant
+[[ "$(rpc_fingerprint)" == "$rpc_before" ]]
+echo PR359_COMPANY_ACTUAL_RPC_COMMITTED_REPLAY_WAIT_PASS
+
+# RPC argument-scope and privilege boundaries, not authenticated HTTP proof.
+run_sql <<'SQL'
+DO $acl$ BEGIN
+ IF EXISTS(SELECT 1 FROM pg_proc p WHERE p.oid IN (
+ 'public.powerhub_add_account_movement_idempotent(bigint,bigint,bigint,bigint,text,numeric,text,text,uuid)'::regprocedure,
+ 'public.powerhub_transfer_company_accounts_idempotent(bigint,bigint,bigint,bigint,bigint,numeric,text,uuid)'::regprocedure)
+ AND (has_function_privilege('anon',p.oid,'EXECUTE') OR has_function_privilege('authenticated',p.oid,'EXECUTE') OR NOT has_function_privilege('service_role',p.oid,'EXECUTE')))
+ THEN RAISE EXCEPTION 'company candidate RPC ACL mismatch'; END IF;
+END $acl$;
+SET ROLE service_role;
+DO $negative$ BEGIN
+ BEGIN
+  PERFORM * FROM public.powerhub_transfer_company_accounts_idempotent(1,10,7,390012,390011,3,'PR359 RPC transfer','a3590000-0000-4000-8000-000000000003');
+  RAISE EXCEPTION 'unexpected transfer success';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN
+  IF SQLERRM<>'IDEMPOTENCY_KEY_REUSED' THEN RAISE; END IF;
+ END;
+ BEGIN
+  PERFORM * FROM public.powerhub_add_account_movement_idempotent(1,20,7,390011,'deposit',1,'PR359 wrong branch',NULL,'a3590000-0000-4000-8000-000000000008');
+  RAISE EXCEPTION 'unexpected branch success';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN
+  IF SQLERRM<>'ACCOUNT_SITE_OUT_OF_SCOPE' THEN RAISE; END IF;
+ END;
+ BEGIN
+  PERFORM * FROM public.powerhub_transfer_company_accounts_idempotent(1,20,7,390012,390011,1,'PR359 wrong branch','a3590000-0000-4000-8000-000000000009');
+  RAISE EXCEPTION 'unexpected branch transfer success';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN
+  IF SQLERRM<>'ACCOUNT_SITE_OUT_OF_SCOPE' THEN RAISE; END IF;
+ END;
+END $negative$;
+RESET ROLE;
+SQL
+[[ "$(rpc_fingerprint)" == "$rpc_before" ]]
+echo PR359_COMPANY_ACTUAL_RPC_SCOPE_ACL_CONFLICT_PASS
+
+# Two individually affordable withdrawals must not overdraw the same account.
+# A commits 20 from 25; B waits on the exact tenant lock and then rejects 10.
+withdraw1="SELECT transaction_id::text||'|'||replayed::text FROM public.powerhub_add_account_movement_idempotent(1,10,7,390011,'withdrawal',20,'PR359 concurrent withdrawal',NULL,'a3590000-0000-4000-8000-000000000006');"
+withdraw2="SET LOCAL ROLE service_role; DO \$reject\$ BEGIN BEGIN PERFORM * FROM public.powerhub_add_account_movement_idempotent(1,10,7,390011,'withdrawal',10,'PR359 concurrent withdrawal',NULL,'a3590000-0000-4000-8000-000000000007'); RAISE EXCEPTION 'unexpected overspend success'; EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'INSUFFICIENT_ACCOUNT_BALANCE' THEN RAISE; END IF; END; END \$reject\$;"
+wait_pair "$(wrap_rpc "$withdraw1")" "$withdraw2" COMMIT tenant
+run_sql <<'SQL'
+DO $verify$ BEGIN
+ IF (SELECT count(*) FROM public.company_account_movement_operations WHERE tenant_id=1)<>6
+ OR NOT EXISTS(SELECT 1 FROM public.company_account_movement_operations o JOIN public.account_transactions t ON t.tenant_id=o.tenant_id AND t.id=o.primary_transaction_id WHERE o.tenant_id=1 AND o.operation_key='a3590000-0000-4000-8000-000000000006' AND t.account_id=390011 AND t.transaction_type='withdrawal' AND t.amount=20)
+ OR EXISTS(SELECT 1 FROM public.company_account_movement_operations WHERE tenant_id=1 AND operation_key='a3590000-0000-4000-8000-000000000007')
+ OR (SELECT count(*) FROM public.account_transactions WHERE tenant_id=1 AND account_id IN (390011,390012))<>9
+ OR (SELECT count(*) FROM public.audit_logs WHERE tenant_id=1 AND entity_type='company_account' AND metadata->>'operationKey' LIKE 'a3590000-%')<>6
+ OR (public.powerhub_delta_sync_project_company_account(1,NULL,390011)->>'balance')::numeric IS DISTINCT FROM 5::numeric
+ OR (public.powerhub_delta_sync_project_company_account(1,NULL,390012)->>'balance')::numeric IS DISTINCT FROM 37::numeric
+ OR EXISTS(SELECT 1 FROM (VALUES(390011::bigint,10::bigint,'company_accounts'),(390011,10,'company_accounts_all'),(390011,20,'company_accounts_all')) s(account_id,site_id,entity_type)
+ WHERE (SELECT c.row_data FROM public.powerhub_sync_changes c WHERE c.tenant_id=1 AND c.site_id=s.site_id AND c.entity_type=s.entity_type AND c.entity_id=s.account_id::text ORDER BY c.cursor DESC LIMIT 1)
+ IS DISTINCT FROM public.powerhub_delta_sync_project_company_account(1,CASE WHEN s.entity_type='company_accounts' THEN s.site_id ELSE NULL END,s.account_id))
+ THEN RAISE EXCEPTION 'company concurrent withdrawal effects mismatch'; END IF;
+END $verify$;
+SQL
+withdraw_before="$(rpc_fingerprint)"
+withdraw_replay="$(printf '%s\n' 'SET ROLE service_role;' "$withdraw1" | run_sql)"
+[[ "$withdraw_replay" =~ ^[1-9][0-9]*\|t$ || "$withdraw_replay" =~ ^[1-9][0-9]*\|true$ ]]
+[[ "$(rpc_fingerprint)" == "$withdraw_before" ]]
+echo PR359_COMPANY_ACTUAL_RPC_CONCURRENT_OVERSPEND_REPLAY_PASS
+
 run_sql <"$tmp/company-rpc-original.sql"
 rpc_original >"$tmp/company-rpc-restored.sql"
 rpc_metadata >"$tmp/company-rpc-meta-restored"
