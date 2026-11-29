@@ -72,3 +72,48 @@ test('SQL key contracts for retry-enabled operations remain at 150 while other w
  assert.match(get('powerhub_inventory_transfer_stock'),/length\(trim\(p_operation_key\)\) not between 1 and 170/i);
  assert.match(get('powerhub_inventory_return_to_supplier'),/length\(v_operation_key\)>120/i);
 });
+
+const frontier=JSON.parse(readFileSync('docs/security/pr359-cb-a-operational-dependency-frontier-20261129.json','utf8'));
+function validateFrontier(f){
+ assert.equal(f.format,'PR359_CB_A_OPERATIONAL_DEPENDENCY_FRONTIER_V1');
+ assert.equal(f.project_ref,fullDefinitions.project_ref);
+ assert.equal(f.read_only,true);
+ assert.equal(f.source_definition_blob,'5818d8cae0f2bf5ba244e1f79285e745dde32334');
+ for(const key of ['full_caller_closure_approved','global_lock_order_approved','ownership_approved'])assert.equal(f[key],false);
+ assert.deepEqual(f.destructive_allowlist,[]);
+ assert.deepEqual([...f.roots].sort(),fullDefinitions.functions.map(x=>x.name).sort());
+ const expectedTokens=fullDefinitions.functions.flatMap(x=>[...new Set([...x.definition.split('$function$')[1].matchAll(/\bpublic\.([a-z_][a-z_0-9]*)\b/gi)].map(m=>m[1].toLowerCase()))].map(name=>x.name+':'+name)).sort();
+ assert.equal(expectedTokens.length,62);
+ assert.deepEqual(f.tokens.map(x=>x.root+':'+x.name).sort(),expectedTokens);
+ const relations=new Map(f.relations.map(x=>[x.name,x]));
+ const routines=new Map(f.routines.map(x=>[x.name,x]));
+ assert.equal(f.relations.length,28);assert.equal(relations.size,28);
+ assert.equal(f.routines.length,3);assert.equal(routines.size,3);
+ assert.deepEqual([...new Set(f.tokens.map(t=>t.name))].sort(),[...relations.keys(),...routines.keys()].sort());
+ assert.equal(f.relations.filter(x=>x.kind==='S').length,2);
+ for(const rel of f.relations){assert.equal(rel.owner,'postgres');assert.equal(rel.persistence,'p');if(rel.kind==='r')assert.equal(rel.rls,true);else assert.equal(rel.kind,'S');}
+ for(const routine of f.routines){
+  const original=fullDefinitions.functions.find(x=>x.name===routine.name);
+  const digest=original?.definition_sha256??'431a6849d0f6f459f9464fbc7ed977ab97f4caf2b3e912a2f5889e7924329b4a';
+  if(!original)assert.equal(routine.name,'powerhub_inventory_stocktake_snapshot_is_current');
+  assert.equal(createHash('sha256').update(routine.definition,'utf8').digest('hex'),digest);
+  assert.equal(routine.definition_sha256,digest);
+  assert.equal(routine.anon_execute,false);assert.equal(routine.authenticated_execute,false);assert.equal(routine.service_execute,true);
+ }
+ assert.equal(f.external_triggers.length,67);
+ const bindingKeys=f.external_triggers.map(x=>x.relation+':'+x.name);
+ assert.equal(new Set(bindingKeys).size,67);
+ for(const binding of f.external_triggers){assert.equal(relations.get(binding.relation)?.kind,'r');assert.match(binding.function_identity,/^[a-z_][a-z_0-9]*\.[a-z_][a-z_0-9]*\(/i);assert.ok(['O','D','R','A'].includes(binding.enabled));}
+ assert.equal(f.internal_trigger_groups.reduce((n,g)=>n+g.count,0),896);
+ const groupKeys=f.internal_trigger_groups.map(x=>JSON.stringify([x.relation,x.function_identity,x.enabled,x.constraint_type]));
+ assert.equal(new Set(groupKeys).size,groupKeys.length);
+ for(const g of f.internal_trigger_groups){assert.equal(relations.get(g.relation)?.kind,'r');assert.ok(Number.isSafeInteger(g.count)&&g.count>0);assert.ok(['O','D','R','A'].includes(g.enabled));}
+ const expectedDeps=f.roots.flatMap(root=>['language plpgsql','schema public'].map(referenced=>JSON.stringify([root,'n',referenced]))).sort();
+ assert.deepEqual(f.catalog_dependencies.map(x=>JSON.stringify([x.root,x.type,x.referenced])).sort(),expectedDeps);
+}
+test('operational frontier reconciles source tokens, catalog identities and direct trigger inventory without closure approval',()=>validateFrontier(frontier));
+test('operational frontier rejects omitted token, changed helper SQL, duplicate trigger, missing internal count and false approval',()=>{
+ for(const mutate of [f=>f.tokens.pop(),f=>{const x=f.routines.find(x=>x.name==='powerhub_inventory_stocktake_snapshot_is_current');x.definition+='-- changed';x.definition_sha256=createHash('sha256').update(x.definition).digest('hex');},f=>{f.external_triggers[0]=f.external_triggers[1];},f=>{f.internal_trigger_groups[0].count++;},f=>{f.full_caller_closure_approved=true;}]){
+  const copy=structuredClone(frontier);mutate(copy);assert.throws(()=>validateFrontier(copy));
+ }
+});

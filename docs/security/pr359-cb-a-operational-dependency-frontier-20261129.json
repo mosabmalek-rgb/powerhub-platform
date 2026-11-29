@@ -1,0 +1,1921 @@
+{
+  "format": "PR359_CB_A_OPERATIONAL_DEPENDENCY_FRONTIER_V1",
+  "project_ref": "iyuryuhaylhisjfcrwkz",
+  "read_only": true,
+  "review_parent": "260b1056da76d690ecd91ed215db55524c61e06a",
+  "source_definition_blob": "5818d8cae0f2bf5ba244e1f79285e745dde32334",
+  "query": "WITH roots AS (\n SELECT p.oid,p.proname,p.prosrc FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND p.prokind='f' AND p.proname IN ('powerhub_inventory_post_stocktake','powerhub_inventory_receive_purchase','powerhub_inventory_record_fuel_fill','powerhub_inventory_record_fuel_reading','powerhub_inventory_record_stock_movement','powerhub_inventory_return_to_supplier','powerhub_inventory_transfer_stock','powerhub_maintenance_add_part')\n), tokens AS (\n SELECT DISTINCT r.proname AS root,lower(m[1]) AS name FROM roots r CROSS JOIN LATERAL regexp_matches(r.prosrc,'\\mpublic\\.([a-z_][a-z_0-9]*)\\M','gi') m\n), ns AS (SELECT oid FROM pg_namespace WHERE nspname='public'), rels AS (\n SELECT c.oid,c.relname,c.relkind,c.relowner,c.relrowsecurity,c.relforcerowsecurity,c.relpersistence FROM pg_class c WHERE c.relnamespace=(SELECT oid FROM ns) AND c.relname IN (SELECT name FROM tokens)\n), routines AS (\n SELECT p.oid,p.proname,p.proowner,p.prosecdef,p.proconfig,p.prokind FROM pg_proc p WHERE p.pronamespace=(SELECT oid FROM ns) AND p.proname IN (SELECT name FROM tokens)\n), triggers AS (\n SELECT r.relname AS relation,t.tgname AS name,t.tgisinternal AS internal,t.tgenabled AS enabled,n.nspname||'.'||p.proname||'('||pg_get_function_identity_arguments(p.oid)||')' AS function_identity,con.conname AS constraint_name,con.contype AS constraint_type,CASE WHEN con.oid IS NULL THEN NULL ELSE con.conrelid::regclass::text END AS constraint_relation\n FROM rels r JOIN pg_trigger t ON t.tgrelid=r.oid JOIN pg_proc p ON p.oid=t.tgfoid JOIN pg_namespace n ON n.oid=p.pronamespace LEFT JOIN pg_constraint con ON con.oid=t.tgconstraint\n), internal_groups AS (\n SELECT relation,function_identity,enabled,constraint_type,count(*)::integer AS count FROM triggers WHERE internal GROUP BY relation,function_identity,enabled,constraint_type\n)\nSELECT jsonb_build_object(\n 'roots',(SELECT jsonb_agg(proname ORDER BY proname) FROM roots),\n 'tokens',(SELECT jsonb_agg(to_jsonb(t) ORDER BY root,name) FROM tokens t),\n 'relations',(SELECT jsonb_agg(jsonb_build_object('name',relname,'kind',relkind,'owner',pg_get_userbyid(relowner),'rls',relrowsecurity,'force_rls',relforcerowsecurity,'persistence',relpersistence) ORDER BY relname) FROM rels),\n 'routines',(SELECT jsonb_agg(jsonb_build_object('name',proname,'identity','public.'||proname||'('||pg_get_function_identity_arguments(oid)||')','kind',prokind,'owner',pg_get_userbyid(proowner),'security_definer',prosecdef,'config',proconfig,'definition_sha256',encode(sha256(convert_to(pg_get_functiondef(oid),'UTF8')),'hex'),'definition',pg_get_functiondef(oid),'anon_execute',has_function_privilege('anon',oid,'EXECUTE'),'authenticated_execute',has_function_privilege('authenticated',oid,'EXECUTE'),'service_execute',has_function_privilege('service_role',oid,'EXECUTE')) ORDER BY proname,oid) FROM routines WHERE prokind IN ('f','p')),\n 'external_triggers',(SELECT jsonb_agg(to_jsonb(t)-'internal' ORDER BY relation,name) FROM triggers t WHERE NOT internal),\n 'internal_trigger_groups',(SELECT jsonb_agg(to_jsonb(g) ORDER BY relation,function_identity,enabled,constraint_type) FROM internal_groups g),\n 'catalog_dependencies',(SELECT jsonb_agg(jsonb_build_object('root',r.proname,'type',d.deptype,'referenced',pg_describe_object(d.refclassid,d.refobjid,d.refobjsubid)) ORDER BY r.proname,d.refclassid,d.refobjid,d.refobjsubid) FROM roots r JOIN pg_depend d ON d.classid='pg_proc'::regclass AND d.objid=r.oid)\n) AS evidence",
+  "scope": "Qualified lexical tokens reconciled to catalog names, direct pg_depend edges, direct noninternal trigger bindings and grouped internal trigger counts; not actual execution graph, FK closure, ownership, or lock approval.",
+  "roots": [
+    "powerhub_inventory_post_stocktake",
+    "powerhub_inventory_receive_purchase",
+    "powerhub_inventory_record_fuel_fill",
+    "powerhub_inventory_record_fuel_reading",
+    "powerhub_inventory_record_stock_movement",
+    "powerhub_inventory_return_to_supplier",
+    "powerhub_inventory_transfer_stock",
+    "powerhub_maintenance_add_part"
+  ],
+  "tokens": [
+    {
+      "name": "audit_logs",
+      "root": "powerhub_inventory_post_stocktake"
+    },
+    {
+      "name": "inventory_stocktake_lines",
+      "root": "powerhub_inventory_post_stocktake"
+    },
+    {
+      "name": "inventory_stocktakes",
+      "root": "powerhub_inventory_post_stocktake"
+    },
+    {
+      "name": "inventory_warehouses",
+      "root": "powerhub_inventory_post_stocktake"
+    },
+    {
+      "name": "powerhub_inventory_record_stock_movement",
+      "root": "powerhub_inventory_post_stocktake"
+    },
+    {
+      "name": "powerhub_inventory_stocktake_snapshot_is_current",
+      "root": "powerhub_inventory_post_stocktake"
+    },
+    {
+      "name": "users",
+      "root": "powerhub_inventory_post_stocktake"
+    },
+    {
+      "name": "audit_logs",
+      "root": "powerhub_inventory_receive_purchase"
+    },
+    {
+      "name": "inventory_stock_movements",
+      "root": "powerhub_inventory_receive_purchase"
+    },
+    {
+      "name": "supplier_purchase_lines",
+      "root": "powerhub_inventory_receive_purchase"
+    },
+    {
+      "name": "supplier_purchase_receipt_lines",
+      "root": "powerhub_inventory_receive_purchase"
+    },
+    {
+      "name": "supplier_purchase_receipt_number_seq",
+      "root": "powerhub_inventory_receive_purchase"
+    },
+    {
+      "name": "supplier_purchase_receipts",
+      "root": "powerhub_inventory_receive_purchase"
+    },
+    {
+      "name": "supplier_purchases",
+      "root": "powerhub_inventory_receive_purchase"
+    },
+    {
+      "name": "users",
+      "root": "powerhub_inventory_receive_purchase"
+    },
+    {
+      "name": "audit_logs",
+      "root": "powerhub_inventory_record_fuel_fill"
+    },
+    {
+      "name": "generator_fuel_events",
+      "root": "powerhub_inventory_record_fuel_fill"
+    },
+    {
+      "name": "generators",
+      "root": "powerhub_inventory_record_fuel_fill"
+    },
+    {
+      "name": "inventory_items",
+      "root": "powerhub_inventory_record_fuel_fill"
+    },
+    {
+      "name": "inventory_stock_movements",
+      "root": "powerhub_inventory_record_fuel_fill"
+    },
+    {
+      "name": "inventory_warehouses",
+      "root": "powerhub_inventory_record_fuel_fill"
+    },
+    {
+      "name": "powerhub_inventory_record_fuel_reading",
+      "root": "powerhub_inventory_record_fuel_fill"
+    },
+    {
+      "name": "users",
+      "root": "powerhub_inventory_record_fuel_fill"
+    },
+    {
+      "name": "audit_logs",
+      "root": "powerhub_inventory_record_fuel_reading"
+    },
+    {
+      "name": "generator_fuel_readings",
+      "root": "powerhub_inventory_record_fuel_reading"
+    },
+    {
+      "name": "generators",
+      "root": "powerhub_inventory_record_fuel_reading"
+    },
+    {
+      "name": "inventory_warehouses",
+      "root": "powerhub_inventory_record_fuel_reading"
+    },
+    {
+      "name": "users",
+      "root": "powerhub_inventory_record_fuel_reading"
+    },
+    {
+      "name": "audit_logs",
+      "root": "powerhub_inventory_record_stock_movement"
+    },
+    {
+      "name": "financial_settlements",
+      "root": "powerhub_inventory_record_stock_movement"
+    },
+    {
+      "name": "generators",
+      "root": "powerhub_inventory_record_stock_movement"
+    },
+    {
+      "name": "inventory_items",
+      "root": "powerhub_inventory_record_stock_movement"
+    },
+    {
+      "name": "inventory_stock_movements",
+      "root": "powerhub_inventory_record_stock_movement"
+    },
+    {
+      "name": "inventory_warehouses",
+      "root": "powerhub_inventory_record_stock_movement"
+    },
+    {
+      "name": "sites",
+      "root": "powerhub_inventory_record_stock_movement"
+    },
+    {
+      "name": "users",
+      "root": "powerhub_inventory_record_stock_movement"
+    },
+    {
+      "name": "account_transactions",
+      "root": "powerhub_inventory_return_to_supplier"
+    },
+    {
+      "name": "audit_logs",
+      "root": "powerhub_inventory_return_to_supplier"
+    },
+    {
+      "name": "company_account_sites",
+      "root": "powerhub_inventory_return_to_supplier"
+    },
+    {
+      "name": "company_accounts",
+      "root": "powerhub_inventory_return_to_supplier"
+    },
+    {
+      "name": "financial_settlements",
+      "root": "powerhub_inventory_return_to_supplier"
+    },
+    {
+      "name": "inventory_stock_movements",
+      "root": "powerhub_inventory_return_to_supplier"
+    },
+    {
+      "name": "supplier_ledger_entries",
+      "root": "powerhub_inventory_return_to_supplier"
+    },
+    {
+      "name": "supplier_purchase_lines",
+      "root": "powerhub_inventory_return_to_supplier"
+    },
+    {
+      "name": "supplier_purchase_receipt_lines",
+      "root": "powerhub_inventory_return_to_supplier"
+    },
+    {
+      "name": "supplier_purchase_return_lines",
+      "root": "powerhub_inventory_return_to_supplier"
+    },
+    {
+      "name": "supplier_purchase_return_number_seq",
+      "root": "powerhub_inventory_return_to_supplier"
+    },
+    {
+      "name": "supplier_purchase_returns",
+      "root": "powerhub_inventory_return_to_supplier"
+    },
+    {
+      "name": "supplier_purchases",
+      "root": "powerhub_inventory_return_to_supplier"
+    },
+    {
+      "name": "users",
+      "root": "powerhub_inventory_return_to_supplier"
+    },
+    {
+      "name": "audit_logs",
+      "root": "powerhub_inventory_transfer_stock"
+    },
+    {
+      "name": "financial_settlements",
+      "root": "powerhub_inventory_transfer_stock"
+    },
+    {
+      "name": "inventory_items",
+      "root": "powerhub_inventory_transfer_stock"
+    },
+    {
+      "name": "inventory_stock_movements",
+      "root": "powerhub_inventory_transfer_stock"
+    },
+    {
+      "name": "inventory_stock_transfers",
+      "root": "powerhub_inventory_transfer_stock"
+    },
+    {
+      "name": "inventory_warehouses",
+      "root": "powerhub_inventory_transfer_stock"
+    },
+    {
+      "name": "users",
+      "root": "powerhub_inventory_transfer_stock"
+    },
+    {
+      "name": "generator_maintenance_audit_events",
+      "root": "powerhub_maintenance_add_part"
+    },
+    {
+      "name": "generator_maintenance_work_order_parts",
+      "root": "powerhub_maintenance_add_part"
+    },
+    {
+      "name": "generator_maintenance_work_orders",
+      "root": "powerhub_maintenance_add_part"
+    },
+    {
+      "name": "inventory_items",
+      "root": "powerhub_maintenance_add_part"
+    },
+    {
+      "name": "powerhub_inventory_record_stock_movement",
+      "root": "powerhub_maintenance_add_part"
+    }
+  ],
+  "routines": [
+    {
+      "kind": "f",
+      "name": "powerhub_inventory_record_fuel_reading",
+      "owner": "postgres",
+      "config": [
+        "search_path=public, pg_temp"
+      ],
+      "identity": "public.powerhub_inventory_record_fuel_reading(p_tenant_id bigint, p_site_id bigint, p_user_id bigint, p_generator_id bigint, p_reading_type text, p_tank_warehouse_id bigint, p_reading_value numeric, p_recorded_at timestamp with time zone, p_reference_no text, p_notes text, p_corrects_reading_id bigint, p_correction_reason text, p_operation_key text)",
+      "definition": "CREATE OR REPLACE FUNCTION public.powerhub_inventory_record_fuel_reading(p_tenant_id bigint, p_site_id bigint, p_user_id bigint, p_generator_id bigint, p_reading_type text, p_tank_warehouse_id bigint, p_reading_value numeric, p_recorded_at timestamp with time zone, p_reference_no text, p_notes text, p_corrects_reading_id bigint, p_correction_reason text, p_operation_key text)\n RETURNS TABLE(reading_id bigint, reading_type text, reading_value numeric, recorded_at timestamp with time zone, corrects_reading_id bigint, replayed boolean)\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'public', 'pg_temp'\nAS $function$\ndeclare\n  v_generator public.generators%rowtype;\n  v_tank public.inventory_warehouses%rowtype;\n  v_existing public.generator_fuel_readings%rowtype;\n  v_prior public.generator_fuel_readings%rowtype;\n  v_next public.generator_fuel_readings%rowtype;\n  v_target public.generator_fuel_readings%rowtype;\n  v_previous numeric(14,3);\n  v_payload_hash text;\n  v_platform_role text;\n  v_reason text:=nullif(trim(coalesce(p_correction_reason,'')),'');\n  v_reference text:=nullif(trim(coalesce(p_reference_no,'')),'');\n  v_notes text:=nullif(trim(coalesce(p_notes,'')),'');\nbegin\n  if p_tenant_id is null or p_site_id is null or p_user_id is null or p_generator_id is null\n    or p_reading_type not in ('tank_level','operating_hours') or p_reading_type is null\n    or p_reading_value is null or p_reading_value < 0 or p_reading_value>1000000000\n    or abs(p_reading_value*1000-round(p_reading_value*1000))>0.0000001\n    or p_recorded_at is null or p_recorded_at > now()+interval '5 minutes'\n    or p_operation_key is null or length(trim(p_operation_key)) not between 1 and 180 then\n    raise exception 'INVALID_FUEL_READING' using errcode='P0001';\n  end if;\n  if v_reference is not null and length(v_reference)>120 then raise exception 'INVALID_FUEL_READING_REFERENCE' using errcode='P0001'; end if;\n  if v_notes is not null and length(v_notes)>2000 then raise exception 'INVALID_FUEL_READING_NOTES' using errcode='P0001'; end if;\n  if v_reason is not null and length(v_reason) not between 3 and 500 then raise exception 'INVALID_FUEL_READING_CORRECTION_REASON' using errcode='P0001'; end if;\n  if p_reading_type='tank_level' and p_tank_warehouse_id is null then raise exception 'FUEL_TANK_REQUIRED' using errcode='P0001'; end if;\n  if p_reading_type='operating_hours' and p_tank_warehouse_id is not null then raise exception 'OPERATING_HOURS_DO_NOT_USE_TANK' using errcode='P0001'; end if;\n\n  perform pg_advisory_xact_lock(hashtextextended(p_tenant_id::text||':fuel-reading:'||trim(p_operation_key),0));\n  v_payload_hash:=md5(jsonb_build_object(\n    'siteId',p_site_id,'generatorId',p_generator_id,'readingType',p_reading_type,\n    'tankWarehouseId',p_tank_warehouse_id,'readingValue',p_reading_value,'recordedAt',p_recorded_at,\n    'referenceNo',v_reference,'notes',v_notes,'correctsReadingId',p_corrects_reading_id,'correctionReason',v_reason\n  )::text);\n  select r.* into v_existing from public.generator_fuel_readings r\n    where r.tenant_id=p_tenant_id and r.operation_key=trim(p_operation_key);\n  if found then\n    if v_existing.operation_payload_hash is distinct from v_payload_hash then\n      raise exception 'IDEMPOTENCY_KEY_REUSED' using errcode='P0001';\n    end if;\n    return query select v_existing.id,v_existing.reading_type,v_existing.reading_value,v_existing.recorded_at,v_existing.corrects_reading_id,true;\n    return;\n  end if;\n\n  select g.* into v_generator from public.generators g\n    where g.tenant_id=p_tenant_id and g.site_id=p_site_id and g.id=p_generator_id for update;\n  if not found then raise exception 'FUEL_GENERATOR_OUT_OF_SCOPE' using errcode='P0001'; end if;\n\n  if p_reading_type='tank_level' then\n    select w.* into v_tank from public.inventory_warehouses w\n      where w.tenant_id=p_tenant_id and w.site_id=p_site_id and w.id=p_tank_warehouse_id\n        and w.is_active and w.location_type='generator_fuel_tank' and w.generator_id=p_generator_id;\n    if not found then raise exception 'FUEL_TANK_OUT_OF_SCOPE' using errcode='P0001'; end if;\n  end if;\n\n  if p_corrects_reading_id is not null then\n    select r.* into v_target from public.generator_fuel_readings r\n      where r.tenant_id=p_tenant_id and r.site_id=p_site_id and r.generator_id=p_generator_id\n        and r.reading_type=p_reading_type and r.tank_warehouse_id is not distinct from p_tank_warehouse_id\n      order by r.recorded_at desc,r.id desc limit 1 for update;\n    if not found or v_target.id<>p_corrects_reading_id or p_recorded_at<v_target.recorded_at or v_reason is null then\n      raise exception 'FUEL_READING_CORRECTION_TARGET_INVALID' using errcode='P0001';\n    end if;\n  end if;\n\n  select r.* into v_prior from public.generator_fuel_readings r\n    where r.tenant_id=p_tenant_id and r.site_id=p_site_id and r.generator_id=p_generator_id\n      and r.reading_type=p_reading_type and r.tank_warehouse_id is not distinct from p_tank_warehouse_id\n      and r.recorded_at<=p_recorded_at\n      and (p_corrects_reading_id is null or r.id<>p_corrects_reading_id)\n    order by r.recorded_at desc,r.id desc limit 1 for update;\n  select r.* into v_next from public.generator_fuel_readings r\n    where r.tenant_id=p_tenant_id and r.site_id=p_site_id and r.generator_id=p_generator_id\n      and r.reading_type=p_reading_type and r.tank_warehouse_id is not distinct from p_tank_warehouse_id\n      and r.recorded_at>p_recorded_at\n      and (p_corrects_reading_id is null or r.id<>p_corrects_reading_id)\n    order by r.recorded_at asc,r.id asc limit 1;\n\n  if p_reading_type='operating_hours' then\n    if p_corrects_reading_id is not null then\n      select r.reading_value into v_previous from public.generator_fuel_readings r\n        where r.tenant_id=p_tenant_id and r.site_id=p_site_id and r.generator_id=p_generator_id\n          and r.reading_type='operating_hours' and r.id<>p_corrects_reading_id\n          and r.recorded_at<=v_target.recorded_at\n        order by r.recorded_at desc,r.id desc limit 1;\n      if v_previous is not null and p_reading_value<v_previous then\n        raise exception 'OPERATING_HOURS_BELOW_PREVIOUS_READING' using errcode='P0001';\n      end if;\n    else\n      if v_prior.id is not null and p_reading_value<v_prior.reading_value then\n        raise exception 'OPERATING_HOURS_BACKWARDS' using errcode='P0001';\n      end if;\n      if v_prior.id is null and p_reading_value<v_generator.operating_hours and v_reason is null then\n        raise exception 'OPERATING_HOURS_BELOW_GENERATOR_BASELINE' using errcode='P0001';\n      end if;\n      if v_next.id is not null and p_reading_value>v_next.reading_value then\n        raise exception 'OPERATING_HOURS_ABOVE_NEXT_READING' using errcode='P0001';\n      end if;\n    end if;\n  elsif p_corrects_reading_id is not null and v_reason is null then\n    raise exception 'FUEL_READING_CORRECTION_REASON_REQUIRED' using errcode='P0001';\n  end if;\n  if v_reason is not null and p_corrects_reading_id is null\n    and not (p_reading_type='operating_hours' and v_prior.id is null and p_reading_value<v_generator.operating_hours) then\n    raise exception 'FUEL_READING_CORRECTION_TARGET_REQUIRED' using errcode='P0001';\n  end if;\n\n  insert into public.generator_fuel_readings(\n    tenant_id,site_id,generator_id,reading_type,tank_warehouse_id,reading_value,recorded_at,\n    reference_no,notes,corrects_reading_id,correction_reason,operation_key,operation_payload_hash,created_by_user_id\n  ) values (\n    p_tenant_id,p_site_id,p_generator_id,p_reading_type,p_tank_warehouse_id,p_reading_value,p_recorded_at,\n    v_reference,v_notes,p_corrects_reading_id,v_reason,trim(p_operation_key),v_payload_hash,p_user_id\n  ) returning * into v_existing;\n\n  if p_reading_type='tank_level' and (v_next.id is null) then\n    update public.generators g set fuel_level_liters=p_reading_value,updated_at=now()\n      where g.tenant_id=p_tenant_id and g.site_id=p_site_id and g.id=p_generator_id;\n  elsif p_reading_type='operating_hours' and (v_next.id is null) then\n    update public.generators g set operating_hours=p_reading_value,updated_at=now()\n      where g.tenant_id=p_tenant_id and g.site_id=p_site_id and g.id=p_generator_id;\n  end if;\n\n  select u.platform_role into v_platform_role from public.users u where u.id=p_user_id;\n  if v_platform_role not in ('platform_owner','platform_admin','finance_admin') then v_platform_role:=null; end if;\n  insert into public.audit_logs(tenant_id,site_id,user_id,actor_platform_role,entity_type,entity_id,action,after_data,metadata)\n  values (\n    p_tenant_id,p_site_id,p_user_id,v_platform_role,'generator_fuel_reading',v_existing.id::text,\n    case when p_corrects_reading_id is null then 'create' else 'correct' end,\n    jsonb_build_object('generatorId',p_generator_id,'readingType',p_reading_type,'tankWarehouseId',p_tank_warehouse_id,\n      'readingValue',p_reading_value,'recordedAt',p_recorded_at,'correctsReadingId',p_corrects_reading_id,\n      'correctionReason',v_reason),\n    jsonb_build_object('operationKey',trim(p_operation_key),'referenceNo',v_reference)\n  );\n\n  return query select v_existing.id,v_existing.reading_type,v_existing.reading_value,v_existing.recorded_at,v_existing.corrects_reading_id,false;\nend;\n$function$\n",
+      "anon_execute": false,
+      "service_execute": true,
+      "security_definer": true,
+      "definition_sha256": "3cf3f63c4a01040a1018c56743f41097886d625240a79b7a2e5774a7f1f267bf",
+      "authenticated_execute": false
+    },
+    {
+      "kind": "f",
+      "name": "powerhub_inventory_record_stock_movement",
+      "owner": "postgres",
+      "config": [
+        "search_path=public, pg_temp"
+      ],
+      "identity": "public.powerhub_inventory_record_stock_movement(p_tenant_id bigint, p_site_id bigint, p_user_id bigint, p_warehouse_id bigint, p_item_id bigint, p_movement_type text, p_quantity numeric, p_unit_cost numeric, p_generator_id bigint, p_reference_no text, p_notes text, p_operation_key text)",
+      "definition": "CREATE OR REPLACE FUNCTION public.powerhub_inventory_record_stock_movement(p_tenant_id bigint, p_site_id bigint, p_user_id bigint, p_warehouse_id bigint, p_item_id bigint, p_movement_type text, p_quantity numeric, p_unit_cost numeric, p_generator_id bigint, p_reference_no text, p_notes text, p_operation_key text)\n RETURNS TABLE(movement_id bigint, movement_type text, quantity numeric, unit_cost numeric, total_cost_amount numeric, operation_key text, replayed boolean)\n LANGUAGE plpgsql\n SET search_path TO 'public', 'pg_temp'\nAS $function$\ndeclare\n  v_existing public.inventory_stock_movements%rowtype;\n  v_movement public.inventory_stock_movements%rowtype;\n  v_item public.inventory_items%rowtype;\n  v_warehouse public.inventory_warehouses%rowtype;\n  v_platform_role text;\n  v_payload_hash text;\n  v_before_quantity numeric(14,3);\n  v_before_value numeric(14,2);\n  v_after_quantity numeric(14,3);\n  v_unit_cost numeric(14,4);\n  v_movement_total_cost numeric(14,2);\nbegin\n  if p_operation_key is null or length(btrim(p_operation_key)) not between 1 and 180 then\n    raise exception 'INVALID_OPERATION_KEY' using errcode='P0001';\n  end if;\n  if p_movement_type not in ('issue','opening_balance','adjustment_in','adjustment_out','fuel_consumption') then\n    raise exception 'INVALID_STOCK_MOVEMENT' using errcode='P0001';\n  end if;\n  if p_quantity is null or p_quantity<=0 or p_quantity>1000000000\n    or p_quantity*1000<>trunc(p_quantity*1000) then\n    raise exception 'INVALID_STOCK_QUANTITY' using errcode='P0001';\n  end if;\n  if p_unit_cost is not null and (\n    p_unit_cost<0 or p_unit_cost>1000000000 or p_unit_cost*10000<>trunc(p_unit_cost*10000)\n  ) then\n    raise exception 'INVALID_STOCK_UNIT_COST' using errcode='P0001';\n  end if;\n  if p_movement_type not in ('adjustment_in','opening_balance') and p_unit_cost is not null then\n    raise exception 'INVALID_STOCK_UNIT_COST' using errcode='P0001';\n  end if;\n  if p_movement_type in ('opening_balance','adjustment_in','adjustment_out')\n    and nullif(btrim(coalesce(p_notes,'')),'') is null then\n    raise exception 'STOCK_ADJUSTMENT_REASON_REQUIRED' using errcode='P0001';\n  end if;\n  if p_movement_type='fuel_consumption' and p_generator_id is null then\n    raise exception 'GENERATOR_REQUIRED' using errcode='P0001';\n  end if;\n\n  v_payload_hash := md5(jsonb_build_object(\n    'tenant_id',p_tenant_id,\n    'site_id',p_site_id,\n    'warehouse_id',p_warehouse_id,\n    'item_id',p_item_id,\n    'movement_type',p_movement_type,\n    'quantity',p_quantity,\n    'unit_cost',p_unit_cost,\n    'generator_id',p_generator_id,\n    'reference_no',nullif(btrim(p_reference_no),''),\n    'notes',nullif(btrim(p_notes),'')\n  )::text);\n\n  -- Serialize duplicate request keys before checking the existing ledger row.\n  perform pg_advisory_xact_lock(hashtextextended(\n    p_tenant_id::text||':inventory-stock-operation:'||btrim(p_operation_key),0\n  ));\n  select m.* into v_existing\n  from public.inventory_stock_movements as m\n  where m.tenant_id=p_tenant_id and m.operation_key=btrim(p_operation_key)\n  for update;\n\n  if found then\n    if v_existing.operation_payload_hash is distinct from v_payload_hash then\n      raise exception 'IDEMPOTENCY_KEY_REUSED' using errcode='P0001';\n    end if;\n    return query select\n      v_existing.id,v_existing.movement_type,v_existing.quantity,v_existing.unit_cost,\n      v_existing.total_cost_amount,v_existing.operation_key,true;\n    return;\n  end if;\n\n  perform 1 from public.sites as s where s.id=p_site_id and s.tenant_id=p_tenant_id;\n  if not found then raise exception 'SITE_OUT_OF_SCOPE' using errcode='P0001'; end if;\n\n  select w.* into v_warehouse\n  from public.inventory_warehouses as w\n  where w.tenant_id=p_tenant_id and w.site_id=p_site_id\n    and w.id=p_warehouse_id and w.is_active=true;\n  if not found then raise exception 'STOCK_WAREHOUSE_OUT_OF_SCOPE' using errcode='P0001'; end if;\n\n  select i.* into v_item\n  from public.inventory_items as i\n  where i.tenant_id=p_tenant_id and i.id=p_item_id and i.is_active=true;\n  if not found then raise exception 'STOCK_ITEM_OUT_OF_SCOPE' using errcode='P0001'; end if;\n\n  if p_generator_id is not null and not exists (\n    select 1 from public.generators as g\n    where g.id=p_generator_id and g.tenant_id=p_tenant_id and g.site_id=p_site_id\n  ) then\n    raise exception 'STOCK_GENERATOR_OUT_OF_SCOPE' using errcode='P0001';\n  end if;\n  if p_movement_type='fuel_consumption' and v_item.category<>'fuel' then\n    raise exception 'FUEL_ITEM_REQUIRED' using errcode='P0001';\n  end if;\n\n  select u.platform_role into v_platform_role\n  from public.users as u where u.id=p_user_id;\n  if not found then raise exception 'ACTOR_NOT_FOUND' using errcode='P0001'; end if;\n\n  -- Inventory valuation affects the locked close, so do not mutate it during a locked period.\n  if exists (\n    select 1 from public.financial_settlements as fs\n    where fs.tenant_id=p_tenant_id and fs.site_id=p_site_id and fs.status='locked'\n      and fs.period_start<=now() and fs.period_end>=now()\n  ) then\n    raise exception 'FINANCIAL_PERIOD_LOCKED' using errcode='P0001';\n  end if;\n\n  -- A per-warehouse/item lock prevents two concurrent issues from overspending stock.\n  perform pg_advisory_xact_lock(hashtextextended(\n    p_tenant_id::text||':inventory-stock:'||p_warehouse_id::text||':'||p_item_id::text,0\n  ));\n\n  if p_movement_type='opening_balance' and exists (\n    select 1 from public.inventory_stock_movements m\n    where m.tenant_id=p_tenant_id and m.site_id=p_site_id\n      and m.warehouse_id=p_warehouse_id and m.item_id=p_item_id\n  ) then\n    raise exception 'OPENING_BALANCE_ALREADY_EXISTS' using errcode='P0001';\n  end if;\n\n  select\n    coalesce(sum(case\n      when m.movement_type in ('opening_balance','purchase_receipt','adjustment_in','return_from_issue')\n        then m.quantity\n      else -m.quantity\n    end),0)::numeric(14,3),\n    coalesce(sum(case\n      when m.movement_type in ('opening_balance','purchase_receipt','adjustment_in','return_from_issue')\n        then m.total_cost_amount\n      else -m.total_cost_amount\n    end),0)::numeric(14,2)\n  into v_before_quantity,v_before_value\n  from public.inventory_stock_movements as m\n  where m.tenant_id=p_tenant_id and m.site_id=p_site_id\n    and m.warehouse_id=p_warehouse_id and m.item_id=p_item_id;\n\n  if p_movement_type in ('issue','adjustment_out','fuel_consumption')\n    and p_quantity>v_before_quantity then\n    raise exception 'INSUFFICIENT_STOCK' using errcode='P0001';\n  end if;\n\n  if p_movement_type in ('opening_balance','adjustment_in') then\n    if p_unit_cost is null and v_before_quantity<=0 then\n      raise exception 'STOCK_UNIT_COST_REQUIRED' using errcode='P0001';\n    end if;\n    v_unit_cost := coalesce(\n      round(p_unit_cost,4),\n      case when v_before_quantity>0\n        then round(greatest(v_before_value,0)/v_before_quantity,4)\n        else 0::numeric\n      end\n    );\n  else\n    v_unit_cost := case when v_before_quantity>0\n      then round(greatest(v_before_value,0)/v_before_quantity,4)\n      else 0::numeric\n    end;\n  end if;\n\n  v_after_quantity := v_before_quantity + case\n    when p_movement_type in ('opening_balance','adjustment_in') then p_quantity\n    else -p_quantity\n  end;\n\n  -- Moving-average issue valuation: if this movement empties stock, consume the exact\n  -- remaining value instead of recalculating it from a rounded average unit cost.\n  if p_movement_type in ('issue','adjustment_out','fuel_consumption') and p_quantity=v_before_quantity then\n    v_movement_total_cost := greatest(v_before_value,0)::numeric(14,2);\n    v_unit_cost := round(v_movement_total_cost/p_quantity,4);\n  else\n    v_movement_total_cost := round(p_quantity*v_unit_cost,2);\n  end if;\n\n  insert into public.inventory_stock_movements(\n    tenant_id,site_id,warehouse_id,item_id,generator_id,movement_type,quantity,unit_cost,total_cost_amount,\n    reference_no,notes,operation_key,operation_payload_hash,occurred_at,created_by_user_id\n  ) values (\n    p_tenant_id,p_site_id,p_warehouse_id,p_item_id,p_generator_id,p_movement_type,p_quantity,v_unit_cost,v_movement_total_cost,\n    nullif(btrim(p_reference_no),''),nullif(btrim(p_notes),''),btrim(p_operation_key),v_payload_hash,now(),p_user_id\n  ) returning * into v_movement;\n\n  insert into public.audit_logs(\n    tenant_id,site_id,user_id,actor_platform_role,entity_type,entity_id,action,before_data,after_data,metadata\n  ) values (\n    p_tenant_id,p_site_id,p_user_id,v_platform_role,'inventory_stock_movement',\n    v_movement.id::text,p_movement_type,\n    jsonb_build_object('onHandQuantity',v_before_quantity,'stockValue',v_before_value),\n    jsonb_build_object(\n      'movementType',v_movement.movement_type,'itemId',v_item.id,'itemName',v_item.name,\n      'warehouseId',v_warehouse.id,'quantity',v_movement.quantity,'unitCost',v_movement.unit_cost,\n      'totalCostAmount',v_movement.total_cost_amount,'generatorId',v_movement.generator_id,\n      'onHandQuantity',v_after_quantity,'referenceNo',v_movement.reference_no\n    ),\n    jsonb_build_object('operationKey',v_movement.operation_key,'payloadHash',v_payload_hash)\n  );\n\n  return query select\n    v_movement.id,v_movement.movement_type,v_movement.quantity,v_movement.unit_cost,\n    v_movement.total_cost_amount,v_movement.operation_key,false;\nend;\n$function$\n",
+      "anon_execute": false,
+      "service_execute": true,
+      "security_definer": false,
+      "definition_sha256": "64b2ccc94784774750d24324cec537093c4a306b31667f1fdd4314c2c8e68c06",
+      "authenticated_execute": false
+    },
+    {
+      "kind": "f",
+      "name": "powerhub_inventory_stocktake_snapshot_is_current",
+      "owner": "postgres",
+      "config": [
+        "search_path=public, pg_temp"
+      ],
+      "identity": "public.powerhub_inventory_stocktake_snapshot_is_current(p_tenant_id bigint, p_site_id bigint, p_stocktake_id bigint)",
+      "definition": "CREATE OR REPLACE FUNCTION public.powerhub_inventory_stocktake_snapshot_is_current(p_tenant_id bigint, p_site_id bigint, p_stocktake_id bigint)\n RETURNS boolean\n LANGUAGE plpgsql\n STABLE\n SET search_path TO 'public', 'pg_temp'\nAS $function$\ndeclare\n  v_warehouse_id bigint;\n  v_location_type text;\n  v_valid boolean;\nbegin\n  select st.warehouse_id,w.location_type into v_warehouse_id,v_location_type\n  from public.inventory_stocktakes st\n  join public.inventory_warehouses w\n    on w.tenant_id=st.tenant_id and w.site_id=st.site_id and w.id=st.warehouse_id\n  where st.tenant_id=p_tenant_id and st.site_id=p_site_id and st.id=p_stocktake_id;\n  if not found then return false; end if;\n\n  if exists(\n    select 1 from public.inventory_items i\n    where i.tenant_id=p_tenant_id and i.is_active\n      and (v_location_type not in ('fixed_fuel_tank','generator_fuel_tank') or i.category='fuel')\n      and not exists(select 1 from public.inventory_stocktake_lines l\n        where l.tenant_id=p_tenant_id and l.stocktake_id=p_stocktake_id and l.item_id=i.id)\n  ) or exists(\n    select 1 from public.inventory_stocktake_lines l\n    join public.inventory_items i on i.tenant_id=l.tenant_id and i.id=l.item_id\n    where l.tenant_id=p_tenant_id and l.stocktake_id=p_stocktake_id\n      and (not i.is_active or (v_location_type in ('fixed_fuel_tank','generator_fuel_tank') and i.category<>'fuel'))\n  ) then return false; end if;\n\n  select not exists(\n    select 1\n    from public.inventory_stocktake_lines l\n    left join lateral(\n      select coalesce(sum(case\n        when m.movement_type in ('opening_balance','purchase_receipt','adjustment_in','return_from_issue')\n          then m.quantity else -m.quantity end),0)::numeric(14,3) as quantity,\n        greatest(coalesce(sum(case\n          when m.movement_type in ('opening_balance','purchase_receipt','adjustment_in','return_from_issue')\n            then m.total_cost_amount else -m.total_cost_amount end),0),0)::numeric(14,2) as value\n      from public.inventory_stock_movements m\n      where m.tenant_id=p_tenant_id and m.site_id=p_site_id\n        and m.warehouse_id=v_warehouse_id and m.item_id=l.item_id\n    ) current_balance on true\n    where l.tenant_id=p_tenant_id and l.stocktake_id=p_stocktake_id\n      and (\n        abs(current_balance.quantity-l.system_quantity)>0.0005\n        or abs(current_balance.value-l.system_value)>0.01\n      )\n  ) into v_valid;\n  return coalesce(v_valid,false);\nend;\n$function$\n",
+      "anon_execute": false,
+      "service_execute": true,
+      "security_definer": false,
+      "definition_sha256": "431a6849d0f6f459f9464fbc7ed977ab97f4caf2b3e912a2f5889e7924329b4a",
+      "authenticated_execute": false
+    }
+  ],
+  "relations": [
+    {
+      "rls": true,
+      "kind": "r",
+      "name": "account_transactions",
+      "owner": "postgres",
+      "force_rls": false,
+      "persistence": "p"
+    },
+    {
+      "rls": true,
+      "kind": "r",
+      "name": "audit_logs",
+      "owner": "postgres",
+      "force_rls": false,
+      "persistence": "p"
+    },
+    {
+      "rls": true,
+      "kind": "r",
+      "name": "company_account_sites",
+      "owner": "postgres",
+      "force_rls": false,
+      "persistence": "p"
+    },
+    {
+      "rls": true,
+      "kind": "r",
+      "name": "company_accounts",
+      "owner": "postgres",
+      "force_rls": false,
+      "persistence": "p"
+    },
+    {
+      "rls": true,
+      "kind": "r",
+      "name": "financial_settlements",
+      "owner": "postgres",
+      "force_rls": false,
+      "persistence": "p"
+    },
+    {
+      "rls": true,
+      "kind": "r",
+      "name": "generator_fuel_events",
+      "owner": "postgres",
+      "force_rls": false,
+      "persistence": "p"
+    },
+    {
+      "rls": true,
+      "kind": "r",
+      "name": "generator_fuel_readings",
+      "owner": "postgres",
+      "force_rls": false,
+      "persistence": "p"
+    },
+    {
+      "rls": true,
+      "kind": "r",
+      "name": "generator_maintenance_audit_events",
+      "owner": "postgres",
+      "force_rls": false,
+      "persistence": "p"
+    },
+    {
+      "rls": true,
+      "kind": "r",
+      "name": "generator_maintenance_work_order_parts",
+      "owner": "postgres",
+      "force_rls": false,
+      "persistence": "p"
+    },
+    {
+      "rls": true,
+      "kind": "r",
+      "name": "generator_maintenance_work_orders",
+      "owner": "postgres",
+      "force_rls": false,
+      "persistence": "p"
+    },
+    {
+      "rls": true,
+      "kind": "r",
+      "name": "generators",
+      "owner": "postgres",
+      "force_rls": false,
+      "persistence": "p"
+    },
+    {
+      "rls": true,
+      "kind": "r",
+      "name": "inventory_items",
+      "owner": "postgres",
+      "force_rls": false,
+      "persistence": "p"
+    },
+    {
+      "rls": true,
+      "kind": "r",
+      "name": "inventory_stock_movements",
+      "owner": "postgres",
+      "force_rls": false,
+      "persistence": "p"
+    },
+    {
+      "rls": true,
+      "kind": "r",
+      "name": "inventory_stock_transfers",
+      "owner": "postgres",
+      "force_rls": false,
+      "persistence": "p"
+    },
+    {
+      "rls": true,
+      "kind": "r",
+      "name": "inventory_stocktake_lines",
+      "owner": "postgres",
+      "force_rls": false,
+      "persistence": "p"
+    },
+    {
+      "rls": true,
+      "kind": "r",
+      "name": "inventory_stocktakes",
+      "owner": "postgres",
+      "force_rls": false,
+      "persistence": "p"
+    },
+    {
+      "rls": true,
+      "kind": "r",
+      "name": "inventory_warehouses",
+      "owner": "postgres",
+      "force_rls": false,
+      "persistence": "p"
+    },
+    {
+      "rls": true,
+      "kind": "r",
+      "name": "sites",
+      "owner": "postgres",
+      "force_rls": false,
+      "persistence": "p"
+    },
+    {
+      "rls": true,
+      "kind": "r",
+      "name": "supplier_ledger_entries",
+      "owner": "postgres",
+      "force_rls": false,
+      "persistence": "p"
+    },
+    {
+      "rls": true,
+      "kind": "r",
+      "name": "supplier_purchase_lines",
+      "owner": "postgres",
+      "force_rls": false,
+      "persistence": "p"
+    },
+    {
+      "rls": true,
+      "kind": "r",
+      "name": "supplier_purchase_receipt_lines",
+      "owner": "postgres",
+      "force_rls": false,
+      "persistence": "p"
+    },
+    {
+      "rls": false,
+      "kind": "S",
+      "name": "supplier_purchase_receipt_number_seq",
+      "owner": "postgres",
+      "force_rls": false,
+      "persistence": "p"
+    },
+    {
+      "rls": true,
+      "kind": "r",
+      "name": "supplier_purchase_receipts",
+      "owner": "postgres",
+      "force_rls": false,
+      "persistence": "p"
+    },
+    {
+      "rls": true,
+      "kind": "r",
+      "name": "supplier_purchase_return_lines",
+      "owner": "postgres",
+      "force_rls": false,
+      "persistence": "p"
+    },
+    {
+      "rls": false,
+      "kind": "S",
+      "name": "supplier_purchase_return_number_seq",
+      "owner": "postgres",
+      "force_rls": false,
+      "persistence": "p"
+    },
+    {
+      "rls": true,
+      "kind": "r",
+      "name": "supplier_purchase_returns",
+      "owner": "postgres",
+      "force_rls": false,
+      "persistence": "p"
+    },
+    {
+      "rls": true,
+      "kind": "r",
+      "name": "supplier_purchases",
+      "owner": "postgres",
+      "force_rls": false,
+      "persistence": "p"
+    },
+    {
+      "rls": true,
+      "kind": "r",
+      "name": "users",
+      "owner": "postgres",
+      "force_rls": false,
+      "persistence": "p"
+    }
+  ],
+  "external_triggers": [
+    {
+      "name": "account_transactions_resolve_site_before_write",
+      "enabled": "O",
+      "relation": "account_transactions",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_set_account_transaction_site_scope()",
+      "constraint_relation": null
+    },
+    {
+      "name": "account_transactions_site_required_deferred",
+      "enabled": "O",
+      "relation": "account_transactions",
+      "constraint_name": "account_transactions_site_required_deferred",
+      "constraint_type": "t",
+      "function_identity": "public.powerhub_assert_account_transaction_site()",
+      "constraint_relation": "account_transactions"
+    },
+    {
+      "name": "powerhub_delta_sync_account_transactions",
+      "enabled": "O",
+      "relation": "account_transactions",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_capture_company_account_delta_sync_change()",
+      "constraint_relation": null
+    },
+    {
+      "name": "powerhub_financial_gl_fixture_freeze_truncate",
+      "enabled": "O",
+      "relation": "account_transactions",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_financial_gl_fixture_cohort_freeze()",
+      "constraint_relation": null
+    },
+    {
+      "name": "powerhub_financial_gl_fixture_freeze_write",
+      "enabled": "O",
+      "relation": "account_transactions",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_financial_gl_fixture_cohort_freeze()",
+      "constraint_relation": null
+    },
+    {
+      "name": "zz_powerhub_financial_settlement_source_write_guard",
+      "enabled": "O",
+      "relation": "account_transactions",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_guard_financial_settlement_source_write()",
+      "constraint_relation": null
+    },
+    {
+      "name": "audit_logs_scope_account_transactions",
+      "enabled": "O",
+      "relation": "audit_logs",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_apply_account_transaction_audit_site()",
+      "constraint_relation": null
+    },
+    {
+      "name": "powerhub_delta_sync_company_account_sites",
+      "enabled": "O",
+      "relation": "company_account_sites",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_capture_company_account_delta_sync_change()",
+      "constraint_relation": null
+    },
+    {
+      "name": "zz_powerhub_financial_settlement_source_write_guard",
+      "enabled": "O",
+      "relation": "company_account_sites",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_guard_financial_settlement_source_write()",
+      "constraint_relation": null
+    },
+    {
+      "name": "company_accounts_set_updated_at",
+      "enabled": "O",
+      "relation": "company_accounts",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_set_updated_at()",
+      "constraint_relation": null
+    },
+    {
+      "name": "powerhub_delta_sync_company_accounts",
+      "enabled": "O",
+      "relation": "company_accounts",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_capture_company_account_delta_sync_change()",
+      "constraint_relation": null
+    },
+    {
+      "name": "powerhub_delta_sync_company_accounts_delete",
+      "enabled": "O",
+      "relation": "company_accounts",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_capture_company_account_delta_sync_change()",
+      "constraint_relation": null
+    },
+    {
+      "name": "zz_powerhub_financial_settlement_source_write_guard",
+      "enabled": "O",
+      "relation": "company_accounts",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_guard_financial_settlement_source_write()",
+      "constraint_relation": null
+    },
+    {
+      "name": "financial_settlements_set_updated_at",
+      "enabled": "O",
+      "relation": "financial_settlements",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_set_updated_at()",
+      "constraint_relation": null
+    },
+    {
+      "name": "trg_powerhub_guard_locked_financial_settlement",
+      "enabled": "O",
+      "relation": "financial_settlements",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_guard_locked_financial_settlement()",
+      "constraint_relation": null
+    },
+    {
+      "name": "generator_fuel_events_evaluate_alerts_after_insert",
+      "enabled": "O",
+      "relation": "generator_fuel_events",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_inventory_after_fuel_insert_evaluate_alerts()",
+      "constraint_relation": null
+    },
+    {
+      "name": "powerhub_delta_fuel_events_operational",
+      "enabled": "O",
+      "relation": "generator_fuel_events",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_capture_fuel_maintenance_delta_sync_change()",
+      "constraint_relation": null
+    },
+    {
+      "name": "generator_fuel_readings_evaluate_alerts_after_insert",
+      "enabled": "O",
+      "relation": "generator_fuel_readings",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_inventory_after_fuel_insert_evaluate_alerts()",
+      "constraint_relation": null
+    },
+    {
+      "name": "powerhub_delta_operational_readings",
+      "enabled": "O",
+      "relation": "generator_fuel_readings",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_capture_operational_delta_sync_change()",
+      "constraint_relation": null
+    },
+    {
+      "name": "powerhub_delta_maintenance_work_order_parts_operational",
+      "enabled": "O",
+      "relation": "generator_maintenance_work_order_parts",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_capture_fuel_maintenance_delta_sync_change()",
+      "constraint_relation": null
+    },
+    {
+      "name": "powerhub_delta_maintenance_work_orders_operational",
+      "enabled": "O",
+      "relation": "generator_maintenance_work_orders",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_capture_fuel_maintenance_delta_sync_change()",
+      "constraint_relation": null
+    },
+    {
+      "name": "generators_set_updated_at",
+      "enabled": "O",
+      "relation": "generators",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_set_updated_at()",
+      "constraint_relation": null
+    },
+    {
+      "name": "powerhub_delta_fuel_maintenance_generator_name",
+      "enabled": "O",
+      "relation": "generators",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_refresh_fuel_maintenance_delta_after_generator_name_up()",
+      "constraint_relation": null
+    },
+    {
+      "name": "powerhub_delta_operational_generator_related_rows",
+      "enabled": "O",
+      "relation": "generators",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_refresh_operational_delta_after_generator_update()",
+      "constraint_relation": null
+    },
+    {
+      "name": "powerhub_delta_sync_changes",
+      "enabled": "O",
+      "relation": "generators",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_capture_delta_sync_change()",
+      "constraint_relation": null
+    },
+    {
+      "name": "d5_inventory_item_accrual_classification_guard",
+      "enabled": "O",
+      "relation": "inventory_items",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_financial_d5_guard_inventory_item_classification()",
+      "constraint_relation": null
+    },
+    {
+      "name": "inventory_items_guard_base_unit_change_trg",
+      "enabled": "O",
+      "relation": "inventory_items",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_inventory_guard_base_unit_change()",
+      "constraint_relation": null
+    },
+    {
+      "name": "powerhub_delta_fuel_event_item_name",
+      "enabled": "O",
+      "relation": "inventory_items",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_refresh_fuel_event_delta_after_item_update()",
+      "constraint_relation": null
+    },
+    {
+      "name": "powerhub_delta_sync_inventory_items",
+      "enabled": "O",
+      "relation": "inventory_items",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_capture_inventory_delta_sync_change()",
+      "constraint_relation": null
+    },
+    {
+      "name": "powerhub_inventory_item_accounting_defaults",
+      "enabled": "O",
+      "relation": "inventory_items",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_inventory_set_default_accounting_treatment()",
+      "constraint_relation": null
+    },
+    {
+      "name": "powerhub_inventory_item_accounting_lock_guard",
+      "enabled": "O",
+      "relation": "inventory_items",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_guard_inventory_item_accounting_treatment_write()",
+      "constraint_relation": null
+    },
+    {
+      "name": "d4_accrual_inventory_movements_guard",
+      "enabled": "O",
+      "relation": "inventory_stock_movements",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_financial_accrual_guard_d4_sources()",
+      "constraint_relation": null
+    },
+    {
+      "name": "inventory_stock_movement_append_only",
+      "enabled": "O",
+      "relation": "inventory_stock_movements",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_inventory_reject_stock_movement_mutation()",
+      "constraint_relation": null
+    },
+    {
+      "name": "inventory_stock_movement_default_cost",
+      "enabled": "O",
+      "relation": "inventory_stock_movements",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_inventory_default_stock_movement_cost()",
+      "constraint_relation": null
+    },
+    {
+      "name": "inventory_stock_movements_location_item_guard",
+      "enabled": "O",
+      "relation": "inventory_stock_movements",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_inventory_validate_location_item()",
+      "constraint_relation": null
+    },
+    {
+      "name": "powerhub_delta_sync_inventory_stock_movements",
+      "enabled": "O",
+      "relation": "inventory_stock_movements",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_capture_inventory_delta_sync_change()",
+      "constraint_relation": null
+    },
+    {
+      "name": "zz_powerhub_financial_settlement_source_write_guard",
+      "enabled": "O",
+      "relation": "inventory_stock_movements",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_guard_financial_settlement_source_write()",
+      "constraint_relation": null
+    },
+    {
+      "name": "powerhub_delta_sync_inventory_stocktake_lines",
+      "enabled": "O",
+      "relation": "inventory_stocktake_lines",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_capture_inventory_stocktake_line_delta_sync_change()",
+      "constraint_relation": null
+    },
+    {
+      "name": "powerhub_delta_sync_inventory_stocktakes",
+      "enabled": "O",
+      "relation": "inventory_stocktakes",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_capture_inventory_stocktake_delta_sync_change()",
+      "constraint_relation": null
+    },
+    {
+      "name": "powerhub_delta_fuel_event_warehouse_name",
+      "enabled": "O",
+      "relation": "inventory_warehouses",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_refresh_fuel_event_delta_after_warehouse_update()",
+      "constraint_relation": null
+    },
+    {
+      "name": "powerhub_delta_maintenance_part_warehouse_name",
+      "enabled": "O",
+      "relation": "inventory_warehouses",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_refresh_maintenance_part_delta_after_warehouse_update()",
+      "constraint_relation": null
+    },
+    {
+      "name": "powerhub_delta_operational_fuel_readings_after_warehouse_update",
+      "enabled": "O",
+      "relation": "inventory_warehouses",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_refresh_fuel_reading_delta_after_warehouse_update()",
+      "constraint_relation": null
+    },
+    {
+      "name": "powerhub_delta_sync_inventory_warehouses",
+      "enabled": "O",
+      "relation": "inventory_warehouses",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_capture_inventory_delta_sync_change()",
+      "constraint_relation": null
+    },
+    {
+      "name": "powerhub_delta_sync_purchase_children_from_warehouse",
+      "enabled": "O",
+      "relation": "inventory_warehouses",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_refresh_purchase_child_headers_after_warehouse_update()",
+      "constraint_relation": null
+    },
+    {
+      "name": "powerhub_delta_sync_stocktakes_from_warehouse",
+      "enabled": "O",
+      "relation": "inventory_warehouses",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_refresh_stocktake_delta_after_warehouse_update()",
+      "constraint_relation": null
+    },
+    {
+      "name": "powerhub_delta_sync_supplier_purchase_headers_from_warehouse",
+      "enabled": "O",
+      "relation": "inventory_warehouses",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_refresh_purchase_headers_after_warehouse_update()",
+      "constraint_relation": null
+    },
+    {
+      "name": "powerhub_delta_sync_changes",
+      "enabled": "O",
+      "relation": "sites",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_capture_delta_sync_change()",
+      "constraint_relation": null
+    },
+    {
+      "name": "powerhub_sync_invoice_due_interval_trigger",
+      "enabled": "O",
+      "relation": "sites",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_sync_invoice_due_interval()",
+      "constraint_relation": null
+    },
+    {
+      "name": "sites_set_updated_at",
+      "enabled": "O",
+      "relation": "sites",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_set_updated_at()",
+      "constraint_relation": null
+    },
+    {
+      "name": "powerhub_supplier_ledger_revision_entries",
+      "enabled": "O",
+      "relation": "supplier_ledger_entries",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_capture_supplier_ledger_entry_revision()",
+      "constraint_relation": null
+    },
+    {
+      "name": "powerhub_delta_sync_supplier_purchase_lines",
+      "enabled": "O",
+      "relation": "supplier_purchase_lines",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_capture_purchase_header_line_delta_sync_change()",
+      "constraint_relation": null
+    },
+    {
+      "name": "powerhub_supplier_ledger_revision_purchase_lines",
+      "enabled": "O",
+      "relation": "supplier_purchase_lines",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_capture_supplier_purchase_line_revision()",
+      "constraint_relation": null
+    },
+    {
+      "name": "supplier_purchase_lines_validate_item_unit_trg",
+      "enabled": "O",
+      "relation": "supplier_purchase_lines",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_inventory_validate_purchase_line_unit()",
+      "constraint_relation": null
+    },
+    {
+      "name": "powerhub_delta_sync_purchase_receipt_lines",
+      "enabled": "O",
+      "relation": "supplier_purchase_receipt_lines",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_capture_purchase_receipt_line_delta_sync_change()",
+      "constraint_relation": null
+    },
+    {
+      "name": "powerhub_delta_sync_purchase_receipt_headers",
+      "enabled": "O",
+      "relation": "supplier_purchase_receipts",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_capture_purchase_receipt_header_delta_sync_change()",
+      "constraint_relation": null
+    },
+    {
+      "name": "powerhub_delta_sync_supplier_return_lines",
+      "enabled": "O",
+      "relation": "supplier_purchase_return_lines",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_capture_supplier_return_line_delta_sync_change()",
+      "constraint_relation": null
+    },
+    {
+      "name": "powerhub_supplier_ledger_revision_return_lines",
+      "enabled": "O",
+      "relation": "supplier_purchase_return_lines",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_capture_supplier_return_line_revision()",
+      "constraint_relation": null
+    },
+    {
+      "name": "powerhub_delta_sync_supplier_return_headers",
+      "enabled": "O",
+      "relation": "supplier_purchase_returns",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_capture_supplier_return_header_delta_sync_change()",
+      "constraint_relation": null
+    },
+    {
+      "name": "powerhub_supplier_ledger_revision_returns",
+      "enabled": "O",
+      "relation": "supplier_purchase_returns",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_capture_supplier_return_revision()",
+      "constraint_relation": null
+    },
+    {
+      "name": "zz_powerhub_financial_settlement_source_write_guard",
+      "enabled": "O",
+      "relation": "supplier_purchase_returns",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_guard_financial_settlement_source_write()",
+      "constraint_relation": null
+    },
+    {
+      "name": "d4_accrual_supplier_purchases_guard",
+      "enabled": "O",
+      "relation": "supplier_purchases",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_financial_accrual_guard_d4_sources()",
+      "constraint_relation": null
+    },
+    {
+      "name": "powerhub_delta_sync_purchase_children",
+      "enabled": "O",
+      "relation": "supplier_purchases",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_capture_purchase_children_delta_after_parent_update()",
+      "constraint_relation": null
+    },
+    {
+      "name": "powerhub_delta_sync_supplier_purchases",
+      "enabled": "O",
+      "relation": "supplier_purchases",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_capture_inventory_purchase_header_delta_sync_change()",
+      "constraint_relation": null
+    },
+    {
+      "name": "powerhub_supplier_ledger_revision_purchases",
+      "enabled": "O",
+      "relation": "supplier_purchases",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_capture_supplier_purchase_revision()",
+      "constraint_relation": null
+    },
+    {
+      "name": "zz_powerhub_financial_settlement_source_write_guard",
+      "enabled": "O",
+      "relation": "supplier_purchases",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_guard_financial_settlement_source_write()",
+      "constraint_relation": null
+    },
+    {
+      "name": "powerhub_reconcile_field_reader_after_user_change",
+      "enabled": "O",
+      "relation": "users",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_reconcile_field_reader_after_user_change()",
+      "constraint_relation": null
+    },
+    {
+      "name": "users_set_updated_at",
+      "enabled": "O",
+      "relation": "users",
+      "constraint_name": null,
+      "constraint_type": null,
+      "function_identity": "public.powerhub_set_updated_at()",
+      "constraint_relation": null
+    }
+  ],
+  "catalog_dependencies": [
+    {
+      "root": "powerhub_inventory_post_stocktake",
+      "type": "n",
+      "referenced": "language plpgsql"
+    },
+    {
+      "root": "powerhub_inventory_post_stocktake",
+      "type": "n",
+      "referenced": "schema public"
+    },
+    {
+      "root": "powerhub_inventory_receive_purchase",
+      "type": "n",
+      "referenced": "language plpgsql"
+    },
+    {
+      "root": "powerhub_inventory_receive_purchase",
+      "type": "n",
+      "referenced": "schema public"
+    },
+    {
+      "root": "powerhub_inventory_record_fuel_fill",
+      "type": "n",
+      "referenced": "language plpgsql"
+    },
+    {
+      "root": "powerhub_inventory_record_fuel_fill",
+      "type": "n",
+      "referenced": "schema public"
+    },
+    {
+      "root": "powerhub_inventory_record_fuel_reading",
+      "type": "n",
+      "referenced": "language plpgsql"
+    },
+    {
+      "root": "powerhub_inventory_record_fuel_reading",
+      "type": "n",
+      "referenced": "schema public"
+    },
+    {
+      "root": "powerhub_inventory_record_stock_movement",
+      "type": "n",
+      "referenced": "language plpgsql"
+    },
+    {
+      "root": "powerhub_inventory_record_stock_movement",
+      "type": "n",
+      "referenced": "schema public"
+    },
+    {
+      "root": "powerhub_inventory_return_to_supplier",
+      "type": "n",
+      "referenced": "language plpgsql"
+    },
+    {
+      "root": "powerhub_inventory_return_to_supplier",
+      "type": "n",
+      "referenced": "schema public"
+    },
+    {
+      "root": "powerhub_inventory_transfer_stock",
+      "type": "n",
+      "referenced": "language plpgsql"
+    },
+    {
+      "root": "powerhub_inventory_transfer_stock",
+      "type": "n",
+      "referenced": "schema public"
+    },
+    {
+      "root": "powerhub_maintenance_add_part",
+      "type": "n",
+      "referenced": "language plpgsql"
+    },
+    {
+      "root": "powerhub_maintenance_add_part",
+      "type": "n",
+      "referenced": "schema public"
+    }
+  ],
+  "internal_trigger_groups": [
+    {
+      "count": 9,
+      "enabled": "O",
+      "relation": "account_transactions",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_ins()"
+    },
+    {
+      "count": 9,
+      "enabled": "O",
+      "relation": "account_transactions",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_upd()"
+    },
+    {
+      "count": 6,
+      "enabled": "O",
+      "relation": "account_transactions",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_noaction_upd()"
+    },
+    {
+      "count": 6,
+      "enabled": "O",
+      "relation": "account_transactions",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_restrict_del()"
+    },
+    {
+      "count": 3,
+      "enabled": "O",
+      "relation": "audit_logs",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_ins()"
+    },
+    {
+      "count": 3,
+      "enabled": "O",
+      "relation": "audit_logs",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_upd()"
+    },
+    {
+      "count": 3,
+      "enabled": "O",
+      "relation": "company_account_sites",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_ins()"
+    },
+    {
+      "count": 3,
+      "enabled": "O",
+      "relation": "company_account_sites",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_upd()"
+    },
+    {
+      "count": 1,
+      "enabled": "O",
+      "relation": "company_accounts",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_cascade_del()"
+    },
+    {
+      "count": 1,
+      "enabled": "O",
+      "relation": "company_accounts",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_ins()"
+    },
+    {
+      "count": 1,
+      "enabled": "O",
+      "relation": "company_accounts",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_upd()"
+    },
+    {
+      "count": 10,
+      "enabled": "O",
+      "relation": "company_accounts",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_noaction_upd()"
+    },
+    {
+      "count": 7,
+      "enabled": "O",
+      "relation": "company_accounts",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_restrict_del()"
+    },
+    {
+      "count": 2,
+      "enabled": "O",
+      "relation": "company_accounts",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_setnull_del()"
+    },
+    {
+      "count": 4,
+      "enabled": "O",
+      "relation": "financial_settlements",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_ins()"
+    },
+    {
+      "count": 4,
+      "enabled": "O",
+      "relation": "financial_settlements",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_upd()"
+    },
+    {
+      "count": 9,
+      "enabled": "O",
+      "relation": "generator_fuel_events",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_ins()"
+    },
+    {
+      "count": 9,
+      "enabled": "O",
+      "relation": "generator_fuel_events",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_upd()"
+    },
+    {
+      "count": 5,
+      "enabled": "O",
+      "relation": "generator_fuel_readings",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_ins()"
+    },
+    {
+      "count": 5,
+      "enabled": "O",
+      "relation": "generator_fuel_readings",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_upd()"
+    },
+    {
+      "count": 1,
+      "enabled": "O",
+      "relation": "generator_fuel_readings",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_noaction_upd()"
+    },
+    {
+      "count": 1,
+      "enabled": "O",
+      "relation": "generator_fuel_readings",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_restrict_del()"
+    },
+    {
+      "count": 2,
+      "enabled": "O",
+      "relation": "generator_maintenance_audit_events",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_ins()"
+    },
+    {
+      "count": 2,
+      "enabled": "O",
+      "relation": "generator_maintenance_audit_events",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_upd()"
+    },
+    {
+      "count": 5,
+      "enabled": "O",
+      "relation": "generator_maintenance_work_order_parts",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_ins()"
+    },
+    {
+      "count": 5,
+      "enabled": "O",
+      "relation": "generator_maintenance_work_order_parts",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_upd()"
+    },
+    {
+      "count": 9,
+      "enabled": "O",
+      "relation": "generator_maintenance_work_orders",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_ins()"
+    },
+    {
+      "count": 9,
+      "enabled": "O",
+      "relation": "generator_maintenance_work_orders",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_upd()"
+    },
+    {
+      "count": 2,
+      "enabled": "O",
+      "relation": "generator_maintenance_work_orders",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_noaction_del()"
+    },
+    {
+      "count": 2,
+      "enabled": "O",
+      "relation": "generator_maintenance_work_orders",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_noaction_upd()"
+    },
+    {
+      "count": 2,
+      "enabled": "O",
+      "relation": "generators",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_ins()"
+    },
+    {
+      "count": 2,
+      "enabled": "O",
+      "relation": "generators",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_upd()"
+    },
+    {
+      "count": 2,
+      "enabled": "O",
+      "relation": "generators",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_noaction_del()"
+    },
+    {
+      "count": 9,
+      "enabled": "O",
+      "relation": "generators",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_noaction_upd()"
+    },
+    {
+      "count": 4,
+      "enabled": "O",
+      "relation": "generators",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_restrict_del()"
+    },
+    {
+      "count": 3,
+      "enabled": "O",
+      "relation": "generators",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_setnull_del()"
+    },
+    {
+      "count": 2,
+      "enabled": "O",
+      "relation": "inventory_items",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_ins()"
+    },
+    {
+      "count": 2,
+      "enabled": "O",
+      "relation": "inventory_items",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_upd()"
+    },
+    {
+      "count": 1,
+      "enabled": "O",
+      "relation": "inventory_items",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_noaction_del()"
+    },
+    {
+      "count": 7,
+      "enabled": "O",
+      "relation": "inventory_items",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_noaction_upd()"
+    },
+    {
+      "count": 6,
+      "enabled": "O",
+      "relation": "inventory_items",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_restrict_del()"
+    },
+    {
+      "count": 11,
+      "enabled": "O",
+      "relation": "inventory_stock_movements",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_ins()"
+    },
+    {
+      "count": 11,
+      "enabled": "O",
+      "relation": "inventory_stock_movements",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_upd()"
+    },
+    {
+      "count": 10,
+      "enabled": "O",
+      "relation": "inventory_stock_movements",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_noaction_upd()"
+    },
+    {
+      "count": 10,
+      "enabled": "O",
+      "relation": "inventory_stock_movements",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_restrict_del()"
+    },
+    {
+      "count": 8,
+      "enabled": "O",
+      "relation": "inventory_stock_transfers",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_ins()"
+    },
+    {
+      "count": 8,
+      "enabled": "O",
+      "relation": "inventory_stock_transfers",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_upd()"
+    },
+    {
+      "count": 1,
+      "enabled": "O",
+      "relation": "inventory_stock_transfers",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_noaction_upd()"
+    },
+    {
+      "count": 1,
+      "enabled": "O",
+      "relation": "inventory_stock_transfers",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_restrict_del()"
+    },
+    {
+      "count": 5,
+      "enabled": "O",
+      "relation": "inventory_stocktake_lines",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_ins()"
+    },
+    {
+      "count": 5,
+      "enabled": "O",
+      "relation": "inventory_stocktake_lines",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_upd()"
+    },
+    {
+      "count": 7,
+      "enabled": "O",
+      "relation": "inventory_stocktakes",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_ins()"
+    },
+    {
+      "count": 7,
+      "enabled": "O",
+      "relation": "inventory_stocktakes",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_upd()"
+    },
+    {
+      "count": 1,
+      "enabled": "O",
+      "relation": "inventory_stocktakes",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_noaction_upd()"
+    },
+    {
+      "count": 1,
+      "enabled": "O",
+      "relation": "inventory_stocktakes",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_restrict_del()"
+    },
+    {
+      "count": 4,
+      "enabled": "O",
+      "relation": "inventory_warehouses",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_ins()"
+    },
+    {
+      "count": 4,
+      "enabled": "O",
+      "relation": "inventory_warehouses",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_upd()"
+    },
+    {
+      "count": 1,
+      "enabled": "O",
+      "relation": "inventory_warehouses",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_noaction_del()"
+    },
+    {
+      "count": 11,
+      "enabled": "O",
+      "relation": "inventory_warehouses",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_noaction_upd()"
+    },
+    {
+      "count": 10,
+      "enabled": "O",
+      "relation": "inventory_warehouses",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_restrict_del()"
+    },
+    {
+      "count": 19,
+      "enabled": "O",
+      "relation": "sites",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_cascade_del()"
+    },
+    {
+      "count": 1,
+      "enabled": "O",
+      "relation": "sites",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_ins()"
+    },
+    {
+      "count": 1,
+      "enabled": "O",
+      "relation": "sites",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_upd()"
+    },
+    {
+      "count": 13,
+      "enabled": "O",
+      "relation": "sites",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_noaction_del()"
+    },
+    {
+      "count": 69,
+      "enabled": "O",
+      "relation": "sites",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_noaction_upd()"
+    },
+    {
+      "count": 31,
+      "enabled": "O",
+      "relation": "sites",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_restrict_del()"
+    },
+    {
+      "count": 6,
+      "enabled": "O",
+      "relation": "sites",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_setnull_del()"
+    },
+    {
+      "count": 7,
+      "enabled": "O",
+      "relation": "supplier_ledger_entries",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_ins()"
+    },
+    {
+      "count": 7,
+      "enabled": "O",
+      "relation": "supplier_ledger_entries",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_upd()"
+    },
+    {
+      "count": 1,
+      "enabled": "O",
+      "relation": "supplier_ledger_entries",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_noaction_upd()"
+    },
+    {
+      "count": 1,
+      "enabled": "O",
+      "relation": "supplier_ledger_entries",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_restrict_del()"
+    },
+    {
+      "count": 3,
+      "enabled": "O",
+      "relation": "supplier_purchase_lines",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_ins()"
+    },
+    {
+      "count": 3,
+      "enabled": "O",
+      "relation": "supplier_purchase_lines",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_upd()"
+    },
+    {
+      "count": 3,
+      "enabled": "O",
+      "relation": "supplier_purchase_lines",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_noaction_upd()"
+    },
+    {
+      "count": 3,
+      "enabled": "O",
+      "relation": "supplier_purchase_lines",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_restrict_del()"
+    },
+    {
+      "count": 5,
+      "enabled": "O",
+      "relation": "supplier_purchase_receipt_lines",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_ins()"
+    },
+    {
+      "count": 5,
+      "enabled": "O",
+      "relation": "supplier_purchase_receipt_lines",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_upd()"
+    },
+    {
+      "count": 4,
+      "enabled": "O",
+      "relation": "supplier_purchase_receipts",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_ins()"
+    },
+    {
+      "count": 4,
+      "enabled": "O",
+      "relation": "supplier_purchase_receipts",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_upd()"
+    },
+    {
+      "count": 1,
+      "enabled": "O",
+      "relation": "supplier_purchase_receipts",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_noaction_upd()"
+    },
+    {
+      "count": 1,
+      "enabled": "O",
+      "relation": "supplier_purchase_receipts",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_restrict_del()"
+    },
+    {
+      "count": 5,
+      "enabled": "O",
+      "relation": "supplier_purchase_return_lines",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_ins()"
+    },
+    {
+      "count": 5,
+      "enabled": "O",
+      "relation": "supplier_purchase_return_lines",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_upd()"
+    },
+    {
+      "count": 7,
+      "enabled": "O",
+      "relation": "supplier_purchase_returns",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_ins()"
+    },
+    {
+      "count": 7,
+      "enabled": "O",
+      "relation": "supplier_purchase_returns",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_upd()"
+    },
+    {
+      "count": 3,
+      "enabled": "O",
+      "relation": "supplier_purchase_returns",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_noaction_upd()"
+    },
+    {
+      "count": 3,
+      "enabled": "O",
+      "relation": "supplier_purchase_returns",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_restrict_del()"
+    },
+    {
+      "count": 8,
+      "enabled": "O",
+      "relation": "supplier_purchases",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_ins()"
+    },
+    {
+      "count": 8,
+      "enabled": "O",
+      "relation": "supplier_purchases",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_upd()"
+    },
+    {
+      "count": 8,
+      "enabled": "O",
+      "relation": "supplier_purchases",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_noaction_upd()"
+    },
+    {
+      "count": 8,
+      "enabled": "O",
+      "relation": "supplier_purchases",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_restrict_del()"
+    },
+    {
+      "count": 17,
+      "enabled": "O",
+      "relation": "users",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_cascade_del()"
+    },
+    {
+      "count": 1,
+      "enabled": "O",
+      "relation": "users",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_ins()"
+    },
+    {
+      "count": 1,
+      "enabled": "O",
+      "relation": "users",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_check_upd()"
+    },
+    {
+      "count": 29,
+      "enabled": "O",
+      "relation": "users",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_noaction_del()"
+    },
+    {
+      "count": 175,
+      "enabled": "O",
+      "relation": "users",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_noaction_upd()"
+    },
+    {
+      "count": 29,
+      "enabled": "O",
+      "relation": "users",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_restrict_del()"
+    },
+    {
+      "count": 100,
+      "enabled": "O",
+      "relation": "users",
+      "constraint_type": "f",
+      "function_identity": "pg_catalog.RI_FKey_setnull_del()"
+    }
+  ],
+  "full_caller_closure_approved": false,
+  "global_lock_order_approved": false,
+  "ownership_approved": false,
+  "destructive_allowlist": []
+}
