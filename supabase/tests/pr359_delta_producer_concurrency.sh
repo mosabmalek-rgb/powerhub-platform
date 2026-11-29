@@ -1126,3 +1126,124 @@ cmp "$tmp/supplier-batch-original.sql" "$tmp/supplier-batch-restored.sql"
 echo PR359_SUPPLIER_BATCH_DEFINITION_RESTORED_PASS
 echo PR359_SUPPLIER_LOCK_CANDIDATE_RELEASE_APPROVED=FALSE
 echo PR359_GLOBAL_LOCK_ORDER_APPROVED=FALSE
+
+
+# Opening payable + mixed document allocation: actual independent RPC sessions.
+# The new supplier and accounts are unique to this disposable fixture.
+run_sql <<'SQL' >"$tmp/opening-fixture"
+INSERT INTO public.suppliers(tenant_id,supplier_code,name,default_payment_terms_days,created_by_user_id)
+VALUES(10,'PR359-OPENING-CONCURRENT','PR359 opening payable fixture',30,1) RETURNING id;
+INSERT INTO public.company_accounts(id,tenant_id,name,account_type,opening_balance,is_active)
+VALUES(390022,10,'PR359 opening cash A','cash',50,true),(390023,10,'PR359 opening cash B','cash',50,true);
+SQL
+open_supplier="$(cat "$tmp/opening-fixture")"
+[[ "$open_supplier" =~ ^[1-9][0-9]*$ ]]
+open_purchase="$(run_sql <<SQL
+SELECT purchase_id FROM public.powerhub_inventory_create_purchase(
+ 10,100,1,$open_supplier,
+ (SELECT id FROM public.inventory_warehouses WHERE tenant_id=10 AND site_id=100 AND code='PUR-WF-MAIN'),
+ 'PR359-OPENING-MIXED',current_date,null,30,'PR359-OPENING',null,'pr359-opening-mixed-invoice',
+ jsonb_build_array(jsonb_build_object('item_id',(SELECT id FROM public.inventory_items WHERE tenant_id=10 AND sku='PUR-WF-ITEM-01'),
+ 'quantity',1,'unit','liter','units_to_base_factor',1,'unit_price',10,'discount_amount',0,'tax_amount',0))
+);
+SQL
+)"
+[[ "$open_purchase" =~ ^[1-9][0-9]*$ ]]
+printf '%s\n' "$(confirm "$open_purchase")" | run_sql
+opening_sql="SELECT ledger_entry_id::text||'|'||replayed::text FROM public.powerhub_inventory_record_supplier_opening_balance(10,100,1,$open_supplier,20,'$pay_date'::date,'PR359-OPENING','Concurrent opening payable');"
+before="$(revision)"
+wait_pair "$(wrap_receive "$opening_sql")" "$(wrap_receive "$opening_sql")" ROLLBACK
+[[ "$(revision)" == "$((before+1))" ]]
+open_id="$(run_sql <<SQL
+SELECT id FROM public.supplier_ledger_entries WHERE tenant_id=10 AND site_id=100 AND supplier_id=$open_supplier AND entry_type='opening_balance' AND credit_amount=20;
+SQL
+)"
+[[ "$open_id" =~ ^[1-9][0-9]*$ ]]
+opening_fingerprint() {
+ run_sql <<SQL
+SELECT md5(jsonb_build_array(
+ (SELECT jsonb_agg(to_jsonb(e) ORDER BY e.id) FROM public.supplier_ledger_entries e WHERE e.tenant_id=10 AND e.supplier_id=$open_supplier),
+ (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id) FROM public.supplier_payments p WHERE p.tenant_id=10 AND p.supplier_id=$open_supplier),
+ (SELECT jsonb_agg(to_jsonb(a) ORDER BY a.id) FROM public.supplier_payment_allocations a JOIN public.supplier_payments p ON p.tenant_id=a.tenant_id AND p.id=a.payment_id WHERE p.tenant_id=10 AND p.supplier_id=$open_supplier),
+ (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM public.account_transactions t WHERE t.tenant_id=10 AND t.account_id IN(390022,390023)),
+ (SELECT jsonb_agg(to_jsonb(a) ORDER BY a.id) FROM public.audit_logs a WHERE a.tenant_id=10),
+ (SELECT jsonb_agg(to_jsonb(s) ORDER BY s.site_id,s.entity_type) FROM public.powerhub_sync_scope_state s WHERE s.tenant_id=10)
+)::text);
+SQL
+}
+opening_before="$(opening_fingerprint)"
+opening_replay="DO \$replay\$ DECLARE r record; BEGIN SELECT * INTO STRICT r FROM public.powerhub_inventory_record_supplier_opening_balance(10,100,1,$open_supplier,20,'$pay_date'::date,'PR359-OPENING','Concurrent opening payable'); IF r.ledger_entry_id IS DISTINCT FROM $open_id::bigint OR r.replayed IS DISTINCT FROM true THEN RAISE EXCEPTION 'opening replay mismatch'; END IF; END \$replay\$;"
+wait_pair "$opening_replay" "$opening_replay" COMMIT
+run_sql <<SQL
+DO \$verify\$ BEGIN
+ IF (SELECT count(*) FROM public.supplier_ledger_entries WHERE tenant_id=10 AND site_id=100 AND supplier_id=$open_supplier AND entry_type='opening_balance')<>1
+ OR (SELECT count(*) FROM public.audit_logs WHERE tenant_id=10 AND site_id=100 AND entity_type='supplier_opening_balance' AND entity_id='$open_id' AND action='create')<>1
+ THEN RAISE EXCEPTION 'opening payable durable effects mismatch'; END IF;
+ BEGIN
+  PERFORM * FROM public.powerhub_inventory_record_supplier_opening_balance(10,100,1,$open_supplier,21,'$pay_date'::date,'PR359-OPENING','Concurrent opening payable');
+  RAISE EXCEPTION 'unexpected changed opening success';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN
+  IF SQLERRM<>'SUPPLIER_OPENING_BALANCE_ALREADY_EXISTS' THEN RAISE; END IF;
+ END;
+END \$verify\$;
+SQL
+[[ "$(opening_fingerprint)" == "$opening_before" ]]
+echo PR359_SUPPLIER_OPENING_BALANCE_CONCURRENCY_REPLAY_PASS
+
+# Different cash accounts still contend on the same supplier/opening liability.
+# Individually valid mixed allocations exceed the opening amount together.
+mixed_a="SELECT payment_id::text||'|'||account_transaction_id::text||'|'||replayed::text FROM public.powerhub_inventory_record_supplier_payment_batch(10,100,1,$open_supplier,390022,12,'$pay_date'::date,'PR359-MIXED-A','Mixed opening and invoice','pr359-mixed-a',jsonb_build_array(jsonb_build_object('purchase_id',$open_purchase,'amount',4),jsonb_build_object('supplier_ledger_entry_id',$open_id,'amount',8)));"
+mixed_b="SELECT payment_id::text||'|'||account_transaction_id::text||'|'||replayed::text FROM public.powerhub_inventory_record_supplier_payment_batch(10,100,1,$open_supplier,390023,16,'$pay_date'::date,'PR359-MIXED-B','Mixed opening and invoice','pr359-mixed-b',jsonb_build_array(jsonb_build_object('purchase_id',$open_purchase,'amount',3),jsonb_build_object('supplier_ledger_entry_id',$open_id,'amount',13)));"
+before="$(revision)"
+wait_pair "$(wrap_receive "$mixed_a")" "$(wrap_receive "$mixed_b")" ROLLBACK
+[[ "$(revision)" == "$((before+5))" ]]
+mixed_b_id="$(run_sql <<'SQL'
+SELECT id FROM public.supplier_payments WHERE tenant_id=10 AND operation_key='pr359-mixed-b';
+SQL
+)"
+[[ "$mixed_b_id" =~ ^[1-9][0-9]*$ ]]
+run_sql <<SQL
+DO \$verify\$ BEGIN
+ IF EXISTS(SELECT 1 FROM public.supplier_payments WHERE tenant_id=10 AND operation_key='pr359-mixed-a')
+ OR EXISTS(SELECT 1 FROM public.account_transactions WHERE tenant_id=10 AND account_id=390022)
+ OR EXISTS(SELECT 1 FROM public.audit_logs WHERE tenant_id=10 AND metadata->>'operationKey'='pr359-mixed-a')
+ OR (SELECT count(*) FROM public.supplier_payment_allocations WHERE tenant_id=10 AND payment_id=$mixed_b_id)<>2
+ OR NOT EXISTS(SELECT 1 FROM public.supplier_payment_allocations WHERE tenant_id=10 AND payment_id=$mixed_b_id AND supplier_ledger_entry_id=$open_id AND amount=13)
+ THEN RAISE EXCEPTION 'mixed allocation rollback mismatch'; END IF;
+END \$verify\$;
+SQL
+mixed_reverse="SELECT payment_id::text||'|'||status||'|'||replayed::text FROM public.powerhub_inventory_reverse_supplier_payment_flexible(10,100,1,$mixed_b_id,'PR359 mixed document reversal');"
+before="$(revision)"
+[[ "$(printf '%s\n' "$mixed_reverse" | run_sql)" == "$mixed_b_id|reversed|false" ]]
+[[ "$(revision)" == "$((before+2))" ]]
+opening_before="$(opening_fingerprint)"
+[[ "$(printf '%s\n' "$mixed_reverse" | run_sql)" == "$mixed_b_id|reversed|true" ]]
+[[ "$(opening_fingerprint)" == "$opening_before" ]]
+# A commits; B must now reject on the opening document, not the cash balance.
+mixed_c="${mixed_b//PR359-MIXED-B/PR359-MIXED-C}"
+mixed_c="${mixed_c//pr359-mixed-b/pr359-mixed-c}"
+reject_mixed="DO \$reject\$ BEGIN BEGIN PERFORM * FROM (${mixed_c%;}) r; RAISE EXCEPTION 'unexpected excess opening allocation'; EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'SUPPLIER_OPENING_BALANCE_EXCEEDED' THEN RAISE; END IF; END; END \$reject\$;"
+before="$(revision)"
+wait_pair "$(wrap_receive "$mixed_a")" "$reject_mixed" COMMIT
+[[ "$(revision)" == "$((before+5))" ]]
+run_sql <<SQL
+DO \$verify\$ BEGIN
+ IF EXISTS(SELECT 1 FROM public.supplier_payments WHERE tenant_id=10 AND operation_key='pr359-mixed-c')
+ OR EXISTS(SELECT 1 FROM public.audit_logs WHERE tenant_id=10 AND metadata->>'operationKey'='pr359-mixed-c')
+ OR (SELECT count(*) FROM public.supplier_payments WHERE tenant_id=10 AND supplier_id=$open_supplier AND status='posted' AND amount=12 AND operation_key='pr359-mixed-a')<>1
+ OR (SELECT sum(a.amount) FROM public.supplier_payment_allocations a JOIN public.supplier_payments p ON p.tenant_id=a.tenant_id AND p.id=a.payment_id WHERE p.tenant_id=10 AND p.status='posted' AND a.supplier_ledger_entry_id=$open_id) IS DISTINCT FROM 8::numeric
+ OR (SELECT sum(a.amount) FROM public.supplier_payment_allocations a JOIN public.supplier_payments p ON p.tenant_id=a.tenant_id AND p.id=a.payment_id WHERE p.tenant_id=10 AND p.status='posted' AND a.purchase_id=$open_purchase) IS DISTINCT FROM 4::numeric
+ OR (SELECT sum(credit_amount-debit_amount) FROM public.supplier_ledger_entries WHERE tenant_id=10 AND site_id=100 AND supplier_id=$open_supplier) IS DISTINCT FROM 18::numeric
+ OR (SELECT 50+sum(CASE WHEN transaction_type='deposit' THEN amount ELSE -amount END) FROM public.account_transactions WHERE tenant_id=10 AND account_id=390022) IS DISTINCT FROM 38::numeric
+ OR (SELECT 50+sum(CASE WHEN transaction_type='deposit' THEN amount ELSE -amount END) FROM public.account_transactions WHERE tenant_id=10 AND account_id=390023) IS DISTINCT FROM 50::numeric
+ OR (SELECT count(*) FROM public.account_transactions WHERE tenant_id=10 AND account_id=390023)<>2
+ OR (SELECT count(*) FROM public.supplier_ledger_entries WHERE tenant_id=10 AND supplier_id=$open_supplier AND supplier_payment_id=$mixed_b_id AND entry_type='reversal' AND credit_amount=16)<>1
+ THEN RAISE EXCEPTION 'mixed opening allocation reconciliation mismatch'; END IF;
+END \$verify\$;
+SQL
+opening_before="$(opening_fingerprint)"
+mixed_a_result="$(printf '%s\n' "$mixed_a" | run_sql)"
+[[ "$mixed_a_result" =~ ^[1-9][0-9]*\|[1-9][0-9]*\|true$ ]]
+[[ "$(opening_fingerprint)" == "$opening_before" ]]
+echo PR359_SUPPLIER_MIXED_OPENING_ALLOCATION_REVERSAL_CONCURRENCY_PASS
+echo PR359_SUPPLIER_FULL_PRODUCER_APPROVED=FALSE
