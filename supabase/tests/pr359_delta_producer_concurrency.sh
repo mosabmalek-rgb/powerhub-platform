@@ -991,3 +991,138 @@ END $verify$;
 SQL
 echo PR359_D4_ACTUAL_CLOSE_STOCK_PURCHASE_RACE_PASS
 echo PR359_FULL_FINANCIAL_CLOSE_APPROVED=FALSE
+
+# Cross-family supplier payment lock-order characterization, actual RPCs.
+# A is paused by a third backend holding only the purchase row. B locks the
+# supplier and waits for A's raw account key. Releasing the barrier exposes
+# the supplier FK KEY SHARE / FOR UPDATE inversion without fabricated errors.
+db=maintenance_phase_c_test
+single_race="$(payment "$p2" 0.5 pr359-supplier-lock-single)"
+batch_race="SELECT payment_id::text||'|'||account_transaction_id::text||'|'||replayed::text FROM public.powerhub_inventory_record_supplier_payment_batch(10,100,1,$pay_supplier,390021,1,'$pay_date'::date,'pr359-supplier-lock-batch','PR359 lock order','pr359-supplier-lock-batch',jsonb_build_array(jsonb_build_object('purchase_id',$p3,'amount',1)));"
+batch_identity='public.powerhub_inventory_record_supplier_payment_batch(bigint,bigint,bigint,bigint,bigint,numeric,date,text,text,text,jsonb)'
+run_sql <<SQL >"$tmp/supplier-batch-original.sql"
+SELECT pg_get_functiondef('$batch_identity'::regprocedure)||';';
+SQL
+batch_metadata_sql="SELECT to_jsonb(p)-'prosrc' FROM pg_proc p WHERE p.oid='$batch_identity'::regprocedure;"
+batch_metadata="$(printf '%s\n' "$batch_metadata_sql" | run_sql)"
+wait_edge() {
+ local waiter="$1" blocker="$2" n
+ for _ in $(seq 1 100); do
+  n="$(run_sql <<SQL
+SELECT count(*) FROM pg_stat_activity a JOIN pg_stat_activity b ON b.pid=ANY(pg_blocking_pids(a.pid))
+WHERE a.datname=current_database() AND b.datname=current_database()
+AND a.application_name='$waiter' AND b.application_name='$blocker' AND a.wait_event_type='Lock';
+SQL
+)"
+  [[ "$n" == 1 ]] && return 0
+  sleep .1
+ done
+ cat "$tmp/supplier-race-a.err" "$tmp/supplier-race-b.err" >&2
+ return 1
+}
+supplier_order_race() {
+ local mode="$1" finish="$2" n rc_a rc_b
+ # Barrier backend lives in a coprocess; A/B are separately tracked psql jobs.
+ coproc BARRIER { run_sql 2>"$tmp/supplier-race-barrier.err"; }
+ local barrier_pid="$BARRIER_PID" barrier_in="${BARRIER[1]}" barrier_out="${BARRIER[0]}"
+ printf '%s\n' "SET application_name='pr359_supplier_barrier';" "SET statement_timeout='30s';" 'BEGIN;' "DO \$hold\$ BEGIN PERFORM 1 FROM public.supplier_purchases WHERE tenant_id=10 AND id=$p2 FOR UPDATE; END \$hold\$;" "SELECT 'BARRIER_HELD';" >&"$barrier_in"
+ IFS= read -r -t 20 n <&"$barrier_out"
+ [[ "$n" == BARRIER_HELD ]]
+ {
+  printf '%s\n' "SET application_name='pr359_supplier_race_a';" "SET statement_timeout='30s';" "SET deadlock_timeout='100ms';" 'BEGIN;' "$single_race" "$finish;"
+ } | run_sql >"$tmp/supplier-race-a.out" 2>"$tmp/supplier-race-a.err" &
+ a_pid="$!"
+ wait_edge pr359_supplier_race_a pr359_supplier_barrier
+ {
+  printf '%s\n' "SET application_name='pr359_supplier_race_b';" "SET statement_timeout='30s';" "SET deadlock_timeout='5s';" 'BEGIN;' "$batch_race" "$finish;"
+ } | run_sql >"$tmp/supplier-race-b.out" 2>"$tmp/supplier-race-b.err" &
+ b_pid="$!"
+ wait_edge pr359_supplier_race_b pr359_supplier_race_a
+ # B must be waiting for the raw account advisory lock, not a random row.
+ n="$(run_sql <<'SQL'
+SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid
+WHERE a.datname=current_database() AND a.application_name='pr359_supplier_race_b'
+AND l.locktype='advisory' AND NOT l.granted AND l.objsubid=1
+AND l.classid=0 AND l.objid=390021;
+SQL
+)"
+ [[ "$n" == 1 ]]
+ printf '%s\n' 'ROLLBACK;' '\q' >&"$barrier_in"
+ wait "$barrier_pid"
+ rc_a=0; rc_b=0
+ wait "$a_pid" || rc_a=$?
+ a_pid=''
+ wait "$b_pid" || rc_b=$?
+ b_pid=''
+ if [[ "$mode" == original ]]; then
+  [[ $(( (rc_a!=0)+(rc_b!=0) )) == 1 ]] || { cat "$tmp/supplier-race-a.err" "$tmp/supplier-race-b.err" >&2; return 1; }
+  if [[ "$rc_a" != 0 ]]; then grep -q '40P01:.*deadlock detected' "$tmp/supplier-race-a.err"
+  else grep -q '40P01:.*deadlock detected' "$tmp/supplier-race-b.err"; fi
+ else
+  [[ "$rc_a" == 0 && "$rc_b" == 0 ]] || { cat "$tmp/supplier-race-a.err" "$tmp/supplier-race-b.err" >&2; return 1; }
+  grep -Eq '^[0-9]+\|[0-9]+\|false$' "$tmp/supplier-race-a.out"
+  grep -Eq '^[0-9]+\|[0-9]+\|false$' "$tmp/supplier-race-b.out"
+ fi
+}
+supplier_before="$(supplier_fingerprint)"
+return_before="$(return_fingerprint)"
+supplier_order_race original ROLLBACK
+[[ "$(supplier_fingerprint)" == "$supplier_before" && "$(return_fingerprint)" == "$return_before" ]]
+echo PR359_SUPPLIER_SINGLE_BATCH_FK_LOCK_INVERSION_REPRODUCED
+echo PR359_SUPPLIER_SINGLE_BATCH_INVERSION_ATOMIC_ROLLBACK_PASS
+
+# Candidate only: move the batch supplier row lock behind the raw account
+# lock. Preserve the supplier validation, original body metadata and ACL.
+run_sql <<'SQL'
+DO $candidate$
+DECLARE
+ def text;
+ supplier_block text:=$block$  select s.* into v_supplier from public.suppliers s
+  where s.tenant_id=p_tenant_id and s.id=p_supplier_id for update;
+  if not found then raise exception 'SUPPLIER_OUT_OF_SCOPE' using errcode='P0001'; end if;
+  if not v_supplier.is_active then raise exception 'SUPPLIER_INACTIVE' using errcode='P0001'; end if;$block$;
+ account_anchor text:=$anchor$  if not v_account.is_active then raise exception 'COMPANY_ACCOUNT_INACTIVE' using errcode='P0001'; end if;$anchor$;
+BEGIN
+ IF current_database()<>'maintenance_phase_c_test' THEN RAISE EXCEPTION 'supplier candidate disposable only'; END IF;
+ SELECT pg_get_functiondef('public.powerhub_inventory_record_supplier_payment_batch(bigint,bigint,bigint,bigint,bigint,numeric,date,text,text,text,jsonb)'::regprocedure) INTO STRICT def;
+ IF (length(def)-length(replace(def,supplier_block,'')))<>length(supplier_block)
+ OR (length(def)-length(replace(def,account_anchor,'')))<>length(account_anchor)
+ OR strpos(def,supplier_block)>=strpos(def,account_anchor)
+ THEN RAISE EXCEPTION 'supplier batch definition drift'; END IF;
+ EXECUTE replace(replace(def,supplier_block,''),account_anchor,account_anchor||chr(10)||supplier_block);
+END $candidate$;
+SQL
+[[ "$(printf '%s\n' "$batch_metadata_sql" | run_sql)" == "$batch_metadata" ]]
+supplier_order_race candidate ROLLBACK
+[[ "$(supplier_fingerprint)" == "$supplier_before" && "$(return_fingerprint)" == "$return_before" ]]
+before="$(revision)"
+supplier_order_race candidate COMMIT
+[[ "$(revision)" == "$((before+8))" ]]
+run_sql <<SQL
+DO \$verify\$ BEGIN
+ IF (SELECT count(*) FROM public.supplier_payments WHERE tenant_id=10 AND company_account_id=390021 AND operation_key IN('pr359-supplier-lock-single','pr359-supplier-lock-batch') AND status='posted')<>2
+ OR (SELECT sum(amount) FROM public.supplier_payments WHERE tenant_id=10 AND operation_key IN('pr359-supplier-lock-single','pr359-supplier-lock-batch')) IS DISTINCT FROM 1.5::numeric
+ OR (SELECT sum(t.amount) FROM public.account_transactions t JOIN public.supplier_payments p ON p.tenant_id=t.tenant_id AND p.id=t.related_supplier_payment_id WHERE p.tenant_id=10 AND p.operation_key IN('pr359-supplier-lock-single','pr359-supplier-lock-batch') AND t.account_id=390021 AND t.transaction_type='withdrawal') IS DISTINCT FROM 1.5::numeric
+ OR (SELECT sum(a.amount) FROM public.supplier_payment_allocations a JOIN public.supplier_payments p ON p.tenant_id=a.tenant_id AND p.id=a.payment_id WHERE p.tenant_id=10 AND ((p.operation_key='pr359-supplier-lock-single' AND a.purchase_id=$p2) OR (p.operation_key='pr359-supplier-lock-batch' AND a.purchase_id=$p3))) IS DISTINCT FROM 1.5::numeric
+ OR (SELECT sum(e.debit_amount) FROM public.supplier_ledger_entries e JOIN public.supplier_payments p ON p.tenant_id=e.tenant_id AND p.id=e.supplier_payment_id WHERE p.tenant_id=10 AND p.operation_key IN('pr359-supplier-lock-single','pr359-supplier-lock-batch') AND e.entry_type='payment') IS DISTINCT FROM 1.5::numeric
+ OR (SELECT count(*) FROM public.audit_logs WHERE tenant_id=10 AND entity_type='supplier_payment' AND metadata->>'operationKey' IN('pr359-supplier-lock-single','pr359-supplier-lock-batch'))<>2
+ OR (SELECT 100+sum(CASE WHEN transaction_type='deposit' THEN amount ELSE -amount END) FROM public.account_transactions WHERE tenant_id=10 AND account_id=390021) IS DISTINCT FROM 91.5::numeric
+ THEN RAISE EXCEPTION 'supplier lock candidate committed reconciliation mismatch'; END IF;
+END \$verify\$;
+SQL
+supplier_before="$(supplier_fingerprint)"
+for sql in "$single_race" "$batch_race"; do
+ result="$(printf '%s\n' "$sql" | run_sql)"
+ [[ "$result" =~ ^[1-9][0-9]*\|[1-9][0-9]*\|true$ ]]
+done
+[[ "$(supplier_fingerprint)" == "$supplier_before" ]]
+echo PR359_SUPPLIER_ACCOUNT_BEFORE_SUPPLIER_CANDIDATE_PASS
+run_sql <"$tmp/supplier-batch-original.sql"
+run_sql <<SQL >"$tmp/supplier-batch-restored.sql"
+SELECT pg_get_functiondef('$batch_identity'::regprocedure)||';';
+SQL
+cmp "$tmp/supplier-batch-original.sql" "$tmp/supplier-batch-restored.sql"
+[[ "$(printf '%s\n' "$batch_metadata_sql" | run_sql)" == "$batch_metadata" ]]
+echo PR359_SUPPLIER_BATCH_DEFINITION_RESTORED_PASS
+echo PR359_SUPPLIER_LOCK_CANDIDATE_RELEASE_APPROVED=FALSE
+echo PR359_GLOBAL_LOCK_ORDER_APPROVED=FALSE
