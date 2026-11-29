@@ -50,7 +50,19 @@ WHERE a.datname=current_database() AND b.datname=current_database()
  AND b.wait_event_type='Lock';
 SQL
 )"
-  if [[ "$n" == 1 ]]; then blocked=1; break; fi
+  if [[ "$n" == 1 ]]; then
+   if [[ "${4:-}" == tenant ]]; then
+    n="$(run_sql <<'SQL'
+SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid
+WHERE a.datname=current_database() AND a.application_name='pr359_delta_producer_b'
+ AND l.locktype='advisory' AND NOT l.granted AND l.objsubid=1
+ AND l.classid::bigint=((hashtextextended('powerhub:company-account-delta-tenant:1',0)>>32)&4294967295::bigint)
+ AND l.objid::bigint=(hashtextextended('powerhub:company-account-delta-tenant:1',0)&4294967295::bigint);
+SQL
+)"
+   fi
+   if [[ "$n" == 1 ]]; then blocked=1; break; fi
+  fi
   sleep 0.1
  done
  [[ "$blocked" == 1 ]] || { cat "$tmp/a.err" "$tmp/b.err" >&2; exit 1; }
@@ -228,6 +240,152 @@ END $verify$;
 SQL
 echo PR359_COMPANY_DELTA_CALLER_PRELOCK_PROTOCOL_PASS
 echo PR359_COMPANY_DELTA_LATE_LOCK_CANDIDATE_RELEASE_APPROVED=FALSE
+
+
+# Compose the actual versioned idempotent manual movement/transfer RPCs with
+# the actual Delta triggers in the existing disposable company fixture.
+# Only missing supporting schema is synthetic; no hosted changes.
+run_sql <<'SQL'
+DO $guard$ BEGIN
+ IF current_database()<>'company_account_delta_sync_test'
+ OR to_regclass('public.company_account_movement_operations') IS NOT NULL
+ OR to_regclass('public.audit_logs') IS NOT NULL
+ OR to_regclass('public.users') IS NOT NULL
+ OR to_regclass('public.financial_settlements') IS NOT NULL
+ THEN RAISE EXCEPTION 'disposable company RPC composition required'; END IF;
+END $guard$;
+ALTER TABLE public.sites ADD UNIQUE(tenant_id,id);
+ALTER TABLE public.account_transactions ADD UNIQUE(tenant_id,id);
+CREATE SEQUENCE public.pr359_company_rpc_tx_seq START WITH 900000000;
+ALTER TABLE public.account_transactions ALTER COLUMN id SET DEFAULT nextval('public.pr359_company_rpc_tx_seq');
+CREATE TABLE public.users(id bigint PRIMARY KEY,platform_role text);
+CREATE TABLE public.financial_settlements(
+ id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,tenant_id bigint NOT NULL,site_id bigint NOT NULL,
+ period_start timestamptz NOT NULL,period_end timestamptz NOT NULL,status text NOT NULL);
+CREATE TABLE public.audit_logs(
+ id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,tenant_id bigint NOT NULL,site_id bigint NOT NULL,user_id bigint NOT NULL,
+ actor_platform_role text,entity_type text NOT NULL,entity_id text NOT NULL,action text NOT NULL,after_data jsonb,metadata jsonb);
+INSERT INTO public.users VALUES(7,'platform_admin');
+INSERT INTO public.company_account_sites(tenant_id,account_id,site_id) VALUES(1,390012,10);
+GRANT SELECT ON public.sites,public.users,public.financial_settlements,public.company_account_sites TO service_role;
+GRANT SELECT,UPDATE ON public.company_accounts TO service_role;
+GRANT SELECT,INSERT ON public.account_transactions,public.audit_logs TO service_role;
+GRANT USAGE,SELECT ON SEQUENCE public.pr359_company_rpc_tx_seq,public.audit_logs_id_seq TO service_role;
+SQL
+run_sql < supabase/migrations/20261104084805_20261103211000_powerhub_company_account_movement_idempotency.sql
+rpc_original() {
+ run_sql <<'SQL'
+SELECT pg_get_functiondef(p.oid)||';' FROM pg_proc p
+WHERE p.oid IN ('public.powerhub_add_account_movement_idempotent(bigint,bigint,bigint,bigint,text,numeric,text,text,uuid)'::regprocedure,
+ 'public.powerhub_transfer_company_accounts_idempotent(bigint,bigint,bigint,bigint,bigint,numeric,text,uuid)'::regprocedure)
+ORDER BY p.proname;
+SQL
+}
+rpc_metadata() {
+ run_sql <<'SQL'
+SELECT (to_jsonb(p)-'prosrc')::text FROM pg_proc p
+WHERE p.oid IN ('public.powerhub_add_account_movement_idempotent(bigint,bigint,bigint,bigint,text,numeric,text,text,uuid)'::regprocedure,
+ 'public.powerhub_transfer_company_accounts_idempotent(bigint,bigint,bigint,bigint,bigint,numeric,text,uuid)'::regprocedure)
+ORDER BY p.proname;
+SQL
+}
+rpc_original >"$tmp/company-rpc-original.sql"
+rpc_metadata >"$tmp/company-rpc-metadata"
+run_sql <<'SQL'
+DO $candidate$
+DECLARE
+ r record;
+ anchor text := '  PERFORM pg_advisory_xact_lock(hashtextextended(';
+BEGIN
+ FOR r IN SELECT p.oid,pg_get_functiondef(p.oid) AS def FROM pg_proc p
+ WHERE p.oid IN ('public.powerhub_add_account_movement_idempotent(bigint,bigint,bigint,bigint,text,numeric,text,text,uuid)'::regprocedure,
+ 'public.powerhub_transfer_company_accounts_idempotent(bigint,bigint,bigint,bigint,bigint,numeric,text,uuid)'::regprocedure)
+ LOOP
+  IF (length(r.def)-length(replace(r.def,anchor,'')))<>length(anchor)
+  OR strpos(r.def,anchor)>=strpos(r.def,'FOR UPDATE;')
+  OR strpos(r.def,anchor)>=strpos(r.def,'SELECT op.* INTO v_operation')
+  THEN RAISE EXCEPTION 'company RPC prelock anchor drift'; END IF;
+  -- Acquire before operation-key and account locks; exact replay also waits.
+  EXECUTE replace(r.def,anchor,
+   '  PERFORM pg_advisory_xact_lock(hashtextextended(''powerhub:company-account-delta-tenant:''||p_tenant_id::text,0));'||chr(10)||anchor);
+ END LOOP;
+END $candidate$;
+SQL
+rpc_metadata >"$tmp/company-rpc-meta-candidate"
+cmp "$tmp/company-rpc-metadata" "$tmp/company-rpc-meta-candidate"
+movement() {
+ printf "SELECT transaction_id::text||'|'||replayed::text FROM public.powerhub_add_account_movement_idempotent(1,10,7,%s,'deposit',%s,'PR359 RPC deposit','PR359-RPC-%s','a3590000-0000-4000-8000-%012d'::uuid);" "$1" "$2" "$3" "$3"
+}
+transfer() {
+ printf "SELECT from_transaction_id::text||'|'||to_transaction_id::text||'|'||replayed::text FROM public.powerhub_transfer_company_accounts_idempotent(1,10,7,%s,%s,%s,'PR359 RPC transfer','a3590000-0000-4000-8000-%012d'::uuid);" "$1" "$2" "$3" "$4"
+}
+wrap_rpc() {
+ printf 'SET LOCAL ROLE service_role; DO $rpc$ BEGIN PERFORM * FROM (%s) r; END $rpc$;' "${1%;}"
+}
+rpc1="$(movement 390011 5 1)"
+rpc2="$(movement 390012 7 2)"
+rpc3="$(transfer 390012 390011 2 3)"
+rpc4="$(transfer 390011 390012 3 4)"
+rpc5="$(transfer 390012 390011 1 5)"
+wait_pair "$(wrap_rpc "$rpc1")" "$(wrap_rpc "$rpc2")" ROLLBACK tenant
+run_sql <<'SQL'
+DO $verify$ BEGIN
+ IF EXISTS(SELECT 1 FROM public.company_account_movement_operations WHERE operation_key='a3590000-0000-4000-8000-000000000001')
+ OR EXISTS(SELECT 1 FROM public.account_transactions WHERE account_id=390011)
+ OR EXISTS(SELECT 1 FROM public.audit_logs WHERE metadata->>'operationKey'='a3590000-0000-4000-8000-000000000001')
+ THEN RAISE EXCEPTION 'company RPC rollback leaked effects'; END IF;
+END $verify$;
+SQL
+wait_pair "$(wrap_rpc "$rpc1")" "$(wrap_rpc "$rpc3")" COMMIT tenant
+wait_pair "$(wrap_rpc "$rpc4")" "$(wrap_rpc "$rpc5")" COMMIT tenant
+run_sql <<'SQL'
+DO $verify$ BEGIN
+ IF (SELECT count(*) FROM public.company_account_movement_operations WHERE tenant_id=1)<>5
+ OR (SELECT count(*) FROM public.account_transactions WHERE tenant_id=1 AND account_id IN (390011,390012))<>8
+ OR (SELECT count(*) FROM public.audit_logs WHERE tenant_id=1 AND entity_type='company_account' AND metadata->>'operationKey' LIKE 'a3590000-%')<>5
+ OR EXISTS(SELECT 1 FROM public.company_account_movement_operations o
+   JOIN public.account_transactions a ON a.tenant_id=o.tenant_id AND a.id=o.primary_transaction_id
+   LEFT JOIN public.account_transactions b ON b.tenant_id=o.tenant_id AND b.id=o.counterpart_transaction_id
+   WHERE o.operation_type='transfer' AND (b.id IS NULL OR a.transaction_type<>'transfer_out' OR b.transaction_type<>'transfer_in'
+    OR a.amount IS DISTINCT FROM b.amount OR a.related_account_id IS DISTINCT FROM b.account_id OR b.related_account_id IS DISTINCT FROM a.account_id))
+ OR (public.powerhub_delta_sync_project_company_account(1,NULL,390011)->>'balance')::numeric IS DISTINCT FROM 25::numeric
+ OR (public.powerhub_delta_sync_project_company_account(1,NULL,390012)->>'balance')::numeric IS DISTINCT FROM 37::numeric
+ OR EXISTS(SELECT 1 FROM (VALUES(390011::bigint,10::bigint,'company_accounts'),(390012,10,'company_accounts'),(390012,20,'company_accounts'),(390011,10,'company_accounts_all'),(390011,20,'company_accounts_all'),(390012,10,'company_accounts_all'),(390012,20,'company_accounts_all')) s(account_id,site_id,entity_type)
+ WHERE (SELECT c.row_data FROM public.powerhub_sync_changes c WHERE c.tenant_id=1 AND c.site_id=s.site_id AND c.entity_type=s.entity_type AND c.entity_id=s.account_id::text ORDER BY c.cursor DESC LIMIT 1)
+ IS DISTINCT FROM public.powerhub_delta_sync_project_company_account(1,CASE WHEN s.entity_type='company_accounts' THEN s.site_id ELSE NULL END,s.account_id))
+ THEN RAISE EXCEPTION 'company RPC prelock committed effects mismatch'; END IF;
+END $verify$;
+SQL
+rpc_fingerprint() {
+ run_sql <<'SQL'
+SELECT md5(jsonb_build_array(
+ (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM public.account_transactions t WHERE tenant_id=1 AND account_id IN (390011,390012)),
+ (SELECT jsonb_agg(to_jsonb(o) ORDER BY o.operation_key) FROM public.company_account_movement_operations o),
+ (SELECT jsonb_agg(to_jsonb(a) ORDER BY a.id) FROM public.audit_logs a),
+ (SELECT jsonb_agg(to_jsonb(s) ORDER BY s.site_id,s.entity_type) FROM public.powerhub_sync_scope_state s WHERE tenant_id=1 AND entity_type IN ('company_accounts','company_accounts_all')),
+ (SELECT jsonb_agg(to_jsonb(c) ORDER BY c.site_id,c.entity_type,c.cursor) FROM public.powerhub_sync_changes c WHERE tenant_id=1 AND entity_type IN ('company_accounts','company_accounts_all'))
+)::text);
+SQL
+}
+rpc_before="$(rpc_fingerprint)"
+for sql in "$rpc1" "$rpc2" "$rpc3" "$rpc4" "$rpc5"; do
+ result="$(printf '%s\n' 'SET ROLE service_role;' "$sql" | run_sql)"
+ [[ "$result" =~ ^[1-9][0-9]*(\|[1-9][0-9]*)?\|true$ ]]
+done
+[[ "$(rpc_fingerprint)" == "$rpc_before" ]]
+echo PR359_COMPANY_ACTUAL_RPC_PRELOCK_CONCURRENCY_REPLAY_PASS
+# Changed payload must still fail without durable effects.
+if printf '%s\n' 'SET ROLE service_role;' "$(movement 390011 6 1)" | run_sql >"$tmp/company-conflict.out" 2>"$tmp/company-conflict.err"; then exit 1; fi
+grep -q 'P0001:.*IDEMPOTENCY_KEY_REUSED' "$tmp/company-conflict.err"
+[[ "$(rpc_fingerprint)" == "$rpc_before" ]]
+echo PR359_COMPANY_ACTUAL_RPC_PRELOCK_CONFLICT_PASS
+run_sql <"$tmp/company-rpc-original.sql"
+rpc_original >"$tmp/company-rpc-restored.sql"
+rpc_metadata >"$tmp/company-rpc-meta-restored"
+cmp "$tmp/company-rpc-original.sql" "$tmp/company-rpc-restored.sql"
+cmp "$tmp/company-rpc-metadata" "$tmp/company-rpc-meta-restored"
+echo PR359_COMPANY_ACTUAL_RPC_DEFINITIONS_RESTORED_PASS
+echo PR359_COMPANY_ACTUAL_RPC_FULL_CALLER_CLOSURE_APPROVED=FALSE
 
 run_sql <"$tmp/company-original.sql"
 [[ "$(printf '%s\n' "$meta_sql" | run_sql)" == "$meta_before" ]]
