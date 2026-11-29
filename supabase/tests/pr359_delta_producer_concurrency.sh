@@ -87,13 +87,78 @@ SQL
  [[ "$outcome" == MATCH || "$outcome" == STALE ]] || { echo "invalid projection $outcome" >&2; exit 1; }
  # A stale projection is an explicitly open defect, not an acceptance PASS.
  echo "PR359_COMPANY_DELTA_$3=$outcome"
- if [[ "$3" == ROLLBACK ]]; then [[ "$outcome" == MATCH ]]; fi
+ if [[ "$3" == ROLLBACK || "$3" == CANDIDATE_* ]]; then [[ "$outcome" == MATCH ]]; fi
 }
 wait_pair "$(tx 390001 10 7)" "$(tx 390002 20 11)" ROLLBACK
 account_check 111 1 ROLLBACK
 wait_pair "$(tx 390003 10 13)" "$(tx 390004 20 17)" COMMIT
 account_check 141 3 COMMIT
 echo PR359_COMPANY_DELTA_GLOBAL_ORDER_APPROVED=FALSE
+
+
+# Candidate only: serialize same-tenant company publication BEFORE reading its
+# projection. Tenant scope is intentional: old/new account sets and shared
+# all-branch cursor anchors make a per-account lock insufficient in general.
+# This does not approve global lock order, stronger isolation, or hosted rollout.
+run_sql <<'SQL' >"$tmp/company-original.sql"
+SELECT pg_get_functiondef('public.powerhub_publish_company_account_delta(bigint,bigint,bigint[],boolean)'::regprocedure)||';';
+SQL
+meta_sql="SELECT to_jsonb(p)-'prosrc' FROM pg_proc p WHERE p.oid='public.powerhub_publish_company_account_delta(bigint,bigint,bigint[],boolean)'::regprocedure;"
+meta_before="$(printf '%s\n' "$meta_sql" | run_sql)"
+run_sql <<'SQL'
+DO $candidate$
+DECLARE
+ def text;
+ anchor text := '  select * into v_account';
+BEGIN
+ IF current_database()<>'company_account_delta_sync_test' THEN RAISE EXCEPTION 'disposable company candidate only'; END IF;
+ SELECT pg_get_functiondef('public.powerhub_publish_company_account_delta(bigint,bigint,bigint[],boolean)'::regprocedure) INTO STRICT def;
+ IF (length(def)-length(replace(def,anchor,'')))<>length(anchor)
+ OR strpos(def,anchor)>=strpos(def,'public.powerhub_delta_sync_project_company_account')
+ THEN RAISE EXCEPTION 'company candidate definition drift'; END IF;
+ EXECUTE replace(def,anchor,
+  '  perform pg_advisory_xact_lock(hashtextextended(''powerhub:company-account-delta-tenant:''||p_tenant_id::text,0));'||chr(10)||anchor);
+END $candidate$;
+SQL
+[[ "$(printf '%s\n' "$meta_sql" | run_sql)" == "$meta_before" ]]
+# Prove the same contention now yields fresh data in every anchor.
+wait_pair "$(tx 390005 10 19)" "$(tx 390006 20 23)" ROLLBACK
+account_check 164 4 CANDIDATE_ROLLBACK
+wait_pair "$(tx 390007 10 29)" "$(tx 390008 20 31)" COMMIT
+account_check 224 6 CANDIDATE_COMMIT
+# Link removal races a different branch ledger write. The removed branch must
+# retain its tombstone while other branch and both all-scope anchors stay fresh.
+unlink="DELETE FROM public.company_account_sites WHERE tenant_id=1 AND account_id=390001 AND site_id=10;"
+wait_pair "$unlink" "$(tx 390009 20 5)" COMMIT
+run_sql <<'SQL'
+DO $verify$ BEGIN
+ IF EXISTS(SELECT 1 FROM public.company_account_sites WHERE tenant_id=1 AND account_id=390001 AND site_id=10)
+ OR (SELECT sum(amount)+100 FROM public.account_transactions WHERE tenant_id=1 AND account_id=390001) IS DISTINCT FROM 229::numeric
+ OR NOT EXISTS(SELECT 1 FROM (
+  SELECT change_type,row_data FROM public.powerhub_sync_changes
+  WHERE tenant_id=1 AND site_id=10 AND entity_type='company_accounts' AND entity_id='390001'
+  ORDER BY cursor DESC LIMIT 1
+ ) c WHERE c.change_type='delete' AND c.row_data IS NULL)
+ OR EXISTS(SELECT 1 FROM (VALUES(20::bigint,'company_accounts'),(10::bigint,'company_accounts_all'),(20::bigint,'company_accounts_all')) s(site_id,entity_type)
+  WHERE (SELECT c.row_data FROM public.powerhub_sync_changes c WHERE c.tenant_id=1 AND c.site_id=s.site_id
+   AND c.entity_type=s.entity_type AND c.entity_id='390001' ORDER BY cursor DESC LIMIT 1)
+  IS DISTINCT FROM public.powerhub_delta_sync_project_company_account(1,CASE WHEN s.entity_type='company_accounts' THEN s.site_id ELSE NULL END,390001))
+ THEN RAISE EXCEPTION 'company candidate concurrent unlink projection mismatch'; END IF;
+END $verify$;
+SQL
+echo PR359_COMPANY_DELTA_CANDIDATE_UNLINK_PASS
+# Re-link and post concurrently; all four scopes must converge again.
+link="INSERT INTO public.company_account_sites(tenant_id,account_id,site_id) VALUES(1,390001,10);"
+wait_pair "$link" "$(tx 390010 20 7)" COMMIT
+account_check 236 8 CANDIDATE_RELINK
+run_sql <"$tmp/company-original.sql"
+[[ "$(printf '%s\n' "$meta_sql" | run_sql)" == "$meta_before" ]]
+run_sql <<'SQL' >"$tmp/company-restored.sql"
+SELECT pg_get_functiondef('public.powerhub_publish_company_account_delta(bigint,bigint,bigint[],boolean)'::regprocedure)||';';
+SQL
+cmp "$tmp/company-original.sql" "$tmp/company-restored.sql"
+echo PR359_COMPANY_DELTA_CANDIDATE_DEFINITION_RESTORED_PASS
+echo PR359_COMPANY_DELTA_CANDIDATE_GLOBAL_ORDER_APPROVED=FALSE
 
 # Actual supplier revision function, independent fixture from fuel RPC tests.
 # This tests the revision helper, not the complete purchase/payment producer.
@@ -125,4 +190,50 @@ DO $verify$ BEGIN
 END $verify$;
 SQL
 echo PR359_SUPPLIER_REVISION_HELPER_COMMIT_PASS
+echo PR359_SUPPLIER_FULL_PRODUCER_APPROVED=FALSE
+
+
+# Expand the helper proof to actual purchase confirmation RPC producers.
+# Each distinct draft uses the same supplier/site revision scope.
+purchase_ids="$(run_sql <<'SQL'
+SELECT p.purchase_id FROM generate_series(1,4) g
+CROSS JOIN LATERAL public.powerhub_inventory_create_purchase(
+ 10,100,1,
+ (SELECT id FROM public.suppliers WHERE tenant_id=10 AND supplier_code='PUR-WF-SUP'),
+ (SELECT id FROM public.inventory_warehouses WHERE tenant_id=10 AND site_id=100 AND code='PUR-WF-MAIN'),
+ 'PR359-SUP-CONCURRENT-'||g,current_date,null,30,'PR359-CONCURRENT',null,'pr359-supplier-concurrent-'||g,
+ jsonb_build_array(jsonb_build_object('item_id',(SELECT id FROM public.inventory_items WHERE tenant_id=10 AND sku='PUR-WF-ITEM-01'),
+ 'quantity',1,'unit','liter','units_to_base_factor',1,'unit_price',10,'discount_amount',0,'tax_amount',0))
+) p ORDER BY g;
+SQL
+)"
+mapfile -t ids <<<"$purchase_ids"
+[[ "${#ids[@]}" == 4 ]]
+for id in "${ids[@]}"; do [[ "$id" =~ ^[1-9][0-9]*$ ]]; done
+confirm() {
+ printf 'DO $confirm$ BEGIN PERFORM * FROM public.powerhub_inventory_confirm_purchase(10,100,1,%s); END $confirm$;' "$1"
+}
+before="$(revision)"
+wait_pair "$(confirm "${ids[0]}")" "$(confirm "${ids[1]}")" ROLLBACK
+[[ "$(revision)" == "$((before+2))" ]]
+before="$(revision)"
+wait_pair "$(confirm "${ids[2]}")" "$(confirm "${ids[3]}")" COMMIT
+[[ "$(revision)" == "$((before+4))" ]]
+run_sql <<SQL
+DO \$verify\$ BEGIN
+ IF (SELECT count(*) FROM public.supplier_purchases WHERE tenant_id=10 AND site_id=100 AND id IN (${ids[1]},${ids[2]},${ids[3]}) AND status='confirmed' AND total_amount=10)<>3
+ OR NOT EXISTS(SELECT 1 FROM public.supplier_purchases WHERE tenant_id=10 AND site_id=100 AND id=${ids[0]} AND status='draft')
+ OR (SELECT count(*) FROM public.supplier_ledger_entries WHERE tenant_id=10 AND site_id=100 AND purchase_id IN (${ids[1]},${ids[2]},${ids[3]}) AND entry_type='purchase' AND credit_amount=10)<>3
+ OR EXISTS(SELECT 1 FROM public.supplier_ledger_entries WHERE tenant_id=10 AND purchase_id=${ids[0]})
+ OR (SELECT count(*) FROM public.audit_logs WHERE tenant_id=10 AND site_id=100 AND entity_type='supplier_purchase' AND action='confirm' AND entity_id IN ('${ids[1]}','${ids[2]}','${ids[3]}'))<>3
+ OR EXISTS(SELECT 1 FROM public.audit_logs WHERE tenant_id=10 AND entity_type='supplier_purchase' AND action='confirm' AND entity_id='${ids[0]}')
+ THEN RAISE EXCEPTION 'supplier producer committed effects mismatch'; END IF;
+END \$verify\$;
+SQL
+before="$(revision)"
+for id in "${ids[1]}" "${ids[2]}" "${ids[3]}"; do
+ [[ "$(printf '%s\n' "SELECT replayed FROM public.powerhub_inventory_confirm_purchase(10,100,1,$id);" | run_sql)" == t ]]
+done
+[[ "$(revision)" == "$before" ]]
+echo PR359_SUPPLIER_PURCHASE_CONFIRM_CONCURRENCY_REPLAY_PASS
 echo PR359_SUPPLIER_FULL_PRODUCER_APPROVED=FALSE
