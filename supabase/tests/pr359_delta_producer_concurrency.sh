@@ -1247,3 +1247,182 @@ mixed_a_result="$(printf '%s\n' "$mixed_a" | run_sql)"
 [[ "$(opening_fingerprint)" == "$opening_before" ]]
 echo PR359_SUPPLIER_MIXED_OPENING_ALLOCATION_REVERSAL_CONCURRENCY_PASS
 echo PR359_SUPPLIER_FULL_PRODUCER_APPROVED=FALSE
+
+
+# Actual supplier cash writers + actual Company Delta + actual branch resolver.
+# Compose only the relevant versioned functions/triggers; unrelated source
+# tables below are empty fixture prerequisites, not evidence for those writers.
+run_sql <<'SQL'
+DO $guard$ BEGIN
+ IF current_database()<>'maintenance_phase_c_test'
+ OR to_regprocedure('public.powerhub_publish_company_account_delta(bigint,bigint,bigint[],boolean)') IS NOT NULL
+ OR to_regprocedure('public.powerhub_set_account_transaction_site_scope()') IS NOT NULL
+ OR EXISTS(SELECT 1 FROM public.company_accounts WHERE id=390024)
+ THEN RAISE EXCEPTION 'disposable composed supplier/company fixture required'; END IF;
+END $guard$;
+ALTER TABLE public.sites ADD COLUMN IF NOT EXISTS name text NOT NULL DEFAULT 'Disposable site';
+ALTER TABLE public.company_accounts ADD COLUMN IF NOT EXISTS phone_number text,
+ ADD COLUMN IF NOT EXISTS color text,
+ ADD COLUMN IF NOT EXISTS allow_payment_documentation boolean NOT NULL DEFAULT false,
+ ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now(),
+ ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now();
+ALTER TABLE public.account_transactions ADD COLUMN IF NOT EXISTS site_id bigint,
+ ADD COLUMN IF NOT EXISTS related_expense_id bigint;
+CREATE UNIQUE INDEX pr359_composed_sites_scope_idx ON public.sites(tenant_id,id);
+CREATE UNIQUE INDEX pr359_composed_transactions_scope_idx ON public.account_transactions(tenant_id,id);
+CREATE TABLE IF NOT EXISTS public.payments(id bigint PRIMARY KEY,tenant_id bigint NOT NULL,site_id bigint NOT NULL);
+CREATE TABLE IF NOT EXISTS public.expenses(id bigint PRIMARY KEY,tenant_id bigint NOT NULL,site_id bigint NOT NULL,reference_no text,category text);
+CREATE TABLE IF NOT EXISTS public.employee_adjustments(id bigint PRIMARY KEY,tenant_id bigint NOT NULL,site_id bigint,disbursement_transaction_id bigint);
+CREATE TABLE IF NOT EXISTS public.employee_adjustment_repayments(id bigint PRIMARY KEY,tenant_id bigint NOT NULL,site_id bigint,account_transaction_id bigint);
+ALTER TABLE public.account_transactions ADD CONSTRAINT pr359_composed_site_fk
+ FOREIGN KEY(tenant_id,site_id) REFERENCES public.sites(tenant_id,id);
+SQL
+
+# Extract complete, unmodified routines from the versioned source at CI time.
+# Fail on missing/duplicate definitions rather than silently substituting SQL.
+extract_routine() {
+ local file="$1" name="$2"
+ awk -v name="$name" '
+  index(tolower($0),"create or replace function public." name "(")==1 {active=1; count++}
+  active {print}
+  active && ($0=="$$;" || $0=="$function$;") {active=0; ended++}
+  END {if(count!=1 || ended!=1 || active) exit 1}
+ ' "$file"
+}
+company_history=supabase/migrations/20261101082641_powerhub_delta_company_account_history.sql
+company_scope=supabase/migrations/20261104084757_20261103210100_powerhub_company_account_delta_site_scope.sql
+transaction_scope=supabase/migrations/20261104084749_20261103210000_powerhub_account_transaction_site_scope.sql
+{
+ extract_routine "$company_history" powerhub_append_sync_change
+ extract_routine "$company_scope" powerhub_delta_sync_project_company_account
+ extract_routine "$company_scope" powerhub_publish_company_account_delta
+ extract_routine "$company_history" powerhub_capture_company_account_delta_sync_change
+ for name in powerhub_set_account_transaction_site_scope powerhub_apply_account_transaction_audit_site powerhub_assert_account_transaction_site; do
+  extract_routine "$transaction_scope" "$name"
+ done
+ sed -n '/^drop trigger if exists powerhub_delta_sync_company_accounts on /,/^revoke all on function public.powerhub_delta_sync_project_company_account/{ /^revoke all on function/!p; }' "$company_history"
+ sed -n '/^DROP TRIGGER IF EXISTS account_transactions_resolve_site_before_write /,/^DROP POLICY IF EXISTS account_transactions_site_scope_read/{ /^DROP POLICY/!p; }' "$transaction_scope"
+} >"$tmp/composed-company-routines.sql"
+run_sql <"$tmp/composed-company-routines.sql"
+run_sql < supabase/migrations/20261104191321_powerhub_account_transaction_account_id_scope_guard.sql
+run_sql < supabase/migrations/20261104084805_20261103211000_powerhub_company_account_movement_idempotency.sql
+run_sql <<'SQL'
+-- Mirror server-only execution ACL for the extracted routines.
+REVOKE ALL ON FUNCTION public.powerhub_append_sync_change(bigint,bigint,text,text,text,jsonb),
+ public.powerhub_delta_sync_project_company_account(bigint,bigint,bigint),
+ public.powerhub_publish_company_account_delta(bigint,bigint,bigint[],boolean),
+ public.powerhub_capture_company_account_delta_sync_change(),
+ public.powerhub_set_account_transaction_site_scope(),
+ public.powerhub_apply_account_transaction_audit_site(),
+ public.powerhub_assert_account_transaction_site() FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.powerhub_append_sync_change(bigint,bigint,text,text,text,jsonb),
+ public.powerhub_delta_sync_project_company_account(bigint,bigint,bigint),
+ public.powerhub_publish_company_account_delta(bigint,bigint,bigint[],boolean),
+ public.powerhub_capture_company_account_delta_sync_change(),
+ public.powerhub_set_account_transaction_site_scope(),
+ public.powerhub_apply_account_transaction_audit_site(),
+ public.powerhub_assert_account_transaction_site() TO service_role;
+DO $guard$ BEGIN
+ IF (SELECT count(*) FROM pg_trigger WHERE NOT tgisinternal AND tgenabled='O' AND tgname IN(
+ 'powerhub_delta_sync_company_accounts','powerhub_delta_sync_company_accounts_delete',
+ 'powerhub_delta_sync_company_account_sites','powerhub_delta_sync_account_transactions',
+ 'account_transactions_resolve_site_before_write','account_transactions_site_required_deferred',
+ 'audit_logs_scope_account_transactions'))<>7
+ THEN RAISE EXCEPTION 'composed actual trigger bindings missing'; END IF;
+END $guard$;
+INSERT INTO public.company_accounts(id,tenant_id,name,account_type,opening_balance,is_active)
+VALUES(390024,10,'PR359 composed supplier cash','cash',10,true);
+INSERT INTO public.company_account_sites(tenant_id,account_id,site_id) VALUES(10,390024,100),(10,390024,101);
+SQL
+composed_payment="SELECT payment_id::text||'|'||account_transaction_id::text||'|'||replayed::text FROM public.powerhub_inventory_record_supplier_payment(10,100,1,$open_purchase,390024,6,'$pay_date'::date,'PR359-COMPOSED-PAY','Composed supplier cash','pr359-composed-pay');"
+manual1="SELECT transaction_id::text||'|'||replayed::text FROM public.powerhub_add_account_movement_idempotent(10,101,1,390024,'withdrawal',7,'Composed cash withdrawal','PR359-COMPOSED-WITHDRAW','35900000-0000-4000-8000-000000000001');"
+manual2="SELECT transaction_id::text||'|'||replayed::text FROM public.powerhub_add_account_movement_idempotent(10,101,1,390024,'deposit',7,'Composed cash restore','PR359-COMPOSED-DEPOSIT','35900000-0000-4000-8000-000000000002');"
+manual3="SELECT transaction_id::text||'|'||replayed::text FROM public.powerhub_add_account_movement_idempotent(10,101,1,390024,'withdrawal',7,'Composed rejected withdrawal','PR359-COMPOSED-REJECT','35900000-0000-4000-8000-000000000003');"
+composed_fingerprint() {
+ run_sql <<'SQL'
+SELECT md5(jsonb_build_array(
+ (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM public.account_transactions t WHERE t.tenant_id=10 AND t.account_id=390024),
+ (SELECT jsonb_agg(to_jsonb(o) ORDER BY o.operation_key) FROM public.company_account_movement_operations o WHERE o.tenant_id=10),
+ (SELECT jsonb_agg(to_jsonb(c) ORDER BY c.site_id,c.entity_type,c.cursor) FROM public.powerhub_sync_changes c WHERE c.tenant_id=10 AND c.entity_type IN('company_accounts','company_accounts_all')),
+ (SELECT jsonb_agg(to_jsonb(s) ORDER BY s.site_id,s.entity_type) FROM public.powerhub_sync_scope_state s WHERE s.tenant_id=10),
+ (SELECT jsonb_agg(to_jsonb(a) ORDER BY a.id) FROM public.audit_logs a WHERE a.tenant_id=10)
+)::text);
+SQL
+}
+composed_check() {
+ local balance="$1" count="$2"
+ run_sql <<SQL
+DO \$verify\$ BEGIN
+ IF (SELECT count(*) FROM public.account_transactions WHERE tenant_id=10 AND account_id=390024)<>$count
+ OR (SELECT (public.powerhub_delta_sync_project_company_account(10,NULL,390024)->>'balance')::numeric) IS DISTINCT FROM $balance::numeric
+ OR EXISTS(SELECT 1 FROM public.account_transactions WHERE tenant_id=10 AND account_id=390024 AND site_id IS NULL)
+ OR EXISTS(SELECT 1 FROM public.powerhub_sync_changes WHERE tenant_id=20 AND entity_type IN('company_accounts','company_accounts_all') AND entity_id='390024')
+ OR EXISTS(
+  SELECT 1 FROM (
+   SELECT site_id,'company_accounts' AS entity_type FROM public.company_account_sites WHERE tenant_id=10 AND account_id=390024
+   UNION ALL SELECT id,'company_accounts_all' FROM public.sites WHERE tenant_id=10
+  ) s
+  WHERE (SELECT c.row_data FROM public.powerhub_sync_changes c WHERE c.tenant_id=10 AND c.site_id=s.site_id
+   AND c.entity_type=s.entity_type AND c.entity_id='390024' ORDER BY c.cursor DESC LIMIT 1)
+  IS DISTINCT FROM public.powerhub_delta_sync_project_company_account(10,CASE WHEN s.entity_type='company_accounts' THEN s.site_id ELSE NULL END,390024)
+ )
+ OR EXISTS(
+  SELECT 1 FROM (VALUES(100::bigint),(101::bigint)) s(site_id)
+  CROSS JOIN LATERAL jsonb_array_elements(public.powerhub_delta_sync_project_company_account(10,s.site_id,390024)->'transactions') tx
+  WHERE (tx->>'site_id')::bigint IS DISTINCT FROM s.site_id
+ )
+ THEN RAISE EXCEPTION 'composed supplier/company branch projection mismatch'; END IF;
+END \$verify\$;
+SQL
+}
+before="$(revision)"
+wait_pair "$(wrap_receive "$composed_payment")" "$(wrap_receive "$manual1")" ROLLBACK
+[[ "$(revision)" == "$before" ]]
+composed_check 3 1
+[[ "$(printf '%s\n' "$manual2" | run_sql)" =~ ^[1-9][0-9]*\|false$ ]]
+composed_check 10 2
+reject_manual="DO \$reject\$ BEGIN BEGIN PERFORM * FROM (${manual3%;}) r; RAISE EXCEPTION 'unexpected competing withdrawal'; EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'INSUFFICIENT_ACCOUNT_BALANCE' THEN RAISE; END IF; END; END \$reject\$;"
+before="$(revision)"
+wait_pair "$(wrap_receive "$composed_payment")" "$reject_manual" COMMIT
+[[ "$(revision)" == "$((before+4))" ]]
+composed_check 4 3
+composed_payment_id="$(run_sql <<'SQL'
+SELECT id FROM public.supplier_payments WHERE tenant_id=10 AND operation_key='pr359-composed-pay';
+SQL
+)"
+[[ "$composed_payment_id" =~ ^[1-9][0-9]*$ ]]
+run_sql <<SQL
+DO \$verify\$ BEGIN
+ IF NOT EXISTS(SELECT 1 FROM public.account_transactions t JOIN public.supplier_payments p ON p.tenant_id=t.tenant_id AND p.account_transaction_id=t.id WHERE p.id=$composed_payment_id AND t.tenant_id=10 AND t.site_id=100 AND t.account_id=390024 AND t.related_supplier_payment_id=p.id AND t.amount=6)
+ OR EXISTS(SELECT 1 FROM public.company_account_movement_operations WHERE tenant_id=10 AND operation_key='35900000-0000-4000-8000-000000000003')
+ OR EXISTS(SELECT 1 FROM public.account_transactions WHERE tenant_id=10 AND account_id=390024 AND reference_no='PR359-COMPOSED-REJECT')
+ OR EXISTS(SELECT 1 FROM public.audit_logs WHERE tenant_id=10 AND metadata->>'operationKey'='35900000-0000-4000-8000-000000000003')
+ THEN RAISE EXCEPTION 'composed withdrawal/supplier durable effects mismatch'; END IF;
+END \$verify\$;
+SQL
+composed_before="$(composed_fingerprint)"
+opening_before="$(opening_fingerprint)"
+[[ "$(printf '%s\n' "$composed_payment" | run_sql)" =~ ^[1-9][0-9]*\|[1-9][0-9]*\|true$ ]]
+[[ "$(printf '%s\n' "$manual1" | run_sql)" =~ ^[1-9][0-9]*\|true$ ]]
+[[ "$(composed_fingerprint)" == "$composed_before" && "$(opening_fingerprint)" == "$opening_before" ]]
+echo PR359_SUPPLIER_COMPANY_CASH_DELTA_CONCURRENT_OVERSPEND_PASS
+composed_reverse="SELECT payment_id::text||'|'||status||'|'||replayed::text FROM public.powerhub_inventory_reverse_supplier_payment_flexible(10,100,1,$composed_payment_id,'PR359 composed reversal');"
+before="$(revision)"
+[[ "$(printf '%s\n' "$composed_reverse" | run_sql)" == "$composed_payment_id|reversed|false" ]]
+[[ "$(revision)" == "$((before+2))" ]]
+composed_check 10 4
+run_sql <<SQL
+DO \$verify\$ BEGIN
+ IF (SELECT count(*) FROM public.account_transactions WHERE tenant_id=10 AND site_id=100 AND account_id=390024 AND transaction_type='deposit' AND amount=6 AND reference_no='REV-SUPPLIER-PAYMENT-$composed_payment_id')<>1
+ OR (SELECT count(*) FROM public.account_transactions WHERE tenant_id=10 AND site_id=101 AND account_id=390024)<>2
+ OR (SELECT count(*) FROM public.supplier_ledger_entries WHERE tenant_id=10 AND supplier_payment_id=$composed_payment_id AND entry_type='reversal' AND credit_amount=6)<>1
+ THEN RAISE EXCEPTION 'composed reversal branch scope mismatch'; END IF;
+END \$verify\$;
+SQL
+composed_before="$(composed_fingerprint)"
+opening_before="$(opening_fingerprint)"
+[[ "$(printf '%s\n' "$composed_reverse" | run_sql)" == "$composed_payment_id|reversed|true" ]]
+[[ "$(composed_fingerprint)" == "$composed_before" && "$(opening_fingerprint)" == "$opening_before" ]]
+echo PR359_SUPPLIER_COMPANY_REVERSAL_BRANCH_DELTA_REPLAY_PASS
+echo PR359_SUPPLIER_COMPANY_FULL_COMPOSITION_APPROVED=FALSE
+echo PR359_GLOBAL_LOCK_ORDER_APPROVED=FALSE
