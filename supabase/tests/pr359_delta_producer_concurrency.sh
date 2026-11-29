@@ -1514,3 +1514,122 @@ opening_before="$(opening_fingerprint)"
 echo PR359_SUPPLIER_COMPANY_BATCH_TRANSFER_REVERSAL_REPLAY_PASS
 echo PR359_SUPPLIER_COMPANY_FULL_COMPOSITION_APPROVED=FALSE
 echo PR359_GLOBAL_LOCK_ORDER_APPROVED=FALSE
+
+
+# Actual cash refund plus a branch withdrawal which is affordable only after
+# the refund commits. Use a fully paid fresh invoice and actual stock receipt.
+refund_purchase="$(run_sql <<SQL
+SELECT purchase_id FROM public.powerhub_inventory_create_purchase(
+ 10,100,1,$open_supplier,
+ (SELECT id FROM public.inventory_warehouses WHERE tenant_id=10 AND site_id=100 AND code='PUR-WF-MAIN'),
+ 'PR359-COMPOSED-REFUND',current_date,null,30,'PR359-REFUND',null,'pr359-composed-refund-purchase',
+ jsonb_build_array(jsonb_build_object('item_id',(SELECT id FROM public.inventory_items WHERE tenant_id=10 AND sku='PUR-WF-ITEM-01'),
+ 'quantity',1,'unit','liter','units_to_base_factor',1,'unit_price',10,'discount_amount',0,'tax_amount',0))
+);
+SQL
+)"
+[[ "$refund_purchase" =~ ^[1-9][0-9]*$ ]]
+printf '%s\n' "$(confirm "$refund_purchase")" | run_sql
+[[ "$(printf '%s\n' "$(receipt "$refund_purchase")" | run_sql)" =~ ^[1-9][0-9]*\|false$ ]]
+refund_payment="SELECT payment_id::text||'|'||account_transaction_id::text||'|'||replayed::text FROM public.powerhub_inventory_record_supplier_payment(10,100,1,$refund_purchase,390024,10,'$pay_date'::date,'PR359-REFUND-PAY','Fully paid refund fixture','pr359-composed-refund-pay');"
+[[ "$(printf '%s\n' "$refund_payment" | run_sql)" =~ ^[1-9][0-9]*\|[1-9][0-9]*\|false$ ]]
+composed_check 0 9
+refund_a="$(return_call "$refund_purchase" pr359-composed-refund-a 5 390024)"
+refund_b="$(return_call "$refund_purchase" pr359-composed-refund-b 5 390024)"
+refund_draw="SELECT transaction_id::text||'|'||replayed::text FROM public.powerhub_add_account_movement_idempotent(10,101,1,390024,'withdrawal',4,'PR359 refund funded withdrawal','PR359-REFUND-DRAW','35900000-0000-4000-8000-000000000007');"
+# Remove only the trailing SQL semicolon before embedding the SELECT.
+reject_refund_draw="DO \$reject\$ BEGIN BEGIN PERFORM * FROM (${refund_draw%;}) r; RAISE EXCEPTION 'unexpected unfunded withdrawal'; EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'INSUFFICIENT_ACCOUNT_BALANCE' THEN RAISE; END IF; END; END \$reject\$;"
+before="$(revision)"
+composed_before="$(composed_fingerprint)"
+return_before="$(return_fingerprint)"
+opening_before="$(opening_fingerprint)"
+wait_pair "$(wrap_receive "$refund_a")" "$reject_refund_draw" ROLLBACK
+[[ "$(revision)" == "$before" && "$(composed_fingerprint)" == "$composed_before" && "$(return_fingerprint)" == "$return_before" && "$(opening_fingerprint)" == "$opening_before" ]]
+composed_check 0 9
+IFS='|' read -r refund_stock_quantity refund_stock_value <<<"$(stock_state)"
+wait_pair "$(wrap_receive "$refund_a")" "$(wrap_receive "$refund_draw")" COMMIT
+[[ "$(revision)" == "$((before+5))" ]]
+composed_check 1 11
+run_sql <<SQL
+DO \$verify\$ BEGIN
+ IF (SELECT count(*) FROM public.supplier_purchase_returns WHERE tenant_id=10 AND purchase_id=$refund_purchase AND operation_key='pr359-composed-refund-a' AND total_credit_amount=5 AND status='posted')<>1
+ OR (SELECT count(*) FROM public.account_transactions t JOIN public.supplier_purchase_returns r ON r.tenant_id=t.tenant_id AND r.id=t.related_supplier_return_id WHERE r.tenant_id=10 AND r.operation_key='pr359-composed-refund-a' AND t.account_id=390024 AND t.site_id=100 AND t.transaction_type='deposit' AND t.amount=5)<>1
+ OR (SELECT count(*) FROM public.supplier_ledger_entries e JOIN public.supplier_purchase_returns r ON r.tenant_id=e.tenant_id AND r.id=e.supplier_return_id WHERE r.tenant_id=10 AND r.operation_key='pr359-composed-refund-a' AND e.entry_type='credit_note' AND e.credit_amount=5)<>1
+ OR (SELECT count(*) FROM public.supplier_ledger_entries e JOIN public.supplier_purchase_returns r ON r.tenant_id=e.tenant_id AND r.id=e.supplier_return_id WHERE r.tenant_id=10 AND r.operation_key='pr359-composed-refund-a' AND e.entry_type='supplier_return' AND e.debit_amount=5)<>1
+ OR (SELECT count(*) FROM public.audit_logs a JOIN public.supplier_purchase_returns r ON r.tenant_id=a.tenant_id AND r.id::text=a.entity_id WHERE r.tenant_id=10 AND r.operation_key='pr359-composed-refund-a' AND a.entity_type='supplier_purchase_return' AND a.site_id=100 AND a.action='post')<>1
+ OR (SELECT count(*) FROM public.account_transactions WHERE tenant_id=10 AND account_id=390024 AND site_id=101 AND reference_no='PR359-REFUND-DRAW' AND transaction_type='withdrawal' AND amount=4)<>1
+ THEN RAISE EXCEPTION 'composed cash refund source or audit mismatch'; END IF;
+END \$verify\$;
+SQL
+IFS='|' read -r refund_stock_quantity_after refund_stock_value_after <<<"$(stock_state)"
+run_sql <<SQL
+DO \$verify\$ BEGIN
+ IF $refund_stock_quantity::numeric-$refund_stock_quantity_after::numeric IS DISTINCT FROM 0.5::numeric
+ OR $refund_stock_value::numeric-$refund_stock_value_after::numeric IS DISTINCT FROM (SELECT stock_cost_amount FROM public.supplier_purchase_returns WHERE tenant_id=10 AND operation_key='pr359-composed-refund-a')
+ THEN RAISE EXCEPTION 'composed cash refund stock valuation mismatch'; END IF;
+END \$verify\$;
+SQL
+composed_before="$(composed_fingerprint)"
+return_before="$(return_fingerprint)"
+[[ "$(printf '%s\n' "$refund_a" | run_sql)" =~ ^[1-9][0-9]*\|true$ ]]
+[[ "$(printf '%s\n' "$refund_draw" | run_sql)" =~ ^[1-9][0-9]*\|true$ ]]
+[[ "$(composed_fingerprint)" == "$composed_before" && "$(return_fingerprint)" == "$return_before" ]]
+echo PR359_SUPPLIER_COMPANY_REFUND_WITHDRAWAL_CONCURRENCY_REPLAY_PASS
+
+# Characterize the ORIGINAL publisher when link removal races an actual refund
+# on the remaining branch. No candidate prelock is installed in this fixture.
+unlink_refund="DELETE FROM public.company_account_sites WHERE tenant_id=10 AND account_id=390024 AND site_id=101;"
+relink_refund="INSERT INTO public.company_account_sites(tenant_id,account_id,site_id) VALUES(10,390024,101);"
+before="$(revision)"
+wait_pair "$unlink_refund" "$(wrap_receive "$refund_b")" COMMIT
+[[ "$(revision)" == "$((before+5))" ]]
+run_sql <<SQL
+DO \$verify\$ BEGIN
+ IF EXISTS(SELECT 1 FROM public.company_account_sites WHERE tenant_id=10 AND account_id=390024 AND site_id=101)
+ OR (SELECT count(*) FROM public.account_transactions WHERE tenant_id=10 AND account_id=390024)<>12
+ OR (SELECT (public.powerhub_delta_sync_project_company_account(10,NULL,390024)->>'balance')::numeric) IS DISTINCT FROM 6::numeric
+ OR (SELECT count(*) FROM public.supplier_purchase_returns WHERE tenant_id=10 AND purchase_id=$refund_purchase AND operation_key IN('pr359-composed-refund-a','pr359-composed-refund-b') AND status='posted' AND total_credit_amount=5)<>2
+ OR (SELECT count(*) FROM public.account_transactions t JOIN public.supplier_purchase_returns r ON r.tenant_id=t.tenant_id AND r.id=t.related_supplier_return_id WHERE r.tenant_id=10 AND r.operation_key='pr359-composed-refund-b' AND t.account_id=390024 AND t.site_id=100 AND t.transaction_type='deposit' AND t.amount=5)<>1
+ THEN RAISE EXCEPTION 'unlink/refund durable state mismatch'; END IF;
+END \$verify\$;
+SQL
+unlink_result="$(run_sql <<'SQL'
+SELECT CASE WHEN NOT EXISTS(
+ SELECT 1 FROM (SELECT 100::bigint AS site_id,'company_accounts' AS entity_type
+ UNION ALL SELECT id,'company_accounts_all' FROM public.sites WHERE tenant_id=10) s
+ WHERE (SELECT row_data FROM public.powerhub_sync_changes c WHERE c.tenant_id=10 AND c.site_id=s.site_id AND c.entity_type=s.entity_type AND c.entity_id='390024' ORDER BY cursor DESC LIMIT 1)
+ IS DISTINCT FROM public.powerhub_delta_sync_project_company_account(10,CASE WHEN s.entity_type='company_accounts' THEN s.site_id ELSE NULL END,390024)
+) AND EXISTS(SELECT 1 FROM (
+ SELECT change_type,row_data FROM public.powerhub_sync_changes WHERE tenant_id=10 AND site_id=101 AND entity_type='company_accounts' AND entity_id='390024' ORDER BY cursor DESC LIMIT 1
+) c WHERE c.change_type='delete' AND c.row_data IS NULL) THEN 'MATCH' ELSE 'STALE' END;
+SQL
+)"
+[[ "$unlink_result" == MATCH || "$unlink_result" == STALE ]]
+echo "PR359_SUPPLIER_COMPANY_ORIGINAL_REFUND_UNLINK=$unlink_result"
+# A new withdrawal on the removed branch must fail; replay of an existing
+# operation is not used to test fresh authorization.
+composed_before="$(composed_fingerprint)"
+return_before="$(return_fingerprint)"
+run_sql <<'SQL'
+DO $reject$ BEGIN BEGIN
+ PERFORM * FROM public.powerhub_add_account_movement_idempotent(10,101,1,390024,'withdrawal',1,'PR359 unlinked branch','PR359-UNLINKED','35900000-0000-4000-8000-000000000008');
+ RAISE EXCEPTION 'unexpected unlinked branch withdrawal';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'ACCOUNT_SITE_OUT_OF_SCOPE' THEN RAISE; END IF; END;
+END $reject$;
+SQL
+[[ "$(composed_fingerprint)" == "$composed_before" && "$(return_fingerprint)" == "$return_before" ]]
+printf '%s\n' "$relink_refund" | run_sql
+# Explicitly republish all scopes in the disposable fixture after characterizing
+# the original race. This is not a hosted or production repair strategy.
+run_sql <<'SQL'
+DO $refresh$ BEGIN PERFORM public.powerhub_publish_company_account_delta(10,390024,ARRAY[]::bigint[],false); END $refresh$;
+SQL
+composed_check 6 12
+composed_check 0 2 390025
+composed_before="$(composed_fingerprint)"
+return_before="$(return_fingerprint)"
+[[ "$(printf '%s\n' "$refund_b" | run_sql)" =~ ^[1-9][0-9]*\|true$ ]]
+[[ "$(composed_fingerprint)" == "$composed_before" && "$(return_fingerprint)" == "$return_before" ]]
+echo PR359_SUPPLIER_COMPANY_REFUND_LINK_SCOPE_REPLAY_PASS
+echo PR359_SUPPLIER_COMPANY_FULL_COMPOSITION_APPROVED=FALSE
+echo PR359_GLOBAL_LOCK_ORDER_APPROVED=FALSE
