@@ -11,3 +11,7 @@ The publisher computes row JSON before the appender upserts its scope-state row.
 ## Open risks
 
 The AFTER-trigger entry occurs after source row locks; bulk account edits, account transfers, financial settlement guards, multiple tenants in a transaction and FK dependencies can invert ordering. Tenant-wide serialization can increase posting latency. The candidate must be examined under stronger isolation, true writer RPCs, multiple accounts, source mutation old/new scope and Realtime before any rollout. Existing old journal rows are not repaired by this candidate; need a scoped repair/checkpoint plan. No `GLOBAL_LOCK_ORDER_APPROVED`, no migration, no hosted change.
+
+## Verified candidate and next release gate
+
+Run 46296869581 / job 141452730104 verified the original STALE and candidate COMMIT/ROLLBACK/RELINK MATCH, UNLINK PASS and definition restoration. The next test deliberately exercises a late-lock inversion: A locks account X and tenant publication; B locks account Y and waits for publication; A requests Y. A genuine 40P01 with both transactions rolled back is required, not treated as release acceptance. A separate explicit caller prelock protocol is tested before either source row, but is not proof of coverage by real RPCs. Do not deploy the late-lock candidate merely because the single-account race was fixed. Pending CI.

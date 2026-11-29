@@ -151,6 +151,84 @@ echo PR359_COMPANY_DELTA_CANDIDATE_UNLINK_PASS
 link="INSERT INTO public.company_account_sites(tenant_id,account_id,site_id) VALUES(1,390001,10);"
 wait_pair "$link" "$(tx 390010 20 7)" COMMIT
 account_check 236 8 CANDIDATE_RELINK
+
+# Cross-account inversion characterization: A holds account X and publication
+# lock; B holds Y and waits for publication; A then asks for Y. Both roll back.
+run_sql <<'SQL'
+INSERT INTO public.company_accounts(id,tenant_id,name,account_type,opening_balance,is_active)
+VALUES(390011,1,'PR359 account X','cash',20,true),(390012,1,'PR359 account Y','cash',30,true);
+INSERT INTO public.company_account_sites(tenant_id,account_id,site_id)
+VALUES(1,390011,10),(1,390012,20);
+SQL
+company_fingerprint() {
+ run_sql <<'SQL'
+SELECT md5(jsonb_build_array(
+ (SELECT jsonb_agg(to_jsonb(a) ORDER BY a.id) FROM public.company_accounts a WHERE a.id IN(390011,390012)),
+ (SELECT jsonb_agg(to_jsonb(s) ORDER BY s.site_id,s.entity_type) FROM public.powerhub_sync_scope_state s WHERE s.tenant_id=1 AND s.entity_type IN ('company_accounts','company_accounts_all')),
+ (SELECT jsonb_agg(to_jsonb(c) ORDER BY c.site_id,c.entity_type,c.cursor) FROM public.powerhub_sync_changes c WHERE c.tenant_id=1 AND c.entity_type IN ('company_accounts','company_accounts_all'))
+)::text);
+SQL
+}
+company_before="$(company_fingerprint)"
+coproc WRITER { run_sql 2>"$tmp/company-inversion-a.err"; }
+a_pid="$WRITER_PID"; a_in="${WRITER[1]}"; a_out="${WRITER[0]}"
+printf '%s\n' "SET application_name='pr359_company_inversion_a';" "SET statement_timeout='30s';" "SET deadlock_timeout='100ms';" 'BEGIN;' "UPDATE public.company_accounts SET name='X uncommitted A' WHERE tenant_id=1 AND id=390011;" "SELECT 'X_HELD';" >&"$a_in"
+IFS= read -r -t 20 n <&"$a_out"
+[[ "$n" == X_HELD ]]
+{
+ printf '%s\n' "SET application_name='pr359_company_inversion_b';" "SET statement_timeout='30s';" "SET deadlock_timeout='5s';" 'BEGIN;' "UPDATE public.company_accounts SET name='Y uncommitted B' WHERE tenant_id=1 AND id=390012;" 'ROLLBACK;'
+} | run_sql >"$tmp/company-inversion-b.out" 2>"$tmp/company-inversion-b.err" &
+b_pid="$!"
+blocked=0
+for i in $(seq 1 100); do
+ n="$(run_sql <<'SQL'
+SELECT count(*) FROM pg_stat_activity b JOIN pg_stat_activity a ON a.pid=ANY(pg_blocking_pids(b.pid))
+WHERE a.datname=current_database() AND b.datname=current_database()
+ AND a.application_name='pr359_company_inversion_a' AND b.application_name='pr359_company_inversion_b'
+ AND b.wait_event_type='Lock' AND b.wait_event='advisory'
+ AND EXISTS(SELECT 1 FROM pg_locks l WHERE l.pid=b.pid AND l.locktype='advisory' AND NOT l.granted AND l.objsubid=1
+ AND l.classid::bigint=((hashtextextended('powerhub:company-account-delta-tenant:1',0)>>32)&4294967295::bigint)
+ AND l.objid::bigint=(hashtextextended('powerhub:company-account-delta-tenant:1',0)&4294967295::bigint));
+SQL
+)"
+ if [[ "$n" == 1 ]]; then blocked=1; break; fi
+ sleep 0.1
+done
+[[ "$blocked" == 1 ]] || { cat "$tmp/company-inversion-a.err" "$tmp/company-inversion-b.err" >&2; exit 1; }
+printf '%s\n' "UPDATE public.company_accounts SET name='Y uncommitted A' WHERE tenant_id=1 AND id=390012;" 'ROLLBACK;' '\q' >&"$a_in"
+a_status=0; b_status=0
+if wait "$a_pid"; then :; else a_status=$?; fi
+a_pid=''
+if wait "$b_pid"; then :; else b_status=$?; fi
+b_pid=''
+# Require one genuine database deadlock, not an arbitrary timeout/failure.
+if [[ "$a_status" != 0 && "$b_status" == 0 ]]; then
+ grep -q '40P01:.*deadlock detected' "$tmp/company-inversion-a.err"
+elif [[ "$b_status" != 0 && "$a_status" == 0 ]]; then
+ grep -q '40P01:.*deadlock detected' "$tmp/company-inversion-b.err"
+else
+ cat "$tmp/company-inversion-a.err" "$tmp/company-inversion-b.err" >&2; exit 1
+fi
+[[ "$(company_fingerprint)" == "$company_before" ]]
+echo PR359_COMPANY_DELTA_CANDIDATE_LATE_LOCK_INVERSION_REPRODUCED
+echo PR359_COMPANY_DELTA_CANDIDATE_INVERSION_ATOMIC_ROLLBACK_PASS
+# Protocol experiment only: pre-acquire the same tenant lock before either
+# source row. This does NOT establish coverage of actual application callers.
+prelock="DO \$lock\$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('powerhub:company-account-delta-tenant:1',0)); END \$lock\$;"
+wait_pair "$prelock UPDATE public.company_accounts SET name='X committed A' WHERE tenant_id=1 AND id=390011; UPDATE public.company_accounts SET name='Y committed A' WHERE tenant_id=1 AND id=390012;" "$prelock UPDATE public.company_accounts SET name='Y committed B' WHERE tenant_id=1 AND id=390012; UPDATE public.company_accounts SET name='X committed B' WHERE tenant_id=1 AND id=390011;" COMMIT
+run_sql <<'SQL'
+DO $verify$ BEGIN
+ IF NOT EXISTS(SELECT 1 FROM public.company_accounts WHERE id=390011 AND name='X committed B')
+ OR NOT EXISTS(SELECT 1 FROM public.company_accounts WHERE id=390012 AND name='Y committed B')
+ OR EXISTS(SELECT 1 FROM (VALUES(390011::bigint,10::bigint,'company_accounts'),(390012,20,'company_accounts'),(390011,10,'company_accounts_all'),(390011,20,'company_accounts_all'),(390012,10,'company_accounts_all'),(390012,20,'company_accounts_all')) s(account_id,site_id,entity_type)
+  WHERE (SELECT c.row_data FROM public.powerhub_sync_changes c WHERE c.tenant_id=1 AND c.site_id=s.site_id AND c.entity_type=s.entity_type AND c.entity_id=s.account_id::text ORDER BY c.cursor DESC LIMIT 1)
+  IS DISTINCT FROM public.powerhub_delta_sync_project_company_account(1,CASE WHEN s.entity_type='company_accounts' THEN s.site_id ELSE NULL END,s.account_id))
+ THEN RAISE EXCEPTION 'company prelock projection mismatch'; END IF;
+END $verify$;
+SQL
+echo PR359_COMPANY_DELTA_CALLER_PRELOCK_PROTOCOL_PASS
+echo PR359_COMPANY_DELTA_LATE_LOCK_CANDIDATE_RELEASE_APPROVED=FALSE
+
 run_sql <"$tmp/company-original.sql"
 [[ "$(printf '%s\n' "$meta_sql" | run_sql)" == "$meta_before" ]]
 run_sql <<'SQL' >"$tmp/company-restored.sql"
@@ -236,4 +314,57 @@ for id in "${ids[1]}" "${ids[2]}" "${ids[3]}"; do
 done
 [[ "$(revision)" == "$before" ]]
 echo PR359_SUPPLIER_PURCHASE_CONFIRM_CONCURRENCY_REPLAY_PASS
+echo PR359_SUPPLIER_FULL_PRODUCER_APPROVED=FALSE
+
+
+# Actual receipt RPCs: distinct confirmed purchases, same stock item/site.
+receipt_date="$(run_sql <<'SQL'
+SELECT current_date;
+SQL
+)"
+receipt() {
+ local id="$1" line
+ line="$(printf '%s\n' "SELECT id FROM public.supplier_purchase_lines WHERE tenant_id=10 AND purchase_id=$id;" | run_sql)"
+ [[ "$line" =~ ^[1-9][0-9]*$ ]]
+ printf "SELECT receipt_id::text||'|'||replayed::text FROM public.powerhub_inventory_receive_purchase(10,100,1,%s,'%s'::date,'pr359-supplier-receipt-%s','Concurrent receipt fixture',jsonb_build_array(jsonb_build_object('purchase_line_id',%s,'quantity',1)));" "$id" "$receipt_date" "$id" "$line"
+}
+receive1="$(receipt "${ids[1]}")"
+receive2="$(receipt "${ids[2]}")"
+receive3="$(receipt "${ids[3]}")"
+# DO wrapper suppresses result rows for the common wait harness.
+wrap_receive() {
+ printf 'DO $receive$ BEGIN PERFORM * FROM (%s) r; END $receive$;' "${1%;}"
+}
+before="$(revision)"
+wait_pair "$(wrap_receive "$receive1")" "$(wrap_receive "$receive2")" ROLLBACK
+after="$(revision)"
+[[ "$after" == "$((before+2))" ]]
+run_sql <<SQL
+DO \$verify\$ BEGIN
+ IF NOT EXISTS(SELECT 1 FROM public.supplier_purchases WHERE tenant_id=10 AND id=${ids[1]} AND status='confirmed')
+ OR EXISTS(SELECT 1 FROM public.supplier_purchase_receipts WHERE tenant_id=10 AND purchase_id=${ids[1]})
+ OR EXISTS(SELECT 1 FROM public.inventory_stock_movements WHERE tenant_id=10 AND purchase_id=${ids[1]})
+ THEN RAISE EXCEPTION 'rolled back receipt leaked durable effects'; END IF;
+END \$verify\$;
+SQL
+wait_pair "$(wrap_receive "$receive1")" "$(wrap_receive "$receive3")" COMMIT
+[[ "$(revision)" == "$((after+4))" ]]
+run_sql <<SQL
+DO \$verify\$ BEGIN
+ IF (SELECT count(*) FROM public.supplier_purchases WHERE tenant_id=10 AND site_id=100 AND id IN (${ids[1]},${ids[2]},${ids[3]}) AND status='received')<>3
+ OR (SELECT count(*) FROM public.supplier_purchase_lines WHERE tenant_id=10 AND purchase_id IN (${ids[1]},${ids[2]},${ids[3]}) AND received_quantity=1)<>3
+ OR (SELECT count(*) FROM public.supplier_purchase_receipts WHERE tenant_id=10 AND site_id=100 AND purchase_id IN (${ids[1]},${ids[2]},${ids[3]}))<>3
+ OR (SELECT count(*) FROM public.inventory_stock_movements WHERE tenant_id=10 AND site_id=100 AND purchase_id IN (${ids[1]},${ids[2]},${ids[3]}) AND movement_type='purchase_receipt' AND quantity=1 AND total_cost_amount=10)<>3
+ OR (SELECT count(*) FROM public.supplier_ledger_entries WHERE tenant_id=10 AND site_id=100 AND purchase_id IN (${ids[1]},${ids[2]},${ids[3]}) AND entry_type='purchase' AND credit_amount=10)<>3
+ OR (SELECT count(*) FROM public.audit_logs WHERE tenant_id=10 AND site_id=100 AND entity_type='supplier_purchase_receipt' AND action='receive' AND metadata->>'operationKey' IN ('pr359-supplier-receipt-${ids[1]}','pr359-supplier-receipt-${ids[2]}','pr359-supplier-receipt-${ids[3]}'))<>3
+ THEN RAISE EXCEPTION 'supplier receipt contention effects mismatch'; END IF;
+END \$verify\$;
+SQL
+before="$(revision)"
+for receive_sql in "$receive1" "$receive2" "$receive3"; do
+ result="$(printf '%s\n' "$receive_sql" | run_sql)"
+ [[ "$result" =~ ^[1-9][0-9]*\|true$ ]]
+done
+[[ "$(revision)" == "$before" ]]
+echo PR359_SUPPLIER_PURCHASE_RECEIPT_CONCURRENCY_REPLAY_PASS
 echo PR359_SUPPLIER_FULL_PRODUCER_APPROVED=FALSE
