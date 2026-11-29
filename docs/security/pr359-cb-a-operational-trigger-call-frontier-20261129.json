@@ -1,0 +1,300 @@
+{
+  "format": "PR359_CB_A_OPERATIONAL_TRIGGER_CALL_FRONTIER_V1",
+  "project_ref": "iyuryuhaylhisjfcrwkz",
+  "read_only": true,
+  "review_parent": "c6cdf5369977acc7eec862f859130e36de9a314d",
+  "source_blobs": [
+    {
+      "path": "docs/security/pr359-cb-a-operational-trigger-definitions-20261129.json",
+      "blob": "f09cc3cb523214ad64fb4d8926b73ca00a9a5916"
+    },
+    {
+      "path": "docs/security/pr359-cb-a-writer-trigger-function-review-20261128.json",
+      "blob": "ce9c0ebe84bf3caa8397be43f0bbe0fcc7feb617"
+    },
+    {
+      "path": "docs/security/pr359-cb-a-writer-first-hop-review-20261128.json",
+      "blob": "65f00c46d616ec7deaf644efa5085a504f5512d3"
+    },
+    {
+      "path": "docs/security/pr359-cb-a-writer-second-hop-review-20261128.json",
+      "blob": "d6cd4a620d6812cf0a0cd860147075a8bc04fae2"
+    },
+    {
+      "path": "docs/security/pr359-cb-a-writer-reverse-caller-review-20261128.json",
+      "blob": "d4a294cc0181472586713abde63e049ac0f0d628"
+    },
+    {
+      "path": "docs/security/pr359-cb-a-operational-rpc-full-definitions-20261128.json",
+      "blob": "5818d8cae0f2bf5ba244e1f79285e745dde32334"
+    },
+    {
+      "path": "docs/security/pr359-cb-a-operational-dependency-frontier-20261129.json",
+      "blob": "dd5f4f5f6298d98a70fb1f468ad2028f1ebda6aa"
+    }
+  ],
+  "query": "SELECT n.nspname||'.'||p.proname||'('||pg_get_function_identity_arguments(p.oid)||')' AS identity,p.proname AS name,pg_get_functiondef(p.oid) AS definition,encode(sha256(convert_to(pg_get_functiondef(p.oid),'UTF8')),'hex') AS sha256,pg_get_userbyid(p.proowner) AS owner,p.prosecdef AS security_definer,p.proconfig AS config,has_function_privilege('anon',p.oid,'EXECUTE') AS anon_execute,has_function_privilege('authenticated',p.oid,'EXECUTE') AS authenticated_execute,has_function_privilege('service_role',p.oid,'EXECUTE') AS service_execute FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE p.prokind='f' AND n.nspname='public' AND p.proname IN ('powerhub_publish_company_account_delta','powerhub_bump_supplier_ledger_revision_for_purchase','powerhub_reconcile_field_reader_selection') ORDER BY identity",
+  "scope": "Qualified lexical routine names only; matching name is not resolved overload or runtime call closure. Three specific callee definitions recaptured; no ownership or lock-order approval.",
+  "prior_unique_identities": 107,
+  "edges": [
+    {
+      "caller": "public.powerhub_capture_company_account_delta_sync_change()",
+      "target": "public.powerhub_publish_company_account_delta"
+    },
+    {
+      "caller": "public.powerhub_capture_delta_sync_change()",
+      "target": "public.powerhub_append_sync_change"
+    },
+    {
+      "caller": "public.powerhub_capture_delta_sync_change()",
+      "target": "public.powerhub_delta_sync_project_payment"
+    },
+    {
+      "caller": "public.powerhub_capture_delta_sync_change()",
+      "target": "public.powerhub_delta_sync_project_row"
+    },
+    {
+      "caller": "public.powerhub_capture_fuel_maintenance_delta_sync_change()",
+      "target": "public.powerhub_append_fuel_maintenance_delta_sync_change"
+    },
+    {
+      "caller": "public.powerhub_capture_fuel_maintenance_delta_sync_change()",
+      "target": "public.powerhub_emit_fuel_maintenance_delta_sync_change"
+    },
+    {
+      "caller": "public.powerhub_capture_fuel_maintenance_delta_sync_change()",
+      "target": "public.powerhub_refresh_fuel_event_delta_scope"
+    },
+    {
+      "caller": "public.powerhub_capture_fuel_maintenance_delta_sync_change()",
+      "target": "public.powerhub_refresh_maintenance_work_order_delta_scope"
+    },
+    {
+      "caller": "public.powerhub_capture_inventory_delta_sync_change()",
+      "target": "public.powerhub_append_inventory_sync_change"
+    },
+    {
+      "caller": "public.powerhub_capture_inventory_delta_sync_change()",
+      "target": "public.powerhub_delta_sync_project_inventory_row"
+    },
+    {
+      "caller": "public.powerhub_capture_inventory_purchase_header_delta_sync_change()",
+      "target": "public.powerhub_append_inventory_sync_change"
+    },
+    {
+      "caller": "public.powerhub_capture_inventory_purchase_header_delta_sync_change()",
+      "target": "public.powerhub_emit_inventory_purchase_header_sync_change"
+    },
+    {
+      "caller": "public.powerhub_capture_inventory_purchase_header_delta_sync_change()",
+      "target": "public.powerhub_refresh_inventory_purchase_header_delta_scope"
+    },
+    {
+      "caller": "public.powerhub_capture_inventory_stocktake_delta_sync_change()",
+      "target": "public.powerhub_append_inventory_sync_change"
+    },
+    {
+      "caller": "public.powerhub_capture_inventory_stocktake_delta_sync_change()",
+      "target": "public.powerhub_emit_inventory_stocktake_sync_change"
+    },
+    {
+      "caller": "public.powerhub_capture_inventory_stocktake_delta_sync_change()",
+      "target": "public.powerhub_refresh_inventory_stocktake_delta_scope"
+    },
+    {
+      "caller": "public.powerhub_capture_inventory_stocktake_line_delta_sync_change()",
+      "target": "public.powerhub_emit_inventory_stocktake_sync_change"
+    },
+    {
+      "caller": "public.powerhub_capture_operational_delta_sync_change()",
+      "target": "public.powerhub_append_operational_delta_sync_change"
+    },
+    {
+      "caller": "public.powerhub_capture_operational_delta_sync_change()",
+      "target": "public.powerhub_emit_operational_delta_sync_change"
+    },
+    {
+      "caller": "public.powerhub_capture_operational_delta_sync_change()",
+      "target": "public.powerhub_refresh_fuel_reading_delta_scope"
+    },
+    {
+      "caller": "public.powerhub_capture_operational_delta_sync_change()",
+      "target": "public.powerhub_refresh_maintenance_plan_delta_scope"
+    },
+    {
+      "caller": "public.powerhub_capture_purchase_children_delta_after_parent_update()",
+      "target": "public.powerhub_append_inventory_sync_change"
+    },
+    {
+      "caller": "public.powerhub_capture_purchase_children_delta_after_parent_update()",
+      "target": "public.powerhub_refresh_inventory_purchase_receipt_header_delta_scope"
+    },
+    {
+      "caller": "public.powerhub_capture_purchase_children_delta_after_parent_update()",
+      "target": "public.powerhub_refresh_inventory_supplier_return_header_delta_scope"
+    },
+    {
+      "caller": "public.powerhub_capture_purchase_header_line_delta_sync_change()",
+      "target": "public.powerhub_emit_inventory_purchase_header_sync_change"
+    },
+    {
+      "caller": "public.powerhub_capture_purchase_receipt_header_delta_sync_change()",
+      "target": "public.powerhub_append_inventory_sync_change"
+    },
+    {
+      "caller": "public.powerhub_capture_purchase_receipt_header_delta_sync_change()",
+      "target": "public.powerhub_emit_inventory_purchase_receipt_header_sync_change"
+    },
+    {
+      "caller": "public.powerhub_capture_purchase_receipt_header_delta_sync_change()",
+      "target": "public.powerhub_refresh_inventory_purchase_receipt_header_delta_scope"
+    },
+    {
+      "caller": "public.powerhub_capture_purchase_receipt_line_delta_sync_change()",
+      "target": "public.powerhub_emit_inventory_purchase_receipt_header_sync_change"
+    },
+    {
+      "caller": "public.powerhub_capture_supplier_ledger_entry_revision()",
+      "target": "public.powerhub_bump_supplier_ledger_revision"
+    },
+    {
+      "caller": "public.powerhub_capture_supplier_purchase_line_revision()",
+      "target": "public.powerhub_bump_supplier_ledger_revision_for_purchase"
+    },
+    {
+      "caller": "public.powerhub_capture_supplier_purchase_revision()",
+      "target": "public.powerhub_bump_supplier_ledger_revision"
+    },
+    {
+      "caller": "public.powerhub_capture_supplier_return_header_delta_sync_change()",
+      "target": "public.powerhub_append_inventory_sync_change"
+    },
+    {
+      "caller": "public.powerhub_capture_supplier_return_header_delta_sync_change()",
+      "target": "public.powerhub_emit_inventory_supplier_return_header_sync_change"
+    },
+    {
+      "caller": "public.powerhub_capture_supplier_return_header_delta_sync_change()",
+      "target": "public.powerhub_refresh_inventory_supplier_return_header_delta_scope"
+    },
+    {
+      "caller": "public.powerhub_capture_supplier_return_line_delta_sync_change()",
+      "target": "public.powerhub_emit_inventory_supplier_return_header_sync_change"
+    },
+    {
+      "caller": "public.powerhub_capture_supplier_return_line_revision()",
+      "target": "public.powerhub_bump_supplier_ledger_revision"
+    },
+    {
+      "caller": "public.powerhub_capture_supplier_return_revision()",
+      "target": "public.powerhub_bump_supplier_ledger_revision"
+    },
+    {
+      "caller": "public.powerhub_inventory_after_fuel_insert_evaluate_alerts()",
+      "target": "public.powerhub_inventory_evaluate_fuel_alerts"
+    },
+    {
+      "caller": "public.powerhub_reconcile_field_reader_after_user_change()",
+      "target": "public.powerhub_reconcile_field_reader_selection"
+    },
+    {
+      "caller": "public.powerhub_refresh_fuel_event_delta_after_item_update()",
+      "target": "public.powerhub_emit_fuel_maintenance_delta_sync_change"
+    },
+    {
+      "caller": "public.powerhub_refresh_fuel_event_delta_after_item_update()",
+      "target": "public.powerhub_refresh_maintenance_part_delta_order"
+    },
+    {
+      "caller": "public.powerhub_refresh_fuel_event_delta_after_warehouse_update()",
+      "target": "public.powerhub_emit_fuel_maintenance_delta_sync_change"
+    },
+    {
+      "caller": "public.powerhub_refresh_fuel_event_delta_after_warehouse_update()",
+      "target": "public.powerhub_refresh_maintenance_part_delta_order"
+    },
+    {
+      "caller": "public.powerhub_refresh_fuel_maintenance_delta_after_generator_name_up()",
+      "target": "public.powerhub_emit_fuel_maintenance_delta_sync_change"
+    },
+    {
+      "caller": "public.powerhub_refresh_fuel_reading_delta_after_warehouse_update()",
+      "target": "public.powerhub_emit_operational_delta_sync_change"
+    },
+    {
+      "caller": "public.powerhub_refresh_maintenance_part_delta_after_warehouse_update()",
+      "target": "public.powerhub_refresh_maintenance_part_delta_order"
+    },
+    {
+      "caller": "public.powerhub_refresh_operational_delta_after_generator_update()",
+      "target": "public.powerhub_emit_operational_delta_sync_change"
+    },
+    {
+      "caller": "public.powerhub_refresh_purchase_child_headers_after_warehouse_update()",
+      "target": "public.powerhub_refresh_inventory_purchase_receipt_header_delta_scope"
+    },
+    {
+      "caller": "public.powerhub_refresh_purchase_child_headers_after_warehouse_update()",
+      "target": "public.powerhub_refresh_inventory_supplier_return_header_delta_scope"
+    },
+    {
+      "caller": "public.powerhub_refresh_purchase_headers_after_warehouse_update()",
+      "target": "public.powerhub_refresh_inventory_purchase_header_delta_scope"
+    },
+    {
+      "caller": "public.powerhub_refresh_stocktake_delta_after_warehouse_update()",
+      "target": "public.powerhub_refresh_inventory_stocktake_delta_scope"
+    }
+  ],
+  "previously_missing_names": [
+    "public.powerhub_reconcile_field_reader_selection"
+  ],
+  "functions": [
+    {
+      "identity": "public.powerhub_bump_supplier_ledger_revision_for_purchase(p_tenant_id bigint, p_purchase_id bigint)",
+      "name": "powerhub_bump_supplier_ledger_revision_for_purchase",
+      "definition": "CREATE OR REPLACE FUNCTION public.powerhub_bump_supplier_ledger_revision_for_purchase(p_tenant_id bigint, p_purchase_id bigint)\n RETURNS void\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'public', 'pg_temp'\nAS $function$\ndeclare v record;\nbegin\n  select tenant_id,site_id,supplier_id,status into v from public.supplier_purchases\n  where tenant_id=p_tenant_id and id=p_purchase_id;\n  if found and v.status in ('confirmed','partially_received','received') then\n    perform public.powerhub_bump_supplier_ledger_revision(v.tenant_id,v.site_id,v.supplier_id);\n  end if;\nend $function$\n",
+      "sha256": "9109b67f4b8df97e2f4b06d608bf0468b0c04946a29857635f2c4889b800d9ce",
+      "owner": "postgres",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true
+    },
+    {
+      "identity": "public.powerhub_publish_company_account_delta(p_tenant_id bigint, p_account_id bigint, p_extra_site_ids bigint[], p_deleted boolean)",
+      "name": "powerhub_publish_company_account_delta",
+      "definition": "CREATE OR REPLACE FUNCTION public.powerhub_publish_company_account_delta(p_tenant_id bigint, p_account_id bigint, p_extra_site_ids bigint[] DEFAULT ARRAY[]::bigint[], p_deleted boolean DEFAULT false)\n RETURNS void\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'public', 'pg_temp'\nAS $function$\ndeclare\n  v_account public.company_accounts%rowtype;\n  v_account_exists boolean := false;\n  v_deleted boolean := coalesce(p_deleted,false);\n  v_site_id bigint;\n  v_branch_sites bigint[];\n  v_row jsonb;\nbegin\n  if p_tenant_id is null or p_tenant_id < 1 or p_account_id is null or p_account_id < 1 then\n    raise exception 'POWERHUB_SYNC_ACCOUNT_SCOPE_REQUIRED' using errcode='P0001';\n  end if;\n\n  select * into v_account\n  from public.company_accounts ca\n  where ca.tenant_id=p_tenant_id and ca.id=p_account_id;\n  v_account_exists := found;\n  if not v_account_exists or not coalesce(v_account.is_active,false) then\n    v_deleted := true;\n  end if;\n\n  if coalesce(cardinality(p_extra_site_ids),0) > 0 then\n    select coalesce(array_agg(distinct requested.site_id order by requested.site_id),array[]::bigint[])\n      into v_branch_sites\n    from unnest(p_extra_site_ids) requested(site_id)\n    where requested.site_id is not null\n      and exists(select 1 from public.sites s where s.id=requested.site_id and s.tenant_id=p_tenant_id);\n  else\n    select coalesce(array_agg(link.site_id order by link.site_id),array[]::bigint[])\n      into v_branch_sites\n    from public.company_account_sites link\n    where link.tenant_id=p_tenant_id and link.account_id=p_account_id;\n  end if;\n\n  -- Branch feeds contain only accounts explicitly linked to that branch.\n  foreach v_site_id in array v_branch_sites loop\n    if not v_deleted and exists (\n      select 1 from public.company_account_sites link\n      where link.tenant_id=p_tenant_id and link.account_id=p_account_id and link.site_id=v_site_id\n    ) then\n      v_row := public.powerhub_delta_sync_project_company_account(p_tenant_id,v_site_id,p_account_id);\n      if v_row is null then\n        perform public.powerhub_append_sync_change(p_tenant_id,v_site_id,'company_accounts',p_account_id::text,'delete',null);\n      else\n        perform public.powerhub_append_sync_change(p_tenant_id,v_site_id,'company_accounts',p_account_id::text,'upsert',v_row);\n      end if;\n    else\n      perform public.powerhub_append_sync_change(p_tenant_id,v_site_id,'company_accounts',p_account_id::text,'delete',null);\n    end if;\n  end loop;\n\n  -- The all-branches stream is tenant-wide but uses an existing site as its cursor\n  -- anchor. Publish to every tenant site so whichever authorized anchor is used\n  -- observes the change without relying on a full refresh.\n  for v_site_id in\n    select s.id from public.sites s where s.tenant_id=p_tenant_id order by s.id\n  loop\n    if not v_deleted then\n      v_row := public.powerhub_delta_sync_project_company_account(p_tenant_id,null,p_account_id);\n    else\n      v_row := null;\n    end if;\n    if v_row is null then\n      perform public.powerhub_append_sync_change(p_tenant_id,v_site_id,'company_accounts_all',p_account_id::text,'delete',null);\n    else\n      perform public.powerhub_append_sync_change(p_tenant_id,v_site_id,'company_accounts_all',p_account_id::text,'upsert',v_row);\n    end if;\n  end loop;\nend;\n$function$\n",
+      "sha256": "52180c7dd10f69e24663efaddb2c921ecb93ef9652681f4e22b10bc29e52a477",
+      "owner": "postgres",
+      "security_definer": true,
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true
+    },
+    {
+      "identity": "public.powerhub_reconcile_field_reader_selection(p_tenant_id bigint, p_user_id bigint, p_site_id bigint)",
+      "name": "powerhub_reconcile_field_reader_selection",
+      "definition": "CREATE OR REPLACE FUNCTION public.powerhub_reconcile_field_reader_selection(p_tenant_id bigint, p_user_id bigint, p_site_id bigint DEFAULT NULL::bigint)\n RETURNS void\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'public', 'pg_temp'\nAS $function$\ndeclare\n  v_setting record;\n  v_eligible boolean;\n  v_remaining_readers bigint[];\nbegin\n  for v_setting in\n    select settings.tenant_id, settings.site_id, settings.is_enabled, settings.reader_user_ids\n      from public.field_reading_distribution_settings settings\n     where (p_tenant_id is null or settings.tenant_id = p_tenant_id)\n       and (p_site_id is null or settings.site_id = p_site_id)\n       and (\n         p_user_id = any(settings.reader_user_ids)\n         or exists (\n           select 1 from public.subscribers subscriber\n            where subscriber.tenant_id = settings.tenant_id\n              and subscriber.site_id = settings.site_id\n              and subscriber.assigned_reader_user_id = p_user_id\n         )\n       )\n     for update\n  loop\n    select exists (\n      select 1\n        from public.users reader\n        join public.tenant_members membership\n          on membership.user_id = reader.id\n         and membership.tenant_id = v_setting.tenant_id\n         and membership.role = 'member'\n         and membership.is_active = true\n         and membership.membership_status = 'active'\n         and (membership.expires_at is null or membership.expires_at > now())\n        join public.staff_profiles profile\n          on profile.user_id = reader.id\n         and profile.tenant_id = v_setting.tenant_id\n         and profile.role = 'technician'\n         and profile.is_active = true\n         and profile.archived_at is null\n         and (profile.site_id = v_setting.site_id or profile.site_id is null)\n         and (\n           profile.permissions is null\n           or profile.permissions @> '[\"recordReadings\",\"accessFieldApp\"]'::jsonb\n         )\n       where reader.id = p_user_id\n         and reader.account_status = 'active'\n         and not (\n           profile.suspension_started_at is not null\n           and profile.suspension_started_at <= now()\n           and (profile.suspension_ends_at is null or profile.suspension_ends_at > now())\n         )\n    ) into v_eligible;\n\n    if not v_setting.is_enabled\n       or not (p_user_id = any(v_setting.reader_user_ids))\n       or not v_eligible then\n      if v_setting.is_enabled and p_user_id = any(v_setting.reader_user_ids) then\n        v_remaining_readers := array_remove(v_setting.reader_user_ids, p_user_id);\n        if cardinality(v_remaining_readers) < 2 then\n          update public.field_reading_distribution_settings\n             set is_enabled = false,\n                 reader_user_ids = '{}'::bigint[],\n                 updated_at = now()\n           where tenant_id = v_setting.tenant_id and site_id = v_setting.site_id;\n\n          update public.subscribers\n             set assigned_reader_user_id = null\n           where tenant_id = v_setting.tenant_id and site_id = v_setting.site_id;\n\n          insert into public.audit_logs\n            (tenant_id, site_id, user_id, entity_type, entity_id, action, after_data)\n          values\n            (v_setting.tenant_id, v_setting.site_id, null, 'field_reading_distribution',\n             v_setting.site_id::text, 'auto_disable_no_active_readers',\n             jsonb_build_object('disabledUserId', p_user_id, 'remainingReaderCount', cardinality(v_remaining_readers)));\n        else\n          update public.field_reading_distribution_settings\n             set reader_user_ids = v_remaining_readers,\n                 updated_at = now()\n           where tenant_id = v_setting.tenant_id and site_id = v_setting.site_id;\n\n          update public.subscribers\n             set assigned_reader_user_id = null\n           where tenant_id = v_setting.tenant_id\n             and site_id = v_setting.site_id\n             and assigned_reader_user_id = p_user_id;\n\n          insert into public.audit_logs\n            (tenant_id, site_id, user_id, entity_type, entity_id, action, after_data)\n          values\n            (v_setting.tenant_id, v_setting.site_id, null, 'field_reading_distribution',\n             p_user_id::text, 'remove_ineligible_reader',\n             jsonb_build_object('remainingReaderUserIds', to_jsonb(v_remaining_readers)));\n        end if;\n      else\n        update public.subscribers\n           set assigned_reader_user_id = null\n         where tenant_id = v_setting.tenant_id\n           and site_id = v_setting.site_id\n           and assigned_reader_user_id = p_user_id;\n      end if;\n    end if;\n  end loop;\nend;\n$function$\n",
+      "sha256": "4230f1d81d762509035bbde2ba13228d6230d790f3418ef4d8cb5990897ca812",
+      "owner": "postgres",
+      "security_definer": true,
+      "config": [
+        "search_path=public, pg_temp"
+      ],
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true
+    }
+  ],
+  "full_caller_closure_approved": false,
+  "global_lock_order_approved": false,
+  "ownership_approved": false,
+  "destructive_allowlist": []
+}

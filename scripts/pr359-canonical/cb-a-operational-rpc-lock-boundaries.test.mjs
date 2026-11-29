@@ -203,3 +203,37 @@ test('rejects missing trigger definition, forged SQL digest, public execute or f
   const copy=structuredClone(triggerDefinitions);mutate(copy);assert.throws(()=>validateTriggerDefinitions(copy));
  }
 });
+
+const triggerCalls=JSON.parse(readFileSync('docs/security/pr359-cb-a-operational-trigger-call-frontier-20261129.json','utf8'));
+const triggerCallSources=[{"path":"docs/security/pr359-cb-a-operational-trigger-definitions-20261129.json","blob":"f09cc3cb523214ad64fb4d8926b73ca00a9a5916"},{"path":"docs/security/pr359-cb-a-writer-trigger-function-review-20261128.json","blob":"ce9c0ebe84bf3caa8397be43f0bbe0fcc7feb617"},{"path":"docs/security/pr359-cb-a-writer-first-hop-review-20261128.json","blob":"65f00c46d616ec7deaf644efa5085a504f5512d3"},{"path":"docs/security/pr359-cb-a-writer-second-hop-review-20261128.json","blob":"d6cd4a620d6812cf0a0cd860147075a8bc04fae2"},{"path":"docs/security/pr359-cb-a-writer-reverse-caller-review-20261128.json","blob":"d4a294cc0181472586713abde63e049ac0f0d628"},{"path":"docs/security/pr359-cb-a-operational-rpc-full-definitions-20261128.json","blob":"5818d8cae0f2bf5ba244e1f79285e745dde32334"},{"path":"docs/security/pr359-cb-a-operational-dependency-frontier-20261129.json","blob":"dd5f4f5f6298d98a70fb1f468ad2028f1ebda6aa"}];
+const triggerCallPins={"powerhub_bump_supplier_ledger_revision_for_purchase":"9109b67f4b8df97e2f4b06d608bf0468b0c04946a29857635f2c4889b800d9ce","powerhub_publish_company_account_delta":"52180c7dd10f69e24663efaddb2c921ecb93ef9652681f4e22b10bc29e52a477","powerhub_reconcile_field_reader_selection":"4230f1d81d762509035bbde2ba13228d6230d790f3418ef4d8cb5990897ca812"};
+
+function validateTriggerCalls(f){
+ assert.equal(f.format,'PR359_CB_A_OPERATIONAL_TRIGGER_CALL_FRONTIER_V1');
+ assert.equal(f.project_ref,frontier.project_ref);assert.equal(f.read_only,true);
+ assert.deepEqual(f.source_blobs,triggerCallSources);
+ for(const k of ['full_caller_closure_approved','global_lock_order_approved','ownership_approved'])assert.equal(f[k],false);
+ assert.deepEqual(f.destructive_allowlist,[]);
+ const prior=new Map();
+ for(const src of triggerCallSources){const j=JSON.parse(readFileSync(src.path,'utf8'));for(const x of j.functions??j.external_definitions??j.routines??[])prior.set(x.identity,x);}
+ assert.equal(prior.size,107);assert.equal(f.prior_unique_identities,prior.size);
+ const names=new Set([...prior.keys()].map(x=>x.split('(')[0]));
+ const expected=triggerDefinitions.functions.flatMap(x=>[...new Set([...x.definition.split('$function$')[1].matchAll(/\bpublic\.(powerhub_[a-z_0-9]+)\s*\(/gi)].map(m=>'public.'+m[1].toLowerCase()))].map(target=>x.identity+':'+target)).sort();
+ assert.equal(expected.length,52);assert.deepEqual(f.edges.map(e=>e.caller+':'+e.target).sort(),expected);
+ assert.deepEqual(f.previously_missing_names,[...new Set(f.edges.filter(e=>!names.has(e.target)).map(e=>e.target))].sort());
+ assert.deepEqual(f.previously_missing_names,['public.powerhub_reconcile_field_reader_selection']);
+ assert.deepEqual(f.functions.map(x=>x.name).sort(),Object.keys(triggerCallPins).sort());
+ for(const x of f.functions){
+  assert.equal(x.identity.split('(')[0],'public.'+x.name);
+  assert.equal(x.sha256,triggerCallPins[x.name]);assert.equal(createHash('sha256').update(x.definition,'utf8').digest('hex'),x.sha256);
+  assert.equal(x.owner,'postgres');assert.equal(x.security_definer,true);assert.equal(x.anon_execute,false);assert.equal(x.authenticated_execute,false);assert.equal(x.service_execute,true);
+  if(prior.has(x.identity)){const old=prior.get(x.identity);assert.equal(x.sha256,old.sha256??old.definition_sha256);}
+ }
+ assert.equal(f.functions.filter(x=>!prior.has(x.identity)).length,1);
+}
+test('47 operational triggers reconcile 52 qualified name edges and three pinned callee definitions',()=>validateTriggerCalls(triggerCalls));
+test('rejects lost call edges, false coverage, altered callee SQL or approval',()=>{
+ for(const mutate of [f=>f.edges.pop(),f=>{f.previously_missing_names=[];},f=>{f.functions[0].definition+='-- forged';f.functions[0].sha256=createHash('sha256').update(f.functions[0].definition).digest('hex');},f=>{f.full_caller_closure_approved=true;}]){
+  const copy=structuredClone(triggerCalls);mutate(copy);assert.throws(()=>validateTriggerCalls(copy));
+ }
+});

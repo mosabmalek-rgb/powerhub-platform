@@ -841,3 +841,67 @@ grep -q 'P0001:.*IDEMPOTENCY_KEY_REUSED' "$tmp/derived-collision.err"
 [[ "$(derived_fingerprint)" == "$derived_after" ]] || exit 1
 echo PR359_REAL_FUEL_DERIVED_KEY_RETRY_REPLAY_COLLISION_CANDIDATE_PASS
 echo PR359_REAL_FUEL_DERIVED_KEY_GLOBAL_LOCK_ORDER_APPROVED=FALSE
+
+# Candidate local fix for this specific inversion: fill predeclares its actual
+# nested reading keys before taking the generator row. The existing direct
+# reading RPC cooperates on these same keys without changes. Fixture only.
+candidate_fill="SELECT fuel_event_id::text||'|'||replayed::text FROM public.powerhub_inventory_record_fuel_fill(10,100,1,31005,$derived_item,1,$derived_tank,1,('$occurred'::timestamptz+interval '1 second'),2,3,null,'Derived candidate',null,'pr359-derived-key-candidate');"
+candidate_read="SELECT reading_id::text||'|'||replayed::text FROM public.powerhub_inventory_record_fuel_reading(10,100,1,31005,'tank_level',$derived_tank,9,('$occurred'::timestamptz+interval '1 second'),'Derived conflicting direct',null,null,null,'pr359-derived-key-candidate:level-before');"
+candidate_prelock="SELECT 'KEYS_LOCKED' FROM (SELECT pg_advisory_xact_lock(k) FROM (SELECT DISTINCT hashtextextended('10:fuel-reading:pr359-derived-key-candidate:'||suffix,0) AS k FROM unnest(ARRAY['level-before','level-after']) AS suffix ORDER BY k) keys) locked HAVING count(*)=2;"
+coproc WRITER { run_sql 2>"$tmp/derived-fix-a.err"; }
+a_pid="$WRITER_PID"; a_in="${WRITER[1]}"; a_out="${WRITER[0]}"
+printf '%s\n' "SET application_name='pr359_derived_fix_a';" "SET statement_timeout='30s';" "SET lock_timeout='20s';" 'BEGIN;' "$candidate_prelock" >&"$a_in"
+IFS= read -r -t 20 candidate_locked <&"$a_out"
+[[ "$candidate_locked" == KEYS_LOCKED ]]
+{
+ printf '%s\n' "SET application_name='pr359_derived_fix_b';" "SET statement_timeout='30s';" "SET lock_timeout='20s';" 'BEGIN;' "$candidate_read" 'COMMIT;'
+} | run_sql >"$tmp/derived-fix-b.out" 2>"$tmp/derived-fix-b.err" &
+b_pid="$!"
+blocked=0
+for i in $(seq 1 100); do
+ n="$(run_sql <<'SQL'
+SELECT count(*) FROM pg_stat_activity b JOIN pg_stat_activity a ON a.pid=ANY(pg_blocking_pids(b.pid))
+WHERE b.datname=current_database() AND a.datname=current_database()
+AND b.application_name='pr359_derived_fix_b' AND a.application_name='pr359_derived_fix_a'
+AND b.wait_event_type='Lock' AND b.wait_event='advisory'
+AND EXISTS(SELECT 1 FROM pg_locks l WHERE l.pid=b.pid AND l.locktype='advisory' AND NOT l.granted AND l.objsubid=1
+ AND l.classid::bigint=((hashtextextended('10:fuel-reading:pr359-derived-key-candidate:level-before',0)>>32)&4294967295::bigint)
+ AND l.objid::bigint=(hashtextextended('10:fuel-reading:pr359-derived-key-candidate:level-before',0)&4294967295::bigint));
+SQL
+)"
+ if [[ "$n" == 1 ]]; then blocked=1; break; fi
+ sleep 0.1
+done
+[[ "$blocked" == 1 ]] || { cat "$tmp/derived-fix-a.err" "$tmp/derived-fix-b.err" >&2; exit 1; }
+printf '%s\n' "$candidate_fill" >&"$a_in"
+IFS= read -r -t 20 candidate_result <&"$a_out"
+[[ "$candidate_result" =~ ^[1-9][0-9]*\|false$ ]]
+printf '%s\n' 'COMMIT;' '\q' >&"$a_in"
+if ! wait "$a_pid"; then cat "$tmp/derived-fix-a.err" >&2; exit 1; fi
+a_pid=''
+b_status=0
+if wait "$b_pid"; then :; else b_status=$?; fi
+b_pid=''
+[[ "$b_status" != 0 ]] && grep -q 'P0001:.*IDEMPOTENCY_KEY_REUSED' "$tmp/derived-fix-b.err" || { cat "$tmp/derived-fix-b.err" >&2; exit 1; }
+candidate_id="${candidate_result%%|*}"
+run_sql <<SQL
+DO \$verify\$ BEGIN
+ IF (SELECT count(*) FROM public.generator_fuel_events WHERE tenant_id=10 AND site_id=100 AND generator_id=31005 AND id=$candidate_id AND total_cost_amount=8)<>1
+ OR (SELECT count(*) FROM public.generator_fuel_events WHERE tenant_id=10 AND site_id=100 AND generator_id=31005)<>2
+ OR (SELECT count(*) FROM public.inventory_stock_movements WHERE tenant_id=10 AND site_id=100 AND item_id=$derived_item)<>3
+ OR (SELECT sum(CASE WHEN movement_type='adjustment_in' THEN quantity ELSE -quantity END) FROM public.inventory_stock_movements WHERE tenant_id=10 AND site_id=100 AND item_id=$derived_item) IS DISTINCT FROM 1::numeric
+ OR (SELECT count(*) FROM public.generator_fuel_readings WHERE tenant_id=10 AND site_id=100 AND generator_id=31005 AND ((operation_key='pr359-derived-key-candidate:level-before' AND reading_value=2) OR (operation_key='pr359-derived-key-candidate:level-after' AND reading_value=3)))<>2
+ OR (SELECT count(*) FROM public.generator_fuel_readings WHERE tenant_id=10 AND site_id=100 AND generator_id=31005)<>4
+ OR NOT EXISTS(SELECT 1 FROM public.generators WHERE id=31005 AND fuel_level_liters=3)
+ OR (SELECT count(*) FROM public.audit_logs WHERE tenant_id=10 AND site_id=100 AND entity_type='generator_fuel_event' AND metadata->>'operationKey'='pr359-derived-key-candidate')<>1
+ OR (SELECT count(*) FROM public.audit_logs WHERE tenant_id=10 AND site_id=100 AND entity_type='generator_fuel_reading' AND metadata->>'operationKey' LIKE 'pr359-derived-key-candidate:%')<>2
+ OR NOT EXISTS(SELECT 1 FROM public.powerhub_sync_changes c WHERE c.tenant_id=10 AND c.site_id=100 AND c.entity_type='fuel_events' AND c.entity_id='$candidate_id' AND c.change_type='upsert' AND c.row_data=public.powerhub_project_fuel_event_delta_row(10,100,$candidate_id))
+ OR EXISTS(SELECT 1 FROM public.generator_fuel_readings r WHERE r.tenant_id=10 AND r.site_id=100 AND r.generator_id=31005 AND NOT EXISTS(SELECT 1 FROM public.powerhub_sync_changes c WHERE c.tenant_id=r.tenant_id AND c.site_id=r.site_id AND c.entity_type='fuel_readings' AND c.entity_id=r.id::text AND c.change_type='upsert' AND c.row_data=public.powerhub_project_fuel_reading_delta_row(r.tenant_id,r.site_id,r.id)))
+ THEN RAISE EXCEPTION 'derived key prelock candidate effects mismatch'; END IF;
+END \$verify\$;
+SQL
+candidate_after="$(derived_fingerprint)"
+[[ "$(printf '%s\n' "$candidate_fill" | run_sql)" == "$candidate_id|true" ]]
+[[ "$(derived_fingerprint)" == "$candidate_after" ]] || exit 1
+echo PR359_REAL_FUEL_DERIVED_KEY_PRELOCK_COLLISION_COMMIT_REPLAY_CANDIDATE_PASS
+echo PR359_REAL_FUEL_DERIVED_KEY_PRELOCK_GLOBAL_LOCK_ORDER_APPROVED=FALSE
