@@ -1341,7 +1341,7 @@ manual3="SELECT transaction_id::text||'|'||replayed::text FROM public.powerhub_a
 composed_fingerprint() {
  run_sql <<'SQL'
 SELECT md5(jsonb_build_array(
- (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM public.account_transactions t WHERE t.tenant_id=10 AND t.account_id=390024),
+ (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM public.account_transactions t WHERE t.tenant_id=10 AND t.account_id IN(390024,390025)),
  (SELECT jsonb_agg(to_jsonb(o) ORDER BY o.operation_key) FROM public.company_account_movement_operations o WHERE o.tenant_id=10),
  (SELECT jsonb_agg(to_jsonb(c) ORDER BY c.site_id,c.entity_type,c.cursor) FROM public.powerhub_sync_changes c WHERE c.tenant_id=10 AND c.entity_type IN('company_accounts','company_accounts_all')),
  (SELECT jsonb_agg(to_jsonb(s) ORDER BY s.site_id,s.entity_type) FROM public.powerhub_sync_scope_state s WHERE s.tenant_id=10),
@@ -1350,25 +1350,25 @@ SELECT md5(jsonb_build_array(
 SQL
 }
 composed_check() {
- local balance="$1" count="$2"
+ local balance="$1" count="$2" account="${3:-390024}"
  run_sql <<SQL
 DO \$verify\$ BEGIN
- IF (SELECT count(*) FROM public.account_transactions WHERE tenant_id=10 AND account_id=390024)<>$count
- OR (SELECT (public.powerhub_delta_sync_project_company_account(10,NULL,390024)->>'balance')::numeric) IS DISTINCT FROM $balance::numeric
- OR EXISTS(SELECT 1 FROM public.account_transactions WHERE tenant_id=10 AND account_id=390024 AND site_id IS NULL)
- OR EXISTS(SELECT 1 FROM public.powerhub_sync_changes WHERE tenant_id=20 AND entity_type IN('company_accounts','company_accounts_all') AND entity_id='390024')
+ IF (SELECT count(*) FROM public.account_transactions WHERE tenant_id=10 AND account_id=$account)<>$count
+ OR (SELECT (public.powerhub_delta_sync_project_company_account(10,NULL,$account)->>'balance')::numeric) IS DISTINCT FROM $balance::numeric
+ OR EXISTS(SELECT 1 FROM public.account_transactions WHERE tenant_id=10 AND account_id=$account AND site_id IS NULL)
+ OR EXISTS(SELECT 1 FROM public.powerhub_sync_changes WHERE tenant_id=20 AND entity_type IN('company_accounts','company_accounts_all') AND entity_id='$account')
  OR EXISTS(
   SELECT 1 FROM (
-   SELECT site_id,'company_accounts' AS entity_type FROM public.company_account_sites WHERE tenant_id=10 AND account_id=390024
+   SELECT site_id,'company_accounts' AS entity_type FROM public.company_account_sites WHERE tenant_id=10 AND account_id=$account
    UNION ALL SELECT id,'company_accounts_all' FROM public.sites WHERE tenant_id=10
   ) s
   WHERE (SELECT c.row_data FROM public.powerhub_sync_changes c WHERE c.tenant_id=10 AND c.site_id=s.site_id
-   AND c.entity_type=s.entity_type AND c.entity_id='390024' ORDER BY c.cursor DESC LIMIT 1)
-  IS DISTINCT FROM public.powerhub_delta_sync_project_company_account(10,CASE WHEN s.entity_type='company_accounts' THEN s.site_id ELSE NULL END,390024)
+   AND c.entity_type=s.entity_type AND c.entity_id='$account' ORDER BY c.cursor DESC LIMIT 1)
+  IS DISTINCT FROM public.powerhub_delta_sync_project_company_account(10,CASE WHEN s.entity_type='company_accounts' THEN s.site_id ELSE NULL END,$account)
  )
  OR EXISTS(
   SELECT 1 FROM (VALUES(100::bigint),(101::bigint)) s(site_id)
-  CROSS JOIN LATERAL jsonb_array_elements(public.powerhub_delta_sync_project_company_account(10,s.site_id,390024)->'transactions') tx
+  CROSS JOIN LATERAL jsonb_array_elements(public.powerhub_delta_sync_project_company_account(10,s.site_id,$account)->'transactions') tx
   WHERE (tx->>'site_id')::bigint IS DISTINCT FROM s.site_id
  )
  THEN RAISE EXCEPTION 'composed supplier/company branch projection mismatch'; END IF;
@@ -1424,5 +1424,93 @@ opening_before="$(opening_fingerprint)"
 [[ "$(printf '%s\n' "$composed_reverse" | run_sql)" == "$composed_payment_id|reversed|true" ]]
 [[ "$(composed_fingerprint)" == "$composed_before" && "$(opening_fingerprint)" == "$opening_before" ]]
 echo PR359_SUPPLIER_COMPANY_REVERSAL_BRANCH_DELTA_REPLAY_PASS
+echo PR359_SUPPLIER_COMPANY_FULL_COMPOSITION_APPROVED=FALSE
+echo PR359_GLOBAL_LOCK_ORDER_APPROVED=FALSE
+
+
+# Mixed invoice/opening allocation vs real two-account transfer on another
+# branch. Both draw on the same cash balance; test rollback and commit paths.
+run_sql <<'SQL'
+INSERT INTO public.company_accounts(id,tenant_id,name,account_type,opening_balance,is_active)
+VALUES(390025,10,'PR359 composed transfer destination','cash',0,true);
+INSERT INTO public.company_account_sites(tenant_id,account_id,site_id) VALUES(10,390025,100),(10,390025,101);
+SQL
+composed_batch="SELECT payment_id::text||'|'||account_transaction_id::text||'|'||replayed::text FROM public.powerhub_inventory_record_supplier_payment_batch(10,100,1,$open_supplier,390024,4,'$pay_date'::date,'PR359-COMPOSED-BATCH','Composed mixed payment','pr359-composed-batch',jsonb_build_array(jsonb_build_object('purchase_id',$open_purchase,'amount',2),jsonb_build_object('supplier_ledger_entry_id',$open_id,'amount',2)));"
+transfer_a="SELECT from_transaction_id::text||'|'||to_transaction_id::text||'|'||replayed::text FROM public.powerhub_transfer_company_accounts_idempotent(10,101,1,390024,390025,7,'PR359 composed transfer','35900000-0000-4000-8000-000000000004');"
+transfer_b="SELECT from_transaction_id::text||'|'||to_transaction_id::text||'|'||replayed::text FROM public.powerhub_transfer_company_accounts_idempotent(10,101,1,390025,390024,7,'PR359 composed reverse transfer','35900000-0000-4000-8000-000000000005');"
+before="$(revision)"
+wait_pair "$(wrap_receive "$composed_batch")" "$(wrap_receive "$transfer_a")" ROLLBACK
+[[ "$(revision)" == "$before" ]]
+composed_check 3 5
+composed_check 7 1 390025
+run_sql <<'SQL'
+DO $verify$ BEGIN
+ IF EXISTS(SELECT 1 FROM public.supplier_payments WHERE tenant_id=10 AND operation_key='pr359-composed-batch')
+ OR EXISTS(SELECT 1 FROM public.audit_logs WHERE tenant_id=10 AND metadata->>'operationKey'='pr359-composed-batch')
+ THEN RAISE EXCEPTION 'composed batch rollback leaked effects'; END IF;
+END $verify$;
+SQL
+[[ "$(printf '%s\n' "$transfer_b" | run_sql)" =~ ^[1-9][0-9]*\|[1-9][0-9]*\|false$ ]]
+composed_check 10 6
+composed_check 0 2 390025
+reject_transfer="DO \$reject\$ BEGIN BEGIN PERFORM * FROM public.powerhub_transfer_company_accounts_idempotent(10,101,1,390024,390025,7,'PR359 rejected transfer','35900000-0000-4000-8000-000000000006'); RAISE EXCEPTION 'unexpected competing transfer success'; EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'INSUFFICIENT_ACCOUNT_BALANCE' THEN RAISE; END IF; END; END \$reject\$;"
+before="$(revision)"
+wait_pair "$(wrap_receive "$composed_batch")" "$reject_transfer" COMMIT
+[[ "$(revision)" == "$((before+5))" ]]
+composed_check 6 7
+composed_check 0 2 390025
+composed_batch_id="$(run_sql <<'SQL'
+SELECT id FROM public.supplier_payments WHERE tenant_id=10 AND operation_key='pr359-composed-batch';
+SQL
+)"
+[[ "$composed_batch_id" =~ ^[1-9][0-9]*$ ]]
+run_sql <<SQL
+DO \$verify\$ BEGIN
+ IF NOT EXISTS(SELECT 1 FROM public.account_transactions t JOIN public.supplier_payments p ON p.tenant_id=t.tenant_id AND p.account_transaction_id=t.id WHERE p.id=$composed_batch_id AND t.tenant_id=10 AND t.site_id=100 AND t.account_id=390024 AND t.related_supplier_payment_id=p.id AND t.amount=4 AND t.transaction_type='withdrawal')
+ OR (SELECT count(*) FROM public.supplier_payment_allocations WHERE tenant_id=10 AND payment_id=$composed_batch_id)<>2
+ OR (SELECT sum(amount) FROM public.supplier_payment_allocations WHERE tenant_id=10 AND payment_id=$composed_batch_id AND purchase_id=$open_purchase) IS DISTINCT FROM 2::numeric
+ OR (SELECT sum(amount) FROM public.supplier_payment_allocations WHERE tenant_id=10 AND payment_id=$composed_batch_id AND supplier_ledger_entry_id=$open_id) IS DISTINCT FROM 2::numeric
+ OR (SELECT count(*) FROM public.supplier_ledger_entries WHERE tenant_id=10 AND supplier_payment_id=$composed_batch_id AND entry_type='payment' AND debit_amount=4)<>1
+ OR (SELECT count(*) FROM public.audit_logs WHERE tenant_id=10 AND site_id=100 AND entity_type='supplier_payment' AND entity_id='$composed_batch_id' AND action='post_batch_payment')<>1
+ OR (SELECT count(*) FROM public.company_account_movement_operations WHERE tenant_id=10 AND operation_key IN('35900000-0000-4000-8000-000000000004','35900000-0000-4000-8000-000000000005') AND operation_type='transfer')<>2
+ OR EXISTS(SELECT 1 FROM public.company_account_movement_operations WHERE tenant_id=10 AND operation_key='35900000-0000-4000-8000-000000000006')
+ OR EXISTS(SELECT 1 FROM public.audit_logs WHERE tenant_id=10 AND metadata->>'operationKey'='35900000-0000-4000-8000-000000000006')
+ OR EXISTS(SELECT 1 FROM public.company_account_movement_operations o
+   LEFT JOIN public.account_transactions a ON a.tenant_id=o.tenant_id AND a.id=o.primary_transaction_id
+   LEFT JOIN public.account_transactions b ON b.tenant_id=o.tenant_id AND b.id=o.counterpart_transaction_id
+   WHERE o.tenant_id=10 AND o.operation_key IN('35900000-0000-4000-8000-000000000004','35900000-0000-4000-8000-000000000005')
+   AND (a.id IS NULL OR b.id IS NULL OR a.site_id IS DISTINCT FROM 101::bigint OR b.site_id IS DISTINCT FROM 101::bigint
+    OR a.transaction_type IS DISTINCT FROM 'transfer_out' OR b.transaction_type IS DISTINCT FROM 'transfer_in'
+    OR a.related_account_id IS DISTINCT FROM b.account_id OR b.related_account_id IS DISTINCT FROM a.account_id
+    OR a.amount IS DISTINCT FROM 7::numeric OR b.amount IS DISTINCT FROM 7::numeric))
+ THEN RAISE EXCEPTION 'composed mixed batch/transfer effects mismatch'; END IF;
+END \$verify\$;
+SQL
+composed_before="$(composed_fingerprint)"
+opening_before="$(opening_fingerprint)"
+for sql in "$composed_batch" "$transfer_a" "$transfer_b"; do
+ [[ "$(printf '%s\n' "$sql" | run_sql)" =~ ^[1-9][0-9]*\|[1-9][0-9]*\|true$ ]]
+done
+[[ "$(composed_fingerprint)" == "$composed_before" && "$(opening_fingerprint)" == "$opening_before" ]]
+echo PR359_SUPPLIER_COMPANY_BATCH_TRANSFER_CONCURRENT_OVERSPEND_PASS
+batch_reverse="SELECT payment_id::text||'|'||status||'|'||replayed::text FROM public.powerhub_inventory_reverse_supplier_payment_flexible(10,100,1,$composed_batch_id,'PR359 composed batch reversal');"
+before="$(revision)"
+[[ "$(printf '%s\n' "$batch_reverse" | run_sql)" == "$composed_batch_id|reversed|false" ]]
+[[ "$(revision)" == "$((before+2))" ]]
+composed_check 10 8
+composed_check 0 2 390025
+run_sql <<SQL
+DO \$verify\$ BEGIN
+ IF (SELECT count(*) FROM public.supplier_ledger_entries WHERE tenant_id=10 AND supplier_payment_id=$composed_batch_id AND entry_type='reversal' AND credit_amount=4)<>1
+ OR (SELECT count(*) FROM public.account_transactions WHERE tenant_id=10 AND site_id=100 AND account_id=390024 AND transaction_type='deposit' AND amount=4 AND reference_no='REV-SUPPLIER-PAYMENT-$composed_batch_id')<>1
+ OR (SELECT count(*) FROM public.supplier_payment_allocations WHERE tenant_id=10 AND payment_id=$composed_batch_id)<>2
+ THEN RAISE EXCEPTION 'composed mixed batch reversal mismatch'; END IF;
+END \$verify\$;
+SQL
+composed_before="$(composed_fingerprint)"
+opening_before="$(opening_fingerprint)"
+[[ "$(printf '%s\n' "$batch_reverse" | run_sql)" == "$composed_batch_id|reversed|true" ]]
+[[ "$(composed_fingerprint)" == "$composed_before" && "$(opening_fingerprint)" == "$opening_before" ]]
+echo PR359_SUPPLIER_COMPANY_BATCH_TRANSFER_REVERSAL_REPLAY_PASS
 echo PR359_SUPPLIER_COMPANY_FULL_COMPOSITION_APPROVED=FALSE
 echo PR359_GLOBAL_LOCK_ORDER_APPROVED=FALSE
