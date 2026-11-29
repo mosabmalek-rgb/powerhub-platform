@@ -598,3 +598,129 @@ done
 [[ "$(revision)" == "$before" ]]
 echo PR359_SUPPLIER_PURCHASE_RECEIPT_CONCURRENCY_REPLAY_PASS
 echo PR359_SUPPLIER_FULL_PRODUCER_APPROVED=FALSE
+
+# Actual supplier payment producers; dedicated cash account, existing received purchases.
+run_sql <<'SQL'
+INSERT INTO public.company_accounts(id,tenant_id,name,account_type,opening_balance,is_active)
+VALUES(390021,10,'PR359 supplier concurrency cash','cash',100,true);
+SQL
+pay_date="$(run_sql <<'SQL'
+SELECT current_date;
+SQL
+)"
+pay_supplier="$(run_sql <<'SQL'
+SELECT id FROM public.suppliers WHERE tenant_id=10 AND supplier_code='PUR-WF-SUP';
+SQL
+)"
+[[ "$pay_supplier" =~ ^[1-9][0-9]*$ ]]
+p1="${ids[1]}"
+p2="${ids[2]}"
+p3="${ids[3]}"
+payment() {
+ printf "SELECT payment_id::text||'|'||account_transaction_id::text||'|'||replayed::text FROM public.powerhub_inventory_record_supplier_payment(10,100,1,%s,390021,%s,'%s'::date,'%s','PR359 supplier concurrency','%s');" "$1" "$2" "$pay_date" "$3" "$3"
+}
+batch_payment() {
+ printf "SELECT payment_id::text||'|'||account_transaction_id::text||'|'||replayed::text FROM public.powerhub_inventory_record_supplier_payment_batch(10,100,1,%s,390021,7,'%s'::date,'pr359-sup-pay-batch','PR359 supplier concurrency','pr359-sup-pay-batch',jsonb_build_array(jsonb_build_object('purchase_id',%s,'amount',2),jsonb_build_object('purchase_id',%s,'amount',5)));" "$pay_supplier" "$pay_date" "$p1" "$p3"
+}
+supplier_fingerprint() {
+ run_sql <<'SQL'
+SELECT md5(jsonb_build_array(
+ (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id) FROM public.supplier_payments p WHERE p.tenant_id=10 AND p.company_account_id=390021),
+ (SELECT jsonb_agg(to_jsonb(a) ORDER BY a.payment_id,a.id) FROM public.supplier_payment_allocations a JOIN public.supplier_payments p ON p.tenant_id=a.tenant_id AND p.id=a.payment_id WHERE p.tenant_id=10 AND p.company_account_id=390021),
+ (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM public.account_transactions t WHERE t.tenant_id=10 AND t.account_id=390021),
+ (SELECT jsonb_agg(to_jsonb(e) ORDER BY e.id) FROM public.supplier_ledger_entries e JOIN public.supplier_payments p ON p.tenant_id=e.tenant_id AND p.id=e.supplier_payment_id WHERE p.tenant_id=10 AND p.company_account_id=390021),
+ (SELECT jsonb_agg(to_jsonb(a) ORDER BY a.id) FROM public.audit_logs a WHERE a.tenant_id=10 AND a.entity_type='supplier_payment'),
+ (SELECT jsonb_agg(to_jsonb(s) ORDER BY s.site_id,s.entity_type) FROM public.powerhub_sync_scope_state s WHERE s.tenant_id=10 AND s.entity_type='supplier_ledger')
+)::text);
+SQL
+}
+pay1="$(payment "$p1" 3 pr359-sup-pay-a)"
+pay2="$(payment "$p2" 4 pr359-sup-pay-b)"
+pay3="$(batch_payment)"
+before="$(revision)"
+wait_pair "$(wrap_receive "$pay1")" "$(wrap_receive "$pay2")" ROLLBACK
+[[ "$(revision)" == "$((before+4))" ]]
+run_sql <<'SQL'
+DO $verify$ BEGIN
+ IF EXISTS(SELECT 1 FROM public.supplier_payments WHERE tenant_id=10 AND operation_key='pr359-sup-pay-a')
+ OR EXISTS(SELECT 1 FROM public.account_transactions WHERE tenant_id=10 AND account_id=390021 AND reference_no='pr359-sup-pay-a')
+ OR EXISTS(SELECT 1 FROM public.supplier_ledger_entries WHERE tenant_id=10 AND reference_no='pr359-sup-pay-a')
+ OR EXISTS(SELECT 1 FROM public.audit_logs WHERE tenant_id=10 AND metadata->>'operationKey'='pr359-sup-pay-a')
+ THEN RAISE EXCEPTION 'supplier payment rollback leaked effects'; END IF;
+END $verify$;
+SQL
+before="$(revision)"
+wait_pair "$(wrap_receive "$pay1")" "$(wrap_receive "$pay3")" COMMIT
+[[ "$(revision)" == "$((before+9))" ]]
+run_sql <<SQL
+DO \$verify\$ BEGIN
+ IF (SELECT count(*) FROM public.supplier_payments WHERE tenant_id=10 AND company_account_id=390021 AND site_id=100 AND status='posted')<>3
+ OR (SELECT sum(amount) FROM public.supplier_payments WHERE tenant_id=10 AND company_account_id=390021) IS DISTINCT FROM 14::numeric
+ OR (SELECT count(*) FROM public.account_transactions WHERE tenant_id=10 AND account_id=390021 AND transaction_type='withdrawal')<>3
+ OR (SELECT sum(amount) FROM public.account_transactions WHERE tenant_id=10 AND account_id=390021) IS DISTINCT FROM 14::numeric
+ OR EXISTS(SELECT 1 FROM public.supplier_payments p WHERE p.tenant_id=10 AND p.company_account_id=390021 AND (
+  NOT EXISTS(SELECT 1 FROM public.account_transactions t WHERE t.tenant_id=p.tenant_id AND t.id=p.account_transaction_id AND t.account_id=p.company_account_id AND t.amount=p.amount AND t.related_supplier_payment_id=p.id AND t.transaction_type='withdrawal')
+  OR (SELECT count(*) FROM public.supplier_ledger_entries e WHERE e.tenant_id=p.tenant_id AND e.supplier_payment_id=p.id AND e.entry_type='payment' AND e.site_id=100 AND e.debit_amount=p.amount)<>1
+  OR (SELECT sum(a.amount) FROM public.supplier_payment_allocations a WHERE a.tenant_id=p.tenant_id AND a.payment_id=p.id) IS DISTINCT FROM p.amount
+  OR (SELECT count(*) FROM public.audit_logs a WHERE a.tenant_id=p.tenant_id AND a.site_id=100 AND a.entity_type='supplier_payment' AND a.entity_id=p.id::text AND a.action IN ('post_payment','post_batch_payment'))<>1))
+ OR (SELECT count(*) FROM public.supplier_payment_allocations a JOIN public.supplier_payments p ON p.tenant_id=a.tenant_id AND p.id=a.payment_id WHERE p.tenant_id=10 AND p.company_account_id=390021)<>4
+ OR (SELECT sum(a.amount) FROM public.supplier_payment_allocations a JOIN public.supplier_payments p ON p.tenant_id=a.tenant_id AND p.id=a.payment_id WHERE p.tenant_id=10 AND p.company_account_id=390021 AND a.purchase_id=$p1) IS DISTINCT FROM 5::numeric
+ OR (SELECT sum(a.amount) FROM public.supplier_payment_allocations a JOIN public.supplier_payments p ON p.tenant_id=a.tenant_id AND p.id=a.payment_id WHERE p.tenant_id=10 AND p.company_account_id=390021 AND a.purchase_id=$p2) IS DISTINCT FROM 4::numeric
+ OR (SELECT sum(a.amount) FROM public.supplier_payment_allocations a JOIN public.supplier_payments p ON p.tenant_id=a.tenant_id AND p.id=a.payment_id WHERE p.tenant_id=10 AND p.company_account_id=390021 AND a.purchase_id=$p3) IS DISTINCT FROM 5::numeric
+ THEN RAISE EXCEPTION 'supplier payment concurrent effects mismatch'; END IF;
+END \$verify\$;
+SQL
+supplier_before="$(supplier_fingerprint)"
+for sql in "$pay1" "$pay2" "$pay3"; do
+ result="$(printf '%s\n' "$sql" | run_sql)"
+ [[ "$result" =~ ^[1-9][0-9]*\|[1-9][0-9]*\|true$ ]]
+done
+[[ "$(supplier_fingerprint)" == "$supplier_before" ]]
+echo PR359_SUPPLIER_SINGLE_BATCH_PAYMENT_CONCURRENCY_REPLAY_PASS
+
+# Two individually affordable allocations to the same invoice exceed its balance.
+pay4="$(payment "$p1" 5 pr359-sup-pay-c)"
+pay5="DO \$reject\$ BEGIN BEGIN PERFORM * FROM public.powerhub_inventory_record_supplier_payment(10,100,1,$p1,390021,1,'$pay_date'::date,'pr359-sup-pay-excess','PR359 supplier concurrency','pr359-sup-pay-excess'); RAISE EXCEPTION 'unexpected allocation success'; EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'PURCHASE_BALANCE_EXCEEDED' THEN RAISE; END IF; END; END \$reject\$;"
+before="$(revision)"
+wait_pair "$(wrap_receive "$pay4")" "$pay5" COMMIT
+[[ "$(revision)" == "$((before+4))" ]]
+run_sql <<SQL
+DO \$verify\$ BEGIN
+ IF EXISTS(SELECT 1 FROM public.supplier_payments WHERE tenant_id=10 AND operation_key='pr359-sup-pay-excess')
+ OR EXISTS(SELECT 1 FROM public.account_transactions WHERE tenant_id=10 AND account_id=390021 AND reference_no='pr359-sup-pay-excess')
+ OR EXISTS(SELECT 1 FROM public.audit_logs WHERE tenant_id=10 AND metadata->>'operationKey'='pr359-sup-pay-excess')
+ OR (SELECT sum(a.amount) FROM public.supplier_payment_allocations a JOIN public.supplier_payments p ON p.tenant_id=a.tenant_id AND p.id=a.payment_id WHERE p.tenant_id=10 AND p.company_account_id=390021 AND p.status='posted' AND a.purchase_id=$p1) IS DISTINCT FROM 10::numeric
+ OR (SELECT sum(amount) FROM public.account_transactions WHERE tenant_id=10 AND account_id=390021 AND transaction_type='withdrawal') IS DISTINCT FROM 19::numeric
+ THEN RAISE EXCEPTION 'supplier over-allocation effects mismatch'; END IF;
+END \$verify\$;
+SQL
+echo PR359_SUPPLIER_CONCURRENT_OVERALLOCATION_REJECT_PASS
+
+# Two sessions reverse the same batch; only one compensating posting may persist.
+batch_id="$(run_sql <<'SQL'
+SELECT id FROM public.supplier_payments WHERE tenant_id=10 AND operation_key='pr359-sup-pay-batch';
+SQL
+)"
+[[ "$batch_id" =~ ^[1-9][0-9]*$ ]]
+reverse_sql="SELECT payment_id::text||'|'||status||'|'||replayed::text FROM public.powerhub_inventory_reverse_supplier_payment_flexible(10,100,1,$batch_id,'PR359 concurrent batch reversal');"
+reverse_replay="DO \$reverse\$ DECLARE r record; BEGIN SELECT * INTO STRICT r FROM public.powerhub_inventory_reverse_supplier_payment_flexible(10,100,1,$batch_id,'PR359 concurrent batch reversal'); IF r.replayed IS DISTINCT FROM true OR r.status IS DISTINCT FROM 'reversed' THEN RAISE EXCEPTION 'reversal replay mismatch'; END IF; END \$reverse\$;"
+before="$(revision)"
+wait_pair "$(wrap_receive "$reverse_sql")" "$reverse_replay" COMMIT
+[[ "$(revision)" == "$((before+2))" ]]
+run_sql <<SQL
+DO \$verify\$ BEGIN
+ IF NOT EXISTS(SELECT 1 FROM public.supplier_payments WHERE tenant_id=10 AND id=$batch_id AND status='reversed')
+ OR (SELECT count(*) FROM public.account_transactions WHERE tenant_id=10 AND account_id=390021 AND transaction_type='deposit' AND amount=7 AND reference_no='REV-SUPPLIER-PAYMENT-$batch_id')<>1
+ OR (SELECT count(*) FROM public.supplier_ledger_entries WHERE tenant_id=10 AND supplier_payment_id=$batch_id AND entry_type='reversal' AND credit_amount=7)<>1
+ OR (SELECT count(*) FROM public.supplier_payment_allocations WHERE tenant_id=10 AND payment_id=$batch_id)<>2
+ OR (SELECT count(*) FROM public.audit_logs WHERE tenant_id=10 AND entity_type='supplier_payment' AND entity_id='$batch_id' AND action='reverse')<>1
+ OR (SELECT 100+sum(CASE WHEN transaction_type='deposit' THEN amount ELSE -amount END) FROM public.account_transactions WHERE tenant_id=10 AND account_id=390021) IS DISTINCT FROM 88::numeric
+ OR EXISTS(SELECT 1 FROM public.powerhub_sync_changes WHERE tenant_id=10 AND site_id=100 AND entity_type='supplier_ledger')
+ THEN RAISE EXCEPTION 'supplier reversal concurrent effects mismatch'; END IF;
+END \$verify\$;
+SQL
+supplier_before="$(supplier_fingerprint)"
+[[ "$(printf '%s\n' "$reverse_sql" | run_sql)" == "$batch_id|reversed|true" ]]
+[[ "$(supplier_fingerprint)" == "$supplier_before" ]]
+echo PR359_SUPPLIER_BATCH_REVERSAL_CONCURRENCY_REPLAY_PASS
+echo PR359_SUPPLIER_FULL_PRODUCER_APPROVED=FALSE
