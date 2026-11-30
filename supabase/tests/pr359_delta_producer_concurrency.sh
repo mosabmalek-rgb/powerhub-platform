@@ -1776,17 +1776,51 @@ INSERT INTO public.invoices(id,tenant_id,site_id,subscriber_id,invoice_no,create
 VALUES(390031,10,100,390030,'PR359-COL-1',1,'issued',5,5),(390032,10,100,390030,'PR359-COL-2',1,'issued',10,10);
 SQL
 
+# Compose the actual documentation approval/rejection definitions (exact
+# Staging body match, 2026-11-30). Minimal request fixture, not hosted DDL.
+run_sql <<'SQL'
+DO $guard$ BEGIN
+ IF current_database()<>'maintenance_phase_c_test'
+ OR to_regclass('public.payment_documentation_requests') IS NOT NULL
+ THEN RAISE EXCEPTION 'disposable documentation fixture required'; END IF;
+END $guard$;
+CREATE TABLE public.payment_documentation_requests(
+ id bigint PRIMARY KEY,tenant_id bigint NOT NULL,site_id bigint NOT NULL,
+ subscriber_id bigint NOT NULL REFERENCES public.subscribers(id),
+ invoice_id bigint NOT NULL REFERENCES public.invoices(id),
+ destination_account_id bigint NOT NULL REFERENCES public.company_accounts(id),
+ payment_amount numeric(14,2) NOT NULL CHECK(payment_amount>0),
+ payment_method text NOT NULL,sender_phone text,reference_no text,
+ receipt_image_key text,receipt_image_hash text,status text NOT NULL DEFAULT 'pending'
+ CHECK(status IN('pending','approved','rejected')),rejection_reason text,
+ reviewed_by_user_id bigint REFERENCES public.users(id),reviewed_at timestamptz,
+ payment_id bigint UNIQUE REFERENCES public.payments(id),
+ created_at timestamptz NOT NULL DEFAULT now(),updated_at timestamptz NOT NULL DEFAULT now(),
+ receipt_image_retention_until timestamptz);
+SQL
+run_sql < supabase/migrations/20261102111500_powerhub_receipt_image_retention_15_days.sql
+run_sql <<'SQL'
+REVOKE ALL ON FUNCTION public.powerhub_approve_payment_documentation(bigint,bigint,bigint,bigint),public.powerhub_reject_payment_documentation(bigint,bigint,bigint,bigint,text) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.powerhub_approve_payment_documentation(bigint,bigint,bigint,bigint),public.powerhub_reject_payment_documentation(bigint,bigint,bigint,bigint,text) TO service_role;
+DO $acl$ BEGIN
+ IF EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+ WHERE n.nspname='public' AND p.proname IN('powerhub_approve_payment_documentation','powerhub_reject_payment_documentation')
+ AND (p.prosecdef OR has_function_privilege('anon',p.oid,'EXECUTE') OR has_function_privilege('authenticated',p.oid,'EXECUTE') OR NOT has_function_privilege('service_role',p.oid,'EXECUTE')))
+ THEN RAISE EXCEPTION 'documentation RPC ACL mismatch'; END IF;
+END $acl$;
+SQL
+
 # Cross-family candidate: acquire the same tenant publication lock before
-# source/operation/account locks in thirteen real RPC/helper bodies, including
+# source/operation/account locks in fifteen real RPC/helper bodies, including
 # the collection and discount wrapper before their nested credit helper.
 
-candidate_names="'powerhub_inventory_record_supplier_payment','powerhub_inventory_record_supplier_payment_batch','powerhub_inventory_reverse_supplier_payment_flexible','powerhub_inventory_return_to_supplier','powerhub_add_account_movement_idempotent','powerhub_transfer_company_accounts_idempotent','powerhub_update_company_account_sites','powerhub_create_expense_with_account','powerhub_create_expense_with_account_idempotent','powerhub_create_expense_classified_idempotent','powerhub_create_payment','powerhub_create_payment_with_discount','powerhub_apply_subscriber_credit_to_invoice'"
+candidate_names="'powerhub_inventory_record_supplier_payment','powerhub_inventory_record_supplier_payment_batch','powerhub_inventory_reverse_supplier_payment_flexible','powerhub_inventory_return_to_supplier','powerhub_add_account_movement_idempotent','powerhub_transfer_company_accounts_idempotent','powerhub_update_company_account_sites','powerhub_create_expense_with_account','powerhub_create_expense_with_account_idempotent','powerhub_create_expense_classified_idempotent','powerhub_create_payment','powerhub_create_payment_with_discount','powerhub_apply_subscriber_credit_to_invoice','powerhub_approve_payment_documentation','powerhub_reject_payment_documentation'"
 candidate_filter="n.nspname='public' AND p.proname IN ($candidate_names)"
 candidate_defs="SELECT pg_get_functiondef(p.oid)||';' FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE $candidate_filter ORDER BY p.oid;"
 candidate_meta="SELECT md5(jsonb_agg(jsonb_build_array(p.oid,p.proowner,p.proacl,p.proconfig,p.prosecdef,p.provolatile,p.proparallel,p.proisstrict,p.proleakproof,p.proargnames,p.proargtypes::text,p.prorettype,p.proretset,p.procost,p.prorows) ORDER BY p.oid)::text) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE $candidate_filter;"
 printf '%s\n' "$candidate_defs" | run_sql >"$tmp/composed-prelock-original.sql"
 candidate_count="$(printf '%s\n' "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE $candidate_filter;" | run_sql)"
-[[ "$candidate_count" == 13 ]] || { echo "expected thirteen candidate routines; found $candidate_count" >&2; exit 1; }
+[[ "$candidate_count" == 15 ]] || { echo "expected fifteen candidate routines; found $candidate_count" >&2; exit 1; }
 candidate_meta_before="$(printf '%s\n' "$candidate_meta" | run_sql)"
 [[ "$candidate_meta_before" =~ ^[0-9a-f]{32}$ ]]
 run_sql <<SQL
@@ -1811,7 +1845,7 @@ BEGIN
   EXECUTE patched;
   touched:=touched+1;
  END LOOP;
- IF touched<>13 THEN RAISE EXCEPTION 'candidate expected thirteen exact routines, got %',touched; END IF;
+ IF touched<>15 THEN RAISE EXCEPTION 'candidate expected fifteen exact routines, got %',touched; END IF;
 END \$candidate\$;
 SQL
 [[ "$(printf '%s\n' "$candidate_meta" | run_sql)" == "$candidate_meta_before" ]]
@@ -2083,6 +2117,111 @@ END $reject$;
 SQL
 [[ "$(collection_fingerprint)" == "$collection_before" && "$(composed_fingerprint)" == "$composed_before" ]]
 echo PR359_COMPANY_DISCOUNT_CREDIT_EXPENSE_PRELOCK_REPLAY_PASS
+
+# Actual approval and rejection, composed with the current collection body.
+# Start after all previous collection/credit assertions: balance 8, 26 entries.
+run_sql <<'SQL'
+INSERT INTO public.invoices(id,tenant_id,site_id,subscriber_id,invoice_no,created_by_user_id,status,total_amount,balance_due)
+VALUES(390033,10,100,390030,'PR359-DOC-1',1,'issued',4,4),
+      (390034,10,100,390030,'PR359-DOC-2',1,'issued',3,3),
+      (390035,10,100,390030,'PR359-DOC-3',1,'issued',2,2);
+INSERT INTO public.payment_documentation_requests(id,tenant_id,site_id,subscriber_id,invoice_id,destination_account_id,payment_amount,payment_method,reference_no,receipt_image_key,receipt_image_hash,created_at)
+VALUES(390041,10,100,390030,390033,390024,4,'cash','PR359-DOC-1','test/receipt-1.png',repeat('a',64),now()-interval '2 days'),
+      (390042,10,100,390030,390034,390024,3,'cash','PR359-DOC-2','test/receipt-2.png',repeat('b',64),now()-interval '2 days'),
+      (390043,10,100,390030,390035,390024,2,'cash','PR359-DOC-3','test/receipt-3.png',repeat('c',64),now()-interval '2 days');
+SQL
+doc_fingerprint() {
+ run_sql <<'SQL'
+SELECT md5(jsonb_agg(to_jsonb(r) ORDER BY r.id)::text)
+FROM public.payment_documentation_requests r WHERE tenant_id=10;
+SQL
+}
+doc_approve() {
+ printf "SELECT payment_id::text||'|'||replayed::text FROM public.powerhub_approve_payment_documentation(10,100,1,%s);" "$1"
+}
+doc_reject() {
+ printf "SELECT request_id FROM public.powerhub_reject_payment_documentation(10,100,1,%s,'PR359 rejected evidence');" "$1"
+}
+doc_a="$(doc_approve 390041)"
+doc_b="$(doc_approve 390042)"
+doc_c="$(doc_approve 390043)"
+doc_draw="SELECT transaction_id FROM public.powerhub_add_account_movement_idempotent(10,101,1,390024,'withdrawal',9,'PR359 documentation draw','PR359-DOC-DRAW','35900000-0000-4000-8000-000000000021');"
+reject_doc_draw="DO \$reject\$ BEGIN BEGIN PERFORM * FROM (${doc_draw%;}) r; RAISE EXCEPTION 'unexpected unfunded documentation draw'; EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'INSUFFICIENT_ACCOUNT_BALANCE' THEN RAISE; END IF; END; END \$reject\$;"
+doc_before="$(doc_fingerprint)"
+collection_before="$(collection_fingerprint)"
+composed_before="$(composed_fingerprint)"
+wait_pair "$(wrap_receive "$doc_a")" "$reject_doc_draw" ROLLBACK tenant10
+[[ "$(doc_fingerprint)" == "$doc_before" && "$(collection_fingerprint)" == "$collection_before" && "$(composed_fingerprint)" == "$composed_before" ]]
+composed_check 8 26
+# Both approvals serialize at outer transaction entry, second replays.
+wait_pair "$(wrap_receive "$doc_a")" "$doc_a" COMMIT tenant10
+[[ "$(cat "$tmp/b.out")" =~ ^[1-9][0-9]*\|true$ ]]
+composed_check 12 27
+run_sql <<'SQL'
+DO $verify$ BEGIN
+ IF (SELECT count(*) FROM public.payment_documentation_requests r JOIN public.payments p ON p.id=r.payment_id AND p.tenant_id=r.tenant_id
+ JOIN public.account_transactions t ON t.related_payment_id=p.id AND t.tenant_id=p.tenant_id
+ JOIN public.invoices i ON i.id=r.invoice_id AND i.tenant_id=r.tenant_id
+ WHERE r.id=390041 AND r.status='approved' AND r.reviewed_by_user_id=1 AND r.reviewed_at IS NOT NULL
+ AND r.receipt_image_retention_until=r.created_at+interval '15 days'
+ AND p.invoice_id=r.invoice_id AND p.subscriber_id=r.subscriber_id AND p.site_id=r.site_id AND p.amount=4
+ AND p.receipt_image_key=r.receipt_image_key AND p.receipt_image_hash=r.receipt_image_hash
+ AND t.account_id=r.destination_account_id AND t.site_id=100 AND t.amount=4 AND t.transaction_type='collection'
+ AND i.paid_amount=4 AND i.balance_due=0 AND i.status='paid')<>1
+ OR (SELECT count(*) FROM public.audit_logs WHERE tenant_id=10 AND site_id=100 AND user_id=1 AND entity_type='payment_documentation_request' AND entity_id='390041' AND action='approve')<>1
+ THEN RAISE EXCEPTION 'documentation approval payment/receipt/audit mismatch'; END IF;
+END $verify$;
+SQL
+doc_before="$(doc_fingerprint)"
+collection_before="$(collection_fingerprint)"
+composed_before="$(composed_fingerprint)"
+[[ "$(printf '%s\n' "$doc_a" | run_sql)" =~ ^[1-9][0-9]*\|true$ ]]
+[[ "$(doc_fingerprint)" == "$doc_before" && "$(collection_fingerprint)" == "$collection_before" && "$(composed_fingerprint)" == "$composed_before" ]]
+echo PR359_DOCUMENTATION_APPROVAL_ROLLBACK_DUPLICATE_REPLAY_PASS
+
+# Approval rolls back, rejection commits. Then reverse the winner on another request.
+wait_pair "$(wrap_receive "$doc_b")" "$(wrap_receive "$(doc_reject 390042)")" ROLLBACK tenant10
+[[ "$(collection_fingerprint)" == "$collection_before" ]]
+composed_check 12 27
+run_sql <<'SQL'
+DO $verify$ BEGIN
+ IF NOT EXISTS(SELECT 1 FROM public.payment_documentation_requests WHERE id=390042 AND status='rejected' AND payment_id IS NULL AND rejection_reason='PR359 rejected evidence' AND receipt_image_retention_until=created_at+interval '15 days')
+ OR (SELECT count(*) FROM public.audit_logs WHERE tenant_id=10 AND entity_type='payment_documentation_request' AND entity_id='390042' AND action='reject')<>1
+ OR EXISTS(SELECT 1 FROM public.audit_logs WHERE tenant_id=10 AND entity_type='payment_documentation_request' AND entity_id='390042' AND action='approve')
+ THEN RAISE EXCEPTION 'documentation rejection winner mismatch'; END IF;
+ BEGIN
+  PERFORM * FROM public.powerhub_approve_payment_documentation(10,100,1,390042);
+  RAISE EXCEPTION 'unexpected approval of rejected documentation';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'PAYMENT_DOCUMENTATION_REJECTED' THEN RAISE; END IF; END;
+END $verify$;
+SQL
+wait_pair "$(wrap_receive "$(doc_reject 390043)")" "$(wrap_receive "$doc_c")" ROLLBACK tenant10
+composed_check 14 28
+run_sql <<'SQL'
+DO $verify$ BEGIN
+ IF NOT EXISTS(SELECT 1 FROM public.payment_documentation_requests r JOIN public.payments p ON p.id=r.payment_id AND p.tenant_id=r.tenant_id WHERE r.id=390043 AND r.status='approved' AND r.rejection_reason IS NULL AND p.amount=2 AND p.invoice_id=r.invoice_id)
+ OR EXISTS(SELECT 1 FROM public.audit_logs WHERE tenant_id=10 AND entity_type='payment_documentation_request' AND entity_id='390043' AND action='reject')
+ OR (SELECT count(*) FROM public.audit_logs WHERE tenant_id=10 AND entity_type='payment_documentation_request' AND entity_id='390043' AND action='approve')<>1
+ THEN RAISE EXCEPTION 'documentation approval winner mismatch'; END IF;
+ BEGIN
+  PERFORM * FROM public.powerhub_reject_payment_documentation(10,100,1,390043,'cannot reject approved');
+  RAISE EXCEPTION 'unexpected rejection of approved documentation';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'PAYMENT_DOCUMENTATION_ALREADY_APPROVED' THEN RAISE; END IF; END;
+ BEGIN
+  PERFORM * FROM public.powerhub_approve_payment_documentation(20,100,1,390043);
+  RAISE EXCEPTION 'unexpected cross-tenant documentation approval';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'PAYMENT_DOCUMENTATION_NOT_FOUND' THEN RAISE; END IF; END;
+END $verify$;
+SQL
+doc_before="$(doc_fingerprint)"
+collection_before="$(collection_fingerprint)"
+composed_before="$(composed_fingerprint)"
+[[ "$(printf '%s\n' "$(doc_reject 390042)" | run_sql)" == 390042 ]]
+[[ "$(printf '%s\n' "$doc_c" | run_sql)" =~ ^[1-9][0-9]*\|true$ ]]
+[[ "$(doc_fingerprint)" == "$doc_before" && "$(collection_fingerprint)" == "$collection_before" && "$(composed_fingerprint)" == "$composed_before" ]]
+[[ "$(revision)" == "$before" ]]
+echo PR359_DOCUMENTATION_APPROVAL_REJECTION_STATE_RACE_PASS
+
 run_sql <"$tmp/composed-prelock-original.sql"
 printf '%s\n' "$candidate_defs" | run_sql >"$tmp/composed-prelock-restored.sql"
 cmp "$tmp/composed-prelock-original.sql" "$tmp/composed-prelock-restored.sql"
