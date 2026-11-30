@@ -36,8 +36,10 @@ wait_pair() {
  a_pid="$WRITER_PID"
  local a_in="${WRITER[1]}" a_out="${WRITER[0]}"
  printf '%s\n' "SET application_name='pr359_delta_producer_a';" "SET statement_timeout='30s';" 'BEGIN;' "$first" "SELECT 'WRITER_HELD';" >&"$a_in"
- IFS= read -r -t 20 n <&"$a_out"
- [[ "$n" == WRITER_HELD ]]
+ if ! IFS= read -r -t 20 n <&"$a_out"; then
+  echo "writer failed before WRITER_HELD" >&2; cat "$tmp/a.err" >&2; exit 1
+ fi
+ [[ "$n" == WRITER_HELD ]] || { echo "unexpected writer handshake: $n" >&2; cat "$tmp/a.err" >&2; exit 1; }
  {
   printf '%s\n' "SET application_name='pr359_delta_producer_b';" "SET statement_timeout='30s';" "SET lock_timeout='20s';" 'BEGIN;' "$second" 'COMMIT;'
  } | run_sql >"$tmp/b.out" 2>"$tmp/b.err" &
@@ -1934,9 +1936,16 @@ DO $original$ BEGIN
   PERFORM * FROM public.powerhub_update_company_account_phone(10,100,1,390024,'0591234567');
   RAISE EXCEPTION 'original phone defect did not reproduce';
  EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'INVALID_ACCOUNT_PHONE' THEN RAISE; END IF; END;
+ BEGIN
+  PERFORM * FROM public.powerhub_update_company_account_opening_balance(10,100,1,390024,8);
+  RAISE EXCEPTION 'original opening balance ambiguity did not reproduce';
+ EXCEPTION WHEN SQLSTATE '42702' THEN
+  IF position('account_id' in SQLERRM)=0 THEN RAISE; END IF;
+ END;
 END $original$;
 SQL
 echo PR359_ACTUAL_ACCOUNT_PHONE_ORIGINAL_VALID_INPUT_REJECTED
+echo PR359_ACTUAL_ACCOUNT_OPENING_ORIGINAL_AMBIGUOUS_ACCOUNT_ID
 
 # Cross-family candidate: acquire the same tenant publication lock before
 # source/operation/account locks in twenty-three real RPC/helper bodies, including
@@ -1969,6 +1978,22 @@ BEGIN
    END IF;
    patched:=replace(patched,'delete from public.company_account_sites where tenant_id=p_tenant_id and account_id=p_account_id;',
     'delete from public.company_account_sites AS link where link.tenant_id=p_tenant_id and link.account_id=p_account_id;');
+  END IF;
+  IF r.oid IN ('public.powerhub_update_company_account_phone(bigint,bigint,bigint,bigint,text)'::regprocedure,
+   'public.powerhub_update_company_account_opening_balance(bigint,bigint,bigint,bigint,numeric)'::regprocedure) THEN
+   -- RETURNS TABLE(account_id ...) shadows unqualified table columns.
+   IF (length(patched)-length(replace(patched,'from public.company_account_sites where account_id=p_account_id','')))<>2*length('from public.company_account_sites where account_id=p_account_id') THEN
+    RAISE EXCEPTION 'account settings link scope anchor drift: %',r.oid::regprocedure;
+   END IF;
+   patched:=replace(patched,'from public.company_account_sites where account_id=p_account_id',
+    'from public.company_account_sites AS link where link.account_id=p_account_id');
+  END IF;
+  IF r.oid='public.powerhub_update_company_account_opening_balance(bigint,bigint,bigint,bigint,numeric)'::regprocedure THEN
+   IF (length(patched)-length(replace(patched,'from public.account_transactions where tenant_id=p_tenant_id and account_id=p_account_id','')))<>length('from public.account_transactions where tenant_id=p_tenant_id and account_id=p_account_id') THEN
+    RAISE EXCEPTION 'opening balance movement scope anchor drift';
+   END IF;
+   patched:=replace(patched,'from public.account_transactions where tenant_id=p_tenant_id and account_id=p_account_id',
+    'from public.account_transactions AS tx where tx.tenant_id=p_tenant_id and tx.account_id=p_account_id');
   END IF;
   IF r.oid='public.powerhub_update_company_account_phone(bigint,bigint,bigint,bigint,text)'::regprocedure THEN
    -- chr(92) avoids shell/SQL/regex escape ambiguity; match exactly one old pattern.
