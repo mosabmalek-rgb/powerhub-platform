@@ -4138,6 +4138,136 @@ END \$verify\$;
 SQL
 [[ "$(subscriber_fingerprint)" == "$sub_before" && "$(collection_fingerprint)" == "$collection_before" && "$(settings_fingerprint)" == "$settings_before" && "$(issuer_fingerprint)" == "$issuer_before" && "$(offline_fingerprint)" == "$offline_before" ]]
 echo PR359_ACTUAL_SUBSCRIBER_DEPOSIT_OUTER_BINDING_GAP_REPRODUCED
+
+# Independent outer candidates; both original definitions and metadata restored.
+outer_filter="n.nspname='public' AND p.proname IN ('powerhub_create_subscriber_with_opening_reading','powerhub_create_subscriber_with_security_deposit')"
+outer_defs="SELECT pg_get_functiondef(p.oid)||';' FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE $outer_filter ORDER BY p.oid;"
+outer_meta="SELECT md5(jsonb_agg(jsonb_build_array(p.oid,p.proowner,p.proacl,p.proconfig,p.prosecdef,p.provolatile,p.proparallel,p.proisstrict,p.proleakproof,p.proargnames,p.proargtypes::text,p.prorettype,p.proretset,p.procost,p.prorows) ORDER BY p.oid)::text) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE $outer_filter;"
+printf '%s\n' "$outer_defs" | run_sql >"$tmp/outer-original.sql"
+outer_meta_before="$(printf '%s\n' "$outer_meta" | run_sql)"
+run_sql < supabase/tests/fixtures/pr359_subscriber_composition_candidate_20261130.sql
+[[ "$(printf '%s\n' "$outer_meta" | run_sql)" == "$outer_meta_before" ]]
+run_sql <<'SQL'
+UPDATE public.platform_settings SET value=jsonb_set(value,'{packages,0,includedSubscribers}',to_jsonb((SELECT count(*)+10 FROM public.subscribers WHERE tenant_id=10 AND archived_at IS NULL))) WHERE setting_key='subscription_package_catalog';
+SQL
+composition_fingerprint() {
+ run_sql <<'SQL'
+SELECT md5(jsonb_build_array(
+ (SELECT jsonb_agg(to_jsonb(m) ORDER BY m.id) FROM public.meter_readings m),
+ (SELECT jsonb_agg(to_jsonb(a) ORDER BY a.id) FROM public.audit_logs a),
+ (SELECT jsonb_agg(to_jsonb(s) ORDER BY s.id) FROM public.subscribers s),
+ (SELECT jsonb_agg(to_jsonb(o) ORDER BY o.id) FROM public.offline_sync_operations o)
+)::text);
+SQL
+}
+composition_state() {
+ printf '%s|%s|%s|%s\n' "$(composition_fingerprint)" "$(collection_fingerprint)" "$(settings_fingerprint)" "$(offline_fingerprint)"
+}
+open_op="35900000-0000-4000-8000-000000000067"
+open_create="SELECT subscriber_id::text||'|'||opening_reading_id::text||'|'||replayed::text FROM public.powerhub_create_subscriber_with_opening_reading(10,100,1,'PR359 opening immutable','0590000086',NULL,NULL,'residential','$open_op',0,11.25,'2026-11-30T12:00:00Z','photo-original','abc123',true);"
+outer_before="$(composition_state)"
+wait_pair "$(wrap_receive "$open_create")" "$(wrap_receive "$expense_b")" ROLLBACK tenant10
+[[ "$(composition_state)" == "$outer_before" ]]
+wait_pair "$(wrap_receive "$open_create")" "$open_create" COMMIT tenant10
+[[ "$(cat "$tmp/b.out")" =~ ^[1-9][0-9]*\|[1-9][0-9]*\|true$ ]]
+outer_before="$(composition_state)"
+run_sql <<SQL
+DO \$verify\$ DECLARE r record; sid bigint; rid bigint; BEGIN
+ SELECT o.entity_id,(o.response->>'openingReadingId')::bigint INTO STRICT sid,rid FROM public.offline_sync_operations o WHERE o.user_id=1 AND o.client_operation_id='$open_op' AND o.request_fingerprint LIKE 'subscriber-opening-v1:%';
+ SELECT * INTO r FROM public.powerhub_create_subscriber_with_opening_reading(10,100,1,' PR359 opening immutable ','0590000086','',NULL,'residential','$open_op',999,11.250,'2026-11-30T14:00:00+02:00','photo-retry','abc123',true);
+ IF r.subscriber_id IS DISTINCT FROM sid OR r.opening_reading_id IS DISTINCT FROM rid OR r.replayed IS DISTINCT FROM true OR NOT EXISTS(SELECT 1 FROM public.meter_readings m WHERE m.id=rid AND m.image_key='photo-original' AND m.is_opening_baseline) THEN RAISE EXCEPTION 'opening normalized replay mismatch'; END IF;
+ BEGIN
+  PERFORM * FROM public.powerhub_create_subscriber_with_opening_reading(20,200,1,'PR359 opening immutable','0590000086',NULL,NULL,'residential','$open_op',0,11.25,'2026-11-30T12:00:00Z','photo-original','abc123',true);
+  RAISE EXCEPTION 'opening cross-tenant accepted';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'OFFLINE_NUMBER_IDEMPOTENCY_MISMATCH' THEN RAISE; END IF; END;
+ BEGIN
+  PERFORM * FROM public.powerhub_create_subscriber_with_opening_reading(10,100,1,'PR359 opening immutable','0590000086',NULL,NULL,'residential','$open_op',0,11.26,'2026-11-30T12:00:00Z','photo-original','abc123',true);
+  RAISE EXCEPTION 'opening value changed accepted';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'OFFLINE_NUMBER_IDEMPOTENCY_MISMATCH' THEN RAISE; END IF; END;
+ BEGIN
+  PERFORM * FROM public.powerhub_create_subscriber_with_opening_reading(10,100,1,'PR359 opening immutable','0590000086',NULL,NULL,'residential','$open_op',0,11.25,'2026-11-30T12:00:00Z','photo-original','changed',true);
+  RAISE EXCEPTION 'opening hash changed accepted';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'OFFLINE_NUMBER_IDEMPOTENCY_MISMATCH' THEN RAISE; END IF; END;
+ BEGIN
+  PERFORM * FROM public.powerhub_create_subscriber(10,100,1,'PR359 opening immutable','0590000086',NULL,NULL,'residential','$open_op',999);
+  RAISE EXCEPTION 'plain accepted opening operation';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'OFFLINE_NUMBER_IDEMPOTENCY_MISMATCH' THEN RAISE; END IF; END;
+END \$verify\$;
+SQL
+[[ "$(composition_state)" == "$outer_before" ]]
+echo PR359_OPENING_IMMUTABLE_FINGERPRINT_CANDIDATE_PASS
+
+compound_op="35900000-0000-4000-8000-000000000068"
+deposit_op="35900000-0000-4000-8000-000000000069"
+compound_create="SELECT subscriber_id::text||'|'||opening_reading_id::text||'|'||security_deposit_payment_id::text||'|'||replayed::text FROM public.powerhub_create_subscriber_with_security_deposit(10,100,1,'PR359 compound immutable','0590000087',NULL,NULL,'residential','$compound_op',0,12.5,'2026-11-30T12:00:00Z',NULL,NULL,true,NULL,NULL,NULL,3,$settings_id,'cash','PR359-COMPOUND-VALID',NULL,'$deposit_op');"
+outer_before="$(composition_state)"
+# Force failure in actual receipt after subscriber/opening insert.
+run_sql <<SQL
+DO \$verify\$ BEGIN
+ BEGIN
+  PERFORM * FROM public.powerhub_create_subscriber_with_security_deposit(10,100,1,'PR359 compound immutable','0590000087',NULL,NULL,'residential','$compound_op',0,12.5,'2026-11-30T12:00:00Z',NULL,NULL,true,NULL,NULL,NULL,3,-1,'cash','PR359-COMPOUND-VALID',NULL,'$deposit_op');
+  RAISE EXCEPTION 'invalid account accepted';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'COMPANY_ACCOUNT_NOT_FOUND' THEN RAISE; END IF; END;
+END \$verify\$;
+SQL
+[[ "$(composition_state)" == "$outer_before" ]]
+wait_pair "$(wrap_receive "$compound_create")" "$(wrap_receive "$expense_b")" ROLLBACK tenant10
+[[ "$(composition_state)" == "$outer_before" ]]
+wait_pair "$(wrap_receive "$compound_create")" "$compound_create" COMMIT tenant10
+[[ "$(cat "$tmp/b.out")" =~ ^[1-9][0-9]*\|[1-9][0-9]*\|[1-9][0-9]*\|true$ ]]
+outer_before="$(composition_state)"
+run_sql <<SQL
+DO \$verify\$ DECLARE o record; BEGIN
+ SELECT * INTO STRICT o FROM public.offline_sync_operations WHERE user_id=1 AND client_operation_id='$compound_op' AND request_fingerprint LIKE 'subscriber-deposit-v1:%';
+ IF (SELECT count(*) FROM public.payments p JOIN public.account_transactions t ON t.related_payment_id=p.id JOIN public.subscriber_balance_ledger l ON l.payment_id=p.id
+  WHERE p.id=(o.response->>'securityDepositPaymentId')::bigint AND p.subscriber_id=o.entity_id AND p.tenant_id=10 AND p.site_id=100 AND p.amount=3 AND p.payment_purpose='security_deposit' AND t.account_id=$settings_id AND t.amount=3 AND l.balance_type='security_deposit' AND l.amount=3)<>1
+ THEN RAISE EXCEPTION 'compound financial effect mismatch'; END IF;
+ BEGIN
+  PERFORM * FROM public.powerhub_create_subscriber_with_security_deposit(10,100,1,'PR359 compound immutable','0590000087',NULL,NULL,'residential','$compound_op',0,12.5,'2026-11-30T12:00:00Z',NULL,NULL,true,NULL,NULL,NULL,4,$settings_id,'cash','PR359-COMPOUND-CHANGED',NULL,'35900000-0000-4000-8000-000000000070');
+  RAISE EXCEPTION 'changed deposit accepted';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'OFFLINE_NUMBER_IDEMPOTENCY_MISMATCH' THEN RAISE; END IF; END;
+ BEGIN
+  PERFORM * FROM public.powerhub_create_subscriber_with_opening_reading(10,100,1,'PR359 compound immutable','0590000087',NULL,NULL,'residential','$compound_op',0,12.5,'2026-11-30T12:00:00Z',NULL,NULL,true);
+  RAISE EXCEPTION 'opening accepted compound operation';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'OFFLINE_NUMBER_IDEMPOTENCY_MISMATCH' THEN RAISE; END IF; END;
+ BEGIN
+  PERFORM * FROM public.powerhub_create_subscriber_with_security_deposit(10,100,1,'PR359 online immutable','0590000084',NULL,'original online address','residential','$online_fp_op',0,NULL,NULL,NULL,NULL,false,NULL,NULL,NULL,1,$settings_id,'cash','PR359-COMPOUND-PLAIN',NULL,'35900000-0000-4000-8000-000000000071');
+  RAISE EXCEPTION 'compound accepted plain operation';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'OFFLINE_NUMBER_IDEMPOTENCY_MISMATCH' THEN RAISE; END IF; END;
+END \$verify\$;
+SQL
+[[ "$(composition_state)" == "$outer_before" ]]
+[[ "$(printf '%s\n' "$compound_create" | run_sql)" =~ ^[1-9][0-9]*\|[1-9][0-9]*\|[1-9][0-9]*\|true$ ]]
+[[ "$(composition_state)" == "$outer_before" ]]
+echo PR359_OPENING_DEPOSIT_IMMUTABLE_ATOMIC_CANDIDATE_PASS
+
+# Offline compound branch: rollback after claim and exact replay after commit.
+offline_compound_op="35900000-0000-4000-8000-000000000072"
+offline_deposit_op="35900000-0000-4000-8000-000000000073"
+offline_compound="SELECT subscriber_id::text||'|'||subscriber_no||'|'||security_deposit_payment_id::text||'|'||replayed::text FROM public.powerhub_create_subscriber_with_security_deposit(10,100,1,'PR359 offline compound','0590000088',NULL,NULL,'residential','$offline_compound_op',0,NULL,NULL,NULL,NULL,false,'$sub_device','$sub_grant','700004',2,$settings_id,'cash','PR359-OFFLINE-COMPOUND',NULL,'$offline_deposit_op');"
+outer_before="$(composition_state)"
+wait_pair "$(wrap_receive "$offline_compound")" "$(wrap_receive "$expense_b")" ROLLBACK tenant10
+[[ "$(composition_state)" == "$outer_before" ]]
+wait_pair "$(wrap_receive "$offline_compound")" "$offline_compound" COMMIT tenant10
+[[ "$(cat "$tmp/b.out")" =~ ^[1-9][0-9]*\|SUB-700004\|[1-9][0-9]*\|true$ ]]
+outer_before="$(composition_state)"
+run_sql <<SQL
+DO \$verify\$ BEGIN
+ IF (SELECT count(*) FROM public.powerhub_offline_number_claims c WHERE c.grant_id='$sub_grant' AND c.number_value=700004 AND c.client_operation_id='$offline_compound_op')<>1 THEN RAISE EXCEPTION 'offline compound claim mismatch'; END IF;
+ BEGIN
+  PERFORM * FROM public.powerhub_create_subscriber_with_offline_number(10,100,1,'$sub_device','$sub_grant','700004','PR359 offline compound','0590000088',NULL,NULL,'residential','$offline_compound_op');
+  RAISE EXCEPTION 'offline plain accepted compound operation';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'OFFLINE_NUMBER_IDEMPOTENCY_MISMATCH' THEN RAISE; END IF; END;
+END \$verify\$;
+SQL
+[[ "$(composition_state)" == "$outer_before" ]]
+echo PR359_OFFLINE_SUBSCRIBER_DEPOSIT_ATOMIC_CANDIDATE_PASS
+run_sql <"$tmp/outer-original.sql"
+printf '%s\n' "$outer_defs" | run_sql >"$tmp/outer-restored.sql"
+cmp "$tmp/outer-original.sql" "$tmp/outer-restored.sql"
+[[ "$(printf '%s\n' "$outer_meta" | run_sql)" == "$outer_meta_before" ]]
+echo PR359_SUBSCRIBER_OUTER_DEFINITIONS_RESTORED_PASS
+
 echo PR359_SUBSCRIBER_COMPOSITION_FULL_INTENT_APPROVED=FALSE
 
 
