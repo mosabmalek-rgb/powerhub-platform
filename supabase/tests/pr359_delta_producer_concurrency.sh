@@ -2033,17 +2033,44 @@ END $provenance$;
 SQL
 echo PR359_ACTUAL_INVOICE_ISSUER_AND_CREDIT_TRIGGER_PROVENANCE_PASS
 
+# Actual offline-number claim tables and RPC from the versioned foundation.
+# Do not run the historical subscriber-number reconciliation in this fixture.
+offline_source=supabase/migrations/20261024120000_powerhub_offline_number_range_foundation.sql
+awk '
+ /^create table if not exists public.powerhub_offline_number_grants / {active=1; count++}
+ active && /^create or replace function / {active=0; ended++; exit}
+ active {print}
+ END {if(count!=1 || ended!=1 || active) exit 1}
+' "$offline_source" >"$tmp/composed-offline-number-tables.sql"
+run_sql <"$tmp/composed-offline-number-tables.sql"
+extract_collection_routine "$offline_source" powerhub_claim_offline_number >"$tmp/composed-offline-number-claim.sql"
+run_sql <"$tmp/composed-offline-number-claim.sql"
+run_sql <<'SQL'
+REVOKE ALL ON FUNCTION public.powerhub_claim_offline_number(uuid,bigint,bigint,bigint,uuid,text,text,text,text,text) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.powerhub_claim_offline_number(uuid,bigint,bigint,bigint,uuid,text,text,text,text,text) TO service_role;
+DO $verify$ BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_proc p WHERE p.oid='public.powerhub_claim_offline_number(uuid,bigint,bigint,bigint,uuid,text,text,text,text,text)'::regprocedure
+ AND md5(p.prosrc)='0e00f064945d0e8525ebcb45a23ce82b' AND p.prosecdef AND p.proconfig=ARRAY['search_path=pg_catalog, public, pg_temp']
+ AND NOT has_function_privilege('anon',p.oid,'EXECUTE') AND NOT has_function_privilege('authenticated',p.oid,'EXECUTE') AND has_function_privilege('service_role',p.oid,'EXECUTE'))
+ THEN RAISE EXCEPTION 'offline number claim provenance/ACL mismatch'; END IF;
+ IF EXISTS(SELECT 1 FROM pg_class c WHERE c.oid IN('public.powerhub_offline_number_grants'::regclass,'public.powerhub_offline_number_claims'::regclass)
+ AND (NOT c.relrowsecurity OR has_table_privilege('anon',c.oid,'SELECT') OR has_table_privilege('authenticated',c.oid,'SELECT')))
+ THEN RAISE EXCEPTION 'offline number table access mismatch'; END IF;
+END $verify$;
+SQL
+echo PR359_ACTUAL_OFFLINE_NUMBER_CLAIM_PROVENANCE_PASS
+
 # Cross-family candidate: acquire the same tenant publication lock before
-# source/operation/account locks in twenty-seven real RPC/helper bodies, including
+# source/operation/account locks in twenty-eight real RPC/helper bodies, including
 # the collection and discount wrapper before their nested credit helper.
 
-candidate_names="'powerhub_inventory_record_supplier_payment','powerhub_inventory_record_supplier_payment_batch','powerhub_inventory_reverse_supplier_payment_flexible','powerhub_inventory_return_to_supplier','powerhub_add_account_movement_idempotent','powerhub_transfer_company_accounts_idempotent','powerhub_update_company_account_sites','powerhub_create_expense_with_account','powerhub_create_expense_with_account_idempotent','powerhub_create_expense_classified_idempotent','powerhub_create_payment','powerhub_create_payment_with_discount','powerhub_apply_subscriber_credit_to_invoice','powerhub_approve_payment_documentation','powerhub_reject_payment_documentation','powerhub_approve_payroll','powerhub_pay_payroll','powerhub_issue_employee_advance','powerhub_repay_employee_advance','powerhub_create_payroll_draft','powerhub_create_company_account','powerhub_update_company_account_phone','powerhub_update_company_account_opening_balance','powerhub_record_security_deposit_receipt','powerhub_refund_subscriber_security_deposit','powerhub_apply_subscriber_credit_to_open_invoices','powerhub_issue_invoice_from_reading'"
+candidate_names="'powerhub_inventory_record_supplier_payment','powerhub_inventory_record_supplier_payment_batch','powerhub_inventory_reverse_supplier_payment_flexible','powerhub_inventory_return_to_supplier','powerhub_add_account_movement_idempotent','powerhub_transfer_company_accounts_idempotent','powerhub_update_company_account_sites','powerhub_create_expense_with_account','powerhub_create_expense_with_account_idempotent','powerhub_create_expense_classified_idempotent','powerhub_create_payment','powerhub_create_payment_with_discount','powerhub_apply_subscriber_credit_to_invoice','powerhub_approve_payment_documentation','powerhub_reject_payment_documentation','powerhub_approve_payroll','powerhub_pay_payroll','powerhub_issue_employee_advance','powerhub_repay_employee_advance','powerhub_create_payroll_draft','powerhub_create_company_account','powerhub_update_company_account_phone','powerhub_update_company_account_opening_balance','powerhub_record_security_deposit_receipt','powerhub_refund_subscriber_security_deposit','powerhub_apply_subscriber_credit_to_open_invoices','powerhub_issue_invoice_from_reading','powerhub_claim_offline_number'"
 candidate_filter="n.nspname='public' AND p.proname IN ($candidate_names)"
 candidate_defs="SELECT pg_get_functiondef(p.oid)||';' FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE $candidate_filter ORDER BY p.oid;"
 candidate_meta="SELECT md5(jsonb_agg(jsonb_build_array(p.oid,p.proowner,p.proacl,p.proconfig,p.prosecdef,p.provolatile,p.proparallel,p.proisstrict,p.proleakproof,p.proargnames,p.proargtypes::text,p.prorettype,p.proretset,p.procost,p.prorows) ORDER BY p.oid)::text) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE $candidate_filter;"
 printf '%s\n' "$candidate_defs" | run_sql >"$tmp/composed-prelock-original.sql"
 candidate_count="$(printf '%s\n' "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE $candidate_filter;" | run_sql)"
-[[ "$candidate_count" == 27 ]] || { echo "expected twenty-seven candidate routines; found $candidate_count" >&2; exit 1; }
+[[ "$candidate_count" == 28 ]] || { echo "expected twenty-eight candidate routines; found $candidate_count" >&2; exit 1; }
 candidate_meta_before="$(printf '%s\n' "$candidate_meta" | run_sql)"
 [[ "$candidate_meta_before" =~ ^[0-9a-f]{32}$ ]]
 run_sql <<SQL
@@ -2091,7 +2118,7 @@ BEGIN
   EXECUTE patched;
   touched:=touched+1;
  END LOOP;
- IF touched<>27 THEN RAISE EXCEPTION 'candidate expected twenty-seven exact routines, got %',touched; END IF;
+ IF touched<>28 THEN RAISE EXCEPTION 'candidate expected twenty-eight exact routines, got %',touched; END IF;
 END \$candidate\$;
 SQL
 [[ "$(printf '%s\n' "$candidate_meta" | run_sql)" == "$candidate_meta_before" ]]
@@ -2871,6 +2898,81 @@ collection_before="$(collection_fingerprint)"
 [[ "$(issuer_fingerprint)" == "$issuer_before" && "$(settings_fingerprint)" == "$settings_before" && "$(collection_fingerprint)" == "$collection_before" ]]
 [[ "$(revision)" == "$before" ]]
 echo PR359_ACTUAL_INVOICE_ISSUE_CREDIT_TRIGGER_ROLLBACK_REPLAY_PASS
+
+# Actual offline-number claim + actual invoice issuer + actual credit trigger.
+# Grant allocation is synthetic; its high-water mark is set as a reserved range
+# would have done. Exercise the real claim under the issuer's transaction-local
+# GUC contract, not the still-uncomposed reading/mobile wrapper.
+run_sql <<'SQL'
+INSERT INTO public.subscribers(id,tenant_id,site_id) VALUES(390065,10,100),(390066,10,100);
+INSERT INTO public.meter_readings(id,tenant_id,site_id,subscriber_id,status,previous_reading_value,reading_value,consumption_kwh)
+VALUES(390065,10,100,390065,'approved',50,56,6),(390066,10,100,390066,'approved',70,73,3);
+UPDATE public.powerhub_invoice_sequences SET next_sequence=900003 WHERE invoice_year=extract(year from current_date)::integer;
+INSERT INTO public.powerhub_offline_number_grants(id,tenant_id,site_id,user_id,device_id,number_kind,partition_key,reserved_values,expires_at)
+VALUES('35900000-0000-4000-8000-000000000031',10,100,1,'35900000-0000-4000-8000-000000000032','invoice',to_char(current_date,'YYYY'),ARRAY[900001::bigint,900002::bigint],clock_timestamp()+interval '2 hours');
+SQL
+offline_credit="SELECT payment_id FROM public.powerhub_create_payment(10,100,1,390065,NULL,'PR359-OFFLINE-CREDIT',4,'cash',$settings_id,NULL,NULL,'PR359 offline credit',NULL,NULL,NULL,'35900000-0000-4000-8000-000000000033');"
+[[ "$(printf '%s\n' "$offline_credit" | run_sql)" =~ ^[1-9][0-9]*$ ]]
+composed_check 18 6 "$settings_id"
+claim_year="$(printf '%s\n' "SELECT to_char(current_date,'YYYY');" | run_sql)"
+[[ "$claim_year" =~ ^[0-9]{4}$ ]]
+offline_op="35900000-0000-4000-8000-000000000034"
+claim_set="SET LOCAL powerhub.offline_invoice_claim = '{\"grantId\":\"35900000-0000-4000-8000-000000000031\",\"deviceId\":\"35900000-0000-4000-8000-000000000032\",\"numberValue\":\"900001\",\"partitionKey\":\"$claim_year\",\"clientOperationId\":\"$offline_op\"}';"
+offline_issue="SELECT invoice_id::text||'|'||invoice_no||'|'||replayed::text FROM public.powerhub_issue_invoice_from_reading(10,100,1,390065,390064,to_char(current_date,'YYYY-MM'),current_date+interval '7 days',0,'$offline_op');"
+offline_fingerprint() {
+ run_sql <<'SQL'
+SELECT md5(jsonb_build_array(
+ (SELECT jsonb_agg(to_jsonb(g) ORDER BY g.id) FROM public.powerhub_offline_number_grants g),
+ (SELECT jsonb_agg(to_jsonb(c) ORDER BY c.id) FROM public.powerhub_offline_number_claims c)
+)::text);
+SQL
+}
+offline_before="$(offline_fingerprint)"
+issuer_before="$(issuer_fingerprint)"
+settings_before="$(settings_fingerprint)"
+collection_before="$(collection_fingerprint)"
+wait_pair "$claim_set $(wrap_receive "$offline_issue")" "$(wrap_receive "$expense_b")" ROLLBACK tenant10
+[[ "$(offline_fingerprint)" == "$offline_before" && "$(issuer_fingerprint)" == "$issuer_before" && "$(settings_fingerprint)" == "$settings_before" && "$(collection_fingerprint)" == "$collection_before" ]]
+wait_pair "$claim_set $(wrap_receive "$offline_issue")" "$claim_set $offline_issue" COMMIT tenant10
+[[ "$(cat "$tmp/b.out")" =~ ^[1-9][0-9]*\|INV-$claim_year-00900001\|true$ ]]
+composed_check 18 6 "$settings_id"
+run_sql <<SQL
+DO \$verify\$ BEGIN
+ IF (SELECT count(*) FROM public.invoices i WHERE i.tenant_id=10 AND i.site_id=100 AND i.subscriber_id=390065 AND i.reading_id=390065 AND i.invoice_no='INV-$claim_year-00900001' AND i.client_operation_id='$offline_op' AND i.total_amount=6 AND i.credit_applied_amount=4 AND i.balance_due=2 AND i.status='partially_paid')<>1
+ OR (SELECT count(*) FROM public.powerhub_offline_number_claims c WHERE c.grant_id='35900000-0000-4000-8000-000000000031' AND c.device_id='35900000-0000-4000-8000-000000000032' AND c.tenant_id=10 AND c.site_id=100 AND c.user_id=1 AND c.number_kind='invoice' AND c.entity_type='invoice' AND c.partition_key='$claim_year' AND c.number_value=900001 AND c.client_operation_id='$offline_op')<>1
+ OR (SELECT count(*) FROM public.subscriber_balance_ledger l JOIN public.invoices i ON i.id=l.invoice_id AND i.tenant_id=l.tenant_id WHERE i.reading_id=390065 AND l.balance_type='available_credit' AND l.entry_type='application' AND l.direction='debit' AND l.amount=4)<>1
+ OR (SELECT next_sequence FROM public.powerhub_invoice_sequences WHERE invoice_year=$claim_year) IS DISTINCT FROM 900003::bigint
+ THEN RAISE EXCEPTION 'offline claim/invoice/credit/sequence mismatch'; END IF;
+END \$verify\$;
+SQL
+offline_before="$(offline_fingerprint)"
+issuer_before="$(issuer_fingerprint)"
+settings_before="$(settings_fingerprint)"
+collection_before="$(collection_fingerprint)"
+# A fresh operation cannot issue another invoice with an already claimed number.
+# A wrong device cannot use the other reserved number. Both must be atomic.
+run_sql <<SQL
+DO \$verify\$ BEGIN
+ BEGIN
+  PERFORM set_config('powerhub.offline_invoice_claim',jsonb_build_object('grantId','35900000-0000-4000-8000-000000000031','deviceId','35900000-0000-4000-8000-000000000032','numberValue','900001','partitionKey','$claim_year','clientOperationId','35900000-0000-4000-8000-000000000035')::text,true);
+  PERFORM * FROM public.powerhub_issue_invoice_from_reading(10,100,1,390066,390064,to_char(current_date,'YYYY-MM'),current_date+interval '7 days',0,'35900000-0000-4000-8000-000000000035');
+  RAISE EXCEPTION 'unexpected reuse of claimed invoice number';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'OFFLINE_NUMBER_ALREADY_CLAIMED' THEN RAISE; END IF; END;
+ BEGIN
+  PERFORM set_config('powerhub.offline_invoice_claim',jsonb_build_object('grantId','35900000-0000-4000-8000-000000000031','deviceId','35900000-0000-4000-8000-000000000036','numberValue','900002','partitionKey','$claim_year','clientOperationId','35900000-0000-4000-8000-000000000037')::text,true);
+  PERFORM * FROM public.powerhub_issue_invoice_from_reading(10,100,1,390066,390064,to_char(current_date,'YYYY-MM'),current_date+interval '7 days',0,'35900000-0000-4000-8000-000000000037');
+  RAISE EXCEPTION 'unexpected wrong-device invoice claim';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'OFFLINE_NUMBER_GRANT_INVALID_OR_EXPIRED' THEN RAISE; END IF; END;
+ PERFORM set_config('powerhub.offline_invoice_claim','',true);
+END \$verify\$;
+SQL
+[[ "$(offline_fingerprint)" == "$offline_before" && "$(issuer_fingerprint)" == "$issuer_before" && "$(settings_fingerprint)" == "$settings_before" && "$(collection_fingerprint)" == "$collection_before" ]]
+# The original operation can replay without another claim or cash mutation.
+[[ "$(printf '%s\n' 'BEGIN;' "$claim_set" "$offline_issue" 'COMMIT;' | run_sql)" =~ ^[1-9][0-9]*\|INV-$claim_year-00900001\|true$ ]]
+[[ "$(offline_fingerprint)" == "$offline_before" && "$(issuer_fingerprint)" == "$issuer_before" && "$(settings_fingerprint)" == "$settings_before" && "$(collection_fingerprint)" == "$collection_before" ]]
+[[ "$(revision)" == "$before" ]]
+echo PR359_ACTUAL_OFFLINE_INVOICE_CLAIM_CREDIT_ROLLBACK_REPLAY_PASS
+
 run_sql <<'SQL'
 DROP TRIGGER powerhub_apply_subscriber_credit_after_invoice_insert ON public.invoices;
 DO $verify$ BEGIN
