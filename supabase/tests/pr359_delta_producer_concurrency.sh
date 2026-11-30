@@ -3548,6 +3548,130 @@ offline_before="$(offline_fingerprint)"
 [[ "$(printf '%s\n' "$fresh_wrapper" | run_sql)" =~ ^[1-9][0-9]*\|[1-9][0-9]*\|$fresh_invoice_no\|true$ ]]
 [[ "$(reading_fingerprint)" == "$reading_before" && "$(issuer_fingerprint)" == "$issuer_before" && "$(settings_fingerprint)" == "$settings_before" && "$(collection_fingerprint)" == "$collection_before" && "$(offline_fingerprint)" == "$offline_before" ]]
 echo PR359_ACTUAL_FRESH_OFFLINE_RESERVE_READING_APPROVAL_INVOICE_NOTIFICATION_PASS
+
+# Lifecycle of the real grant: an exact committed claim remains replayable,
+# but its unused number cannot be claimed after expiry or revocation.
+# Use nested subtransactions to restore the fixture grant without timestamp
+# or other metadata drift.
+run_sql <<SQL
+DO \$verify\$ DECLARE r record; v_mode text; BEGIN
+ FOREACH v_mode IN ARRAY ARRAY['expired','revoked'] LOOP
+  BEGIN
+   IF v_mode='expired' THEN
+    UPDATE public.powerhub_offline_number_grants SET issued_at=clock_timestamp()-interval '2 hours',expires_at=clock_timestamp()-interval '1 hour' WHERE id='$fresh_grant';
+   ELSE
+    UPDATE public.powerhub_offline_number_grants SET revoked_at=clock_timestamp() WHERE id='$fresh_grant';
+   END IF;
+   SELECT * INTO r FROM public.powerhub_create_reading_and_issue_invoice_with_offline_number($fresh_args,current_date+interval '7 days',to_char(current_date,'YYYY-MM'),'$fresh_grant','$fresh_device','$fresh_next','$claim_year');
+   IF r.invoice_no IS DISTINCT FROM '$fresh_invoice_no' OR r.already_processed IS DISTINCT FROM true THEN
+    RAISE EXCEPTION 'committed offline replay rejected after grant lifecycle change';
+   END IF;
+   BEGIN
+    PERFORM * FROM public.powerhub_claim_offline_number('$fresh_grant',10,100,1,'$fresh_device','invoice','$claim_year','$fresh_second','35900000-0000-4000-8000-000000000048','invoice');
+    RAISE EXCEPTION 'unused offline number accepted after expiry/revocation';
+   EXCEPTION WHEN SQLSTATE 'P0001' THEN
+    IF SQLERRM<>'OFFLINE_NUMBER_GRANT_INVALID_OR_EXPIRED' THEN RAISE; END IF;
+   END;
+   RAISE EXCEPTION 'PR359_LIFECYCLE_FIXTURE_RESTORE' USING ERRCODE='P3590';
+  EXCEPTION WHEN SQLSTATE 'P3590' THEN
+   IF SQLERRM<>'PR359_LIFECYCLE_FIXTURE_RESTORE' THEN RAISE; END IF;
+  END;
+ END LOOP;
+END \$verify\$;
+SQL
+[[ "$(reading_fingerprint)" == "$reading_before" && "$(issuer_fingerprint)" == "$issuer_before" && "$(settings_fingerprint)" == "$settings_before" && "$(collection_fingerprint)" == "$collection_before" && "$(offline_fingerprint)" == "$offline_before" ]]
+echo PR359_ACTUAL_OFFLINE_GRANT_EXPIRY_REVOCATION_CLAIM_REPLAY_PASS
+
+# Cross-tenant contention on the actual yearly allocator: different tenant
+# prelocks must not mask the globally shared sequence row. A committed online
+# issue must precede a distinct tenant reservation; a rolled-back reservation
+# must not consume any numbers. The test uses approved reading fixtures here.
+run_sql <<'SQL'
+DO $verify$ BEGIN
+ IF NOT EXISTS(SELECT 1 FROM public.sites WHERE id=200 AND tenant_id=20) THEN
+  RAISE EXCEPTION 'cross-tenant reservation fixture site missing'; END IF;
+END $verify$;
+INSERT INTO public.subscribers(id,tenant_id,site_id) VALUES(390071,10,100),(390072,10,100);
+INSERT INTO public.meter_readings(id,tenant_id,subscriber_id,status,previous_reading_value,reading_value,consumption_kwh)
+ VALUES(390071,10,390071,'approved',100,102,2),(390072,10,390072,'approved',100,103,3);
+SQL
+race_start="$(printf '%s\n' "SELECT next_sequence FROM public.powerhub_invoice_sequences WHERE invoice_year=$claim_year;" | run_sql)"
+[[ "$race_start" =~ ^[1-9][0-9]*$ ]]
+race_first="$((race_start+1))"
+race_second="$((race_start+2))"
+race_after="$((race_start+3))"
+race_final="$((race_start+4))"
+race_online_no="$(printf 'INV-%s-%08d' "$claim_year" "$race_start")"
+race_rollback_no="$(printf 'INV-%s-%08d' "$claim_year" "$race_after")"
+race_online="SELECT invoice_id::text||'|'||invoice_no FROM public.powerhub_issue_invoice_from_reading(10,100,1,390071,390064,to_char(current_date,'YYYY-MM'),current_date+interval '7 days',0,'35900000-0000-4000-8000-000000000049');"
+race_reserve="SELECT grant_id::text||'|'||array_to_string(reserved_values,',') FROM public.powerhub_reserve_offline_number_grant(20,200,1,'35900000-0000-4000-8000-000000000050','35900000-0000-4000-8000-000000000051','invoice','$claim_year',2,120);"
+wait_pair "$(wrap_receive "$race_online")" "$race_reserve" COMMIT
+[[ "$(cat "$tmp/b.out")" =~ ^[0-9a-f-]{36}\|$race_first,$race_second$ ]]
+race_grant="$(cut -d'|' -f1 "$tmp/b.out")"
+offline_before="$(offline_fingerprint)"
+race_reserve_rollback="SELECT grant_id::text||'|'||array_to_string(reserved_values,',') FROM public.powerhub_reserve_offline_number_grant(20,200,1,'35900000-0000-4000-8000-000000000052','35900000-0000-4000-8000-000000000053','invoice','$claim_year',2,120);"
+race_online_second="SELECT invoice_id::text||'|'||invoice_no FROM public.powerhub_issue_invoice_from_reading(10,100,1,390072,390064,to_char(current_date,'YYYY-MM'),current_date+interval '7 days',0,'35900000-0000-4000-8000-000000000054');"
+wait_pair "$(wrap_receive "$race_reserve_rollback")" "$race_online_second" ROLLBACK
+[[ "$(cat "$tmp/b.out")" =~ ^[1-9][0-9]*\|$race_rollback_no$ ]]
+[[ "$(offline_fingerprint)" == "$offline_before" ]]
+run_sql <<SQL
+DO \$verify\$ BEGIN
+ IF (SELECT next_sequence FROM public.powerhub_invoice_sequences WHERE invoice_year=$claim_year) IS DISTINCT FROM $race_final::bigint
+ OR (SELECT count(*) FROM public.invoices WHERE tenant_id=10 AND site_id=100 AND ((reading_id=390071 AND invoice_no='$race_online_no' AND total_amount=2 AND balance_due=2) OR (reading_id=390072 AND invoice_no='$race_rollback_no' AND total_amount=3 AND balance_due=3)))<>2
+ OR (SELECT count(*) FROM public.powerhub_offline_number_grants WHERE id='$race_grant' AND tenant_id=20 AND site_id=200 AND reserved_values=ARRAY[$race_first::bigint,$race_second::bigint])<>1
+ OR EXISTS(SELECT 1 FROM public.powerhub_offline_number_grants WHERE request_id='35900000-0000-4000-8000-000000000053')
+ OR EXISTS(SELECT 1 FROM public.invoices WHERE invoice_no IN(format('INV-%s-%s','$claim_year',lpad('$race_first',8,'0')),format('INV-%s-%s','$claim_year',lpad('$race_second',8,'0'))))
+ THEN RAISE EXCEPTION 'cross-tenant yearly allocator committed/rollback mismatch'; END IF;
+END \$verify\$;
+SQL
+issuer_before="$(issuer_fingerprint)"
+offline_before="$(offline_fingerprint)"
+settings_before="$(settings_fingerprint)"
+collection_before="$(collection_fingerprint)"
+[[ "$(printf '%s\n' "$race_reserve" | run_sql)" == "$race_grant|$race_first,$race_second" ]]
+[[ "$(printf '%s\n' "$race_online" | run_sql)" =~ ^[1-9][0-9]*\|$race_online_no$ ]]
+[[ "$(printf '%s\n' "$race_online_second" | run_sql)" =~ ^[1-9][0-9]*\|$race_rollback_no$ ]]
+[[ "$(issuer_fingerprint)" == "$issuer_before" && "$(offline_fingerprint)" == "$offline_before" && "$(settings_fingerprint)" == "$settings_before" && "$(collection_fingerprint)" == "$collection_before" ]]
+composed_check 27 10 "$settings_id"
+echo PR359_ACTUAL_CROSS_TENANT_ONLINE_RESERVATION_YEAR_LOCK_PASS
+
+# Independently exercise the corrected fallback formatting (no configured
+# active channels; platform WhatsApp fallback permitted). This tests actual
+# text production, not provider delivery. No settlement policy is enabled.
+run_sql <<'SQL'
+UPDATE public.tenant_messaging_configurations SET is_active=false WHERE tenant_id=10;
+UPDATE public.platform_settings SET value='{"smsEnabled":false,"whatsappEnabled":true}' WHERE setting_key='invoice_delivery_channels';
+INSERT INTO public.subscribers(id,tenant_id,site_id,full_name,subscriber_no,phone,whatsapp_number)
+ VALUES(390073,10,100,'PR359 fallback','390073','0590000073','0590000073');
+INSERT INTO public.meter_readings(id,tenant_id,subscriber_id,status,previous_reading_value,reading_value,consumption_kwh,version_no)
+ VALUES(390073,10,390073,'pending_review',100,102.35,2.35,1);
+SQL
+fallback_mobile="SELECT invoice_id::text||'|'||invoice_no||'|'||already_processed::text FROM public.powerhub_approve_and_issue_mobile_reading(10,100,1,390073,1,current_date+interval '7 days',to_char(current_date,'YYYY-MM'),0);"
+reading_before="$(reading_fingerprint)"
+issuer_before="$(issuer_fingerprint)"
+settings_before="$(settings_fingerprint)"
+collection_before="$(collection_fingerprint)"
+wait_pair "$(wrap_receive "$fallback_mobile")" "$(wrap_receive "$expense_b")" ROLLBACK tenant10
+[[ "$(reading_fingerprint)" == "$reading_before" && "$(issuer_fingerprint)" == "$issuer_before" && "$(settings_fingerprint)" == "$settings_before" && "$(collection_fingerprint)" == "$collection_before" ]]
+wait_pair "$(wrap_receive "$fallback_mobile")" "$fallback_mobile" COMMIT tenant10
+[[ "$(cat "$tmp/b.out")" =~ ^[1-9][0-9]*\|INV-[0-9]{4}-[0-9]{8}\|true$ ]]
+run_sql <<'SQL'
+DO $verify$ DECLARE iid bigint; BEGIN
+ SELECT id INTO STRICT iid FROM public.invoices WHERE tenant_id=10 AND site_id=100 AND reading_id=390073 AND total_amount=2.35 AND balance_due=2.35;
+ IF (SELECT count(*) FROM public.notification_messages WHERE tenant_id=10 AND invoice_id=iid)<>1
+ OR (SELECT count(*) FROM public.notification_messages WHERE tenant_id=10 AND invoice_id=iid AND channel='whatsapp' AND event_type='invoice_issued' AND status='pending' AND position('بإجمالي 2.4.' in payload->>'renderedText')>0 AND (payload->>'totalAmount')::numeric=2.35)<>1
+ THEN RAISE EXCEPTION 'fallback display/financial precision mismatch'; END IF;
+END $verify$;
+SQL
+reading_before="$(reading_fingerprint)"
+issuer_before="$(issuer_fingerprint)"
+settings_before="$(settings_fingerprint)"
+collection_before="$(collection_fingerprint)"
+[[ "$(printf '%s\n' "$fallback_mobile" | run_sql)" =~ ^[1-9][0-9]*\|INV-[0-9]{4}-[0-9]{8}\|true$ ]]
+[[ "$(reading_fingerprint)" == "$reading_before" && "$(issuer_fingerprint)" == "$issuer_before" && "$(settings_fingerprint)" == "$settings_before" && "$(collection_fingerprint)" == "$collection_before" ]]
+[[ "$(revision)" == "$before" ]]
+composed_check 27 10 "$settings_id"
+echo PR359_ACTUAL_WHATSAPP_FALLBACK_FORMATTING_CANDIDATE_PASS
 echo PR359_FULL_NOTIFICATION_PRODUCER_CLOSURE_APPROVED=FALSE
 
 
