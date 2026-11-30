@@ -1637,17 +1637,59 @@ echo PR359_SUPPLIER_COMPANY_FULL_COMPOSITION_APPROVED=FALSE
 echo PR359_GLOBAL_LOCK_ORDER_APPROVED=FALSE
 
 
-# Cross-family candidate: acquire the exact same tenant publication lock
-# before any source/operation/account lock in each real RPC body. The link
-# writer is a SQL protocol surrogate, NOT the application's full link route.
-# This candidate is installed only in the disposable composed fixture.
-candidate_names="'powerhub_inventory_record_supplier_payment','powerhub_inventory_record_supplier_payment_batch','powerhub_inventory_reverse_supplier_payment_flexible','powerhub_inventory_return_to_supplier','powerhub_add_account_movement_idempotent','powerhub_transfer_company_accounts_idempotent'"
+# Load the actual link writer from the reconciled migration, whose body
+# matches the read-only Staging definition reviewed on 2026-11-30.
+# Preserve the original routine and characterize ambiguous output names
+# without committing a link mutation.
+link_source=supabase/migrations/0089_reconcile_staff_rbac_and_company_account_rpcs.sql
+awk '
+ index(tolower($0),"create or replace function public.powerhub_update_company_account_sites(")==1 {active=1; count++}
+ active {print}
+ active && /end; \$\$;[[:space:]]*$/ {active=0; ended++}
+ END {if(count!=1 || ended!=1 || active) exit 1}
+' "$link_source" >"$tmp/composed-link-original-source.sql"
+run_sql <"$tmp/composed-link-original-source.sql"
+run_sql <<'SQL'
+REVOKE ALL ON FUNCTION public.powerhub_update_company_account_sites(bigint,bigint,bigint,bigint,bigint[]) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.powerhub_update_company_account_sites(bigint,bigint,bigint,bigint,bigint[]) TO service_role;
+DO $guard$ BEGIN
+ IF has_function_privilege('anon','public.powerhub_update_company_account_sites(bigint,bigint,bigint,bigint,bigint[])','EXECUTE')
+ OR has_function_privilege('authenticated','public.powerhub_update_company_account_sites(bigint,bigint,bigint,bigint,bigint[])','EXECUTE')
+ OR NOT has_function_privilege('service_role','public.powerhub_update_company_account_sites(bigint,bigint,bigint,bigint,bigint[])','EXECUTE')
+ THEN RAISE EXCEPTION 'actual link RPC ACL mismatch'; END IF;
+END $guard$;
+SQL
+composed_before="$(composed_fingerprint)"
+run_sql <<'SQL'
+DO $probe$ BEGIN
+ BEGIN
+  PERFORM * FROM public.powerhub_update_company_account_sites(10,100,1,390024,ARRAY[100::bigint]);
+  RAISE EXCEPTION 'rollback successful original link probe' USING ERRCODE='PZ001';
+ EXCEPTION WHEN SQLSTATE 'PZ001' THEN
+  RAISE NOTICE 'PR359_COMPANY_ACTUAL_LINK_ORIGINAL=EXECUTABLE';
+ WHEN ambiguous_column THEN
+  IF position('account_id' in SQLERRM)=0 THEN RAISE; END IF;
+  RAISE NOTICE 'PR359_COMPANY_ACTUAL_LINK_ORIGINAL=AMBIGUOUS_ACCOUNT_ID';
+ END;
+END $probe$;
+SQL
+[[ "$(composed_fingerprint)" == "$composed_before" ]]
+[[ "$(run_sql <<'SQL'
+SELECT count(*) FROM public.company_account_sites WHERE tenant_id=10 AND account_id=390024 AND site_id IN(100,101);
+SQL
+)" == 2 ]]
+
+# Cross-family candidate: acquire the same tenant publication lock before
+# source/operation/account locks in seven real RPC bodies, including actual
+# branch-link replacement. Candidate changes are disposable, not migrations.
+
+candidate_names="'powerhub_inventory_record_supplier_payment','powerhub_inventory_record_supplier_payment_batch','powerhub_inventory_reverse_supplier_payment_flexible','powerhub_inventory_return_to_supplier','powerhub_add_account_movement_idempotent','powerhub_transfer_company_accounts_idempotent','powerhub_update_company_account_sites'"
 candidate_filter="n.nspname='public' AND p.proname IN ($candidate_names)"
 candidate_defs="SELECT pg_get_functiondef(p.oid)||';' FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE $candidate_filter ORDER BY p.oid;"
 candidate_meta="SELECT md5(jsonb_agg(jsonb_build_array(p.oid,p.proowner,p.proacl,p.proconfig,p.prosecdef,p.provolatile,p.proparallel,p.proisstrict,p.proleakproof,p.proargnames,p.proargtypes::text,p.prorettype,p.proretset,p.procost,p.prorows) ORDER BY p.oid)::text) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE $candidate_filter;"
 printf '%s\n' "$candidate_defs" | run_sql >"$tmp/composed-prelock-original.sql"
 candidate_count="$(printf '%s\n' "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE $candidate_filter;" | run_sql)"
-[[ "$candidate_count" == 6 ]] || { echo "expected six candidate routines; found $candidate_count" >&2; exit 1; }
+[[ "$candidate_count" == 7 ]] || { echo "expected seven candidate routines; found $candidate_count" >&2; exit 1; }
 candidate_meta_before="$(printf '%s\n' "$candidate_meta" | run_sql)"
 [[ "$candidate_meta_before" =~ ^[0-9a-f]{32}$ ]]
 run_sql <<SQL
@@ -1662,10 +1704,17 @@ BEGIN
   patched:=regexp_replace(def,chr(10)||'[[:blank:]]*BEGIN[[:blank:]]*'||chr(10),
    chr(10)||'BEGIN'||chr(10)||'  PERFORM pg_advisory_xact_lock(hashtextextended(''powerhub:company-account-delta-tenant:''||p_tenant_id::text,0));'||chr(10),'i');
   IF patched=def THEN RAISE EXCEPTION 'candidate BEGIN anchor missing for %',r.oid::regprocedure; END IF;
+  IF r.oid='public.powerhub_update_company_account_sites(bigint,bigint,bigint,bigint,bigint[])'::regprocedure THEN
+   IF (length(patched)-length(replace(patched,'delete from public.company_account_sites where tenant_id=p_tenant_id and account_id=p_account_id;','')))<>length('delete from public.company_account_sites where tenant_id=p_tenant_id and account_id=p_account_id;') THEN
+    RAISE EXCEPTION 'actual link delete anchor drift';
+   END IF;
+   patched:=replace(patched,'delete from public.company_account_sites where tenant_id=p_tenant_id and account_id=p_account_id;',
+    'delete from public.company_account_sites AS link where link.tenant_id=p_tenant_id and link.account_id=p_account_id;');
+  END IF;
   EXECUTE patched;
   touched:=touched+1;
  END LOOP;
- IF touched<>6 THEN RAISE EXCEPTION 'candidate expected six exact routines, got %',touched; END IF;
+ IF touched<>7 THEN RAISE EXCEPTION 'candidate expected seven exact routines, got %',touched; END IF;
 END \$candidate\$;
 SQL
 [[ "$(printf '%s\n' "$candidate_meta" | run_sql)" == "$candidate_meta_before" ]]
@@ -1691,9 +1740,17 @@ candidate_pay="SELECT payment_id::text||'|'||account_transaction_id::text||'|'||
 composed_check 0 14
 candidate_refund_a="$(return_call "$candidate_purchase" pr359-candidate-refund-a 5 390024)"
 candidate_refund_b="$(return_call "$candidate_purchase" pr359-candidate-refund-b 5 390024)"
-link_prelock="DO \$lock\$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('powerhub:company-account-delta-tenant:10',0)); END \$lock\$;"
+actual_unlink="SELECT account_id FROM public.powerhub_update_company_account_sites(10,100,1,390024,ARRAY[100::bigint]);"
+actual_relink="SELECT account_id FROM public.powerhub_update_company_account_sites(10,100,1,390024,ARRAY[100::bigint,101::bigint]);"
+link_audit_count() {
+ run_sql <<'SQL'
+SELECT count(*) FROM public.audit_logs WHERE tenant_id=10 AND site_id=100 AND entity_type='company_account' AND entity_id='390024' AND action='update_sites';
+SQL
+}
+link_audit_before="$(link_audit_count)"
 before="$(revision)"
-wait_pair "$link_prelock $unlink_refund" "$(wrap_receive "$candidate_refund_a")" ROLLBACK tenant10
+wait_pair "$(wrap_receive "$actual_unlink")" "$(wrap_receive "$candidate_refund_a")" ROLLBACK tenant10
+[[ "$(link_audit_count)" == "$link_audit_before" ]]
 [[ "$(revision)" == "$((before+5))" ]]
 composed_check 5 15
 [[ "$(run_sql <<'SQL'
@@ -1701,7 +1758,8 @@ SELECT count(*) FROM public.company_account_sites WHERE tenant_id=10 AND account
 SQL
 )" == 1 ]]
 before="$(revision)"
-wait_pair "$link_prelock $unlink_refund" "$(wrap_receive "$candidate_refund_b")" COMMIT tenant10
+wait_pair "$(wrap_receive "$actual_unlink")" "$(wrap_receive "$candidate_refund_b")" COMMIT tenant10
+[[ "$(link_audit_count)" == "$((link_audit_before+1))" ]]
 [[ "$(revision)" == "$((before+5))" ]]
 composed_check 10 16
 run_sql <<'SQL'
@@ -1717,9 +1775,36 @@ echo PR359_SUPPLIER_COMPANY_EARLY_PRELOCK_REFUND_UNLINK_MATCH_PASS
 # Relink first; actual manual movement must wait at the tenant lock, not at
 # the publication cursor. The relink must be visible to the movement.
 candidate_draw="SELECT transaction_id::text||'|'||replayed::text FROM public.powerhub_add_account_movement_idempotent(10,101,1,390024,'withdrawal',2,'PR359 candidate relink withdrawal','PR359-CANDIDATE-DRAW','35900000-0000-4000-8000-000000000010');"
-wait_pair "$link_prelock $relink_refund" "$(wrap_receive "$candidate_draw")" COMMIT tenant10
+wait_pair "$(wrap_receive "$actual_relink")" "$(wrap_receive "$candidate_draw")" COMMIT tenant10
+[[ "$(link_audit_count)" == "$((link_audit_before+2))" ]]
 composed_check 8 17
 echo PR359_SUPPLIER_COMPANY_EARLY_PRELOCK_RELINK_MOVEMENT_PASS
+run_sql <<'SQL'
+DO $verify$ BEGIN
+ IF NOT EXISTS(SELECT 1 FROM public.audit_logs WHERE tenant_id=10 AND site_id=100 AND entity_type='company_account' AND entity_id='390024' AND action='update_sites' AND after_data->'siteIds'='[100]'::jsonb)
+ OR NOT EXISTS(SELECT 1 FROM public.audit_logs WHERE tenant_id=10 AND site_id=100 AND entity_type='company_account' AND entity_id='390024' AND action='update_sites' AND after_data->'siteIds'='[100,101]'::jsonb)
+ THEN RAISE EXCEPTION 'actual link audit scope mismatch'; END IF;
+END $verify$;
+SQL
+composed_before="$(composed_fingerprint)"
+run_sql <<'SQL'
+DO $reject$ BEGIN
+ BEGIN
+  PERFORM * FROM public.powerhub_update_company_account_sites(10,100,1,390024,ARRAY[]::bigint[]);
+  RAISE EXCEPTION 'unexpected empty link update';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'ACCOUNT_SITES_REQUIRED' THEN RAISE; END IF; END;
+ BEGIN
+  PERFORM * FROM public.powerhub_update_company_account_sites(10,100,1,390024,ARRAY[100::bigint,-1::bigint]);
+  RAISE EXCEPTION 'unexpected wrong site update';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'ACCOUNT_SITE_OUT_OF_SCOPE' THEN RAISE; END IF; END;
+ BEGIN
+  PERFORM * FROM public.powerhub_update_company_account_sites(20,100,1,390024,ARRAY[100::bigint]);
+  RAISE EXCEPTION 'unexpected cross tenant update';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'ACCOUNT_NOT_FOUND' THEN RAISE; END IF; END;
+END $reject$;
+SQL
+[[ "$(composed_fingerprint)" == "$composed_before" && "$(link_audit_count)" == "$((link_audit_before+2))" ]]
+echo PR359_COMPANY_ACTUAL_LINK_RPC_AUDIT_SCOPE_NEGATIVES_PASS
 
 # Distinct accounts share tenant cursor anchors. A payment and a deposit must
 # serialize BEFORE either calculates a projection, even with no shared cash.
