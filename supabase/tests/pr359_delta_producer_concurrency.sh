@@ -3118,6 +3118,102 @@ SQL
 [[ "$(revision)" == "$before" ]]
 echo PR359_ACTUAL_ATOMIC_OFFLINE_APPROVED_RECOVERY_ROLLBACK_REPLAY_PASS
 
+# Characterize the actual existing-invoice shortcut before testing a narrow
+# disposable claim-binding candidate. A mismatched replay must not silently
+# acknowledge a different reserved number, grant or device.
+run_sql <<SQL
+DO \$verify\$ DECLARE
+ v record;
+ r record;
+BEGIN
+ FOR v IN SELECT * FROM (VALUES
+ ('35900000-0000-4000-8000-000000000031'::uuid,'35900000-0000-4000-8000-000000000036'::uuid,'900002'),
+ ('35900000-0000-4000-8000-000000000036'::uuid,'35900000-0000-4000-8000-000000000032'::uuid,'900002'),
+ ('35900000-0000-4000-8000-000000000031'::uuid,'35900000-0000-4000-8000-000000000032'::uuid,'900001')
+ ) AS variants(grant_id,device_id,number_value) LOOP
+  BEGIN
+   PERFORM * FROM public.powerhub_claim_offline_number(v.grant_id,10,100,1,v.device_id,'invoice','$claim_year',v.number_value,'$reading_op','invoice');
+   RAISE EXCEPTION 'direct claim unexpectedly accepted changed binding';
+  EXCEPTION WHEN SQLSTATE 'P0001' THEN
+   IF SQLERRM<>'OFFLINE_NUMBER_IDEMPOTENCY_MISMATCH' THEN RAISE; END IF;
+  END;
+  SELECT * INTO r FROM public.powerhub_create_reading_and_issue_invoice_with_offline_number($reading_args,current_date+interval '7 days',to_char(current_date,'YYYY-MM'),v.grant_id,v.device_id,v.number_value,'$claim_year');
+  IF r.reading_id IS DISTINCT FROM $reading_id::bigint OR r.invoice_no IS DISTINCT FROM 'INV-$claim_year-00900002' OR r.already_processed IS DISTINCT FROM true
+   THEN RAISE EXCEPTION 'existing shortcut characterization changed'; END IF;
+ END LOOP;
+ SELECT * INTO r FROM public.powerhub_create_reading_and_issue_invoice_with_offline_number(10,100,1,390067,'$reading_op',date_trunc('day',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' + interval '1 hour',110,'manual',NULL,NULL,'PR359 changed replay payload',false,false,false,current_date+interval '7 days',to_char(current_date,'YYYY-MM'),'35900000-0000-4000-8000-000000000031','35900000-0000-4000-8000-000000000032','900002','$claim_year');
+ IF r.reading_id IS DISTINCT FROM $reading_id::bigint OR r.invoice_no IS DISTINCT FROM 'INV-$claim_year-00900002' OR r.already_processed IS DISTINCT FROM true
+  THEN RAISE EXCEPTION 'reading payload replay characterization changed'; END IF;
+ IF coalesce(current_setting('powerhub.offline_invoice_claim',true),'')<>'' THEN RAISE EXCEPTION 'claim GUC leaked after replay'; END IF;
+END \$verify\$;
+SQL
+[[ "$(reading_fingerprint)" == "$reading_before" && "$(offline_fingerprint)" == "$offline_before" && "$(issuer_fingerprint)" == "$issuer_before" && "$(settings_fingerprint)" == "$settings_before" && "$(collection_fingerprint)" == "$collection_before" ]]
+echo PR359_ACTUAL_OFFLINE_WRAPPER_CHANGED_CLAIM_AND_PAYLOAD_REPLAY_GAP_REPRODUCED
+
+# This is an isolated candidate, not a release migration. Check the committed
+# claim and the invoice returned by the delegated transaction without claiming
+# any new number. Existing exact claims remain replayable after grant expiry.
+run_sql <<'SQL'
+DO $patch$
+DECLARE
+ sig regprocedure := 'public.powerhub_create_reading_and_issue_invoice_with_offline_number(bigint,bigint,bigint,bigint,uuid,timestamptz,numeric,text,text,text,text,boolean,boolean,boolean,timestamptz,text,uuid,uuid,text,text)'::regprocedure;
+ original text;
+ anchor text := '  return query select v_result.reading_id,v_result.consumption_kwh,v_result.reading_status,';
+ candidate text := $guard$
+  if v_result.invoice_id is null
+     or v_result.invoice_no is distinct from format('INV-%s-%s',p_offline_partition_key,lpad(p_offline_number_value,8,'0'))
+     or not exists (
+       select 1 from public.powerhub_offline_number_claims c
+       where c.user_id=p_user_id and c.tenant_id=p_tenant_id and c.site_id=p_site_id
+         and c.client_operation_id=p_client_operation_id::text and c.entity_type='invoice'
+         and c.number_kind='invoice' and c.grant_id=p_offline_grant_id
+         and c.device_id=p_offline_device_id and c.partition_key=p_offline_partition_key
+         and c.number_value=p_offline_number_value::bigint
+     ) then
+    raise exception 'OFFLINE_NUMBER_IDEMPOTENCY_MISMATCH' using errcode='P0001';
+  end if;
+$guard$;
+BEGIN
+ original := pg_get_functiondef(sig);
+ IF (length(original)-length(replace(original,anchor,'')))/length(anchor)<>1 THEN
+  RAISE EXCEPTION 'offline wrapper candidate anchor mismatch';
+ END IF;
+ EXECUTE replace(original,anchor,candidate||anchor);
+END $patch$;
+SQL
+
+run_sql <<SQL
+DO \$verify\$ DECLARE
+ v record;
+ r record;
+ old_expiry timestamptz;
+BEGIN
+ FOR v IN SELECT * FROM (VALUES
+ ('35900000-0000-4000-8000-000000000031'::uuid,'35900000-0000-4000-8000-000000000036'::uuid,'900002'),
+ ('35900000-0000-4000-8000-000000000036'::uuid,'35900000-0000-4000-8000-000000000032'::uuid,'900002'),
+ ('35900000-0000-4000-8000-000000000031'::uuid,'35900000-0000-4000-8000-000000000032'::uuid,'900001')
+ ) AS variants(grant_id,device_id,number_value) LOOP
+  BEGIN
+   PERFORM * FROM public.powerhub_create_reading_and_issue_invoice_with_offline_number($reading_args,current_date+interval '7 days',to_char(current_date,'YYYY-MM'),v.grant_id,v.device_id,v.number_value,'$claim_year');
+   RAISE EXCEPTION 'candidate unexpectedly accepted changed binding';
+  EXCEPTION WHEN SQLSTATE 'P0001' THEN
+   IF SQLERRM<>'OFFLINE_NUMBER_IDEMPOTENCY_MISMATCH' THEN RAISE; END IF;
+  END;
+ END LOOP;
+ SELECT expires_at INTO STRICT old_expiry FROM public.powerhub_offline_number_grants WHERE id='35900000-0000-4000-8000-000000000031';
+ UPDATE public.powerhub_offline_number_grants SET expires_at=clock_timestamp()-interval '1 second' WHERE id='35900000-0000-4000-8000-000000000031';
+ SELECT * INTO r FROM public.powerhub_create_reading_and_issue_invoice_with_offline_number($reading_args,current_date+interval '7 days',to_char(current_date,'YYYY-MM'),'35900000-0000-4000-8000-000000000031','35900000-0000-4000-8000-000000000032','900002','$claim_year');
+ IF r.reading_id IS DISTINCT FROM $reading_id::bigint OR r.invoice_no IS DISTINCT FROM 'INV-$claim_year-00900002' OR r.already_processed IS DISTINCT FROM true
+  THEN RAISE EXCEPTION 'candidate rejected exact replay after expiry'; END IF;
+ UPDATE public.powerhub_offline_number_grants SET expires_at=old_expiry WHERE id='35900000-0000-4000-8000-000000000031';
+ IF coalesce(current_setting('powerhub.offline_invoice_claim',true),'')<>'' THEN RAISE EXCEPTION 'claim GUC leaked after candidate replay'; END IF;
+END \$verify\$;
+SQL
+[[ "$(reading_fingerprint)" == "$reading_before" && "$(offline_fingerprint)" == "$offline_before" && "$(issuer_fingerprint)" == "$issuer_before" && "$(settings_fingerprint)" == "$settings_before" && "$(collection_fingerprint)" == "$collection_before" ]]
+[[ "$(revision)" == "$before" ]]
+echo PR359_OFFLINE_WRAPPER_CLAIM_BINDING_CANDIDATE_REPLAY_PASS
+echo PR359_OFFLINE_FULL_PAYLOAD_REPLAY_APPROVED=FALSE
+
 run_sql <<'SQL'
 DROP TRIGGER powerhub_apply_subscriber_credit_after_invoice_insert ON public.invoices;
 DO $verify$ BEGIN
