@@ -2205,7 +2205,7 @@ BEGIN
   EXECUTE patched;
   touched:=touched+1;
  END LOOP;
- IF touched<>31 THEN RAISE EXCEPTION 'candidate expected thirty-one exact routines, got %',touched; END IF;
+ IF touched<>33 THEN RAISE EXCEPTION 'candidate expected thirty-three exact routines, got %',touched; END IF;
 END \$candidate\$;
 SQL
 [[ "$(printf '%s\n' "$candidate_meta" | run_sql)" == "$candidate_meta_before" ]]
@@ -3251,6 +3251,64 @@ SQL
 [[ "$(reading_fingerprint)" == "$reading_before" && "$(offline_fingerprint)" == "$offline_before" && "$(issuer_fingerprint)" == "$issuer_before" && "$(settings_fingerprint)" == "$settings_before" && "$(collection_fingerprint)" == "$collection_before" ]]
 [[ "$(revision)" == "$before" ]]
 echo PR359_OFFLINE_WRAPPER_CLAIM_BINDING_CANDIDATE_REPLAY_PASS
+
+# Narrow stored-reading comparison on top of the tested claim-binding guard.
+# Do not compare transient object-storage keys (HTTP retries upload a new key).
+# Notes/flags, mutable reading corrections, and due-date policy require a
+# persisted original-request contract; this is NOT full payload acceptance.
+run_sql <<'SQL'
+DO $patch$
+DECLARE
+ sig regprocedure := 'public.powerhub_create_reading_and_issue_invoice_with_offline_number(bigint,bigint,bigint,bigint,uuid,timestamptz,numeric,text,text,text,text,boolean,boolean,boolean,timestamptz,text,uuid,uuid,text,text)'::regprocedure;
+ original text;
+ anchor text := '  return query select v_result.reading_id,v_result.consumption_kwh,v_result.reading_status,';
+ candidate text := $guard$
+  if v_result.replayed and not exists (
+    select 1 from public.meter_readings r
+    where r.id=v_result.reading_id and r.tenant_id=p_tenant_id
+      and r.subscriber_id=p_subscriber_id and r.client_operation_id=p_client_operation_id::text
+      and r.reading_value is not distinct from p_reading_value
+      and r.reading_at is not distinct from p_reading_at
+      and r.capture_method is not distinct from p_capture_method
+      and r.image_hash is not distinct from nullif(p_image_hash,'')
+  ) then
+    raise exception 'OFFLINE_NUMBER_IDEMPOTENCY_MISMATCH' using errcode='P0001';
+  end if;
+$guard$;
+BEGIN
+ original := pg_get_functiondef(sig);
+ IF (length(original)-length(replace(original,anchor,'')))/length(anchor)<>1 THEN
+  RAISE EXCEPTION 'offline wrapper stored-reading candidate anchor mismatch';
+ END IF;
+ EXECUTE replace(original,anchor,candidate||anchor);
+END $patch$;
+SQL
+run_sql <<SQL
+DO \$verify\$ DECLARE
+ v record; r record; original_at timestamptz;
+BEGIN
+ SELECT reading_at INTO STRICT original_at FROM public.meter_readings WHERE id=$reading_id;
+ FOR v IN SELECT * FROM (VALUES
+   (110::numeric,original_at,'manual'::text,NULL::text),
+   (109::numeric,original_at+interval '1 second','manual',NULL),
+   (109::numeric,original_at,'ocr',NULL),
+   (109::numeric,original_at,'manual','different-image-hash')
+ ) AS variants(value,reading_at,capture_method,image_hash) LOOP
+  BEGIN
+   PERFORM * FROM public.powerhub_create_reading_and_issue_invoice_with_offline_number(10,100,1,390067,'$reading_op',v.reading_at,v.value,v.capture_method,NULL,v.image_hash,'PR359 actual reading',false,false,false,current_date+interval '7 days',to_char(current_date,'YYYY-MM'),'35900000-0000-4000-8000-000000000031','35900000-0000-4000-8000-000000000032','900002','$claim_year');
+   RAISE EXCEPTION 'stored reading candidate accepted changed replay';
+  EXCEPTION WHEN SQLSTATE 'P0001' THEN
+   IF SQLERRM<>'OFFLINE_NUMBER_IDEMPOTENCY_MISMATCH' THEN RAISE; END IF;
+  END;
+ END LOOP;
+ SELECT * INTO r FROM public.powerhub_create_reading_and_issue_invoice_with_offline_number($reading_args,current_date+interval '7 days',to_char(current_date,'YYYY-MM'),'35900000-0000-4000-8000-000000000031','35900000-0000-4000-8000-000000000032','900002','$claim_year');
+ IF r.reading_id IS DISTINCT FROM $reading_id::bigint OR r.invoice_no IS DISTINCT FROM 'INV-$claim_year-00900002' OR r.already_processed IS DISTINCT FROM true
+  THEN RAISE EXCEPTION 'stored reading candidate rejected exact replay'; END IF;
+ IF coalesce(current_setting('powerhub.offline_invoice_claim',true),'')<>'' THEN RAISE EXCEPTION 'claim GUC leaked after stored reading replay'; END IF;
+END \$verify\$;
+SQL
+[[ "$(reading_fingerprint)" == "$reading_before" && "$(offline_fingerprint)" == "$offline_before" && "$(issuer_fingerprint)" == "$issuer_before" && "$(settings_fingerprint)" == "$settings_before" && "$(collection_fingerprint)" == "$collection_before" ]]
+echo PR359_OFFLINE_STORED_READING_REPLAY_CANDIDATE_PASS
 echo PR359_OFFLINE_FULL_PAYLOAD_REPLAY_APPROVED=FALSE
 
 # Real mobile approval + real invoice issuer + credit trigger + real SMS and
@@ -3336,6 +3394,60 @@ offline_before="$(offline_fingerprint)"
 [[ "$(revision)" == "$before" ]]
 echo PR359_ACTUAL_MOBILE_APPROVAL_NOTIFICATION_ROLLBACK_REPLAY_PASS
 echo PR359_ACTUAL_WHATSAPP_CREDIT_BALANCE_RENDERING_GAP_REPRODUCED
+
+# Preserve the reproduced gap, then test a narrow display-only candidate.
+run_sql <<'SQL'
+DO $patch$
+DECLARE
+ sig regprocedure := 'public.powerhub_approve_and_issue_mobile_reading(bigint,bigint,bigint,bigint,integer,timestamptz,text,numeric)'::regprocedure;
+ original text;
+ old_balance text := $old$v_rendered := replace(v_rendered, '{{balance_due}}', public.powerhub_format_message_amount(p_tenant_id, p_site_id, v_total_amount));$old$;
+ new_balance text := $new$v_rendered := replace(v_rendered, '{{balance_due}}', public.powerhub_format_message_amount(p_tenant_id, p_site_id, (select i.balance_due from public.invoices i where i.tenant_id=p_tenant_id and i.site_id=p_site_id and i.id=v_invoice_id)));$new$;
+ old_fallback text := $old$v_invoice_no,p_billing_period,v_total_amount,to_char(p_due_date at time zone 'Asia/Gaza','DD/MM/YYYY'));$old$;
+ new_fallback text := $new$v_invoice_no,p_billing_period,public.powerhub_format_message_amount(p_tenant_id,p_site_id,v_total_amount),to_char(p_due_date at time zone 'Asia/Gaza','DD/MM/YYYY'));$new$;
+BEGIN
+ original := pg_get_functiondef(sig);
+ IF (length(original)-length(replace(original,old_balance,'')))/length(old_balance)<>1
+ OR (length(original)-length(replace(original,old_fallback,'')))/length(old_fallback)<>1 THEN
+  RAISE EXCEPTION 'mobile WhatsApp display candidate anchor mismatch';
+ END IF;
+ EXECUTE replace(replace(original,old_balance,new_balance),old_fallback,new_fallback);
+END $patch$;
+INSERT INTO public.subscribers(id,tenant_id,site_id,full_name,subscriber_no,phone,whatsapp_number)
+ VALUES(390069,10,100,'PR359 corrected mobile','390069','0590000069','0590000069');
+INSERT INTO public.meter_readings(id,tenant_id,subscriber_id,status,previous_reading_value,reading_value,consumption_kwh,version_no)
+ VALUES(390069,10,390069,'pending_review',100,107,7,1);
+SQL
+corrected_credit="SELECT payment_id FROM public.powerhub_create_payment(10,100,1,390069,NULL,'PR359-MOBILE-CORRECTED-CREDIT',2,'cash',$settings_id,NULL,NULL,'PR359 corrected mobile credit',NULL,NULL,NULL,'35900000-0000-4000-8000-000000000042');"
+[[ "$(printf '%s\n' "$corrected_credit" | run_sql)" =~ ^[1-9][0-9]*$ ]]
+composed_check 26 9 "$settings_id"
+corrected_mobile="SELECT invoice_id::text||'|'||invoice_no||'|'||already_processed::text FROM public.powerhub_approve_and_issue_mobile_reading(10,100,1,390069,1,current_date+interval '7 days',to_char(current_date,'YYYY-MM'),0);"
+reading_before="$(reading_fingerprint)"
+issuer_before="$(issuer_fingerprint)"
+settings_before="$(settings_fingerprint)"
+collection_before="$(collection_fingerprint)"
+wait_pair "$(wrap_receive "$corrected_mobile")" "$(wrap_receive "$expense_b")" ROLLBACK tenant10
+[[ "$(reading_fingerprint)" == "$reading_before" && "$(issuer_fingerprint)" == "$issuer_before" && "$(settings_fingerprint)" == "$settings_before" && "$(collection_fingerprint)" == "$collection_before" ]]
+wait_pair "$(wrap_receive "$corrected_mobile")" "$corrected_mobile" COMMIT tenant10
+[[ "$(cat "$tmp/b.out")" =~ ^[1-9][0-9]*\|INV-[0-9]{4}-[0-9]{8}\|true$ ]]
+composed_check 26 9 "$settings_id"
+run_sql <<'SQL'
+DO $verify$ DECLARE iid bigint; BEGIN
+ SELECT id INTO STRICT iid FROM public.invoices WHERE tenant_id=10 AND site_id=100 AND reading_id=390069
+ AND total_amount=7 AND credit_applied_amount=2 AND balance_due=5 AND status='partially_paid';
+ IF (SELECT count(*) FROM public.notification_messages WHERE tenant_id=10 AND invoice_id=iid
+ AND event_type='invoice_issued' AND channel IN('sms','whatsapp') AND payload->>'renderedText'='7.0|5.0|5.0')<>2
+ OR (SELECT count(*) FROM public.notification_messages WHERE tenant_id=10 AND invoice_id=iid)<>2
+ THEN RAISE EXCEPTION 'corrected mobile notification balance mismatch'; END IF;
+END $verify$;
+SQL
+reading_before="$(reading_fingerprint)"
+issuer_before="$(issuer_fingerprint)"
+settings_before="$(settings_fingerprint)"
+collection_before="$(collection_fingerprint)"
+[[ "$(printf '%s\n' "$corrected_mobile" | run_sql)" =~ ^[1-9][0-9]*\|INV-[0-9]{4}-[0-9]{8}\|true$ ]]
+[[ "$(reading_fingerprint)" == "$reading_before" && "$(issuer_fingerprint)" == "$issuer_before" && "$(settings_fingerprint)" == "$settings_before" && "$(collection_fingerprint)" == "$collection_before" ]]
+echo PR359_MOBILE_WHATSAPP_CREDIT_BALANCE_DISPLAY_CANDIDATE_PASS
 echo PR359_FULL_NOTIFICATION_PRODUCER_CLOSURE_APPROVED=FALSE
 
 
