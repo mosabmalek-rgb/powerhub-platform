@@ -3914,26 +3914,7 @@ run_sql <<SQL
 DO \$verify\$ DECLARE sid bigint; fp text; r record; v record; BEGIN
  SELECT id INTO STRICT sid FROM public.subscribers WHERE tenant_id=10 AND site_id=100 AND subscriber_no='SUB-700003' AND client_operation_id='$fp_op';
  SELECT request_fingerprint INTO STRICT fp FROM public.offline_sync_operations WHERE user_id=1 AND client_operation_id='$fp_op' AND entity_id=sid;
- IF fp IS NULL OR fp !~ '^subscriber-offline-v1:[0-9a-f]{64}echo PR359_FULL_SUBSCRIBER_PAYLOAD_REPLAY_APPROVED=FALSE
-echo PR359_FULL_NOTIFICATION_PRODUCER_CLOSURE_APPROVED=FALSE
-
-
-run_sql <<'SQL'
-DROP TRIGGER powerhub_apply_subscriber_credit_after_invoice_insert ON public.invoices;
-DO $verify$ BEGIN
- IF (SELECT md5(prosrc) FROM pg_proc WHERE oid='public.powerhub_apply_subscriber_credit_after_invoice_insert()'::regprocedure) IS DISTINCT FROM 'c0dd6db142394a1d5f9d28c9a65b6fba'
- THEN RAISE EXCEPTION 'credit trigger definition changed unexpectedly'; END IF;
-END $verify$;
-SQL
-
-run_sql <"$tmp/composed-prelock-original.sql"
-printf '%s\n' "$candidate_defs" | run_sql >"$tmp/composed-prelock-restored.sql"
-cmp "$tmp/composed-prelock-original.sql" "$tmp/composed-prelock-restored.sql"
-[[ "$(printf '%s\n' "$candidate_meta" | run_sql)" == "$candidate_meta_before" ]]
-echo PR359_SUPPLIER_COMPANY_EARLY_PRELOCK_DEFINITIONS_RESTORED_PASS
-echo PR359_SUPPLIER_COMPANY_PRELOCK_RELEASE_APPROVED=FALSE
-echo PR359_GLOBAL_LOCK_ORDER_APPROVED=FALSE
- THEN RAISE EXCEPTION 'immutable subscriber fingerprint missing'; END IF;
+ IF fp IS NULL OR length(fp)<>length('subscriber-offline-v1:')+64 OR fp !~ '^subscriber-offline-v1:[0-9a-f]{64}' THEN RAISE EXCEPTION 'immutable subscriber fingerprint missing'; END IF;
  FOR v IN SELECT * FROM (VALUES
  ('changed name','0590000083',NULL::text,'original address','residential'),
  ('PR359 immutable','0590000099',NULL,'original address','residential'),
@@ -3969,6 +3950,119 @@ collection_before="$(collection_fingerprint)"
 [[ "$(printf '%s\n' 'SELECT last_value FROM public.subscriber_global_number_seq;' | run_sql)" == 700005 ]]
 composed_check 27 10 "$settings_id"
 echo PR359_OFFLINE_SUBSCRIBER_IMMUTABLE_FINGERPRINT_CANDIDATE_PASS
+
+# Apply the same immutable-intent policy to the actual online writer.
+# The version namespace distinguishes online and offline creation; server
+# quota is not client intent and is deliberately excluded from the digest.
+# No-operation-ID legacy online calls retain their non-idempotent behavior.
+run_sql <<'SQL'
+DO $patch$
+DECLARE
+ sig regprocedure := 'public.powerhub_create_subscriber(bigint,bigint,bigint,text,text,text,text,text,uuid,integer)'::regprocedure;
+ d text;
+ old text;
+ new text;
+ anchors text[] := ARRAY[
+  '  v_effective_limit integer;',
+  E'begin\n  if p_client_operation_id is not null then',
+  '    select response, tenant_id, site_id, operation_type, entity_type',
+  '           v_operation_type, v_operation_entity_type',
+  '      if v_operation_tenant_id is distinct from p_tenant_id',
+  '      if v_existing_tenant_id is distinct from p_tenant_id',
+  '      entity_type, entity_id, response',
+  $a$        'referenceNotifications', jsonb_build_array()
+      )
+    );$a$
+ ];
+ replacements text[] := ARRAY[
+  E'  v_effective_limit integer;\n  v_request_fingerprint text;\n  v_original_fingerprint text;',
+  $a$begin
+  if p_client_operation_id is not null then
+    v_request_fingerprint := 'subscriber-online-v1:'||encode(sha256(convert_to(jsonb_build_array(
+      p_tenant_id,p_site_id,p_user_id,p_client_operation_id,trim(p_full_name),trim(p_phone),
+      nullif(trim(p_whatsapp_number),''),nullif(trim(p_address),''),p_subscription_type
+    )::text,'UTF8')),'hex');$a$,
+  '    select response, tenant_id, site_id, operation_type, entity_type, request_fingerprint',
+  '           v_operation_type, v_operation_entity_type, v_original_fingerprint',
+  E'      if v_original_fingerprint is distinct from v_request_fingerprint then\n        raise exception ''OFFLINE_NUMBER_IDEMPOTENCY_MISMATCH'' using errcode=''P0001'';\n      end if;\n      if v_operation_tenant_id is distinct from p_tenant_id',
+  E'      raise exception ''OFFLINE_NUMBER_IDEMPOTENCY_MISMATCH'' using errcode=''P0001'';\n      if v_existing_tenant_id is distinct from p_tenant_id',
+  '      entity_type, entity_id, response, request_fingerprint',
+  $a$        'referenceNotifications', jsonb_build_array()
+      ), v_request_fingerprint
+    );$a$
+ ];
+ i integer;
+BEGIN
+ d:=pg_get_functiondef(sig);
+ -- The early tenant lock was inserted directly after BEGIN; locate the
+ -- first idempotency branch by the unique SELECT instead of a BEGIN anchor.
+ anchors[2]:=E'  if p_client_operation_id is not null then\n    select response, tenant_id, site_id, operation_type, entity_type';
+ replacements[2]:=$a$  if p_client_operation_id is not null then
+    v_request_fingerprint := 'subscriber-online-v1:'||encode(sha256(convert_to(jsonb_build_array(
+      p_tenant_id,p_site_id,p_user_id,p_client_operation_id,trim(p_full_name),trim(p_phone),
+      nullif(trim(p_whatsapp_number),''),nullif(trim(p_address),''),p_subscription_type
+    )::text,'UTF8')),'hex');
+    select response, tenant_id, site_id, operation_type, entity_type$a$;
+ FOR i IN 1..8 LOOP
+  old:=anchors[i];new:=replacements[i];
+  IF (length(d)-length(replace(d,old,'')))/length(old)<>1 THEN RAISE EXCEPTION 'online fingerprint candidate anchor % drift',i; END IF;
+  d:=replace(d,old,new);
+ END LOOP;
+ EXECUTE d;
+END $patch$;
+UPDATE public.platform_settings SET value=jsonb_set(value,'{packages,0,includedSubscribers}',to_jsonb((SELECT count(*)+1 FROM public.subscribers WHERE tenant_id=10 AND archived_at IS NULL)))
+ WHERE setting_key='subscription_package_catalog';
+SQL
+online_fp_op="35900000-0000-4000-8000-000000000063"
+online_fp_create="SELECT subscriber_id::text||'|'||subscriber_no||'|'||replayed::text FROM public.powerhub_create_subscriber(10,100,1,'PR359 online immutable','0590000084',NULL,'original online address','residential','$online_fp_op',999999);"
+offline_before="$(offline_fingerprint)"
+sub_before="$(subscriber_fingerprint)"
+settings_before="$(settings_fingerprint)"
+collection_before="$(collection_fingerprint)"
+wait_pair "$(wrap_receive "$online_fp_create")" "$(wrap_receive "$expense_b")" ROLLBACK tenant10
+[[ "$(offline_fingerprint)" == "$offline_before" && "$(subscriber_fingerprint)" == "$sub_before" && "$(settings_fingerprint)" == "$settings_before" && "$(collection_fingerprint)" == "$collection_before" ]]
+[[ "$(printf '%s\n' 'SELECT last_value FROM public.subscriber_global_number_seq;' | run_sql)" == 700006 ]]
+wait_pair "$(wrap_receive "$online_fp_create")" "$online_fp_create" COMMIT tenant10
+[[ "$(cat "$tmp/b.out")" =~ ^[1-9][0-9]*\|SUB-700007\|true$ ]]
+run_sql <<SQL
+DO \$verify\$ DECLARE sid bigint; fp text; r record; BEGIN
+ SELECT id INTO STRICT sid FROM public.subscribers WHERE tenant_id=10 AND site_id=100 AND subscriber_no='SUB-700007' AND client_operation_id='$online_fp_op';
+ SELECT request_fingerprint INTO STRICT fp FROM public.offline_sync_operations WHERE user_id=1 AND client_operation_id='$online_fp_op' AND entity_id=sid;
+ IF fp IS NULL OR length(fp)<>length('subscriber-online-v1:')+64 OR fp !~ '^subscriber-online-v1:[0-9a-f]{64}' THEN RAISE EXCEPTION 'online fingerprint missing'; END IF;
+ BEGIN
+  PERFORM * FROM public.powerhub_create_subscriber(10,100,1,'PR359 online changed','0590000084',NULL,'original online address','residential','$online_fp_op',999999);
+  RAISE EXCEPTION 'online changed intent accepted';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'OFFLINE_NUMBER_IDEMPOTENCY_MISMATCH' THEN RAISE; END IF; END;
+ BEGIN
+  PERFORM * FROM public.powerhub_create_subscriber(10,100,1,'PR359 immutable','0590000083',NULL,'original address','residential','$fp_op',999999);
+  RAISE EXCEPTION 'online accepted offline fingerprint';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'OFFLINE_NUMBER_IDEMPOTENCY_MISMATCH' THEN RAISE; END IF; END;
+ BEGIN
+  PERFORM * FROM public.powerhub_create_subscriber_with_offline_number(10,100,1,'$sub_device','$sub_grant','700004','PR359 online immutable','0590000084',NULL,'original online address','residential','$online_fp_op');
+  RAISE EXCEPTION 'offline accepted online fingerprint';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'OFFLINE_NUMBER_IDEMPOTENCY_MISMATCH' THEN RAISE; END IF; END;
+ BEGIN
+  PERFORM * FROM public.powerhub_create_subscriber(10,100,1,'PR359 online subscriber','0590000082',NULL,NULL,'residential','$online_op',999999);
+  RAISE EXCEPTION 'legacy online without fingerprint silently accepted';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'OFFLINE_NUMBER_IDEMPOTENCY_MISMATCH' THEN RAISE; END IF; END;
+ UPDATE public.subscribers SET full_name='PR359 online edited' WHERE id=sid;
+ SELECT * INTO r FROM public.powerhub_create_subscriber(10,100,1,' PR359 online immutable ',' 0590000084 ','',' original online address ','residential','$online_fp_op',0);
+ IF r.subscriber_id IS DISTINCT FROM sid OR r.replayed IS DISTINCT FROM true
+ OR NOT EXISTS(SELECT 1 FROM public.subscribers WHERE id=sid AND full_name='PR359 online edited')
+ OR (SELECT request_fingerprint FROM public.offline_sync_operations WHERE user_id=1 AND client_operation_id='$online_fp_op') IS DISTINCT FROM fp
+ OR EXISTS(SELECT 1 FROM public.powerhub_offline_number_claims WHERE grant_id='$sub_grant' AND number_value=700004)
+ THEN RAISE EXCEPTION 'online immutable/cross-mode replay mismatch'; END IF;
+END \$verify\$;
+SQL
+offline_before="$(offline_fingerprint)"
+sub_before="$(subscriber_fingerprint)"
+settings_before="$(settings_fingerprint)"
+collection_before="$(collection_fingerprint)"
+[[ "$(printf '%s\n' "$online_fp_create" | run_sql)" =~ ^[1-9][0-9]*\|SUB-700007\|true$ ]]
+[[ "$(offline_fingerprint)" == "$offline_before" && "$(subscriber_fingerprint)" == "$sub_before" && "$(settings_fingerprint)" == "$settings_before" && "$(collection_fingerprint)" == "$collection_before" ]]
+[[ "$(printf '%s\n' 'SELECT last_value FROM public.subscriber_global_number_seq;' | run_sql)" == 700007 ]]
+composed_check 27 10 "$settings_id"
+echo PR359_ONLINE_SUBSCRIBER_IMMUTABLE_CROSS_MODE_CANDIDATE_PASS
 echo PR359_SUBSCRIBER_LEGACY_REPLAY_COMPATIBILITY_APPROVED=FALSE
 echo PR359_FULL_SUBSCRIBER_PAYLOAD_REPLAY_APPROVED=FALSE
 echo PR359_FULL_NOTIFICATION_PRODUCER_CLOSURE_APPROVED=FALSE
