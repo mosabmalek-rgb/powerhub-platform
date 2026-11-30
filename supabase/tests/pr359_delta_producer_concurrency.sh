@@ -1947,17 +1947,45 @@ SQL
 echo PR359_ACTUAL_ACCOUNT_PHONE_ORIGINAL_VALID_INPUT_REJECTED
 echo PR359_ACTUAL_ACCOUNT_OPENING_ORIGINAL_AMBIGUOUS_ACCOUNT_ID
 
+# Compose actual security-deposit receipt/refund and the outer credit allocator.
+# The invoice INSERT trigger remains a separate caller boundary, not a surrogate.
+run_sql <<'SQL'
+ALTER TABLE public.subscribers ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now();
+SQL
+extract_collection_routine "$collection_source" powerhub_record_security_deposit_receipt >"$tmp/composed-deposit-receipt.sql"
+extract_collection_routine "$credit_source" powerhub_apply_subscriber_credit_to_open_invoices >"$tmp/composed-credit-open.sql"
+awk '
+ index(tolower($0),"create function public.powerhub_refund_subscriber_security_deposit(")==1 {active=1; count++}
+ active {print}
+ active && $0=="$$;" {active=0; ended++}
+ END {if(count!=1 || ended!=1 || active) exit 1}
+' "$collection_source" >"$tmp/composed-deposit-refund.sql"
+run_sql < supabase/migrations/20261011230708_powerhub_company_account_balance_rollup_20261012.sql
+run_sql <"$tmp/composed-deposit-receipt.sql"
+run_sql <"$tmp/composed-deposit-refund.sql"
+run_sql <"$tmp/composed-credit-open.sql"
+run_sql <<'SQL'
+REVOKE ALL ON FUNCTION public.powerhub_record_security_deposit_receipt(bigint,bigint,bigint,bigint,text,numeric,bigint,text,text,uuid),public.powerhub_refund_subscriber_security_deposit(bigint,bigint,bigint,bigint,numeric,text,bigint,text,text,uuid,boolean),public.powerhub_apply_subscriber_credit_to_open_invoices(bigint,bigint,bigint,bigint) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.powerhub_record_security_deposit_receipt(bigint,bigint,bigint,bigint,text,numeric,bigint,text,text,uuid),public.powerhub_refund_subscriber_security_deposit(bigint,bigint,bigint,bigint,numeric,text,bigint,text,text,uuid,boolean),public.powerhub_apply_subscriber_credit_to_open_invoices(bigint,bigint,bigint,bigint) TO service_role;
+DO $acl$ BEGIN
+ IF (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public'
+ AND p.proname IN('powerhub_record_security_deposit_receipt','powerhub_refund_subscriber_security_deposit','powerhub_apply_subscriber_credit_to_open_invoices')
+ AND p.prosecdef AND NOT has_function_privilege('anon',p.oid,'EXECUTE') AND NOT has_function_privilege('authenticated',p.oid,'EXECUTE') AND has_function_privilege('service_role',p.oid,'EXECUTE'))<>3
+ THEN RAISE EXCEPTION 'deposit/credit RPC ACL mismatch'; END IF;
+END $acl$;
+SQL
+
 # Cross-family candidate: acquire the same tenant publication lock before
-# source/operation/account locks in twenty-three real RPC/helper bodies, including
+# source/operation/account locks in twenty-six real RPC/helper bodies, including
 # the collection and discount wrapper before their nested credit helper.
 
-candidate_names="'powerhub_inventory_record_supplier_payment','powerhub_inventory_record_supplier_payment_batch','powerhub_inventory_reverse_supplier_payment_flexible','powerhub_inventory_return_to_supplier','powerhub_add_account_movement_idempotent','powerhub_transfer_company_accounts_idempotent','powerhub_update_company_account_sites','powerhub_create_expense_with_account','powerhub_create_expense_with_account_idempotent','powerhub_create_expense_classified_idempotent','powerhub_create_payment','powerhub_create_payment_with_discount','powerhub_apply_subscriber_credit_to_invoice','powerhub_approve_payment_documentation','powerhub_reject_payment_documentation','powerhub_approve_payroll','powerhub_pay_payroll','powerhub_issue_employee_advance','powerhub_repay_employee_advance','powerhub_create_payroll_draft','powerhub_create_company_account','powerhub_update_company_account_phone','powerhub_update_company_account_opening_balance'"
+candidate_names="'powerhub_inventory_record_supplier_payment','powerhub_inventory_record_supplier_payment_batch','powerhub_inventory_reverse_supplier_payment_flexible','powerhub_inventory_return_to_supplier','powerhub_add_account_movement_idempotent','powerhub_transfer_company_accounts_idempotent','powerhub_update_company_account_sites','powerhub_create_expense_with_account','powerhub_create_expense_with_account_idempotent','powerhub_create_expense_classified_idempotent','powerhub_create_payment','powerhub_create_payment_with_discount','powerhub_apply_subscriber_credit_to_invoice','powerhub_approve_payment_documentation','powerhub_reject_payment_documentation','powerhub_approve_payroll','powerhub_pay_payroll','powerhub_issue_employee_advance','powerhub_repay_employee_advance','powerhub_create_payroll_draft','powerhub_create_company_account','powerhub_update_company_account_phone','powerhub_update_company_account_opening_balance','powerhub_record_security_deposit_receipt','powerhub_refund_subscriber_security_deposit','powerhub_apply_subscriber_credit_to_open_invoices'"
 candidate_filter="n.nspname='public' AND p.proname IN ($candidate_names)"
 candidate_defs="SELECT pg_get_functiondef(p.oid)||';' FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE $candidate_filter ORDER BY p.oid;"
 candidate_meta="SELECT md5(jsonb_agg(jsonb_build_array(p.oid,p.proowner,p.proacl,p.proconfig,p.prosecdef,p.provolatile,p.proparallel,p.proisstrict,p.proleakproof,p.proargnames,p.proargtypes::text,p.prorettype,p.proretset,p.procost,p.prorows) ORDER BY p.oid)::text) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE $candidate_filter;"
 printf '%s\n' "$candidate_defs" | run_sql >"$tmp/composed-prelock-original.sql"
 candidate_count="$(printf '%s\n' "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE $candidate_filter;" | run_sql)"
-[[ "$candidate_count" == 23 ]] || { echo "expected twenty-three candidate routines; found $candidate_count" >&2; exit 1; }
+[[ "$candidate_count" == 26 ]] || { echo "expected twenty-six candidate routines; found $candidate_count" >&2; exit 1; }
 candidate_meta_before="$(printf '%s\n' "$candidate_meta" | run_sql)"
 [[ "$candidate_meta_before" =~ ^[0-9a-f]{32}$ ]]
 run_sql <<SQL
@@ -1970,7 +1998,7 @@ BEGIN
   def:=pg_get_functiondef(r.oid);
   IF strpos(def,'powerhub:company-account-delta-tenant:')<>0 THEN RAISE EXCEPTION 'unexpected existing tenant prelock'; END IF;
   patched:=regexp_replace(def,chr(10)||'[[:blank:]]*BEGIN[[:blank:]]*'||chr(10),
-   chr(10)||'BEGIN'||chr(10)||'  PERFORM pg_advisory_xact_lock(hashtextextended(''powerhub:company-account-delta-tenant:''||p_tenant_id::text,0));'||chr(10),'i');
+   chr(10)||'BEGIN'||chr(10)||'  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(''powerhub:company-account-delta-tenant:''||p_tenant_id::text,0));'||chr(10),'i');
   IF patched=def THEN RAISE EXCEPTION 'candidate BEGIN anchor missing for %',r.oid::regprocedure; END IF;
   IF r.oid='public.powerhub_update_company_account_sites(bigint,bigint,bigint,bigint,bigint[])'::regprocedure THEN
    IF (length(patched)-length(replace(patched,'delete from public.company_account_sites where tenant_id=p_tenant_id and account_id=p_account_id;','')))<>length('delete from public.company_account_sites where tenant_id=p_tenant_id and account_id=p_account_id;') THEN
@@ -2005,7 +2033,7 @@ BEGIN
   EXECUTE patched;
   touched:=touched+1;
  END LOOP;
- IF touched<>23 THEN RAISE EXCEPTION 'candidate expected twenty-three exact routines, got %',touched; END IF;
+ IF touched<>26 THEN RAISE EXCEPTION 'candidate expected twenty-six exact routines, got %',touched; END IF;
 END \$candidate\$;
 SQL
 [[ "$(printf '%s\n' "$candidate_meta" | run_sql)" == "$candidate_meta_before" ]]
@@ -2639,6 +2667,95 @@ END \$verify\$;
 SQL
 [[ "$(revision)" == "$before" ]]
 echo PR359_ACTUAL_ACCOUNT_PHONE_CORRECTED_CONCURRENCY_PASS
+
+# Actual security deposit: receipt 6, settle oldest invoice 2, refund 4.
+# Use the fresh settings account (balance 2, one transaction).
+run_sql <<'SQL'
+INSERT INTO public.subscribers(id,tenant_id,site_id) VALUES(390061,10,100),(390062,10,100);
+INSERT INTO public.invoices(id,tenant_id,site_id,subscriber_id,invoice_no,created_by_user_id,status,total_amount,balance_due)
+VALUES(390061,10,100,390061,'PR359-DEPOSIT-INVOICE',1,'issued',2,2);
+SQL
+receipt="SELECT payment_id::text||'|'||replayed::text FROM public.powerhub_record_security_deposit_receipt(10,100,1,390061,'PR359-DEPOSIT-RECEIPT',6,$settings_id,'cash','PR359 deposit receipt','35900000-0000-4000-8000-000000000026');"
+refund="SELECT payment_id::text||'|'||replayed::text||'|'||applied_to_invoices::text||'|'||refunded_amount::text FROM public.powerhub_refund_subscriber_security_deposit(10,100,1,390061,6,'PR359-DEPOSIT-REFUND',$settings_id,'cash','PR359 deposit refund','35900000-0000-4000-8000-000000000027',false);"
+settings_before="$(settings_fingerprint)"
+collection_before="$(collection_fingerprint)"
+wait_pair "$(wrap_receive "$receipt")" "$(wrap_receive "$expense_b")" ROLLBACK tenant10
+[[ "$(settings_fingerprint)" == "$settings_before" && "$(collection_fingerprint)" == "$collection_before" ]]
+wait_pair "$(wrap_receive "$receipt")" "$receipt" COMMIT tenant10
+[[ "$(cat "$tmp/b.out")" =~ ^[1-9][0-9]*\|true$ ]]
+composed_check 8 2 "$settings_id"
+run_sql <<SQL
+DO \$verify\$ BEGIN
+ IF (SELECT count(*) FROM public.payments p JOIN public.account_transactions t ON t.related_payment_id=p.id AND t.tenant_id=p.tenant_id
+ JOIN public.subscriber_balance_ledger l ON l.payment_id=p.id AND l.tenant_id=p.tenant_id
+ WHERE p.tenant_id=10 AND p.site_id=100 AND p.subscriber_id=390061 AND p.payment_no='PR359-DEPOSIT-RECEIPT'
+ AND p.payment_purpose='security_deposit' AND p.amount=6 AND p.invoice_applied_amount=0 AND p.subscriber_credit_amount=0
+ AND t.site_id=100 AND t.account_id=$settings_id AND t.transaction_type='deposit' AND t.amount=6
+ AND l.site_id=100 AND l.subscriber_id=390061 AND l.balance_type='security_deposit' AND l.entry_type='receipt' AND l.direction='credit' AND l.amount=6)<>1
+ OR NOT EXISTS(SELECT 1 FROM public.invoices WHERE id=390061 AND balance_due=2)
+ THEN RAISE EXCEPTION 'deposit receipt liability/source mismatch'; END IF;
+END \$verify\$;
+SQL
+echo PR359_ACTUAL_SECURITY_DEPOSIT_RECEIPT_ROLLBACK_REPLAY_PASS
+settings_before="$(settings_fingerprint)"
+collection_before="$(collection_fingerprint)"
+wait_pair "$(wrap_receive "$refund")" "$(wrap_receive "$expense_b")" ROLLBACK tenant10
+[[ "$(settings_fingerprint)" == "$settings_before" && "$(collection_fingerprint)" == "$collection_before" ]]
+composed_check 8 2 "$settings_id"
+wait_pair "$(wrap_receive "$refund")" "$refund" COMMIT tenant10
+[[ "$(cat "$tmp/b.out")" =~ ^[1-9][0-9]*\|true\|2(\.0+)?\|4(\.0+)?$ ]]
+composed_check 4 3 "$settings_id"
+run_sql <<SQL
+DO \$verify\$ BEGIN
+ IF NOT EXISTS(SELECT 1 FROM public.invoices WHERE id=390061 AND tenant_id=10 AND status='paid' AND credit_applied_amount=2 AND paid_amount=0 AND balance_due=0)
+ OR (SELECT coalesce(sum(CASE WHEN direction='credit' THEN amount ELSE -amount END),0) FROM public.subscriber_balance_ledger WHERE tenant_id=10 AND site_id=100 AND subscriber_id=390061 AND balance_type='security_deposit')<>0
+ OR (SELECT count(*) FROM public.payments p JOIN public.account_transactions t ON t.related_payment_id=p.id AND t.tenant_id=p.tenant_id
+ WHERE p.tenant_id=10 AND p.site_id=100 AND p.subscriber_id=390061 AND p.payment_no='PR359-DEPOSIT-REFUND' AND p.payment_purpose='security_deposit_refund' AND p.amount=4
+ AND t.site_id=100 AND t.account_id=$settings_id AND t.transaction_type='withdrawal' AND t.amount=4)<>1
+ OR (SELECT count(*) FROM public.subscriber_balance_ledger l JOIN public.subscriber_balance_ledger r ON r.id=l.source_ledger_id
+ WHERE l.tenant_id=10 AND l.site_id=100 AND l.subscriber_id=390061 AND l.balance_type='security_deposit' AND l.direction='debit' AND r.entry_type='receipt'
+ AND r.tenant_id=l.tenant_id AND r.site_id=l.site_id AND r.subscriber_id=l.subscriber_id AND ((l.entry_type='application' AND l.amount=2 AND l.invoice_id=390061) OR (l.entry_type='refund' AND l.amount=4)))<>2
+ THEN RAISE EXCEPTION 'deposit settlement/refund source mismatch'; END IF;
+END \$verify\$;
+SQL
+settings_before="$(settings_fingerprint)"
+collection_before="$(collection_fingerprint)"
+[[ "$(printf '%s\n' "$refund" | run_sql)" =~ ^[1-9][0-9]*\|true\|2(\.0+)?\|4(\.0+)?$ ]]
+[[ "$(settings_fingerprint)" == "$settings_before" && "$(collection_fingerprint)" == "$collection_before" ]]
+echo PR359_ACTUAL_SECURITY_DEPOSIT_SETTLEMENT_REFUND_REPLAY_PASS
+
+# Real collection without invoice creates available credit. Real outer helper
+# must apply oldest-first with no cash movement and preserve replay/rollback.
+credit_cash="SELECT payment_id FROM public.powerhub_create_payment(10,100,1,390062,NULL,'PR359-OPEN-CREDIT',5,'cash',$settings_id,NULL,NULL,'PR359 open credit',NULL,NULL,NULL,'35900000-0000-4000-8000-000000000028');"
+[[ "$(printf '%s\n' "$credit_cash" | run_sql)" =~ ^[1-9][0-9]*$ ]]
+composed_check 9 4 "$settings_id"
+run_sql <<'SQL'
+INSERT INTO public.invoices(id,tenant_id,site_id,subscriber_id,invoice_no,created_by_user_id,issue_date,status,total_amount,balance_due)
+VALUES(390062,10,100,390062,'PR359-OPEN-OLD',1,now()-interval '1 day','issued',3,3),
+      (390063,10,100,390062,'PR359-OPEN-NEW',1,now(),'issued',4,4);
+SQL
+apply_open="SELECT public.powerhub_apply_subscriber_credit_to_open_invoices(10,100,390062,1);"
+settings_before="$(settings_fingerprint)"
+collection_before="$(collection_fingerprint)"
+wait_pair "$(wrap_receive "$apply_open")" "$(wrap_receive "$expense_b")" ROLLBACK tenant10
+[[ "$(settings_fingerprint)" == "$settings_before" && "$(collection_fingerprint)" == "$collection_before" ]]
+wait_pair "$(wrap_receive "$apply_open")" "$apply_open" COMMIT tenant10
+[[ "$(cat "$tmp/b.out")" =~ ^0(\.0+)?$ ]]
+composed_check 9 4 "$settings_id"
+run_sql <<'SQL'
+DO $verify$ BEGIN
+ IF NOT EXISTS(SELECT 1 FROM public.invoices WHERE id=390062 AND status='paid' AND credit_applied_amount=3 AND balance_due=0)
+ OR NOT EXISTS(SELECT 1 FROM public.invoices WHERE id=390063 AND status='partially_paid' AND credit_applied_amount=2 AND balance_due=2)
+ OR (SELECT coalesce(sum(CASE WHEN direction='credit' THEN amount ELSE -amount END),0) FROM public.subscriber_balance_ledger WHERE tenant_id=10 AND site_id=100 AND subscriber_id=390062 AND balance_type='available_credit')<>0
+ THEN RAISE EXCEPTION 'oldest-first available credit mismatch'; END IF;
+END $verify$;
+SQL
+settings_before="$(settings_fingerprint)"
+collection_before="$(collection_fingerprint)"
+[[ "$(printf '%s\n' "$apply_open" | run_sql)" =~ ^0(\.0+)?$ ]]
+[[ "$(settings_fingerprint)" == "$settings_before" && "$(collection_fingerprint)" == "$collection_before" ]]
+[[ "$(revision)" == "$before" ]]
+echo PR359_ACTUAL_OPEN_INVOICE_CREDIT_OLDEST_FIRST_REPLAY_PASS
 
 run_sql <"$tmp/composed-prelock-original.sql"
 printf '%s\n' "$candidate_defs" | run_sql >"$tmp/composed-prelock-restored.sql"
