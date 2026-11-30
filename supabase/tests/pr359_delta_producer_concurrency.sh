@@ -2283,6 +2283,16 @@ advance_tx="$(printf '%s\n' "$advance_cash" | run_sql)"
 [[ "$advance_tx" =~ ^[1-9][0-9]*$ ]]
 run_sql <<SQL
 INSERT INTO public.users(id,name,platform_role) VALUES(390051,'PR359 payroll maker',NULL);
+-- The inventory fixture has a platform administrator but no tenant membership.
+-- Payroll approval explicitly requires active tenant membership even for that actor.
+INSERT INTO public.tenant_members(tenant_id,user_id,role,is_active,membership_status,expires_at)
+VALUES(10,1,'member',true,'active',NULL);
+DO \$member\$ BEGIN
+ IF NOT EXISTS(SELECT 1 FROM public.users u JOIN public.tenant_members m ON m.user_id=u.id
+ WHERE u.id=1 AND u.account_status='active' AND m.tenant_id=10 AND m.is_active
+ AND m.membership_status='active' AND (m.expires_at IS NULL OR m.expires_at>statement_timestamp()))
+ THEN RAISE EXCEPTION 'payroll approver fixture membership missing'; END IF;
+END \$member\$;
 INSERT INTO public.employee_adjustments(id,tenant_id,site_id,employee_id,adjustment_type,amount,remaining_amount,status,disbursement_account_id,disbursement_transaction_id,disbursed_at)
 SELECT 390051,10,100,390051,'advance',2,2,'open',390024,id,occurred_at FROM public.account_transactions WHERE id=$advance_tx AND tenant_id=10 AND site_id=100;
 INSERT INTO public.payroll_runs(id,tenant_id,site_id,period,status,total_gross,total_deductions,total_net,created_by_user_id)
@@ -2313,6 +2323,7 @@ DO $verify$ BEGIN
  EXCEPTION WHEN SQLSTATE '23514' THEN IF SQLERRM<>'PAYROLL_ADVANCE_DISBURSEMENT_OR_ALLOCATION_INVALID' THEN RAISE; END IF; END;
  BEGIN
   UPDATE public.tenant_members SET expires_at=now()-interval '1 day' WHERE tenant_id=10 AND user_id=1;
+  IF NOT FOUND THEN RAISE EXCEPTION 'expired membership negative did not update a row'; END IF;
   PERFORM * FROM public.powerhub_approve_payroll(10,100,1,390051);
   RAISE EXCEPTION 'unexpected expired approver';
  EXCEPTION WHEN SQLSTATE '22023' THEN IF SQLERRM<>'PAYROLL_APPROVER_OUT_OF_TENANT' THEN RAISE; END IF; END;
