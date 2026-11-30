@@ -2064,6 +2064,22 @@ END $verify$;
 SQL
 echo PR359_ACTUAL_OFFLINE_NUMBER_CLAIM_PROVENANCE_PASS
 
+# Load the real allocator separately; its subscriber branch is not exercised
+# here. The invoice-year row is the same one used by the actual online issuer.
+extract_collection_routine "$offline_source" powerhub_reserve_offline_number_grant >"$tmp/composed-offline-number-reserve.sql"
+run_sql <"$tmp/composed-offline-number-reserve.sql"
+run_sql <<'SQL'
+REVOKE ALL ON FUNCTION public.powerhub_reserve_offline_number_grant(bigint,bigint,bigint,uuid,uuid,text,text,integer,integer) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.powerhub_reserve_offline_number_grant(bigint,bigint,bigint,uuid,uuid,text,text,integer,integer) TO service_role;
+DO $verify$ BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_proc p WHERE p.oid='public.powerhub_reserve_offline_number_grant(bigint,bigint,bigint,uuid,uuid,text,text,integer,integer)'::regprocedure
+ AND md5(p.prosrc)='27929db22df615b6fbd901b3dcf0d303' AND p.prosecdef AND p.proconfig=ARRAY['search_path=pg_catalog, public, pg_temp']
+ AND NOT has_function_privilege('anon',p.oid,'EXECUTE') AND NOT has_function_privilege('authenticated',p.oid,'EXECUTE') AND has_function_privilege('service_role',p.oid,'EXECUTE'))
+ THEN RAISE EXCEPTION 'offline allocator provenance/ACL mismatch'; END IF;
+END $verify$;
+SQL
+echo PR359_ACTUAL_OFFLINE_RESERVATION_PROVENANCE_PASS
+
 # Actual reading creation and atomic wrappers. Pending-review approval is
 # deliberately not stubbed; this composition exercises approved-reading recovery.
 run_sql <<'SQL'
@@ -2148,16 +2164,16 @@ SQL
 echo PR359_ACTUAL_MOBILE_NOTIFICATION_CATALOG_CAPTURE_PASS
 
 # Cross-family candidate: acquire the same tenant publication lock before
-# source/operation/account locks in thirty-three real RPC/helper bodies, including
+# source/operation/account locks in thirty-four real RPC/helper bodies, including
 # the collection and discount wrapper before their nested credit helper.
 
-candidate_names="'powerhub_inventory_record_supplier_payment','powerhub_inventory_record_supplier_payment_batch','powerhub_inventory_reverse_supplier_payment_flexible','powerhub_inventory_return_to_supplier','powerhub_add_account_movement_idempotent','powerhub_transfer_company_accounts_idempotent','powerhub_update_company_account_sites','powerhub_create_expense_with_account','powerhub_create_expense_with_account_idempotent','powerhub_create_expense_classified_idempotent','powerhub_create_payment','powerhub_create_payment_with_discount','powerhub_apply_subscriber_credit_to_invoice','powerhub_approve_payment_documentation','powerhub_reject_payment_documentation','powerhub_approve_payroll','powerhub_pay_payroll','powerhub_issue_employee_advance','powerhub_repay_employee_advance','powerhub_create_payroll_draft','powerhub_create_company_account','powerhub_update_company_account_phone','powerhub_update_company_account_opening_balance','powerhub_record_security_deposit_receipt','powerhub_refund_subscriber_security_deposit','powerhub_apply_subscriber_credit_to_open_invoices','powerhub_issue_invoice_from_reading','powerhub_claim_offline_number','powerhub_create_reading','powerhub_create_reading_and_issue_invoice','powerhub_create_reading_and_issue_invoice_with_offline_number','powerhub_approve_and_issue_mobile_reading','powerhub_enqueue_invoice_sms'"
+candidate_names="'powerhub_inventory_record_supplier_payment','powerhub_inventory_record_supplier_payment_batch','powerhub_inventory_reverse_supplier_payment_flexible','powerhub_inventory_return_to_supplier','powerhub_add_account_movement_idempotent','powerhub_transfer_company_accounts_idempotent','powerhub_update_company_account_sites','powerhub_create_expense_with_account','powerhub_create_expense_with_account_idempotent','powerhub_create_expense_classified_idempotent','powerhub_create_payment','powerhub_create_payment_with_discount','powerhub_apply_subscriber_credit_to_invoice','powerhub_approve_payment_documentation','powerhub_reject_payment_documentation','powerhub_approve_payroll','powerhub_pay_payroll','powerhub_issue_employee_advance','powerhub_repay_employee_advance','powerhub_create_payroll_draft','powerhub_create_company_account','powerhub_update_company_account_phone','powerhub_update_company_account_opening_balance','powerhub_record_security_deposit_receipt','powerhub_refund_subscriber_security_deposit','powerhub_apply_subscriber_credit_to_open_invoices','powerhub_issue_invoice_from_reading','powerhub_claim_offline_number','powerhub_create_reading','powerhub_create_reading_and_issue_invoice','powerhub_create_reading_and_issue_invoice_with_offline_number','powerhub_approve_and_issue_mobile_reading','powerhub_enqueue_invoice_sms','powerhub_reserve_offline_number_grant'"
 candidate_filter="n.nspname='public' AND p.proname IN ($candidate_names)"
 candidate_defs="SELECT pg_get_functiondef(p.oid)||';' FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE $candidate_filter ORDER BY p.oid;"
 candidate_meta="SELECT md5(jsonb_agg(jsonb_build_array(p.oid,p.proowner,p.proacl,p.proconfig,p.prosecdef,p.provolatile,p.proparallel,p.proisstrict,p.proleakproof,p.proargnames,p.proargtypes::text,p.prorettype,p.proretset,p.procost,p.prorows) ORDER BY p.oid)::text) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE $candidate_filter;"
 printf '%s\n' "$candidate_defs" | run_sql >"$tmp/composed-prelock-original.sql"
 candidate_count="$(printf '%s\n' "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE $candidate_filter;" | run_sql)"
-[[ "$candidate_count" == 33 ]] || { echo "expected thirty-three candidate routines; found $candidate_count" >&2; exit 1; }
+[[ "$candidate_count" == 34 ]] || { echo "expected thirty-four candidate routines; found $candidate_count" >&2; exit 1; }
 candidate_meta_before="$(printf '%s\n' "$candidate_meta" | run_sql)"
 [[ "$candidate_meta_before" =~ ^[0-9a-f]{32}$ ]]
 run_sql <<SQL
@@ -2205,7 +2221,7 @@ BEGIN
   EXECUTE patched;
   touched:=touched+1;
  END LOOP;
- IF touched<>33 THEN RAISE EXCEPTION 'candidate expected thirty-three exact routines, got %',touched; END IF;
+ IF touched<>34 THEN RAISE EXCEPTION 'candidate expected thirty-four exact routines, got %',touched; END IF;
 END \$candidate\$;
 SQL
 [[ "$(printf '%s\n' "$candidate_meta" | run_sql)" == "$candidate_meta_before" ]]
@@ -3448,6 +3464,90 @@ collection_before="$(collection_fingerprint)"
 [[ "$(printf '%s\n' "$corrected_mobile" | run_sql)" =~ ^[1-9][0-9]*\|INV-[0-9]{4}-[0-9]{8}\|true$ ]]
 [[ "$(reading_fingerprint)" == "$reading_before" && "$(issuer_fingerprint)" == "$issuer_before" && "$(settings_fingerprint)" == "$settings_before" && "$(collection_fingerprint)" == "$collection_before" ]]
 echo PR359_MOBILE_WHATSAPP_CREDIT_BALANCE_DISPLAY_CANDIDATE_PASS
+
+# Real allocation -> fresh platform reading -> actual mobile approval ->
+# actual issuer/claim/credit -> actual SMS/WhatsApp -> exact replay.
+# Unlike the prior approved-reading recovery, there is no manual approval
+# transition or manufactured grant in this scenario.
+fresh_device="35900000-0000-4000-8000-000000000043"
+fresh_request="35900000-0000-4000-8000-000000000044"
+fresh_op="35900000-0000-4000-8000-000000000046"
+fresh_next="$(printf '%s\n' "SELECT next_sequence FROM public.powerhub_invoice_sequences WHERE invoice_year=$claim_year;" | run_sql)"
+[[ "$fresh_next" =~ ^[1-9][0-9]*$ ]]
+fresh_second="$((fresh_next+1))"
+fresh_high="$((fresh_next+2))"
+reserve_invoice="SELECT grant_id::text||'|'||array_to_string(reserved_values,',') FROM public.powerhub_reserve_offline_number_grant(10,100,1,'$fresh_device','$fresh_request','invoice','$claim_year',2,120);"
+issuer_before="$(issuer_fingerprint)"
+offline_before="$(offline_fingerprint)"
+settings_before="$(settings_fingerprint)"
+wait_pair "$(wrap_receive "$reserve_invoice")" "$(wrap_receive "$expense_b")" ROLLBACK tenant10
+[[ "$(issuer_fingerprint)" == "$issuer_before" && "$(offline_fingerprint)" == "$offline_before" && "$(settings_fingerprint)" == "$settings_before" ]]
+wait_pair "$(wrap_receive "$reserve_invoice")" "$reserve_invoice" COMMIT tenant10
+[[ "$(cat "$tmp/b.out")" =~ ^[0-9a-f-]{36}\|$fresh_next,$fresh_second$ ]]
+fresh_grant="$(cut -d'|' -f1 "$tmp/b.out")"
+[[ "$fresh_grant" =~ ^[0-9a-f-]{36}$ ]]
+issuer_before="$(issuer_fingerprint)"
+offline_before="$(offline_fingerprint)"
+[[ "$(printf '%s\n' "$reserve_invoice" | run_sql)" == "$fresh_grant|$fresh_next,$fresh_second" ]]
+# A different request restores the still-usable scope grant without allocating.
+[[ "$(printf '%s\n' "SELECT grant_id::text||'|'||array_to_string(reserved_values,',') FROM public.powerhub_reserve_offline_number_grant(10,100,1,'$fresh_device','35900000-0000-4000-8000-000000000045','invoice','$claim_year',2,120);" | run_sql)" == "$fresh_grant|$fresh_next,$fresh_second" ]]
+run_sql <<SQL
+DO \$verify\$ BEGIN
+ IF (SELECT next_sequence FROM public.powerhub_invoice_sequences WHERE invoice_year=$claim_year) IS DISTINCT FROM $fresh_high::bigint
+ OR (SELECT count(*) FROM public.powerhub_offline_number_grants WHERE id='$fresh_grant' AND request_id='$fresh_request' AND tenant_id=10 AND site_id=100 AND user_id=1 AND device_id='$fresh_device' AND reserved_values=ARRAY[$fresh_next::bigint,$fresh_second::bigint])<>1
+ THEN RAISE EXCEPTION 'actual reservation high-water/scope mismatch'; END IF;
+ BEGIN
+  PERFORM * FROM public.powerhub_reserve_offline_number_grant(10,100,1,'$fresh_device','$fresh_request','invoice','$claim_year',3,120);
+  RAISE EXCEPTION 'unexpected changed reservation count acceptance';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'OFFLINE_NUMBER_REQUEST_IDEMPOTENCY_MISMATCH' THEN RAISE; END IF; END;
+END \$verify\$;
+SQL
+[[ "$(issuer_fingerprint)" == "$issuer_before" && "$(offline_fingerprint)" == "$offline_before" ]]
+echo PR359_ACTUAL_OFFLINE_RESERVATION_ROLLBACK_RESTORE_REPLAY_PASS
+run_sql <<'SQL'
+INSERT INTO public.subscribers(id,tenant_id,site_id,full_name,subscriber_no,phone,whatsapp_number)
+ VALUES(390070,10,100,'PR359 fresh offline','390070','0590000070','0590000070');
+INSERT INTO public.meter_readings(id,tenant_id,subscriber_id,status,reading_value,consumption_kwh,is_opening_baseline,reading_at)
+ VALUES(390070,10,390070,'approved',100,0,true,date_trunc('day',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC');
+SQL
+fresh_credit="SELECT payment_id FROM public.powerhub_create_payment(10,100,1,390070,NULL,'PR359-FRESH-OFFLINE-CREDIT',1,'cash',$settings_id,NULL,NULL,'PR359 fresh offline credit',NULL,NULL,NULL,'35900000-0000-4000-8000-000000000047');"
+[[ "$(printf '%s\n' "$fresh_credit" | run_sql)" =~ ^[1-9][0-9]*$ ]]
+composed_check 27 10 "$settings_id"
+fresh_args="10,100,1,390070,'$fresh_op',date_trunc('day',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' + interval '1 hour',106,'manual',NULL,NULL,'PR359 fresh offline reading',false,false,false"
+fresh_invoice_no="$(printf 'INV-%s-%08d' "$claim_year" "$fresh_next")"
+fresh_wrapper="SELECT reading_id::text||'|'||invoice_id::text||'|'||invoice_no||'|'||already_processed::text FROM public.powerhub_create_reading_and_issue_invoice_with_offline_number($fresh_args,current_date+interval '7 days',to_char(current_date,'YYYY-MM'),'$fresh_grant','$fresh_device','$fresh_next','$claim_year');"
+reading_before="$(reading_fingerprint)"
+issuer_before="$(issuer_fingerprint)"
+settings_before="$(settings_fingerprint)"
+collection_before="$(collection_fingerprint)"
+offline_before="$(offline_fingerprint)"
+wait_pair "$(wrap_receive "$fresh_wrapper")" "$(wrap_receive "$expense_b")" ROLLBACK tenant10
+[[ "$(reading_fingerprint)" == "$reading_before" && "$(issuer_fingerprint)" == "$issuer_before" && "$(settings_fingerprint)" == "$settings_before" && "$(collection_fingerprint)" == "$collection_before" && "$(offline_fingerprint)" == "$offline_before" ]]
+wait_pair "$(wrap_receive "$fresh_wrapper")" "$fresh_wrapper" COMMIT tenant10
+[[ "$(cat "$tmp/b.out")" =~ ^[1-9][0-9]*\|[1-9][0-9]*\|$fresh_invoice_no\|true$ ]]
+composed_check 27 10 "$settings_id"
+run_sql <<SQL
+DO \$verify\$ DECLARE iid bigint; rid bigint; BEGIN
+ SELECT id INTO STRICT rid FROM public.meter_readings WHERE tenant_id=10 AND subscriber_id=390070 AND client_operation_id='$fresh_op'
+ AND status='approved' AND version_no=2 AND reading_value=106 AND consumption_kwh=6 AND reviewed_by_user_id=1;
+ SELECT id INTO STRICT iid FROM public.invoices WHERE tenant_id=10 AND site_id=100 AND subscriber_id=390070 AND reading_id=rid
+ AND invoice_no='$fresh_invoice_no' AND total_amount=6 AND credit_applied_amount=1 AND balance_due=5 AND status='partially_paid';
+ IF (SELECT count(*) FROM public.powerhub_offline_number_claims WHERE grant_id='$fresh_grant' AND tenant_id=10 AND site_id=100 AND user_id=1 AND device_id='$fresh_device' AND number_value=$fresh_next AND client_operation_id='$fresh_op' AND entity_type='invoice')<>1
+ OR (SELECT count(*) FROM public.notification_messages WHERE tenant_id=10 AND invoice_id=iid AND event_type='invoice_issued' AND channel IN('sms','whatsapp') AND payload->>'renderedText'='6.0|5.0|5.0')<>2
+ OR (SELECT count(*) FROM public.notification_messages WHERE tenant_id=10 AND invoice_id=iid)<>2
+ OR (SELECT count(*) FROM public.audit_logs WHERE tenant_id=10 AND entity_type='meter_reading' AND entity_id=rid::text AND action IN('create','approve'))<>2
+ OR (SELECT next_sequence FROM public.powerhub_invoice_sequences WHERE invoice_year=$claim_year) IS DISTINCT FROM $fresh_high::bigint
+ THEN RAISE EXCEPTION 'fresh offline grant/reading/invoice/credit/notification mismatch'; END IF;
+END \$verify\$;
+SQL
+reading_before="$(reading_fingerprint)"
+issuer_before="$(issuer_fingerprint)"
+settings_before="$(settings_fingerprint)"
+collection_before="$(collection_fingerprint)"
+offline_before="$(offline_fingerprint)"
+[[ "$(printf '%s\n' "$fresh_wrapper" | run_sql)" =~ ^[1-9][0-9]*\|[1-9][0-9]*\|$fresh_invoice_no\|true$ ]]
+[[ "$(reading_fingerprint)" == "$reading_before" && "$(issuer_fingerprint)" == "$issuer_before" && "$(settings_fingerprint)" == "$settings_before" && "$(collection_fingerprint)" == "$collection_before" && "$(offline_fingerprint)" == "$offline_before" ]]
+echo PR359_ACTUAL_FRESH_OFFLINE_RESERVE_READING_APPROVAL_INVOICE_NOTIFICATION_PASS
 echo PR359_FULL_NOTIFICATION_PRODUCER_CLOSURE_APPROVED=FALSE
 
 
