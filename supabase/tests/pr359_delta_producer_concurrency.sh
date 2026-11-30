@@ -1758,8 +1758,8 @@ extract_collection_routine() {
  awk -v name="$name" '
   index(tolower($0),"create or replace function public." name "(")==1 {active=1; count++}
   active {print}
-  active && ($0=="$;" || $0=="$function$;" || $0=="end;$function$;") {active=0; ended++}
-  END {if(count!=1 || ended!=1 || active) exit 1}
+  active && ($0=="$;" || $0=="$$;" || $0=="$function$;" || $0=="end;$function$;") {active=0; ended++}
+  END {if(count!=1 || ended!=1 || active) {printf "routine extraction failed: %s (definitions=%d, endings=%d, active=%d)\n",name,count,ended,active > "/dev/stderr"; exit 1}}
  ' "$file"
 }
 {
