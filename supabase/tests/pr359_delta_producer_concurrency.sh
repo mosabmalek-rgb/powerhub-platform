@@ -4067,6 +4067,79 @@ echo PR359_SUBSCRIBER_LEGACY_REPLAY_COMPATIBILITY_APPROVED=FALSE
 echo PR359_FULL_SUBSCRIBER_PAYLOAD_REPLAY_APPROVED=FALSE
 echo PR359_FULL_NOTIFICATION_PRODUCER_CLOSURE_APPROVED=FALSE
 
+# Separate characterization of the actual outer subscriber compositions.
+# These are NOT part of the accepted 36-routine early-prelock candidate.
+run_sql <<'SQL'
+ALTER TABLE public.tenant_subscriptions ADD COLUMN created_at timestamptz NOT NULL DEFAULT now();
+CREATE TABLE public.feature_catalog(feature_key text PRIMARY KEY,is_active boolean NOT NULL);
+CREATE TABLE public.package_feature_policies(package_code text NOT NULL,feature_key text NOT NULL,policy text NOT NULL,default_limit integer,limit_mode text,PRIMARY KEY(package_code,feature_key));
+CREATE TABLE public.tenant_feature_controls(tenant_id bigint NOT NULL,feature_key text NOT NULL,status text,limit_mode text,manual_limit integer,PRIMARY KEY(tenant_id,feature_key));
+CREATE TABLE public.tenant_sms_recharge_ledger(tenant_id bigint,credited_messages integer,status text,confirmed_at timestamptz);
+INSERT INTO public.feature_catalog VALUES('subscriber_management',true);
+INSERT INTO public.package_feature_policies SELECT 'pr359-subscriber-quota','subscriber_management','included',count(*)::integer+10,'inherit' FROM public.subscribers WHERE tenant_id=10 AND archived_at IS NULL;
+SQL
+run_sql < supabase/tests/fixtures/pr359_subscriber_composition_catalog_20261130.sql
+run_sql <<'SQL'
+DO $verify$ BEGIN
+ IF (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public'
+ AND ((p.proname='powerhub_create_subscriber_with_opening_reading' AND md5(p.prosrc)='a4c9e6d7a154144f09a037d03885ed2e' AND p.prosecdef AND p.proconfig=ARRAY['search_path=public, pg_temp'])
+ OR (p.proname='powerhub_create_subscriber_with_security_deposit' AND md5(p.prosrc)='cc6b9c5305aa722bf7a3c2dc21055f82' AND p.prosecdef AND p.proconfig=ARRAY['search_path=""'])
+ OR (p.proname='powerhub_resolve_tenant_feature_policy' AND md5(p.prosrc)='8f609efa0067d3a003241f5d76544c60' AND NOT p.prosecdef AND p.proconfig=ARRAY['search_path=public, pg_temp']))
+ AND NOT has_function_privilege('anon',p.oid,'EXECUTE') AND NOT has_function_privilege('authenticated',p.oid,'EXECUTE') AND has_function_privilege('service_role',p.oid,'EXECUTE'))<>3
+ THEN RAISE EXCEPTION 'outer subscriber composition catalog metadata mismatch'; END IF;
+END $verify$;
+SQL
+echo PR359_ACTUAL_SUBSCRIBER_COMPOSITION_CATALOG_CAPTURE_PASS
+
+# The actual opening writer checks the journal before scope or intent.
+# Characterize cross-mode and cross-tenant replay without leaking fixture
+# state outside the test; the marker describes a defect, not acceptance.
+sub_before="$(subscriber_fingerprint)"
+collection_before="$(collection_fingerprint)"
+settings_before="$(settings_fingerprint)"
+issuer_before="$(issuer_fingerprint)"
+offline_before="$(offline_fingerprint)"
+run_sql <<SQL
+DO \$verify\$ DECLARE first_result record; replay_result record; existing_id bigint; BEGIN
+ SELECT id INTO STRICT existing_id FROM public.subscribers WHERE tenant_id=10 AND site_id=100 AND client_operation_id='$online_fp_op';
+ SELECT * INTO replay_result FROM public.powerhub_create_subscriber_with_opening_reading(20,200,1,'changed opening intent','0590000099',NULL,NULL,'commercial','$online_fp_op',0,99,now(),NULL,NULL,true);
+ IF replay_result.subscriber_id IS DISTINCT FROM existing_id OR replay_result.replayed IS DISTINCT FROM true OR replay_result.opening_reading_id IS NOT NULL
+ THEN RAISE EXCEPTION 'opening cross-scope/cross-mode gap characterization changed'; END IF;
+ BEGIN
+  SELECT * INTO first_result FROM public.powerhub_create_subscriber_with_opening_reading(10,100,1,'PR359 actual opening','0590000085',NULL,NULL,'residential','35900000-0000-4000-8000-000000000064',0,10.25,'2026-11-30T12:00:00Z',NULL,NULL,true);
+  IF first_result.replayed IS DISTINCT FROM false OR first_result.opening_reading_status IS DISTINCT FROM 'approved' OR NOT EXISTS(SELECT 1 FROM public.meter_readings m WHERE m.id=first_result.opening_reading_id AND m.subscriber_id=first_result.subscriber_id AND m.tenant_id=10 AND m.reading_value=10.25 AND m.is_opening_baseline AND m.consumption_kwh=0)
+  THEN RAISE EXCEPTION 'actual opening composition mismatch'; END IF;
+  SELECT * INTO replay_result FROM public.powerhub_create_subscriber_with_opening_reading(10,100,1,'PR359 changed opening','0590000099',NULL,NULL,'commercial','35900000-0000-4000-8000-000000000064',0,99,'2026-11-30T12:00:00Z',NULL,NULL,false);
+  IF replay_result.subscriber_id IS DISTINCT FROM first_result.subscriber_id OR replay_result.opening_reading_id IS DISTINCT FROM first_result.opening_reading_id OR replay_result.replayed IS DISTINCT FROM true
+  THEN RAISE EXCEPTION 'opening changed payload gap characterization changed'; END IF;
+  RAISE EXCEPTION 'PR359_RESTORE_OPENING_CHARACTERIZATION' USING ERRCODE='P3591';
+ EXCEPTION WHEN SQLSTATE 'P3591' THEN IF SQLERRM<>'PR359_RESTORE_OPENING_CHARACTERIZATION' THEN RAISE; END IF; END;
+END \$verify\$;
+SQL
+[[ "$(subscriber_fingerprint)" == "$sub_before" && "$(collection_fingerprint)" == "$collection_before" && "$(settings_fingerprint)" == "$settings_before" && "$(issuer_fingerprint)" == "$issuer_before" && "$(offline_fingerprint)" == "$offline_before" ]]
+echo PR359_ACTUAL_OPENING_CROSS_SCOPE_AND_PAYLOAD_REPLAY_GAP_REPRODUCED
+
+# The actual deposit composition delegates to the inner subscriber and
+# receipt fingerprints, but has no immutable binding between their keys.
+# Show that an existing plain subscriber operation can be composed with
+# two distinct fresh deposit operations; exact deposit replay is still safe.
+run_sql <<SQL
+DO \$verify\$ DECLARE first_result record; replay_result record; second_result record; BEGIN
+ BEGIN
+  SELECT * INTO first_result FROM public.powerhub_create_subscriber_with_security_deposit(10,100,1,'PR359 online immutable','0590000084',NULL,'original online address','residential','$online_fp_op',0,NULL,NULL,NULL,NULL,false,NULL,NULL,NULL,1,$settings_id,'cash','PR359-COMPOSE-DEPOSIT-A',NULL,'35900000-0000-4000-8000-000000000065');
+  SELECT * INTO replay_result FROM public.powerhub_create_subscriber_with_security_deposit(10,100,1,'PR359 online immutable','0590000084',NULL,'original online address','residential','$online_fp_op',0,NULL,NULL,NULL,NULL,false,NULL,NULL,NULL,1,$settings_id,'cash','PR359-COMPOSE-DEPOSIT-A',NULL,'35900000-0000-4000-8000-000000000065');
+  SELECT * INTO second_result FROM public.powerhub_create_subscriber_with_security_deposit(10,100,1,'PR359 online immutable','0590000084',NULL,'original online address','residential','$online_fp_op',0,NULL,NULL,NULL,NULL,false,NULL,NULL,NULL,2,$settings_id,'cash','PR359-COMPOSE-DEPOSIT-B',NULL,'35900000-0000-4000-8000-000000000066');
+  IF first_result.replayed IS DISTINCT FROM true OR replay_result.security_deposit_payment_id IS DISTINCT FROM first_result.security_deposit_payment_id OR second_result.subscriber_id IS DISTINCT FROM first_result.subscriber_id OR second_result.security_deposit_payment_id IS NOT DISTINCT FROM first_result.security_deposit_payment_id
+  OR (SELECT count(*) FROM public.subscriber_balance_ledger l WHERE l.tenant_id=10 AND l.subscriber_id=first_result.subscriber_id AND l.balance_type='security_deposit' AND l.entry_type='receipt' AND l.payment_id IN(first_result.security_deposit_payment_id,second_result.security_deposit_payment_id))<>2
+  THEN RAISE EXCEPTION 'outer deposit binding gap characterization changed'; END IF;
+  RAISE EXCEPTION 'PR359_RESTORE_DEPOSIT_CHARACTERIZATION' USING ERRCODE='P3591';
+ EXCEPTION WHEN SQLSTATE 'P3591' THEN IF SQLERRM<>'PR359_RESTORE_DEPOSIT_CHARACTERIZATION' THEN RAISE; END IF; END;
+END \$verify\$;
+SQL
+[[ "$(subscriber_fingerprint)" == "$sub_before" && "$(collection_fingerprint)" == "$collection_before" && "$(settings_fingerprint)" == "$settings_before" && "$(issuer_fingerprint)" == "$issuer_before" && "$(offline_fingerprint)" == "$offline_before" ]]
+echo PR359_ACTUAL_SUBSCRIBER_DEPOSIT_OUTER_BINDING_GAP_REPRODUCED
+echo PR359_SUBSCRIBER_COMPOSITION_FULL_INTENT_APPROVED=FALSE
+
 
 run_sql <<'SQL'
 DROP TRIGGER powerhub_apply_subscriber_credit_after_invoice_insert ON public.invoices;
