@@ -51,13 +51,15 @@ WHERE a.datname=current_database() AND b.datname=current_database()
 SQL
 )"
   if [[ "$n" == 1 ]]; then
-   if [[ "${4:-}" == tenant ]]; then
-    n="$(run_sql <<'SQL'
+   if [[ "${4:-}" == tenant || "${4:-}" == tenant10 ]]; then
+    local tenant_lock_id=1
+    [[ "${4:-}" != tenant10 ]] || tenant_lock_id=10
+    n="$(run_sql <<SQL
 SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid
 WHERE a.datname=current_database() AND a.application_name='pr359_delta_producer_b'
  AND l.locktype='advisory' AND NOT l.granted AND l.objsubid=1
- AND l.classid::bigint=((hashtextextended('powerhub:company-account-delta-tenant:1',0)>>32)&4294967295::bigint)
- AND l.objid::bigint=(hashtextextended('powerhub:company-account-delta-tenant:1',0)&4294967295::bigint);
+ AND l.classid::bigint=((hashtextextended('powerhub:company-account-delta-tenant:$tenant_lock_id',0)>>32)&4294967295::bigint)
+ AND l.objid::bigint=(hashtextextended('powerhub:company-account-delta-tenant:$tenant_lock_id',0)&4294967295::bigint);
 SQL
 )"
    fi
@@ -1632,4 +1634,132 @@ return_before="$(return_fingerprint)"
 [[ "$(composed_fingerprint)" == "$composed_before" && "$(return_fingerprint)" == "$return_before" ]]
 echo PR359_SUPPLIER_COMPANY_REFUND_LINK_SCOPE_REPLAY_PASS
 echo PR359_SUPPLIER_COMPANY_FULL_COMPOSITION_APPROVED=FALSE
+echo PR359_GLOBAL_LOCK_ORDER_APPROVED=FALSE
+
+
+# Cross-family candidate: acquire the exact same tenant publication lock
+# before any source/operation/account lock in each real RPC body. The link
+# writer is a SQL protocol surrogate, NOT the application's full link route.
+# This candidate is installed only in the disposable composed fixture.
+candidate_names="'powerhub_inventory_record_supplier_payment','powerhub_inventory_record_supplier_payment_batch','powerhub_inventory_reverse_supplier_payment_flexible','powerhub_inventory_return_to_supplier','powerhub_add_account_movement_idempotent','powerhub_transfer_company_accounts_idempotent'"
+candidate_filter="n.nspname='public' AND p.proname IN ($candidate_names)"
+candidate_defs="SELECT pg_get_functiondef(p.oid)||';' FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE $candidate_filter ORDER BY p.oid;"
+candidate_meta="SELECT md5(jsonb_agg(jsonb_build_array(p.oid,p.proowner,p.proacl,p.proconfig,p.prosecdef,p.provolatile,p.proparallel,p.prostrict,p.proleakproof,p.proargnames,p.proargtypes::text,p.prorettype,p.proretset,p.procost,p.prorows) ORDER BY p.oid)::text) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE $candidate_filter;"
+printf '%s\n' "$candidate_defs" | run_sql >"$tmp/composed-prelock-original.sql"
+candidate_meta_before="$(printf '%s\n' "$candidate_meta" | run_sql)"
+[[ "$candidate_meta_before" =~ ^[0-9a-f]{32}$ ]]
+run_sql <<SQL
+DO \$candidate\$
+DECLARE r record; def text; patched text; touched integer:=0;
+BEGIN
+ IF current_database()<>'maintenance_phase_c_test' THEN RAISE EXCEPTION 'disposable composed candidate only'; END IF;
+ FOR r IN SELECT p.oid,p.proargnames FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE $candidate_filter ORDER BY p.oid LOOP
+  IF NOT coalesce('p_tenant_id'=ANY(r.proargnames),false) THEN RAISE EXCEPTION 'candidate tenant argument missing'; END IF;
+  def:=pg_get_functiondef(r.oid);
+  IF strpos(def,'powerhub:company-account-delta-tenant:')<>0 THEN RAISE EXCEPTION 'unexpected existing tenant prelock'; END IF;
+  patched:=regexp_replace(def,chr(10)||'[[:blank:]]*BEGIN[[:blank:]]*'||chr(10),
+   chr(10)||'BEGIN'||chr(10)||'  PERFORM pg_advisory_xact_lock(hashtextextended(''powerhub:company-account-delta-tenant:''||p_tenant_id::text,0));'||chr(10),'i');
+  IF patched=def THEN RAISE EXCEPTION 'candidate BEGIN anchor missing for %',r.oid::regprocedure; END IF;
+  EXECUTE patched;
+  touched:=touched+1;
+ END LOOP;
+ IF touched<>6 THEN RAISE EXCEPTION 'candidate expected six exact routines, got %',touched; END IF;
+END \$candidate\$;
+SQL
+[[ "$(printf '%s\n' "$candidate_meta" | run_sql)" == "$candidate_meta_before" ]]
+# Fresh received and fully paid invoice; current shared account balance is 6.
+fund_candidate="SELECT transaction_id::text||'|'||replayed::text FROM public.powerhub_add_account_movement_idempotent(10,101,1,390024,'deposit',4,'PR359 candidate funding','PR359-CANDIDATE-FUND','35900000-0000-4000-8000-000000000009');"
+[[ "$(printf '%s\n' "$fund_candidate" | run_sql)" =~ ^[1-9][0-9]*\|false$ ]]
+candidate_purchase="$(run_sql <<SQL
+SELECT purchase_id FROM public.powerhub_inventory_create_purchase(
+ 10,100,1,$open_supplier,
+ (SELECT id FROM public.inventory_warehouses WHERE tenant_id=10 AND site_id=100 AND code='PUR-WF-MAIN'),
+ 'PR359-CANDIDATE-REFUND',current_date,null,30,'PR359-CANDIDATE',null,'pr359-candidate-refund-purchase',
+ jsonb_build_array(jsonb_build_object('item_id',(SELECT id FROM public.inventory_items WHERE tenant_id=10 AND sku='PUR-WF-ITEM-01'),
+ 'quantity',1,'unit','liter','units_to_base_factor',1,'unit_price',10,'discount_amount',0,'tax_amount',0))
+);
+SQL
+)"
+[[ "$candidate_purchase" =~ ^[1-9][0-9]*$ ]]
+printf '%s\n' "$(confirm "$candidate_purchase")" | run_sql
+[[ "$(printf '%s\n' "$(receipt "$candidate_purchase")" | run_sql)" =~ ^[1-9][0-9]*\|false$ ]]
+candidate_pay="SELECT payment_id::text||'|'||account_transaction_id::text||'|'||replayed::text FROM public.powerhub_inventory_record_supplier_payment(10,100,1,$candidate_purchase,390024,10,'$pay_date'::date,'PR359-CANDIDATE-PAY','Candidate fully paid','pr359-candidate-pay');"
+[[ "$(printf '%s\n' "$candidate_pay" | run_sql)" =~ ^[1-9][0-9]*\|[1-9][0-9]*\|false$ ]]
+composed_check 0 14
+candidate_refund_a="$(return_call "$candidate_purchase" pr359-candidate-refund-a 5 390024)"
+candidate_refund_b="$(return_call "$candidate_purchase" pr359-candidate-refund-b 5 390024)"
+link_prelock="DO \$lock\$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('powerhub:company-account-delta-tenant:10',0)); END \$lock\$;"
+before="$(revision)"
+wait_pair "$link_prelock $unlink_refund" "$(wrap_receive "$candidate_refund_a")" ROLLBACK tenant10
+[[ "$(revision)" == "$((before+5))" ]]
+composed_check 5 15
+[[ "$(run_sql <<'SQL'
+SELECT count(*) FROM public.company_account_sites WHERE tenant_id=10 AND account_id=390024 AND site_id=101;
+SQL
+)" == 1 ]]
+before="$(revision)"
+wait_pair "$link_prelock $unlink_refund" "$(wrap_receive "$candidate_refund_b")" COMMIT tenant10
+[[ "$(revision)" == "$((before+5))" ]]
+composed_check 10 16
+run_sql <<'SQL'
+DO $verify$ BEGIN
+ IF EXISTS(SELECT 1 FROM public.company_account_sites WHERE tenant_id=10 AND account_id=390024 AND site_id=101)
+ OR NOT EXISTS(SELECT 1 FROM (
+ SELECT change_type,row_data FROM public.powerhub_sync_changes WHERE tenant_id=10 AND site_id=101 AND entity_type='company_accounts' AND entity_id='390024' ORDER BY cursor DESC LIMIT 1
+ ) c WHERE c.change_type='delete' AND c.row_data IS NULL)
+ THEN RAISE EXCEPTION 'early prelock refund/unlink tombstone mismatch'; END IF;
+END $verify$;
+SQL
+echo PR359_SUPPLIER_COMPANY_EARLY_PRELOCK_REFUND_UNLINK_MATCH_PASS
+# Relink first; actual manual movement must wait at the tenant lock, not at
+# the publication cursor. The relink must be visible to the movement.
+candidate_draw="SELECT transaction_id::text||'|'||replayed::text FROM public.powerhub_add_account_movement_idempotent(10,101,1,390024,'withdrawal',2,'PR359 candidate relink withdrawal','PR359-CANDIDATE-DRAW','35900000-0000-4000-8000-000000000010');"
+wait_pair "$link_prelock $relink_refund" "$(wrap_receive "$candidate_draw")" COMMIT tenant10
+composed_check 8 17
+echo PR359_SUPPLIER_COMPANY_EARLY_PRELOCK_RELINK_MOVEMENT_PASS
+
+# Distinct accounts share tenant cursor anchors. A payment and a deposit must
+# serialize BEFORE either calculates a projection, even with no shared cash.
+candidate_other_deposit="SELECT transaction_id::text||'|'||replayed::text FROM public.powerhub_add_account_movement_idempotent(10,101,1,390025,'deposit',3,'PR359 candidate other account','PR359-CANDIDATE-OTHER','35900000-0000-4000-8000-000000000011');"
+candidate_batch="SELECT payment_id::text||'|'||account_transaction_id::text||'|'||replayed::text FROM public.powerhub_inventory_record_supplier_payment_batch(10,100,1,$open_supplier,390024,2,'$pay_date'::date,'PR359-CANDIDATE-BATCH','Candidate cross account batch','pr359-candidate-batch',jsonb_build_array(jsonb_build_object('purchase_id',$open_purchase,'amount',1),jsonb_build_object('supplier_ledger_entry_id',$open_id,'amount',1)));"
+before="$(revision)"
+wait_pair "$(wrap_receive "$candidate_batch")" "$(wrap_receive "$candidate_other_deposit")" ROLLBACK tenant10
+[[ "$(revision)" == "$before" ]]
+composed_check 8 17
+composed_check 3 3 390025
+candidate_transfer="SELECT from_transaction_id::text||'|'||to_transaction_id::text||'|'||replayed::text FROM public.powerhub_transfer_company_accounts_idempotent(10,101,1,390024,390025,3,'PR359 candidate composed transfer','35900000-0000-4000-8000-000000000012');"
+before="$(revision)"
+wait_pair "$(wrap_receive "$candidate_batch")" "$(wrap_receive "$candidate_transfer")" COMMIT tenant10
+[[ "$(revision)" == "$((before+5))" ]]
+composed_check 3 19
+composed_check 6 4 390025
+candidate_batch_id="$(run_sql <<'SQL'
+SELECT id FROM public.supplier_payments WHERE tenant_id=10 AND operation_key='pr359-candidate-batch';
+SQL
+)"
+[[ "$candidate_batch_id" =~ ^[1-9][0-9]*$ ]]
+candidate_reverse="SELECT payment_id::text||'|'||status||'|'||replayed::text FROM public.powerhub_inventory_reverse_supplier_payment_flexible(10,100,1,$candidate_batch_id,'PR359 candidate cross account reversal');"
+before="$(revision)"
+[[ "$(printf '%s\n' "$candidate_reverse" | run_sql)" == "$candidate_batch_id|reversed|false" ]]
+[[ "$(revision)" == "$((before+2))" ]]
+composed_check 5 20
+composed_check 6 4 390025
+composed_before="$(composed_fingerprint)"
+opening_before="$(opening_fingerprint)"
+return_before="$(return_fingerprint)"
+for sql in "$candidate_pay" "$candidate_batch" "$candidate_transfer"; do
+ [[ "$(printf '%s\n' "$sql" | run_sql)" =~ ^[1-9][0-9]*\|[1-9][0-9]*\|true$ ]]
+done
+for sql in "$candidate_refund_a" "$candidate_refund_b" "$candidate_draw" "$candidate_other_deposit"; do
+ [[ "$(printf '%s\n' "$sql" | run_sql)" =~ ^[1-9][0-9]*\|true$ ]]
+done
+[[ "$(printf '%s\n' "$candidate_reverse" | run_sql)" == "$candidate_batch_id|reversed|true" ]]
+[[ "$(composed_fingerprint)" == "$composed_before" && "$(opening_fingerprint)" == "$opening_before" && "$(return_fingerprint)" == "$return_before" ]]
+echo PR359_SUPPLIER_COMPANY_EARLY_PRELOCK_BATCH_TRANSFER_REPLAY_PASS
+run_sql <"$tmp/composed-prelock-original.sql"
+printf '%s\n' "$candidate_defs" | run_sql >"$tmp/composed-prelock-restored.sql"
+cmp "$tmp/composed-prelock-original.sql" "$tmp/composed-prelock-restored.sql"
+[[ "$(printf '%s\n' "$candidate_meta" | run_sql)" == "$candidate_meta_before" ]]
+echo PR359_SUPPLIER_COMPANY_EARLY_PRELOCK_DEFINITIONS_RESTORED_PASS
+echo PR359_SUPPLIER_COMPANY_PRELOCK_RELEASE_APPROVED=FALSE
 echo PR359_GLOBAL_LOCK_ORDER_APPROVED=FALSE
