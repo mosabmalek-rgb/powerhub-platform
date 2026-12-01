@@ -3,7 +3,7 @@
 -- still be created by the atomic outer writer; do not use this as a gate for
 -- a separate insert or treat the returned response as a new operation.
 DO $guard$ BEGIN
-  IF current_database() <> 'company_account_delta_sync_test' THEN
+  IF current_database() <> 'maintenance_phase_c_test' THEN
     RAISE EXCEPTION 'disposable replay verifier only';
   END IF;
 END $guard$;
