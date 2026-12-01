@@ -4401,6 +4401,54 @@ SQL
 [[ "$(composition_state)" == "$outer_before" ]]
 echo PR359_ACTUAL_QUOTA_SUMMARY_ARCHIVED_COUNT_DIVERGENCE_REPRODUCED
 
+# Disposable summary parity candidate follows the existing nonarchived writer
+# count, without deciding whether that is the final product quota policy.
+run_sql <<'SQL'
+DO $patch$ DECLARE d text; old text:='where s.tenant_id = p_tenant_id'; BEGIN
+ IF current_database()<>'maintenance_phase_c_test' THEN RAISE EXCEPTION 'disposable quota candidate only'; END IF;
+ d:=pg_get_functiondef('public.powerhub_subscriber_quota_summary(bigint)'::regprocedure);
+ IF (length(d)-length(replace(d,old,'')))/length(old)<>1 THEN RAISE EXCEPTION 'quota count anchor drift'; END IF;
+ EXECUTE replace(d,old,old||' and s.archived_at is null');
+END $patch$;
+SQL
+outer_before="$(composition_state)"
+run_sql <<SQL
+DO \$verify\$ DECLARE n integer; r record; BEGIN
+ BEGIN
+  UPDATE public.subscribers SET archived_at=now() WHERE tenant_id=10 AND client_operation_id='$plain_deposit_sub_op';
+  IF NOT FOUND THEN RAISE EXCEPTION 'archived subscriber fixture absent'; END IF;
+  SELECT count(*)::integer INTO n FROM public.subscribers WHERE tenant_id=10 AND archived_at IS NULL;
+  UPDATE public.platform_settings SET value=jsonb_set(value,'{packages,0,includedSubscribers}',to_jsonb(n+1)) WHERE setting_key='subscription_package_catalog';
+  SELECT * INTO STRICT r FROM public.powerhub_subscriber_quota_summary(10);
+  IF r.current_count IS DISTINCT FROM n OR r.quota_limit IS DISTINCT FROM n+1 THEN RAISE EXCEPTION 'summary parity headroom mismatch'; END IF;
+  SELECT * INTO r FROM public.powerhub_create_subscriber(10,100,1,'PR359 summary parity','0590000092',NULL,NULL,'residential','35900000-0000-4000-8000-000000000083',0);
+  IF r.replayed IS DISTINCT FROM false THEN RAISE EXCEPTION 'summary parity creation mismatch'; END IF;
+  SELECT * INTO STRICT r FROM public.powerhub_subscriber_quota_summary(10);
+  IF r.current_count IS DISTINCT FROM n+1 OR r.quota_limit IS DISTINCT FROM n+1 THEN RAISE EXCEPTION 'summary parity at capacity mismatch'; END IF;
+  BEGIN
+   PERFORM * FROM public.powerhub_create_subscriber(10,100,1,'PR359 summary quota reject','0590000093',NULL,NULL,'residential','35900000-0000-4000-8000-000000000084',999999);
+   RAISE EXCEPTION 'summary parity allowed quota overrun';
+  EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'SUBSCRIBER_QUOTA_REACHED' THEN RAISE; END IF; END;
+  SELECT * INTO r FROM public.powerhub_create_subscriber(10,100,1,'PR359 summary parity','0590000092',NULL,NULL,'residential','35900000-0000-4000-8000-000000000083',0);
+  IF r.replayed IS DISTINCT FROM true THEN RAISE EXCEPTION 'summary parity rejected exact replay at capacity'; END IF;
+  RAISE EXCEPTION 'PR359_RESTORE_QUOTA_PARITY' USING ERRCODE='P3591';
+ EXCEPTION WHEN SQLSTATE 'P3591' THEN IF SQLERRM<>'PR359_RESTORE_QUOTA_PARITY' THEN RAISE; END IF; END;
+END \$verify\$;
+SQL
+[[ "$(composition_state)" == "$outer_before" ]]
+run_sql < supabase/tests/fixtures/pr359_quota_summary_catalog_20261201.sql
+run_sql <<'SQL'
+DO $verify$ BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_proc p WHERE p.oid='public.powerhub_subscriber_quota_summary(bigint)'::regprocedure
+  AND md5(p.prosrc)='65281ffa34274c72d37ba34913d915d3' AND NOT p.prosecdef
+  AND p.proconfig=ARRAY['search_path=public, pg_temp'] AND NOT has_function_privilege('anon',p.oid,'EXECUTE')
+  AND NOT has_function_privilege('authenticated',p.oid,'EXECUTE') AND has_function_privilege('service_role',p.oid,'EXECUTE'))
+ THEN RAISE EXCEPTION 'quota summary restoration drift'; END IF;
+END $verify$;
+SQL
+echo PR359_QUOTA_SUMMARY_NONARCHIVED_PARITY_CANDIDATE_PASS
+echo PR359_SUBSCRIBER_ARCHIVE_QUOTA_POLICY_APPROVED=FALSE
+
 # Separate immutable direct-reading candidate: actual create_reading already
 # holds the verified tenant prelock. Preserve its pre-candidate definition.
 direct_reading_sig="public.powerhub_create_reading(bigint,bigint,bigint,bigint,uuid,timestamptz,numeric,text,text,text,text,boolean,boolean,boolean)"
@@ -4462,6 +4510,104 @@ SQL
 [[ "$(printf '%s\n' "$intent_create" | run_sql)" =~ ^[1-9][0-9]*\|true$ ]]
 [[ "$(composition_state)" == "$outer_before" ]]
 echo PR359_DIRECT_READING_IMMUTABLE_INTENT_CANDIDATE_PASS
+# Fresh atomic online and offline requests, using the real approval/issuer
+# and the previously captured claim/notification composition.
+atomic_defs="SELECT pg_get_functiondef(p.oid)||';' FROM pg_proc p WHERE p.oid IN ('public.powerhub_create_reading_and_issue_invoice(bigint,bigint,bigint,bigint,uuid,timestamptz,numeric,text,text,text,text,boolean,boolean,boolean,timestamptz,text)'::regprocedure,'public.powerhub_create_reading_and_issue_invoice_with_offline_number(bigint,bigint,bigint,bigint,uuid,timestamptz,numeric,text,text,text,text,boolean,boolean,boolean,timestamptz,text,uuid,uuid,text,text)'::regprocedure) ORDER BY p.oid;"
+printf '%s\n' "$atomic_defs" | run_sql >"$tmp/atomic-intent-original.sql"
+run_sql < supabase/tests/fixtures/pr359_atomic_reading_intent_candidate_20261201.sql
+[[ "$(printf '%s\n' "$candidate_meta" | run_sql)" == "$direct_reading_meta" ]]
+run_sql <<'SQL'
+INSERT INTO public.subscribers(id,tenant_id,site_id,full_name,subscriber_no,phone,whatsapp_number)
+ VALUES(390090,10,100,'PR359 atomic online','PR359-ATOMIC-ONLINE','0590000094','0590000094'),
+ (390091,10,100,'PR359 atomic offline','PR359-ATOMIC-OFFLINE','0590000095','0590000095');
+INSERT INTO public.meter_readings(id,tenant_id,subscriber_id,status,reading_value,consumption_kwh,is_opening_baseline,reading_at)
+ VALUES(390090,10,390090,'approved',100,0,true,now()-interval '2 days'),
+ (390091,10,390091,'approved',100,0,true,now()-interval '2 days');
+SQL
+atomic_state() {
+ printf '%s|%s|%s\n' "$(composition_state)" "$(issuer_fingerprint)" "$(reading_fingerprint)"
+}
+atomic_online_op="35900000-0000-4000-8000-000000000085"
+atomic_offline_op="35900000-0000-4000-8000-000000000086"
+atomic_at="date_trunc('day',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' + interval '1 hour'"
+atomic_period="to_char($atomic_at,'YYYY-MM')"
+atomic_hash="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+atomic_online_args="10,100,1,390090,'$atomic_online_op',$atomic_at,108,'ocr','atomic-photo-original','$atomic_hash','PR359 atomic online',false,false,false"
+atomic_offline_args="10,100,1,390091,'$atomic_offline_op',$atomic_at,109,'manual',NULL,NULL,'PR359 atomic offline',false,false,false"
+atomic_online="SELECT reading_id::text||'|'||invoice_id::text||'|'||already_processed::text FROM public.powerhub_create_reading_and_issue_invoice($atomic_online_args,current_date+interval '7 days',$atomic_period);"
+atomic_offline="SELECT reading_id::text||'|'||invoice_id::text||'|'||invoice_no||'|'||already_processed::text FROM public.powerhub_create_reading_and_issue_invoice_with_offline_number($atomic_offline_args,current_date+interval '7 days',$atomic_period,'$fresh_grant','$fresh_device','$fresh_second','$claim_year');"
+atomic_before="$(atomic_state)"
+wait_pair "$(wrap_receive "$atomic_online")" "$(wrap_receive "$expense_b")" ROLLBACK tenant10
+[[ "$(atomic_state)" == "$atomic_before" ]]
+wait_pair "$(wrap_receive "$atomic_online")" "$atomic_online" COMMIT tenant10
+[[ "$(cat "$tmp/b.out")" =~ ^[1-9][0-9]*\|[1-9][0-9]*\|true$ ]]
+atomic_before="$(atomic_state)"
+run_sql <<SQL
+DO \$verify\$ DECLARE rid bigint; iid bigint; r record; BEGIN
+ SELECT id INTO STRICT rid FROM public.meter_readings WHERE tenant_id=10 AND subscriber_id=390090 AND client_operation_id='$atomic_online_op' AND status='approved' AND pr359_original_request_fingerprint LIKE 'reading-create-v1:%' AND pr359_atomic_request_fingerprint LIKE 'reading-atomic-v1:%';
+ SELECT id INTO STRICT iid FROM public.invoices WHERE tenant_id=10 AND reading_id=rid AND total_amount=8;
+ SELECT * INTO r FROM public.powerhub_create_reading_and_issue_invoice(10,100,1,390090,'$atomic_online_op',$atomic_at,108.00,'ocr','atomic-photo-retry','$atomic_hash',' PR359 atomic online ',false,false,false,current_date+interval '8 days',$atomic_period);
+ IF r.reading_id IS DISTINCT FROM rid OR r.invoice_id IS DISTINCT FROM iid OR r.already_processed IS DISTINCT FROM true THEN RAISE EXCEPTION 'atomic online normalized replay mismatch'; END IF;
+ BEGIN
+  PERFORM * FROM public.powerhub_create_reading_and_issue_invoice_with_offline_number($atomic_online_args,current_date+interval '7 days',$atomic_period,'$fresh_grant','$fresh_device','$fresh_second','$claim_year');
+  RAISE EXCEPTION 'online to offline conversion accepted';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'READING_ATOMIC_INTENT_MISMATCH' THEN RAISE; END IF; END;
+ BEGIN
+  PERFORM * FROM public.powerhub_create_reading_and_issue_invoice($intent_args,'2026-12-08T12:00:00Z','2026-12');
+  RAISE EXCEPTION 'direct reading promoted without atomic intent';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'READING_ATOMIC_INTENT_MISMATCH' THEN RAISE; END IF; END;
+ BEGIN
+  PERFORM * FROM public.powerhub_create_reading_and_issue_invoice(10,100,1,390090,'$atomic_online_op',$atomic_at,108,'ocr','atomic-photo-retry','bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb','PR359 atomic online',false,false,false,current_date+interval '7 days',$atomic_period);
+  RAISE EXCEPTION 'changed photo accepted';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'READING_INTENT_MISMATCH' THEN RAISE; END IF; END;
+ IF coalesce(current_setting('powerhub.offline_invoice_claim',true),'')<>'' THEN RAISE EXCEPTION 'claim GUC leaked after rejected conversion'; END IF;
+ IF EXISTS(SELECT 1 FROM public.powerhub_offline_number_claims c WHERE c.grant_id='$fresh_grant' AND c.number_value=$fresh_second) THEN RAISE EXCEPTION 'online conversion consumed offline number'; END IF;
+END \$verify\$;
+SQL
+[[ "$(atomic_state)" == "$atomic_before" ]]
+echo PR359_ATOMIC_ONLINE_READING_INTENT_CANDIDATE_PASS
+
+wait_pair "$(wrap_receive "$atomic_offline")" "$(wrap_receive "$expense_b")" ROLLBACK tenant10
+[[ "$(atomic_state)" == "$atomic_before" ]]
+wait_pair "$(wrap_receive "$atomic_offline")" "$atomic_offline" COMMIT tenant10
+atomic_invoice_no="$(printf 'INV-%s-%08d' "$claim_year" "$fresh_second")"
+[[ "$(cat "$tmp/b.out")" =~ ^[1-9][0-9]*\|[1-9][0-9]*\|$atomic_invoice_no\|true$ ]]
+atomic_before="$(atomic_state)"
+run_sql <<SQL
+DO \$verify\$ DECLARE rid bigint; iid bigint; r record; BEGIN
+ SELECT id INTO STRICT rid FROM public.meter_readings WHERE tenant_id=10 AND subscriber_id=390091 AND client_operation_id='$atomic_offline_op' AND status='approved' AND pr359_original_request_fingerprint LIKE 'reading-create-v1:%' AND pr359_atomic_request_fingerprint LIKE 'reading-atomic-v1:%';
+ SELECT id INTO STRICT iid FROM public.invoices WHERE tenant_id=10 AND reading_id=rid AND invoice_no='$atomic_invoice_no' AND total_amount=9;
+ IF (SELECT count(*) FROM public.powerhub_offline_number_claims c WHERE c.grant_id='$fresh_grant' AND c.number_value=$fresh_second AND c.client_operation_id='$atomic_offline_op' AND c.tenant_id=10 AND c.site_id=100 AND c.user_id=1 AND c.device_id='$fresh_device')<>1 THEN RAISE EXCEPTION 'atomic offline claim missing'; END IF;
+ BEGIN
+  PERFORM * FROM public.powerhub_create_reading_and_issue_invoice($atomic_offline_args,current_date+interval '7 days',$atomic_period);
+  RAISE EXCEPTION 'offline to online conversion accepted';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'READING_ATOMIC_INTENT_MISMATCH' THEN RAISE; END IF; END;
+ BEGIN
+  PERFORM * FROM public.powerhub_create_reading_and_issue_invoice_with_offline_number($atomic_offline_args,current_date+interval '7 days',$atomic_period,'$fresh_grant','$fresh_device','$fresh_next','$claim_year');
+  RAISE EXCEPTION 'changed offline claim accepted';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'READING_ATOMIC_INTENT_MISMATCH' THEN RAISE; END IF; END;
+ BEGIN
+  UPDATE public.meter_readings SET reading_value=110,notes='later correction' WHERE id=rid;
+  SELECT * INTO r FROM public.powerhub_create_reading_and_issue_invoice_with_offline_number($atomic_offline_args,current_date+interval '8 days',$atomic_period,'$fresh_grant','$fresh_device','$fresh_second','$claim_year');
+  IF r.reading_id IS DISTINCT FROM rid OR r.invoice_id IS DISTINCT FROM iid OR r.already_processed IS DISTINCT FROM true THEN RAISE EXCEPTION 'immutable offline replay after edit mismatch'; END IF;
+  RAISE EXCEPTION 'PR359_RESTORE_ATOMIC_EDIT' USING ERRCODE='P3591';
+ EXCEPTION WHEN SQLSTATE 'P3591' THEN IF SQLERRM<>'PR359_RESTORE_ATOMIC_EDIT' THEN RAISE; END IF; END;
+ IF coalesce(current_setting('powerhub.offline_invoice_claim',true),'')<>'' THEN RAISE EXCEPTION 'claim context leaked'; END IF;
+END \$verify\$;
+SQL
+[[ "$(atomic_state)" == "$atomic_before" ]]
+[[ "$(printf '%s\n' "$atomic_offline" | run_sql)" =~ ^[1-9][0-9]*\|[1-9][0-9]*\|$atomic_invoice_no\|true$ ]]
+[[ "$(atomic_state)" == "$atomic_before" ]]
+echo PR359_ATOMIC_OFFLINE_READING_INTENT_CANDIDATE_PASS
+run_sql <"$tmp/atomic-intent-original.sql"
+printf '%s\n' "$atomic_defs" | run_sql >"$tmp/atomic-intent-restored.sql"
+cmp "$tmp/atomic-intent-original.sql" "$tmp/atomic-intent-restored.sql"
+[[ "$(printf '%s\n' "$candidate_meta" | run_sql)" == "$direct_reading_meta" ]]
+run_sql <<'SQL'
+ALTER TABLE public.meter_readings DROP COLUMN pr359_atomic_request_fingerprint;
+SQL
+echo PR359_ATOMIC_READING_INTENT_DEFINITIONS_RESTORED_PASS
+
 run_sql <"$tmp/direct-reading-pre-intent.sql"
 printf '%s\n' "$direct_reading_defs" | run_sql >"$tmp/direct-reading-restored.sql"
 cmp "$tmp/direct-reading-pre-intent.sql" "$tmp/direct-reading-restored.sql"
