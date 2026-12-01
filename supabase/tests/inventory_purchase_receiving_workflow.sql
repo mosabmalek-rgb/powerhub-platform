@@ -4359,18 +4359,48 @@ begin
   select * into v_period_report from public.powerhub_inventory_fuel_consumption_report_period(
     10,100,'month',v_local_today-1,null,null,10000,v_generator_tank_id
   );
-  -- Monthly reporting carries the last valid pre-period tank reading as its
-  -- opening baseline, so this fixture has enough readings for a measured result.
-  if v_period_report.generator_id<>10000 or v_period_report.fuel_filled_liters<>11
-     or v_period_report.recorded_consumption_liters<>0
-     or v_period_report.opening_level_liters<>10
-     or v_period_report.ending_level_liters<>12
-     or v_period_report.actual_consumption_liters<>9
-     or v_period_report.opening_operating_hours<>100
-     or v_period_report.ending_operating_hours<>103
-     or v_period_report.operating_hours_delta<>3
-     or v_period_report.measurement_status<>'measured' then
-    raise exception 'PHASE_B_MONTH_REPORT_RECONCILIATION_FAILED row=%',row_to_json(v_period_report);
+  -- The report is anchored to the fill month, not the CI execution month.
+  -- At month rollover the final readings belong exclusively to the next
+  -- month; otherwise both days are in the same calendar month.
+  if v_period_report.generator_id is distinct from 10000
+     or v_period_report.fuel_filled_liters is distinct from 11
+     or v_period_report.fuel_filled_cost is distinct from 104.50
+     or v_period_report.recorded_consumption_liters is distinct from 0
+     or v_period_report.opening_level_liters is distinct from 10
+     or v_period_report.opening_operating_hours is distinct from 100
+     or v_period_report.measurement_status is distinct from 'measured' then
+    raise exception 'PHASE_B_MONTH_REPORT_RECONCILIATION_FAILED row=% anchor=%',row_to_json(v_period_report),v_local_today-1;
+  end if;
+  if date_trunc('month',(v_local_today-1)::timestamp) = date_trunc('month',v_local_today::timestamp) then
+    if v_period_report.ending_level_liters is distinct from 12
+       or v_period_report.actual_consumption_liters is distinct from 9
+       or v_period_report.ending_operating_hours is distinct from 103
+       or v_period_report.operating_hours_delta is distinct from 3 then
+      raise exception 'PHASE_B_MONTH_SAME_PERIOD_RECONCILIATION_FAILED row=%',row_to_json(v_period_report);
+    end if;
+  else
+    if v_period_report.ending_level_liters is distinct from 21
+       or v_period_report.actual_consumption_liters is distinct from 0
+       or v_period_report.ending_operating_hours is distinct from 101
+       or v_period_report.operating_hours_delta is distinct from 1 then
+      raise exception 'PHASE_B_MONTH_ROLLOVER_PREVIOUS_RECONCILIATION_FAILED row=%',row_to_json(v_period_report);
+    end if;
+    select * into v_period_report from public.powerhub_inventory_fuel_consumption_report_period(
+      10,100,'month',v_local_today,null,null,10000,v_generator_tank_id
+    );
+    if v_period_report.generator_id is distinct from 10000
+       or v_period_report.fuel_filled_liters is distinct from 0
+       or v_period_report.fuel_filled_cost is distinct from 0
+       or v_period_report.recorded_consumption_liters is distinct from 0
+       or v_period_report.opening_level_liters is distinct from 21
+       or v_period_report.ending_level_liters is distinct from 12
+       or v_period_report.actual_consumption_liters is distinct from 9
+       or v_period_report.opening_operating_hours is distinct from 101
+       or v_period_report.ending_operating_hours is distinct from 103
+       or v_period_report.operating_hours_delta is distinct from 2
+       or v_period_report.measurement_status is distinct from 'measured' then
+      raise exception 'PHASE_B_MONTH_ROLLOVER_NEXT_RECONCILIATION_FAILED row=%',row_to_json(v_period_report);
+    end if;
   end if;
 
   -- Cost disclosure must use the recorded stock-consumption movement ledger,
