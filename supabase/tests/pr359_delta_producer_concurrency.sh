@@ -4513,7 +4513,13 @@ DO $verify$ DECLARE n integer; original record; r record; replay record; rows js
   AND md5(prosrc)='2dc244582d12de42e398746e93b753f8' AND prosecdef AND proconfig=ARRAY['search_path=public, pg_temp']
   AND NOT has_function_privilege('anon',oid,'EXECUTE') AND NOT has_function_privilege('authenticated',oid,'EXECUTE')
   AND has_function_privilege('service_role',oid,'EXECUTE')) THEN RAISE EXCEPTION 'bulk catalog capture drift'; END IF;
- SELECT id,subscriber_no INTO STRICT original FROM public.subscribers WHERE tenant_id=10 AND site_id=100 AND archived_at IS NULL ORDER BY id LIMIT 1;
+ -- Older synthetic financial subscribers may have no subscriber number.
+ -- Select a populated, unambiguous subscriber number for the numbered-match test.
+ SELECT s.id,s.subscriber_no INTO STRICT original FROM public.subscribers s
+ WHERE s.tenant_id=10 AND s.site_id=100 AND s.archived_at IS NULL
+   AND nullif(btrim(s.subscriber_no),'') IS NOT NULL
+   AND (SELECT count(*) FROM public.subscribers x WHERE x.tenant_id=s.tenant_id AND x.site_id=s.site_id AND upper(x.subscriber_no)=upper(s.subscriber_no))=1
+ ORDER BY s.id LIMIT 1;
  UPDATE public.subscribers SET archived_at=now() WHERE id=original.id;
  SELECT count(*)::integer INTO n FROM public.subscribers WHERE tenant_id=10 AND archived_at IS NULL;
  UPDATE public.package_feature_policies SET default_limit=n+1 WHERE package_code='pr359-subscriber-quota' AND feature_key='subscriber_management';
@@ -4531,7 +4537,8 @@ DO $verify$ DECLARE n integer; original record; r record; replay record; rows js
   RAISE EXCEPTION 'bulk replay at capacity divergence'; END IF;
  rows:=jsonb_build_array(jsonb_build_object('sourceRow',93,'fullName','PR359 archived bulk match','phone','0590000193','subscriberNo',original.subscriber_no,'subscriptionType','residential'));
  SELECT * INTO STRICT r FROM public.powerhub_bulk_upsert_subscribers(10,100,1,rows,true,0,'pr359-bulk-archived-93','pr359-bulk-archived-fingerprint-93');
- IF r.replayed OR jsonb_array_length(r.updated)<>1 OR jsonb_array_length(r.created)<>0
+ IF r.replayed OR jsonb_array_length(r.updated)<>1 OR jsonb_array_length(r.created)<>0 OR jsonb_array_length(r.failed)<>0
+  OR (r.updated->0->>'id')::bigint IS DISTINCT FROM original.id
   OR NOT EXISTS(SELECT 1 FROM public.subscribers WHERE id=original.id AND archived_at IS NOT NULL AND full_name='PR359 archived bulk match') THEN
   RAISE EXCEPTION 'bulk archived match behavior changed'; END IF;
 END $verify$;
