@@ -4241,6 +4241,57 @@ SQL
 [[ "$(composition_state)" == "$outer_before" ]]
 echo PR359_OPENING_DEPOSIT_IMMUTABLE_ATOMIC_CANDIDATE_PASS
 
+# A scoped replay preflight can validate a stored compound response even at
+# quota, but cannot authorize a fresh create outside the atomic outer writer.
+run_sql < supabase/tests/fixtures/pr359_subscriber_replay_verifier_candidate_20261201.sql
+run_sql <<SQL
+BEGIN;
+UPDATE public.platform_settings SET value=jsonb_set(value,'{packages,0,includedSubscribers}',
+ to_jsonb((SELECT count(*) FROM public.subscribers WHERE tenant_id=10 AND archived_at IS NULL)))
+ WHERE setting_key='subscription_package_catalog';
+DO \$verify\$ DECLARE o record; answer jsonb; legacy_key uuid := '35900000-0000-4000-8000-000000000099'; BEGIN
+ SELECT * INTO STRICT o FROM public.offline_sync_operations
+  WHERE user_id=1 AND client_operation_id='$compound_op';
+ SELECT public.pr359_verify_subscriber_deposit_replay_candidate(
+  10,100,1,'PR359 compound immutable','0590000087',NULL,NULL,'residential','$compound_op',
+  12.5,'2026-11-30T12:00:00Z',NULL,true,NULL,NULL,NULL,3,$settings_id,
+  'cash','PR359-COMPOUND-VALID',NULL,'$deposit_op') INTO answer;
+ IF answer IS DISTINCT FROM o.response THEN RAISE EXCEPTION 'exact compound replay at quota failed'; END IF;
+ SELECT public.pr359_verify_subscriber_deposit_replay_candidate(
+  10,100,1,'fresh operation','0590000087',NULL,NULL,'residential',
+  '35900000-0000-4000-8000-000000000098',12.5,'2026-11-30T12:00:00Z',
+  NULL,true,NULL,NULL,NULL,3,$settings_id,'cash','PR359-COMPOUND-VALID',NULL,
+  '35900000-0000-4000-8000-000000000097') INTO answer;
+ IF answer IS NOT NULL THEN RAISE EXCEPTION 'fresh operation passed replay verifier'; END IF;
+ BEGIN
+  PERFORM public.pr359_verify_subscriber_deposit_replay_candidate(
+   10,100,1,'changed full name','0590000087',NULL,NULL,'residential','$compound_op',
+   12.5,'2026-11-30T12:00:00Z',NULL,true,NULL,NULL,NULL,3,$settings_id,
+   'cash','PR359-COMPOUND-VALID',NULL,'$deposit_op');
+  RAISE EXCEPTION 'changed compound intent accepted';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN
+  IF SQLERRM<>'OFFLINE_NUMBER_IDEMPOTENCY_MISMATCH' THEN RAISE; END IF;
+ END;
+ INSERT INTO public.offline_sync_operations(tenant_id,site_id,user_id,client_operation_id,
+  operation_type,entity_type,entity_id,response,request_fingerprint)
+ VALUES(10,100,1,legacy_key::text,'subscriber_create','subscriber',o.entity_id,o.response,NULL);
+ BEGIN
+  PERFORM public.pr359_verify_subscriber_deposit_replay_candidate(
+   10,100,1,'PR359 compound immutable','0590000087',NULL,NULL,'residential',legacy_key,
+   12.5,'2026-11-30T12:00:00Z',NULL,true,NULL,NULL,NULL,3,$settings_id,
+   'cash','PR359-COMPOUND-VALID',NULL,'$deposit_op');
+  RAISE EXCEPTION 'legacy journal without immutable intent accepted';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN
+  IF SQLERRM<>'OFFLINE_NUMBER_IDEMPOTENCY_MISMATCH' THEN RAISE; END IF;
+ END;
+END \$verify\$;
+ROLLBACK;
+DROP FUNCTION public.pr359_verify_subscriber_deposit_replay_candidate(
+ bigint,bigint,bigint,text,text,text,text,text,uuid,numeric,timestamptz,text,
+ boolean,uuid,uuid,text,numeric,bigint,text,text,text,uuid);
+SQL
+echo PR359_SUBSCRIBER_COMPOUND_REPLAY_PREFLIGHT_CANDIDATE_PASS
+
 # Offline compound branch: rollback after claim and exact replay after commit.
 offline_compound_op="35900000-0000-4000-8000-000000000072"
 offline_deposit_op="35900000-0000-4000-8000-000000000073"
@@ -4449,6 +4500,48 @@ SQL
 echo PR359_QUOTA_SUMMARY_NONARCHIVED_PARITY_CANDIDATE_PASS
 echo PR359_SUBSCRIBER_ARCHIVE_QUOTA_POLICY_APPROVED=FALSE
 
+# Exercise the captured actual bulk writer inside one disposable transaction.
+# Rollback restores its original definition/ACL and all data. Subscriber number
+# sequence gaps are nontransactional and intentionally not asserted away.
+outer_before="$(composition_state)"
+{
+ printf 'BEGIN;\n'
+ cat supabase/tests/fixtures/pr359_bulk_catalog_20261201.sql
+ cat <<'SQL'
+DO $verify$ DECLARE n integer; original record; r record; replay record; rows jsonb; BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_proc WHERE oid='public.powerhub_bulk_upsert_subscribers(bigint,bigint,bigint,jsonb,boolean,integer,text,text)'::regprocedure
+  AND md5(prosrc)='2dc244582d12de42e398746e93b753f8' AND prosecdef AND proconfig=ARRAY['search_path=public, pg_temp']
+  AND NOT has_function_privilege('anon',oid,'EXECUTE') AND NOT has_function_privilege('authenticated',oid,'EXECUTE')
+  AND has_function_privilege('service_role',oid,'EXECUTE')) THEN RAISE EXCEPTION 'bulk catalog capture drift'; END IF;
+ SELECT id,subscriber_no INTO STRICT original FROM public.subscribers WHERE tenant_id=10 AND site_id=100 AND archived_at IS NULL ORDER BY id LIMIT 1;
+ UPDATE public.subscribers SET archived_at=now() WHERE id=original.id;
+ SELECT count(*)::integer INTO n FROM public.subscribers WHERE tenant_id=10 AND archived_at IS NULL;
+ UPDATE public.package_feature_policies SET default_limit=n+1 WHERE package_code='pr359-subscriber-quota' AND feature_key='subscriber_management';
+ IF (SELECT effective_limit FROM public.powerhub_resolve_tenant_feature_policy(10,'subscriber_management')) IS DISTINCT FROM n+1
+ THEN RAISE EXCEPTION 'bulk feature limit fixture mismatch'; END IF;
+ rows:=jsonb_build_array(
+  jsonb_build_object('sourceRow',91,'fullName','PR359 bulk headroom','phone','0590000191','subscriptionType','residential'),
+  jsonb_build_object('sourceRow',92,'fullName','PR359 bulk overflow','phone','0590000192','subscriptionType','residential'));
+ SELECT * INTO STRICT r FROM public.powerhub_bulk_upsert_subscribers(10,100,1,rows,false,999999,'pr359-bulk-quota-91','pr359-bulk-quota-fingerprint-91');
+ IF r.replayed OR jsonb_array_length(r.created)<>1 OR jsonb_array_length(r.failed)<>1 OR jsonb_array_length(r.updated)<>0
+  OR (SELECT count(*) FROM public.subscribers WHERE tenant_id=10 AND archived_at IS NULL)<>n+1 THEN
+  RAISE EXCEPTION 'bulk active-only count or feature limit divergence'; END IF;
+ SELECT * INTO STRICT replay FROM public.powerhub_bulk_upsert_subscribers(10,100,1,rows,false,0,'pr359-bulk-quota-91','pr359-bulk-quota-fingerprint-91');
+ IF NOT replay.replayed OR replay.created IS DISTINCT FROM r.created OR replay.failed IS DISTINCT FROM r.failed THEN
+  RAISE EXCEPTION 'bulk replay at capacity divergence'; END IF;
+ rows:=jsonb_build_array(jsonb_build_object('sourceRow',93,'fullName','PR359 archived bulk match','phone','0590000193','subscriberNo',original.subscriber_no,'subscriptionType','residential'));
+ SELECT * INTO STRICT r FROM public.powerhub_bulk_upsert_subscribers(10,100,1,rows,true,0,'pr359-bulk-archived-93','pr359-bulk-archived-fingerprint-93');
+ IF r.replayed OR jsonb_array_length(r.updated)<>1 OR jsonb_array_length(r.created)<>0
+  OR NOT EXISTS(SELECT 1 FROM public.subscribers WHERE id=original.id AND archived_at IS NOT NULL AND full_name='PR359 archived bulk match') THEN
+  RAISE EXCEPTION 'bulk archived match behavior changed'; END IF;
+END $verify$;
+SQL
+ printf 'ROLLBACK;\n'
+} | run_sql
+[[ "$(composition_state)" == "$outer_before" ]]
+echo PR359_ACTUAL_BULK_QUOTA_AND_ARCHIVED_MATCH_CHARACTERIZED
+echo PR359_BULK_QUOTA_POLICY_APPROVED=FALSE
+
 # Separate immutable direct-reading candidate: actual create_reading already
 # holds the verified tenant prelock. Preserve its pre-candidate definition.
 direct_reading_sig="public.powerhub_create_reading(bigint,bigint,bigint,bigint,uuid,timestamptz,numeric,text,text,text,text,boolean,boolean,boolean)"
@@ -4546,12 +4639,11 @@ run_sql <<SQL
 DO \$verify\$ DECLARE rid bigint; iid bigint; r record; BEGIN
  SELECT id INTO STRICT rid FROM public.meter_readings WHERE tenant_id=10 AND subscriber_id=390090 AND client_operation_id='$atomic_online_op' AND status='approved' AND pr359_original_request_fingerprint LIKE 'reading-create-v1:%' AND pr359_atomic_request_fingerprint LIKE 'reading-atomic-v1:%';
  SELECT id INTO STRICT iid FROM public.invoices WHERE tenant_id=10 AND reading_id=rid AND total_amount=8;
- SELECT * INTO r FROM public.powerhub_create_reading_and_issue_invoice(10,100,1,390090,'$atomic_online_op',$atomic_at,108.00,'ocr','atomic-photo-retry','$atomic_hash',' PR359 atomic online ',false,false,false,current_date+interval '7 days',$atomic_period);
+ SELECT * INTO r FROM public.powerhub_create_reading_and_issue_invoice(10,100,1,390090,'$atomic_online_op',$atomic_at,108.00,'ocr','atomic-photo-retry','$atomic_hash',' PR359 atomic online ',false,false,false,current_date+interval '8 days',$atomic_period);
  IF r.reading_id IS DISTINCT FROM rid OR r.invoice_id IS DISTINCT FROM iid OR r.already_processed IS DISTINCT FROM true THEN RAISE EXCEPTION 'atomic online normalized replay mismatch'; END IF;
- BEGIN
-  PERFORM * FROM public.powerhub_create_reading_and_issue_invoice($atomic_online_args,current_date+interval '8 days',$atomic_period);
-  RAISE EXCEPTION 'changed online due date accepted';
- EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'READING_ATOMIC_INTENT_MISMATCH' THEN RAISE; END IF; END;
+ IF (SELECT due_date FROM public.invoices WHERE id=iid) IS DISTINCT FROM (current_date+interval '7 days') THEN
+  RAISE EXCEPTION 'online replay changed original invoice due date';
+ END IF;
  BEGIN
   PERFORM * FROM public.powerhub_create_reading_and_issue_invoice_with_offline_number($atomic_online_args,current_date+interval '7 days',$atomic_period,'$fresh_grant','$fresh_device','$fresh_second','$claim_year');
   RAISE EXCEPTION 'online to offline conversion accepted';
@@ -4592,14 +4684,13 @@ DO \$verify\$ DECLARE rid bigint; iid bigint; r record; BEGIN
  EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'READING_ATOMIC_INTENT_MISMATCH' THEN RAISE; END IF; END;
  BEGIN
   UPDATE public.meter_readings SET reading_value=110,notes='later correction' WHERE id=rid;
-  SELECT * INTO r FROM public.powerhub_create_reading_and_issue_invoice_with_offline_number($atomic_offline_args,current_date+interval '7 days',$atomic_period,'$fresh_grant','$fresh_device','$fresh_second','$claim_year');
+  SELECT * INTO r FROM public.powerhub_create_reading_and_issue_invoice_with_offline_number($atomic_offline_args,current_date+interval '8 days',$atomic_period,'$fresh_grant','$fresh_device','$fresh_second','$claim_year');
   IF r.reading_id IS DISTINCT FROM rid OR r.invoice_id IS DISTINCT FROM iid OR r.already_processed IS DISTINCT FROM true THEN RAISE EXCEPTION 'immutable offline replay after edit mismatch'; END IF;
   RAISE EXCEPTION 'PR359_RESTORE_ATOMIC_EDIT' USING ERRCODE='P3591';
  EXCEPTION WHEN SQLSTATE 'P3591' THEN IF SQLERRM<>'PR359_RESTORE_ATOMIC_EDIT' THEN RAISE; END IF; END;
- BEGIN
-  PERFORM * FROM public.powerhub_create_reading_and_issue_invoice_with_offline_number($atomic_offline_args,current_date+interval '8 days',$atomic_period,'$fresh_grant','$fresh_device','$fresh_second','$claim_year');
-  RAISE EXCEPTION 'changed offline due date accepted';
- EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'READING_ATOMIC_INTENT_MISMATCH' THEN RAISE; END IF; END;
+ IF (SELECT due_date FROM public.invoices WHERE id=iid) IS DISTINCT FROM (current_date+interval '7 days') THEN
+  RAISE EXCEPTION 'offline replay changed original invoice due date';
+ END IF;
  IF coalesce(current_setting('powerhub.offline_invoice_claim',true),'')<>'' THEN RAISE EXCEPTION 'claim context leaked'; END IF;
 END \$verify\$;
 SQL

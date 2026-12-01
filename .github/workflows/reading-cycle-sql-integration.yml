@@ -650,6 +650,13 @@ jobs:
           createdb --host 127.0.0.1 --port 5432 --username postgres payment_documentation_revision_test
           psql --host 127.0.0.1 --port 5432 --username postgres --dbname payment_documentation_revision_test --set ON_ERROR_STOP=1 --file supabase/tests/payment_documentation_delta_revision_invalidation.sql
 
+      - name: Exercise disposable shared-account payment visibility authorization candidate
+        env:
+          PGPASSWORD: postgres
+        run: |
+          createdb --host 127.0.0.1 --port 5432 --username postgres payment_visibility_candidate_test
+          psql --host 127.0.0.1 --port 5432 --username postgres --dbname payment_visibility_candidate_test --set ON_ERROR_STOP=1 --file supabase/tests/payment_visibility_candidate.sql
+
       - name: Verify platform identity helpers enforce exact tenant RLS administrator boundaries
         env:
           PGPASSWORD: postgres
