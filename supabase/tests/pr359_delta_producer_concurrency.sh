@@ -4371,6 +4371,108 @@ SQL
 [[ "$(composition_state)" == "$outer_before" ]]
 echo PR359_LEGACY_ONLINE_AUDIT_RECONSTRUCTION_EXPERIMENT_PASS
 
+# Actual quota summary includes archived rows, unlike the creation writers.
+run_sql < supabase/tests/fixtures/pr359_quota_summary_catalog_20261201.sql
+run_sql <<'SQL'
+DO $verify$ BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_proc p WHERE p.oid='public.powerhub_subscriber_quota_summary(bigint)'::regprocedure
+  AND md5(p.prosrc)='65281ffa34274c72d37ba34913d915d3' AND NOT p.prosecdef
+  AND p.proconfig=ARRAY['search_path=public, pg_temp'] AND NOT has_function_privilege('anon',p.oid,'EXECUTE')
+  AND NOT has_function_privilege('authenticated',p.oid,'EXECUTE') AND has_function_privilege('service_role',p.oid,'EXECUTE'))
+ THEN RAISE EXCEPTION 'quota summary capture drift'; END IF;
+END $verify$;
+SQL
+outer_before="$(composition_state)"
+run_sql <<SQL
+DO \$verify\$ DECLARE n integer; total integer; r record; BEGIN
+ BEGIN
+  UPDATE public.subscribers SET archived_at=now() WHERE tenant_id=10 AND client_operation_id='$plain_deposit_sub_op';
+  IF NOT FOUND THEN RAISE EXCEPTION 'quota archived fixture missing'; END IF;
+  SELECT count(*)::integer,count(*) FILTER(WHERE archived_at IS NULL)::integer INTO total,n FROM public.subscribers WHERE tenant_id=10;
+  UPDATE public.platform_settings SET value=jsonb_set(value,'{packages,0,includedSubscribers}',to_jsonb(n+1)) WHERE setting_key='subscription_package_catalog';
+  SELECT * INTO STRICT r FROM public.powerhub_subscriber_quota_summary(10);
+  IF total<=n OR r.current_count IS DISTINCT FROM total OR r.quota_limit IS DISTINCT FROM n+1 OR r.current_count<r.quota_limit THEN RAISE EXCEPTION 'archived quota divergence fixture mismatch'; END IF;
+  SELECT * INTO r FROM public.powerhub_create_subscriber(10,100,1,'PR359 archived quota difference','0590000091',NULL,NULL,'residential','35900000-0000-4000-8000-000000000081',0);
+  IF r.replayed IS DISTINCT FROM false THEN RAISE EXCEPTION 'archive count divergence changed'; END IF;
+  RAISE EXCEPTION 'PR359_RESTORE_ARCHIVED_QUOTA' USING ERRCODE='P3591';
+ EXCEPTION WHEN SQLSTATE 'P3591' THEN IF SQLERRM<>'PR359_RESTORE_ARCHIVED_QUOTA' THEN RAISE; END IF; END;
+END \$verify\$;
+SQL
+[[ "$(composition_state)" == "$outer_before" ]]
+echo PR359_ACTUAL_QUOTA_SUMMARY_ARCHIVED_COUNT_DIVERGENCE_REPRODUCED
+
+# Separate immutable direct-reading candidate: actual create_reading already
+# holds the verified tenant prelock. Preserve its pre-candidate definition.
+direct_reading_sig="public.powerhub_create_reading(bigint,bigint,bigint,bigint,uuid,timestamptz,numeric,text,text,text,text,boolean,boolean,boolean)"
+direct_reading_defs="SELECT pg_get_functiondef('$direct_reading_sig'::regprocedure)||';';"
+printf '%s\n' "$direct_reading_defs" | run_sql >"$tmp/direct-reading-pre-intent.sql"
+direct_reading_meta="$(printf '%s\n' "$candidate_meta" | run_sql)"
+run_sql < supabase/tests/fixtures/pr359_reading_intent_candidate_20261201.sql
+[[ "$(printf '%s\n' "$candidate_meta" | run_sql)" == "$direct_reading_meta" ]]
+intent_sub="$(run_sql <<SQL
+SELECT id FROM public.subscribers WHERE tenant_id=10 AND site_id=100 AND client_operation_id='$plain_deposit_sub_op';
+SQL
+)"
+[[ "$intent_sub" =~ ^[1-9][0-9]*$ ]]
+intent_op="35900000-0000-4000-8000-000000000082"
+intent_args="10,100,1,$intent_sub,'$intent_op','2026-12-01T12:00:00Z',8.25,'manual',NULL,NULL,'PR359 original reading intent',false,false,false"
+intent_create="SELECT reading_id::text||'|'||replayed::text FROM public.powerhub_create_reading($intent_args);"
+outer_before="$(composition_state)"
+wait_pair "$(wrap_receive "$intent_create")" "$(wrap_receive "$expense_b")" ROLLBACK tenant10
+[[ "$(composition_state)" == "$outer_before" ]]
+wait_pair "$(wrap_receive "$intent_create")" "$intent_create" COMMIT tenant10
+[[ "$(cat "$tmp/b.out")" =~ ^[1-9][0-9]*\|true$ ]]
+outer_before="$(composition_state)"
+run_sql <<SQL
+DO \$verify\$ DECLARE rid bigint; digest text; r record; v record; BEGIN
+ SELECT id,pr359_original_request_fingerprint INTO STRICT rid,digest FROM public.meter_readings WHERE tenant_id=10 AND subscriber_id=$intent_sub AND client_operation_id='$intent_op';
+ IF digest IS NULL OR length(digest)<>length('reading-create-v1:')+64 OR digest !~ '^reading-create-v1:[0-9a-f]{64}' THEN RAISE EXCEPTION 'reading immutable digest missing'; END IF;
+ FOR v IN SELECT * FROM (VALUES
+ (1::bigint,8.26::numeric,'2026-12-01T12:00:00Z'::timestamptz,'manual'::text,'PR359 original reading intent'::text,false,false,false),
+ (1,8.25,'2026-12-01T12:00:01Z','manual','PR359 original reading intent',false,false,false),
+ (1,8.25,'2026-12-01T12:00:00Z','ocr','PR359 original reading intent',false,false,false),
+ (1,8.25,'2026-12-01T12:00:00Z','manual','changed notes',false,false,false),
+ (1,8.25,'2026-12-01T12:00:00Z','manual','PR359 original reading intent',true,false,false),
+ (1,8.25,'2026-12-01T12:00:00Z','manual','PR359 original reading intent',false,true,false),
+ (1,8.25,'2026-12-01T12:00:00Z','manual','PR359 original reading intent',false,false,true),
+ (7,8.25,'2026-12-01T12:00:00Z','manual','PR359 original reading intent',false,false,false)
+ ) AS variants(actor_id,val,at_time,method,notes,reset,verified,override_day) LOOP
+  BEGIN
+   PERFORM * FROM public.powerhub_create_reading(10,100,v.actor_id,$intent_sub,'$intent_op',v.at_time,v.val,v.method,NULL,NULL,v.notes,v.reset,v.verified,v.override_day);
+   RAISE EXCEPTION 'reading candidate accepted changed intent';
+  EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'READING_INTENT_MISMATCH' THEN RAISE; END IF; END;
+ END LOOP;
+ BEGIN
+  PERFORM * FROM public.powerhub_create_reading_and_issue_invoice(10,100,1,$intent_sub,'$intent_op','2026-12-01T12:00:00Z',8.25,'manual',NULL,NULL,'changed wrapper notes',false,false,false,'2026-12-08T12:00:00Z','2026-12');
+  RAISE EXCEPTION 'atomic wrapper bypassed changed reading guard';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'READING_INTENT_MISMATCH' THEN RAISE; END IF; END;
+ BEGIN
+  PERFORM * FROM public.powerhub_create_reading($reading_args);
+  RAISE EXCEPTION 'missing legacy reading digest silently accepted';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'READING_INTENT_MISMATCH' THEN RAISE; END IF; END;
+ BEGIN
+  UPDATE public.meter_readings SET reading_value=9.25,notes='later correction' WHERE id=rid;
+  SELECT * INTO r FROM public.powerhub_create_reading(10,100,1,$intent_sub,'$intent_op','2026-12-01T14:00:00+02:00',8.250,'manual','','',' PR359 original reading intent ',false,false,false);
+  IF r.reading_id IS DISTINCT FROM rid OR r.replayed IS DISTINCT FROM true OR (SELECT pr359_original_request_fingerprint FROM public.meter_readings WHERE id=rid) IS DISTINCT FROM digest THEN RAISE EXCEPTION 'original reading replay after edit failed'; END IF;
+  RAISE EXCEPTION 'PR359_RESTORE_READING_EDIT' USING ERRCODE='P3591';
+ EXCEPTION WHEN SQLSTATE 'P3591' THEN IF SQLERRM<>'PR359_RESTORE_READING_EDIT' THEN RAISE; END IF; END;
+END \$verify\$;
+SQL
+[[ "$(composition_state)" == "$outer_before" ]]
+[[ "$(printf '%s\n' "$intent_create" | run_sql)" =~ ^[1-9][0-9]*\|true$ ]]
+[[ "$(composition_state)" == "$outer_before" ]]
+echo PR359_DIRECT_READING_IMMUTABLE_INTENT_CANDIDATE_PASS
+run_sql <"$tmp/direct-reading-pre-intent.sql"
+printf '%s\n' "$direct_reading_defs" | run_sql >"$tmp/direct-reading-restored.sql"
+cmp "$tmp/direct-reading-pre-intent.sql" "$tmp/direct-reading-restored.sql"
+[[ "$(printf '%s\n' "$candidate_meta" | run_sql)" == "$direct_reading_meta" ]]
+run_sql <<'SQL'
+ALTER TABLE public.meter_readings DROP COLUMN pr359_original_request_fingerprint;
+SQL
+echo PR359_DIRECT_READING_INTENT_DEFINITION_RESTORED_PASS
+echo PR359_DIRECT_READING_LEGACY_COMPATIBILITY_APPROVED=FALSE
+echo PR359_ATOMIC_READING_MODE_INTENT_APPROVED=FALSE
+
 run_sql <"$tmp/outer-original.sql"
 printf '%s\n' "$outer_defs" | run_sql >"$tmp/outer-restored.sql"
 cmp "$tmp/outer-original.sql" "$tmp/outer-restored.sql"
