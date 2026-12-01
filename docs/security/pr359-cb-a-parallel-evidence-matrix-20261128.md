@@ -443,3 +443,8 @@ Historical SQL is not a current catalog snapshot: `supabase/migrations/202609291
 ### 2026-12-01 — Repair disposable replay fixture database selection
 
 Head b3fa254aeb790f7d3723b6af00bbcb9513bab17f: PostgreSQL run 46711270039 / job 142871088276 failed with P0001 `disposable replay verifier only` (exit 3). The subscriber composition section of `pr359_delta_producer_concurrency.sh` runs against `maintenance_phase_c_test`, consistent with the existing composition and quota-summary fixtures. The newly inserted replay verifier fixture incorrectly required `company_account_delta_sync_test`. Correct its exact database-name assertion to the existing disposable composition database; retain fail-closed behavior and all remaining SQL/tests unchanged. No hosted database or release SQL changes. Candidate acceptance remains pending rerun; no release gate changes.
+
+
+### 2026-12-01 — Align bulk fixture with disposable composition database
+
+Head ba9f055940192506e40bc39c0b92c99681cee67c: PostgreSQL run 46713307921 / job 142878449911 emitted SUBSCRIBER_COMPOUND_REPLAY_PREFLIGHT_CANDIDATE_PASS and QUOTA_SUMMARY_NONARCHIVED_PARITY_CANDIDATE_PASS, then failed with P0001 `disposable bulk fixture only` (exit 3). The bulk catalog fixture is loaded inside the existing maintenance_phase_c_test transaction in pr359_delta_producer_concurrency.sh; the fixture incorrectly asserted company_account_delta_sync_test. Match the exact disposable database name, retain the fail-closed exception and all other fixture/test code. No release SQL, hosted writes or gate changes. Full candidate acceptance remains pending CI.

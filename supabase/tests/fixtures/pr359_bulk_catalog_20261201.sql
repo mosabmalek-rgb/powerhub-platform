@@ -1,5 +1,5 @@
 -- Captured read-only from Staging on 2026-12-01; disposable DB only.
-DO $guard$ BEGIN IF current_database()<>'company_account_delta_sync_test' THEN RAISE EXCEPTION 'disposable bulk fixture only'; END IF; END $guard$;
+DO $guard$ BEGIN IF current_database()<>'maintenance_phase_c_test' THEN RAISE EXCEPTION 'disposable bulk fixture only'; END IF; END $guard$;
 CREATE OR REPLACE FUNCTION public.powerhub_bulk_upsert_subscribers(p_tenant_id bigint, p_site_id bigint, p_user_id bigint, p_rows jsonb, p_update_existing boolean, p_quota_limit integer, p_client_operation_id text, p_request_fingerprint text)
  RETURNS TABLE(created jsonb, updated jsonb, failed jsonb, replayed boolean)
  LANGUAGE plpgsql
