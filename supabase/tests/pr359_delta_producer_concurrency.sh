@@ -4546,8 +4546,12 @@ run_sql <<SQL
 DO \$verify\$ DECLARE rid bigint; iid bigint; r record; BEGIN
  SELECT id INTO STRICT rid FROM public.meter_readings WHERE tenant_id=10 AND subscriber_id=390090 AND client_operation_id='$atomic_online_op' AND status='approved' AND pr359_original_request_fingerprint LIKE 'reading-create-v1:%' AND pr359_atomic_request_fingerprint LIKE 'reading-atomic-v1:%';
  SELECT id INTO STRICT iid FROM public.invoices WHERE tenant_id=10 AND reading_id=rid AND total_amount=8;
- SELECT * INTO r FROM public.powerhub_create_reading_and_issue_invoice(10,100,1,390090,'$atomic_online_op',$atomic_at,108.00,'ocr','atomic-photo-retry','$atomic_hash',' PR359 atomic online ',false,false,false,current_date+interval '8 days',$atomic_period);
+ SELECT * INTO r FROM public.powerhub_create_reading_and_issue_invoice(10,100,1,390090,'$atomic_online_op',$atomic_at,108.00,'ocr','atomic-photo-retry','$atomic_hash',' PR359 atomic online ',false,false,false,current_date+interval '7 days',$atomic_period);
  IF r.reading_id IS DISTINCT FROM rid OR r.invoice_id IS DISTINCT FROM iid OR r.already_processed IS DISTINCT FROM true THEN RAISE EXCEPTION 'atomic online normalized replay mismatch'; END IF;
+ BEGIN
+  PERFORM * FROM public.powerhub_create_reading_and_issue_invoice($atomic_online_args,current_date+interval '8 days',$atomic_period);
+  RAISE EXCEPTION 'changed online due date accepted';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'READING_ATOMIC_INTENT_MISMATCH' THEN RAISE; END IF; END;
  BEGIN
   PERFORM * FROM public.powerhub_create_reading_and_issue_invoice_with_offline_number($atomic_online_args,current_date+interval '7 days',$atomic_period,'$fresh_grant','$fresh_device','$fresh_second','$claim_year');
   RAISE EXCEPTION 'online to offline conversion accepted';
@@ -4588,10 +4592,14 @@ DO \$verify\$ DECLARE rid bigint; iid bigint; r record; BEGIN
  EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'READING_ATOMIC_INTENT_MISMATCH' THEN RAISE; END IF; END;
  BEGIN
   UPDATE public.meter_readings SET reading_value=110,notes='later correction' WHERE id=rid;
-  SELECT * INTO r FROM public.powerhub_create_reading_and_issue_invoice_with_offline_number($atomic_offline_args,current_date+interval '8 days',$atomic_period,'$fresh_grant','$fresh_device','$fresh_second','$claim_year');
+  SELECT * INTO r FROM public.powerhub_create_reading_and_issue_invoice_with_offline_number($atomic_offline_args,current_date+interval '7 days',$atomic_period,'$fresh_grant','$fresh_device','$fresh_second','$claim_year');
   IF r.reading_id IS DISTINCT FROM rid OR r.invoice_id IS DISTINCT FROM iid OR r.already_processed IS DISTINCT FROM true THEN RAISE EXCEPTION 'immutable offline replay after edit mismatch'; END IF;
   RAISE EXCEPTION 'PR359_RESTORE_ATOMIC_EDIT' USING ERRCODE='P3591';
  EXCEPTION WHEN SQLSTATE 'P3591' THEN IF SQLERRM<>'PR359_RESTORE_ATOMIC_EDIT' THEN RAISE; END IF; END;
+ BEGIN
+  PERFORM * FROM public.powerhub_create_reading_and_issue_invoice_with_offline_number($atomic_offline_args,current_date+interval '8 days',$atomic_period,'$fresh_grant','$fresh_device','$fresh_second','$claim_year');
+  RAISE EXCEPTION 'changed offline due date accepted';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'READING_ATOMIC_INTENT_MISMATCH' THEN RAISE; END IF; END;
  IF coalesce(current_setting('powerhub.offline_invoice_claim',true),'')<>'' THEN RAISE EXCEPTION 'claim context leaked'; END IF;
 END \$verify\$;
 SQL

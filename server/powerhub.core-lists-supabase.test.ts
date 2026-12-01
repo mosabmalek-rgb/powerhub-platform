@@ -1559,6 +1559,37 @@ describe("قوائم التشغيل الأساسية عبر Supabase", () => {
     expect(state.inserts.some((entry) => entry.table === "notification_messages")).toBe(false);
   });
 
+  it("characterizes the online subscriber journal shortcut accepting a changed compound request", async () => {
+    // This is a gap characterization, not the intended replay contract. The
+    // server currently returns the old response before validating the new
+    // opening/deposit intent or calling the atomic database routine.
+    const previousOperations = state.tables.offline_sync_operations;
+    const operationId = "11111111-1111-4111-8111-111111111119";
+    state.tables.offline_sync_operations = [{
+      tenant_id: 20, site_id: 10, user_id: 1, client_operation_id: operationId,
+      entity_type: "subscriber", operation_type: "subscriber_create",
+      response: { id: 31, subscriberNo: "MAIN-002", referenceNotifications: [] },
+    }];
+    try {
+      const caller = powerhubRouter.createCaller({ user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never, req: {} as never, res: {} as never });
+      const changedCompoundIntent = {
+        siteId: 10, fullName: "مشترك مختلف", phone: "+970595123456",
+        subscriptionType: "commercial" as const, clientOperationId: operationId,
+        openingReading: "81.25", openingReadingAt: "2026-11-30T10:00:00.000Z",
+        securityDepositAmount: 25, securityDepositCompanyAccountId: 90,
+        securityDepositPaymentMethod: "cash" as const, securityDepositPaymentNo: "DEP-CHANGED-1",
+        securityDepositOperationId: "11111111-1111-4111-8111-111111111120",
+      };
+      await expect(caller.subscribers.create(changedCompoundIntent)).resolves.toEqual({
+        id: 31, subscriberNo: "MAIN-002", referenceNotifications: [], replayed: true,
+      });
+      expect(state.rpcCalls.some((call) => call.name.startsWith("powerhub_create_subscriber"))).toBe(false);
+    } finally {
+      if (previousOperations) state.tables.offline_sync_operations = previousOperations;
+      else delete state.tables.offline_sync_operations;
+    }
+  });
+
   it("يحدّث المشترك بالدالة الذرية في Supabase من دون استدعاء MySQL", async () => {
     const caller = powerhubRouter.createCaller({ user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never, req: {} as never, res: {} as never });
     await expect(caller.subscribers.update({ siteId: 10, id: 30, fullName: "مشترك محدث", phone: "+970595123456", address: "غزة", subscriptionType: "commercial", serviceStatus: "active", clientOperationId: "22222222-2222-4222-8222-222222222222", expectedUpdatedAt: new Date("2026-08-01T00:00:00.000Z") }))

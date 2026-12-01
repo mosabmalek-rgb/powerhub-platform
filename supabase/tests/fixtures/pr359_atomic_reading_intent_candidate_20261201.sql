@@ -20,7 +20,7 @@ DECLARE
   IF p_client_operation_id IS NOT NULL THEN
     v_atomic_intent:='reading-atomic-v1:'||encode(sha256(convert_to(jsonb_build_array(
       p_tenant_id,p_site_id,p_user_id,p_subscriber_id,p_client_operation_id,
-      p_billing_period,v_claim
+      extract(epoch from p_due_date),p_billing_period,v_claim
     )::text,'UTF8')),'hex');
   END IF;
   -- Both operations execute in this transaction.$a$,
