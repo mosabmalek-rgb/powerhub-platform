@@ -4262,6 +4262,115 @@ END \$verify\$;
 SQL
 [[ "$(composition_state)" == "$outer_before" ]]
 echo PR359_OFFLINE_SUBSCRIBER_DEPOSIT_ATOMIC_CANDIDATE_PASS
+
+# Exercise the remaining online deposit-only branch, with actual receipt.
+plain_deposit_sub_op="35900000-0000-4000-8000-000000000074"
+plain_deposit_pay_op="35900000-0000-4000-8000-000000000075"
+plain_deposit_args="10,100,1,'PR359 online deposit only','0590000089',NULL,NULL,'residential','$plain_deposit_sub_op',0,NULL,NULL,NULL,NULL,false,NULL,NULL,NULL"
+plain_deposit_create="SELECT subscriber_id::text||'|'||security_deposit_payment_id::text||'|'||replayed::text FROM public.powerhub_create_subscriber_with_security_deposit($plain_deposit_args,4,$settings_id,'cash','PR359-ONLINE-DEPOSIT-ONLY','original reference','$plain_deposit_pay_op');"
+outer_before="$(composition_state)"
+wait_pair "$(wrap_receive "$plain_deposit_create")" "$(wrap_receive "$expense_b")" ROLLBACK tenant10
+[[ "$(composition_state)" == "$outer_before" ]]
+wait_pair "$(wrap_receive "$plain_deposit_create")" "$plain_deposit_create" COMMIT tenant10
+[[ "$(cat "$tmp/b.out")" =~ ^[1-9][0-9]*\|[1-9][0-9]*\|true$ ]]
+outer_before="$(composition_state)"
+run_sql <<SQL
+DO \$verify\$ DECLARE o record; v record; BEGIN
+ SELECT * INTO STRICT o FROM public.offline_sync_operations WHERE user_id=1 AND client_operation_id='$plain_deposit_sub_op' AND request_fingerprint LIKE 'subscriber-deposit-v1:%';
+ IF o.response->>'openingReadingId' IS NOT NULL OR EXISTS(SELECT 1 FROM public.meter_readings m WHERE m.subscriber_id=o.entity_id)
+ OR (SELECT count(*) FROM public.payments p JOIN public.account_transactions t ON t.related_payment_id=p.id AND t.tenant_id=p.tenant_id JOIN public.subscriber_balance_ledger l ON l.payment_id=p.id AND l.tenant_id=p.tenant_id WHERE p.id=(o.response->>'securityDepositPaymentId')::bigint AND p.subscriber_id=o.entity_id AND p.tenant_id=10 AND p.site_id=100 AND p.amount=4 AND p.payment_purpose='security_deposit' AND t.account_id=$settings_id AND t.amount=4 AND l.balance_type='security_deposit' AND l.entry_type='receipt' AND l.amount=4)<>1 THEN
+  RAISE EXCEPTION 'online deposit-only effect mismatch';
+ END IF;
+ FOR v IN SELECT * FROM (VALUES
+   (5::numeric,$settings_id::bigint,'cash'::text,'PR359-ONLINE-DEPOSIT-ONLY'::text,'original reference'::text,'$plain_deposit_pay_op'::uuid),
+   (4,-1,'cash','PR359-ONLINE-DEPOSIT-ONLY','original reference','$plain_deposit_pay_op'),
+   (4,$settings_id,'card','PR359-ONLINE-DEPOSIT-ONLY','original reference','$plain_deposit_pay_op'),
+   (4,$settings_id,'cash','PR359-ONLINE-DEPOSIT-OTHER','original reference','$plain_deposit_pay_op'),
+   (4,$settings_id,'cash','PR359-ONLINE-DEPOSIT-ONLY','changed reference','$plain_deposit_pay_op'),
+   (4,$settings_id,'cash','PR359-ONLINE-DEPOSIT-ONLY','original reference','35900000-0000-4000-8000-000000000076')
+ ) AS variants(amount,account_id,method,payment_no,reference_no,operation_id) LOOP
+  BEGIN
+   PERFORM * FROM public.powerhub_create_subscriber_with_security_deposit($plain_deposit_args,v.amount,v.account_id,v.method,v.payment_no,v.reference_no,v.operation_id);
+   RAISE EXCEPTION 'online deposit-only accepted changed field';
+  EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'OFFLINE_NUMBER_IDEMPOTENCY_MISMATCH' THEN RAISE; END IF; END;
+ END LOOP;
+ BEGIN
+  PERFORM * FROM public.powerhub_create_subscriber(10,100,1,'PR359 online deposit only','0590000089',NULL,NULL,'residential','$plain_deposit_sub_op',0);
+  RAISE EXCEPTION 'plain creation accepted deposit-only operation';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'OFFLINE_NUMBER_IDEMPOTENCY_MISMATCH' THEN RAISE; END IF; END;
+END \$verify\$;
+SQL
+[[ "$(printf '%s\n' "$plain_deposit_create" | run_sql)" =~ ^[1-9][0-9]*\|[1-9][0-9]*\|true$ ]]
+[[ "$(composition_state)" == "$outer_before" ]]
+echo PR359_ONLINE_SUBSCRIBER_DEPOSIT_ONLY_IMMUTABLE_CANDIDATE_PASS
+
+# Characterize quota/feature divergence, not an invented release policy.
+# Opening uses feature-policy limits; plain/numbered writers use the catalog
+# subscriber quota. Both sources are actual captured functions.
+outer_before="$(composition_state)"
+run_sql <<'SQL'
+DO $verify$ DECLARE n integer; r record; BEGIN
+ SELECT count(*)::integer INTO n FROM public.subscribers WHERE tenant_id=10 AND archived_at IS NULL;
+ BEGIN
+  UPDATE public.platform_settings SET value=jsonb_set(value,'{packages,0,includedSubscribers}',to_jsonb(n)) WHERE setting_key='subscription_package_catalog';
+  UPDATE public.package_feature_policies SET default_limit=n+1 WHERE package_code='pr359-subscriber-quota' AND feature_key='subscriber_management';
+  IF public.powerhub_effective_tenant_quota(10,'subscribers') IS DISTINCT FROM n
+    OR (SELECT effective_limit FROM public.powerhub_resolve_tenant_feature_policy(10,'subscriber_management')) IS DISTINCT FROM n+1 THEN RAISE EXCEPTION 'quota divergence fixture mismatch'; END IF;
+  BEGIN
+   PERFORM * FROM public.powerhub_create_subscriber(10,100,1,'PR359 quota plain','0590000090',NULL,NULL,'residential','35900000-0000-4000-8000-000000000077',999999);
+   RAISE EXCEPTION 'plain accepted exhausted catalog quota';
+  EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'SUBSCRIBER_QUOTA_REACHED' THEN RAISE; END IF; END;
+  SELECT * INTO r FROM public.powerhub_create_subscriber_with_opening_reading(10,100,1,'PR359 quota opening','0590000090',NULL,NULL,'residential','35900000-0000-4000-8000-000000000078',0,10,'2026-11-30T12:00:00Z',NULL,NULL,true);
+  IF r.replayed IS DISTINCT FROM false OR r.opening_reading_id IS NULL THEN RAISE EXCEPTION 'opening quota divergence characterization changed'; END IF;
+  RAISE EXCEPTION 'PR359_RESTORE_QUOTA_DIVERGENCE' USING ERRCODE='P3591';
+ EXCEPTION WHEN SQLSTATE 'P3591' THEN IF SQLERRM<>'PR359_RESTORE_QUOTA_DIVERGENCE' THEN RAISE; END IF; END;
+ BEGIN
+  UPDATE public.platform_settings SET value=jsonb_set(value,'{packages,0,includedSubscribers}',to_jsonb(n+1)) WHERE setting_key='subscription_package_catalog';
+  INSERT INTO public.tenant_feature_controls(tenant_id,feature_key,status,limit_mode) VALUES(10,'subscriber_management','disabled','inherit');
+  BEGIN
+   PERFORM * FROM public.powerhub_create_subscriber_with_opening_reading(10,100,1,'PR359 disabled opening','0590000090',NULL,NULL,'residential','35900000-0000-4000-8000-000000000079',0,10,'2026-11-30T12:00:00Z',NULL,NULL,true);
+   RAISE EXCEPTION 'opening accepted disabled feature';
+  EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'SUBSCRIBER_FEATURE_DISABLED' THEN RAISE; END IF; END;
+  SELECT * INTO r FROM public.powerhub_create_subscriber(10,100,1,'PR359 disabled plain','0590000090',NULL,NULL,'residential','35900000-0000-4000-8000-000000000080',0);
+  IF r.replayed IS DISTINCT FROM false THEN RAISE EXCEPTION 'plain feature divergence characterization changed'; END IF;
+  RAISE EXCEPTION 'PR359_RESTORE_FEATURE_DIVERGENCE' USING ERRCODE='P3591';
+ EXCEPTION WHEN SQLSTATE 'P3591' THEN IF SQLERRM<>'PR359_RESTORE_FEATURE_DIVERGENCE' THEN RAISE; END IF; END;
+END $verify$;
+SQL
+[[ "$(composition_state)" == "$outer_before" ]]
+echo PR359_ACTUAL_SUBSCRIBER_QUOTA_FEATURE_POLICY_DIVERGENCE_REPRODUCED
+echo PR359_SUBSCRIBER_QUOTA_FEATURE_PARITY_APPROVED=FALSE
+
+# Legacy audit reconstruction experiment: exact original intent can be
+# recovered from a uniquely bound create audit, not the mutable subscriber.
+# This is a rolled-back fixture experiment, never a hosted backfill.
+outer_before="$(composition_state)"
+run_sql <<SQL
+DO \$verify\$ DECLARE o record; a record; r record; recovered text; BEGIN
+ SELECT * INTO STRICT o FROM public.offline_sync_operations WHERE tenant_id=10 AND site_id=100 AND user_id=1 AND client_operation_id='$online_op' AND operation_type='subscriber_create' AND request_fingerprint IS NULL;
+ SELECT * INTO STRICT a FROM public.audit_logs x WHERE x.tenant_id=o.tenant_id AND x.site_id=o.site_id AND x.user_id=o.user_id AND x.entity_type='subscriber' AND x.entity_id=o.entity_id::text AND x.action='create'
+ AND x.after_data->>'clientOperationId'=o.client_operation_id AND x.after_data->>'subscriberNo'=o.response->>'subscriberNo'
+ AND x.after_data ?& array['fullName','phone','whatsappNumber','address','subscriptionType','subscriberNo'];
+ IF o.response->>'id' IS DISTINCT FROM o.entity_id::text OR a.after_data ? 'offlineNumberGrantId' OR EXISTS(SELECT 1 FROM public.powerhub_offline_number_claims c WHERE c.client_operation_id=o.client_operation_id) THEN RAISE EXCEPTION 'legacy audit is not unambiguous online intent'; END IF;
+ recovered:='subscriber-online-v1:'||encode(sha256(convert_to(jsonb_build_array(
+   o.tenant_id,o.site_id,o.user_id,o.client_operation_id::uuid,trim(a.after_data->>'fullName'),trim(a.after_data->>'phone'),
+   nullif(trim(a.after_data->>'whatsappNumber'),''),nullif(trim(a.after_data->>'address'),''),a.after_data->>'subscriptionType')::text,'UTF8')),'hex');
+ BEGIN
+  UPDATE public.offline_sync_operations SET request_fingerprint=recovered WHERE id=o.id AND request_fingerprint IS NULL;
+  UPDATE public.subscribers SET full_name='PR359 changed legacy subscriber after creation' WHERE id=o.entity_id;
+  SELECT * INTO r FROM public.powerhub_create_subscriber(10,100,1,'PR359 online subscriber','0590000082',NULL,NULL,'residential','$online_op',0);
+  IF r.subscriber_id IS DISTINCT FROM o.entity_id OR r.replayed IS DISTINCT FROM true THEN RAISE EXCEPTION 'legacy reconstructed original replay mismatch'; END IF;
+  BEGIN
+   PERFORM * FROM public.powerhub_create_subscriber(10,100,1,'PR359 changed legacy subscriber after creation','0590000082',NULL,NULL,'residential','$online_op',0);
+   RAISE EXCEPTION 'legacy replay accepted current mutable subscriber';
+  EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'OFFLINE_NUMBER_IDEMPOTENCY_MISMATCH' THEN RAISE; END IF; END;
+  RAISE EXCEPTION 'PR359_RESTORE_LEGACY_RECONSTRUCTION' USING ERRCODE='P3591';
+ EXCEPTION WHEN SQLSTATE 'P3591' THEN IF SQLERRM<>'PR359_RESTORE_LEGACY_RECONSTRUCTION' THEN RAISE; END IF; END;
+END \$verify\$;
+SQL
+[[ "$(composition_state)" == "$outer_before" ]]
+echo PR359_LEGACY_ONLINE_AUDIT_RECONSTRUCTION_EXPERIMENT_PASS
+
 run_sql <"$tmp/outer-original.sql"
 printf '%s\n' "$outer_defs" | run_sql >"$tmp/outer-restored.sql"
 cmp "$tmp/outer-original.sql" "$tmp/outer-restored.sql"
