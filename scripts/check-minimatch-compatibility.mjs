@@ -38,9 +38,9 @@ function resolvedPackageVersion(requireFrom, packageName) {
   throw new Error(`Could not find package.json for resolved package: ${packageName}`);
 }
 
-assert.equal(packageVersion(globRequire, "minimatch"), "11.0.3", "archiver-utils glob 14 must resolve patched minimatch 11.0.3");
-assert.equal(packageVersion(readdirRequire, "minimatch"), "11.0.3", "readdir-glob must use patched minimatch 11.0.3");
-assert.equal(packageVersion(archiverUtilsRequire, "glob"), "14.0.3", "archiver-utils must resolve fixed glob 14.0.3");
+assert.equal(packageVersion(globRequire, "minimatch"), "11.0.9", "archiver-utils glob 14 must resolve patched minimatch 11.0.9");
+assert.equal(packageVersion(readdirRequire, "minimatch"), "11.0.9", "readdir-glob must use patched minimatch 11.0.9");
+assert.equal(packageVersion(archiverUtilsRequire, "glob"), "14.0.6", "archiver-utils must resolve fixed glob 14.0.6");
 assert.equal(packageVersion(archiverRequire, "archiver-utils"), "5.0.2", "Archiver must run with archiver-utils 5.0.2");
 assert.equal(packageVersion(archiverRequire, "readdir-glob"), "1.1.3", "archiver must exercise readdir-glob 1.1.3");
 assert.equal(packageVersion(exceljsRequire, "archiver"), "5.3.2", "ExcelJS must exercise archiver 5.3.2");
@@ -80,7 +80,7 @@ try {
   assert.deepEqual(
     [...readdirMatches].sort(),
     ["nested/receipt.txt", "root.txt"],
-    "readdir-glob must match using patched minimatch 11.0.3"
+    "readdir-glob must match using patched minimatch 11.0.9"
   );
 
   const zipBuffer = await new Promise((resolve, reject) => {

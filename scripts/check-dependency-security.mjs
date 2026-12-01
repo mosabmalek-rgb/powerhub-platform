@@ -27,11 +27,11 @@ atLeast(versionOf(dev, "vitest"), [4, 1, 12], "vitest");
 const requiredOverrides = {
   "fast-xml-parser": "5.12.0",
   "archiver-utils": "5.0.2",
-  "archiver-utils@5.0.2>glob": "14.0.3",
+  "archiver-utils@5.0.2>glob": "14.0.6",
   "exceljs@4.4.0>unzipper": "0.12.5",
   tar: "7.5.21",
-  minimatch: "11.0.3",
-  "readdir-glob@1.1.3>minimatch": "11.0.3",
+  minimatch: "11.0.9",
+  "readdir-glob@1.1.3>minimatch": "11.0.9",
   uuid: "11.1.1",
   tmp: "0.2.7",
   "@smithy/config-resolver": "4.7.2",
@@ -87,6 +87,7 @@ const vulnerableLockEntries = [
   "minimatch@3.1.5",
   "glob@7.2.3",
   "glob@10.5.0",
+  "glob@14.0.3",
   "unzipper@0.10.14",
   "fstream@1.0.12",
   "rimraf@2.7.1",
@@ -122,10 +123,11 @@ if (lockfile.includes("minimatch@5.1.9")) {
 const requiredPatchedLockEntries = [
   "fast-xml-parser@5.12.0",
   "archiver-utils@5.0.2",
-  "glob@14.0.3",
+  "glob@14.0.6",
   "unzipper@0.12.5",
-  "brace-expansion@5.0.12",
-  "minimatch@11.0.3",
+  "brace-expansion@5.0.13",
+  "@isaacs/nonrecursive-glob-match@1.1.0",
+  "minimatch@11.0.9",
   "uuid@11.1.1",
   "tmp@0.2.7",
   "mermaid@11.17.2",
@@ -143,8 +145,8 @@ const requiredPatchedLockEntries = [
   "body-parser@1.20.9",
   "follow-redirects@1.16.2",
 ];
-if (!lockfile.includes("glob@14.0.3")) {
-  throw new Error("lockfile must resolve archiver-utils to fixed glob@14.0.3.");
+if (!lockfile.includes("glob@14.0.6")) {
+  throw new Error("lockfile must resolve archiver-utils to fixed glob@14.0.6.");
 }
 if (!lockfile.includes("unzipper@0.12.5")) {
   throw new Error("lockfile must resolve ExcelJS to unzipper@0.12.5.");
@@ -155,6 +157,6 @@ if (missingPatchedLockEntries.length > 0) {
   throw new Error(`lockfile is missing required patched package entries: ${missingPatchedLockEntries.join(", ")}`);
 }
 
-console.log("Dependency security guard passed: ExcelJS uses unzipper 0.12.5, Archiver uses fixed glob 14.0.3, and legacy vulnerable package entries are removed.");
+console.log("Dependency security guard passed: ExcelJS uses unzipper 0.12.5, Archiver uses fixed glob 14.0.6, and legacy vulnerable package entries are removed.");
 
 // Lockfile is generated and committed only after the complete audit and compatibility contract passes.
