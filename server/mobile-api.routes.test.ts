@@ -72,6 +72,7 @@ function responseRecorder() {
 describe("Mobile API subscribers route", () => {
   let subscribersHandler: RouteHandler;
   let deltaHandler: RouteHandler;
+  let readingHandler: RouteHandler;
 
   beforeEach(() => {
     process.env.JWT_SECRET = JWT_SECRET;
@@ -144,7 +145,10 @@ describe("Mobile API subscribers route", () => {
         routes.set(path, handlers[handlers.length - 1]);
         routeMiddlewares.set(path, handlers.slice(0, -1));
       },
-      post: (_path: string, ..._handlers: RouteHandler[]) => undefined,
+      post: (path: string, ...handlers: RouteHandler[]) => {
+        routes.set(path, handlers[handlers.length - 1]);
+        routeMiddlewares.set(path, handlers.slice(0, -1));
+      },
     };
     registerMobileApi(app as unknown as Express);
     const handler = routes.get("/api/mobile/v1/subscribers");
@@ -167,6 +171,16 @@ describe("Mobile API subscribers route", () => {
       }
       await delta(req, res);
     };
+    const reading = routes.get("/api/mobile/v1/readings");
+    if (!reading) throw new Error("Mobile readings route was not registered");
+    readingHandler = async (req, res) => {
+      for (const middleware of routeMiddlewares.get("/api/mobile/v1/readings") ?? []) {
+        let nextCalled = false;
+        await middleware(req, res, () => { nextCalled = true; });
+        if (!nextCalled) return;
+      }
+      await reading(req, res);
+    };
   });
 
   afterEach(() => {
@@ -185,6 +199,28 @@ describe("Mobile API subscribers route", () => {
     await deltaHandler(req, res as unknown as Response);
     return res;
   }
+
+  it("characterizes mobile replay shortcut accepting changed reading content before the RPC", async () => {
+    const previous = state.resolve.getMockImplementation();
+    state.resolve.mockImplementation(async (table: string, query: any, terminal: string) => {
+      if (table === "meter_readings" && query.selected === "id,status,consumption_kwh,subscriber_id,entered_by_user_id") {
+        return { data: { id: 601, status: "pending_review", consumption_kwh: "5", subscriber_id: 201, entered_by_user_id: 7 }, error: null };
+      }
+      return previous ? previous(table, query, terminal) : { data: null, error: null };
+    });
+    const req = {
+      ip: "127.0.0.1", socket: { remoteAddress: "127.0.0.1" },
+      headers: { authorization: `Bearer ${await accessToken()}` },
+      body: { clientOperationId: "550e8400-e29b-41d4-a716-446655440000", branchId: 12,
+        subscriberId: 201, readingValue: "999.00", readingAt: "2026-11-02T08:30:00.000Z",
+        captureMethod: "manual", isReadingReset: false, fieldVerified: false, notes: "changed retry" },
+    } as unknown as Request;
+    const res = responseRecorder();
+    await readingHandler(req, res as unknown as Response);
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toMatchObject({ id: 601, replayed: true });
+    expect(state.rpc).not.toHaveBeenCalledWith("powerhub_mobile_create_field_reading", expect.anything());
+  });
 
   function setupDeltaFixture() {
     state.rpc.mockImplementation(async (name: string, args: Record<string, unknown>) => {

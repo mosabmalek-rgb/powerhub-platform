@@ -4272,6 +4272,33 @@ DO \$verify\$ DECLARE o record; answer jsonb; legacy_key uuid := '35900000-0000-
  EXCEPTION WHEN SQLSTATE 'P0001' THEN
   IF SQLERRM<>'OFFLINE_NUMBER_IDEMPOTENCY_MISMATCH' THEN RAISE; END IF;
  END;
+ BEGIN
+  PERFORM public.pr359_verify_subscriber_deposit_replay_candidate(
+   10,100,1,'PR359 compound immutable','0590000087',NULL,NULL,'residential','$compound_op',
+   12.5,'2026-11-30T12:00:00Z','changed-image-hash',true,NULL,NULL,NULL,3,$settings_id,
+   'cash','PR359-COMPOUND-VALID',NULL,'$deposit_op');
+  RAISE EXCEPTION 'changed opening image accepted';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN
+  IF SQLERRM<>'OFFLINE_NUMBER_IDEMPOTENCY_MISMATCH' THEN RAISE; END IF;
+ END;
+ BEGIN
+  PERFORM public.pr359_verify_subscriber_deposit_replay_candidate(
+   10,200,1,'PR359 compound immutable','0590000087',NULL,NULL,'residential','$compound_op',
+   12.5,'2026-11-30T12:00:00Z',NULL,true,NULL,NULL,NULL,3,$settings_id,
+   'cash','PR359-COMPOUND-VALID',NULL,'$deposit_op');
+  RAISE EXCEPTION 'cross-site replay accepted';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN
+  IF SQLERRM<>'OFFLINE_NUMBER_IDEMPOTENCY_MISMATCH' THEN RAISE; END IF;
+ END;
+ BEGIN
+  PERFORM public.pr359_verify_subscriber_deposit_replay_candidate(
+   10,100,1,'PR359 compound immutable','0590000087',NULL,NULL,'residential','$compound_op',
+   12.5,'2026-11-30T12:00:00Z',NULL,true,NULL,NULL,NULL,4,$settings_id,
+   'cash','PR359-COMPOUND-VALID',NULL,'$deposit_op');
+  RAISE EXCEPTION 'changed deposit amount accepted';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN
+  IF SQLERRM<>'OFFLINE_NUMBER_IDEMPOTENCY_MISMATCH' THEN RAISE; END IF;
+ END;
  INSERT INTO public.offline_sync_operations(tenant_id,site_id,user_id,client_operation_id,
   operation_type,entity_type,entity_id,response,request_fingerprint)
  VALUES(10,100,1,legacy_key::text,'subscriber_create','subscriber',o.entity_id,o.response,NULL);
@@ -4548,6 +4575,48 @@ SQL
 [[ "$(composition_state)" == "$outer_before" ]]
 echo PR359_ACTUAL_BULK_QUOTA_AND_ARCHIVED_MATCH_CHARACTERIZED
 echo PR359_BULK_QUOTA_POLICY_APPROVED=FALSE
+
+# Compare one proposed quota contract against the actual catalog and feature
+# resolvers. This helper never replaces an application RPC and is rolled back.
+outer_before="$(composition_state)"
+{
+ printf 'BEGIN;\n'
+ cat supabase/tests/fixtures/pr359_subscriber_quota_contract_candidate_20261201.sql
+ cat <<'SQL'
+DO $verify$ DECLARE n integer; c record; BEGIN
+ SELECT count(*)::integer INTO n FROM public.subscribers WHERE tenant_id=10 AND archived_at IS NULL;
+ UPDATE public.platform_settings SET value=jsonb_set(value,'{packages,0,includedSubscribers}',to_jsonb(n+1)) WHERE setting_key='subscription_package_catalog';
+ UPDATE public.package_feature_policies SET default_limit=n+20 WHERE package_code='pr359-subscriber-quota' AND feature_key='subscriber_management';
+ SELECT * INTO STRICT c FROM public.pr359_subscriber_quota_contract_candidate(10);
+ IF NOT c.eligible OR NOT c.enabled OR c.active_count<>n OR c.effective_limit<>n+1 OR c.limit_source<>'catalog_and_approved_addons'
+ THEN RAISE EXCEPTION 'inherit candidate must use catalog rather than feature default limit'; END IF;
+ INSERT INTO public.tenant_addon_requests(id,tenant_id,addon_code,quantity,status,starts_at,ends_at)
+ VALUES(390083,10,'subscribers50',1,'approved',now()-interval '1 day',now()+interval '1 day');
+ SELECT * INTO STRICT c FROM public.pr359_subscriber_quota_contract_candidate(10);
+ IF c.effective_limit<>n+51 THEN RAISE EXCEPTION 'inherit candidate ignored active approved add-on'; END IF;
+ INSERT INTO public.tenant_feature_controls(tenant_id,feature_key,status,limit_mode,manual_limit)
+ VALUES(10,'subscriber_management','inherit','manual',n+2);
+ SELECT * INTO STRICT c FROM public.pr359_subscriber_quota_contract_candidate(10);
+ IF NOT c.enabled OR c.effective_limit<>n+2 OR c.limit_source<>'manual'
+ THEN RAISE EXCEPTION 'manual candidate must override catalog and add-on'; END IF;
+ UPDATE public.tenant_feature_controls SET limit_mode='unlimited',manual_limit=NULL WHERE tenant_id=10 AND feature_key='subscriber_management';
+ SELECT * INTO STRICT c FROM public.pr359_subscriber_quota_contract_candidate(10);
+ IF NOT c.enabled OR c.effective_limit IS NOT NULL OR c.limit_source<>'unlimited'
+ THEN RAISE EXCEPTION 'unlimited candidate should have no capacity cap'; END IF;
+ UPDATE public.tenant_feature_controls SET status='disabled' WHERE tenant_id=10 AND feature_key='subscriber_management';
+ SELECT * INTO STRICT c FROM public.pr359_subscriber_quota_contract_candidate(10);
+ IF c.enabled OR NOT c.eligible THEN RAISE EXCEPTION 'tenant disable must gate writes despite unlimited cap'; END IF;
+ UPDATE public.tenant_feature_controls SET status='inherit',limit_mode='inherit' WHERE tenant_id=10 AND feature_key='subscriber_management';
+ UPDATE public.tenant_subscriptions SET ends_at=now()-interval '1 day' WHERE tenant_id=10;
+ SELECT * INTO STRICT c FROM public.pr359_subscriber_quota_contract_candidate(10);
+ IF c.eligible OR c.enabled THEN RAISE EXCEPTION 'expired subscription must not authorize subscriber creation'; END IF;
+END $verify$;
+SQL
+ printf 'ROLLBACK;\n'
+} | run_sql
+[[ "$(composition_state)" == "$outer_before" ]]
+echo PR359_SUBSCRIBER_UNIFIED_QUOTA_RESOLVER_CANDIDATE_PASS
+echo PR359_SUBSCRIBER_UNIFIED_QUOTA_POLICY_APPROVED=FALSE
 
 # Separate immutable direct-reading candidate: actual create_reading already
 # holds the verified tenant prelock. Preserve its pre-candidate definition.

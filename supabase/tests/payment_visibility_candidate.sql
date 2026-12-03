@@ -72,6 +72,11 @@ begin
     raise exception 'ROLE_POLICY_DENY_BYPASSED';
   end if;
   delete from public.platform_role_policies where role='viewer';
+  update public.staff_profiles set role='unrecognized' where id=31;
+  if public.powerhub_payment_visibility_actor_can_manage_site_candidate(1,10,3) then
+    raise exception 'UNKNOWN_STAFF_ROLE_WAS_ACCEPTED';
+  end if;
+  update public.staff_profiles set role='viewer' where id=31;
   insert into public.staff_profile_capability_overrides values(1,31,'manageExpenses',false);
   if public.powerhub_payment_visibility_actor_can_manage_site_candidate(1,10,3) then
     raise exception 'PROFILE_DENY_BYPASSED';
@@ -222,3 +227,47 @@ begin
   raise notice 'PAYMENT_VISIBILITY_ISOLATED_ACL_ACTOR_ROLLBACK_CANDIDATE_PASS';
 end;
 $extended$;
+
+-- Exercise the actual current feature resolver body, replacing the minimal stub.
+-- The extracted source is produced by the isolated CI step from the versioned migration.
+alter table public.tenant_subscriptions add column id bigint;
+alter table public.tenant_subscriptions add column package_code text;
+alter table public.tenant_subscriptions add column created_at timestamptz;
+update public.tenant_subscriptions set id=1,package_code='plus',created_at=now(),ends_at=now()+interval '1 day'
+  where tenant_id=1;
+create table public.feature_catalog(feature_key text,is_active boolean);
+create table public.platform_settings(setting_key text,is_enabled boolean,value jsonb);
+create table public.tenant_feature_controls(tenant_id bigint,feature_key text,status text);
+create table public.tenant_feature_entitlements(tenant_id bigint,feature_key text,is_enabled boolean);
+insert into public.feature_catalog values('payment_documentation',true);
+insert into public.platform_settings values('subscription_package_catalog',true,
+  '{"packages":[{"code":"plus","active":true,"paymentDocumentationPolicy":"included"}]}'::jsonb);
+insert into public.tenant_feature_entitlements values(1,'payment_documentation',true);
+drop function public.powerhub_payment_documentation_access(bigint);
+\ir /tmp/pr359_payment_visibility_actual_feature_resolver.sql
+do $actual_feature$
+declare v_error text; v_count bigint;
+begin
+  if not (select allowed from public.powerhub_payment_documentation_access(1)) then
+    raise exception 'ACTUAL_FEATURE_RESOLVER_SETUP_FAILED';
+  end if;
+  perform public.powerhub_update_company_account_payment_visibility(1,10,1,100,true);
+  insert into public.tenant_feature_controls values(1,'payment_documentation','disabled');
+  if (select allowed from public.powerhub_payment_documentation_access(1)) then
+    raise exception 'ACTUAL_ADMIN_DISABLE_WAS_IGNORED';
+  end if;
+  begin
+    perform public.powerhub_update_company_account_payment_visibility(1,10,1,100,true);
+    raise exception 'ACTUAL_ADMIN_DISABLE_VISIBILITY_WAS_ACCEPTED';
+  exception when sqlstate 'P0001' then
+    get stacked diagnostics v_error=message_text;
+    if v_error<>'PAYMENT_DOCUMENTATION_TENANT_DISABLED' then raise; end if;
+  end;
+  select count(*) into v_count from public.audit_logs;
+  perform public.powerhub_update_company_account_payment_visibility(1,10,1,100,false);
+  if (select count(*) from public.audit_logs)<>v_count+1 then
+    raise exception 'ACTUAL_FEATURE_DISABLE_HIDE_AUDIT_FAILED';
+  end if;
+  raise notice 'PAYMENT_VISIBILITY_ACTUAL_FEATURE_RESOLVER_CANDIDATE_PASS';
+end;
+$actual_feature$;

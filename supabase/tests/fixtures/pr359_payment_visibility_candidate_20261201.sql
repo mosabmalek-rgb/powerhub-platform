@@ -39,6 +39,8 @@ begin
     if v_profile.suspension_started_at is not null and v_profile.suspension_ends_at is not null
        and now()>=v_profile.suspension_started_at and now()<v_profile.suspension_ends_at then return false; end if;
     v_role:=v_profile.role;
+    -- B5.20 rejects invalid profile roles before applying explicit/custom grants.
+    if v_role not in ('owner','manager','accountant','collector','technician','viewer') then return false; end if;
     if v_profile.permissions is not null then
       v_allowed:=v_profile.permissions @> '["manageExpenses"]'::jsonb;
     elsif v_profile.custom_role_id is not null then

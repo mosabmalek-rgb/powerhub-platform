@@ -654,6 +654,16 @@ jobs:
         env:
           PGPASSWORD: postgres
         run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          source = Path('supabase/migrations/20261101083808_powerhub_payment_documentation_admin_precedence_reconcile.sql').read_text()
+          start = source.index('create or replace function public.powerhub_payment_documentation_access(')
+          end = source.index('$function$;', start) + len('$function$;')
+          function = source[start:end]
+          if function.count('$function$') != 2 or 'v_control_status = \'disabled\'' not in function:
+              raise SystemExit('Actual payment documentation resolver source changed; inspect before extraction')
+          Path('/tmp/pr359_payment_visibility_actual_feature_resolver.sql').write_text(function + '\n')
+          PY
           createdb --host 127.0.0.1 --port 5432 --username postgres payment_visibility_candidate_test
           psql --host 127.0.0.1 --port 5432 --username postgres --dbname payment_visibility_candidate_test --set ON_ERROR_STOP=1 --file supabase/tests/payment_visibility_candidate.sql
 
