@@ -129,6 +129,68 @@ begin
     or not (select allow_payment_documentation from public.company_accounts where id=995) then
     raise exception 'ACTUAL_DELTA_ROLLBACK_FAILED';
   end if;
+  -- A real feature-control transition must not prevent disabling a currently
+  -- visible account. It must prevent re-enabling until entitlement is restored.
+  insert into public.tenant_feature_controls values(1,'payment_documentation','disabled');
+  if (select allowed from public.powerhub_payment_documentation_access(1)) is distinct from false then
+    raise exception 'ACTUAL_DELTA_DISABLED_ENTITLEMENT_PRECONDITION_FAILED';
+  end if;
+  perform public.powerhub_update_company_account_payment_visibility(1,10,1,995,false);
+  select count(*)-v_before into v_delta from public.powerhub_sync_changes
+    where tenant_id=1 and entity_id='995' and entity_type in ('company_accounts','company_accounts_all');
+  select array_agg(entity_type||':'||site_id::text order by entity_type||':'||site_id::text)
+    into v_actual_scopes from (
+      select distinct on (entity_type,site_id) entity_type,site_id,change_type,row_data
+      from public.powerhub_sync_changes
+      where tenant_id=1 and entity_id='995' and entity_type in ('company_accounts','company_accounts_all')
+      order by entity_type,site_id,cursor desc
+    ) latest where change_type='upsert' and row_data->>'allow_payment_documentation'='false';
+  if v_delta<>cardinality(v_expected_scopes) or v_actual_scopes is distinct from v_expected_scopes
+    or (select allow_payment_documentation from public.company_accounts where tenant_id=1 and id=995) is distinct from false
+    or (select count(*) from public.audit_logs where entity_id='995')<>v_audit+1
+    or (select count(*) from public.audit_logs where tenant_id=1 and site_id=10 and user_id=1 and entity_id='995'
+      and before_data->>'allowPaymentDocumentation'='true' and after_data->>'allowPaymentDocumentation'='false')<>1 then
+    raise exception 'ACTUAL_DELTA_DISABLE_TRANSITION_MISMATCH';
+  end if;
+  select count(*) into v_before from public.powerhub_sync_changes
+    where tenant_id=1 and entity_id='995' and entity_type in ('company_accounts','company_accounts_all');
+  select count(*) into v_audit from public.audit_logs where entity_id='995';
+  perform public.powerhub_update_company_account_payment_visibility(1,10,1,995,false);
+  begin
+    perform public.powerhub_update_company_account_payment_visibility(1,10,1,995,true);
+    raise exception 'DISABLED_ENTITLEMENT_REENABLE_WAS_ALLOWED';
+  exception when sqlstate 'P0001' then
+    get stacked diagnostics v_error=message_text;
+    if v_error<>'PAYMENT_DOCUMENTATION_TENANT_DISABLED' then raise; end if;
+  end;
+  if (select count(*) from public.powerhub_sync_changes where tenant_id=1 and entity_id='995'
+    and entity_type in ('company_accounts','company_accounts_all'))<>v_before
+    or (select count(*) from public.audit_logs where entity_id='995')<>v_audit
+    or (select allow_payment_documentation from public.company_accounts where tenant_id=1 and id=995) is distinct from false then
+    raise exception 'ACTUAL_DELTA_DISABLED_ENTITLEMENT_CHANGED_STATE';
+  end if;
+  delete from public.tenant_feature_controls where tenant_id=1 and feature_key='payment_documentation';
+  if (select allowed from public.powerhub_payment_documentation_access(1)) is distinct from true then
+    raise exception 'ACTUAL_DELTA_RESTORED_ENTITLEMENT_PRECONDITION_FAILED';
+  end if;
+  perform public.powerhub_update_company_account_payment_visibility(1,20,1,995,true);
+  select count(*)-v_before into v_delta from public.powerhub_sync_changes
+    where tenant_id=1 and entity_id='995' and entity_type in ('company_accounts','company_accounts_all');
+  select array_agg(entity_type||':'||site_id::text order by entity_type||':'||site_id::text)
+    into v_actual_scopes from (
+      select distinct on (entity_type,site_id) entity_type,site_id,change_type,row_data
+      from public.powerhub_sync_changes
+      where tenant_id=1 and entity_id='995' and entity_type in ('company_accounts','company_accounts_all')
+      order by entity_type,site_id,cursor desc
+    ) latest where change_type='upsert' and row_data->>'allow_payment_documentation'='true';
+  if v_delta<>cardinality(v_expected_scopes) or v_actual_scopes is distinct from v_expected_scopes
+    or (select allow_payment_documentation from public.company_accounts where tenant_id=1 and id=995) is distinct from true
+    or (select count(*) from public.audit_logs where entity_id='995')<>v_audit+1
+    or (select count(*) from public.audit_logs where tenant_id=1 and site_id=20 and user_id=1 and entity_id='995'
+      and before_data->>'allowPaymentDocumentation'='false' and after_data->>'allowPaymentDocumentation'='true')<>1 then
+    raise exception 'ACTUAL_DELTA_REENABLE_TRANSITION_MISMATCH';
+  end if;
+  raise notice 'PAYMENT_VISIBILITY_ACTUAL_DELTA_ENTITLEMENT_LIFECYCLE_CANDIDATE_PASS';
   if exists(select 1 from public.powerhub_sync_changes where tenant_id=2 and entity_id='995') then
     raise exception 'ACTUAL_DELTA_CROSSTENANT_LEAK';
   end if;
