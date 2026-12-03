@@ -50,7 +50,7 @@ const requiredOverrides = {
   browserslist: "4.29.1",
   "form-data": "4.0.6",
   "proxy-addr": "2.0.8",
-  dompurify: "3.4.17",
+  dompurify: "3.4.18",
   "brace-expansion@^1.0.0": "1.1.21",
   "brace-expansion@^2.0.0": "2.1.6",
   "follow-redirects": "1.16.2",
@@ -73,6 +73,7 @@ if (!lockfile.includes("lockfileVersion: '9.0'")) throw new Error("unsupported p
 
 const vulnerableLockEntries = [
   "proxy-addr@2.0.7",
+  "dompurify@3.4.17",
   "dompurify@3.4.16",
   "dompurify@3.4.14",
   "brace-expansion@1.1.18",
@@ -123,6 +124,7 @@ if (lockfile.includes("minimatch@5.1.9")) {
 }
 
 const requiredPatchedLockEntries = [
+  "dompurify@3.4.18",
   "fast-xml-parser@5.12.1",
   "tar@8.0.2",
   "archiver-utils@5.0.2",
