@@ -1,4 +1,9 @@
 \set ON_ERROR_STOP on
+do $guard$ begin
+  if current_database() <> 'payment_visibility_candidate_test' then
+    raise exception 'disposable payment visibility fixture only';
+  end if;
+end $guard$;
 -- Isolated schema for the caller-ID-aware payment-visibility candidate.
 do $$ begin create role anon nologin; exception when duplicate_object then null; end $$;
 do $$ begin create role authenticated nologin; exception when duplicate_object then null; end $$;
@@ -144,3 +149,76 @@ begin
   raise notice 'PAYMENT_VISIBILITY_ALL_LINKED_SITES_CANDIDATE_PASS';
 end;
 $test$;
+
+-- Additional isolated contract checks; not a hosted authorization acceptance.
+do $extended$
+declare
+  v_audit bigint;
+  v_delta bigint;
+  v_before timestamptz;
+  v_error text;
+  v_signature text;
+begin
+  foreach v_signature in array array[
+    'public.powerhub_payment_visibility_actor_can_manage_site_candidate(bigint,bigint,bigint)',
+    'public.powerhub_update_company_account_payment_visibility(bigint,bigint,bigint,bigint,boolean)'
+  ] loop
+    if has_function_privilege('anon',v_signature,'EXECUTE')
+       or has_function_privilege('authenticated',v_signature,'EXECUTE')
+       or not has_function_privilege('service_role',v_signature,'EXECUTE') then
+      raise exception 'PAYMENT_VISIBILITY_EFFECTIVE_ACL_MISMATCH';
+    end if;
+  end loop;
+  -- Reset only synthetic fixture rows changed by the preceding checks.
+  update public.sites set status='active' where id=11;
+  update public.company_accounts set is_active=true where id=100;
+  select count(*) into v_audit from public.audit_logs;
+  select count(*) into v_delta from public.test_delta_emissions;
+  perform public.powerhub_update_company_account_payment_visibility(1,10,1,100,true);
+  perform public.powerhub_update_company_account_payment_visibility(1,10,4,100,false);
+  if (select allow_payment_documentation from public.company_accounts where id=100)
+     or (select count(*) from public.audit_logs)<>v_audit+2
+     or (select count(*) from public.test_delta_emissions)<>v_delta+2 then
+    raise exception 'PAYMENT_VISIBILITY_OWNER_ADMIN_EFFECTS_MISMATCH';
+  end if;
+  select count(*) into v_audit from public.audit_logs;
+  select count(*) into v_delta from public.test_delta_emissions;
+  select updated_at into v_before from public.company_accounts where id=100;
+  begin
+    perform public.powerhub_update_company_account_payment_visibility(1,10,1,100,true);
+    raise exception using errcode='P0001', message='PAYMENT_VISIBILITY_TEST_ROLLBACK';
+  exception when sqlstate 'P0001' then
+    get stacked diagnostics v_error=message_text;
+    if v_error <> 'PAYMENT_VISIBILITY_TEST_ROLLBACK' then raise; end if;
+  end;
+  if (select allow_payment_documentation from public.company_accounts where id=100)
+     or (select updated_at from public.company_accounts where id=100) is distinct from v_before
+     or (select count(*) from public.audit_logs)<>v_audit
+     or (select count(*) from public.test_delta_emissions)<>v_delta then
+    raise exception 'PAYMENT_VISIBILITY_ROLLBACK_EFFECTS_MISMATCH';
+  end if;
+  insert into public.company_accounts(id,tenant_id,is_active) values(101,1,true);
+  begin
+    perform public.powerhub_update_company_account_payment_visibility(1,10,1,101,true);
+    raise exception 'UNLINKED_ACCOUNT_ACCEPTED';
+  exception when sqlstate 'P0001' then
+    get stacked diagnostics v_error=message_text;
+    if v_error <> 'ACCOUNT_SITE_OUT_OF_SCOPE' then raise; end if;
+  end;
+  update public.users set account_status='inactive' where id=3;
+  if public.powerhub_payment_visibility_actor_can_manage_site_candidate(1,10,3) then
+    raise exception 'INACTIVE_ACTOR_ACCEPTED';
+  end if;
+  update public.users set account_status='active' where id=3;
+  update public.tenant_subscriptions set ends_at=now()-interval '1 day' where tenant_id=1;
+  if public.powerhub_payment_visibility_actor_can_manage_site_candidate(1,10,1)
+     or public.powerhub_payment_visibility_actor_can_manage_site_candidate(1,10,3) then
+    raise exception 'EXPIRED_SUBSCRIPTION_ACCEPTED';
+  end if;
+  if (select count(*) from public.audit_logs)<>v_audit
+     or (select count(*) from public.test_delta_emissions)<>v_delta then
+    raise exception 'PAYMENT_VISIBILITY_DENIAL_EFFECTS_MISMATCH';
+  end if;
+  raise notice 'PAYMENT_VISIBILITY_ISOLATED_ACL_ACTOR_ROLLBACK_CANDIDATE_PASS';
+end;
+$extended$;

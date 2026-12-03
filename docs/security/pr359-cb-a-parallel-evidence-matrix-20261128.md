@@ -453,3 +453,28 @@ Head ba9f055940192506e40bc39c0b92c99681cee67c: PostgreSQL run 46713307921 / job 
 ### 2026-12-01 — Make numbered bulk characterization fixture deterministic
 
 Head 92edf9b49f0ad7196dca40224b9b2b8708129807: PostgreSQL #6882 run 46714562849 / job 142882970639 progressed beyond both disposable database guards and stopped at `bulk archived match behavior changed`. Source review shows early synthetic financial subscriber rows are created without a subscriber number; selecting the lowest active id does not establish a valid numbered-match precondition. Select a populated, unique scoped subscriber number instead, and require the returned updated id to equal that specific fixture row with zero failures. Preserve the original catalog body/hash, quota checks, rollback and FALSE gates. Diagnosis is source-supported; acceptance pending a new CI run. No hosted writes or release SQL changes.
+
+
+### 2026-12-03 — Verified PostgreSQL #6884 and scoped candidate evidence
+
+Head `12c37dfea838e660368ff8525c3fb78d5c8c586f`: all six workflows completed successfully: CI 46716117183, PostgreSQL 46716117206 (#6884), Security 46716117475, Admin Guard 46716117210, B5 46716117249, Docker Shadow 46716117169. Direct review of [job 142888525482](https://github.com/mosabmalek-rgb/powerhub-platform/actions/runs/46716117206/job/142888525482) confirms these exact log markers (executed 2026-12-01 UTC):
+
+- PAYMENT_VISIBILITY_ALL_LINKED_SITES_CANDIDATE_PASS
+- PR359_SUBSCRIBER_COMPOUND_REPLAY_PREFLIGHT_CANDIDATE_PASS
+- PR359_OFFLINE_SUBSCRIBER_DEPOSIT_ATOMIC_CANDIDATE_PASS
+- PR359_ONLINE_SUBSCRIBER_DEPOSIT_ONLY_IMMUTABLE_CANDIDATE_PASS
+- PR359_QUOTA_SUMMARY_NONARCHIVED_PARITY_CANDIDATE_PASS
+- PR359_ACTUAL_BULK_QUOTA_AND_ARCHIVED_MATCH_CHARACTERIZED
+- PR359_DIRECT_READING_IMMUTABLE_INTENT_CANDIDATE_PASS
+- PR359_ATOMIC_ONLINE_READING_INTENT_CANDIDATE_PASS
+- PR359_ATOMIC_OFFLINE_READING_INTENT_CANDIDATE_PASS
+- PR359_ATOMIC_READING_INTENT_DEFINITIONS_RESTORED_PASS
+- PR359_DIRECT_READING_INTENT_DEFINITION_RESTORED_PASS
+- PR359_SUBSCRIBER_OUTER_DEFINITIONS_RESTORED_PASS
+- PR359_SUPPLIER_COMPANY_EARLY_PRELOCK_DEFINITIONS_RESTORED_PASS
+
+This supersedes the pending/failing bulk fixture checkpoints for the pinned head only. Bulk characterization is not a corrected writer or approved archived-match policy. The logs explicitly retain FALSE for bulk quota policy, subscriber archive quota policy, subscriber quota feature parity, subscriber composition full intent, subscriber legacy replay compatibility, full subscriber payload replay, direct reading legacy compatibility, atomic reading mode intent and global lock order. Payment visibility uses a synthetic entitlement resolver and Delta trigger, not hosted final acceptance.
+
+Next scoped test batch expands the isolated payment visibility fixture with an exact disposable database guard, effective EXECUTE checks, owner/platform-admin mutation and rollback, unlinked-account rejection and inactive-user/expired-subscription denial. These additions are pending new-head CI; no approval of the shared-account product rule, original definition restoration, actual resolver/trigger integration or concurrent opposite updates is implied.
+
+Open gates: Subscriber Composition (HTTP authoritative replay and all actual compound modes), Immutable Reading Intent (mode storage/claim and runtime parity), Legacy Replay Compatibility, Quota & Entitlement (writer/resolver/report/lifecycle parity), Payment Visibility Final Acceptance, Notification Producer, Full Caller Closure, Global Lock Order, Browser & Android Acceptance, Ownership & Dependency, CB-A Final Acceptance. CB-B execution remains blocked. No hosted writes, release migrations, repair activation, merge or gate changes.
