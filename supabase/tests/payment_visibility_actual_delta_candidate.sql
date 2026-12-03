@@ -14,6 +14,9 @@ select md5(pg_get_functiondef('public.powerhub_capture_company_account_delta_syn
        (select proacl::text from pg_proc where oid='public.powerhub_capture_company_account_delta_sync_change()'::regprocedure) acl_text;
 
 alter table public.tenants add column status text not null default 'active';
+-- The inherited Delta history fixture seeds sites without status. Explicitly
+-- activate only the linked sites in this disposable authorization scenario.
+update public.sites set status='active' where tenant_id=1 and id in (10,20);
 create table public.users(id bigint primary key,role text,platform_role text,account_status text);
 create table public.tenant_subscriptions(id bigint primary key,tenant_id bigint,status text,
   ends_at timestamptz,created_at timestamptz,package_code text);
@@ -52,7 +55,25 @@ insert into public.company_account_sites(tenant_id,account_id,site_id)
 
 do $actual_delta$
 declare v_before bigint; v_audit bigint; v_error text; v_delta bigint;
+  v_expected_scopes text[]; v_actual_scopes text[];
 begin
+  -- Prove the negative actor is authorized for the requested branch, but not
+  -- the other linked branch. The owner must be authorized for both.
+  if public.powerhub_payment_visibility_actor_can_manage_site_candidate(1,10,2) is distinct from true
+    or public.powerhub_payment_visibility_actor_can_manage_site_candidate(1,20,2) is distinct from false
+    or public.powerhub_payment_visibility_actor_can_manage_site_candidate(1,10,1) is distinct from true
+    or public.powerhub_payment_visibility_actor_can_manage_site_candidate(1,20,1) is distinct from true then
+    raise exception 'ACTUAL_DELTA_ACTOR_PRECONDITION_FAILED';
+  end if;
+  if (select allowed from public.powerhub_payment_documentation_access(1)) is distinct from true then
+    raise exception 'ACTUAL_DELTA_ENTITLEMENT_PRECONDITION_FAILED';
+  end if;
+  select array_agg(scope order by scope) into v_expected_scopes from (
+    select 'company_accounts:'||site_id::text as scope from public.company_account_sites
+      where tenant_id=1 and account_id=995
+    union all
+    select 'company_accounts_all:'||id::text from public.sites where tenant_id=1
+  ) expected;
   select count(*) into v_before from public.powerhub_sync_changes
     where tenant_id=1 and entity_id='995' and entity_type in ('company_accounts','company_accounts_all');
   begin
@@ -70,13 +91,18 @@ begin
   perform public.powerhub_update_company_account_payment_visibility(1,10,1,995,true);
   select count(*)-v_before into v_delta from public.powerhub_sync_changes
     where tenant_id=1 and entity_id='995' and entity_type in ('company_accounts','company_accounts_all');
-  -- One real account UPDATE emits one branch projection per link and one all-branches
-  -- projection per tenant site. Tenant 1 has exactly sites 10 and 20 in this fixture.
-  if v_delta<>4 or (select count(*) from public.audit_logs where entity_id='995')<>1
-    or (select count(*) from public.powerhub_sync_changes where tenant_id=1 and entity_id='995'
-        and entity_type in ('company_accounts','company_accounts_all')
-        and row_data->>'allow_payment_documentation'='true')<>4 then
-    raise exception 'ACTUAL_DELTA_VISIBILITY_PROJECTION_MISMATCH: %',v_delta;
+  -- The preceding link-move test adds site 40. Compare the actual scope
+  -- multiset, not a hard-coded count: exactly one upsert per linked branch
+  -- and per tenant-wide cursor anchor, including unlinked site 40.
+  select array_agg(entity_type||':'||site_id::text order by entity_type||':'||site_id::text)
+    into v_actual_scopes from public.powerhub_sync_changes
+    where tenant_id=1 and entity_id='995' and entity_type in ('company_accounts','company_accounts_all')
+      and change_type='upsert' and row_data->>'allow_payment_documentation'='true';
+  if v_delta<>cardinality(v_expected_scopes)
+    or v_actual_scopes is distinct from v_expected_scopes
+    or (select count(*) from public.audit_logs where entity_id='995')<>1 then
+    raise exception 'ACTUAL_DELTA_VISIBILITY_PROJECTION_MISMATCH: delta=% expected=% actual=%',
+      v_delta,v_expected_scopes,v_actual_scopes;
   end if;
   select count(*) into v_before from public.powerhub_sync_changes
     where tenant_id=1 and entity_id='995' and entity_type in ('company_accounts','company_accounts_all');
