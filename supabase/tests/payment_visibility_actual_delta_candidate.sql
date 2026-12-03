@@ -1,0 +1,127 @@
+\set ON_ERROR_STOP on
+-- Run after company_account_delta_sync_history.sql, in its disposable database.
+do $guard$ begin
+  if current_database()<>'company_account_delta_sync_test' then
+    raise exception 'payment visibility actual Delta test requires disposable company-account fixture';
+  end if;
+  if to_regprocedure('public.powerhub_update_company_account_payment_visibility(bigint,bigint,bigint,bigint,boolean)') is not null then
+    raise exception 'payment visibility fixture expected no preexisting mutation definition';
+  end if;
+end $guard$;
+
+create temp table payment_visibility_original_delta_metadata as
+select md5(pg_get_functiondef('public.powerhub_capture_company_account_delta_sync_change()'::regprocedure)) definition_md5,
+       (select proacl::text from pg_proc where oid='public.powerhub_capture_company_account_delta_sync_change()'::regprocedure) acl_text;
+
+alter table public.tenants add column status text not null default 'active';
+create table public.users(id bigint primary key,role text,platform_role text,account_status text);
+create table public.tenant_subscriptions(id bigint primary key,tenant_id bigint,status text,
+  ends_at timestamptz,created_at timestamptz,package_code text);
+create table public.tenant_members(id bigint primary key,tenant_id bigint,user_id bigint,role text,
+  is_active boolean,membership_status text,expires_at timestamptz);
+create table public.tenant_member_capability_overrides(tenant_id bigint,user_id bigint,capability text,is_allowed boolean);
+create table public.staff_profiles(id bigint primary key,tenant_id bigint,user_id bigint,site_id bigint,
+  role text,is_active boolean,archived_at timestamptz,suspension_started_at timestamptz,
+  suspension_ends_at timestamptz,permissions jsonb,custom_role_id bigint);
+create table public.custom_permission_roles(id bigint primary key,tenant_id bigint,is_active boolean,permissions jsonb);
+create table public.staff_profile_capability_overrides(tenant_id bigint,profile_id bigint,capability text,is_allowed boolean);
+create table public.platform_role_policies(role text,capability text,is_allowed boolean);
+create table public.audit_logs(tenant_id bigint,site_id bigint,user_id bigint,entity_type text,entity_id text,
+  action text,before_data jsonb,after_data jsonb);
+create table public.feature_catalog(feature_key text,is_active boolean);
+create table public.platform_settings(setting_key text,is_enabled boolean,value jsonb);
+create table public.tenant_feature_controls(tenant_id bigint,feature_key text,status text);
+create table public.tenant_feature_entitlements(tenant_id bigint,feature_key text,is_enabled boolean);
+insert into public.users values(1,'owner',null,'active'),(2,'member',null,'active');
+insert into public.tenant_subscriptions values(1,1,'active',now()+interval '1 day',now(),'plus');
+insert into public.tenant_members values(1,1,1,'owner',true,'active',null),
+  (2,1,2,'member',true,'active',null);
+insert into public.staff_profiles values(2,1,2,10,'manager',true,null,null,null,null,null);
+insert into public.feature_catalog values('payment_documentation',true);
+insert into public.platform_settings values('subscription_package_catalog',true,
+  '{"packages":[{"code":"plus","active":true,"paymentDocumentationPolicy":"included"}]}'::jsonb);
+insert into public.tenant_feature_entitlements values(1,'payment_documentation',true);
+
+\ir /tmp/pr359_payment_visibility_actual_feature_resolver.sql
+\ir fixtures/pr359_payment_visibility_candidate_20261201.sql
+
+insert into public.company_accounts(id,tenant_id,name,account_type,opening_balance,is_active,allow_payment_documentation)
+  values(995,1,'Visibility test','cash',0,true,false);
+insert into public.company_account_sites(tenant_id,account_id,site_id)
+  values(1,995,10),(1,995,20);
+
+do $actual_delta$
+declare v_before bigint; v_audit bigint; v_error text; v_delta bigint;
+begin
+  select count(*) into v_before from public.powerhub_sync_changes
+    where tenant_id=1 and entity_id='995' and entity_type in ('company_accounts','company_accounts_all');
+  begin
+    perform public.powerhub_update_company_account_payment_visibility(1,10,2,995,true);
+    raise exception 'SHARED_ACCOUNT_ONE_SITE_WAS_ALLOWED';
+  exception when sqlstate 'P0001' then
+    get stacked diagnostics v_error=message_text;
+    if v_error<>'COMPANY_ACCOUNT_PAYMENT_VISIBILITY_FORBIDDEN' then raise; end if;
+  end;
+  if (select count(*) from public.powerhub_sync_changes
+       where tenant_id=1 and entity_id='995' and entity_type in ('company_accounts','company_accounts_all'))<>v_before then
+    raise exception 'DENIED_SHARED_ACCOUNT_PUBLISHED_DELTA';
+  end if;
+
+  perform public.powerhub_update_company_account_payment_visibility(1,10,1,995,true);
+  select count(*)-v_before into v_delta from public.powerhub_sync_changes
+    where tenant_id=1 and entity_id='995' and entity_type in ('company_accounts','company_accounts_all');
+  -- One real account UPDATE emits one branch projection per link and one all-branches
+  -- projection per tenant site. Tenant 1 has exactly sites 10 and 20 in this fixture.
+  if v_delta<>4 or (select count(*) from public.audit_logs where entity_id='995')<>1
+    or (select count(*) from public.powerhub_sync_changes where tenant_id=1 and entity_id='995'
+        and entity_type in ('company_accounts','company_accounts_all')
+        and row_data->>'allow_payment_documentation'='true')<>4 then
+    raise exception 'ACTUAL_DELTA_VISIBILITY_PROJECTION_MISMATCH: %',v_delta;
+  end if;
+  select count(*) into v_before from public.powerhub_sync_changes
+    where tenant_id=1 and entity_id='995' and entity_type in ('company_accounts','company_accounts_all');
+  select count(*) into v_audit from public.audit_logs where entity_id='995';
+  perform public.powerhub_update_company_account_payment_visibility(1,10,1,995,true);
+  if (select count(*) from public.powerhub_sync_changes where tenant_id=1 and entity_id='995'
+      and entity_type in ('company_accounts','company_accounts_all'))<>v_before
+    or (select count(*) from public.audit_logs where entity_id='995')<>v_audit then
+    raise exception 'ACTUAL_DELTA_NOOP_REPUBLISHED';
+  end if;
+  begin
+    perform public.powerhub_update_company_account_payment_visibility(1,10,1,995,false);
+    raise exception using errcode='P0001',message='VISIBILITY_ATOMIC_ROLLBACK';
+  exception when sqlstate 'P0001' then
+    get stacked diagnostics v_error=message_text;
+    if v_error<>'VISIBILITY_ATOMIC_ROLLBACK' then raise; end if;
+  end;
+  if (select count(*) from public.powerhub_sync_changes where tenant_id=1 and entity_id='995'
+      and entity_type in ('company_accounts','company_accounts_all'))<>v_before
+    or (select count(*) from public.audit_logs where entity_id='995')<>v_audit
+    or not (select allow_payment_documentation from public.company_accounts where id=995) then
+    raise exception 'ACTUAL_DELTA_ROLLBACK_FAILED';
+  end if;
+  if exists(select 1 from public.powerhub_sync_changes where tenant_id=2 and entity_id='995') then
+    raise exception 'ACTUAL_DELTA_CROSSTENANT_LEAK';
+  end if;
+  if exists(select 1 from payment_visibility_original_delta_metadata m
+    where m.definition_md5<>md5(pg_get_functiondef('public.powerhub_capture_company_account_delta_sync_change()'::regprocedure))
+      or m.acl_text is distinct from (select proacl::text from pg_proc
+        where oid='public.powerhub_capture_company_account_delta_sync_change()'::regprocedure)) then
+    raise exception 'ACTUAL_DELTA_TRIGGER_DEFINITION_CHANGED';
+  end if;
+  raise notice 'PAYMENT_VISIBILITY_ACTUAL_DELTA_TRIGGER_CANDIDATE_PASS';
+end;
+$actual_delta$;
+
+drop function public.powerhub_update_company_account_payment_visibility(bigint,bigint,bigint,bigint,boolean);
+drop function public.powerhub_payment_visibility_actor_can_manage_site_candidate(bigint,bigint,bigint);
+do $restored$ begin
+  if to_regprocedure('public.powerhub_update_company_account_payment_visibility(bigint,bigint,bigint,bigint,boolean)') is not null
+    or exists(select 1 from payment_visibility_original_delta_metadata m
+      where m.definition_md5<>md5(pg_get_functiondef('public.powerhub_capture_company_account_delta_sync_change()'::regprocedure))
+        or m.acl_text is distinct from (select proacl::text from pg_proc
+          where oid='public.powerhub_capture_company_account_delta_sync_change()'::regprocedure)) then
+    raise exception 'PAYMENT_VISIBILITY_ACTUAL_DELTA_DEFINITIONS_NOT_RESTORED';
+  end if;
+  raise notice 'PAYMENT_VISIBILITY_ACTUAL_DELTA_TRIGGER_DEFINITIONS_RESTORED_PASS';
+end $restored$;
