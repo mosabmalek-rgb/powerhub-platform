@@ -9,6 +9,9 @@ do $guard$ begin
   end if;
 end $guard$;
 
+-- Keep all synthetic schema, rows and Delta emissions transaction-local.
+BEGIN;
+
 create temp table payment_visibility_original_delta_metadata as
 select md5(pg_get_functiondef('public.powerhub_capture_company_account_delta_sync_change()'::regprocedure)) definition_md5,
        (select proacl::text from pg_proc where oid='public.powerhub_capture_company_account_delta_sync_change()'::regprocedure) acl_text;
@@ -151,3 +154,18 @@ do $restored$ begin
   end if;
   raise notice 'PAYMENT_VISIBILITY_ACTUAL_DELTA_TRIGGER_DEFINITIONS_RESTORED_PASS';
 end $restored$;
+
+ROLLBACK;
+
+-- The later Company RPC composition uses this same disposable database.
+DO $cleanup$ BEGIN
+  IF to_regclass('public.users') IS NOT NULL
+    OR to_regclass('public.audit_logs') IS NOT NULL
+    OR to_regclass('public.tenant_subscriptions') IS NOT NULL
+    OR to_regclass('public.company_accounts') IS NULL
+    OR to_regprocedure('public.powerhub_update_company_account_payment_visibility(bigint,bigint,bigint,bigint,boolean)') IS NOT NULL
+    OR EXISTS (SELECT 1 FROM public.company_accounts WHERE id=995 AND tenant_id=1)
+    OR EXISTS (SELECT 1 FROM public.powerhub_sync_changes WHERE tenant_id=1 AND entity_id='995' AND entity_type IN ('company_accounts','company_accounts_all'))
+  THEN RAISE EXCEPTION 'PAYMENT_VISIBILITY_DISPOSABLE_STATE_NOT_RESTORED'; END IF;
+  RAISE NOTICE 'PAYMENT_VISIBILITY_DISPOSABLE_STATE_RESTORED_PASS';
+END $cleanup$;
