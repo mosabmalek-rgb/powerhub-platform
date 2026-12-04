@@ -2,6 +2,7 @@ import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { router } from "./_core/trpc";
 import { supabaseAdmin } from "./supabase-admin";
+import { countTenantSubscriberUsage } from "./tenant-subscriber-usage";
 import { authenticatedProcedure } from "./_core/trpc";
 import { activeTenantMembershipOrFilter, isTenantMembershipUnexpired } from "./tenant-membership-expiry";
 
@@ -17,6 +18,16 @@ const statusSchema = z.enum(["inherit","enabled","disabled"]);
 const limitModeSchema = z.enum(["inherit","manual","unlimited"]);
 const addonBillingModeSchema = z.enum(["free","paid"]);
 const addonFeatureMap: Record<string, string> = { subscriber_management: "subscribers50", platform_users: "platformUser", field_users: "fieldUser", branch_management: "branch", sms: "sms" };
+
+// Preserve existing all-row report semantics pending archive/quota reconciliation.
+async function exactSubscriberUsage(admin: ReturnType<typeof supabaseAdmin>, tenantIds: number[]) {
+  try {
+    return await countTenantSubscriberUsage(tenantIds, tenantId =>
+      admin.from("subscribers").select("id", { count: "exact", head: true }).eq("tenant_id", tenantId));
+  } catch {
+    throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر احتساب استهلاك المشتركين." });
+  }
+}
 
 async function tenantFeatureSnapshot(tenantId: number) {
   const admin = supabaseAdmin();
@@ -90,7 +101,7 @@ export const adminFeatureControlsRouter = router({
 
   tenantFeatureMatrix: platformAdminProcedure.query(async () => {
     const admin = supabaseAdmin();
-    const [tenantsResult, ownersResult, subscriptionsResult, sitesResult, membersResult, subscribersResult] = await Promise.all([
+    const [tenantsResult, ownersResult, subscriptionsResult, sitesResult, membersResult] = await Promise.all([
       // Production schema does not have the legacy plan/package_code columns on tenants.
       // Subscription is the source of truth for the current package.
       admin.from("tenants").select("id,name,status,slug,created_at").order("name", { ascending: true }).limit(500),
@@ -98,9 +109,8 @@ export const adminFeatureControlsRouter = router({
       admin.from("tenant_subscriptions").select("tenant_id,package_code,status,ends_at").order("created_at", { ascending: false }).limit(1000),
       admin.from("sites").select("id,tenant_id,status").limit(5000),
       admin.from("tenant_members").select("tenant_id,user_id,role,is_active,membership_status,expires_at").or(activeTenantMembershipOrFilter()).limit(5000),
-      admin.from("subscribers").select("tenant_id").limit(10000),
     ]);
-    if (tenantsResult.error || ownersResult.error || subscriptionsResult.error || sitesResult.error || membersResult.error || subscribersResult.error) {
+    if (tenantsResult.error || ownersResult.error || subscriptionsResult.error || sitesResult.error || membersResult.error) {
       throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر تحميل مصفوفة أصحاب المولدات." });
     }
 
@@ -116,11 +126,7 @@ export const adminFeatureControlsRouter = router({
       const tenantId = Number(row.tenant_id);
       branches.set(tenantId, (branches.get(tenantId) ?? 0) + 1);
     }
-    const subscribers = new Map<number, number>();
-    for (const row of subscribersResult.data ?? []) {
-      const tenantId = Number(row.tenant_id);
-      subscribers.set(tenantId, (subscribers.get(tenantId) ?? 0) + 1);
-    }
+    const subscribers = await exactSubscriberUsage(admin, (tenantsResult.data ?? []).map(tenant => Number(tenant.id)));
     const users = new Map<number, { platform: number; field: number }>();
     for (const row of membersResult.data ?? []) {
       if (!row.is_active || row.membership_status !== "active" || row.role === "owner" || !isTenantMembershipUnexpired(row)) continue;
@@ -162,26 +168,25 @@ export const adminFeatureControlsRouter = router({
 
   ownerQuotaUsageReport: platformAdminProcedure.query(async () => {
     const admin = supabaseAdmin();
-    const [tenantsResult, ownersResult, subscriptionsResult, sitesResult, membersResult, subscribersResult, smsAccountsResult, smsUsageResult, addonsResult, catalogResult] = await Promise.all([
+    const [tenantsResult, ownersResult, subscriptionsResult, sitesResult, membersResult, smsAccountsResult, smsUsageResult, addonsResult, catalogResult] = await Promise.all([
       admin.from("tenants").select("id,name,status,slug").order("name", { ascending: true }).limit(500),
       admin.from("tenant_owner_profiles").select("tenant_id,full_name,company_name").limit(500),
       admin.from("tenant_subscriptions").select("tenant_id,package_code,status,started_at,ends_at,billing_cycle,archived_at").order("created_at", { ascending: false }).limit(1000),
       admin.from("sites").select("id,tenant_id,status").limit(5000),
       admin.from("tenant_members").select("tenant_id,user_id,role,is_active,membership_status,expires_at").or(activeTenantMembershipOrFilter()).limit(10000),
-      admin.from("subscribers").select("tenant_id").limit(20000),
       admin.from("tenant_tweetsms_accounts").select("tenant_id,monthly_limit,is_active,credential_ciphertext").limit(500),
       admin.from("notification_messages").select("tenant_id,segment_count,status,created_at").eq("channel","sms").gte("created_at", new Date(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1).toISOString()).in("status",["processing","submitted","delivered","read","needs_review"]).limit(100000),
       admin.from("tenant_addon_requests").select("id,tenant_id,addon_code,quantity,status,duration_days,starts_at,ends_at").eq("status","approved").limit(5000),
       admin.from("platform_settings").select("value").eq("setting_key","subscription_package_catalog").maybeSingle(),
     ]);
-    const errors=[tenantsResult.error,ownersResult.error,subscriptionsResult.error,membersResult.error,subscribersResult.error,smsAccountsResult.error,smsUsageResult.error,addonsResult.error,catalogResult.error].filter(Boolean);
+    const errors=[tenantsResult.error,ownersResult.error,subscriptionsResult.error,sitesResult.error,membersResult.error,smsAccountsResult.error,smsUsageResult.error,addonsResult.error,catalogResult.error].filter(Boolean);
     if(errors.length) throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"تعذر تحميل تقرير حدود واستهلاك أصحاب المولدات."});
     const tenants=tenantsResult.data??[];
     const owners=new Map((ownersResult.data??[]).map(r=>[Number(r.tenant_id),r]));
     const subscriptions=new Map<number,any>();
     for(const row of subscriptionsResult.data??[]){const id=Number(row.tenant_id);if(!subscriptions.has(id))subscriptions.set(id,row);}
     const branches=new Map<number,number>(); for(const row of sitesResult.data??[]){if(row.status==="archived")continue;const id=Number(row.tenant_id);branches.set(id,(branches.get(id)??0)+1);}
-    const subscribers=new Map<number,number>(); for(const row of subscribersResult.data??[]){const id=Number(row.tenant_id);subscribers.set(id,(subscribers.get(id)??0)+1);}
+    const subscribers=await exactSubscriberUsage(admin, tenants.map(tenant=>Number(tenant.id)));
     const members=new Map<number,{platform:number;field:number}>(); for(const row of membersResult.data??[]){if(!row.is_active||row.membership_status!=="active"||row.role==="owner"||!isTenantMembershipUnexpired(row))continue;const id=Number(row.tenant_id);const v=members.get(id)??{platform:0,field:0};if(row.role==="technician")v.field+=1;else v.platform+=1;members.set(id,v);}
     const smsAccounts=new Map((smsAccountsResult.data??[]).map(r=>[Number(r.tenant_id),r]));
     const smsUsed=new Map<number,number>(); for(const row of smsUsageResult.data??[]){const id=Number(row.tenant_id);smsUsed.set(id,(smsUsed.get(id)??0)+Math.max(1,Number(row.segment_count??1)));}
