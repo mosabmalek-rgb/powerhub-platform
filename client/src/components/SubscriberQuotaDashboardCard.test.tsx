@@ -23,4 +23,30 @@ describe("SubscriberQuotaDashboardCard", () => {
     expect(requestUpgrade).toHaveBeenCalledWith("advanced");
     expect(screen.getByText("بلغت الحد الأقصى للمشتركين في باقتك.")).toBeInTheDocument();
   });
+
+  it("updates exhaustion and upgrade controls when refreshed capacity changes", () => {
+    const props = { packageCodes: ["basic", "advanced"], canRequestUpgrade: true, requesting: false, onRequestUpgrade: vi.fn() };
+    const { rerender } = render(<SubscriberQuotaDashboardCard {...props} quota={{ plan: "basic", limit: 100, currentCount: 100, remaining: 0 }} />);
+    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "100");
+    expect(screen.getByRole("button", { name: "طلب ترقية الباقة" })).toBeInTheDocument();
+
+    rerender(<SubscriberQuotaDashboardCard {...props} quota={{ plan: "basic", limit: 100, currentCount: 99, remaining: 1 }} />);
+    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "99");
+    expect(screen.getByText("المتبقي: 1 مشترك")).toBeInTheDocument();
+    expect(screen.queryByText("بلغت الحد الأقصى للمشتركين في باقتك.")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "طلب ترقية الباقة" })).not.toBeInTheDocument();
+
+    rerender(<SubscriberQuotaDashboardCard {...props} quota={{ plan: "basic", limit: 100, currentCount: 100, remaining: 0 }} />);
+    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "100");
+    expect(screen.getByRole("button", { name: "طلب ترقية الباقة" })).toBeInTheDocument();
+  });
+
+  it("keeps the progress indicator bounded when a reduced quota is below current usage", () => {
+    render(<SubscriberQuotaDashboardCard packageCodes={["basic", "advanced"]} quota={{ plan: "basic", limit: 100, currentCount: 110, remaining: 0 }} canRequestUpgrade={false} requesting={false} onRequestUpgrade={vi.fn()} />);
+    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "100");
+    expect(screen.getByText("110 مستخدم من 100")).toBeInTheDocument();
+    expect(screen.getByText("المتبقي: 0 مشترك")).toBeInTheDocument();
+    expect(screen.getByText("بلغت الحد الأقصى للمشتركين في باقتك.")).toBeInTheDocument();
+  });
+
 });
