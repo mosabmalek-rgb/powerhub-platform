@@ -358,6 +358,12 @@ describe("عامل TweetSMS عبر Supabase", () => {
       const query: any = {
         select() { return query; }, eq() { return query; },
         or() { return query; }, order() { return query; }, limit() { return query; },
+        in(field: string, values: string[]) {
+          expect(table).toBe("users");
+          expect(field).toBe("platform_role");
+          expect(values).toEqual(["platform_owner", "platform_admin"]);
+          return query;
+        },
         maybeSingle: async () => ({ data: table === "users" ? { id: 7 } : null, error: null }),
         then(resolve: (value: unknown) => unknown) {
           return Promise.resolve({ data: table === "notification_messages" ? pendingRows : [], error: null }).then(resolve);
