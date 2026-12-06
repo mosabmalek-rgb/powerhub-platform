@@ -15,7 +15,9 @@ describe("exact tenant subscriber report usage", () => {
   it("uses exact-count validation for quota summaries, alerts and admin detail", async () => {
     const source = await readFile(new URL("./powerhub-supabase.ts", import.meta.url), "utf8");
     const admin = await readFile(new URL("./admin-feature-controls-router.ts", import.meta.url), "utf8");
-    expect(source).toContain("requireSubscriberUsageCount(row.current_count)");
+    expect(source).not.toContain("requireSubscriberUsageCount(row.current_count)");
+    expect(source).toContain('.eq("tenant_id", tenantId).is("archived_at", null)');
+    expect(source).toContain('.eq("tenant_id", input.tenantId).is("archived_at", null)');
     expect(source).toContain("requireSubscriberUsageCount(countResult.count)");
     expect(source).toContain("currentCount = requireSubscriberUsageCount(result.count)");
     expect(admin).toContain("subscriberUsage = parseSubscriberUsageCount(subscribersResult.count)");

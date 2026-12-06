@@ -2375,7 +2375,23 @@ describe("قوائم التشغيل الأساسية عبر Supabase", () => {
 
   it("يعرض حصة المشتركين من Supabase دون MySQL", async () => {
     const caller = powerhubRouter.createCaller({ user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never, req: {} as never, res: {} as never });
-    await expect(caller.subscribers.quota({ siteId: 10 })).resolves.toEqual({ limit: 500, currentCount: 0, remaining: 500, plan: "professional" });
+    const original = state.tables.subscribers;
+    try {
+      state.tables.subscribers = [
+        { id: 30, tenant_id: 20, site_id: 10, service_status: "active", archived_at: null },
+        { id: 31, tenant_id: 20, site_id: 11, service_status: "suspended", archived_at: null },
+        { id: 32, tenant_id: 20, site_id: 10, service_status: "active", archived_at: "2026-11-30T00:00:00Z" },
+        { id: 33, tenant_id: 21, site_id: 12, service_status: "active", archived_at: null },
+      ];
+      // The legacy summary mock reports zero: the count must come from the
+      // independently validated, tenant-wide nonarchived HEAD query.
+      await expect(caller.subscribers.quota({ siteId: 10 })).resolves.toEqual({ limit: 500, currentCount: 2, remaining: 498, plan: "professional" });
+      state.subscriberHeadCount.missing = true;
+      await expect(caller.subscribers.quota({ siteId: 10 })).rejects.toMatchObject({ code: "INTERNAL_SERVER_ERROR" });
+    } finally {
+      state.tables.subscribers = original;
+      state.subscriberHeadCount.missing = false;
+    }
   });
 
   it("يعود لمسار قراءة الحصة المتوافق إذا لم تُطبّق ترحيلة RPC بعد", async () => {
@@ -2390,9 +2406,10 @@ describe("قوائم التشغيل الأساسية عبر Supabase", () => {
     const original = state.tables.subscribers;
     try {
       state.tables.subscribers = [
-        { id: 30, tenant_id: 20, site_id: 10, service_status: "active" },
-        { id: 31, tenant_id: 20, site_id: 10, service_status: "archived" },
-        { id: 32, tenant_id: 21, site_id: 11, service_status: "active" },
+        { id: 30, tenant_id: 20, site_id: 10, service_status: "active", archived_at: null },
+        { id: 31, tenant_id: 20, site_id: 10, service_status: "active", archived_at: "2026-11-30T00:00:00Z" },
+        { id: 32, tenant_id: 21, site_id: 11, service_status: "active", archived_at: null },
+        { id: 33, tenant_id: 20, site_id: 11, service_status: "suspended", archived_at: null },
       ];
       await expect(caller.subscribers.quota({ siteId: 10 })).resolves.toMatchObject({ limit: 1000, currentCount: 2, remaining: 998, plan: "professional" });
       expect(state.rpcCalls.map((call) => call.name)).toContain("powerhub_effective_tenant_quota");
