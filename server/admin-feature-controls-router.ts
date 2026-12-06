@@ -19,11 +19,11 @@ const limitModeSchema = z.enum(["inherit","manual","unlimited"]);
 const addonBillingModeSchema = z.enum(["free","paid"]);
 const addonFeatureMap: Record<string, string> = { subscriber_management: "subscribers50", platform_users: "platformUser", field_users: "fieldUser", branch_management: "branch", sms: "sms" };
 
-// Preserve existing all-row report semantics pending archive/quota reconciliation.
+// Quota counts all nonarchived subscribers, including suspended subscribers.
 async function exactSubscriberUsage(admin: ReturnType<typeof supabaseAdmin>, tenantIds: number[]) {
   try {
     return await countTenantSubscriberUsage(tenantIds, tenantId =>
-      admin.from("subscribers").select("id", { count: "exact", head: true }).eq("tenant_id", tenantId));
+      admin.from("subscribers").select("id", { count: "exact", head: true }).eq("tenant_id", tenantId).is("archived_at", null));
   } catch {
     throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر احتساب استهلاك المشتركين." });
   }
@@ -36,7 +36,7 @@ async function tenantFeatureSnapshot(tenantId: number) {
     admin.from("tenant_owner_profiles").select("tenant_id,owner_user_id,full_name,phone,email,company_name").eq("tenant_id",tenantId).maybeSingle(),
     admin.from("tenant_subscriptions").select("id,package_code,status,started_at,ends_at,billing_cycle").eq("tenant_id",tenantId).order("created_at",{ascending:false}).limit(1).maybeSingle(),
     admin.from("sites").select("id,status",{count:"exact",head:true}).eq("tenant_id",tenantId),
-    admin.from("subscribers").select("id",{count:"exact",head:true}).eq("tenant_id",tenantId),
+    admin.from("subscribers").select("id",{count:"exact",head:true}).eq("tenant_id",tenantId).is("archived_at", null),
     admin.from("tenant_members").select("user_id,role,is_active,membership_status,expires_at").eq("tenant_id",tenantId),
     admin.rpc("powerhub_admin_tenant_feature_controls",{p_tenant_id:tenantId}),
     admin.from("package_feature_policies").select("package_code,feature_key,policy,default_limit,limit_mode").order("feature_key"),

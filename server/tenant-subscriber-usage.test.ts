@@ -55,7 +55,14 @@ describe("exact tenant subscriber report usage", () => {
   it("wires exact scoped counts into both admin reports instead of capped scans", async () => {
     const source = await readFile(new URL("./admin-feature-controls-router.ts", import.meta.url), "utf8");
     expect(source).not.toContain('from("subscribers").select("tenant_id").limit(');
-    expect(source).toContain('select("id", { count: "exact", head: true }).eq("tenant_id", tenantId)');
+    expect(source).toContain('select("id", { count: "exact", head: true }).eq("tenant_id", tenantId).is("archived_at", null)');
+    expect(source).toContain('select("id",{count:"exact",head:true}).eq("tenant_id",tenantId).is("archived_at", null)');
+    const subscriberQueries = source.split("\n").filter(line => line.includes('from("subscribers")'));
+    expect(subscriberQueries).toHaveLength(2);
+    for (const query of subscriberQueries) {
+      expect(query).toContain('.is("archived_at", null)');
+      expect(query).not.toContain('service_status');
+    }
     expect(source).toContain("exactSubscriberUsage(admin, (tenantsResult.data ?? []).map");
     expect(source).toContain("exactSubscriberUsage(admin, tenants.map");
   });
