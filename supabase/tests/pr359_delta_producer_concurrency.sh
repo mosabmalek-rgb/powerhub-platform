@@ -4243,6 +4243,7 @@ echo PR359_OPENING_DEPOSIT_IMMUTABLE_ATOMIC_CANDIDATE_PASS
 
 # A scoped replay preflight can validate a stored compound response even at
 # quota, but cannot authorize a fresh create outside the atomic outer writer.
+outer_before="$(composition_state)"
 run_sql < supabase/tests/fixtures/pr359_subscriber_replay_verifier_candidate_20261201.sql
 run_sql <<SQL
 BEGIN;
@@ -4257,6 +4258,13 @@ DO \$verify\$ DECLARE o record; answer jsonb; legacy_key uuid := '35900000-0000-
   12.5,'2026-11-30T12:00:00Z',NULL,true,NULL,NULL,NULL,3,$settings_id,
   'cash','PR359-COMPOUND-VALID',NULL,'$deposit_op') INTO answer;
  IF answer IS DISTINCT FROM o.response THEN RAISE EXCEPTION 'exact compound replay at quota failed'; END IF;
+ -- The original immutable intent is independent of decimal scale, UTC
+ -- offset spelling, optional blank fields, and surrounding name/phone space.
+ SELECT public.pr359_verify_subscriber_deposit_replay_candidate(
+  10,100,1,' PR359 compound immutable ',' 0590000087 ','',' ','residential','$compound_op',
+  12.500,'2026-11-30T14:00:00+02:00',' ',true,NULL,NULL,NULL,3.000,$settings_id,
+  'cash','PR359-COMPOUND-VALID',NULL,'$deposit_op') INTO answer;
+ IF answer IS DISTINCT FROM o.response THEN RAISE EXCEPTION 'normalized compound replay at quota failed'; END IF;
  SELECT public.pr359_verify_subscriber_deposit_replay_candidate(
   10,100,1,'fresh operation','0590000087',NULL,NULL,'residential',
   '35900000-0000-4000-8000-000000000098',12.5,'2026-11-30T12:00:00Z',
@@ -4317,7 +4325,9 @@ DROP FUNCTION public.pr359_verify_subscriber_deposit_replay_candidate(
  bigint,bigint,bigint,text,text,text,text,text,uuid,numeric,timestamptz,text,
  boolean,uuid,uuid,text,numeric,bigint,text,text,text,uuid);
 SQL
+[[ "$(composition_state)" == "$outer_before" ]]
 echo PR359_SUBSCRIBER_COMPOUND_REPLAY_PREFLIGHT_CANDIDATE_PASS
+echo PR359_SUBSCRIBER_COMPOUND_NORMALIZED_REPLAY_STATE_CANDIDATE_PASS
 
 # Offline compound branch: rollback after claim and exact replay after commit.
 offline_compound_op="35900000-0000-4000-8000-000000000072"
