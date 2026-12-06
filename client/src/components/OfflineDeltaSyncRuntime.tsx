@@ -730,6 +730,7 @@ export function OfflineDeltaSyncRuntime() {
           cursor: snapshot.snapshot_cursor,
           rows: snapshotRows,
           applyCache,
+          isCacheCurrent: boundary.isUnchanged,
         };
       };
       try {

@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { QueryClient } from "@tanstack/react-query";
+import { captureSnapshotQueryBoundary } from "./offline-snapshot-query-boundary";
 import {
   applyDeltaChanges,
   assertDeltaRowWithinScope,
@@ -1122,6 +1124,64 @@ describe("Snapshot repair session replacement boundaries", () => {
     expect(pull).not.toHaveBeenCalled();
     expect(await storage.getCursor(target)).toBe("10");
     expect(await storage.getRepairVersion!(target)).toBeUndefined();
+  });
+});
+
+describe("Snapshot query boundary through durable checkpoint", () => {
+  it.each([false, true])("defers a conflicting live query before checkpoint (versioned repair: %s)", async (versioned) => {
+    const target: DeltaCursorScope = { ...scope, entityType: "maintenance_work_order_parts:42" };
+    const old = { id: 5, tenantId: 1, siteId: 7, workOrderId: 42 };
+    const fresh = { ...old, id: 6 };
+    const storage = memoryStorage("10", [old]);
+    const client = new QueryClient();
+    const key = ["parts", 42];
+    const realReplace = storage.replaceSnapshot;
+    let injectConflict = true;
+    const replace = vi.spyOn(storage, "replaceSnapshot").mockImplementation(async (...args) => {
+      const guard = args[3];
+      expect(guard?.()).toBe(true);
+      // Simulate an async storage wait after cache persistence but before
+      // the guarded storage transaction publishes rows and its cursor.
+      await Promise.resolve();
+      if (injectConflict) client.setQueryData(key, ["live"]);
+      if (!guard?.()) throw new Error("checkpoint superseded");
+      await realReplace(...args);
+    });
+    let pulled = 0;
+    const pull = vi.fn(async () => {
+      if (!versioned && pulled++ === 0) return page({
+        entity_type: target.entityType, status: "reset_required", current_cursor: "12",
+        retained_from_cursor: "11", snapshot_cursor: "12", through_cursor: "12", next_cursor: null, changes: [],
+      });
+      return page({ entity_type: target.entityType, current_cursor: "12", through_cursor: "12", next_cursor: "12" });
+    });
+    try {
+      client.setQueryData(key, ["old"]);
+      const rebuildSnapshot = async () => {
+        const boundary = captureSnapshotQueryBoundary(() => client.getQueryCache().findAll());
+        return { cursor: "12", rows: [fresh], isCacheCurrent: boundary.isUnchanged,
+          applyCache: async () => {
+            const query = client.getQueryCache().find({ queryKey: key, exact: true })!;
+            boundary.assertUnchanged();
+            client.setQueryData(key, ["snapshot"]);
+            boundary.acceptLocalWrite(query);
+          } };
+      };
+      const input = { scope: target, storage, afterCursor: "10", pull, rebuildSnapshot,
+        ...(versioned ? { repairSnapshot: true, repairVersion: 1 } : {}) };
+      await expect(pullDeltaPages(input)).rejects.toThrow("checkpoint superseded");
+      expect(replace).toHaveBeenCalledTimes(1);
+      expect(await storage.getCursor(target)).toBe("10");
+      expect(await storage.getRepairVersion!(target)).toBeUndefined();
+      expect((await storage.listEntities(target)).map(row => row.rowData)).toEqual([old]);
+      expect(client.getQueryData(key)).toEqual(["live"]);
+      injectConflict = false;
+      pulled = 0;
+      await expect(pullDeltaPages(input)).resolves.toMatchObject({ cursor: "12" });
+      expect(await storage.getCursor(target)).toBe("12");
+      expect(await storage.getRepairVersion!(target)).toBe(versioned ? 1 : undefined);
+      expect((await storage.listEntities(target)).map(row => row.rowData)).toEqual([fresh]);
+    } finally { client.clear(); }
   });
 });
 

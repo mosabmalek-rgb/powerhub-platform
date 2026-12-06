@@ -955,7 +955,7 @@ export async function pullDeltaPages<Row extends Record<string, unknown>>(input:
   pageSize?: number;
   pull: (args: { afterCursor: string | null; throughCursor: string | null; pageSize: number }) => Promise<DeltaPage<Row>>;
   applyPage?: (page: DeltaPage<Row>) => Promise<void>;
-  rebuildSnapshot: (requestedCursor: string) => Promise<{ cursor: string; rows: readonly Row[]; applyCache?: () => Promise<void> }>;
+  rebuildSnapshot: (requestedCursor: string) => Promise<{ cursor: string; rows: readonly Row[]; applyCache?: () => Promise<void>; isCacheCurrent?: () => boolean }>;
   storage?: DeltaSyncStorage<Row>;
   /** Explicit, caller-authorized repair after the producer fix is certified. Never set from an untrusted query parameter. */
   repairSnapshot?: boolean;
@@ -1016,8 +1016,13 @@ export async function pullDeltaPages<Row extends Record<string, unknown>>(input:
       assertDeltaSnapshotRows(input.scope, snapshot.rows);
       // Cache writes must follow snapshot validation and precede the durable cursor.
       await snapshot.applyCache?.();
-      assertDeltaSyncRunActive(input.isCurrent);
-      await storage.replaceSnapshot(input.scope, snapshot.rows, snapshotCursor, input.isCurrent, input.repairVersion);
+      // A live query can change after cache persistence, while opening or
+      // waiting for the IndexedDB transaction. Keep that boundary guarded
+      // at the storage callbacks as well as the authenticated run.
+      const canCheckpoint = () => (!input.isCurrent || input.isCurrent()) &&
+        (!snapshot.isCacheCurrent || snapshot.isCacheCurrent());
+      assertDeltaSyncRunActive(canCheckpoint);
+      await storage.replaceSnapshot(input.scope, snapshot.rows, snapshotCursor, canCheckpoint, input.repairVersion);
       assertDeltaSyncRunActive(input.isCurrent);
       cursor = snapshotCursor;
     }
@@ -1055,8 +1060,13 @@ export async function pullDeltaPages<Row extends Record<string, unknown>>(input:
       assertDeltaSnapshotWatermark(snapshotCursor, floor);
       assertDeltaSnapshotRows(input.scope, snapshot.rows);
       await snapshot.applyCache?.();
-      assertDeltaSyncRunActive(input.isCurrent);
-      await storage.replaceSnapshot(input.scope, snapshot.rows, snapshotCursor, input.isCurrent);
+      // A live query can change after cache persistence, while opening or
+      // waiting for the IndexedDB transaction. Keep that boundary guarded
+      // at the storage callbacks as well as the authenticated run.
+      const canCheckpoint = () => (!input.isCurrent || input.isCurrent()) &&
+        (!snapshot.isCacheCurrent || snapshot.isCacheCurrent());
+      assertDeltaSyncRunActive(canCheckpoint);
+      await storage.replaceSnapshot(input.scope, snapshot.rows, snapshotCursor, canCheckpoint);
       assertDeltaSyncRunActive(input.isCurrent);
       cursor = snapshotCursor;
       through = null;
