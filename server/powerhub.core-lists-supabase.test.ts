@@ -6,6 +6,7 @@ const state = vi.hoisted(() => {
   const orderCalls: Array<{ table: string; column: string; options: unknown }> = [];
   const rpcCalls: Array<{ name: string; args: unknown }> = [];
   const missingRpcs = new Set<string>();
+  const subscriberHeadCount = { missing: false };
   const site = { id: 10, tenant_id: 20, name: "الفرع الرئيسي", code: "MAIN", city: "غزة", address: null, status: "active", anomaly_alert_percent: 50, invoice_due_days: 14, invoice_due_hours: 336, created_at: "2026-08-01T00:00:00.000Z" };
   const subscriber = { id: 30, tenant_id: 20, site_id: 10, subscriber_no: "MAIN-001", client_operation_id: null, full_name: "مشترك الاختبار", phone: "+970595000000", whatsapp_number: null, address: null, subscription_type: "residential", service_status: "active", archived_at: null, purge_after_at: null, created_at: "2026-08-01T00:00:00.000Z", updated_at: "2026-08-01T00:00:00.000Z" };
   const tables: Record<string, unknown[]> = {
@@ -46,8 +47,12 @@ const state = vi.hoisted(() => {
     from(table: string) {
       const rows = tables[table] ?? [];
       let filteredRows = rows;
+      let exactSubscriberHead = false;
       const query = {
-        select: () => query,
+        select: (_columns?: string, options?: { count?: string; head?: boolean }) => {
+          exactSubscriberHead = table === "subscribers" && options?.count === "exact" && options.head === true;
+          return query;
+        },
         eq: (column: string, value: unknown) => { filteredRows = filteredRows.filter((row) => !(column in (row as Record<string, unknown>)) || (row as Record<string, unknown>)[column] === value); return query; },
         in: (column: string, values: unknown[]) => { filteredRows = filteredRows.filter((row) => !(column in (row as Record<string, unknown>)) || values.includes((row as Record<string, unknown>)[column])); return query; },
         gt: (column: string, value: unknown) => { filteredRows = filteredRows.filter((row) => { const record = row as Record<string, unknown>; return !(column in record) || (record[column] != null && Number(record[column]) > Number(value)); }); return query; },
@@ -119,7 +124,9 @@ const state = vi.hoisted(() => {
         then: <TResult1 = { data: unknown[]; error: null }, TResult2 = never>(
           onfulfilled?: ((value: { data: unknown[]; error: null }) => TResult1 | PromiseLike<TResult1>) | null,
           onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null,
-        ) => resolved(filteredRows).then(onfulfilled, onrejected),
+        ) => Promise.resolve(exactSubscriberHead
+          ? { data: [] as unknown[], error: null, count: subscriberHeadCount.missing ? null : filteredRows.length }
+          : { data: filteredRows, error: null }).then(onfulfilled, onrejected),
       };
       const updateQuery = {
         eq: () => updateQuery,
@@ -453,7 +460,7 @@ const state = vi.hoisted(() => {
     },
   };
   const defaultRpc = client.rpc;
-  return { client, tables, inserts, updates, orderCalls, rpcCalls, missingRpcs, defaultRpc };
+  return { client, tables, inserts, updates, orderCalls, rpcCalls, missingRpcs, defaultRpc, subscriberHeadCount };
 });
 
 const notificationWorker = vi.hoisted(() => ({ processQueue: vi.fn(), processById: vi.fn() }));
@@ -550,6 +557,7 @@ describe("قوائم التشغيل الأساسية عبر Supabase", () => {
     state.orderCalls.splice(0);
     state.rpcCalls.splice(0);
     state.missingRpcs.clear();
+    state.subscriberHeadCount.missing = false;
     notificationWorker.processQueue.mockReset();
     notificationWorker.processById.mockReset();
   });
@@ -2379,8 +2387,30 @@ describe("قوائم التشغيل الأساسية عبر Supabase", () => {
       return state.defaultRpc(name, args);
     });
     const caller = powerhubRouter.createCaller({ user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never, req: {} as never, res: {} as never });
-    await expect(caller.subscribers.quota({ siteId: 10 })).resolves.toMatchObject({ limit: 1000, currentCount: 0, remaining: 1000, plan: "professional" });
-    expect(state.rpcCalls.map((call) => call.name)).toContain("powerhub_effective_tenant_quota");
+    const original = state.tables.subscribers;
+    try {
+      state.tables.subscribers = [
+        { id: 30, tenant_id: 20, site_id: 10, service_status: "active" },
+        { id: 31, tenant_id: 20, site_id: 10, service_status: "archived" },
+        { id: 32, tenant_id: 21, site_id: 11, service_status: "active" },
+      ];
+      await expect(caller.subscribers.quota({ siteId: 10 })).resolves.toMatchObject({ limit: 1000, currentCount: 2, remaining: 998, plan: "professional" });
+      expect(state.rpcCalls.map((call) => call.name)).toContain("powerhub_effective_tenant_quota");
+      state.tables.subscribers = [];
+      await expect(caller.subscribers.quota({ siteId: 10 })).resolves.toMatchObject({ limit: 1000, currentCount: 0, remaining: 1000 });
+    } finally {
+      state.tables.subscribers = original;
+    }
+  });
+
+  it("rejects a missing exact count in the legacy subscriber quota fallback", async () => {
+    state.missingRpcs.add("powerhub_subscriber_quota_summary");
+    state.subscriberHeadCount.missing = true;
+    const caller = powerhubRouter.createCaller({ user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never, req: {} as never, res: {} as never });
+    await expect(caller.subscribers.quota({ siteId: 10 })).rejects.toMatchObject({
+      code: "INTERNAL_SERVER_ERROR",
+      message: "تعذر احتساب استهلاك المشتركين.",
+    });
   });
 
   it("يحفظ الاستيراد الجماعي عبر RPC Supabase الذرية دون MySQL", async () => {

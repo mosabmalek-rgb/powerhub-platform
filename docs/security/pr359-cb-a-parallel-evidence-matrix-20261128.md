@@ -574,3 +574,8 @@ Head `e86897a017e9d1cca04755d059c499e2ab40dfe6`: Security 47637799354, PostgreSQ
 Head `b47a4e4dc785ed3189903628dae5189b3232d02d`: all six workflows succeeded (CI 47638564169, PostgreSQL 47638564149, Security 47638564166, Admin Guard 47638564223, B5 47638564139, Docker Shadow 47638564240). Invoice dispatch regression fixture correction accepted by CI.
 
 Share strict exact subscriber-count parsing across admin list/detail, owner summary RPC, legacy summary fallback and subscriber quota-alert reads. Accept nonnegative safe integers and decimal strings; reject missing, fractional, negative, unsafe or malformed counts instead of reporting zero. Preserve existing all-row semantics, limit handling and atomic writer authority. Add parser and wiring regressions. Archive policy, writer/resolver parity, report latency and full acceptance remain open. New-head CI pending; no hosted writes, release SQL, repair activation, merge or gate changes.
+
+
+### 2026-12-06 — Exact-count quota fallback fixture correction
+
+Head `f78aedb60a718e0fe52f830c3963735b13da42d6`: Security 47639400310, PostgreSQL 47639400361, Admin Guard 47639400318, B5 47639400315, Docker Shadow 47639400356 succeeded. CI 47639400299/job 146050053117 failed one of 1549 tests (1545 passed, 3 skipped); native Chromium 146050052927 passed. The legacy summary fallback test double returned rows without the exact count metadata. Model subscriber HEAD exact count after tenant filtering; test positive counts, legitimate zero, tenant isolation, existing all-row semantics including archived, and explicit failure on missing count. No production policy change or relaxation of validation. New-head CI pending. No hosted writes, repair activation, merge or gate changes.
