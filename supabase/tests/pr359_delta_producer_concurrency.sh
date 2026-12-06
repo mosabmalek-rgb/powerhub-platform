@@ -4586,6 +4586,73 @@ SQL
 echo PR359_ACTUAL_BULK_QUOTA_AND_ARCHIVED_MATCH_CHARACTERIZED
 echo PR359_BULK_QUOTA_POLICY_APPROVED=FALSE
 
+# Test the delegated archived-identity policy against the captured bulk body,
+# separately from the historical characterization. No release DDL.
+outer_before="$(composition_state)"
+{
+ printf 'BEGIN;\n'
+ cat supabase/tests/fixtures/pr359_bulk_catalog_20261201.sql
+ cat <<'SQL'
+DO $patch$ DECLARE d text; anchor text:='    if req is not null then'; replacement text; BEGIN
+ IF current_database()<>'maintenance_phase_c_test' THEN RAISE EXCEPTION 'disposable bulk candidate only'; END IF;
+ d:=pg_get_functiondef('public.powerhub_bulk_upsert_subscribers(bigint,bigint,bigint,jsonb,boolean,integer,text,text)'::regprocedure);
+ IF (length(d)-length(replace(d,anchor,'')))/length(anchor)<>1 THEN RAISE EXCEPTION 'bulk match anchor drift'; END IF;
+ replacement:=$body$    -- Ambiguous archived identities require explicit lifecycle reconciliation.
+    if exists(select 1 from public.subscribers
+      where tenant_id=p_tenant_id and site_id=p_site_id and archived_at is not null
+        and ((req is not null and upper(subscriber_no)=req)
+          or (req is null and lower(trim(full_name))=lower(f) and phone=ph))) then
+      out_failed:=out_failed||jsonb_build_array(jsonb_build_object('sourceRow',n,'fullName',f,'reason','المشترك مؤرشف؛ يلزم مراجعته أو استعادته صراحة.'));
+      continue;
+    end if;
+    if req is not null then$body$;
+ d:=replace(d,anchor,replacement);
+ -- Explicitly restrict ordinary matching to nonarchived records.
+ IF (length(d)-length(replace(d,'where tenant_id=p_tenant_id and site_id=p_site_id and upper(subscriber_no)=req','')))/length('where tenant_id=p_tenant_id and site_id=p_site_id and upper(subscriber_no)=req')<>1
+ OR (length(d)-length(replace(d,'where tenant_id=p_tenant_id and site_id=p_site_id and lower(trim(full_name))=lower(f) and phone=ph','')))/length('where tenant_id=p_tenant_id and site_id=p_site_id and lower(trim(full_name))=lower(f) and phone=ph')<>1
+ THEN RAISE EXCEPTION 'bulk identity anchor drift'; END IF;
+ d:=replace(d,'where tenant_id=p_tenant_id and site_id=p_site_id and upper(subscriber_no)=req','where tenant_id=p_tenant_id and site_id=p_site_id and archived_at is null and upper(subscriber_no)=req');
+ d:=replace(d,'where tenant_id=p_tenant_id and site_id=p_site_id and lower(trim(full_name))=lower(f) and phone=ph','where tenant_id=p_tenant_id and site_id=p_site_id and archived_at is null and lower(trim(full_name))=lower(f) and phone=ph');
+ EXECUTE d;
+END $patch$;
+DO $verify$ DECLARE sid bigint; original jsonb; number text; r record; replay record; rows jsonb; n integer; BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_proc WHERE oid='public.powerhub_bulk_upsert_subscribers(bigint,bigint,bigint,jsonb,boolean,integer,text,text)'::regprocedure
+  AND prosecdef AND proconfig=ARRAY['search_path=public, pg_temp']
+  AND NOT has_function_privilege('anon',oid,'EXECUTE') AND NOT has_function_privilege('authenticated',oid,'EXECUTE')
+  AND has_function_privilege('service_role',oid,'EXECUTE')) THEN RAISE EXCEPTION 'bulk candidate metadata drift'; END IF;
+ SELECT s.id,s.subscriber_no INTO STRICT sid,number FROM public.subscribers s
+ WHERE s.tenant_id=10 AND s.site_id=100 AND s.archived_at IS NULL
+   AND nullif(btrim(s.subscriber_no),'') IS NOT NULL
+   AND (SELECT count(*) FROM public.subscribers x WHERE x.tenant_id=s.tenant_id AND x.site_id=s.site_id AND upper(x.subscriber_no)=upper(s.subscriber_no))=1
+ ORDER BY s.id LIMIT 1;
+ UPDATE public.subscribers SET archived_at=now(),full_name='PR359 archived candidate identity',phone='0590000291' WHERE id=sid;
+ SELECT to_jsonb(s) INTO STRICT original FROM public.subscribers s WHERE s.id=sid;
+ SELECT count(*)::integer INTO n FROM public.subscribers WHERE tenant_id=10 AND archived_at IS NULL;
+ UPDATE public.package_feature_policies SET default_limit=n+2 WHERE package_code='pr359-subscriber-quota' AND feature_key='subscriber_management';
+ IF (SELECT effective_limit FROM public.powerhub_resolve_tenant_feature_policy(10,'subscriber_management')) IS DISTINCT FROM n+2 THEN RAISE EXCEPTION 'bulk candidate quota fixture mismatch'; END IF;
+ rows:=jsonb_build_array(jsonb_build_object('sourceRow',94,'fullName','PR359 archived candidate renamed','phone','0590000292','subscriberNo',number,'subscriptionType','residential'));
+ SELECT * INTO STRICT r FROM public.powerhub_bulk_upsert_subscribers(10,100,1,rows,true,999999,'pr359-bulk-archive-candidate-94','pr359-bulk-archive-candidate-fp-94');
+ IF r.replayed OR jsonb_array_length(r.failed)<>1 OR jsonb_array_length(r.created)<>0 OR jsonb_array_length(r.updated)<>0
+ OR r.failed->0->>'reason' IS DISTINCT FROM 'المشترك مؤرشف؛ يلزم مراجعته أو استعادته صراحة.' THEN RAISE EXCEPTION 'archived numbered identity not refused'; END IF;
+ SELECT * INTO STRICT replay FROM public.powerhub_bulk_upsert_subscribers(10,100,1,rows,true,0,'pr359-bulk-archive-candidate-94','pr359-bulk-archive-candidate-fp-94');
+ IF NOT replay.replayed OR replay.failed IS DISTINCT FROM r.failed OR replay.created IS DISTINCT FROM r.created OR replay.updated IS DISTINCT FROM r.updated THEN RAISE EXCEPTION 'archived rejection replay mismatch'; END IF;
+ rows:=jsonb_build_array(jsonb_build_object('sourceRow',95,'fullName','PR359 archived candidate identity','phone','0590000291','subscriptionType','residential'),
+ jsonb_build_object('sourceRow',96,'fullName','PR359 new candidate identity','phone','0590000296','subscriptionType','residential'));
+ SELECT * INTO STRICT r FROM public.powerhub_bulk_upsert_subscribers(10,100,1,rows,false,0,'pr359-bulk-archive-candidate-95','pr359-bulk-archive-candidate-fp-95');
+ IF r.replayed OR jsonb_array_length(r.failed)<>1 OR jsonb_array_length(r.created)<>1 OR jsonb_array_length(r.updated)<>0
+ OR (r.failed->0->>'sourceRow')::int<>95 OR (r.created->0->>'sourceRow')::int<>96
+ OR r.failed->0->>'reason' IS DISTINCT FROM 'المشترك مؤرشف؛ يلزم مراجعته أو استعادته صراحة.'
+ OR (SELECT count(*) FROM public.subscribers WHERE tenant_id=10 AND archived_at IS NULL)<>n+1
+ OR (SELECT to_jsonb(s) FROM public.subscribers s WHERE s.id=sid) IS DISTINCT FROM original
+ THEN RAISE EXCEPTION 'archived name/phone candidate or fresh row mismatch'; END IF;
+END $verify$;
+SQL
+ printf 'ROLLBACK;\n'
+} | run_sql
+[[ "$(composition_state)" == "$outer_before" ]]
+echo PR359_BULK_ARCHIVED_IDENTITY_POLICY_CANDIDATE_PASS
+
+
 # Compare one proposed quota contract against the actual catalog and feature
 # resolvers. This helper never replaces an application RPC and is rolled back.
 outer_before="$(composition_state)"
