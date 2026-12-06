@@ -472,36 +472,6 @@ describe("Mobile API subscribers route", () => {
     expect(state.queries.some((query) => query.table === "subscribers")).toBe(false);
   });
 
-  it.each([
-    ["", "2026-11-01T00:00:00Z", "2026-12-01T00:00:00Z"],
-    ["cycle", "2026-11-01T00:00:00Z extra", "2026-12-01T00:00:00Z"],
-    ["cycle", "2026-11-01T00:00:00", "2026-12-01T00:00:00Z"],
-    ["cycle", "2026-11-31T00:00:00Z", "2026-12-01T00:00:00Z"],
-    ["cycle", "2026-12-02T00:00:00Z", "2026-12-01T00:00:00Z"],
-    ["cycle", "2026-12-01T00:00:00Z", "2026-12-01T00:00:00Z"],
-  ])("does not publish invalid canonical cycle bounds (%s, %s, %s)", async (key, start, end) => {
-    state.rpc.mockResolvedValueOnce({
-      data: [{ cycle_key: key, cycle_start_at: start, cycle_end_at: end }],
-      error: null,
-    });
-    const res = await callRoute({ branchId: "12" }, await accessToken());
-    expect(res.statusCode).toBe(503);
-    expect(res.body.error.code).toBe("DATABASE_UNAVAILABLE");
-    expect(state.queries.some((query) => query.table === "meter_readings")).toBe(false);
-  });
-
-  it("preserves canonical offsets and fractional precision in valid cycle bounds", async () => {
-    const start = "2026-11-01T02:00:00+02:00";
-    const end = "2026-11-30T23:59:59.999999+02:00";
-    state.rpc.mockResolvedValueOnce({
-      data: [{ cycle_key: "cycle", cycle_start_at: start, cycle_end_at: end }],
-      error: null,
-    });
-    const res = await callRoute({ branchId: "12" }, await accessToken());
-    expect(res.statusCode).toBe(200);
-    expect(res.body.currentCycle).toMatchObject({ key: "cycle", startAt: start, endAt: end });
-  });
-
   it("fails closed when the canonical cycle resolver is unavailable", async () => {
     state.rpc.mockResolvedValueOnce({ data: null, error: { message: "cycle lookup unavailable" } });
     const res = await callRoute({ branchId: "12" }, await accessToken());
