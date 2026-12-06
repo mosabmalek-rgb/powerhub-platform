@@ -183,14 +183,24 @@ async function resolveMobileReadingCycle(tenantId: number, siteId: number, readi
     cycle_end_at?: string | null;
     cycle_label?: string | null;
   } | null;
-  if (!row?.cycle_key || !row.cycle_start_at || !row.cycle_end_at) {
-    return { cycle: null, error: { message: "Canonical reading-cycle boundaries were not returned." } };
+  // Reject corrupt bounds before using them for subscriber queries or Delta
+  // cursors. Preserve the original precision and offset in successful replies.
+  const timestamp = z.string().datetime({ offset: true });
+  if (typeof row?.cycle_key !== "string" || !row.cycle_key.trim() ||
+      !timestamp.safeParse(row.cycle_start_at).success ||
+      !timestamp.safeParse(row.cycle_end_at).success ||
+      !Number.isFinite(Date.parse(row.cycle_start_at ?? "")) ||
+      !Number.isFinite(Date.parse(row.cycle_end_at ?? "")) ||
+      Date.parse(row.cycle_start_at ?? "") >= Date.parse(row.cycle_end_at ?? "")) {
+    return { cycle: null, error: { message: "Canonical reading-cycle boundaries were not returned or were invalid." } };
   }
+  const startAt = row.cycle_start_at!;
+  const endAt = row.cycle_end_at!;
   return {
     cycle: {
       key: row.cycle_key,
-      startAt: row.cycle_start_at,
-      endAt: row.cycle_end_at,
+      startAt,
+      endAt,
       label: row.cycle_label ?? row.cycle_key,
       asOf: at,
     },
