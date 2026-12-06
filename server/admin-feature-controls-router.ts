@@ -2,7 +2,7 @@ import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { router } from "./_core/trpc";
 import { supabaseAdmin } from "./supabase-admin";
-import { countTenantSubscriberUsage } from "./tenant-subscriber-usage";
+import { countTenantSubscriberUsage, parseSubscriberUsageCount } from "./tenant-subscriber-usage";
 import { authenticatedProcedure } from "./_core/trpc";
 import { activeTenantMembershipOrFilter, isTenantMembershipUnexpired } from "./tenant-membership-expiry";
 
@@ -54,6 +54,12 @@ async function tenantFeatureSnapshot(tenantId: number) {
   ]);
   const errors = [tenantResult.error,ownerResult.error,subscriptionResult.error,sitesResult.error,subscribersResult.error,membersResult.error,controlsResult.error,policiesResult.error,addonsResult.error,paymentDocumentationAccessResult.error,supportChatPolicyResult.error,aiAssistantPolicyResult.error, ...quotaResults.map((result:any)=>result.error)].filter(Boolean);
   if (errors.length) throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"تعذر تحميل مصفوفة ميزات صاحب المولد."});
+  let subscriberUsage: number;
+  try {
+    subscriberUsage = parseSubscriberUsageCount(subscribersResult.count);
+  } catch {
+    throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر احتساب استهلاك المشتركين." });
+  }
   const subscription = subscriptionResult.data;
   const packagePolicies = (policiesResult.data ?? []).filter((row:any)=>row.package_code === subscription?.package_code);
   const controls = controlsResult.data ?? [];
@@ -63,7 +69,7 @@ async function tenantFeatureSnapshot(tenantId: number) {
     owner: ownerResult.data ? { fullName:ownerResult.data.full_name, phone:ownerResult.data.phone, email:ownerResult.data.email, companyName:ownerResult.data.company_name, userId:ownerResult.data.owner_user_id ? Number(ownerResult.data.owner_user_id) : null } : null,
     subscription: subscription ? { id:Number(subscription.id), packageCode:subscription.package_code, status:subscription.status, startedAt:subscription.started_at, endsAt:subscription.ends_at, billingCycle:subscription.billing_cycle, isEffectivelyActive: ["trial","active"].includes(String(subscription.status)) && (!subscription.ends_at || new Date(subscription.ends_at).getTime() > Date.now()) } : null,
     usage: {
-      subscribers: Number(subscribersResult.count ?? 0),
+      subscribers: subscriberUsage,
       branches: Number(sitesResult.count ?? 0),
       platformUsers: members.filter((m:any)=>m.is_active && m.membership_status === "active" && m.role !== "owner").length,
       fieldUsers: members.filter((m:any)=>m.is_active && m.membership_status === "active" && m.role === "technician").length,

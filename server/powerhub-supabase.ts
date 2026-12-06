@@ -1,6 +1,7 @@
 import { TRPCError } from "@trpc/server";
 import { applyStaffCapabilityOverrides, defaultCapabilitiesForRole, powerCapabilityLabels, type PowerCapability, type PowerRole } from "../shared/powerhub-rbac";
 import { supabaseAdmin } from "./supabase-admin";
+import { parseSubscriberUsageCount } from "./tenant-subscriber-usage";
 import { measureB5Stage } from "./b5-request-trace";
 import { recordTenantSearchMetric } from "./tenant-search-telemetry";
 import { requireTenantSubscription } from "./subscription-access";
@@ -1660,6 +1661,14 @@ function isMissingSubscriberQuotaSummaryRpc(error: { code?: string; message?: st
     || /could not find .*powerhub_subscriber_quota_summary.*schema cache|function .*powerhub_subscriber_quota_summary.*does not exist/i.test(error.message ?? "");
 }
 
+function requireSubscriberUsageCount(value: unknown): number {
+  try {
+    return parseSubscriberUsageCount(value);
+  } catch {
+    throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر احتساب استهلاك المشتركين." });
+  }
+}
+
 export async function getSupabaseOwnerSubscriberQuota(tenantId: number) {
   const admin = supabaseAdmin();
   // The one-round-trip RPC is deployed with this PR's migration. Until that migration
@@ -1673,8 +1682,7 @@ export async function getSupabaseOwnerSubscriberQuota(tenantId: number) {
     const rawLimit = row.quota_limit;
     const parsedLimit = typeof rawLimit === "number" || typeof rawLimit === "string" ? Number(rawLimit) : NaN;
     const limit = Number.isFinite(parsedLimit) ? Math.max(0, parsedLimit) : configuredSubscriberLimit(plan, null);
-    const parsedCount = Number(row.current_count ?? 0);
-    const currentCount = Number.isFinite(parsedCount) ? Math.max(0, parsedCount) : 0;
+    const currentCount = requireSubscriberUsageCount(row.current_count);
     return { limit, currentCount, remaining: Math.max(0, limit - currentCount), plan };
   }
 
@@ -1709,7 +1717,7 @@ export async function getSupabaseOwnerSubscriberQuota(tenantId: number) {
     : quotaData;
   const parsedLimit = typeof rawLimit === "number" || typeof rawLimit === "string" ? Number(rawLimit) : NaN;
   const limit = Number.isFinite(parsedLimit) ? Math.max(0, parsedLimit) : configuredSubscriberLimit(plan, null);
-  const currentCount = Number(countResult.count ?? 0);
+  const currentCount = requireSubscriberUsageCount(countResult.count);
   return { limit, currentCount, remaining: Math.max(0, limit - currentCount), plan };
 }
 
@@ -1728,7 +1736,7 @@ async function resolveSupabaseQuotaAlertState(input: {
     if (input.resource === "subscribers") {
       const result = await admin.from("subscribers").select("id", { count: "exact", head: true }).eq("tenant_id", input.tenantId);
       if (result.error) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر احتساب استهلاك المشتركين." });
-      currentCount = result.count ?? 0;
+      currentCount = requireSubscriberUsageCount(result.count);
     } else if (input.resource === "branch") {
       const result = await admin.from("sites").select("id", { count: "exact", head: true }).eq("tenant_id", input.tenantId).neq("status", "archived");
       if (result.error) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر احتساب استهلاك الفروع." });

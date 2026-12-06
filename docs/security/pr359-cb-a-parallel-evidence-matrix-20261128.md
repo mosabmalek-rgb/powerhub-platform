@@ -567,3 +567,10 @@ Head `4ae484022c1de1376f249f0ab04d721e2720a509`: all six workflows succeeded (CI
 ### 2026-12-06 — Invoice dispatch fixture correction
 
 Head `e86897a017e9d1cca04755d059c499e2ab40dfe6`: Security 47637799354, PostgreSQL 47637799308, Admin Guard 47637801878, B5 47637799419 and Docker Shadow 47637799833 passed. CI 47637799424 failed in job 146044919139, with 1543 tests passed, one failed and three skipped; Native Chromium job 146044919471 passed. New invoice dispatch regression failed before exercising its accounting assertions: the Supabase test double lacked the existing `.in("platform_role", ["platform_owner", "platform_admin"])` query method. Add the missing fixture method and assert its exact role filter. No change to production authorization, dispatch logic, budgets or assertions. New-head CI required. No hosted writes, real SMS, repair activation, merge or gate changes.
+
+
+### Verified invoice dispatch accounting; subscriber usage validation parity candidate
+
+Head `b47a4e4dc785ed3189903628dae5189b3232d02d`: all six workflows succeeded (CI 47638564169, PostgreSQL 47638564149, Security 47638564166, Admin Guard 47638564223, B5 47638564139, Docker Shadow 47638564240). Invoice dispatch regression fixture correction accepted by CI.
+
+Share strict exact subscriber-count parsing across admin list/detail, owner summary RPC, legacy summary fallback and subscriber quota-alert reads. Accept nonnegative safe integers and decimal strings; reject missing, fractional, negative, unsafe or malformed counts instead of reporting zero. Preserve existing all-row semantics, limit handling and atomic writer authority. Add parser and wiring regressions. Archive policy, writer/resolver parity, report latency and full acceptance remain open. New-head CI pending; no hosted writes, release SQL, repair activation, merge or gate changes.

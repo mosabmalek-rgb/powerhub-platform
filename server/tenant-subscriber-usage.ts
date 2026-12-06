@@ -1,5 +1,15 @@
 type CountResult = { count: number | null; error: unknown };
 
+// SQL bigint counts can arrive as decimal strings; missing or malformed values
+// are not evidence of zero usage. Never round an unsafe integer.
+export function parseSubscriberUsageCount(value: unknown): number {
+  const count = typeof value === "string" && /^\d+$/.test(value) ? Number(value) : value;
+  if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0) {
+    throw new Error("Unable to obtain exact subscriber usage");
+  }
+  return count;
+}
+
 // Limit concurrent count requests and refuse partial or invalid usage reports.
 export async function countTenantSubscriberUsage(
   tenantIds: readonly number[],
@@ -15,10 +25,8 @@ export async function countTenantSubscriberUsage(
     const batch = uniqueIds.slice(offset, offset + batchSize);
     const results = await Promise.all(batch.map(async tenantId => {
       const { count, error } = await readCount(tenantId);
-      if (error || count === null || !Number.isSafeInteger(count) || count < 0) {
-        throw new Error("Unable to obtain exact subscriber usage");
-      }
-      return [tenantId, count] as const;
+      if (error) throw new Error("Unable to obtain exact subscriber usage");
+      return [tenantId, parseSubscriberUsageCount(count)] as const;
     }));
     for (const [tenantId, count] of results) counts.set(tenantId, count);
   }

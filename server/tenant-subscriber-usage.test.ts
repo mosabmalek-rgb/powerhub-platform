@@ -1,8 +1,26 @@
 import { describe, expect, it, vi } from "vitest";
 import { readFile } from "node:fs/promises";
-import { countTenantSubscriberUsage } from "./tenant-subscriber-usage";
+import { countTenantSubscriberUsage, parseSubscriberUsageCount } from "./tenant-subscriber-usage";
 
 describe("exact tenant subscriber report usage", () => {
+  it("accepts exact numeric and decimal-string counts, but rejects ambiguous values", () => {
+    expect(parseSubscriberUsageCount(0)).toBe(0);
+    expect(parseSubscriberUsageCount("0")).toBe(0);
+    expect(parseSubscriberUsageCount("25001")).toBe(25001);
+    for (const invalid of [null, undefined, "", " ", "1e3", "1.5", "-1", -1, 1.5, NaN, Infinity, true, {}, "9007199254740992"]) {
+      expect(() => parseSubscriberUsageCount(invalid)).toThrow();
+    }
+  });
+
+  it("uses exact-count validation for quota summaries, alerts and admin detail", async () => {
+    const source = await readFile(new URL("./powerhub-supabase.ts", import.meta.url), "utf8");
+    const admin = await readFile(new URL("./admin-feature-controls-router.ts", import.meta.url), "utf8");
+    expect(source).toContain("requireSubscriberUsageCount(row.current_count)");
+    expect(source).toContain("requireSubscriberUsageCount(countResult.count)");
+    expect(source).toContain("currentCount = requireSubscriberUsageCount(result.count)");
+    expect(admin).toContain("subscriberUsage = parseSubscriberUsageCount(subscribersResult.count)");
+  });
+
   it("preserves large counts and zero counts with deduplication and bounded concurrency", async () => {
     let active = 0;
     let peak = 0;
