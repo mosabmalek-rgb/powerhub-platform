@@ -50,25 +50,34 @@ async function markSmsNeedsReviewAndVerify(
   providerMessageId: string | null,
 ): Promise<ReviewPersistenceCheck> {
   const admin = supabaseAdmin();
-  const { data, error } = await admin.rpc("powerhub_mark_sms_needs_review", {
-    p_user_id: actorUserId, p_notification_id: claim.notification_id,
-    p_attempt_number: claim.attempt_number, p_error: errorMessage,
-    p_provider_message_id: providerMessageId,
-  });
-  if (!error && smsNeedsReviewWasPersisted(data)) return { state: "persisted", resolvedStatus: "needs_review", providerMessageId };
+  try {
+    const { data, error } = await admin.rpc("powerhub_mark_sms_needs_review", {
+      p_user_id: actorUserId, p_notification_id: claim.notification_id,
+      p_attempt_number: claim.attempt_number, p_error: errorMessage,
+      p_provider_message_id: providerMessageId,
+    });
+    if (!error && smsNeedsReviewWasPersisted(data)) return { state: "persisted", resolvedStatus: "needs_review", providerMessageId };
+  } catch {
+    // A rejected transport promise is also ambiguous: the transaction may
+    // already have committed. Do not infer a failed send from the exception.
+  }
 
   // The DB transaction can commit while its RPC response is lost. Read back the row before counting it.
-  const { data: current, error: verifyError } = await admin.from("notification_messages")
-    .select("status,provider_message_id")
-    .eq("tenant_id", claim.tenant_id)
-    .eq("id", claim.notification_id)
-    .maybeSingle();
-  if (verifyError || !current) return { state: "unknown" };
-  const status = String(current.status ?? "");
-  if (status === "needs_review" || ["submitted", "delivered", "read"].includes(status)) {
-    return { state: "persisted", resolvedStatus: status, providerMessageId: current.provider_message_id ?? providerMessageId };
+  try {
+    const { data: current, error: verifyError } = await admin.from("notification_messages")
+      .select("status,provider_message_id")
+      .eq("tenant_id", claim.tenant_id)
+      .eq("id", claim.notification_id)
+      .maybeSingle();
+    if (verifyError || !current) return { state: "unknown" };
+    const status = String(current.status ?? "");
+    if (status === "needs_review" || ["submitted", "delivered", "read"].includes(status)) {
+      return { state: "persisted", resolvedStatus: status, providerMessageId: current.provider_message_id ?? providerMessageId };
+    }
+    if (["pending", "processing", "failed"].includes(status)) return { state: "not_persisted" };
+  } catch {
+    // The read-back is unavailable; keep the result explicitly unconfirmed.
   }
-  if (["pending", "processing", "failed"].includes(status)) return { state: "not_persisted" };
   return { state: "unknown" };
 }
 
@@ -223,11 +232,18 @@ export async function processNotificationById(notificationId: number, actorUserI
     return { status: "needs_review", reviewPersistenceState: review.state, error };
   }
 
-  const { data: rawFinish, error: finishError } = await admin.rpc("powerhub_finish_sms_notification", {
-    p_user_id: actorUserId, p_notification_id: claim.notification_id, p_attempt_number: claim.attempt_number,
-    p_success: sent, p_provider_message_id: providerMessageId, p_error: sendError,
-  });
-  if (finishError || !(rawFinish as unknown[] | null)?.[0]) {
+  let finishConfirmed = false;
+  try {
+    const { data: rawFinish, error: finishError } = await admin.rpc("powerhub_finish_sms_notification", {
+      p_user_id: actorUserId, p_notification_id: claim.notification_id, p_attempt_number: claim.attempt_number,
+      p_success: sent, p_provider_message_id: providerMessageId, p_error: sendError,
+    });
+    finishConfirmed = !finishError && Boolean((rawFinish as unknown[] | null)?.[0]);
+  } catch {
+    // Treat a rejected transport promise just like an unconfirmed RPC result.
+    // If the provider request started, the existing reconciliation path applies.
+  }
+  if (!finishConfirmed) {
     if (providerRequestStarted) {
       const review = await markSmsNeedsReviewAndVerify(actorUserId, claim,
         "تعذر تثبيت نهاية محاولة بدأت لدى مزود SMS؛ أوقفت إعادة المحاولة التلقائية حمايةً من الإرسال المكرر.", providerMessageId);

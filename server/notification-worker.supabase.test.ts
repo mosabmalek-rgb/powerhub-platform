@@ -433,6 +433,35 @@ describe("عامل TweetSMS عبر Supabase", () => {
     expect(provider.send).toHaveBeenCalledTimes(1);
   });
 
+  it.each(["submitted", "unavailable"] as const)("reconciles rejected finish/review promises with %s read-back", async (readback) => {
+    const encrypted = encryptTenantCredential(JSON.stringify({ apiKey: "tenant-key-123" }));
+    state.rpc
+      .mockResolvedValueOnce({ data: [{ notification_id: 23, tenant_id: 20, recipient: "+970599000000", rendered_text: "تنبيه", api_endpoint: "https://tweetsms.ps", credential_ciphertext: encrypted.ciphertext, credential_iv: encrypted.iv, sender_name: "PowerHub", attempt_number: 1, character_count: 6, segment_count: 1 }], error: null })
+      .mockResolvedValueOnce({ data: true, error: null })
+      .mockRejectedValueOnce(new Error("finish transport lost"))
+      .mockRejectedValueOnce(new Error("review transport lost"));
+    const query: any = {};
+    query.select = vi.fn(() => query);
+    query.eq = vi.fn(() => query);
+    query.maybeSingle = readback === "submitted"
+      ? vi.fn().mockResolvedValue({ data: { status: "submitted", provider_message_id: "provider-23" }, error: null })
+      : vi.fn().mockRejectedValue(new Error("read-back transport lost"));
+    state.from.mockReturnValue(query);
+    provider.balance.mockResolvedValueOnce({ ok: true, balance: 10 }).mockResolvedValueOnce({ ok: true, balance: 9 });
+    provider.send.mockResolvedValueOnce({ ok: true, providerMessageId: "provider-23" });
+
+    const result = await processNotificationById(23, 7);
+    if (readback === "submitted") {
+      expect(result).toMatchObject({ status: "submitted", providerMessageId: "provider-23" });
+    } else {
+      expect(result).toMatchObject({ status: "needs_review", reviewPersistenceState: "unknown" });
+    }
+    expect(query.eq).toHaveBeenCalledWith("tenant_id", 20);
+    expect(query.eq).toHaveBeenCalledWith("id", 23);
+    expect(state.rpc).toHaveBeenCalledTimes(4);
+    expect(provider.send).toHaveBeenCalledTimes(1);
+  });
+
   it("reconciles a lost finish response from the committed submitted row", async () => {
     const encrypted = encryptTenantCredential(JSON.stringify({ apiKey: "tenant-key-123" }));
     state.rpc
