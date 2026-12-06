@@ -453,6 +453,76 @@ async function nativeFinalWriteFence() {
   sessionStorage.setItem("final-write-fence-verified", "yes");
 }
 
+// Use the real query-cache store and native cursor transaction together.
+async function nativeSnapshotCheckpointQueryFence() {
+  const protectedBefore = await readProtected();
+  for (const versioned of [false, true]) {
+    const workOrderId = versioned ? 48 : 47;
+    const target: DeltaCursorScope = { ...scope, entityType: `maintenance_work_order_parts:${workOrderId}` };
+    const old = { ...row, workOrderId };
+    const updated = { ...old, itemName: "checkpoint-stable" };
+    const key = [["powerhub", "maintenance", "listParts"], { input: { siteId: 3, workOrderId }, type: "query" }] as const;
+    const userId = versioned ? "108" : "107";
+    const data = (name: string) => [{ id: old.id, part_id: old.id, work_order_id: workOrderId, item_name: name }];
+    const client = new QueryClient();
+    await replaceDeltaSnapshot(target, [old], "3", 1, undefined, 1);
+    let pulls = 0;
+    const input = {
+      scope: target, afterCursor: "3",
+      ...(versioned ? { repairSnapshot: true, repairVersion: 2 } : {}),
+      rebuildSnapshot: async () => {
+        const boundary = captureSnapshotQueryBoundary(() => client.getQueryCache().findAll());
+        return { cursor: "4", rows: [updated], isCacheCurrent: boundary.isUnchanged,
+          applyCache: async () => {
+            const query = client.getQueryCache().find({ queryKey: key, exact: true });
+            check(query, "missing checkpoint query");
+            boundary.assertUnchanged();
+            client.setQueryData(key, data("checkpoint-stable"));
+            boundary.acceptLocalWrite(query);
+            await persistOfflineQueryForDeltaSync(query, userId, Date.now(), boundary.isUnchanged);
+            boundary.assertUnchanged();
+          } };
+      },
+      pull: async (): Promise<DeltaPage> => {
+        if (!versioned && pulls++ === 0) return { status: "reset_required", entity_type: target.entityType,
+          current_cursor: "4", retained_from_cursor: "4", snapshot_cursor: "4", through_cursor: "4",
+          next_cursor: null, has_more: false, changes: [] };
+        return { status: "ok", entity_type: target.entityType, current_cursor: "4", retained_from_cursor: "0",
+          snapshot_cursor: null, through_cursor: "4", next_cursor: "4", has_more: false, changes: [] };
+      },
+    };
+    try {
+      client.setQueryData(key, data("before"));
+      let injected = false;
+      const put = IDBObjectStore.prototype.put;
+      IDBObjectStore.prototype.put = function(value: any, keyArg?: IDBValidKey) {
+        const request = keyArg === undefined ? put.call(this, value) : put.call(this, value, keyArg);
+        if (this.name === "cursors" && value?.entityType === target.entityType && value?.cursor === "4" && !injected) {
+          request.addEventListener("success", () => {
+            injected = true;
+            client.setQueryData(key, data("competing-live"));
+          }, { once: true });
+        }
+        return request;
+      };
+      try { await rejectAction(pullDeltaPages(input), "conflicting query checkpoint unexpectedly committed"); }
+      finally { IDBObjectStore.prototype.put = put; }
+      check(injected, "native checkpoint query race not exercised");
+      equal(client.getQueryData(key), data("competing-live"), "competing live query overwritten");
+      equal(await getDeltaRepairCheckpoint(target), { cursor: "3", repairVersion: 1 }, "conflict advanced checkpoint");
+      equal((await listDeltaEntities(target)).map(x => x.rowData), [old], "conflict changed entities");
+      equal(await readProtected(), protectedBefore, "conflict changed protected stores");
+      pulls = 0;
+      const result = await pullDeltaPages(input);
+      equal(result.cursor, "4", "stable native checkpoint retry failed");
+      equal(await getDeltaRepairCheckpoint(target), { cursor: "4", repairVersion: versioned ? 2 : 1 }, "retry checkpoint mismatch");
+      equal((await listDeltaEntities(target)).map(x => x.rowData), [updated], "retry entity mismatch");
+    } finally { client.clear(); }
+  }
+  equal(await readProtected(), protectedBefore, "checkpoint retries changed protected stores");
+  sessionStorage.setItem("checkpoint-query-fence-verified", "yes");
+}
+
 async function run() {
   check(location.hostname === "127.0.0.1", "local fixture only");
   if (sessionStorage.getItem("repair-phase") === "reload") {
@@ -505,6 +575,19 @@ async function run() {
     check(sessionStorage.getItem("obsolete-run-verified") === "yes", "missing obsolete-run proof");
     check(sessionStorage.getItem("status-cache-fence-verified") === "yes", "missing status/cache fence proof");
     check(sessionStorage.getItem("final-write-fence-verified") === "yes", "missing final write fence proof");
+    check(sessionStorage.getItem("checkpoint-query-fence-verified") === "yes", "missing checkpoint query fence proof");
+    for (const versioned of [false, true]) {
+      const workOrderId = versioned ? 48 : 47;
+      const target: DeltaCursorScope = { ...scope, entityType: `maintenance_work_order_parts:${workOrderId}` };
+      equal(await getDeltaRepairCheckpoint(target), { cursor: "4", repairVersion: versioned ? 2 : 1 }, "query fence checkpoint lost after reload");
+      equal((await listDeltaEntities(target)).map(x => x.rowData), [{ ...row, workOrderId, itemName: "checkpoint-stable" }], "query fence entity lost after reload");
+      const fresh = new QueryClient();
+      try {
+        await hydrateOfflineQueryCache(fresh, versioned ? "108" : "107");
+        const key = [["powerhub", "maintenance", "listParts"], { input: { siteId: 3, workOrderId }, type: "query" }];
+        equal(fresh.getQueryData<{ item_name: string }[]>(key)?.map(x => x.item_name), ["checkpoint-stable"], "query fence cache lost after reload");
+      } finally { fresh.clear(); }
+    }
     await assertHydratedCache("106", "final-fence-before");
     equal(await getDeltaRepairCheckpoint({ ...scope, entityType: "maintenance_work_order_parts:46" }), { cursor: "3", repairVersion: 1 }, "final write checkpoint changed after reload");
     await assertHydratedCache("105", "status-fence-before");
@@ -521,7 +604,7 @@ async function run() {
     check(sessionStorage.getItem("prune-race-verified") === "yes", "missing prune race proof");
     await assertHydratedCache("103", "fresh");
     check(sessionStorage.getItem("hydration-races-verified") === "yes", "missing hydration race proof");
-    await report({ ok: true, markers: ["PR359_NATIVE_IDB_ATOMIC_ABORT_PASS", "PR359_NATIVE_IDB_RELOAD_REPAIR_PASS", "PR359_NATIVE_IDB_OUTBOX_ISOLATION_PASS", "PR359_NATIVE_WEB_LOCK_CROSS_CONTEXT_PASS", "PR359_NATIVE_OBSOLETE_RUN_REJECTED_PASS", "PR359_NATIVE_CACHE_FAILURE_RETRY_PASS", "PR359_NATIVE_REAL_QUERY_CACHE_ABORT_RETRY_RELOAD_PASS", "PR359_NATIVE_HYDRATION_LIVE_AND_IDENTITY_RACE_PASS", "PR359_NATIVE_TOP_LEVEL_WINDOW_LOCK_PASS", "PR359_NATIVE_PRUNE_REFRESH_RACE_PASS", "PR359_NATIVE_CACHE_AHEAD_CHECKPOINT_ABORT_REPLAY_PASS", "PR359_NATIVE_RETENTION_REPAIR_VERSION_PASS", "PR359_NATIVE_SNAPSHOT_LIVE_QUERY_BOUNDARY_PASS", "PR359_NATIVE_STATUS_CACHE_FENCE_PASS", "PR359_NATIVE_FINAL_WRITE_FENCE_PASS"] });
+    await report({ ok: true, markers: ["PR359_NATIVE_IDB_ATOMIC_ABORT_PASS", "PR359_NATIVE_IDB_RELOAD_REPAIR_PASS", "PR359_NATIVE_IDB_OUTBOX_ISOLATION_PASS", "PR359_NATIVE_WEB_LOCK_CROSS_CONTEXT_PASS", "PR359_NATIVE_OBSOLETE_RUN_REJECTED_PASS", "PR359_NATIVE_CACHE_FAILURE_RETRY_PASS", "PR359_NATIVE_REAL_QUERY_CACHE_ABORT_RETRY_RELOAD_PASS", "PR359_NATIVE_HYDRATION_LIVE_AND_IDENTITY_RACE_PASS", "PR359_NATIVE_TOP_LEVEL_WINDOW_LOCK_PASS", "PR359_NATIVE_PRUNE_REFRESH_RACE_PASS", "PR359_NATIVE_CACHE_AHEAD_CHECKPOINT_ABORT_REPLAY_PASS", "PR359_NATIVE_RETENTION_REPAIR_VERSION_PASS", "PR359_NATIVE_SNAPSHOT_LIVE_QUERY_BOUNDARY_PASS", "PR359_NATIVE_STATUS_CACHE_FENCE_PASS", "PR359_NATIVE_FINAL_WRITE_FENCE_PASS", "PR359_NATIVE_SNAPSHOT_CHECKPOINT_QUERY_FENCE_PASS"] });
     return;
   }
   await seedProtected();
@@ -585,6 +668,7 @@ async function run() {
   await actualCacheRepair();
   await nativeStatusAndCacheFence();
   await nativeFinalWriteFence();
+  await nativeSnapshotCheckpointQueryFence();
   await hydrationRaceAcceptance();
   sessionStorage.setItem("hydration-races-verified", "yes");
   await pruneRaceAcceptance();
