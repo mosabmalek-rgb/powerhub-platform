@@ -9,7 +9,7 @@ vi.mock("./powerhub-supabase", () => ({ writeSupabaseAudit: vi.fn() }));
 vi.mock("./tweetsms-client", () => ({ sendTweetSms: provider.send, checkTweetSmsBalance: provider.balance }));
 
 import { encryptTenantCredential } from "./tenant-crypto";
-import { countUnconfirmedNeedsReviewPersistence, countUnpersistedNeedsReview, effectiveNeedsReviewCount, processAutomaticMaintenanceAlertEvaluation, processAutomaticUnifiedNotifications, processNotificationById } from "./notification-worker";
+import { countUnconfirmedNeedsReviewPersistence, countUnpersistedNeedsReview, effectiveNeedsReviewCount, processAutomaticInvoiceNotifications, processAutomaticMaintenanceAlertEvaluation, processAutomaticUnifiedNotifications, processNotificationById } from "./notification-worker";
 
 
 describe("Periodic preventive-maintenance alert evaluation", () => {
@@ -338,6 +338,44 @@ describe("عامل TweetSMS عبر Supabase", () => {
     expect(worker).not.toContain("Promise.all(Array.from(byScope");
   });
 
+
+  it("reports deferred invoice SMS work without exceeding the existing per-tenant budget", async () => {
+    const now = new Date("2026-12-06T09:00:00.000Z");
+    const pendingRows = [
+      ...Array.from({ length: 53 }, (_, i) => ({ id: i + 1, tenant_id: 20 })),
+      { id: 100, tenant_id: 21 },
+    ];
+    const claims: number[] = [];
+    state.rpc.mockImplementation(async (name: string, args: { p_notification_id?: number }) => {
+      if (name === "powerhub_reclaim_stale_sms_notifications") return { data: 0, error: null };
+      if (name === "powerhub_claim_sms_notification") {
+        claims.push(Number(args.p_notification_id));
+        return { data: [], error: null };
+      }
+      throw new Error("Unexpected RPC " + name);
+    });
+    state.from.mockImplementation((table: string) => {
+      const query: any = {
+        select() { return query; }, eq() { return query; },
+        or() { return query; }, order() { return query; }, limit() { return query; },
+        maybeSingle: async () => ({ data: table === "users" ? { id: 7 } : null, error: null }),
+        then(resolve: (value: unknown) => unknown) {
+          return Promise.resolve({ data: table === "notification_messages" ? pendingRows : [], error: null }).then(resolve);
+        },
+      };
+      return query;
+    });
+    await expect(processAutomaticInvoiceNotifications(now)).resolves.toMatchObject({
+      processedConfigurations: 2, scanned: 51, deferred: 3, submitted: 0, skipped: 51,
+      results: [
+        { tenantId: 20, scanned: 50, deferred: 3 },
+        { tenantId: 21, scanned: 1, deferred: 0 },
+      ],
+    });
+    expect(claims.sort((a, b) => a - b)).toEqual([...Array.from({ length: 50 }, (_, i) => i + 1), 100]);
+    expect(provider.send).not.toHaveBeenCalled();
+    expect(provider.balance).not.toHaveBeenCalled();
+  });
 
   it("passes the provider message ID when quarantining an uncertain SMS outcome", async () => {
     const encrypted = encryptTenantCredential(JSON.stringify({ apiKey: "tenant-key-123" }));

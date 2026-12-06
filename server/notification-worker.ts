@@ -442,11 +442,14 @@ export async function processAutomaticInvoiceNotifications(now = new Date()) {
     byTenant.set(tenantId, ids);
   }
 
-  const results = await Promise.all(Array.from(byTenant, async ([tenantId, ids]) => {
-    const result = await processNotificationQueueForTenant(tenantId, Number(actor.id), ids);
+  const processTenant = async ([tenantId, ids]: [number, number[]]) => {
+    // Preserve the existing per-tenant budget and report work deferred from this scan.
+    const uniqueIds = Array.from(new Set(ids));
+    const result = await processNotificationQueueForTenant(tenantId, Number(actor.id), uniqueIds);
     const summary = {
       tenantId,
       scanned: result.requested,
+      deferred: uniqueIds.length - result.requested,
       submitted: result.submitted,
       failed: result.failed,
       skipped: result.skipped,
@@ -478,10 +481,17 @@ export async function processAutomaticInvoiceNotifications(now = new Date()) {
       });
     }
     return summary;
-  }));
+  };
+  const tenantEntries = Array.from(byTenant);
+  const results: Awaited<ReturnType<typeof processTenant>>[] = [];
+  for (let offset = 0; offset < tenantEntries.length; offset += 4) {
+    results.push(...await Promise.all(tenantEntries.slice(offset, offset + 4).map(processTenant)));
+  }
 
   return {
     processedConfigurations: results.length,
+    scanned: results.reduce((sum, row) => sum + row.scanned, 0),
+    deferred: results.reduce((sum, row) => sum + row.deferred, 0),
     submitted: results.reduce((sum, row) => sum + row.submitted, 0),
     failed: results.reduce((sum, row) => sum + row.failed, 0),
     skipped: results.reduce((sum, row) => sum + row.skipped, 0),
