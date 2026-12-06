@@ -383,6 +383,47 @@ describe("عامل TweetSMS عبر Supabase", () => {
     expect(provider.balance).not.toHaveBeenCalled();
   });
 
+  it.each(["recorded", "not_configured", "lookup_error", "insert_error", "transport_error"] as const)(
+    "reports invoice audit state separately from dispatch outcome: %s", async (scenario) => {
+      state.rpc.mockImplementation(async (name: string) => {
+        if (name === "powerhub_reclaim_stale_sms_notifications") return { data: 0, error: null };
+        if (name === "powerhub_claim_sms_notification") return { data: [], error: null };
+        throw new Error("Unexpected RPC " + name);
+      });
+      const insert = vi.fn(async (_payload: unknown) => {
+        if (scenario === "transport_error") throw new Error("lost audit response");
+        return { error: scenario === "insert_error" ? { message: "audit unavailable" } : null };
+      });
+      state.from.mockImplementation((table: string) => {
+        const query: any = {
+          select() { return query; }, eq() { return query; },
+          or() { return query; }, order() { return query; }, limit() { return query; },
+          in() { return query; },
+          insert,
+          maybeSingle: async () => {
+            if (table === "users") return { data: { id: 7 }, error: null };
+            return {
+              data: scenario === "not_configured" || scenario === "lookup_error" ? null : { id: 90 },
+              error: scenario === "lookup_error" ? { message: "configuration unavailable" } : null,
+            };
+          },
+          then(resolve: (value: unknown) => unknown) {
+            return Promise.resolve({ data: table === "notification_messages" ? [{ id: 21, tenant_id: 20 }] : [], error: null }).then(resolve);
+          },
+        };
+        return query;
+      });
+      const expected = scenario === "recorded" || scenario === "not_configured" ? scenario : "unconfirmed";
+      await expect(processAutomaticInvoiceNotifications(new Date("2026-12-06T09:00:00Z"))).resolves.toMatchObject({
+        scanned: 1, skipped: 1, failed: 0, submitted: 0,
+        unconfirmedAudits: expected === "unconfirmed" ? 1 : 0,
+        results: [{ tenantId: 20, auditState: expected }],
+      });
+      expect(insert).toHaveBeenCalledTimes(scenario === "not_configured" || scenario === "lookup_error" ? 0 : 1);
+      expect(provider.send).not.toHaveBeenCalled();
+    }
+  );
+
   it("passes the provider message ID when quarantining an uncertain SMS outcome", async () => {
     const encrypted = encryptTenantCredential(JSON.stringify({ apiKey: "tenant-key-123" }));
     state.rpc

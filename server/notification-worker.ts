@@ -458,29 +458,45 @@ export async function processAutomaticInvoiceNotifications(now = new Date()) {
 
     // Keep the existing operational audit trail, but explicitly identify this
     // as internal queue processing rather than a tenant-configured schedule.
-    const configuration = await admin
-      .from("tenant_messaging_configurations")
-      .select("id")
-      .eq("tenant_id", tenantId)
-      .eq("channel", "sms")
-      .maybeSingle();
+    let auditState: "recorded" | "not_configured" | "unconfirmed" = "unconfirmed";
+    try {
+      const configuration = await admin
+        .from("tenant_messaging_configurations")
+        .select("id")
+        .eq("tenant_id", tenantId)
+        .eq("channel", "sms")
+        .maybeSingle();
 
-    if (configuration.data?.id) {
-      await admin.from("messaging_schedule_runs").insert({
-        tenant_id: tenantId,
-        configuration_id: Number(configuration.data.id),
-        status: result.failed || result.needsReview ? "failed" : "success",
-        scanned: result.requested,
-        submitted: result.submitted,
-        failed: result.failed,
-        skipped: result.skipped,
-        error: result.needsReview ? "رسائل تحتاج مراجعة بسبب نتيجة تسليم غير مؤكدة: " + result.needsReview : null,
-        task_uid: "supabase:invoice-sms-dispatch:v2",
-        started_at: now.toISOString(),
-        finished_at: new Date().toISOString(),
-      });
+      if (configuration.error) {
+        logSupabaseWorkerQueryFailure("invoice SMS schedule configuration lookup", configuration.error);
+      } else if (!configuration.data?.id) {
+        auditState = "not_configured";
+      } else {
+        const audit = await admin.from("messaging_schedule_runs").insert({
+          tenant_id: tenantId,
+          configuration_id: Number(configuration.data.id),
+          status: result.failed || result.needsReview ? "failed" : "success",
+          scanned: result.requested,
+          submitted: result.submitted,
+          failed: result.failed,
+          skipped: result.skipped,
+          error: result.needsReview ? "رسائل تحتاج مراجعة بسبب نتيجة تسليم غير مؤكدة: " + result.needsReview : null,
+          task_uid: "supabase:invoice-sms-dispatch:v2",
+          started_at: now.toISOString(),
+          finished_at: new Date().toISOString(),
+        });
+        if (audit.error) {
+          logSupabaseWorkerQueryFailure("invoice SMS schedule audit insert", audit.error);
+        } else {
+          auditState = "recorded";
+        }
+      }
+    } catch {
+      // Transport rejection may follow a committed audit insert. Do not
+      // retry it blindly or change the already computed delivery result.
+      logSupabaseWorkerQueryFailure("invoice SMS schedule audit transport", undefined);
     }
-    return summary;
+    return { ...summary, auditState };
   };
   const tenantEntries = Array.from(byTenant);
   const results: Awaited<ReturnType<typeof processTenant>>[] = [];
@@ -490,6 +506,7 @@ export async function processAutomaticInvoiceNotifications(now = new Date()) {
 
   return {
     processedConfigurations: results.length,
+    unconfirmedAudits: results.filter(row => row.auditState === "unconfirmed").length,
     scanned: results.reduce((sum, row) => sum + row.scanned, 0),
     deferred: results.reduce((sum, row) => sum + row.deferred, 0),
     submitted: results.reduce((sum, row) => sum + row.submitted, 0),

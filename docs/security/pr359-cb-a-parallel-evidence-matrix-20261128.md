@@ -617,3 +617,10 @@ Extend disposable compound replay preflight at capacity with an equivalent norma
 Head `a8a254db4108977abac6ebb21d5f4b6b8c6b9c8a`: all six workflows succeeded (CI 47661200032, PostgreSQL 47661200055/job 146118917529, Security 47661200056, Admin Guard 47661200049, B5 47661200081, Docker Shadow 47661200100). PostgreSQL confirms `PR359_SUBSCRIBER_COMPOUND_REPLAY_PREFLIGHT_CANDIDATE_PASS` and `PR359_SUBSCRIBER_COMPOUND_NORMALIZED_REPLAY_STATE_CANDIDATE_PASS`; legacy and full caller acceptance remain FALSE.
 
 Add `docs/security/pr359-cb-a-mobile-cycle-review-handoff-20261206.md` with exact base/candidate source/test blobs, verified narrow source comparison, four existing resolver call sites, outstanding precision/containment review and acceptance checklist. This is author-side handoff, not independent approval. The deferred source remains unchanged on the branch, the gate remains intact, and no hosted write, repair activation, release SQL or merge occurred.
+
+
+### 2026-12-06 — Invoice scheduler audit outcome candidate
+
+Head `c3d56496dcab351a517d81bc017da8d1a584ee4a`: all six workflows passed (CI 47662537555, PostgreSQL 47662537595, Security 47662537593, Admin Guard 47662537551, B5 47662537690, Docker Shadow 47662537604). Android head `5c4852f571a8a2285ca1d8f3e0ef329f667f2e3a` remains green (47653665132).
+
+Invoice dispatch previously ignored the schedule-audit insert result and configuration lookup errors. Add separate per-tenant auditState and aggregate unconfirmedAudits, retain actual dispatch counts and avoid blind audit retries on uncertain transport outcomes. Five mocked regression cases cover recorded, absent configuration, lookup error, insert error and rejected transport promise with no provider interaction. This is observability of scheduler bookkeeping, not proof of durable audit persistence or producer closure. New-head CI pending; no hosted writes, release SQL, repair activation, merge or gate changes.
