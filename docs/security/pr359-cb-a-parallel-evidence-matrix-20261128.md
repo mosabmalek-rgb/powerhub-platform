@@ -579,3 +579,10 @@ Share strict exact subscriber-count parsing across admin list/detail, owner summ
 ### 2026-12-06 — Exact-count quota fallback fixture correction
 
 Head `f78aedb60a718e0fe52f830c3963735b13da42d6`: Security 47639400310, PostgreSQL 47639400361, Admin Guard 47639400318, B5 47639400315, Docker Shadow 47639400356 succeeded. CI 47639400299/job 146050053117 failed one of 1549 tests (1545 passed, 3 skipped); native Chromium 146050052927 passed. The legacy summary fallback test double returned rows without the exact count metadata. Model subscriber HEAD exact count after tenant filtering; test positive counts, legitimate zero, tenant isolation, existing all-row semantics including archived, and explicit failure on missing count. No production policy change or relaxation of validation. New-head CI pending. No hosted writes, repair activation, merge or gate changes.
+
+
+### 2026-12-06 — Verified strict quota count parity; Android cycle timestamp candidate
+
+Platform head `61a621a5a089368775d635b9a33bbcb27d73c755`: all six workflows succeeded (CI 47650589962, PostgreSQL 47650589993, Security 47650589934, Admin Guard 47650589991, B5 47650590007, Docker Shadow 47650590022). Strict subscriber-count validation and corrected fallback fixture pass repository CI. Existing all-row reporting semantics remain distinct from candidate nonarchived writer/quota policy; hosted latency and final policy reconciliation remain open.
+
+Android PR #18 `899a56777e7fd76d7a9783ac17e57ed96f99caa0` requires full explicit-offset server-bound timestamp parsing, rejects malformed or partial dates, preserves millisecond normalization, and captures one wall-clock instant for cycle validation and immutable UTC minute timestamp. Reject a rounded upload instant outside the authoritative cycle rather than writing an inconsistent reading. Unit tests cover malformed start/end bounds and cycle-edge capture; Android CI on the new head required. No database schema change, hosted writes, release SQL, repair activation, merge or gate changes. This does not establish server/mobile immutable intent or legacy reconciliation acceptance.
