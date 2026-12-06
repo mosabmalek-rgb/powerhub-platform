@@ -4695,6 +4695,75 @@ SQL
 echo PR359_SUBSCRIBER_UNIFIED_QUOTA_RESOLVER_CANDIDATE_PASS
 echo PR359_SUBSCRIBER_UNIFIED_QUOTA_POLICY_APPROVED=FALSE
 
+# Connect the captured bulk writer to the selected quota contract in a
+# disposable transaction. This is a capacity-policy experiment, independent
+# of the archived-identity and concurrency candidates.
+outer_before="$(composition_state)"
+{
+ printf 'BEGIN;\n'
+ cat supabase/tests/fixtures/pr359_subscriber_quota_contract_candidate_20261201.sql
+ cat supabase/tests/fixtures/pr359_bulk_catalog_20261201.sql
+ cat <<'SQL'
+DO $patch$ DECLARE d text; anchor text:='from public.powerhub_resolve_tenant_feature_policy(p_tenant_id, ''subscriber_management'')'; BEGIN
+ IF current_database()<>'maintenance_phase_c_test' THEN RAISE EXCEPTION 'disposable bulk quota candidate only'; END IF;
+ IF NOT EXISTS(SELECT 1 FROM pg_proc WHERE oid='public.powerhub_bulk_upsert_subscribers(bigint,bigint,bigint,jsonb,boolean,integer,text,text)'::regprocedure
+ AND md5(prosrc)='2dc244582d12de42e398746e93b753f8') THEN RAISE EXCEPTION 'bulk quota catalog drift'; END IF;
+ d:=pg_get_functiondef('public.powerhub_bulk_upsert_subscribers(bigint,bigint,bigint,jsonb,boolean,integer,text,text)'::regprocedure);
+ IF (length(d)-length(replace(d,anchor,'')))/length(anchor)<>1 THEN RAISE EXCEPTION 'bulk quota resolver anchor drift'; END IF;
+ EXECUTE replace(d,anchor,'from public.pr359_subscriber_quota_contract_candidate(p_tenant_id)');
+END $patch$;
+DO $verify$ DECLARE n integer; r record; c record; rows jsonb; BEGIN
+ SELECT count(*)::integer INTO n FROM public.subscribers WHERE tenant_id=10 AND archived_at IS NULL;
+ UPDATE public.platform_settings SET value=jsonb_set(value,'{packages,0,includedSubscribers}',to_jsonb(n+1)) WHERE setting_key='subscription_package_catalog';
+ UPDATE public.package_feature_policies SET default_limit=n+20 WHERE package_code='pr359-subscriber-quota' AND feature_key='subscriber_management';
+ SELECT * INTO STRICT c FROM public.pr359_subscriber_quota_contract_candidate(10);
+ IF NOT c.eligible OR NOT c.enabled OR c.effective_limit IS DISTINCT FROM n+1 THEN RAISE EXCEPTION 'bulk inherit precondition'; END IF;
+ rows:=jsonb_build_array(
+  jsonb_build_object('sourceRow',101,'fullName','PR359 bulk inherit one','phone','0590000301','subscriptionType','residential'),
+  jsonb_build_object('sourceRow',102,'fullName','PR359 bulk inherit two','phone','0590000302','subscriptionType','residential'));
+ SELECT * INTO STRICT r FROM public.powerhub_bulk_upsert_subscribers(10,100,1,rows,false,999999,'pr359-bulk-contract-101','pr359-bulk-contract-fp-101');
+ IF r.replayed OR jsonb_array_length(r.created)<>1 OR jsonb_array_length(r.failed)<>1 OR jsonb_array_length(r.updated)<>0
+  OR (r.created->0->>'sourceRow')::int IS DISTINCT FROM 101
+  OR (r.failed->0->>'sourceRow')::int IS DISTINCT FROM 102
+ THEN RAISE EXCEPTION 'bulk inherited quota result mismatch'; END IF;
+ INSERT INTO public.tenant_addon_requests(id,tenant_id,addon_code,quantity,status,starts_at,ends_at)
+ VALUES(390083,10,'subscribers50',1,'approved',now()-interval '1 day',now()+interval '1 day');
+ SELECT * INTO STRICT c FROM public.pr359_subscriber_quota_contract_candidate(10);
+ IF c.effective_limit IS DISTINCT FROM n+51 THEN RAISE EXCEPTION 'bulk add-on precondition'; END IF;
+ INSERT INTO public.tenant_feature_controls(tenant_id,feature_key,status,limit_mode,manual_limit)
+ VALUES(10,'subscriber_management','inherit','manual',n+2);
+ rows:=jsonb_build_array(
+  jsonb_build_object('sourceRow',103,'fullName','PR359 bulk manual one','phone','0590000303','subscriptionType','residential'),
+  jsonb_build_object('sourceRow',104,'fullName','PR359 bulk manual two','phone','0590000304','subscriptionType','residential'));
+ SELECT * INTO STRICT r FROM public.powerhub_bulk_upsert_subscribers(10,100,1,rows,false,999999,'pr359-bulk-contract-103','pr359-bulk-contract-fp-103');
+ IF r.replayed OR jsonb_array_length(r.created)<>1 OR jsonb_array_length(r.failed)<>1 OR jsonb_array_length(r.updated)<>0
+  OR (r.created->0->>'sourceRow')::int IS DISTINCT FROM 103
+  OR (r.failed->0->>'sourceRow')::int IS DISTINCT FROM 104
+ THEN RAISE EXCEPTION 'bulk manual quota result mismatch'; END IF;
+ UPDATE public.tenant_feature_controls SET limit_mode='unlimited',manual_limit=NULL WHERE tenant_id=10 AND feature_key='subscriber_management';
+ rows:=jsonb_build_array(
+  jsonb_build_object('sourceRow',105,'fullName','PR359 bulk unlimited one','phone','0590000305','subscriptionType','residential'),
+  jsonb_build_object('sourceRow',106,'fullName','PR359 bulk unlimited two','phone','0590000306','subscriptionType','residential'));
+ SELECT * INTO STRICT r FROM public.powerhub_bulk_upsert_subscribers(10,100,1,rows,false,0,'pr359-bulk-contract-105','pr359-bulk-contract-fp-105');
+ IF r.replayed OR jsonb_array_length(r.created)<>2 OR jsonb_array_length(r.failed)<>0 OR jsonb_array_length(r.updated)<>0
+ THEN RAISE EXCEPTION 'bulk unlimited quota result mismatch'; END IF;
+ SELECT * INTO STRICT c FROM public.pr359_subscriber_quota_contract_candidate(10);
+ IF c.active_count IS DISTINCT FROM n+4 OR c.effective_limit IS NOT NULL THEN RAISE EXCEPTION 'bulk final capacity mismatch'; END IF;
+ UPDATE public.tenant_feature_controls SET status='disabled' WHERE tenant_id=10 AND feature_key='subscriber_management';
+ rows:=jsonb_build_array(jsonb_build_object('sourceRow',107,'fullName','PR359 bulk disabled','phone','0590000307','subscriptionType','residential'));
+ BEGIN
+  PERFORM * FROM public.powerhub_bulk_upsert_subscribers(10,100,1,rows,false,0,'pr359-bulk-contract-107','pr359-bulk-contract-fp-107');
+  RAISE EXCEPTION 'bulk disabled feature unexpectedly allowed';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'SUBSCRIBER_FEATURE_DISABLED' THEN RAISE; END IF; END;
+ IF (SELECT count(*) FROM public.subscribers WHERE tenant_id=10 AND archived_at IS NULL)<>n+4 THEN RAISE EXCEPTION 'bulk disabled count changed'; END IF;
+END $verify$;
+SQL
+ printf 'ROLLBACK;\n'
+} | run_sql
+[[ "$(composition_state)" == "$outer_before" ]]
+echo PR359_BULK_UNIFIED_QUOTA_WRITER_CANDIDATE_PASS
+
+
 # Separate immutable direct-reading candidate: actual create_reading already
 # holds the verified tenant prelock. Preserve its pre-candidate definition.
 direct_reading_sig="public.powerhub_create_reading(bigint,bigint,bigint,bigint,uuid,timestamptz,numeric,text,text,text,text,boolean,boolean,boolean)"
