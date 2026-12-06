@@ -71,3 +71,46 @@ BEGIN
   THEN RAISE EXCEPTION 'entitlement boundary fixture did not restore state'; END IF;
   RAISE NOTICE 'PR359_SUBSCRIBER_QUOTA_ENTITLEMENT_BOUNDARY_CANDIDATE_PASS';
 END $verify$;
+
+
+-- Delegated product contract: suspended still consumes capacity; archived
+-- does not. This exercises the candidate's count only, not lifecycle RPC
+-- authorization, mutation replay, or concurrent restore behavior.
+DO $verify$ DECLARE
+  subscriber_id bigint;
+  original_row jsonb;
+  original_contract record;
+  observed record;
+BEGIN
+  SELECT s.id,to_jsonb(s) INTO STRICT subscriber_id,original_row
+  FROM public.subscribers s
+  WHERE s.tenant_id=10 AND s.archived_at IS NULL AND s.service_status='active'
+  ORDER BY s.id LIMIT 1;
+  SELECT * INTO STRICT original_contract FROM public.pr359_subscriber_quota_contract_candidate(10);
+  IF original_contract.active_count < 1 THEN RAISE EXCEPTION 'invalid lifecycle fixture baseline'; END IF;
+  BEGIN
+    UPDATE public.subscribers SET service_status='suspended' WHERE id=subscriber_id AND tenant_id=10;
+    SELECT * INTO STRICT observed FROM public.pr359_subscriber_quota_contract_candidate(10);
+    IF observed.active_count IS DISTINCT FROM original_contract.active_count
+      OR observed.effective_limit IS DISTINCT FROM original_contract.effective_limit
+    THEN RAISE EXCEPTION 'suspended subscriber must consume quota'; END IF;
+    UPDATE public.subscribers SET archived_at=now() WHERE id=subscriber_id AND tenant_id=10;
+    SELECT * INTO STRICT observed FROM public.pr359_subscriber_quota_contract_candidate(10);
+    IF observed.active_count IS DISTINCT FROM original_contract.active_count-1
+      OR observed.effective_limit IS DISTINCT FROM original_contract.effective_limit
+    THEN RAISE EXCEPTION 'archived subscriber must not consume quota'; END IF;
+    UPDATE public.subscribers SET archived_at=NULL,service_status='active' WHERE id=subscriber_id AND tenant_id=10;
+    SELECT * INTO STRICT observed FROM public.pr359_subscriber_quota_contract_candidate(10);
+    IF row_to_json(observed)::jsonb IS DISTINCT FROM row_to_json(original_contract)::jsonb
+    THEN RAISE EXCEPTION 'restored subscriber must consume quota again'; END IF;
+    RAISE EXCEPTION 'PR359_RESTORE_QUOTA_LIFECYCLE_FIXTURE' USING ERRCODE='P3591';
+  EXCEPTION WHEN SQLSTATE 'P3591' THEN
+    IF SQLERRM <> 'PR359_RESTORE_QUOTA_LIFECYCLE_FIXTURE' THEN RAISE; END IF;
+  END;
+  IF (SELECT to_jsonb(s) FROM public.subscribers s WHERE s.id=subscriber_id AND s.tenant_id=10)
+    IS DISTINCT FROM original_row THEN RAISE EXCEPTION 'lifecycle fixture did not restore source row'; END IF;
+  SELECT * INTO STRICT observed FROM public.pr359_subscriber_quota_contract_candidate(10);
+  IF row_to_json(observed)::jsonb IS DISTINCT FROM row_to_json(original_contract)::jsonb
+  THEN RAISE EXCEPTION 'lifecycle fixture did not restore quota contract'; END IF;
+  RAISE NOTICE 'PR359_SUBSCRIBER_QUOTA_LIFECYCLE_COUNT_CANDIDATE_PASS';
+END $verify$;
