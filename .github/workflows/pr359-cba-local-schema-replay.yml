@@ -16,7 +16,7 @@ jobs:
           persist-credentials: false
       - uses: supabase/setup-cli@v3
         with:
-          version: latest
+          version: 3.5.0
       - name: Prepare fresh unlinked local project
         run: |
           set -euo pipefail
@@ -26,8 +26,15 @@ jobs:
           cd "$LOCAL_PROJECT"
           supabase --version
           supabase init
+          # CLI 3.4+ initializes JSONC by default. Convert the generated local
+          # configuration using the CLI rather than silently using defaults.
+          if test -f supabase/config.jsonc || test -f supabase/config.json; then
+            supabase config convert --to toml
+          fi
           test -f supabase/config.toml
           test ! -e supabase/.temp/project-ref
+          test ! -e supabase/config.jsonc
+          test ! -e supabase/config.json
           mkdir -p supabase/migrations
           sed -i 's/^project_id = .*/project_id = "pr359-cba-local-schema"/' supabase/config.toml
           grep -q '^project_id = "pr359-cba-local-schema"$' supabase/config.toml
@@ -40,7 +47,15 @@ jobs:
           cp "$GITHUB_WORKSPACE"/supabase/migrations/*.sql supabase/migrations/
           printf 'Repository SQL files: '
           find supabase/migrations -maxdepth 1 -name '*.sql' | wc -l
-          supabase db reset --local --no-seed
+          # v3 defaults to the unlinked local stack; retain an explicit local
+          # option if this installed CLI still exposes it.
+          test ! -e supabase/.temp/project-ref
+          reset_help="$(supabase db reset --help)"
+          if grep -q -- '--local' <<< "$reset_help"; then
+            supabase db reset --local --no-seed
+          else
+            supabase db reset --no-seed
+          fi
           echo PR359_HISTORICAL_LOCAL_REPLAY_PASS
       - name: Compose exact candidate against a separate disposable database
         run: |
@@ -56,7 +71,7 @@ jobs:
         if: always()
         run: |
           LOCAL_PROJECT="$RUNNER_TEMP/pr359-cba-local-schema"
-          if test -f "$LOCAL_PROJECT/supabase/config.toml"; then
+          if test -f "$LOCAL_PROJECT/supabase/config.toml" || test -f "$LOCAL_PROJECT/supabase/config.jsonc" || test -f "$LOCAL_PROJECT/supabase/config.json"; then
             cd "$LOCAL_PROJECT"
             supabase stop --no-backup
           fi
