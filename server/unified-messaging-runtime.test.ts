@@ -90,9 +90,11 @@ describe("unified messaging runtime contract", () => {
   });
 
   it("resolves generated links before rendering template tokens in both automation paths", () => {
-    expect(runtime).toContain("return renderAutomationTemplate(body, values, async");
-    expect(runtime).toContain("const renderedText = await renderAutomationMessage(template.body, values");
-    expect(runtime).toContain("const textBody = await renderAutomationMessage(template.body, values");
+    expect(runtime).toContain("const renderedText = await renderAutomationTemplate(body, values, async");
+    expect(runtime.match(/const prepared = await prepareAutomationMessage\(template\.body, values,/g)).toHaveLength(2);
+    expect(runtime.match(/link_token_hash: prepared\.linkTokenHash, link_token_preview: prepared\.linkTokenPreview/g)).toHaveLength(2);
+    expect(runtime).toContain('admin.rpc("powerhub_queue_automation_page_v2", {');
+    expect(runtime).not.toContain('admin.rpc("powerhub_create_invoice_share_link"');
     expect(runtime).not.toContain('textBody.includes("{{invoice_link}}")');
   });
 
@@ -141,7 +143,16 @@ describe("unified messaging runtime contract", () => {
     expect(runtime).toContain("buildAutomaticOccurrenceKey(eventType, now)");
     expect(runtime).toContain('.like("occurrence_key", `event:${eventType}:%`)');
     expect(runtime).toContain('query = query.gte("created_at", eventScanSince)');
-    expect(runtime).toContain('.gte("created_at", incrementalAutomaticEvent ? eventScanSince : new Date(automation.created_at).toISOString())');
+    expect(runtime).toContain('if (incrementalAutomaticEvent && eventType !== "payment_received")');
+    const paymentStart = runtime.indexOf('if (eventType === "payment_received") {');
+    const paymentEnd = runtime.indexOf("let lastSubscriberId = 0;", paymentStart);
+    expect(paymentStart).toBeGreaterThan(-1);
+    expect(paymentEnd).toBeGreaterThan(paymentStart);
+    const payment = runtime.slice(paymentStart, paymentEnd);
+    expect(payment).toContain('admin.rpc("powerhub_payment_completion_page_v2", {');
+    expect(payment).toContain("p_after_payment_id: lastPaymentId");
+    expect(payment).toContain("lastPaymentId = validateAutomationIdPage(payments, lastPaymentId)");
+    expect(payment).not.toContain('.gte("created_at"');
   });
 
   it("deduplicates persisted operation keys before rendering links again", () => {
@@ -210,7 +221,9 @@ describe("unified messaging runtime contract", () => {
     expect(start).toBeGreaterThan(-1);
     expect(end).toBeGreaterThan(start);
     const finish = runtime.slice(start, end);
-    expect(finish).toContain('admin.rpc("powerhub_finish_unified_automation_run"');
+    expect(finish).toContain('admin.rpc("powerhub_finish_unified_automation_run_v2"');
+    expect(finish).toContain("p_attempt_id: attemptId");
+    expect(finish).toContain("row.producer_attempt_id === attemptId");
     expect(finish).toContain('if (!result.error) return;');
     expect(finish).toContain('admin.from("powerhub_message_automation_runs")');
     for (const field of ["tenant_id", "site_id", "automation_id", "occurrence_key"]) {

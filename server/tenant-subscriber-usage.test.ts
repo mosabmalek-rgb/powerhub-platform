@@ -15,12 +15,12 @@ describe("exact tenant subscriber report usage", () => {
   it("uses exact-count validation for quota summaries, alerts and admin detail", async () => {
     const source = await readFile(new URL("./powerhub-supabase.ts", import.meta.url), "utf8");
     const admin = await readFile(new URL("./admin-feature-controls-router.ts", import.meta.url), "utf8");
-    expect(source).not.toContain("requireSubscriberUsageCount(row.current_count)");
-    expect(source).toContain('.eq("tenant_id", tenantId).is("archived_at", null)');
-    expect(source).toContain('.eq("tenant_id", input.tenantId).is("archived_at", null)');
-    expect(source).toContain("requireSubscriberUsageCount(countResult.count)");
-    expect(source).toContain("currentCount = requireSubscriberUsageCount(result.count)");
-    expect(admin).toContain("subscriberUsage = parseSubscriberUsageCount(subscribersResult.count)");
+    expect(source).toContain('admin.rpc("powerhub_subscriber_quota_summary_v2", { p_tenant_id: tenantId })');
+    expect(source).toContain("parseSubscriberQuotaSummary(summary.data)");
+    expect(source).toContain("const fresh = await getSupabaseOwnerSubscriberQuota(input.tenantId)");
+    expect(source).toContain("currentCount: fresh.currentCount");
+    expect(source).toContain("quotaLimit: fresh.limit");
+    expect(admin).toContain("parseSubscriberQuotaSummary(subscribersResult.data)");
   });
 
   it("preserves large counts and zero counts with deduplication and bounded concurrency", async () => {
@@ -57,15 +57,10 @@ describe("exact tenant subscriber report usage", () => {
   it("wires exact scoped counts into both admin reports instead of capped scans", async () => {
     const source = await readFile(new URL("./admin-feature-controls-router.ts", import.meta.url), "utf8");
     expect(source).not.toContain('from("subscribers").select("tenant_id").limit(');
-    expect(source).toContain('select("id", { count: "exact", head: true }).eq("tenant_id", tenantId).is("archived_at", null)');
-    expect(source).toContain('select("id",{count:"exact",head:true}).eq("tenant_id",tenantId).is("archived_at", null)');
-    const subscriberQueries = source.split("\n").filter(line => line.includes('from("subscribers")'));
-    expect(subscriberQueries).toHaveLength(2);
-    for (const query of subscriberQueries) {
-      expect(query).toContain('.is("archived_at", null)');
-      expect(query).not.toContain('service_status');
-    }
-    expect(source).toContain("exactSubscriberUsage(admin, (tenantsResult.data ?? []).map");
-    expect(source).toContain("exactSubscriberUsage(admin, tenants.map");
+    expect(source).toContain('admin.rpc("powerhub_subscriber_quota_summary_v2", { p_tenant_id: id })');
+    expect(source).toContain("parseSubscriberQuotaSummary(response.data)");
+    expect(source).toContain("ids.slice(offset, offset + 8)");
+    expect(source).toContain("exactSubscriberQuota(admin, (tenantsResult.data ?? []).map");
+    expect(source).toContain("exactSubscriberQuota(admin, tenants.map");
   });
 });
