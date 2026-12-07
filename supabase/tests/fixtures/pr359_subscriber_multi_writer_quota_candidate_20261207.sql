@@ -73,7 +73,7 @@ GRANT EXECUTE ON FUNCTION public.powerhub_change_subscriber_lifecycle(bigint,big
 DO $patch$ DECLARE sig regprocedure; d text; old text; replacement text; BEGIN
  FOREACH sig IN ARRAY ARRAY[
  'public.powerhub_create_subscriber(bigint,bigint,bigint,text,text,text,text,text,uuid,integer)'::regprocedure,
- 'public.powerhub_create_subscriber_with_offline_number(bigint,bigint,bigint,uuid,uuid,text,text,text,text,text,uuid)'::regprocedure
+ 'public.powerhub_create_subscriber_with_offline_number(bigint,bigint,bigint,uuid,uuid,text,text,text,text,text,text,uuid)'::regprocedure
  ] LOOP
   d:=pg_get_functiondef(sig);
   old:='  v_effective_limit integer;';
@@ -107,12 +107,18 @@ END $patch$;
 
 DO $verify$ DECLARE
  n integer; sid bigint; fresh_id bigint; r record; g record; c record; op uuid;
+ deposit_account bigint; payment_count bigint; tx_count bigint; deposit_sub bigint; deposit_payment bigint;
  dev uuid:='35900000-0000-4000-8000-000000000151';
  BEGIN
  SELECT s.id INTO STRICT sid FROM public.subscribers s WHERE s.tenant_id=10 AND s.site_id=100 AND s.full_name='PR359 combined archived identity' AND s.archived_at IS NOT NULL;
  SELECT s.id INTO STRICT fresh_id FROM public.subscribers s WHERE s.tenant_id=10 AND s.site_id=100 AND s.full_name='PR359 combined fresh' AND s.archived_at IS NULL;
  SELECT * INTO STRICT c FROM public.pr359_subscriber_quota_contract_candidate(10);
  n:=c.active_count;
+ SELECT t.account_id INTO STRICT deposit_account FROM public.account_transactions t
+ JOIN public.offline_sync_operations o ON t.related_payment_id=(o.response->>'securityDepositPaymentId')::bigint
+ WHERE o.tenant_id=10 AND o.site_id=100 AND o.user_id=1 AND o.client_operation_id='35900000-0000-4000-8000-000000000074' AND t.tenant_id=10;
+ SELECT count(*) INTO payment_count FROM public.payments WHERE tenant_id=10;
+ SELECT count(*) INTO tx_count FROM public.account_transactions WHERE tenant_id=10;
  IF c.effective_limit IS DISTINCT FROM n THEN RAISE EXCEPTION 'combined writer quota precondition'; END IF;
  SELECT * INTO STRICT g FROM public.powerhub_reserve_offline_number_grant(10,100,1,dev,'35900000-0000-4000-8000-000000000152','subscriber','global',1,120);
  -- All fresh writers must reject the same exhausted inherited limit,
@@ -133,6 +139,12 @@ DO $verify$ DECLARE
   PERFORM * FROM public.powerhub_change_subscriber_lifecycle(10,100,1,sid,'restore','35900000-0000-4000-8000-000000000156');
   RAISE EXCEPTION 'restore quota overrun';
  EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'SUBSCRIBER_QUOTA_REACHED' THEN RAISE; END IF; END;
+ BEGIN
+  PERFORM * FROM public.powerhub_create_subscriber_with_security_deposit(10,100,1,'PR359 A1 deposit','0590000356',NULL,NULL,'residential','35900000-0000-4000-8000-000000000159',0,NULL,NULL,NULL,NULL,false,NULL,NULL,NULL,2,deposit_account,'cash','PR359-A1-DEPOSIT',NULL,'35900000-0000-4000-8000-000000000160');
+  RAISE EXCEPTION 'compound quota overrun';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'SUBSCRIBER_QUOTA_REACHED' THEN RAISE; END IF; END;
+ IF (SELECT count(*) FROM public.payments WHERE tenant_id=10)<>payment_count OR (SELECT count(*) FROM public.account_transactions WHERE tenant_id=10)<>tx_count
+ THEN RAISE EXCEPTION 'quota rejection changed financial state'; END IF;
  IF EXISTS(SELECT 1 FROM public.powerhub_offline_number_claims x WHERE x.grant_id=g.grant_id)
  OR (SELECT count(*) FROM public.subscribers s WHERE s.tenant_id=10 AND s.archived_at IS NULL)<>n
  THEN RAISE EXCEPTION 'rejected writers changed capacity or claim'; END IF;
@@ -185,4 +197,14 @@ DO $verify$ DECLARE
  IF c.active_count IS DISTINCT FROM n+4 OR c.effective_limit IS NOT NULL
  OR (SELECT count(*) FROM public.powerhub_offline_number_claims x WHERE x.grant_id=g.grant_id)<>1
  THEN RAISE EXCEPTION 'unlimited multi-writer final state mismatch'; END IF;
+ SELECT * INTO STRICT r FROM public.powerhub_create_subscriber_with_security_deposit(10,100,1,'PR359 A1 deposit','0590000356',NULL,NULL,'residential','35900000-0000-4000-8000-000000000159',0,NULL,NULL,NULL,NULL,false,NULL,NULL,NULL,2,deposit_account,'cash','PR359-A1-DEPOSIT',NULL,'35900000-0000-4000-8000-000000000160');
+ IF r.replayed OR r.subscriber_id IS NULL OR r.security_deposit_payment_id IS NULL THEN RAISE EXCEPTION 'unlimited compound failed'; END IF;
+ deposit_sub:=r.subscriber_id; deposit_payment:=r.security_deposit_payment_id;
+ SELECT * INTO STRICT r FROM public.powerhub_create_subscriber_with_security_deposit(10,100,1,'PR359 A1 deposit','0590000356',NULL,NULL,'residential','35900000-0000-4000-8000-000000000159',0,NULL,NULL,NULL,NULL,false,NULL,NULL,NULL,2,deposit_account,'cash','PR359-A1-DEPOSIT',NULL,'35900000-0000-4000-8000-000000000160');
+ IF NOT r.replayed OR r.subscriber_id IS DISTINCT FROM deposit_sub OR r.security_deposit_payment_id IS DISTINCT FROM deposit_payment THEN RAISE EXCEPTION 'unlimited compound replay failed'; END IF;
+ SELECT * INTO STRICT c FROM public.pr359_subscriber_quota_contract_candidate(10);
+ IF c.active_count IS DISTINCT FROM n+5 OR (SELECT count(*) FROM public.payments WHERE tenant_id=10)<>payment_count+1
+ OR (SELECT count(*) FROM public.account_transactions WHERE tenant_id=10)<>tx_count+1
+ OR (SELECT count(*) FROM public.subscriber_balance_ledger l WHERE l.tenant_id=10 AND l.payment_id=deposit_payment AND l.balance_type='security_deposit' AND l.amount=2)<>1
+ THEN RAISE EXCEPTION 'compound quota and financial effects mismatch'; END IF;
 END $verify$;
