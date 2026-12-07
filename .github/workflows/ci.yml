@@ -103,6 +103,8 @@ jobs:
           node scripts/pr359-canonical/cb-a-runtime-caller-inventory.mjs --out pr359-cb-a-runtime-caller-inventory.json
           node --test scripts/pr359-canonical/cb-a-nonliteral-rpc-review.test.mjs
           node --test scripts/pr359-canonical/cb-a-operational-rpc-lock-boundaries.test.mjs
+          node --test scripts/pr359-canonical/cb-a-payment-lifecycle-inventory.test.mjs
+          node scripts/pr359-canonical/cb-a-payment-lifecycle-inventory.mjs --out pr359-cb-a-payment-lifecycle-inventory.json
 
       - name: Upload CB-A writer candidate inventory
         uses: actions/upload-artifact@v4
@@ -111,6 +113,7 @@ jobs:
           path: |
             pr359-cb-a-writer-inventory.json
             pr359-cb-a-runtime-caller-inventory.json
+            pr359-cb-a-payment-lifecycle-inventory.json
           if-no-files-found: error
 
       - name: CB-A P0 ownership review queue (archived metadata only)

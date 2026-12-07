@@ -49,3 +49,8 @@ Platform 507af2ee4d6d0833fa34a8a58e303e03b61e3957: all six workflows succeeded (
 ## 2026-12-07 — Overdue replay checkpoint
 
 Platform a0110d7643890601be77dcf6cd46c1213baf3c0c all six checks successful: CI 47822329376, PostgreSQL 47822329424, Security 47822329445, Admin Guard 47822329237, B5 47822329442, Docker Shadow 47822329315. Android CI 47821703432 remains successful. Both PRs draft, no independent approval, no new hosted acceptance. NO-GO unchanged.
+
+
+## 2026-12-07 — Verified claim outcome; payment lifecycle review inventory
+
+Platform `530500719a018847496fa8a0ae9c0ce8bc719353`: all six workflows completed successfully (CI 47824673230, PostgreSQL 47824673247, Security 47824673320, Admin Guard 47824673218, B5 47824673287, Docker Shadow 47824673297). Android `a5a11a5a792cff0a726141d18e1a74e3919f4919` CI 47821703432 remains successful. No independent approval observed. The payment producer still selects completed payments by `created_at`; the base schema defines `paid_at` and `created_at`, and the reviewed creation RPC inserts payment rows. This does not establish the final completion transition contract. Add exact-commit lexical payment lifecycle inventory, deterministic tests and CI artifact for review of payment writers and clocks. Inventory is not deployed catalog evidence, actual writer closure, an approved completion watermark or permission for retrospective sends. New-head CI and artifact inspection required. No runtime or migration changes, provider calls, hosted mutations, approval changes or merge. A1 authoritative integration, P2 atomic link/queue and fencing, independent review and integrated runtime acceptance remain open; NO-GO unchanged.
