@@ -1,0 +1,375 @@
+{
+  "format": "PR359_CB_A_WRITER_SECOND_HOP_REVIEW_V1",
+  "date": "2026-11-28",
+  "project_ref": "iyuryuhaylhisjfcrwkz",
+  "review_parent": "5b52fc5685b6118ec616b2c0a5d4d6cdf919897e",
+  "read_only": true,
+  "first_hop_blob": "65f00c46d616ec7deaf644efa5085a504f5512d3",
+  "direct_review_blob": "ce9c0ebe84bf3caa8397be43f0bbe0fcc7feb617",
+  "source_query": "WITH roots AS (SELECT p.oid FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND p.prokind='f' AND n.nspname||'.'||p.proname||'('||pg_get_function_identity_arguments(p.oid)||')' IN ('public.powerhub_delta_sync_project_purchase_header_row(p_row jsonb)','public.powerhub_delta_sync_project_purchase_receipt_header_row(p_row jsonb)','public.powerhub_delta_sync_project_stocktake_row(p_row jsonb)','public.powerhub_delta_sync_project_supplier_return_header_row(p_row jsonb)','public.powerhub_emit_inventory_purchase_header_sync_change(p_tenant_id bigint, p_purchase_id bigint)','public.powerhub_emit_inventory_purchase_receipt_header_sync_change(p_tenant_id bigint, p_receipt_id bigint)','public.powerhub_emit_inventory_stocktake_sync_change(p_tenant_id bigint, p_stocktake_id bigint)','public.powerhub_emit_inventory_supplier_return_header_sync_change(p_tenant_id bigint, p_return_id bigint)','public.powerhub_inventory_fuel_consumption_report_window(p_tenant_id bigint, p_site_id bigint, p_start_at timestamp with time zone, p_end_at timestamp with time zone, p_generator_id bigint, p_tank_warehouse_id bigint)','public.powerhub_project_fuel_event_delta_row(p_tenant_id bigint, p_site_id bigint, p_event_id bigint)','public.powerhub_project_fuel_reading_delta_row(p_tenant_id bigint, p_site_id bigint, p_reading_id bigint)','public.powerhub_project_maintenance_plan_delta_row(p_tenant_id bigint, p_site_id bigint, p_plan_id bigint)','public.powerhub_project_maintenance_work_order_delta_row(p_tenant_id bigint, p_site_id bigint, p_work_order_id bigint)','public.powerhub_project_maintenance_work_order_part_delta_row(p_tenant_id bigint, p_site_id bigint, p_work_order_id bigint, p_part_id bigint)')), defs AS (SELECT p.oid,n.nspname||'.'||p.proname||'('||pg_get_function_identity_arguments(p.oid)||')' identity,pg_get_functiondef(p.oid) definition,encode(sha256(convert_to(pg_get_functiondef(p.oid),'UTF8')),'hex') sha256,p.prosecdef security_definer,l.lanname language,p.proconfig config,pg_get_userbyid(p.proowner) owner,has_function_privilege('anon',p.oid,'EXECUTE') anon_execute,has_function_privilege('authenticated',p.oid,'EXECUTE') authenticated_execute,has_function_privilege('service_role',p.oid,'EXECUTE') service_execute FROM roots r JOIN pg_proc p ON p.oid=r.oid JOIN pg_namespace n ON n.oid=p.pronamespace JOIN pg_language l ON l.oid=p.prolang) SELECT identity,definition,sha256,security_definer,language,config,owner,anon_execute,authenticated_execute,service_execute,COALESCE((SELECT jsonb_agg(DISTINCT jsonb_build_object('name',pn.nspname||'.'||q.proname,'identity',pn.nspname||'.'||q.proname||'('||pg_get_function_identity_arguments(q.oid)||')')) FROM pg_proc q JOIN pg_namespace pn ON pn.oid=q.pronamespace WHERE pn.nspname IN ('public','private') AND q.oid<>d.oid AND q.prokind IN ('f','p') AND lower(d.definition) ~ ('(^|[^a-z0-9_$])'||pn.nspname||'\\.'||q.proname||'[[:space:]]*\\(')), '[]'::jsonb) AS qualified_function_candidates,COALESCE((SELECT jsonb_agg(DISTINCT ns.nspname||'.'||c.relname) FROM pg_class c JOIN pg_namespace ns ON ns.oid=c.relnamespace WHERE ns.nspname IN ('public','private') AND c.relkind IN ('r','p','v','m','f','S') AND lower(d.definition) ~ ('(^|[^a-z0-9_$])'||ns.nspname||'\\.'||c.relname||'([^a-z0-9_$]|$)')), '[]'::jsonb) AS qualified_relation_candidates FROM defs d ORDER BY identity;",
+  "scope": "Second-hop exact function identities selected from prior lexical frontier; no new qualified lexical candidates within queried public/private functions; not a runtime call graph or global lock-order proof.",
+  "functions": [
+    {
+      "identity": "public.powerhub_delta_sync_project_purchase_header_row(p_row jsonb)",
+      "definition": "CREATE OR REPLACE FUNCTION public.powerhub_delta_sync_project_purchase_header_row(p_row jsonb)\n RETURNS jsonb\n LANGUAGE sql\n STABLE\n SET search_path TO 'pg_catalog', 'public', 'pg_temp'\nAS $function$\n  select jsonb_build_object(\n    'id',p.id,'purchase_id',p.id,'tenant_id',p.tenant_id,'site_id',p.site_id,\n    'purchase_number',p.purchase_number,'supplier_id',p.supplier_id,\n    'supplier_name',s.name,'supplier_code',s.supplier_code,\n    'warehouse_id',p.warehouse_id,'warehouse_name',w.name,\n    'invoice_date',p.invoice_date,'status',p.status,\n    'created_at',p.created_at,'updated_at',p.updated_at,\n    'confirmed_at',p.confirmed_at,'received_at',p.received_at,'cancelled_at',p.cancelled_at,\n    'item_count',line_summary.item_count,'received_line_count',line_summary.received_line_count\n  )\n  from public.supplier_purchases p\n  join public.suppliers s on s.tenant_id=p.tenant_id and s.id=p.supplier_id\n  join public.inventory_warehouses w\n    on w.tenant_id=p.tenant_id and w.site_id=p.site_id and w.id=p.warehouse_id\n  left join lateral (\n    select count(l.id)::integer as item_count,\n      count(l.id) filter (where l.received_quantity > 0)::integer as received_line_count\n    from public.supplier_purchase_lines l\n    where l.tenant_id=p.tenant_id and l.purchase_id=p.id\n  ) line_summary on true\n  where p.tenant_id=nullif(p_row->>'tenant_id','')::bigint\n    and p.id=nullif(p_row->>'id','')::bigint\n    and p.status in ('confirmed','partially_received','received')\n$function$\n",
+      "sha256": "cd928241c675a359c96ebd5f43bd05326773197715afccf04a1a1302c38db483",
+      "security_definer": false,
+      "language": "sql",
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "owner": "postgres",
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "qualified_function_candidates": [],
+      "qualified_relation_candidates": [
+        "public.inventory_warehouses",
+        "public.supplier_purchase_lines",
+        "public.supplier_purchases",
+        "public.suppliers"
+      ],
+      "lexical_lock_lines": []
+    },
+    {
+      "identity": "public.powerhub_delta_sync_project_purchase_receipt_header_row(p_row jsonb)",
+      "definition": "CREATE OR REPLACE FUNCTION public.powerhub_delta_sync_project_purchase_receipt_header_row(p_row jsonb)\n RETURNS jsonb\n LANGUAGE sql\n STABLE\n SET search_path TO 'pg_catalog', 'public', 'pg_temp'\nAS $function$\n  select jsonb_build_object(\n    'id',r.id,'receipt_id',r.id,'tenant_id',r.tenant_id,'site_id',r.site_id,\n    'receipt_number',r.receipt_number,'receipt_date',r.receipt_date,\n    'purchase_id',p.id,'purchase_number',p.purchase_number,'status',p.status,\n    'supplier_id',p.supplier_id,'supplier_name',s.name,'supplier_code',s.supplier_code,\n    'warehouse_id',p.warehouse_id,'warehouse_name',w.name,\n    'received_at',r.received_at,'created_at',r.created_at,\n    'line_count',line_summary.line_count,'received_quantity',line_summary.received_quantity\n  )\n  from public.supplier_purchase_receipts r\n  join public.supplier_purchases p\n    on p.tenant_id=r.tenant_id and p.id=r.purchase_id and p.site_id=r.site_id\n  join public.suppliers s on s.tenant_id=p.tenant_id and s.id=p.supplier_id\n  join public.inventory_warehouses w\n    on w.tenant_id=p.tenant_id and w.site_id=p.site_id and w.id=p.warehouse_id\n  left join lateral (\n    select count(l.id)::integer as line_count,\n      coalesce(sum(l.quantity),0)::numeric(14,3) as received_quantity\n    from public.supplier_purchase_receipt_lines l\n    where l.tenant_id=r.tenant_id and l.receipt_id=r.id\n  ) line_summary on true\n  where r.tenant_id=nullif(p_row->>'tenant_id','')::bigint\n    and r.id=nullif(p_row->>'id','')::bigint\n    and p.status in ('confirmed','partially_received','received')\n$function$\n",
+      "sha256": "77ee539c06124489e8b1e0b4c28469d9b61b604f41c2065add1184a034796b1d",
+      "security_definer": false,
+      "language": "sql",
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "owner": "postgres",
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "qualified_function_candidates": [],
+      "qualified_relation_candidates": [
+        "public.inventory_warehouses",
+        "public.supplier_purchase_receipt_lines",
+        "public.supplier_purchase_receipts",
+        "public.supplier_purchases",
+        "public.suppliers"
+      ],
+      "lexical_lock_lines": []
+    },
+    {
+      "identity": "public.powerhub_delta_sync_project_stocktake_row(p_row jsonb)",
+      "definition": "CREATE OR REPLACE FUNCTION public.powerhub_delta_sync_project_stocktake_row(p_row jsonb)\n RETURNS jsonb\n LANGUAGE sql\n STABLE\n SET search_path TO 'pg_catalog', 'public', 'pg_temp'\nAS $function$\n  select jsonb_build_object(\n    'id',st.id,'stocktake_id',st.id,'tenant_id',st.tenant_id,'site_id',st.site_id,\n    'stocktake_number',st.stocktake_number,'warehouse_id',st.warehouse_id,\n    'warehouse_name',w.name,'location_type',w.location_type,\n    'status',st.status,'reason',st.reason,'notes',st.notes,\n    'snapshot_at',st.snapshot_at,'created_at',st.created_at,'created_by_user_id',st.created_by_user_id,\n    'submitted_at',st.submitted_at,'submitted_by_user_id',st.submitted_by_user_id,\n    'posted_at',st.posted_at,'posted_by_user_id',st.posted_by_user_id,\n    'item_count',counts.item_count,'counted_count',counts.counted_count,\n    'variance_count',counts.variance_count,'variance_quantity',counts.variance_quantity\n  )\n  from public.inventory_stocktakes st\n  join public.inventory_warehouses w\n    on w.tenant_id=st.tenant_id and w.site_id=st.site_id and w.id=st.warehouse_id\n  left join lateral (\n    select count(l.id)::integer as item_count,\n      count(l.id) filter (where l.counted_quantity is not null)::integer as counted_count,\n      count(l.id) filter (where l.variance_quantity<>0)::integer as variance_count,\n      coalesce(sum(l.variance_quantity),0)::numeric(14,3) as variance_quantity\n    from public.inventory_stocktake_lines l\n    where l.tenant_id=st.tenant_id and l.stocktake_id=st.id\n  ) counts on true\n  where st.tenant_id=nullif(p_row->>'tenant_id','')::bigint\n    and st.id=nullif(p_row->>'id','')::bigint\n$function$\n",
+      "sha256": "5f01417ad700a337dc9f35faf47131931c9facc839951ee7a01274ef96be6bb4",
+      "security_definer": false,
+      "language": "sql",
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "owner": "postgres",
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "qualified_function_candidates": [],
+      "qualified_relation_candidates": [
+        "public.inventory_stocktake_lines",
+        "public.inventory_stocktakes",
+        "public.inventory_warehouses"
+      ],
+      "lexical_lock_lines": []
+    },
+    {
+      "identity": "public.powerhub_delta_sync_project_supplier_return_header_row(p_row jsonb)",
+      "definition": "CREATE OR REPLACE FUNCTION public.powerhub_delta_sync_project_supplier_return_header_row(p_row jsonb)\n RETURNS jsonb\n LANGUAGE sql\n STABLE\n SET search_path TO 'pg_catalog', 'public', 'pg_temp'\nAS $function$\n  select jsonb_build_object(\n    'id',r.id,'return_id',r.id,'tenant_id',r.tenant_id,'site_id',r.site_id,\n    'return_number',r.return_number,'return_date',r.return_date,'status',r.status,\n    'purchase_id',p.id,'purchase_number',p.purchase_number,\n    'supplier_id',r.supplier_id,'supplier_name',s.name,'supplier_code',s.supplier_code,\n    'warehouse_id',r.warehouse_id,'warehouse_name',w.name,\n    'returned_at',r.returned_at,'created_at',r.created_at,\n    'line_count',line_summary.line_count,'returned_quantity',line_summary.returned_quantity\n  )\n  from public.supplier_purchase_returns r\n  join public.supplier_purchases p\n    on p.tenant_id=r.tenant_id and p.id=r.purchase_id and p.site_id=r.site_id\n  join public.suppliers s on s.tenant_id=r.tenant_id and s.id=r.supplier_id\n  join public.inventory_warehouses w\n    on w.tenant_id=r.tenant_id and w.site_id=r.site_id and w.id=r.warehouse_id\n  left join lateral (\n    select count(l.id)::integer as line_count,\n      coalesce(sum(l.quantity),0)::numeric(14,3) as returned_quantity\n    from public.supplier_purchase_return_lines l\n    where l.tenant_id=r.tenant_id and l.return_id=r.id\n  ) line_summary on true\n  where r.tenant_id=nullif(p_row->>'tenant_id','')::bigint\n    and r.id=nullif(p_row->>'id','')::bigint\n    and r.status='posted'\n    and p.status in ('confirmed','partially_received','received')\n$function$\n",
+      "sha256": "23e4adedff57ba1511a203514013fdf549c10a15c0fbcec58e3b5cbe8d7dfc43",
+      "security_definer": false,
+      "language": "sql",
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "owner": "postgres",
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "qualified_function_candidates": [],
+      "qualified_relation_candidates": [
+        "public.inventory_warehouses",
+        "public.supplier_purchase_return_lines",
+        "public.supplier_purchase_returns",
+        "public.supplier_purchases",
+        "public.suppliers"
+      ],
+      "lexical_lock_lines": []
+    },
+    {
+      "identity": "public.powerhub_emit_inventory_purchase_header_sync_change(p_tenant_id bigint, p_purchase_id bigint)",
+      "definition": "CREATE OR REPLACE FUNCTION public.powerhub_emit_inventory_purchase_header_sync_change(p_tenant_id bigint, p_purchase_id bigint)\n RETURNS void\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'public', 'pg_temp'\nAS $function$\ndeclare v_site_id bigint; v_source jsonb; v_row jsonb;\nbegin\n  select p.site_id,to_jsonb(p) into v_site_id,v_source\n  from public.supplier_purchases p\n  where p.tenant_id=p_tenant_id and p.id=p_purchase_id\n    and p.status in ('confirmed','partially_received','received');\n  if not found then return; end if;\n  v_row:=public.powerhub_delta_sync_project_purchase_header_row(v_source);\n  if v_row is null then raise exception 'POWERHUB_PURCHASE_HEADER_DELTA_PROJECTION_FAILED' using errcode='P0001'; end if;\n  perform public.powerhub_append_inventory_sync_change(\n    p_tenant_id,v_site_id,'inventory_purchase_headers',p_purchase_id::text,'upsert',v_row\n  );\nend $function$\n",
+      "sha256": "cf8a7414343b69f015136a920d812aae7a927c8eef9de05fd145b3c4a7e39d8d",
+      "security_definer": true,
+      "language": "plpgsql",
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "owner": "postgres",
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "qualified_function_candidates": [
+        {
+          "name": "public.powerhub_append_inventory_sync_change",
+          "identity": "public.powerhub_append_inventory_sync_change(p_tenant_id bigint, p_site_id bigint, p_entity_type text, p_entity_id text, p_change_type text, p_row_data jsonb)"
+        },
+        {
+          "name": "public.powerhub_delta_sync_project_purchase_header_row",
+          "identity": "public.powerhub_delta_sync_project_purchase_header_row(p_row jsonb)"
+        }
+      ],
+      "qualified_relation_candidates": [
+        "public.supplier_purchases"
+      ],
+      "lexical_lock_lines": []
+    },
+    {
+      "identity": "public.powerhub_emit_inventory_purchase_receipt_header_sync_change(p_tenant_id bigint, p_receipt_id bigint)",
+      "definition": "CREATE OR REPLACE FUNCTION public.powerhub_emit_inventory_purchase_receipt_header_sync_change(p_tenant_id bigint, p_receipt_id bigint)\n RETURNS void\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'public', 'pg_temp'\nAS $function$\ndeclare v_site_id bigint; v_source jsonb; v_row jsonb;\nbegin\n  select r.site_id,to_jsonb(r) into v_site_id,v_source\n  from public.supplier_purchase_receipts r\n  join public.supplier_purchases p on p.tenant_id=r.tenant_id and p.id=r.purchase_id and p.site_id=r.site_id\n  where r.tenant_id=p_tenant_id and r.id=p_receipt_id and p.status in ('confirmed','partially_received','received');\n  if not found then return; end if;\n  v_row:=public.powerhub_delta_sync_project_purchase_receipt_header_row(v_source);\n  if v_row is null then return; end if;\n  perform public.powerhub_append_inventory_sync_change(p_tenant_id,v_site_id,'inventory_purchase_receipt_headers',p_receipt_id::text,'upsert',v_row);\nend $function$\n",
+      "sha256": "d2e6372de761791acb81362dd3939d4faf1ae3e209e0abbb05351c06aca89da1",
+      "security_definer": true,
+      "language": "plpgsql",
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "owner": "postgres",
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "qualified_function_candidates": [
+        {
+          "name": "public.powerhub_append_inventory_sync_change",
+          "identity": "public.powerhub_append_inventory_sync_change(p_tenant_id bigint, p_site_id bigint, p_entity_type text, p_entity_id text, p_change_type text, p_row_data jsonb)"
+        },
+        {
+          "name": "public.powerhub_delta_sync_project_purchase_receipt_header_row",
+          "identity": "public.powerhub_delta_sync_project_purchase_receipt_header_row(p_row jsonb)"
+        }
+      ],
+      "qualified_relation_candidates": [
+        "public.supplier_purchase_receipts",
+        "public.supplier_purchases"
+      ],
+      "lexical_lock_lines": []
+    },
+    {
+      "identity": "public.powerhub_emit_inventory_stocktake_sync_change(p_tenant_id bigint, p_stocktake_id bigint)",
+      "definition": "CREATE OR REPLACE FUNCTION public.powerhub_emit_inventory_stocktake_sync_change(p_tenant_id bigint, p_stocktake_id bigint)\n RETURNS void\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'public', 'pg_temp'\nAS $function$\ndeclare v_site_id bigint; v_source jsonb; v_row jsonb;\nbegin\n  select st.site_id,to_jsonb(st) into v_site_id,v_source\n  from public.inventory_stocktakes st where st.tenant_id=p_tenant_id and st.id=p_stocktake_id;\n  if not found then return; end if;\n  v_row:=public.powerhub_delta_sync_project_stocktake_row(v_source);\n  if v_row is null then raise exception 'POWERHUB_STOCKTAKE_DELTA_PROJECTION_FAILED' using errcode='P0001'; end if;\n  perform public.powerhub_append_inventory_sync_change(\n    p_tenant_id,v_site_id,'inventory_stocktakes',p_stocktake_id::text,'upsert',v_row\n  );\nend $function$\n",
+      "sha256": "fc559ab97ad78629e79a2e4659f9a00af6e5de8dd53426bc2223162f32713bd0",
+      "security_definer": true,
+      "language": "plpgsql",
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "owner": "postgres",
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "qualified_function_candidates": [
+        {
+          "name": "public.powerhub_append_inventory_sync_change",
+          "identity": "public.powerhub_append_inventory_sync_change(p_tenant_id bigint, p_site_id bigint, p_entity_type text, p_entity_id text, p_change_type text, p_row_data jsonb)"
+        },
+        {
+          "name": "public.powerhub_delta_sync_project_stocktake_row",
+          "identity": "public.powerhub_delta_sync_project_stocktake_row(p_row jsonb)"
+        }
+      ],
+      "qualified_relation_candidates": [
+        "public.inventory_stocktakes"
+      ],
+      "lexical_lock_lines": []
+    },
+    {
+      "identity": "public.powerhub_emit_inventory_supplier_return_header_sync_change(p_tenant_id bigint, p_return_id bigint)",
+      "definition": "CREATE OR REPLACE FUNCTION public.powerhub_emit_inventory_supplier_return_header_sync_change(p_tenant_id bigint, p_return_id bigint)\n RETURNS void\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'public', 'pg_temp'\nAS $function$\ndeclare v_site_id bigint; v_source jsonb; v_row jsonb;\nbegin\n  select r.site_id,to_jsonb(r) into v_site_id,v_source\n  from public.supplier_purchase_returns r\n  join public.supplier_purchases p on p.tenant_id=r.tenant_id and p.id=r.purchase_id and p.site_id=r.site_id\n  where r.tenant_id=p_tenant_id and r.id=p_return_id and r.status='posted' and p.status in ('confirmed','partially_received','received');\n  if not found then return; end if;\n  v_row:=public.powerhub_delta_sync_project_supplier_return_header_row(v_source);\n  if v_row is null then return; end if;\n  perform public.powerhub_append_inventory_sync_change(p_tenant_id,v_site_id,'inventory_supplier_return_headers',p_return_id::text,'upsert',v_row);\nend $function$\n",
+      "sha256": "31dbad83341e095eef6d893b0f1578526223ac88c2d8e3ce0708ed10dfee3732",
+      "security_definer": true,
+      "language": "plpgsql",
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "owner": "postgres",
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "qualified_function_candidates": [
+        {
+          "name": "public.powerhub_append_inventory_sync_change",
+          "identity": "public.powerhub_append_inventory_sync_change(p_tenant_id bigint, p_site_id bigint, p_entity_type text, p_entity_id text, p_change_type text, p_row_data jsonb)"
+        },
+        {
+          "name": "public.powerhub_delta_sync_project_supplier_return_header_row",
+          "identity": "public.powerhub_delta_sync_project_supplier_return_header_row(p_row jsonb)"
+        }
+      ],
+      "qualified_relation_candidates": [
+        "public.supplier_purchase_returns",
+        "public.supplier_purchases"
+      ],
+      "lexical_lock_lines": []
+    },
+    {
+      "identity": "public.powerhub_inventory_fuel_consumption_report_window(p_tenant_id bigint, p_site_id bigint, p_start_at timestamp with time zone, p_end_at timestamp with time zone, p_generator_id bigint, p_tank_warehouse_id bigint)",
+      "definition": "CREATE OR REPLACE FUNCTION public.powerhub_inventory_fuel_consumption_report_window(p_tenant_id bigint, p_site_id bigint, p_start_at timestamp with time zone, p_end_at timestamp with time zone, p_generator_id bigint DEFAULT NULL::bigint, p_tank_warehouse_id bigint DEFAULT NULL::bigint)\n RETURNS TABLE(generator_id bigint, generator_name text, tank_warehouse_id bigint, tank_name text, fuel_filled_liters numeric, fuel_filled_cost numeric, recorded_consumption_liters numeric, opening_level_liters numeric, ending_level_liters numeric, actual_consumption_liters numeric, opening_operating_hours numeric, ending_operating_hours numeric, operating_hours_delta numeric, litres_per_hour numeric, measurement_status text)\n LANGUAGE sql\n STABLE SECURITY DEFINER\n SET search_path TO 'public', 'pg_temp'\nAS $function$\nwith scope as (\n  select p_tenant_id tenant_id,p_site_id site_id,p_start_at start_at,p_end_at end_at\n),\ntanks as (\n  select g.tenant_id,g.site_id,g.id generator_id,g.name generator_name,w.id tank_warehouse_id,w.name tank_name\n  from public.generators g join public.inventory_warehouses w\n    on w.tenant_id=g.tenant_id and w.site_id=g.site_id and w.generator_id=g.id\n      and w.location_type='generator_fuel_tank'\n  where g.tenant_id=p_tenant_id and g.site_id=p_site_id and (p_generator_id is null or g.id=p_generator_id)\n    and (p_tank_warehouse_id is null or w.id=p_tank_warehouse_id)\n),\nlevels as (\n  select t.*,\n    (select r.reading_value from public.generator_fuel_readings r\n      where r.tenant_id=t.tenant_id and r.site_id=t.site_id and r.generator_id=t.generator_id\n        and r.reading_type='tank_level' and r.tank_warehouse_id=t.tank_warehouse_id\n        and not exists (\n          select 1 from public.generator_fuel_readings corrected\n          where corrected.tenant_id=r.tenant_id and corrected.corrects_reading_id=r.id\n        )\n        and r.recorded_at<=(select start_at from scope)\n      order by r.recorded_at desc,r.id desc limit 1) opening_level,\n    (select r.reading_value from public.generator_fuel_readings r\n      where r.tenant_id=t.tenant_id and r.site_id=t.site_id and r.generator_id=t.generator_id\n        and r.reading_type='tank_level' and r.tank_warehouse_id=t.tank_warehouse_id\n        and not exists (\n          select 1 from public.generator_fuel_readings corrected\n          where corrected.tenant_id=r.tenant_id and corrected.corrects_reading_id=r.id\n        )\n        and r.recorded_at<(select end_at from scope)\n      order by r.recorded_at desc,r.id desc limit 1) ending_level,\n    (select r.reading_value from public.generator_fuel_readings r\n      where r.tenant_id=t.tenant_id and r.site_id=t.site_id and r.generator_id=t.generator_id\n        and r.reading_type='operating_hours' and r.recorded_at<=(select start_at from scope)\n        and not exists (\n          select 1 from public.generator_fuel_readings corrected\n          where corrected.tenant_id=r.tenant_id and corrected.corrects_reading_id=r.id\n        )\n      order by r.recorded_at desc,r.id desc limit 1) opening_hours,\n    (select r.reading_value from public.generator_fuel_readings r\n      where r.tenant_id=t.tenant_id and r.site_id=t.site_id and r.generator_id=t.generator_id\n        and r.reading_type='operating_hours' and r.recorded_at<(select end_at from scope)\n        and not exists (\n          select 1 from public.generator_fuel_readings corrected\n          where corrected.tenant_id=r.tenant_id and corrected.corrects_reading_id=r.id\n        )\n      order by r.recorded_at desc,r.id desc limit 1) ending_hours\n  from tanks t\n),\nfills as (\n  select e.tenant_id,e.site_id,e.generator_id,e.destination_warehouse_id tank_warehouse_id,\n    sum(e.litres)::numeric(14,3) filled_liters,\n    sum(e.litres) filter (where e.stock_transfer_id is null)::numeric(14,3) untransferred_filled_liters,\n    sum(e.total_cost_amount)::numeric(14,2) filled_cost\n  from public.generator_fuel_events e,scope s\n  where e.tenant_id=s.tenant_id and e.site_id=s.site_id\n    and e.occurred_at>=s.start_at and e.occurred_at<s.end_at\n    and (p_generator_id is null or e.generator_id=p_generator_id)\n  group by e.tenant_id,e.site_id,e.generator_id,e.destination_warehouse_id\n),\nmovements as (\n  select m.tenant_id,m.site_id,m.warehouse_id tank_warehouse_id,\n    sum(case\n      when m.movement_type in ('opening_balance','purchase_receipt','return_from_issue') then m.quantity\n      when m.movement_type='adjustment_in' and exists(\n        select 1 from public.inventory_stock_transfers t\n        where t.tenant_id=m.tenant_id and t.destination_movement_id=m.id\n      ) then m.quantity\n      else 0 end)::numeric(14,3) as inflows,\n    sum(case when m.movement_type in ('issue','supplier_return') then m.quantity else 0 end)::numeric(14,3) as outflows,\n    sum(case when m.movement_type='fuel_consumption' then m.quantity else 0 end)::numeric(14,3) as recorded_consumption_liters,\n    coalesce(bool_or(\n      m.movement_type in ('adjustment_in','adjustment_out')\n      and not exists(\n        select 1 from public.inventory_stock_transfers t\n        where t.tenant_id=m.tenant_id and (t.source_movement_id=m.id or t.destination_movement_id=m.id)\n      )\n      and not exists(\n        select 1 from public.inventory_stocktake_lines l\n        where l.tenant_id=m.tenant_id and l.posted_movement_id=m.id\n      )\n    ),false) as has_unlinked_adjustment\n  from public.inventory_stock_movements m\n  join scope s on m.tenant_id=s.tenant_id and m.site_id=s.site_id\n  join public.inventory_warehouses w on w.tenant_id=m.tenant_id and w.site_id=m.site_id and w.id=m.warehouse_id\n  left join public.inventory_stock_transfers fill_transfer\n    on fill_transfer.tenant_id=m.tenant_id and fill_transfer.destination_movement_id=m.id\n  left join public.generator_fuel_events fill_event\n    on fill_event.tenant_id=fill_transfer.tenant_id and fill_event.stock_transfer_id=fill_transfer.id\n  where m.tenant_id=s.tenant_id and m.site_id=s.site_id\n    and w.location_type='generator_fuel_tank'\n    and coalesce(fill_event.occurred_at,m.occurred_at)>=s.start_at\n    and coalesce(fill_event.occurred_at,m.occurred_at)<s.end_at\n  group by m.tenant_id,m.site_id,m.warehouse_id\n)\nselect l.generator_id,l.generator_name,l.tank_warehouse_id,l.tank_name,\n  coalesce(f.filled_liters,0)::numeric(14,3),coalesce(f.filled_cost,0)::numeric(14,2),\n  coalesce(m.recorded_consumption_liters,0)::numeric(14,3),\n  l.opening_level,l.ending_level,\n  case when l.opening_level is null or l.ending_level is null\n        or coalesce(m.has_unlinked_adjustment,false) then null\n    when l.opening_level+coalesce(m.inflows,0)+coalesce(f.untransferred_filled_liters,0)-coalesce(m.outflows,0)-l.ending_level<0 then null\n    else (l.opening_level+coalesce(m.inflows,0)+coalesce(f.untransferred_filled_liters,0)-coalesce(m.outflows,0)-l.ending_level)::numeric(14,3) end,\n  l.opening_hours,l.ending_hours,\n  case when l.opening_hours is not null and l.ending_hours>l.opening_hours then (l.ending_hours-l.opening_hours)::numeric(14,3) else null end,\n  case when l.opening_level is not null and l.ending_level is not null\n      and not coalesce(m.has_unlinked_adjustment,false)\n      and l.opening_level+coalesce(m.inflows,0)+coalesce(f.untransferred_filled_liters,0)-coalesce(m.outflows,0)-l.ending_level>=0\n      and l.opening_hours is not null and l.ending_hours>l.opening_hours\n    then round((l.opening_level+coalesce(m.inflows,0)+coalesce(f.untransferred_filled_liters,0)-coalesce(m.outflows,0)-l.ending_level)/(l.ending_hours-l.opening_hours),3)::numeric(14,3)\n    else null end,\n  case when l.opening_level is null or l.ending_level is null then 'insufficient_level_readings'\n    when coalesce(m.has_unlinked_adjustment,false) then 'reconciliation_anomaly'\n    when l.opening_level+coalesce(m.inflows,0)+coalesce(f.untransferred_filled_liters,0)-coalesce(m.outflows,0)-l.ending_level<0 then 'reconciliation_anomaly'\n    when l.opening_hours is null or l.ending_hours<=l.opening_hours then 'measured_without_hour_rate'\n    else 'measured' end\nfrom levels l\nleft join fills f on f.tenant_id=l.tenant_id and f.site_id=l.site_id and f.generator_id=l.generator_id and f.tank_warehouse_id=l.tank_warehouse_id\nleft join movements m on m.tenant_id=l.tenant_id and m.site_id=l.site_id and m.tank_warehouse_id=l.tank_warehouse_id\norder by l.generator_name,l.tank_name;\n$function$\n",
+      "sha256": "16b2cbeefba7e32c2ce037cabbd2020be5d8bebcd796c439970dd41de35d52a6",
+      "security_definer": true,
+      "language": "sql",
+      "config": [
+        "search_path=public, pg_temp"
+      ],
+      "owner": "postgres",
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "qualified_function_candidates": [],
+      "qualified_relation_candidates": [
+        "public.generator_fuel_events",
+        "public.generator_fuel_readings",
+        "public.generators",
+        "public.inventory_stock_movements",
+        "public.inventory_stock_transfers",
+        "public.inventory_stocktake_lines",
+        "public.inventory_warehouses"
+      ],
+      "lexical_lock_lines": []
+    },
+    {
+      "identity": "public.powerhub_project_fuel_event_delta_row(p_tenant_id bigint, p_site_id bigint, p_event_id bigint)",
+      "definition": "CREATE OR REPLACE FUNCTION public.powerhub_project_fuel_event_delta_row(p_tenant_id bigint, p_site_id bigint, p_event_id bigint)\n RETURNS jsonb\n LANGUAGE sql\n STABLE SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'public', 'pg_temp'\nAS $function$\n  select jsonb_build_object(\n    'id',e.id,'event_id',e.id,'tenant_id',e.tenant_id,'site_id',e.site_id,\n    'generator_id',e.generator_id,'generator_name',g.name,\n    'fuel_item_id',e.fuel_item_id,'fuel_item_name',i.name,\n    'source_warehouse_id',e.source_warehouse_id,'source_warehouse_name',sw.name,\n    'destination_warehouse_id',e.destination_warehouse_id,'destination_warehouse_name',dw.name,\n    'litres',e.litres,'occurred_at',e.occurred_at,\n    'level_before_liters',e.level_before_liters,'level_after_liters',e.level_after_liters,\n    'operating_hours',e.operating_hours,'reference_no',e.reference_no,'notes',null,\n    'stock_transfer_id',e.stock_transfer_id,'created_by_user_id',null,'created_at',e.created_at\n  )\n  from public.generator_fuel_events e\n  join public.generators g on g.tenant_id=e.tenant_id and g.site_id=e.site_id and g.id=e.generator_id\n  join public.inventory_items i on i.tenant_id=e.tenant_id and i.id=e.fuel_item_id\n  join public.inventory_warehouses sw on sw.tenant_id=e.tenant_id and sw.site_id=e.site_id and sw.id=e.source_warehouse_id\n  join public.inventory_warehouses dw on dw.tenant_id=e.tenant_id and dw.site_id=e.site_id and dw.id=e.destination_warehouse_id\n  where e.tenant_id=p_tenant_id and e.site_id=p_site_id and e.id=p_event_id\n$function$\n",
+      "sha256": "cb15ce59901d64f1112646dd8b671a83bbe62e84b1bd93010c1e8a0df057b621",
+      "security_definer": true,
+      "language": "sql",
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "owner": "postgres",
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "qualified_function_candidates": [],
+      "qualified_relation_candidates": [
+        "public.generator_fuel_events",
+        "public.generators",
+        "public.inventory_items",
+        "public.inventory_warehouses"
+      ],
+      "lexical_lock_lines": []
+    },
+    {
+      "identity": "public.powerhub_project_fuel_reading_delta_row(p_tenant_id bigint, p_site_id bigint, p_reading_id bigint)",
+      "definition": "CREATE OR REPLACE FUNCTION public.powerhub_project_fuel_reading_delta_row(p_tenant_id bigint, p_site_id bigint, p_reading_id bigint)\n RETURNS jsonb\n LANGUAGE sql\n STABLE SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'public', 'pg_temp'\nAS $function$\n  select jsonb_build_object(\n    'id',r.id,\n    'reading_id',r.id,\n    'tenant_id',r.tenant_id,\n    'site_id',r.site_id,\n    'generator_id',r.generator_id,\n    'generator_name',g.name,\n    'reading_type',r.reading_type,\n    'tank_warehouse_id',r.tank_warehouse_id,\n    'tank_name',w.name,\n    'reading_value',r.reading_value,\n    'recorded_at',r.recorded_at,\n    'reference_no',null,\n    'notes',null,\n    'corrects_reading_id',r.corrects_reading_id,\n    'correction_reason',null,\n    'created_by_user_id',null,\n    'created_at',r.created_at\n  )\n  from public.generator_fuel_readings r\n  join public.generators g\n    on g.tenant_id=r.tenant_id and g.site_id=r.site_id and g.id=r.generator_id\n  left join public.inventory_warehouses w\n    on w.tenant_id=r.tenant_id and w.site_id=r.site_id and w.id=r.tank_warehouse_id\n  where r.tenant_id=p_tenant_id and r.site_id=p_site_id and r.id=p_reading_id\n$function$\n",
+      "sha256": "2e962e487ee6891e1104b288f80b0187cd224ceeec7e04a6e2adb56c27cd2d26",
+      "security_definer": true,
+      "language": "sql",
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "owner": "postgres",
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "qualified_function_candidates": [],
+      "qualified_relation_candidates": [
+        "public.generator_fuel_readings",
+        "public.generators",
+        "public.inventory_warehouses"
+      ],
+      "lexical_lock_lines": []
+    },
+    {
+      "identity": "public.powerhub_project_maintenance_plan_delta_row(p_tenant_id bigint, p_site_id bigint, p_plan_id bigint)",
+      "definition": "CREATE OR REPLACE FUNCTION public.powerhub_project_maintenance_plan_delta_row(p_tenant_id bigint, p_site_id bigint, p_plan_id bigint)\n RETURNS jsonb\n LANGUAGE sql\n STABLE SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'public', 'pg_temp'\nAS $function$\n  select jsonb_build_object(\n    'id',p.id,\n    'plan_id',p.id,\n    'tenant_id',p.tenant_id,\n    'site_id',p.site_id,\n    'plan_code',p.plan_code,\n    'generator_id',p.generator_id,\n    'generator_name',g.name,\n    'title',p.title,\n    'description',p.description,\n    'interval_days',p.interval_days,\n    'interval_operating_hours',p.interval_operating_hours,\n    'next_due_at',p.next_due_at,\n    'next_due_operating_hours',p.next_due_operating_hours,\n    'due_soon_days',p.due_soon_days,\n    'due_soon_hours',p.due_soon_hours,\n    'is_active',p.is_active,\n    'last_completed_at',p.last_completed_at,\n    'last_completed_operating_hours',p.last_completed_operating_hours,\n    'alert_type',a.alert_type,\n    'observed_operating_hours',g.operating_hours\n  )\n  from public.generator_maintenance_preventive_plans p\n  join public.generators g\n    on g.tenant_id=p.tenant_id and g.site_id=p.site_id and g.id=p.generator_id\n  left join lateral (\n    select e.alert_type\n    from public.generator_maintenance_alert_events e\n    where e.tenant_id=p.tenant_id and e.site_id=p.site_id and e.plan_id=p.id\n      and e.alert_type in ('due_soon','overdue')\n    order by e.updated_at desc,e.id desc\n    limit 1\n  ) a on true\n  where p.tenant_id=p_tenant_id and p.site_id=p_site_id and p.id=p_plan_id\n$function$\n",
+      "sha256": "4538a773f90a23d2fe133e40e23f827b5c5bef18492aff799e10cf37d8ea8982",
+      "security_definer": true,
+      "language": "sql",
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "owner": "postgres",
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "qualified_function_candidates": [],
+      "qualified_relation_candidates": [
+        "public.generator_maintenance_alert_events",
+        "public.generator_maintenance_preventive_plans",
+        "public.generators"
+      ],
+      "lexical_lock_lines": []
+    },
+    {
+      "identity": "public.powerhub_project_maintenance_work_order_delta_row(p_tenant_id bigint, p_site_id bigint, p_work_order_id bigint)",
+      "definition": "CREATE OR REPLACE FUNCTION public.powerhub_project_maintenance_work_order_delta_row(p_tenant_id bigint, p_site_id bigint, p_work_order_id bigint)\n RETURNS jsonb\n LANGUAGE sql\n STABLE SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'public', 'pg_temp'\nAS $function$\n  select jsonb_build_object(\n    'id',w.id,'work_order_id',w.id,'tenant_id',w.tenant_id,'site_id',w.site_id,\n    'work_order_number',w.work_order_number,'generator_id',w.generator_id,'generator_name',g.name,\n    'preventive_plan_id',w.preventive_plan_id,'order_type',w.order_type,'priority',w.priority,'status',w.status,\n    'title',w.title,'description',w.description,'work_summary',w.work_summary,\n    'reported_at',w.reported_at,'scheduled_for',w.scheduled_for,'started_at',w.started_at,'completed_at',w.completed_at,\n    'assigned_to_user_id',w.assigned_to_user_id,'assigned_supplier_id',w.assigned_supplier_id,\n    'assigned_supplier_name',s.name,'assigned_supplier_code',s.supplier_code,\n    'operating_hours_at_open',w.operating_hours_at_open,'operating_hours_at_close',w.operating_hours_at_close,\n    'downtime_minutes',w.downtime_minutes,\n    'created_by_user_id',null\n  )\n  from public.generator_maintenance_work_orders w\n  join public.generators g on g.tenant_id=w.tenant_id and g.site_id=w.site_id and g.id=w.generator_id\n  left join public.suppliers s on s.tenant_id=w.tenant_id and s.id=w.assigned_supplier_id\n  where w.tenant_id=p_tenant_id and w.site_id=p_site_id and w.id=p_work_order_id\n$function$\n",
+      "sha256": "3bf4d56f0e5697f28b9b89637ce39f0379905386f8e1d994c17a389508f33d8e",
+      "security_definer": true,
+      "language": "sql",
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "owner": "postgres",
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "qualified_function_candidates": [],
+      "qualified_relation_candidates": [
+        "public.generator_maintenance_work_orders",
+        "public.generators",
+        "public.suppliers"
+      ],
+      "lexical_lock_lines": []
+    },
+    {
+      "identity": "public.powerhub_project_maintenance_work_order_part_delta_row(p_tenant_id bigint, p_site_id bigint, p_work_order_id bigint, p_part_id bigint)",
+      "definition": "CREATE OR REPLACE FUNCTION public.powerhub_project_maintenance_work_order_part_delta_row(p_tenant_id bigint, p_site_id bigint, p_work_order_id bigint, p_part_id bigint)\n RETURNS jsonb\n LANGUAGE sql\n STABLE SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'public', 'pg_temp'\nAS $function$\n  select jsonb_build_object(\n    'id',p.id,'part_id',p.id,'tenant_id',p.tenant_id,'site_id',p.site_id,\n    'work_order_id',p.work_order_id,'generator_id',p.generator_id,\n    'item_id',p.item_id,'item_name',i.name,'category',i.category,\n    'warehouse_id',p.warehouse_id,'warehouse_name',w.name,\n    'quantity',p.quantity,\n    'stock_movement_id',p.stock_movement_id,'issued_at',p.issued_at,'notes',null\n  )\n  from public.generator_maintenance_work_order_parts p\n  join public.generator_maintenance_work_orders o\n    on o.tenant_id=p.tenant_id and o.site_id=p.site_id and o.id=p.work_order_id\n  join public.inventory_items i on i.tenant_id=p.tenant_id and i.id=p.item_id\n  join public.inventory_warehouses w on w.tenant_id=p.tenant_id and w.site_id=p.site_id and w.id=p.warehouse_id\n  where p.tenant_id=p_tenant_id and p.site_id=p_site_id\n    and p.work_order_id=p_work_order_id and p.id=p_part_id\n$function$\n",
+      "sha256": "6e10fbf7cd0b8781ccd43a6abcc985fbc0cfd9d154c6e20f98db4be1ed5a4661",
+      "security_definer": true,
+      "language": "sql",
+      "config": [
+        "search_path=pg_catalog, public, pg_temp"
+      ],
+      "owner": "postgres",
+      "anon_execute": false,
+      "authenticated_execute": false,
+      "service_execute": true,
+      "qualified_function_candidates": [],
+      "qualified_relation_candidates": [
+        "public.generator_maintenance_work_order_parts",
+        "public.generator_maintenance_work_orders",
+        "public.inventory_items",
+        "public.inventory_warehouses"
+      ],
+      "lexical_lock_lines": []
+    }
+  ],
+  "qualified_relation_candidates": [
+    "public.generator_fuel_events",
+    "public.generator_fuel_readings",
+    "public.generator_maintenance_alert_events",
+    "public.generator_maintenance_preventive_plans",
+    "public.generator_maintenance_work_order_parts",
+    "public.generator_maintenance_work_orders",
+    "public.generators",
+    "public.inventory_items",
+    "public.inventory_stock_movements",
+    "public.inventory_stock_transfers",
+    "public.inventory_stocktake_lines",
+    "public.inventory_stocktakes",
+    "public.inventory_warehouses",
+    "public.supplier_purchase_lines",
+    "public.supplier_purchase_receipt_lines",
+    "public.supplier_purchase_receipts",
+    "public.supplier_purchase_return_lines",
+    "public.supplier_purchase_returns",
+    "public.supplier_purchases",
+    "public.suppliers"
+  ],
+  "unreviewed_qualified_function_candidates": [],
+  "full_caller_closure_approved": false,
+  "global_lock_order_approved": false,
+  "ownership_approved": false,
+  "destructive_allowlist": []
+}

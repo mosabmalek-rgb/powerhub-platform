@@ -78,3 +78,22 @@ export function buildInvoiceOverdueOperationKey(
 ): string {
   return `automation:${automationId}:invoice:${invoiceId}:${automaticUnscheduled ? "eligible" : occurrenceKey}`;
 }
+
+/** Validate a complete ID-keyset page before accounting, rendering or queue writes.
+ * Never advance a cursor through a duplicate, regressed or unrepresentable ID.
+ */
+export function validateAutomationIdPage(rows: readonly { id: unknown }[], previousId: number): number {
+  if (!Number.isSafeInteger(previousId) || previousId < 0 || rows.length > 500) {
+    throw new Error("تعذر تأكيد ترتيب صفحة أتمتة المراسلة.");
+  }
+  let cursor = previousId;
+  for (const row of rows) {
+    const raw = row.id;
+    const id = typeof raw === "number" || (typeof raw === "string" && /^[1-9][0-9]*$/.test(raw)) ? Number(raw) : NaN;
+    if (!Number.isSafeInteger(id) || id <= cursor) {
+      throw new Error("تعذر تأكيد ترتيب صفحة أتمتة المراسلة.");
+    }
+    cursor = id;
+  }
+  return cursor;
+}

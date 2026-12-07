@@ -1,0 +1,440 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const state = vi.hoisted(() => ({ rpc: vi.fn(), from: vi.fn(), audit: vi.fn() }));
+vi.mock("./supabase-admin", () => ({ supabaseAdmin: () => ({ rpc: state.rpc, from: state.from }) }));
+vi.mock("./powerhub-supabase", () => ({ writeSupabaseAudit: state.audit, requireSupabaseSiteRole: vi.fn() }));
+vi.mock("./_core/trpc", async () => {
+  const { initTRPC } = await import("@trpc/server");
+  const t = initTRPC.create();
+  return { protectedProcedure: t.procedure, router: t.router };
+});
+vi.mock("./notification-worker", () => ({
+  countUnconfirmedNeedsReviewPersistence: vi.fn(), countUnpersistedNeedsReview: vi.fn(),
+  effectiveNeedsReviewCount: vi.fn(), processNotificationById: vi.fn(), processNotificationQueueForTenant: vi.fn(),
+}));
+
+import { processUnifiedMessagingAutomations } from "./powerhub-unified-messaging";
+import { validateAutomationIdPage } from "./unified-messaging-automation-policy";
+
+const now = new Date("2026-12-07T08:00:00.000Z");
+
+function setup(partialReadback = false, finalization: "ok" | "committed-error" | "committed-rejection" | "processing" | "mismatch" | "read-error" | "missing-row" = "ok", templateActive = true, queueWrite: "ok" | "committed-error" | "committed-rejection" | "not-committed" = "ok", replay: "none" | "valid" | "wrong-subscriber" | "duplicate" | "missing-occurrence" | "wrong-post-write" = "none", linkMode: "none" | "fresh" | "historical" | "portal-error" = "none", linkWrite: "ok" | "committed-error" | "committed-rejection" | "missing" | "revoked" | "wrong-invoice" | "read-error" = "ok", templateScope: "valid" | "missing" | "wrong-tenant" | "wrong-id" = "valid", paymentScope: "valid" | "missing-subscriber" | "missing-invoice" | "wrong-owner" | "second-missing-invoice" | "unallocated" | "two-valid" = "valid", pageFault: "none" | "payment" | "subscriber" = "none", overdueReplay: "none" | "valid" | "wrong-subscriber" | "wrong-invoice" = "none", claimMode: "ok" | "false" | "array-false" | "array-true" | "error" | "rejected" | "null" | "malformed-array" = "ok") {
+  const stored: Array<Record<string, unknown>> = [];
+  if (replay !== "none" && replay !== "wrong-post-write") {
+    const occurrence = "event:service_alert:2026-12-07";
+    const key = "automation:9:subscriber:1:occurrence:" + occurrence;
+    stored.push({ id: 100, tenant_id: 20, automation_id: 9, subscriber_id: replay === "wrong-subscriber" ? 999 : 1,
+      invoice_id: null, channel: "sms", event_type: "service_alert", operation_key: key,
+      payload: replay === "missing-occurrence" ? {} : { occurrenceKey: occurrence } });
+    if (replay === "duplicate") stored.push({ ...stored[0], id: 200 });
+  }
+  if (linkMode === "historical") {
+    stored.push({ id: 100, tenant_id: 20, automation_id: 9, subscriber_id: 1,
+      invoice_id: 41, channel: "sms", event_type: "payment_received", operation_key: "automation:9:payment:51",
+      payload: { occurrenceKey: "event:payment_received:1", renderedText: "Original durable message" } });
+  }
+  if (overdueReplay !== "none") {
+    stored.push({ id: 100, tenant_id: 20, automation_id: 9,
+      subscriber_id: overdueReplay === "wrong-subscriber" ? 999 : 2,
+      invoice_id: overdueReplay === "wrong-invoice" ? 999 : 42,
+      channel: "sms", event_type: "invoice_overdue",
+      operation_key: "automation:9:invoice:42:eligible",
+      payload: { occurrenceKey: "event:invoice_overdue:1", renderedText: "Original overdue message" } });
+  }
+  const finish = vi.fn();
+  const upserts = vi.fn();
+  const readFilters: Array<[string, unknown]> = [];
+  let terminalRow: Record<string, unknown> | null = null;
+  let linkRow: Record<string, unknown> | null = null;
+  const linkReadFilters: Array<[string, unknown]> = [];
+  const templateReadFilters: Array<[string, unknown]> = [];
+  state.rpc.mockImplementation(async (name: string, args: unknown) => {
+    if (name === "powerhub_reclaim_stale_sms_notifications") return { data: 0, error: null };
+    if (name === "powerhub_public_base_url") return { data: "https://example.invalid", error: null };
+    if (name === "powerhub_create_invoice_share_link") {
+      const a = args as Record<string, unknown>;
+      if (linkWrite !== "missing") linkRow = {
+        id: 71, tenant_id: a.p_tenant_id, invoice_id: linkWrite === "wrong-invoice" ? 999 : a.p_invoice_id,
+        token_preview: a.p_token_preview, expires_at: null, revoked_at: linkWrite === "revoked" ? now.toISOString() : null,
+      };
+      if (linkWrite === "ok") return { data: [{ share_link_id: 71 }], error: null };
+      if (linkWrite === "committed-rejection") throw new Error("response lost");
+      return { data: null, error: { message: "link response unavailable" } };
+    }
+    if (name === "powerhub_claim_unified_automation_run") {
+      if (claimMode === "rejected") throw new Error("claim response lost");
+      if (claimMode === "error") return { data: null, error: { message: "claim response unavailable" } };
+      const data = claimMode === "false" ? false : claimMode === "array-false" ? [false] :
+        claimMode === "array-true" ? [true] : claimMode === "null" ? null :
+        claimMode === "malformed-array" ? [true, false] : true;
+      return { data, error: null };
+    }
+    if (name === "powerhub_finish_unified_automation_run") {
+      finish(args);
+      const a = args as Record<string, unknown>;
+      terminalRow = { status: a.p_status, requested: a.p_requested, queued: a.p_queued,
+        skipped: a.p_skipped, failed: a.p_failed, error: a.p_error,
+        finished_at: now.toISOString(), lease_until: null };
+      if (finalization === "ok") return { data: null, error: null };
+      if (finalization === "processing") terminalRow = { ...terminalRow, status: "processing", finished_at: null, lease_until: now.toISOString() };
+      if (finalization === "mismatch") terminalRow = { ...terminalRow, queued: 999 };
+      if (finalization === "missing-row") terminalRow = null;
+      if (finalization === "committed-rejection") throw new Error("response lost");
+      return { data: null, error: { message: "response unavailable" } };
+    }
+    throw new Error("Unexpected RPC " + name);
+  });
+  state.from.mockImplementation((table: string) => {
+    const query: any = {
+      select() { return query; }, eq(key: string, value: unknown) {
+        if (table === "powerhub_message_automation_runs") readFilters.push([key, value]);
+        if (table === "invoice_share_links") linkReadFilters.push([key, value]);
+        if (table === "powerhub_message_templates") templateReadFilters.push([key, value]);
+        return query;
+      }, is() { return query; },
+      gt() { return query; }, gte() { return query; }, lte() { return query; }, not() { return query; }, like() { return query; }, in(key: string, values: unknown[]) {
+        if (key === "operation_key") query.operationKeys = values;
+        return query;
+      }, order() { return query; }, limit() { return query; },
+      upsert(rows: Array<Record<string, unknown>>) {
+        upserts(rows);
+        if (queueWrite !== "not-committed") stored.push(...rows.map((row, i) => ({
+          ...row, id: i + 101, ...(replay === "wrong-post-write" ? { subscriber_id: 999 } : {}),
+        })));
+        query.writing = true;
+        return query;
+      },
+      maybeSingle: async () => ({
+        data: table === "users" ? { id: 7 } : table === "powerhub_message_templates"
+          ? (templateScope === "missing" ? null : {
+            id: templateScope === "wrong-id" ? 4 : 3,
+            tenant_id: templateScope === "wrong-tenant" ? 21 : 20,
+            body: linkMode === "none" && overdueReplay === "none" ? "Hello {{subscriber_name}}" : "{{invoice_link}} {{portal_link}}",
+            channel: "sms", is_active: templateActive,
+          })
+          : table === "invoice_share_links" ? linkRow
+          : table === "site_portal_settings" ? { portal_code: "fixture" }
+          : table === "powerhub_message_automation_runs" ? terminalRow : null,
+        error: (table === "powerhub_message_automation_runs" && finalization === "read-error") ||
+          (table === "site_portal_settings" && linkMode === "portal-error") ||
+          (table === "invoice_share_links" && linkWrite === "read-error") ? { message: "read unavailable" } : null,
+      }),
+      then(resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) {
+        let data: unknown[] = [];
+        if (table === "powerhub_message_automations") data = [{ id: 9, tenant_id: 20, site_id: 30, template_id: 3,
+          event_type: overdueReplay !== "none" ? "invoice_overdue" : linkMode === "none" ? "service_alert" : "payment_received", send_type: "automatic", schedule_type: "none", created_at: "2026-12-01T00:00:00Z" }];
+        if (table === "payments" && linkMode !== "none") {
+          data = [{ id: 51, subscriber_id: paymentScope === "missing-subscriber" ? 999 : 1,
+            invoice_id: paymentScope === "unallocated" ? null : 41, amount: 10, paid_at: now.toISOString() }];
+          if (["second-missing-invoice", "two-valid"].includes(paymentScope)) data.push({ id: 52, subscriber_id: 2, invoice_id: 42, amount: 10, paid_at: now.toISOString() });
+        }
+        if (table === "invoices" && linkMode !== "none" && paymentScope !== "missing-invoice") {
+          data = [{ id: 41, subscriber_id: paymentScope === "wrong-owner" ? 2 : 1, balance_due: 10, total_amount: 20 }];
+          if (paymentScope === "two-valid") {
+            data.push({ id: 42, subscriber_id: 2, balance_due: 10, total_amount: 20 });
+          }
+        }
+        if (table === "invoices" && overdueReplay !== "none") {
+          data = [
+            { id: 41, subscriber_id: 1, balance_due: 10, total_amount: 20, due_date: "2026-12-01T00:00:00Z", status: "overdue" },
+            { id: 42, subscriber_id: 2, balance_due: 10, total_amount: 20, due_date: "2026-12-01T00:00:00Z", status: "overdue" },
+          ];
+        }
+        if (table === "subscribers") data = [{ id: 1, full_name: "One", subscriber_no: "SUB-1", phone: "+970599000001" },
+          { id: 2, full_name: "Two", subscriber_no: "SUB-2", phone: "+970599000002" }];
+        if ((table === "payments" && pageFault === "payment") || (table === "subscribers" && pageFault === "subscriber")) {
+          if (data.length) data.push(data[0]);
+        }
+        if (table === "notification_messages") {
+          const matching = query.operationKeys ? stored.filter(row => query.operationKeys.includes(row.operation_key)) : stored;
+          data = query.writing ? stored : partialReadback ? matching.slice(0, 1) : matching;
+        }
+        if (table === "notification_messages" && query.writing) {
+          if (queueWrite === "committed-rejection") return Promise.reject(new Error("upsert response lost")).then(resolve, reject);
+          if (queueWrite !== "ok") return Promise.resolve({ data: null, error: { message: "upsert response unavailable" } }).then(resolve, reject);
+        }
+        return Promise.resolve({ data, error: null }).then(resolve, reject);
+      },
+    };
+    return query;
+  });
+  return { stored, finish, readFilters, upserts, linkReadFilters, templateReadFilters };
+}
+
+describe("automation producer persistence and audit outcomes", () => {
+  beforeEach(() => { state.rpc.mockReset(); state.from.mockReset(); state.audit.mockReset(); });
+  it.each(["error", "rejected", "null", "malformed-array"] as const)("does not process or finalize an unconfirmed claim: %s", async (mode) => {
+    const { stored, finish, upserts } = setup(false, "ok", true, "ok", "none", "fresh", "ok", "valid", "valid", "none", "none", mode);
+    const result = await processUnifiedMessagingAutomations(now);
+    expect(result).toMatchObject({ unconfirmedClaims: 1, unconfirmedFinalizations: 0, results: [{ status: "unconfirmed", claimState: "unconfirmed" }] });
+    expect(state.rpc.mock.calls.filter(([name]) => name === "powerhub_claim_unified_automation_run")).toHaveLength(1);
+    expect(state.rpc.mock.calls.some(([name]) => name === "powerhub_create_invoice_share_link")).toBe(false);
+    expect(stored).toHaveLength(0);
+    expect(upserts).not.toHaveBeenCalled();
+    expect(finish).not.toHaveBeenCalled();
+    expect(state.audit).not.toHaveBeenCalled();
+  });
+  it.each(["false", "array-false"] as const)("skips an explicit negative claim: %s", async (mode) => {
+    const { finish, upserts } = setup(false, "ok", true, "ok", "none", "none", "ok", "valid", "valid", "none", "none", mode);
+    const result = await processUnifiedMessagingAutomations(now);
+    expect(result).toMatchObject({ unconfirmedClaims: 0, unconfirmedFinalizations: 0, results: [{ status: "skipped" }] });
+    expect(finish).not.toHaveBeenCalled();
+    expect(upserts).not.toHaveBeenCalled();
+    expect(state.audit).not.toHaveBeenCalled();
+  });
+  it("accepts a single-element positive claim response", async () => {
+    const { finish, stored } = setup(false, "ok", true, "ok", "none", "none", "ok", "valid", "valid", "none", "none", "array-true");
+    const result = await processUnifiedMessagingAutomations(now);
+    expect(result).toMatchObject({ unconfirmedClaims: 0, results: [{ status: "completed", queued: 2 }] });
+    expect(stored).toHaveLength(2);
+    expect(finish).toHaveBeenCalledTimes(1);
+  });
+  it("accepts strictly increasing numeric and canonical string IDs, including an empty page", () => {
+    expect(validateAutomationIdPage([{ id: 8 }, { id: "11" }], 7)).toBe(11);
+    expect(validateAutomationIdPage([], 11)).toBe(11);
+    expect(validateAutomationIdPage(Array.from({ length: 500 }, (_, i) => ({ id: i + 1 })), 0)).toBe(500);
+  });
+  it.each([
+    [{ id: 7 }], [{ id: 9 }, { id: 9 }], [{ id: 10 }, { id: 9 }],
+    [{ id: "invalid" }], [{ id: Number.MAX_SAFE_INTEGER + 1 }], [{ id: true }], [{ id: null }],
+    Array.from({ length: 501 }, (_, i) => ({ id: i + 8 })),
+  ].map(rows => ({ rows })))("rejects an invalid cursor page", ({ rows }) => {
+    expect(() => validateAutomationIdPage(rows, 7)).toThrow();
+  });
+  it.each(["payment", "subscriber"] as const)("rejects a malformed %s page before accounting or rendering", async (fault) => {
+    const { stored, finish, upserts } = setup(false, "ok", true, "ok", "none", fault === "payment" ? "fresh" : "none", "ok", "valid", "valid", fault);
+    const result = await processUnifiedMessagingAutomations(now);
+    expect(result.results).toMatchObject([{ status: "failed" }]);
+    expect(finish).toHaveBeenCalledTimes(1);
+    expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "failed", p_requested: 0, p_queued: 0, p_skipped: 0 }));
+    expect(upserts).not.toHaveBeenCalled();
+    expect(stored).toHaveLength(0);
+    expect(state.rpc.mock.calls.some(([name]) => name === "powerhub_create_invoice_share_link")).toBe(false);
+    expect(state.audit).not.toHaveBeenCalled();
+  });
+  it.each(["missing-subscriber", "missing-invoice", "wrong-owner", "second-missing-invoice"] as const)("rejects unresolved fresh payment associations before rendering: %s", async (mode) => {
+    const { stored, finish, upserts } = setup(false, "ok", true, "ok", "none", "fresh", "ok", "valid", mode);
+    const result = await processUnifiedMessagingAutomations(now);
+    expect(result.results).toMatchObject([{ status: "failed" }]);
+    expect(state.rpc.mock.calls.some(([name]) => name === "powerhub_create_invoice_share_link")).toBe(false);
+    expect(upserts).not.toHaveBeenCalled();
+    expect(stored).toHaveLength(0);
+    expect(finish).toHaveBeenCalledTimes(1);
+    expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "failed", p_queued: 0, p_skipped: 0 }));
+    expect(state.audit).not.toHaveBeenCalled();
+  });
+  it.each(["wrong-subscriber", "wrong-invoice"] as const)("rejects a later inconsistent overdue replay before creating an earlier fresh link: %s", async (mode) => {
+    const { stored, finish, upserts } = setup(false, "ok", true, "ok", "none", "none", "ok", "valid", "valid", "none", mode);
+    const original = JSON.stringify(stored);
+    const result = await processUnifiedMessagingAutomations(now);
+    expect(result.results).toMatchObject([{ status: "failed" }]);
+    expect(state.rpc.mock.calls.some(([name]) => name === "powerhub_create_invoice_share_link" || name === "powerhub_public_base_url")).toBe(false);
+    expect(upserts).not.toHaveBeenCalled();
+    expect(JSON.stringify(stored)).toBe(original);
+    expect(finish).toHaveBeenCalledTimes(1);
+    expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "failed", p_requested: 2, p_queued: 0 }));
+    expect(state.audit).not.toHaveBeenCalled();
+  });
+  it("preserves a valid overdue replay while creating only the fresh candidate", async () => {
+    const { stored, finish, upserts } = setup(false, "ok", true, "ok", "none", "none", "ok", "valid", "valid", "none", "valid");
+    const original = JSON.stringify(stored[0]);
+    const result = await processUnifiedMessagingAutomations(now);
+    expect(result.results).toMatchObject([{ status: "completed", requested: 2, queued: 1, skipped: 1 }]);
+    expect(state.rpc.mock.calls.filter(([name]) => name === "powerhub_create_invoice_share_link")).toHaveLength(1);
+    expect(upserts).toHaveBeenCalledTimes(1);
+    expect(stored).toHaveLength(2);
+    expect(JSON.stringify(stored[0])).toBe(original);
+    expect(stored[1]).toMatchObject({ subscriber_id: 1, invoice_id: 41, event_type: "invoice_overdue" });
+    expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "completed", p_queued: 1, p_skipped: 1 }));
+  });
+  it("resolves common link dependencies once per fresh payment page", async () => {
+    const { stored, finish, upserts } = setup(false, "ok", true, "ok", "none", "fresh", "ok", "valid", "two-valid");
+    const result = await processUnifiedMessagingAutomations(now);
+    expect(result.results).toMatchObject([{ status: "completed", requested: 2, queued: 2, skipped: 0 }]);
+    expect(state.rpc.mock.calls.filter(([name]) => name === "powerhub_public_base_url")).toHaveLength(1);
+    expect(state.from.mock.calls.filter(([table]) => table === "site_portal_settings")).toHaveLength(1);
+    expect(state.rpc.mock.calls.filter(([name]) => name === "powerhub_create_invoice_share_link")).toHaveLength(2);
+    expect(upserts).toHaveBeenCalledTimes(1);
+    expect(stored.map(row => row.invoice_id)).toEqual([41, 42]);
+    expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "completed", p_queued: 2 }));
+  });
+  it("preserves the valid unallocated payment path without an invoice link", async () => {
+    const { stored, finish, upserts } = setup(false, "ok", true, "ok", "none", "fresh", "ok", "valid", "unallocated");
+    const result = await processUnifiedMessagingAutomations(now);
+    expect(result.results).toMatchObject([{ status: "completed", requested: 1, queued: 1, skipped: 0 }]);
+    expect(state.rpc.mock.calls.some(([name]) => name === "powerhub_create_invoice_share_link")).toBe(false);
+    expect(upserts).toHaveBeenCalledTimes(1);
+    expect(stored[0]).toMatchObject({ invoice_id: null, subscriber_id: 1 });
+    expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "completed", p_queued: 1 }));
+  });
+  it.each(["missing", "wrong-tenant", "wrong-id"] as const)("rejects an unconfirmed automation template scope: %s", async (mode) => {
+    const { stored, finish, upserts, templateReadFilters } = setup(false, "ok", true, "ok", "none", "none", "ok", mode);
+    const result = await processUnifiedMessagingAutomations(now);
+    expect(templateReadFilters).toEqual([["id", 3], ["tenant_id", 20]]);
+    expect(result.results).toMatchObject([{ automationId: 9, status: "failed" }]);
+    expect(state.rpc.mock.calls.some(([name]) => name === "powerhub_claim_unified_automation_run")).toBe(false);
+    expect(finish).not.toHaveBeenCalled();
+    expect(upserts).not.toHaveBeenCalled();
+    expect(stored).toHaveLength(0);
+    expect(state.audit).not.toHaveBeenCalled();
+  });
+  it.each(["committed-error", "committed-rejection"] as const)("reconciles an invoice link after %s", async (mode) => {
+    const { stored, finish, upserts, linkReadFilters } = setup(false, "ok", true, "ok", "none", "fresh", mode);
+    const result = await processUnifiedMessagingAutomations(now);
+    const calls = state.rpc.mock.calls.filter(([name]) => name === "powerhub_create_invoice_share_link");
+    expect(calls).toHaveLength(1);
+    expect(linkReadFilters).toEqual([["tenant_id", 20], ["invoice_id", 41], ["token_hash", calls[0][1].p_token_hash]]);
+    expect(result.results).toMatchObject([{ status: "completed", requested: 1, queued: 1 }]);
+    expect(upserts).toHaveBeenCalledTimes(1);
+    expect(stored[0]).toMatchObject({ invoice_id: 41, subscriber_id: 1 });
+    expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "completed", p_queued: 1 }));
+  });
+  it.each(["missing", "revoked", "wrong-invoice", "read-error"] as const)("does not queue an unconfirmed invoice link: %s", async (mode) => {
+    const { finish, upserts } = setup(false, "ok", true, "ok", "none", "fresh", mode);
+    const result = await processUnifiedMessagingAutomations(now);
+    expect(state.rpc.mock.calls.filter(([name]) => name === "powerhub_create_invoice_share_link")).toHaveLength(1);
+    expect(result.results).toMatchObject([{ status: "failed" }]);
+    expect(upserts).not.toHaveBeenCalled();
+    expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "failed", p_queued: 0 }));
+    expect(state.audit).not.toHaveBeenCalled();
+  });
+  it("does not create another invoice link or rewrite a historical payment message", async () => {
+    const { stored, finish, upserts } = setup(false, "ok", true, "ok", "none", "historical");
+    const original = JSON.stringify(stored);
+    const result = await processUnifiedMessagingAutomations(now);
+    expect(result.results).toMatchObject([{ status: "completed", requested: 1, queued: 0, skipped: 1 }]);
+    expect(upserts).not.toHaveBeenCalled();
+    expect(state.rpc.mock.calls.some(([name]) => name === "powerhub_create_invoice_share_link" || name === "powerhub_public_base_url")).toBe(false);
+    expect(JSON.stringify(stored)).toBe(original);
+    expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "completed", p_skipped: 1, p_queued: 0 }));
+  });
+  it("does not mint an invoice link if the required portal lookup fails", async () => {
+    const { finish, upserts } = setup(false, "ok", true, "ok", "none", "portal-error");
+    const result = await processUnifiedMessagingAutomations(now);
+    expect(result.results).toMatchObject([{ status: "failed" }]);
+    expect(state.rpc.mock.calls.some(([name]) => name === "powerhub_create_invoice_share_link")).toBe(false);
+    expect(upserts).not.toHaveBeenCalled();
+    expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "failed", p_queued: 0 }));
+  });
+  it("creates one invoice link for a fresh payment after resolving read-only dependencies", async () => {
+    const { stored, finish, upserts } = setup(false, "ok", true, "ok", "none", "fresh");
+    const result = await processUnifiedMessagingAutomations(now);
+    expect(result.results).toMatchObject([{ status: "completed", requested: 1, queued: 1 }]);
+    expect(state.rpc.mock.calls.filter(([name]) => name === "powerhub_create_invoice_share_link")).toHaveLength(1);
+    expect(upserts).toHaveBeenCalledTimes(1);
+    expect(stored[0]).toMatchObject({ invoice_id: 41, subscriber_id: 1, event_type: "payment_received" });
+    expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "completed", p_queued: 1 }));
+  });
+  it("reuses a valid existing message without another write for its operation", async () => {
+    const { stored, finish, upserts } = setup(false, "ok", true, "ok", "valid");
+    const result = await processUnifiedMessagingAutomations(now);
+    expect(stored).toHaveLength(2);
+    expect(upserts).toHaveBeenCalledTimes(1);
+    expect(upserts.mock.calls[0][0]).toHaveLength(1);
+    expect(upserts.mock.calls[0][0][0].subscriber_id).toBe(2);
+    expect(result.results).toMatchObject([{ status: "completed", requested: 2, queued: 2 }]);
+    expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "completed", p_queued: 2 }));
+  });
+  it.each(["wrong-subscriber", "duplicate", "missing-occurrence"] as const)("rejects inconsistent existing message identity: %s", async (mode) => {
+    const { finish, upserts } = setup(false, "ok", true, "ok", mode);
+    const result = await processUnifiedMessagingAutomations(now);
+    expect(result.results).toMatchObject([{ status: "failed" }]);
+    expect(upserts).not.toHaveBeenCalled();
+    expect(finish).toHaveBeenCalledTimes(1);
+    expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "failed", p_queued: 0 }));
+    expect(state.audit).not.toHaveBeenCalled();
+  });
+  it("does not accept a complete key read-back with mismatched subscriber identity", async () => {
+    const { finish, upserts } = setup(false, "ok", true, "ok", "wrong-post-write");
+    const result = await processUnifiedMessagingAutomations(now);
+    expect(result.results).toMatchObject([{ status: "failed" }]);
+    expect(upserts).toHaveBeenCalledTimes(1);
+    expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "failed", p_queued: 0 }));
+    expect(state.audit).not.toHaveBeenCalled();
+  });
+  it.each(["committed-error", "committed-rejection"] as const)("reconciles a committed queue write after %s", async (mode) => {
+    const { stored, finish } = setup(false, "ok", true, mode);
+    const result = await processUnifiedMessagingAutomations(now);
+    expect(stored).toHaveLength(2);
+    expect(result.results).toMatchObject([{ status: "completed", requested: 2, queued: 2 }]);
+    expect(finish).toHaveBeenCalledTimes(1);
+    expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "completed", p_queued: 2 }));
+    expect(state.audit).toHaveBeenCalledTimes(1);
+  });
+  it("does not report a queue write complete without durable rows", async () => {
+    const { stored, finish } = setup(false, "ok", true, "not-committed");
+    const result = await processUnifiedMessagingAutomations(now);
+    expect(stored).toHaveLength(0);
+    expect(result.results).toMatchObject([{ status: "failed" }]);
+    expect(finish).toHaveBeenCalledTimes(1);
+    expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "failed", p_queued: 0 }));
+    expect(state.audit).not.toHaveBeenCalled();
+  });
+  it("does not finalize a partially confirmed queue batch as completed", async () => {
+    const { stored, finish } = setup(true);
+    const result = await processUnifiedMessagingAutomations(now);
+    expect(stored).toHaveLength(2);
+    expect(result.results).toMatchObject([{ automationId: 9, status: "failed" }]);
+    expect(finish).toHaveBeenCalledTimes(1);
+    expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "failed", p_requested: 2, p_queued: 0 }));
+    expect(state.audit).not.toHaveBeenCalled();
+  });
+  it.each([false, true])("keeps completed queue outcomes when audit rejection is %s", async (rejectAudit) => {
+    const { stored, finish } = setup();
+    if (rejectAudit) state.audit.mockRejectedValueOnce(new Error("audit response unavailable"));
+    else state.audit.mockResolvedValueOnce(undefined);
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const result = await processUnifiedMessagingAutomations(now);
+      expect(stored).toHaveLength(2);
+      expect(result).toMatchObject({ automations: 1, unconfirmedAudits: rejectAudit ? 1 : 0,
+        results: [{ automationId: 9, status: "completed", requested: 2, queued: 2, failed: 0, skipped: 0,
+          auditState: rejectAudit ? "unconfirmed" : "recorded" }] });
+      expect(finish).toHaveBeenCalledTimes(1);
+      expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "completed", p_queued: 2 }));
+      expect(state.audit).toHaveBeenCalledTimes(1);
+    } finally { log.mockRestore(); }
+  });
+  it.each(["committed-error", "committed-rejection"] as const)("reconciles a durable completion after %s without a second terminal write", async (mode) => {
+    const { finish, readFilters, stored } = setup(false, mode);
+    const result = await processUnifiedMessagingAutomations(now);
+    expect(result).toMatchObject({ unconfirmedFinalizations: 0, results: [{ status: "completed", requested: 2, queued: 2 }] });
+    expect(stored).toHaveLength(2);
+    expect(finish).toHaveBeenCalledTimes(1);
+    expect(readFilters).toEqual([["tenant_id", 20], ["site_id", 30], ["automation_id", 9], ["occurrence_key", expect.any(String)]]);
+    expect(state.audit).toHaveBeenCalledTimes(1);
+  });
+  it.each(["processing", "mismatch", "read-error", "missing-row"] as const)("reports unresolved finalization for %s without reclassification or audit", async (mode) => {
+    const { finish } = setup(false, mode);
+    const result = await processUnifiedMessagingAutomations(now);
+    expect(result).toMatchObject({ unconfirmedFinalizations: 1, results: [{ status: "unconfirmed" }] });
+    expect(finish).toHaveBeenCalledTimes(1);
+    expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "completed" }));
+    expect(state.audit).not.toHaveBeenCalled();
+  });
+  it("reconciles skipped finalization without recording a failure", async () => {
+    const { finish, stored } = setup(false, "committed-error", false);
+    const result = await processUnifiedMessagingAutomations(now);
+    expect(result).toMatchObject({ unconfirmedFinalizations: 0, results: [{ status: "skipped" }] });
+    expect(stored).toHaveLength(0);
+    expect(finish).toHaveBeenCalledTimes(1);
+    expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "skipped" }));
+    expect(state.audit).not.toHaveBeenCalled();
+  });
+  it("reports an unconfirmed failed terminal write without retrying it", async () => {
+    const { finish } = setup(true, "read-error");
+    const result = await processUnifiedMessagingAutomations(now);
+    expect(result).toMatchObject({ unconfirmedFinalizations: 1, results: [{ status: "unconfirmed" }] });
+    expect(finish).toHaveBeenCalledTimes(1);
+    expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "failed" }));
+    expect(state.audit).not.toHaveBeenCalled();
+  });
+  it("retains the production failure when its durable failed outcome is reconciled", async () => {
+    const { finish } = setup(true, "committed-error");
+    const result = await processUnifiedMessagingAutomations(now);
+    expect(result).toMatchObject({ unconfirmedFinalizations: 0, results: [{ status: "failed" }] });
+    expect(finish).toHaveBeenCalledTimes(1);
+    expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "failed" }));
+    expect(state.audit).not.toHaveBeenCalled();
+  });
+});

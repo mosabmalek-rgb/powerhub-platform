@@ -1,0 +1,113 @@
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {writeFileSync} from 'node:fs';
+import {pathToFileURL} from 'node:url';
+import path from 'node:path';
+import {classify, roots as writerRoots} from './cb-a-writer-inventory.mjs';
+
+const dir='docs/security/pr359-cb-a-writer-';
+const evidencePins=[
+ ['trigger-function','ce9c0ebe84bf3caa8397be43f0bbe0fcc7feb617'],
+ ['first-hop','65f00c46d616ec7deaf644efa5085a504f5512d3'],
+ ['second-hop','d6cd4a620d6812cf0a0cd860147075a8bc04fae2'],
+ ['reverse-caller','d4a294cc0181472586713abde63e049ac0f0d628']
+];
+const unique=x=>[...new Set(x)].sort();
+const extraRoots=[
+ 'powerhub_inventory_record_stock_movement','powerhub_inventory_return_from_issue',
+ 'powerhub_inventory_correct_stock_movement','powerhub_inventory_transfer_stock',
+ 'powerhub_inventory_receive_purchase','powerhub_inventory_purchase_auto_receive',
+ 'powerhub_inventory_create_walk_in_immediate_purchase','powerhub_inventory_create_purchase',
+ 'powerhub_inventory_confirm_purchase','powerhub_inventory_cancel_purchase',
+ 'powerhub_inventory_record_supplier_payment','powerhub_inventory_record_supplier_payment_batch',
+ 'powerhub_inventory_reverse_supplier_payment_flexible','powerhub_inventory_return_to_supplier',
+ 'powerhub_inventory_post_stocktake','powerhub_inventory_record_fuel_reading',
+ 'powerhub_inventory_update_item_v2','powerhub_inventory_update_supplier_with_type',
+ 'powerhub_inventory_update_warehouse_with_location','powerhub_broadcast_delta_scope_revision'
+];
+export function runtimeCategory(file){
+ const c=classify(file);
+ if(c==='documentation'||c==='test_or_fixture'||c==='migration_history'||c==='audit_tooling')return null;
+ if(/^server\//.test(file))return 'server';
+ if(/^client\//.test(file))return 'client';
+ if(/^supabase\/functions\//.test(file))return 'edge_function';
+ if(/^shared\//.test(file))return 'shared';
+ if(/^(\.github\/|scripts\/)/.test(file))return 'automation';
+ return 'other_tracked_source';
+}
+export function scanRuntimeFile(file,blob,source,names){
+ const category=runtimeCategory(file);
+ if(!category)return null;
+ assert.match(blob,/^[a-f0-9]{40}$/);
+ assert.ok(names.every(n=>/^[a-z0-9_]+$/.test(n)));
+ const known=new Set(names);
+ const tokens=new RegExp('(^|[^a-z0-9_$])('+names.join('|')+')(?=$|[^a-z0-9_$])','gi');
+ const mentions=[];
+ for(const [i,line] of source.split(/\r?\n/).entries()){
+  const hits=unique([...line.matchAll(tokens)].map(m=>m[2].toLowerCase()));
+  if(hits.length)mentions.push({line:i+1,names:hits});
+ }
+ // Lexical call candidates, not AST or authorization analysis. Capture multiline
+ // first arguments and common one-line generic wrappers; do not emit raw source.
+ const rpc=[];
+ const regex=/\brpc(?:\s*<[^;\r\n]*?>)?\s*\(\s*(?:['"]([a-zA-Z0-9_]+)['"](?=\s*[,)]))?/g;
+ for(const m of source.matchAll(regex)){
+  const line=source.slice(0,m.index).split('\n').length;
+  rpc.push({line,kind:m[1]?'literal':'nonliteral_or_unparsed',name:m[1]??null,target:m[1]?known.has(m[1].toLowerCase()):false});
+ }
+ // Include every nonliteral RPC candidate even when no known names appear.
+ if(!mentions.length&&!rpc.some(x=>x.target||x.kind==='nonliteral_or_unparsed'))return null;
+ return {file,blob,category,mentions,rpc};
+}
+export function inventory(ref='HEAD',cwd=process.cwd()){
+ assert.ok(ref==='HEAD'||/^[a-f0-9]{40}$/.test(ref));
+ const git=args=>execFileSync('git',args,{cwd,encoding:'utf8',maxBuffer:128*1024*1024});
+ const sha=git(['rev-parse','--verify',ref+'^{commit}']).trim();
+ const source=[];
+ for(const [n,pin] of evidencePins){
+  const file=dir+n+'-review-20261128.json';
+  assert.equal(git(['rev-parse',sha+':'+file]).trim(),pin,'evidence changed: '+file);
+  source.push(JSON.parse(git(['cat-file','blob',sha+':'+file])));
+ }
+ const ids=unique([...source.slice(0,3).flatMap(x=>x.functions.map(f=>f.identity)),...source[3].external_caller_identities]);
+ assert.equal(ids.length,88);
+ assert.ok(ids.every(x=>/^(public|private)\.[a-z0-9_]+\(/.test(x)));
+ const names=unique([...ids.map(x=>x.split('(')[0].split('.')[1]),...writerRoots,...extraRoots].flatMap(x=>[x,x.slice(0,63)]));
+ const tree=git(['ls-tree','-r','-z',sha]).split('\0').filter(Boolean);
+ const blobs=new Map(),excluded=[];
+ for(const entry of tree){
+  const m=/^([0-7]+) (blob|commit) ([a-f0-9]{40})\t([\s\S]+)$/.exec(entry);
+  assert.ok(m,'unexpected tree entry');
+  if(m[2]!=='blob'||m[1]==='120000'){excluded.push({file:m[4],mode:m[1]});continue;}
+  if(runtimeCategory(m[4]))blobs.set(m[4],m[3]);
+ }
+ const pattern=[...names,'rpc[[:space:]]*[(<]'].join('|');
+ const hits=git(['grep','--no-color','-I','-i','-l','-z','-E','-e',pattern,sha,'--']).split('\0').filter(Boolean);
+ const files=[],seen=new Set();
+ for(const hit of hits){
+  assert.ok(hit.startsWith(sha+':'));
+  const file=hit.slice(sha.length+1);
+  if(!blobs.has(file))continue;
+  assert.ok(!seen.has(file));seen.add(file);
+  const row=scanRuntimeFile(file,blobs.get(file),git(['cat-file','blob',sha+':'+file]),names);
+  if(row)files.push(row);
+ }
+ files.sort((a,b)=>a.file.localeCompare(b.file,'en'));
+ const expect=[
+  ['server/powerhub-maintenance-router.ts','powerhub_maintenance_add_part'],
+  ['server/powerhub-inventory-router.ts','powerhub_inventory_record_fuel_fill'],
+  ['server/powerhub-inventory-router.ts','powerhub_inventory_record_stock_movement'],
+  ['server/powerhub-inventory-router.ts','powerhub_get_inventory_sync_snapshot']
+ ];
+ for(const [file,name] of expect){
+  assert.ok(files.find(x=>x.file===file)?.rpc.some(r=>r.kind==='literal'&&r.name===name&&r.target),'missing known RPC candidate: '+file+' '+name);
+ }
+ return {format:'PR359_CB_A_RUNTIME_CALLER_INVENTORY_V1',commit:sha,evidence_blobs:evidencePins.map(x=>x[1]),reviewed_function_identities:ids.length,target_names:names,tracked_runtime_candidate_blobs:blobs.size,excluded_tree_entries:excluded,matching_files:files.length,files,
+  limitations:['tracked text only; binary, ignored and generated code excluded','lexical mentions and RPC-like calls may include comments, wrappers or non-call text','nonliteral_or_unparsed does not prove a dynamic call target','no complete AST, SQL construction, network or Android runtime closure','does not prove authorization, tenant isolation or transaction boundaries'],
+  full_caller_closure_approved:false,global_lock_order_approved:false,ownership_approved:false,staging_inplace_go:false,production_inplace_go:false,pr359_merge_go:false,destructive_allowlist:[]};
+}
+if(process.argv[1]&&import.meta.url===pathToFileURL(path.resolve(process.argv[1])).href){
+ const args=process.argv.slice(2);assert.ok(args.length===2&&args[0]==='--out','usage: node cb-a-runtime-caller-inventory.mjs --out new-file.json');
+ const report=inventory();writeFileSync(args[1],JSON.stringify(report,null,2)+'\n',{flag:'wx',mode:0o600});
+ console.log(JSON.stringify({format:report.format,commit:report.commit,reviewed_function_identities:report.reviewed_function_identities,matching_files:report.matching_files,literal_target_candidates:report.files.flatMap(f=>f.rpc).filter(r=>r.target).length,nonliteral_or_unparsed_candidates:report.files.flatMap(f=>f.rpc).filter(r=>r.kind==='nonliteral_or_unparsed').length,full_caller_closure_approved:false}));
+}

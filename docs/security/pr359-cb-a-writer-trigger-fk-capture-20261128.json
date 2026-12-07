@@ -1,0 +1,1084 @@
+{
+  "format": "PR359_CB_A_WRITER_TRIGGER_FK_CAPTURE_V1",
+  "date": "2026-11-28",
+  "project_ref": "iyuryuhaylhisjfcrwkz",
+  "review_parent": "9df873af0e9dbfdbd7e7fb679d42071c486ac85b",
+  "read_only": true,
+  "scope": "Nine public writer-root relations; direct non-internal triggers and incoming/outgoing foreign keys; separate catalog SELECTs, not an atomic snapshot",
+  "queries": {
+    "triggers": "SELECT c.relname AS relation,t.tgname AS trigger_name,t.tgenabled AS enabled,nf.nspname||'.'||p.proname||'('||pg_get_function_identity_arguments(p.oid)||')' AS function_identity,pg_get_triggerdef(t.oid) AS definition,encode(sha256(convert_to(pg_get_functiondef(p.oid),'UTF8')),'hex') AS function_sha256 FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_proc p ON p.oid=t.tgfoid JOIN pg_namespace nf ON nf.oid=p.pronamespace WHERE n.nspname='public' AND NOT t.tgisinternal AND c.relname IN ('generator_fuel_events','generator_maintenance_work_orders','generator_maintenance_work_order_parts','generators','inventory_warehouses','inventory_items','suppliers','inventory_stock_movements','generator_fuel_readings') ORDER BY c.relname,t.tgname;",
+    "foreign_keys": "SELECT con.conname,ns.nspname||'.'||src.relname AS source_relation,nt.nspname||'.'||dst.relname AS target_relation,con.confdeltype AS on_delete,con.confupdtype AS on_update,con.condeferrable AS deferrable,con.condeferred AS initially_deferred,con.convalidated AS validated,pg_get_constraintdef(con.oid) AS definition FROM pg_constraint con JOIN pg_class src ON src.oid=con.conrelid JOIN pg_namespace ns ON ns.oid=src.relnamespace JOIN pg_class dst ON dst.oid=con.confrelid JOIN pg_namespace nt ON nt.oid=dst.relnamespace WHERE con.contype='f' AND ((ns.nspname='public' AND src.relname IN ('generator_fuel_events','generator_maintenance_work_orders','generator_maintenance_work_order_parts','generators','inventory_warehouses','inventory_items','suppliers','inventory_stock_movements','generator_fuel_readings')) OR (nt.nspname='public' AND dst.relname IN ('generator_fuel_events','generator_maintenance_work_orders','generator_maintenance_work_order_parts','generators','inventory_warehouses','inventory_items','suppliers','inventory_stock_movements','generator_fuel_readings'))) ORDER BY source_relation,con.conname;"
+  },
+  "triggers": [
+    {
+      "relation": "generator_fuel_events",
+      "trigger_name": "generator_fuel_events_evaluate_alerts_after_insert",
+      "enabled": "O",
+      "function_identity": "public.powerhub_inventory_after_fuel_insert_evaluate_alerts()",
+      "definition": "CREATE TRIGGER generator_fuel_events_evaluate_alerts_after_insert AFTER INSERT ON public.generator_fuel_events FOR EACH ROW EXECUTE FUNCTION powerhub_inventory_after_fuel_insert_evaluate_alerts()",
+      "function_sha256": "074bcdbb6b847c663812939252b969771bde5a1f1b956490bfe4a53ca65999d0"
+    },
+    {
+      "relation": "generator_fuel_events",
+      "trigger_name": "powerhub_delta_fuel_events_operational",
+      "enabled": "O",
+      "function_identity": "public.powerhub_capture_fuel_maintenance_delta_sync_change()",
+      "definition": "CREATE TRIGGER powerhub_delta_fuel_events_operational AFTER INSERT OR DELETE OR UPDATE ON public.generator_fuel_events FOR EACH ROW EXECUTE FUNCTION powerhub_capture_fuel_maintenance_delta_sync_change()",
+      "function_sha256": "6a7332aa766d5ebc004b04e0a6b22390a2a304ee73556d174a18902fa5a4a22c"
+    },
+    {
+      "relation": "generator_fuel_readings",
+      "trigger_name": "generator_fuel_readings_evaluate_alerts_after_insert",
+      "enabled": "O",
+      "function_identity": "public.powerhub_inventory_after_fuel_insert_evaluate_alerts()",
+      "definition": "CREATE TRIGGER generator_fuel_readings_evaluate_alerts_after_insert AFTER INSERT ON public.generator_fuel_readings FOR EACH ROW EXECUTE FUNCTION powerhub_inventory_after_fuel_insert_evaluate_alerts()",
+      "function_sha256": "074bcdbb6b847c663812939252b969771bde5a1f1b956490bfe4a53ca65999d0"
+    },
+    {
+      "relation": "generator_fuel_readings",
+      "trigger_name": "powerhub_delta_operational_readings",
+      "enabled": "O",
+      "function_identity": "public.powerhub_capture_operational_delta_sync_change()",
+      "definition": "CREATE TRIGGER powerhub_delta_operational_readings AFTER INSERT OR DELETE OR UPDATE ON public.generator_fuel_readings FOR EACH ROW EXECUTE FUNCTION powerhub_capture_operational_delta_sync_change()",
+      "function_sha256": "54ceb6ee9cddbc2c21ccdd3edebc87b5f776b4d8ba7559ccd250453c3b9760b4"
+    },
+    {
+      "relation": "generator_maintenance_work_order_parts",
+      "trigger_name": "powerhub_delta_maintenance_work_order_parts_operational",
+      "enabled": "O",
+      "function_identity": "public.powerhub_capture_fuel_maintenance_delta_sync_change()",
+      "definition": "CREATE TRIGGER powerhub_delta_maintenance_work_order_parts_operational AFTER INSERT OR DELETE OR UPDATE ON public.generator_maintenance_work_order_parts FOR EACH ROW EXECUTE FUNCTION powerhub_capture_fuel_maintenance_delta_sync_change()",
+      "function_sha256": "6a7332aa766d5ebc004b04e0a6b22390a2a304ee73556d174a18902fa5a4a22c"
+    },
+    {
+      "relation": "generator_maintenance_work_orders",
+      "trigger_name": "powerhub_delta_maintenance_work_orders_operational",
+      "enabled": "O",
+      "function_identity": "public.powerhub_capture_fuel_maintenance_delta_sync_change()",
+      "definition": "CREATE TRIGGER powerhub_delta_maintenance_work_orders_operational AFTER INSERT OR DELETE OR UPDATE ON public.generator_maintenance_work_orders FOR EACH ROW EXECUTE FUNCTION powerhub_capture_fuel_maintenance_delta_sync_change()",
+      "function_sha256": "6a7332aa766d5ebc004b04e0a6b22390a2a304ee73556d174a18902fa5a4a22c"
+    },
+    {
+      "relation": "generators",
+      "trigger_name": "generators_set_updated_at",
+      "enabled": "O",
+      "function_identity": "public.powerhub_set_updated_at()",
+      "definition": "CREATE TRIGGER generators_set_updated_at BEFORE UPDATE ON public.generators FOR EACH ROW EXECUTE FUNCTION powerhub_set_updated_at()",
+      "function_sha256": "9db76b8d59b0c9846087ae31ab1410f714f7901ee64f1b9f3354a3bea2f210a9"
+    },
+    {
+      "relation": "generators",
+      "trigger_name": "powerhub_delta_fuel_maintenance_generator_name",
+      "enabled": "O",
+      "function_identity": "public.powerhub_refresh_fuel_maintenance_delta_after_generator_name_up()",
+      "definition": "CREATE TRIGGER powerhub_delta_fuel_maintenance_generator_name AFTER UPDATE OF name ON public.generators FOR EACH ROW EXECUTE FUNCTION powerhub_refresh_fuel_maintenance_delta_after_generator_name_up()",
+      "function_sha256": "31a052a3bfd92dfcaf5d9d5b19032e07ba215de24bf78135115d64d1138a5f6c"
+    },
+    {
+      "relation": "generators",
+      "trigger_name": "powerhub_delta_operational_generator_related_rows",
+      "enabled": "O",
+      "function_identity": "public.powerhub_refresh_operational_delta_after_generator_update()",
+      "definition": "CREATE TRIGGER powerhub_delta_operational_generator_related_rows AFTER UPDATE OF name, operating_hours ON public.generators FOR EACH ROW EXECUTE FUNCTION powerhub_refresh_operational_delta_after_generator_update()",
+      "function_sha256": "981f6dff5e734ba0f75a02c3ff786306e99a80202e148184ecff5c02f2df49ef"
+    },
+    {
+      "relation": "generators",
+      "trigger_name": "powerhub_delta_sync_changes",
+      "enabled": "O",
+      "function_identity": "public.powerhub_capture_delta_sync_change()",
+      "definition": "CREATE TRIGGER powerhub_delta_sync_changes AFTER INSERT OR DELETE OR UPDATE ON public.generators FOR EACH ROW EXECUTE FUNCTION powerhub_capture_delta_sync_change()",
+      "function_sha256": "22048ea2abc260d49fb2a4c42a7de3c87bb5df64249fc2051a936337cb199ca5"
+    },
+    {
+      "relation": "inventory_items",
+      "trigger_name": "d5_inventory_item_accrual_classification_guard",
+      "enabled": "O",
+      "function_identity": "public.powerhub_financial_d5_guard_inventory_item_classification()",
+      "definition": "CREATE TRIGGER d5_inventory_item_accrual_classification_guard BEFORE UPDATE OF tenant_id, id, category, accounting_treatment ON public.inventory_items FOR EACH ROW EXECUTE FUNCTION powerhub_financial_d5_guard_inventory_item_classification()",
+      "function_sha256": "478b8d6c05f2540d454386857f457bf4353843c108df749dd7c25bd3459a8159"
+    },
+    {
+      "relation": "inventory_items",
+      "trigger_name": "inventory_items_guard_base_unit_change_trg",
+      "enabled": "O",
+      "function_identity": "public.powerhub_inventory_guard_base_unit_change()",
+      "definition": "CREATE TRIGGER inventory_items_guard_base_unit_change_trg BEFORE UPDATE OF base_unit ON public.inventory_items FOR EACH ROW EXECUTE FUNCTION powerhub_inventory_guard_base_unit_change()",
+      "function_sha256": "f2948007281ad343565c03ac49bccad185663115cfbe7cfe8c95b1c30f395d67"
+    },
+    {
+      "relation": "inventory_items",
+      "trigger_name": "powerhub_delta_fuel_event_item_name",
+      "enabled": "O",
+      "function_identity": "public.powerhub_refresh_fuel_event_delta_after_item_update()",
+      "definition": "CREATE TRIGGER powerhub_delta_fuel_event_item_name AFTER UPDATE OF name, category ON public.inventory_items FOR EACH ROW EXECUTE FUNCTION powerhub_refresh_fuel_event_delta_after_item_update()",
+      "function_sha256": "e5a84b1c25f09a3708bb4dea1fc2cfd92515d5e95cd7b9472f41884483b9b395"
+    },
+    {
+      "relation": "inventory_items",
+      "trigger_name": "powerhub_delta_sync_inventory_items",
+      "enabled": "O",
+      "function_identity": "public.powerhub_capture_inventory_delta_sync_change()",
+      "definition": "CREATE TRIGGER powerhub_delta_sync_inventory_items AFTER INSERT OR DELETE OR UPDATE ON public.inventory_items FOR EACH ROW EXECUTE FUNCTION powerhub_capture_inventory_delta_sync_change()",
+      "function_sha256": "2d6b8d618314cb13899ab7c4bb0c3d5d93782fa30920e7352d4c4e90866af0ce"
+    },
+    {
+      "relation": "inventory_items",
+      "trigger_name": "powerhub_inventory_item_accounting_defaults",
+      "enabled": "O",
+      "function_identity": "public.powerhub_inventory_set_default_accounting_treatment()",
+      "definition": "CREATE TRIGGER powerhub_inventory_item_accounting_defaults BEFORE INSERT OR UPDATE OF category, accounting_treatment ON public.inventory_items FOR EACH ROW EXECUTE FUNCTION powerhub_inventory_set_default_accounting_treatment()",
+      "function_sha256": "7c8ac857cf7f8f04a4a17b730ed68f0b2598eeb412a92ec4e7a0d0264b034de3"
+    },
+    {
+      "relation": "inventory_items",
+      "trigger_name": "powerhub_inventory_item_accounting_lock_guard",
+      "enabled": "O",
+      "function_identity": "public.powerhub_guard_inventory_item_accounting_treatment_write()",
+      "definition": "CREATE TRIGGER powerhub_inventory_item_accounting_lock_guard BEFORE UPDATE OF accounting_treatment ON public.inventory_items FOR EACH ROW EXECUTE FUNCTION powerhub_guard_inventory_item_accounting_treatment_write()",
+      "function_sha256": "996436c2bfa351b0725acd63a226b7d404893d2e1be8062c57ee7d96426dd49a"
+    },
+    {
+      "relation": "inventory_stock_movements",
+      "trigger_name": "d4_accrual_inventory_movements_guard",
+      "enabled": "O",
+      "function_identity": "public.powerhub_financial_accrual_guard_d4_sources()",
+      "definition": "CREATE TRIGGER d4_accrual_inventory_movements_guard BEFORE INSERT OR DELETE OR UPDATE ON public.inventory_stock_movements FOR EACH ROW EXECUTE FUNCTION powerhub_financial_accrual_guard_d4_sources()",
+      "function_sha256": "a6aa56a29c3e420b7ec2ae04c5fd039ff2b6581eeafa8d1b0993ca4b3165485c"
+    },
+    {
+      "relation": "inventory_stock_movements",
+      "trigger_name": "inventory_stock_movement_append_only",
+      "enabled": "O",
+      "function_identity": "public.powerhub_inventory_reject_stock_movement_mutation()",
+      "definition": "CREATE TRIGGER inventory_stock_movement_append_only BEFORE DELETE OR UPDATE ON public.inventory_stock_movements FOR EACH ROW EXECUTE FUNCTION powerhub_inventory_reject_stock_movement_mutation()",
+      "function_sha256": "95e8f332d341f219d53a1cad17dfd4efc31e49b7e1863e5ee723fe2512d6e971"
+    },
+    {
+      "relation": "inventory_stock_movements",
+      "trigger_name": "inventory_stock_movement_default_cost",
+      "enabled": "O",
+      "function_identity": "public.powerhub_inventory_default_stock_movement_cost()",
+      "definition": "CREATE TRIGGER inventory_stock_movement_default_cost BEFORE INSERT ON public.inventory_stock_movements FOR EACH ROW EXECUTE FUNCTION powerhub_inventory_default_stock_movement_cost()",
+      "function_sha256": "543cb401115ebbf3b8b3ff74bce48412e2d20b5b77eebacf9947ba2f7a062f98"
+    },
+    {
+      "relation": "inventory_stock_movements",
+      "trigger_name": "inventory_stock_movements_location_item_guard",
+      "enabled": "O",
+      "function_identity": "public.powerhub_inventory_validate_location_item()",
+      "definition": "CREATE TRIGGER inventory_stock_movements_location_item_guard BEFORE INSERT ON public.inventory_stock_movements FOR EACH ROW EXECUTE FUNCTION powerhub_inventory_validate_location_item()",
+      "function_sha256": "3f4b3872200880cf1e99390d513e1ff2053d1d955c20073b2d57ce1d8489f073"
+    },
+    {
+      "relation": "inventory_stock_movements",
+      "trigger_name": "powerhub_delta_sync_inventory_stock_movements",
+      "enabled": "O",
+      "function_identity": "public.powerhub_capture_inventory_delta_sync_change()",
+      "definition": "CREATE TRIGGER powerhub_delta_sync_inventory_stock_movements AFTER INSERT ON public.inventory_stock_movements FOR EACH ROW EXECUTE FUNCTION powerhub_capture_inventory_delta_sync_change()",
+      "function_sha256": "2d6b8d618314cb13899ab7c4bb0c3d5d93782fa30920e7352d4c4e90866af0ce"
+    },
+    {
+      "relation": "inventory_stock_movements",
+      "trigger_name": "zz_powerhub_financial_settlement_source_write_guard",
+      "enabled": "O",
+      "function_identity": "public.powerhub_guard_financial_settlement_source_write()",
+      "definition": "CREATE TRIGGER zz_powerhub_financial_settlement_source_write_guard BEFORE INSERT OR DELETE OR UPDATE ON public.inventory_stock_movements FOR EACH ROW EXECUTE FUNCTION powerhub_guard_financial_settlement_source_write()",
+      "function_sha256": "50cc6129d30067a49b4887036d432e6f6d30d0c38841fd5ca6dc4dcdcc63cd78"
+    },
+    {
+      "relation": "inventory_warehouses",
+      "trigger_name": "powerhub_delta_fuel_event_warehouse_name",
+      "enabled": "O",
+      "function_identity": "public.powerhub_refresh_fuel_event_delta_after_warehouse_update()",
+      "definition": "CREATE TRIGGER powerhub_delta_fuel_event_warehouse_name AFTER UPDATE OF name ON public.inventory_warehouses FOR EACH ROW EXECUTE FUNCTION powerhub_refresh_fuel_event_delta_after_warehouse_update()",
+      "function_sha256": "a9fcce24d6a32c7df32a949981e4f363adbc4a05247ab64148adaf7e65d3c817"
+    },
+    {
+      "relation": "inventory_warehouses",
+      "trigger_name": "powerhub_delta_maintenance_part_warehouse_name",
+      "enabled": "O",
+      "function_identity": "public.powerhub_refresh_maintenance_part_delta_after_warehouse_update()",
+      "definition": "CREATE TRIGGER powerhub_delta_maintenance_part_warehouse_name AFTER UPDATE OF name ON public.inventory_warehouses FOR EACH ROW EXECUTE FUNCTION powerhub_refresh_maintenance_part_delta_after_warehouse_update()",
+      "function_sha256": "9b416a968799404208ad91bb4ac907fc84c5e2fa7a2ed71a4bd7b516944c9822"
+    },
+    {
+      "relation": "inventory_warehouses",
+      "trigger_name": "powerhub_delta_operational_fuel_readings_after_warehouse_update",
+      "enabled": "O",
+      "function_identity": "public.powerhub_refresh_fuel_reading_delta_after_warehouse_update()",
+      "definition": "CREATE TRIGGER powerhub_delta_operational_fuel_readings_after_warehouse_update AFTER UPDATE OF name ON public.inventory_warehouses FOR EACH ROW EXECUTE FUNCTION powerhub_refresh_fuel_reading_delta_after_warehouse_update()",
+      "function_sha256": "576df1a20d86b6a4e9f2b169170657e7248d8f253ad3d1fcf283c9b65a878b5f"
+    },
+    {
+      "relation": "inventory_warehouses",
+      "trigger_name": "powerhub_delta_sync_inventory_warehouses",
+      "enabled": "O",
+      "function_identity": "public.powerhub_capture_inventory_delta_sync_change()",
+      "definition": "CREATE TRIGGER powerhub_delta_sync_inventory_warehouses AFTER INSERT OR DELETE OR UPDATE ON public.inventory_warehouses FOR EACH ROW EXECUTE FUNCTION powerhub_capture_inventory_delta_sync_change()",
+      "function_sha256": "2d6b8d618314cb13899ab7c4bb0c3d5d93782fa30920e7352d4c4e90866af0ce"
+    },
+    {
+      "relation": "inventory_warehouses",
+      "trigger_name": "powerhub_delta_sync_purchase_children_from_warehouse",
+      "enabled": "O",
+      "function_identity": "public.powerhub_refresh_purchase_child_headers_after_warehouse_update()",
+      "definition": "CREATE TRIGGER powerhub_delta_sync_purchase_children_from_warehouse AFTER UPDATE OF name, code ON public.inventory_warehouses FOR EACH ROW EXECUTE FUNCTION powerhub_refresh_purchase_child_headers_after_warehouse_update()",
+      "function_sha256": "b603c664b7192f24e590ce35ea037665a7e6f47e71b30f0431d9ca7d19c7107e"
+    },
+    {
+      "relation": "inventory_warehouses",
+      "trigger_name": "powerhub_delta_sync_stocktakes_from_warehouse",
+      "enabled": "O",
+      "function_identity": "public.powerhub_refresh_stocktake_delta_after_warehouse_update()",
+      "definition": "CREATE TRIGGER powerhub_delta_sync_stocktakes_from_warehouse AFTER UPDATE OF name, location_type ON public.inventory_warehouses FOR EACH ROW EXECUTE FUNCTION powerhub_refresh_stocktake_delta_after_warehouse_update()",
+      "function_sha256": "64160dda03a922bb3bbbce249a6cff9919dabfa9b5929ff4236585dc233ff5d4"
+    },
+    {
+      "relation": "inventory_warehouses",
+      "trigger_name": "powerhub_delta_sync_supplier_purchase_headers_from_warehouse",
+      "enabled": "O",
+      "function_identity": "public.powerhub_refresh_purchase_headers_after_warehouse_update()",
+      "definition": "CREATE TRIGGER powerhub_delta_sync_supplier_purchase_headers_from_warehouse AFTER UPDATE OF name, code ON public.inventory_warehouses FOR EACH ROW EXECUTE FUNCTION powerhub_refresh_purchase_headers_after_warehouse_update()",
+      "function_sha256": "d975af30e627bad96c34fac2b8e5de2bc22c6e536bb185f2f94befc2ae342b17"
+    },
+    {
+      "relation": "suppliers",
+      "trigger_name": "powerhub_delta_maintenance_order_supplier_name",
+      "enabled": "O",
+      "function_identity": "public.powerhub_refresh_maintenance_order_delta_after_supplier_update()",
+      "definition": "CREATE TRIGGER powerhub_delta_maintenance_order_supplier_name AFTER UPDATE OF name, supplier_code ON public.suppliers FOR EACH ROW EXECUTE FUNCTION powerhub_refresh_maintenance_order_delta_after_supplier_update()",
+      "function_sha256": "040cc4fe444ca1f204a832d06cabea83d2fd2a8eb48280c80f495e0e911bddfc"
+    },
+    {
+      "relation": "suppliers",
+      "trigger_name": "powerhub_delta_sync_purchase_children_from_supplier",
+      "enabled": "O",
+      "function_identity": "public.powerhub_refresh_purchase_child_headers_after_supplier_update()",
+      "definition": "CREATE TRIGGER powerhub_delta_sync_purchase_children_from_supplier AFTER UPDATE OF name, supplier_code ON public.suppliers FOR EACH ROW EXECUTE FUNCTION powerhub_refresh_purchase_child_headers_after_supplier_update()",
+      "function_sha256": "db6876c70b30206c02d94bd30396477d7553fbcc1604b2d3a57b3a7fb21fe8c3"
+    },
+    {
+      "relation": "suppliers",
+      "trigger_name": "powerhub_delta_sync_supplier_purchase_headers_from_supplier",
+      "enabled": "O",
+      "function_identity": "public.powerhub_refresh_purchase_headers_after_supplier_update()",
+      "definition": "CREATE TRIGGER powerhub_delta_sync_supplier_purchase_headers_from_supplier AFTER UPDATE OF name, supplier_code ON public.suppliers FOR EACH ROW EXECUTE FUNCTION powerhub_refresh_purchase_headers_after_supplier_update()",
+      "function_sha256": "975baa317e3c59fd755dc8a29d2ef0341e872d6e81f0b94725d93baa1ea63d27"
+    },
+    {
+      "relation": "suppliers",
+      "trigger_name": "powerhub_delta_sync_suppliers",
+      "enabled": "O",
+      "function_identity": "public.powerhub_capture_inventory_delta_sync_change()",
+      "definition": "CREATE TRIGGER powerhub_delta_sync_suppliers AFTER INSERT OR DELETE OR UPDATE ON public.suppliers FOR EACH ROW EXECUTE FUNCTION powerhub_capture_inventory_delta_sync_change()",
+      "function_sha256": "2d6b8d618314cb13899ab7c4bb0c3d5d93782fa30920e7352d4c4e90866af0ce"
+    },
+    {
+      "relation": "suppliers",
+      "trigger_name": "powerhub_supplier_ledger_revision_supplier_name",
+      "enabled": "O",
+      "function_identity": "public.powerhub_refresh_supplier_ledger_revision_after_supplier_update()",
+      "definition": "CREATE TRIGGER powerhub_supplier_ledger_revision_supplier_name AFTER UPDATE OF name, supplier_code ON public.suppliers FOR EACH ROW EXECUTE FUNCTION powerhub_refresh_supplier_ledger_revision_after_supplier_update()",
+      "function_sha256": "149ff533b66e5bc129daa5826b2d302327e783ef01b575e21c15e3abafe2a0cf"
+    }
+  ],
+  "foreign_keys": [
+    {
+      "conname": "expenses_generator_id_fkey",
+      "source_relation": "public.expenses",
+      "target_relation": "public.generators",
+      "on_delete": "n",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (generator_id) REFERENCES generators(id) ON DELETE SET NULL"
+    },
+    {
+      "conname": "generator_fuel_alert_settings_generator_fk",
+      "source_relation": "public.generator_fuel_alert_settings",
+      "target_relation": "public.generators",
+      "on_delete": "r",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id, site_id, generator_id) REFERENCES generators(tenant_id, site_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "generator_fuel_alert_settings_tank_fk",
+      "source_relation": "public.generator_fuel_alert_settings",
+      "target_relation": "public.inventory_warehouses",
+      "on_delete": "r",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id, site_id, tank_warehouse_id) REFERENCES inventory_warehouses(tenant_id, site_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "generator_fuel_events_created_by_user_id_fkey",
+      "source_relation": "public.generator_fuel_events",
+      "target_relation": "public.users",
+      "on_delete": "n",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (created_by_user_id) REFERENCES users(id) ON DELETE SET NULL"
+    },
+    {
+      "conname": "generator_fuel_events_destination_movement_fk",
+      "source_relation": "public.generator_fuel_events",
+      "target_relation": "public.inventory_stock_movements",
+      "on_delete": "r",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id, destination_movement_id) REFERENCES inventory_stock_movements(tenant_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "generator_fuel_events_destination_warehouse_fk",
+      "source_relation": "public.generator_fuel_events",
+      "target_relation": "public.inventory_warehouses",
+      "on_delete": "r",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id, site_id, destination_warehouse_id) REFERENCES inventory_warehouses(tenant_id, site_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "generator_fuel_events_generator_fk",
+      "source_relation": "public.generator_fuel_events",
+      "target_relation": "public.generators",
+      "on_delete": "r",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id, site_id, generator_id) REFERENCES generators(tenant_id, site_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "generator_fuel_events_item_fk",
+      "source_relation": "public.generator_fuel_events",
+      "target_relation": "public.inventory_items",
+      "on_delete": "r",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id, fuel_item_id) REFERENCES inventory_items(tenant_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "generator_fuel_events_site_fk",
+      "source_relation": "public.generator_fuel_events",
+      "target_relation": "public.sites",
+      "on_delete": "r",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id, site_id) REFERENCES sites(tenant_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "generator_fuel_events_source_movement_fk",
+      "source_relation": "public.generator_fuel_events",
+      "target_relation": "public.inventory_stock_movements",
+      "on_delete": "r",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id, source_movement_id) REFERENCES inventory_stock_movements(tenant_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "generator_fuel_events_source_warehouse_fk",
+      "source_relation": "public.generator_fuel_events",
+      "target_relation": "public.inventory_warehouses",
+      "on_delete": "r",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id, site_id, source_warehouse_id) REFERENCES inventory_warehouses(tenant_id, site_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "generator_fuel_events_transfer_fk",
+      "source_relation": "public.generator_fuel_events",
+      "target_relation": "public.inventory_stock_transfers",
+      "on_delete": "r",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id, stock_transfer_id) REFERENCES inventory_stock_transfers(tenant_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "generator_fuel_readings_corrects_fk",
+      "source_relation": "public.generator_fuel_readings",
+      "target_relation": "public.generator_fuel_readings",
+      "on_delete": "r",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id, corrects_reading_id) REFERENCES generator_fuel_readings(tenant_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "generator_fuel_readings_created_by_user_id_fkey",
+      "source_relation": "public.generator_fuel_readings",
+      "target_relation": "public.users",
+      "on_delete": "n",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (created_by_user_id) REFERENCES users(id) ON DELETE SET NULL"
+    },
+    {
+      "conname": "generator_fuel_readings_generator_fk",
+      "source_relation": "public.generator_fuel_readings",
+      "target_relation": "public.generators",
+      "on_delete": "r",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id, site_id, generator_id) REFERENCES generators(tenant_id, site_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "generator_fuel_readings_site_fk",
+      "source_relation": "public.generator_fuel_readings",
+      "target_relation": "public.sites",
+      "on_delete": "r",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id, site_id) REFERENCES sites(tenant_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "generator_fuel_readings_tank_fk",
+      "source_relation": "public.generator_fuel_readings",
+      "target_relation": "public.inventory_warehouses",
+      "on_delete": "r",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id, site_id, tank_warehouse_id) REFERENCES inventory_warehouses(tenant_id, site_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "generator_maintenance_plan_generator_fk",
+      "source_relation": "public.generator_maintenance_preventive_plans",
+      "target_relation": "public.generators",
+      "on_delete": "a",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id, site_id, generator_id) REFERENCES generators(tenant_id, site_id, id)"
+    },
+    {
+      "conname": "generator_maintenance_parts_item_fk",
+      "source_relation": "public.generator_maintenance_work_order_parts",
+      "target_relation": "public.inventory_items",
+      "on_delete": "a",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id, item_id) REFERENCES inventory_items(tenant_id, id)"
+    },
+    {
+      "conname": "generator_maintenance_parts_order_fk",
+      "source_relation": "public.generator_maintenance_work_order_parts",
+      "target_relation": "public.generator_maintenance_work_orders",
+      "on_delete": "a",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id, site_id, work_order_id, generator_id) REFERENCES generator_maintenance_work_orders(tenant_id, site_id, id, generator_id)"
+    },
+    {
+      "conname": "generator_maintenance_parts_warehouse_fk",
+      "source_relation": "public.generator_maintenance_work_order_parts",
+      "target_relation": "public.inventory_warehouses",
+      "on_delete": "a",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id, site_id, warehouse_id) REFERENCES inventory_warehouses(tenant_id, site_id, id)"
+    },
+    {
+      "conname": "generator_maintenance_work_order_parts_issued_by_user_id_fkey",
+      "source_relation": "public.generator_maintenance_work_order_parts",
+      "target_relation": "public.users",
+      "on_delete": "n",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (issued_by_user_id) REFERENCES users(id) ON DELETE SET NULL"
+    },
+    {
+      "conname": "generator_maintenance_work_order_parts_tenant_id_fkey",
+      "source_relation": "public.generator_maintenance_work_order_parts",
+      "target_relation": "public.tenants",
+      "on_delete": "c",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE"
+    },
+    {
+      "conname": "generator_maintenance_work_orders_assigned_to_user_id_fkey",
+      "source_relation": "public.generator_maintenance_work_orders",
+      "target_relation": "public.users",
+      "on_delete": "n",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (assigned_to_user_id) REFERENCES users(id) ON DELETE SET NULL"
+    },
+    {
+      "conname": "generator_maintenance_work_orders_completed_by_user_id_fkey",
+      "source_relation": "public.generator_maintenance_work_orders",
+      "target_relation": "public.users",
+      "on_delete": "n",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (completed_by_user_id) REFERENCES users(id) ON DELETE SET NULL"
+    },
+    {
+      "conname": "generator_maintenance_work_orders_created_by_user_id_fkey",
+      "source_relation": "public.generator_maintenance_work_orders",
+      "target_relation": "public.users",
+      "on_delete": "n",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (created_by_user_id) REFERENCES users(id) ON DELETE SET NULL"
+    },
+    {
+      "conname": "generator_maintenance_work_orders_generator_fk",
+      "source_relation": "public.generator_maintenance_work_orders",
+      "target_relation": "public.generators",
+      "on_delete": "a",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id, site_id, generator_id) REFERENCES generators(tenant_id, site_id, id)"
+    },
+    {
+      "conname": "generator_maintenance_work_orders_preventive_plan_fk",
+      "source_relation": "public.generator_maintenance_work_orders",
+      "target_relation": "public.generator_maintenance_preventive_plans",
+      "on_delete": "a",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id, site_id, generator_id, preventive_plan_id) REFERENCES generator_maintenance_preventive_plans(tenant_id, site_id, generator_id, id)"
+    },
+    {
+      "conname": "generator_maintenance_work_orders_reopened_from_fk",
+      "source_relation": "public.generator_maintenance_work_orders",
+      "target_relation": "public.generator_maintenance_work_orders",
+      "on_delete": "a",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id, site_id, reopened_from_work_order_id, generator_id) REFERENCES generator_maintenance_work_orders(tenant_id, site_id, id, generator_id)"
+    },
+    {
+      "conname": "generator_maintenance_work_orders_supplier_tenant_fk",
+      "source_relation": "public.generator_maintenance_work_orders",
+      "target_relation": "public.suppliers",
+      "on_delete": "r",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id, assigned_supplier_id) REFERENCES suppliers(tenant_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "generator_maintenance_work_orders_tenant_id_fkey",
+      "source_relation": "public.generator_maintenance_work_orders",
+      "target_relation": "public.tenants",
+      "on_delete": "c",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE"
+    },
+    {
+      "conname": "generator_maintenance_work_orders_updated_by_user_id_fkey",
+      "source_relation": "public.generator_maintenance_work_orders",
+      "target_relation": "public.users",
+      "on_delete": "n",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (updated_by_user_id) REFERENCES users(id) ON DELETE SET NULL"
+    },
+    {
+      "conname": "generators_site_id_fkey",
+      "source_relation": "public.generators",
+      "target_relation": "public.sites",
+      "on_delete": "c",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (site_id) REFERENCES sites(id) ON DELETE CASCADE"
+    },
+    {
+      "conname": "generators_tenant_id_fkey",
+      "source_relation": "public.generators",
+      "target_relation": "public.tenants",
+      "on_delete": "c",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE"
+    },
+    {
+      "conname": "inventory_item_units_item_tenant_fk",
+      "source_relation": "public.inventory_item_units",
+      "target_relation": "public.inventory_items",
+      "on_delete": "r",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id, item_id) REFERENCES inventory_items(tenant_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "inventory_items_created_by_user_id_fkey",
+      "source_relation": "public.inventory_items",
+      "target_relation": "public.users",
+      "on_delete": "n",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (created_by_user_id) REFERENCES users(id) ON DELETE SET NULL"
+    },
+    {
+      "conname": "inventory_items_tenant_id_fkey",
+      "source_relation": "public.inventory_items",
+      "target_relation": "public.tenants",
+      "on_delete": "c",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE"
+    },
+    {
+      "conname": "inventory_stock_movements_corrects_tenant_fk",
+      "source_relation": "public.inventory_stock_movements",
+      "target_relation": "public.inventory_stock_movements",
+      "on_delete": "r",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id, corrects_movement_id) REFERENCES inventory_stock_movements(tenant_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "inventory_stock_movements_created_by_user_id_fkey",
+      "source_relation": "public.inventory_stock_movements",
+      "target_relation": "public.users",
+      "on_delete": "n",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (created_by_user_id) REFERENCES users(id) ON DELETE SET NULL"
+    },
+    {
+      "conname": "inventory_stock_movements_generator_fk",
+      "source_relation": "public.inventory_stock_movements",
+      "target_relation": "public.generators",
+      "on_delete": "n",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (generator_id) REFERENCES generators(id) ON DELETE SET NULL"
+    },
+    {
+      "conname": "inventory_stock_movements_item_tenant_fk",
+      "source_relation": "public.inventory_stock_movements",
+      "target_relation": "public.inventory_items",
+      "on_delete": "r",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id, item_id) REFERENCES inventory_items(tenant_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "inventory_stock_movements_purchase_line_tenant_fk",
+      "source_relation": "public.inventory_stock_movements",
+      "target_relation": "public.supplier_purchase_lines",
+      "on_delete": "r",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id, purchase_line_id) REFERENCES supplier_purchase_lines(tenant_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "inventory_stock_movements_purchase_tenant_fk",
+      "source_relation": "public.inventory_stock_movements",
+      "target_relation": "public.supplier_purchases",
+      "on_delete": "r",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id, purchase_id) REFERENCES supplier_purchases(tenant_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "inventory_stock_movements_reversal_tenant_fk",
+      "source_relation": "public.inventory_stock_movements",
+      "target_relation": "public.inventory_stock_movements",
+      "on_delete": "r",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id, reversal_of_movement_id) REFERENCES inventory_stock_movements(tenant_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "inventory_stock_movements_site_tenant_fk",
+      "source_relation": "public.inventory_stock_movements",
+      "target_relation": "public.sites",
+      "on_delete": "r",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id, site_id) REFERENCES sites(tenant_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "inventory_stock_movements_source_issue_tenant_fk",
+      "source_relation": "public.inventory_stock_movements",
+      "target_relation": "public.inventory_stock_movements",
+      "on_delete": "r",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id, source_issue_movement_id) REFERENCES inventory_stock_movements(tenant_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "inventory_stock_movements_tenant_id_fkey",
+      "source_relation": "public.inventory_stock_movements",
+      "target_relation": "public.tenants",
+      "on_delete": "c",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE"
+    },
+    {
+      "conname": "inventory_stock_movements_warehouse_tenant_fk",
+      "source_relation": "public.inventory_stock_movements",
+      "target_relation": "public.inventory_warehouses",
+      "on_delete": "r",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id, warehouse_id) REFERENCES inventory_warehouses(tenant_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "inventory_stock_transfers_destination_movement_fk",
+      "source_relation": "public.inventory_stock_transfers",
+      "target_relation": "public.inventory_stock_movements",
+      "on_delete": "r",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id, destination_movement_id) REFERENCES inventory_stock_movements(tenant_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "inventory_stock_transfers_destination_warehouse_fk",
+      "source_relation": "public.inventory_stock_transfers",
+      "target_relation": "public.inventory_warehouses",
+      "on_delete": "r",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id, destination_warehouse_id) REFERENCES inventory_warehouses(tenant_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "inventory_stock_transfers_item_fk",
+      "source_relation": "public.inventory_stock_transfers",
+      "target_relation": "public.inventory_items",
+      "on_delete": "r",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id, item_id) REFERENCES inventory_items(tenant_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "inventory_stock_transfers_source_movement_fk",
+      "source_relation": "public.inventory_stock_transfers",
+      "target_relation": "public.inventory_stock_movements",
+      "on_delete": "r",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id, source_movement_id) REFERENCES inventory_stock_movements(tenant_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "inventory_stock_transfers_source_warehouse_fk",
+      "source_relation": "public.inventory_stock_transfers",
+      "target_relation": "public.inventory_warehouses",
+      "on_delete": "r",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id, source_warehouse_id) REFERENCES inventory_warehouses(tenant_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "inventory_stocktake_lines_item_fk",
+      "source_relation": "public.inventory_stocktake_lines",
+      "target_relation": "public.inventory_items",
+      "on_delete": "r",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id, item_id) REFERENCES inventory_items(tenant_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "inventory_stocktake_lines_posted_movement_fk",
+      "source_relation": "public.inventory_stocktake_lines",
+      "target_relation": "public.inventory_stock_movements",
+      "on_delete": "r",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id, posted_movement_id) REFERENCES inventory_stock_movements(tenant_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "inventory_stocktakes_warehouse_fk",
+      "source_relation": "public.inventory_stocktakes",
+      "target_relation": "public.inventory_warehouses",
+      "on_delete": "r",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id, site_id, warehouse_id) REFERENCES inventory_warehouses(tenant_id, site_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "inventory_warehouses_created_by_user_id_fkey",
+      "source_relation": "public.inventory_warehouses",
+      "target_relation": "public.users",
+      "on_delete": "n",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (created_by_user_id) REFERENCES users(id) ON DELETE SET NULL"
+    },
+    {
+      "conname": "inventory_warehouses_generator_site_tenant_fk",
+      "source_relation": "public.inventory_warehouses",
+      "target_relation": "public.generators",
+      "on_delete": "r",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id, site_id, generator_id) REFERENCES generators(tenant_id, site_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "inventory_warehouses_site_tenant_fk",
+      "source_relation": "public.inventory_warehouses",
+      "target_relation": "public.sites",
+      "on_delete": "r",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id, site_id) REFERENCES sites(tenant_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "inventory_warehouses_tenant_id_fkey",
+      "source_relation": "public.inventory_warehouses",
+      "target_relation": "public.tenants",
+      "on_delete": "c",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE"
+    },
+    {
+      "conname": "meters_generator_id_fkey",
+      "source_relation": "public.meters",
+      "target_relation": "public.generators",
+      "on_delete": "n",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (generator_id) REFERENCES generators(id) ON DELETE SET NULL"
+    },
+    {
+      "conname": "supplier_ledger_supplier_tenant_fk",
+      "source_relation": "public.supplier_ledger_entries",
+      "target_relation": "public.suppliers",
+      "on_delete": "r",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id, supplier_id) REFERENCES suppliers(tenant_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "supplier_payments_supplier_tenant_fk",
+      "source_relation": "public.supplier_payments",
+      "target_relation": "public.suppliers",
+      "on_delete": "r",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id, supplier_id) REFERENCES suppliers(tenant_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "supplier_purchase_lines_item_tenant_fk",
+      "source_relation": "public.supplier_purchase_lines",
+      "target_relation": "public.inventory_items",
+      "on_delete": "r",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id, item_id) REFERENCES inventory_items(tenant_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "supplier_purchase_receipt_lines_movement_tenant_fk",
+      "source_relation": "public.supplier_purchase_receipt_lines",
+      "target_relation": "public.inventory_stock_movements",
+      "on_delete": "r",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id, stock_movement_id) REFERENCES inventory_stock_movements(tenant_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "supplier_purchase_return_lines_movement_tenant_fk",
+      "source_relation": "public.supplier_purchase_return_lines",
+      "target_relation": "public.inventory_stock_movements",
+      "on_delete": "r",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id, stock_movement_id) REFERENCES inventory_stock_movements(tenant_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "supplier_purchase_returns_supplier_tenant_fk",
+      "source_relation": "public.supplier_purchase_returns",
+      "target_relation": "public.suppliers",
+      "on_delete": "r",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id, supplier_id) REFERENCES suppliers(tenant_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "supplier_purchase_returns_warehouse_tenant_fk",
+      "source_relation": "public.supplier_purchase_returns",
+      "target_relation": "public.inventory_warehouses",
+      "on_delete": "r",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id, warehouse_id) REFERENCES inventory_warehouses(tenant_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "supplier_purchases_supplier_tenant_fk",
+      "source_relation": "public.supplier_purchases",
+      "target_relation": "public.suppliers",
+      "on_delete": "r",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id, supplier_id) REFERENCES suppliers(tenant_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "supplier_purchases_warehouse_tenant_fk",
+      "source_relation": "public.supplier_purchases",
+      "target_relation": "public.inventory_warehouses",
+      "on_delete": "r",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id, warehouse_id) REFERENCES inventory_warehouses(tenant_id, id) ON DELETE RESTRICT"
+    },
+    {
+      "conname": "suppliers_created_by_user_id_fkey",
+      "source_relation": "public.suppliers",
+      "target_relation": "public.users",
+      "on_delete": "n",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (created_by_user_id) REFERENCES users(id) ON DELETE SET NULL"
+    },
+    {
+      "conname": "suppliers_tenant_id_fkey",
+      "source_relation": "public.suppliers",
+      "target_relation": "public.tenants",
+      "on_delete": "c",
+      "on_update": "a",
+      "deferrable": false,
+      "initially_deferred": false,
+      "validated": true,
+      "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE"
+    }
+  ],
+  "full_caller_closure_approved": false,
+  "global_lock_order_approved": false,
+  "ownership_approved": false,
+  "destructive_allowlist": []
+}

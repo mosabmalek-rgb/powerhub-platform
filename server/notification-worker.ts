@@ -50,25 +50,34 @@ async function markSmsNeedsReviewAndVerify(
   providerMessageId: string | null,
 ): Promise<ReviewPersistenceCheck> {
   const admin = supabaseAdmin();
-  const { data, error } = await admin.rpc("powerhub_mark_sms_needs_review", {
-    p_user_id: actorUserId, p_notification_id: claim.notification_id,
-    p_attempt_number: claim.attempt_number, p_error: errorMessage,
-    p_provider_message_id: providerMessageId,
-  });
-  if (!error && smsNeedsReviewWasPersisted(data)) return { state: "persisted", resolvedStatus: "needs_review", providerMessageId };
+  try {
+    const { data, error } = await admin.rpc("powerhub_mark_sms_needs_review", {
+      p_user_id: actorUserId, p_notification_id: claim.notification_id,
+      p_attempt_number: claim.attempt_number, p_error: errorMessage,
+      p_provider_message_id: providerMessageId,
+    });
+    if (!error && smsNeedsReviewWasPersisted(data)) return { state: "persisted", resolvedStatus: "needs_review", providerMessageId };
+  } catch {
+    // A rejected transport promise is also ambiguous: the transaction may
+    // already have committed. Do not infer a failed send from the exception.
+  }
 
   // The DB transaction can commit while its RPC response is lost. Read back the row before counting it.
-  const { data: current, error: verifyError } = await admin.from("notification_messages")
-    .select("status,provider_message_id")
-    .eq("tenant_id", claim.tenant_id)
-    .eq("id", claim.notification_id)
-    .maybeSingle();
-  if (verifyError || !current) return { state: "unknown" };
-  const status = String(current.status ?? "");
-  if (status === "needs_review" || ["submitted", "delivered", "read"].includes(status)) {
-    return { state: "persisted", resolvedStatus: status, providerMessageId: current.provider_message_id ?? providerMessageId };
+  try {
+    const { data: current, error: verifyError } = await admin.from("notification_messages")
+      .select("status,provider_message_id")
+      .eq("tenant_id", claim.tenant_id)
+      .eq("id", claim.notification_id)
+      .maybeSingle();
+    if (verifyError || !current) return { state: "unknown" };
+    const status = String(current.status ?? "");
+    if (status === "needs_review" || ["submitted", "delivered", "read"].includes(status)) {
+      return { state: "persisted", resolvedStatus: status, providerMessageId: current.provider_message_id ?? providerMessageId };
+    }
+    if (["pending", "processing", "failed"].includes(status)) return { state: "not_persisted" };
+  } catch {
+    // The read-back is unavailable; keep the result explicitly unconfirmed.
   }
-  if (["pending", "processing", "failed"].includes(status)) return { state: "not_persisted" };
   return { state: "unknown" };
 }
 
@@ -223,11 +232,18 @@ export async function processNotificationById(notificationId: number, actorUserI
     return { status: "needs_review", reviewPersistenceState: review.state, error };
   }
 
-  const { data: rawFinish, error: finishError } = await admin.rpc("powerhub_finish_sms_notification", {
-    p_user_id: actorUserId, p_notification_id: claim.notification_id, p_attempt_number: claim.attempt_number,
-    p_success: sent, p_provider_message_id: providerMessageId, p_error: sendError,
-  });
-  if (finishError || !(rawFinish as unknown[] | null)?.[0]) {
+  let finishConfirmed = false;
+  try {
+    const { data: rawFinish, error: finishError } = await admin.rpc("powerhub_finish_sms_notification", {
+      p_user_id: actorUserId, p_notification_id: claim.notification_id, p_attempt_number: claim.attempt_number,
+      p_success: sent, p_provider_message_id: providerMessageId, p_error: sendError,
+    });
+    finishConfirmed = !finishError && Boolean((rawFinish as unknown[] | null)?.[0]);
+  } catch {
+    // Treat a rejected transport promise just like an unconfirmed RPC result.
+    // If the provider request started, the existing reconciliation path applies.
+  }
+  if (!finishConfirmed) {
     if (providerRequestStarted) {
       const review = await markSmsNeedsReviewAndVerify(actorUserId, claim,
         "تعذر تثبيت نهاية محاولة بدأت لدى مزود SMS؛ أوقفت إعادة المحاولة التلقائية حمايةً من الإرسال المكرر.", providerMessageId);
@@ -319,7 +335,7 @@ export async function processAutomaticUnifiedNotifications(now = new Date()) {
     byScope.set(key, group);
   }
 
-  const results: Array<{ tenantId: number; siteId: number; scanned: number; submitted: number; failed: number; skipped: number; needsReview: number }> = [];
+  const results: Array<{ tenantId: number; siteId: number; scanned: number; submitted: number; failed: number; skipped: number; needsReview: number; auditState: "recorded" | "unconfirmed" }> = [];
   for (const { tenantId, siteId, ids: notificationIds } of byScope.values()) {
     // Re-read the tenant scope before invoking the worker. Never hand a mixed-tenant
     // ID list to a tenant worker, even if the queue changed between the two reads.
@@ -359,19 +375,29 @@ export async function processAutomaticUnifiedNotifications(now = new Date()) {
       skipped: totals.skipped,
       needsReview: totals.needsReview,
     };
-    results.push(summary);
-    await writeSupabaseAudit({
-      userId: Number(actor.id),
-      tenantId,
-      siteId,
-      entityType: "unified_notification_dispatcher",
-      entityId: `cron:${now.toISOString()}`,
-      action: "dispatch",
-      metadata: summary,
-    });
+    let auditState: "recorded" | "unconfirmed" = "unconfirmed";
+    try {
+      await writeSupabaseAudit({
+        userId: Number(actor.id),
+        tenantId,
+        siteId,
+        entityType: "unified_notification_dispatcher",
+        entityId: `cron:${now.toISOString()}`,
+        action: "dispatch",
+        metadata: summary,
+      });
+      auditState = "recorded";
+    } catch {
+      // Dispatch has already finished. An audit transport failure may be
+      // ambiguous; do not resend or retry the insert blindly, and do not
+      // prevent unrelated scopes from being processed.
+      logSupabaseWorkerQueryFailure("unified dispatch audit", undefined);
+    }
+    results.push({ ...summary, auditState });
   }
 
   return {
+    unconfirmedAudits: results.filter(row => row.auditState === "unconfirmed").length,
     scanned: results.reduce((sum, row) => sum + row.scanned, 0),
     submitted: results.reduce((sum, row) => sum + row.submitted, 0),
     failed: results.reduce((sum, row) => sum + row.failed, 0),
@@ -426,11 +452,14 @@ export async function processAutomaticInvoiceNotifications(now = new Date()) {
     byTenant.set(tenantId, ids);
   }
 
-  const results = await Promise.all(Array.from(byTenant, async ([tenantId, ids]) => {
-    const result = await processNotificationQueueForTenant(tenantId, Number(actor.id), ids);
+  const processTenant = async ([tenantId, ids]: [number, number[]]) => {
+    // Preserve the existing per-tenant budget and report work deferred from this scan.
+    const uniqueIds = Array.from(new Set(ids));
+    const result = await processNotificationQueueForTenant(tenantId, Number(actor.id), uniqueIds);
     const summary = {
       tenantId,
       scanned: result.requested,
+      deferred: uniqueIds.length - result.requested,
       submitted: result.submitted,
       failed: result.failed,
       skipped: result.skipped,
@@ -439,33 +468,57 @@ export async function processAutomaticInvoiceNotifications(now = new Date()) {
 
     // Keep the existing operational audit trail, but explicitly identify this
     // as internal queue processing rather than a tenant-configured schedule.
-    const configuration = await admin
-      .from("tenant_messaging_configurations")
-      .select("id")
-      .eq("tenant_id", tenantId)
-      .eq("channel", "sms")
-      .maybeSingle();
+    let auditState: "recorded" | "not_configured" | "unconfirmed" = "unconfirmed";
+    try {
+      const configuration = await admin
+        .from("tenant_messaging_configurations")
+        .select("id")
+        .eq("tenant_id", tenantId)
+        .eq("channel", "sms")
+        .maybeSingle();
 
-    if (configuration.data?.id) {
-      await admin.from("messaging_schedule_runs").insert({
-        tenant_id: tenantId,
-        configuration_id: Number(configuration.data.id),
-        status: result.failed || result.needsReview ? "failed" : "success",
-        scanned: result.requested,
-        submitted: result.submitted,
-        failed: result.failed,
-        skipped: result.skipped,
-        error: result.needsReview ? "رسائل تحتاج مراجعة بسبب نتيجة تسليم غير مؤكدة: " + result.needsReview : null,
-        task_uid: "supabase:invoice-sms-dispatch:v2",
-        started_at: now.toISOString(),
-        finished_at: new Date().toISOString(),
-      });
+      if (configuration.error) {
+        logSupabaseWorkerQueryFailure("invoice SMS schedule configuration lookup", configuration.error);
+      } else if (!configuration.data?.id) {
+        auditState = "not_configured";
+      } else {
+        const audit = await admin.from("messaging_schedule_runs").insert({
+          tenant_id: tenantId,
+          configuration_id: Number(configuration.data.id),
+          status: result.failed || result.needsReview ? "failed" : "success",
+          scanned: result.requested,
+          submitted: result.submitted,
+          failed: result.failed,
+          skipped: result.skipped,
+          error: result.needsReview ? "رسائل تحتاج مراجعة بسبب نتيجة تسليم غير مؤكدة: " + result.needsReview : null,
+          task_uid: "supabase:invoice-sms-dispatch:v2",
+          started_at: now.toISOString(),
+          finished_at: new Date().toISOString(),
+        });
+        if (audit.error) {
+          logSupabaseWorkerQueryFailure("invoice SMS schedule audit insert", audit.error);
+        } else {
+          auditState = "recorded";
+        }
+      }
+    } catch {
+      // Transport rejection may follow a committed audit insert. Do not
+      // retry it blindly or change the already computed delivery result.
+      logSupabaseWorkerQueryFailure("invoice SMS schedule audit transport", undefined);
     }
-    return summary;
-  }));
+    return { ...summary, auditState };
+  };
+  const tenantEntries = Array.from(byTenant);
+  const results: Awaited<ReturnType<typeof processTenant>>[] = [];
+  for (let offset = 0; offset < tenantEntries.length; offset += 4) {
+    results.push(...await Promise.all(tenantEntries.slice(offset, offset + 4).map(processTenant)));
+  }
 
   return {
     processedConfigurations: results.length,
+    unconfirmedAudits: results.filter(row => row.auditState === "unconfirmed").length,
+    scanned: results.reduce((sum, row) => sum + row.scanned, 0),
+    deferred: results.reduce((sum, row) => sum + row.deferred, 0),
     submitted: results.reduce((sum, row) => sum + row.submitted, 0),
     failed: results.reduce((sum, row) => sum + row.failed, 0),
     skipped: results.reduce((sum, row) => sum + row.skipped, 0),

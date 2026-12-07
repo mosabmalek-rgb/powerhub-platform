@@ -9,7 +9,8 @@ vi.mock("./powerhub-supabase", () => ({ writeSupabaseAudit: vi.fn() }));
 vi.mock("./tweetsms-client", () => ({ sendTweetSms: provider.send, checkTweetSmsBalance: provider.balance }));
 
 import { encryptTenantCredential } from "./tenant-crypto";
-import { countUnconfirmedNeedsReviewPersistence, countUnpersistedNeedsReview, effectiveNeedsReviewCount, processAutomaticMaintenanceAlertEvaluation, processAutomaticUnifiedNotifications, processNotificationById } from "./notification-worker";
+import { writeSupabaseAudit } from "./powerhub-supabase";
+import { countUnconfirmedNeedsReviewPersistence, countUnpersistedNeedsReview, effectiveNeedsReviewCount, processAutomaticInvoiceNotifications, processAutomaticMaintenanceAlertEvaluation, processAutomaticUnifiedNotifications, processNotificationById } from "./notification-worker";
 
 
 describe("Periodic preventive-maintenance alert evaluation", () => {
@@ -330,6 +331,47 @@ describe("عامل TweetSMS عبر Supabase", () => {
     expect(provider.send).toHaveBeenCalledTimes(1);
   });
 
+  it("continues independent unified dispatch scopes when the first audit is unconfirmed", async () => {
+    const audit = vi.mocked(writeSupabaseAudit);
+    audit.mockReset();
+    audit.mockRejectedValueOnce(new Error("audit response unavailable")).mockResolvedValueOnce(undefined);
+    state.rpc.mockImplementation(async (name: string) => {
+      if (name === "powerhub_reclaim_stale_sms_notifications") return { data: 0, error: null };
+      if (name === "powerhub_claim_sms_notification") return { data: [], error: null };
+      throw new Error(`unexpected rpc ${name}`);
+    });
+    state.from.mockImplementation((table: string) => {
+      const query: any = {
+        selection: "", tenantId: 0,
+        select(value: string) { query.selection = value; return query; },
+        eq(field: string, value: unknown) { if (field === "tenant_id") query.tenantId = Number(value); return query; },
+        in() { return query; }, neq() { return query; }, not() { return query; },
+        lte() { return query; }, order() { return query; }, limit() { return query; },
+        maybeSingle: async () => ({ data: { id: 7 }, error: null }),
+        then(resolve: (value: unknown) => unknown) {
+          const data = table === "subscribers"
+            ? [{ id: 301, tenant_id: 20, site_id: 30 }, { id: 302, tenant_id: 21, site_id: 31 }]
+            : query.selection.includes("tenant_id")
+              ? [{ id: 21, tenant_id: 20, subscriber_id: 301 }, { id: 22, tenant_id: 21, subscriber_id: 302 }]
+              : query.tenantId === 20 ? [{ id: 21, subscriber_id: 301 }] : [{ id: 22, subscriber_id: 302 }];
+          return Promise.resolve({ data, error: null }).then(resolve);
+        },
+      };
+      return query;
+    });
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const result = await processAutomaticUnifiedNotifications(new Date("2026-10-08T10:00:00Z"));
+      expect(result).toMatchObject({ scanned: 2, skipped: 2, submitted: 0, failed: 0, unconfirmedAudits: 1,
+        results: [{ tenantId: 20, siteId: 30, auditState: "unconfirmed" }, { tenantId: 21, siteId: 31, auditState: "recorded" }] });
+      expect(audit).toHaveBeenCalledTimes(2);
+      expect(provider.send).not.toHaveBeenCalled();
+    } finally {
+      audit.mockReset();
+      errorLog.mockRestore();
+    }
+  });
+
   it("يعالج الدفعات الداخلية بحد 50 دون Promise.all غير محدود", async () => {
     const source = await import("node:fs");
     const worker = source.readFileSync(new URL("./notification-worker.ts", import.meta.url), "utf8");
@@ -338,6 +380,91 @@ describe("عامل TweetSMS عبر Supabase", () => {
     expect(worker).not.toContain("Promise.all(Array.from(byScope");
   });
 
+
+  it("reports deferred invoice SMS work without exceeding the existing per-tenant budget", async () => {
+    const now = new Date("2026-12-06T09:00:00.000Z");
+    const pendingRows = [
+      ...Array.from({ length: 53 }, (_, i) => ({ id: i + 1, tenant_id: 20 })),
+      { id: 100, tenant_id: 21 },
+    ];
+    const claims: number[] = [];
+    state.rpc.mockImplementation(async (name: string, args: { p_notification_id?: number }) => {
+      if (name === "powerhub_reclaim_stale_sms_notifications") return { data: 0, error: null };
+      if (name === "powerhub_claim_sms_notification") {
+        claims.push(Number(args.p_notification_id));
+        return { data: [], error: null };
+      }
+      throw new Error("Unexpected RPC " + name);
+    });
+    state.from.mockImplementation((table: string) => {
+      const query: any = {
+        select() { return query; }, eq() { return query; },
+        or() { return query; }, order() { return query; }, limit() { return query; },
+        in(field: string, values: string[]) {
+          expect(table).toBe("users");
+          expect(field).toBe("platform_role");
+          expect(values).toEqual(["platform_owner", "platform_admin"]);
+          return query;
+        },
+        maybeSingle: async () => ({ data: table === "users" ? { id: 7 } : null, error: null }),
+        then(resolve: (value: unknown) => unknown) {
+          return Promise.resolve({ data: table === "notification_messages" ? pendingRows : [], error: null }).then(resolve);
+        },
+      };
+      return query;
+    });
+    await expect(processAutomaticInvoiceNotifications(now)).resolves.toMatchObject({
+      processedConfigurations: 2, scanned: 51, deferred: 3, submitted: 0, skipped: 51,
+      results: [
+        { tenantId: 20, scanned: 50, deferred: 3 },
+        { tenantId: 21, scanned: 1, deferred: 0 },
+      ],
+    });
+    expect(claims.sort((a, b) => a - b)).toEqual([...Array.from({ length: 50 }, (_, i) => i + 1), 100]);
+    expect(provider.send).not.toHaveBeenCalled();
+    expect(provider.balance).not.toHaveBeenCalled();
+  });
+
+  it.each(["recorded", "not_configured", "lookup_error", "insert_error", "transport_error"] as const)(
+    "reports invoice audit state separately from dispatch outcome: %s", async (scenario) => {
+      state.rpc.mockImplementation(async (name: string) => {
+        if (name === "powerhub_reclaim_stale_sms_notifications") return { data: 0, error: null };
+        if (name === "powerhub_claim_sms_notification") return { data: [], error: null };
+        throw new Error("Unexpected RPC " + name);
+      });
+      const insert = vi.fn(async (_payload: unknown) => {
+        if (scenario === "transport_error") throw new Error("lost audit response");
+        return { error: scenario === "insert_error" ? { message: "audit unavailable" } : null };
+      });
+      state.from.mockImplementation((table: string) => {
+        const query: any = {
+          select() { return query; }, eq() { return query; },
+          or() { return query; }, order() { return query; }, limit() { return query; },
+          in() { return query; },
+          insert,
+          maybeSingle: async () => {
+            if (table === "users") return { data: { id: 7 }, error: null };
+            return {
+              data: scenario === "not_configured" || scenario === "lookup_error" ? null : { id: 90 },
+              error: scenario === "lookup_error" ? { message: "configuration unavailable" } : null,
+            };
+          },
+          then(resolve: (value: unknown) => unknown) {
+            return Promise.resolve({ data: table === "notification_messages" ? [{ id: 21, tenant_id: 20 }] : [], error: null }).then(resolve);
+          },
+        };
+        return query;
+      });
+      const expected = scenario === "recorded" || scenario === "not_configured" ? scenario : "unconfirmed";
+      await expect(processAutomaticInvoiceNotifications(new Date("2026-12-06T09:00:00Z"))).resolves.toMatchObject({
+        scanned: 1, skipped: 1, failed: 0, submitted: 0,
+        unconfirmedAudits: expected === "unconfirmed" ? 1 : 0,
+        results: [{ tenantId: 20, auditState: expected }],
+      });
+      expect(insert).toHaveBeenCalledTimes(scenario === "not_configured" || scenario === "lookup_error" ? 0 : 1);
+      expect(provider.send).not.toHaveBeenCalled();
+    }
+  );
 
   it("passes the provider message ID when quarantining an uncertain SMS outcome", async () => {
     const encrypted = encryptTenantCredential(JSON.stringify({ apiKey: "tenant-key-123" }));
@@ -430,6 +557,35 @@ describe("عامل TweetSMS عبر Supabase", () => {
 
     await expect(processNotificationById(21, 7)).resolves.toMatchObject({ status: "needs_review", reviewPersistenceState: "persisted" });
     expect(state.from).toHaveBeenCalledWith("notification_messages");
+    expect(provider.send).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["submitted", "unavailable"] as const)("reconciles rejected finish/review promises with %s read-back", async (readback) => {
+    const encrypted = encryptTenantCredential(JSON.stringify({ apiKey: "tenant-key-123" }));
+    state.rpc
+      .mockResolvedValueOnce({ data: [{ notification_id: 23, tenant_id: 20, recipient: "+970599000000", rendered_text: "تنبيه", api_endpoint: "https://tweetsms.ps", credential_ciphertext: encrypted.ciphertext, credential_iv: encrypted.iv, sender_name: "PowerHub", attempt_number: 1, character_count: 6, segment_count: 1 }], error: null })
+      .mockResolvedValueOnce({ data: true, error: null })
+      .mockRejectedValueOnce(new Error("finish transport lost"))
+      .mockRejectedValueOnce(new Error("review transport lost"));
+    const query: any = {};
+    query.select = vi.fn(() => query);
+    query.eq = vi.fn(() => query);
+    query.maybeSingle = readback === "submitted"
+      ? vi.fn().mockResolvedValue({ data: { status: "submitted", provider_message_id: "provider-23" }, error: null })
+      : vi.fn().mockRejectedValue(new Error("read-back transport lost"));
+    state.from.mockReturnValue(query);
+    provider.balance.mockResolvedValueOnce({ ok: true, balance: 10 }).mockResolvedValueOnce({ ok: true, balance: 9 });
+    provider.send.mockResolvedValueOnce({ ok: true, providerMessageId: "provider-23" });
+
+    const result = await processNotificationById(23, 7);
+    if (readback === "submitted") {
+      expect(result).toMatchObject({ status: "submitted", providerMessageId: "provider-23" });
+    } else {
+      expect(result).toMatchObject({ status: "needs_review", reviewPersistenceState: "unknown" });
+    }
+    expect(query.eq).toHaveBeenCalledWith("tenant_id", 20);
+    expect(query.eq).toHaveBeenCalledWith("id", 23);
+    expect(state.rpc).toHaveBeenCalledTimes(4);
     expect(provider.send).toHaveBeenCalledTimes(1);
   });
 
