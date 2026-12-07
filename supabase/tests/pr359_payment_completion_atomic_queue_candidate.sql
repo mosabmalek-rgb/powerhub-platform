@@ -99,6 +99,33 @@ CREATE TABLE public.audit_logs(
 );
 DROP FUNCTION public.powerhub_create_invoice_share_link(bigint,bigint,bigint,bigint,text,text,timestamptz);
 \ir ../migrations/0040_powerhub_invoice_share_links.sql
+
+-- The historical RPC uses two bigint arguments to pg_advisory_xact_lock.
+-- Characterize that incompatibility and change only the disposable definition.
+-- The selected candidate key is not approved global lock-order evidence.
+DO $lock_candidate$
+DECLARE d text; needle text:='perform pg_advisory_xact_lock(p_tenant_id,p_invoice_id);';
+BEGIN
+ IF current_database()<>'invoice_issued_automation_test' THEN
+  RAISE EXCEPTION 'disposable invoice automation fixture required';
+ END IF;
+ IF to_regprocedure('pg_catalog.pg_advisory_xact_lock(bigint,bigint)') IS NOT NULL THEN
+  RAISE EXCEPTION 'unexpected advisory lock overload';
+ END IF;
+ BEGIN
+  PERFORM share_link_id FROM public.powerhub_create_invoice_share_link(10,20,1,502,repeat('c',64),'fixture',NULL);
+  RAISE EXCEPTION 'historical lock signature mismatch was not reproduced';
+ EXCEPTION WHEN undefined_function THEN
+  IF SQLERRM NOT LIKE '%pg_advisory_xact_lock(bigint, bigint)%' THEN RAISE; END IF;
+ END;
+ d:=pg_get_functiondef('public.powerhub_create_invoice_share_link(bigint,bigint,bigint,bigint,text,text,timestamptz)'::regprocedure);
+ IF (length(d)-length(replace(d,needle,'')))/length(needle)<>1 THEN RAISE EXCEPTION 'share link lock anchor drift'; END IF;
+ EXECUTE replace(d,needle,$replacement$perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('powerhub:invoice-share:'||p_tenant_id::text||':'||p_invoice_id::text,0));$replacement$);
+ IF EXISTS(SELECT 1 FROM public.invoice_share_links) OR EXISTS(SELECT 1 FROM public.audit_logs) THEN
+  RAISE EXCEPTION 'failed historical link call left side effects';
+ END IF;
+ RAISE NOTICE 'PR359_SHARE_LINK_LOCK_SIGNATURE_CANDIDATE_PASS';
+END $lock_candidate$;
 ALTER TABLE public.notification_messages ADD CONSTRAINT candidate_queue_failure CHECK(recipient IS DISTINCT FROM 'fixture-failure');
 
 -- Do not use MAX(event_id) or created_at as an acknowledged watermark.
