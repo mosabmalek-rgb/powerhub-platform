@@ -735,3 +735,10 @@ A1 runtime caller alignment: register an advisory blocked-attempt alert on the e
 ### 2026-12-07 — Subscriber caller source-review gate remains active
 
 Head `1b717316fabb50bd75913d17c0f119c646654fea`: CI 47788602087 failed in the nonliteral RPC source-review test (job 146524938751), rejecting the changed server/powerhub.ts blob. New functional tests were not reached. Native Chromium passed; PostgreSQL 47788602251, Security 47788601972, Admin Guard 47788601997 and B5 47788601955 succeeded; Docker Shadow 47788602044 was in progress when prepared. Restore the exact prior reviewed server source and paired test blob, retaining the rejected candidate in Git history and documenting [independent review handoff](pr359-cb-a-subscriber-caller-review-handoff-20261207.md). Do not repin evidence or change the gate. The proposed caller alert/error change is not active after restoration. New-head CI required; no hosted writes, repair activation, merge or approval.
+
+
+### 2026-12-07 — Verified restored caller gate; automation producer outcome correction
+
+Head `bfc076ced80a2fd6296594d7521efcff8e1cd0b3`: six workflows successful (CI 47789997414, PostgreSQL 47789997166, Security 47789997267, Admin Guard 47789997570, B5 47789997256, Docker Shadow 47789997210). The deferred subscriber caller candidate remains outside the active runtime and awaits independent review.
+
+A2 producer runtime: require complete, unique operation-key read-back with valid distinct row identities before counting an upsert batch; reject invalid duplicate input keys; preserve the existing failed-run recovery path rather than recording completion for a partial read-back. After successful run finalization, report audit persistence separately without changing the completed outcome or blindly retrying audit insertion. Three mocked scheduler cases cover partial read-back and complete read-back with successful/rejected audit. No provider invocation, budget change, hosted writes, release SQL, source-review repinning or merge. New-head CI pending. Ambiguous finalization RPC responses, link lifecycle and producer concurrency still require separate acceptance.

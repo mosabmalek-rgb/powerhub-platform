@@ -270,20 +270,32 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
 
   async function queueRows(rows: any[]) {
     if (!rows.length) return;
+    const operationKeys = rows.map((row) => String(row.operation_key ?? "").trim());
+    if (operationKeys.some((key) => !key) || new Set(operationKeys).size !== rows.length) {
+      throw new Error("مفاتيح عمليات رسائل الأتمتة غير صالحة.");
+    }
     const result = await admin.from("notification_messages").upsert(rows, {
       onConflict: "tenant_id,operation_key",
       ignoreDuplicates: true,
     }).select("id");
     if (result.error) throw new Error("تعذر إدخال رسائل الأتمتة إلى الطابور.");
-    const operationKeys = rows.map((row) => String(row.operation_key)).filter(Boolean);
-    if (!operationKeys.length) return;
-    const { data: persistedRows, error: persistedError } = await admin
+     const { data: persistedRows, error: persistedError } = await admin
       .from("notification_messages")
       .select("id,operation_key,payload")
       .eq("tenant_id", tenantId)
       .in("operation_key", operationKeys);
     if (persistedError) throw new Error("تعذر التحقق من رسائل الأتمتة المثبتة في الطابور.");
     const persistedByKey = new Map((persistedRows ?? []).map((row: any) => [String(row.operation_key), row]));
+    const persistedIds = (persistedRows ?? []).map((row: any) => Number(row.id));
+    if (persistedByKey.size !== operationKeys.length ||
+        persistedIds.length !== operationKeys.length ||
+        persistedIds.some((id) => !Number.isSafeInteger(id) || id < 1) ||
+        new Set(persistedIds).size !== persistedIds.length ||
+        operationKeys.some((key) => !persistedByKey.has(key))) {
+      // A partial read-back is not proof that the whole batch was queued.
+      // Leave the occurrence eligible for its existing recovery path.
+      throw new Error("لم يتم تأكيد حفظ جميع رسائل الأتمتة في الطابور.");
+    }
     const currentOccurrenceRows = (persistedRows ?? []).filter((row: any) =>
       String(row.payload?.occurrenceKey ?? "") === String(occ.occurrence_key)
     );
@@ -486,11 +498,19 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
     await finishRun("failed", requestedCount, queuedCount, skipped, 1, message);
     throw error;
   }
-  await writeSupabaseAudit({
-    userId: actorUserId, tenantId, siteId, entityType: "message_automation", entityId: String(automation.id),
-    action: "execute", metadata: { occurrenceKey: occ.occurrence_key, requested: requestedCount, queued: queuedCount, submitted: 0, failed: 0, skipped },
-  });
-  return { status: "completed", requested: requestedCount, queued: queuedCount, failed: 0, skipped };
+  let auditState: "recorded" | "unconfirmed" = "unconfirmed";
+  try {
+    await writeSupabaseAudit({
+      userId: actorUserId, tenantId, siteId, entityType: "message_automation", entityId: String(automation.id),
+      action: "execute", metadata: { occurrenceKey: occ.occurrence_key, requested: requestedCount, queued: queuedCount, submitted: 0, failed: 0, skipped },
+    });
+    auditState = "recorded";
+  } catch {
+    // The run has already completed in the database. Do not reclassify it
+    // or retry an ambiguous audit insert.
+    logSafeSupabaseWorkerQueryFailure("unified-messaging", "automation execution audit", undefined);
+  }
+  return { status: "completed", requested: requestedCount, queued: queuedCount, failed: 0, skipped, auditState };
 }
 
 export async function processUnifiedMessagingAutomations(now = new Date()) {
@@ -528,7 +548,7 @@ export async function processUnifiedMessagingAutomations(now = new Date()) {
     lastAutomationId = Number(rows[rows.length - 1].id);
     if (rows.length < 500) break;
   }
-  return { automations: results.length, results };
+  return { automations: results.length, unconfirmedAudits: results.filter((row) => row.auditState === "unconfirmed").length, results };
 }
 
 
