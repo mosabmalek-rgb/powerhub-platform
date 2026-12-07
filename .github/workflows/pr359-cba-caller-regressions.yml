@@ -1,0 +1,44 @@
+name: CB-A integration broader caller regressions (non-authorizing)
+on:
+  push:
+    branches: [test/cba-runtime-integration-20261207]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  regression:
+    if: github.ref == 'refs/heads/test/cba-runtime-integration-20261207'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [server, components, client-libs, pages, shared]
+    env:
+      NODE_OPTIONS: --max-old-space-size=12288
+      VITE_SUPABASE_URL: https://powerhub-ci.supabase.co
+      VITE_SUPABASE_PUBLISHABLE_KEY: ci-public-key
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm install --global pnpm@10.34.5
+      - run: pnpm install --frozen-lockfile
+      - name: Run original repository tests without changing review pins
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: |
+          case "$SUITE" in
+            server) pnpm exec vitest run --maxWorkers=1 server ;;
+            components) pnpm exec vitest run --maxWorkers=1 client/src/components ;;
+            client-libs) pnpm exec vitest run --maxWorkers=1 client/src/lib client/src/contexts client/src/hooks ;;
+            pages) pnpm exec vitest run --maxWorkers=1 --config vitest.pages.config.ts client/src/pages/BillingPage.test.tsx client/src/pages/OperationsPage.test.tsx client/src/pages/SettingsPage.test.tsx client/src/pages/WorkspaceHome.smsQuota.ui.test.tsx ;;
+            shared) pnpm exec vitest run --maxWorkers=1 shared ;;
+            *) exit 2 ;;
+          esac
+      - name: Non-authorizing result
+        if: always()
+        run: echo 'FULL_CALLER_CLOSURE_APPROVED=FALSE; FULL_SCHEMA_ACCEPTANCE=FALSE; CB_A_FINAL_APPROVED=FALSE'
