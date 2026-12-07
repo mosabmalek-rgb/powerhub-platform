@@ -1,7 +1,7 @@
 import { TRPCError } from "@trpc/server";
 import { applyStaffCapabilityOverrides, defaultCapabilitiesForRole, powerCapabilityLabels, type PowerCapability, type PowerRole } from "../shared/powerhub-rbac";
 import { supabaseAdmin } from "./supabase-admin";
-import { parseSubscriberUsageCount } from "./tenant-subscriber-usage";
+import { parseSubscriberUsageCount, parseSubscriberQuotaSummary } from "./tenant-subscriber-usage";
 import { measureB5Stage } from "./b5-request-trace";
 import { recordTenantSearchMetric } from "./tenant-search-telemetry";
 import { requireTenantSubscription } from "./subscription-access";
@@ -1640,27 +1640,6 @@ function objectValue(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 }
 
-function configuredSubscriberLimit(plan: string, value: unknown) {
-  const defaults: Record<string, number> = { basic: 150, advanced: 300, professional: 500, business: 750, vip: 900 };
-  const limits = objectValue(objectValue(value).limits);
-  const candidate = limits[plan];
-  const parsed = typeof candidate === "number" ? candidate : typeof candidate === "string" ? Number(candidate) : NaN;
-  return Number.isInteger(parsed) && parsed >= 0 && parsed <= 100000 ? parsed : (defaults[plan] ?? defaults.basic);
-}
-
-function subscriberOverride(tenantId: number, value: unknown) {
-  const override = objectValue(objectValue(objectValue(value).overrides)[String(tenantId)]);
-  const candidate = override.subscriberLimit;
-  return typeof candidate === "number" && Number.isInteger(candidate) && candidate >= 0 ? candidate : undefined;
-}
-
-function isMissingSubscriberQuotaSummaryRpc(error: { code?: string; message?: string } | null | undefined) {
-  if (!error) return false;
-  return error.code === "PGRST202"
-    || error.code === "42883"
-    || /could not find .*powerhub_subscriber_quota_summary.*schema cache|function .*powerhub_subscriber_quota_summary.*does not exist/i.test(error.message ?? "");
-}
-
 function requireSubscriberUsageCount(value: unknown): number {
   try {
     return parseSubscriberUsageCount(value);
@@ -1671,55 +1650,19 @@ function requireSubscriberUsageCount(value: unknown): number {
 
 export async function getSupabaseOwnerSubscriberQuota(tenantId: number) {
   const admin = supabaseAdmin();
-  // The legacy summary counts archived rows. Keep its package and limit metadata
-  // while obtaining the agreed nonarchived count independently, in parallel.
-  // The atomic writer is authoritative; these separate reads are advisory.
-  const [summary, countResult] = await Promise.all([
-    admin.rpc("powerhub_subscriber_quota_summary", { p_tenant_id: tenantId }),
-    admin.from("subscribers").select("id", { count: "exact", head: true })
-      .eq("tenant_id", tenantId).is("archived_at", null),
+  const [summary, subscription] = await Promise.all([
+    admin.rpc("powerhub_subscriber_quota_summary_v2", { p_tenant_id: tenantId }),
+    admin.from("tenant_subscriptions").select("package_code").eq("tenant_id", tenantId)
+      .order("created_at", { ascending: false }).limit(1).maybeSingle(),
   ]);
-  if (countResult.error) {
-    throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر احتساب استهلاك المشتركين." });
-  }
-  const currentCount = requireSubscriberUsageCount(countResult.count);
-  if (!summary.error) {
-    const row = Array.isArray(summary.data) ? summary.data[0] : null;
-    if (!row) throw new TRPCError({ code: "NOT_FOUND", message: "مساحة صاحب المولد غير موجودة." });
-    const plan = String(row.package_code ?? "");
-    const rawLimit = row.quota_limit;
-    const parsedLimit = typeof rawLimit === "number" || typeof rawLimit === "string" ? Number(rawLimit) : NaN;
-    const limit = Number.isFinite(parsedLimit) ? Math.max(0, parsedLimit) : configuredSubscriberLimit(plan, null);
-    return { limit, currentCount, remaining: Math.max(0, limit - currentCount), plan };
-  }
-
-  if (!isMissingSubscriberQuotaSummaryRpc(summary.error)) {
+  if (summary.error || subscription.error) {
     throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر تحميل حصة المشتركين من Supabase." });
   }
-
-  // Only missing-function errors select the legacy metadata fallback.
-  // Reuse the same validated usage count; do not count a second time.
-  const [tenantResult, quotaResult] = await Promise.all([
-    admin.from("tenant_subscriptions")
-      .select("package_code")
-      .eq("tenant_id", tenantId)
-      .order("created_at", { ascending: false })
-      .limit(1)
-      .maybeSingle(),
-    admin.rpc("powerhub_effective_tenant_quota", { p_tenant_id: tenantId, p_resource: "subscribers" }),
-  ]);
-  if (tenantResult.error || quotaResult.error) {
-    throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر تحميل حصة المشتركين من Supabase." });
+  try {
+    return { ...parseSubscriberQuotaSummary(summary.data), plan: String(subscription.data?.package_code ?? "") };
+  } catch {
+    throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر تأكيد عقد حصة المشتركين." });
   }
-  if (!tenantResult.data) throw new TRPCError({ code: "NOT_FOUND", message: "مساحة صاحب المولد غير موجودة." });
-  const plan = String(tenantResult.data.package_code ?? "");
-  const quotaData = Array.isArray(quotaResult.data) ? quotaResult.data[0] : quotaResult.data;
-  const rawLimit = typeof quotaData === "object" && quotaData !== null && "quota_limit" in quotaData
-    ? (quotaData as { quota_limit?: unknown }).quota_limit
-    : quotaData;
-  const parsedLimit = typeof rawLimit === "number" || typeof rawLimit === "string" ? Number(rawLimit) : NaN;
-  const limit = Number.isFinite(parsedLimit) ? Math.max(0, parsedLimit) : configuredSubscriberLimit(plan, null);
-  return { limit, currentCount, remaining: Math.max(0, limit - currentCount), plan };
 }
 
 export type SupabaseQuotaResource = "subscribers" | "platformUser" | "fieldUser" | "branch" | "sms";
@@ -1797,9 +1740,12 @@ export async function recordSupabaseSubscriberQuotaAlert(input: {
   tenantId: number;
   siteId: number;
   userId: number;
-  quota: { limit: number; currentCount: number; remaining: number; plan: string };
+  quota: { limit: number | null; currentCount: number; remaining: number | null; plan: string };
   blockedAttempt?: boolean;
 }) {
+  // Unlimited is not a numeric zero quota. Refresh policy and count together.
+  const fresh = await getSupabaseOwnerSubscriberQuota(input.tenantId);
+  if (fresh.limit === null || !fresh.eligible || !fresh.enabled) return { recorded: false, alertId: null };
   return recordSupabaseQuotaAlert({
     tenantId: input.tenantId,
     siteId: input.siteId,
@@ -1809,7 +1755,8 @@ export async function recordSupabaseSubscriberQuotaAlert(input: {
     // The caller snapshot predates the mutation and may be stale under concurrency.
     // Resolve an exact, tenant-wide nonarchived count at alert time instead.
     // Keep the existing numeric limit contract until writer entitlement parity is approved.
-    quotaLimit: input.quota.limit,
+    currentCount: fresh.currentCount,
+    quotaLimit: fresh.limit,
   });
 }
 

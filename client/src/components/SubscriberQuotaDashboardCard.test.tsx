@@ -7,6 +7,16 @@ import { SubscriberQuotaDashboardCard } from "./SubscriberQuotaDashboardCard";
 describe("SubscriberQuotaDashboardCard", () => {
   afterEach(() => cleanup());
 
+  it("distinguishes unlimited capacity from a zero quota", () => {
+    const props = { canRequestUpgrade: true, requesting: false, onRequestUpgrade: vi.fn() };
+    const { rerender } = render(<SubscriberQuotaDashboardCard {...props} quota={{ plan: "basic", limit: null, currentCount: 25, remaining: null }} />);
+    expect(screen.getByText("حصة غير محدودة · 25 مشترك")).toBeInTheDocument();
+    expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "طلب إضافة +50" })).not.toBeInTheDocument();
+    rerender(<SubscriberQuotaDashboardCard {...props} quota={{ plan: "basic", limit: 0, currentCount: 0, remaining: 0 }} />);
+    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "100");
+  });
+
   it("يعرض تنبيه الاقتراب عند تجاوز 80% من الحصة", () => {
     render(<SubscriberQuotaDashboardCard packageCodes={["basic","advanced","professional","business","vip"]} quota={{ plan: "professional", limit: 500, currentCount: 420, remaining: 80 }} canRequestUpgrade={false} requesting={false} onRequestUpgrade={vi.fn()}  requestingAddon={false} onRequestAddon={vi.fn()}/>);
     expect(screen.getByText("استهلكت 84% من الحد المسموح. اقتربت من الحد الأقصى.")).toBeInTheDocument();

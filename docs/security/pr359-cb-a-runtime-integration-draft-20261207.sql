@@ -293,4 +293,33 @@ END $fn$;
 REVOKE ALL ON FUNCTION public.powerhub_queue_automation_page_v2(bigint,bigint,bigint,text,uuid,bigint,jsonb) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.powerhub_queue_automation_page_v2(bigint,bigint,bigint,text,uuid,bigint,jsonb) TO service_role;
 
+-- Disposable catalog composition only: exact anchors inherited from the successful fixture.
+-- Full real-schema identity/lock/replay checks are still required before release DDL.
+DO $patch$ DECLARE sig regprocedure; d text; old text; replacement text; BEGIN
+ FOREACH sig IN ARRAY ARRAY[
+ 'public.powerhub_create_subscriber(bigint,bigint,bigint,text,text,text,text,text,uuid,integer)'::regprocedure,
+ 'public.powerhub_create_subscriber_with_offline_number(bigint,bigint,bigint,uuid,uuid,text,text,text,text,text,text,uuid)'::regprocedure
+ ] LOOP
+  d:=pg_get_functiondef(sig);
+  old:='  v_effective_limit integer;';
+  IF (length(d)-length(replace(d,old,'')))/length(old)<>1 THEN RAISE EXCEPTION 'writer quota declaration anchor drift'; END IF;
+  d:=replace(d,old,old||E'\n  v_quota_contract record;');
+  old:=$body$  v_effective_limit := public.powerhub_effective_tenant_quota(p_tenant_id, 'subscribers');$body$;
+  replacement:=$body$  select * into strict v_quota_contract from public.powerhub_subscriber_quota_contract_v2(p_tenant_id);
+  if not coalesce(v_quota_contract.eligible,false) or not coalesce(v_quota_contract.enabled,false) then
+    raise exception 'SUBSCRIBER_FEATURE_DISABLED' using errcode='P0001';
+  end if;
+  v_current_count := v_quota_contract.active_count;
+  v_effective_limit := v_quota_contract.effective_limit;$body$;
+  IF (length(d)-length(replace(d,old,'')))/length(old)<>1 THEN RAISE EXCEPTION 'writer quota resolver anchor drift'; END IF;
+  EXECUTE replace(d,old,replacement);
+ END LOOP;
+ -- Opening and deposit compositions delegate to the existing leaf writers.
+ d:=pg_get_functiondef('public.powerhub_create_subscriber_with_opening_reading(bigint,bigint,bigint,text,text,text,text,text,uuid,integer,numeric,timestamptz,text,text,boolean)'::regprocedure);
+ old:='from public.powerhub_resolve_tenant_feature_policy(p_tenant_id, ''subscriber_management'')';
+ IF (length(d)-length(replace(d,old,'')))/length(old)<>1 THEN RAISE EXCEPTION 'opening quota resolver anchor drift'; END IF;
+ EXECUTE replace(d,old,'from public.powerhub_subscriber_quota_contract_v2(p_tenant_id)');
+
+END $patch$;
+
 COMMIT;
