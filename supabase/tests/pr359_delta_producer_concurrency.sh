@@ -4961,6 +4961,96 @@ DO $verify$ DECLARE c record; BEGIN
  THEN RAISE EXCEPTION 'bulk/opening race durable state mismatch'; END IF;
 END $verify$;
 SQL
+# Exercise the remaining numbered and deposit-only paths on the same
+# isolated clone. All new rows and grants disappear with the clone.
+run_sql <<'SQL'
+DO $prepare$ DECLARE c record; BEGIN
+ SELECT * INTO STRICT c FROM public.pr359_subscriber_quota_contract_candidate(10);
+ UPDATE public.tenant_feature_controls SET manual_limit=c.active_count+1 WHERE tenant_id=10 AND feature_key='subscriber_management';
+END $prepare$;
+SQL
+a1_device='35900000-0000-4000-8000-000000000186'
+IFS='|' read -r a1_grant a1_number1 a1_number2 <<<"$(run_sql <<SQL
+SELECT grant_id::text||'|'||reserved_values[1]||'|'||reserved_values[2]
+FROM public.powerhub_reserve_offline_number_grant(10,100,1,'$a1_device','35900000-0000-4000-8000-000000000187','subscriber','global',2,120);
+SQL
+)"
+[[ "$a1_grant" =~ ^[a-f0-9-]{36}$ && -n "$a1_number1" && -n "$a1_number2" && "$a1_number1" != "$a1_number2" ]]
+a1_account="$(run_sql <<'SQL'
+SELECT account_id FROM public.account_transactions WHERE tenant_id=10 AND related_payment_id=(
+ SELECT (response->>'securityDepositPaymentId')::bigint FROM public.offline_sync_operations
+ WHERE tenant_id=10 AND site_id=100 AND user_id=1 AND client_operation_id='35900000-0000-4000-8000-000000000074');
+SQL
+)"
+[[ "$a1_account" =~ ^[1-9][0-9]*$ ]]
+a1_payments="$(run_sql <<< 'SELECT count(*) FROM public.payments WHERE tenant_id=10;')"
+a1_transactions="$(run_sql <<< 'SELECT count(*) FROM public.account_transactions WHERE tenant_id=10;')"
+a1_offline_commit="$(cat <<SQL
+DO \$race\$ DECLARE r record; BEGIN
+ SELECT * INTO STRICT r FROM public.powerhub_create_subscriber_with_offline_number(10,100,1,'$a1_device','$a1_grant','$a1_number1','PR359 race offline committed','0590000385',NULL,NULL,'residential','35900000-0000-4000-8000-000000000188');
+ IF r.replayed OR r.subscriber_id IS NULL THEN RAISE EXCEPTION 'offline race not fresh'; END IF;
+END \$race\$;
+SQL
+)"
+a1_deposit_args="10,100,1,'PR359 race deposit','0590000386',NULL,NULL,'residential','35900000-0000-4000-8000-000000000189',0,NULL,NULL,NULL,NULL,false,NULL,NULL,NULL,2,$a1_account,'cash','PR359-A1-RACE-DEPOSIT',NULL,'35900000-0000-4000-8000-000000000190'"
+a1_deposit_blocked="$(cat <<SQL
+DO \$race\$ BEGIN
+ BEGIN
+  PERFORM * FROM public.powerhub_create_subscriber_with_security_deposit($a1_deposit_args);
+  RAISE EXCEPTION 'deposit overran committed offline quota';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'SUBSCRIBER_QUOTA_REACHED' THEN RAISE; END IF; END;
+END \$race\$;
+SQL
+)"
+wait_pair "$a1_offline_commit" "$a1_deposit_blocked" COMMIT tenant10
+run_sql <<SQL
+DO \$verify\$ DECLARE c record; BEGIN
+ SELECT * INTO STRICT c FROM public.pr359_subscriber_quota_contract_candidate(10);
+ IF c.active_count IS DISTINCT FROM c.effective_limit
+ OR (SELECT count(*) FROM public.powerhub_offline_number_claims WHERE grant_id='$a1_grant')<>1
+ OR NOT EXISTS(SELECT 1 FROM public.subscribers WHERE tenant_id=10 AND full_name='PR359 race offline committed' AND archived_at IS NULL)
+ OR EXISTS(SELECT 1 FROM public.subscribers WHERE tenant_id=10 AND full_name='PR359 race deposit')
+ OR (SELECT count(*) FROM public.payments WHERE tenant_id=10)<>$a1_payments
+ OR (SELECT count(*) FROM public.account_transactions WHERE tenant_id=10)<>$a1_transactions
+ OR EXISTS(SELECT 1 FROM public.offline_sync_operations WHERE user_id=1 AND client_operation_id IN ('35900000-0000-4000-8000-000000000189','35900000-0000-4000-8000-000000000190'))
+ THEN RAISE EXCEPTION 'offline/deposit committed race mismatch'; END IF;
+ UPDATE public.tenant_feature_controls SET manual_limit=c.active_count+1 WHERE tenant_id=10 AND feature_key='subscriber_management';
+END \$verify\$;
+SQL
+a1_offline_rollback="$(cat <<SQL
+DO \$race\$ DECLARE r record; BEGIN
+ SELECT * INTO STRICT r FROM public.powerhub_create_subscriber_with_offline_number(10,100,1,'$a1_device','$a1_grant','$a1_number2','PR359 race offline rollback','0590000387',NULL,NULL,'residential','35900000-0000-4000-8000-000000000191');
+ IF r.replayed OR r.subscriber_id IS NULL THEN RAISE EXCEPTION 'rollback offline race not fresh'; END IF;
+END \$race\$;
+SQL
+)"
+a1_deposit_success="$(cat <<SQL
+DO \$race\$ DECLARE r record; BEGIN
+ SELECT * INTO STRICT r FROM public.powerhub_create_subscriber_with_security_deposit($a1_deposit_args);
+ IF r.replayed OR r.subscriber_id IS NULL OR r.security_deposit_payment_id IS NULL
+ THEN RAISE EXCEPTION 'deposit did not consume released slot'; END IF;
+END \$race\$;
+SQL
+)"
+wait_pair "$a1_offline_rollback" "$a1_deposit_success" ROLLBACK tenant10
+run_sql <<SQL
+DO \$verify\$ DECLARE c record; r record; sid bigint; BEGIN
+ SELECT * INTO STRICT c FROM public.pr359_subscriber_quota_contract_candidate(10);
+ IF c.active_count IS DISTINCT FROM c.effective_limit
+ OR (SELECT count(*) FROM public.powerhub_offline_number_claims WHERE grant_id='$a1_grant')<>1
+ OR EXISTS(SELECT 1 FROM public.subscribers WHERE tenant_id=10 AND full_name='PR359 race offline rollback')
+ OR EXISTS(SELECT 1 FROM public.offline_sync_operations WHERE user_id=1 AND client_operation_id='35900000-0000-4000-8000-000000000191')
+ THEN RAISE EXCEPTION 'offline rollback left capacity or claim state'; END IF;
+ SELECT id INTO STRICT sid FROM public.subscribers WHERE tenant_id=10 AND full_name='PR359 race deposit' AND archived_at IS NULL;
+ SELECT * INTO STRICT r FROM public.powerhub_create_subscriber_with_security_deposit($a1_deposit_args);
+ IF NOT r.replayed OR r.subscriber_id IS DISTINCT FROM sid OR r.security_deposit_payment_id IS NULL
+ OR (SELECT count(*) FROM public.payments WHERE tenant_id=10)<>$a1_payments+1
+ OR (SELECT count(*) FROM public.account_transactions WHERE tenant_id=10)<>$a1_transactions+1
+ OR (SELECT count(*) FROM public.subscriber_balance_ledger WHERE tenant_id=10 AND payment_id=r.security_deposit_payment_id AND balance_type='security_deposit' AND amount=2)<>1
+ THEN RAISE EXCEPTION 'deposit replay or financial effects mismatch'; END IF;
+END \$verify\$;
+SQL
+echo PR359_SUBSCRIBER_OFFLINE_DEPOSIT_QUOTA_RACE_CANDIDATE_PASS
 db=maintenance_phase_c_test
 psql -X -w -qAt -h 127.0.0.1 -p 5432 -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE pr359_a1_quota_concurrency_test'
 a1_clone_created=0

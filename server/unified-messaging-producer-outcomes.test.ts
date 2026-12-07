@@ -17,7 +17,7 @@ import { processUnifiedMessagingAutomations } from "./powerhub-unified-messaging
 
 const now = new Date("2026-12-07T08:00:00.000Z");
 
-function setup(partialReadback = false, finalization: "ok" | "committed-error" | "committed-rejection" | "processing" | "mismatch" | "read-error" | "missing-row" = "ok", templateActive = true) {
+function setup(partialReadback = false, finalization: "ok" | "committed-error" | "committed-rejection" | "processing" | "mismatch" | "read-error" | "missing-row" = "ok", templateActive = true, queueWrite: "ok" | "committed-error" | "committed-rejection" | "not-committed" = "ok") {
   const stored: Array<Record<string, unknown>> = [];
   const finish = vi.fn();
   const readFilters: Array<[string, unknown]> = [];
@@ -48,7 +48,7 @@ function setup(partialReadback = false, finalization: "ok" | "committed-error" |
       }, is() { return query; },
       gt() { return query; }, in() { return query; }, order() { return query; }, limit() { return query; },
       upsert(rows: Array<Record<string, unknown>>) {
-        stored.push(...rows.map((row, i) => ({ ...row, id: i + 101 })));
+        if (queueWrite !== "not-committed") stored.push(...rows.map((row, i) => ({ ...row, id: i + 101 })));
         query.writing = true;
         return query;
       },
@@ -58,14 +58,18 @@ function setup(partialReadback = false, finalization: "ok" | "committed-error" |
           : table === "powerhub_message_automation_runs" ? terminalRow : null,
         error: table === "powerhub_message_automation_runs" && finalization === "read-error" ? { message: "read unavailable" } : null,
       }),
-      then(resolve: (value: unknown) => unknown) {
+      then(resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) {
         let data: unknown[] = [];
         if (table === "powerhub_message_automations") data = [{ id: 9, tenant_id: 20, site_id: 30, template_id: 3,
           event_type: "service_alert", send_type: "automatic", schedule_type: "none", created_at: "2026-12-01T00:00:00Z" }];
         if (table === "subscribers") data = [{ id: 1, full_name: "One", subscriber_no: "SUB-1", phone: "+970599000001" },
           { id: 2, full_name: "Two", subscriber_no: "SUB-2", phone: "+970599000002" }];
         if (table === "notification_messages") data = query.writing ? stored : partialReadback ? stored.slice(0, 1) : stored;
-        return Promise.resolve({ data, error: null }).then(resolve);
+        if (table === "notification_messages" && query.writing) {
+          if (queueWrite === "committed-rejection") return Promise.reject(new Error("upsert response lost")).then(resolve, reject);
+          if (queueWrite !== "ok") return Promise.resolve({ data: null, error: { message: "upsert response unavailable" } }).then(resolve, reject);
+        }
+        return Promise.resolve({ data, error: null }).then(resolve, reject);
       },
     };
     return query;
@@ -75,6 +79,24 @@ function setup(partialReadback = false, finalization: "ok" | "committed-error" |
 
 describe("automation producer persistence and audit outcomes", () => {
   beforeEach(() => { state.rpc.mockReset(); state.from.mockReset(); state.audit.mockReset(); });
+  it.each(["committed-error", "committed-rejection"] as const)("reconciles a committed queue write after %s", async (mode) => {
+    const { stored, finish } = setup(false, "ok", true, mode);
+    const result = await processUnifiedMessagingAutomations(now);
+    expect(stored).toHaveLength(2);
+    expect(result.results).toMatchObject([{ status: "completed", requested: 2, queued: 2 }]);
+    expect(finish).toHaveBeenCalledTimes(1);
+    expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "completed", p_queued: 2 }));
+    expect(state.audit).toHaveBeenCalledTimes(1);
+  });
+  it("does not report a queue write complete without durable rows", async () => {
+    const { stored, finish } = setup(false, "ok", true, "not-committed");
+    const result = await processUnifiedMessagingAutomations(now);
+    expect(stored).toHaveLength(0);
+    expect(result.results).toMatchObject([{ status: "failed" }]);
+    expect(finish).toHaveBeenCalledTimes(1);
+    expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "failed", p_queued: 0 }));
+    expect(state.audit).not.toHaveBeenCalled();
+  });
   it("does not finalize a partially confirmed queue batch as completed", async () => {
     const { stored, finish } = setup(true);
     const result = await processUnifiedMessagingAutomations(now);

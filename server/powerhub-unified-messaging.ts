@@ -302,12 +302,17 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
     if (operationKeys.some((key) => !key) || new Set(operationKeys).size !== rows.length) {
       throw new Error("مفاتيح عمليات رسائل الأتمتة غير صالحة.");
     }
-    const result = await admin.from("notification_messages").upsert(rows, {
-      onConflict: "tenant_id,operation_key",
-      ignoreDuplicates: true,
-    }).select("id");
-    if (result.error) throw new Error("تعذر إدخال رسائل الأتمتة إلى الطابور.");
-     const { data: persistedRows, error: persistedError } = await admin
+    // A lost upsert response is not proof of rollback. Reconcile through the
+    // same durable read-back path, without repeating the write.
+    try {
+      await admin.from("notification_messages").upsert(rows, {
+        onConflict: "tenant_id,operation_key",
+        ignoreDuplicates: true,
+      }).select("id");
+    } catch {
+      // The read-back below must independently confirm every operation.
+    }
+    const { data: persistedRows, error: persistedError } = await admin
       .from("notification_messages")
       .select("id,operation_key,payload")
       .eq("tenant_id", tenantId)
