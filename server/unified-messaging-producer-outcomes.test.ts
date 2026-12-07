@@ -18,7 +18,7 @@ import { validateAutomationIdPage } from "./unified-messaging-automation-policy"
 
 const now = new Date("2026-12-07T08:00:00.000Z");
 
-function setup(partialReadback = false, finalization: "ok" | "committed-error" | "committed-rejection" | "processing" | "mismatch" | "read-error" | "missing-row" = "ok", templateActive = true, queueWrite: "ok" | "committed-error" | "committed-rejection" | "not-committed" = "ok", replay: "none" | "valid" | "wrong-subscriber" | "duplicate" | "missing-occurrence" | "wrong-post-write" = "none", linkMode: "none" | "fresh" | "historical" | "portal-error" = "none", linkWrite: "ok" | "committed-error" | "committed-rejection" | "missing" | "revoked" | "wrong-invoice" | "read-error" = "ok", templateScope: "valid" | "missing" | "wrong-tenant" | "wrong-id" = "valid", paymentScope: "valid" | "missing-subscriber" | "missing-invoice" | "wrong-owner" | "second-missing-invoice" | "unallocated" = "valid", pageFault: "none" | "payment" | "subscriber" = "none") {
+function setup(partialReadback = false, finalization: "ok" | "committed-error" | "committed-rejection" | "processing" | "mismatch" | "read-error" | "missing-row" = "ok", templateActive = true, queueWrite: "ok" | "committed-error" | "committed-rejection" | "not-committed" = "ok", replay: "none" | "valid" | "wrong-subscriber" | "duplicate" | "missing-occurrence" | "wrong-post-write" = "none", linkMode: "none" | "fresh" | "historical" | "portal-error" = "none", linkWrite: "ok" | "committed-error" | "committed-rejection" | "missing" | "revoked" | "wrong-invoice" | "read-error" = "ok", templateScope: "valid" | "missing" | "wrong-tenant" | "wrong-id" = "valid", paymentScope: "valid" | "missing-subscriber" | "missing-invoice" | "wrong-owner" | "second-missing-invoice" | "unallocated" | "two-valid" = "valid", pageFault: "none" | "payment" | "subscriber" = "none") {
   const stored: Array<Record<string, unknown>> = [];
   if (replay !== "none" && replay !== "wrong-post-write") {
     const occurrence = "event:service_alert:2026-12-07";
@@ -111,10 +111,13 @@ function setup(partialReadback = false, finalization: "ok" | "committed-error" |
         if (table === "payments" && linkMode !== "none") {
           data = [{ id: 51, subscriber_id: paymentScope === "missing-subscriber" ? 999 : 1,
             invoice_id: paymentScope === "unallocated" ? null : 41, amount: 10, paid_at: now.toISOString() }];
-          if (paymentScope === "second-missing-invoice") data.push({ id: 52, subscriber_id: 2, invoice_id: 42, amount: 10, paid_at: now.toISOString() });
+          if (["second-missing-invoice", "two-valid"].includes(paymentScope)) data.push({ id: 52, subscriber_id: 2, invoice_id: 42, amount: 10, paid_at: now.toISOString() });
         }
         if (table === "invoices" && linkMode !== "none" && paymentScope !== "missing-invoice") {
           data = [{ id: 41, subscriber_id: paymentScope === "wrong-owner" ? 2 : 1, balance_due: 10, total_amount: 20 }];
+          if (paymentScope === "two-valid") {
+            data.push({ id: 42, subscriber_id: 2, balance_due: 10, total_amount: 20 });
+          }
         }
         if (table === "subscribers") data = [{ id: 1, full_name: "One", subscriber_no: "SUB-1", phone: "+970599000001" },
           { id: 2, full_name: "Two", subscriber_no: "SUB-2", phone: "+970599000002" }];
@@ -172,6 +175,17 @@ describe("automation producer persistence and audit outcomes", () => {
     expect(finish).toHaveBeenCalledTimes(1);
     expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "failed", p_queued: 0, p_skipped: 0 }));
     expect(state.audit).not.toHaveBeenCalled();
+  });
+  it("resolves common link dependencies once per fresh payment page", async () => {
+    const { stored, finish, upserts } = setup(false, "ok", true, "ok", "none", "fresh", "ok", "valid", "two-valid");
+    const result = await processUnifiedMessagingAutomations(now);
+    expect(result.results).toMatchObject([{ status: "completed", requested: 2, queued: 2, skipped: 0 }]);
+    expect(state.rpc.mock.calls.filter(([name]) => name === "powerhub_public_base_url")).toHaveLength(1);
+    expect(state.from.mock.calls.filter(([table]) => table === "site_portal_settings")).toHaveLength(1);
+    expect(state.rpc.mock.calls.filter(([name]) => name === "powerhub_create_invoice_share_link")).toHaveLength(2);
+    expect(upserts).toHaveBeenCalledTimes(1);
+    expect(stored.map(row => row.invoice_id)).toEqual([41, 42]);
+    expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "completed", p_queued: 2 }));
   });
   it("preserves the valid unallocated payment path without an invoice link", async () => {
     const { stored, finish, upserts } = setup(false, "ok", true, "ok", "none", "fresh", "ok", "valid", "unallocated");

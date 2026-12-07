@@ -34,3 +34,8 @@ No fixed completion percentage or duration is supported by the evidence. No host
 ## 2026-12-07 — Subsequent verified checkpoint
 
 Parent `dfeb6b3eacebf1f52f9b3329f303410b4e88dfb2`: all six workflows succeeded (CI 47813376554, PostgreSQL 47813376565, Security 47813376499, Admin Guard 47813376556, B5 47813376443, Docker Shadow 47813376684). The next linked revision `4fe321718325908d25be52dd12f187d64b87a4e7` has a PostgreSQL fixture failure (47815249657/job 146615660146), four successful workflows and Docker Shadow pending at inspection. The opening-reading fixture correction is pending execution. Android CI 47653665132 succeeded; PR #18 remains draft. No independent approval was present in PR #359 review submissions. Release status remains NO-GO; no hosted inventory or backup/restore evidence has been added.
+
+
+## 2026-12-07 — Verified opening recovery checkpoint
+
+Revision b397b48441487e2b3a82c9196f7ae14cb158c9ca passed all six workflows: CI 47816641722, PostgreSQL 47816641626, Security 47816641551, Admin Guard 47816641541, B5 47816641637 and Docker Shadow 47816641607. PostgreSQL job 146620398224 directly emitted PR359_SUBSCRIBER_OPENING_QUOTA_RECOVERY_REPLAY_CANDIDATE_PASS. This is isolated candidate acceptance, not release integration or HTTP acceptance. Subsequent revision 93e2d96bb95d2da45e36ae3f496314c2d1c0cfe0 is linked and checks were in progress at preparation; no inherited acceptance. Independent review and hosted readiness gates remain open. NO-GO unchanged.

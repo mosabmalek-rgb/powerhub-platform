@@ -65,27 +65,36 @@ async function loadSubscriberTotalBalances(
   return formattedTotals;
 }
 
+type AutomationPageLinkDependencies = { baseUrl?: string; portalLink?: string };
+
 async function renderAutomationMessage(
   body: string,
   values: Record<string, string | null | undefined>,
   context: { tenantId: number; siteId: number; actorUserId: number; invoiceId: number | null },
+  dependencies: AutomationPageLinkDependencies,
 ) {
   const admin = supabaseAdmin();
   return renderAutomationTemplate(body, values, async ({ invoiceLink: needsInvoiceLink, portalLink: needsPortalLink }) => {
     let baseUrl = "";
     if ((needsInvoiceLink && context.invoiceId !== null) || needsPortalLink) {
-      const base = await admin.rpc("powerhub_public_base_url");
-      if (base.error || !base.data) throw new Error("PUBLIC_BASE_URL_NOT_CONFIGURED");
-      baseUrl = String(base.data);
+      if (dependencies.baseUrl === undefined) {
+        const base = await admin.rpc("powerhub_public_base_url");
+        if (base.error || !base.data) throw new Error("PUBLIC_BASE_URL_NOT_CONFIGURED");
+        dependencies.baseUrl = String(base.data);
+      }
+      baseUrl = dependencies.baseUrl;
     }
 
     // Resolve read-only dependencies before creating a persistent invoice link.
     let portalLink = "";
     if (needsPortalLink) {
-      const portal = await admin.from("site_portal_settings").select("portal_code")
-        .eq("tenant_id", context.tenantId).eq("site_id", context.siteId).maybeSingle();
-      if (portal.error) throw new Error("تعذر تحميل إعدادات بوابة المشترك.");
-      portalLink = portal.data?.portal_code ? baseUrl + "/portal?g=" + portal.data.portal_code : "";
+      if (dependencies.portalLink === undefined) {
+        const portal = await admin.from("site_portal_settings").select("portal_code")
+          .eq("tenant_id", context.tenantId).eq("site_id", context.siteId).maybeSingle();
+        if (portal.error) throw new Error("تعذر تحميل إعدادات بوابة المشترك.");
+        dependencies.portalLink = portal.data?.portal_code ? baseUrl + "/portal?g=" + portal.data.portal_code : "";
+      }
+      portalLink = dependencies.portalLink;
     }
 
     let invoiceLink = "";
@@ -475,8 +484,8 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
       }
       const totalBalanceBySubscriber = await loadSubscriberTotalBalances(admin, tenantId, siteId, subscriberIds);
 
-      const rows = [];
-      for (const payment of freshPayments) {
+      // Prepare every payment's read-only values before the first link write.
+      const paymentCandidates = freshPayments.map((payment: any) => {
         const subscriber = subscriberMap.get(Number(payment.subscriber_id));
         const invoice = payment.invoice_id == null ? null : invoiceMap.get(Number(payment.invoice_id));
         const values = {
@@ -490,9 +499,14 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
           total_balance: formatPolicyAwareMessageAmount(totalBalanceBySubscriber.get(Number(subscriber.id)) ?? "0", settlementDisplayEnabled),
           due_date: invoice?.due_date ? new Date(invoice.due_date).toLocaleDateString("ar-PS") : "",
         };
+        return { payment, subscriber, invoice, values };
+      });
+      const rows = [];
+      const dependencies: AutomationPageLinkDependencies = {};
+      for (const { payment, subscriber, invoice, values } of paymentCandidates) {
         const renderedText = await renderAutomationMessage(template.body, values, {
           tenantId, siteId, actorUserId, invoiceId: invoice?.id == null ? null : Number(invoice.id),
-        });
+        }, dependencies);
         rows.push({
           tenant_id: tenantId, subscriber_id: Number(subscriber.id), invoice_id: invoice?.id ?? null,
           channel: "sms", event_type: "payment_received", recipient: subscriber.phone ?? "", status: "pending", scheduled_at: occ.occurrence_at,
@@ -584,13 +598,14 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
         }
 
         const persistedCandidates = await getPersistedOperationMap(candidates.map((candidate) => candidate.operationKey));
+        const dependencies: AutomationPageLinkDependencies = {};
         for (const candidate of candidates) {
           if (accountForExistingOperation(candidate.operationKey, persistedCandidates.get(candidate.operationKey),
             Number(candidate.subscriber.id), candidate.invoice?.id == null ? null : Number(candidate.invoice.id))) continue;
           const { subscriber, invoice, operationKey, values } = candidate;
           const textBody = await renderAutomationMessage(template.body, values, {
             tenantId, siteId, actorUserId, invoiceId: invoice?.id == null ? null : Number(invoice.id),
-          });
+          }, dependencies);
           rows.push({
             tenant_id: tenantId, subscriber_id: Number(subscriber.id), invoice_id: invoice?.id ?? null,
             channel: "sms", event_type: eventType === "subscriber_created" ? "subscriber_reference" : eventType,

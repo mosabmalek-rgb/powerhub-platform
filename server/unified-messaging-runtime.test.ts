@@ -164,7 +164,10 @@ describe("unified messaging runtime contract", () => {
 
   it("paginates enabled automations with a stable keyset cursor", () => {
     expect(runtime).toContain('.gt("id", lastAutomationId).order("id", { ascending: true }).limit(500)');
-    expect(runtime).toContain("lastAutomationId = Number(rows[rows.length - 1].id)");
+    expect(runtime).toContain("const nextAutomationId = validateAutomationIdPage(rows, lastAutomationId);");
+    expect(runtime).toContain("lastAutomationId = nextAutomationId;");
+    expect(runtime.indexOf("const nextAutomationId = validateAutomationIdPage(rows, lastAutomationId);"))
+      .toBeLessThan(runtime.indexOf("const scopedRows = rows.filter"));
   });
 
   it("counts only rows for the current automation occurrence and counts previous rows as skipped", () => {
