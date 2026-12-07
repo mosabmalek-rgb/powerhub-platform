@@ -1,0 +1,75 @@
+-- Non-authorizing catalog smoke check for the exact installed review candidate.
+-- Run only after successful historical replay and draft installation in its disposable clone.
+BEGIN READ ONLY;
+DO $test$
+DECLARE
+  signature text;
+  candidate regprocedure;
+  relation_name text;
+  rel regclass;
+  tenant_row record;
+  quota_row record;
+  checked_tenants integer := 0;
+BEGIN
+  IF current_database() <> 'pr359_runtime_integration_test' THEN
+    RAISE EXCEPTION 'disposable composition only';
+  END IF;
+  FOREACH signature IN ARRAY ARRAY[
+    'public.powerhub_subscriber_quota_contract_v2(bigint)',
+    'public.powerhub_subscriber_quota_summary_v2(bigint)',
+    'public.powerhub_capture_payment_completion_v2()',
+    'public.powerhub_payment_completion_page_v2(bigint,bigint,bigint,text,bigint)',
+    'public.powerhub_claim_unified_automation_run_v2(bigint,bigint,bigint,text,uuid)',
+    'public.powerhub_require_automation_attempt_v2(bigint,bigint,bigint,text,uuid)',
+    'public.powerhub_touch_unified_automation_run_v2(bigint,bigint,bigint,text,uuid)',
+    'public.powerhub_finish_unified_automation_run_v2(bigint,bigint,bigint,text,uuid,text,integer,integer,integer,integer,text)',
+    'public.powerhub_queue_automation_page_v2(bigint,bigint,bigint,text,uuid,bigint,jsonb)'
+  ] LOOP
+    candidate := to_regprocedure(signature);
+    IF candidate IS NULL THEN RAISE EXCEPTION 'missing candidate %', signature; END IF;
+    IF (SELECT prosecdef FROM pg_proc WHERE oid=candidate) THEN
+      RAISE EXCEPTION 'unexpected candidate execution context %', signature;
+    END IF;
+    IF NOT has_function_privilege('service_role',candidate,'EXECUTE')
+       OR has_function_privilege('anon',candidate,'EXECUTE')
+       OR has_function_privilege('authenticated',candidate,'EXECUTE') THEN
+      RAISE EXCEPTION 'candidate permission mismatch %', signature;
+    END IF;
+  END LOOP;
+  FOREACH relation_name IN ARRAY ARRAY[
+    'public.powerhub_payment_completion_events_v2',
+    'public.powerhub_payment_completion_targets_v2'
+  ] LOOP
+    rel := to_regclass(relation_name);
+    IF rel IS NULL THEN RAISE EXCEPTION 'missing journal %',relation_name; END IF;
+    IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid=rel) THEN
+      RAISE EXCEPTION 'journal policy disabled %',relation_name;
+    END IF;
+    IF NOT has_table_privilege('service_role',rel,'SELECT')
+       OR NOT has_table_privilege('service_role',rel,'INSERT') THEN
+      RAISE EXCEPTION 'journal writer grant missing %',relation_name;
+    END IF;
+  END LOOP;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_trigger
+    WHERE tgrelid='public.payments'::regclass
+      AND tgname='powerhub_capture_payment_completion_v2'
+      AND tgfoid='public.powerhub_capture_payment_completion_v2()'::regprocedure
+      AND tgenabled IN ('O','A') AND NOT tgisinternal
+  ) THEN RAISE EXCEPTION 'completion capture trigger missing or disabled'; END IF;
+  FOR tenant_row IN SELECT id FROM public.tenants ORDER BY id LOOP
+    SELECT * INTO STRICT quota_row FROM public.powerhub_subscriber_quota_summary_v2(tenant_row.id);
+    IF quota_row.current_count IS DISTINCT FROM (
+      SELECT count(*)::integer FROM public.subscribers WHERE tenant_id=tenant_row.id AND archived_at IS NULL
+    ) THEN RAISE EXCEPTION 'quota count mismatch for local tenant %',tenant_row.id; END IF;
+    IF quota_row.remaining IS DISTINCT FROM
+       CASE WHEN quota_row.quota_limit IS NULL THEN NULL ELSE greatest(0,quota_row.quota_limit-quota_row.current_count) END
+       OR quota_row.can_create IS DISTINCT FROM
+       (quota_row.eligible AND quota_row.enabled AND (quota_row.quota_limit IS NULL OR quota_row.current_count<quota_row.quota_limit))
+    THEN RAISE EXCEPTION 'quota summary inconsistent for local tenant %',tenant_row.id; END IF;
+    checked_tenants := checked_tenants+1;
+  END LOOP;
+  RAISE NOTICE 'PR359_CBA_COMPOSED_CATALOG_SMOKE_PASS; quota tenants checked=%',checked_tenants;
+  IF checked_tenants=0 THEN RAISE NOTICE 'PR359_CBA_QUOTA_DATA_ACCEPTANCE_NOT_EXERCISED'; END IF;
+END $test$;
+ROLLBACK;

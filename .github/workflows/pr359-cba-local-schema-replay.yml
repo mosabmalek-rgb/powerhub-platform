@@ -67,6 +67,10 @@ jobs:
           docker exec -i "$db" pg_restore -U postgres -d pr359_runtime_integration_test --exit-on-error < "$RUNNER_TEMP/cba-local-catalog.dump"
           docker exec -i "$db" psql -X -U postgres -d pr359_runtime_integration_test -v ON_ERROR_STOP=1 < docs/security/pr359-cb-a-runtime-integration-draft-20261207.sql
           echo PR359_CBA_HISTORICAL_SCHEMA_DRAFT_INSTALL_PASS
+      - name: Check composed catalog and available local quota rows (non-authorizing)
+        run: |
+          set -euo pipefail
+          docker exec -i supabase_db_pr359-cba-local-schema psql -X -U postgres -d pr359_runtime_integration_test -v ON_ERROR_STOP=1 < supabase/tests/pr359_cba_composed_catalog_assert.sql
       - name: Cleanup disposable local stack
         if: always()
         run: |
