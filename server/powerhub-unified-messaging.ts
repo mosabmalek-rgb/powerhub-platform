@@ -7,7 +7,7 @@ import { requireSupabaseSiteRole, writeSupabaseAudit } from "./powerhub-supabase
 import { countUnconfirmedNeedsReviewPersistence, countUnpersistedNeedsReview, effectiveNeedsReviewCount, processNotificationById, processNotificationQueueForTenant } from "./notification-worker";
 import { renderAutomationTemplate } from "./unified-messaging-template";
 import { decimalAmountToMinorUnits, formatPolicyAwareMessageAmount, minorUnitsToAmountString } from "./decimal-money";
-import { buildAutomaticOccurrenceKey, buildInvoiceOverdueOperationKey, isIncrementalAutomaticEvent, isInvoiceOverdueEligible, isLaterOverdueInvoiceCandidate } from "./unified-messaging-automation-policy";
+import { validateAutomationIdPage, buildAutomaticOccurrenceKey, buildInvoiceOverdueOperationKey, isIncrementalAutomaticEvent, isInvoiceOverdueEligible, isLaterOverdueInvoiceCandidate } from "./unified-messaging-automation-policy";
 import { normalizeInternationalPhone } from "../shared/phone";
 import { logSafeSupabaseWorkerQueryFailure } from "./safe-supabase-worker-error";
 
@@ -43,6 +43,7 @@ async function loadSubscriberTotalBalances(
         .in("subscriber_id", ids).in("status", ["issued", "partially_paid", "overdue"])
         .gt("balance_due", 0).gt("id", lastInvoiceId).order("id", { ascending: true }).limit(500);
       if (error) throw new Error("تعذر حساب إجمالي مستحقات المشترك.");
+      const nextInvoiceId = validateAutomationIdPage(data ?? [], lastInvoiceId);
       for (const invoice of data ?? []) {
         const id = Number(invoice.subscriber_id);
         let balanceMinorUnits: bigint;
@@ -54,7 +55,7 @@ async function loadSubscriberTotalBalances(
         totals.set(id, (totals.get(id) ?? 0n) + balanceMinorUnits);
       }
       if (!data || data.length < 500) break;
-      lastInvoiceId = Number(data[data.length - 1].id);
+      lastInvoiceId = nextInvoiceId;
     }
   }
   const formattedTotals = new Map<number, string>();
@@ -428,8 +429,8 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
         .gt("id", lastPaymentId).order("id", { ascending: true }).limit(500);
       if (paymentsError) throw new Error("تعذر تحميل دفعات الأتمتة.");
       if (!payments?.length) break;
+      lastPaymentId = validateAutomationIdPage(payments, lastPaymentId);
       requestedCount += payments.length;
-      lastPaymentId = Number(payments[payments.length - 1].id);
 
       const paymentOperationKeys = payments.map((payment: any) => `automation:${automation.id}:payment:${payment.id}`);
       const persistedPayments = await getPersistedOperationMap(paymentOperationKeys);
@@ -514,7 +515,7 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
       const { data: rawSubscribers, error: subscribersError } = await query;
       if (subscribersError) throw new Error("تعذر تحميل مشتركي الأتمتة.");
       if (!rawSubscribers?.length) break;
-      lastSubscriberId = Number(rawSubscribers[rawSubscribers.length - 1].id);
+      lastSubscriberId = validateAutomationIdPage(rawSubscribers, lastSubscriberId);
       let subscribers = rawSubscribers;
       if (eventType === "subscriber_created") {
         const createdSince = incrementalAutomaticEvent ? eventScanSince : String(automation.created_at);
@@ -540,6 +541,7 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
               .gt("id", lastInvoiceId).order("id", { ascending: true }).limit(500);
             if (invoicesError) throw new Error("تعذر تحميل فواتير الأتمتة.");
             if (!invoices?.length) break;
+            const nextInvoiceId = validateAutomationIdPage(invoices, lastInvoiceId);
             for (const invoice of invoices) {
               if (!isInvoiceOverdueEligible({ dueDate: invoice.due_date, balanceDue: invoice.balance_due, now, afterDueHours, minBalance })) continue;
               const key = Number(invoice.subscriber_id);
@@ -548,7 +550,7 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
                 invoiceMap.set(key, invoice);
               }
             }
-            lastInvoiceId = Number(invoices[invoices.length - 1].id);
+            lastInvoiceId = nextInvoiceId;
             if (invoices.length < 500) break;
             await heartbeat();
           }
@@ -647,6 +649,7 @@ export async function processUnifiedMessagingAutomations(now = new Date()) {
       throw new Error("تعذر تحميل أتمتة المراسلة المفعلة.");
     }
     if (!rows?.length) break;
+    const nextAutomationId = validateAutomationIdPage(rows, lastAutomationId);
     const scopedRows = rows.filter((row: any) => row.site_id != null);
     if (scopedRows.length && actorUserId === null) actorUserId = await getPlatformActorId();
     for (const row of scopedRows) {
@@ -664,7 +667,7 @@ export async function processUnifiedMessagingAutomations(now = new Date()) {
         results.push({ automationId: Number(row.id), status: error instanceof AutomationFinalizationUnconfirmed ? "unconfirmed" : "failed", error: error instanceof Error ? error.message : "فشل تنفيذ الأتمتة." });
       }
     }
-    lastAutomationId = Number(rows[rows.length - 1].id);
+    lastAutomationId = nextAutomationId;
     if (rows.length < 500) break;
   }
   return { automations: results.length, unconfirmedAudits: results.filter((row) => row.auditState === "unconfirmed").length, unconfirmedFinalizations: results.filter((row) => row.status === "unconfirmed").length, results };

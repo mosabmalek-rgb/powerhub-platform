@@ -14,10 +14,11 @@ vi.mock("./notification-worker", () => ({
 }));
 
 import { processUnifiedMessagingAutomations } from "./powerhub-unified-messaging";
+import { validateAutomationIdPage } from "./unified-messaging-automation-policy";
 
 const now = new Date("2026-12-07T08:00:00.000Z");
 
-function setup(partialReadback = false, finalization: "ok" | "committed-error" | "committed-rejection" | "processing" | "mismatch" | "read-error" | "missing-row" = "ok", templateActive = true, queueWrite: "ok" | "committed-error" | "committed-rejection" | "not-committed" = "ok", replay: "none" | "valid" | "wrong-subscriber" | "duplicate" | "missing-occurrence" | "wrong-post-write" = "none", linkMode: "none" | "fresh" | "historical" | "portal-error" = "none", linkWrite: "ok" | "committed-error" | "committed-rejection" | "missing" | "revoked" | "wrong-invoice" | "read-error" = "ok", templateScope: "valid" | "missing" | "wrong-tenant" | "wrong-id" = "valid", paymentScope: "valid" | "missing-subscriber" | "missing-invoice" | "wrong-owner" | "second-missing-invoice" | "unallocated" = "valid") {
+function setup(partialReadback = false, finalization: "ok" | "committed-error" | "committed-rejection" | "processing" | "mismatch" | "read-error" | "missing-row" = "ok", templateActive = true, queueWrite: "ok" | "committed-error" | "committed-rejection" | "not-committed" = "ok", replay: "none" | "valid" | "wrong-subscriber" | "duplicate" | "missing-occurrence" | "wrong-post-write" = "none", linkMode: "none" | "fresh" | "historical" | "portal-error" = "none", linkWrite: "ok" | "committed-error" | "committed-rejection" | "missing" | "revoked" | "wrong-invoice" | "read-error" = "ok", templateScope: "valid" | "missing" | "wrong-tenant" | "wrong-id" = "valid", paymentScope: "valid" | "missing-subscriber" | "missing-invoice" | "wrong-owner" | "second-missing-invoice" | "unallocated" = "valid", pageFault: "none" | "payment" | "subscriber" = "none") {
   const stored: Array<Record<string, unknown>> = [];
   if (replay !== "none" && replay !== "wrong-post-write") {
     const occurrence = "event:service_alert:2026-12-07";
@@ -117,6 +118,9 @@ function setup(partialReadback = false, finalization: "ok" | "committed-error" |
         }
         if (table === "subscribers") data = [{ id: 1, full_name: "One", subscriber_no: "SUB-1", phone: "+970599000001" },
           { id: 2, full_name: "Two", subscriber_no: "SUB-2", phone: "+970599000002" }];
+        if ((table === "payments" && pageFault === "payment") || (table === "subscribers" && pageFault === "subscriber")) {
+          if (data.length) data.push(data[0]);
+        }
         if (table === "notification_messages") {
           const matching = query.operationKeys ? stored.filter(row => query.operationKeys.includes(row.operation_key)) : stored;
           data = query.writing ? stored : partialReadback ? matching.slice(0, 1) : matching;
@@ -135,6 +139,29 @@ function setup(partialReadback = false, finalization: "ok" | "committed-error" |
 
 describe("automation producer persistence and audit outcomes", () => {
   beforeEach(() => { state.rpc.mockReset(); state.from.mockReset(); state.audit.mockReset(); });
+  it("accepts strictly increasing numeric and canonical string IDs, including an empty page", () => {
+    expect(validateAutomationIdPage([{ id: 8 }, { id: "11" }], 7)).toBe(11);
+    expect(validateAutomationIdPage([], 11)).toBe(11);
+    expect(validateAutomationIdPage(Array.from({ length: 500 }, (_, i) => ({ id: i + 1 })), 0)).toBe(500);
+  });
+  it.each([
+    [{ id: 7 }], [{ id: 9 }, { id: 9 }], [{ id: 10 }, { id: 9 }],
+    [{ id: "invalid" }], [{ id: Number.MAX_SAFE_INTEGER + 1 }], [{ id: true }], [{ id: null }],
+    Array.from({ length: 501 }, (_, i) => ({ id: i + 8 })),
+  ].map(rows => ({ rows })))("rejects an invalid cursor page", ({ rows }) => {
+    expect(() => validateAutomationIdPage(rows, 7)).toThrow();
+  });
+  it.each(["payment", "subscriber"] as const)("rejects a malformed %s page before accounting or rendering", async (fault) => {
+    const { stored, finish, upserts } = setup(false, "ok", true, "ok", "none", fault === "payment" ? "fresh" : "none", "ok", "valid", "valid", fault);
+    const result = await processUnifiedMessagingAutomations(now);
+    expect(result.results).toMatchObject([{ status: "failed" }]);
+    expect(finish).toHaveBeenCalledTimes(1);
+    expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "failed", p_requested: 0, p_queued: 0, p_skipped: 0 }));
+    expect(upserts).not.toHaveBeenCalled();
+    expect(stored).toHaveLength(0);
+    expect(state.rpc.mock.calls.some(([name]) => name === "powerhub_create_invoice_share_link")).toBe(false);
+    expect(state.audit).not.toHaveBeenCalled();
+  });
   it.each(["missing-subscriber", "missing-invoice", "wrong-owner", "second-missing-invoice"] as const)("rejects unresolved fresh payment associations before rendering: %s", async (mode) => {
     const { stored, finish, upserts } = setup(false, "ok", true, "ok", "none", "fresh", "ok", "valid", mode);
     const result = await processUnifiedMessagingAutomations(now);
