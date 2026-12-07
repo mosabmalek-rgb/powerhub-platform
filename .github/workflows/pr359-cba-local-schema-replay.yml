@@ -1,0 +1,65 @@
+name: CB-A local historical schema replay and draft composition
+on:
+  push:
+    branches: [test/cba-runtime-integration-20261207]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  historical-schema:
+    if: github.ref == 'refs/heads/test/cba-runtime-integration-20261207'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      LOCAL_PROJECT: ${{ runner.temp }}/pr359-cba-local-schema
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: supabase/setup-cli@v3
+        with:
+          version: latest
+      - name: Prepare fresh unlinked local project
+        run: |
+          set -euo pipefail
+          mkdir "$LOCAL_PROJECT"
+          cd "$LOCAL_PROJECT"
+          supabase --version
+          supabase init
+          test -f supabase/config.toml
+          test ! -e supabase/.temp/project-ref
+          mkdir -p supabase/migrations
+          cp "$GITHUB_WORKSPACE"/supabase/migrations/*.sql supabase/migrations/
+          printf 'Repository SQL files: '
+          find supabase/migrations -maxdepth 1 -name '*.sql' | wc -l
+          sed -i 's/^project_id = .*/project_id = "pr359-cba-local-schema"/' supabase/config.toml
+          grep -q '^project_id = "pr359-cba-local-schema"$' supabase/config.toml
+      - name: Replay unmodified historical migrations on local stack
+        working-directory: ${{ env.LOCAL_PROJECT }}
+        run: |
+          set -euo pipefail
+          test ! -e supabase/.temp/project-ref
+          supabase start
+          supabase db reset --local --no-seed
+          echo PR359_HISTORICAL_LOCAL_REPLAY_PASS
+      - name: Compose exact candidate against a separate disposable database
+        run: |
+          set -euo pipefail
+          db=supabase_db_pr359-cba-local-schema
+          test "$(docker inspect --format '{{.State.Running}}' "$db")" = true
+          docker exec "$db" pg_dump -U postgres -d postgres -Fc > "$RUNNER_TEMP/cba-local-catalog.dump"
+          docker exec "$db" createdb -U postgres pr359_runtime_integration_test
+          docker exec -i "$db" pg_restore -U postgres -d pr359_runtime_integration_test --exit-on-error < "$RUNNER_TEMP/cba-local-catalog.dump"
+          docker exec -i "$db" psql -X -U postgres -d pr359_runtime_integration_test -v ON_ERROR_STOP=1 < docs/security/pr359-cb-a-runtime-integration-draft-20261207.sql
+          echo PR359_CBA_HISTORICAL_SCHEMA_DRAFT_INSTALL_PASS
+      - name: Cleanup disposable local stack
+        if: always()
+        run: |
+          if test -f "$LOCAL_PROJECT/supabase/config.toml"; then
+            cd "$LOCAL_PROJECT"
+            supabase stop --no-backup
+          fi
+          rm -f "$RUNNER_TEMP/cba-local-catalog.dump"
+      - name: Preserve non-authorizing boundary
+        if: always()
+        run: echo 'FULL_SCHEMA_ACCEPTANCE=FALSE; FULL_CALLER_CLOSURE_APPROVED=FALSE; CB_A_FINAL_APPROVED=FALSE'
