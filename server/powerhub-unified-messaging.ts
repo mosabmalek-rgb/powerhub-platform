@@ -637,8 +637,13 @@ export async function processUnifiedMessagingAutomations(now = new Date()) {
     for (const row of scopedRows) {
       try {
         const { data: template, error: templateError } = await admin.from("powerhub_message_templates")
-          .select("id,body,channel,is_active").eq("id", Number(row.template_id)).maybeSingle();
+          .select("id,tenant_id,body,channel,is_active").eq("id", Number(row.template_id))
+          .eq("tenant_id", Number(row.tenant_id)).maybeSingle();
         if (templateError) throw new Error("تعذر تحميل قالب أتمتة المراسلة.");
+        if (!template || Number(template.id) !== Number(row.template_id) ||
+            Number(template.tenant_id) !== Number(row.tenant_id)) {
+          throw new Error("تعذر تأكيد نطاق قالب أتمتة المراسلة.");
+        }
         results.push({ automationId: Number(row.id), ...(await executeAutomation({ ...row, template }, now, actorUserId!)) });
       } catch (error) {
         results.push({ automationId: Number(row.id), status: error instanceof AutomationFinalizationUnconfirmed ? "unconfirmed" : "failed", error: error instanceof Error ? error.message : "فشل تنفيذ الأتمتة." });

@@ -1,0 +1,32 @@
+# PowerHub launch readiness — 2026-12-07
+
+**Status: NO-GO. Planning and evidence only; not approval or permission to modify hosted environments.**
+
+Verified repository checkpoint: `0ac0b879499b4754ad33ec21bbc547d94010325f` (PR #359 open, draft, mergeable, unmerged). Six successful runs: CI 47811572986, PostgreSQL 47811572827, Security 47811573036, Admin Guard 47811572873, B5 47811572826, Docker Shadow 47811572920. CI jobs 146603029917 and 146603030412 succeeded. Android PR #18 head 5c4852f571a8a2285ca1d8f3e0ef329f667f2e3a previously verified green (47653665132); draft and unmerged. R0-R3 historical acceptance does not establish current production readiness. No new hosted catalog, backup or restore was inspected in this checkpoint.
+
+## Critical path and exit gates
+
+| Gate | Remaining deliverables | Required evidence |
+|---|---|---|
+| CB-A application and database contracts | Integrate accepted isolated subscriber/reading/payment visibility candidates into coordinated reviewed SQL and actual callers; reconcile historical replay, quota/entitlement/report parity, link/queue atomicity and automation attempt ownership; finish caller and transaction ordering | Same revision CI, real DB and authoritative HTTP acceptance; no unresolved blocking contract defects |
+| CB-A independent review | Resolve exact subscriber and mobile source handoffs; finish global caller/lock-order and object/dependency review | Independent decisions with exact revisions, scope and recorded approval; no automatic pin replacement |
+| CB-A runtime | End-to-end real browser and Android for authentication, reload, offline startup, reconnect, Delta/Outbox, multi-tab, cycle, role/branch and financial replay; repair version only after its producer and persistence acceptance | Real Staging-equivalent HTTPS evidence and Android artifact; native isolated Chromium and unit tests are not sufficient |
+| CB-A final | Consolidate all open gates and obtain explicit final decision | CB_A_FINAL_APPROVED on accepted revision, not inferred from green CI |
+| CB-B canonical baseline | Review the six function and five table historical gaps; select complete executable DDL and dependency order, preserve managed objects and reviewed ownership boundaries; build the canonical baseline and migration epoch | Independently approved SQL, clean isolated Supabase bootstrap, restore/upgrade, repeatability, schema/ACL/RLS and financial/Delta parity |
+| Staging rehearsal | Fresh preflight inventory, migration ledger alignment, verified backup/restore, approved migration or replacement rehearsal, app deployment, smoke and regression tests | Same artifact and migration set, signed staging GO; recovery plan exercised |
+| Production database | Read-only inventory of actual target, tested backup/restore, explicit decision on in-place versus clean replacement (test data does not imply permission to delete), migration/epoch alignment, access, indexes, triggers and jobs, validated financial and tenant invariants | Production-specific approval, validated restore/rollback, post-apply schema/ledger parity and functional checks |
+| Deployment and launch | Reviewed platform and Android integration/merge, immutable release build, configured production environment and provider settings, HTTPS/auth/offline/financial checks, signed Android package if launching it, staged rollout/monitoring and support | Explicit release GO, successful production smoke, documented rollback/forward recovery and responsible owner |
+
+The CB-B review bundle is `scripts/pr359-canonical/cb-b-gap-review-bundle.mjs`. It describes **978 provisional object reviews**, zero authorized destructive operations, six function gaps and five table gaps; it is not executable SQL. Three of the six gap functions require SECURITY DEFINER review. The historical count is a register snapshot, not a current independently verified remaining-object count. Reconcile with the current register before tracking completion.
+
+## Parallel work packets before final approval
+
+- P1: coordinated subscriber, reading and payment contracts and real HTTP replay acceptance.
+- P2: notification link/queue atomic composition, ownership of the execution attempt, historical compatibility.
+- P3: independent source review, caller closure, object ownership and dependency dispositions (review-only preparation for CB-B permitted; execution blocked).
+- P4: end-to-end browser and Android acceptance and staging rehearsal preparation.
+- P5: final CB-A evidence review, then CB-B approved baseline, clean bootstrap, staging rehearsal and production readiness.
+
+Source: [CB-A evidence matrix](pr359-cb-a-parallel-evidence-matrix-20261128.md), [subscriber review handoff](pr359-cb-a-subscriber-caller-review-handoff-20261207.md), [mobile review handoff](pr359-cb-a-mobile-cycle-review-handoff-20261206.md). These are planning packets, not completed stages.
+
+No fixed completion percentage or duration is supported by the evidence. No hosted mutation, real provider dispatch, repair activation, approval, destructive allowance or merge is authorized by this register.

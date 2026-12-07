@@ -17,7 +17,7 @@ import { processUnifiedMessagingAutomations } from "./powerhub-unified-messaging
 
 const now = new Date("2026-12-07T08:00:00.000Z");
 
-function setup(partialReadback = false, finalization: "ok" | "committed-error" | "committed-rejection" | "processing" | "mismatch" | "read-error" | "missing-row" = "ok", templateActive = true, queueWrite: "ok" | "committed-error" | "committed-rejection" | "not-committed" = "ok", replay: "none" | "valid" | "wrong-subscriber" | "duplicate" | "missing-occurrence" | "wrong-post-write" = "none", linkMode: "none" | "fresh" | "historical" | "portal-error" = "none", linkWrite: "ok" | "committed-error" | "committed-rejection" | "missing" | "revoked" | "wrong-invoice" | "read-error" = "ok") {
+function setup(partialReadback = false, finalization: "ok" | "committed-error" | "committed-rejection" | "processing" | "mismatch" | "read-error" | "missing-row" = "ok", templateActive = true, queueWrite: "ok" | "committed-error" | "committed-rejection" | "not-committed" = "ok", replay: "none" | "valid" | "wrong-subscriber" | "duplicate" | "missing-occurrence" | "wrong-post-write" = "none", linkMode: "none" | "fresh" | "historical" | "portal-error" = "none", linkWrite: "ok" | "committed-error" | "committed-rejection" | "missing" | "revoked" | "wrong-invoice" | "read-error" = "ok", templateScope: "valid" | "missing" | "wrong-tenant" | "wrong-id" = "valid") {
   const stored: Array<Record<string, unknown>> = [];
   if (replay !== "none" && replay !== "wrong-post-write") {
     const occurrence = "event:service_alert:2026-12-07";
@@ -38,6 +38,7 @@ function setup(partialReadback = false, finalization: "ok" | "committed-error" |
   let terminalRow: Record<string, unknown> | null = null;
   let linkRow: Record<string, unknown> | null = null;
   const linkReadFilters: Array<[string, unknown]> = [];
+  const templateReadFilters: Array<[string, unknown]> = [];
   state.rpc.mockImplementation(async (name: string, args: unknown) => {
     if (name === "powerhub_reclaim_stale_sms_notifications") return { data: 0, error: null };
     if (name === "powerhub_public_base_url") return { data: "https://example.invalid", error: null };
@@ -72,6 +73,7 @@ function setup(partialReadback = false, finalization: "ok" | "committed-error" |
       select() { return query; }, eq(key: string, value: unknown) {
         if (table === "powerhub_message_automation_runs") readFilters.push([key, value]);
         if (table === "invoice_share_links") linkReadFilters.push([key, value]);
+        if (table === "powerhub_message_templates") templateReadFilters.push([key, value]);
         return query;
       }, is() { return query; },
       gt() { return query; }, gte() { return query; }, not() { return query; }, like() { return query; }, in(key: string, values: unknown[]) {
@@ -88,7 +90,12 @@ function setup(partialReadback = false, finalization: "ok" | "committed-error" |
       },
       maybeSingle: async () => ({
         data: table === "users" ? { id: 7 } : table === "powerhub_message_templates"
-          ? { id: 3, body: linkMode === "none" ? "Hello {{subscriber_name}}" : "{{invoice_link}} {{portal_link}}", channel: "sms", is_active: templateActive }
+          ? (templateScope === "missing" ? null : {
+            id: templateScope === "wrong-id" ? 4 : 3,
+            tenant_id: templateScope === "wrong-tenant" ? 21 : 20,
+            body: linkMode === "none" ? "Hello {{subscriber_name}}" : "{{invoice_link}} {{portal_link}}",
+            channel: "sms", is_active: templateActive,
+          })
           : table === "invoice_share_links" ? linkRow
           : table === "site_portal_settings" ? { portal_code: "fixture" }
           : table === "powerhub_message_automation_runs" ? terminalRow : null,
@@ -117,11 +124,22 @@ function setup(partialReadback = false, finalization: "ok" | "committed-error" |
     };
     return query;
   });
-  return { stored, finish, readFilters, upserts, linkReadFilters };
+  return { stored, finish, readFilters, upserts, linkReadFilters, templateReadFilters };
 }
 
 describe("automation producer persistence and audit outcomes", () => {
   beforeEach(() => { state.rpc.mockReset(); state.from.mockReset(); state.audit.mockReset(); });
+  it.each(["missing", "wrong-tenant", "wrong-id"] as const)("rejects an unconfirmed automation template scope: %s", async (mode) => {
+    const { stored, finish, upserts, templateReadFilters } = setup(false, "ok", true, "ok", "none", "none", "ok", mode);
+    const result = await processUnifiedMessagingAutomations(now);
+    expect(templateReadFilters).toEqual([["id", 3], ["tenant_id", 20]]);
+    expect(result.results).toMatchObject([{ automationId: 9, status: "failed" }]);
+    expect(state.rpc.mock.calls.some(([name]) => name === "powerhub_claim_unified_automation_run")).toBe(false);
+    expect(finish).not.toHaveBeenCalled();
+    expect(upserts).not.toHaveBeenCalled();
+    expect(stored).toHaveLength(0);
+    expect(state.audit).not.toHaveBeenCalled();
+  });
   it.each(["committed-error", "committed-rejection"] as const)("reconciles an invoice link after %s", async (mode) => {
     const { stored, finish, upserts, linkReadFilters } = setup(false, "ok", true, "ok", "none", "fresh", mode);
     const result = await processUnifiedMessagingAutomations(now);
