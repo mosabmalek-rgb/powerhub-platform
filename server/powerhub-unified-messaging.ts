@@ -442,11 +442,13 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
   if (eventType === "payment_received") {
     let lastPaymentId = 0;
     for (;;) {
-      const { data: payments, error: paymentsError } = await admin.from("payments")
-        .select("id,subscriber_id,invoice_id,amount,paid_at")
-        .eq("tenant_id", tenantId).eq("site_id", siteId).eq("status", "completed")
-        .gte("created_at", incrementalAutomaticEvent ? eventScanSince : new Date(automation.created_at).toISOString())
-        .gt("id", lastPaymentId).order("id", { ascending: true }).limit(500);
+      const { data: payments, error: paymentsError } = await admin.rpc("powerhub_payment_completion_page_v2", {
+        p_tenant_id: tenantId,
+        p_site_id: siteId,
+        p_automation_id: Number(automation.id),
+        p_occurrence_key: String(occ.occurrence_key),
+        p_after_payment_id: lastPaymentId,
+      });
       if (paymentsError) throw new Error("تعذر تحميل دفعات الأتمتة.");
       if (!payments?.length) break;
       lastPaymentId = validateAutomationIdPage(payments, lastPaymentId);
