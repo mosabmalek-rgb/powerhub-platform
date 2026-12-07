@@ -17,7 +17,7 @@ import { processUnifiedMessagingAutomations } from "./powerhub-unified-messaging
 
 const now = new Date("2026-12-07T08:00:00.000Z");
 
-function setup(partialReadback = false, finalization: "ok" | "committed-error" | "committed-rejection" | "processing" | "mismatch" | "read-error" | "missing-row" = "ok", templateActive = true, queueWrite: "ok" | "committed-error" | "committed-rejection" | "not-committed" = "ok", replay: "none" | "valid" | "wrong-subscriber" | "duplicate" | "missing-occurrence" | "wrong-post-write" = "none") {
+function setup(partialReadback = false, finalization: "ok" | "committed-error" | "committed-rejection" | "processing" | "mismatch" | "read-error" | "missing-row" = "ok", templateActive = true, queueWrite: "ok" | "committed-error" | "committed-rejection" | "not-committed" = "ok", replay: "none" | "valid" | "wrong-subscriber" | "duplicate" | "missing-occurrence" | "wrong-post-write" = "none", linkMode: "none" | "fresh" | "historical" | "portal-error" = "none") {
   const stored: Array<Record<string, unknown>> = [];
   if (replay !== "none" && replay !== "wrong-post-write") {
     const occurrence = "event:service_alert:2026-12-07";
@@ -27,12 +27,19 @@ function setup(partialReadback = false, finalization: "ok" | "committed-error" |
       payload: replay === "missing-occurrence" ? {} : { occurrenceKey: occurrence } });
     if (replay === "duplicate") stored.push({ ...stored[0], id: 200 });
   }
+  if (linkMode === "historical") {
+    stored.push({ id: 100, tenant_id: 20, automation_id: 9, subscriber_id: 1,
+      invoice_id: 41, channel: "sms", event_type: "payment_received", operation_key: "automation:9:payment:51",
+      payload: { occurrenceKey: "event:payment_received:1", renderedText: "Original durable message" } });
+  }
   const finish = vi.fn();
   const upserts = vi.fn();
   const readFilters: Array<[string, unknown]> = [];
   let terminalRow: Record<string, unknown> | null = null;
   state.rpc.mockImplementation(async (name: string, args: unknown) => {
     if (name === "powerhub_reclaim_stale_sms_notifications") return { data: 0, error: null };
+    if (name === "powerhub_public_base_url") return { data: "https://example.invalid", error: null };
+    if (name === "powerhub_create_invoice_share_link") return { data: null, error: null };
     if (name === "powerhub_claim_unified_automation_run") return { data: true, error: null };
     if (name === "powerhub_finish_unified_automation_run") {
       finish(args);
@@ -55,7 +62,7 @@ function setup(partialReadback = false, finalization: "ok" | "committed-error" |
         if (table === "powerhub_message_automation_runs") readFilters.push([key, value]);
         return query;
       }, is() { return query; },
-      gt() { return query; }, in(key: string, values: unknown[]) {
+      gt() { return query; }, gte() { return query; }, not() { return query; }, like() { return query; }, in(key: string, values: unknown[]) {
         if (key === "operation_key") query.operationKeys = values;
         return query;
       }, order() { return query; }, limit() { return query; },
@@ -69,14 +76,18 @@ function setup(partialReadback = false, finalization: "ok" | "committed-error" |
       },
       maybeSingle: async () => ({
         data: table === "users" ? { id: 7 } : table === "powerhub_message_templates"
-          ? { id: 3, body: "Hello {{subscriber_name}}", channel: "sms", is_active: templateActive }
+          ? { id: 3, body: linkMode === "none" ? "Hello {{subscriber_name}}" : "{{invoice_link}} {{portal_link}}", channel: "sms", is_active: templateActive }
+          : table === "site_portal_settings" ? { portal_code: "fixture" }
           : table === "powerhub_message_automation_runs" ? terminalRow : null,
-        error: table === "powerhub_message_automation_runs" && finalization === "read-error" ? { message: "read unavailable" } : null,
+        error: (table === "powerhub_message_automation_runs" && finalization === "read-error") ||
+          (table === "site_portal_settings" && linkMode === "portal-error") ? { message: "read unavailable" } : null,
       }),
       then(resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) {
         let data: unknown[] = [];
         if (table === "powerhub_message_automations") data = [{ id: 9, tenant_id: 20, site_id: 30, template_id: 3,
-          event_type: "service_alert", send_type: "automatic", schedule_type: "none", created_at: "2026-12-01T00:00:00Z" }];
+          event_type: linkMode === "none" ? "service_alert" : "payment_received", send_type: "automatic", schedule_type: "none", created_at: "2026-12-01T00:00:00Z" }];
+        if (table === "payments" && linkMode !== "none") data = [{ id: 51, subscriber_id: 1, invoice_id: 41, amount: 10, paid_at: now.toISOString() }];
+        if (table === "invoices" && linkMode !== "none") data = [{ id: 41, subscriber_id: 1, balance_due: 10, total_amount: 20 }];
         if (table === "subscribers") data = [{ id: 1, full_name: "One", subscriber_no: "SUB-1", phone: "+970599000001" },
           { id: 2, full_name: "Two", subscriber_no: "SUB-2", phone: "+970599000002" }];
         if (table === "notification_messages") {
@@ -97,6 +108,33 @@ function setup(partialReadback = false, finalization: "ok" | "committed-error" |
 
 describe("automation producer persistence and audit outcomes", () => {
   beforeEach(() => { state.rpc.mockReset(); state.from.mockReset(); state.audit.mockReset(); });
+  it("does not create another invoice link or rewrite a historical payment message", async () => {
+    const { stored, finish, upserts } = setup(false, "ok", true, "ok", "none", "historical");
+    const original = JSON.stringify(stored);
+    const result = await processUnifiedMessagingAutomations(now);
+    expect(result.results).toMatchObject([{ status: "completed", requested: 1, queued: 0, skipped: 1 }]);
+    expect(upserts).not.toHaveBeenCalled();
+    expect(state.rpc.mock.calls.some(([name]) => name === "powerhub_create_invoice_share_link" || name === "powerhub_public_base_url")).toBe(false);
+    expect(JSON.stringify(stored)).toBe(original);
+    expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "completed", p_skipped: 1, p_queued: 0 }));
+  });
+  it("does not mint an invoice link if the required portal lookup fails", async () => {
+    const { finish, upserts } = setup(false, "ok", true, "ok", "none", "portal-error");
+    const result = await processUnifiedMessagingAutomations(now);
+    expect(result.results).toMatchObject([{ status: "failed" }]);
+    expect(state.rpc.mock.calls.some(([name]) => name === "powerhub_create_invoice_share_link")).toBe(false);
+    expect(upserts).not.toHaveBeenCalled();
+    expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "failed", p_queued: 0 }));
+  });
+  it("creates one invoice link for a fresh payment after resolving read-only dependencies", async () => {
+    const { stored, finish, upserts } = setup(false, "ok", true, "ok", "none", "fresh");
+    const result = await processUnifiedMessagingAutomations(now);
+    expect(result.results).toMatchObject([{ status: "completed", requested: 1, queued: 1 }]);
+    expect(state.rpc.mock.calls.filter(([name]) => name === "powerhub_create_invoice_share_link")).toHaveLength(1);
+    expect(upserts).toHaveBeenCalledTimes(1);
+    expect(stored[0]).toMatchObject({ invoice_id: 41, subscriber_id: 1, event_type: "payment_received" });
+    expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "completed", p_queued: 1 }));
+  });
   it("reuses a valid existing message without another write for its operation", async () => {
     const { stored, finish, upserts } = setup(false, "ok", true, "ok", "valid");
     const result = await processUnifiedMessagingAutomations(now);

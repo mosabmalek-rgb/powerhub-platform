@@ -5051,6 +5051,24 @@ DO \$verify\$ DECLARE c record; r record; sid bigint; BEGIN
 END \$verify\$;
 SQL
 echo PR359_SUBSCRIBER_OFFLINE_DEPOSIT_QUOTA_RACE_CANDIDATE_PASS
+# Replays of successful mixed writers must remain read-only at capacity.
+a1_replay_before="$(composition_state)"
+run_sql <<SQL
+DO \$verify\$ DECLARE r record; sid bigint; c record; BEGIN
+ SELECT * INTO STRICT c FROM public.pr359_subscriber_quota_contract_candidate(10);
+ IF c.active_count IS DISTINCT FROM c.effective_limit THEN RAISE EXCEPTION 'mixed replay requires exhausted quota'; END IF;
+ SELECT id INTO STRICT sid FROM public.subscribers WHERE tenant_id=10 AND site_id=100 AND full_name='PR359 race committed plain';
+ SELECT * INTO STRICT r FROM public.powerhub_create_subscriber(10,100,1,'PR359 race committed plain','0590000381',NULL,NULL,'residential','35900000-0000-4000-8000-000000000182',0);
+ IF NOT r.replayed OR r.subscriber_id IS DISTINCT FROM sid THEN RAISE EXCEPTION 'plain replay at capacity mismatch'; END IF;
+ SELECT id INTO STRICT sid FROM public.subscribers WHERE tenant_id=10 AND site_id=100 AND full_name='PR359 race offline committed';
+ SELECT * INTO STRICT r FROM public.powerhub_create_subscriber_with_offline_number(10,100,1,'$a1_device','$a1_grant','$a1_number1','PR359 race offline committed','0590000385',NULL,NULL,'residential','35900000-0000-4000-8000-000000000188');
+ IF NOT r.replayed OR r.subscriber_id IS DISTINCT FROM sid THEN RAISE EXCEPTION 'numbered replay at capacity mismatch'; END IF;
+ SELECT * INTO STRICT r FROM public.powerhub_bulk_upsert_subscribers(10,100,1,jsonb_build_array(jsonb_build_object('sourceRow',181,'fullName','PR359 race bulk','phone','0590000383','subscriptionType','residential')),false,0,'pr359-bulk-race-181','pr359-bulk-race-fp-181');
+ IF NOT r.replayed OR jsonb_array_length(r.created)<>1 OR jsonb_array_length(r.failed)<>0 OR jsonb_array_length(r.updated)<>0 THEN RAISE EXCEPTION 'bulk replay at capacity mismatch'; END IF;
+END \$verify\$;
+SQL
+[[ "$(composition_state)" == "$a1_replay_before" ]]
+echo PR359_SUBSCRIBER_MIXED_WRITER_REPLAY_AT_CAPACITY_CANDIDATE_PASS
 db=maintenance_phase_c_test
 psql -X -w -qAt -h 127.0.0.1 -p 5432 -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE pr359_a1_quota_concurrency_test'
 a1_clone_created=0

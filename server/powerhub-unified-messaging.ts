@@ -78,6 +78,15 @@ async function renderAutomationMessage(
       baseUrl = String(base.data);
     }
 
+    // Resolve read-only dependencies before creating a persistent invoice link.
+    let portalLink = "";
+    if (needsPortalLink) {
+      const portal = await admin.from("site_portal_settings").select("portal_code")
+        .eq("tenant_id", context.tenantId).eq("site_id", context.siteId).maybeSingle();
+      if (portal.error) throw new Error("تعذر تحميل إعدادات بوابة المشترك.");
+      portalLink = portal.data?.portal_code ? baseUrl + "/portal?g=" + portal.data.portal_code : "";
+    }
+
     let invoiceLink = "";
     if (needsInvoiceLink && context.invoiceId !== null) {
       const token = crypto.randomBytes(24).toString("base64url");
@@ -89,14 +98,6 @@ async function renderAutomationMessage(
       });
       if (link.error) throw new Error("تعذر إنشاء رابط الفاتورة.");
       invoiceLink = baseUrl + "/invoice/" + token;
-    }
-
-    let portalLink = "";
-    if (needsPortalLink) {
-      const portal = await admin.from("site_portal_settings").select("portal_code")
-        .eq("tenant_id", context.tenantId).eq("site_id", context.siteId).maybeSingle();
-      if (portal.error) throw new Error("تعذر تحميل إعدادات بوابة المشترك.");
-      portalLink = portal.data?.portal_code ? baseUrl + "/portal?g=" + portal.data.portal_code : "";
     }
 
     return { invoiceLink, portalLink };
