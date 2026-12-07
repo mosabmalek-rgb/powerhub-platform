@@ -5069,6 +5069,37 @@ END \$verify\$;
 SQL
 [[ "$(composition_state)" == "$a1_replay_before" ]]
 echo PR359_SUBSCRIBER_MIXED_WRITER_REPLAY_AT_CAPACITY_CANDIDATE_PASS
+# The opening writer previously lost the final slot to the bulk writer.
+# Release exactly one slot, reuse the previously rejected operation and
+# check its original reading and immutable replay when capacity is full again.
+run_sql <<'SQL'
+DO $verify$ DECLARE r record; c record; sid bigint; rid bigint; BEGIN
+ SELECT * INTO STRICT c FROM public.pr359_subscriber_quota_contract_candidate(10);
+ IF c.active_count IS DISTINCT FROM c.effective_limit THEN RAISE EXCEPTION 'opening recovery precondition'; END IF;
+ IF EXISTS(SELECT 1 FROM public.offline_sync_operations WHERE user_id=1 AND client_operation_id='35900000-0000-4000-8000-000000000185')
+ THEN RAISE EXCEPTION 'rejected opening operation left replay state'; END IF;
+ UPDATE public.tenant_feature_controls SET manual_limit=c.active_count+1 WHERE tenant_id=10 AND feature_key='subscriber_management';
+ SELECT * INTO STRICT r FROM public.powerhub_create_subscriber_with_opening_reading(10,100,1,'PR359 race opening blocked','0590000384',NULL,NULL,'residential','35900000-0000-4000-8000-000000000185',999999,10,'2026-11-30T12:00:00Z',NULL,NULL,true);
+ IF r.replayed OR r.subscriber_id IS NULL OR r.opening_reading_id IS NULL THEN RAISE EXCEPTION 'opening recovery failed'; END IF;
+ sid:=r.subscriber_id; rid:=r.opening_reading_id;
+ IF NOT EXISTS(SELECT 1 FROM public.meter_readings WHERE id=rid AND tenant_id=10 AND site_id=100 AND subscriber_id=sid AND is_opening_baseline)
+ THEN RAISE EXCEPTION 'opening baseline not linked'; END IF;
+ SELECT * INTO STRICT c FROM public.pr359_subscriber_quota_contract_candidate(10);
+ IF c.active_count IS DISTINCT FROM c.effective_limit THEN RAISE EXCEPTION 'opening did not consume exactly one slot'; END IF;
+END $verify$;
+SQL
+a1_open_replay_before="$(composition_state)"
+run_sql <<'SQL'
+DO $verify$ DECLARE r record; sid bigint; rid bigint; BEGIN
+ SELECT id INTO STRICT sid FROM public.subscribers WHERE tenant_id=10 AND site_id=100 AND full_name='PR359 race opening blocked';
+ SELECT id INTO STRICT rid FROM public.meter_readings WHERE tenant_id=10 AND site_id=100 AND subscriber_id=sid AND is_opening_baseline;
+ SELECT * INTO STRICT r FROM public.powerhub_create_subscriber_with_opening_reading(10,100,1,'PR359 race opening blocked','0590000384',NULL,NULL,'residential','35900000-0000-4000-8000-000000000185',0,10,'2026-11-30T12:00:00Z',NULL,NULL,true);
+ IF NOT r.replayed OR r.subscriber_id IS DISTINCT FROM sid OR r.opening_reading_id IS DISTINCT FROM rid
+ THEN RAISE EXCEPTION 'opening replay at recovered capacity mismatch'; END IF;
+END $verify$;
+SQL
+[[ "$(composition_state)" == "$a1_open_replay_before" ]]
+echo PR359_SUBSCRIBER_OPENING_QUOTA_RECOVERY_REPLAY_CANDIDATE_PASS
 db=maintenance_phase_c_test
 psql -X -w -qAt -h 127.0.0.1 -p 5432 -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE pr359_a1_quota_concurrency_test'
 a1_clone_created=0

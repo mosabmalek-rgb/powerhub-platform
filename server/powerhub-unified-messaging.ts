@@ -455,14 +455,29 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
         : { data: [], error: null };
       if (invoicesError) throw new Error("تعذر تحميل فواتير الأتمتة.");
       const invoiceMap = new Map((invoices ?? []).map((i: any) => [Number(i.id), i]));
+      // Validate the entire fresh page before rendering any persistent links.
+      // A genuinely unallocated payment is valid; a missing referenced invoice
+      // or subscriber is not evidence that the payment can be silently skipped.
+      for (const payment of freshPayments) {
+        const subscriberId = Number(payment.subscriber_id);
+        if (!Number.isSafeInteger(subscriberId) || subscriberId < 1 || !subscriberMap.has(subscriberId)) {
+          throw new Error("تعذر تأكيد مشترك الدفعة في أتمتة المراسلة.");
+        }
+        if (payment.invoice_id != null) {
+          const invoiceId = Number(payment.invoice_id);
+          const invoice = invoiceMap.get(invoiceId);
+          if (!Number.isSafeInteger(invoiceId) || invoiceId < 1 || !invoice ||
+              Number(invoice.subscriber_id) !== subscriberId) {
+            throw new Error("تعذر تأكيد فاتورة الدفعة في أتمتة المراسلة.");
+          }
+        }
+      }
       const totalBalanceBySubscriber = await loadSubscriberTotalBalances(admin, tenantId, siteId, subscriberIds);
 
       const rows = [];
       for (const payment of freshPayments) {
         const subscriber = subscriberMap.get(Number(payment.subscriber_id));
-        if (!subscriber) { skipped++; continue; }
-        const invoice = payment.invoice_id ? invoiceMap.get(Number(payment.invoice_id)) : null;
-        if (invoice && Number(invoice.subscriber_id) !== Number(payment.subscriber_id)) { skipped++; continue; }
+        const invoice = payment.invoice_id == null ? null : invoiceMap.get(Number(payment.invoice_id));
         const values = {
           subscriber_name: subscriber.full_name ?? "", subscriber_no: subscriber.subscriber_no ?? "",
           invoice_no: invoice?.invoice_no ?? "", billing_period: invoice?.billing_period ?? "",
