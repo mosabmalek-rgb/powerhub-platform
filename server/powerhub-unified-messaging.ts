@@ -210,7 +210,7 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
   if (eventType === "invoice_issued") return { status: "skipped", requested: 0, queued: 0, failed: 0, skipped: 0 };
   const incrementalAutomaticEvent = automation.send_type === "automatic" && isIncrementalAutomaticEvent(eventType);
   let eventScanSince = String(automation.created_at);
-  if (incrementalAutomaticEvent) {
+  if (incrementalAutomaticEvent && eventType !== "payment_received") {
     const previousRun = await admin.from("powerhub_message_automation_runs")
       .select("started_at")
       .eq("tenant_id", Number(automation.tenant_id))
@@ -243,9 +243,11 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
     if (!occurrence.data[0].due) return { status: "skipped", requested: 0, queued: 0, failed: 0, skipped: 0 };
     occ = occurrence.data[0];
   }
+  const attemptId = crypto.randomUUID();
   let claimed: boolean;
   try {
-    const claim = await admin.rpc("powerhub_claim_unified_automation_run", {
+    const claim = await admin.rpc("powerhub_claim_unified_automation_run_v2", {
+      p_attempt_id: attemptId,
       p_tenant_id: Number(automation.tenant_id), p_site_id: Number(automation.site_id),
       p_automation_id: Number(automation.id), p_occurrence_key: String(occ.occurrence_key),
     });
@@ -264,7 +266,9 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
   async function finishRun(status: "completed" | "skipped" | "failed", requested: number, queued: number, skippedCount: number, failed: number, error: string | null) {
     finalizationAttempted = true;
     try {
-      const result = await admin.rpc("powerhub_finish_unified_automation_run", {
+      const result = await admin.rpc("powerhub_finish_unified_automation_run_v2", {
+        p_attempt_id: attemptId,
+        p_site_id: Number(automation.site_id),
         p_tenant_id: Number(automation.tenant_id),
         p_automation_id: Number(automation.id),
         p_occurrence_key: String(occ.occurrence_key),
@@ -284,14 +288,14 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
     // Accept an exact durable outcome for this tenant, site, automation and occurrence.
     try {
       const { data: row, error: readError } = await admin.from("powerhub_message_automation_runs")
-        .select("status,requested,queued,skipped,failed,error,finished_at,lease_until")
+        .select("status,requested,queued,skipped,failed,error,finished_at,lease_until,producer_attempt_id")
         .eq("tenant_id", Number(automation.tenant_id))
         .eq("site_id", Number(automation.site_id))
         .eq("automation_id", Number(automation.id))
         .eq("occurrence_key", String(occ.occurrence_key))
         .maybeSingle();
       const expectedError = error ? Array.from(error).slice(0, 2000).join("") : null;
-      if (!readError && row && row.status === status &&
+      if (!readError && row && row.producer_attempt_id === attemptId && row.status === status &&
           row.requested === requested && row.queued === queued &&
           row.skipped === skippedCount && row.failed === failed &&
           row.error === expectedError && row.finished_at && row.lease_until === null) return;
@@ -425,7 +429,9 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
   }
 
   async function heartbeat() {
-    const touched = await admin.rpc("powerhub_touch_unified_automation_run", {
+    const touched = await admin.rpc("powerhub_touch_unified_automation_run_v2", {
+      p_attempt_id: attemptId,
+      p_site_id: siteId,
       p_tenant_id: tenantId,
       p_automation_id: Number(automation.id),
       p_occurrence_key: occ.occurrence_key,

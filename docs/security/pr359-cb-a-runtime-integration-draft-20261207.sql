@@ -3,6 +3,7 @@
 -- This file is intended to be evaluated against a disposable full-schema database.
 -- No historical event backfill; cutover/drain and activation policy require approval.
 BEGIN;
+DO $guard$ BEGIN IF current_database()<>'pr359_runtime_integration_test' THEN RAISE EXCEPTION 'disposable full-schema integration draft only'; END IF; END $guard$;
 CREATE FUNCTION public.powerhub_subscriber_quota_contract_v2(p_tenant_id bigint)
 RETURNS TABLE(eligible boolean,enabled boolean,active_count integer,effective_limit integer,limit_source text)
 LANGUAGE sql SECURITY INVOKER SET search_path=public,pg_temp AS $function$
@@ -109,10 +110,93 @@ LANGUAGE sql SECURITY INVOKER SET search_path=public,pg_temp AS $function$
      SELECT 1 FROM public.notification_messages m
      WHERE m.tenant_id=p_tenant_id
        AND m.operation_key=format('automation:%s:payment:%s',p_automation_id,p.id)
+       AND m.subscriber_id=p.subscriber_id
+       AND m.automation_id=p_automation_id AND m.channel='sms' AND m.event_type='payment_received'
+       AND m.payload->>'occurrenceKey' IS NOT NULL AND btrim(m.payload->>'occurrenceKey')<>''
        AND m.payload->>'occurrenceKey' IS DISTINCT FROM p_occurrence_key
    )
  ORDER BY p.id LIMIT 500;
 $function$;
 REVOKE ALL ON FUNCTION public.powerhub_payment_completion_page_v2(bigint,bigint,bigint,text,bigint) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.powerhub_payment_completion_page_v2(bigint,bigint,bigint,text,bigint) TO service_role;
+
+-- Draft coordinated cutover: drain legacy workers before any v2 activation.
+-- UUID is generated once per claim request and is not a message operation key.
+ALTER TABLE public.powerhub_message_automation_runs ADD COLUMN producer_attempt_id uuid;
+CREATE FUNCTION public.powerhub_claim_unified_automation_run_v2(
+ p_tenant_id bigint,p_site_id bigint,p_automation_id bigint,p_occurrence_key text,p_attempt_id uuid
+) RETURNS boolean LANGUAGE plpgsql SECURITY INVOKER SET search_path=public,pg_temp AS $fn$
+DECLARE v_id bigint;
+BEGIN
+ IF p_attempt_id IS NULL OR coalesce(btrim(p_occurrence_key),'')='' THEN RAISE EXCEPTION 'INVALID_AUTOMATION_ATTEMPT'; END IF;
+ PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(p_tenant_id::text||':'||p_automation_id::text,0));
+ PERFORM 1 FROM public.powerhub_message_automations a
+ WHERE a.id=p_automation_id AND a.tenant_id=p_tenant_id AND a.site_id=p_site_id
+ AND a.enabled AND a.archived_at IS NULL FOR SHARE;
+ IF NOT FOUND THEN RAISE EXCEPTION 'AUTOMATION_NOT_ACTIVE'; END IF;
+ IF EXISTS(SELECT 1 FROM public.powerhub_message_automation_runs r
+ WHERE r.tenant_id=p_tenant_id AND r.automation_id=p_automation_id
+ AND r.occurrence_key<>p_occurrence_key AND r.status='processing' AND r.lease_until>clock_timestamp()) THEN RETURN false; END IF;
+ INSERT INTO public.powerhub_message_automation_runs AS r
+ (tenant_id,site_id,automation_id,occurrence_key,status,lease_until,producer_attempt_id)
+ VALUES(p_tenant_id,p_site_id,p_automation_id,p_occurrence_key,'processing',clock_timestamp()+interval '15 minutes',p_attempt_id)
+ ON CONFLICT(automation_id,occurrence_key) DO UPDATE SET
+ producer_attempt_id=excluded.producer_attempt_id,started_at=clock_timestamp(),finished_at=NULL,
+ lease_until=clock_timestamp()+interval '15 minutes',error=NULL
+ WHERE r.tenant_id=p_tenant_id AND r.site_id=p_site_id AND r.status='processing'
+ AND (r.lease_until IS NULL OR r.lease_until<=clock_timestamp())
+ AND r.producer_attempt_id IS DISTINCT FROM p_attempt_id
+ RETURNING id INTO v_id;
+ RETURN v_id IS NOT NULL;
+END $fn$;
+CREATE FUNCTION public.powerhub_require_automation_attempt_v2(
+ p_tenant_id bigint,p_site_id bigint,p_automation_id bigint,p_occurrence_key text,p_attempt_id uuid
+) RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path=public,pg_temp AS $fn$
+BEGIN
+ PERFORM 1 FROM public.powerhub_message_automations a WHERE a.id=p_automation_id
+ AND a.tenant_id=p_tenant_id AND a.site_id=p_site_id AND a.enabled AND a.archived_at IS NULL FOR SHARE;
+ IF NOT FOUND THEN RAISE EXCEPTION 'AUTOMATION_NOT_ACTIVE'; END IF;
+ PERFORM 1 FROM public.powerhub_message_automation_runs r WHERE r.tenant_id=p_tenant_id
+ AND r.site_id=p_site_id AND r.automation_id=p_automation_id AND r.occurrence_key=p_occurrence_key
+ AND r.producer_attempt_id=p_attempt_id AND r.status='processing' AND r.lease_until>clock_timestamp() FOR UPDATE;
+ IF NOT FOUND THEN RAISE EXCEPTION 'AUTOMATION_RUN_LEASE_LOST'; END IF;
+END $fn$;
+CREATE FUNCTION public.powerhub_touch_unified_automation_run_v2(
+ p_tenant_id bigint,p_site_id bigint,p_automation_id bigint,p_occurrence_key text,p_attempt_id uuid
+) RETURNS boolean LANGUAGE plpgsql SECURITY INVOKER SET search_path=public,pg_temp AS $fn$
+BEGIN
+ PERFORM public.powerhub_require_automation_attempt_v2(p_tenant_id,p_site_id,p_automation_id,p_occurrence_key,p_attempt_id);
+ UPDATE public.powerhub_message_automation_runs SET lease_until=clock_timestamp()+interval '15 minutes'
+ WHERE tenant_id=p_tenant_id AND site_id=p_site_id AND automation_id=p_automation_id AND occurrence_key=p_occurrence_key
+ AND producer_attempt_id=p_attempt_id AND status='processing' AND lease_until>clock_timestamp();
+ RETURN FOUND;
+END $fn$;
+CREATE FUNCTION public.powerhub_finish_unified_automation_run_v2(
+ p_tenant_id bigint,p_site_id bigint,p_automation_id bigint,p_occurrence_key text,p_attempt_id uuid,
+ p_status text,p_requested integer,p_queued integer,p_skipped integer,p_failed integer,p_error text DEFAULT NULL
+) RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path=public,pg_temp AS $fn$
+BEGIN
+ IF p_status IS NULL OR p_status NOT IN ('completed','skipped','failed')
+ OR coalesce(p_requested,-1)<0 OR coalesce(p_queued,-1)<0 OR coalesce(p_skipped,-1)<0 OR coalesce(p_failed,-1)<0
+ THEN RAISE EXCEPTION 'INVALID_AUTOMATION_RUN_RESULT'; END IF;
+ -- Finalizing a disabled automation is allowed only by its current attempt,
+ -- matching the legacy failure-finalization behavior.
+ UPDATE public.powerhub_message_automation_runs SET status=p_status,requested=p_requested,
+ queued=p_queued,skipped=p_skipped,failed=p_failed,error=nullif(left(coalesce(p_error,''),2000),''),
+ finished_at=clock_timestamp(),lease_until=NULL
+ WHERE tenant_id=p_tenant_id AND site_id=p_site_id AND automation_id=p_automation_id AND occurrence_key=p_occurrence_key
+ AND producer_attempt_id=p_attempt_id AND status='processing' AND lease_until>clock_timestamp();
+ IF NOT FOUND THEN RAISE EXCEPTION 'AUTOMATION_RUN_LEASE_LOST'; END IF;
+END $fn$;
+REVOKE ALL ON FUNCTION public.powerhub_claim_unified_automation_run_v2(bigint,bigint,bigint,text,uuid),
+ public.powerhub_require_automation_attempt_v2(bigint,bigint,bigint,text,uuid),
+ public.powerhub_touch_unified_automation_run_v2(bigint,bigint,bigint,text,uuid),
+ public.powerhub_finish_unified_automation_run_v2(bigint,bigint,bigint,text,uuid,text,integer,integer,integer,integer,text)
+ FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.powerhub_claim_unified_automation_run_v2(bigint,bigint,bigint,text,uuid),
+ public.powerhub_require_automation_attempt_v2(bigint,bigint,bigint,text,uuid),
+ public.powerhub_touch_unified_automation_run_v2(bigint,bigint,bigint,text,uuid),
+ public.powerhub_finish_unified_automation_run_v2(bigint,bigint,bigint,text,uuid,text,integer,integer,integer,integer,text)
+ TO service_role;
+
 COMMIT;
