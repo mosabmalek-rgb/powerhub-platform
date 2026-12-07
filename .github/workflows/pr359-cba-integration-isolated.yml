@@ -64,6 +64,8 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install --yes postgresql-client
       - name: Run candidate A2 bodies on isolated invoice fixture, not full schema
         run: bash scripts/pr359-runtime-a2-isolated-check.sh
+      - name: Verify actual A2 draft across independent local PostgreSQL sessions
+        run: bash scripts/pr359-cba-a2-draft-concurrency-check.sh
       - name: Test historical lifecycle recovery with A1 resolver on separate synthetic database
         run: |
           set -euo pipefail
