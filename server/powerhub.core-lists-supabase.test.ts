@@ -419,9 +419,12 @@ const state = vi.hoisted(() => {
       if (name === "powerhub_approve_and_issue_mobile_reading") return resolved([{ invoice_id: 71, invoice_no: "PH-MAIN-202608-00002", total_amount: 150, notification_ids: [], already_processed: false }]);
       if (name === "powerhub_create_payment") return resolved([{ payment_id: 81, replayed: false }]);
       if (name === "powerhub_payment_documentation_access") return resolved([{ allowed: true, policy: "enabled", package_code: "basic", entitlement_enabled: true }]);
-      if (name === "powerhub_subscriber_quota_summary") return resolved([{
-        package_code: "professional", current_count: 0, quota_limit: 500,
-      }]);
+      if (name === "powerhub_subscriber_quota_summary_v2") {
+        const tenantId = Number((args as Record<string, unknown>).p_tenant_id);
+        const count = recordRows("subscribers").filter(row => Number(row.tenant_id) === tenantId && row.archived_at == null).length;
+        return resolved([{ eligible: true, enabled: true, current_count: subscriberHeadCount.missing ? null : count,
+          quota_limit: 500, remaining: Math.max(0, 500 - count), limit_source: "manual", can_create: count < 500 }]);
+      }
       if (name === "powerhub_effective_tenant_quota") {
         const resource = String((args as Record<string, unknown>)?.p_resource ?? "");
         const hasOwnerLimitOverride = Array.isArray(tables.platform_settings) && tables.platform_settings.some((row) => {
@@ -2383,9 +2386,8 @@ describe("قوائم التشغيل الأساسية عبر Supabase", () => {
         { id: 32, tenant_id: 20, site_id: 10, service_status: "active", archived_at: "2026-11-30T00:00:00Z" },
         { id: 33, tenant_id: 21, site_id: 12, service_status: "active", archived_at: null },
       ];
-      // The legacy summary mock reports zero: the count must come from the
-      // independently validated, tenant-wide nonarchived HEAD query.
-      await expect(caller.subscribers.quota({ siteId: 10 })).resolves.toEqual({ limit: 500, currentCount: 2, remaining: 498, plan: "professional" });
+      // The v2 response is the authoritative tenant-wide snapshot.
+      await expect(caller.subscribers.quota({ siteId: 10 })).resolves.toMatchObject({ limit: 500, currentCount: 2, remaining: 498, plan: "professional", eligible: true, enabled: true, canCreate: true, limitSource: "manual" });
       state.subscriberHeadCount.missing = true;
       await expect(caller.subscribers.quota({ siteId: 10 })).rejects.toMatchObject({ code: "INTERNAL_SERVER_ERROR" });
     } finally {
@@ -2394,39 +2396,20 @@ describe("قوائم التشغيل الأساسية عبر Supabase", () => {
     }
   });
 
-  it("يعود لمسار قراءة الحصة المتوافق إذا لم تُطبّق ترحيلة RPC بعد", async () => {
-    state.client.rpc = vi.fn(async (name: string, args: unknown) => {
-      state.rpcCalls.push({ name, args });
-      if (name === "powerhub_subscriber_quota_summary") {
-        return { data: null, error: { code: "PGRST202", message: "Could not find the function public.powerhub_subscriber_quota_summary in the schema cache" } };
-      }
-      return state.defaultRpc(name, args);
-    });
+  it("fails closed when the required v2 quota RPC is missing, without legacy fallback", async () => {
+    state.missingRpcs.add("powerhub_subscriber_quota_summary_v2");
     const caller = powerhubRouter.createCaller({ user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never, req: {} as never, res: {} as never });
-    const original = state.tables.subscribers;
-    try {
-      state.tables.subscribers = [
-        { id: 30, tenant_id: 20, site_id: 10, service_status: "active", archived_at: null },
-        { id: 31, tenant_id: 20, site_id: 10, service_status: "active", archived_at: "2026-11-30T00:00:00Z" },
-        { id: 32, tenant_id: 21, site_id: 11, service_status: "active", archived_at: null },
-        { id: 33, tenant_id: 20, site_id: 11, service_status: "suspended", archived_at: null },
-      ];
-      await expect(caller.subscribers.quota({ siteId: 10 })).resolves.toMatchObject({ limit: 1000, currentCount: 2, remaining: 998, plan: "professional" });
-      expect(state.rpcCalls.map((call) => call.name)).toContain("powerhub_effective_tenant_quota");
-      state.tables.subscribers = [];
-      await expect(caller.subscribers.quota({ siteId: 10 })).resolves.toMatchObject({ limit: 1000, currentCount: 0, remaining: 1000 });
-    } finally {
-      state.tables.subscribers = original;
-    }
+    await expect(caller.subscribers.quota({ siteId: 10 })).rejects.toMatchObject({ code: "INTERNAL_SERVER_ERROR" });
+    expect(state.rpcCalls.some(call => call.name === "powerhub_subscriber_quota_summary_v2")).toBe(true);
+    expect(state.rpcCalls.some(call => call.name === "powerhub_subscriber_quota_summary" || call.name === "powerhub_effective_tenant_quota")).toBe(false);
   });
 
-  it("rejects a missing exact count in the legacy subscriber quota fallback", async () => {
-    state.missingRpcs.add("powerhub_subscriber_quota_summary");
+  it("rejects an incomplete count in the required v2 quota snapshot", async () => {
     state.subscriberHeadCount.missing = true;
     const caller = powerhubRouter.createCaller({ user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never, req: {} as never, res: {} as never });
     await expect(caller.subscribers.quota({ siteId: 10 })).rejects.toMatchObject({
       code: "INTERNAL_SERVER_ERROR",
-      message: "تعذر احتساب استهلاك المشتركين.",
+      message: "تعذر تأكيد عقد حصة المشتركين.",
     });
   });
 
@@ -2436,6 +2419,12 @@ describe("قوائم التشغيل الأساسية عبر Supabase", () => {
     const input = { tenantId: 20, siteId: 10, userId: 1,
       quota: { limit: 2, currentCount: 1, remaining: 1, plan: "professional" } };
     state.client.rpc = vi.fn(async (name: string, args: unknown) => {
+      if (name === "powerhub_subscriber_quota_summary_v2") {
+        state.rpcCalls.push({ name, args });
+        const count = state.tables.subscribers.filter(row => Number((row as Record<string, unknown>).tenant_id) === 20 && (row as Record<string, unknown>).archived_at == null).length;
+        return { data: [{ eligible: true, enabled: true, current_count: state.subscriberHeadCount.missing ? null : count,
+          quota_limit: 2, remaining: Math.max(0, 2 - count), limit_source: "manual", can_create: count < 2 }], error: null };
+      }
       if (name === "powerhub_record_quota_alert") {
         state.rpcCalls.push({ name, args });
         return { data: [{ recorded: true, alert_id: 901 }], error: null };
