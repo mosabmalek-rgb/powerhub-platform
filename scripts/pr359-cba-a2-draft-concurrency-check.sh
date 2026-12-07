@@ -91,4 +91,37 @@ for mode in COMMIT ROLLBACK; do
   test "$(sql -c "SELECT count(*) FROM public.powerhub_payment_completion_targets_v2 WHERE payment_id=$id AND automation_id=$aid")" = "$expected"
 done
 echo PR359_CBA_ACTUAL_DRAFT_PAYMENT_COMMIT_ROLLBACK_PASS
+
+# Competing identical page replays must serialize on the same valid attempt.
+# Each contender prepares a distinct token; only the first durable operation
+# can retain a share link and its audit. These are synthetic fixture values.
+op="automation:$aid:payment:800011"
+page_sql() {
+  local token_char="$1"
+  cat <<SQL
+SELECT public.powerhub_queue_automation_page_v2(
+  10,20,$aid,'$occ','$a',1,
+  jsonb_build_array(jsonb_build_object(
+    'subscriber_id',101,'invoice_id',502,'payment_id',800011,
+    'operation_key','$op','event_type','payment_received',
+    'template_id',(SELECT template_id FROM public.powerhub_message_automations WHERE id=$aid),
+    'recipient',(SELECT phone FROM public.subscribers WHERE id=101),
+    'scheduled_at',now(),'link_token_hash',repeat('$token_char',64),
+    'link_token_preview','ABCDEFGH',
+    'payload',jsonb_build_object('operationKey','$op','automationId',$aid,
+      'occurrenceKey','$occ','renderedText','synthetic concurrent receipt')
+  )));
+SQL
+}
+# Verify the preconditions so historical fixture content cannot mask duplication.
+test "$(sql -c "SELECT count(*) FROM public.notification_messages WHERE tenant_id=10 AND operation_key='$op'")" = 0
+test "$(sql -c "SELECT count(*) FROM public.invoice_share_links WHERE token_hash IN (repeat('c',64),repeat('d',64))")" = 0
+audit_before="$(sql -c "SELECT count(*) FROM public.audit_logs WHERE entity_type='invoice_share_link'")"
+run_pair "$(page_sql c)" "$(page_sql d)" ''
+test "$(sql -c "SELECT count(*) FROM public.notification_messages WHERE tenant_id=10 AND operation_key='$op' AND payload->>'occurrenceKey'='$occ'")" = 1
+test "$(sql -c "SELECT count(*) FROM public.invoice_share_links WHERE token_hash=repeat('c',64)")" = 1
+test "$(sql -c "SELECT count(*) FROM public.invoice_share_links WHERE token_hash=repeat('d',64)")" = 0
+test "$(sql -c "SELECT count(*) FROM public.audit_logs WHERE entity_type='invoice_share_link'")" = "$((audit_before+1))"
+echo PR359_CBA_ACTUAL_DRAFT_CONCURRENT_QUEUE_REPLAY_PASS
+
 echo 'FULL_SCHEMA_ACCEPTANCE=FALSE; CB_A_FINAL_APPROVED=FALSE'
