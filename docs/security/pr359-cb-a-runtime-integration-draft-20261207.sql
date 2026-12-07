@@ -322,4 +322,49 @@ DO $patch$ DECLARE sig regprocedure; d text; old text; replacement text; BEGIN
 
 END $patch$;
 
+
+-- Preserve deployed function definitions, privileges and unrelated behavior.
+-- Abort on any unexpected anchor. This is a disposable-only composition,
+-- not a release migration or proof of current hosted catalog equivalence.
+DO $patch$ DECLARE d text; old text; replacement text; BEGIN
+ d:=pg_get_functiondef('public.powerhub_change_subscriber_lifecycle(bigint,bigint,bigint,bigint,text,uuid)'::regprocedure);
+ old:='v_before_archived timestamptz;';
+ IF (length(d)-length(replace(d,old,'')))/length(old)<>1 THEN RAISE EXCEPTION 'lifecycle declaration drift'; END IF;
+ d:=replace(d,old,old||' v_quota_contract record;');
+ old:=$body$ if p_client_operation_id is not null then$body$;
+ -- Existing lifecycle contains two such branches; replace the first only,
+ -- after verifying the operation lock immediately follows the target branch.
+ old:=$body$ if p_client_operation_id is not null then
+    perform pg_advisory_xact_lock(hashtext('subscriber-lifecycle:'$body$;
+ IF (length(d)-length(replace(d,old,'')))/length(old)<>1 THEN RAISE EXCEPTION 'lifecycle lock anchor drift'; END IF;
+ d:=replace(d,old,$body$ perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('powerhub:company-account-delta-tenant:'||p_tenant_id::text,0));
+ perform pg_advisory_xact_lock(p_tenant_id);
+$body$||old);
+ old:=$body$    select count(*)::integer into v_count from public.subscribers where tenant_id=p_tenant_id and archived_at is null and id<>p_subscriber_id;
+    v_limit:=public.powerhub_effective_tenant_quota(p_tenant_id,'subscribers');
+    if v_count>=v_limit then raise exception 'SUBSCRIBER_QUOTA_REACHED'; end if;$body$;
+ replacement:=$body$    select * into strict v_quota_contract from public.powerhub_subscriber_quota_contract_v2(p_tenant_id);
+    if not coalesce(v_quota_contract.eligible,false) or not coalesce(v_quota_contract.enabled,false) then raise exception 'SUBSCRIBER_FEATURE_DISABLED'; end if;
+    v_count:=v_quota_contract.active_count;
+    v_limit:=v_quota_contract.effective_limit;
+    if v_limit is not null and v_count>=v_limit then raise exception 'SUBSCRIBER_QUOTA_REACHED'; end if;$body$;
+ IF (length(d)-length(replace(d,old,'')))/length(old)<>1 THEN RAISE EXCEPTION 'lifecycle quota anchor drift'; END IF;
+ EXECUTE replace(d,old,replacement);
+
+ d:=pg_get_functiondef('public.powerhub_bulk_upsert_subscribers(bigint,bigint,bigint,jsonb,boolean,integer,text,text)'::regprocedure);
+ old:=$body$  perform pg_advisory_xact_lock(hashtextextended('subscriber-bulk-operation:'$body$;
+ IF (length(d)-length(replace(d,old,'')))/length(old)<>1 THEN RAISE EXCEPTION 'bulk operation lock anchor drift'; END IF;
+ d:=replace(d,old,$body$  perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('powerhub:company-account-delta-tenant:'||p_tenant_id::text,0));
+  perform pg_advisory_xact_lock(p_tenant_id);
+$body$||old);
+ old:='from public.powerhub_resolve_tenant_feature_policy(p_tenant_id, ''subscriber_management'')';
+ IF (length(d)-length(replace(d,old,'')))/length(old)<>1 THEN RAISE EXCEPTION 'bulk quota resolver anchor drift'; END IF;
+ d:=replace(d,old,'from public.powerhub_subscriber_quota_contract_v2(p_tenant_id)');
+ -- Keep the existing archived identity matching/rejection semantics. The
+ -- count anchor must be verified against the actual full schema.
+ old:='select count(*)::int into cnt from public.subscribers where tenant_id=p_tenant_id and archived_at is null;';
+ IF (length(d)-length(replace(d,old,'')))/length(old)<>1 THEN RAISE EXCEPTION 'bulk nonarchived count anchor drift'; END IF;
+ EXECUTE replace(d,old,'cnt:=v_feature_policy.active_count;');
+END $patch$;
+
 COMMIT;
