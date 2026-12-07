@@ -4,6 +4,17 @@
 -- No historical event backfill; cutover/drain and activation policy require approval.
 BEGIN;
 DO $guard$ BEGIN IF current_database()<>'pr359_runtime_integration_test' THEN RAISE EXCEPTION 'disposable full-schema integration draft only'; END IF; END $guard$;
+-- Fail early on source-catalog gaps; do not fabricate or skip an absent writer.
+DO $preflight$
+BEGIN
+ IF to_regprocedure('public.powerhub_create_subscriber_with_offline_number(bigint,bigint,bigint,uuid,uuid,text,text,text,text,text,text,uuid)') IS NULL THEN
+   RAISE EXCEPTION 'CB_A_OFFLINE_NUMBER_WRITER_PREREQUISITE_MISSING';
+ END IF;
+ IF to_regprocedure('public.powerhub_change_subscriber_lifecycle(bigint,bigint,bigint,bigint,text,uuid)') IS NULL THEN
+   RAISE EXCEPTION 'CB_A_LIFECYCLE_WRITER_PREREQUISITE_MISSING';
+ END IF;
+END $preflight$;
+
 CREATE FUNCTION public.powerhub_subscriber_quota_contract_v2(p_tenant_id bigint)
 RETURNS TABLE(eligible boolean,enabled boolean,active_count integer,effective_limit integer,limit_source text)
 LANGUAGE sql SECURITY INVOKER SET search_path=public,pg_temp AS $function$
