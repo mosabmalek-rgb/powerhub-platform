@@ -598,10 +598,14 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
         }
 
         const persistedCandidates = await getPersistedOperationMap(candidates.map((candidate) => candidate.operationKey));
+        // Verify every persisted association before creating any new link for
+        // this page. A later inconsistent replay must not leave a fresh link
+        // from an earlier candidate without its queued message.
+        const freshCandidates = candidates.filter((candidate) =>
+          !accountForExistingOperation(candidate.operationKey, persistedCandidates.get(candidate.operationKey),
+            Number(candidate.subscriber.id), candidate.invoice?.id == null ? null : Number(candidate.invoice.id)));
         const dependencies: AutomationPageLinkDependencies = {};
-        for (const candidate of candidates) {
-          if (accountForExistingOperation(candidate.operationKey, persistedCandidates.get(candidate.operationKey),
-            Number(candidate.subscriber.id), candidate.invoice?.id == null ? null : Number(candidate.invoice.id))) continue;
+        for (const candidate of freshCandidates) {
           const { subscriber, invoice, operationKey, values } = candidate;
           const textBody = await renderAutomationMessage(template.body, values, {
             tenantId, siteId, actorUserId, invoiceId: invoice?.id == null ? null : Number(invoice.id),

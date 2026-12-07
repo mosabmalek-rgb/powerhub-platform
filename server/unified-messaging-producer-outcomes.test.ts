@@ -18,7 +18,7 @@ import { validateAutomationIdPage } from "./unified-messaging-automation-policy"
 
 const now = new Date("2026-12-07T08:00:00.000Z");
 
-function setup(partialReadback = false, finalization: "ok" | "committed-error" | "committed-rejection" | "processing" | "mismatch" | "read-error" | "missing-row" = "ok", templateActive = true, queueWrite: "ok" | "committed-error" | "committed-rejection" | "not-committed" = "ok", replay: "none" | "valid" | "wrong-subscriber" | "duplicate" | "missing-occurrence" | "wrong-post-write" = "none", linkMode: "none" | "fresh" | "historical" | "portal-error" = "none", linkWrite: "ok" | "committed-error" | "committed-rejection" | "missing" | "revoked" | "wrong-invoice" | "read-error" = "ok", templateScope: "valid" | "missing" | "wrong-tenant" | "wrong-id" = "valid", paymentScope: "valid" | "missing-subscriber" | "missing-invoice" | "wrong-owner" | "second-missing-invoice" | "unallocated" | "two-valid" = "valid", pageFault: "none" | "payment" | "subscriber" = "none") {
+function setup(partialReadback = false, finalization: "ok" | "committed-error" | "committed-rejection" | "processing" | "mismatch" | "read-error" | "missing-row" = "ok", templateActive = true, queueWrite: "ok" | "committed-error" | "committed-rejection" | "not-committed" = "ok", replay: "none" | "valid" | "wrong-subscriber" | "duplicate" | "missing-occurrence" | "wrong-post-write" = "none", linkMode: "none" | "fresh" | "historical" | "portal-error" = "none", linkWrite: "ok" | "committed-error" | "committed-rejection" | "missing" | "revoked" | "wrong-invoice" | "read-error" = "ok", templateScope: "valid" | "missing" | "wrong-tenant" | "wrong-id" = "valid", paymentScope: "valid" | "missing-subscriber" | "missing-invoice" | "wrong-owner" | "second-missing-invoice" | "unallocated" | "two-valid" = "valid", pageFault: "none" | "payment" | "subscriber" = "none", overdueReplay: "none" | "valid" | "wrong-subscriber" | "wrong-invoice" = "none") {
   const stored: Array<Record<string, unknown>> = [];
   if (replay !== "none" && replay !== "wrong-post-write") {
     const occurrence = "event:service_alert:2026-12-07";
@@ -32,6 +32,14 @@ function setup(partialReadback = false, finalization: "ok" | "committed-error" |
     stored.push({ id: 100, tenant_id: 20, automation_id: 9, subscriber_id: 1,
       invoice_id: 41, channel: "sms", event_type: "payment_received", operation_key: "automation:9:payment:51",
       payload: { occurrenceKey: "event:payment_received:1", renderedText: "Original durable message" } });
+  }
+  if (overdueReplay !== "none") {
+    stored.push({ id: 100, tenant_id: 20, automation_id: 9,
+      subscriber_id: overdueReplay === "wrong-subscriber" ? 999 : 2,
+      invoice_id: overdueReplay === "wrong-invoice" ? 999 : 42,
+      channel: "sms", event_type: "invoice_overdue",
+      operation_key: "automation:9:invoice:42:eligible",
+      payload: { occurrenceKey: "event:invoice_overdue:1", renderedText: "Original overdue message" } });
   }
   const finish = vi.fn();
   const upserts = vi.fn();
@@ -77,7 +85,7 @@ function setup(partialReadback = false, finalization: "ok" | "committed-error" |
         if (table === "powerhub_message_templates") templateReadFilters.push([key, value]);
         return query;
       }, is() { return query; },
-      gt() { return query; }, gte() { return query; }, not() { return query; }, like() { return query; }, in(key: string, values: unknown[]) {
+      gt() { return query; }, gte() { return query; }, lte() { return query; }, not() { return query; }, like() { return query; }, in(key: string, values: unknown[]) {
         if (key === "operation_key") query.operationKeys = values;
         return query;
       }, order() { return query; }, limit() { return query; },
@@ -94,7 +102,7 @@ function setup(partialReadback = false, finalization: "ok" | "committed-error" |
           ? (templateScope === "missing" ? null : {
             id: templateScope === "wrong-id" ? 4 : 3,
             tenant_id: templateScope === "wrong-tenant" ? 21 : 20,
-            body: linkMode === "none" ? "Hello {{subscriber_name}}" : "{{invoice_link}} {{portal_link}}",
+            body: linkMode === "none" && overdueReplay === "none" ? "Hello {{subscriber_name}}" : "{{invoice_link}} {{portal_link}}",
             channel: "sms", is_active: templateActive,
           })
           : table === "invoice_share_links" ? linkRow
@@ -107,7 +115,7 @@ function setup(partialReadback = false, finalization: "ok" | "committed-error" |
       then(resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) {
         let data: unknown[] = [];
         if (table === "powerhub_message_automations") data = [{ id: 9, tenant_id: 20, site_id: 30, template_id: 3,
-          event_type: linkMode === "none" ? "service_alert" : "payment_received", send_type: "automatic", schedule_type: "none", created_at: "2026-12-01T00:00:00Z" }];
+          event_type: overdueReplay !== "none" ? "invoice_overdue" : linkMode === "none" ? "service_alert" : "payment_received", send_type: "automatic", schedule_type: "none", created_at: "2026-12-01T00:00:00Z" }];
         if (table === "payments" && linkMode !== "none") {
           data = [{ id: 51, subscriber_id: paymentScope === "missing-subscriber" ? 999 : 1,
             invoice_id: paymentScope === "unallocated" ? null : 41, amount: 10, paid_at: now.toISOString() }];
@@ -118,6 +126,12 @@ function setup(partialReadback = false, finalization: "ok" | "committed-error" |
           if (paymentScope === "two-valid") {
             data.push({ id: 42, subscriber_id: 2, balance_due: 10, total_amount: 20 });
           }
+        }
+        if (table === "invoices" && overdueReplay !== "none") {
+          data = [
+            { id: 41, subscriber_id: 1, balance_due: 10, total_amount: 20, due_date: "2026-12-01T00:00:00Z", status: "overdue" },
+            { id: 42, subscriber_id: 2, balance_due: 10, total_amount: 20, due_date: "2026-12-01T00:00:00Z", status: "overdue" },
+          ];
         }
         if (table === "subscribers") data = [{ id: 1, full_name: "One", subscriber_no: "SUB-1", phone: "+970599000001" },
           { id: 2, full_name: "Two", subscriber_no: "SUB-2", phone: "+970599000002" }];
@@ -175,6 +189,30 @@ describe("automation producer persistence and audit outcomes", () => {
     expect(finish).toHaveBeenCalledTimes(1);
     expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "failed", p_queued: 0, p_skipped: 0 }));
     expect(state.audit).not.toHaveBeenCalled();
+  });
+  it.each(["wrong-subscriber", "wrong-invoice"] as const)("rejects a later inconsistent overdue replay before creating an earlier fresh link: %s", async (mode) => {
+    const { stored, finish, upserts } = setup(false, "ok", true, "ok", "none", "none", "ok", "valid", "valid", "none", mode);
+    const original = JSON.stringify(stored);
+    const result = await processUnifiedMessagingAutomations(now);
+    expect(result.results).toMatchObject([{ status: "failed" }]);
+    expect(state.rpc.mock.calls.some(([name]) => name === "powerhub_create_invoice_share_link" || name === "powerhub_public_base_url")).toBe(false);
+    expect(upserts).not.toHaveBeenCalled();
+    expect(JSON.stringify(stored)).toBe(original);
+    expect(finish).toHaveBeenCalledTimes(1);
+    expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "failed", p_requested: 2, p_queued: 0 }));
+    expect(state.audit).not.toHaveBeenCalled();
+  });
+  it("preserves a valid overdue replay while creating only the fresh candidate", async () => {
+    const { stored, finish, upserts } = setup(false, "ok", true, "ok", "none", "none", "ok", "valid", "valid", "none", "valid");
+    const original = JSON.stringify(stored[0]);
+    const result = await processUnifiedMessagingAutomations(now);
+    expect(result.results).toMatchObject([{ status: "completed", requested: 2, queued: 1, skipped: 1 }]);
+    expect(state.rpc.mock.calls.filter(([name]) => name === "powerhub_create_invoice_share_link")).toHaveLength(1);
+    expect(upserts).toHaveBeenCalledTimes(1);
+    expect(stored).toHaveLength(2);
+    expect(JSON.stringify(stored[0])).toBe(original);
+    expect(stored[1]).toMatchObject({ subscriber_id: 1, invoice_id: 41, event_type: "invoice_overdue" });
+    expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "completed", p_queued: 1, p_skipped: 1 }));
   });
   it("resolves common link dependencies once per fresh payment page", async () => {
     const { stored, finish, upserts } = setup(false, "ok", true, "ok", "none", "fresh", "ok", "valid", "two-valid");

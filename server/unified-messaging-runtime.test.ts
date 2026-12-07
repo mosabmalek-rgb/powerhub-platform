@@ -148,6 +148,9 @@ describe("unified messaging runtime contract", () => {
     expect(runtime).toContain("getPersistedOperationMap(paymentOperationKeys)");
     expect(runtime).toContain("getPersistedOperationMap(candidates.map((candidate) => candidate.operationKey))");
     expect(runtime).toContain("accountForExistingOperation(candidate.operationKey");
+    expect(runtime).toContain("const freshCandidates = candidates.filter((candidate) =>");
+    expect(runtime.indexOf("const freshCandidates = candidates.filter((candidate) =>"))
+      .toBeLessThan(runtime.indexOf("for (const candidate of freshCandidates)"));
   });
 
   it("serializes active run claims across different occurrence keys", () => {

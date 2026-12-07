@@ -39,3 +39,8 @@ Parent `dfeb6b3eacebf1f52f9b3329f303410b4e88dfb2`: all six workflows succeeded (
 ## 2026-12-07 — Verified opening recovery checkpoint
 
 Revision b397b48441487e2b3a82c9196f7ae14cb158c9ca passed all six workflows: CI 47816641722, PostgreSQL 47816641626, Security 47816641551, Admin Guard 47816641541, B5 47816641637 and Docker Shadow 47816641607. PostgreSQL job 146620398224 directly emitted PR359_SUBSCRIBER_OPENING_QUOTA_RECOVERY_REPLAY_CANDIDATE_PASS. This is isolated candidate acceptance, not release integration or HTTP acceptance. Subsequent revision 93e2d96bb95d2da45e36ae3f496314c2d1c0cfe0 is linked and checks were in progress at preparation; no inherited acceptance. Independent review and hosted readiness gates remain open. NO-GO unchanged.
+
+
+## 2026-12-07 — Verified platform and Android checkpoints
+
+Platform 507af2ee4d6d0833fa34a8a58e303e03b61e3957: all six workflows succeeded (CI 47820062220, PostgreSQL 47820062395, Security 47820062464, Admin Guard 47820062364, B5 47820062239, Docker Shadow 47820062224). Android PR #18 a5a11a5a792cff0a726141d18e1a74e3919f4919: Android CI 47821703432 succeeded. The Android boundary fix and platform page preparation are CI-verified; no cross-platform end-to-end acceptance, independent review or production inventory is implied. Both PRs remain draft. NO-GO unchanged.
