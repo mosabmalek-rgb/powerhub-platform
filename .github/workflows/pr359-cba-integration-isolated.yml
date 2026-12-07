@@ -1,0 +1,68 @@
+name: CB-A integration candidate isolated checks
+on:
+  push:
+    branches: [test/cba-runtime-integration-20261207]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: cba-isolated-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  caller-check:
+    if: github.ref == 'refs/heads/test/cba-runtime-integration-20261207'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      NODE_OPTIONS: --max-old-space-size=12288
+      VITE_SUPABASE_URL: https://powerhub-ci.supabase.co
+      VITE_SUPABASE_PUBLISHABLE_KEY: ci-public-key
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: node --experimental-strip-types scripts/pr359-quota-v2-local-check.mjs
+      - run: npm install --global pnpm@10.34.5
+      - run: pnpm install --frozen-lockfile
+      - name: Full TypeScript check
+        run: pnpm check
+      - name: Focused contract and UI tests
+        if: always()
+        run: pnpm exec vitest run --maxWorkers=1 server/tenant-subscriber-quota-v2.test.ts client/src/components/SubscriberQuotaDashboardCard.test.tsx
+  sql-fixture-check:
+    if: github.ref == 'refs/heads/test/cba-runtime-integration-20261207'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: pr359_runtime_integration_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d pr359_runtime_integration_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PGDATABASE: pr359_runtime_integration_test
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install --yes postgresql-client
+      - name: Run candidate A2 bodies on isolated invoice fixture, not full schema
+        run: bash scripts/pr359-runtime-a2-isolated-check.sh
+      - name: Non-authorizing result
+        if: always()
+        run: echo 'CB_A_FINAL_APPROVED=FALSE; FULL_RUNTIME_BROWSER_ACCEPTANCE=FALSE; FULL_SCHEMA_ACCEPTANCE=FALSE'

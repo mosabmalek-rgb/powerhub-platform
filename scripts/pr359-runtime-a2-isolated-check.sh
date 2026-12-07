@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+test "${PGHOST:-}" = 127.0.0.1
+test "${PGPORT:-}" = 5432
+test "${PGDATABASE:-}" = pr359_runtime_integration_test
+test "${GITHUB_ACTIONS:-}" = true
+test "${GITHUB_REF:-}" = refs/heads/test/cba-runtime-integration-20261207
+psql -X -w -v ON_ERROR_STOP=1 -f supabase/tests/unified_invoice_issued_automation.sql
+psql -X -w -v ON_ERROR_STOP=1 -f supabase/tests/pr359_runtime_a2_isolated_setup.sql
+# Preserve the actual A2 definitions verbatim. Exclude A1 and guarded writer
+# patches, since this is the existing invoice fixture, not a full catalog.
+tmp="$(mktemp)"
+trap 'rm -f "$tmp"' EXIT
+printf '%s\n' 'BEGIN;' "DO \$guard\$ BEGIN IF current_database()<>'pr359_runtime_integration_test' THEN RAISE EXCEPTION 'fixture only'; END IF; END \$guard\$;" > "$tmp"
+awk '/^-- Event identity is the first observed completion/{copy=1} /^-- Disposable catalog composition only:/{copy=0} copy' docs/security/pr359-cb-a-runtime-integration-draft-20261207.sql >> "$tmp"
+grep -q '^CREATE FUNCTION public.powerhub_queue_automation_page_v2(' "$tmp"
+grep -q '^CREATE FUNCTION public.powerhub_claim_unified_automation_run_v2(' "$tmp"
+printf '%s\n' 'COMMIT;' >> "$tmp"
+psql -X -w -v ON_ERROR_STOP=1 -f "$tmp"
+psql -X -w -v ON_ERROR_STOP=1 -f supabase/tests/pr359_runtime_a2_isolated_assert.sql
