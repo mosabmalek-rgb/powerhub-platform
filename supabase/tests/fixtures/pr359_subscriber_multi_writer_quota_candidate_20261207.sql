@@ -114,6 +114,9 @@ DO $verify$ DECLARE
  SELECT s.id INTO STRICT fresh_id FROM public.subscribers s WHERE s.tenant_id=10 AND s.site_id=100 AND s.full_name='PR359 combined fresh' AND s.archived_at IS NULL;
  SELECT * INTO STRICT c FROM public.pr359_subscriber_quota_contract_candidate(10);
  n:=c.active_count;
+ IF NOT EXISTS(SELECT 1 FROM public.pr359_subscriber_quota_summary_candidate(10) q
+ WHERE q.current_count=n AND q.quota_limit=n AND q.remaining=0 AND q.can_create=false AND q.eligible AND q.enabled)
+ THEN RAISE EXCEPTION 'shared summary disagrees at inherited capacity'; END IF;
  SELECT t.account_id INTO STRICT deposit_account FROM public.account_transactions t
  JOIN public.offline_sync_operations o ON t.related_payment_id=(o.response->>'securityDepositPaymentId')::bigint
  WHERE o.tenant_id=10 AND o.site_id=100 AND o.user_id=1 AND o.client_operation_id='35900000-0000-4000-8000-000000000074' AND t.tenant_id=10;
@@ -156,6 +159,9 @@ DO $verify$ DECLARE
  VALUES(10,'subscriber_management','inherit','manual',n);
  SELECT * INTO STRICT c FROM public.pr359_subscriber_quota_contract_candidate(10);
  IF c.active_count IS DISTINCT FROM n-1 OR c.effective_limit IS DISTINCT FROM n THEN RAISE EXCEPTION 'archive capacity mismatch'; END IF;
+ IF NOT EXISTS(SELECT 1 FROM public.pr359_subscriber_quota_summary_candidate(10) q
+ WHERE q.current_count=n-1 AND q.quota_limit=n AND q.remaining=1 AND q.can_create=true AND q.limit_source='manual')
+ THEN RAISE EXCEPTION 'shared summary disagrees after archive'; END IF;
  op:='35900000-0000-4000-8000-000000000156';
  SELECT * INTO STRICT r FROM public.powerhub_change_subscriber_lifecycle(10,100,1,sid,'restore',op);
  IF r.replayed OR r.archived_at IS NOT NULL OR r.service_status IS DISTINCT FROM 'active' THEN RAISE EXCEPTION 'restore result mismatch'; END IF;
@@ -166,6 +172,9 @@ DO $verify$ DECLARE
 
  -- Unlimited is not eligibility: all new operations must remain disabled.
  UPDATE public.tenant_feature_controls SET status='disabled',limit_mode='unlimited',manual_limit=NULL WHERE tenant_id=10 AND feature_key='subscriber_management';
+ IF NOT EXISTS(SELECT 1 FROM public.pr359_subscriber_quota_summary_candidate(10) q
+ WHERE q.quota_limit IS NULL AND q.remaining IS NULL AND q.can_create=false AND q.enabled=false)
+ THEN RAISE EXCEPTION 'shared summary confused unlimited and eligibility'; END IF;
  BEGIN
   PERFORM * FROM public.powerhub_create_subscriber(10,100,1,'PR359 A1 plain','0590000353',NULL,NULL,'residential','35900000-0000-4000-8000-000000000153',0);
   RAISE EXCEPTION 'disabled plain allowed';
@@ -185,6 +194,9 @@ DO $verify$ DECLARE
  -- Enable unlimited; the exact previously rejected fresh operations can
  -- now commit within this disposable transaction.
  UPDATE public.tenant_feature_controls SET status='inherit' WHERE tenant_id=10 AND feature_key='subscriber_management';
+ IF NOT EXISTS(SELECT 1 FROM public.pr359_subscriber_quota_summary_candidate(10) q
+ WHERE q.quota_limit IS NULL AND q.remaining IS NULL AND q.can_create=true AND q.limit_source='unlimited')
+ THEN RAISE EXCEPTION 'shared summary disagrees with enabled unlimited writer'; END IF;
  SELECT * INTO STRICT r FROM public.powerhub_create_subscriber(10,100,1,'PR359 A1 plain','0590000353',NULL,NULL,'residential','35900000-0000-4000-8000-000000000153',0);
  IF r.replayed OR r.subscriber_id IS NULL THEN RAISE EXCEPTION 'unlimited plain failed'; END IF;
  SELECT * INTO STRICT r FROM public.powerhub_create_subscriber_with_opening_reading(10,100,1,'PR359 A1 opening','0590000354',NULL,NULL,'residential','35900000-0000-4000-8000-000000000154',0,10,'2026-11-30T12:00:00Z',NULL,NULL,true);
@@ -207,4 +219,8 @@ DO $verify$ DECLARE
  OR (SELECT count(*) FROM public.account_transactions WHERE tenant_id=10)<>tx_count+1
  OR (SELECT count(*) FROM public.subscriber_balance_ledger l WHERE l.tenant_id=10 AND l.payment_id=deposit_payment AND l.balance_type='security_deposit' AND l.amount=2)<>1
  THEN RAISE EXCEPTION 'compound quota and financial effects mismatch'; END IF;
+ IF NOT EXISTS(SELECT 1 FROM public.pr359_subscriber_quota_summary_candidate(10) q
+ WHERE q.current_count=n+5 AND q.quota_limit IS NULL AND q.remaining IS NULL AND q.can_create=true)
+ THEN RAISE EXCEPTION 'shared summary disagrees with compound replay'; END IF;
+ RAISE NOTICE 'PR359_SUBSCRIBER_WRITER_SUMMARY_PARITY_CANDIDATE_PASS';
 END $verify$;

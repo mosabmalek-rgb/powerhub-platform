@@ -114,3 +114,17 @@ BEGIN
   THEN RAISE EXCEPTION 'lifecycle fixture did not restore quota contract'; END IF;
   RAISE NOTICE 'PR359_SUBSCRIBER_QUOTA_LIFECYCLE_COUNT_CANDIDATE_PASS';
 END $verify$;
+
+-- Read-side candidate for the very same resolver consumed by the disposable
+-- leaf writers. Nullable limit/remaining are deliberate, never numeric sentinels.
+CREATE OR REPLACE FUNCTION public.pr359_subscriber_quota_summary_candidate(p_tenant_id bigint)
+RETURNS TABLE (eligible boolean,enabled boolean,current_count integer,quota_limit integer,remaining integer,limit_source text,can_create boolean)
+LANGUAGE sql SECURITY INVOKER SET search_path=public,pg_temp AS $function$
+ SELECT q.eligible,q.enabled,q.active_count,q.effective_limit,
+   CASE WHEN q.effective_limit IS NULL THEN NULL ELSE greatest(0,q.effective_limit-q.active_count) END,
+   q.limit_source,
+   q.eligible AND q.enabled AND (q.effective_limit IS NULL OR q.active_count<q.effective_limit)
+ FROM public.pr359_subscriber_quota_contract_candidate(p_tenant_id) q;
+$function$;
+REVOKE ALL ON FUNCTION public.pr359_subscriber_quota_summary_candidate(bigint) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.pr359_subscriber_quota_summary_candidate(bigint) TO service_role;
