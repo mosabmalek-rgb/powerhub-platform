@@ -17,18 +17,34 @@ import { processUnifiedMessagingAutomations } from "./powerhub-unified-messaging
 
 const now = new Date("2026-12-07T08:00:00.000Z");
 
-function setup(partialReadback = false) {
+function setup(partialReadback = false, finalization: "ok" | "committed-error" | "committed-rejection" | "processing" | "mismatch" | "read-error" = "ok", templateActive = true) {
   const stored: Array<Record<string, unknown>> = [];
   const finish = vi.fn();
+  const readFilters: Array<[string, unknown]> = [];
+  let terminalRow: Record<string, unknown> | null = null;
   state.rpc.mockImplementation(async (name: string, args: unknown) => {
     if (name === "powerhub_reclaim_stale_sms_notifications") return { data: 0, error: null };
     if (name === "powerhub_claim_unified_automation_run") return { data: true, error: null };
-    if (name === "powerhub_finish_unified_automation_run") { finish(args); return { data: null, error: null }; }
+    if (name === "powerhub_finish_unified_automation_run") {
+      finish(args);
+      const a = args as Record<string, unknown>;
+      terminalRow = { status: a.p_status, requested: a.p_requested, queued: a.p_queued,
+        skipped: a.p_skipped, failed: a.p_failed, error: a.p_error,
+        finished_at: now.toISOString(), lease_until: null };
+      if (finalization === "ok") return { data: null, error: null };
+      if (finalization === "processing") terminalRow = { ...terminalRow, status: "processing", finished_at: null, lease_until: now.toISOString() };
+      if (finalization === "mismatch") terminalRow = { ...terminalRow, queued: 999 };
+      if (finalization === "committed-rejection") throw new Error("response lost");
+      return { data: null, error: { message: "response unavailable" } };
+    }
     throw new Error("Unexpected RPC " + name);
   });
   state.from.mockImplementation((table: string) => {
     const query: any = {
-      select() { return query; }, eq() { return query; }, is() { return query; },
+      select() { return query; }, eq(key: string, value: unknown) {
+        if (table === "powerhub_message_automation_runs") readFilters.push([key, value]);
+        return query;
+      }, is() { return query; },
       gt() { return query; }, in() { return query; }, order() { return query; }, limit() { return query; },
       upsert(rows: Array<Record<string, unknown>>) {
         stored.push(...rows.map((row, i) => ({ ...row, id: i + 101 })));
@@ -37,8 +53,9 @@ function setup(partialReadback = false) {
       },
       maybeSingle: async () => ({
         data: table === "users" ? { id: 7 } : table === "powerhub_message_templates"
-          ? { id: 3, body: "Hello {{subscriber_name}}", channel: "sms", is_active: true } : null,
-        error: null,
+          ? { id: 3, body: "Hello {{subscriber_name}}", channel: "sms", is_active: templateActive }
+          : table === "powerhub_message_automation_runs" ? terminalRow : null,
+        error: table === "powerhub_message_automation_runs" && finalization === "read-error" ? { message: "read unavailable" } : null,
       }),
       then(resolve: (value: unknown) => unknown) {
         let data: unknown[] = [];
@@ -52,7 +69,7 @@ function setup(partialReadback = false) {
     };
     return query;
   });
-  return { stored, finish };
+  return { stored, finish, readFilters };
 }
 
 describe("automation producer persistence and audit outcomes", () => {
@@ -81,5 +98,39 @@ describe("automation producer persistence and audit outcomes", () => {
       expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "completed", p_queued: 2 }));
       expect(state.audit).toHaveBeenCalledTimes(1);
     } finally { log.mockRestore(); }
+  });
+  it.each(["committed-error", "committed-rejection"] as const)("reconciles a durable completion after %s without a second terminal write", async (mode) => {
+    const { finish, readFilters, stored } = setup(false, mode);
+    const result = await processUnifiedMessagingAutomations(now);
+    expect(result).toMatchObject({ unconfirmedFinalizations: 0, results: [{ status: "completed", requested: 2, queued: 2 }] });
+    expect(stored).toHaveLength(2);
+    expect(finish).toHaveBeenCalledTimes(1);
+    expect(readFilters).toEqual([["tenant_id", 20], ["site_id", 30], ["automation_id", 9], ["occurrence_key", expect.any(String)]]);
+    expect(state.audit).toHaveBeenCalledTimes(1);
+  });
+  it.each(["processing", "mismatch", "read-error"] as const)("reports unresolved finalization for %s without reclassification or audit", async (mode) => {
+    const { finish } = setup(false, mode);
+    const result = await processUnifiedMessagingAutomations(now);
+    expect(result).toMatchObject({ unconfirmedFinalizations: 1, results: [{ status: "unconfirmed" }] });
+    expect(finish).toHaveBeenCalledTimes(1);
+    expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "completed" }));
+    expect(state.audit).not.toHaveBeenCalled();
+  });
+  it("reconciles skipped finalization without recording a failure", async () => {
+    const { finish, stored } = setup(false, "committed-error", false);
+    const result = await processUnifiedMessagingAutomations(now);
+    expect(result).toMatchObject({ unconfirmedFinalizations: 0, results: [{ status: "skipped" }] });
+    expect(stored).toHaveLength(0);
+    expect(finish).toHaveBeenCalledTimes(1);
+    expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "skipped" }));
+    expect(state.audit).not.toHaveBeenCalled();
+  });
+  it("retains the production failure when its durable failed outcome is reconciled", async () => {
+    const { finish } = setup(true, "committed-error");
+    const result = await processUnifiedMessagingAutomations(now);
+    expect(result).toMatchObject({ unconfirmedFinalizations: 0, results: [{ status: "failed" }] });
+    expect(finish).toHaveBeenCalledTimes(1);
+    expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "failed" }));
+    expect(state.audit).not.toHaveBeenCalled();
   });
 });

@@ -163,6 +163,8 @@ async function getPlatformActorId() {
   return Number(data.id);
 }
 
+class AutomationFinalizationUnconfirmed extends Error {}
+
 async function executeAutomation(automation: any, now: Date, actorUserId: number) {
   const admin = supabaseAdmin();
   const eventType = String(automation.event_type);
@@ -211,19 +213,45 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
   if (claim.error) throw new Error("تعذر حجز دورة الأتمتة.");
   if (claim.data !== true && !(Array.isArray(claim.data) && claim.data[0] === true)) return { status: "skipped", requested: 0, queued: 0, failed: 0, skipped: 0 };
 
+  let finalizationAttempted = false;
   async function finishRun(status: "completed" | "skipped" | "failed", requested: number, queued: number, skippedCount: number, failed: number, error: string | null) {
-    const result = await admin.rpc("powerhub_finish_unified_automation_run", {
-      p_tenant_id: Number(automation.tenant_id),
-      p_automation_id: Number(automation.id),
-      p_occurrence_key: String(occ.occurrence_key),
-      p_status: status,
-      p_requested: requested,
-      p_queued: queued,
-      p_skipped: skippedCount,
-      p_failed: failed,
-      p_error: error,
-    });
-    if (result.error) throw new Error("تعذر تثبيت نتيجة دورة الأتمتة.");
+    finalizationAttempted = true;
+    try {
+      const result = await admin.rpc("powerhub_finish_unified_automation_run", {
+        p_tenant_id: Number(automation.tenant_id),
+        p_automation_id: Number(automation.id),
+        p_occurrence_key: String(occ.occurrence_key),
+        p_status: status,
+        p_requested: requested,
+        p_queued: queued,
+        p_skipped: skippedCount,
+        p_failed: failed,
+        p_error: error,
+      });
+      if (!result.error) return;
+    } catch {
+      // A rejected transport response does not establish whether the write committed.
+    }
+
+    // Never issue a second terminal write based only on an ambiguous response.
+    // Accept an exact durable outcome for this tenant, site, automation and occurrence.
+    try {
+      const { data: row, error: readError } = await admin.from("powerhub_message_automation_runs")
+        .select("status,requested,queued,skipped,failed,error,finished_at,lease_until")
+        .eq("tenant_id", Number(automation.tenant_id))
+        .eq("site_id", Number(automation.site_id))
+        .eq("automation_id", Number(automation.id))
+        .eq("occurrence_key", String(occ.occurrence_key))
+        .maybeSingle();
+      const expectedError = error ? Array.from(error).slice(0, 2000).join("") : null;
+      if (!readError && row && row.status === status &&
+          row.requested === requested && row.queued === queued &&
+          row.skipped === skippedCount && row.failed === failed &&
+          row.error === expectedError && row.finished_at && row.lease_until === null) return;
+    } catch {
+      // Read-back failure leaves the result unconfirmed.
+    }
+    throw new AutomationFinalizationUnconfirmed("لم يتم تأكيد النتيجة النهائية لدورة الأتمتة.");
   }
 
   let skipped = 0;
@@ -492,6 +520,7 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
   }
   await finishRun("completed", requestedCount, queuedCount, skipped, 0, null);
   } catch (error) {
+    if (finalizationAttempted) throw error;
     const message = error instanceof Error ? error.message : "فشل تنفيذ أتمتة المراسلة.";
     // Release the active lease with a durable failure outcome instead of
     // leaving the occurrence in processing until the stale-lease timeout.
@@ -542,13 +571,13 @@ export async function processUnifiedMessagingAutomations(now = new Date()) {
         if (templateError) throw new Error("تعذر تحميل قالب أتمتة المراسلة.");
         results.push({ automationId: Number(row.id), ...(await executeAutomation({ ...row, template }, now, actorUserId!)) });
       } catch (error) {
-        results.push({ automationId: Number(row.id), status: "failed", error: error instanceof Error ? error.message : "فشل تنفيذ الأتمتة." });
+        results.push({ automationId: Number(row.id), status: error instanceof AutomationFinalizationUnconfirmed ? "unconfirmed" : "failed", error: error instanceof Error ? error.message : "فشل تنفيذ الأتمتة." });
       }
     }
     lastAutomationId = Number(rows[rows.length - 1].id);
     if (rows.length < 500) break;
   }
-  return { automations: results.length, unconfirmedAudits: results.filter((row) => row.auditState === "unconfirmed").length, results };
+  return { automations: results.length, unconfirmedAudits: results.filter((row) => row.auditState === "unconfirmed").length, unconfirmedFinalizations: results.filter((row) => row.status === "unconfirmed").length, results };
 }
 
 
