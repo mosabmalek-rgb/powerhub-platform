@@ -67,14 +67,16 @@ async function loadSubscriberTotalBalances(
 
 type AutomationPageLinkDependencies = { baseUrl?: string; portalLink?: string };
 
-async function renderAutomationMessage(
+async function prepareAutomationMessage(
   body: string,
   values: Record<string, string | null | undefined>,
   context: { tenantId: number; siteId: number; actorUserId: number; invoiceId: number | null },
   dependencies: AutomationPageLinkDependencies,
 ) {
   const admin = supabaseAdmin();
-  return renderAutomationTemplate(body, values, async ({ invoiceLink: needsInvoiceLink, portalLink: needsPortalLink }) => {
+  let linkTokenHash: string | null = null;
+  let linkTokenPreview: string | null = null;
+  const renderedText = await renderAutomationTemplate(body, values, async ({ invoiceLink: needsInvoiceLink, portalLink: needsPortalLink }) => {
     let baseUrl = "";
     if ((needsInvoiceLink && context.invoiceId !== null) || needsPortalLink) {
       if (dependencies.baseUrl === undefined) {
@@ -100,43 +102,14 @@ async function renderAutomationMessage(
     let invoiceLink = "";
     if (needsInvoiceLink && context.invoiceId !== null) {
       const token = crypto.randomBytes(24).toString("base64url");
-      const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
-      const tokenPreview = token.slice(0, 8);
-      let confirmed = false;
-      try {
-        const link = await admin.rpc("powerhub_create_invoice_share_link", {
-          p_tenant_id: context.tenantId, p_site_id: context.siteId, p_user_id: context.actorUserId,
-          p_invoice_id: context.invoiceId,
-          p_token_hash: tokenHash, p_token_preview: tokenPreview, p_expires_at: null,
-        });
-        confirmed = !link.error;
-      } catch {
-        // A lost response does not establish that the link insert rolled back.
-      }
-      if (!confirmed) {
-        try {
-          // Read only the exact newly generated link; never mint a replacement
-          // or invoke the public link resolver (which increments view counters).
-          const { data: persisted, error: readError } = await admin.from("invoice_share_links")
-            .select("id,tenant_id,invoice_id,token_preview,expires_at,revoked_at")
-            .eq("tenant_id", context.tenantId).eq("invoice_id", context.invoiceId)
-            .eq("token_hash", tokenHash).maybeSingle();
-          confirmed = !readError && Boolean(persisted &&
-            Number.isSafeInteger(Number(persisted.id)) && Number(persisted.id) > 0 &&
-            Number(persisted.tenant_id) === context.tenantId &&
-            Number(persisted.invoice_id) === context.invoiceId &&
-            persisted.token_preview === tokenPreview && persisted.expires_at === null &&
-            persisted.revoked_at === null);
-        } catch {
-          // An unavailable read-back is not confirmation.
-        }
-      }
-      if (!confirmed) throw new Error("تعذر إنشاء رابط الفاتورة.");
+      linkTokenHash = crypto.createHash("sha256").update(token).digest("hex");
+      linkTokenPreview = token.slice(0, 8);
       invoiceLink = baseUrl + "/invoice/" + token;
     }
 
     return { invoiceLink, portalLink };
   });
+  return { renderedText, linkTokenHash, linkTokenPreview };
 }
 
 async function getCampaignDeliveryCounts(tenantId: number, siteId: number, campaignId: number) {
@@ -389,10 +362,11 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
     // A lost upsert response is not proof of rollback. Reconcile through the
     // same durable read-back path, without repeating the write.
     try {
-      await admin.from("notification_messages").upsert(rows, {
-        onConflict: "tenant_id,operation_key",
-        ignoreDuplicates: true,
-      }).select("id");
+      await admin.rpc("powerhub_queue_automation_page_v2", {
+        p_tenant_id: tenantId, p_site_id: siteId, p_automation_id: Number(automation.id),
+        p_occurrence_key: String(occ.occurrence_key), p_attempt_id: attemptId,
+        p_actor_user_id: actorUserId, p_rows: rows,
+      });
     } catch {
       // The read-back below must independently confirm every operation.
     }
@@ -523,7 +497,7 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
       const rows = [];
       const dependencies: AutomationPageLinkDependencies = {};
       for (const { payment, subscriber, invoice, values } of paymentCandidates) {
-        const renderedText = await renderAutomationMessage(template.body, values, {
+        const prepared = await prepareAutomationMessage(template.body, values, {
           tenantId, siteId, actorUserId, invoiceId: invoice?.id == null ? null : Number(invoice.id),
         }, dependencies);
         rows.push({
@@ -531,7 +505,8 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
           channel: "sms", event_type: "payment_received", recipient: subscriber.phone ?? "", status: "pending", scheduled_at: occ.occurrence_at,
           send_type: automation.send_type, schedule_type: automation.schedule_type, template_id: Number(template.id),
           automation_id: Number(automation.id), operation_key: `automation:${automation.id}:payment:${payment.id}`,
-          payload: { renderedText, operationKey: `automation:${automation.id}:payment:${payment.id}`, automationId: Number(automation.id), occurrenceKey: occ.occurrence_key },
+          payment_id: Number(payment.id), link_token_hash: prepared.linkTokenHash, link_token_preview: prepared.linkTokenPreview,
+          payload: { renderedText: prepared.renderedText, operationKey: `automation:${automation.id}:payment:${payment.id}`, automationId: Number(automation.id), occurrenceKey: occ.occurrence_key },
         });
       }
       await queueRows(rows);
@@ -626,7 +601,7 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
         const dependencies: AutomationPageLinkDependencies = {};
         for (const candidate of freshCandidates) {
           const { subscriber, invoice, operationKey, values } = candidate;
-          const textBody = await renderAutomationMessage(template.body, values, {
+          const prepared = await prepareAutomationMessage(template.body, values, {
             tenantId, siteId, actorUserId, invoiceId: invoice?.id == null ? null : Number(invoice.id),
           }, dependencies);
           rows.push({
@@ -634,7 +609,8 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
             channel: "sms", event_type: eventType === "subscriber_created" ? "subscriber_reference" : eventType,
             recipient: subscriber.phone ?? "", status: "pending", scheduled_at: occ.occurrence_at, send_type: automation.send_type,
             schedule_type: automation.schedule_type, template_id: Number(template.id), automation_id: Number(automation.id),
-            operation_key: operationKey, payload: { renderedText: textBody, operationKey, automationId: Number(automation.id), occurrenceKey: occ.occurrence_key },
+            link_token_hash: prepared.linkTokenHash, link_token_preview: prepared.linkTokenPreview,
+            operation_key: operationKey, payload: { renderedText: prepared.renderedText, operationKey, automationId: Number(automation.id), occurrenceKey: occ.occurrence_key },
           });
         }
         await queueRows(rows);

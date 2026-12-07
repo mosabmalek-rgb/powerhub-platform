@@ -199,4 +199,98 @@ GRANT EXECUTE ON FUNCTION public.powerhub_claim_unified_automation_run_v2(bigint
  public.powerhub_finish_unified_automation_run_v2(bigint,bigint,bigint,text,uuid,text,integer,integer,integer,integer,text)
  TO service_role;
 
+
+-- All writes for a prepared page, including optional link and audit, occur
+-- in one transaction under the currently owned run row. Legacy producers
+-- must be drained before activating these RPCs. No provider calls here.
+CREATE FUNCTION public.powerhub_queue_automation_page_v2(
+ p_tenant_id bigint,p_site_id bigint,p_automation_id bigint,p_occurrence_key text,
+ p_attempt_id uuid,p_actor_user_id bigint,p_rows jsonb
+) RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path=public,pg_temp AS $fn$
+DECLARE a public.powerhub_message_automations%ROWTYPE;
+ r jsonb; m public.notification_messages%ROWTYPE; v_sub bigint; v_invoice bigint;
+ v_payment bigint; v_key text; v_event text; v_hash text; v_preview text;
+ v_link bigint; v_role text; v_phone text; v_payload jsonb; v_expected text;
+BEGIN
+ IF jsonb_typeof(p_rows) IS DISTINCT FROM 'array' THEN RAISE EXCEPTION 'INVALID_AUTOMATION_PAGE'; END IF;
+ IF jsonb_array_length(p_rows)>500 THEN RAISE EXCEPTION 'INVALID_AUTOMATION_PAGE'; END IF;
+ IF EXISTS(SELECT 1 FROM jsonb_array_elements(p_rows) AS e(x) GROUP BY x->>'operation_key' HAVING count(*)>1)
+ THEN RAISE EXCEPTION 'DUPLICATE_AUTOMATION_OPERATION'; END IF;
+ PERFORM public.powerhub_require_automation_attempt_v2(p_tenant_id,p_site_id,p_automation_id,p_occurrence_key,p_attempt_id);
+ SELECT * INTO STRICT a FROM public.powerhub_message_automations WHERE id=p_automation_id AND tenant_id=p_tenant_id AND site_id=p_site_id;
+ PERFORM 1 FROM public.powerhub_message_templates t WHERE t.id=a.template_id AND t.tenant_id=p_tenant_id AND t.is_active AND t.channel='sms' FOR SHARE;
+ IF NOT FOUND THEN RAISE EXCEPTION 'AUTOMATION_TEMPLATE_CHANGED'; END IF;
+ SELECT platform_role INTO v_role FROM public.users WHERE id=p_actor_user_id AND account_status='active' AND platform_role IN ('platform_owner','platform_admin');
+ IF NOT FOUND THEN RAISE EXCEPTION 'AUTOMATION_ACTOR_INVALID'; END IF;
+ v_event:=CASE WHEN a.event_type='subscriber_created' THEN 'subscriber_reference' ELSE a.event_type END;
+ IF a.send_type NOT IN ('automatic','scheduled') OR v_event NOT IN ('subscriber_reference','payment_received','invoice_overdue','service_alert')
+ THEN RAISE EXCEPTION 'INVALID_AUTOMATION_EVENT'; END IF;
+ -- Deterministic order within a page; full global lock ordering remains under review.
+ FOR r IN SELECT x FROM jsonb_array_elements(p_rows) AS e(x) ORDER BY (x->>'invoice_id')::bigint NULLS LAST,x->>'operation_key' LOOP
+  v_sub:=(r->>'subscriber_id')::bigint; v_invoice:=(r->>'invoice_id')::bigint;
+  v_payment:=(r->>'payment_id')::bigint; v_key:=r->>'operation_key';
+  v_payload:=r->'payload'; v_hash:=r->>'link_token_hash'; v_preview:=r->>'link_token_preview';
+  IF a.event_type='payment_received' THEN
+   IF v_payment IS NULL THEN RAISE EXCEPTION 'PAYMENT_ID_REQUIRED'; END IF;
+   v_expected:=format('automation:%s:payment:%s',a.id,v_payment);
+  ELSIF a.event_type='invoice_overdue' THEN
+   IF v_invoice IS NULL THEN RAISE EXCEPTION 'INVOICE_ID_REQUIRED'; END IF;
+   v_expected:=format('automation:%s:invoice:%s:%s',a.id,v_invoice,
+    CASE WHEN a.send_type='automatic' AND a.schedule_type='none' THEN 'eligible' ELSE p_occurrence_key END);
+  ELSIF a.event_type='service_alert' THEN
+   v_expected:=format('automation:%s:subscriber:%s:occurrence:%s',a.id,v_sub,p_occurrence_key);
+  ELSE v_expected:=format('automation:%s:subscriber:%s',a.id,v_sub); END IF;
+  IF v_sub IS NULL OR v_key IS DISTINCT FROM v_expected OR r->>'event_type' IS DISTINCT FROM v_event
+   OR (r->>'template_id')::bigint IS DISTINCT FROM a.template_id
+   OR jsonb_typeof(v_payload->'renderedText') IS DISTINCT FROM 'string'
+   OR v_payload->>'operationKey' IS DISTINCT FROM v_key
+   OR v_payload->>'occurrenceKey' IS DISTINCT FROM p_occurrence_key
+   OR v_payload->>'automationId' IS DISTINCT FROM a.id::text
+  THEN RAISE EXCEPTION 'INVALID_AUTOMATION_OPERATION'; END IF;
+  SELECT * INTO m FROM public.notification_messages WHERE tenant_id=p_tenant_id AND operation_key=v_key FOR UPDATE;
+  IF FOUND THEN
+   IF m.subscriber_id IS DISTINCT FROM v_sub OR m.invoice_id IS DISTINCT FROM v_invoice
+    OR m.automation_id IS DISTINCT FROM a.id OR m.channel IS DISTINCT FROM 'sms' OR m.event_type IS DISTINCT FROM v_event
+    OR coalesce(btrim(m.payload->>'occurrenceKey'),'')=''
+   THEN RAISE EXCEPTION 'AUTOMATION_OPERATION_MISMATCH'; END IF;
+   CONTINUE; -- No new link, audit or payload rewrite on replay.
+  END IF;
+  SELECT s.phone INTO v_phone FROM public.subscribers s WHERE s.id=v_sub AND s.tenant_id=p_tenant_id AND s.site_id=p_site_id FOR SHARE;
+  IF NOT FOUND OR coalesce(v_phone,'') IS DISTINCT FROM r->>'recipient' THEN RAISE EXCEPTION 'AUTOMATION_SUBSCRIBER_CHANGED'; END IF;
+  IF v_invoice IS NOT NULL THEN
+   PERFORM 1 FROM public.invoices i WHERE i.id=v_invoice AND i.tenant_id=p_tenant_id AND i.site_id=p_site_id AND i.subscriber_id=v_sub FOR SHARE;
+   IF NOT FOUND THEN RAISE EXCEPTION 'AUTOMATION_INVOICE_SCOPE'; END IF;
+  END IF;
+  IF a.event_type='payment_received' THEN
+   PERFORM 1 FROM public.payments p JOIN public.powerhub_payment_completion_targets_v2 t
+   ON t.payment_id=p.id AND t.tenant_id=p.tenant_id AND t.site_id=p.site_id AND t.automation_id=a.id
+   WHERE p.id=v_payment AND p.tenant_id=p_tenant_id AND p.site_id=p_site_id AND p.subscriber_id=v_sub
+   AND p.invoice_id IS NOT DISTINCT FROM v_invoice AND p.status='completed' FOR SHARE OF p;
+   IF NOT FOUND THEN RAISE EXCEPTION 'PAYMENT_COMPLETION_CHANGED'; END IF;
+  END IF;
+  v_link:=NULL;
+  IF v_hash IS NOT NULL OR v_preview IS NOT NULL THEN
+   IF v_invoice IS NULL OR coalesce(v_hash,'') !~ '^[0-9a-f]{64} OR coalesce(v_preview,'') !~ '^[A-Za-z0-9_-]{8}
+   THEN RAISE EXCEPTION 'INVALID_SHARE_TOKEN'; END IF;
+   -- Same link/audit semantics as 0040, with a provisional standard bigint lock.
+   -- Global lock order and compatibility with other link creators are not approved.
+   PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('powerhub:invoice-share:'||p_tenant_id::text||':'||v_invoice::text,0));
+   PERFORM 1 FROM public.invoices WHERE id=v_invoice AND tenant_id=p_tenant_id AND site_id=p_site_id AND status NOT IN ('draft','cancelled');
+   IF NOT FOUND THEN RAISE EXCEPTION 'INVOICE_NOT_SHAREABLE'; END IF;
+   INSERT INTO public.invoice_share_links(tenant_id,invoice_id,token_hash,token_preview,expires_at)
+   VALUES(p_tenant_id,v_invoice,v_hash,v_preview,NULL) RETURNING id INTO v_link;
+   INSERT INTO public.audit_logs(tenant_id,site_id,user_id,actor_platform_role,entity_type,entity_id,action,metadata)
+   VALUES(p_tenant_id,p_site_id,p_actor_user_id,v_role,'invoice_share_link',v_link::text,'create',jsonb_build_object('invoiceId',v_invoice));
+  END IF;
+  INSERT INTO public.notification_messages(tenant_id,subscriber_id,invoice_id,channel,event_type,recipient,status,
+   scheduled_at,send_type,schedule_type,template_id,automation_id,operation_key,payload)
+  VALUES(p_tenant_id,v_sub,v_invoice,'sms',v_event,coalesce(v_phone,''),'pending',
+   (r->>'scheduled_at')::timestamptz,a.send_type,a.schedule_type,a.template_id,a.id,v_key,v_payload);
+ END LOOP;
+ -- Refuse to commit a page after its lease expires, including all link effects.
+ PERFORM public.powerhub_require_automation_attempt_v2(p_tenant_id,p_site_id,p_automation_id,p_occurrence_key,p_attempt_id);
+END $fn$;
+REVOKE ALL ON FUNCTION public.powerhub_queue_automation_page_v2(bigint,bigint,bigint,text,uuid,bigint,jsonb) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.powerhub_queue_automation_page_v2(bigint,bigint,bigint,text,uuid,bigint,jsonb) TO service_role;
+
 COMMIT;
