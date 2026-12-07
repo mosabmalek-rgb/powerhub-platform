@@ -4841,10 +4841,12 @@ DO $verify$ DECLARE sid bigint; number text; original jsonb; n integer; c record
  THEN RAISE EXCEPTION 'combined replay or preserved state mismatch'; END IF;
 END $verify$;
 SQL
+ cat supabase/tests/fixtures/pr359_subscriber_multi_writer_quota_candidate_20261207.sql
  printf 'ROLLBACK;\n'
 } | run_sql
 [[ "$(composition_state)" == "$outer_before" ]]
 echo PR359_BULK_ARCHIVED_UNIFIED_QUOTA_COMBINED_CANDIDATE_PASS
+echo PR359_SUBSCRIBER_MULTI_WRITER_QUOTA_CANDIDATE_PASS
 
 
 # Separate immutable direct-reading candidate: actual create_reading already
