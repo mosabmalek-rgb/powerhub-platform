@@ -64,6 +64,14 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install --yes postgresql-client
       - name: Run candidate A2 bodies on isolated invoice fixture, not full schema
         run: bash scripts/pr359-runtime-a2-isolated-check.sh
+      - name: Test historical lifecycle recovery with A1 resolver on separate synthetic database
+        run: |
+          set -euo pipefail
+          test "$PGHOST" = 127.0.0.1
+          test "$PGPORT" = 5432
+          node scripts/pr359-cba-lifecycle-fixture-check.mjs
+          createdb pr359_cba_lifecycle_test
+          psql -X -w -d pr359_cba_lifecycle_test -v ON_ERROR_STOP=1 -f supabase/tests/pr359_cba_lifecycle_recovery_fixture.sql
       - name: Non-authorizing result
         if: always()
         run: echo 'CB_A_FINAL_APPROVED=FALSE; FULL_RUNTIME_BROWSER_ACCEPTANCE=FALSE; FULL_SCHEMA_ACCEPTANCE=FALSE'
