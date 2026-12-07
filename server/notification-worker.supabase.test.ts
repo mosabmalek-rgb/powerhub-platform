@@ -9,6 +9,7 @@ vi.mock("./powerhub-supabase", () => ({ writeSupabaseAudit: vi.fn() }));
 vi.mock("./tweetsms-client", () => ({ sendTweetSms: provider.send, checkTweetSmsBalance: provider.balance }));
 
 import { encryptTenantCredential } from "./tenant-crypto";
+import { writeSupabaseAudit } from "./powerhub-supabase";
 import { countUnconfirmedNeedsReviewPersistence, countUnpersistedNeedsReview, effectiveNeedsReviewCount, processAutomaticInvoiceNotifications, processAutomaticMaintenanceAlertEvaluation, processAutomaticUnifiedNotifications, processNotificationById } from "./notification-worker";
 
 
@@ -328,6 +329,47 @@ describe("عامل TweetSMS عبر Supabase", () => {
     ]));
     expect(notificationQuery?.neqCalls).toEqual(expect.arrayContaining([["event_type", "invoice_issued"]]));
     expect(provider.send).toHaveBeenCalledTimes(1);
+  });
+
+  it("continues independent unified dispatch scopes when the first audit is unconfirmed", async () => {
+    const audit = vi.mocked(writeSupabaseAudit);
+    audit.mockReset();
+    audit.mockRejectedValueOnce(new Error("audit response unavailable")).mockResolvedValueOnce(undefined);
+    state.rpc.mockImplementation(async (name: string) => {
+      if (name === "powerhub_reclaim_stale_sms_notifications") return { data: 0, error: null };
+      if (name === "powerhub_claim_sms_notification") return { data: [], error: null };
+      throw new Error(`unexpected rpc ${name}`);
+    });
+    state.from.mockImplementation((table: string) => {
+      const query: any = {
+        selection: "", tenantId: 0,
+        select(value: string) { query.selection = value; return query; },
+        eq(field: string, value: unknown) { if (field === "tenant_id") query.tenantId = Number(value); return query; },
+        in() { return query; }, neq() { return query; }, not() { return query; },
+        lte() { return query; }, order() { return query; }, limit() { return query; },
+        maybeSingle: async () => ({ data: { id: 7 }, error: null }),
+        then(resolve: (value: unknown) => unknown) {
+          const data = table === "subscribers"
+            ? [{ id: 301, tenant_id: 20, site_id: 30 }, { id: 302, tenant_id: 21, site_id: 31 }]
+            : query.selection.includes("tenant_id")
+              ? [{ id: 21, tenant_id: 20, subscriber_id: 301 }, { id: 22, tenant_id: 21, subscriber_id: 302 }]
+              : query.tenantId === 20 ? [{ id: 21, subscriber_id: 301 }] : [{ id: 22, subscriber_id: 302 }];
+          return Promise.resolve({ data, error: null }).then(resolve);
+        },
+      };
+      return query;
+    });
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const result = await processAutomaticUnifiedNotifications(new Date("2026-10-08T10:00:00Z"));
+      expect(result).toMatchObject({ scanned: 2, skipped: 2, submitted: 0, failed: 0, unconfirmedAudits: 1,
+        results: [{ tenantId: 20, siteId: 30, auditState: "unconfirmed" }, { tenantId: 21, siteId: 31, auditState: "recorded" }] });
+      expect(audit).toHaveBeenCalledTimes(2);
+      expect(provider.send).not.toHaveBeenCalled();
+    } finally {
+      audit.mockReset();
+      errorLog.mockRestore();
+    }
   });
 
   it("يعالج الدفعات الداخلية بحد 50 دون Promise.all غير محدود", async () => {

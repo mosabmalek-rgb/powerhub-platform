@@ -335,7 +335,7 @@ export async function processAutomaticUnifiedNotifications(now = new Date()) {
     byScope.set(key, group);
   }
 
-  const results: Array<{ tenantId: number; siteId: number; scanned: number; submitted: number; failed: number; skipped: number; needsReview: number }> = [];
+  const results: Array<{ tenantId: number; siteId: number; scanned: number; submitted: number; failed: number; skipped: number; needsReview: number; auditState: "recorded" | "unconfirmed" }> = [];
   for (const { tenantId, siteId, ids: notificationIds } of byScope.values()) {
     // Re-read the tenant scope before invoking the worker. Never hand a mixed-tenant
     // ID list to a tenant worker, even if the queue changed between the two reads.
@@ -375,19 +375,29 @@ export async function processAutomaticUnifiedNotifications(now = new Date()) {
       skipped: totals.skipped,
       needsReview: totals.needsReview,
     };
-    results.push(summary);
-    await writeSupabaseAudit({
-      userId: Number(actor.id),
-      tenantId,
-      siteId,
-      entityType: "unified_notification_dispatcher",
-      entityId: `cron:${now.toISOString()}`,
-      action: "dispatch",
-      metadata: summary,
-    });
+    let auditState: "recorded" | "unconfirmed" = "unconfirmed";
+    try {
+      await writeSupabaseAudit({
+        userId: Number(actor.id),
+        tenantId,
+        siteId,
+        entityType: "unified_notification_dispatcher",
+        entityId: `cron:${now.toISOString()}`,
+        action: "dispatch",
+        metadata: summary,
+      });
+      auditState = "recorded";
+    } catch {
+      // Dispatch has already finished. An audit transport failure may be
+      // ambiguous; do not resend or retry the insert blindly, and do not
+      // prevent unrelated scopes from being processed.
+      logSupabaseWorkerQueryFailure("unified dispatch audit", undefined);
+    }
+    results.push({ ...summary, auditState });
   }
 
   return {
+    unconfirmedAudits: results.filter(row => row.auditState === "unconfirmed").length,
     scanned: results.reduce((sum, row) => sum + row.scanned, 0),
     submitted: results.reduce((sum, row) => sum + row.submitted, 0),
     failed: results.reduce((sum, row) => sum + row.failed, 0),
