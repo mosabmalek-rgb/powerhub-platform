@@ -2638,7 +2638,11 @@ export const powerhubRouter = router({
       const message = String(error?.message ?? "");
       if (message.includes("SUBSCRIBER_QUOTA_REACHED")) throw new TRPCError({ code:"PRECONDITION_FAILED", message:"لا توجد سعة متاحة في الحصة لاستعادة المشترك." });
       if (message.includes("SUBSCRIBER_ALREADY_ARCHIVED")) throw new TRPCError({ code:"CONFLICT", message:"المشترك مؤرشف بالفعل." });
-      if (message.includes("SUBSCRIBER_NOT_ARCHIVED")) throw new TRPCError({ code:"CONFLICT", message:"المشترك ليس مؤرشفة." });
+      if (message.includes("SUBSCRIBER_NOT_ARCHIVED")) throw new TRPCError({ code:"CONFLICT", message:"المشترك ليس مؤرشفًا." });
+      if (message.includes("SUBSCRIBER_FEATURE_DISABLED")) throw new TRPCError({ code:"PRECONDITION_FAILED", message:"إدارة المشتركين غير متاحة ضمن اشتراكك الحالي." });
+      if (message.includes("SUBSCRIBER_ALREADY_SUSPENDED")) throw new TRPCError({ code:"CONFLICT", message:"خدمة المشترك معلقة بالفعل." });
+      if (message.includes("SUBSCRIBER_ALREADY_ACTIVE")) throw new TRPCError({ code:"CONFLICT", message:"خدمة المشترك مفعلة بالفعل." });
+      if (message.includes("SUBSCRIBER_OPERATION_SCOPE_CONFLICT")) throw new TRPCError({ code:"CONFLICT", message:"مفتاح العملية مستخدم لعملية مختلفة." });
       if (message.includes("SUBSCRIBER_ARCHIVED")) throw new TRPCError({ code:"PRECONDITION_FAILED", message:"المشترك مؤرشف ولا يقبل هذه العملية." });
       if (message.includes("SUBSCRIBER_PURGE_IN_PROGRESS")) throw new TRPCError({ code:"CONFLICT", message:"بدأت عملية الحذف النهائي لهذا المشترك؛ لا يمكن تغيير حالته الآن." });
       if (message.includes("SUBSCRIBER_OUT_OF_SCOPE")) throw new TRPCError({ code:"NOT_FOUND", message:"المشترك غير موجود ضمن الفرع المحدد." });
@@ -2752,7 +2756,14 @@ export const powerhubRouter = router({
         }
       }
       const quota = await getSupabaseOwnerSubscriberQuota(access.tenantId);
-      if (!input.offlineNumberClaim && quota.currentCount >= quota.limit) throw new TRPCError({ code: "PRECONDITION_FAILED", message: `وصلت إلى الحد الأقصى للمشتركين في باقتك (${quota.limit}). تواصل مع إدارة المنصة لترقية الاشتراك.` });
+      if (!input.offlineNumberClaim && quota.currentCount >= quota.limit) {
+        try {
+          await recordSupabaseSubscriberQuotaAlert({ tenantId: access.tenantId, siteId: input.siteId, userId: ctx.user.id, quota, blockedAttempt: true });
+        } catch (alertError) {
+          console.error("[PowerHub] subscriber preflight quota alert failed", alertError);
+        }
+        throw new TRPCError({ code: "PRECONDITION_FAILED", message: `وصلت إلى الحد الأقصى للمشتركين في باقتك (${quota.limit}). تواصل مع إدارة المنصة لترقية الاشتراك.` });
+      }
       const phone = normalizeInternationalPhone(input.phone);
       const whatsappNumber = input.whatsappNumber ? normalizeInternationalPhone(input.whatsappNumber) : undefined;
       if (input.openingReadingImageData && !input.openingReadingImageMime) throw new TRPCError({ code: "BAD_REQUEST", message: "تعذر تحديد نوع صورة القراءة الافتتاحية." });
@@ -2814,6 +2825,7 @@ export const powerhubRouter = router({
           catch (alertError) { console.error("[PowerHub] offline quota blocked-attempt alert failed", alertError); }
           throw new TRPCError({ code: "PRECONDITION_FAILED", message: `وصلت إلى الحد الأقصى للمشتركين في باقتك (${quota.limit}). لا يمكن اعتماد المسودة قبل إضافة سعة أو ترقية الباقة.` });
         }
+        if (errorText.includes("SUBSCRIBER_FEATURE_DISABLED")) throw new TRPCError({ code: "PRECONDITION_FAILED", message: "إدارة المشتركين غير متاحة ضمن اشتراكك الحالي." });
         if (errorText.includes("SITE_OUT_OF_SCOPE")) throw new TRPCError({ code: "FORBIDDEN", message: "المحطة لا تتبع لمساحة صاحب المولد الحالية." });
         if (errorText.includes("OFFLINE_NUMBER_IDEMPOTENCY_MISMATCH") || errorText.includes("OFFLINE_NUMBER_ALREADY_CLAIMED") || errorText.includes("OFFLINE_NUMBER_CLAIM_MISSING")) {
           throw new TRPCError({ code: "CONFLICT", message: "تعارض الرقم المحجوز مع عملية أخرى؛ أوقفنا المزامنة لمنع تكرار الرقم أو أثره." });
@@ -2900,6 +2912,7 @@ export const powerhubRouter = router({
         }
         throw new TRPCError({ code: "PRECONDITION_FAILED", message: `وصلت إلى الحد الأقصى للمشتركين في باقتك (${quota.limit}). لا يمكن إضافة مشترك جديد قبل إضافة سعة أو ترقية الباقة.` });
       }
+      if (errorText.includes("SUBSCRIBER_FEATURE_DISABLED")) throw new TRPCError({ code: "PRECONDITION_FAILED", message: "إدارة المشتركين غير متاحة ضمن اشتراكك الحالي." });
       if (errorText.includes("SITE_OUT_OF_SCOPE")) throw new TRPCError({ code: "FORBIDDEN", message: "المحطة لا تتبع لمساحة صاحب المولد الحالية." });
       if (errorText.includes("INVALID_SUBSCRIBER_PHONE")) throw new TRPCError({ code: "BAD_REQUEST", message: "رقم الهاتف مطلوب وصالح." });
       throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر إنشاء المشترك في Supabase." });
@@ -2961,6 +2974,7 @@ export const powerhubRouter = router({
       if (error) {
         const errorText = String(error?.code ?? "") + " " + String(error?.message ?? "");
         if (errorText.includes("SITE_OUT_OF_SCOPE")) throw new TRPCError({ code: "FORBIDDEN", message: "المحطة لا تتبع لمساحة صاحب المولد الحالية." });
+        if (errorText.includes("SUBSCRIBER_FEATURE_DISABLED")) throw new TRPCError({ code: "PRECONDITION_FAILED", message: "إدارة المشتركين غير متاحة ضمن اشتراكك الحالي." });
         if (errorText.includes("INVALID_BULK_ROWS") || errorText.includes("INVALID_OPERATION_ID") || errorText.includes("INVALID_REQUEST_FINGERPRINT")) throw new TRPCError({ code: "BAD_REQUEST", message: "بيانات عملية الاستيراد الجماعي غير صالحة؛ أعد المحاولة." });
         if (errorText.includes("OPERATION_CONFLICT")) throw new TRPCError({ code: "CONFLICT", message: "مفتاح عملية الاستيراد مستخدم لطلب مختلف." });
         if (error?.code === "23505") throw new TRPCError({ code: "CONFLICT", message: "يوجد رقم مرجعي مكرر في الملف أو قاعدة البيانات. عدّل الملف وأعد المحاولة." });

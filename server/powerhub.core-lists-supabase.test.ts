@@ -2471,6 +2471,53 @@ describe("قوائم التشغيل الأساسية عبر Supabase", () => {
     }
   });
 
+  it("records a blocked quota preflight without calling the create writer, even if alert persistence fails", async () => {
+    const original = state.tables.subscribers;
+    let alertFails = false;
+    state.client.rpc = vi.fn(async (name: string, args: unknown) => {
+      if (name === "powerhub_subscriber_quota_summary") return { data: [{ package_code: "professional", quota_limit: 1 }], error: null };
+      if (name === "powerhub_record_quota_alert") {
+        state.rpcCalls.push({ name, args });
+        return alertFails ? { data: null, error: { message: "audit unavailable" } } : { data: [{ recorded: true, alert_id: 901 }], error: null };
+      }
+      return state.defaultRpc(name, args);
+    });
+    const caller = powerhubRouter.createCaller({ user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never, req: {} as never, res: {} as never });
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      state.tables.subscribers = [{ id: 30, tenant_id: 20, site_id: 10, archived_at: null, service_status: "active" }];
+      const input = { siteId: 10, fullName: "مشترك جديد", phone: "+970595123456", subscriptionType: "residential" as const };
+      await expect(caller.subscribers.create(input)).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+      expect(state.rpcCalls).toContainEqual({ name: "powerhub_record_quota_alert", args: expect.objectContaining({ p_tenant_id: 20, p_current_count: 1, p_quota_limit: 1, p_alert_type: "blocked_attempt" }) });
+      alertFails = true;
+      await expect(caller.subscribers.create(input)).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+      expect(state.rpcCalls.filter(call => call.name === "powerhub_record_quota_alert")).toHaveLength(2);
+      expect(state.rpcCalls.some(call => call.name === "powerhub_create_subscriber")).toBe(false);
+    } finally {
+      state.tables.subscribers = original;
+      errorLog.mockRestore();
+    }
+  });
+
+  it("maps subscriber feature and lifecycle refusals to actionable business errors", async () => {
+    let lifecycleError = "SUBSCRIBER_FEATURE_DISABLED";
+    state.client.rpc = vi.fn(async (name: string, args: unknown) => {
+      if (name === "powerhub_change_subscriber_lifecycle") return { data: null, error: { code: "P0001", message: lifecycleError } };
+      if (name === "powerhub_create_subscriber" || name === "powerhub_bulk_upsert_subscribers") return { data: null, error: { code: "P0001", message: "SUBSCRIBER_FEATURE_DISABLED" } };
+      return state.defaultRpc(name, args);
+    });
+    const caller = powerhubRouter.createCaller({ user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never, req: {} as never, res: {} as never });
+    const input = { siteId: 10, fullName: "مشترك جديد", phone: "+970595123456", subscriptionType: "residential" as const };
+    const featureError = { code: "PRECONDITION_FAILED", message: "إدارة المشتركين غير متاحة ضمن اشتراكك الحالي." };
+    await expect(caller.subscribers.create(input)).rejects.toMatchObject(featureError);
+    await expect(caller.subscribers.bulkImport({ siteId: 10, updateExisting: false, rows: [{ sourceRow: 2, fullName: input.fullName, phone: input.phone, subscriptionType: input.subscriptionType }] })).rejects.toMatchObject(featureError);
+    await expect(caller.subscribers.lifecycle({ siteId: 10, subscriberId: 30, action: "restore" })).rejects.toMatchObject(featureError);
+    for (const error of ["SUBSCRIBER_ALREADY_SUSPENDED", "SUBSCRIBER_ALREADY_ACTIVE", "SUBSCRIBER_OPERATION_SCOPE_CONFLICT"]) {
+      lifecycleError = error;
+      await expect(caller.subscribers.lifecycle({ siteId: 10, subscriberId: 30, action: "suspend" })).rejects.toMatchObject({ code: "CONFLICT" });
+    }
+  });
+
   it("يحفظ الاستيراد الجماعي عبر RPC Supabase الذرية دون MySQL", async () => {
     const caller = powerhubRouter.createCaller({ user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never, req: {} as never, res: {} as never });
     await expect(caller.subscribers.bulkImport({ siteId: 10, updateExisting: false, rows: [{ sourceRow: 2, subscriberNo: "MAIN-NEW", fullName: "مشترك اختبار", phone: "+970595000111", subscriptionType: "residential" }] }))
