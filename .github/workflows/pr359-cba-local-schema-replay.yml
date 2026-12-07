@@ -10,8 +10,6 @@ jobs:
     if: github.ref == 'refs/heads/test/cba-runtime-integration-20261207'
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    env:
-      LOCAL_PROJECT: ${{ runner.temp }}/pr359-cba-local-schema
     steps:
       - uses: actions/checkout@v4
         with:
@@ -22,6 +20,8 @@ jobs:
       - name: Prepare fresh unlinked local project
         run: |
           set -euo pipefail
+          LOCAL_PROJECT="$RUNNER_TEMP/pr359-cba-local-schema"
+          echo "LOCAL_PROJECT=$LOCAL_PROJECT" >> "$GITHUB_ENV"
           mkdir "$LOCAL_PROJECT"
           cd "$LOCAL_PROJECT"
           supabase --version
@@ -29,17 +29,17 @@ jobs:
           test -f supabase/config.toml
           test ! -e supabase/.temp/project-ref
           mkdir -p supabase/migrations
-          cp "$GITHUB_WORKSPACE"/supabase/migrations/*.sql supabase/migrations/
-          printf 'Repository SQL files: '
-          find supabase/migrations -maxdepth 1 -name '*.sql' | wc -l
           sed -i 's/^project_id = .*/project_id = "pr359-cba-local-schema"/' supabase/config.toml
           grep -q '^project_id = "pr359-cba-local-schema"$' supabase/config.toml
       - name: Replay unmodified historical migrations on local stack
-        working-directory: ${{ env.LOCAL_PROJECT }}
         run: |
           set -euo pipefail
+          cd "$LOCAL_PROJECT"
           test ! -e supabase/.temp/project-ref
           supabase start
+          cp "$GITHUB_WORKSPACE"/supabase/migrations/*.sql supabase/migrations/
+          printf 'Repository SQL files: '
+          find supabase/migrations -maxdepth 1 -name '*.sql' | wc -l
           supabase db reset --local --no-seed
           echo PR359_HISTORICAL_LOCAL_REPLAY_PASS
       - name: Compose exact candidate against a separate disposable database
@@ -55,6 +55,7 @@ jobs:
       - name: Cleanup disposable local stack
         if: always()
         run: |
+          LOCAL_PROJECT="$RUNNER_TEMP/pr359-cba-local-schema"
           if test -f "$LOCAL_PROJECT/supabase/config.toml"; then
             cd "$LOCAL_PROJECT"
             supabase stop --no-backup
