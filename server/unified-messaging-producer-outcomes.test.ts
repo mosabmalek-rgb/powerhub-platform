@@ -17,7 +17,7 @@ import { processUnifiedMessagingAutomations } from "./powerhub-unified-messaging
 
 const now = new Date("2026-12-07T08:00:00.000Z");
 
-function setup(partialReadback = false, finalization: "ok" | "committed-error" | "committed-rejection" | "processing" | "mismatch" | "read-error" = "ok", templateActive = true) {
+function setup(partialReadback = false, finalization: "ok" | "committed-error" | "committed-rejection" | "processing" | "mismatch" | "read-error" | "missing-row" = "ok", templateActive = true) {
   const stored: Array<Record<string, unknown>> = [];
   const finish = vi.fn();
   const readFilters: Array<[string, unknown]> = [];
@@ -34,6 +34,7 @@ function setup(partialReadback = false, finalization: "ok" | "committed-error" |
       if (finalization === "ok") return { data: null, error: null };
       if (finalization === "processing") terminalRow = { ...terminalRow, status: "processing", finished_at: null, lease_until: now.toISOString() };
       if (finalization === "mismatch") terminalRow = { ...terminalRow, queued: 999 };
+      if (finalization === "missing-row") terminalRow = null;
       if (finalization === "committed-rejection") throw new Error("response lost");
       return { data: null, error: { message: "response unavailable" } };
     }
@@ -108,7 +109,7 @@ describe("automation producer persistence and audit outcomes", () => {
     expect(readFilters).toEqual([["tenant_id", 20], ["site_id", 30], ["automation_id", 9], ["occurrence_key", expect.any(String)]]);
     expect(state.audit).toHaveBeenCalledTimes(1);
   });
-  it.each(["processing", "mismatch", "read-error"] as const)("reports unresolved finalization for %s without reclassification or audit", async (mode) => {
+  it.each(["processing", "mismatch", "read-error", "missing-row"] as const)("reports unresolved finalization for %s without reclassification or audit", async (mode) => {
     const { finish } = setup(false, mode);
     const result = await processUnifiedMessagingAutomations(now);
     expect(result).toMatchObject({ unconfirmedFinalizations: 1, results: [{ status: "unconfirmed" }] });
@@ -123,6 +124,14 @@ describe("automation producer persistence and audit outcomes", () => {
     expect(stored).toHaveLength(0);
     expect(finish).toHaveBeenCalledTimes(1);
     expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "skipped" }));
+    expect(state.audit).not.toHaveBeenCalled();
+  });
+  it("reports an unconfirmed failed terminal write without retrying it", async () => {
+    const { finish } = setup(true, "read-error");
+    const result = await processUnifiedMessagingAutomations(now);
+    expect(result).toMatchObject({ unconfirmedFinalizations: 1, results: [{ status: "unconfirmed" }] });
+    expect(finish).toHaveBeenCalledTimes(1);
+    expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "failed" }));
     expect(state.audit).not.toHaveBeenCalled();
   });
   it("retains the production failure when its durable failed outcome is reconciled", async () => {

@@ -198,10 +198,27 @@ describe("unified messaging runtime contract", () => {
     expect(runtime).toContain("throw error;");
   });
 
-  it("does not allow an automation run to report completion when finalization fails", () => {
-    expect(runtime).toContain('async function finishRun(status: "completed" | "skipped" | "failed"');
-    expect(runtime).toContain('if (result.error) throw new Error("تعذر تثبيت نتيجة دورة الأتمتة.");');
+  it("requires confirmed finalization before reporting automation completion", () => {
+    const start = runtime.indexOf('async function finishRun(status: "completed" | "skipped" | "failed"');
+    const end = runtime.indexOf("let skipped = 0;", start);
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const finish = runtime.slice(start, end);
+    expect(finish).toContain('admin.rpc("powerhub_finish_unified_automation_run"');
+    expect(finish).toContain('if (!result.error) return;');
+    expect(finish).toContain('admin.from("powerhub_message_automation_runs")');
+    for (const field of ["tenant_id", "site_id", "automation_id", "occurrence_key"]) {
+      expect(finish).toContain('.eq("' + field + '",');
+    }
+    for (const match of ["row.status === status", "row.requested === requested", "row.queued === queued",
+      "row.skipped === skippedCount", "row.failed === failed", "row.error === expectedError",
+      "row.finished_at", "row.lease_until === null"]) {
+      expect(finish).toContain(match);
+    }
+    expect(finish).toContain("throw new AutomationFinalizationUnconfirmed");
+    expect(runtime).toContain("if (finalizationAttempted) throw error;");
     expect(runtime).toContain('await finishRun("completed", requestedCount, queuedCount, skipped, 0, null);');
+    expect(runtime).toContain('error instanceof AutomationFinalizationUnconfirmed ? "unconfirmed" : "failed"');
   });
 
   it("keeps recurring service alerts unique per occurrence while subscriber creation stays one-time", () => {
