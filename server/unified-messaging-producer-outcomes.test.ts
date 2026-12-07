@@ -45,23 +45,53 @@ function setup(partialReadback = false, finalization: "ok" | "committed-error" |
   const upserts = vi.fn();
   const readFilters: Array<[string, unknown]> = [];
   let terminalRow: Record<string, unknown> | null = null;
+  let claimedAttempt: unknown;
+  const committedLinks: Array<{ invoiceId: unknown; hash: unknown; preview: unknown }> = [];
+  for (const row of stored) {
+    const payload = row.payload as Record<string, unknown>;
+    row.payload = { ...payload, operationKey: row.operation_key, automationId: row.automation_id };
+  }
   let linkRow: Record<string, unknown> | null = null;
   const linkReadFilters: Array<[string, unknown]> = [];
   const templateReadFilters: Array<[string, unknown]> = [];
   state.rpc.mockImplementation(async (name: string, args: unknown) => {
     if (name === "powerhub_reclaim_stale_sms_notifications") return { data: 0, error: null };
     if (name === "powerhub_public_base_url") return { data: "https://example.invalid", error: null };
-    if (name === "powerhub_create_invoice_share_link") {
+    if (name === "powerhub_payment_completion_page_v2") {
       const a = args as Record<string, unknown>;
-      if (linkWrite !== "missing") linkRow = {
-        id: 71, tenant_id: a.p_tenant_id, invoice_id: linkWrite === "wrong-invoice" ? 999 : a.p_invoice_id,
-        token_preview: a.p_token_preview, expires_at: null, revoked_at: linkWrite === "revoked" ? now.toISOString() : null,
-      };
-      if (linkWrite === "ok") return { data: [{ share_link_id: 71 }], error: null };
-      if (linkWrite === "committed-rejection") throw new Error("response lost");
-      return { data: null, error: { message: "link response unavailable" } };
+      expect(a).toMatchObject({ p_tenant_id: 20, p_site_id: 30, p_automation_id: 9 });
+      const data = [{ id: 51, subscriber_id: paymentScope === "missing-subscriber" ? 999 : 1,
+        invoice_id: paymentScope === "unallocated" ? null : 41, amount: 10, paid_at: now.toISOString() }];
+      if (["second-missing-invoice", "two-valid"].includes(paymentScope)) data.push({ id: 52, subscriber_id: 2, invoice_id: 42, amount: 10, paid_at: now.toISOString() });
+      if (pageFault === "payment") data.push(data[0]);
+      return { data: data.filter(row => row.id > Number(a.p_after_payment_id)), error: null };
     }
-    if (name === "powerhub_claim_unified_automation_run") {
+    if (name === "powerhub_touch_unified_automation_run_v2") {
+      expect(args).toMatchObject({ p_attempt_id: claimedAttempt });
+      return { data: true, error: null };
+    }
+    if (name === "powerhub_queue_automation_page_v2") {
+      const a = args as Record<string, unknown>;
+      expect(a).toMatchObject({ p_tenant_id: 20, p_site_id: 30, p_automation_id: 9, p_attempt_id: claimedAttempt });
+      const rows = a.p_rows as Array<Record<string, unknown>>;
+      upserts(rows);
+      const linkRejected = rows.some(row => row.link_token_hash != null) && ["missing", "revoked", "wrong-invoice", "read-error"].includes(linkWrite);
+      if (queueWrite === "not-committed" || linkRejected) return { data: null, error: { message: "atomic page rejected" } };
+      for (const row of rows) {
+        if (row.link_token_hash != null) {
+          expect(row.link_token_hash).toMatch(/^[0-9a-f]{64}$/);
+          expect(row.link_token_preview).toMatch(/^[A-Za-z0-9_-]{8}$/);
+          committedLinks.push({ invoiceId: row.invoice_id, hash: row.link_token_hash, preview: row.link_token_preview });
+        }
+        stored.push({ ...row, id: 101 + stored.length, ...(replay === "wrong-post-write" ? { subscriber_id: 999 } : {}) });
+      }
+      if (queueWrite === "committed-rejection" || linkWrite === "committed-rejection") throw new Error("response lost");
+      if (queueWrite === "committed-error" || linkWrite === "committed-error") return { data: null, error: { message: "response unavailable" } };
+      return { data: null, error: null };
+    }
+    if (name === "powerhub_claim_unified_automation_run_v2") {
+      claimedAttempt = (args as Record<string, unknown>).p_attempt_id;
+      expect(claimedAttempt).toMatch(/^[0-9a-f-]{36}$/);
       if (claimMode === "rejected") throw new Error("claim response lost");
       if (claimMode === "error") return { data: null, error: { message: "claim response unavailable" } };
       const data = claimMode === "false" ? false : claimMode === "array-false" ? [false] :
@@ -69,12 +99,13 @@ function setup(partialReadback = false, finalization: "ok" | "committed-error" |
         claimMode === "malformed-array" ? [true, false] : true;
       return { data, error: null };
     }
-    if (name === "powerhub_finish_unified_automation_run") {
+    if (name === "powerhub_finish_unified_automation_run_v2") {
       finish(args);
       const a = args as Record<string, unknown>;
       terminalRow = { status: a.p_status, requested: a.p_requested, queued: a.p_queued,
         skipped: a.p_skipped, failed: a.p_failed, error: a.p_error,
-        finished_at: now.toISOString(), lease_until: null };
+        finished_at: now.toISOString(), lease_until: null, producer_attempt_id: a.p_attempt_id };
+      expect(a.p_attempt_id).toBe(claimedAttempt);
       if (finalization === "ok") return { data: null, error: null };
       if (finalization === "processing") terminalRow = { ...terminalRow, status: "processing", finished_at: null, lease_until: now.toISOString() };
       if (finalization === "mismatch") terminalRow = { ...terminalRow, queued: 999 };
@@ -96,14 +127,7 @@ function setup(partialReadback = false, finalization: "ok" | "committed-error" |
         if (key === "operation_key") query.operationKeys = values;
         return query;
       }, order() { return query; }, limit() { return query; },
-      upsert(rows: Array<Record<string, unknown>>) {
-        upserts(rows);
-        if (queueWrite !== "not-committed") stored.push(...rows.map((row, i) => ({
-          ...row, id: i + 101, ...(replay === "wrong-post-write" ? { subscriber_id: 999 } : {}),
-        })));
-        query.writing = true;
-        return query;
-      },
+      upsert() { throw new Error("Legacy direct queue write is forbidden in v2"); },
       maybeSingle: async () => ({
         data: table === "users" ? { id: 7 } : table === "powerhub_message_templates"
           ? (templateScope === "missing" ? null : {
@@ -158,7 +182,7 @@ function setup(partialReadback = false, finalization: "ok" | "committed-error" |
     };
     return query;
   });
-  return { stored, finish, readFilters, upserts, linkReadFilters, templateReadFilters };
+  return { stored, finish, readFilters, upserts, linkReadFilters, templateReadFilters, committedLinks };
 }
 
 describe("automation producer persistence and audit outcomes", () => {
@@ -167,7 +191,7 @@ describe("automation producer persistence and audit outcomes", () => {
     const { stored, finish, upserts } = setup(false, "ok", true, "ok", "none", "fresh", "ok", "valid", "valid", "none", "none", mode);
     const result = await processUnifiedMessagingAutomations(now);
     expect(result).toMatchObject({ unconfirmedClaims: 1, unconfirmedFinalizations: 0, results: [{ status: "unconfirmed", claimState: "unconfirmed" }] });
-    expect(state.rpc.mock.calls.filter(([name]) => name === "powerhub_claim_unified_automation_run")).toHaveLength(1);
+    expect(state.rpc.mock.calls.filter(([name]) => name === "powerhub_claim_unified_automation_run_v2")).toHaveLength(1);
     expect(state.rpc.mock.calls.some(([name]) => name === "powerhub_create_invoice_share_link")).toBe(false);
     expect(stored).toHaveLength(0);
     expect(upserts).not.toHaveBeenCalled();
@@ -240,7 +264,7 @@ describe("automation producer persistence and audit outcomes", () => {
     const original = JSON.stringify(stored[0]);
     const result = await processUnifiedMessagingAutomations(now);
     expect(result.results).toMatchObject([{ status: "completed", requested: 2, queued: 1, skipped: 1 }]);
-    expect(state.rpc.mock.calls.filter(([name]) => name === "powerhub_create_invoice_share_link")).toHaveLength(1);
+    expect(state.rpc.mock.calls.filter(([name]) => name === "powerhub_create_invoice_share_link")).toHaveLength(0);
     expect(upserts).toHaveBeenCalledTimes(1);
     expect(stored).toHaveLength(2);
     expect(JSON.stringify(stored[0])).toBe(original);
@@ -253,9 +277,10 @@ describe("automation producer persistence and audit outcomes", () => {
     expect(result.results).toMatchObject([{ status: "completed", requested: 2, queued: 2, skipped: 0 }]);
     expect(state.rpc.mock.calls.filter(([name]) => name === "powerhub_public_base_url")).toHaveLength(1);
     expect(state.from.mock.calls.filter(([table]) => table === "site_portal_settings")).toHaveLength(1);
-    expect(state.rpc.mock.calls.filter(([name]) => name === "powerhub_create_invoice_share_link")).toHaveLength(2);
+    expect(state.rpc.mock.calls.filter(([name]) => name === "powerhub_create_invoice_share_link")).toHaveLength(0);
     expect(upserts).toHaveBeenCalledTimes(1);
     expect(stored.map(row => row.invoice_id)).toEqual([41, 42]);
+    expect(upserts.mock.calls[0][0].map((row: Record<string, unknown>) => row.link_token_hash)).toEqual([expect.stringMatching(/^[0-9a-f]{64}$/), expect.stringMatching(/^[0-9a-f]{64}$/)]);
     expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "completed", p_queued: 2 }));
   });
   it("preserves the valid unallocated payment path without an invoice link", async () => {
@@ -264,7 +289,7 @@ describe("automation producer persistence and audit outcomes", () => {
     expect(result.results).toMatchObject([{ status: "completed", requested: 1, queued: 1, skipped: 0 }]);
     expect(state.rpc.mock.calls.some(([name]) => name === "powerhub_create_invoice_share_link")).toBe(false);
     expect(upserts).toHaveBeenCalledTimes(1);
-    expect(stored[0]).toMatchObject({ invoice_id: null, subscriber_id: 1 });
+    expect(stored[0]).toMatchObject({ invoice_id: null, subscriber_id: 1, link_token_hash: null });
     expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "completed", p_queued: 1 }));
   });
   it.each(["missing", "wrong-tenant", "wrong-id"] as const)("rejects an unconfirmed automation template scope: %s", async (mode) => {
@@ -272,29 +297,32 @@ describe("automation producer persistence and audit outcomes", () => {
     const result = await processUnifiedMessagingAutomations(now);
     expect(templateReadFilters).toEqual([["id", 3], ["tenant_id", 20]]);
     expect(result.results).toMatchObject([{ automationId: 9, status: "failed" }]);
-    expect(state.rpc.mock.calls.some(([name]) => name === "powerhub_claim_unified_automation_run")).toBe(false);
+    expect(state.rpc.mock.calls.some(([name]) => name === "powerhub_claim_unified_automation_run_v2")).toBe(false);
     expect(finish).not.toHaveBeenCalled();
     expect(upserts).not.toHaveBeenCalled();
     expect(stored).toHaveLength(0);
     expect(state.audit).not.toHaveBeenCalled();
   });
-  it.each(["committed-error", "committed-rejection"] as const)("reconciles an invoice link after %s", async (mode) => {
-    const { stored, finish, upserts, linkReadFilters } = setup(false, "ok", true, "ok", "none", "fresh", mode);
+  it.each(["committed-error", "committed-rejection"] as const)("reconciles a committed atomic link/queue page after %s", async (mode) => {
+    const { stored, finish, upserts, committedLinks } = setup(false, "ok", true, "ok", "none", "fresh", mode);
     const result = await processUnifiedMessagingAutomations(now);
-    const calls = state.rpc.mock.calls.filter(([name]) => name === "powerhub_create_invoice_share_link");
-    expect(calls).toHaveLength(1);
-    expect(linkReadFilters).toEqual([["tenant_id", 20], ["invoice_id", 41], ["token_hash", calls[0][1].p_token_hash]]);
+    expect(state.rpc.mock.calls.filter(([name]) => name === "powerhub_queue_automation_page_v2")).toHaveLength(1);
+    expect(state.rpc.mock.calls.some(([name]) => name === "powerhub_create_invoice_share_link")).toBe(false);
     expect(result.results).toMatchObject([{ status: "completed", requested: 1, queued: 1 }]);
     expect(upserts).toHaveBeenCalledTimes(1);
+    expect(committedLinks).toMatchObject([{ invoiceId: 41, hash: expect.stringMatching(/^[0-9a-f]{64}$/) }]);
     expect(stored[0]).toMatchObject({ invoice_id: 41, subscriber_id: 1 });
     expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "completed", p_queued: 1 }));
   });
-  it.each(["missing", "revoked", "wrong-invoice", "read-error"] as const)("does not queue an unconfirmed invoice link: %s", async (mode) => {
-    const { finish, upserts } = setup(false, "ok", true, "ok", "none", "fresh", mode);
+  it.each(["missing", "revoked", "wrong-invoice", "read-error"] as const)("does not account for a rejected atomic page: %s", async (mode) => {
+    const { finish, upserts, stored, committedLinks } = setup(false, "ok", true, "ok", "none", "fresh", mode);
     const result = await processUnifiedMessagingAutomations(now);
-    expect(state.rpc.mock.calls.filter(([name]) => name === "powerhub_create_invoice_share_link")).toHaveLength(1);
+    expect(state.rpc.mock.calls.filter(([name]) => name === "powerhub_queue_automation_page_v2")).toHaveLength(1);
+    expect(state.rpc.mock.calls.some(([name]) => name === "powerhub_create_invoice_share_link")).toBe(false);
     expect(result.results).toMatchObject([{ status: "failed" }]);
-    expect(upserts).not.toHaveBeenCalled();
+    expect(upserts).toHaveBeenCalledTimes(1);
+    expect(stored).toHaveLength(0);
+    expect(committedLinks).toHaveLength(0);
     expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "failed", p_queued: 0 }));
     expect(state.audit).not.toHaveBeenCalled();
   });
@@ -320,9 +348,9 @@ describe("automation producer persistence and audit outcomes", () => {
     const { stored, finish, upserts } = setup(false, "ok", true, "ok", "none", "fresh");
     const result = await processUnifiedMessagingAutomations(now);
     expect(result.results).toMatchObject([{ status: "completed", requested: 1, queued: 1 }]);
-    expect(state.rpc.mock.calls.filter(([name]) => name === "powerhub_create_invoice_share_link")).toHaveLength(1);
+    expect(state.rpc.mock.calls.filter(([name]) => name === "powerhub_create_invoice_share_link")).toHaveLength(0);
     expect(upserts).toHaveBeenCalledTimes(1);
-    expect(stored[0]).toMatchObject({ invoice_id: 41, subscriber_id: 1, event_type: "payment_received" });
+    expect(stored[0]).toMatchObject({ invoice_id: 41, subscriber_id: 1, event_type: "payment_received", link_token_hash: expect.stringMatching(/^[0-9a-f]{64}$/) });
     expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "completed", p_queued: 1 }));
   });
   it("reuses a valid existing message without another write for its operation", async () => {
