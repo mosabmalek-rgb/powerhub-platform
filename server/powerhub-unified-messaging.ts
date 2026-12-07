@@ -313,6 +313,8 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
         persisted.channel !== "sms" || persisted.event_type !== expectedEventType ||
         (subscriberId !== undefined && Number(persisted.subscriber_id) !== subscriberId) ||
         (invoiceId !== undefined && (persisted.invoice_id == null ? null : Number(persisted.invoice_id)) !== invoiceId) ||
+        persisted.payload?.operationKey !== operationKey ||
+        String(persisted.payload?.automationId ?? "") !== String(automation.id) ||
         typeof persisted.payload?.occurrenceKey !== "string" || !persisted.payload.occurrenceKey.trim()) {
       throw new Error("تعذر تأكيد هوية رسالة الأتمتة المحفوظة.");
     }
@@ -438,7 +440,8 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
       const persistedPayments = await getPersistedOperationMap(paymentOperationKeys);
       const freshPayments = payments.filter((payment: any) => {
         const key = `automation:${automation.id}:payment:${payment.id}`;
-        return !accountForExistingOperation(key, persistedPayments.get(key), Number(payment.subscriber_id));
+        return !accountForExistingOperation(key, persistedPayments.get(key), Number(payment.subscriber_id),
+          payment.invoice_id == null ? null : Number(payment.invoice_id));
       });
       if (!freshPayments.length) {
         if (payments.length === 500) { await heartbeat(); continue; }

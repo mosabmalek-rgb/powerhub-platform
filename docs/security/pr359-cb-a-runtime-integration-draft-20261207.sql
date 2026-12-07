@@ -110,7 +110,10 @@ LANGUAGE sql SECURITY INVOKER SET search_path=public,pg_temp AS $function$
      SELECT 1 FROM public.notification_messages m
      WHERE m.tenant_id=p_tenant_id
        AND m.operation_key=format('automation:%s:payment:%s',p_automation_id,p.id)
-       AND m.subscriber_id=p.subscriber_id
+       AND m.subscriber_id=p.subscriber_id AND m.invoice_id IS NOT DISTINCT FROM p.invoice_id
+       AND m.id>0 AND m.payload->>'operationKey'=m.operation_key
+       AND m.payload->>'automationId'=p_automation_id::text
+       AND jsonb_typeof(m.payload->'occurrenceKey')='string'
        AND m.automation_id=p_automation_id AND m.channel='sms' AND m.event_type='payment_received'
        AND m.payload->>'occurrenceKey' IS NOT NULL AND btrim(m.payload->>'occurrenceKey')<>''
        AND m.payload->>'occurrenceKey' IS DISTINCT FROM p_occurrence_key
@@ -251,6 +254,9 @@ BEGIN
   IF FOUND THEN
    IF m.subscriber_id IS DISTINCT FROM v_sub OR m.invoice_id IS DISTINCT FROM v_invoice
     OR m.automation_id IS DISTINCT FROM a.id OR m.channel IS DISTINCT FROM 'sms' OR m.event_type IS DISTINCT FROM v_event
+    OR m.payload->>'operationKey' IS DISTINCT FROM v_key
+    OR m.payload->>'automationId' IS DISTINCT FROM a.id::text
+    OR jsonb_typeof(m.payload->'occurrenceKey') IS DISTINCT FROM 'string'
     OR coalesce(btrim(m.payload->>'occurrenceKey'),'')=''
    THEN RAISE EXCEPTION 'AUTOMATION_OPERATION_MISMATCH'; END IF;
    CONTINUE; -- No new link, audit or payload rewrite on replay.
