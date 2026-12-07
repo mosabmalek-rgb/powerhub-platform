@@ -448,7 +448,7 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
         break;
       }
 
-      const subscriberIds = Array.from(new Set(freshPayments.map((p: any) => Number(p.subscriber_id))));
+      const subscriberIds = Array.from(new Set<number>(freshPayments.map((p: any) => Number(p.subscriber_id))));
       const { data: subscribers, error: subscribersError } = await admin.from("subscribers")
         .select("id,full_name,subscriber_no,phone")
         .eq("tenant_id", tenantId).eq("site_id", siteId).in("id", subscriberIds);

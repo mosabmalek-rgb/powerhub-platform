@@ -30,6 +30,14 @@ BEGIN
   RAISE EXCEPTION 'stale queue accepted';
  EXCEPTION WHEN OTHERS THEN IF SQLERRM<>'AUTOMATION_RUN_LEASE_LOST' THEN RAISE; END IF; END;
  IF EXISTS(SELECT 1 FROM public.invoice_share_links WHERE token_hash=repeat('a',64)) THEN RAISE EXCEPTION 'stale attempt created link'; END IF;
+ BEGIN
+  PERFORM public.powerhub_finish_unified_automation_run_v2(10,20,a,occurrence,attempt_a,'completed',1,1,0,0,NULL);
+  RAISE EXCEPTION 'stale finish accepted';
+ EXCEPTION WHEN OTHERS THEN IF SQLERRM<>'AUTOMATION_RUN_LEASE_LOST' THEN RAISE; END IF; END;
+ BEGIN
+  PERFORM public.powerhub_queue_automation_page_v2(10,20,a,occurrence,attempt_b,1,jsonb_build_array(row_data||jsonb_build_object('link_token_hash',repeat('a',63))));
+  RAISE EXCEPTION 'malformed link hash accepted';
+ EXCEPTION WHEN OTHERS THEN IF SQLERRM<>'INVALID_SHARE_TOKEN' THEN RAISE; END IF; END;
  -- Inject a deterministic downstream failure with a fixture-only constraint.
  EXECUTE format('ALTER TABLE public.notification_messages ADD CONSTRAINT cba_fixture_reject_message CHECK(operation_key IS DISTINCT FROM %L) NOT VALID',op);
  BEGIN

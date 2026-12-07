@@ -276,7 +276,7 @@ BEGIN
   END IF;
   v_link:=NULL;
   IF v_hash IS NOT NULL OR v_preview IS NOT NULL THEN
-   IF v_invoice IS NULL OR coalesce(v_hash,'') !~ '^[0-9a-f]{64} OR coalesce(v_preview,'') !~ '^[A-Za-z0-9_-]{8}
+   IF v_invoice IS NULL OR coalesce(v_hash,'') !~ '^[0-9a-f]{64}$' OR coalesce(v_preview,'') !~ '^[A-Za-z0-9_-]{8}$'
    THEN RAISE EXCEPTION 'INVALID_SHARE_TOKEN'; END IF;
    -- Same link/audit semantics as 0040, with a provisional standard bigint lock.
    -- Global lock order and compatibility with other link creators are not approved.
