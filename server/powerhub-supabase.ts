@@ -1806,7 +1806,9 @@ export async function recordSupabaseSubscriberQuotaAlert(input: {
     userId: input.userId,
     resource: "subscribers",
     alertType: input.blockedAttempt ? "blocked_attempt" : "reached",
-    currentCount: input.quota.currentCount,
+    // The caller snapshot predates the mutation and may be stale under concurrency.
+    // Resolve an exact, tenant-wide nonarchived count at alert time instead.
+    // Keep the existing numeric limit contract until writer entitlement parity is approved.
     quotaLimit: input.quota.limit,
   });
 }

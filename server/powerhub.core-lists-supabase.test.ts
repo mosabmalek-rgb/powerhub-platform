@@ -2430,6 +2430,47 @@ describe("قوائم التشغيل الأساسية عبر Supabase", () => {
     });
   });
 
+  it("records subscriber quota alerts from fresh tenant usage rather than a stale caller count", async () => {
+    const { recordSupabaseSubscriberQuotaAlert } = await import("./powerhub-supabase");
+    const original = state.tables.subscribers;
+    const input = { tenantId: 20, siteId: 10, userId: 1,
+      quota: { limit: 2, currentCount: 1, remaining: 1, plan: "professional" } };
+    state.client.rpc = vi.fn(async (name: string, args: unknown) => {
+      if (name === "powerhub_record_quota_alert") {
+        state.rpcCalls.push({ name, args });
+        return { data: [{ recorded: true, alert_id: 901 }], error: null };
+      }
+      return state.defaultRpc(name, args);
+    });
+    try {
+      state.tables.subscribers = [
+        { id: 30, tenant_id: 20, site_id: 10, service_status: "active", archived_at: null },
+        { id: 31, tenant_id: 20, site_id: 11, service_status: "suspended", archived_at: null },
+        { id: 32, tenant_id: 20, site_id: 10, service_status: "active", archived_at: "2026-11-30T00:00:00Z" },
+        { id: 33, tenant_id: 21, site_id: 12, service_status: "active", archived_at: null },
+      ];
+      await expect(recordSupabaseSubscriberQuotaAlert(input)).resolves.toEqual({ recorded: true, alertId: 901 });
+      expect(state.rpcCalls).toContainEqual({ name: "powerhub_record_quota_alert",
+        args: expect.objectContaining({ p_tenant_id: 20, p_site_id: 10, p_user_id: 1,
+          p_current_count: 2, p_quota_limit: 2, p_alert_type: "reached", p_resource: "subscribers" }) });
+      state.rpcCalls.splice(0);
+      await expect(recordSupabaseSubscriberQuotaAlert({ ...input, blockedAttempt: true })).resolves.toEqual({ recorded: true, alertId: 901 });
+      expect(state.rpcCalls).toContainEqual({ name: "powerhub_record_quota_alert",
+        args: expect.objectContaining({ p_current_count: 2, p_alert_type: "blocked_attempt" }) });
+      state.rpcCalls.splice(0);
+      state.tables.subscribers = [state.tables.subscribers[0]];
+      await expect(recordSupabaseSubscriberQuotaAlert({ ...input, quota: { ...input.quota, currentCount: 5 } }))
+        .resolves.toEqual({ recorded: false, alertId: null });
+      expect(state.rpcCalls.some(call => call.name === "powerhub_record_quota_alert")).toBe(false);
+      state.subscriberHeadCount.missing = true;
+      await expect(recordSupabaseSubscriberQuotaAlert(input)).rejects.toMatchObject({ code: "INTERNAL_SERVER_ERROR" });
+      expect(state.rpcCalls.some(call => call.name === "powerhub_record_quota_alert")).toBe(false);
+    } finally {
+      state.tables.subscribers = original;
+      state.subscriberHeadCount.missing = false;
+    }
+  });
+
   it("يحفظ الاستيراد الجماعي عبر RPC Supabase الذرية دون MySQL", async () => {
     const caller = powerhubRouter.createCaller({ user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never, req: {} as never, res: {} as never });
     await expect(caller.subscribers.bulkImport({ siteId: 10, updateExisting: false, rows: [{ sourceRow: 2, subscriberNo: "MAIN-NEW", fullName: "مشترك اختبار", phone: "+970595000111", subscriptionType: "residential" }] }))
