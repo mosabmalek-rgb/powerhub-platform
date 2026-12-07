@@ -4763,6 +4763,89 @@ SQL
 [[ "$(composition_state)" == "$outer_before" ]]
 echo PR359_BULK_UNIFIED_QUOTA_WRITER_CANDIDATE_PASS
 
+# Combined business-contract experiment: both previously isolated candidates
+# must coexist and preserve batch outcome, quota count and archived identity.
+outer_before="$(composition_state)"
+{
+ printf 'BEGIN;\n'
+ cat supabase/tests/fixtures/pr359_subscriber_quota_contract_candidate_20261201.sql
+ cat supabase/tests/fixtures/pr359_bulk_catalog_20261201.sql
+ cat <<'SQL'
+DO $patch$ DECLARE d text; anchor text:='from public.powerhub_resolve_tenant_feature_policy(p_tenant_id, ''subscriber_management'')'; BEGIN
+ IF current_database()<>'maintenance_phase_c_test' THEN RAISE EXCEPTION 'disposable bulk quota candidate only'; END IF;
+ IF NOT EXISTS(SELECT 1 FROM pg_proc WHERE oid='public.powerhub_bulk_upsert_subscribers(bigint,bigint,bigint,jsonb,boolean,integer,text,text)'::regprocedure
+ AND md5(prosrc)='2dc244582d12de42e398746e93b753f8') THEN RAISE EXCEPTION 'bulk quota catalog drift'; END IF;
+ d:=pg_get_functiondef('public.powerhub_bulk_upsert_subscribers(bigint,bigint,bigint,jsonb,boolean,integer,text,text)'::regprocedure);
+ IF (length(d)-length(replace(d,anchor,'')))/length(anchor)<>1 THEN RAISE EXCEPTION 'bulk quota resolver anchor drift'; END IF;
+ EXECUTE replace(d,anchor,'from public.pr359_subscriber_quota_contract_candidate(p_tenant_id)');
+END $patch$;
+DO $patch$ DECLARE d text; anchor text:='    if req is not null then'; replacement text; BEGIN
+ IF current_database()<>'maintenance_phase_c_test' THEN RAISE EXCEPTION 'disposable bulk candidate only'; END IF;
+ d:=pg_get_functiondef('public.powerhub_bulk_upsert_subscribers(bigint,bigint,bigint,jsonb,boolean,integer,text,text)'::regprocedure);
+ IF (length(d)-length(replace(d,anchor,'')))/length(anchor)<>1 THEN RAISE EXCEPTION 'bulk match anchor drift'; END IF;
+ replacement:=$body$    -- Ambiguous archived identities require explicit lifecycle reconciliation.
+    if exists(select 1 from public.subscribers
+      where tenant_id=p_tenant_id and site_id=p_site_id and archived_at is not null
+        and ((req is not null and upper(subscriber_no)=req)
+          or (req is null and lower(trim(full_name))=lower(f) and phone=ph))) then
+      out_failed:=out_failed||jsonb_build_array(jsonb_build_object('sourceRow',n,'fullName',f,'reason','المشترك مؤرشف؛ يلزم مراجعته أو استعادته صراحة.'));
+      continue;
+    end if;
+    if req is not null then$body$;
+ d:=replace(d,anchor,replacement);
+ -- Explicitly restrict ordinary matching to nonarchived records.
+ IF (length(d)-length(replace(d,'where tenant_id=p_tenant_id and site_id=p_site_id and upper(subscriber_no)=req','')))/length('where tenant_id=p_tenant_id and site_id=p_site_id and upper(subscriber_no)=req')<>1
+ OR (length(d)-length(replace(d,'where tenant_id=p_tenant_id and site_id=p_site_id and lower(trim(full_name))=lower(f) and phone=ph','')))/length('where tenant_id=p_tenant_id and site_id=p_site_id and lower(trim(full_name))=lower(f) and phone=ph')<>1
+ THEN RAISE EXCEPTION 'bulk identity anchor drift'; END IF;
+ d:=replace(d,'where tenant_id=p_tenant_id and site_id=p_site_id and upper(subscriber_no)=req','where tenant_id=p_tenant_id and site_id=p_site_id and archived_at is null and upper(subscriber_no)=req');
+ d:=replace(d,'where tenant_id=p_tenant_id and site_id=p_site_id and lower(trim(full_name))=lower(f) and phone=ph','where tenant_id=p_tenant_id and site_id=p_site_id and archived_at is null and lower(trim(full_name))=lower(f) and phone=ph');
+ EXECUTE d;
+END $patch$;
+DO $verify$ DECLARE sid bigint; number text; original jsonb; n integer; c record; r record; replay record; rows jsonb; audit_count bigint; reading_count bigint; BEGIN
+ SELECT s.id,s.subscriber_no INTO STRICT sid,number FROM public.subscribers s
+ WHERE s.tenant_id=10 AND s.site_id=100 AND s.archived_at IS NULL
+   AND nullif(btrim(s.subscriber_no),'') IS NOT NULL
+   AND (SELECT count(*) FROM public.subscribers x WHERE x.tenant_id=s.tenant_id AND x.site_id=s.site_id AND upper(x.subscriber_no)=upper(s.subscriber_no))=1
+ ORDER BY s.id LIMIT 1;
+ UPDATE public.subscribers SET archived_at=now(),full_name='PR359 combined archived identity',phone='0590000311' WHERE id=sid;
+ SELECT to_jsonb(s) INTO STRICT original FROM public.subscribers s WHERE s.id=sid;
+ SELECT count(*)::integer INTO n FROM public.subscribers WHERE tenant_id=10 AND archived_at IS NULL;
+ UPDATE public.platform_settings SET value=jsonb_set(value,'{packages,0,includedSubscribers}',to_jsonb(n+1)) WHERE setting_key='subscription_package_catalog';
+ UPDATE public.package_feature_policies SET default_limit=n+20 WHERE package_code='pr359-subscriber-quota' AND feature_key='subscriber_management';
+ SELECT * INTO STRICT c FROM public.pr359_subscriber_quota_contract_candidate(10);
+ IF NOT c.eligible OR NOT c.enabled OR c.active_count IS DISTINCT FROM n OR c.effective_limit IS DISTINCT FROM n+1 THEN RAISE EXCEPTION 'combined candidate precondition'; END IF;
+ rows:=jsonb_build_array(
+  jsonb_build_object('sourceRow',111,'fullName','PR359 combined archived renamed','phone','0590000312','subscriberNo',number,'subscriptionType','residential'),
+  jsonb_build_object('sourceRow',112,'fullName','PR359 combined fresh','phone','0590000313','subscriptionType','residential'),
+  jsonb_build_object('sourceRow',113,'fullName','PR359 combined overflow','phone','0590000314','subscriptionType','residential'),
+  jsonb_build_object('sourceRow',114,'fullName','PR359 combined archived identity','phone','0590000311','subscriptionType','residential'));
+ SELECT * INTO STRICT r FROM public.powerhub_bulk_upsert_subscribers(10,100,1,rows,true,999999,'pr359-bulk-combined-111','pr359-bulk-combined-fp-111');
+ IF r.replayed OR jsonb_array_length(r.created)<>1 OR jsonb_array_length(r.failed)<>3 OR jsonb_array_length(r.updated)<>0
+ OR (r.created->0->>'sourceRow')::int IS DISTINCT FROM 112
+ OR (r.failed->0->>'sourceRow')::int IS DISTINCT FROM 111
+ OR (r.failed->1->>'sourceRow')::int IS DISTINCT FROM 113
+ OR (r.failed->2->>'sourceRow')::int IS DISTINCT FROM 114
+ OR r.failed->0->>'reason' IS DISTINCT FROM 'المشترك مؤرشف؛ يلزم مراجعته أو استعادته صراحة.'
+ OR r.failed->1->>'reason' IS DISTINCT FROM 'يتجاوز هذا الصف الحد المتاح للمشتركين في الباقة.'
+ OR r.failed->2->>'reason' IS DISTINCT FROM 'المشترك مؤرشف؛ يلزم مراجعته أو استعادته صراحة.'
+ THEN RAISE EXCEPTION 'combined archived/quota batch outcome mismatch'; END IF;
+ SELECT count(*) INTO audit_count FROM public.audit_logs WHERE tenant_id=10;
+ SELECT count(*) INTO reading_count FROM public.meter_readings WHERE tenant_id=10;
+ SELECT * INTO STRICT replay FROM public.powerhub_bulk_upsert_subscribers(10,100,1,rows,true,999999,'pr359-bulk-combined-111','pr359-bulk-combined-fp-111');
+ SELECT * INTO STRICT c FROM public.pr359_subscriber_quota_contract_candidate(10);
+ IF NOT replay.replayed OR replay.created IS DISTINCT FROM r.created OR replay.updated IS DISTINCT FROM r.updated OR replay.failed IS DISTINCT FROM r.failed
+ OR c.active_count IS DISTINCT FROM n+1 OR c.effective_limit IS DISTINCT FROM n+1
+ OR (SELECT to_jsonb(s) FROM public.subscribers s WHERE s.id=sid) IS DISTINCT FROM original
+ OR (SELECT count(*) FROM public.audit_logs WHERE tenant_id=10) IS DISTINCT FROM audit_count
+ OR (SELECT count(*) FROM public.meter_readings WHERE tenant_id=10) IS DISTINCT FROM reading_count
+ THEN RAISE EXCEPTION 'combined replay or preserved state mismatch'; END IF;
+END $verify$;
+SQL
+ printf 'ROLLBACK;\n'
+} | run_sql
+[[ "$(composition_state)" == "$outer_before" ]]
+echo PR359_BULK_ARCHIVED_UNIFIED_QUOTA_COMBINED_CANDIDATE_PASS
+
 
 # Separate immutable direct-reading candidate: actual create_reading already
 # holds the verified tenant prelock. Preserve its pre-candidate definition.

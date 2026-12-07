@@ -673,3 +673,22 @@ Preserve historical bulk characterization and add a separate disposable test of 
 Head `baf14d0e4282e8a1041ac7f4b8447f3cff994523`: all six workflows passed (CI 47682917554, PostgreSQL 47682917631/job 146187861859, Security 47682917650, Admin Guard 47682917577, B5 47682917536, Docker Shadow 47682917608). PostgreSQL emitted `PR359_BULK_ARCHIVED_IDENTITY_POLICY_CANDIDATE_PASS` and `PR359_SUBSCRIBER_UNIFIED_QUOTA_RESOLVER_CANDIDATE_PASS`.
 
 Connect the captured bulk body to the selected unified quota resolver in a separate disposable transaction, preserving its existing signature, feature checks and count. Verify actual batch outcomes for inherited catalog capacity versus divergent feature default, manual override with an active add-on, unlimited capacity, and disabled feature even with unlimited capacity. Verify final count and rollback fingerprint. Expected `PR359_BULK_UNIFIED_QUOTA_WRITER_CANDIDATE_PASS` requires new-head PostgreSQL CI. This is separate from the archived-match candidate; combined behavior, concurrent lifecycle/bulk serialization, full writer/caller parity, numeric display limits and independent approval remain open. No release SQL, hosted writes, gate changes, repair activation or merge.
+
+
+### 2026-12-07 — Verified bulk unified quota writer; combined archived identity and capacity candidate
+
+Head `06ee1fcd080c5d2b8561f4cb47157f54783563b6`: all six workflows completed successfully (CI 47684100074, PostgreSQL 47684100108/job 146191616941, Security 47684100027, Admin Guard 47684100076, B5 47684100037, Docker Shadow 47684100066). Direct review of the [PostgreSQL job](https://github.com/mosabmalek-rgb/powerhub-platform/actions/runs/47684100108/job/146191616941) confirms these executed markers:
+
+- PAYMENT_VISIBILITY_ALL_LINKED_SITES_CANDIDATE_PASS
+- PR359_SUBSCRIBER_COMPOUND_REPLAY_PREFLIGHT_CANDIDATE_PASS
+- PR359_ACTUAL_BULK_QUOTA_AND_ARCHIVED_MATCH_CHARACTERIZED
+- PR359_BULK_ARCHIVED_IDENTITY_POLICY_CANDIDATE_PASS
+- PR359_SUBSCRIBER_UNIFIED_QUOTA_RESOLVER_CANDIDATE_PASS
+- PR359_BULK_UNIFIED_QUOTA_WRITER_CANDIDATE_PASS
+- PR359_ATOMIC_ONLINE_READING_INTENT_CANDIDATE_PASS
+- PR359_ATOMIC_OFFLINE_READING_INTENT_CANDIDATE_PASS
+- PR359_ATOMIC_READING_INTENT_DEFINITIONS_RESTORED_PASS
+- PR359_SUBSCRIBER_OUTER_DEFINITIONS_RESTORED_PASS
+- PR359_SUPPLIER_COMPANY_EARLY_PRELOCK_DEFINITIONS_RESTORED_PASS
+
+Add a separate disposable combined bulk business-contract regression reusing both existing candidate transformations. At one remaining catalog slot with a divergent legacy feature default, a mixed batch rejects archived matches by number and by name/phone, creates exactly one fresh subscriber and rejects overflow. Exact replay must preserve the committed response, archived row, active count, audit and reading counts, and the outer rollback fingerprint. Existing standalone regressions are retained. Expected new marker `PR359_BULK_ARCHIVED_UNIFIED_QUOTA_COMBINED_CANDIDATE_PASS` requires new-head PostgreSQL evidence; not yet executed locally. This does not establish cross-writer concurrency, lifecycle RPC restore, full caller or release acceptance. No release SQL, hosted writes, repair activation, independent approval, gate changes or merge.
