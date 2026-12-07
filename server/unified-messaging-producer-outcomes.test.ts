@@ -18,7 +18,7 @@ import { validateAutomationIdPage } from "./unified-messaging-automation-policy"
 
 const now = new Date("2026-12-07T08:00:00.000Z");
 
-function setup(partialReadback = false, finalization: "ok" | "committed-error" | "committed-rejection" | "processing" | "mismatch" | "read-error" | "missing-row" = "ok", templateActive = true, queueWrite: "ok" | "committed-error" | "committed-rejection" | "not-committed" = "ok", replay: "none" | "valid" | "wrong-subscriber" | "duplicate" | "missing-occurrence" | "wrong-post-write" = "none", linkMode: "none" | "fresh" | "historical" | "portal-error" = "none", linkWrite: "ok" | "committed-error" | "committed-rejection" | "missing" | "revoked" | "wrong-invoice" | "read-error" = "ok", templateScope: "valid" | "missing" | "wrong-tenant" | "wrong-id" = "valid", paymentScope: "valid" | "missing-subscriber" | "missing-invoice" | "wrong-owner" | "second-missing-invoice" | "unallocated" | "two-valid" = "valid", pageFault: "none" | "payment" | "subscriber" = "none", overdueReplay: "none" | "valid" | "wrong-subscriber" | "wrong-invoice" = "none") {
+function setup(partialReadback = false, finalization: "ok" | "committed-error" | "committed-rejection" | "processing" | "mismatch" | "read-error" | "missing-row" = "ok", templateActive = true, queueWrite: "ok" | "committed-error" | "committed-rejection" | "not-committed" = "ok", replay: "none" | "valid" | "wrong-subscriber" | "duplicate" | "missing-occurrence" | "wrong-post-write" = "none", linkMode: "none" | "fresh" | "historical" | "portal-error" = "none", linkWrite: "ok" | "committed-error" | "committed-rejection" | "missing" | "revoked" | "wrong-invoice" | "read-error" = "ok", templateScope: "valid" | "missing" | "wrong-tenant" | "wrong-id" = "valid", paymentScope: "valid" | "missing-subscriber" | "missing-invoice" | "wrong-owner" | "second-missing-invoice" | "unallocated" | "two-valid" = "valid", pageFault: "none" | "payment" | "subscriber" = "none", overdueReplay: "none" | "valid" | "wrong-subscriber" | "wrong-invoice" = "none", claimMode: "ok" | "false" | "array-false" | "array-true" | "error" | "rejected" | "null" | "malformed-array" = "ok") {
   const stored: Array<Record<string, unknown>> = [];
   if (replay !== "none" && replay !== "wrong-post-write") {
     const occurrence = "event:service_alert:2026-12-07";
@@ -61,7 +61,14 @@ function setup(partialReadback = false, finalization: "ok" | "committed-error" |
       if (linkWrite === "committed-rejection") throw new Error("response lost");
       return { data: null, error: { message: "link response unavailable" } };
     }
-    if (name === "powerhub_claim_unified_automation_run") return { data: true, error: null };
+    if (name === "powerhub_claim_unified_automation_run") {
+      if (claimMode === "rejected") throw new Error("claim response lost");
+      if (claimMode === "error") return { data: null, error: { message: "claim response unavailable" } };
+      const data = claimMode === "false" ? false : claimMode === "array-false" ? [false] :
+        claimMode === "array-true" ? [true] : claimMode === "null" ? null :
+        claimMode === "malformed-array" ? [true, false] : true;
+      return { data, error: null };
+    }
     if (name === "powerhub_finish_unified_automation_run") {
       finish(args);
       const a = args as Record<string, unknown>;
@@ -156,6 +163,32 @@ function setup(partialReadback = false, finalization: "ok" | "committed-error" |
 
 describe("automation producer persistence and audit outcomes", () => {
   beforeEach(() => { state.rpc.mockReset(); state.from.mockReset(); state.audit.mockReset(); });
+  it.each(["error", "rejected", "null", "malformed-array"] as const)("does not process or finalize an unconfirmed claim: %s", async (mode) => {
+    const { stored, finish, upserts } = setup(false, "ok", true, "ok", "none", "fresh", "ok", "valid", "valid", "none", "none", mode);
+    const result = await processUnifiedMessagingAutomations(now);
+    expect(result).toMatchObject({ unconfirmedClaims: 1, unconfirmedFinalizations: 0, results: [{ status: "unconfirmed", claimState: "unconfirmed" }] });
+    expect(state.rpc.mock.calls.filter(([name]) => name === "powerhub_claim_unified_automation_run")).toHaveLength(1);
+    expect(state.rpc.mock.calls.some(([name]) => name === "powerhub_create_invoice_share_link")).toBe(false);
+    expect(stored).toHaveLength(0);
+    expect(upserts).not.toHaveBeenCalled();
+    expect(finish).not.toHaveBeenCalled();
+    expect(state.audit).not.toHaveBeenCalled();
+  });
+  it.each(["false", "array-false"] as const)("skips an explicit negative claim: %s", async (mode) => {
+    const { finish, upserts } = setup(false, "ok", true, "ok", "none", "none", "ok", "valid", "valid", "none", "none", mode);
+    const result = await processUnifiedMessagingAutomations(now);
+    expect(result).toMatchObject({ unconfirmedClaims: 0, unconfirmedFinalizations: 0, results: [{ status: "skipped" }] });
+    expect(finish).not.toHaveBeenCalled();
+    expect(upserts).not.toHaveBeenCalled();
+    expect(state.audit).not.toHaveBeenCalled();
+  });
+  it("accepts a single-element positive claim response", async () => {
+    const { finish, stored } = setup(false, "ok", true, "ok", "none", "none", "ok", "valid", "valid", "none", "none", "array-true");
+    const result = await processUnifiedMessagingAutomations(now);
+    expect(result).toMatchObject({ unconfirmedClaims: 0, results: [{ status: "completed", queued: 2 }] });
+    expect(stored).toHaveLength(2);
+    expect(finish).toHaveBeenCalledTimes(1);
+  });
   it("accepts strictly increasing numeric and canonical string IDs, including an empty page", () => {
     expect(validateAutomationIdPage([{ id: 8 }, { id: "11" }], 7)).toBe(11);
     expect(validateAutomationIdPage([], 11)).toBe(11);

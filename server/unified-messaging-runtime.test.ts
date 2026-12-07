@@ -225,6 +225,8 @@ describe("unified messaging runtime contract", () => {
     expect(runtime).toContain("if (finalizationAttempted) throw error;");
     expect(runtime).toContain('await finishRun("completed", requestedCount, queuedCount, skipped, 0, null);');
     expect(runtime).toContain('error instanceof AutomationFinalizationUnconfirmed ? "unconfirmed" : "failed"');
+    expect(runtime).toContain('throw new AutomationClaimUnconfirmed');
+    expect(runtime).toContain('row.claimState !== "unconfirmed"');
   });
 
   it("keeps recurring service alerts unique per occurrence while subscriber creation stays one-time", () => {

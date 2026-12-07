@@ -200,6 +200,7 @@ async function getPlatformActorId() {
 }
 
 class AutomationFinalizationUnconfirmed extends Error {}
+class AutomationClaimUnconfirmed extends Error {}
 
 async function executeAutomation(automation: any, now: Date, actorUserId: number) {
   const admin = supabaseAdmin();
@@ -242,12 +243,22 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
     if (!occurrence.data[0].due) return { status: "skipped", requested: 0, queued: 0, failed: 0, skipped: 0 };
     occ = occurrence.data[0];
   }
-  const claim = await admin.rpc("powerhub_claim_unified_automation_run", {
-    p_tenant_id: Number(automation.tenant_id), p_site_id: Number(automation.site_id),
-    p_automation_id: Number(automation.id), p_occurrence_key: String(occ.occurrence_key),
-  });
-  if (claim.error) throw new Error("تعذر حجز دورة الأتمتة.");
-  if (claim.data !== true && !(Array.isArray(claim.data) && claim.data[0] === true)) return { status: "skipped", requested: 0, queued: 0, failed: 0, skipped: 0 };
+  let claimed: boolean;
+  try {
+    const claim = await admin.rpc("powerhub_claim_unified_automation_run", {
+      p_tenant_id: Number(automation.tenant_id), p_site_id: Number(automation.site_id),
+      p_automation_id: Number(automation.id), p_occurrence_key: String(occ.occurrence_key),
+    });
+    if (claim.error) throw new Error("claim not confirmed");
+    const value = Array.isArray(claim.data) && claim.data.length === 1 ? claim.data[0] : claim.data;
+    if (value !== true && value !== false) throw new Error("invalid claim result");
+    claimed = value;
+  } catch {
+    // A transport failure or malformed result is not proof of a rejected claim.
+    // Never retry, process, or finalize a run without an explicit positive claim.
+    throw new AutomationClaimUnconfirmed("لم يتم تأكيد حجز دورة الأتمتة.");
+  }
+  if (!claimed) return { status: "skipped", requested: 0, queued: 0, failed: 0, skipped: 0 };
 
   let finalizationAttempted = false;
   async function finishRun(status: "completed" | "skipped" | "failed", requested: number, queued: number, skippedCount: number, failed: number, error: string | null) {
@@ -683,13 +694,17 @@ export async function processUnifiedMessagingAutomations(now = new Date()) {
         }
         results.push({ automationId: Number(row.id), ...(await executeAutomation({ ...row, template }, now, actorUserId!)) });
       } catch (error) {
-        results.push({ automationId: Number(row.id), status: error instanceof AutomationFinalizationUnconfirmed ? "unconfirmed" : "failed", error: error instanceof Error ? error.message : "فشل تنفيذ الأتمتة." });
+        if (error instanceof AutomationClaimUnconfirmed) {
+          results.push({ automationId: Number(row.id), status: "unconfirmed", claimState: "unconfirmed", error: error.message });
+        } else {
+          results.push({ automationId: Number(row.id), status: error instanceof AutomationFinalizationUnconfirmed ? "unconfirmed" : "failed", error: error instanceof Error ? error.message : "فشل تنفيذ الأتمتة." });
+        }
       }
     }
     lastAutomationId = nextAutomationId;
     if (rows.length < 500) break;
   }
-  return { automations: results.length, unconfirmedAudits: results.filter((row) => row.auditState === "unconfirmed").length, unconfirmedFinalizations: results.filter((row) => row.status === "unconfirmed").length, results };
+  return { automations: results.length, unconfirmedAudits: results.filter((row) => row.auditState === "unconfirmed").length, unconfirmedClaims: results.filter((row) => row.claimState === "unconfirmed").length, unconfirmedFinalizations: results.filter((row) => row.status === "unconfirmed" && row.claimState !== "unconfirmed").length, results };
 }
 
 

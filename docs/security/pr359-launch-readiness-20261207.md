@@ -44,3 +44,8 @@ Revision b397b48441487e2b3a82c9196f7ae14cb158c9ca passed all six workflows: CI 4
 ## 2026-12-07 — Verified platform and Android checkpoints
 
 Platform 507af2ee4d6d0833fa34a8a58e303e03b61e3957: all six workflows succeeded (CI 47820062220, PostgreSQL 47820062395, Security 47820062464, Admin Guard 47820062364, B5 47820062239, Docker Shadow 47820062224). Android PR #18 a5a11a5a792cff0a726141d18e1a74e3919f4919: Android CI 47821703432 succeeded. The Android boundary fix and platform page preparation are CI-verified; no cross-platform end-to-end acceptance, independent review or production inventory is implied. Both PRs remain draft. NO-GO unchanged.
+
+
+## 2026-12-07 — Overdue replay checkpoint
+
+Platform a0110d7643890601be77dcf6cd46c1213baf3c0c all six checks successful: CI 47822329376, PostgreSQL 47822329424, Security 47822329445, Admin Guard 47822329237, B5 47822329442, Docker Shadow 47822329315. Android CI 47821703432 remains successful. Both PRs draft, no independent approval, no new hosted acceptance. NO-GO unchanged.
