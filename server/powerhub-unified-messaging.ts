@@ -90,13 +90,38 @@ async function renderAutomationMessage(
     let invoiceLink = "";
     if (needsInvoiceLink && context.invoiceId !== null) {
       const token = crypto.randomBytes(24).toString("base64url");
-      const link = await admin.rpc("powerhub_create_invoice_share_link", {
-        p_tenant_id: context.tenantId, p_site_id: context.siteId, p_user_id: context.actorUserId,
-        p_invoice_id: context.invoiceId,
-        p_token_hash: crypto.createHash("sha256").update(token).digest("hex"),
-        p_token_preview: token.slice(0, 8), p_expires_at: null,
-      });
-      if (link.error) throw new Error("تعذر إنشاء رابط الفاتورة.");
+      const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
+      const tokenPreview = token.slice(0, 8);
+      let confirmed = false;
+      try {
+        const link = await admin.rpc("powerhub_create_invoice_share_link", {
+          p_tenant_id: context.tenantId, p_site_id: context.siteId, p_user_id: context.actorUserId,
+          p_invoice_id: context.invoiceId,
+          p_token_hash: tokenHash, p_token_preview: tokenPreview, p_expires_at: null,
+        });
+        confirmed = !link.error;
+      } catch {
+        // A lost response does not establish that the link insert rolled back.
+      }
+      if (!confirmed) {
+        try {
+          // Read only the exact newly generated link; never mint a replacement
+          // or invoke the public link resolver (which increments view counters).
+          const { data: persisted, error: readError } = await admin.from("invoice_share_links")
+            .select("id,tenant_id,invoice_id,token_preview,expires_at,revoked_at")
+            .eq("tenant_id", context.tenantId).eq("invoice_id", context.invoiceId)
+            .eq("token_hash", tokenHash).maybeSingle();
+          confirmed = !readError && Boolean(persisted &&
+            Number.isSafeInteger(Number(persisted.id)) && Number(persisted.id) > 0 &&
+            Number(persisted.tenant_id) === context.tenantId &&
+            Number(persisted.invoice_id) === context.invoiceId &&
+            persisted.token_preview === tokenPreview && persisted.expires_at === null &&
+            persisted.revoked_at === null);
+        } catch {
+          // An unavailable read-back is not confirmation.
+        }
+      }
+      if (!confirmed) throw new Error("تعذر إنشاء رابط الفاتورة.");
       invoiceLink = baseUrl + "/invoice/" + token;
     }
 
