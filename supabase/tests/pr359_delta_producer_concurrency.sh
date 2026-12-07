@@ -5,10 +5,14 @@ set -Eeuo pipefail
 [[ "${GITHUB_ACTIONS:-}" == true && "${PGPASSWORD:-}" == postgres && "$#" == 0 ]] || exit 2
 tmp="$(mktemp -d)"
 a_pid=''; b_pid=''
+a1_clone_created=0
 cleanup() {
  for pid in "$a_pid" "$b_pid"; do
   if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || :; wait "$pid" 2>/dev/null || :; fi
  done
+ if [[ "$a1_clone_created" == 1 ]]; then
+  psql -X -w -qAt -h 127.0.0.1 -p 5432 -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE pr359_a1_quota_concurrency_test' || :
+ fi
  rm -rf "$tmp"
 }
 trap cleanup EXIT
@@ -4843,11 +4847,126 @@ END $verify$;
 SQL
  cat supabase/tests/fixtures/pr359_subscriber_multi_writer_quota_candidate_20261207.sql
  printf 'ROLLBACK;\n'
-} | run_sql
+} >"$tmp/a1-quota-candidate.sql"
+run_sql <"$tmp/a1-quota-candidate.sql"
 [[ "$(composition_state)" == "$outer_before" ]]
 echo PR359_BULK_ARCHIVED_UNIFIED_QUOTA_COMBINED_CANDIDATE_PASS
 echo PR359_SUBSCRIBER_MULTI_WRITER_QUOTA_CANDIDATE_PASS
 
+
+# Independent sessions cannot see the uncommitted definitions above. Clone
+# only the verified disposable database; never commit candidate definitions
+# into the original fixture. Reuse the exact tested setup in the clone.
+[[ "$db" == maintenance_phase_c_test ]]
+[[ "$(tail -n 1 "$tmp/a1-quota-candidate.sql")" == 'ROLLBACK;' ]]
+psql -X -w -qAt -h 127.0.0.1 -p 5432 -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE pr359_a1_quota_concurrency_test TEMPLATE maintenance_phase_c_test'
+a1_clone_created=1
+db=pr359_a1_quota_concurrency_test
+sed "s/current_database()<>'maintenance_phase_c_test'/current_database()<>'pr359_a1_quota_concurrency_test'/g; \$s/^ROLLBACK;$/COMMIT;/" "$tmp/a1-quota-candidate.sql" >"$tmp/a1-clone-setup.sql"
+[[ "$(tail -n 1 "$tmp/a1-clone-setup.sql")" == 'COMMIT;' ]]
+run_sql <"$tmp/a1-clone-setup.sql"
+run_sql <<'SQL'
+DO $prepare$ DECLARE sid bigint; r record; BEGIN
+ IF current_database()<>'pr359_a1_quota_concurrency_test' THEN RAISE EXCEPTION 'A1 clone required'; END IF;
+ SELECT id INTO STRICT sid FROM public.subscribers WHERE tenant_id=10 AND site_id=100 AND full_name='PR359 combined fresh';
+ SELECT * INTO STRICT r FROM public.powerhub_change_subscriber_lifecycle(10,100,1,sid,'archive','35900000-0000-4000-8000-000000000181');
+ IF r.replayed OR r.archived_at IS NULL THEN RAISE EXCEPTION 'A1 race archive setup failed'; END IF;
+ UPDATE public.tenant_feature_controls SET status='inherit',limit_mode='manual',
+  manual_limit=(SELECT count(*)+1 FROM public.subscribers WHERE tenant_id=10 AND archived_at IS NULL)
+ WHERE tenant_id=10 AND feature_key='subscriber_management';
+END $prepare$;
+SQL
+a1_plain_commit="$(cat <<'SQL'
+DO $race$ DECLARE r record; BEGIN
+ SELECT * INTO STRICT r FROM public.powerhub_create_subscriber(10,100,1,'PR359 race committed plain','0590000381',NULL,NULL,'residential','35900000-0000-4000-8000-000000000182',999999);
+ IF r.replayed OR r.subscriber_id IS NULL THEN RAISE EXCEPTION 'plain race write not fresh'; END IF;
+END $race$;
+SQL
+)"
+a1_restore_blocked="$(cat <<'SQL'
+DO $race$ DECLARE sid bigint; BEGIN
+ SELECT id INTO STRICT sid FROM public.subscribers WHERE tenant_id=10 AND site_id=100 AND full_name='PR359 combined fresh';
+ BEGIN
+  PERFORM * FROM public.powerhub_change_subscriber_lifecycle(10,100,1,sid,'restore','35900000-0000-4000-8000-000000000183');
+  RAISE EXCEPTION 'restore overran committed quota';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'SUBSCRIBER_QUOTA_REACHED' THEN RAISE; END IF; END;
+END $race$;
+SQL
+)"
+wait_pair "$a1_plain_commit" "$a1_restore_blocked" COMMIT tenant10
+run_sql <<'SQL'
+DO $verify$ DECLARE c record; BEGIN
+ SELECT * INTO STRICT c FROM public.pr359_subscriber_quota_contract_candidate(10);
+ IF c.active_count IS DISTINCT FROM c.effective_limit
+ OR NOT EXISTS(SELECT 1 FROM public.subscribers WHERE tenant_id=10 AND full_name='PR359 race committed plain' AND archived_at IS NULL)
+ OR NOT EXISTS(SELECT 1 FROM public.subscribers WHERE tenant_id=10 AND full_name='PR359 combined fresh' AND archived_at IS NOT NULL)
+ OR EXISTS(SELECT 1 FROM public.offline_sync_operations WHERE user_id=1 AND client_operation_id='35900000-0000-4000-8000-000000000183')
+ THEN RAISE EXCEPTION 'committed plain/restore race outcome mismatch'; END IF;
+ UPDATE public.tenant_feature_controls SET manual_limit=c.active_count+1 WHERE tenant_id=10 AND feature_key='subscriber_management';
+END $verify$;
+SQL
+a1_plain_rollback="$(cat <<'SQL'
+DO $race$ DECLARE r record; BEGIN
+ SELECT * INTO STRICT r FROM public.powerhub_create_subscriber(10,100,1,'PR359 race rolled back plain','0590000382',NULL,NULL,'residential','35900000-0000-4000-8000-000000000184',0);
+ IF r.replayed OR r.subscriber_id IS NULL THEN RAISE EXCEPTION 'rollback race write not fresh'; END IF;
+END $race$;
+SQL
+)"
+a1_restore_success="$(cat <<'SQL'
+DO $race$ DECLARE sid bigint; r record; BEGIN
+ SELECT id INTO STRICT sid FROM public.subscribers WHERE tenant_id=10 AND site_id=100 AND full_name='PR359 combined fresh';
+ SELECT * INTO STRICT r FROM public.powerhub_change_subscriber_lifecycle(10,100,1,sid,'restore','35900000-0000-4000-8000-000000000183');
+ IF r.replayed OR r.archived_at IS NOT NULL THEN RAISE EXCEPTION 'restore did not consume released slot'; END IF;
+END $race$;
+SQL
+)"
+wait_pair "$a1_plain_rollback" "$a1_restore_success" ROLLBACK tenant10
+run_sql <<'SQL'
+DO $verify$ DECLARE c record; sid bigint; r record; BEGIN
+ SELECT * INTO STRICT c FROM public.pr359_subscriber_quota_contract_candidate(10);
+ IF c.active_count IS DISTINCT FROM c.effective_limit
+ OR EXISTS(SELECT 1 FROM public.subscribers WHERE tenant_id=10 AND full_name='PR359 race rolled back plain')
+ OR EXISTS(SELECT 1 FROM public.offline_sync_operations WHERE user_id=1 AND client_operation_id='35900000-0000-4000-8000-000000000184')
+ THEN RAISE EXCEPTION 'rolled back writer left durable state'; END IF;
+ SELECT id INTO STRICT sid FROM public.subscribers WHERE tenant_id=10 AND full_name='PR359 combined fresh' AND archived_at IS NULL;
+ SELECT * INTO STRICT r FROM public.powerhub_change_subscriber_lifecycle(10,100,1,sid,'restore','35900000-0000-4000-8000-000000000183');
+ IF NOT r.replayed OR r.subscriber_id IS DISTINCT FROM sid THEN RAISE EXCEPTION 'restore replay at capacity mismatch'; END IF;
+ UPDATE public.tenant_feature_controls SET manual_limit=c.active_count+1 WHERE tenant_id=10 AND feature_key='subscriber_management';
+END $verify$;
+SQL
+a1_bulk_commit="$(cat <<'SQL'
+DO $race$ DECLARE r record; BEGIN
+ SELECT * INTO STRICT r FROM public.powerhub_bulk_upsert_subscribers(10,100,1,jsonb_build_array(jsonb_build_object('sourceRow',181,'fullName','PR359 race bulk','phone','0590000383','subscriptionType','residential')),false,999999,'pr359-bulk-race-181','pr359-bulk-race-fp-181');
+ IF r.replayed OR jsonb_array_length(r.created)<>1 OR jsonb_array_length(r.failed)<>0 THEN RAISE EXCEPTION 'bulk race write mismatch'; END IF;
+END $race$;
+SQL
+)"
+a1_open_blocked="$(cat <<'SQL'
+DO $race$ BEGIN
+ BEGIN
+  PERFORM * FROM public.powerhub_create_subscriber_with_opening_reading(10,100,1,'PR359 race opening blocked','0590000384',NULL,NULL,'residential','35900000-0000-4000-8000-000000000185',999999,10,'2026-11-30T12:00:00Z',NULL,NULL,true);
+  RAISE EXCEPTION 'opening writer overran committed bulk quota';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'SUBSCRIBER_QUOTA_REACHED' THEN RAISE; END IF; END;
+END $race$;
+SQL
+)"
+wait_pair "$a1_bulk_commit" "$a1_open_blocked" COMMIT tenant10
+run_sql <<'SQL'
+DO $verify$ DECLARE c record; BEGIN
+ SELECT * INTO STRICT c FROM public.pr359_subscriber_quota_contract_candidate(10);
+ IF c.active_count IS DISTINCT FROM c.effective_limit
+ OR NOT EXISTS(SELECT 1 FROM public.subscribers WHERE tenant_id=10 AND full_name='PR359 race bulk' AND archived_at IS NULL)
+ OR EXISTS(SELECT 1 FROM public.subscribers WHERE tenant_id=10 AND full_name='PR359 race opening blocked')
+ OR EXISTS(SELECT 1 FROM public.offline_sync_operations WHERE user_id=1 AND client_operation_id='35900000-0000-4000-8000-000000000185')
+ THEN RAISE EXCEPTION 'bulk/opening race durable state mismatch'; END IF;
+END $verify$;
+SQL
+db=maintenance_phase_c_test
+psql -X -w -qAt -h 127.0.0.1 -p 5432 -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE pr359_a1_quota_concurrency_test'
+a1_clone_created=0
+[[ "$(composition_state)" == "$outer_before" ]]
+echo PR359_SUBSCRIBER_CROSS_WRITER_QUOTA_CLONE_CANDIDATE_PASS
+echo PR359_SUBSCRIBER_CROSS_WRITER_QUOTA_RELEASE_APPROVED=FALSE
 
 # Separate immutable direct-reading candidate: actual create_reading already
 # holds the verified tenant prelock. Preserve its pre-candidate definition.
