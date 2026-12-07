@@ -5082,7 +5082,7 @@ DO $verify$ DECLARE r record; c record; sid bigint; rid bigint; BEGIN
  SELECT * INTO STRICT r FROM public.powerhub_create_subscriber_with_opening_reading(10,100,1,'PR359 race opening blocked','0590000384',NULL,NULL,'residential','35900000-0000-4000-8000-000000000185',999999,10,'2026-11-30T12:00:00Z',NULL,NULL,true);
  IF r.replayed OR r.subscriber_id IS NULL OR r.opening_reading_id IS NULL THEN RAISE EXCEPTION 'opening recovery failed'; END IF;
  sid:=r.subscriber_id; rid:=r.opening_reading_id;
- IF NOT EXISTS(SELECT 1 FROM public.meter_readings WHERE id=rid AND tenant_id=10 AND site_id=100 AND subscriber_id=sid AND is_opening_baseline)
+ IF NOT EXISTS(SELECT 1 FROM public.meter_readings m JOIN public.subscribers sub ON sub.id=m.subscriber_id AND sub.tenant_id=m.tenant_id WHERE m.id=rid AND m.tenant_id=10 AND sub.site_id=100 AND m.subscriber_id=sid AND m.is_opening_baseline AND m.reading_value=10 AND m.consumption_kwh=0 AND m.status='approved')
  THEN RAISE EXCEPTION 'opening baseline not linked'; END IF;
  SELECT * INTO STRICT c FROM public.pr359_subscriber_quota_contract_candidate(10);
  IF c.active_count IS DISTINCT FROM c.effective_limit THEN RAISE EXCEPTION 'opening did not consume exactly one slot'; END IF;
@@ -5092,7 +5092,7 @@ a1_open_replay_before="$(composition_state)"
 run_sql <<'SQL'
 DO $verify$ DECLARE r record; sid bigint; rid bigint; BEGIN
  SELECT id INTO STRICT sid FROM public.subscribers WHERE tenant_id=10 AND site_id=100 AND full_name='PR359 race opening blocked';
- SELECT id INTO STRICT rid FROM public.meter_readings WHERE tenant_id=10 AND site_id=100 AND subscriber_id=sid AND is_opening_baseline;
+ SELECT m.id INTO STRICT rid FROM public.meter_readings m JOIN public.subscribers sub ON sub.id=m.subscriber_id AND sub.tenant_id=m.tenant_id WHERE m.tenant_id=10 AND sub.site_id=100 AND m.subscriber_id=sid AND m.is_opening_baseline;
  SELECT * INTO STRICT r FROM public.powerhub_create_subscriber_with_opening_reading(10,100,1,'PR359 race opening blocked','0590000384',NULL,NULL,'residential','35900000-0000-4000-8000-000000000185',0,10,'2026-11-30T12:00:00Z',NULL,NULL,true);
  IF NOT r.replayed OR r.subscriber_id IS DISTINCT FROM sid OR r.opening_reading_id IS DISTINCT FROM rid
  THEN RAISE EXCEPTION 'opening replay at recovered capacity mismatch'; END IF;

@@ -30,3 +30,7 @@ The CB-B review bundle is `scripts/pr359-canonical/cb-b-gap-review-bundle.mjs`. 
 Source: [CB-A evidence matrix](pr359-cb-a-parallel-evidence-matrix-20261128.md), [subscriber review handoff](pr359-cb-a-subscriber-caller-review-handoff-20261207.md), [mobile review handoff](pr359-cb-a-mobile-cycle-review-handoff-20261206.md). These are planning packets, not completed stages.
 
 No fixed completion percentage or duration is supported by the evidence. No hosted mutation, real provider dispatch, repair activation, approval, destructive allowance or merge is authorized by this register.
+
+## 2026-12-07 — Subsequent verified checkpoint
+
+Parent `dfeb6b3eacebf1f52f9b3329f303410b4e88dfb2`: all six workflows succeeded (CI 47813376554, PostgreSQL 47813376565, Security 47813376499, Admin Guard 47813376556, B5 47813376443, Docker Shadow 47813376684). The next linked revision `4fe321718325908d25be52dd12f187d64b87a4e7` has a PostgreSQL fixture failure (47815249657/job 146615660146), four successful workflows and Docker Shadow pending at inspection. The opening-reading fixture correction is pending execution. Android CI 47653665132 succeeded; PR #18 remains draft. No independent approval was present in PR #359 review submissions. Release status remains NO-GO; no hosted inventory or backup/restore evidence has been added.
