@@ -278,19 +278,52 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
     return { status: "skipped", requested: 0, queued: 0, failed: 0, skipped: 0 };
   }
 
+  const persistedOperationColumns = "id,operation_key,payload,tenant_id,subscriber_id,invoice_id,automation_id,channel,event_type";
+  const expectedEventType = eventType === "subscriber_created" ? "subscriber_reference" : eventType;
+
+  function verifyPersistedOperation(operationKey: string, persisted: any, subscriberId?: number, invoiceId?: number | null) {
+    if (!Number.isSafeInteger(Number(persisted.id)) || Number(persisted.id) < 1 ||
+        persisted.operation_key !== operationKey ||
+        Number(persisted.tenant_id) !== tenantId ||
+        Number(persisted.automation_id) !== Number(automation.id) ||
+        persisted.channel !== "sms" || persisted.event_type !== expectedEventType ||
+        (subscriberId !== undefined && Number(persisted.subscriber_id) !== subscriberId) ||
+        (invoiceId !== undefined && (persisted.invoice_id == null ? null : Number(persisted.invoice_id)) !== invoiceId) ||
+        typeof persisted.payload?.occurrenceKey !== "string" || !persisted.payload.occurrenceKey.trim()) {
+      throw new Error("تعذر تأكيد هوية رسالة الأتمتة المحفوظة.");
+    }
+  }
+
   async function getPersistedOperationMap(operationKeys: string[]) {
-    const keys = Array.from(new Set(operationKeys.filter(Boolean)));
+    const keys = Array.from(new Set(operationKeys));
+    if (keys.length !== operationKeys.length || keys.some((key) => !key || key !== key.trim())) {
+      throw new Error("مفاتيح عمليات رسائل الأتمتة غير صالحة.");
+    }
     if (!keys.length) return new Map<string, any>();
     const { data, error } = await admin.from("notification_messages")
-      .select("id,operation_key,payload")
+      .select(persistedOperationColumns)
       .eq("tenant_id", tenantId)
       .in("operation_key", keys);
     if (error) throw new Error("تعذر التحقق من مفاتيح عمليات الأتمتة السابقة.");
-    return new Map((data ?? []).map((row: any) => [String(row.operation_key), row]));
+    const persisted = new Map<string, any>();
+    const ids = new Set<number>();
+    const expectedKeys = new Set(keys);
+    for (const row of data ?? []) {
+      const key = String(row.operation_key);
+      const id = Number(row.id);
+      if (!expectedKeys.has(key) || persisted.has(key) || ids.has(id)) {
+        throw new Error("تعذر تأكيد هوية رسالة الأتمتة المحفوظة.");
+      }
+      verifyPersistedOperation(key, row);
+      persisted.set(key, row);
+      ids.add(id);
+    }
+    return persisted;
   }
 
-  function accountForExistingOperation(operationKey: string, persisted: any): boolean {
+  function accountForExistingOperation(operationKey: string, persisted: any, subscriberId: number, invoiceId?: number | null): boolean {
     if (!persisted) return false;
+    verifyPersistedOperation(operationKey, persisted, subscriberId, invoiceId);
     if (String(persisted.payload?.occurrenceKey ?? "") === String(occ.occurrence_key)) queuedCount++;
     else skipped++;
     return true;
@@ -314,7 +347,7 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
     }
     const { data: persistedRows, error: persistedError } = await admin
       .from("notification_messages")
-      .select("id,operation_key,payload")
+      .select(persistedOperationColumns)
       .eq("tenant_id", tenantId)
       .in("operation_key", operationKeys);
     if (persistedError) throw new Error("تعذر التحقق من رسائل الأتمتة المثبتة في الطابور.");
@@ -328,6 +361,11 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
       // A partial read-back is not proof that the whole batch was queued.
       // Leave the occurrence eligible for its existing recovery path.
       throw new Error("لم يتم تأكيد حفظ جميع رسائل الأتمتة في الطابور.");
+    }
+    for (const row of rows) {
+      const key = String(row.operation_key);
+      verifyPersistedOperation(key, persistedByKey.get(key), Number(row.subscriber_id),
+        row.invoice_id == null ? null : Number(row.invoice_id));
     }
     const currentOccurrenceRows = (persistedRows ?? []).filter((row: any) =>
       String(row.payload?.occurrenceKey ?? "") === String(occ.occurrence_key)
@@ -371,7 +409,7 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
       const persistedPayments = await getPersistedOperationMap(paymentOperationKeys);
       const freshPayments = payments.filter((payment: any) => {
         const key = `automation:${automation.id}:payment:${payment.id}`;
-        return !accountForExistingOperation(key, persistedPayments.get(key));
+        return !accountForExistingOperation(key, persistedPayments.get(key), Number(payment.subscriber_id));
       });
       if (!freshPayments.length) {
         if (payments.length === 500) { await heartbeat(); continue; }
@@ -504,7 +542,8 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
 
         const persistedCandidates = await getPersistedOperationMap(candidates.map((candidate) => candidate.operationKey));
         for (const candidate of candidates) {
-          if (accountForExistingOperation(candidate.operationKey, persistedCandidates.get(candidate.operationKey))) continue;
+          if (accountForExistingOperation(candidate.operationKey, persistedCandidates.get(candidate.operationKey),
+            Number(candidate.subscriber.id), candidate.invoice?.id == null ? null : Number(candidate.invoice.id))) continue;
           const { subscriber, invoice, operationKey, values } = candidate;
           const textBody = await renderAutomationMessage(template.body, values, {
             tenantId, siteId, actorUserId, invoiceId: invoice?.id == null ? null : Number(invoice.id),

@@ -17,9 +17,18 @@ import { processUnifiedMessagingAutomations } from "./powerhub-unified-messaging
 
 const now = new Date("2026-12-07T08:00:00.000Z");
 
-function setup(partialReadback = false, finalization: "ok" | "committed-error" | "committed-rejection" | "processing" | "mismatch" | "read-error" | "missing-row" = "ok", templateActive = true, queueWrite: "ok" | "committed-error" | "committed-rejection" | "not-committed" = "ok") {
+function setup(partialReadback = false, finalization: "ok" | "committed-error" | "committed-rejection" | "processing" | "mismatch" | "read-error" | "missing-row" = "ok", templateActive = true, queueWrite: "ok" | "committed-error" | "committed-rejection" | "not-committed" = "ok", replay: "none" | "valid" | "wrong-subscriber" | "duplicate" | "missing-occurrence" | "wrong-post-write" = "none") {
   const stored: Array<Record<string, unknown>> = [];
+  if (replay !== "none" && replay !== "wrong-post-write") {
+    const occurrence = "event:service_alert:2026-12-07";
+    const key = "automation:9:subscriber:1:occurrence:" + occurrence;
+    stored.push({ id: 100, tenant_id: 20, automation_id: 9, subscriber_id: replay === "wrong-subscriber" ? 999 : 1,
+      invoice_id: null, channel: "sms", event_type: "service_alert", operation_key: key,
+      payload: replay === "missing-occurrence" ? {} : { occurrenceKey: occurrence } });
+    if (replay === "duplicate") stored.push({ ...stored[0], id: 200 });
+  }
   const finish = vi.fn();
+  const upserts = vi.fn();
   const readFilters: Array<[string, unknown]> = [];
   let terminalRow: Record<string, unknown> | null = null;
   state.rpc.mockImplementation(async (name: string, args: unknown) => {
@@ -46,9 +55,15 @@ function setup(partialReadback = false, finalization: "ok" | "committed-error" |
         if (table === "powerhub_message_automation_runs") readFilters.push([key, value]);
         return query;
       }, is() { return query; },
-      gt() { return query; }, in() { return query; }, order() { return query; }, limit() { return query; },
+      gt() { return query; }, in(key: string, values: unknown[]) {
+        if (key === "operation_key") query.operationKeys = values;
+        return query;
+      }, order() { return query; }, limit() { return query; },
       upsert(rows: Array<Record<string, unknown>>) {
-        if (queueWrite !== "not-committed") stored.push(...rows.map((row, i) => ({ ...row, id: i + 101 })));
+        upserts(rows);
+        if (queueWrite !== "not-committed") stored.push(...rows.map((row, i) => ({
+          ...row, id: i + 101, ...(replay === "wrong-post-write" ? { subscriber_id: 999 } : {}),
+        })));
         query.writing = true;
         return query;
       },
@@ -64,7 +79,10 @@ function setup(partialReadback = false, finalization: "ok" | "committed-error" |
           event_type: "service_alert", send_type: "automatic", schedule_type: "none", created_at: "2026-12-01T00:00:00Z" }];
         if (table === "subscribers") data = [{ id: 1, full_name: "One", subscriber_no: "SUB-1", phone: "+970599000001" },
           { id: 2, full_name: "Two", subscriber_no: "SUB-2", phone: "+970599000002" }];
-        if (table === "notification_messages") data = query.writing ? stored : partialReadback ? stored.slice(0, 1) : stored;
+        if (table === "notification_messages") {
+          const matching = query.operationKeys ? stored.filter(row => query.operationKeys.includes(row.operation_key)) : stored;
+          data = query.writing ? stored : partialReadback ? matching.slice(0, 1) : matching;
+        }
         if (table === "notification_messages" && query.writing) {
           if (queueWrite === "committed-rejection") return Promise.reject(new Error("upsert response lost")).then(resolve, reject);
           if (queueWrite !== "ok") return Promise.resolve({ data: null, error: { message: "upsert response unavailable" } }).then(resolve, reject);
@@ -74,11 +92,38 @@ function setup(partialReadback = false, finalization: "ok" | "committed-error" |
     };
     return query;
   });
-  return { stored, finish, readFilters };
+  return { stored, finish, readFilters, upserts };
 }
 
 describe("automation producer persistence and audit outcomes", () => {
   beforeEach(() => { state.rpc.mockReset(); state.from.mockReset(); state.audit.mockReset(); });
+  it("reuses a valid existing message without another write for its operation", async () => {
+    const { stored, finish, upserts } = setup(false, "ok", true, "ok", "valid");
+    const result = await processUnifiedMessagingAutomations(now);
+    expect(stored).toHaveLength(2);
+    expect(upserts).toHaveBeenCalledTimes(1);
+    expect(upserts.mock.calls[0][0]).toHaveLength(1);
+    expect(upserts.mock.calls[0][0][0].subscriber_id).toBe(2);
+    expect(result.results).toMatchObject([{ status: "completed", requested: 2, queued: 2 }]);
+    expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "completed", p_queued: 2 }));
+  });
+  it.each(["wrong-subscriber", "duplicate", "missing-occurrence"] as const)("rejects inconsistent existing message identity: %s", async (mode) => {
+    const { finish, upserts } = setup(false, "ok", true, "ok", mode);
+    const result = await processUnifiedMessagingAutomations(now);
+    expect(result.results).toMatchObject([{ status: "failed" }]);
+    expect(upserts).not.toHaveBeenCalled();
+    expect(finish).toHaveBeenCalledTimes(1);
+    expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "failed", p_queued: 0 }));
+    expect(state.audit).not.toHaveBeenCalled();
+  });
+  it("does not accept a complete key read-back with mismatched subscriber identity", async () => {
+    const { finish, upserts } = setup(false, "ok", true, "ok", "wrong-post-write");
+    const result = await processUnifiedMessagingAutomations(now);
+    expect(result.results).toMatchObject([{ status: "failed" }]);
+    expect(upserts).toHaveBeenCalledTimes(1);
+    expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "failed", p_queued: 0 }));
+    expect(state.audit).not.toHaveBeenCalled();
+  });
   it.each(["committed-error", "committed-rejection"] as const)("reconciles a committed queue write after %s", async (mode) => {
     const { stored, finish } = setup(false, "ok", true, mode);
     const result = await processUnifiedMessagingAutomations(now);
