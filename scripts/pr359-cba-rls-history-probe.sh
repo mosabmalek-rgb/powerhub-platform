@@ -808,6 +808,44 @@ emit_dated_file() {
       emit_dated_contract_replacement 'public.powerhub_admin_set_platform_access_role(bigint,bigint,text)' \
         'void' 'TABLE(success boolean, platform_role text)' \
         'p_actor_user_id,p_target_user_id,p_platform_role' 'p_actor_user_id,p_user_id,p_platform_role,success,platform_role' "$file";;
+    20260916180420_harden_public_powerhub_function_exec.sql)
+      # Current DR bodies provide a non-authoritative prerequisite candidate.
+      # Do not attach current triggers to this older catalog or invent history.
+      printf '%s\n' 'BEGIN;'
+      cat supabase/tests/fixtures/pr359_cba_staging_dr_legacy_helper_catalog_20261208.sql
+      printf '\n'
+      cat "$file"
+      printf '\n'
+      cat <<'SQL'
+DO $verify$
+DECLARE fn regprocedure;
+BEGIN
+ FOREACH fn IN ARRAY ARRAY[
+   'public.powerhub_apply_trial_duration()'::regprocedure,
+   'public.powerhub_apply_trial_duration_8_days()'::regprocedure,
+   'public.powerhub_ensure_owner_main_site()'::regprocedure,
+   'public.powerhub_subscriber_reference_immutable()'::regprocedure
+ ] LOOP
+  IF NOT has_function_privilege('service_role',fn,'EXECUTE')
+     OR has_function_privilege('anon',fn,'EXECUTE')
+     OR has_function_privilege('authenticated',fn,'EXECUTE')
+     OR EXISTS(SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+       WHERE p.oid=fn AND a.grantee=0 AND a.privilege_type='EXECUTE')
+  THEN RAISE EXCEPTION 'CB_A_DATED_HELPER_ACL: %',fn; END IF;
+ END LOOP;
+ IF EXISTS(SELECT 1 FROM pg_trigger WHERE tgfoid IN ('public.powerhub_apply_trial_duration()'::regprocedure,
+       'public.powerhub_ensure_owner_main_site()'::regprocedure) AND NOT tgisinternal)
+ THEN RAISE EXCEPTION 'CB_A_UNEXPECTED_LEGACY_HELPER_TRIGGER_ACTIVATION'; END IF;
+ IF NOT EXISTS(SELECT 1 FROM pg_proc WHERE oid='public.powerhub_ensure_owner_main_site()'::regprocedure AND prosecdef
+     AND pg_get_userbyid(proowner)='postgres' AND proconfig=ARRAY['search_path=public, pg_temp'])
+    OR NOT EXISTS(SELECT 1 FROM pg_proc WHERE oid='public.powerhub_apply_trial_duration()'::regprocedure AND NOT prosecdef
+     AND pg_get_userbyid(proowner)='postgres' AND proconfig=ARRAY['search_path=public, pg_temp'])
+ THEN RAISE EXCEPTION 'CB_A_DATED_HELPER_SECURITY_CONTEXT'; END IF;
+ RAISE NOTICE 'PR359_CBA_DATED_DR_HELPER_ACL_CANDIDATE_PASS; historical provenance and trigger parity unresolved';
+END $verify$;
+COMMIT;
+SQL
+      ;;
     *) cat "$file"; printf '\n';;
   esac
 }
@@ -832,6 +870,15 @@ echo PR359_CBA_DATED_LEXICAL_CANDIDATE_EXECUTION_PASS
 # The lexical execution alone cannot approve duplicate ordering, object
 # provenance, complete schema parity or the actual runtime contracts.
 sql -At -F '|' < supabase/tests/pr359_cba_writer_catalog_preflight.sql
+# Report current legacy trigger attachment separately from candidate success.
+sql -qAt <<'SQL'
+SELECT 'CB_A_LEGACY_HELPER_TRIGGER_PARITY='||
+ CASE WHEN EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='public.tenant_subscriptions'::regclass
+       AND tgname='trg_powerhub_trial_duration' AND tgfoid=to_regprocedure('public.powerhub_apply_trial_duration()') AND tgenabled='O')
+       AND EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='public.tenant_subscriptions'::regclass
+       AND tgname='trg_powerhub_owner_subscription_main_site' AND tgfoid=to_regprocedure('public.powerhub_ensure_owner_main_site()') AND tgenabled='O')
+ THEN 'PRESENT_NOT_APPROVED' ELSE 'UNRESOLVED' END;
+SQL
 bash scripts/pr359-cba-compose-local.sh historical-candidate "$source"
 
 echo 'HISTORICAL_REPLAY_ACCEPTANCE=FALSE; FULL_SCHEMA_ACCEPTANCE=FALSE; CB_A_FINAL_APPROVED=FALSE'
