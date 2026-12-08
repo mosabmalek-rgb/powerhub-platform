@@ -409,4 +409,59 @@ $body$||old);
  EXECUTE replace(d,old,'cnt:=v_feature_policy.active_count;');
 END $patch$;
 
+
+-- Actual writer run 48157089465: PostgreSQL has no (bigint,bigint)
+-- advisory-lock overload. Preserve the exact pinned historical trigger
+-- body, tenant-wide serialization, duplicate policy, owner and privileges.
+-- This is a local candidate correction, not global lock-order acceptance.
+DO $phone_guard$
+DECLARE fn regprocedure:=to_regprocedure('public.powerhub_guard_subscriber_phone_unique()');
+ old_body text:=$phone_source$
+begin
+  perform pg_advisory_xact_lock(new.tenant_id, hashtext('powerhub-subscriber-phone')::bigint);
+
+  if exists (
+    select 1
+    from public.subscribers s
+    where s.tenant_id = new.tenant_id
+      and s.phone = new.phone
+      and s.id <> coalesce(new.id, 0)
+  ) then
+    raise exception 'DUPLICATE_SUBSCRIBER_PHONE' using errcode = 'P0001';
+  end if;
+
+  return new;
+end;
+$phone_source$;
+ new_body text; definition text; before_meta jsonb; after_meta jsonb;
+ before_trigger jsonb; after_trigger jsonb;
+BEGIN
+ IF fn IS NULL THEN RAISE EXCEPTION 'CB_A_PHONE_GUARD_MISSING'; END IF;
+ SELECT to_jsonb(p)-'prosrc' INTO STRICT before_meta FROM pg_proc p
+ WHERE p.oid=fn AND p.prosrc=old_body AND NOT p.prosecdef
+ AND pg_get_userbyid(p.proowner)='postgres'
+ AND p.proconfig=ARRAY['search_path=public, pg_temp'];
+ SELECT to_jsonb(t) INTO STRICT before_trigger FROM pg_trigger t
+ WHERE t.tgrelid='public.subscribers'::regclass
+ AND t.tgname='powerhub_guard_subscriber_phone_unique' AND t.tgfoid=fn
+ AND t.tgtype=23 AND t.tgenabled='O' AND NOT t.tgisinternal;
+ IF NOT has_function_privilege('service_role',fn,'EXECUTE')
+ OR has_function_privilege('anon',fn,'EXECUTE')
+ OR has_function_privilege('authenticated',fn,'EXECUTE')
+ OR EXISTS(SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+ WHERE p.oid=fn AND a.grantee=0 AND a.privilege_type='EXECUTE')
+ THEN RAISE EXCEPTION 'CB_A_PHONE_GUARD_ACL_MISMATCH'; END IF;
+ new_body:=replace(old_body,$lock$pg_advisory_xact_lock(new.tenant_id, hashtext('powerhub-subscriber-phone')::bigint)$lock$,$lock$pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('powerhub-subscriber-phone:'||new.tenant_id::text,0))$lock$);
+ definition:=pg_get_functiondef(fn);
+ IF (length(definition)-length(replace(definition,old_body,'')))/length(old_body)<>1
+ THEN RAISE EXCEPTION 'CB_A_PHONE_GUARD_BODY_ANCHOR_DRIFT'; END IF;
+ EXECUTE replace(definition,old_body,new_body);
+ SELECT to_jsonb(p)-'prosrc' INTO STRICT after_meta FROM pg_proc p WHERE p.oid=fn AND p.prosrc=new_body;
+ SELECT to_jsonb(t) INTO STRICT after_trigger FROM pg_trigger t
+ WHERE t.tgrelid='public.subscribers'::regclass AND t.tgname='powerhub_guard_subscriber_phone_unique';
+ IF after_meta IS DISTINCT FROM before_meta OR after_trigger IS DISTINCT FROM before_trigger
+ THEN RAISE EXCEPTION 'CB_A_PHONE_GUARD_METADATA_DRIFT'; END IF;
+ RAISE NOTICE 'PR359_CBA_PHONE_GUARD_LOCK_CANDIDATE_PASS; owner ACL and trigger unchanged';
+END $phone_guard$;
+
 COMMIT;
