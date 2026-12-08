@@ -877,6 +877,44 @@ SQL
         'TABLE(profile_id bigint, target_user_id bigint)' 'TABLE(profile_id bigint, target_user_id bigint, replayed boolean)' \
         'p_tenant_id,p_site_id,p_actor_user_id,p_profile_id,p_custom_role_id,p_permissions,profile_id,target_user_id' \
         'p_tenant_id,p_site_id,p_actor_user_id,p_profile_id,p_custom_role_id,p_permissions,profile_id,target_user_id,replayed' "$file" invoker preserve;;
+    20260920143000_payment_documentation_financial_uniqueness.sql)
+      # The September table source is missing from the repository. Reuse the
+      # exact October staging-ledger table slice as a candidate, not history.
+      printf '%s\n' 'BEGIN;'
+      cat supabase/tests/fixtures/pr359_cba_staging_payment_documentation_ledger_20261208.sql
+      printf '\n'
+      cat "$file"
+      printf '\n'
+      cat <<'SQL'
+DO $verify$
+DECLARE rel regclass := 'public.payment_documentation_requests'::regclass;
+ idx text;
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_class WHERE oid=rel AND relrowsecurity
+       AND pg_get_userbyid(relowner)='postgres')
+    OR has_table_privilege('anon',rel,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+    OR has_table_privilege('authenticated',rel,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+    OR NOT has_table_privilege('service_role',rel,'SELECT')
+    OR NOT has_table_privilege('service_role',rel,'INSERT')
+    OR NOT has_table_privilege('service_role',rel,'UPDATE')
+    OR EXISTS(SELECT 1 FROM pg_class c CROSS JOIN LATERAL aclexplode(coalesce(c.relacl,acldefault('r',c.relowner))) a
+       WHERE c.oid=rel AND a.grantee=0)
+ THEN RAISE EXCEPTION 'CB_A_PAYMENT_DOCUMENTATION_LEDGER_ACL'; END IF;
+ FOREACH idx IN ARRAY ARRAY['payment_documentation_requests_pending_invoice_uidx',
+                            'payment_documentation_requests_payment_uidx'] LOOP
+  IF NOT EXISTS(SELECT 1 FROM pg_index WHERE indexrelid=to_regclass('public.'||idx)
+      AND indrelid=rel AND indisunique AND indisvalid AND indpred IS NOT NULL)
+  THEN RAISE EXCEPTION 'CB_A_PAYMENT_DOCUMENTATION_LEDGER_INDEX: %',idx; END IF;
+ END LOOP;
+ IF (SELECT count(*) FROM pg_constraint WHERE conrelid=rel AND contype='f' AND convalidated)<>8
+ THEN RAISE EXCEPTION 'CB_A_PAYMENT_DOCUMENTATION_LEDGER_FK_MISMATCH'; END IF;
+ IF EXISTS(SELECT 1 FROM public.payment_documentation_requests)
+ THEN RAISE EXCEPTION 'CB_A_PAYMENT_DOCUMENTATION_LEDGER_UNEXPECTED_DATA'; END IF;
+ RAISE NOTICE 'PR359_CBA_PAYMENT_DOCUMENTATION_LEDGER_TABLE_CANDIDATE_PASS; September provenance unresolved';
+END $verify$;
+COMMIT;
+SQL
+      ;;
     *) cat "$file"; printf '\n';;
   esac
 }
