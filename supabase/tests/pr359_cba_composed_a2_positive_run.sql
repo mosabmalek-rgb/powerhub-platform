@@ -125,4 +125,66 @@ BEGIN
  RAISE NOTICE 'PR359_CBA_COMPOSED_A2_PAYMENT_COMPLETION_RECEIPT_PAGE_PASS; sequential SQL only; GL and commit ordering unresolved';
 END $receipt$;
 RESET ROLE;
+-- Separate synthetic operator in the disposable transaction. No login, ACL
+-- changes or historical identity transfer. The local test rolls back all rows.
+DO $queue_fixture$
+DECLARE auth_id uuid:=gen_random_uuid(); tenant bigint; site bigint; template bigint;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' THEN RAISE EXCEPTION 'disposable queue fixture only'; END IF;
+ IF EXISTS(SELECT 1 FROM public.users WHERE email='cba-a2-queue@example.invalid')
+ THEN RAISE EXCEPTION 'CB_A_QUEUE_FIXTURE_COLLISION'; END IF;
+ INSERT INTO auth.users(id,email,aud,role)
+ VALUES(auth_id,'cba-a2-queue@example.invalid','authenticated','authenticated');
+ INSERT INTO public.users(auth_user_id,name,email,role,platform_role,account_status)
+ VALUES(auth_id,'CB-A queue operator','cba-a2-queue@example.invalid','admin','platform_admin','active')
+ ON CONFLICT(auth_user_id) DO UPDATE SET role='admin',platform_role='platform_admin';
+ SELECT t.id,s.id,mt.id INTO STRICT tenant,site,template FROM public.tenants t
+ JOIN public.sites s ON s.tenant_id=t.id JOIN public.powerhub_message_templates mt ON mt.tenant_id=t.id
+ WHERE t.slug='cba-a2-run-fixture' AND mt.name='CB-A payment template';
+ INSERT INTO public.powerhub_message_automations(tenant_id,site_id,template_id,name,event_type,send_type)
+ VALUES(tenant,site,template,'CB-A later payment automation','payment_received','automatic');
+END $queue_fixture$;
+SET LOCAL ROLE service_role;
+DO $queue$
+DECLARE tenant bigint; site bigint; automation bigint; template bigint; later_automation bigint; actor bigint;
+ payment bigint; subscriber bigint; phone text; op text; page jsonb; msg record;
+ occurrence text:='cba-receipt-queue-1'; attempt uuid:=gen_random_uuid();
+BEGIN
+ IF current_user<>'service_role' THEN RAISE EXCEPTION 'CB_A_SERVICE_ROLE_NOT_ACTIVE'; END IF;
+ SELECT t.id,s.id,a.id,a.template_id INTO STRICT tenant,site,automation,template FROM public.tenants t
+ JOIN public.sites s ON s.tenant_id=t.id JOIN public.powerhub_message_automations a ON a.tenant_id=t.id AND a.site_id=s.id
+ WHERE t.slug='cba-a2-run-fixture' AND a.name='CB-A automatic payment';
+ SELECT a.id INTO STRICT later_automation FROM public.powerhub_message_automations a
+ WHERE a.tenant_id=tenant AND a.site_id=site AND a.name='CB-A later payment automation';
+ SELECT id INTO STRICT actor FROM public.users WHERE email='cba-a2-queue@example.invalid' AND role='admin'
+ AND platform_role='platform_admin' AND account_status='active';
+ SELECT p.id,p.subscriber_id,s.phone INTO STRICT payment,subscriber,phone FROM public.payments p
+ JOIN public.subscribers s ON s.id=p.subscriber_id AND s.tenant_id=p.tenant_id AND s.site_id=p.site_id
+ WHERE p.tenant_id=tenant AND p.site_id=site AND p.amount=25;
+ IF EXISTS(SELECT 1 FROM public.powerhub_payment_completion_page_v2(tenant,site,later_automation,occurrence,0))
+ THEN RAISE EXCEPTION 'CB_A_LATE_AUTOMATION_RECEIPT_VISIBLE'; END IF;
+ IF public.powerhub_claim_unified_automation_run_v2(tenant,site,automation,occurrence,attempt) IS DISTINCT FROM true
+ THEN RAISE EXCEPTION 'CB_A_QUEUE_CLAIM_FAILED'; END IF;
+ op:=format('automation:%s:payment:%s',automation,payment);
+ page:=jsonb_build_array(jsonb_build_object('subscriber_id',subscriber,'payment_id',payment,
+ 'operation_key',op,'event_type','payment_received','template_id',template,'recipient',phone,
+ 'scheduled_at',now(),'payload',jsonb_build_object('operationKey',op,'automationId',automation,
+ 'occurrenceKey',occurrence,'renderedText','Disposable receipt')));
+ PERFORM public.powerhub_queue_automation_page_v2(tenant,site,automation,occurrence,attempt,actor,page);
+ SELECT * INTO STRICT msg FROM public.notification_messages m WHERE m.tenant_id=tenant AND m.operation_key=op;
+ IF msg.subscriber_id IS DISTINCT FROM subscriber OR msg.invoice_id IS NOT NULL
+ OR msg.automation_id IS DISTINCT FROM automation OR msg.template_id IS DISTINCT FROM template
+ OR msg.status IS DISTINCT FROM 'pending' OR msg.channel IS DISTINCT FROM 'sms' OR msg.recipient IS DISTINCT FROM phone
+ THEN RAISE EXCEPTION 'CB_A_QUEUE_MESSAGE_MISMATCH'; END IF;
+ PERFORM public.powerhub_queue_automation_page_v2(tenant,site,automation,occurrence,attempt,actor,page);
+ IF (SELECT count(*) FROM public.notification_messages m WHERE m.tenant_id=tenant AND m.operation_key=op)<>1
+ OR NOT EXISTS(SELECT 1 FROM public.notification_messages m WHERE m.id=msg.id AND m.payload=msg.payload)
+ OR NOT EXISTS(SELECT 1 FROM public.powerhub_payment_completion_page_v2(tenant,site,automation,occurrence,0) p WHERE p.id=payment)
+ THEN RAISE EXCEPTION 'CB_A_QUEUE_REPLAY_OR_SAME_OCCURRENCE_MISMATCH'; END IF;
+ PERFORM public.powerhub_finish_unified_automation_run_v2(tenant,site,automation,occurrence,attempt,'completed',1,1,0,0,NULL);
+ IF EXISTS(SELECT 1 FROM public.powerhub_payment_completion_page_v2(tenant,site,automation,'cba-receipt-queue-2',0))
+ THEN RAISE EXCEPTION 'CB_A_QUEUED_PAYMENT_REDISCOVERED'; END IF;
+ RAISE NOTICE 'PR359_CBA_COMPOSED_A2_RECEIPT_QUEUE_REPLAY_OCCURRENCE_PASS; sequential SQL only; no delivery or share link';
+END $queue$;
+RESET ROLE;
 ROLLBACK;
