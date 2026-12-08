@@ -5,6 +5,8 @@ cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 export CBA_TEST_LOG="$work/log"
+export CBA_TEST_STATE="$work/state"
+export GITHUB_ACTIONS=true GITHUB_REF=refs/heads/test/cba-runtime-integration-20261207
 cat > "$work/docker" <<'MOCK'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -30,7 +32,38 @@ case "$1" in
   dropdb) ;;
   psql)
     input=$(cat)
-    if [[ "$*" == *'-At -F |'* ]]; then
+    if [[ "$*" == *'-U supabase_admin -d template1'* ]]; then
+      [[ "$*" == *'-c '* ]] || exit 98
+      query="${*: -1}"
+      case "$query" in
+        "SELECT current_user="*)
+          echo preflight >> "$CBA_TEST_STATE"
+          if [[ "$CASE" == template_preflight ]]; then echo f; else echo t; fi;;
+        'ALTER DATABASE postgres ALLOW_CONNECTIONS false;')
+          echo fence >> "$CBA_TEST_STATE";;
+        'ALTER DATABASE postgres ALLOW_CONNECTIONS true;')
+          echo unfence >> "$CBA_TEST_STATE";;
+        'SELECT coalesce(bool_and(pg_terminate_backend(pid,5000)),true) FROM pg_stat_activity WHERE datname='\''postgres'\'';')
+          echo drain >> "$CBA_TEST_STATE"
+          if [[ "$CASE" == template_drain ]]; then echo f; else echo t; fi;;
+        'SELECT count(*) FROM pg_stat_activity WHERE datname='\''postgres'\'';')
+          if [[ "$CASE" == template_sessions ]]; then echo 1; else echo 0; fi;;
+        'CREATE DATABASE pr359_runtime_integration_test WITH TEMPLATE postgres OWNER postgres;')
+          echo create >> "$CBA_TEST_STATE"
+          [[ "$CASE" != template_create ]];;
+        'SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname='*)
+          echo t;;
+        *) exit 98;;
+      esac
+    elif [[ "$input" == *'WITH objects AS ('* ]]; then
+      if [[ "$*" == *'-d postgres '* ]]; then
+        echo source_digest >> "$CBA_TEST_STATE"
+        printf '%032d\n' 1
+      else
+        echo clone_digest >> "$CBA_TEST_STATE"
+        if [[ "$CASE" == template_drift ]]; then printf '%032d\n' 2; else printf '%032d\n' 1; fi
+      fi
+    elif [[ "$*" == *'-At -F |'* ]]; then
       for label in plain offline opening deposit lifecycle bulk; do
         [[ "$CASE" != missing || "$label" != lifecycle ]] || continue
         anchor=t; delegate=''
@@ -59,16 +92,33 @@ bash -n scripts/pr359-cba-compose-local.sh
 run_case() {
   export CASE="$1"; local expected="$2"; shift 2
   : > "$CBA_TEST_LOG"
+  : > "$CBA_TEST_STATE"
   if bash scripts/pr359-cba-compose-local.sh "$@" > "$work/out" 2>&1; then actual=pass; else actual=fail; fi
   [[ "$actual" == "$expected" ]] || { cat "$work/out"; exit 1; }
   if [[ "$expected" == pass ]]; then
     grep -q 'PR359_CBA_LOCAL_COMPOSITION_ONLY' "$work/out"
     grep -q 'PR359_CBA_COMPOSED_WRITER_OWNER_ACL_PARITY_PASS' "$work/out"
-    [[ $(grep -c '^psql$' "$CBA_TEST_LOG") == 6 ]]
+    if [[ "$CASE" != historical_candidate ]]; then [[ $(grep -c '^psql$' "$CBA_TEST_LOG") == 6 ]]; fi
   else
     ! grep -q 'PR359_CBA_LOCAL_COMPOSITION_ONLY' "$work/out"
   fi
   case "$CASE" in
+    historical_candidate)
+      grep -q PR359_CBA_LOCAL_TEMPLATE_CATALOG_PARITY_PASS "$work/out"
+      [[ "$(paste -sd, "$CBA_TEST_STATE")" == preflight,source_digest,fence,drain,create,unfence,clone_digest ]]
+      ! grep -Eq '^(pg_dump|pg_restore|createdb)$' "$CBA_TEST_LOG"
+      [[ $(grep -c '^dropdb$' "$CBA_TEST_LOG") == 1 ]];;
+    template_preflight)
+      [[ "$(cat "$CBA_TEST_STATE")" == preflight ]]
+      ! grep -q '^dropdb$' "$CBA_TEST_LOG";;
+    template_drain|template_sessions|template_create)
+      [[ "$(tail -1 "$CBA_TEST_STATE")" == unfence ]]
+      [[ $(grep -c '^unfence$' "$CBA_TEST_STATE") == 1 ]]
+      ! grep -q '^dropdb$' "$CBA_TEST_LOG";;
+    template_drift)
+      grep -q PR359_CBA_LOCAL_TEMPLATE_CATALOG_MISMATCH "$work/out"
+      [[ $(grep -c '^unfence$' "$CBA_TEST_STATE") == 1 ]]
+      [[ $(grep -c '^dropdb$' "$CBA_TEST_LOG") == 1 ]];;
     existing) ! grep -q '^dropdb$' "$CBA_TEST_LOG";;
     wrong_network|external|bad_mode) [[ ! -s "$CBA_TEST_LOG" ]];;
     missing|delegate|anchor) [[ $(grep -c '^psql$' "$CBA_TEST_LOG") == 1 ]]; grep -q '^dropdb$' "$CBA_TEST_LOG";;
@@ -83,6 +133,9 @@ run_case historical pass historical supabase_db_pr359-cba-local-schema
 run_case historical_candidate pass historical-candidate supabase_db_pr359-cba-local-schema
 grep -q PR359_CBA_NONAUTHORITATIVE_HISTORICAL_CANDIDATE_DRAFT_INSTALL_PASS "$work/out"
 ! grep -q "^PR359_CBA_HISTORICAL_SCHEMA_DRAFT_INSTALL_PASS$" "$work/out"
+for c in template_preflight template_drain template_sessions template_create template_drift; do
+  run_case "$c" fail historical-candidate supabase_db_pr359-cba-local-schema
+done
 run_case restored pass restored 000000000001
 run_case wrong_network fail restored 000000000001
 run_case external fail historical 'postgres://external.invalid/db'
