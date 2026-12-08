@@ -254,5 +254,58 @@ BEGIN
  THEN RAISE EXCEPTION 'CB_A_INVOICE_QUEUE_REDISCOVERY'; END IF;
  RAISE NOTICE 'PR359_CBA_COMPOSED_A2_INVOICE_LINK_QUEUE_REPLAY_PASS; sequential positive path only';
 END $invoice_queue$;
+
+-- A rejected multi-row page must not leave partial queue/link/audit effects.
+-- The invoice row is first by the candidate's deterministic invoice ordering.
+DO $atomic_page$
+DECLARE tenant bigint; site bigint; automation bigint; template bigint; payer bigint; actor bigint; account bigint;
+ invoice bigint; subscriber bigint; phone text; invoice_payment bigint; extra record;
+ occurrence text:='cba-atomic-page'; attempt uuid:=gen_random_uuid(); op_first text; op_second text;
+ page jsonb; fixture_hash text:=md5(gen_random_uuid()::text)||md5(gen_random_uuid()::text);
+ before_links bigint; before_audit bigint; before_messages bigint;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'service_role'
+ THEN RAISE EXCEPTION 'disposable atomic page only'; END IF;
+ SELECT t.id,s.id,a.id,a.template_id INTO STRICT tenant,site,automation,template FROM public.tenants t
+ JOIN public.sites s ON s.tenant_id=t.id JOIN public.powerhub_message_automations a ON a.tenant_id=t.id AND a.site_id=s.id
+ WHERE t.slug='cba-a2-run-fixture' AND a.name='CB-A later payment automation';
+ SELECT id INTO STRICT payer FROM public.users WHERE email='cba-a2-receipt@example.invalid';
+ SELECT id INTO STRICT actor FROM public.users WHERE email='cba-a2-queue@example.invalid' AND role='admin' AND platform_role='platform_admin' AND account_status='active';
+ SELECT a.id INTO STRICT account FROM public.company_accounts a WHERE a.tenant_id=tenant AND a.name='CB-A receipt cash';
+ SELECT i.id,s.id,s.phone,p.id INTO STRICT invoice,subscriber,phone,invoice_payment FROM public.invoices i JOIN public.subscribers s
+ ON s.id=i.subscriber_id AND s.tenant_id=i.tenant_id AND s.site_id=i.site_id
+ JOIN public.payments p ON p.invoice_id=i.id AND p.tenant_id=i.tenant_id AND p.site_id=i.site_id
+ WHERE i.tenant_id=tenant AND i.site_id=site AND s.phone='0000000121';
+ SELECT * INTO STRICT extra FROM public.powerhub_create_payment(tenant,site,payer,subscriber,NULL,'CBA-'||gen_random_uuid()::text,5,'cash',account,NULL,NULL,NULL,NULL,NULL,NULL,gen_random_uuid());
+ IF (SELECT count(*) FROM public.powerhub_payment_completion_page_v2(tenant,site,automation,occurrence,0))<>2
+ THEN RAISE EXCEPTION 'CB_A_ATOMIC_PAGE_FIXTURE_MISMATCH'; END IF;
+ IF public.powerhub_claim_unified_automation_run_v2(tenant,site,automation,occurrence,attempt) IS DISTINCT FROM true
+ THEN RAISE EXCEPTION 'CB_A_ATOMIC_PAGE_CLAIM_FAILED'; END IF;
+ SELECT count(*) INTO before_links FROM public.invoice_share_links l WHERE l.tenant_id=tenant AND l.invoice_id=invoice;
+ SELECT count(*) INTO before_audit FROM public.audit_logs a WHERE a.tenant_id=tenant AND a.entity_type='invoice_share_link';
+ SELECT count(*) INTO before_messages FROM public.notification_messages m WHERE m.tenant_id=tenant;
+ op_first:=format('automation:%s:payment:%s',automation,invoice_payment);
+ op_second:=format('automation:%s:payment:%s',automation,extra.payment_id);
+ page:=jsonb_build_array(
+ jsonb_build_object('subscriber_id',subscriber,'invoice_id',invoice,'payment_id',invoice_payment,
+ 'operation_key',op_first,'event_type','payment_received','template_id',template,'recipient',phone,'scheduled_at',now(),
+ 'link_token_hash',fixture_hash,'link_token_preview','CBAFIX02',
+ 'payload',jsonb_build_object('operationKey',op_first,'automationId',automation,'occurrenceKey',occurrence,'renderedText','Disposable invoice receipt')),
+ jsonb_build_object('subscriber_id',subscriber,'payment_id',extra.payment_id,
+ 'operation_key',op_second,'event_type','payment_received','template_id',template,'recipient','fixture mismatch','scheduled_at',now(),
+ 'payload',jsonb_build_object('operationKey',op_second,'automationId',automation,'occurrenceKey',occurrence,'renderedText','Disposable extra receipt')));
+ BEGIN
+  PERFORM public.powerhub_queue_automation_page_v2(tenant,site,automation,occurrence,attempt,actor,page);
+  RAISE EXCEPTION 'CB_A_ATOMIC_PAGE_UNEXPECTED_SUCCESS';
+ EXCEPTION WHEN raise_exception THEN IF SQLERRM<>'AUTOMATION_SUBSCRIBER_CHANGED' THEN RAISE; END IF; END;
+ IF (SELECT count(*) FROM public.invoice_share_links l WHERE l.tenant_id=tenant AND l.invoice_id=invoice)<>before_links
+ OR EXISTS(SELECT 1 FROM public.invoice_share_links l WHERE l.token_hash=fixture_hash)
+ OR (SELECT count(*) FROM public.audit_logs a WHERE a.tenant_id=tenant AND a.entity_type='invoice_share_link')<>before_audit
+ OR (SELECT count(*) FROM public.notification_messages m WHERE m.tenant_id=tenant)<>before_messages
+ OR (SELECT count(*) FROM public.powerhub_payment_completion_page_v2(tenant,site,automation,occurrence,0))<>2
+ THEN RAISE EXCEPTION 'CB_A_ATOMIC_PAGE_PARTIAL_EFFECT'; END IF;
+ PERFORM public.powerhub_finish_unified_automation_run_v2(tenant,site,automation,occurrence,attempt,'failed',2,0,0,2,'disposable validation rejection');
+ RAISE NOTICE 'PR359_CBA_COMPOSED_A2_ATOMIC_LINK_QUEUE_ROLLBACK_PASS; sequential SQL only';
+END $atomic_page$;
 RESET ROLE;
 ROLLBACK;
