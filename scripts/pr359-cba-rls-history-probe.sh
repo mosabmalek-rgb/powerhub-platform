@@ -2167,6 +2167,68 @@ END $verify$;
 COMMIT;
 SQL
       ;;
+    20261004114500_powerhub_ai_search_actor_context.sql)
+      # The pinned source DROPs its old three-argument overload and then
+      # REVOKEs from that deleted identity. Move only the obsolete REVOKE
+      # before the DROP, preserve the actor-aware function and fail closed.
+      [[ "$(git hash-object "$file")" == 2f5afff2ded248cc58e0648a8be9ff9ae616c030 ]] || return 2
+      printf '%s\n' 'BEGIN;'
+      cat <<'SQL'
+CREATE TEMP TABLE cba_ai_search_before ON COMMIT DROP AS
+ SELECT proowner,proacl,proconfig,prosecdef,provolatile,proretset,prorettype,
+ pg_get_function_result(oid) result_type,array_to_string(proargnames,',') argnames
+ FROM pg_proc WHERE oid=to_regprocedure('public.chat_ai_search_knowledge(text,text,integer)');
+DO $verify$
+DECLARE fn regprocedure:=to_regprocedure('public.chat_ai_search_knowledge(text,text,integer)');
+BEGIN
+ IF fn IS NULL OR to_regprocedure('public.chat_ai_search_knowledge(text,text,integer,bigint,uuid)') IS NOT NULL
+ OR NOT EXISTS(SELECT 1 FROM cba_ai_search_before b
+ WHERE b.prosecdef AND b.provolatile='s' AND b.proretset
+ AND pg_get_userbyid(b.proowner)='postgres' AND b.proconfig=ARRAY['search_path=""']::text[]
+ AND b.argnames='p_query,p_category,p_limit,article_id,title,primary_question,alternative_questions,answer,category,linked_route,related_operation,score')
+ OR NOT has_function_privilege('service_role',fn,'EXECUTE')
+ OR has_function_privilege('anon',fn,'EXECUTE') OR has_function_privilege('authenticated',fn,'EXECUTE')
+ OR EXISTS(SELECT 1 FROM cba_ai_search_before b CROSS JOIN LATERAL aclexplode(coalesce(b.proacl,acldefault('f',b.proowner))) acl WHERE acl.grantee=0)
+ THEN RAISE EXCEPTION 'CB_A_AI_SEARCH_PREDECESSOR_MISMATCH'; END IF;
+END $verify$;
+SQL
+      python3 - "$file" <<'PY' || return 2
+import pathlib,sys
+s=pathlib.Path(sys.argv[1]).read_text()
+drop="drop function if exists public.chat_ai_search_knowledge(text,text,integer);"
+revoke="revoke all on function public.chat_ai_search_knowledge(text,text,integer) from public,anon,authenticated;"
+old=drop+"\n"+revoke
+assert s.count(old)==1 and s.rstrip().endswith(old)
+new=revoke+"\n"+"drop function public.chat_ai_search_knowledge(text,text,integer) RESTRICT;"
+print(s.replace(old,new))
+PY
+      cat <<'SQL'
+DO $verify$
+DECLARE fn regprocedure:=to_regprocedure('public.chat_ai_search_knowledge(text,text,integer,bigint,uuid)');
+BEGIN
+ IF to_regprocedure('public.chat_ai_search_knowledge(text,text,integer)') IS NOT NULL OR fn IS NULL
+ OR NOT EXISTS(SELECT 1 FROM pg_proc p CROSS JOIN cba_ai_search_before b WHERE p.oid=fn
+ AND p.proowner=b.proowner AND p.proconfig=b.proconfig AND p.prosecdef=b.prosecdef
+ AND p.provolatile=b.provolatile AND p.proretset=b.proretset AND p.prorettype=b.prorettype
+ AND p.pronargdefaults=4
+ AND pg_get_function_result(p.oid)=b.result_type
+ AND array_to_string(p.proargnames,',')='p_query,p_category,p_limit,p_tenant_id,p_user_id,article_id,title,primary_question,alternative_questions,answer,category,linked_route,related_operation,score'
+ AND NOT EXISTS((SELECT * FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) EXCEPT SELECT * FROM aclexplode(coalesce(b.proacl,acldefault('f',b.proowner))))
+ UNION ALL (SELECT * FROM aclexplode(coalesce(b.proacl,acldefault('f',b.proowner))) EXCEPT SELECT * FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))))))
+ OR NOT has_function_privilege('service_role',fn,'EXECUTE') OR has_function_privilege('anon',fn,'EXECUTE') OR has_function_privilege('authenticated',fn,'EXECUTE')
+ THEN RAISE EXCEPTION 'CB_A_AI_SEARCH_ACTOR_CONTRACT_MISMATCH'; END IF;
+ -- Exercise a denied call; it must fail before reading any knowledge.
+ BEGIN
+  PERFORM * FROM public.chat_ai_search_knowledge('probe',NULL,1,NULL,NULL);
+  RAISE EXCEPTION 'CB_A_AI_SEARCH_MISSING_ACTOR_ACCEPTED';
+ EXCEPTION WHEN raise_exception THEN
+  IF SQLERRM <> 'UNAUTHORIZED' THEN RAISE; END IF;
+ END;
+ RAISE NOTICE 'PR359_CBA_AI_SEARCH_ACTOR_RESTRICT_CANDIDATE_PASS; full runtime acceptance unresolved';
+END $verify$;
+COMMIT;
+SQL
+      ;;
     20261005160000_chat_receipts_for_message.sql)
       # The original UUID-to-bigint predicate cannot compile. Do not repair it
       # by broadening tenant or platform access. Use the later exact, stricter
