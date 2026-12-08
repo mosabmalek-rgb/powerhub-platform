@@ -44,6 +44,18 @@ function relationDeclarations(statements) {
 function missingRelation(stderr) {
   return stderr.match(/\bERROR:\s+42P01:\s+relation "([a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z_][a-zA-Z0-9_]*)?)" does not exist\b/)?.[1]||null;
 }
+// Only emit bounded SQL identifier tokens, never raw stderr or SQL bodies.
+function missingColumn(stderr) {
+  return stderr.match(/\bERROR:\s+42703:\s+column (?:[a-zA-Z_][a-zA-Z0-9_]*\.)?"?([a-zA-Z_][a-zA-Z0-9_]{0,62})"?(?: of relation "[a-zA-Z_][a-zA-Z0-9_.]*")? does not exist\b/)?.[1]||null;
+}
+function missingFunction(stderr) {
+  return stderr.match(/\bERROR:\s+42883:\s+function ([a-zA-Z_][a-zA-Z0-9_]{0,62}(?:\.[a-zA-Z_][a-zA-Z0-9_]{0,62})?)\(/)?.[1]||null;
+}
+assert.equal(missingColumn('ERROR:  42703: column "client_operation_id" does not exist'),"client_operation_id");
+assert.equal(missingColumn('ERROR:  42703: column e.hr_sync_version does not exist'),"hr_sync_version");
+assert.equal(missingColumn('ERROR:  42703: column "private value" does not exist'),null);
+assert.equal(missingFunction('ERROR:  42883: function public.project_row(text, jsonb) does not exist'),"public.project_row");
+assert.equal(missingFunction('ERROR:  42P01: relation "public.sample" does not exist'),null);
 assert.deepEqual(relationDeclarations(splitSql("CREATE TABLE IF NOT EXISTS public.sample(id int); -- ignored\n CREATE VIEW public.v AS SELECT 1; SELECT 'create table public.fake(x int)';")),["public.sample","public.v"]);
 assert.equal(missingRelation('ERROR:  42P01: relation "public.sample" does not exist'),"public.sample");
 assert.equal(missingRelation('ERROR:  42703: column "x" does not exist'),null);
@@ -123,6 +135,10 @@ for(const def of queue){
   byDependency.set(category,(byDependency.get(category)||0)+1);
   hint=" missing_relation="+rel+" dependency_hint="+category+(first===undefined?"":" declared_in="+manifest[first]);
  }
+ const col=missingColumn(result.stderr||"");
+ const fn=missingFunction(result.stderr||"");
+ if(col)hint+=" missing_column="+col;
+ if(fn)hint+=" missing_function="+fn;
  console.log("CB_A_LOOKAHEAD_BLOCKED_AT_CURRENT_PREFIX file="+def.filename+" function="+def.name+" SQLSTATE="+state+hint);
 }
 const post=query("SELECT current_database()='postgres' AND current_setting('cron.launch_active_jobs',true)='off';");
