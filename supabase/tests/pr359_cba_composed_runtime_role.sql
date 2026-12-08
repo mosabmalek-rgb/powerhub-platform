@@ -239,5 +239,83 @@ BEGIN
  IF q.current_count IS DISTINCT FROM 0 THEN RAISE EXCEPTION 'CB_A_OPENING_DENIED_SIDE_EFFECT'; END IF;
  RAISE NOTICE 'PR359_CBA_COMPOSED_A1_OPENING_BASELINE_PASS; sequential SQL only';
 END $verify_opening$;
+
+-- Bulk import uses a freed quota slot. Assert partial result and exact replay.
+DO $verify_bulk$
+DECLARE actor bigint; tenant bigint; site bigint; archived_id bigint; imported_id bigint;
+ first_result record; replay_result record; q record;
+ op text:=gen_random_uuid()::text; fingerprint text:='cba-bulk-fixture-v1';
+ batch jsonb:='[{"sourceRow":2,"fullName":"CB-A bulk first","phone":"0000000107","subscriptionType":"residential","openingReading":40,"openingReadingApproved":true},{"sourceRow":3,"fullName":"CB-A bulk overflow","phone":"0000000108","subscriptionType":"residential"}]'::jsonb;
+BEGIN
+ IF current_user<>'service_role' THEN RAISE EXCEPTION 'CB_A_SERVICE_ROLE_NOT_ACTIVE'; END IF;
+ SELECT id INTO STRICT actor FROM public.users WHERE email='cba-quota-writer@example.invalid';
+ SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id
+ WHERE t.slug='cba-quota-fixture-manual-two';
+ SELECT s.id INTO STRICT archived_id FROM public.subscribers s WHERE s.tenant_id=tenant AND s.site_id=site AND s.phone='0000000102';
+ PERFORM public.powerhub_change_subscriber_lifecycle(tenant,site,actor,archived_id,'archive',gen_random_uuid());
+ SELECT * INTO STRICT q FROM public.powerhub_subscriber_quota_summary_v2(tenant);
+ IF ROW(q.current_count,q.remaining) IS DISTINCT FROM ROW(1,1) THEN RAISE EXCEPTION 'CB_A_BULK_FIXTURE_QUOTA_MISMATCH'; END IF;
+ SELECT * INTO STRICT first_result FROM public.powerhub_bulk_upsert_subscribers(tenant,site,actor,batch,false,9999,op,fingerprint);
+ IF first_result.replayed IS DISTINCT FROM false
+ OR jsonb_array_length(first_result.created) IS DISTINCT FROM 1
+ OR jsonb_array_length(first_result.updated) IS DISTINCT FROM 0
+ OR jsonb_array_length(first_result.failed) IS DISTINCT FROM 1
+ OR (first_result.created->0->>'sourceRow')::integer IS DISTINCT FROM 2
+ OR (first_result.failed->0->>'sourceRow')::integer IS DISTINCT FROM 3
+ THEN RAISE EXCEPTION 'CB_A_BULK_PARTIAL_QUOTA_MISMATCH'; END IF;
+ imported_id:=(first_result.created->0->>'id')::bigint;
+ IF NOT EXISTS(SELECT 1 FROM public.meter_readings mr WHERE mr.tenant_id=tenant AND mr.subscriber_id=imported_id
+ AND mr.is_opening_baseline AND mr.status='approved' AND mr.reading_value=40 AND mr.consumption_kwh=0)
+ OR EXISTS(SELECT 1 FROM public.invoices i WHERE i.tenant_id=tenant AND i.subscriber_id=imported_id)
+ THEN RAISE EXCEPTION 'CB_A_BULK_OPENING_BASELINE_MISMATCH'; END IF;
+ SELECT * INTO STRICT replay_result FROM public.powerhub_bulk_upsert_subscribers(tenant,site,actor,batch,false,9999,op,fingerprint);
+ IF ROW(replay_result.created,replay_result.updated,replay_result.failed,replay_result.replayed)
+ IS DISTINCT FROM ROW(first_result.created,first_result.updated,first_result.failed,true)
+ THEN RAISE EXCEPTION 'CB_A_BULK_REPLAY_MISMATCH'; END IF;
+ SELECT * INTO STRICT q FROM public.powerhub_subscriber_quota_summary_v2(tenant);
+ IF ROW(q.current_count,q.remaining,q.can_create) IS DISTINCT FROM ROW(2,0,false)
+ OR EXISTS(SELECT 1 FROM public.subscribers s WHERE s.tenant_id=tenant AND s.phone='0000000108')
+ OR (SELECT count(*) FROM public.offline_sync_operations o WHERE o.tenant_id=tenant AND o.site_id=site AND o.user_id=actor
+ AND o.client_operation_id=op AND o.operation_type='subscriber_bulk_import')<>1
+ THEN RAISE EXCEPTION 'CB_A_BULK_REPLAY_SIDE_EFFECT'; END IF;
+ RAISE NOTICE 'PR359_CBA_COMPOSED_A1_BULK_PARTIAL_QUOTA_BASELINE_REPLAY_PASS; sequential SQL only';
+END $verify_bulk$;
+
+-- Reserve an offline subscriber number and consume it through the real RPC.
+-- No synthetic claim insert and no hosted/device session or HTTP acceptance.
+DO $verify_offline$
+DECLARE actor bigint; tenant bigint; site bigint; device uuid:=gen_random_uuid(); request_id uuid:=gen_random_uuid();
+ op uuid:=gen_random_uuid(); grant_row record; repeated_grant record; created_row record; replay_row record;
+ q record; before_count integer; number_value text;
+BEGIN
+ IF current_user<>'service_role' THEN RAISE EXCEPTION 'CB_A_SERVICE_ROLE_NOT_ACTIVE'; END IF;
+ SELECT id INTO STRICT actor FROM public.users WHERE email='cba-quota-writer@example.invalid';
+ SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id
+ WHERE t.slug='cba-quota-fixture-unlimited';
+ SELECT current_count INTO STRICT before_count FROM public.powerhub_subscriber_quota_summary_v2(tenant);
+ SELECT * INTO STRICT grant_row FROM public.powerhub_reserve_offline_number_grant(tenant,site,actor,device,request_id,'subscriber','global',2,2880);
+ SELECT * INTO STRICT repeated_grant FROM public.powerhub_reserve_offline_number_grant(tenant,site,actor,device,request_id,'subscriber','global',2,2880);
+ IF grant_row.grant_id IS NULL OR cardinality(grant_row.reserved_values) IS DISTINCT FROM 2
+ OR ROW(repeated_grant.grant_id,repeated_grant.reserved_values,repeated_grant.expires_at)
+ IS DISTINCT FROM ROW(grant_row.grant_id,grant_row.reserved_values,grant_row.expires_at)
+ THEN RAISE EXCEPTION 'CB_A_OFFLINE_GRANT_REPLAY_MISMATCH'; END IF;
+ number_value:=grant_row.reserved_values[1];
+ SELECT * INTO STRICT created_row FROM public.powerhub_create_subscriber_with_offline_number(
+ tenant,site,actor,device,grant_row.grant_id,number_value,'CB-A offline subscriber','0000000109',NULL,NULL,'residential',op);
+ IF created_row.replayed IS DISTINCT FROM false OR created_row.subscriber_id IS NULL
+ OR created_row.subscriber_no IS DISTINCT FROM format('SUB-%s',lpad(number_value,6,'0'))
+ THEN RAISE EXCEPTION 'CB_A_OFFLINE_CREATE_MISMATCH'; END IF;
+ SELECT * INTO STRICT replay_row FROM public.powerhub_create_subscriber_with_offline_number(
+ tenant,site,actor,device,grant_row.grant_id,number_value,'CB-A offline subscriber','0000000109',NULL,NULL,'residential',op);
+ IF ROW(replay_row.subscriber_id,replay_row.subscriber_no,replay_row.replayed)
+ IS DISTINCT FROM ROW(created_row.subscriber_id,created_row.subscriber_no,true)
+ THEN RAISE EXCEPTION 'CB_A_OFFLINE_CREATE_REPLAY_MISMATCH'; END IF;
+ SELECT * INTO STRICT q FROM public.powerhub_subscriber_quota_summary_v2(tenant);
+ IF q.current_count IS DISTINCT FROM before_count+1
+ OR (SELECT count(*) FROM public.powerhub_offline_number_claims c WHERE c.grant_id=grant_row.grant_id AND c.client_operation_id=op::text)<>1
+ OR (SELECT count(*) FROM public.offline_sync_operations o WHERE o.tenant_id=tenant AND o.site_id=site AND o.user_id=actor AND o.client_operation_id=op::text)<>1
+ THEN RAISE EXCEPTION 'CB_A_OFFLINE_CLAIM_OR_QUOTA_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_COMPOSED_A1_OFFLINE_NUMBER_GRANT_CREATE_REPLAY_PASS; sequential SQL only';
+END $verify_offline$;
 RESET ROLE;
 ROLLBACK;
