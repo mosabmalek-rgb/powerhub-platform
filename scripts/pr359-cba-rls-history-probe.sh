@@ -894,6 +894,25 @@ emit_dated_file() {
   local file="$1"
   printf '\\set VERBOSITY verbose\n'
   case "$(basename "$file")" in
+    20261108225500_powerhub_account_transactions_identity_sequence_reconcile.sql)
+      # The historical file requires the protected runner's transaction.
+      # Retain its table lock, sequence checks, and transactional restart.
+      [[ "$(git hash-object "$file")" == 603a5fe52f1538cce8af5888b72bc6275579fc0b ]] || return 2
+      printf '%s\n' 'BEGIN;'
+      cat "$file"
+      printf '\n'
+      cat <<'SQL'
+DO $verify$
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_locks WHERE pid=pg_backend_pid()
+   AND locktype='relation' AND relation='public.account_transactions'::regclass
+   AND mode='ShareRowExclusiveLock' AND granted)
+ THEN RAISE EXCEPTION 'CB_A_ACCOUNT_TRANSACTION_IDENTITY_LOCK_NOT_HELD'; END IF;
+ RAISE NOTICE 'PR359_CBA_ACCOUNT_TRANSACTION_IDENTITY_ATOMIC_CANDIDATE_PASS';
+END $verify$;
+COMMIT;
+SQL
+      ;;
     20261105091623_powerhub_security_performance_advisor_hardening.sql)
       # The candidate lacks the redundant template index already targeted
       # for removal. Preserve the strict surviving-index shape and all
