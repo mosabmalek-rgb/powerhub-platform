@@ -894,6 +894,53 @@ emit_dated_file() {
   local file="$1"
   printf '\\set VERBOSITY verbose\n'
   case "$(basename "$file")" in
+    20261101104729_powerhub_staging_platform_admin_transfer_to_known_e2e_account.sql)
+      # Environment-specific approved transfer is not a clean-schema seed.
+      # Preserve its definition and final revoked ACL. Only on an empty
+      # identity catalog defer the one-time invocation; never create users.
+      [[ "$(git hash-object "$file")" == 62815073d511ed06e3a97942c8cf81c75f3f79ef ]] || return 2
+      printf '%s\n' 'BEGIN;'
+      python3 - "$file" <<'PY' || return 2
+import pathlib, sys
+source=pathlib.Path(sys.argv[1]).read_text()
+old="""DO $transfer$
+BEGIN
+  IF public.powerhub_staging_transfer_platform_admin_to_known_e2e_account() <> 'transferred' THEN
+    RAISE EXCEPTION 'STAGING_ADMIN_TRANSFER_UNEXPECTED_RESULT';
+  END IF;
+END
+$transfer$;"""
+new="""DO $transfer$
+BEGIN
+  IF EXISTS(SELECT 1 FROM auth.users) OR EXISTS(SELECT 1 FROM public.users) THEN
+    RAISE EXCEPTION 'CB_A_STAGING_ADMIN_TRANSFER_REQUIRES_EMPTY_IDENTITY_CATALOG';
+  END IF;
+  RAISE NOTICE 'PR359_CBA_STAGING_ADMIN_TRANSFER_DEFERRED; no identity created or promoted';
+END
+$transfer$;"""
+assert source.count(old)==1
+sys.stdout.write(source.replace(old,new))
+PY
+      printf '\n'
+      cat <<'SQL'
+DO $verify$
+DECLARE fn regprocedure := 'public.powerhub_staging_transfer_platform_admin_to_known_e2e_account()'::regprocedure;
+BEGIN
+ IF EXISTS(SELECT 1 FROM auth.users) OR EXISTS(SELECT 1 FROM public.users)
+ OR NOT EXISTS(SELECT 1 FROM pg_proc WHERE oid=fn AND prosecdef
+    AND pg_get_userbyid(proowner)='postgres'
+    AND proconfig=ARRAY['search_path=public, auth, pg_temp'])
+ OR has_function_privilege('service_role',fn,'EXECUTE')
+ OR has_function_privilege('anon',fn,'EXECUTE')
+ OR has_function_privilege('authenticated',fn,'EXECUTE')
+ OR EXISTS(SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+    WHERE p.oid=fn AND a.grantee=0 AND a.privilege_type='EXECUTE')
+ THEN RAISE EXCEPTION 'CB_A_STAGING_ADMIN_TRANSFER_BOUNDARY_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_STAGING_ADMIN_TRANSFER_SCHEMA_ONLY; identity transfer acceptance unresolved';
+END $verify$;
+COMMIT;
+SQL
+      ;;
     20261026101438_powerhub_trial_subscription_lifecycle_20261026.sql)
       # Production ledger 20260905184730, configurable trial duration v3.
       # Statement SHA256 3ebe02fc276a988b7fcf6e686b38168cdf69ef6f75cb83aad3da6d34f553e603
@@ -2614,6 +2661,7 @@ SQL
 
 applied=0
 deferred_seed_files=0
+deferred_identity_transfers=0
 for filename in "${dated[@]}"; do
   file="supabase/migrations/$filename"
   echo "CB_A_DATED_CANDIDATE_APPLY $((applied+1))/${#dated[@]} $filename $(git hash-object "$file")"
@@ -2642,6 +2690,10 @@ for filename in "${dated[@]}"; do
     deferred_seed_files=$((deferred_seed_files+1))
     echo "CB_A_DATED_CANDIDATE_DATA_DEBT files=$deferred_seed_files latest=$filename"
   fi
+  if grep -q 'PR359_CBA_STAGING_ADMIN_TRANSFER_DEFERRED' "$work/dated-current.log"; then
+    deferred_identity_transfers=$((deferred_identity_transfers+1))
+    echo "CB_A_DATED_CANDIDATE_IDENTITY_DEBT files=$deferred_identity_transfers latest=$filename"
+  fi
   if [[ "$cron_candidate_ready" == true ]]; then
     cron_jobs_disabled || { echo 'CB_A_CRON_WORKER_NOT_DISABLED_AFTER_MIGRATION' >&2; exit 1; }
   fi
@@ -2650,6 +2702,7 @@ done
 [[ "$applied" == "${#dated[@]}" ]]
 echo PR359_CBA_DATED_LEXICAL_CANDIDATE_EXECUTION_PASS
 echo "CB_A_DATED_CANDIDATE_DEFERRED_SEED_FILES=$deferred_seed_files; SEED_DATA_ACCEPTANCE=FALSE"
+echo "CB_A_DATED_CANDIDATE_DEFERRED_IDENTITY_TRANSFERS=$deferred_identity_transfers; IDENTITY_TRANSFER_ACCEPTANCE=FALSE"
 # The lexical execution alone cannot approve duplicate ordering, object
 # provenance, complete schema parity or the actual runtime contracts.
 sql -At -F '|' < supabase/tests/pr359_cba_writer_catalog_preflight.sql
