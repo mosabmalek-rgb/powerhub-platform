@@ -168,7 +168,14 @@ BEGIN
  EXCEPTION WHEN raise_exception THEN IF SQLERRM<>'SUBSCRIBER_FEATURE_DISABLED' THEN RAISE; END IF; END;
  SELECT t.id,s.id INTO STRICT other_tenant,other_site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id
  WHERE t.slug='cba-quota-fixture-unlimited';
- SELECT * INTO STRICT replay_row FROM public.powerhub_create_subscriber(other_tenant,other_site,actor,'CB-A unlimited','0000000105',NULL,NULL,'residential',gen_random_uuid(),0);
+ -- The same phone in a different tenant is allowed; duplicates inside
+ -- that tenant must fail even when the quota is unlimited.
+ SELECT * INTO STRICT replay_row FROM public.powerhub_create_subscriber(other_tenant,other_site,actor,'CB-A unlimited','0000000101',NULL,NULL,'residential',gen_random_uuid(),0);
+ BEGIN
+  PERFORM public.powerhub_create_subscriber(other_tenant,other_site,actor,'CB-A duplicate','0000000101',NULL,NULL,'residential',gen_random_uuid(),0);
+  RAISE EXCEPTION 'CB_A_WRITER_PHONE_DUPLICATE_NOT_ENFORCED';
+ EXCEPTION WHEN raise_exception THEN IF SQLERRM<>'DUPLICATE_SUBSCRIBER_PHONE' THEN RAISE; END IF; END;
+ RAISE NOTICE 'PR359_CBA_COMPOSED_A1_PHONE_TENANT_SCOPE_PASS; sequential SQL only';
  SELECT * INTO STRICT q FROM public.powerhub_subscriber_quota_summary_v2(other_tenant);
  IF replay_row.replayed OR ROW(q.current_count,q.quota_limit,q.remaining,q.can_create) IS DISTINCT FROM ROW(1,NULL::integer,NULL::integer,true)
  THEN RAISE EXCEPTION 'CB_A_WRITER_UNLIMITED_MISMATCH'; END IF;
