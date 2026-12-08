@@ -238,6 +238,15 @@ if [[ "$kind" == historical-candidate ]]; then
     echo 'PR359_CBA_A2_POSITIVE_RUN_GROUP_FAIL' >&2
     runtime_failed=1
   fi
+  # Independent real-payment visibility test. Its committed fixture is
+  # confined to this clone, which cleanup drops on success or failure.
+  source scripts/pr359-cba-composed-payment-visibility.sh
+  if cba_payment_visibility; then
+    echo 'PR359_CBA_A2_PAYMENT_VISIBILITY_GROUP_PASS'
+  else
+    echo 'PR359_CBA_A2_PAYMENT_VISIBILITY_GROUP_FAIL' >&2
+    runtime_failed=1
+  fi
   [[ "$runtime_failed" == 0 ]] || exit 1
 else
   sql < supabase/tests/pr359_cba_composed_runtime_role.sql
