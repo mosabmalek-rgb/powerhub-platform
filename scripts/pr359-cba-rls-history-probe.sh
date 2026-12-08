@@ -894,6 +894,48 @@ emit_dated_file() {
   local file="$1"
   printf '\\set VERBOSITY verbose\n'
   case "$(basename "$file")" in
+    20261025101753_powerhub_missing_schema_and_rpc_reconciliation.sql)
+      # CREATE TABLE IF NOT EXISTS cannot reconcile a pre-existing table.
+      # Both nullable text fields are declared in the pinned source itself
+      # and confirmed by a read-only Production pg_attribute inspection.
+      [[ "$(git hash-object "$file")" == 26511cea8f62267fffdfcc670309b3785f312f0c ]] || return 2
+      printf '%s\n' 'BEGIN;'
+      cat <<'SQL'
+ALTER TABLE public.access_recovery_requests
+  ADD COLUMN IF NOT EXISTS client_operation_id text,
+  ADD COLUMN IF NOT EXISTS request_fingerprint text;
+DO $verify$
+BEGIN
+ IF (SELECT count(*) FROM pg_attribute a
+     WHERE a.attrelid='public.access_recovery_requests'::regclass
+       AND a.attname IN ('client_operation_id','request_fingerprint')
+       AND a.atttypid='text'::regtype AND NOT a.attisdropped
+       AND NOT a.attnotnull AND NOT a.atthasdef)<>2
+ THEN RAISE EXCEPTION 'CB_A_ACCESS_RECOVERY_REPLAY_COLUMN_CONTRACT_MISMATCH'; END IF;
+END $verify$;
+SQL
+      cat "$file"
+      printf '\n'
+      cat <<'SQL'
+DO $verify$
+BEGIN
+ IF NOT EXISTS(
+   SELECT 1 FROM pg_index i JOIN pg_attribute a
+     ON a.attrelid=i.indrelid AND a.attnum=i.indkey[0]
+   WHERE i.indexrelid=to_regclass('public.access_recovery_requests_client_operation_id_uidx')
+     AND i.indrelid='public.access_recovery_requests'::regclass
+     AND i.indisunique AND i.indisvalid AND i.indisready
+     AND i.indnatts=1 AND a.attname='client_operation_id'
+     AND pg_get_expr(i.indpred,i.indrelid)='(client_operation_id IS NOT NULL)'
+ ) OR NOT EXISTS(SELECT 1 FROM pg_class WHERE oid='public.access_recovery_requests'::regclass AND relrowsecurity)
+ OR has_table_privilege('anon','public.access_recovery_requests','INSERT,UPDATE,DELETE,TRUNCATE')
+ OR has_table_privilege('authenticated','public.access_recovery_requests','INSERT,UPDATE,DELETE,TRUNCATE')
+ THEN RAISE EXCEPTION 'CB_A_ACCESS_RECOVERY_REPLAY_INDEX_OR_ACL_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_ACCESS_RECOVERY_REPLAY_COLUMNS_CANDIDATE_PASS; runtime and full ACL acceptance unresolved';
+END $verify$;
+COMMIT;
+SQL
+      ;;
     20261023162500_powerhub_generator_reading_index_reconciliation.sql)
       # Missing dated ledger prerequisite, Production 20260919155210
       # harden_reading_approval_replay_contract (read-only source evidence).
