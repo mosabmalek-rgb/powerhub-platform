@@ -335,11 +335,64 @@ emit_migrations() {
     printf '\n'
   done
 }
-emit_before_0054() {
+emit_through_0021() {
   cat "$work/preflight.sql" "$work/prefix-guard.sql"
   printf '\\set VERBOSITY verbose\n'
   emit_migrations "$work/upstream.sql" "$migration" "$m6" "$m7" "$m8" "$m9" "$m10a" "$m10b" \
-    "${extra[@]}" "${later[@]:0:33}"
+    "${extra[@]}" "${later[0]}"
+}
+m22="${later[1]}"
+[[ "$m22" == */0022_powerhub_branch_settings.sql ]]
+# Reproduce the original syntax error on the exact pinned historical bytes.
+if { emit_through_0021; emit_migrations "$m22"; printf 'ROLLBACK;\n'; } | sql -qAt >"$work/0022-original.log" 2>&1; then
+  echo CB_A_0022_EXPECTED_FAILURE_NOT_REPRODUCED >&2
+  exit 1
+fi
+cat "$work/0022-original.log"
+[[ "$(grep '^CB_A_DIAGNOSTIC_APPLY ' "$work/0022-original.log" | tail -1)" == "CB_A_DIAGNOSTIC_APPLY $(basename "$m22")" ]]
+grep -Fq '42601: syntax error at or near "$"' "$work/0022-original.log"
+echo PR359_CBA_ORIGINAL_0022_DELIMITER_FAILURE_REPRODUCED
+# Only change the two exact delimiter lines in a disposable file; do not
+# rewrite other function bodies, ACLs, data, or historical repository files.
+node --input-type=module - "$m22" > "$work/0022-delimiter-candidate.sql" <<'NODE'
+import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
+const source=readFileSync(process.argv[2],"utf8");
+const start="set search_path=public,pg_temp as $\n";
+const end="end; $;\n";
+assert.equal(source.split(start).length,2);
+assert.equal(source.split(end).length,2);
+const fixed=source.replace(start,()=>start.replace("$",()=>"$$")).replace(end,()=>end.replace("$",()=>"$$"));
+assert.equal(fixed.length,source.length+2);
+process.stdout.write(fixed);
+NODE
+cat > "$work/0022-assert.sql" <<'SQL'
+DO $verify$
+DECLARE fn regprocedure;
+BEGIN
+ FOREACH fn IN ARRAY ARRAY[
+   'public.powerhub_create_site(bigint,bigint,text,text,text,text)'::regprocedure,
+   'public.powerhub_update_site_anomaly(bigint,bigint,bigint,integer)'::regprocedure,
+   'public.powerhub_update_site(bigint,bigint,bigint,text,text,text,text,integer)'::regprocedure
+ ] LOOP
+  IF (SELECT prosecdef FROM pg_proc WHERE oid=fn)
+     OR NOT has_function_privilege('service_role',fn,'EXECUTE')
+     OR has_function_privilege('anon',fn,'EXECUTE')
+     OR has_function_privilege('authenticated',fn,'EXECUTE')
+     OR EXISTS(SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+               WHERE p.oid=fn AND a.grantee=0 AND a.privilege_type='EXECUTE')
+  THEN RAISE EXCEPTION 'CB_A_0022_CANDIDATE_RPC_ACL'; END IF;
+ END LOOP;
+END $verify$;
+ROLLBACK;
+SQL
+{ emit_through_0021; emit_migrations "$work/0022-delimiter-candidate.sql"; cat "$work/0022-assert.sql"; } | sql -qAt
+[[ "$(printf "SELECT count(*) FROM supabase_migrations.schema_migrations;\n" | sql -qAt)" == 4 ]]
+[[ "$(printf "SELECT to_regprocedure('public.powerhub_create_site(bigint,bigint,text,text,text,text)') IS NULL AND to_regprocedure('public.rls_auto_enable()') IS NULL AND NOT EXISTS(SELECT 1 FROM pg_event_trigger WHERE evtname='ensure_rls');\n" | sql -qAt)" == t ]]
+echo PR359_CBA_0022_DELIMITER_CANDIDATE_ACL_ROLLBACK_PASS
+emit_before_0054() {
+  emit_through_0021
+  emit_migrations "$work/0022-delimiter-candidate.sql" "${later[@]:2:31}"
 }
 # Require exact error location and SQLSTATE. ON_ERROR_STOP disconnect rolls back.
 if { emit_before_0054; emit_migrations "$m54"; printf 'ROLLBACK;\n'; } | sql -qAt >"$work/0054-original.log" 2>&1; then
@@ -407,8 +460,7 @@ run_later_order() {
     return 1
   fi
   cat "$work/later-$label.log" >&2
-  grep -E '^CB_A_0060_DIGEST=[a-f0-9]{32}
- "$work/later-$label.log"
+  grep -E '^CB_A_0060_DIGEST=[a-f0-9]{32}$' "$work/later-$label.log"
 }
 digest_a="$(run_later_order A "$m60a" "$m60b")"
 echo PR359_CBA_0054_ACL_CANDIDATE_0060_A_PASS
