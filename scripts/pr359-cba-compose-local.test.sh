@@ -73,6 +73,20 @@ case "$1" in
         if [[ "$CASE" == anchor && "$label" == opening ]]; then anchor=f; fi
         printf '%s|signature|t|%s|%s\n' "$label" "$anchor" "$delegate"
       done
+    elif [[ "$*" == *'CBA_VISIBILITY_OBSERVE:'* ]]; then
+      # Protocol mock only: no claim that independent DB sessions were tested.
+      case "$*" in
+        *CBA_VISIBILITY_OBSERVE:initial*|*CBA_VISIBILITY_OBSERVE:before_COMMIT*) echo '0|0|0|0';;
+        *CBA_VISIBILITY_OBSERVE:after_COMMIT*) if [[ "$CASE" == visibility_failure ]]; then echo '0|0|0|0'; else echo '1|1|1|1'; fi;;
+        *CBA_VISIBILITY_OBSERVE:before_ROLLBACK*|*CBA_VISIBILITY_OBSERVE:after_ROLLBACK*) echo '1|1|1|1';;
+        *) exit 98;;
+      esac
+    elif [[ "$*" == *"application_name='cba_visibility_writer'"* ]]; then
+      echo t
+    elif [[ "$input" == *CB_A_VIS_WRITER_EVENT_MISSING* ]]; then
+      :
+    elif [[ "$input" == *PR359_CBA_VISIBILITY_FIXTURE_READY* ]]; then
+      echo PR359_CBA_VISIBILITY_FIXTURE_READY
     elif [[ "$*" == *'-qAt'* ]]; then
       if [[ "$CASE" == writer_acl_failure ]]; then exit 1; fi
       if [[ "$CASE" == writer_acl_drift && $(grep -c '^psql$' "$CBA_TEST_LOG") == 5 ]]; then
@@ -141,6 +155,40 @@ run_case() {
         [[ $(grep -c '^psql$' "$CBA_TEST_LOG") == 6 ]]
       fi
       grep -q '^dropdb$' "$CBA_TEST_LOG";;
+    visibility_failure)
+      grep -q PR359_CBA_RUNTIME_ROLE_GROUP_PASS "$work/out"
+      grep -q PR359_CBA_A2_POSITIVE_RUN_GROUP_PASS "$work/out"
+      grep -q PR359_CBA_A2_PAYMENT_VISIBILITY_GROUP_FAIL "$work/out"
+      [[ $(grep -c '^dropdb      grep -q PR359_CBA_RUNTIME_ROLE_GROUP_PASS "$work/out"
+      grep -q PR359_CBA_A2_POSITIVE_RUN_GROUP_FAIL "$work/out"
+      [[ $(grep -c '^dropdb$' "$CBA_TEST_LOG") == 1 ]];;
+    *) [[ $(grep -c '^dropdb$' "$CBA_TEST_LOG") == 1 ]];;
+  esac
+  printf 'PASS mock case %s\n' "$CASE"
+}
+run_case historical pass historical supabase_db_pr359-cba-local-schema
+run_case historical_candidate pass historical-candidate supabase_db_pr359-cba-local-schema
+grep -q PR359_CBA_NONAUTHORITATIVE_HISTORICAL_CANDIDATE_DRAFT_INSTALL_PASS "$work/out"
+! grep -q "^PR359_CBA_HISTORICAL_SCHEMA_DRAFT_INSTALL_PASS$" "$work/out"
+grep -q PR359_CBA_RUNTIME_ROLE_GROUP_PASS "$work/out"
+grep -q PR359_CBA_A2_POSITIVE_RUN_GROUP_PASS "$work/out"
+grep -q PR359_CBA_A2_PAYMENT_VISIBILITY_GROUP_PASS "$work/out"
+run_case runtime_failure fail historical-candidate supabase_db_pr359-cba-local-schema
+run_case positive_run_failure fail historical-candidate supabase_db_pr359-cba-local-schema
+run_case visibility_failure fail historical-candidate supabase_db_pr359-cba-local-schema
+run_case template_exit_race pass historical-candidate supabase_db_pr359-cba-local-schema
+for c in template_preflight template_drain template_sessions template_create template_drift template_sql_error; do
+  run_case "$c" fail historical-candidate supabase_db_pr359-cba-local-schema
+done
+run_case restored pass restored 000000000001
+run_case wrong_network fail restored 000000000001
+run_case external fail historical 'postgres://external.invalid/db'
+run_case bad_mode fail invalid supabase_db_pr359-cba-local-schema
+for c in existing dump_failure restore_failure missing delegate anchor install_failure writer_acl_failure writer_acl_drift runtime_failure; do
+  run_case "$c" fail historical supabase_db_pr359-cba-local-schema
+done
+echo PR359_CBA_COMPOSE_MOCK_PROTOCOL_PASS
+ "$CBA_TEST_LOG") == 1 ]];;
     positive_run_failure)
       grep -q PR359_CBA_RUNTIME_ROLE_GROUP_PASS "$work/out"
       grep -q PR359_CBA_A2_POSITIVE_RUN_GROUP_FAIL "$work/out"
