@@ -818,6 +818,47 @@ END $verify$;
 COMMIT;
 SQL
 }
+# Supabase Cron is a real managed extension, not an application table.
+# Enable only on the guarded, disposable local stack and disable its worker
+# globally BEFORE creating any job metadata. Never emulate cron.job or run jobs.
+cron_candidate_ready=false
+cron_jobs_disabled() {
+  [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_settings WHERE name='cron.launch_active_jobs' AND context='sighup' AND setting='off');")" == t ]]
+}
+prepare_candidate_cron() {
+  [[ "$cron_candidate_ready" == false ]] || return 2
+  [[ "$(sql -qAt -c "SELECT current_database()='postgres' AND current_setting('cron.database_name',true)='postgres' AND EXISTS(SELECT 1 FROM pg_settings WHERE name='cron.launch_active_jobs' AND context='sighup') AND EXISTS(SELECT 1 FROM pg_available_extensions WHERE name='pg_cron') AND NOT EXISTS(SELECT 1 FROM pg_extension WHERE extname='pg_cron') AND to_regnamespace('cron') IS NULL;")" == t ]] ||
+    { echo 'CB_A_CRON_LOCAL_PREREQUISITE_MISMATCH' >&2; return 1; }
+  # PostgreSQL ALTER SYSTEM requires a privileged local role; this socket and
+  # pinned container cannot target a hosted instance. The entire stack is deleted.
+  docker_local exec -i "$source" psql -X -w -h /var/run/postgresql -U supabase_admin -d postgres -v ON_ERROR_STOP=1 -qAt \
+    -c "ALTER SYSTEM SET cron.launch_active_jobs = 'off';"
+  [[ "$(docker_local exec -i "$source" psql -X -w -h /var/run/postgresql -U supabase_admin -d postgres -v ON_ERROR_STOP=1 -qAt -c 'SELECT pg_reload_conf();')" == t ]]
+  for ((attempt=0; attempt<50; attempt++)); do
+    if cron_jobs_disabled; then break; fi
+    sleep 0.2
+  done
+  cron_jobs_disabled || { echo 'CB_A_CRON_WORKER_NOT_DISABLED' >&2; return 1; }
+  sql -qAt <<'SQL'
+BEGIN;
+CREATE EXTENSION pg_cron WITH SCHEMA pg_catalog;
+DO $verify$
+BEGIN
+ IF current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'off'
+    OR NOT EXISTS(SELECT 1 FROM pg_depend d JOIN pg_extension e ON e.oid=d.refobjid
+         WHERE e.extname='pg_cron' AND d.refclassid='pg_extension'::regclass
+           AND d.classid='pg_class'::regclass AND d.objid=to_regclass('cron.job') AND d.deptype='e')
+    OR to_regprocedure('cron.schedule(text,text,text)') IS NULL
+    OR to_regprocedure('cron.unschedule(bigint)') IS NULL
+    OR EXISTS(SELECT 1 FROM cron.job)
+ THEN RAISE EXCEPTION 'CB_A_CRON_EXTENSION_OR_CATALOG_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_REAL_LOCAL_CRON_EXTENSION_DISABLED_WORKER_CANDIDATE_PASS';
+END $verify$;
+COMMIT;
+SQL
+  cron_jobs_disabled || return 1
+  cron_candidate_ready=true
+}
 emit_dated_file() {
   local file="$1"
   printf '\\set VERBOSITY verbose\n'
@@ -915,6 +956,29 @@ END $verify$;
 COMMIT;
 SQL
       ;;
+    20260920180000_platform_announcements_scheduler.sql)
+      # Preserve the original migration bytes. The genuine scheduler records the
+      # job, but the local worker remains globally disabled throughout replay.
+      printf '%s\n' 'BEGIN;'
+      cat "$file"
+      printf '\n'
+      cat <<'SQL'
+DO $verify$
+BEGIN
+ IF current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'off'
+    OR (SELECT count(*) FROM cron.job WHERE jobname='powerhub-platform-announcements-publish')<>1
+    OR NOT EXISTS(SELECT 1 FROM cron.job WHERE jobname='powerhub-platform-announcements-publish'
+         AND schedule='* * * * *' AND btrim(command)='select public.powerhub_publish_due_platform_announcements();'
+         AND username='postgres' AND database=current_database() AND active)
+    OR NOT EXISTS(SELECT 1 FROM pg_proc WHERE oid=to_regprocedure('public.powerhub_publish_due_platform_announcements()')
+         AND prosecdef AND pg_get_userbyid(proowner)='postgres'
+         AND proconfig=ARRAY['search_path=public, pg_temp'])
+ THEN RAISE EXCEPTION 'CB_A_CRON_ANNOUNCEMENT_CONTRACT_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_CRON_ANNOUNCEMENT_METADATA_CANDIDATE_PASS; no job execution claimed';
+END $verify$;
+COMMIT;
+SQL
+      ;;
     *) cat "$file"; printf '\n';;
   esac
 }
@@ -923,6 +987,12 @@ applied=0
 for filename in "${dated[@]}"; do
   file="supabase/migrations/$filename"
   echo "CB_A_DATED_CANDIDATE_APPLY $((applied+1))/${#dated[@]} $filename $(git hash-object "$file")"
+  if [[ "$filename" == 20260920180000_platform_announcements_scheduler.sql ]]; then
+    prepare_candidate_cron
+  fi
+  if [[ "$cron_candidate_ready" == true ]]; then
+    cron_jobs_disabled || { echo 'CB_A_CRON_WORKER_NOT_DISABLED_BEFORE_MIGRATION' >&2; exit 1; }
+  fi
   # A fresh session for each migration prevents leaked session settings from
   # influencing later files. ON_ERROR_STOP is retained; no skip-on-error.
   if ! emit_dated_file "$file" |
@@ -932,6 +1002,9 @@ for filename in "${dated[@]}"; do
     exit 1
   fi
   cat "$work/dated-current.log"
+  if [[ "$cron_candidate_ready" == true ]]; then
+    cron_jobs_disabled || { echo 'CB_A_CRON_WORKER_NOT_DISABLED_AFTER_MIGRATION' >&2; exit 1; }
+  fi
   applied=$((applied+1))
 done
 [[ "$applied" == "${#dated[@]}" ]]
