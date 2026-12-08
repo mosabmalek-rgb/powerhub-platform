@@ -735,13 +735,21 @@ echo PR359_CBA_DISPOSABLE_CANDIDATE_PREFIX_0089_COMMITTED
 # explicit replacements atomically; preserve source bytes, owner and ACL.
 emit_dated_contract_replacement() {
   local signature="$1" old_result="$2" new_result="$3" old_argnames="$4" new_argnames="$5" file="$6"
-  local security_mode="${7:-definer}" acl_mode="${8:-source}"
+  local security_mode="${7:-definer}" acl_mode="${8:-source}" config_mode="${9:-preserve}"
   [[ "$security_mode" == definer || "$security_mode" == invoker ]] || return 2
   [[ "$acl_mode" == source || "$acl_mode" == preserve ]] || return 2
+  case "$config_mode" in
+    preserve) ;;
+    platform_role_audit_path)
+      [[ "$signature" == "public.powerhub_admin_set_platform_access_role(bigint,bigint,text)" && "$security_mode" == definer && "$acl_mode" == source ]] || return 2
+      [[ "$(git hash-object "$file")" == 2db235d33f6f0edee5bfe9f8512d9caacdfa464f ]] || return 2;;
+    *) return 2;;
+  esac
   printf '%s\n' 'BEGIN;'
   printf "\\\\set cba_sig '%s'\n\\\\set cba_old_result '%s'\n\\\\set cba_new_result '%s'\n\\\\set cba_old_names '%s'\n\\\\set cba_new_names '%s'\n" \
     "$signature" "$old_result" "$new_result" "$old_argnames" "$new_argnames"
   printf "\\\\set cba_security_mode '%s'\n" "$security_mode"
+  printf "\\\\set cba_config_mode '%s'\n" "$config_mode"
   cat <<'SQL'
 CREATE TEMP TABLE cba_dated_rpc_before ON COMMIT DROP AS
 SELECT p.oid::regprocedure::text AS signature, p.proowner,p.prosecdef,p.proconfig,p.proacl,
@@ -751,7 +759,8 @@ SELECT set_config('cba.old_result', :'cba_old_result', true),
        set_config('cba.old_names', :'cba_old_names', true),
        set_config('cba.new_result', :'cba_new_result', true),
        set_config('cba.new_names', :'cba_new_names', true),
-       set_config('cba.security_mode', :'cba_security_mode', true);
+       set_config('cba.security_mode', :'cba_security_mode', true),
+       set_config('cba.config_mode', :'cba_config_mode', true);
 DO $verify$
 BEGIN
  IF (SELECT count(*) FROM cba_dated_rpc_before)<>1 OR NOT EXISTS(
@@ -763,13 +772,35 @@ BEGIN
       AND NOT has_function_privilege('anon',signature,'EXECUTE')
       AND NOT has_function_privilege('authenticated',signature,'EXECUTE')
       AND NOT EXISTS(SELECT 1 FROM aclexplode(proacl) a WHERE a.grantee=0)
- ) THEN RAISE EXCEPTION 'CB_A_DATED_RPC_SOURCE_MISMATCH'; END IF;
+ ) THEN
+   RAISE NOTICE 'CB_A_DATED_RPC_SOURCE_DIAGNOSTIC: %', (SELECT jsonb_agg(jsonb_build_object('signature',signature,'result',result_type,'args',argnames,'config',proconfig,'definer',prosecdef,'owner',pg_get_userbyid(proowner))) FROM cba_dated_rpc_before);
+   RAISE EXCEPTION 'CB_A_DATED_RPC_SOURCE_MISMATCH';
+ END IF;
+ IF current_setting('cba.config_mode')='platform_role_audit_path' AND NOT EXISTS(
+   SELECT 1 FROM cba_dated_rpc_before WHERE proconfig=ARRAY['search_path=""']::text[]
+ ) THEN RAISE EXCEPTION 'CB_A_PLATFORM_ROLE_AUDIT_PATH_SOURCE_MISMATCH'; END IF;
 END $verify$;
 SELECT format('DROP FUNCTION %s RESTRICT',signature) FROM cba_dated_rpc_before
 \gexec
 SQL
   cat "$file"
   printf '\n'
+  if [[ "$config_mode" == platform_role_audit_path ]]; then
+    # 221945 deliberately hardened the path to empty. 241700 restores a
+    # broader path in the original source. Its role RPC references qualified
+    # relations and built-ins; retain the audited path in the local candidate.
+    # This is an explicit candidate divergence, not original historical parity.
+    cat <<'SQL'
+DO $path$
+DECLARE fn regprocedure := 'public.powerhub_admin_set_platform_access_role(bigint,bigint,text)'::regprocedure;
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_proc WHERE oid=fn AND proconfig=ARRAY['search_path=public, pg_temp']::text[])
+ THEN RAISE EXCEPTION 'CB_A_PLATFORM_ROLE_RECONCILIATION_PATH_SOURCE_MISMATCH'; END IF;
+ ALTER FUNCTION public.powerhub_admin_set_platform_access_role(bigint,bigint,text) SET search_path = '';
+ RAISE NOTICE 'PR359_CBA_PLATFORM_ROLE_AUDIT_PATH_RETAINED_CANDIDATE_ONLY';
+END $path$;
+SQL
+  fi
   if [[ "$acl_mode" == preserve ]]; then
     # CREATE OR REPLACE preserves ACL; our explicit RESTRICT recreation does
     # not. The pinned deny-all migration contains no ACL statements. Restore
@@ -1430,13 +1461,13 @@ SQL
         'p_actor_user_id,p_user_id,p_platform_role,success,platform_role' \
         'p_actor_user_id,p_target_user_id,p_platform_role,success,platform_role' "$file";;
     20260924170000_powerhub_platform_support_production_reconciliation.sql)
-      # The 221905 predecessor returns two fields and uses p_target_user_id.
-      # Preserve the source's new idempotency contract and guard prior ACL.
+      # 221945 (manifest entry 121) supersedes 221905: p_user_id and empty path.
+      # Retain that hardened path in the candidate while restoring the new OUT shape.
       [[ "$(git hash-object "$file")" == 2db235d33f6f0edee5bfe9f8512d9caacdfa464f ]] || return 2
       emit_dated_contract_replacement 'public.powerhub_admin_set_platform_access_role(bigint,bigint,text)' \
         'TABLE(success boolean, platform_role text)' 'TABLE(success boolean, platform_role text, replayed boolean)' \
-        'p_actor_user_id,p_target_user_id,p_platform_role,success,platform_role' \
-        'p_actor_user_id,p_user_id,p_platform_role,success,platform_role,replayed' "$file";;
+        'p_actor_user_id,p_user_id,p_platform_role,success,platform_role' \
+        'p_actor_user_id,p_user_id,p_platform_role,success,platform_role,replayed' "$file" definer source platform_role_audit_path;;
     20260926123000_powerhub_upgrade_review_hardening.sql)
       [[ "$(git hash-object "$file")" == ae9100ff76d479576e3d7bab98a416b5b22d6e48 ]] || return 2
       emit_dated_contract_replacement 'public.powerhub_admin_review_subscription_upgrade_request(bigint,bigint,text,text)' \
