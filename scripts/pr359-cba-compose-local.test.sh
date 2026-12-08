@@ -80,6 +80,9 @@ run_case() {
   printf 'PASS mock case %s\n' "$CASE"
 }
 run_case historical pass historical supabase_db_pr359-cba-local-schema
+run_case historical_candidate pass historical-candidate supabase_db_pr359-cba-local-schema
+grep -q PR359_CBA_NONAUTHORITATIVE_HISTORICAL_CANDIDATE_DRAFT_INSTALL_PASS "$work/out"
+! grep -q "^PR359_CBA_HISTORICAL_SCHEMA_DRAFT_INSTALL_PASS$" "$work/out"
 run_case restored pass restored 000000000001
 run_case wrong_network fail restored 000000000001
 run_case external fail historical 'postgres://external.invalid/db'

@@ -730,13 +730,95 @@ sed '$s/^ROLLBACK;$/COMMIT;/' "$work/post81-assert.sql" > "$work/post81-candidat
 [[ "$(printf "SELECT count(*) FROM supabase_migrations.schema_migrations;\n" | sql -qAt)" == 4 ]]
 echo PR359_CBA_DISPOSABLE_CANDIDATE_PREFIX_0089_COMMITTED
 
+# The 0086/0088 definitions conflict with the three pinned September
+# replacements (OUT row shape or parameter name changes). Execute only these
+# explicit replacements atomically; preserve source bytes, owner and ACL.
+emit_dated_contract_replacement() {
+  local signature="$1" old_result="$2" new_result="$3" old_argnames="$4" new_argnames="$5" file="$6"
+  printf '%s\n' 'BEGIN;'
+  printf "\\\\set cba_sig '%s'\n\\\\set cba_old_result '%s'\n\\\\set cba_new_result '%s'\n\\\\set cba_old_names '%s'\n\\\\set cba_new_names '%s'\n" \
+    "$signature" "$old_result" "$new_result" "$old_argnames" "$new_argnames"
+  cat <<'SQL'
+CREATE TEMP TABLE cba_dated_rpc_before ON COMMIT DROP AS
+SELECT p.oid::regprocedure::text AS signature, p.proowner,p.prosecdef,p.proconfig,p.proacl,
+       pg_get_function_result(p.oid) AS result_type,array_to_string(p.proargnames,',') AS argnames
+FROM pg_proc p WHERE p.oid=to_regprocedure(:'cba_sig');
+SELECT set_config('cba.old_result', :'cba_old_result', true),
+       set_config('cba.old_names', :'cba_old_names', true),
+       set_config('cba.new_result', :'cba_new_result', true),
+       set_config('cba.new_names', :'cba_new_names', true);
+DO $verify$
+BEGIN
+ IF (SELECT count(*) FROM cba_dated_rpc_before)<>1 OR NOT EXISTS(
+    SELECT 1 FROM cba_dated_rpc_before WHERE result_type=current_setting('cba.old_result')
+      AND argnames=current_setting('cba.old_names') AND prosecdef
+      AND proowner=(SELECT oid FROM pg_roles WHERE rolname=current_user)
+      AND has_function_privilege('service_role',signature,'EXECUTE')
+      AND NOT has_function_privilege('anon',signature,'EXECUTE')
+      AND NOT has_function_privilege('authenticated',signature,'EXECUTE')
+      AND NOT EXISTS(SELECT 1 FROM aclexplode(proacl) a WHERE a.grantee=0)
+ ) THEN RAISE EXCEPTION 'CB_A_DATED_RPC_SOURCE_MISMATCH'; END IF;
+END $verify$;
+SELECT format('DROP FUNCTION %s RESTRICT',signature) FROM cba_dated_rpc_before
+\gexec
+SQL
+  cat "$file"
+  printf '\n'
+  cat <<'SQL'
+DO $verify$
+DECLARE old record; actual record; fn regprocedure;
+BEGIN
+ SELECT * INTO STRICT old FROM cba_dated_rpc_before;
+ fn:=to_regprocedure(old.signature);
+ IF fn IS NULL THEN RAISE EXCEPTION 'CB_A_DATED_RPC_REPLACEMENT_MISSING'; END IF;
+ SELECT p.proowner,p.prosecdef,p.proconfig,pg_get_function_result(p.oid) AS result_type,
+        array_to_string(p.proargnames,',') AS argnames INTO STRICT actual FROM pg_proc p WHERE p.oid=fn;
+ IF actual.proowner IS DISTINCT FROM old.proowner OR actual.prosecdef IS DISTINCT FROM old.prosecdef
+    OR actual.proconfig IS DISTINCT FROM old.proconfig
+    OR actual.result_type IS DISTINCT FROM current_setting('cba.new_result')
+    OR actual.argnames IS DISTINCT FROM current_setting('cba.new_names')
+    OR NOT has_function_privilege('service_role',fn,'EXECUTE')
+    OR has_function_privilege('anon',fn,'EXECUTE') OR has_function_privilege('authenticated',fn,'EXECUTE')
+    OR EXISTS(
+       (SELECT grantor,grantee,privilege_type,is_grantable FROM aclexplode(old.proacl)
+        EXCEPT SELECT grantor,grantee,privilege_type,is_grantable FROM pg_proc p CROSS JOIN LATERAL aclexplode(p.proacl) WHERE p.oid=fn)
+       UNION ALL
+       (SELECT grantor,grantee,privilege_type,is_grantable FROM pg_proc p CROSS JOIN LATERAL aclexplode(p.proacl) WHERE p.oid=fn
+        EXCEPT SELECT grantor,grantee,privilege_type,is_grantable FROM aclexplode(old.proacl))
+    )
+ THEN RAISE EXCEPTION 'CB_A_DATED_RPC_REPLACEMENT_MISMATCH: %',fn; END IF;
+ RAISE NOTICE 'PR359_CBA_DATED_RPC_RESTRICT_REPLACEMENT_PASS: %',fn;
+END $verify$;
+COMMIT;
+SQL
+}
+emit_dated_file() {
+  local file="$1"
+  printf '\\set VERBOSITY verbose\n'
+  case "$(basename "$file")" in
+    20260912130000_powerhub_platform_access_invitation_rpcs.sql)
+      emit_dated_contract_replacement 'public.powerhub_accept_pending_platform_invitation(uuid,text)' \
+        'TABLE(accepted boolean, invitation_id bigint)' 'TABLE(accepted boolean, platform_role text, invitation_id bigint)' \
+        'p_auth_user_id,p_email,accepted,invitation_id' 'p_auth_user_id,p_email,accepted,platform_role,invitation_id' "$file";;
+    20260912132000_powerhub_admin_set_platform_account_status_rpc.sql)
+      emit_dated_contract_replacement 'public.powerhub_admin_set_platform_account_status(bigint,bigint,text)' \
+        'void' 'TABLE(success boolean, account_status text)' \
+        'p_actor_user_id,p_target_user_id,p_account_status' 'p_actor_user_id,p_user_id,p_account_status,success,account_status' "$file";;
+    20260912134000_powerhub_admin_set_platform_access_role_rpc.sql)
+      emit_dated_contract_replacement 'public.powerhub_admin_set_platform_access_role(bigint,bigint,text)' \
+        'void' 'TABLE(success boolean, platform_role text)' \
+        'p_actor_user_id,p_target_user_id,p_platform_role' 'p_actor_user_id,p_user_id,p_platform_role,success,platform_role' "$file";;
+    *) cat "$file"; printf '\n';;
+  esac
+}
+
 applied=0
 for filename in "${dated[@]}"; do
   file="supabase/migrations/$filename"
   echo "CB_A_DATED_CANDIDATE_APPLY $((applied+1))/${#dated[@]} $filename $(git hash-object "$file")"
   # A fresh session for each migration prevents leaked session settings from
   # influencing later files. ON_ERROR_STOP is retained; no skip-on-error.
-  if ! { printf '\\set VERBOSITY verbose\n'; cat "$file"; printf '\n'; } |
+  if ! emit_dated_file "$file" |
     sql -qAt -f - > "$work/dated-current.log" 2>&1; then
     cat "$work/dated-current.log" >&2
     echo "CB_A_DATED_CANDIDATE_BLOCKED applied=$applied next=$filename" >&2
@@ -750,5 +832,6 @@ echo PR359_CBA_DATED_LEXICAL_CANDIDATE_EXECUTION_PASS
 # The lexical execution alone cannot approve duplicate ordering, object
 # provenance, complete schema parity or the actual runtime contracts.
 sql -At -F '|' < supabase/tests/pr359_cba_writer_catalog_preflight.sql
+bash scripts/pr359-cba-compose-local.sh historical-candidate "$source"
 
 echo 'HISTORICAL_REPLAY_ACCEPTANCE=FALSE; FULL_SCHEMA_ACCEPTANCE=FALSE; CB_A_FINAL_APPROVED=FALSE'

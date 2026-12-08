@@ -2,15 +2,15 @@
 # Candidate-only composition. Never performs a hosted export or approves a restore.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-[[ $# -eq 2 ]] || { echo 'Usage: pr359-cba-compose-local.sh historical|restored container' >&2; exit 2; }
+[[ $# -eq 2 ]] || { echo 'Usage: pr359-cba-compose-local.sh historical|historical-candidate|restored container' >&2; exit 2; }
 kind="$1"; source="$2"
-[[ "$kind" == historical || "$kind" == restored ]] || exit 2
+[[ "$kind" == historical || "$kind" == historical-candidate || "$kind" == restored ]] || exit 2
 [[ "$source" =~ ^[a-f0-9]{12,64}$ || "$source" == supabase_db_pr359-cba-local-schema ]] || exit 2
 # Explicit local engine and database Unix socket; no database URL or credentials accepted.
 docker_local() { docker --host unix:///var/run/docker.sock "$@"; }
 name="$(docker_local inspect -f '{{.Name}}' "$source")"
 [[ "$(docker_local inspect -f '{{.State.Running}}' "$source")" == true ]] || exit 2
-if [[ "$kind" == historical ]]; then
+if [[ "$kind" == historical || "$kind" == historical-candidate ]]; then
   [[ "$name" == /supabase_db_pr359-cba-local-schema ]] || exit 2
 else
   [[ "$name" == /supabase_db_* ]] || exit 2
@@ -50,6 +50,8 @@ sql < docs/security/pr359-cb-a-runtime-integration-draft-20261207.sql
 echo "PR359_CBA_LOCAL_DRAFT_INSTALL_PASS source=$kind"
 if [[ "$kind" == historical ]]; then
   echo PR359_CBA_HISTORICAL_SCHEMA_DRAFT_INSTALL_PASS
+elif [[ "$kind" == historical-candidate ]]; then
+  echo PR359_CBA_NONAUTHORITATIVE_HISTORICAL_CANDIDATE_DRAFT_INSTALL_PASS
 fi
 sql < supabase/tests/pr359_cba_composed_catalog_assert.sql
 writer_acl_after="$(sql -qAt < supabase/tests/pr359_cba_composed_writer_acl.sql)"
