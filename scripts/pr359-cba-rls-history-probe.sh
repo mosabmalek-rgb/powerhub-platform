@@ -1424,12 +1424,18 @@ print(source[:i]+source[j:])
 PY
       printf '\nCOMMIT;\n'
       ;;
-    20260922170000_powerhub_effective_quota_authority_and_addon_security.sql)
+    20260922170000_powerhub_effective_quota_authority_and_addon_security.sql|20260925200000_powerhub_addon_lifecycle_production_reconciliation.sql)
       # Only the site writer's two malformed dollar delimiters are corrected.
       # No change to its body, quota calculation, or existing permissions.
-      [[ "$(git hash-object "$file")" == db6777b00ba6f9d17ec201f3d4a93c353167422d ]] || return 2
+      case "$(basename "$file")" in
+        20260922170000_powerhub_effective_quota_authority_and_addon_security.sql)
+          [[ "$(git hash-object "$file")" == db6777b00ba6f9d17ec201f3d4a93c353167422d ]] || return 2;;
+        20260925200000_powerhub_addon_lifecycle_production_reconciliation.sql)
+          [[ "$(git hash-object "$file")" == 1e3dfee8a432d22a4ea77af0deeec1ac05c3f66b ]] || return 2;;
+        *) return 2;;
+      esac
       printf '%s\n' 'BEGIN;'
-      python3 - "$file" <<'PY'
+      python3 - "$file" <<'PY' || return 2
 import pathlib,sys
 source=pathlib.Path(sys.argv[1]).read_text()
 opening="set search_path=public,pg_temp as $\n"
@@ -1631,6 +1637,49 @@ BEGIN
     OR strpos(pg_get_functiondef(fn),'pg_advisory_xact_lock(hashtextextended(p_user_id::text, 0))')=0
  THEN RAISE EXCEPTION 'CB_A_DEVICE_CLAIM_CONTRACT_MISMATCH'; END IF;
  RAISE NOTICE 'PR359_CBA_DEVICE_STALE_RECOVERY_LOCK_RETAINED_CANDIDATE_ONLY';
+END $verify$;
+COMMIT;
+SQL
+      ;;
+    20261001170000_powerhub_dynamic_package_catalog_runtime.sql)
+      # The pinned source has a complete 212-line prefix followed by an
+      # orphaned tail of a weaker duplicate trigger and a byte-identical
+      # upgrade RPC and ACL block. Retain the complete stricter prefix only.
+      [[ "$(git hash-object "$file")" == 139701d5a9bc423adab5629291f37a4ee4214caa ]] || return 2
+      printf '%s\n' 'BEGIN;'
+      python3 - "$file" <<'PY' || return 2
+import pathlib,sys
+lines=pathlib.Path(sys.argv[1]).read_text().splitlines(keepends=True)
+assert len(lines)==329
+assert lines[130:203]==lines[247:320]
+assert lines[204:212]==lines[321:329]
+assert lines[212].startswith(") then raise exception 'INVALID_PACKAGE_CODE'")
+assert "if code is null or code='' then continue;" in "".join(lines[212:247])
+prefix="".join(lines[:212])
+assert prefix.count("create or replace function public.powerhub_request_subscription_upgrade(")==1
+assert prefix.count("create or replace function public.powerhub_sync_catalog_feature_policies()")==1
+assert "code !~ '^[a-z0-9][a-z0-9_-]*$'" in prefix
+sys.stdout.write(prefix)
+PY
+      cat <<'SQL'
+DO $verify$
+DECLARE fn regprocedure;
+BEGIN
+ FOREACH fn IN ARRAY ARRAY[
+  'public.powerhub_catalog_package(text)'::regprocedure,
+  'public.powerhub_validate_package_code(text)'::regprocedure,
+  'public.powerhub_sync_catalog_feature_policies()'::regprocedure,
+  'public.powerhub_request_subscription_upgrade(bigint,bigint,bigint,text)'::regprocedure
+ ] LOOP
+  IF NOT EXISTS(SELECT 1 FROM pg_proc WHERE oid=fn AND prosecdef AND pg_get_userbyid(proowner)='postgres')
+     OR NOT has_function_privilege('service_role',fn,'EXECUTE')
+     OR has_function_privilege('anon',fn,'EXECUTE') OR has_function_privilege('authenticated',fn,'EXECUTE')
+     OR EXISTS(SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a WHERE p.oid=fn AND a.grantee=0)
+  THEN RAISE EXCEPTION 'CB_A_DYNAMIC_CATALOG_ACL_MISMATCH: %',fn; END IF;
+ END LOOP;
+ IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='public.platform_settings'::regclass AND tgname='trg_powerhub_sync_catalog_feature_policies' AND tgfoid='public.powerhub_sync_catalog_feature_policies()'::regprocedure AND tgenabled='O')
+ THEN RAISE EXCEPTION 'CB_A_DYNAMIC_CATALOG_TRIGGER_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_DYNAMIC_CATALOG_DUPLICATE_TAIL_CANDIDATE_PASS; historical equivalence unapproved';
 END $verify$;
 COMMIT;
 SQL
