@@ -95,6 +95,83 @@ BEGIN
     RAISE NOTICE 'PR359_CBA_COMPOSED_QUOTA_ROWS_CHECKED=%',checked_tenants;
   END IF;
 END $test$;
+-- A2/A3 payment writer execution context: observed against staging-dr on
+-- 2026-12-08 using read-only catalog queries. Not a closed caller graph.
+-- Ordinary payment is invoker; receipt/refund and image retention are definer.
+-- Validate the effective actor at the trigger, not merely the RPC grant.
+DO $payment_roles$
+DECLARE writer record; fn regprocedure; proc_row record; r text; rel regclass;
+        effective_role text; unexpected text;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' THEN
+  RAISE EXCEPTION 'disposable payment writer check only';
+ END IF;
+ IF NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='service_role' AND rolbypassrls AND NOT rolsuper)
+    OR (SELECT count(*) FROM pg_roles WHERE rolname IN ('anon','authenticated','authenticator')
+          AND NOT rolbypassrls AND NOT rolsuper)<>3
+ THEN RAISE EXCEPTION 'CB_A_PAYMENT_ROLE_ATTRIBUTES_MISMATCH'; END IF;
+ IF NOT EXISTS(SELECT 1 FROM pg_class WHERE oid='public.payments'::regclass AND relrowsecurity)
+ THEN RAISE EXCEPTION 'CB_A_PAYMENTS_RLS_DISABLED'; END IF;
+ FOREACH r IN ARRAY ARRAY['anon','authenticated','authenticator'] LOOP
+  IF has_table_privilege(r,'public.payments','INSERT,UPDATE,DELETE,TRUNCATE')
+     OR has_any_column_privilege(r,'public.payments','INSERT,UPDATE')
+  THEN RAISE EXCEPTION 'CB_A_PAYMENT_DIRECT_UNTRUSTED_WRITE: %',r; END IF;
+ END LOOP;
+ FOR writer IN SELECT * FROM (VALUES
+  ('public.powerhub_create_payment(bigint,bigint,bigint,bigint,bigint,text,numeric,text,bigint,text,text,text,text,text,bigint,uuid)',false,'insert'),
+  ('public.powerhub_record_security_deposit_receipt(bigint,bigint,bigint,bigint,text,numeric,bigint,text,text,uuid)',true,'insert'),
+  ('public.powerhub_refund_subscriber_security_deposit(bigint,bigint,bigint,bigint,numeric,text,bigint,text,text,uuid,boolean)',true,'insert'),
+  ('public.powerhub_claim_storage_image_retention_objects(text[],uuid,timestamptz)',true,'receipt_image')
+ ) AS w(signature,is_definer,kind) LOOP
+  fn:=to_regprocedure(writer.signature);
+  IF fn IS NULL THEN RAISE EXCEPTION 'CB_A_PAYMENT_WRITER_MISSING: %',writer.signature; END IF;
+  SELECT p.prosecdef,p.prosrc,p.proowner,pg_get_userbyid(p.proowner) AS owner_name
+  INTO STRICT proc_row FROM pg_proc p WHERE p.oid=fn;
+  IF proc_row.prosecdef IS DISTINCT FROM writer.is_definer OR proc_row.owner_name<>'postgres'
+     OR NOT has_function_privilege('service_role',fn,'EXECUTE')
+     OR has_function_privilege('anon',fn,'EXECUTE') OR has_function_privilege('authenticated',fn,'EXECUTE')
+     OR has_function_privilege('authenticator',fn,'EXECUTE')
+     OR EXISTS(SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+       WHERE p.oid=fn AND a.grantee=0 AND a.privilege_type='EXECUTE')
+  THEN RAISE EXCEPTION 'CB_A_PAYMENT_WRITER_CONTEXT_MISMATCH: %',fn; END IF;
+  IF writer.kind='insert' AND proc_row.prosrc !~* 'insert[[:space:]]+into[[:space:]]+(public\.)?payments\M'
+  THEN RAISE EXCEPTION 'CB_A_PAYMENT_WRITER_BODY_CHANGED: %',fn; END IF;
+  IF writer.kind='receipt_image' AND proc_row.prosrc !~* 'update[[:space:]]+(public\.)?payments[[:space:]]+set[[:space:]]+receipt_image_key[[:space:]]*='
+  THEN RAISE EXCEPTION 'CB_A_PAYMENT_RETENTION_BODY_CHANGED: %',fn; END IF;
+  effective_role:=CASE WHEN proc_row.prosecdef THEN proc_row.owner_name ELSE 'service_role' END;
+  -- The capture trigger is SECURITY INVOKER. Both actual writer contexts
+  -- must possess the required journal privileges and RLS bypass semantics.
+  IF NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname=effective_role AND (rolbypassrls OR rolsuper))
+     OR NOT has_table_privilege(effective_role,'public.powerhub_message_automations','SELECT')
+  THEN RAISE EXCEPTION 'CB_A_PAYMENT_WRITER_CAPTURE_ROLE: % %',fn,effective_role; END IF;
+  FOREACH rel IN ARRAY ARRAY['public.powerhub_payment_completion_events_v2'::regclass,
+                             'public.powerhub_payment_completion_targets_v2'::regclass] LOOP
+   IF NOT has_table_privilege(effective_role,rel,'SELECT') OR NOT has_table_privilege(effective_role,rel,'INSERT')
+   THEN RAISE EXCEPTION 'CB_A_PAYMENT_WRITER_JOURNAL_ACL: % %',fn,rel; END IF;
+  END LOOP;
+  RAISE NOTICE 'CB_A_PAYMENT_WRITER_CONTEXT: % effective=%',fn,effective_role;
+ END LOOP;
+ -- A receipt-image-only UPDATE must not fire an UPDATE OF status trigger.
+ IF NOT EXISTS(SELECT 1 FROM pg_trigger t JOIN pg_attribute a ON a.attrelid=t.tgrelid AND a.attname='status'
+    WHERE t.tgrelid='public.payments'::regclass AND t.tgname='powerhub_capture_payment_completion_v2'
+      AND t.tgattr::text=a.attnum::text AND t.tgtype::integer & 4=4 AND t.tgtype::integer & 16=16)
+ THEN RAISE EXCEPTION 'CB_A_PAYMENT_CAPTURE_TRIGGER_EVENT_DRIFT'; END IF;
+ -- Unknown lexical writers are an explicit review blocker, not automatically
+ -- treated as authorized. This cannot find dynamic SQL or indirect callers.
+ SELECT string_agg(p.oid::regprocedure::text,', ' ORDER BY p.oid::regprocedure::text) INTO unexpected
+ FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+ WHERE n.nspname='public' AND p.prokind='f'
+   AND p.prosrc ~* '(insert[[:space:]]+into[[:space:]]+(public\.)?payments\M|update[[:space:]]+(public\.)?payments\M|delete[[:space:]]+from[[:space:]]+(public\.)?payments\M)'
+   AND p.oid NOT IN (
+     'public.powerhub_create_payment(bigint,bigint,bigint,bigint,bigint,text,numeric,text,bigint,text,text,text,text,text,bigint,uuid)'::regprocedure,
+     'public.powerhub_record_security_deposit_receipt(bigint,bigint,bigint,bigint,text,numeric,bigint,text,text,uuid)'::regprocedure,
+     'public.powerhub_refund_subscriber_security_deposit(bigint,bigint,bigint,bigint,numeric,text,bigint,text,text,uuid,boolean)'::regprocedure,
+     'public.powerhub_claim_storage_image_retention_objects(text[],uuid,timestamptz)'::regprocedure
+   );
+ IF unexpected IS NOT NULL THEN RAISE EXCEPTION 'CB_A_PAYMENT_UNREVIEWED_LEXICAL_WRITERS: %',unexpected; END IF;
+ RAISE NOTICE 'PR359_CBA_COMPOSED_PAYMENT_WRITER_CONTEXT_PASS; direct lexical census only; caller closure and functional acceptance remain open';
+END $payment_roles$;
+
 -- Read-side acceptance on the actual composed catalog. The previous checks
 -- ran as the database administrator, which does not establish the service
 -- caller's visibility. Compare the exact summary rows in the same snapshot;
