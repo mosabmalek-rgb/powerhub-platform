@@ -894,6 +894,53 @@ emit_dated_file() {
   local file="$1"
   printf '\\set VERBOSITY verbose\n'
   case "$(basename "$file")" in
+    20261026101438_powerhub_trial_subscription_lifecycle_20261026.sql)
+      # Production ledger 20260905184730, configurable trial duration v3.
+      # Statement SHA256 3ebe02fc276a988b7fcf6e686b38168cdf69ef6f75cb83aad3da6d34f553e603
+      # Column DDL SHA256 976dd4ae217c6d6adac6e997671e64330d5b7955510ba30bed47cb1e8ffe3c84
+      # Restore column and validated constraint only; do not attach the
+      # superseded legacy trial trigger or assert lifecycle parity.
+      [[ "$(git hash-object "$file")" == 34b3c7f11ca6fe8470f83644d65817ed3878e675 ]] || return 2
+      printf '%s\n' 'BEGIN;'
+      cat <<'SQL'
+alter table public.tenant_subscriptions add column if not exists trial_duration_days integer;
+DO $verify$
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_attribute
+   WHERE attrelid='public.tenant_subscriptions'::regclass AND attname='trial_duration_days'
+     AND atttypid='integer'::regtype AND NOT attnotnull AND NOT atthasdef AND NOT attisdropped)
+ THEN RAISE EXCEPTION 'CB_A_TRIAL_DURATION_COLUMN_CONTRACT_MISMATCH'; END IF;
+ IF NOT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='public.tenant_subscriptions'::regclass
+   AND conname='tenant_subscriptions_trial_duration_days_check') THEN
+   ALTER TABLE public.tenant_subscriptions ADD CONSTRAINT tenant_subscriptions_trial_duration_days_check
+     CHECK (trial_duration_days IS NULL OR trial_duration_days BETWEEN 1 AND 3650);
+ END IF;
+ IF NOT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='public.tenant_subscriptions'::regclass
+   AND conname='tenant_subscriptions_trial_duration_days_check' AND contype='c' AND convalidated
+   AND pg_get_constraintdef(oid)='CHECK (((trial_duration_days IS NULL) OR ((trial_duration_days >= 1) AND (trial_duration_days <= 3650))))')
+ THEN RAISE EXCEPTION 'CB_A_TRIAL_DURATION_CHECK_CONTRACT_MISMATCH'; END IF;
+ IF EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='public.tenant_subscriptions'::regclass
+    AND tgfoid=to_regprocedure('public.powerhub_apply_trial_duration()') AND NOT tgisinternal AND tgenabled<>'D')
+ THEN RAISE EXCEPTION 'CB_A_LEGACY_TRIAL_TRIGGER_REQUIRES_RECONCILIATION'; END IF;
+END $verify$;
+SQL
+      cat "$file"
+      printf '\n'
+      cat <<'SQL'
+DO $verify$
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_index WHERE indexrelid=to_regclass('public.tenant_subscriptions_trial_ends_at_idx')
+   AND indrelid='public.tenant_subscriptions'::regclass AND indisvalid AND indisready)
+ OR NOT has_function_privilege('service_role','public.powerhub_process_subscription_lifecycle()','EXECUTE')
+ OR has_function_privilege('anon','public.powerhub_process_subscription_lifecycle()','EXECUTE')
+ OR has_function_privilege('authenticated','public.powerhub_process_subscription_lifecycle()','EXECUTE')
+ OR current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'off'
+ THEN RAISE EXCEPTION 'CB_A_TRIAL_LIFECYCLE_CANDIDATE_CONTRACT_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_TRIAL_DURATION_PREREQUISITE_CANDIDATE_PASS; lifecycle and trigger parity unresolved';
+END $verify$;
+COMMIT;
+SQL
+      ;;
     20261025101753_powerhub_missing_schema_and_rpc_reconciliation.sql)
       # CREATE TABLE IF NOT EXISTS cannot reconcile a pre-existing table.
       # Both nullable text fields are declared in the pinned source itself
