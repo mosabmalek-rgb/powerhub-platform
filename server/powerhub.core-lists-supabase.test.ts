@@ -405,7 +405,7 @@ const state = vi.hoisted(() => {
       });
       if (name === "powerhub_update_report_branding") return resolved([{ company_name: "شركة الاختبار", report_logo_key: null }]);
       if (name === "powerhub_update_subscriber") return resolved([{ updated_at: "2026-08-03T00:00:00.000Z", replayed: false }]);
-      if (name === "powerhub_bulk_upsert_subscribers") return resolved([{ created: [{ id: 31, sourceRow: 2, fullName: "مشترك اختبار", subscriberNo: "MAIN-NEW" }], updated: [], failed: [] }]);
+      if (name === "powerhub_bulk_upsert_subscribers") return resolved([{ created: [{ id: 31, sourceRow: 2, fullName: "مشترك اختبار", subscriberNo: "MAIN-NEW" }], updated: [], failed: [], replayed: false }]);
       if (name === "powerhub_create_reading") return resolved([{ reading_id: 61, consumption_kwh: 15, status: "pending_review", replayed: false }]);
       if (name === "powerhub_create_reading_and_issue_invoice") return resolved([{
         reading_id: 61, consumption_kwh: 15, reading_status: "approved", replayed: false,
@@ -2485,6 +2485,49 @@ describe("قوائم التشغيل الأساسية عبر Supabase", () => {
     expect(state.rpcCalls.filter(call => call.name === "powerhub_bulk_upsert_subscribers")).toEqual([
       expect.objectContaining({ args: expect.objectContaining({ p_rows: [expect.objectContaining({ sourceRow: 2, subscriberNo: "MAIN-NEW" })] }) }),
     ]);
+  });
+
+  it.each([
+    { label: "missing response", response: null },
+    { label: "no result row", response: [] },
+    { label: "missing accepted row", response: [{ created: [], updated: [], failed: [], replayed: false }] },
+    { label: "duplicate outcome", response: [{ created: [{ sourceRow: 2 }], updated: [], failed: [{ sourceRow: 2 }], replayed: false }] },
+    { label: "unexpected source row", response: [{ created: [{ sourceRow: 3 }], updated: [], failed: [], replayed: false }] },
+    { label: "missing replay flag", response: [{ created: [{ sourceRow: 2 }], updated: [], failed: [] }] },
+    { label: "non-array outcome", response: [{ created: null, updated: [], failed: [], replayed: false }] },
+    { label: "update with create-only request", response: [{ created: [], updated: [{ sourceRow: 2 }], failed: [], replayed: false }] },
+  ])("does not report unconfirmed bulk import as success: $label", async ({ response }) => {
+    const caller = powerhubRouter.createCaller({ user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never, req: {} as never, res: {} as never });
+    state.client.rpc = vi.fn(async (name: string, args: unknown) => {
+      if (name === "powerhub_bulk_upsert_subscribers") {
+        state.rpcCalls.push({ name, args });
+        return { data: response, error: null };
+      }
+      return state.defaultRpc(name, args);
+    });
+    await expect(caller.subscribers.bulkImport({ siteId: 10, updateExisting: false, rows: [{ sourceRow: 2, fullName: "مشترك اختبار", phone: "+970595000111", subscriptionType: "residential" }] }))
+      .rejects.toMatchObject({ code: "INTERNAL_SERVER_ERROR", message: "تعذر تأكيد نتيجة الاستيراد الجماعي. تحقق من حالة العملية قبل إعادة المحاولة." });
+    expect(state.rpcCalls.filter(call => call.name === "powerhub_bulk_upsert_subscribers")).toHaveLength(1);
+    expect(state.rpcCalls.some(call => call.name === "powerhub_record_quota_alert")).toBe(false);
+  });
+
+  it("returns complete replay results including rejected rows without issuing a second import", async () => {
+    const caller = powerhubRouter.createCaller({ user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never, req: {} as never, res: {} as never });
+    state.client.rpc = vi.fn(async (name: string, args: unknown) => {
+      if (name === "powerhub_bulk_upsert_subscribers") {
+        state.rpcCalls.push({ name, args });
+        return { data: [{ created: [{ id: 31, sourceRow: 2, fullName: "مشترك اختبار", subscriberNo: "MAIN-NEW" }], updated: [], failed: [{ sourceRow: 3, fullName: "مشترك آخر", reason: "quota" }], replayed: true }], error: null };
+      }
+      return state.defaultRpc(name, args);
+    });
+    const result = await caller.subscribers.bulkImport({ siteId: 10, updateExisting: false, rows: [
+      { sourceRow: 2, fullName: "مشترك اختبار", phone: "+970595000111", subscriptionType: "residential" },
+      { sourceRow: 3, fullName: "مشترك آخر", phone: "+970595000112", subscriptionType: "residential" },
+    ] });
+    expect(result).toMatchObject({ created: [{ sourceRow: 2 }], updated: [], failed: [{ sourceRow: 3 }], notificationsQueued: 0 });
+    expect(result.message).toContain("تمت إعادة نتيجة استيراد جماعي سابقة");
+    expect(state.rpcCalls.filter(call => call.name === "powerhub_bulk_upsert_subscribers")).toHaveLength(1);
+    expect(state.rpcCalls.some(call => call.name === "powerhub_record_quota_alert")).toBe(false);
   });
 
   it("rejects duplicate spreadsheet row identities before the bulk write", async () => {

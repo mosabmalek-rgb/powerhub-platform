@@ -2972,9 +2972,21 @@ export const powerhubRouter = router({
         throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر حفظ الاستيراد الجماعي في Supabase." });
       }
       const row = (data as Array<{ created?: unknown; updated?: unknown; failed?: unknown; replayed?: boolean }> | null)?.[0];
-      const created = Array.isArray(row?.created) ? row.created : [];
-      const updated = Array.isArray(row?.updated) ? row.updated : [];
-      const failed = [...failureRows, ...(Array.isArray(row?.failed) ? row.failed : [])].sort((a, b) => Number(a.sourceRow) - Number(b.sourceRow));
+      // A successful transport response is not proof of a complete import result.
+      // Do not claim rollback or retry the write on an unconfirmed outcome.
+      const unconfirmed = () => new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر تأكيد نتيجة الاستيراد الجماعي. تحقق من حالة العملية قبل إعادة المحاولة." });
+      if (!Array.isArray(data) || data.length !== 1 || !row ||
+          !Array.isArray(row.created) || !Array.isArray(row.updated) || !Array.isArray(row.failed) ||
+          typeof row.replayed !== "boolean") throw unconfirmed();
+      const pendingRows = new Set(accepted.map(item => item.sourceRow));
+      for (const item of [...row.created, ...row.updated, ...row.failed]) {
+        if (!item || typeof item !== "object" || !Number.isSafeInteger(item.sourceRow) ||
+            !pendingRows.delete(item.sourceRow)) throw unconfirmed();
+      }
+      if (pendingRows.size !== 0 || (!input.updateExisting && row.updated.length !== 0)) throw unconfirmed();
+      const created = row.created;
+      const updated = row.updated;
+      const failed = [...failureRows, ...row.failed].sort((a, b) => Number(a.sourceRow) - Number(b.sourceRow));
       if (created.length && !row?.replayed) {
         try { await recordSupabaseSubscriberQuotaAlert({ tenantId: access.tenantId, siteId: input.siteId, userId: ctx.user.id, quota: { ...quota, currentCount: quota.currentCount + created.length, remaining: quota.remaining === null ? null : Math.max(0, quota.remaining - created.length) } }); } catch (alertError) { console.error("[PowerHub] subscriber bulk quota alert failed after successful import", alertError); }
       }
