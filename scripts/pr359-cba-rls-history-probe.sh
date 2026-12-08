@@ -1236,9 +1236,72 @@ SQL
 import pathlib, sys
 source=pathlib.Path(sys.argv[1]).read_text()
 assert source.count("\ndo $\n")==2 and source.count("\n$;\n")==2
+import re
+name="public.powerhub_create_generator_owner_subscription"
+create=re.findall(r"(?ms)^create or replace function "+re.escape(name)+r"\(\n(.*?)^\)\nreturns table",source)
+assert len(create)==1
+args=re.findall(r"(?m)^\s*p_[a-z_0-9]+\s+(bigint|uuid|text|timestamptz|integer)\b",create[0])
+assert args==["bigint","uuid"]+["text"]*15+["timestamptz","integer"]
+signature=", ".join(args)
+for prefix in ("drop function if exists ","revoke all on function ","grant execute on function "):
+    assert source.count(prefix+name+"("+signature+")")==1
+old="comment on function "+name+"("+", ".join(["bigint","uuid"]+["text"]*14+["timestamptz","integer"])+")"
+assert source.count(old)==1
+source=source.replace(old,"comment on function "+name+"("+signature+")")
 print(source.replace("\ndo $\n","\ndo $$\n").replace("\n$;\n","\n$$;\n"))
 PY
-      printf '\nCOMMIT;\n'
+      cat <<'SQL'
+DO $verify$
+DECLARE fn regprocedure := 'public.powerhub_create_generator_owner_subscription(bigint,uuid,text,text,text,text,text,text,text,text,text,text,text,text,text,text,text,timestamptz,integer)'::regprocedure;
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_proc WHERE oid=fn AND prosecdef AND pg_get_userbyid(proowner)='postgres' AND proargnames[15]='p_package_code')
+    OR NOT has_function_privilege('service_role',fn,'EXECUTE')
+    OR has_function_privilege('anon',fn,'EXECUTE') OR has_function_privilege('authenticated',fn,'EXECUTE')
+    OR EXISTS(SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a WHERE p.oid=fn AND a.grantee=0)
+    OR obj_description(fn,'pg_proc') IS NULL
+ THEN RAISE EXCEPTION 'CB_A_FIVE_PACKAGE_OWNER_CONTRACT_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_FIVE_PACKAGE_OWNER_COMMENT_IDENTITY_CANDIDATE_PASS';
+END $verify$;
+COMMIT;
+SQL
+      ;;
+    20260922161000_powerhub_staff_package_quotas_and_admin_overrides.sql)
+      # Candidate reconstruction of two corrupted regex lines with the
+      # same spliced terminal write/audit/return block. Verify exact duplicates.
+      [[ "$(git hash-object "$file")" == 817ba35c7ea1265c422e5b0d02db5e38bd76f740 ]] || return 2
+      printf '%s\n' 'BEGIN;'
+      python3 - "$file" <<'PY'
+import pathlib,sys
+source=pathlib.Path(sys.argv[1]).read_text()
+lines=source.splitlines()
+assert len(lines)==69
+assert lines[39].startswith("    if v_limit_text~") and lines[46].startswith("    v_override_limit_text:=v_override->>'fieldUserLimit'; if v_override_limit_text~")
+assert lines[40:45]==lines[47:52]==lines[60:65]
+assert lines[45]==" and v_limit_text::integer between 0 and 999 then v_limit:=v_limit_text::integer; end if;"
+assert lines[52]==" and v_override_limit_text::integer between 0 and 999 then v_limit:=v_override_limit_text::integer; end if;"
+lines=lines[:39]+["    if v_limit_text~'^[0-9]+$'"+lines[45],
+    "    v_override_limit_text:=v_override->>'fieldUserLimit'; if v_override_limit_text~'^[0-9]+$'"+lines[52]]+lines[53:]
+result="\n".join(lines)+"\n"
+assert result.count("end; $$;")==1
+assert result.count("insert into public.tenant_members(")==1
+assert result.count("FIELD_USER_LIMIT_REACHED")==1
+print(result,end="")
+PY
+      cat <<'SQL'
+DO $verify$
+DECLARE fn regprocedure := 'public.powerhub_assign_existing_staff(bigint,bigint,bigint,bigint,text,boolean)'::regprocedure;
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_proc WHERE oid=fn AND NOT prosecdef AND pg_get_userbyid(proowner)='postgres')
+    OR NOT has_function_privilege('service_role',fn,'EXECUTE')
+    OR has_function_privilege('anon',fn,'EXECUTE') OR has_function_privilege('authenticated',fn,'EXECUTE')
+    OR EXISTS(SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a WHERE p.oid=fn AND a.grantee=0)
+    OR strpos(pg_get_functiondef(fn),'FIELD_USER_LIMIT_REACHED')=0
+    OR strpos(pg_get_functiondef(fn),'SUBACCOUNT_LIMIT_REACHED')=0
+ THEN RAISE EXCEPTION 'CB_A_STAFF_RECONSTRUCTION_CONTRACT_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_STAFF_CORRUPTED_SOURCE_RECONSTRUCTION_CANDIDATE_PASS; behavioral equivalence unresolved';
+END $verify$;
+COMMIT;
+SQL
       ;;
     20260922154000_powerhub_upgrade_request_list_five_packages.sql)
       # This SQL reader requires renamed columns and an explicit OUT-shape
