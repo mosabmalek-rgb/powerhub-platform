@@ -39,6 +39,7 @@ jobs:
           sed -i 's/^project_id = .*/project_id = "pr359-cba-local-schema"/' supabase/config.toml
           grep -q '^project_id = "pr359-cba-local-schema"$' supabase/config.toml
       - name: Replay unmodified historical migrations on local stack
+        id: historical_replay
         run: |
           set -euo pipefail
           cd "$LOCAL_PROJECT"
@@ -59,6 +60,9 @@ jobs:
           echo PR359_HISTORICAL_LOCAL_REPLAY_PASS
       - name: Compose and check exact candidate in disposable database
         run: bash scripts/pr359-cba-compose-local.sh historical supabase_db_pr359-cba-local-schema
+      - name: Characterize missing 0005 prerequisite with pinned upstream template (non-authorizing)
+        if: failure() && steps.historical_replay.outcome == 'failure'
+        run: bash scripts/pr359-cba-rls-history-probe.sh
       - name: Cleanup disposable local stack
         if: always()
         run: |
