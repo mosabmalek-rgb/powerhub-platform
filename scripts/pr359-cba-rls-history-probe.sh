@@ -735,9 +735,13 @@ echo PR359_CBA_DISPOSABLE_CANDIDATE_PREFIX_0089_COMMITTED
 # explicit replacements atomically; preserve source bytes, owner and ACL.
 emit_dated_contract_replacement() {
   local signature="$1" old_result="$2" new_result="$3" old_argnames="$4" new_argnames="$5" file="$6"
+  local security_mode="${7:-definer}" acl_mode="${8:-source}"
+  [[ "$security_mode" == definer || "$security_mode" == invoker ]] || return 2
+  [[ "$acl_mode" == source || "$acl_mode" == preserve ]] || return 2
   printf '%s\n' 'BEGIN;'
   printf "\\\\set cba_sig '%s'\n\\\\set cba_old_result '%s'\n\\\\set cba_new_result '%s'\n\\\\set cba_old_names '%s'\n\\\\set cba_new_names '%s'\n" \
     "$signature" "$old_result" "$new_result" "$old_argnames" "$new_argnames"
+  printf "\\\\set cba_security_mode '%s'\n" "$security_mode"
   cat <<'SQL'
 CREATE TEMP TABLE cba_dated_rpc_before ON COMMIT DROP AS
 SELECT p.oid::regprocedure::text AS signature, p.proowner,p.prosecdef,p.proconfig,p.proacl,
@@ -746,12 +750,14 @@ FROM pg_proc p WHERE p.oid=to_regprocedure(:'cba_sig');
 SELECT set_config('cba.old_result', :'cba_old_result', true),
        set_config('cba.old_names', :'cba_old_names', true),
        set_config('cba.new_result', :'cba_new_result', true),
-       set_config('cba.new_names', :'cba_new_names', true);
+       set_config('cba.new_names', :'cba_new_names', true),
+       set_config('cba.security_mode', :'cba_security_mode', true);
 DO $verify$
 BEGIN
  IF (SELECT count(*) FROM cba_dated_rpc_before)<>1 OR NOT EXISTS(
     SELECT 1 FROM cba_dated_rpc_before WHERE result_type=current_setting('cba.old_result')
-      AND argnames=current_setting('cba.old_names') AND prosecdef
+      AND argnames=current_setting('cba.old_names')
+      AND prosecdef=(current_setting('cba.security_mode')='definer')
       AND proowner=(SELECT oid FROM pg_roles WHERE rolname=current_user)
       AND has_function_privilege('service_role',signature,'EXECUTE')
       AND NOT has_function_privilege('anon',signature,'EXECUTE')
@@ -764,6 +770,26 @@ SELECT format('DROP FUNCTION %s RESTRICT',signature) FROM cba_dated_rpc_before
 SQL
   cat "$file"
   printf '\n'
+  if [[ "$acl_mode" == preserve ]]; then
+    # CREATE OR REPLACE preserves ACL; our explicit RESTRICT recreation does
+    # not. The pinned deny-all migration contains no ACL statements. Restore
+    # only the previously verified owner/service grant shape, atomically.
+    cat <<'SQL'
+DO $acl$
+DECLARE old record;
+BEGIN
+ SELECT * INTO STRICT old FROM cba_dated_rpc_before;
+ IF (SELECT count(*) FROM aclexplode(old.proacl))<>2
+    OR NOT EXISTS(SELECT 1 FROM aclexplode(old.proacl) a WHERE a.grantee=old.proowner
+      AND a.grantor=old.proowner AND a.privilege_type='EXECUTE' AND NOT a.is_grantable)
+    OR NOT EXISTS(SELECT 1 FROM aclexplode(old.proacl) a JOIN pg_roles r ON r.oid=a.grantee
+      WHERE r.rolname='service_role' AND a.grantor=old.proowner AND a.privilege_type='EXECUTE' AND NOT a.is_grantable)
+ THEN RAISE EXCEPTION 'CB_A_DATED_PRESERVE_ACL_UNEXPECTED_SOURCE'; END IF;
+ EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC, anon, authenticated',old.signature);
+ EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO service_role',old.signature);
+END $acl$;
+SQL
+  fi
   cat <<'SQL'
 DO $verify$
 DECLARE old record; actual record; fn regprocedure;
@@ -846,6 +872,11 @@ END $verify$;
 COMMIT;
 SQL
       ;;
+    20260920114622_powerhub_staff_permissions_deny_all_fix.sql)
+      emit_dated_contract_replacement 'public.powerhub_update_staff_profile_permissions(bigint,bigint,bigint,bigint,bigint,jsonb)' \
+        'TABLE(profile_id bigint, target_user_id bigint)' 'TABLE(profile_id bigint, target_user_id bigint, replayed boolean)' \
+        'p_tenant_id,p_site_id,p_actor_user_id,p_profile_id,p_custom_role_id,p_permissions,profile_id,target_user_id' \
+        'p_tenant_id,p_site_id,p_actor_user_id,p_profile_id,p_custom_role_id,p_permissions,profile_id,target_user_id,replayed' "$file" invoker preserve;;
     *) cat "$file"; printf '\n';;
   esac
 }
