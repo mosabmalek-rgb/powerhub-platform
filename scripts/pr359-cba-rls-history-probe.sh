@@ -268,4 +268,155 @@ echo PR359_CBA_PREFIX_0011_THROUGH_0020_B_CATALOG_PASS
 [[ "$(printf "SELECT to_regprocedure('public.rls_auto_enable()') IS NULL AND NOT EXISTS(SELECT 1 FROM pg_event_trigger WHERE evtname='ensure_rls');\n" | sql -qAt)" == t ]]
 echo PR359_CBA_EXTENDED_PREFIX_RPC_PARITY_ROLLBACK_PASS
 
+
+# Further candidate diagnostic; original historical replay remains failed.
+later=()
+while read -r expected filename; do
+  file="supabase/migrations/$filename"
+  [[ "$(git hash-object "$file")" == "$expected" ]] || exit 2
+  later+=("$file")
+done <<'MANIFEST'
+67891fe81b0c17f049b1db47f80138b2d9419160 0021_powerhub_company_account_settings.sql
+24f30eb51aef320c27f1c5b2c799a2a6efa2d8e1 0022_powerhub_branch_settings.sql
+4fff04cd3aacbc85c130c0aa211022e6a6ace7bf 0023_powerhub_sms_package_request.sql
+3627414e508d7830d5576d0d90cf433edf87dbe7 0024_powerhub_custom_permission_roles.sql
+b8323a272f1ac78e58e4ffc76dd065baa81cf900 0025_powerhub_update_staff_permissions.sql
+87870de8ceb9d318d5c417f678a9cb4c9b11c3b6 0026_powerhub_staff_profile_status.sql
+451175230009a3a99a216529bb8d6d65690031b4 0027_powerhub_assign_existing_staff.sql
+822f59ede1b3500b039a849ef2e5743e7031eb24 0028_powerhub_subscriber_portal_reads.sql
+639585d73aeb2eddc87e8417639b59ecf340b7ac 0029_powerhub_save_site_portal_settings.sql
+8c00615690ad4007a5fa8f8705e1f3878dce0515 0030_powerhub_upsert_employee_attendance.sql
+711e94812f3b0608aa8551e36a68847c7f384c6f 0031_powerhub_create_employee.sql
+9362335e4bbeda3f991215ec6b52021ebaba068e 0032_powerhub_update_employee.sql
+637e3797d59b56d94d18e5c6ca9c3586ce4cd112 0033_powerhub_create_employee_adjustment.sql
+e35980b56ec99c89f69c5d31feecb8de7a72982c 0034_powerhub_create_payroll_draft.sql
+1e30810404fbd6a8512c1cd0395a7d58a762f39b 0035_powerhub_approve_payroll.sql
+6356b83d61c944fb4de593f718790bb6007b9c31 0036_powerhub_payroll_advance_allocations.sql
+bda0a274ab6ba1f5ce1fe635fdd800754e5e617d 0037_powerhub_pay_payroll.sql
+7d113e052d5a30b64efb0e8fe9cddf0b0f088978 0038_powerhub_request_subscription_upgrade.sql
+bdbfdc6e9cc3ae470114ac6481780e0dfaed50a7 0039_powerhub_normalize_subscriber_phones.sql
+03189a23795d384e34c7016a8ca47746ffe4fc32 0040_powerhub_invoice_share_links.sql
+0f449d2b2113e5afccfcb14b8442d169f1494e48 0041_powerhub_invoice_share_payload_contract.sql
+5d088f52683c963efa96fe154a7b52a4ae05c931 0042_powerhub_update_report_branding.sql
+586e4c0d85a9280b4273337528795254ac90d1e4 0043_powerhub_finance_overview.sql
+2a9b81f673d2e906704fb2a8a18020bb13529fba 0044_powerhub_tweetsms_report.sql
+4ddbb28e5e68c562ab01a1af8c871f7e75f50768 0045_powerhub_advanced_dashboard.sql
+30a9f74fb04df33648e3f71307cad835dd143fc8 0046_powerhub_tweetsms_configuration.sql
+bb29cf383e9ef079595e2fde88d1aea304b38c09 0047_powerhub_tweetsms_runtime_secrets.sql
+94b1676cf96751234cf03a26cf156ad898991c06 0048_fix_powerhub_tweetsms_runtime_secrets.sql
+039f7a76d52e6fea2193ce58b4179b33681df791 0049_powerhub_tenant_tweetsms_accounts.sql
+5100a52765239cc732a39b6cd5cba8184635078b 0050_powerhub_sms_dispatch.sql
+7585ed93c414a1e832ca992a351bf365183ce618 0051_powerhub_queue_invoice_sms.sql
+f108a8979cecc03de3c17baf66bd754feab142bd 0052_powerhub_queue_selected_invoice_sms.sql
+223f2e6ca3d02a6a71b8945e641e64fdd3f9d488 0053_powerhub_queue_payment_sms.sql
+501e2ef73ac5f53b3d8c21b907160a5cba72df9e 0054_powerhub_create_generator_owner_subscription.sql
+8c6cfaafe55200599a338afc33bfeee7afad34ea 0055_powerhub_owner_profile_upsert.sql
+345866d4693a1c5a87dc7b4d571138621e964a36 0056_powerhub_bulk_upsert_subscribers.sql
+345866d4693a1c5a87dc7b4d571138621e964a36 0057_powerhub_bulk_reference_semantics.sql
+bc0bcd8c458ba047ff34f25c50c0d59cf4025af1 0058_fix_tweetsms_test_rpc.sql
+cdfec772b9fdbf72da4868e3acdf6163ea968769 0059_fix_tweetsms_alert_column_ambiguity.sql
+6a85063ea69f774295aa7979dab99798739abaa9 0060_admin_subscription_upgrade_enrichment_rpc.sql
+0de22096f30c1da8a3cedc92cb0bdb09c3779c6f 0060_powerhub_request_owner_access_recovery.sql
+MANIFEST
+[[ "${#later[@]}" == 41 ]]
+m54="${later[33]}"
+m55="${later[34]}"
+m60a="${later[39]}"
+m60b="${later[40]}"
+[[ "$m54" == */0054_powerhub_create_generator_owner_subscription.sql &&
+   "$m55" == */0055_powerhub_owner_profile_upsert.sql &&
+   "$m60a" == */0060_admin_subscription_upgrade_enrichment_rpc.sql &&
+   "$m60b" == */0060_powerhub_request_owner_access_recovery.sql ]]
+emit_migrations() {
+  local migration_file
+  for migration_file in "$@"; do
+    printf '\\echo CB_A_DIAGNOSTIC_APPLY %s\n' "$(basename "$migration_file")"
+    cat "$migration_file"
+    printf '\n'
+  done
+}
+emit_before_0054() {
+  cat "$work/preflight.sql" "$work/prefix-guard.sql"
+  printf '\\set VERBOSITY verbose\n'
+  emit_migrations "$work/upstream.sql" "$migration" "$m6" "$m7" "$m8" "$m9" "$m10a" "$m10b" \
+    "${extra[@]}" "${later[@]:0:33}"
+}
+# Require exact error location and SQLSTATE. ON_ERROR_STOP disconnect rolls back.
+if { emit_before_0054; emit_migrations "$m54"; printf 'ROLLBACK;\n'; } | sql -qAt >"$work/0054-original.log" 2>&1; then
+  echo CB_A_0054_EXPECTED_FAILURE_NOT_REPRODUCED >&2
+  exit 1
+fi
+cat "$work/0054-original.log"
+[[ "$(grep '^CB_A_DIAGNOSTIC_APPLY ' "$work/0054-original.log" | tail -1)" == "CB_A_DIAGNOSTIC_APPLY $(basename "$m54")" ]]
+grep -Eq 'ERROR: +42883: function (public\.)?powerhub_create_generator_owner_subscription\(.*\) does not exist' "$work/0054-original.log"
+echo PR359_CBA_ORIGINAL_0054_ACL_SIGNATURE_FAILURE_REPRODUCED
+# Temporary ACL-only correction from the next pinned historical source.
+node --input-type=module - "$m54" "$m55" > "$work/0054-acl-candidate.sql" <<'NODE'
+import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
+const original=readFileSync(process.argv[2],"utf8");
+const successor=readFileSync(process.argv[3],"utf8");
+const pattern=/^(?:revoke all on function|grant execute on function) public\.powerhub_create_generator_owner_subscription\([^\n]+\);$/gm;
+const old=[...original.matchAll(pattern)].map(x=>x[0]);
+const next=[...successor.matchAll(pattern)].map(x=>x[0]);
+assert.equal(old.length,2); assert.equal(next.length,2);
+assert.ok(old[0].startsWith("revoke ")&&old[1].startsWith("grant "));
+assert.ok(next[0].startsWith("revoke ")&&next[1].startsWith("grant "));
+assert.ok(next[0].includes("timestamptz)")&&next[1].includes("timestamptz)"));
+assert.ok(next[0].endsWith(" from public, anon, authenticated;")&&next[1].endsWith(" to service_role;"));
+assert.ok(original.includes("p_ends_at timestamptz default null")&&successor.includes("p_ends_at timestamptz default null"));
+assert.notEqual(old[0],next[0]); assert.notEqual(old[1],next[1]);
+process.stdout.write(original.replace(old[0],next[0]).replace(old[1],next[1]));
+NODE
+cat > "$work/later-assert.sql" <<'SQL'
+DO $verify$
+DECLARE signature text; fn regprocedure;
+BEGIN
+ FOREACH signature IN ARRAY ARRAY[
+  'public.powerhub_create_generator_owner_subscription(bigint,uuid,text,text,text,text,text,text,text,text,text,text,text,text,text,text,text,timestamptz)',
+  'public.powerhub_bulk_upsert_subscribers(bigint,bigint,bigint,jsonb,boolean,integer)',
+  'public.powerhub_create_invoice_share_link(bigint,bigint,bigint,bigint,text,text,timestamptz)',
+  'public.powerhub_queue_payment_sms(bigint,bigint,bigint,text,bigint,bigint,text,text)',
+  'public.powerhub_admin_subscription_upgrade_requests()',
+  'public.powerhub_admin_request_owner_access_recovery(bigint,bigint,text)'
+ ] LOOP
+  fn:=to_regprocedure(signature);
+  IF fn IS NULL THEN RAISE EXCEPTION 'CB_A_LATER_PREFIX_MISSING: %',signature; END IF;
+  IF NOT has_function_privilege('service_role',fn,'EXECUTE')
+     OR has_function_privilege('anon',fn,'EXECUTE')
+     OR has_function_privilege('authenticated',fn,'EXECUTE')
+     OR EXISTS(SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+               WHERE p.oid=fn AND a.grantee=0 AND a.privilege_type='EXECUTE')
+  THEN RAISE EXCEPTION 'CB_A_LATER_PREFIX_ACL: %',signature; END IF;
+ END LOOP;
+ IF NOT EXISTS(SELECT 1 FROM pg_class WHERE oid=to_regclass('public.payroll_adjustment_allocations') AND relrowsecurity)
+ THEN RAISE EXCEPTION 'CB_A_LATER_PREFIX_PAYROLL_RLS'; END IF;
+END $verify$;
+SELECT 'CB_A_0060_DIGEST='||md5(string_agg(p.oid::regprocedure::text||'|'||pg_get_functiondef(p.oid)||'|'||
+ coalesce(p.proacl::text,'')||'|'||p.prosecdef::text,E'\n' ORDER BY p.oid::regprocedure::text))
+FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+WHERE n.nspname='public' AND p.prokind='f' AND p.proname LIKE 'powerhub_%';
+ROLLBACK;
+SQL
+run_later_order() {
+  local label="$1"; shift
+  if ! { emit_before_0054
+         emit_migrations "$work/0054-acl-candidate.sql" "${later[@]:34:5}" "$@"
+         cat "$work/later-assert.sql"; } | sql -qAt > "$work/later-$label.log" 2>&1; then
+    cat "$work/later-$label.log" >&2
+    return 1
+  fi
+  cat "$work/later-$label.log" >&2
+  grep -E '^CB_A_0060_DIGEST=[a-f0-9]{32}
+ "$work/later-$label.log"
+}
+digest_a="$(run_later_order A "$m60a" "$m60b")"
+echo PR359_CBA_0054_ACL_CANDIDATE_0060_A_PASS
+digest_b="$(run_later_order B "$m60b" "$m60a")"
+echo PR359_CBA_0054_ACL_CANDIDATE_0060_B_PASS
+[[ "$digest_a" == "$digest_b" && "$digest_a" =~ ^CB_A_0060_DIGEST=[a-f0-9]{32}$ ]]
+[[ "$(printf "SELECT count(*) FROM supabase_migrations.schema_migrations;\n" | sql -qAt)" == 4 ]]
+[[ "$(printf "SELECT to_regprocedure('public.rls_auto_enable()') IS NULL AND NOT EXISTS(SELECT 1 FROM pg_event_trigger WHERE evtname='ensure_rls') AND to_regclass('public.payroll_adjustment_allocations') IS NULL AND to_regprocedure('public.powerhub_admin_subscription_upgrade_requests()') IS NULL AND to_regprocedure('public.powerhub_admin_request_owner_access_recovery(bigint,bigint,text)') IS NULL;\n" | sql -qAt)" == t ]]
+echo PR359_CBA_0060_CANDIDATE_FUNCTION_PARITY_ROLLBACK_PASS
+
 echo 'HISTORICAL_REPLAY_ACCEPTANCE=FALSE; FULL_SCHEMA_ACCEPTANCE=FALSE; CB_A_FINAL_APPROVED=FALSE'
