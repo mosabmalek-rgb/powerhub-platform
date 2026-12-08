@@ -2167,6 +2167,94 @@ END $verify$;
 COMMIT;
 SQL
       ;;
+    20261002171000_powerhub_ai_support_knowledge_seed.sql|20261005113000_powerhub_ai_operational_knowledge.sql|20261006100000_powerhub_ai_operational_knowledge_expansion.sql)
+      # Three source-pinned content seeds depend on an existing author.
+      # In the empty candidate, retain and validate the exact payload, but
+      # explicitly defer publishing until an authorized real actor exists.
+      # Never create a synthetic account or disable the author FKs.
+      case "$(basename "$file")" in
+        20261002171000_powerhub_ai_support_knowledge_seed.sql)
+          seed_sha=30e87fb901879e6f4ea49127a6aeb666205e6247
+          seed_kind=initial; seed_count=16 ;;
+        20261005113000_powerhub_ai_operational_knowledge.sql)
+          seed_sha=413803223b7ead45b6551d6fb91452290dbe6db0
+          seed_kind=operational; seed_count=2 ;;
+        20261006100000_powerhub_ai_operational_knowledge_expansion.sql)
+          seed_sha=9b888c8e084c0ecdae4caf99675c0edad961f4e8
+          seed_kind=operational; seed_count=10 ;;
+        *) return 2 ;;
+      esac
+      [[ "$(git hash-object "$file")" == "$seed_sha" ]] || return 2
+      printf '%s\n' 'BEGIN;'
+      python3 - "$file" "$seed_kind" <<'PY' || return 2
+import pathlib,sys
+source=pathlib.Path(sys.argv[1]).read_text()
+kind=sys.argv[2]
+if kind=="initial":
+    start=source.index("with seed(")
+    marker="\ninsert into public.chat_knowledge_articles("
+    assert source.count(marker)==1
+    print("CREATE TEMP TABLE cba_ai_seed_payload ON COMMIT DROP AS")
+    print(source[start:source.index(marker)])
+    print("SELECT * FROM seed;")
+else:
+    marker="select * from (values"
+    end="\nwhere not exists (select 1 from public.chat_knowledge_articles a where a.primary_question=v.primary_question);"
+    assert source.count(marker)==1 and source.count(end)==1
+    print("CREATE TEMP TABLE cba_ai_seed_payload ON COMMIT DROP AS")
+    print(source[source.index(marker):source.index(end)]+";")
+PY
+      printf "SELECT set_config('cba.seed_expected_count','%s',true),set_config('cba.seed_kind','%s',true);\n" "$seed_count" "$seed_kind"
+      cat <<'SQL'
+DO $verify$
+DECLARE t regclass:='public.chat_knowledge_articles'::regclass;
+BEGIN
+ IF (SELECT count(*) FROM cba_ai_seed_payload)<>current_setting('cba.seed_expected_count')::integer
+ OR (SELECT count(DISTINCT primary_question) FROM cba_ai_seed_payload)<>(SELECT count(*) FROM cba_ai_seed_payload)
+ OR EXISTS(SELECT 1 FROM cba_ai_seed_payload WHERE nullif(btrim(title),'') IS NULL OR nullif(btrim(primary_question),'') IS NULL
+ OR nullif(btrim(answer),'') IS NULL OR source IS DISTINCT FROM 'powerhub' OR status IS DISTINCT FROM 'published'
+ OR jsonb_typeof(alternative_questions::jsonb) IS DISTINCT FROM 'array')
+ OR (SELECT count(*) FROM pg_constraint c WHERE c.conrelid=t AND c.confrelid='public.users'::regclass AND c.contype='f' AND c.convalidated
+ AND c.conname IN ('chat_knowledge_articles_created_by_user_id_fkey','chat_knowledge_articles_updated_by_user_id_fkey'))<>2
+ THEN RAISE EXCEPTION 'CB_A_AI_SEED_PAYLOAD_OR_FK_MISMATCH'; END IF;
+ -- A nonempty user catalog must use the original seed's intended author,
+ -- and that author must be an active platform admin. Ambiguity fails closed.
+ IF EXISTS(SELECT 1 FROM public.users) THEN
+  IF current_setting('cba.seed_kind')='initial' THEN
+   IF NOT EXISTS(SELECT 1 FROM (SELECT role,account_status,platform_role FROM public.users WHERE platform_role IS NOT NULL ORDER BY id LIMIT 1) u
+     WHERE u.role='admin' AND u.account_status='active' AND u.platform_role IN ('platform_owner','platform_admin'))
+   THEN RAISE EXCEPTION 'CB_A_AI_INITIAL_SEED_AUTHOR_NOT_APPROVED'; END IF;
+  ELSE
+   IF NOT EXISTS(SELECT 1 FROM public.users WHERE id=1 AND role='admin' AND account_status='active' AND platform_role IN ('platform_owner','platform_admin'))
+   THEN RAISE EXCEPTION 'CB_A_AI_OPERATIONAL_SEED_AUTHOR_NOT_APPROVED'; END IF;
+  END IF;
+ END IF;
+END $verify$;
+SELECT EXISTS(SELECT 1 FROM public.users) AS cba_ai_seed_author_available \gset
+SELECT set_config('cba.seed_articles_before',(SELECT count(*)::text FROM public.chat_knowledge_articles),true);
+\if :cba_ai_seed_author_available
+SQL
+      cat "$file"
+      printf '\n'
+      cat <<'SQL'
+DO $verify$
+BEGIN
+ IF EXISTS(SELECT 1 FROM cba_ai_seed_payload p WHERE NOT EXISTS(SELECT 1 FROM public.chat_knowledge_articles a WHERE a.primary_question=p.primary_question))
+ THEN RAISE EXCEPTION 'CB_A_AI_SEED_ARTICLES_MISSING'; END IF;
+ RAISE NOTICE 'PR359_CBA_AI_SEED_SOURCE_EXECUTED_CANDIDATE_ONLY rows=%',(SELECT count(*) FROM cba_ai_seed_payload);
+END $verify$;
+\else
+DO $verify$
+BEGIN
+ IF EXISTS(SELECT 1 FROM public.users)
+ OR (SELECT count(*) FROM public.chat_knowledge_articles)<>current_setting('cba.seed_articles_before')::bigint
+ THEN RAISE EXCEPTION 'CB_A_AI_SEED_DEFERRAL_UNSAFE'; END IF;
+ RAISE NOTICE 'PR359_CBA_AI_SEED_DATA_DEFERRED rows=%; real author bootstrap and seed acceptance REQUIRED',(SELECT count(*) FROM cba_ai_seed_payload);
+END $verify$;
+\endif
+COMMIT;
+SQL
+      ;;
     20261004114500_powerhub_ai_search_actor_context.sql)
       # The pinned source DROPs its old three-argument overload and then
       # REVOKEs from that deleted identity. Move only the obsolete REVOKE
@@ -2389,6 +2477,7 @@ SQL
 }
 
 applied=0
+deferred_seed_files=0
 for filename in "${dated[@]}"; do
   file="supabase/migrations/$filename"
   echo "CB_A_DATED_CANDIDATE_APPLY $((applied+1))/${#dated[@]} $filename $(git hash-object "$file")"
@@ -2413,6 +2502,10 @@ for filename in "${dated[@]}"; do
     exit 1
   fi
   cat "$work/dated-current.log"
+  if grep -q 'PR359_CBA_AI_SEED_DATA_DEFERRED' "$work/dated-current.log"; then
+    deferred_seed_files=$((deferred_seed_files+1))
+    echo "CB_A_DATED_CANDIDATE_DATA_DEBT files=$deferred_seed_files latest=$filename"
+  fi
   if [[ "$cron_candidate_ready" == true ]]; then
     cron_jobs_disabled || { echo 'CB_A_CRON_WORKER_NOT_DISABLED_AFTER_MIGRATION' >&2; exit 1; }
   fi
@@ -2420,6 +2513,7 @@ for filename in "${dated[@]}"; do
 done
 [[ "$applied" == "${#dated[@]}" ]]
 echo PR359_CBA_DATED_LEXICAL_CANDIDATE_EXECUTION_PASS
+echo "CB_A_DATED_CANDIDATE_DEFERRED_SEED_FILES=$deferred_seed_files; SEED_DATA_ACCEPTANCE=FALSE"
 # The lexical execution alone cannot approve duplicate ordering, object
 # provenance, complete schema parity or the actual runtime contracts.
 sql -At -F '|' < supabase/tests/pr359_cba_writer_catalog_preflight.sql
