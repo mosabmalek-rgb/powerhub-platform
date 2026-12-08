@@ -51,7 +51,9 @@ jobs:
           p = pathlib.Path("supabase/config.toml")
           original = p.read_text()
           cfg = tomllib.loads(original)
-          sections = [k for k in ("inbucket", "mail", "mailpit")
+          # Supabase CLI v3.5.0 template (560346d2bd04fd9ddeec1faa3af0c768bc30aef3)
+          # uses local_smtp; the container name still ends in inbucket.
+          sections = [k for k in ("local_smtp", "inbucket", "mail", "mailpit")
                       if isinstance(cfg.get(k), dict) and cfg[k].get("port") == 54324]
           assert len(sections) == 1, "CB_A_LOCAL_MAIL_CONFIG_UNEXPECTED"
           section = sections[0]
@@ -59,7 +61,7 @@ jobs:
               sock.bind(("0.0.0.0", 0))
               port = sock.getsockname()[1]
           assert port != 54324
-          pattern = rf"(?ms)(^\[{section}\][ \t]*\n[^\[]*?^port[ \t]*=[ \t]*)54324(?=[ \t]*(?:#.*)?$)"
+          pattern = rf"(?m)(^\[{section}\][ \t]*\n[^\[]*?^port[ \t]*=[ \t]*)54324(?=[ \t]*(?:#[^\n]*)?$)"
           changed, count = re.subn(pattern, lambda m: m.group(1) + str(port), original)
           assert count == 1, "CB_A_LOCAL_MAIL_PORT_REWRITE_MISMATCH"
           expected = copy.deepcopy(cfg)
