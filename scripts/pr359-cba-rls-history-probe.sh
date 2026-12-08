@@ -894,6 +894,77 @@ emit_dated_file() {
   local file="$1"
   printf '\\set VERBOSITY verbose\n'
   case "$(basename "$file")" in
+    20261116150000_powerhub_e46_staff_advisory_lock_overload.sql)
+      # E46 is a Staging snapshot predating the candidate's richer staff
+      # contracts. Its stated intent is lock-overload repair, not replacement
+      # of replay/archive/permission semantics. Keep the existing bodies and
+      # ACLs, repair only the two unsupported calls, and preserve valid keys.
+      [[ "$(git hash-object "$file")" == e1ff9c40c60ae3e99929a708bdeefed3be33b504 ]] || return 2
+      printf '%s\n' 'BEGIN;'
+      cat <<'SQL'
+CREATE TEMP TABLE cba_e46_lock_contract (
+ signature text PRIMARY KEY, result_type text NOT NULL,
+ expected_lock text NOT NULL, replacement_lock text
+) ON COMMIT DROP;
+INSERT INTO cba_e46_lock_contract VALUES
+ ('public.powerhub_assign_existing_staff(bigint,bigint,bigint,bigint,text,boolean)',
+  'TABLE(profile_id bigint, target_user_id bigint)',
+  'pg_advisory_xact_lock(hashtextextended(''staff-assignment:''||p_tenant_id::text,0))',NULL),
+ ('public.powerhub_delete_custom_permission_role(bigint,bigint,bigint,bigint)',
+  'TABLE(role_id bigint)',
+  'pg_advisory_xact_lock(p_tenant_id,hashtext(''custom-permission-role''))',
+  'pg_advisory_xact_lock(hashtextextended(''powerhub:custom-permission-role:'' || p_tenant_id::text, 0))'),
+ ('public.powerhub_staff_reset_password_begin(bigint,bigint,bigint,bigint)',
+  'TABLE(intent_id bigint, auth_user_id uuid, target_user_id bigint, expires_at timestamp with time zone)',
+  'pg_advisory_xact_lock(p_tenant_id,hashtext(''staff-password-reset''))',
+  'pg_advisory_xact_lock(hashtextextended(''powerhub:staff-password-reset:'' || p_tenant_id::text, 0))'),
+ ('public.powerhub_update_staff_profile_permissions(bigint,bigint,bigint,bigint,bigint,jsonb)',
+  'TABLE(profile_id bigint, target_user_id bigint, replayed boolean)',
+  'pg_advisory_xact_lock(hashtext(''staff-profile-permissions:''||p_tenant_id::text||'':''||p_profile_id::text)::bigint)',NULL),
+ ('public.powerhub_update_staff_profile_status(bigint,bigint,bigint,bigint,text,timestamptz,timestamptz,boolean)',
+  'TABLE(profile_id bigint, is_active boolean, suspension_ends_at timestamp with time zone, archived_at timestamp with time zone, replayed boolean)',
+  'pg_advisory_xact_lock(hashtextextended(''staff-account-status:''||p_tenant_id||'':''||p_profile_id,0))',NULL);
+DO $repair$
+DECLARE r record; fn regprocedure; before_row pg_proc%rowtype; after_row pg_proc%rowtype;
+ original text; revised text; lock_statement text; target_lock text; lock_count integer;
+BEGIN
+ FOR r IN SELECT * FROM cba_e46_lock_contract ORDER BY signature LOOP
+  fn:=to_regprocedure(r.signature);
+  SELECT * INTO before_row FROM pg_proc WHERE oid=fn;
+  IF NOT FOUND OR pg_get_function_result(fn) IS DISTINCT FROM r.result_type
+    OR pg_get_userbyid(before_row.proowner)<>'postgres'
+    OR before_row.prosecdef IS DISTINCT FROM (r.signature LIKE 'public.powerhub_update_staff_profile_status(%')
+    OR NOT has_function_privilege('service_role',fn,'EXECUTE')
+    OR has_function_privilege('anon',fn,'EXECUTE')
+    OR has_function_privilege('authenticated',fn,'EXECUTE')
+    OR EXISTS(SELECT 1 FROM aclexplode(coalesce(before_row.proacl,acldefault('f',before_row.proowner))) a
+       WHERE a.grantee=0 AND a.privilege_type='EXECUTE')
+  THEN RAISE EXCEPTION 'CB_A_E46_PREDECESSOR_CONTRACT_MISMATCH: %',r.signature; END IF;
+  original:=pg_get_functiondef(fn);
+  SELECT count(*),min(m[1]) INTO lock_count,lock_statement
+    FROM regexp_matches(before_row.prosrc,'(pg_advisory_xact_lock\([^;]+\))\s*;','g') m;
+  IF lock_count<>1 OR regexp_replace(lock_statement,'[[:space:]]','','g')
+     IS DISTINCT FROM regexp_replace(r.expected_lock,'[[:space:]]','','g')
+  THEN RAISE EXCEPTION 'CB_A_E46_UNEXPECTED_LOCK: %',r.signature; END IF;
+  target_lock:=coalesce(r.replacement_lock,lock_statement);
+  revised:=replace(original,lock_statement,target_lock);
+  IF r.replacement_lock IS NOT NULL THEN
+    IF (length(original)-length(replace(original,lock_statement,'')))<>length(lock_statement)
+    THEN RAISE EXCEPTION 'CB_A_E46_LOCK_REWRITE_NOT_UNIQUE'; END IF;
+    EXECUTE revised;
+  END IF;
+  SELECT * INTO after_row FROM pg_proc WHERE oid=fn;
+  IF NOT FOUND OR after_row.prosrc IS DISTINCT FROM replace(before_row.prosrc,lock_statement,target_lock)
+    OR (to_jsonb(after_row)-'prosrc') IS DISTINCT FROM (to_jsonb(before_row)-'prosrc')
+    OR pg_get_functiondef(fn) IS DISTINCT FROM revised
+    OR after_row.prosrc ~ 'pg_advisory_xact_lock\(\s*p_tenant_id\s*,'
+  THEN RAISE EXCEPTION 'CB_A_E46_POSTCONDITION_MISMATCH: %',r.signature; END IF;
+  RAISE NOTICE 'PR359_CBA_E46_PRESERVED_CONTRACT: %; lock_repaired=%',r.signature,r.replacement_lock IS NOT NULL;
+ END LOOP;
+END $repair$;
+COMMIT;
+SQL
+      ;;
     20261110211645_powerhub_financial_gl_b4_document_source_audit.sql|20261110213320_powerhub_financial_gl_b4_company_movement_provenance.sql)
       # Both pinned deployed definitions omit the SQL statement terminator.
       # Restore only that delimiter, retaining bodies and restrictive ACLs.
