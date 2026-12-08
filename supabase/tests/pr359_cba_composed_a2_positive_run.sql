@@ -65,6 +65,40 @@ BEGIN
  THEN RAISE EXCEPTION 'CB_A_A2_UNEXPECTED_MESSAGE'; END IF;
  RAISE NOTICE 'PR359_CBA_COMPOSED_A2_POSITIVE_RUN_LIFECYCLE_PASS; sequential empty-run only';
 END $verify$;
+
+-- Sequential run scheduling: an active occurrence excludes another
+-- occurrence; completed occurrences must not create a second run.
+DO $schedule$
+DECLARE tenant bigint; site bigint; automation bigint; run_row record;
+ first_attempt uuid:=gen_random_uuid(); next_attempt uuid:=gen_random_uuid();
+ first_occurrence text:='cba-schedule-1'; next_occurrence text:='cba-schedule-2';
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'service_role'
+ THEN RAISE EXCEPTION 'disposable scheduling fixture only'; END IF;
+ SELECT t.id,s.id,a.id INTO STRICT tenant,site,automation
+ FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id
+ JOIN public.powerhub_message_automations a ON a.tenant_id=t.id AND a.site_id=s.id
+ WHERE t.slug='cba-a2-run-fixture' AND a.name='CB-A automatic payment';
+ IF public.powerhub_claim_unified_automation_run_v2(tenant,site,automation,first_occurrence,first_attempt) IS DISTINCT FROM true
+ THEN RAISE EXCEPTION 'CB_A_SCHEDULE_FIRST_CLAIM_FAILED'; END IF;
+ IF public.powerhub_claim_unified_automation_run_v2(tenant,site,automation,next_occurrence,next_attempt) IS DISTINCT FROM false
+ THEN RAISE EXCEPTION 'CB_A_SCHEDULE_OVERLAPPING_RUN'; END IF;
+ IF EXISTS(SELECT 1 FROM public.powerhub_message_automation_runs r WHERE r.automation_id=automation AND r.occurrence_key=next_occurrence)
+ THEN RAISE EXCEPTION 'CB_A_SCHEDULE_PREMATURE_ROW'; END IF;
+ PERFORM public.powerhub_finish_unified_automation_run_v2(tenant,site,automation,first_occurrence,first_attempt,'completed',0,0,0,0,NULL);
+ SELECT * INTO STRICT run_row FROM public.powerhub_message_automation_runs r WHERE r.automation_id=automation AND r.occurrence_key=first_occurrence;
+ IF public.powerhub_claim_unified_automation_run_v2(tenant,site,automation,first_occurrence,first_attempt) IS DISTINCT FROM false
+ THEN RAISE EXCEPTION 'CB_A_SCHEDULE_FINISHED_REOPENED'; END IF;
+ IF NOT EXISTS(SELECT 1 FROM public.powerhub_message_automation_runs r WHERE r.id=run_row.id AND r.status='completed' AND r.finished_at=run_row.finished_at)
+ THEN RAISE EXCEPTION 'CB_A_SCHEDULE_FINISHED_ROW_CHANGED'; END IF;
+ IF public.powerhub_claim_unified_automation_run_v2(tenant,site,automation,next_occurrence,next_attempt) IS DISTINCT FROM true
+ THEN RAISE EXCEPTION 'CB_A_SCHEDULE_NEXT_CLAIM_FAILED'; END IF;
+ PERFORM public.powerhub_finish_unified_automation_run_v2(tenant,site,automation,next_occurrence,next_attempt,'skipped',0,0,0,0,NULL);
+ IF (SELECT count(*) FROM public.powerhub_message_automation_runs r WHERE r.tenant_id=tenant AND r.site_id=site AND r.automation_id=automation
+ AND r.occurrence_key IN(first_occurrence,next_occurrence) AND r.status IN('completed','skipped'))<>2
+ THEN RAISE EXCEPTION 'CB_A_SCHEDULE_TERMINAL_COUNT_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_COMPOSED_A2_RUN_SCHEDULING_EXCLUSION_PASS; sequential SQL only';
+END $schedule$;
 RESET ROLE;
 -- Real receipt writer, not direct payment inserts. All data rolls back.
 -- No delivery or external calls. Eligibility snapshot is candidate policy only.
