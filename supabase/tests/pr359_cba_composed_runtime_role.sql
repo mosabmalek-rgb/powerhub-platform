@@ -52,9 +52,14 @@ BEGIN
   ('unlimited','enabled','unlimited',NULL::integer),
   ('disabled','disabled','manual',2)
  ) AS f(suffix,control_status,limit_mode,manual_limit) LOOP
-  INSERT INTO public.tenants(name,slug,status)
-  VALUES('CB-A disposable quota fixture','cba-quota-fixture-'||fixture.suffix,'active')
+  -- Run 48154323056: the reconciled catalog retains package_code and
+  -- its validation trigger. Supply the selected real catalog package
+  -- explicitly on both tenant and subscription, without disabling it.
+  INSERT INTO public.tenants(name,slug,status,package_code)
+  VALUES('CB-A disposable quota fixture','cba-quota-fixture-'||fixture.suffix,'active',package)
   RETURNING id INTO tenant;
+  IF NOT EXISTS(SELECT 1 FROM public.tenants t WHERE t.id=tenant AND t.package_code=package)
+  THEN RAISE EXCEPTION 'CB_A_QUOTA_FIXTURE_TENANT_PACKAGE_MISMATCH'; END IF;
   INSERT INTO public.tenant_subscriptions(
    tenant_id,package_code,status,billing_cycle,started_at,ends_at,
    auto_renew,renewal_count,trial_duration_days,trial_enabled,trial_ends_at)
