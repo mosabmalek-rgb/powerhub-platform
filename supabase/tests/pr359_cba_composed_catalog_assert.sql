@@ -88,4 +88,51 @@ BEGIN
     RAISE NOTICE 'PR359_CBA_COMPOSED_QUOTA_ROWS_CHECKED=%',checked_tenants;
   END IF;
 END $test$;
+-- Read-side acceptance on the actual composed catalog. The previous checks
+-- ran as the database administrator, which does not establish the service
+-- caller's visibility. Compare the exact summary rows in the same snapshot;
+-- keep the digest and tenant identifiers local to psql (no raw row output).
+WITH summaries AS (
+  SELECT t.id, q.eligible, q.enabled, q.current_count, q.quota_limit,
+         q.remaining, q.limit_source, q.can_create
+  FROM public.tenants t
+  CROSS JOIN LATERAL public.powerhub_subscriber_quota_summary_v2(t.id) q
+)
+SELECT count(*) AS cba_admin_summary_count,
+       md5(coalesce(jsonb_agg(to_jsonb(summaries) ORDER BY id)::text, '[]')) AS cba_admin_summary_digest
+FROM summaries
+\gset
+
+SET LOCAL ROLE service_role;
+WITH summaries AS (
+  SELECT t.id, q.eligible, q.enabled, q.current_count, q.quota_limit,
+         q.remaining, q.limit_source, q.can_create
+  FROM public.tenants t
+  CROSS JOIN LATERAL public.powerhub_subscriber_quota_summary_v2(t.id) q
+)
+SELECT count(*) = :'cba_admin_summary_count'::bigint
+       AND md5(coalesce(jsonb_agg(to_jsonb(summaries) ORDER BY id)::text, '[]'))
+           = :'cba_admin_summary_digest' AS cba_service_summary_matches
+FROM summaries
+\gset
+RESET ROLE;
+
+\if :cba_service_summary_matches
+  SELECT :'cba_admin_summary_count'::bigint > 0 AS cba_service_summary_exercised
+  \gset
+  \if :cba_service_summary_exercised
+    \echo PR359_CBA_COMPOSED_SERVICE_ROLE_QUOTA_PARITY_PASS
+  \else
+    \echo PR359_CBA_COMPOSED_SERVICE_ROLE_QUOTA_NOT_EXERCISED
+  \endif
+\else
+  DO $role_check$ BEGIN
+    RAISE EXCEPTION 'CB_A_SERVICE_ROLE_QUOTA_SUMMARY_MISMATCH';
+  END $role_check$;
+\endif
+\unset cba_admin_summary_count
+\unset cba_admin_summary_digest
+\unset cba_service_summary_matches
+\unset cba_service_summary_exercised
+-- No writer transaction or HTTP acceptance is established by this check.
 ROLLBACK;
