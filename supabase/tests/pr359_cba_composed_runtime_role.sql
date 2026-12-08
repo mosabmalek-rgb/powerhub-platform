@@ -144,6 +144,9 @@ BEGIN
  EXCEPTION WHEN raise_exception THEN IF SQLERRM<>'SUBSCRIBER_QUOTA_REACHED' THEN RAISE; END IF; END;
  SELECT * INTO STRICT lifecycle FROM public.powerhub_change_subscriber_lifecycle(tenant,site,actor,first_row.subscriber_id,'archive',archive_op);
  IF lifecycle.replayed OR lifecycle.archived_at IS NULL THEN RAISE EXCEPTION 'CB_A_WRITER_ARCHIVE_MISMATCH'; END IF;
+ SELECT * INTO STRICT replay_row FROM public.powerhub_change_subscriber_lifecycle(tenant,site,actor,first_row.subscriber_id,'archive',archive_op);
+ IF replay_row.replayed IS DISTINCT FROM true OR replay_row.archived_at IS DISTINCT FROM lifecycle.archived_at
+ THEN RAISE EXCEPTION 'CB_A_WRITER_ARCHIVE_REPLAY_MISMATCH'; END IF;
  SELECT * INTO STRICT q FROM public.powerhub_subscriber_quota_summary_v2(tenant);
  IF ROW(q.current_count,q.remaining,q.can_create) IS DISTINCT FROM ROW(1,1,true)
  THEN RAISE EXCEPTION 'CB_A_WRITER_ARCHIVED_COUNT_MISMATCH'; END IF;
@@ -155,6 +158,16 @@ BEGIN
  PERFORM public.powerhub_change_subscriber_lifecycle(tenant,site,actor,third_row.subscriber_id,'archive',gen_random_uuid());
  SELECT * INTO STRICT lifecycle FROM public.powerhub_change_subscriber_lifecycle(tenant,site,actor,first_row.subscriber_id,'restore',restore_op);
  IF lifecycle.replayed OR lifecycle.archived_at IS NOT NULL THEN RAISE EXCEPTION 'CB_A_WRITER_RESTORE_MISMATCH'; END IF;
+ SELECT * INTO STRICT replay_row FROM public.powerhub_change_subscriber_lifecycle(tenant,site,actor,first_row.subscriber_id,'restore',restore_op);
+ IF replay_row.replayed IS DISTINCT FROM true OR replay_row.archived_at IS NOT NULL
+ THEN RAISE EXCEPTION 'CB_A_WRITER_RESTORE_REPLAY_MISMATCH'; END IF;
+ IF (SELECT count(*) FROM public.offline_sync_operations
+     WHERE tenant_id=tenant AND site_id=site AND user_id=actor
+       AND operation_type='subscriber_lifecycle' AND entity_type='subscriber'
+       AND entity_id=first_row.subscriber_id
+       AND client_operation_id IN (archive_op::text,restore_op::text))<>2
+ THEN RAISE EXCEPTION 'CB_A_WRITER_LIFECYCLE_IDEMPOTENCY_JOURNAL_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_COMPOSED_A1_LIFECYCLE_IDEMPOTENCY_PASS; sequential SQL only';
  SELECT * INTO STRICT q FROM public.powerhub_subscriber_quota_summary_v2(tenant);
  IF ROW(q.current_count,q.remaining,q.can_create) IS DISTINCT FROM ROW(2,0,false)
  THEN RAISE EXCEPTION 'CB_A_WRITER_RESTORED_COUNT_MISMATCH'; END IF;
