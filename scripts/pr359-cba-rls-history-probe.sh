@@ -1174,6 +1174,162 @@ END $verify$;
 COMMIT;
 SQL
       ;;
+    20260919213000_powerhub_package_quotas.sql)
+      # Exact schema/backfill slice from the earlier Production ledger
+      # 20260919173457 powerhub_package_identity_and_branch_policy
+      # full ledger sha256 89c800eeedfe6cbd337f25b74e81e16b0b55071f044b5196b1030d5ef086c3c4.
+      # Recover the missing prerequisite, not its historical ledger entry,
+      # commercial seed updates or unrelated branch RPC.
+      [[ "$(git hash-object "$file")" == 0d7067a62609b1ac48662b24bf57546047a7c57f ]] || return 2
+      printf '%s\n' 'BEGIN;'
+      cat <<'SQL'
+DO $guard$
+BEGIN
+ IF EXISTS(SELECT 1 FROM public.tenant_subscriptions)
+    OR EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid='public.tenant_subscriptions'::regclass AND attname='package_code' AND NOT attisdropped)
+    OR NOT EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid='public.tenant_subscriptions'::regclass AND attname='plan' AND NOT attisdropped)
+ THEN RAISE EXCEPTION 'CB_A_PACKAGE_CODE_UNEXPECTED_PREFIX'; END IF;
+END $guard$;
+alter table public.tenant_subscriptions
+  add column if not exists package_code text;
+
+update public.tenant_subscriptions
+set package_code = case plan
+  when 'starter' then 'basic'
+  when 'professional' then 'advanced'
+  when 'enterprise' then 'business'
+  else package_code
+end
+where package_code is null or btrim(package_code) = '';
+
+alter table public.tenant_subscriptions
+  drop constraint if exists tenant_subscriptions_package_code_check;
+
+alter table public.tenant_subscriptions
+  add constraint tenant_subscriptions_package_code_check
+  check (package_code is null or package_code in ('basic','advanced','professional','business','vip'));
+
+create index if not exists idx_tenant_subscriptions_package_code
+  on public.tenant_subscriptions(package_code);
+
+comment on column public.tenant_subscriptions.package_code is
+  'Authoritative PowerHub commercial package identity; plan is retained as legacy compatibility.';
+DO $verify$
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid='public.tenant_subscriptions'::regclass AND attname='package_code' AND atttypid='text'::regtype AND NOT attnotnull AND NOT attisdropped)
+    OR NOT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='public.tenant_subscriptions'::regclass AND conname='tenant_subscriptions_package_code_check' AND contype='c' AND convalidated)
+    OR NOT EXISTS(SELECT 1 FROM pg_index WHERE indexrelid=to_regclass('public.idx_tenant_subscriptions_package_code') AND indrelid='public.tenant_subscriptions'::regclass AND indisvalid)
+ THEN RAISE EXCEPTION 'CB_A_PACKAGE_CODE_CONTRACT_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_PACKAGE_CODE_SEPTEMBER_LEDGER_SCHEMA_CANDIDATE_PASS';
+END $verify$;
+SQL
+      cat "$file"
+      printf '\nCOMMIT;\n'
+      ;;
+    20260922150000_powerhub_five_package_subscription_authority.sql)
+      # Two standalone dollar delimiters are malformed in this pinned source.
+      # Fix only those exact delimiters; the original explicit function drops
+      # remain RESTRICT and are not duplicated based on lookahead results.
+      [[ "$(git hash-object "$file")" == daaf87d0f60e725b944e86aabde13b80964b45d5 ]] || return 2
+      printf '%s\n' 'BEGIN;'
+      python3 - "$file" <<'PY'
+import pathlib, sys
+source=pathlib.Path(sys.argv[1]).read_text()
+assert source.count("\ndo $\n")==2 and source.count("\n$;\n")==2
+print(source.replace("\ndo $\n","\ndo $$\n").replace("\n$;\n","\n$$;\n"))
+PY
+      printf '\nCOMMIT;\n'
+      ;;
+    20260922154000_powerhub_upgrade_request_list_five_packages.sql)
+      # This SQL reader requires renamed columns and an explicit OUT-shape
+      # replacement. The source rename is present in 1600, which is later.
+      # Move just that pinned DDL slice forward in the empty candidate; leave
+      # all 1600 commercial settings and RPC definitions at their original slot.
+      [[ "$(git hash-object "$file")" == 0cd1b8c04d7c2d49c30b9b02ba89f713453c08a3 ]] || return 2
+      local later=supabase/migrations/20260922160000_powerhub_finalize_five_package_catalog_and_upgrade_requests.sql
+      [[ "$(git hash-object "$later")" == 91cd4fedab31c5032ae48079b6e04e4394155205 ]] || return 2
+      printf '%s\n' 'BEGIN;'
+      cat <<'SQL'
+CREATE TEMP TABLE cba_upgrade_reader_before ON COMMIT DROP AS
+SELECT p.proowner,p.prosecdef,p.provolatile,p.proconfig,p.proacl,pg_get_function_result(p.oid) AS result_type
+FROM pg_proc p WHERE p.oid=to_regprocedure('public.powerhub_admin_subscription_upgrade_requests()');
+DO $guard$
+DECLARE old record;
+BEGIN
+ SELECT * INTO STRICT old FROM cba_upgrade_reader_before;
+ IF old.result_type IS DISTINCT FROM 'TABLE(id bigint, tenant_id bigint, current_plan text, requested_plan text, status text, note text, created_at timestamp with time zone, reviewed_at timestamp with time zone, tenant_name text, owner_name text, owner_email text)'
+    OR old.proowner<>(SELECT oid FROM pg_roles WHERE rolname='postgres')
+    OR NOT old.prosecdef OR old.provolatile<>'s'
+    OR NOT has_function_privilege('service_role','public.powerhub_admin_subscription_upgrade_requests()','EXECUTE')
+    OR has_function_privilege('anon','public.powerhub_admin_subscription_upgrade_requests()','EXECUTE')
+    OR has_function_privilege('authenticated','public.powerhub_admin_subscription_upgrade_requests()','EXECUTE')
+    OR EXISTS(SELECT 1 FROM aclexplode(old.proacl) a WHERE a.grantee=0)
+    OR EXISTS(SELECT 1 FROM public.subscription_upgrade_requests)
+    OR (SELECT count(*) FROM pg_attribute WHERE attrelid='public.subscription_upgrade_requests'::regclass AND attname IN ('current_plan','requested_plan') AND NOT attisdropped)<>2
+    OR EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid='public.subscription_upgrade_requests'::regclass AND attname IN ('current_package_code','requested_package_code') AND NOT attisdropped)
+ THEN RAISE EXCEPTION 'CB_A_UPGRADE_READER_SOURCE_OR_SCHEMA_MISMATCH'; END IF;
+END $guard$;
+DROP FUNCTION public.powerhub_admin_subscription_upgrade_requests() RESTRICT;
+SQL
+      python3 - "$later" <<'PY'
+import pathlib,sys
+source=pathlib.Path(sys.argv[1]).read_text()
+start="-- 2) Upgrade-request storage: rename legacy plan columns to package-code columns."
+end="-- 3) Canonical owner request RPC."
+assert source.count(start)==1 and source.count(end)==1
+i,j=source.index(start),source.index(end)
+assert i<j
+print(source[i:j])
+PY
+      cat "$file"
+      printf '\n'
+      cat <<'SQL'
+DO $verify$
+DECLARE old record; actual record;
+DECLARE fn regprocedure := 'public.powerhub_admin_subscription_upgrade_requests()'::regprocedure;
+BEGIN
+ SELECT * INTO STRICT old FROM cba_upgrade_reader_before;
+ SELECT p.proowner,p.prosecdef,p.provolatile,p.proconfig,p.proacl,pg_get_function_result(p.oid) AS result_type INTO STRICT actual FROM pg_proc p WHERE p.oid=fn;
+ IF actual.result_type IS DISTINCT FROM replace(replace(old.result_type,'current_plan text','current_package_code text'),'requested_plan text','requested_package_code text')
+    OR actual.proowner IS DISTINCT FROM old.proowner OR actual.prosecdef IS DISTINCT FROM old.prosecdef
+    OR actual.provolatile IS DISTINCT FROM old.provolatile OR actual.proconfig IS DISTINCT FROM old.proconfig
+    OR NOT has_function_privilege('service_role',fn,'EXECUTE')
+    OR has_function_privilege('anon',fn,'EXECUTE') OR has_function_privilege('authenticated',fn,'EXECUTE')
+    OR EXISTS((SELECT * FROM aclexplode(old.proacl) EXCEPT SELECT * FROM aclexplode(actual.proacl))
+       UNION ALL (SELECT * FROM aclexplode(actual.proacl) EXCEPT SELECT * FROM aclexplode(old.proacl)))
+    OR (SELECT count(*) FROM pg_constraint WHERE conrelid='public.subscription_upgrade_requests'::regclass AND conname IN ('subscription_upgrade_requests_current_package_code_check','subscription_upgrade_requests_requested_package_code_check') AND contype='c' AND convalidated)<>2
+ THEN RAISE EXCEPTION 'CB_A_UPGRADE_READER_REPLACEMENT_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_UPGRADE_READER_RENAME_AND_ACL_CANDIDATE_PASS; lexical chronology adjusted';
+END $verify$;
+COMMIT;
+SQL
+      ;;
+    20260922160000_powerhub_finalize_five_package_catalog_and_upgrade_requests.sql)
+      # The exact storage slice was already executed atomically at 1540.
+      # Guard its complete presence before emitting all remaining source bytes.
+      [[ "$(git hash-object "$file")" == 91cd4fedab31c5032ae48079b6e04e4394155205 ]] || return 2
+      printf '%s\n' 'BEGIN;'
+      cat <<'SQL'
+DO $guard$
+BEGIN
+ IF (SELECT count(*) FROM pg_attribute WHERE attrelid='public.subscription_upgrade_requests'::regclass AND attname IN ('current_package_code','requested_package_code') AND NOT attisdropped)<>2
+    OR EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid='public.subscription_upgrade_requests'::regclass AND attname IN ('current_plan','requested_plan') AND NOT attisdropped)
+    OR (SELECT count(*) FROM pg_constraint WHERE conrelid='public.subscription_upgrade_requests'::regclass AND conname IN ('subscription_upgrade_requests_current_package_code_check','subscription_upgrade_requests_requested_package_code_check') AND contype='c' AND convalidated)<>2
+ THEN RAISE EXCEPTION 'CB_A_UPGRADE_RENAME_NOT_PREVIOUSLY_APPLIED'; END IF;
+END $guard$;
+SQL
+      python3 - "$file" <<'PY'
+import pathlib,sys
+source=pathlib.Path(sys.argv[1]).read_text()
+start="-- 2) Upgrade-request storage: rename legacy plan columns to package-code columns."
+end="-- 3) Canonical owner request RPC."
+assert source.count(start)==1 and source.count(end)==1
+i,j=source.index(start),source.index(end)
+assert i<j
+print(source[:i]+source[j:])
+PY
+      printf '\nCOMMIT;\n'
+      ;;
     20260922100000_powerhub_unified_feature_controls.sql)
       # Original CASE with two untyped NULL branches resolves to text, unlike
       # the integer UNION column. Preserve source bytes; type only that value.
