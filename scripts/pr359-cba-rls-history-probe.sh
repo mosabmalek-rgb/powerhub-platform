@@ -894,6 +894,44 @@ emit_dated_file() {
   local file="$1"
   printf '\\set VERBOSITY verbose\n'
   case "$(basename "$file")" in
+    20261105091623_powerhub_security_performance_advisor_hardening.sql)
+      # The candidate lacks the redundant template index already targeted
+      # for removal. Preserve the strict surviving-index shape and all
+      # security/extension postconditions; allow only this known absence.
+      [[ "$(git hash-object "$file")" == 0942aee0e41a71103e23e5a400e6ee7af7b1666a ]] || return 2
+      printf '%s\n' 'BEGIN;'
+      python3 - "$file" <<'PY' || return 2
+import pathlib, sys
+source=pathlib.Path(sys.argv[1]).read_text()
+name="public.tenant_invoice_message_templates_tenant_channel_event_type_key"
+assert source.count("'"+name+"'::regclass")==2
+source=source.replace("'"+name+"'::regclass","to_regclass('"+name+"')")
+old="""IF v_template_keep <> 'CREATE UNIQUE INDEX tenant_invoice_message_templat_tenant_id_channel_event_type_key ON public.tenant_invoice_message_templates USING btree (tenant_id, channel, event_type)'
+     OR v_template_drop <> 'CREATE UNIQUE INDEX tenant_invoice_message_templates_tenant_channel_event_type_key ON public.tenant_invoice_message_templates USING btree (tenant_id, channel, event_type)' THEN"""
+new="""IF v_template_keep IS DISTINCT FROM 'CREATE UNIQUE INDEX tenant_invoice_message_templat_tenant_id_channel_event_type_key ON public.tenant_invoice_message_templates USING btree (tenant_id, channel, event_type)'
+     OR (v_template_drop IS NOT NULL AND v_template_drop <> 'CREATE UNIQUE INDEX tenant_invoice_message_templates_tenant_channel_event_type_key ON public.tenant_invoice_message_templates USING btree (tenant_id, channel, event_type)') THEN"""
+assert source.count(old)==1
+source=source.replace(old,new)
+old="DROP INDEX "+name+";"
+assert source.count(old)==1
+source=source.replace(old,"DROP INDEX IF EXISTS "+name+";")
+sys.stdout.write(source)
+PY
+      printf '\n'
+      cat <<'SQL'
+DO $verify$
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_index
+   WHERE indexrelid=to_regclass('public.tenant_invoice_message_templat_tenant_id_channel_event_type_key')
+     AND indrelid='public.tenant_invoice_message_templates'::regclass
+     AND indisunique AND indisvalid AND indisready AND indpred IS NULL AND indexprs IS NULL)
+ OR to_regclass('public.tenant_invoice_message_templates_tenant_channel_event_type_key') IS NOT NULL
+ THEN RAISE EXCEPTION 'CB_A_TEMPLATE_INDEX_SURVIVOR_CONTRACT_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_TEMPLATE_REDUNDANT_INDEX_ABSENCE_CANDIDATE_PASS; historical index provenance unresolved';
+END $verify$;
+COMMIT;
+SQL
+      ;;
     20261101104729_powerhub_staging_platform_admin_transfer_to_known_e2e_account.sql)
       # Environment-specific approved transfer is not a clean-schema seed.
       # Preserve its definition and final revoked ACL. Only on an empty
