@@ -65,6 +65,8 @@ jobs:
           docker exec "$db" pg_dump -U postgres -d postgres -Fc > "$RUNNER_TEMP/cba-local-catalog.dump"
           docker exec "$db" createdb -U postgres pr359_runtime_integration_test
           docker exec -i "$db" pg_restore -U postgres -d pr359_runtime_integration_test --exit-on-error < "$RUNNER_TEMP/cba-local-catalog.dump"
+          # Enumerate all A1 prerequisites on the disposable clone before any candidate DDL.
+          docker exec -i "$db" psql -X -U postgres -d pr359_runtime_integration_test -v ON_ERROR_STOP=1 < supabase/tests/pr359_cba_writer_catalog_preflight.sql
           docker exec -i "$db" psql -X -U postgres -d pr359_runtime_integration_test -v ON_ERROR_STOP=1 < docs/security/pr359-cb-a-runtime-integration-draft-20261207.sql
           echo PR359_CBA_HISTORICAL_SCHEMA_DRAFT_INSTALL_PASS
       - name: Check composed catalog and available local quota rows (non-authorizing)
