@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# Sourced only by the guarded local composition script. Uses its pinned
+# Unix-socket sql helper and disposable database, not external credentials.
+cba_payment_visibility() (
+  set -euo pipefail
+  [[ "$kind" == historical-candidate && "$clone" == pr359_runtime_integration_test ]]
+  [[ "$GITHUB_ACTIONS" == true && "$GITHUB_REF" == refs/heads/test/cba-runtime-integration-20261207 ]]
+  work="$(mktemp -d)"
+  writer_pid=
+  cleanup_visibility() {
+    if [[ -n "$writer_pid" ]]; then wait "$writer_pid" || :; fi
+    rm -rf "$work"
+  }
+  trap cleanup_visibility EXIT
+  sql < supabase/tests/pr359_cba_composed_payment_visibility_fixture.sql
+  observe() {
+    local phase="$1"
+    sql -qAt -c "SET ROLE service_role; /* CBA_VISIBILITY_OBSERVE:$phase */
+      WITH scope AS (
+        SELECT t.id tenant_id,s.id site_id,a.id automation_id
+        FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id
+        JOIN public.powerhub_message_automations a ON a.tenant_id=t.id AND a.site_id=s.id
+        WHERE t.slug='cba-a2-vis-fixture' AND a.name='CB-A automatic payment'
+      )
+      SELECT (SELECT count(*) FROM scope q JOIN public.payments p ON p.tenant_id=q.tenant_id AND p.site_id=q.site_id),
+      (SELECT count(*) FROM scope q JOIN public.powerhub_payment_completion_events_v2 e ON e.tenant_id=q.tenant_id AND e.site_id=q.site_id),
+      (SELECT count(*) FROM scope q JOIN public.powerhub_payment_completion_targets_v2 x ON x.tenant_id=q.tenant_id AND x.site_id=q.site_id AND x.automation_id=q.automation_id),
+      (SELECT count(*) FROM scope q CROSS JOIN LATERAL public.powerhub_payment_completion_page_v2(q.tenant_id,q.site_id,q.automation_id,'cba-visibility-observer',0));" </dev/null
+  }
+  test "$(observe initial)" = '0|0|0|0'
+  for mode in COMMIT ROLLBACK; do
+    {
+      cat <<'SQL'
+BEGIN;
+SET LOCAL statement_timeout='30s';
+SET LOCAL ROLE service_role;
+DO $payment$
+DECLARE tenant bigint; site bigint; actor bigint; account bigint; subscriber bigint; p record;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'service_role'
+ THEN RAISE EXCEPTION 'disposable visibility writer only'; END IF;
+ SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id WHERE t.slug='cba-a2-vis-fixture';
+ SELECT id INTO STRICT actor FROM public.users WHERE email='cba-a2-vis@example.invalid';
+ SELECT a.id INTO STRICT account FROM public.company_accounts a WHERE a.tenant_id=tenant AND a.name='CB-A receipt cash';
+ SELECT s.id INTO STRICT subscriber FROM public.subscribers s WHERE s.tenant_id=tenant AND s.site_id=site AND s.phone='0000000122';
+ SELECT * INTO STRICT p FROM public.powerhub_create_payment(tenant,site,actor,subscriber,NULL,'CBA-'||gen_random_uuid()::text,25,'cash',account,NULL,NULL,NULL,NULL,NULL,NULL,gen_random_uuid());
+ IF p.payment_id IS NULL OR p.replayed IS DISTINCT FROM false THEN RAISE EXCEPTION 'CB_A_VIS_WRITER_FAILED'; END IF;
+ IF NOT EXISTS(SELECT 1 FROM public.powerhub_payment_completion_events_v2 e WHERE e.payment_id=p.payment_id AND e.tenant_id=tenant AND e.site_id=site)
+ THEN RAISE EXCEPTION 'CB_A_VIS_WRITER_EVENT_MISSING'; END IF;
+END $payment$;
+-- The observer waits for this session to reach the sleep after the RPC.
+SET LOCAL application_name='cba_visibility_writer';
+SELECT pg_sleep(12);
+SQL
+      printf '%s;\n' "$mode"
+    } | sql -qAt >"$work/writer" 2>&1 &
+    writer_pid=$!
+    ready=false
+    for i in $(seq 1 100); do
+      if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND application_name='cba_visibility_writer' AND state='active' AND wait_event='PgSleep');" </dev/null)" == t ]]; then
+        ready=true; break
+      fi
+      if ! kill -0 "$writer_pid" 2>/dev/null; then cat "$work/writer" >&2; exit 1; fi
+      sleep 0.1
+    done
+    [[ "$ready" == true ]] || { cat "$work/writer" >&2; exit 1; }
+    expected_before='0|0|0|0'
+    if [[ "$mode" == ROLLBACK ]]; then expected_before='1|1|1|1'; fi
+    [[ "$(observe "before_$mode")" == "$expected_before" ]] || { echo PR359_CBA_PAYMENT_VISIBILITY_PRECOMMIT_MISMATCH >&2; exit 1; }
+    if ! wait "$writer_pid"; then writer_pid=; cat "$work/writer" >&2; exit 1; fi
+    writer_pid=
+    [[ "$(observe "after_$mode")" == '1|1|1|1' ]] || { echo PR359_CBA_PAYMENT_VISIBILITY_POSTTRANSACTION_MISMATCH >&2; exit 1; }
+    echo "PR359_CBA_COMPOSED_A2_REAL_PAYMENT_VISIBILITY_$mode-PASS"
+  done
+  echo 'PR359_CBA_COMPOSED_A2_REAL_PAYMENT_COMMIT_ROLLBACK_VISIBILITY_PASS; two sessions; out-of-order commits unresolved'
+)
