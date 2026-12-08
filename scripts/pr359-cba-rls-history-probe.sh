@@ -894,6 +894,48 @@ emit_dated_file() {
   local file="$1"
   printf '\\set VERBOSITY verbose\n'
   case "$(basename "$file")" in
+    20261023162500_powerhub_generator_reading_index_reconciliation.sql)
+      # Missing dated ledger prerequisite, Production 20260919155210
+      # harden_reading_approval_replay_contract (read-only source evidence).
+      # Full statement SHA256 c92be9e5719a06deda3d898989b0a9308bc497bef922c72955efb42f96868987
+      # First DDL through semicolon SHA256 a4bc8572b07970a89581c5dfdb0c54cbfcdbecae61368b69399d9dd7e640ed99
+      # Restore only the two proven columns, not the historical RPC body.
+      # Runtime approval replay and historical ordering remain unapproved.
+      [[ "$(git hash-object "$file")" == 3a0facc4620369d52b5d2a4990420cababc31312 ]] || return 2
+      printf '%s\n' 'BEGIN;'
+      cat <<'SQL'
+alter table public.meter_readings
+  add column if not exists approval_client_operation_id text,
+  add column if not exists approval_base_version integer;
+DO $verify$
+BEGIN
+ IF (SELECT count(*) FROM pg_attribute a
+     WHERE a.attrelid='public.meter_readings'::regclass AND NOT a.attisdropped
+       AND NOT a.attnotnull AND NOT a.atthasdef
+       AND ((a.attname='approval_client_operation_id' AND a.atttypid='text'::regtype)
+         OR (a.attname='approval_base_version' AND a.atttypid='integer'::regtype)))<>2
+ THEN RAISE EXCEPTION 'CB_A_READING_APPROVAL_COLUMN_CONTRACT_MISMATCH'; END IF;
+END $verify$;
+SQL
+      cat "$file"
+      printf '\n'
+      cat <<'SQL'
+DO $verify$
+BEGIN
+ IF NOT EXISTS(
+   SELECT 1 FROM pg_index i JOIN pg_attribute a
+     ON a.attrelid=i.indrelid AND a.attnum=i.indkey[0]
+   WHERE i.indexrelid=to_regclass('public.meter_readings_approval_operation_uidx')
+     AND i.indrelid='public.meter_readings'::regclass
+     AND i.indisunique AND i.indisvalid AND i.indisready
+     AND i.indnatts=1 AND a.attname='approval_client_operation_id'
+     AND pg_get_expr(i.indpred,i.indrelid)='(approval_client_operation_id IS NOT NULL)'
+ ) THEN RAISE EXCEPTION 'CB_A_READING_APPROVAL_INDEX_CONTRACT_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_READING_APPROVAL_COLUMNS_AND_INDEX_CANDIDATE_PASS; runtime acceptance unresolved';
+END $verify$;
+COMMIT;
+SQL
+      ;;
     20260912130000_powerhub_platform_access_invitation_rpcs.sql)
       emit_dated_contract_replacement 'public.powerhub_accept_pending_platform_invitation(uuid,text)' \
         'TABLE(accepted boolean, invitation_id bigint)' 'TABLE(accepted boolean, platform_role text, invitation_id bigint)' \
