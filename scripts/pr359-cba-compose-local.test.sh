@@ -39,8 +39,16 @@ case "$1" in
         if [[ "$CASE" == anchor && "$label" == opening ]]; then anchor=f; fi
         printf '%s|signature|t|%s|%s\n' "$label" "$anchor" "$delegate"
       done
+    elif [[ "$*" == *'-qAt'* ]]; then
+      if [[ "$CASE" == writer_acl_failure ]]; then exit 1; fi
+      if [[ "$CASE" == writer_acl_drift && $(grep -c '^psql$' "$CBA_TEST_LOG") == 5 ]]; then
+        printf '%032d\n' 2
+      else
+        printf '%032d\n' 1
+      fi
     else
       [[ "$CASE" != install_failure ]] || exit 1
+      if [[ "$CASE" == runtime_failure && "$input" == *PR359_CBA_COMPOSED_A2_SERVICE_ROLE_NEGATIVE_PATHS_PASS* ]]; then exit 1; fi
     fi;;
   *) exit 99;;
 esac
@@ -53,11 +61,20 @@ run_case() {
   : > "$CBA_TEST_LOG"
   if bash scripts/pr359-cba-compose-local.sh "$@" > "$work/out" 2>&1; then actual=pass; else actual=fail; fi
   [[ "$actual" == "$expected" ]] || { cat "$work/out"; exit 1; }
-  if [[ "$expected" == pass ]]; then grep -q 'PR359_CBA_LOCAL_COMPOSITION_ONLY' "$work/out"; fi
+  if [[ "$expected" == pass ]]; then
+    grep -q 'PR359_CBA_LOCAL_COMPOSITION_ONLY' "$work/out"
+    grep -q 'PR359_CBA_COMPOSED_WRITER_OWNER_ACL_PARITY_PASS' "$work/out"
+    [[ $(grep -c '^psql$' "$CBA_TEST_LOG") == 6 ]]
+  else
+    ! grep -q 'PR359_CBA_LOCAL_COMPOSITION_ONLY' "$work/out"
+  fi
   case "$CASE" in
     existing) ! grep -q '^dropdb$' "$CBA_TEST_LOG";;
     wrong_network|external|bad_mode) [[ ! -s "$CBA_TEST_LOG" ]];;
     missing|delegate|anchor) [[ $(grep -c '^psql$' "$CBA_TEST_LOG") == 1 ]]; grep -q '^dropdb$' "$CBA_TEST_LOG";;
+    writer_acl_failure) [[ $(grep -c '^psql$' "$CBA_TEST_LOG") == 2 ]]; grep -q '^dropdb$' "$CBA_TEST_LOG";;
+    writer_acl_drift) [[ $(grep -c '^psql$' "$CBA_TEST_LOG") == 5 ]]; grep -q '^dropdb$' "$CBA_TEST_LOG";;
+    runtime_failure) [[ $(grep -c '^psql$' "$CBA_TEST_LOG") == 6 ]]; grep -q '^dropdb$' "$CBA_TEST_LOG";;
     *) [[ $(grep -c '^dropdb$' "$CBA_TEST_LOG") == 1 ]];;
   esac
   printf 'PASS mock case %s\n' "$CASE"
@@ -67,7 +84,7 @@ run_case restored pass restored 000000000001
 run_case wrong_network fail restored 000000000001
 run_case external fail historical 'postgres://external.invalid/db'
 run_case bad_mode fail invalid supabase_db_pr359-cba-local-schema
-for c in existing dump_failure restore_failure missing delegate anchor install_failure; do
+for c in existing dump_failure restore_failure missing delegate anchor install_failure writer_acl_failure writer_acl_drift runtime_failure; do
   run_case "$c" fail historical supabase_db_pr359-cba-local-schema
 done
 echo PR359_CBA_COMPOSE_MOCK_PROTOCOL_PASS

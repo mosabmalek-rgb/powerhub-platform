@@ -522,4 +522,59 @@ echo PR359_CBA_0054_AND_0060_ACL_CANDIDATES_ORDER_B_PASS
 [[ "$(printf "SELECT to_regprocedure('public.rls_auto_enable()') IS NULL AND NOT EXISTS(SELECT 1 FROM pg_event_trigger WHERE evtname='ensure_rls') AND to_regclass('public.payroll_adjustment_allocations') IS NULL AND to_regprocedure('public.powerhub_admin_subscription_upgrade_requests()') IS NULL AND to_regprocedure('public.powerhub_admin_request_owner_access_recovery(bigint,bigint,text)') IS NULL;\n" | sql -qAt)" == t ]]
 echo PR359_CBA_0060_CANDIDATE_FUNCTION_PARITY_ROLLBACK_PASS
 
+
+# Advance beyond 0060 in a separate rollback transaction. Missing numerical
+# versions 0063–0077 are not invented; only the six actual pinned files run.
+post60=()
+while read -r expected filename; do
+  file="supabase/migrations/$filename"
+  [[ "$(git hash-object "$file")" == "$expected" ]] || exit 2
+  post60+=("$file")
+done <<'MANIFEST'
+d839efbca2d734f7e94e8c5c478df71850a7cf1c 0061_powerhub_invite_tenant_access.sql
+687b9c1418c5c3b497b5ba62479ff24da211814a 0062_powerhub_admin_sms_plans.sql
+b0289d047453343bd8b43854e47e8aaac39ce527 0078_p5_5_dashboard_hot_path_indexes.sql
+dd8e334f6b9f8a92f860501e8b6a2dc5d3883143 0079_p5_5_dashboard_aggregate_read_models.sql
+8a42cc7937bd99fe31eff2315151f6337b0e380a 0080_p5_5_collector_closed_at_index.sql
+b145fba54744a1006baf3396a0260d3cf1c400a4 0081_p6_financial_rls_hardening_fixes.sql
+MANIFEST
+[[ "${#post60[@]}" == 6 ]]
+cat > "$work/post60-assert.sql" <<'SQL'
+DO $verify$
+DECLARE fn regprocedure; idx text;
+BEGIN
+ FOREACH fn IN ARRAY ARRAY[
+ 'public.powerhub_admin_invite_tenant_access(bigint,bigint,bigint,text,text,text,text,timestamptz)'::regprocedure,
+ 'public.powerhub_admin_create_sms_plan(bigint,text,text,text,integer,boolean)'::regprocedure,
+ 'public.powerhub_admin_update_sms_plan(bigint,bigint,text,text,integer,boolean)'::regprocedure,
+ 'public.powerhub_dashboard_reading_kpis(bigint,bigint,timestamptz,timestamptz)'::regprocedure,
+ 'public.powerhub_dashboard_collector_performance(bigint,bigint,timestamptz,timestamptz)'::regprocedure
+ ] LOOP
+  IF NOT has_function_privilege('service_role',fn,'EXECUTE')
+     OR has_function_privilege('anon',fn,'EXECUTE')
+     OR has_function_privilege('authenticated',fn,'EXECUTE')
+     OR EXISTS(SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+               WHERE p.oid=fn AND a.grantee=0 AND a.privilege_type='EXECUTE')
+  THEN RAISE EXCEPTION 'CB_A_POST60_RPC_ACL: %',fn; END IF;
+ END LOOP;
+ FOREACH idx IN ARRAY ARRAY['collector_sessions_site_opened_at_idx','invoices_site_issue_date_idx',
+ 'expenses_site_created_at_idx','notification_messages_subscriber_status_idx','collector_sessions_site_closed_at_idx'] LOOP
+  IF NOT EXISTS(SELECT 1 FROM pg_index WHERE indexrelid=to_regclass('public.'||idx) AND indisvalid)
+  THEN RAISE EXCEPTION 'CB_A_POST60_INDEX: %',idx; END IF;
+ END LOOP;
+ IF NOT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='public.invoices'::regclass AND conname='invoices_billing_period_check' AND convalidated)
+ THEN RAISE EXCEPTION 'CB_A_POST60_BILLING_CONSTRAINT'; END IF;
+END $verify$;
+ROLLBACK;
+SQL
+{ emit_before_0054
+  emit_migrations "$work/0054-acl-candidate.sql" "${later[@]:34:5}" "$m60a" "$m60b"
+  cat "$work/0060-acl-diagnostic.sql"
+  emit_migrations "${post60[@]}"
+  cat "$work/post60-assert.sql"
+} | sql -qAt
+[[ "$(printf "SELECT count(*) FROM supabase_migrations.schema_migrations;\n" | sql -qAt)" == 4 ]]
+[[ "$(printf "SELECT to_regprocedure('public.rls_auto_enable()') IS NULL AND to_regprocedure('public.powerhub_admin_invite_tenant_access(bigint,bigint,bigint,text,text,text,text,timestamptz)') IS NULL AND to_regprocedure('public.powerhub_dashboard_reading_kpis(bigint,bigint,timestamptz,timestamptz)') IS NULL;\n" | sql -qAt)" == t ]]
+echo PR359_CBA_PREFIX_0061_THROUGH_0081_CATALOG_ROLLBACK_PASS
+
 echo 'HISTORICAL_REPLAY_ACCEPTANCE=FALSE; FULL_SCHEMA_ACCEPTANCE=FALSE; CB_A_FINAL_APPROVED=FALSE'

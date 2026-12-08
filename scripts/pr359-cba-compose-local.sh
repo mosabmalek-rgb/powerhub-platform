@@ -43,12 +43,19 @@ printf '%s\n' "$rows" | awk -F '|' '
   END { if (NR != 6 || bad) exit 1 }
 ' || { echo 'PR359_CBA_WRITER_PREREQUISITES_BLOCKED' >&2; exit 1; }
 echo PR359_CBA_WRITER_PREREQUISITES_PASS
+writer_acl_before="$(sql -qAt < supabase/tests/pr359_cba_composed_writer_acl.sql)"
+[[ "$writer_acl_before" =~ ^[a-f0-9]{32}$ ]] || exit 1
+echo PR359_CBA_WRITER_ACL_PREFLIGHT_PASS
 sql < docs/security/pr359-cb-a-runtime-integration-draft-20261207.sql
 echo "PR359_CBA_LOCAL_DRAFT_INSTALL_PASS source=$kind"
 if [[ "$kind" == historical ]]; then
   echo PR359_CBA_HISTORICAL_SCHEMA_DRAFT_INSTALL_PASS
 fi
 sql < supabase/tests/pr359_cba_composed_catalog_assert.sql
+writer_acl_after="$(sql -qAt < supabase/tests/pr359_cba_composed_writer_acl.sql)"
+[[ "$writer_acl_after" == "$writer_acl_before" ]] || { echo PR359_CBA_WRITER_OWNER_OR_ACL_DRIFT >&2; exit 1; }
+echo PR359_CBA_COMPOSED_WRITER_OWNER_ACL_PARITY_PASS
+sql < supabase/tests/pr359_cba_composed_runtime_role.sql
 cleanup
 created=false
 trap - EXIT
