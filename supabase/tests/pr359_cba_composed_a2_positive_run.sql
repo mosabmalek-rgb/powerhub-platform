@@ -52,7 +52,8 @@ BEGIN
  THEN RAISE EXCEPTION 'CB_A_A2_TOUCH_LEASE_MISMATCH'; END IF;
  PERFORM public.powerhub_finish_unified_automation_run_v2(tenant,site,automation,'cba-positive-1',attempt,'completed',0,0,0,0,NULL);
  SELECT * INTO STRICT run_row FROM public.powerhub_message_automation_runs r WHERE r.id=run_id;
- IF run_row.status IS DISTINCT FROM 'completed' OR run_row.finished_at IS NULL OR run_row.lease_until IS NOT NULL
+ IF run_row.status IS DISTINCT FROM 'completed' OR run_row.finished_at IS NULL OR run_row.lease_until IS NULL
+ OR run_row.lease_until>run_row.finished_at OR run_row.lease_until>clock_timestamp()
  OR ROW(run_row.requested,run_row.queued,run_row.skipped,run_row.failed) IS DISTINCT FROM ROW(0,0,0,0)
  THEN RAISE EXCEPTION 'CB_A_A2_FINISH_MISMATCH'; END IF;
  IF public.powerhub_claim_unified_automation_run_v2(tenant,site,automation,'cba-positive-2',next_attempt) IS DISTINCT FROM true
