@@ -1506,7 +1506,7 @@ returns table(
 language plpgsql
 security definer
 set search_path = public
-as $
+as $$
 declare
   v_existing public.powerhub_user_device_locks%rowtype;
 begin
@@ -1549,7 +1549,7 @@ begin
   return query
     select false, v_existing.locked_until, v_existing.device_id;
 end;
-$;
+$$;
 
 revoke all on function public.powerhub_claim_user_device(uuid, uuid, timestamptz) from public, anon, authenticated;
 grant execute on function public.powerhub_claim_user_device(uuid, uuid, timestamptz) to service_role;
@@ -1562,7 +1562,7 @@ returns boolean
 language plpgsql
 security definer
 set search_path = public
-as $
+as $$
 begin
   delete from public.powerhub_user_device_locks
   where user_id = p_user_id
@@ -1570,12 +1570,12 @@ begin
 
   return found;
 end;
-$;
+$$;
 
 revoke all on function public.powerhub_release_user_device(uuid, uuid) from public, anon, authenticated;
 grant execute on function public.powerhub_release_user_device(uuid, uuid) to service_role;
 DEVICE_LEDGER_SQL
-      python3 - "$work/device-ledger-source.sql" <<'PY'
+      python3 - "$work/device-ledger-source.sql" <<'PY' || return 2
 import hashlib, pathlib, sys
 source=pathlib.Path(sys.argv[1]).read_bytes()
 assert hashlib.sha256(source).hexdigest()=="b0a25ee3af5a1277c4e889d684a37a79b8c8994274084c54db34de75e7b4e616", "CB_A_DEVICE_LEDGER_SOURCE_HASH_MISMATCH"
@@ -1612,7 +1612,7 @@ SQL
       # candidate, protecting concurrent claims on an initially empty table.
       [[ "$(git hash-object "$file")" == eb54ea0a07f1750689b874d2af68d8e6f93c715f ]] || return 2
       printf '%s\n' 'BEGIN;'
-      python3 - "$file" <<'PY'
+      python3 - "$file" <<'PY' || return 2
 import pathlib, sys
 source=pathlib.Path(sys.argv[1]).read_text()
 old="begin\n  select *"
