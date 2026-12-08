@@ -9,6 +9,16 @@ concurrency:
   group: cba-isolated-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  compose-protocol-check:
+    if: github.ref == 'refs/heads/test/cba-runtime-integration-20261207'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test disposable composition protocol without database access
+        run: bash scripts/pr359-cba-compose-local.test.sh
   caller-check:
     if: github.ref == 'refs/heads/test/cba-runtime-integration-20261207'
     runs-on: ubuntu-latest
