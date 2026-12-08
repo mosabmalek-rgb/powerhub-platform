@@ -1,6 +1,6 @@
 -- Non-authorizing catalog smoke check for the exact installed review candidate.
 -- Run only after successful historical replay and draft installation in its disposable clone.
-BEGIN READ ONLY;
+BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 DO $test$
 DECLARE
   signature text;
@@ -9,6 +9,7 @@ DECLARE
   rel regclass;
   tenant_row record;
   quota_row record;
+  contract_row record;
   checked_tenants integer := 0;
 BEGIN
   IF current_database() <> 'pr359_runtime_integration_test' THEN
@@ -59,6 +60,17 @@ BEGIN
   ) THEN RAISE EXCEPTION 'completion capture trigger missing or disabled'; END IF;
   FOR tenant_row IN SELECT id FROM public.tenants ORDER BY id LOOP
     SELECT * INTO STRICT quota_row FROM public.powerhub_subscriber_quota_summary_v2(tenant_row.id);
+    SELECT * INTO STRICT contract_row FROM public.powerhub_subscriber_quota_contract_v2(tenant_row.id);
+    IF quota_row.eligible IS NULL OR quota_row.enabled IS NULL OR quota_row.can_create IS NULL
+       OR quota_row.current_count IS NULL OR quota_row.current_count < 0
+       OR quota_row.limit_source IS NULL
+       OR quota_row.limit_source NOT IN ('unlimited','manual','catalog_and_approved_addons')
+       OR (quota_row.limit_source = 'unlimited') IS DISTINCT FROM (quota_row.quota_limit IS NULL)
+       OR quota_row.quota_limit < 0
+    THEN RAISE EXCEPTION 'invalid quota policy for local tenant %',tenant_row.id; END IF;
+    IF ROW(quota_row.eligible,quota_row.enabled,quota_row.current_count,quota_row.quota_limit,quota_row.limit_source)
+       IS DISTINCT FROM ROW(contract_row.eligible,contract_row.enabled,contract_row.active_count,contract_row.effective_limit,contract_row.limit_source)
+    THEN RAISE EXCEPTION 'quota resolver/summary mismatch for local tenant %',tenant_row.id; END IF;
     IF quota_row.current_count IS DISTINCT FROM (
       SELECT count(*)::integer FROM public.subscribers WHERE tenant_id=tenant_row.id AND archived_at IS NULL
     ) THEN RAISE EXCEPTION 'quota count mismatch for local tenant %',tenant_row.id; END IF;
@@ -70,6 +82,10 @@ BEGIN
     checked_tenants := checked_tenants+1;
   END LOOP;
   RAISE NOTICE 'PR359_CBA_COMPOSED_CATALOG_SMOKE_PASS; quota tenants checked=%',checked_tenants;
-  IF checked_tenants=0 THEN RAISE NOTICE 'PR359_CBA_QUOTA_DATA_ACCEPTANCE_NOT_EXERCISED'; END IF;
+  IF checked_tenants=0 THEN
+    RAISE NOTICE 'PR359_CBA_QUOTA_DATA_ACCEPTANCE_NOT_EXERCISED';
+  ELSE
+    RAISE NOTICE 'PR359_CBA_COMPOSED_QUOTA_ROWS_CHECKED=%',checked_tenants;
+  END IF;
 END $test$;
 ROLLBACK;

@@ -14,3 +14,18 @@ FULL_SCHEMA_ACCEPTANCE=FALSE
 FULL_CALLER_CLOSURE_APPROVED=FALSE
 CB_A_FINAL_APPROVED=FALSE
 CB_B_CANONICAL_SQL_APPROVED=FALSE
+
+## 2026-12-08 — upstream source provenance and acceptance boundary
+
+Latest verified historical replay: [48015160955/job 147302332913](https://github.com/mosabmalek-rgb/powerhub-platform/actions/runs/48015160955/job/147302332913), exact integration revision `229a7d4c5c62bd6accc8ef646d8c342083d30a95`, still fails at 0005 with SQLSTATE 42883. The two candidate regression workflows 48015160936 and 48015160729 succeeded.
+
+A new upstream provenance lead is the **official Supabase Studio** source, not an inferred PostgreSQL default:
+- [EventTriggers.constants.ts at upstream commit 390048592eb092b5616c9800a0d1cb2efd69deb2](https://github.com/supabase/supabase/blob/390048592eb092b5616c9800a0d1cb2efd69deb2/apps/studio/components/interfaces/Database/Triggers/EventTriggersList/EventTriggers.constants.ts), blob e42e7d981bf4ea45ffc11a2e96d82065a9cb13fa.
+- [AutoEnableRLSNotice.tsx at the same upstream commit](https://github.com/supabase/supabase/blob/390048592eb092b5616c9800a0d1cb2efd69deb2/apps/studio/components/ui/AutoEnableRLSNotice.tsx), blob 237394acaeb9551bd8032b5e7ad257b28e0be459.
+- [Official event triggers guide](https://supabase.com/docs/guides/database/postgres/event-triggers).
+
+The Studio template creates an automatic RLS event trigger and its associated function. Studio invokes that template through a user-facing create action. This supports an optional dashboard-origin hypothesis; it does not prove that PowerHub used this template, that its historical definition matched the current upstream blob, or that it is a mandatory managed object. The Studio source and current documentation also differ in error handling and identifier formatting. Do not silently substitute either for the historical function.
+
+Independent review must determine the disposition, using authenticated historical project evidence if available, and explicitly approve the canonical bootstrap treatment. Existing historical SQL is unchanged, and the protected restore workflow is unchanged. No hosted DDL, no approval or release status changes.
+
+The disposable composed-catalog assertion now checks quota policy validity and resolver/summary parity within one read-only repeatable snapshot, and reports catalog-only success separately from exercised quota rows. It has not run on the restored schema. Full schema acceptance remains FALSE.
