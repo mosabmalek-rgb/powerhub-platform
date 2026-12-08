@@ -409,17 +409,29 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 const original=readFileSync(process.argv[2],"utf8");
 const successor=readFileSync(process.argv[3],"utf8");
-const pattern=/^(?:revoke all on function|grant execute on function) public\.powerhub_create_generator_owner_subscription\([^\n]+\);$/gm;
-const old=[...original.matchAll(pattern)].map(x=>x[0]);
-const next=[...successor.matchAll(pattern)].map(x=>x[0]);
-assert.equal(old.length,2); assert.equal(next.length,2);
-assert.ok(old[0].startsWith("revoke ")&&old[1].startsWith("grant "));
-assert.ok(next[0].startsWith("revoke ")&&next[1].startsWith("grant "));
-assert.ok(next[0].includes("timestamptz)")&&next[1].includes("timestamptz)"));
-assert.ok(next[0].endsWith(" from public, anon, authenticated;")&&next[1].endsWith(" to service_role;"));
+const prefixes=["revoke all on function public.powerhub_create_generator_owner_subscription(","grant execute on function public.powerhub_create_generator_owner_subscription("];
+const suffixes=[") from public, anon, authenticated;",") to service_role;"];
+function getAcl(source) {
+  return prefixes.map((prefix,i)=>{
+    const matches=source.split("\n").filter(line=>line.startsWith(prefix)&&line.endsWith(suffixes[i]));
+    assert.equal(matches.length,1,"expected exactly one pinned ACL statement");
+    return matches[0];
+  });
+}
+const old=getAcl(original),next=getAcl(successor);
+const signature=["bigint","uuid",...Array(15).fill("text"),"timestamptz"].join(", ");
 assert.ok(original.includes("p_ends_at timestamptz default null")&&successor.includes("p_ends_at timestamptz default null"));
-assert.notEqual(old[0],next[0]); assert.notEqual(old[1],next[1]);
-process.stdout.write(original.replace(old[0],next[0]).replace(old[1],next[1]));
+for(let i=0;i<2;i++) {
+  assert.equal(next[i],prefixes[i]+signature+suffixes[i]);
+  assert.notEqual(old[i],next[i]);
+}
+let fixed=original;
+for(let i=0;i<2;i++) fixed=fixed.replace(old[i],()=>next[i]);
+assert.deepEqual(getAcl(fixed),next);
+let reversed=fixed;
+for(let i=0;i<2;i++) reversed=reversed.replace(next[i],()=>old[i]);
+assert.equal(reversed,original,"only the two original ACL statements may change");
+process.stdout.write(fixed);
 NODE
 cat > "$work/later-assert.sql" <<'SQL'
 DO $verify$

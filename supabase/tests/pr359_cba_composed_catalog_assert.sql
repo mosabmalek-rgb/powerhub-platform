@@ -33,7 +33,9 @@ BEGIN
     END IF;
     IF NOT has_function_privilege('service_role',candidate,'EXECUTE')
        OR has_function_privilege('anon',candidate,'EXECUTE')
-       OR has_function_privilege('authenticated',candidate,'EXECUTE') THEN
+       OR has_function_privilege('authenticated',candidate,'EXECUTE')
+       OR EXISTS(SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+                 WHERE p.oid=candidate AND a.grantee=0 AND a.privilege_type='EXECUTE') THEN
       RAISE EXCEPTION 'candidate permission mismatch %', signature;
     END IF;
   END LOOP;
@@ -50,6 +52,11 @@ BEGIN
        OR NOT has_table_privilege('service_role',rel,'INSERT') THEN
       RAISE EXCEPTION 'journal writer grant missing %',relation_name;
     END IF;
+    IF has_table_privilege('anon',rel,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+       OR has_table_privilege('authenticated',rel,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+       OR EXISTS(SELECT 1 FROM pg_class c CROSS JOIN LATERAL aclexplode(coalesce(c.relacl,acldefault('r',c.relowner))) a
+                 WHERE c.oid=rel AND a.grantee=0)
+    THEN RAISE EXCEPTION 'journal exposed to untrusted role %',relation_name; END IF;
   END LOOP;
   IF NOT EXISTS (
     SELECT 1 FROM pg_trigger
