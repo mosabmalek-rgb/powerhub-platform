@@ -18,7 +18,7 @@ import { validateAutomationIdPage } from "./unified-messaging-automation-policy"
 
 const now = new Date("2026-12-07T08:00:00.000Z");
 
-function setup(partialReadback = false, finalization: "ok" | "committed-error" | "committed-rejection" | "processing" | "mismatch" | "read-error" | "missing-row" = "ok", templateActive = true, queueWrite: "ok" | "committed-error" | "committed-rejection" | "not-committed" = "ok", replay: "none" | "valid" | "wrong-subscriber" | "duplicate" | "missing-occurrence" | "wrong-post-write" = "none", linkMode: "none" | "fresh" | "historical" | "portal-error" = "none", linkWrite: "ok" | "committed-error" | "committed-rejection" | "missing" | "revoked" | "wrong-invoice" | "read-error" = "ok", templateScope: "valid" | "missing" | "wrong-tenant" | "wrong-id" = "valid", paymentScope: "valid" | "missing-subscriber" | "missing-invoice" | "wrong-owner" | "second-missing-invoice" | "unallocated" | "two-valid" = "valid", pageFault: "none" | "payment" | "subscriber" = "none", overdueReplay: "none" | "valid" | "wrong-subscriber" | "wrong-invoice" = "none", claimMode: "ok" | "false" | "array-false" | "array-true" | "error" | "rejected" | "null" | "malformed-array" = "ok") {
+function setup(partialReadback = false, finalization: "ok" | "committed-error" | "committed-rejection" | "processing" | "mismatch" | "read-error" | "missing-row" = "ok", templateActive = true, queueWrite: "ok" | "committed-error" | "committed-rejection" | "not-committed" = "ok", replay: "none" | "valid" | "wrong-subscriber" | "duplicate" | "missing-occurrence" | "wrong-post-write" = "none", linkMode: "none" | "fresh" | "historical" | "portal-error" = "none", linkWrite: "ok" | "committed-error" | "committed-rejection" | "missing" | "revoked" | "wrong-invoice" | "read-error" = "ok", templateScope: "valid" | "missing" | "wrong-tenant" | "wrong-id" = "valid", paymentScope: "valid" | "missing-subscriber" | "missing-invoice" | "wrong-owner" | "second-missing-invoice" | "unallocated" | "two-valid" = "valid", pageFault: "none" | "payment" | "subscriber" | "payment-null" | "payment-object" | "payment-empty" | "subscriber-null" | "subscriber-object" | "subscriber-empty" = "none", overdueReplay: "none" | "valid" | "wrong-subscriber" | "wrong-invoice" = "none", claimMode: "ok" | "false" | "array-false" | "array-true" | "error" | "rejected" | "null" | "malformed-array" = "ok") {
   const stored: Array<Record<string, unknown>> = [];
   if (replay !== "none" && replay !== "wrong-post-write") {
     const occurrence = "event:service_alert:2026-12-07";
@@ -63,6 +63,9 @@ function setup(partialReadback = false, finalization: "ok" | "committed-error" |
       const data = [{ id: 51, subscriber_id: paymentScope === "missing-subscriber" ? 999 : 1,
         invoice_id: paymentScope === "unallocated" ? null : 41, amount: 10, paid_at: now.toISOString() }];
       if (["second-missing-invoice", "two-valid"].includes(paymentScope)) data.push({ id: 52, subscriber_id: 2, invoice_id: 42, amount: 10, paid_at: now.toISOString() });
+      if (pageFault === "payment-null") return { data: null, error: null };
+      if (pageFault === "payment-object") return { data: {}, error: null };
+      if (pageFault === "payment-empty") return { data: [], error: null };
       if (pageFault === "payment") data.push(data[0]);
       return { data: data.filter(row => row.id > Number(a.p_after_payment_id)), error: null };
     }
@@ -176,6 +179,11 @@ function setup(partialReadback = false, finalization: "ok" | "committed-error" |
         if (table === "notification_messages" && query.writing) {
           if (queueWrite === "committed-rejection") return Promise.reject(new Error("upsert response lost")).then(resolve, reject);
           if (queueWrite !== "ok") return Promise.resolve({ data: null, error: { message: "upsert response unavailable" } }).then(resolve, reject);
+        }
+        if (table === "subscribers") {
+          if (pageFault === "subscriber-null") return Promise.resolve({ data: null, error: null }).then(resolve, reject);
+          if (pageFault === "subscriber-object") return Promise.resolve({ data: {}, error: null }).then(resolve, reject);
+          if (pageFault === "subscriber-empty") return Promise.resolve({ data: [], error: null }).then(resolve, reject);
         }
         return Promise.resolve({ data, error: null }).then(resolve, reject);
       },
@@ -344,6 +352,30 @@ describe("automation producer persistence and audit outcomes", () => {
     expect(upserts).not.toHaveBeenCalled();
     expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "failed", p_queued: 0 }));
   });
+  it.each(["payment-null", "payment-object", "subscriber-null", "subscriber-object"] as const)(
+    "does not finalize malformed source pages as empty success: %s", async (fault) => {
+      const { stored, finish, upserts } = setup(false, "ok", true, "ok", "none",
+        fault.startsWith("payment") ? "fresh" : "none", "ok", "valid", "valid", fault);
+      const result = await processUnifiedMessagingAutomations(now);
+      expect(result.results).toMatchObject([{ status: "failed" }]);
+      expect(finish).toHaveBeenCalledTimes(1);
+      expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "failed", p_requested: 0, p_queued: 0 }));
+      expect(upserts).not.toHaveBeenCalled();
+      expect(stored).toHaveLength(0);
+      expect(state.audit).not.toHaveBeenCalled();
+    }
+  );
+  it.each(["payment-empty", "subscriber-empty"] as const)(
+    "accepts only an actual empty array as an empty successful page: %s", async (fault) => {
+      const { stored, finish, upserts } = setup(false, "ok", true, "ok", "none",
+        fault.startsWith("payment") ? "fresh" : "none", "ok", "valid", "valid", fault);
+      const result = await processUnifiedMessagingAutomations(now);
+      expect(result.results).toMatchObject([{ status: "completed", requested: 0, queued: 0 }]);
+      expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "completed", p_requested: 0, p_queued: 0 }));
+      expect(upserts).not.toHaveBeenCalled();
+      expect(stored).toHaveLength(0);
+    }
+  );
   it("creates one invoice link for a fresh payment after resolving read-only dependencies", async () => {
     const { stored, finish, upserts } = setup(false, "ok", true, "ok", "none", "fresh");
     const result = await processUnifiedMessagingAutomations(now);

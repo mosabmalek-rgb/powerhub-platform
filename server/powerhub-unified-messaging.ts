@@ -431,8 +431,8 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
         p_occurrence_key: String(occ.occurrence_key),
         p_after_payment_id: lastPaymentId,
       });
-      if (paymentsError) throw new Error("تعذر تحميل دفعات الأتمتة.");
-      if (!payments?.length) break;
+      if (paymentsError || !Array.isArray(payments)) throw new Error("تعذر تحميل دفعات الأتمتة.");
+      if (payments.length === 0) break;
       lastPaymentId = validateAutomationIdPage(payments, lastPaymentId);
       requestedCount += payments.length;
 
@@ -524,8 +524,8 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
       if (Array.isArray(audience.subscriberIds) && audience.subscriberIds.length) query = query.in("id", audience.subscriberIds.map(Number));
       if (audience.serviceStatus) query = query.eq("service_status", audience.serviceStatus);
       const { data: rawSubscribers, error: subscribersError } = await query;
-      if (subscribersError) throw new Error("تعذر تحميل مشتركي الأتمتة.");
-      if (!rawSubscribers?.length) break;
+      if (subscribersError || !Array.isArray(rawSubscribers)) throw new Error("تعذر تحميل مشتركي الأتمتة.");
+      if (rawSubscribers.length === 0) break;
       lastSubscriberId = validateAutomationIdPage(rawSubscribers, lastSubscriberId);
       let subscribers = rawSubscribers;
       if (eventType === "subscriber_created") {
