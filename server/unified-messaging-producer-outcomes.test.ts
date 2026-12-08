@@ -18,7 +18,7 @@ import { validateAutomationIdPage } from "./unified-messaging-automation-policy"
 
 const now = new Date("2026-12-07T08:00:00.000Z");
 
-function setup(partialReadback = false, finalization: "ok" | "committed-error" | "committed-rejection" | "processing" | "mismatch" | "read-error" | "missing-row" = "ok", templateActive = true, queueWrite: "ok" | "committed-error" | "committed-rejection" | "not-committed" = "ok", replay: "none" | "valid" | "wrong-subscriber" | "duplicate" | "missing-occurrence" | "wrong-post-write" = "none", linkMode: "none" | "fresh" | "historical" | "portal-error" = "none", linkWrite: "ok" | "committed-error" | "committed-rejection" | "missing" | "revoked" | "wrong-invoice" | "read-error" = "ok", templateScope: "valid" | "missing" | "wrong-tenant" | "wrong-id" = "valid", paymentScope: "valid" | "missing-subscriber" | "missing-invoice" | "wrong-owner" | "second-missing-invoice" | "unallocated" | "two-valid" = "valid", pageFault: "none" | "payment" | "subscriber" | "payment-null" | "payment-object" | "payment-empty" | "subscriber-null" | "subscriber-object" | "subscriber-empty" = "none", overdueReplay: "none" | "valid" | "wrong-subscriber" | "wrong-invoice" = "none", claimMode: "ok" | "false" | "array-false" | "array-true" | "error" | "rejected" | "null" | "malformed-array" = "ok") {
+function setup(partialReadback = false, finalization: "ok" | "committed-error" | "committed-rejection" | "processing" | "mismatch" | "read-error" | "missing-row" = "ok", templateActive = true, queueWrite: "ok" | "committed-error" | "committed-rejection" | "not-committed" = "ok", replay: "none" | "valid" | "wrong-subscriber" | "duplicate" | "missing-occurrence" | "wrong-post-write" = "none", linkMode: "none" | "fresh" | "historical" | "portal-error" = "none", linkWrite: "ok" | "committed-error" | "committed-rejection" | "missing" | "revoked" | "wrong-invoice" | "read-error" = "ok", templateScope: "valid" | "missing" | "wrong-tenant" | "wrong-id" = "valid", paymentScope: "valid" | "missing-subscriber" | "missing-invoice" | "wrong-owner" | "second-missing-invoice" | "unallocated" | "two-valid" = "valid", pageFault: "none" | "payment" | "subscriber" | "payment-null" | "payment-object" | "payment-empty" | "subscriber-null" | "subscriber-object" | "subscriber-empty" | "invoice-null" | "invoice-object" | "automation-null" | "automation-object" = "none", overdueReplay: "none" | "valid" | "wrong-subscriber" | "wrong-invoice" = "none", claimMode: "ok" | "false" | "array-false" | "array-true" | "error" | "rejected" | "null" | "malformed-array" = "ok") {
   const stored: Array<Record<string, unknown>> = [];
   if (replay !== "none" && replay !== "wrong-post-write") {
     const occurrence = "event:service_alert:2026-12-07";
@@ -179,6 +179,14 @@ function setup(partialReadback = false, finalization: "ok" | "committed-error" |
         if (table === "notification_messages" && query.writing) {
           if (queueWrite === "committed-rejection") return Promise.reject(new Error("upsert response lost")).then(resolve, reject);
           if (queueWrite !== "ok") return Promise.resolve({ data: null, error: { message: "upsert response unavailable" } }).then(resolve, reject);
+        }
+        if (table === "invoices") {
+          if (pageFault === "invoice-null") return Promise.resolve({ data: null, error: null }).then(resolve, reject);
+          if (pageFault === "invoice-object") return Promise.resolve({ data: {}, error: null }).then(resolve, reject);
+        }
+        if (table === "powerhub_message_automations") {
+          if (pageFault === "automation-null") return Promise.resolve({ data: null, error: null }).then(resolve, reject);
+          if (pageFault === "automation-object") return Promise.resolve({ data: {}, error: null }).then(resolve, reject);
         }
         if (table === "subscribers") {
           if (pageFault === "subscriber-null") return Promise.resolve({ data: null, error: null }).then(resolve, reject);
@@ -374,6 +382,28 @@ describe("automation producer persistence and audit outcomes", () => {
       expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "completed", p_requested: 0, p_queued: 0 }));
       expect(upserts).not.toHaveBeenCalled();
       expect(stored).toHaveLength(0);
+    }
+  );
+  it.each(["invoice-null", "invoice-object"] as const)(
+    "does not publish an assumed zero total when invoice data is malformed: %s", async (fault) => {
+      const { stored, finish, upserts } = setup(false, "ok", true, "ok", "none",
+        "none", "ok", "valid", "valid", fault);
+      const result = await processUnifiedMessagingAutomations(now);
+      expect(result.results).toMatchObject([{ status: "failed" }]);
+      expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "failed", p_queued: 0 }));
+      expect(upserts).not.toHaveBeenCalled();
+      expect(stored).toHaveLength(0);
+      expect(state.audit).not.toHaveBeenCalled();
+    }
+  );
+  it.each(["automation-null", "automation-object"] as const)(
+    "rejects malformed automation discovery before claiming a run: %s", async (fault) => {
+      const { finish, upserts } = setup(false, "ok", true, "ok", "none",
+        "none", "ok", "valid", "valid", fault);
+      await expect(processUnifiedMessagingAutomations(now)).rejects.toThrow();
+      expect(state.rpc.mock.calls.some(([name]) => name === "powerhub_claim_unified_automation_run_v2")).toBe(false);
+      expect(finish).not.toHaveBeenCalled();
+      expect(upserts).not.toHaveBeenCalled();
     }
   );
   it("creates one invoice link for a fresh payment after resolving read-only dependencies", async () => {

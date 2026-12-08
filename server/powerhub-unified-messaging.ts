@@ -42,9 +42,9 @@ async function loadSubscriberTotalBalances(
         .eq("tenant_id", tenantId).eq("site_id", siteId)
         .in("subscriber_id", ids).in("status", ["issued", "partially_paid", "overdue"])
         .gt("balance_due", 0).gt("id", lastInvoiceId).order("id", { ascending: true }).limit(500);
-      if (error) throw new Error("تعذر حساب إجمالي مستحقات المشترك.");
-      const nextInvoiceId = validateAutomationIdPage(data ?? [], lastInvoiceId);
-      for (const invoice of data ?? []) {
+      if (error || !Array.isArray(data)) throw new Error("تعذر حساب إجمالي مستحقات المشترك.");
+      const nextInvoiceId = validateAutomationIdPage(data, lastInvoiceId);
+      for (const invoice of data) {
         const id = Number(invoice.subscriber_id);
         let balanceMinorUnits: bigint;
         try {
@@ -54,7 +54,7 @@ async function loadSubscriberTotalBalances(
         }
         totals.set(id, (totals.get(id) ?? 0n) + balanceMinorUnits);
       }
-      if (!data || data.length < 500) break;
+      if (data.length < 500) break;
       lastInvoiceId = nextInvoiceId;
     }
   }
@@ -550,8 +550,8 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
               .eq("tenant_id", tenantId).eq("site_id", siteId).in("subscriber_id", ids)
               .in("status", ["issued","partially_paid","overdue"]).gt("balance_due", 0).lte("due_date", now.toISOString())
               .gt("id", lastInvoiceId).order("id", { ascending: true }).limit(500);
-            if (invoicesError) throw new Error("تعذر تحميل فواتير الأتمتة.");
-            if (!invoices?.length) break;
+            if (invoicesError || !Array.isArray(invoices)) throw new Error("تعذر تحميل فواتير الأتمتة.");
+            if (invoices.length === 0) break;
             const nextInvoiceId = validateAutomationIdPage(invoices, lastInvoiceId);
             for (const invoice of invoices) {
               if (!isInvoiceOverdueEligible({ dueDate: invoice.due_date, balanceDue: invoice.balance_due, now, afterDueHours, minBalance })) continue;
@@ -665,7 +665,8 @@ export async function processUnifiedMessagingAutomations(now = new Date()) {
       logSafeSupabaseWorkerQueryFailure("unified-messaging", "enabled automation query", error);
       throw new Error("تعذر تحميل أتمتة المراسلة المفعلة.");
     }
-    if (!rows?.length) break;
+    if (!Array.isArray(rows)) throw new Error("تعذر تحميل أتمتة المراسلة المفعلة.");
+    if (rows.length === 0) break;
     const nextAutomationId = validateAutomationIdPage(rows, lastAutomationId);
     const scopedRows = rows.filter((row: any) => row.site_id != null);
     if (scopedRows.length && actorUserId === null) actorUserId = await getPlatformActorId();
