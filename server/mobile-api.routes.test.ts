@@ -75,6 +75,7 @@ describe("Mobile API subscribers route", () => {
   let readingHandler: RouteHandler;
 
   beforeEach(() => {
+    vi.setSystemTime(new Date("2026-11-16T12:00:00.000Z"));
     process.env.JWT_SECRET = JWT_SECRET;
     state.queries.length = 0;
     state.distributionEnabled = false;
@@ -184,6 +185,7 @@ describe("Mobile API subscribers route", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     if (originalJwtSecret === undefined) delete process.env.JWT_SECRET;
     else process.env.JWT_SECRET = originalJwtSecret;
   });
@@ -479,4 +481,31 @@ describe("Mobile API subscribers route", () => {
     expect(res.body.error.code).toBe("DATABASE_UNAVAILABLE");
     expect(state.queries.some((query) => query.table === "meter_readings")).toBe(false);
   });
+  it("rejects ambiguous and out-of-period canonical cycles before returning subscribers", async () => {
+    const row = {cycle_key:"cycle-2026-11",cycle_start_at:"2026-11-01T00:00:00Z",cycle_end_at:"2026-11-30T23:59:59.999999Z",cycle_label:"November"};
+    for (const data of [[row,row], [{...row,cycle_start_at:"2026-11-01T00:00:00"}], [{...row,cycle_end_at:"2026-11-15T23:59:59.999999Z"}]]) {
+      state.rpc.mockResolvedValue({data,error:null});
+      state.queries.length=0;
+      const result=await callRoute({branchId:"12"},await accessToken());
+      expect(result.statusCode).toBe(503);
+      expect(result.body.currentCycle).toBeUndefined();
+      expect(state.queries.some(q=>q.table==="meter_readings")).toBe(false);
+    }
+  });
+
+  it("does not publish a Delta cursor when the final cycle lookup is invalid", async () => {
+    setupDeltaFixture();
+    const previous=state.rpc.getMockImplementation();
+    let count=0;
+    state.rpc.mockImplementation(async (name:string,args:Record<string,unknown>)=>{
+      if(name==="powerhub_cycle_for_reading" && ++count===2) return {data:[{cycle_key:"cycle-2026-11",cycle_start_at:"2026-11-01T00:00:00Z",cycle_end_at:"2026-11-15T00:00:00Z"}],error:null};
+      return previous!(name,args);
+    });
+    const result=await callDelta({branchId:"12",bootstrap:"true"},await accessToken());
+    expect(count).toBe(2);
+    expect(result.statusCode).toBe(503);
+    expect(result.body.nextCursor).toBeUndefined();
+    expect(result.body.upserts).toBeUndefined();
+  });
+
 });

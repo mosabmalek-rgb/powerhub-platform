@@ -1,3 +1,4 @@
+import { parseCanonicalReadingCycle } from "../shared/reading-cycle-instant";
 import type { Express, Request, Response } from "express";
 import { rateLimit } from "express-rate-limit";
 import { createClient } from "@supabase/supabase-js";
@@ -177,25 +178,11 @@ async function resolveMobileReadingCycle(tenantId: number, siteId: number, readi
     p_reading_at: at,
   });
   if (error) return { cycle: null, error };
-  const row = ((Array.isArray(data) ? data[0] : data) ?? null) as {
-    cycle_key?: string | null;
-    cycle_start_at?: string | null;
-    cycle_end_at?: string | null;
-    cycle_label?: string | null;
-  } | null;
-  if (!row?.cycle_key || !row.cycle_start_at || !row.cycle_end_at) {
-    return { cycle: null, error: { message: "Canonical reading-cycle boundaries were not returned." } };
+  const cycle = parseCanonicalReadingCycle(data, at);
+  if (!cycle) {
+    return { cycle: null, error: { message: "Canonical reading-cycle boundaries were not returned or were invalid." } };
   }
-  return {
-    cycle: {
-      key: row.cycle_key,
-      startAt: row.cycle_start_at,
-      endAt: row.cycle_end_at,
-      label: row.cycle_label ?? row.cycle_key,
-      asOf: at,
-    },
-    error: null,
-  };
+  return { cycle, error: null };
 }
 
 

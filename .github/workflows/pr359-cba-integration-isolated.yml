@@ -42,7 +42,7 @@ jobs:
         run: pnpm check
       - name: Focused contract and UI tests
         if: always()
-        run: pnpm exec vitest run --maxWorkers=1 server/tenant-subscriber-quota-v2.test.ts client/src/components/SubscriberQuotaDashboardCard.test.tsx client/src/lib/reading-cycle-bounds.test.ts
+        run: pnpm exec vitest run --maxWorkers=1 server/tenant-subscriber-quota-v2.test.ts client/src/components/SubscriberQuotaDashboardCard.test.tsx client/src/lib/reading-cycle-bounds.test.ts shared/reading-cycle-instant.test.ts server/mobile-api.routes.test.ts
   sql-fixture-check:
     if: github.ref == 'refs/heads/test/cba-runtime-integration-20261207'
     runs-on: ubuntu-latest
