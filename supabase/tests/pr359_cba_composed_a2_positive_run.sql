@@ -1,5 +1,5 @@
 -- Independent A2 positive lifecycle on the installed candidate.
--- Disposable fixture only; no delivery, network, financial writes or ACL changes.
+-- Disposable fixtures only; no delivery, network, hosted writes or ACL changes.
 BEGIN;
 DO $fixture$
 DECLARE package text; tenant bigint; site bigint; template bigint;
@@ -65,5 +65,64 @@ BEGIN
  THEN RAISE EXCEPTION 'CB_A_A2_UNEXPECTED_MESSAGE'; END IF;
  RAISE NOTICE 'PR359_CBA_COMPOSED_A2_POSITIVE_RUN_LIFECYCLE_PASS; sequential empty-run only';
 END $verify$;
+RESET ROLE;
+-- Real receipt writer, not direct payment inserts. All data rolls back.
+-- No delivery or external calls. Eligibility snapshot is candidate policy only.
+DO $receipt_fixture$
+DECLARE tenant bigint; site bigint; package text; actor bigint; account bigint; auth_id uuid:=gen_random_uuid();
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' THEN RAISE EXCEPTION 'disposable receipt fixture only'; END IF;
+ SELECT t.id,s.id,t.package_code INTO STRICT tenant,site,package FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id
+ WHERE t.slug='cba-a2-run-fixture';
+ INSERT INTO public.tenant_subscriptions(tenant_id,package_code,status,billing_cycle,started_at,ends_at,
+ auto_renew,renewal_count,trial_duration_days,trial_enabled,trial_ends_at)
+ VALUES(tenant,package,'active','monthly',now()-interval '1 day',now()+interval '20 days',false,0,NULL,false,NULL);
+ INSERT INTO public.tenant_feature_controls(tenant_id,feature_key,status,limit_mode,manual_limit)
+ VALUES(tenant,'subscriber_management','enabled','unlimited',NULL);
+ INSERT INTO auth.users(id,email,aud,role)
+ VALUES(auth_id,'cba-a2-receipt@example.invalid','authenticated','authenticated');
+ INSERT INTO public.users(auth_user_id,name,email,role,account_status)
+ VALUES(auth_id,'CB-A receipt actor','cba-a2-receipt@example.invalid','user','active') ON CONFLICT(auth_user_id) DO NOTHING;
+ SELECT id INTO STRICT actor FROM public.users WHERE auth_user_id=auth_id AND role='user' AND account_status='active';
+ INSERT INTO public.tenant_members(tenant_id,user_id,role,is_active,membership_status) VALUES(tenant,actor,'owner',true,'active');
+ INSERT INTO public.staff_profiles(tenant_id,site_id,user_id,role,is_active) VALUES(tenant,site,actor,'owner',true);
+ INSERT INTO public.company_accounts(tenant_id,name,account_type,opening_balance,color,is_active)
+ VALUES(tenant,'CB-A receipt cash','cash',0,'#64748b',true) RETURNING id INTO account;
+ INSERT INTO public.company_account_sites(tenant_id,account_id,site_id) VALUES(tenant,account,site);
+END $receipt_fixture$;
+SET LOCAL ROLE service_role;
+DO $receipt$
+DECLARE tenant bigint; site bigint; automation bigint; actor bigint; account bigint;
+ sub record; payment record; repeated record; visible record; op uuid:=gen_random_uuid();
+ payment_no text:='CBA-'||gen_random_uuid()::text;
+BEGIN
+ IF current_user<>'service_role' THEN RAISE EXCEPTION 'CB_A_SERVICE_ROLE_NOT_ACTIVE'; END IF;
+ SELECT t.id,s.id,a.id INTO STRICT tenant,site,automation
+ FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id
+ JOIN public.powerhub_message_automations a ON a.tenant_id=t.id AND a.site_id=s.id
+ WHERE t.slug='cba-a2-run-fixture' AND a.name='CB-A automatic payment';
+ SELECT id INTO STRICT actor FROM public.users WHERE email='cba-a2-receipt@example.invalid';
+ SELECT a.id INTO STRICT account FROM public.company_accounts a WHERE a.tenant_id=tenant AND a.name='CB-A receipt cash';
+ SELECT * INTO STRICT sub FROM public.powerhub_create_subscriber(tenant,site,actor,'CB-A receipt subscriber','0000000120',NULL,NULL,'residential',gen_random_uuid(),9999);
+ IF EXISTS(SELECT 1 FROM public.powerhub_payment_completion_page_v2(tenant,site,automation,'cba-receipt-1',0))
+ THEN RAISE EXCEPTION 'CB_A_RECEIPT_PREEXISTING_EVENT'; END IF;
+ SELECT * INTO STRICT payment FROM public.powerhub_create_payment(tenant,site,actor,sub.subscriber_id,NULL,payment_no,25,'cash',account,NULL,NULL,NULL,NULL,NULL,NULL,op);
+ IF payment.payment_id IS NULL OR payment.replayed IS DISTINCT FROM false THEN RAISE EXCEPTION 'CB_A_RECEIPT_CREATE_MISMATCH'; END IF;
+ SELECT * INTO STRICT repeated FROM public.powerhub_create_payment(tenant,site,actor,sub.subscriber_id,NULL,payment_no,25,'cash',account,NULL,NULL,NULL,NULL,NULL,NULL,op);
+ IF ROW(repeated.payment_id,repeated.replayed) IS DISTINCT FROM ROW(payment.payment_id,true)
+ THEN RAISE EXCEPTION 'CB_A_RECEIPT_REPLAY_MISMATCH'; END IF;
+ SELECT * INTO STRICT visible FROM public.powerhub_payment_completion_page_v2(tenant,site,automation,'cba-receipt-1',0);
+ IF ROW(visible.id,visible.subscriber_id,visible.invoice_id,visible.amount)
+ IS DISTINCT FROM ROW(payment.payment_id,sub.subscriber_id,NULL::bigint,25::numeric)
+ OR visible.paid_at IS NULL THEN RAISE EXCEPTION 'CB_A_RECEIPT_PAGE_MISMATCH'; END IF;
+ IF EXISTS(SELECT 1 FROM public.powerhub_payment_completion_page_v2(tenant,site,automation,'cba-receipt-1',payment.payment_id))
+ OR (SELECT count(*) FROM public.powerhub_payment_completion_events_v2 e WHERE e.payment_id=payment.payment_id AND e.tenant_id=tenant AND e.site_id=site)<>1
+ OR (SELECT count(*) FROM public.powerhub_payment_completion_targets_v2 t WHERE t.payment_id=payment.payment_id AND t.tenant_id=tenant AND t.site_id=site AND t.automation_id=automation)<>1
+ OR (SELECT count(*) FROM public.account_transactions t WHERE t.tenant_id=tenant AND t.account_id=account AND t.related_payment_id=payment.payment_id AND t.transaction_type='collection' AND t.amount=25)<>1
+ OR (SELECT count(*) FROM public.subscriber_balance_ledger l WHERE l.tenant_id=tenant AND l.site_id=site AND l.subscriber_id=sub.subscriber_id AND l.payment_id=payment.payment_id AND l.balance_type='available_credit' AND l.entry_type='receipt' AND l.direction='credit' AND l.amount=25)<>1
+ OR EXISTS(SELECT 1 FROM public.notification_messages m WHERE m.tenant_id=tenant)
+ THEN RAISE EXCEPTION 'CB_A_RECEIPT_EVENT_OR_LEDGER_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_COMPOSED_A2_PAYMENT_COMPLETION_RECEIPT_PAGE_PASS; sequential SQL only; GL and commit ordering unresolved';
+END $receipt$;
 RESET ROLE;
 ROLLBACK;
