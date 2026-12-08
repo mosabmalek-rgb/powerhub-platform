@@ -57,22 +57,8 @@ jobs:
             supabase db reset --no-seed
           fi
           echo PR359_HISTORICAL_LOCAL_REPLAY_PASS
-      - name: Compose exact candidate against a separate disposable database
-        run: |
-          set -euo pipefail
-          db=supabase_db_pr359-cba-local-schema
-          test "$(docker inspect --format '{{.State.Running}}' "$db")" = true
-          docker exec "$db" pg_dump -U postgres -d postgres -Fc > "$RUNNER_TEMP/cba-local-catalog.dump"
-          docker exec "$db" createdb -U postgres pr359_runtime_integration_test
-          docker exec -i "$db" pg_restore -U postgres -d pr359_runtime_integration_test --exit-on-error < "$RUNNER_TEMP/cba-local-catalog.dump"
-          # Enumerate all A1 prerequisites on the disposable clone before any candidate DDL.
-          docker exec -i "$db" psql -X -U postgres -d pr359_runtime_integration_test -v ON_ERROR_STOP=1 < supabase/tests/pr359_cba_writer_catalog_preflight.sql
-          docker exec -i "$db" psql -X -U postgres -d pr359_runtime_integration_test -v ON_ERROR_STOP=1 < docs/security/pr359-cb-a-runtime-integration-draft-20261207.sql
-          echo PR359_CBA_HISTORICAL_SCHEMA_DRAFT_INSTALL_PASS
-      - name: Check composed catalog and available local quota rows (non-authorizing)
-        run: |
-          set -euo pipefail
-          docker exec -i supabase_db_pr359-cba-local-schema psql -X -U postgres -d pr359_runtime_integration_test -v ON_ERROR_STOP=1 < supabase/tests/pr359_cba_composed_catalog_assert.sql
+      - name: Compose and check exact candidate in disposable database
+        run: bash scripts/pr359-cba-compose-local.sh historical supabase_db_pr359-cba-local-schema
       - name: Cleanup disposable local stack
         if: always()
         run: |
@@ -81,7 +67,6 @@ jobs:
             cd "$LOCAL_PROJECT"
             supabase stop --no-backup
           fi
-          rm -f "$RUNNER_TEMP/cba-local-catalog.dump"
       - name: Preserve non-authorizing boundary
         if: always()
         run: echo 'FULL_SCHEMA_ACCEPTANCE=FALSE; FULL_CALLER_CLOSURE_APPROVED=FALSE; CB_A_FINAL_APPROVED=FALSE'
