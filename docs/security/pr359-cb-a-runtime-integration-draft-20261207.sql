@@ -193,11 +193,13 @@ BEGIN
  IF p_status IS NULL OR p_status NOT IN ('completed','skipped','failed')
  OR coalesce(p_requested,-1)<0 OR coalesce(p_queued,-1)<0 OR coalesce(p_skipped,-1)<0 OR coalesce(p_failed,-1)<0
  THEN RAISE EXCEPTION 'INVALID_AUTOMATION_RUN_RESULT'; END IF;
+ -- The historical run table requires a non-null lease. Finalize with an
+ -- already expired timestamp, retaining the status/attempt/lease predicates.
  -- Finalizing a disabled automation is allowed only by its current attempt,
  -- matching the legacy failure-finalization behavior.
  UPDATE public.powerhub_message_automation_runs SET status=p_status,requested=p_requested,
  queued=p_queued,skipped=p_skipped,failed=p_failed,error=nullif(left(coalesce(p_error,''),2000),''),
- finished_at=clock_timestamp(),lease_until=NULL
+ finished_at=clock_timestamp(),lease_until=statement_timestamp()
  WHERE tenant_id=p_tenant_id AND site_id=p_site_id AND automation_id=p_automation_id AND occurrence_key=p_occurrence_key
  AND producer_attempt_id=p_attempt_id AND status='processing' AND lease_until>clock_timestamp();
  IF NOT FOUND THEN RAISE EXCEPTION 'AUTOMATION_RUN_LEASE_LOST'; END IF;
