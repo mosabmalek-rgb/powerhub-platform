@@ -1393,6 +1393,56 @@ print(source[:i]+source[j:])
 PY
       printf '\nCOMMIT;\n'
       ;;
+    20260922170000_powerhub_effective_quota_authority_and_addon_security.sql)
+      # Only the site writer's two malformed dollar delimiters are corrected.
+      # No change to its body, quota calculation, or existing permissions.
+      [[ "$(git hash-object "$file")" == db6777b00ba6f9d17ec201f3d4a93c353167422d ]] || return 2
+      printf '%s\n' 'BEGIN;'
+      python3 - "$file" <<'PY'
+import pathlib,sys
+source=pathlib.Path(sys.argv[1]).read_text()
+opening="set search_path=public,pg_temp as $\n"
+closing="\nend; $;\n"
+assert source.count(opening)==source.count(closing)==1
+assert source.index("create or replace function public.powerhub_create_site(")<source.index(opening)<source.index(closing)<source.index("create or replace function public.powerhub_enforce_field_user_quota()")
+print(source.replace(opening,"set search_path=public,pg_temp as $$\n").replace(closing,"\nend; $$;\n"))
+PY
+      cat <<'SQL'
+DO $verify$
+DECLARE fn regprocedure := 'public.powerhub_create_site(bigint,bigint,text,text,text,text)'::regprocedure;
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_proc WHERE oid=fn AND NOT prosecdef AND pg_get_userbyid(proowner)='postgres')
+    OR NOT has_function_privilege('service_role',fn,'EXECUTE')
+    OR has_function_privilege('anon',fn,'EXECUTE') OR has_function_privilege('authenticated',fn,'EXECUTE')
+    OR EXISTS(SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a WHERE p.oid=fn AND a.grantee=0)
+    OR strpos(pg_get_functiondef(fn),'powerhub_effective_tenant_quota')=0
+ THEN RAISE EXCEPTION 'CB_A_EFFECTIVE_QUOTA_SITE_CONTRACT_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_EFFECTIVE_QUOTA_SITE_DELIMITERS_CANDIDATE_PASS';
+END $verify$;
+COMMIT;
+SQL
+      ;;
+    20260922190000_powerhub_platform_support_role_v1.sql)
+      # The 172100 predecessor uses p_user_id; this source renames it.
+      [[ "$(git hash-object "$file")" == 93b519486f364518c513a514d584d082b32e7ce3 ]] || return 2
+      emit_dated_contract_replacement 'public.powerhub_admin_set_platform_access_role(bigint,bigint,text)' \
+        'TABLE(success boolean, platform_role text)' 'TABLE(success boolean, platform_role text)' \
+        'p_actor_user_id,p_user_id,p_platform_role,success,platform_role' \
+        'p_actor_user_id,p_target_user_id,p_platform_role,success,platform_role' "$file";;
+    20260924170000_powerhub_platform_support_production_reconciliation.sql)
+      # The 221905 predecessor returns two fields and uses p_target_user_id.
+      # Preserve the source's new idempotency contract and guard prior ACL.
+      [[ "$(git hash-object "$file")" == 2db235d33f6f0edee5bfe9f8512d9caacdfa464f ]] || return 2
+      emit_dated_contract_replacement 'public.powerhub_admin_set_platform_access_role(bigint,bigint,text)' \
+        'TABLE(success boolean, platform_role text)' 'TABLE(success boolean, platform_role text, replayed boolean)' \
+        'p_actor_user_id,p_target_user_id,p_platform_role,success,platform_role' \
+        'p_actor_user_id,p_user_id,p_platform_role,success,platform_role,replayed' "$file";;
+    20260926123000_powerhub_upgrade_review_hardening.sql)
+      [[ "$(git hash-object "$file")" == ae9100ff76d479576e3d7bab98a416b5b22d6e48 ]] || return 2
+      emit_dated_contract_replacement 'public.powerhub_admin_review_subscription_upgrade_request(bigint,bigint,text,text)' \
+        'TABLE(success boolean, package_code text)' 'TABLE(success boolean, package_code text, replayed boolean)' \
+        'p_actor_user_id,p_request_id,p_decision,p_note,success,package_code' \
+        'p_actor_user_id,p_request_id,p_decision,p_note,success,package_code,replayed' "$file";;
     20260922100000_powerhub_unified_feature_controls.sql)
       # Original CASE with two untyped NULL branches resolves to text, unlike
       # the integer UNION column. Preserve source bytes; type only that value.
