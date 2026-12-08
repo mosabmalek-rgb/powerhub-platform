@@ -595,6 +595,56 @@ ffd277fcac8e4bfcaea268155d55e3aae1bf479d 0088_admin_platform_access_rpcs.sql
 c92d677797f0f6cd6c9970414e847ac6e93ba470 0089_reconcile_staff_rbac_and_company_account_rpcs.sql
 MANIFEST
 [[ "${#post81[@]}" == 8 ]]
+# 0087 removes defaults from the two functions created by 0062. PostgreSQL
+# rejects CREATE OR REPLACE in that case (42P13). Characterize a transactional
+# RESTRICT drop/recreate with original 0087 bytes; never CASCADE or edit history.
+cat > "$work/0087-defaults-preflight.sql" <<'SQL'
+CREATE TEMP TABLE cba_0087_before ON COMMIT DROP AS
+SELECT p.oid::regprocedure::text AS signature,p.proowner,p.prosecdef,p.proconfig,p.proacl,p.pronargdefaults
+FROM pg_proc p
+WHERE p.oid IN ('public.powerhub_admin_create_sms_plan(bigint,text,text,text,integer,boolean)'::regprocedure,
+                'public.powerhub_admin_update_sms_plan(bigint,bigint,text,text,integer,boolean)'::regprocedure);
+DO $verify$
+BEGIN
+ IF (SELECT count(*) FROM cba_0087_before)<>2
+    OR (SELECT count(*) FROM cba_0087_before WHERE pronargdefaults IN (3,4) AND prosecdef
+           AND proowner=(SELECT oid FROM pg_roles WHERE rolname=current_user))<>2
+    OR (SELECT count(*) FROM cba_0087_before WHERE signature LIKE '%create_sms_plan%' AND pronargdefaults=3)<>1
+    OR (SELECT count(*) FROM cba_0087_before WHERE signature LIKE '%update_sms_plan%' AND pronargdefaults=4)<>1
+ THEN RAISE EXCEPTION 'CB_A_0087_UNEXPECTED_SOURCE_CONTRACT'; END IF;
+END $verify$;
+DROP FUNCTION public.powerhub_admin_create_sms_plan(bigint,text,text,text,integer,boolean) RESTRICT;
+DROP FUNCTION public.powerhub_admin_update_sms_plan(bigint,bigint,text,text,integer,boolean) RESTRICT;
+SQL
+cat > "$work/0087-defaults-assert.sql" <<'SQL'
+DO $verify$
+DECLARE old record; fn regprocedure; actual record;
+BEGIN
+ FOR old IN SELECT * FROM cba_0087_before LOOP
+  fn:=to_regprocedure(old.signature);
+  IF fn IS NULL THEN RAISE EXCEPTION 'CB_A_0087_MISSING_FUNCTION: %',old.signature; END IF;
+  SELECT p.proowner,p.prosecdef,p.proconfig,p.pronargdefaults INTO STRICT actual FROM pg_proc p WHERE p.oid=fn;
+  IF actual.proowner IS DISTINCT FROM old.proowner
+     OR actual.prosecdef IS DISTINCT FROM old.prosecdef
+     OR actual.proconfig IS DISTINCT FROM old.proconfig
+     OR actual.pronargdefaults<>0
+     OR NOT has_function_privilege('service_role',fn,'EXECUTE')
+     OR has_function_privilege('anon',fn,'EXECUTE')
+     OR has_function_privilege('authenticated',fn,'EXECUTE')
+     OR EXISTS(SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+       WHERE p.oid=fn AND a.grantee=0 AND a.privilege_type='EXECUTE')
+     OR EXISTS(
+       (SELECT grantor,grantee,privilege_type,is_grantable FROM aclexplode(old.proacl)
+        EXCEPT SELECT grantor,grantee,privilege_type,is_grantable FROM pg_proc p CROSS JOIN LATERAL aclexplode(p.proacl) WHERE p.oid=fn)
+       UNION ALL
+       (SELECT grantor,grantee,privilege_type,is_grantable FROM pg_proc p CROSS JOIN LATERAL aclexplode(p.proacl) WHERE p.oid=fn
+        EXCEPT SELECT grantor,grantee,privilege_type,is_grantable FROM aclexplode(old.proacl))
+     )
+  THEN RAISE EXCEPTION 'CB_A_0087_RECREATED_CONTRACT_MISMATCH: %',fn; END IF;
+ END LOOP;
+ RAISE NOTICE 'PR359_CBA_0087_DEFAULT_REMOVAL_RESTRICT_ACL_CANDIDATE_PASS';
+END $verify$;
+SQL
 cat > "$work/post81-assert.sql" <<'SQL'
 DO $verify$
 DECLARE fn regprocedure; rel text;
@@ -629,11 +679,16 @@ SQL
 { emit_before_0054
   emit_migrations "$work/0054-acl-candidate.sql" "${later[@]:34:5}" "$m60a" "$m60b"
   cat "$work/0060-acl-diagnostic.sql"
-  emit_migrations "${post60[@]}" "${post81[@]}"
+  emit_migrations "${post60[@]}" "${post81[@]:0:5}"
+  cat "$work/0087-defaults-preflight.sql"
+  emit_migrations "${post81[5]}"
+  cat "$work/0087-defaults-assert.sql"
+  emit_migrations "${post81[@]:6}"
   cat "$work/post81-assert.sql"
 } | sql -qAt
 [[ "$(printf "SELECT count(*) FROM supabase_migrations.schema_migrations;\n" | sql -qAt)" == 4 ]]
 [[ "$(printf "SELECT to_regprocedure('public.rls_auto_enable()') IS NULL AND to_regprocedure('public.powerhub_approve_and_issue_mobile_reading(bigint,bigint,bigint,bigint,integer,timestamptz,text,numeric)') IS NULL AND to_regprocedure('public.powerhub_accept_pending_platform_invitation(uuid,text)') IS NULL;\n" | sql -qAt)" == t ]]
+[[ "$(printf "SELECT to_regprocedure('public.powerhub_admin_create_sms_plan(bigint,text,text,text,integer,boolean)') IS NULL AND to_regprocedure('public.powerhub_admin_update_sms_plan(bigint,bigint,text,text,integer,boolean)') IS NULL;\n" | sql -qAt)" == t ]]
 echo PR359_CBA_PREFIX_0082_THROUGH_0089_CATALOG_ROLLBACK_PASS
 
 echo 'HISTORICAL_REPLAY_ACCEPTANCE=FALSE; FULL_SCHEMA_ACCEPTANCE=FALSE; CB_A_FINAL_APPROVED=FALSE'

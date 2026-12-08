@@ -1,8 +1,16 @@
 -- Actual A2 candidate bodies, positive service_role path on synthetic data.
--- Grants are fixture-only, rolled back, and do not establish hosted ACL parity.
+-- Grants and the service_role attribute are fixture-only, rolled back, and do not establish hosted ACL parity.
+-- Supabase's built-in service_role has BYPASSRLS; the legacy synthetic setup creates it without that attribute.
+-- https://supabase.com/docs/guides/database/postgres/roles
 BEGIN;
 DO $guard$ BEGIN
  IF current_database()<>'pr359_runtime_integration_test' THEN RAISE EXCEPTION 'fixture only'; END IF;
+ IF current_user<>'postgres' OR NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='service_role' AND NOT rolbypassrls AND NOT rolsuper)
+    OR (SELECT count(*) FROM pg_roles WHERE rolname IN ('anon','authenticated') AND NOT rolbypassrls AND NOT rolsuper)<>2
+ THEN RAISE EXCEPTION 'unexpected synthetic role attributes'; END IF;
+ IF (SELECT count(*) FROM pg_class WHERE oid IN ('public.powerhub_payment_completion_events_v2'::regclass,
+      'public.powerhub_payment_completion_targets_v2'::regclass) AND relrowsecurity)<>2
+ THEN RAISE EXCEPTION 'journal RLS missing'; END IF;
  IF EXISTS(SELECT 1 FROM public.payments WHERE id=800099)
  THEN RAISE EXCEPTION 'fixture payment collision'; END IF;
 END $guard$;
@@ -24,6 +32,56 @@ INSERT INTO public.powerhub_message_automations(tenant_id,site_id,template_id,na
 SELECT 10,20,id,'cba service role fixture','payment_received','automatic','none' FROM t;
 INSERT INTO public.payments(id,tenant_id,site_id,subscriber_id,invoice_id,amount,status)
 VALUES(800099,10,20,101,502,10,'pending');
+-- Prove the exact failure with the unmodified synthetic role, then emulate
+-- only the built-in Supabase service role inside this disposable transaction.
+SET LOCAL ROLE service_role;
+DO $negative$
+BEGIN
+ IF NOT row_security_active('public.powerhub_payment_completion_events_v2'::regclass)
+ THEN RAISE EXCEPTION 'expected synthetic RLS to be active'; END IF;
+ BEGIN
+  UPDATE public.payments SET status='completed' WHERE id=800099;
+  RAISE EXCEPTION 'expected synthetic RLS denial did not occur';
+ EXCEPTION WHEN insufficient_privilege THEN
+  IF SQLERRM NOT LIKE '%row-level security policy%powerhub_payment_completion_events_v2%' THEN RAISE; END IF;
+ END;
+ IF (SELECT status FROM public.payments WHERE id=800099) IS DISTINCT FROM 'pending'
+ THEN RAISE EXCEPTION 'denied transition changed payment'; END IF;
+END $negative$;
+RESET ROLE;
+ALTER ROLE service_role BYPASSRLS;
+DO $acl$
+DECLARE r text; rel regclass;
+BEGIN
+ FOREACH r IN ARRAY ARRAY['anon','authenticated'] LOOP
+  IF EXISTS(SELECT 1 FROM pg_roles WHERE rolname=r AND (rolbypassrls OR rolsuper))
+  THEN RAISE EXCEPTION 'unauthorized role elevated: %',r; END IF;
+  FOREACH rel IN ARRAY ARRAY['public.powerhub_payment_completion_events_v2'::regclass,
+                             'public.powerhub_payment_completion_targets_v2'::regclass] LOOP
+   IF has_table_privilege(r,rel,'SELECT,INSERT,UPDATE,DELETE') THEN
+    RAISE EXCEPTION 'unauthorized journal privilege: % %',r,rel;
+   END IF;
+  END LOOP;
+  IF has_function_privilege(r,'public.powerhub_payment_completion_page_v2(bigint,bigint,bigint,text,bigint)','EXECUTE')
+  THEN RAISE EXCEPTION 'unauthorized page RPC: %',r; END IF;
+ END LOOP;
+END $acl$;
+SET LOCAL ROLE anon;
+DO $deny$ BEGIN
+ BEGIN
+  PERFORM 1 FROM public.powerhub_payment_completion_events_v2;
+  RAISE EXCEPTION 'anon journal read accepted';
+ EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+END $deny$;
+RESET ROLE;
+SET LOCAL ROLE authenticated;
+DO $deny$ BEGIN
+ BEGIN
+  PERFORM 1 FROM public.powerhub_payment_completion_page_v2(10,20,0,'unauthorized',0);
+  RAISE EXCEPTION 'authenticated page RPC accepted';
+ EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+END $deny$;
+RESET ROLE;
 SET LOCAL ROLE service_role;
 DO $test$
 DECLARE a bigint; t bigint; op text;
@@ -31,7 +89,10 @@ DECLARE a bigint; t bigint; op text;
  attempt uuid:='00000000-0000-4000-8000-000000000099';
  page jsonb;
 BEGIN
- IF current_user<>'service_role' THEN RAISE EXCEPTION 'service role not active'; END IF;
+ IF current_user<>'service_role'
+    OR row_security_active('public.powerhub_payment_completion_events_v2'::regclass)
+    OR row_security_active('public.powerhub_payment_completion_targets_v2'::regclass)
+ THEN RAISE EXCEPTION 'Supabase service role semantics not active'; END IF;
  SELECT id,template_id INTO STRICT a,t FROM public.powerhub_message_automations WHERE tenant_id=10 AND name='cba service role fixture';
  UPDATE public.payments SET status='completed' WHERE id=800099;
  IF NOT EXISTS(SELECT 1 FROM public.powerhub_payment_completion_page_v2(10,20,a,occurrence,0) WHERE id=800099)
@@ -60,3 +121,13 @@ BEGIN
 END $test$;
 RESET ROLE;
 ROLLBACK;
+DO $verify$
+BEGIN
+ IF EXISTS(SELECT 1 FROM pg_roles WHERE rolname='service_role' AND rolbypassrls)
+    OR EXISTS(SELECT 1 FROM public.payments WHERE id=800099)
+    OR EXISTS(SELECT 1 FROM public.powerhub_payment_completion_events_v2 WHERE payment_id=800099)
+    OR EXISTS(SELECT 1 FROM public.powerhub_payment_completion_targets_v2 WHERE payment_id=800099)
+    OR EXISTS(SELECT 1 FROM public.invoice_share_links WHERE token_hash=repeat('e',64))
+ THEN RAISE EXCEPTION 'service role fixture rollback mismatch'; END IF;
+ RAISE NOTICE 'PR359_CBA_A2_SYNTHETIC_SERVICE_ROLE_PARITY_ROLLBACK_PASS';
+END $verify$;
