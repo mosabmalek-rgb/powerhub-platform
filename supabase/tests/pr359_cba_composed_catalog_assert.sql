@@ -82,7 +82,7 @@ BEGIN
       SELECT count(*)::integer FROM public.subscribers WHERE tenant_id=tenant_row.id AND archived_at IS NULL
     ) THEN RAISE EXCEPTION 'quota count mismatch for local tenant %',tenant_row.id; END IF;
     IF quota_row.remaining IS DISTINCT FROM
-       CASE WHEN quota_row.quota_limit IS NULL THEN NULL ELSE greatest(0,quota_row.quota_limit-quota_row.current_count) END
+       (CASE WHEN quota_row.quota_limit IS NULL THEN NULL ELSE greatest(0,quota_row.quota_limit-quota_row.current_count) END)
        OR quota_row.can_create IS DISTINCT FROM
        (quota_row.eligible AND quota_row.enabled AND (quota_row.quota_limit IS NULL OR quota_row.current_count<quota_row.quota_limit))
     THEN RAISE EXCEPTION 'quota summary inconsistent for local tenant %',tenant_row.id; END IF;
