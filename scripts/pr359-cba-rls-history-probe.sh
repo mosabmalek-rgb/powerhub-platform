@@ -676,7 +676,8 @@ BEGIN
 END $verify$;
 ROLLBACK;
 SQL
-{ emit_before_0054
+emit_through_0089() {
+  emit_before_0054
   emit_migrations "$work/0054-acl-candidate.sql" "${later[@]:34:5}" "$m60a" "$m60b"
   cat "$work/0060-acl-diagnostic.sql"
   emit_migrations "${post60[@]}" "${post81[@]:0:5}"
@@ -684,11 +685,70 @@ SQL
   emit_migrations "${post81[5]}"
   cat "$work/0087-defaults-assert.sql"
   emit_migrations "${post81[@]:6}"
-  cat "$work/post81-assert.sql"
-} | sql -qAt
+}
+{ emit_through_0089; cat "$work/post81-assert.sql"; } | sql -qAt
 [[ "$(printf "SELECT count(*) FROM supabase_migrations.schema_migrations;\n" | sql -qAt)" == 4 ]]
 [[ "$(printf "SELECT to_regprocedure('public.rls_auto_enable()') IS NULL AND to_regprocedure('public.powerhub_approve_and_issue_mobile_reading(bigint,bigint,bigint,bigint,integer,timestamptz,text,numeric)') IS NULL AND to_regprocedure('public.powerhub_accept_pending_platform_invitation(uuid,text)') IS NULL;\n" | sql -qAt)" == t ]]
 [[ "$(printf "SELECT to_regprocedure('public.powerhub_admin_create_sms_plan(bigint,text,text,text,integer,boolean)') IS NULL AND to_regprocedure('public.powerhub_admin_update_sms_plan(bigint,bigint,text,text,integer,boolean)') IS NULL;\n" | sql -qAt)" == t ]]
 echo PR359_CBA_PREFIX_0082_THROUGH_0089_CATALOG_ROLLBACK_PASS
+
+# Whole dated-history candidate replay. The original local reset has already
+# failed and the rollback diagnostics above have completed. Only this unlinked,
+# disposable CI stack is changed; no historical ledger rows are synthesized.
+# Unlike the prefix experiments, later migrations may contain transaction
+# control, so do not claim a whole-history rollback transaction.
+[[ -n "${RUNNER_TEMP:-}" && -n "${GITHUB_WORKSPACE:-}" ]] || exit 2
+[[ "${LOCAL_PROJECT:-}" == "$RUNNER_TEMP/pr359-cba-local-schema" ]] || exit 2
+[[ -f "$LOCAL_PROJECT/supabase/config.toml" && ! -e "$LOCAL_PROJECT/supabase/.temp/project-ref" ]] || exit 2
+grep -Fxq 'project_id = "pr359-cba-local-schema"' "$LOCAL_PROJECT/supabase/config.toml"
+[[ "$(docker_local inspect -f '{{.Name}}' "$source")" == /supabase_db_pr359-cba-local-schema ]] || exit 2
+
+# Verify the complete filename set and every source blob before changing the
+# disposable prefix. Lexical order is a candidate, not historical provenance.
+dated=()
+while read -r expected filename; do
+  [[ "$expected" =~ ^[a-f0-9]{40}$ && "$filename" =~ ^[0-9]{8,}_[A-Za-z0-9_.-]+\.sql$ ]] || exit 2
+  [[ "$(git hash-object "supabase/migrations/$filename")" == "$expected" ]] || exit 2
+  dated+=("$filename")
+done < scripts/pr359-cba-dated-migrations.manifest
+[[ "${#dated[@]}" == 624 ]] || exit 2
+printf '%s\n' "${dated[@]}" > "$work/dated-expected.txt"
+find supabase/migrations -maxdepth 1 -type f -name '*.sql' -printf '%f\n' |
+  grep -E '^[0-9]{8,}_' | LC_ALL=C sort > "$work/dated-actual.txt"
+cmp "$work/dated-expected.txt" "$work/dated-actual.txt"
+cut -d_ -f1 "$work/dated-expected.txt" | uniq -d > "$work/duplicate-actual.txt"
+printf '%s\n' 20260916190000 20260922123000 20260926123000 20261013170000 > "$work/duplicate-expected.txt"
+cmp "$work/duplicate-expected.txt" "$work/duplicate-actual.txt"
+echo PR359_CBA_DATED_624_SOURCE_AND_DUPLICATE_MANIFEST_PASS
+
+# Commit the already-characterized prefix on the throwaway local stack only.
+# The workflow always destroys this stack without backup; do not use this
+# path on a hosted or linked project. Retain the original reset failure.
+[[ "$(tail -n1 "$work/post81-assert.sql")" == 'ROLLBACK;' ]] || exit 2
+sed '$s/^ROLLBACK;$/COMMIT;/' "$work/post81-assert.sql" > "$work/post81-candidate-commit.sql"
+{ emit_through_0089; cat "$work/post81-candidate-commit.sql"; } | sql -qAt
+[[ "$(printf "SELECT count(*) FROM supabase_migrations.schema_migrations;\n" | sql -qAt)" == 4 ]]
+echo PR359_CBA_DISPOSABLE_CANDIDATE_PREFIX_0089_COMMITTED
+
+applied=0
+for filename in "${dated[@]}"; do
+  file="supabase/migrations/$filename"
+  echo "CB_A_DATED_CANDIDATE_APPLY $((applied+1))/${#dated[@]} $filename $(git hash-object "$file")"
+  # A fresh session for each migration prevents leaked session settings from
+  # influencing later files. ON_ERROR_STOP is retained; no skip-on-error.
+  if ! { printf '\\set VERBOSITY verbose\n'; cat "$file"; printf '\n'; } |
+    sql -qAt -f - > "$work/dated-current.log" 2>&1; then
+    cat "$work/dated-current.log" >&2
+    echo "CB_A_DATED_CANDIDATE_BLOCKED applied=$applied next=$filename" >&2
+    exit 1
+  fi
+  cat "$work/dated-current.log"
+  applied=$((applied+1))
+done
+[[ "$applied" == "${#dated[@]}" ]]
+echo PR359_CBA_DATED_LEXICAL_CANDIDATE_EXECUTION_PASS
+# The lexical execution alone cannot approve duplicate ordering, object
+# provenance, complete schema parity or the actual runtime contracts.
+sql -At -F '|' < supabase/tests/pr359_cba_writer_catalog_preflight.sql
 
 echo 'HISTORICAL_REPLAY_ACCEPTANCE=FALSE; FULL_SCHEMA_ACCEPTANCE=FALSE; CB_A_FINAL_APPROVED=FALSE'
