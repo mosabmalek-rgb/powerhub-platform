@@ -1174,6 +1174,30 @@ END $verify$;
 COMMIT;
 SQL
       ;;
+    20260922100000_powerhub_unified_feature_controls.sql)
+      # Original CASE with two untyped NULL branches resolves to text, unlike
+      # the integer UNION column. Preserve source bytes; type only that value.
+      [[ "$(git hash-object "$file")" == 29cf82291362eddb86291c6875ff672947115710 ]] || return 2
+      printf '%s\n' 'BEGIN;'
+      python3 - "$file" <<'PY'
+import pathlib, sys
+source=pathlib.Path(sys.argv[1]).read_text()
+old="case when coalesce(p->>'logoPolicy','not_included')='addon' then null else null end"
+assert source.count(old)==1, "CB_A_FEATURE_UNION_SOURCE_MISMATCH"
+print(source.replace(old,"null::integer"))
+PY
+      cat <<'SQL'
+DO $verify$
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid='public.package_feature_policies'::regclass AND attname='default_limit' AND atttypid='integer'::regtype AND NOT attisdropped)
+    OR EXISTS(SELECT 1 FROM public.package_feature_policies WHERE feature_key='subscriber_portal_logo' AND default_limit IS NOT NULL)
+    OR NOT EXISTS(SELECT 1 FROM public.feature_catalog WHERE feature_key='subscriber_portal_logo')
+ THEN RAISE EXCEPTION 'CB_A_FEATURE_UNION_CANDIDATE_CONTRACT_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_FEATURE_UNION_TYPED_NULL_CANDIDATE_PASS';
+END $verify$;
+COMMIT;
+SQL
+      ;;
     20260920180000_platform_announcements_scheduler.sql)
       # Preserve the original migration bytes. The genuine scheduler records the
       # job, but the local worker remains globally disabled throughout replay.
@@ -1217,6 +1241,12 @@ for filename in "${dated[@]}"; do
     sql -qAt -f - > "$work/dated-current.log" 2>&1; then
     cat "$work/dated-current.log" >&2
     echo "CB_A_DATED_CANDIDATE_BLOCKED applied=$applied next=$filename" >&2
+    # Strict acceptance remains stopped. A separate read/rollback diagnostic
+    # looks ahead without accepting, skipping or committing any migration.
+    if [[ "$cron_candidate_ready" == true ]] && cron_jobs_disabled; then
+      node scripts/pr359-cba-dated-lookahead.mjs "$source" "$applied" ||
+        echo 'CB_A_LOOKAHEAD_DIAGNOSTIC_FAILED_NON_AUTHORIZING' >&2
+    fi
     exit 1
   fi
   cat "$work/dated-current.log"

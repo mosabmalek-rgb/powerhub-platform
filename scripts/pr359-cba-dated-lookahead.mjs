@@ -1,0 +1,92 @@
+// Diagnostic only. No migration is counted, and every attempted definition is rolled back.
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import {spawnSync} from "node:child_process";
+function splitSql(source) {
+  const out=[]; let start=0, masked=[], dollarCount=0;
+  const blank=(x)=>masked.push(x.replace(/[^\r\n]/g," "));
+  for(let i=0;i<source.length;){
+    const c=source[i], next=source[i+1];
+    if(c==="-"&&next==="-"){let j=source.indexOf("\n",i+2);if(j<0)j=source.length;blank(source.slice(i,j));i=j;continue;}
+    if(c==="/"&&next==="*"){let j=i+2,depth=1;while(j<source.length&&depth){if(source.slice(j,j+2)==="/*"){depth++;j+=2;}else if(source.slice(j,j+2)==="*/"){depth--;j+=2;}else j++;}if(depth)throw Error("unterminated comment");blank(source.slice(i,j));i=j;continue;}
+    if(c==="'"||c==='"'){
+      const escape=c==="'"&&/[eE]/.test(source[i-1]||"")&&!/[A-Za-z0-9_$]/.test(source[i-2]||"");
+      let j=i+1,done=false;while(j<source.length){if(escape&&source[j]==="\\"){j+=2;continue;}if(source[j]===c){if(source[j+1]===c){j+=2;continue;}j++;done=true;break;}j++;}
+      if(!done)throw Error("unterminated quote");blank(source.slice(i,j));i=j;continue;
+    }
+    if(c==="$"){const tag=source.slice(i).match(/^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/)?.[0];if(tag&&(!i||!/[A-Za-z0-9_$]/.test(source[i-1]))){let j=source.indexOf(tag,i+tag.length);if(j<0)throw Error("unterminated dollar quote");j+=tag.length;blank(source.slice(i,j));dollarCount++;i=j;continue;}}
+    masked.push(c);i++;
+    if(c===";"){out.push({sql:source.slice(start,i),header:masked.join(""),dollarCount});start=i;masked=[];dollarCount=0;}
+  }
+  if(source.slice(start).trim())out.push({sql:source.slice(start),header:masked.join(""),dollarCount});
+  return out;
+}
+function selectDefinitions(source) {
+  return splitSql(source).flatMap(x=>{
+    const name=x.header.match(/^\s*create\s+or\s+replace\s+function\s+public\.([a-z_][a-z0-9_]*)\s*\(/i)?.[1];
+    const languages=[...x.header.matchAll(/\blanguage\s+([a-z_][a-z0-9_]*)\b/gi)].map(m=>m[1].toLowerCase());
+    if(!name||x.dollarCount<1||languages.length!==1||!["sql","plpgsql"].includes(languages[0])||!/\bas\b/i.test(x.header)||!x.header.trimEnd().endsWith(";"))return [];
+    return [{name,sql:x.sql}];
+  });
+}
+
+assert.deepEqual(selectDefinitions("-- a;\nCREATE OR REPLACE FUNCTION public.a() RETURNS int LANGUAGE sql AS $$ SELECT 1; $$; /* nested /* x */ y */ SELECT ';';").map(x=>x.name),["a"]);
+assert.equal(selectDefinitions("CREATE OR REPLACE FUNCTION public.c() RETURNS int AS 'x','y' LANGUAGE c;").length,0);
+const [container, appliedRaw]=process.argv.slice(2);
+assert.equal(process.argv.length,4);
+assert.equal(process.env.GITHUB_ACTIONS,"true");
+assert.equal(process.env.GITHUB_REF,"refs/heads/test/cba-runtime-integration-20261207");
+assert.match(container,/^[a-f0-9]{64}$/);
+assert.match(appliedRaw,/^\d+$/);
+const applied=Number(appliedRaw);
+assert.ok(applied>=0&&applied<624);
+const localProject=process.env.LOCAL_PROJECT;
+assert.equal(localProject,path.join(process.env.RUNNER_TEMP,"pr359-cba-local-schema"));
+assert.ok(!fs.existsSync(path.join(localProject,"supabase/.temp/project-ref")));
+assert.ok(fs.readFileSync(path.join(localProject,"supabase/config.toml"),"utf8").split(/\r?\n/).includes('project_id = "pr359-cba-local-schema"'));
+function docker(args,timeout=12000) {
+ return spawnSync("docker",["--host","unix:///var/run/docker.sock",...args],{encoding:"utf8",timeout,maxBuffer:128*1024});
+}
+const identity=docker(["inspect","-f","{{.Name}}|{{.State.Running}}|{{.Id}}",container]);
+assert.equal(identity.status,0);
+assert.equal(identity.stdout.trim(),"/supabase_db_pr359-cba-local-schema|true|"+container);
+function query(sql) {
+ return docker(["exec","-i",container,"psql","-X","-w","-h","/var/run/postgresql","-U","postgres","-d","postgres","-v","ON_ERROR_STOP=1","-v","VERBOSITY=verbose","-qAt","-c",sql],12000);
+}
+const gate=query("SELECT current_database()='postgres' AND current_setting('cron.launch_active_jobs',true)='off';");
+assert.equal(gate.status,0);
+assert.equal(gate.stdout.trim(),"t");
+const manifest=fs.readFileSync("scripts/pr359-cba-dated-migrations.manifest","utf8").trim().split(/\r?\n/).map(line=>{
+ const m=line.match(/^([a-f0-9]{40})  ([0-9]{8,}_[A-Za-z0-9_.-]+\.sql)$/);
+ assert.ok(m,"manifest shape");return m[2];
+});
+assert.equal(manifest.length,624);
+const window=48, maxDefinitions=120;
+let total=0, unreadable=0, attempted=0, rollbackOk=0, failed=0, skipped=0;
+const queue=[];
+for(let i=0;i<manifest.length;i++){
+ const filename=manifest[i];
+ let defs;
+ try{defs=selectDefinitions(fs.readFileSync(path.join("supabase/migrations",filename),"utf8"));}
+ catch{unreadable++;if(i>=applied&&i<applied+window)console.log("CB_A_LOOKAHEAD_UNPARSED file="+filename);continue;}
+ total+=defs.length;
+ if(i<applied||i>=applied+window)continue;
+ for(const def of defs)queue.push({filename,...def});
+}
+console.log("CB_A_LOOKAHEAD_SOURCE_CENSUS files=624 sql_plpgsql_definitions="+total+" unparsed_files="+unreadable);
+for(const def of queue){
+ if(attempted>=maxDefinitions||Buffer.byteLength(def.sql)>90000){skipped++;continue;}
+ attempted++;
+ // -c passes the text as SQL, not as a psql script. No psql metacommands.
+ // Independent transaction; SQL and PL/pgSQL function definitions only.
+ // On error ON_ERROR_STOP disconnects and PostgreSQL rolls back.
+ const result=query("BEGIN; SET LOCAL statement_timeout='5s'; SET LOCAL lock_timeout='1s'; SET LOCAL check_function_bodies=on;\n"+def.sql+"\nROLLBACK;");
+ if(result.status===0){rollbackOk++;continue;}
+ failed++;
+ const state=(result.stderr||"").match(/\bERROR:\s+([0-9A-Z]{5}):/)?.[1]||"UNKNOWN";
+ console.log("CB_A_LOOKAHEAD_BLOCKED_AT_CURRENT_PREFIX file="+def.filename+" function="+def.name+" SQLSTATE="+state);
+}
+const post=query("SELECT current_database()='postgres' AND current_setting('cron.launch_active_jobs',true)='off';");
+assert.equal(post.status,0);assert.equal(post.stdout.trim(),"t");
+console.log("CB_A_LOOKAHEAD_NON_AUTHORIZING applied_prefix="+applied+" window_files="+Math.min(window,624-applied)+" definitions_attempted="+attempted+" rollback_ok="+rollbackOk+" blocked="+failed+" skipped="+skipped+" strict_progress_unchanged=true");
