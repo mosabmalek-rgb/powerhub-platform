@@ -2064,6 +2064,109 @@ END $verify$;
 COMMIT;
 SQL
       ;;
+    20261001210000_powerhub_sms_addon_and_topup_lifecycle.sql)
+      # Production ledger 20260919073547: source SHA256
+      # b957a96656c9ee557ebf81f98e4abcaefeeaaba6e690a0276ae1f5ef67048deb.
+      # Restore only its exact subscription linkage excerpt in the disposable
+      # candidate; the pinned October source owns the new lifecycle bodies.
+      # Original chronology and runtime equivalence are NOT approved.
+      [[ "$(git hash-object "$file")" == 8ff17311c44ffe9bb86cb87ed602d70a816ee100 ]] || return 2
+      printf '%s\n' 'BEGIN;'
+      cat <<'SQL'
+CREATE TEMP TABLE cba_sms_table_before ON COMMIT DROP AS
+ SELECT oid,relowner,relacl,relrowsecurity,relforcerowsecurity
+ FROM pg_class WHERE oid='public.sms_package_requests'::regclass;
+DO $verify$
+BEGIN
+ IF EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid='public.sms_package_requests'::regclass
+ AND attname='subscription_id' AND NOT attisdropped)
+ THEN RAISE EXCEPTION 'CB_A_SMS_SUBSCRIPTION_EXPECTED_ABSENT'; END IF;
+END $verify$;
+CREATE TEMP TABLE cba_sms_rpc_spec(
+ sig text PRIMARY KEY,old_names text,new_names text,old_result text,new_result text,old_definer boolean
+) ON COMMIT DROP;
+INSERT INTO cba_sms_rpc_spec VALUES
+ ('public.powerhub_admin_review_sms_package_request(bigint,bigint,text,integer,text)',
+ 'p_actor_user_id,p_request_id,p_status,p_approved_messages,p_note,success,tenant_id,site_id,status,approved_messages',
+ 'p_actor_user_id,p_request_id,p_status,p_approved_messages,p_note,success,tenant_id,site_id,status,approved_messages,replayed',
+ 'TABLE(success boolean, tenant_id bigint, site_id bigint, status text, approved_messages integer)',
+ 'TABLE(success boolean, tenant_id bigint, site_id bigint, status text, approved_messages integer, replayed boolean)',true),
+ ('public.powerhub_request_sms_package(bigint,bigint,bigint,integer,text)',
+ 'p_tenant_id,p_site_id,p_user_id,p_requested_messages,p_note,request_id,request_status',
+ 'p_tenant_id,p_site_id,p_user_id,p_requested_messages,p_note,request_id,request_status,already_requested',
+ 'TABLE(request_id bigint, request_status text)',
+ 'TABLE(request_id bigint, request_status text, already_requested boolean)',false);
+CREATE TEMP TABLE cba_sms_rpc_before ON COMMIT DROP AS
+ SELECT s.*,p.proowner,p.proconfig,p.proacl,p.prosecdef,
+ pg_get_function_result(p.oid) result_type,array_to_string(p.proargnames,',') argnames
+ FROM cba_sms_rpc_spec s JOIN pg_proc p ON p.oid=to_regprocedure(s.sig);
+DO $verify$
+BEGIN
+ IF (SELECT count(*) FROM cba_sms_rpc_before)<>2 OR EXISTS(
+ SELECT 1 FROM cba_sms_rpc_before b WHERE b.argnames IS DISTINCT FROM b.old_names
+ OR b.result_type IS DISTINCT FROM b.old_result OR b.prosecdef IS DISTINCT FROM b.old_definer
+ OR pg_get_userbyid(b.proowner)<>'postgres'
+ OR b.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]
+ OR NOT has_function_privilege('service_role',b.sig,'EXECUTE')
+ OR has_function_privilege('anon',b.sig,'EXECUTE') OR has_function_privilege('authenticated',b.sig,'EXECUTE')
+ OR EXISTS(SELECT 1 FROM aclexplode(coalesce(b.proacl,acldefault('f',b.proowner))) a WHERE a.grantee=0))
+ THEN
+ RAISE NOTICE 'CB_A_SMS_RPC_PREDECESSOR_DIAGNOSTIC: %',(SELECT jsonb_agg(jsonb_build_object('sig',sig,'args',argnames,'result',result_type,'definer',prosecdef,'config',proconfig,'owner',pg_get_userbyid(proowner))) FROM cba_sms_rpc_before);
+ RAISE EXCEPTION 'CB_A_SMS_RPC_PREDECESSOR_MISMATCH';
+ END IF;
+END $verify$;
+SQL
+      python3 - <<'PY' || return 2
+import hashlib,sys
+source=bytes.fromhex(
+"616c746572207461626c65207075626c69632e736d735f7061636b6167655f72657175657374730a202061646420636f6c756d6e206966206e6f742065786973747320737562736372697074696f6e5f696420626967696e74207265666572656e636573207075626c69632e74656e616e745f737562736372697074696f6e7328696429206f6e2064656c65746520736574206e756c6c3b0a0a63726561746520696e646578206966206e6f742065786973747320736d735f7061636b6167655f72657175657374735f74656e616e745f737562736372697074696f6e5f7374617475735f6964780a20206f6e207075626c69632e736d735f7061636b6167655f7265717565737473202874656e616e745f69642c20737562736372697074696f6e5f69642c207374617475732c2072657669657765645f6174293b0a0a757064617465207075626c69632e736d735f7061636b6167655f726571756573747320720a73657420737562736372697074696f6e5f6964203d20280a202073656c6563742074732e69642066726f6d207075626c69632e74656e616e745f737562736372697074696f6e732074730a202077686572652074732e74656e616e745f6964203d20722e74656e616e745f69640a20206f726465722062792074732e637265617465645f617420646573632c2074732e696420646573630a20206c696d697420310a290a776865726520722e737562736372697074696f6e5f6964206973206e756c6c3b0a0a")
+assert len(source)==553
+assert hashlib.sha256(source).hexdigest()=="0a39638839aefbd15f80c20fbbb67e111d4fc830a6e7a01fb626ce2d9f1651c2"
+sys.stdout.buffer.write(source)
+PY
+      cat <<'SQL'
+-- The new source explicitly makes the owner-guarded request RPC DEFINER.
+-- Recreate only the two changed OUT contracts, never cascade dependencies.
+DROP FUNCTION public.powerhub_admin_review_sms_package_request(bigint,bigint,text,integer,text) RESTRICT;
+DROP FUNCTION public.powerhub_request_sms_package(bigint,bigint,bigint,integer,text) RESTRICT;
+SQL
+      cat "$file"
+      printf '\n'
+      cat <<'SQL'
+DO $verify$
+DECLARE b record; a record; fn regprocedure;
+ t regclass:='public.sms_package_requests'::regclass;
+ sub regclass:='public.tenant_subscriptions'::regclass;
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid=t AND attname='subscription_id' AND atttypid='bigint'::regtype AND NOT attisdropped)
+ OR NOT EXISTS(SELECT 1 FROM pg_constraint c WHERE c.conrelid=t AND c.confrelid=sub AND c.contype='f' AND c.confdeltype='n' AND c.convalidated
+ AND c.conkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=t AND attname='subscription_id')]
+ AND c.confkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=sub AND attname='id')])
+ OR NOT EXISTS(SELECT 1 FROM pg_index WHERE indrelid=t AND indexrelid='public.sms_package_requests_tenant_subscription_status_idx'::regclass AND indisvalid
+ AND pg_get_indexdef(indexrelid) LIKE '%(tenant_id, subscription_id, status, reviewed_at)')
+ OR EXISTS(SELECT 1 FROM cba_sms_table_before b JOIN pg_class c ON c.oid=b.oid WHERE c.relowner IS DISTINCT FROM b.relowner OR c.relacl IS DISTINCT FROM b.relacl OR c.relrowsecurity IS DISTINCT FROM b.relrowsecurity OR c.relforcerowsecurity IS DISTINCT FROM b.relforcerowsecurity)
+ THEN RAISE EXCEPTION 'CB_A_SMS_SUBSCRIPTION_LINK_MISMATCH'; END IF;
+ FOR b IN SELECT * FROM cba_sms_rpc_before LOOP
+  fn:=to_regprocedure(b.sig);
+  IF fn IS NULL THEN RAISE EXCEPTION 'CB_A_SMS_RPC_MISSING: %',b.sig; END IF;
+  SELECT p.proowner,p.proconfig,p.proacl,p.prosecdef,pg_get_function_result(p.oid) result_type,
+  array_to_string(p.proargnames,',') argnames INTO STRICT a FROM pg_proc p WHERE p.oid=fn;
+  IF a.proowner IS DISTINCT FROM b.proowner OR a.proconfig IS DISTINCT FROM b.proconfig
+  OR NOT a.prosecdef OR a.argnames IS DISTINCT FROM b.new_names OR a.result_type IS DISTINCT FROM b.new_result
+  OR NOT has_function_privilege('service_role',fn,'EXECUTE')
+  OR has_function_privilege('anon',fn,'EXECUTE') OR has_function_privilege('authenticated',fn,'EXECUTE')
+  OR EXISTS((SELECT * FROM aclexplode(coalesce(a.proacl,acldefault('f',a.proowner)))
+             EXCEPT SELECT * FROM aclexplode(coalesce(b.proacl,acldefault('f',b.proowner))))
+            UNION ALL
+            (SELECT * FROM aclexplode(coalesce(b.proacl,acldefault('f',b.proowner)))
+             EXCEPT SELECT * FROM aclexplode(coalesce(a.proacl,acldefault('f',a.proowner)))))
+  THEN RAISE EXCEPTION 'CB_A_SMS_RPC_TARGET_MISMATCH: %',b.sig; END IF;
+ END LOOP;
+ RAISE NOTICE 'PR359_CBA_SMS_SUBSCRIPTION_LINK_AND_DUAL_RPC_CANDIDATE_PASS; runtime and historical equivalence unapproved';
+END $verify$;
+COMMIT;
+SQL
+      ;;
     20260926123000_powerhub_upgrade_review_hardening.sql)
       [[ "$(git hash-object "$file")" == ae9100ff76d479576e3d7bab98a416b5b22d6e48 ]] || return 2
       emit_dated_contract_replacement 'public.powerhub_admin_review_subscription_upgrade_request(bigint,bigint,text,text)' \
