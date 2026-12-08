@@ -1910,6 +1910,160 @@ END $verify$;
 COMMIT;
 SQL
       ;;
+    20261001191000_powerhub_dynamic_package_lifecycle_bridge.sql)
+      # The preceding candidate has p_code and requested_plan contracts.
+      # This pinned bridge renames both helper inputs and the upgrade RPC
+      # input/OUT field. Recreate only these identities; retain owner,
+      # effective ACL, search_path and security mode. RESTRICT is mandatory.
+      [[ "$(git hash-object "$file")" == be123a7041df60e81462d390b9a71254ace15d31 ]] || return 2
+      printf '%s\n' 'BEGIN;'
+      cat <<'SQL'
+CREATE TEMP TABLE cba_bridge_specs(
+ sig text PRIMARY KEY, old_names text NOT NULL, new_names text NOT NULL,
+ old_result text NOT NULL, new_result text NOT NULL, definer boolean NOT NULL
+) ON COMMIT DROP;
+INSERT INTO cba_bridge_specs VALUES
+ ('public.powerhub_catalog_package(text)','p_code','p_package_code','jsonb','jsonb',true),
+ ('public.powerhub_validate_package_code(text)','p_code','p_package_code','boolean','boolean',true),
+ ('public.powerhub_request_subscription_upgrade(bigint,bigint,bigint,text)',
+  'p_tenant_id,p_site_id,p_user_id,p_requested_plan,request_id,requested_plan,already_requested',
+  'p_tenant_id,p_site_id,p_user_id,p_requested_package_code,request_id,requested_package_code,already_requested',
+  'TABLE(request_id bigint, requested_plan text, already_requested boolean)',
+  'TABLE(request_id bigint, requested_package_code text, already_requested boolean)',false);
+CREATE TEMP TABLE cba_bridge_before ON COMMIT DROP AS
+ SELECT s.*,p.proowner,p.proconfig,p.proacl,p.prosecdef,
+   pg_get_function_result(p.oid) result_type,array_to_string(p.proargnames,',') argnames
+ FROM cba_bridge_specs s JOIN pg_proc p ON p.oid=to_regprocedure(s.sig);
+DO $verify$
+BEGIN
+ IF (SELECT count(*) FROM cba_bridge_before)<>3 OR EXISTS(
+ SELECT 1 FROM cba_bridge_before b WHERE b.argnames IS DISTINCT FROM b.old_names
+ OR b.result_type IS DISTINCT FROM b.old_result OR b.prosecdef IS DISTINCT FROM b.definer
+ OR pg_get_userbyid(b.proowner)<>'postgres'
+ OR b.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]
+ OR NOT has_function_privilege('service_role',b.sig,'EXECUTE')
+ OR has_function_privilege('anon',b.sig,'EXECUTE') OR has_function_privilege('authenticated',b.sig,'EXECUTE')
+ OR EXISTS(SELECT 1 FROM aclexplode(coalesce(b.proacl,acldefault('f',b.proowner))) a WHERE a.grantee=0)
+ ) THEN RAISE EXCEPTION 'CB_A_DYNAMIC_BRIDGE_PREDECESSOR_MISMATCH'; END IF;
+END $verify$;
+DROP FUNCTION public.powerhub_request_subscription_upgrade(bigint,bigint,bigint,text) RESTRICT;
+DROP FUNCTION public.powerhub_validate_package_code(text) RESTRICT;
+DROP FUNCTION public.powerhub_catalog_package(text) RESTRICT;
+SQL
+      cat "$file"
+      printf '\n'
+      cat <<'SQL'
+DO $verify$
+DECLARE b record; a record; fn regprocedure;
+BEGIN
+ FOR b IN SELECT * FROM cba_bridge_before LOOP
+  fn:=to_regprocedure(b.sig);
+  IF fn IS NULL THEN RAISE EXCEPTION 'CB_A_DYNAMIC_BRIDGE_FUNCTION_MISSING: %',b.sig; END IF;
+  SELECT p.proowner,p.proconfig,p.proacl,p.prosecdef,pg_get_function_result(p.oid) result_type,
+   array_to_string(p.proargnames,',') argnames INTO STRICT a FROM pg_proc p WHERE p.oid=fn;
+  IF a.proowner IS DISTINCT FROM b.proowner OR a.proconfig IS DISTINCT FROM b.proconfig
+   OR a.prosecdef IS DISTINCT FROM b.definer OR a.argnames IS DISTINCT FROM b.new_names
+   OR a.result_type IS DISTINCT FROM b.new_result
+   OR NOT has_function_privilege('service_role',fn,'EXECUTE')
+   OR has_function_privilege('anon',fn,'EXECUTE') OR has_function_privilege('authenticated',fn,'EXECUTE')
+   OR EXISTS((SELECT * FROM aclexplode(coalesce(a.proacl,acldefault('f',a.proowner)))
+              EXCEPT SELECT * FROM aclexplode(coalesce(b.proacl,acldefault('f',b.proowner))))
+             UNION ALL
+             (SELECT * FROM aclexplode(coalesce(b.proacl,acldefault('f',b.proowner)))
+              EXCEPT SELECT * FROM aclexplode(coalesce(a.proacl,acldefault('f',a.proowner)))))
+  THEN RAISE EXCEPTION 'CB_A_DYNAMIC_BRIDGE_TARGET_MISMATCH: %',b.sig; END IF;
+ END LOOP;
+ RAISE NOTICE 'PR359_CBA_DYNAMIC_BRIDGE_TRIPLE_RESTRICT_CANDIDATE_PASS';
+END $verify$;
+COMMIT;
+SQL
+      ;;
+    20261001193000_powerhub_catalog_driven_legacy_guard_cleanup.sql)
+      # Restore the exact table/index/RLS excerpt of Production ledger
+      # 20260919125658 (full source SHA256 ce2eabea14b2024de0684e3a2d87b95b37667c59014d32287c19ba9a2740e89b).
+      # No old owner lifecycle functions or data are replayed. Apply the
+      # explicit service-only boundary from the intervening 20260927114000.
+      [[ "$(git hash-object "$file")" == 995b66fc2034cc7bab46306198d2dd5941f843ca ]] || return 2
+      printf '%s\n' 'BEGIN;'
+      cat <<'SQL'
+DO $verify$
+BEGIN
+ IF to_regclass('public.generator_owner_provisioning_operations') IS NOT NULL
+ THEN RAISE EXCEPTION 'CB_A_PROVISIONING_LEDGER_EXPECTED_ABSENT'; END IF;
+END $verify$;
+SQL
+      cat > "$work/provisioning-ledger-excerpt.hex" <<'PROVISION_HEX'
+637265617465207461626c65206966206e6f7420657869737473207075626c69632e67656e657261746f725f6f776e65725f70726f766973696f6e69
+6e675f6f7065726174696f6e7320280a2020636c69656e745f6f7065726174696f6e5f69642075756964207072696d617279206b65792c0a20206163
+746f725f757365725f696420626967696e74206e6f74206e756c6c207265666572656e636573207075626c69632e7573657273286964292c0a20206f
+776e65725f656d61696c2074657874206e6f74206e756c6c2c0a2020726571756573745f66696e6765727072696e742074657874206e6f74206e756c
+6c2c0a2020617574685f757365725f696420757569642c0a20207374617475732074657874206e6f74206e756c6c2064656661756c74202770656e64
+696e672720636865636b202873746174757320696e20282770656e64696e67272c27636f6d706c657465642729292c0a202074656e616e745f696420
+626967696e74207265666572656e636573207075626c69632e74656e616e7473286964292c0a20206f776e65725f757365725f696420626967696e74
+207265666572656e636573207075626c69632e7573657273286964292c0a2020736974655f696420626967696e74207265666572656e636573207075
+626c69632e7369746573286964292c0a2020737562736372697074696f6e5f696420626967696e74207265666572656e636573207075626c69632e74
+656e616e745f737562736372697074696f6e73286964292c0a2020726573706f6e7365206a736f6e622c0a2020637265617465645f61742074696d65
+7374616d70747a206e6f74206e756c6c2064656661756c74206e6f7728292c0a2020757064617465645f61742074696d657374616d70747a206e6f74
+206e756c6c2064656661756c74206e6f7728290a293b0a0a63726561746520756e6971756520696e646578206966206e6f7420657869737473206765
+6e657261746f725f6f776e65725f70726f766973696f6e696e675f617574685f756964780a20206f6e207075626c69632e67656e657261746f725f6f
+776e65725f70726f766973696f6e696e675f6f7065726174696f6e7328617574685f757365725f6964290a2020776865726520617574685f75736572
+5f6964206973206e6f74206e756c6c3b0a0a63726561746520696e646578206966206e6f74206578697374732067656e657261746f725f6f776e6572
+5f70726f766973696f6e696e675f656d61696c5f6964780a20206f6e207075626c69632e67656e657261746f725f6f776e65725f70726f766973696f
+6e696e675f6f7065726174696f6e73286c6f776572286f776e65725f656d61696c29293b0a0a616c746572207461626c65207075626c69632e67656e
+657261746f725f6f776e65725f70726f766973696f6e696e675f6f7065726174696f6e7320656e61626c6520726f77206c6576656c20736563757269
+74793b0a7265766f6b6520616c6c206f6e207461626c65207075626c69632e67656e657261746f725f6f776e65725f70726f766973696f6e696e675f
+6f7065726174696f6e732066726f6d20616e6f6e2c61757468656e746963617465643b0a6772616e7420616c6c206f6e207461626c65207075626c69
+632e67656e657261746f725f6f776e65725f70726f766973696f6e696e675f6f7065726174696f6e7320746f20736572766963655f726f6c653b0a0a
+PROVISION_HEX
+      python3 - "$work/provisioning-ledger-excerpt.hex" <<'PY' || return 2
+import hashlib,pathlib,sys
+source=bytes.fromhex(pathlib.Path(sys.argv[1]).read_text())
+assert len(source)==1260
+assert hashlib.sha256(source).hexdigest()=="a3760fb497c3ebcc0af70ada1f102559e0eeef3b0fa057bba460ad15446fbafd"
+assert source.startswith(b"create table if not exists public.generator_owner_provisioning_operations (")
+assert b"create or replace function" not in source.lower()
+sys.stdout.buffer.write(source)
+PY
+      cat <<'SQL'
+REVOKE ALL ON TABLE public.generator_owner_provisioning_operations FROM PUBLIC,anon,authenticated;
+DO $verify$
+DECLARE t regclass := 'public.generator_owner_provisioning_operations'::regclass;
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_class WHERE oid=t AND relrowsecurity AND pg_get_userbyid(relowner)='postgres')
+ OR NOT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid=t AND contype='p' AND convalidated)
+ OR NOT EXISTS(SELECT 1 FROM pg_index WHERE indrelid=t AND indexrelid='public.generator_owner_provisioning_auth_uidx'::regclass AND indisunique AND indisvalid)
+ OR NOT EXISTS(SELECT 1 FROM pg_index WHERE indrelid=t AND indexrelid='public.generator_owner_provisioning_email_idx'::regclass AND indisvalid)
+ OR has_table_privilege('anon',t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+ OR has_table_privilege('authenticated',t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+ OR EXISTS(SELECT 1 FROM pg_class c CROSS JOIN LATERAL aclexplode(coalesce(c.relacl,acldefault('r',c.relowner))) a WHERE c.oid=t AND a.grantee=0)
+ OR NOT has_table_privilege('service_role',t,'SELECT')
+ OR NOT has_table_privilege('service_role',t,'INSERT')
+ OR NOT has_table_privilege('service_role',t,'UPDATE')
+ THEN RAISE EXCEPTION 'CB_A_PROVISIONING_LEDGER_SCHEMA_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_PROVISIONING_LEDGER_SCHEMA_CANDIDATE_PASS; full lifecycle parity unresolved';
+END $verify$;
+SQL
+      cat "$file"
+      printf '\n'
+      cat <<'SQL'
+-- This source assumes an existing production RPC and omits its ACL.
+-- Explicitly preserve the service-only boundary for a fresh recreation.
+REVOKE ALL ON FUNCTION public.powerhub_admin_complete_generator_owner_provisioning(bigint,uuid,uuid,text,text,text,text,text,text,text,text,text,text,text,text,text,text,text,timestamptz,integer) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.powerhub_admin_complete_generator_owner_provisioning(bigint,uuid,uuid,text,text,text,text,text,text,text,text,text,text,text,text,text,text,text,timestamptz,integer) TO service_role;
+DO $verify$
+DECLARE fn regprocedure := 'public.powerhub_admin_complete_generator_owner_provisioning(bigint,uuid,uuid,text,text,text,text,text,text,text,text,text,text,text,text,text,text,text,timestamptz,integer)'::regprocedure;
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_proc WHERE oid=fn AND prosecdef AND pg_get_userbyid(proowner)='postgres')
+ OR NOT has_function_privilege('service_role',fn,'EXECUTE')
+ OR has_function_privilege('anon',fn,'EXECUTE')
+ OR has_function_privilege('authenticated',fn,'EXECUTE')
+ OR EXISTS(SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a WHERE p.oid=fn AND a.grantee=0)
+ THEN RAISE EXCEPTION 'CB_A_PROVISIONING_COMPLETE_ACL_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_PROVISIONING_COMPLETE_ACL_CANDIDATE_PASS';
+END $verify$;
+COMMIT;
+SQL
+      ;;
     20260926123000_powerhub_upgrade_review_hardening.sql)
       [[ "$(git hash-object "$file")" == ae9100ff76d479576e3d7bab98a416b5b22d6e48 ]] || return 2
       emit_dated_contract_replacement 'public.powerhub_admin_review_subscription_upgrade_request(bigint,bigint,text,text)' \
