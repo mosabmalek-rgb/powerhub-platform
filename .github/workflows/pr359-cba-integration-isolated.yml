@@ -77,3 +77,22 @@ jobs:
       - name: Non-authorizing result
         if: always()
         run: echo 'CB_A_FINAL_APPROVED=FALSE; FULL_RUNTIME_BROWSER_ACCEPTANCE=FALSE; FULL_SCHEMA_ACCEPTANCE=FALSE'
+
+  native-browser-integration:
+    if: github.ref == 'refs/heads/test/cba-runtime-integration-20261207'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm install --global pnpm@10.34.5
+      - run: pnpm install --frozen-lockfile
+      - name: Run original native Chromium fixture against integration revision
+        run: node scripts/pr359-canonical/run-browser-repair.mjs
+      - name: Preserve runtime acceptance boundary
+        if: always()
+        run: echo 'FULL_RUNTIME_BROWSER_ACCEPTANCE=FALSE; CB_A_FINAL_APPROVED=FALSE'
