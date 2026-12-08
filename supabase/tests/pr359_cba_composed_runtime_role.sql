@@ -194,5 +194,50 @@ BEGIN
  THEN RAISE EXCEPTION 'CB_A_WRITER_UNLIMITED_MISMATCH'; END IF;
  RAISE NOTICE 'PR359_CBA_COMPOSED_A1_PLAIN_LIFECYCLE_REPLAY_MOBILE_JOURNAL_PASS; sequential SQL only';
 END $verify_writers$;
+
+-- Approved opening reading through the installed RPC; not a direct meter insert.
+-- Same-transaction, same-operation replay and no-billing checks only.
+DO $verify_opening$
+DECLARE actor bigint; tenant bigint; site bigint; zero_tenant bigint; zero_site bigint;
+ created_row record; repeated_row record; q record; reading_row record;
+ op uuid:=gen_random_uuid(); reading_time timestamptz:=now();
+BEGIN
+ IF current_user<>'service_role' THEN RAISE EXCEPTION 'CB_A_SERVICE_ROLE_NOT_ACTIVE'; END IF;
+ SELECT id INTO STRICT actor FROM public.users WHERE email='cba-quota-writer@example.invalid';
+ SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id
+ WHERE t.slug='cba-quota-fixture-unlimited';
+ SELECT * INTO STRICT created_row FROM public.powerhub_create_subscriber_with_opening_reading(
+   tenant,site,actor,'CB-A opening reading','0000000105',NULL,NULL,'residential',op,0,125.5,reading_time,NULL,NULL,true);
+ IF created_row.replayed IS DISTINCT FROM false OR created_row.opening_reading_id IS NULL
+    OR created_row.opening_reading_status IS DISTINCT FROM 'approved'
+ THEN RAISE EXCEPTION 'CB_A_OPENING_CREATE_MISMATCH'; END IF;
+ SELECT mr.* INTO STRICT reading_row FROM public.meter_readings mr
+ WHERE mr.tenant_id=tenant AND mr.subscriber_id=created_row.subscriber_id AND mr.id=created_row.opening_reading_id;
+ IF reading_row.is_opening_baseline IS DISTINCT FROM true OR reading_row.status IS DISTINCT FROM 'approved'
+    OR reading_row.reading_value IS DISTINCT FROM 125.5::numeric
+    OR reading_row.consumption_kwh IS DISTINCT FROM 0::numeric
+ THEN RAISE EXCEPTION 'CB_A_OPENING_BASELINE_MISMATCH'; END IF;
+ SELECT * INTO STRICT repeated_row FROM public.powerhub_create_subscriber_with_opening_reading(
+   tenant,site,actor,'CB-A opening reading','0000000105',NULL,NULL,'residential',op,0,125.5,reading_time,NULL,NULL,true);
+ IF ROW(repeated_row.subscriber_id,repeated_row.opening_reading_id,repeated_row.replayed)
+ IS DISTINCT FROM ROW(created_row.subscriber_id,created_row.opening_reading_id,true)
+ THEN RAISE EXCEPTION 'CB_A_OPENING_REPLAY_MISMATCH'; END IF;
+ IF (SELECT count(*) FROM public.meter_readings mr WHERE mr.tenant_id=tenant AND mr.subscriber_id=created_row.subscriber_id)<>1
+ OR EXISTS(SELECT 1 FROM public.invoices i WHERE i.tenant_id=tenant AND i.subscriber_id=created_row.subscriber_id)
+ THEN RAISE EXCEPTION 'CB_A_OPENING_DUPLICATE_OR_BILLED'; END IF;
+ SELECT * INTO STRICT q FROM public.powerhub_subscriber_quota_summary_v2(tenant);
+ IF ROW(q.current_count,q.quota_limit,q.remaining,q.can_create) IS DISTINCT FROM ROW(2,NULL::integer,NULL::integer,true)
+ THEN RAISE EXCEPTION 'CB_A_OPENING_QUOTA_MISMATCH'; END IF;
+ SELECT t.id,s.id INTO STRICT zero_tenant,zero_site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id
+ WHERE t.slug='cba-quota-fixture-manual-zero';
+ BEGIN
+  PERFORM public.powerhub_create_subscriber_with_opening_reading(
+   zero_tenant,zero_site,actor,'CB-A blocked opening','0000000106',NULL,NULL,'residential',gen_random_uuid(),9999,10,reading_time,NULL,NULL,true);
+  RAISE EXCEPTION 'CB_A_OPENING_ZERO_QUOTA_NOT_ENFORCED';
+ EXCEPTION WHEN raise_exception THEN IF SQLERRM<>'SUBSCRIBER_QUOTA_REACHED' THEN RAISE; END IF; END;
+ SELECT * INTO STRICT q FROM public.powerhub_subscriber_quota_summary_v2(zero_tenant);
+ IF q.current_count IS DISTINCT FROM 0 THEN RAISE EXCEPTION 'CB_A_OPENING_DENIED_SIDE_EFFECT'; END IF;
+ RAISE NOTICE 'PR359_CBA_COMPOSED_A1_OPENING_BASELINE_PASS; sequential SQL only';
+END $verify_opening$;
 RESET ROLE;
 ROLLBACK;
