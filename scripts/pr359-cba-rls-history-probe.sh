@@ -983,8 +983,8 @@ SQL
       # Production ledger 20260905184730, configurable trial duration v3.
       # Statement SHA256 3ebe02fc276a988b7fcf6e686b38168cdf69ef6f75cb83aad3da6d34f553e603
       # Column DDL SHA256 976dd4ae217c6d6adac6e997671e64330d5b7955510ba30bed47cb1e8ffe3c84
-      # Restore column and validated constraint only; do not attach the
-      # superseded legacy trial trigger or assert lifecycle parity.
+      # Restore the proven column and constraint, then reconcile the trial
+      # trigger at the new paid-period boundary; historical parity unresolved.
       [[ "$(git hash-object "$file")" == 34b3c7f11ca6fe8470f83644d65817ed3878e675 ]] || return 2
       printf '%s\n' 'BEGIN;'
       cat <<'SQL'
@@ -1007,10 +1007,100 @@ BEGIN
  IF EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='public.tenant_subscriptions'::regclass
     AND tgfoid=to_regprocedure('public.powerhub_apply_trial_duration()') AND NOT tgisinternal AND tgenabled<>'D')
  THEN RAISE EXCEPTION 'CB_A_LEGACY_TRIAL_TRIGGER_REQUIRES_RECONCILIATION'; END IF;
+ IF EXISTS(SELECT 1 FROM public.tenant_subscriptions) THEN
+   RAISE EXCEPTION 'CB_A_TRIAL_LIFECYCLE_LEGACY_DATA_REQUIRES_SEPARATE_ACCEPTANCE'; END IF;
 END $verify$;
 SQL
       cat "$file"
       printf '\n'
+      # The read-only DR catalog body is pinned. Preserve its legacy branch,
+      # but the duration-aware 20261026101438 writer requires a separate paid
+      # end. Test both branches on a disposable relation before binding it.
+      [[ "$(git hash-object supabase/tests/fixtures/pr359_cba_staging_dr_legacy_helper_catalog_20261208.sql)" == 82340d7fe344d2f925fbaff51f89a0db32cb763a ]] || return 2
+      python3 - <<'PY' || return 2
+import pathlib
+source=pathlib.Path("supabase/tests/fixtures/pr359_cba_staging_dr_legacy_helper_catalog_20261208.sql").read_text()
+start="CREATE OR REPLACE FUNCTION public.powerhub_apply_trial_duration()\n"
+assert source.count(start)==1
+body=start+source.split(start,1)[1].split("$function$;",1)[0]+"$function$;"
+old="  IF NEW.status='trial' THEN\n"
+new="""  IF NEW.status='trial' AND NEW.trial_enabled THEN
+    IF NEW.started_at IS NULL OR NEW.trial_ends_at IS NULL
+       OR NEW.trial_duration_days IS NULL OR NEW.trial_duration_days NOT BETWEEN 1 AND 3650
+       OR NEW.trial_ends_at <= NEW.started_at
+       OR NEW.ends_at IS NULL OR NEW.ends_at <= NEW.trial_ends_at THEN
+      RAISE EXCEPTION 'INVALID_TRIAL_SUBSCRIPTION_END_DATE' USING ERRCODE='22023';
+    END IF;
+    NEW.auto_renew:=false;
+    RETURN NEW;
+  END IF;
+  IF NEW.status='trial' THEN
+"""
+assert body.count(old)==1
+# Verify that the live body is exactly the pinned fixture, before replacement.
+original=body.split("AS $function$",1)[1].rsplit("$function$;",1)[0]
+assert "$cba_expected$" not in original
+print("DO $guard$ BEGIN IF NOT EXISTS(SELECT 1 FROM pg_proc WHERE oid=to_regprocedure('public.powerhub_apply_trial_duration()') AND NOT prosecdef AND pg_get_userbyid(proowner)='postgres' AND prosrc=$cba_expected$"+original+"$cba_expected$) THEN RAISE EXCEPTION 'CB_A_TRIAL_TRIGGER_SOURCE_MISMATCH'; END IF; END $guard$;")
+print(body.replace(old,new))
+PY
+      cat <<'SQL'
+DO $guard$
+DECLARE fn regprocedure := 'public.powerhub_apply_trial_duration()'::regprocedure;
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_proc WHERE oid=fn AND NOT prosecdef
+    AND pg_get_userbyid(proowner)='postgres' AND proconfig=ARRAY['search_path=public, pg_temp'])
+ OR NOT has_function_privilege('service_role',fn,'EXECUTE')
+ OR has_function_privilege('anon',fn,'EXECUTE')
+ OR has_function_privilege('authenticated',fn,'EXECUTE')
+ OR EXISTS(SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+    WHERE p.oid=fn AND a.grantee=0 AND a.privilege_type='EXECUTE')
+ THEN RAISE EXCEPTION 'CB_A_TRIAL_TRIGGER_ACL_MISMATCH'; END IF;
+ IF EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='public.tenant_subscriptions'::regclass
+    AND tgname='trg_powerhub_trial_duration'
+    AND (tgfoid IS DISTINCT FROM to_regprocedure('public.powerhub_apply_trial_duration_8_days()')
+         OR tgtype<>23 OR tgenabled<>'O' OR tgisinternal))
+ THEN RAISE EXCEPTION 'CB_A_TRIAL_TRIGGER_PREDECESSOR_MISMATCH'; END IF;
+ IF EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='public.tenant_subscriptions'::regclass
+    AND tgfoid IN (fn,to_regprocedure('public.powerhub_apply_trial_duration_8_days()'))
+    AND tgname<>'trg_powerhub_trial_duration' AND NOT tgisinternal)
+ THEN RAISE EXCEPTION 'CB_A_TRIAL_TRIGGER_DUPLICATE_BINDING'; END IF;
+END $guard$;
+CREATE TEMP TABLE cba_trial_contract (
+ status text NOT NULL, started_at timestamptz, ends_at timestamptz,
+ trial_enabled boolean NOT NULL DEFAULT false, trial_ends_at timestamptz,
+ trial_duration_days integer, auto_renew boolean
+) ON COMMIT DROP;
+CREATE TRIGGER cba_trial_contract_guard BEFORE INSERT OR UPDATE OF status,started_at,ends_at,trial_duration_days,trial_enabled,trial_ends_at
+ ON cba_trial_contract FOR EACH ROW EXECUTE FUNCTION public.powerhub_apply_trial_duration();
+INSERT INTO cba_trial_contract VALUES
+ ('trial','2026-01-01 UTC','2026-02-09 UTC',true,'2026-01-09 UTC',8,true),
+ ('trial','2026-01-01 UTC','2026-02-09 UTC',false,NULL,8,true);
+DO $test$
+BEGIN
+ IF (SELECT count(*) FROM cba_trial_contract WHERE trial_enabled AND ends_at='2026-02-09 UTC'::timestamptz AND NOT auto_renew)<>1
+ OR (SELECT count(*) FROM cba_trial_contract WHERE NOT trial_enabled AND ends_at='2026-01-09 UTC'::timestamptz AND NOT auto_renew)<>1
+ THEN RAISE EXCEPTION 'CB_A_TRIAL_TRIGGER_INSERT_CONTRACT'; END IF;
+ UPDATE cba_trial_contract SET ends_at='2026-03-09 UTC' WHERE trial_enabled;
+ IF NOT EXISTS(SELECT 1 FROM cba_trial_contract WHERE trial_enabled AND ends_at='2026-03-09 UTC'::timestamptz AND trial_duration_days=8)
+ THEN RAISE EXCEPTION 'CB_A_TRIAL_TRIGGER_PAID_UPDATE_CONTRACT'; END IF;
+ BEGIN
+   UPDATE cba_trial_contract SET ends_at=trial_ends_at WHERE trial_enabled;
+   RAISE EXCEPTION 'CB_A_TRIAL_TRIGGER_ACCEPTED_INVALID_PAID_END';
+ EXCEPTION WHEN SQLSTATE '22023' THEN NULL;
+ END;
+END $test$;
+DROP TRIGGER IF EXISTS trg_powerhub_trial_duration ON public.tenant_subscriptions;
+CREATE TRIGGER trg_powerhub_trial_duration BEFORE INSERT OR UPDATE OF status,started_at,ends_at,trial_duration_days,trial_enabled,trial_ends_at
+ ON public.tenant_subscriptions FOR EACH ROW EXECUTE FUNCTION public.powerhub_apply_trial_duration();
+DO $verify$
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='public.tenant_subscriptions'::regclass
+    AND tgname='trg_powerhub_trial_duration' AND tgfoid='public.powerhub_apply_trial_duration()'::regprocedure
+    AND tgtype=23 AND tgenabled='O' AND NOT tgisinternal)
+ THEN RAISE EXCEPTION 'CB_A_TRIAL_TRIGGER_BINDING_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_TRIAL_TRIGGER_PAID_PERIOD_CANDIDATE_PASS; historical and full runtime acceptance unresolved';
+END $verify$;
+SQL
       cat <<'SQL'
 DO $verify$
 BEGIN
