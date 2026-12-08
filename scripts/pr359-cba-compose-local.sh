@@ -22,17 +22,83 @@ source="$(docker_local inspect -f '{{.Id}}' "$source")"
 [[ "$source" =~ ^[a-f0-9]{64}$ ]] || exit 2
 clone=pr359_runtime_integration_test
 created=false
+source_fenced=false
+# Only the historical candidate may use the privileged local maintenance
+# session. It is needed to preserve Supabase-owned objects and pg_cron
+# extension membership rather than changing owners to make pg_restore pass.
+admin_local() { docker_local exec -i "$source" psql -X -w -h /var/run/postgresql -U supabase_admin -d template1 -v ON_ERROR_STOP=1 -qAt "$@"; }
+restore_source_connections() {
+  if [[ "$source_fenced" == true ]]; then
+    admin_local -c 'ALTER DATABASE postgres ALLOW_CONNECTIONS true;' || return 1
+    source_fenced=false
+  fi
+}
 cleanup() {
+  restore_source_connections || return 1
   if [[ "$created" == true ]]; then
     docker_local exec "$source" dropdb -w -h /var/run/postgresql -U postgres "$clone" || return 1
   fi
 }
 trap cleanup EXIT
-# Never reuse or drop a pre-existing database. Clone only on the disposable stack.
-docker_local exec "$source" createdb -w -h /var/run/postgresql -U postgres "$clone"
-created=true
-docker_local exec "$source" pg_dump -w -h /var/run/postgresql -U postgres -d postgres -Fc |
-  docker_local exec -i "$source" pg_restore -w -h /var/run/postgresql -U postgres -d "$clone" --exit-on-error
+if [[ "$kind" == historical-candidate ]]; then
+  # Run 48147955847 proved logical restore as postgres fails on
+  # ALTER SCHEMA auth OWNER TO supabase_admin. Use a physical database
+  # template copy in the already verified disposable local cluster:
+  # no ownership/ACL stripping and no recreation of managed extensions.
+  [[ "$name" == /supabase_db_pr359-cba-local-schema &&
+     "${GITHUB_ACTIONS:-}" == true &&
+     "${GITHUB_REF:-}" == refs/heads/test/cba-runtime-integration-20261207 ]] || exit 2
+  [[ "$(admin_local -c "SELECT current_user='supabase_admin' AND EXISTS(SELECT 1 FROM pg_roles WHERE rolname=current_user AND rolsuper) AND EXISTS(SELECT 1 FROM pg_database WHERE datname='postgres' AND datallowconn) AND NOT EXISTS(SELECT 1 FROM pg_database WHERE datname='pr359_runtime_integration_test') AND current_setting('cron.launch_active_jobs',true)='off';")" == t ]] ||
+    { echo 'PR359_CBA_LOCAL_TEMPLATE_PREREQUISITES_BLOCKED' >&2; exit 1; }
+  # A physical copy preserves the source catalogs, including object OIDs,
+  # ACLs, RLS, and owners. Compare catalog fingerprints before installing
+  # the draft. Database-level ACL/settings are not copied by CREATE DATABASE
+  # and are not covered by this non-authorizing composition.
+  catalog_fingerprint() {
+    docker_local exec -i "$source" psql -X -w -h /var/run/postgresql -U postgres -d "$1" -v ON_ERROR_STOP=1 -qAt <<'SQL'
+WITH objects AS (
+ SELECT 'schema:'||oid AS key, to_jsonb(n)::text AS value
+ FROM pg_namespace n WHERE nspname IN ('public','private','auth','storage','cron')
+ UNION ALL
+ SELECT 'relation:'||c.oid, (to_jsonb(c)-ARRAY['relpages','reltuples','relallvisible','relallfrozen','relfrozenxid','relminmxid'])::text
+ FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+ WHERE n.nspname IN ('public','private','auth','storage','cron')
+ UNION ALL
+ SELECT 'routine:'||p.oid, to_jsonb(p)::text
+ FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+ WHERE n.nspname IN ('public','private','auth','storage','cron')
+ UNION ALL
+ SELECT 'extension:'||oid, to_jsonb(e)::text FROM pg_extension e
+)
+SELECT md5(string_agg(key||':'||value,E'\n' ORDER BY key)) FROM objects;
+SQL
+  }
+  # Fingerprint only security/definition metadata, not mutable relation
+  # statistics (a checkpoint/autovacuum may update those during copying).
+  source_catalog="$(catalog_fingerprint postgres)"
+  [[ "$source_catalog" =~ ^[a-f0-9]{32}$ ]] || exit 1
+  # Block new connections before draining sessions, strictly to the local
+  # postgres database; maintenance remains connected via template1.
+  admin_local -c 'ALTER DATABASE postgres ALLOW_CONNECTIONS false;'
+  source_fenced=true
+  [[ "$(admin_local -c "SELECT coalesce(bool_and(pg_terminate_backend(pid,5000)),true) FROM pg_stat_activity WHERE datname='postgres';")" == t ]] ||
+    { echo 'PR359_CBA_LOCAL_TEMPLATE_SESSION_DRAIN_FAILED' >&2; exit 1; }
+  [[ "$(admin_local -c "SELECT count(*) FROM pg_stat_activity WHERE datname='postgres';")" == 0 ]] ||
+    { echo 'PR359_CBA_LOCAL_TEMPLATE_SESSIONS_REMAIN' >&2; exit 1; }
+  admin_local -c 'CREATE DATABASE pr359_runtime_integration_test WITH TEMPLATE postgres OWNER postgres;'
+  created=true
+  restore_source_connections
+  [[ "$(admin_local -c "SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname='postgres' AND datallowconn) AND current_setting('cron.launch_active_jobs',true)='off';")" == t ]] || exit 1
+  clone_catalog="$(catalog_fingerprint "$clone")"
+  [[ "$clone_catalog" == "$source_catalog" ]] || { echo 'PR359_CBA_LOCAL_TEMPLATE_CATALOG_MISMATCH' >&2; exit 1; }
+  echo 'PR359_CBA_LOCAL_TEMPLATE_CATALOG_PARITY_PASS; database-level settings acceptance unresolved'
+else
+  # Retain the existing behavior for other workflows; no privilege changes.
+  docker_local exec "$source" createdb -w -h /var/run/postgresql -U postgres "$clone"
+  created=true
+  docker_local exec "$source" pg_dump -w -h /var/run/postgresql -U postgres -d postgres -Fc |
+    docker_local exec -i "$source" pg_restore -w -h /var/run/postgresql -U postgres -d "$clone" --exit-on-error
+fi
 sql() { docker_local exec -i "$source" psql -X -w -h /var/run/postgresql -U postgres -d "$clone" -v ON_ERROR_STOP=1 "$@"; }
 # Census is read-only; fail before candidate installation on missing writer prerequisites.
 rows="$(sql -At -F '|' < supabase/tests/pr359_cba_writer_catalog_preflight.sql)"
