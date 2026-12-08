@@ -2469,6 +2469,33 @@ describe("قوائم التشغيل الأساسية عبر Supabase", () => {
     expect(state.updates).toEqual([]);
   });
 
+  it("does not let a rejected reference reserve the phone of a later valid import row", async () => {
+    const caller = powerhubRouter.createCaller({ user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never, req: {} as never, res: {} as never });
+    const row = { fullName: "مشترك اختبار", phone: "+970595000111", subscriptionType: "residential" as const };
+    const result = await caller.subscribers.bulkImport({ siteId: 10, updateExisting: true, rows: [
+      { ...row, sourceRow: 3, subscriberNo: "!" },
+      { ...row, sourceRow: 2, subscriberNo: "MAIN-NEW" },
+      { ...row, sourceRow: 4, subscriberNo: "MAIN-OTHER" },
+    ] });
+    expect(result.created).toHaveLength(1);
+    expect(result.failed).toEqual([
+      expect.objectContaining({ sourceRow: 3, reason: "الرقم المرجعي غير صالح." }),
+      expect.objectContaining({ sourceRow: 4, reason: "رقم الجوال مكرر داخل ملف الاستيراد." }),
+    ]);
+    expect(state.rpcCalls.filter(call => call.name === "powerhub_bulk_upsert_subscribers")).toEqual([
+      expect.objectContaining({ args: expect.objectContaining({ p_rows: [expect.objectContaining({ sourceRow: 2, subscriberNo: "MAIN-NEW" })] }) }),
+    ]);
+  });
+
+  it("rejects duplicate spreadsheet row identities before the bulk write", async () => {
+    const caller = powerhubRouter.createCaller({ user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never, req: {} as never, res: {} as never });
+    const row = { sourceRow: 2, fullName: "مشترك اختبار", subscriptionType: "residential" as const };
+    await expect(caller.subscribers.bulkImport({ siteId: 10, updateExisting: false, rows: [
+      { ...row, phone: "+970595000111" }, { ...row, phone: "+970595000112" },
+    ] })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(state.rpcCalls.some(call => call.name === "powerhub_bulk_upsert_subscribers")).toBe(false);
+  });
+
   it("يراجع أرقام المشتركين من Supabase دون MySQL", async () => {
     state.tables.subscribers = [{ ...state.tables.subscribers[0] as object, phone: "00970595000000" }];
     const caller = powerhubRouter.createCaller({ user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never, req: {} as never, res: {} as never });
