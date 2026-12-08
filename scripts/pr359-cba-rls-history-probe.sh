@@ -1647,6 +1647,21 @@ SQL
       # upgrade RPC and ACL block. Retain the complete stricter prefix only.
       [[ "$(git hash-object "$file")" == 139701d5a9bc423adab5629291f37a4ee4214caa ]] || return 2
       printf '%s\n' 'BEGIN;'
+      cat <<'SQL'
+DO $before$
+DECLARE fn regprocedure := 'public.powerhub_request_subscription_upgrade(bigint,bigint,bigint,text)'::regprocedure;
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_proc WHERE oid=fn AND NOT prosecdef AND pg_get_userbyid(proowner)='postgres'
+       AND pg_get_function_result(oid)='TABLE(request_id bigint, requested_package_code text, already_requested boolean)'
+       AND array_to_string(proargnames,',')='p_tenant_id,p_site_id,p_user_id,p_requested_package_code,request_id,requested_package_code,already_requested'
+       AND proconfig=ARRAY['search_path=public, pg_temp']::text[])
+    OR NOT has_function_privilege('service_role',fn,'EXECUTE')
+    OR has_function_privilege('anon',fn,'EXECUTE') OR has_function_privilege('authenticated',fn,'EXECUTE')
+    OR EXISTS(SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a WHERE p.oid=fn AND a.grantee=0)
+ THEN RAISE EXCEPTION 'CB_A_DYNAMIC_CATALOG_UPGRADE_PREDECESSOR_MISMATCH'; END IF;
+END $before$;
+DROP FUNCTION public.powerhub_request_subscription_upgrade(bigint,bigint,bigint,text) RESTRICT;
+SQL
       python3 - "$file" <<'PY' || return 2
 import pathlib,sys
 lines=pathlib.Path(sys.argv[1]).read_text().splitlines(keepends=True)
@@ -1659,24 +1674,43 @@ prefix="".join(lines[:212])
 assert prefix.count("create or replace function public.powerhub_request_subscription_upgrade(")==1
 assert prefix.count("create or replace function public.powerhub_sync_catalog_feature_policies()")==1
 assert "code !~ '^[a-z0-9][a-z0-9_-]*$'" in prefix
-sys.stdout.write(prefix)
+# The complete prefix itself contains one malformed JSON key quotation.
+bad="p->'features'->sms'"
+good="p->'features'->'sms'"
+assert prefix.count(bad)==1
+prefix=prefix.replace(bad,good)
+# Preserve the preceding service-only invoker boundary instead of promoting
+# this writer to SECURITY DEFINER. Other historical functions stay unchanged.
+marker="create or replace function public.powerhub_request_subscription_upgrade("
+before,writer=prefix.split(marker)
+assert writer.count("security definer")==1
+writer=writer.replace("security definer","security invoker",1)
+sys.stdout.write(before+marker+writer)
 PY
       cat <<'SQL'
+-- The source omits ACL for its new trigger function; close default PUBLIC.
+REVOKE ALL ON FUNCTION public.powerhub_validate_tenant_package() FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.powerhub_validate_tenant_package() TO service_role;
 DO $verify$
 DECLARE fn regprocedure;
 BEGIN
  FOREACH fn IN ARRAY ARRAY[
   'public.powerhub_catalog_package(text)'::regprocedure,
   'public.powerhub_validate_package_code(text)'::regprocedure,
+  'public.powerhub_validate_tenant_package()'::regprocedure,
   'public.powerhub_sync_catalog_feature_policies()'::regprocedure,
   'public.powerhub_request_subscription_upgrade(bigint,bigint,bigint,text)'::regprocedure
  ] LOOP
-  IF NOT EXISTS(SELECT 1 FROM pg_proc WHERE oid=fn AND prosecdef AND pg_get_userbyid(proowner)='postgres')
+  IF NOT EXISTS(SELECT 1 FROM pg_proc WHERE oid=fn AND prosecdef=(fn<>'public.powerhub_request_subscription_upgrade(bigint,bigint,bigint,text)'::regprocedure) AND pg_get_userbyid(proowner)='postgres')
      OR NOT has_function_privilege('service_role',fn,'EXECUTE')
      OR has_function_privilege('anon',fn,'EXECUTE') OR has_function_privilege('authenticated',fn,'EXECUTE')
      OR EXISTS(SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a WHERE p.oid=fn AND a.grantee=0)
   THEN RAISE EXCEPTION 'CB_A_DYNAMIC_CATALOG_ACL_MISMATCH: %',fn; END IF;
  END LOOP;
+ IF NOT EXISTS(SELECT 1 FROM pg_proc WHERE oid='public.powerhub_request_subscription_upgrade(bigint,bigint,bigint,text)'::regprocedure
+       AND pg_get_function_result(oid)='TABLE(request_id bigint, requested_plan text, already_requested boolean)'
+       AND array_to_string(proargnames,',')='p_tenant_id,p_site_id,p_user_id,p_requested_plan,request_id,requested_plan,already_requested')
+ THEN RAISE EXCEPTION 'CB_A_DYNAMIC_CATALOG_UPGRADE_TARGET_MISMATCH'; END IF;
  IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='public.platform_settings'::regclass AND tgname='trg_powerhub_sync_catalog_feature_policies' AND tgfoid='public.powerhub_sync_catalog_feature_policies()'::regprocedure AND tgenabled='O')
  THEN RAISE EXCEPTION 'CB_A_DYNAMIC_CATALOG_TRIGGER_MISMATCH'; END IF;
  RAISE NOTICE 'PR359_CBA_DYNAMIC_CATALOG_DUPLICATE_TAIL_CANDIDATE_PASS; historical equivalence unapproved';
