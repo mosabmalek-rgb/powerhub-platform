@@ -94,4 +94,85 @@ BEGIN
  RAISE NOTICE 'PR359_CBA_COMPOSED_A1_SERVICE_ROLE_QUOTA_FIXTURES_PASS count=%; zero-subscriber read contract only',checked;
 END $verify_quota$;
 RESET ROLE;
+
+-- Exercise the installed writer, not a stand-in or a direct subscriber insert.
+-- Synthetic local identity is deliberately unrelated to deferred historic seeds.
+-- No login, external requests, production identities, or changes to ACLs.
+DO $writer_fixture$
+DECLARE auth_id uuid:=gen_random_uuid(); actor bigint; t record; site bigint;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' THEN RAISE EXCEPTION 'disposable writer fixture only'; END IF;
+ INSERT INTO auth.users(id,email,aud,role)
+ VALUES(auth_id,'cba-quota-writer@example.invalid','authenticated','authenticated');
+ INSERT INTO public.users(auth_user_id,name,email,role,account_status)
+ VALUES(auth_id,'CB-A disposable actor','cba-quota-writer@example.invalid','user','active')
+ ON CONFLICT(auth_user_id) DO NOTHING;
+ SELECT id INTO STRICT actor FROM public.users WHERE auth_user_id=auth_id AND role='user' AND account_status='active';
+ FOR t IN SELECT id,slug FROM public.tenants WHERE slug LIKE 'cba-quota-fixture-%' ORDER BY id LOOP
+  INSERT INTO public.sites(tenant_id,name,code,status)
+  VALUES(t.id,'CB-A disposable site','CBA-Q-'||t.id::text,'active') RETURNING id INTO site;
+  INSERT INTO public.tenant_members(tenant_id,user_id,role,is_active,membership_status)
+  VALUES(t.id,actor,'owner',true,'active');
+  INSERT INTO public.staff_profiles(tenant_id,site_id,user_id,role,is_active)
+  VALUES(t.id,site,actor,'owner',true);
+ END LOOP;
+END $writer_fixture$;
+SET LOCAL ROLE service_role;
+DO $verify_writers$
+DECLARE actor bigint; tenant bigint; site bigint; other_tenant bigint; other_site bigint;
+ first_row record; second_row record; replay_row record; third_row record; lifecycle record; q record;
+ first_op uuid:=gen_random_uuid(); archive_op uuid:=gen_random_uuid(); restore_op uuid:=gen_random_uuid();
+BEGIN
+ IF current_user<>'service_role' THEN RAISE EXCEPTION 'CB_A_SERVICE_ROLE_NOT_ACTIVE'; END IF;
+ SELECT id INTO STRICT actor FROM public.users WHERE email='cba-quota-writer@example.invalid';
+ SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id
+ WHERE t.slug='cba-quota-fixture-manual-two';
+ SELECT * INTO STRICT first_row FROM public.powerhub_create_subscriber(tenant,site,actor,'CB-A first','0000000101',NULL,NULL,'residential',first_op,9999);
+ SELECT * INTO STRICT second_row FROM public.powerhub_create_subscriber(tenant,site,actor,'CB-A second','0000000102',NULL,NULL,'residential',gen_random_uuid(),9999);
+ IF first_row.replayed OR second_row.replayed OR first_row.subscriber_id=second_row.subscriber_id OR first_row.subscriber_no=second_row.subscriber_no
+ THEN RAISE EXCEPTION 'CB_A_WRITER_CREATE_IDENTITY_MISMATCH'; END IF;
+ SELECT * INTO STRICT q FROM public.powerhub_subscriber_quota_summary_v2(tenant);
+ IF ROW(q.current_count,q.quota_limit,q.remaining,q.can_create) IS DISTINCT FROM ROW(2,2,0,false)
+ THEN RAISE EXCEPTION 'CB_A_WRITER_FULL_QUOTA_MISMATCH'; END IF;
+ SELECT * INTO STRICT replay_row FROM public.powerhub_create_subscriber(tenant,site,actor,'CB-A first','0000000101',NULL,NULL,'residential',first_op,9999);
+ IF ROW(replay_row.subscriber_id,replay_row.subscriber_no,replay_row.replayed)
+ IS DISTINCT FROM ROW(first_row.subscriber_id,first_row.subscriber_no,true)
+ THEN RAISE EXCEPTION 'CB_A_WRITER_REPLAY_MISMATCH'; END IF;
+ BEGIN
+  PERFORM public.powerhub_create_subscriber(tenant,site,actor,'CB-A blocked','0000000103',NULL,NULL,'residential',gen_random_uuid(),9999);
+  RAISE EXCEPTION 'CB_A_WRITER_QUOTA_NOT_ENFORCED';
+ EXCEPTION WHEN raise_exception THEN IF SQLERRM<>'SUBSCRIBER_QUOTA_REACHED' THEN RAISE; END IF; END;
+ SELECT * INTO STRICT lifecycle FROM public.powerhub_change_subscriber_lifecycle(tenant,site,actor,first_row.subscriber_id,'archive',archive_op);
+ IF lifecycle.replayed OR lifecycle.archived_at IS NULL THEN RAISE EXCEPTION 'CB_A_WRITER_ARCHIVE_MISMATCH'; END IF;
+ SELECT * INTO STRICT q FROM public.powerhub_subscriber_quota_summary_v2(tenant);
+ IF ROW(q.current_count,q.remaining,q.can_create) IS DISTINCT FROM ROW(1,1,true)
+ THEN RAISE EXCEPTION 'CB_A_WRITER_ARCHIVED_COUNT_MISMATCH'; END IF;
+ SELECT * INTO STRICT third_row FROM public.powerhub_create_subscriber(tenant,site,actor,'CB-A third','0000000103',NULL,NULL,'residential',gen_random_uuid(),9999);
+ BEGIN
+  PERFORM public.powerhub_change_subscriber_lifecycle(tenant,site,actor,first_row.subscriber_id,'restore',restore_op);
+  RAISE EXCEPTION 'CB_A_WRITER_RESTORE_QUOTA_NOT_ENFORCED';
+ EXCEPTION WHEN raise_exception THEN IF SQLERRM<>'SUBSCRIBER_QUOTA_REACHED' THEN RAISE; END IF; END;
+ PERFORM public.powerhub_change_subscriber_lifecycle(tenant,site,actor,third_row.subscriber_id,'archive',gen_random_uuid());
+ SELECT * INTO STRICT lifecycle FROM public.powerhub_change_subscriber_lifecycle(tenant,site,actor,first_row.subscriber_id,'restore',restore_op);
+ IF lifecycle.replayed OR lifecycle.archived_at IS NOT NULL THEN RAISE EXCEPTION 'CB_A_WRITER_RESTORE_MISMATCH'; END IF;
+ SELECT * INTO STRICT q FROM public.powerhub_subscriber_quota_summary_v2(tenant);
+ IF ROW(q.current_count,q.remaining,q.can_create) IS DISTINCT FROM ROW(2,0,false)
+ THEN RAISE EXCEPTION 'CB_A_WRITER_RESTORED_COUNT_MISMATCH'; END IF;
+ IF (SELECT count(*) FROM public.mobile_subscriber_change_log WHERE tenant_id=tenant AND branch_id=site AND subscriber_id=first_row.subscriber_id AND change_type='touch')<3
+ THEN RAISE EXCEPTION 'CB_A_WRITER_MOBILE_JOURNAL_MISSING'; END IF;
+ SELECT t.id,s.id INTO STRICT other_tenant,other_site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id
+ WHERE t.slug='cba-quota-fixture-disabled';
+ BEGIN
+  PERFORM public.powerhub_create_subscriber(other_tenant,other_site,actor,'CB-A disabled','0000000104',NULL,NULL,'residential',gen_random_uuid(),9999);
+  RAISE EXCEPTION 'CB_A_WRITER_DISABLED_NOT_ENFORCED';
+ EXCEPTION WHEN raise_exception THEN IF SQLERRM<>'SUBSCRIBER_FEATURE_DISABLED' THEN RAISE; END IF; END;
+ SELECT t.id,s.id INTO STRICT other_tenant,other_site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id
+ WHERE t.slug='cba-quota-fixture-unlimited';
+ SELECT * INTO STRICT replay_row FROM public.powerhub_create_subscriber(other_tenant,other_site,actor,'CB-A unlimited','0000000105',NULL,NULL,'residential',gen_random_uuid(),0);
+ SELECT * INTO STRICT q FROM public.powerhub_subscriber_quota_summary_v2(other_tenant);
+ IF replay_row.replayed OR ROW(q.current_count,q.quota_limit,q.remaining,q.can_create) IS DISTINCT FROM ROW(1,NULL::integer,NULL::integer,true)
+ THEN RAISE EXCEPTION 'CB_A_WRITER_UNLIMITED_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_COMPOSED_A1_PLAIN_LIFECYCLE_REPLAY_MOBILE_JOURNAL_PASS; sequential SQL only';
+END $verify_writers$;
+RESET ROLE;
 ROLLBACK;
