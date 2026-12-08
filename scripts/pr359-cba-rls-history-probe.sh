@@ -904,7 +904,16 @@ emit_dated_file() {
       # 20260919153734 harden_custom_permission_role_replay_contracts uses
       # the per-role key shared by the pinned 23a46d3e save RPC. Do not
       # change an already valid key here; caller/lock-order acceptance remains open.
+      # Run 48145111127 / job 147756866952 observed the actual tenant hashtext
+      # delete key (valid bigint) and the unsupported permissions overload from
+      # 48bb719d. Preserve the former; repair the latter using E46's tenant
+      # key, retaining the current body and output. Earlier e630e0b8 per-profile
+      # key is also valid. Deny-all/replay behavior and cross-writer locking
+      # remain separate runtime acceptance requirements.
       [[ "$(git hash-object "$file")" == e1ff9c40c60ae3e99929a708bdeefed3be33b504 ]] || return 2
+      [[ "$(git hash-object supabase/migrations/20260920134000_extend_custom_rbac_for_payment_approval.sql)" == 48bb719d4e17bd840c3d7132e29820d85cf6ac3c ]] || return 2
+      [[ "$(git hash-object supabase/migrations/20260920114622_powerhub_staff_permissions_deny_all_fix.sql)" == e630e0b89cb9d82322620b6e7e0af1523d610e93 ]] || return 2
+      [[ "$(git hash-object supabase/migrations/20260922192000_powerhub_staff_password_reset_intents.sql)" == 335d665c9f7a03ddbd548e2a9f5aba4ce4ac2a43 ]] || return 2
       printf '%s\n' 'BEGIN;'
       cat <<'SQL'
 CREATE TEMP TABLE cba_e46_lock_contract (
@@ -925,7 +934,8 @@ INSERT INTO cba_e46_lock_contract VALUES
   'pg_advisory_xact_lock(hashtextextended(''powerhub:staff-password-reset:'' || p_tenant_id::text, 0))'),
  ('public.powerhub_update_staff_profile_permissions(bigint,bigint,bigint,bigint,bigint,jsonb)',
   'TABLE(profile_id bigint, target_user_id bigint, replayed boolean)',
-  'pg_advisory_xact_lock(hashtext(''staff-profile-permissions:''||p_tenant_id::text||'':''||p_profile_id::text)::bigint)',NULL),
+  'pg_advisory_xact_lock(p_tenant_id,hashtext(''staff-profile-permissions''))',
+  'pg_advisory_xact_lock(hashtextextended(''powerhub:staff-profile-permissions:'' || p_tenant_id::text, 0))'),
  ('public.powerhub_update_staff_profile_status(bigint,bigint,bigint,bigint,text,timestamptz,timestamptz,boolean)',
   'TABLE(profile_id bigint, is_active boolean, suspension_ends_at timestamp with time zone, archived_at timestamp with time zone, replayed boolean)',
   'pg_advisory_xact_lock(hashtextextended(''staff-account-status:''||p_tenant_id||'':''||p_profile_id,0))',NULL);
@@ -976,7 +986,11 @@ BEGIN
     (r.replacement_lock IS NOT NULL AND normalized_lock=
       regexp_replace(r.replacement_lock,'[[:space:]]','','g'))
     OR (r.signature='public.powerhub_delete_custom_permission_role(bigint,bigint,bigint,bigint)'
-      AND normalized_lock='pg_advisory_xact_lock(hashtextextended(''custom-permission-role:''||p_tenant_id::text||'':''||p_role_id::text,0))'),
+      AND normalized_lock IN (
+        'pg_advisory_xact_lock(hashtextextended(''custom-permission-role:''||p_tenant_id::text||'':''||p_role_id::text,0))',
+        'pg_advisory_xact_lock(hashtext(''custom-permission-role:''||p_tenant_id::text)::bigint)'))
+    OR (r.signature='public.powerhub_update_staff_profile_permissions(bigint,bigint,bigint,bigint,bigint,jsonb)'
+      AND normalized_lock='pg_advisory_xact_lock(hashtext(''staff-profile-permissions:''||p_tenant_id::text||'':''||p_profile_id::text)::bigint)'),
     false);
   IF lock_count<>1 OR (normalized_lock IS DISTINCT FROM normalized_expected AND NOT preserve_valid)
   THEN RAISE EXCEPTION 'CB_A_E46_UNEXPECTED_LOCK: %',r.signature; END IF;
