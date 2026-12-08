@@ -956,6 +956,82 @@ END $verify$;
 COMMIT;
 SQL
       ;;
+    20260920190000_powerhub_subscriber_portal_identity_policy.sql)
+      # 0028 defines both portal readers with six OUT fields. The pinned
+      # September source changes both to seven in one file, so replace them
+      # together or neither. The source does not restate their ACL.
+      printf '%s\n' 'BEGIN;'
+      cat <<'SQL'
+CREATE TEMP TABLE cba_portal_before ON COMMIT DROP AS
+SELECT p.oid::regprocedure::text AS signature,p.proowner,p.prosecdef,p.provolatile,p.proconfig,p.proacl,
+ pg_get_function_result(p.oid) AS result_type,array_to_string(p.proargnames,',') AS argnames
+FROM pg_proc p WHERE p.oid IN (
+ to_regprocedure('public.powerhub_subscriber_portal_list()'),
+ to_regprocedure('public.powerhub_subscriber_portal_theme(text)'));
+DO $verify$
+DECLARE old record;
+BEGIN
+ IF (SELECT count(*) FROM cba_portal_before)<>2 THEN
+  RAISE EXCEPTION 'CB_A_PORTAL_SOURCE_FUNCTIONS_MISSING';
+ END IF;
+ FOR old IN SELECT * FROM cba_portal_before LOOP
+  IF old.result_type<>'TABLE(portal_code text, display_name text, primary_color text, accent_color text, site_name text, city text)'
+     OR old.argnames<>CASE WHEN old.signature LIKE '%theme(text)' THEN 'p_portal_code,' ELSE '' END||'portal_code,display_name,primary_color,accent_color,site_name,city'
+     OR old.proowner<>(SELECT oid FROM pg_roles WHERE rolname='postgres') OR NOT old.prosecdef
+     OR old.provolatile<>'s' OR old.proconfig IS DISTINCT FROM ARRAY['search_path=""']
+     OR NOT has_function_privilege('service_role',old.signature,'EXECUTE')
+     OR has_function_privilege('anon',old.signature,'EXECUTE')
+     OR has_function_privilege('authenticated',old.signature,'EXECUTE')
+     OR (SELECT count(*) FROM aclexplode(old.proacl))<>2
+     OR NOT EXISTS(SELECT 1 FROM aclexplode(old.proacl) a WHERE a.grantee=old.proowner AND a.grantor=old.proowner AND a.privilege_type='EXECUTE' AND NOT a.is_grantable)
+     OR NOT EXISTS(SELECT 1 FROM aclexplode(old.proacl) a JOIN pg_roles r ON r.oid=a.grantee WHERE r.rolname='service_role' AND a.grantor=old.proowner AND a.privilege_type='EXECUTE' AND NOT a.is_grantable)
+  THEN RAISE EXCEPTION 'CB_A_PORTAL_SOURCE_CONTRACT_OR_ACL_MISMATCH: %',old.signature; END IF;
+ END LOOP;
+ -- Check all known prerequisite objects together, before any DROP. Do not
+ -- synthesize a policy helper or grant access based on a later live definition.
+ IF to_regprocedure('public.powerhub_subscriber_portal_logo_access(bigint)') IS NULL
+    OR NOT EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid='public.site_portal_settings'::regclass AND attname='logo_key' AND NOT attisdropped)
+ THEN
+  RAISE EXCEPTION 'CB_A_PORTAL_PREREQUISITES: logo_access_present=% logo_key_present=%',
+   to_regprocedure('public.powerhub_subscriber_portal_logo_access(bigint)') IS NOT NULL,
+   EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid='public.site_portal_settings'::regclass AND attname='logo_key' AND NOT attisdropped);
+ END IF;
+END $verify$;
+SELECT format('DROP FUNCTION %s RESTRICT',signature) FROM cba_portal_before ORDER BY signature
+\gexec
+SQL
+      cat "$file"
+      printf '\n'
+      cat <<'SQL'
+DO $verify$
+DECLARE old record; actual record; fn regprocedure;
+BEGIN
+ FOR old IN SELECT * FROM cba_portal_before LOOP
+  fn:=to_regprocedure(old.signature);
+  IF fn IS NULL THEN RAISE EXCEPTION 'CB_A_PORTAL_REPLACEMENT_MISSING: %',old.signature; END IF;
+  EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC, anon, authenticated',old.signature);
+  EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO service_role',old.signature);
+  SELECT p.proowner,p.prosecdef,p.provolatile,p.proconfig,pg_get_function_result(p.oid) AS result_type,
+    array_to_string(p.proargnames,',') AS argnames INTO STRICT actual FROM pg_proc p WHERE p.oid=fn;
+  IF actual.proowner IS DISTINCT FROM old.proowner OR actual.prosecdef IS DISTINCT FROM old.prosecdef
+     OR actual.provolatile IS DISTINCT FROM old.provolatile OR actual.proconfig IS DISTINCT FROM old.proconfig
+     OR actual.result_type<>'TABLE(portal_code text, display_name text, primary_color text, accent_color text, site_name text, city text, logo_key text)'
+     OR actual.argnames<>old.argnames||',logo_key'
+     OR NOT has_function_privilege('service_role',fn,'EXECUTE')
+     OR has_function_privilege('anon',fn,'EXECUTE') OR has_function_privilege('authenticated',fn,'EXECUTE')
+     OR EXISTS(
+       (SELECT grantor,grantee,privilege_type,is_grantable FROM aclexplode(old.proacl)
+        EXCEPT SELECT grantor,grantee,privilege_type,is_grantable FROM pg_proc p CROSS JOIN LATERAL aclexplode(p.proacl) WHERE p.oid=fn)
+       UNION ALL
+       (SELECT grantor,grantee,privilege_type,is_grantable FROM pg_proc p CROSS JOIN LATERAL aclexplode(p.proacl) WHERE p.oid=fn
+        EXCEPT SELECT grantor,grantee,privilege_type,is_grantable FROM aclexplode(old.proacl)))
+  THEN RAISE EXCEPTION 'CB_A_PORTAL_REPLACEMENT_CONTRACT_OR_ACL_MISMATCH: %',fn; END IF;
+ END LOOP;
+ RAISE NOTICE 'PR359_CBA_PORTAL_DUAL_RESTRICT_REPLACEMENT_CANDIDATE_PASS';
+END $verify$;
+COMMIT;
+SQL
+      ;;
     20260920180000_platform_announcements_scheduler.sql)
       # Preserve the original migration bytes. The genuine scheduler records the
       # job, but the local worker remains globally disabled throughout replay.
