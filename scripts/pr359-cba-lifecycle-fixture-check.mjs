@@ -16,4 +16,8 @@ const a1start=draft.indexOf("CREATE FUNCTION public.powerhub_subscriber_quota_co
 const a1end=draft.indexOf("-- Event identity is the first observed completion",a1start);
 assert.ok(a1start>=0&&a1end>a1start);
 assert.ok(fixture.includes(draft.slice(a1start,a1end)),"A1 resolver drift");
+// Check the synthetic helper delimiter and observed default arity before SQL execution.
+assert.ok(fixture.includes("CREATE FUNCTION public.powerhub_effective_tenant_quota(p_tenant_id bigint,p_resource text,p_at timestamptz DEFAULT now())"));
+assert.equal(fixture.split("$fixture_quota$").length,3,"fixture quota SQL delimiter drift");
+assert.ok(!fixture.includes("LANGUAGE sql AS $ "),"invalid single-dollar SQL delimiter");
 console.log("PR359_CBA_LIFECYCLE_FIXTURE_SOURCE_PIN_PASS");

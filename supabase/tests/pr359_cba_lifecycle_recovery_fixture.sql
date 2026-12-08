@@ -24,7 +24,7 @@ LANGUAGE sql AS $$ SELECT eligible,enabled,effective_limit_mode,effective_limit 
 -- Separate synthetic catalog capacity from the manual feature-policy limit.
 ALTER TABLE public.fixture_quota ADD COLUMN catalog_limit integer;
 CREATE FUNCTION public.powerhub_effective_tenant_quota(p_tenant_id bigint,p_resource text,p_at timestamptz DEFAULT now())
-RETURNS integer LANGUAGE sql AS $ SELECT catalog_limit FROM public.fixture_quota WHERE tenant_id=p_tenant_id AND p_resource='subscribers' AND p_at IS NOT NULL $;
+RETURNS integer LANGUAGE sql AS $fixture_quota$ SELECT catalog_limit FROM public.fixture_quota WHERE tenant_id=p_tenant_id AND p_resource='subscribers' AND p_at IS NOT NULL $fixture_quota$;
 INSERT INTO public.fixture_quota(tenant_id,eligible,enabled,effective_limit_mode,effective_limit,catalog_limit) VALUES(10,true,true,'manual',1,1);
 INSERT INTO public.subscribers(id,tenant_id,site_id,service_status) VALUES(101,10,20,'active'),(102,10,21,'suspended'),(201,11,20,'active');
 
