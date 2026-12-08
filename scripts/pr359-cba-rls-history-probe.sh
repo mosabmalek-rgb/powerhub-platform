@@ -182,4 +182,90 @@ echo PR359_CBA_PREFIX_0005_THROUGH_0010_B_PASS
 [[ "$(printf "SELECT to_regprocedure('public.rls_auto_enable()') IS NULL AND NOT EXISTS(SELECT 1 FROM pg_event_trigger WHERE evtname='ensure_rls');\n" | sql -qAt)" == t ]]
 echo PR359_CBA_DUPLICATE_0010_ORDER_WRITER_PARITY_PASS
 echo PR359_CBA_PREFIX_DIAGNOSTIC_ROLLBACK_PASS
+
+# Extend the rolled-back diagnostic through 0020. Exact historical bytes only.
+# The 0011–0020 files define RPCs; this checks catalog exposure, not business behavior.
+extra=()
+while read -r expected filename; do
+  file="supabase/migrations/$filename"
+  [[ "$(git hash-object "$file")" == "$expected" ]] || exit 2
+  extra+=("$file")
+done <<'MANIFEST'
+b23bcd2f100c365ddacd1b5b081188bba62e7d25 0011_powerhub_create_reading_rpc.sql
+a2efca1a3aefffedab48c124af2bc1a14c696345 0012_powerhub_pending_reading_mutations.sql
+49aab9f5b0d45e6b5ccd82bca5241fe53cd82391 0013_powerhub_approve_and_issue_invoice.sql
+1c802e63eaea26d12cba7ce55196379d5981286a 0014_powerhub_create_payment_rpc.sql
+111d0717acb2cf3c2ef2c1a287e9916996659175 0015_powerhub_create_expense_rpc.sql
+072c9613a9b2f5c5c0520b1985ef3f171a6fd338 0016_powerhub_company_account_mutations.sql
+aa9b67b7a75b6a5b16a49cf6e381b4355ac7f69a 0017_powerhub_collector_sessions.sql
+dcddff9a7026003de2511ce92ee7a1423b44e527 0018_powerhub_financial_settlements.sql
+568032cfc48ac6239680cc442f53dc1473991d2d 0019_powerhub_financial_settlement_status.sql
+5b139638915fbca4d8648ecf6e66bfa27360eb5f 0020_powerhub_exceptional_locked_edit.sql
+MANIFEST
+[[ "${#extra[@]}" == 10 ]]
+cat > "$work/extended-signatures.sql" <<'SQL'
+CREATE TEMP TABLE cba_prefix_expected_rpc(signature text PRIMARY KEY) ON COMMIT DROP;
+INSERT INTO cba_prefix_expected_rpc SELECT unnest(ARRAY[
+   'public.powerhub_create_reading(bigint,bigint,bigint,bigint,uuid,timestamptz,numeric,text,text,text,text,boolean,boolean,boolean)',
+   'public.powerhub_update_pending_reading(bigint,bigint,bigint,bigint,integer,numeric,timestamptz,text)',
+   'public.powerhub_delete_pending_reading(bigint,bigint,bigint,bigint,integer)',
+   'public.powerhub_approve_reading(bigint,bigint,bigint,bigint,integer)',
+   'public.powerhub_issue_invoice_from_reading(bigint,bigint,bigint,bigint,bigint,text,timestamptz,numeric,uuid)',
+   'public.powerhub_create_payment(bigint,bigint,bigint,bigint,bigint,text,numeric,text,bigint,text,text,text,text,text,bigint,uuid)',
+   'public.powerhub_create_expense(bigint,bigint,bigint,bigint,text,text,numeric,text)',
+   'public.powerhub_create_company_account(bigint,bigint,bigint,text,text,text,numeric,text,bigint[])',
+   'public.powerhub_add_account_movement(bigint,bigint,bigint,bigint,text,numeric,text,text)',
+   'public.powerhub_transfer_company_accounts(bigint,bigint,bigint,bigint,bigint,numeric,text)',
+   'public.powerhub_open_collector_session(bigint,bigint,bigint,numeric,text)',
+   'public.powerhub_close_collector_session(bigint,bigint,bigint,bigint,numeric,text,boolean)',
+   'public.powerhub_create_financial_settlement(bigint,bigint,bigint,timestamptz,timestamptz,numeric,numeric,numeric,text)',
+   'public.powerhub_set_financial_settlement_status(bigint,bigint,bigint,bigint,text)',
+   'public.powerhub_exceptional_locked_edit(bigint,bigint,bigint,text,bigint,text,text,text,timestamptz,text)'
+]);
+SQL
+cat > "$work/extended-guard.sql" <<'SQL'
+DO $guard$
+BEGIN
+ IF EXISTS(SELECT 1 FROM cba_prefix_expected_rpc WHERE to_regprocedure(signature) IS NOT NULL)
+ THEN RAISE EXCEPTION 'CB_A_EXTENDED_PREFIX_PREEXISTING_RPC'; END IF;
+END $guard$;
+SQL
+cat > "$work/extended-assert.sql" <<'SQL'
+DO $check$
+DECLARE item record; fn regprocedure;
+BEGIN
+ FOR item IN SELECT signature FROM cba_prefix_expected_rpc LOOP
+   fn := to_regprocedure(item.signature);
+   IF fn IS NULL THEN RAISE EXCEPTION 'CB_A_EXTENDED_PREFIX_MISSING_RPC: %',item.signature; END IF;
+   IF NOT has_function_privilege('service_role',fn,'EXECUTE')
+      OR has_function_privilege('anon',fn,'EXECUTE')
+      OR has_function_privilege('authenticated',fn,'EXECUTE')
+      OR EXISTS(SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+                 WHERE p.oid=fn AND a.grantee=0 AND a.privilege_type='EXECUTE')
+   THEN RAISE EXCEPTION 'CB_A_EXTENDED_PREFIX_RPC_ACL: %',item.signature; END IF;
+ END LOOP;
+END $check$;
+SELECT md5(string_agg(e.signature||'|'||pg_get_functiondef(p.oid)||'|'||coalesce(p.proacl::text,'')||'|'||p.prosecdef::text,
+                      E'\n' ORDER BY e.signature))
+FROM cba_prefix_expected_rpc e JOIN pg_proc p ON p.oid=to_regprocedure(e.signature);
+ROLLBACK;
+SQL
+run_extended_order() {
+  cat "$work/preflight.sql" "$work/prefix-guard.sql" "$work/extended-signatures.sql" "$work/extended-guard.sql" \
+      "$work/upstream.sql" "$migration" "$m6" "$m7" "$m8" "$m9" "$1" "$2" \
+      "${extra[@]}" "$work/extended-assert.sql" | sql -qAt
+}
+extended_a="$(run_extended_order "$m10a" "$m10b")"
+[[ "$extended_a" =~ ^[a-f0-9]{32}$ ]]
+echo PR359_CBA_PREFIX_0011_THROUGH_0020_A_CATALOG_PASS
+extended_b="$(run_extended_order "$m10b" "$m10a")"
+[[ "$extended_b" =~ ^[a-f0-9]{32}$ ]]
+echo PR359_CBA_PREFIX_0011_THROUGH_0020_B_CATALOG_PASS
+[[ "$extended_a" == "$extended_b" ]] || { echo PR359_CBA_EXTENDED_PREFIX_RPC_PARITY_MISMATCH >&2; exit 1; }
+# Recreate the temporary signature list solely to confirm all RPCs rolled back.
+{ printf 'BEGIN;\n'; cat "$work/extended-signatures.sql" "$work/extended-guard.sql" "$work/prefix-guard.sql"; printf 'ROLLBACK;\n'; } | sql -q
+[[ "$(printf "SELECT count(*) FROM supabase_migrations.schema_migrations;\n" | sql -qAt)" == 4 ]]
+[[ "$(printf "SELECT to_regprocedure('public.rls_auto_enable()') IS NULL AND NOT EXISTS(SELECT 1 FROM pg_event_trigger WHERE evtname='ensure_rls');\n" | sql -qAt)" == t ]]
+echo PR359_CBA_EXTENDED_PREFIX_RPC_PARITY_ROLLBACK_PASS
+
 echo 'HISTORICAL_REPLAY_ACCEPTANCE=FALSE; FULL_SCHEMA_ACCEPTANCE=FALSE; CB_A_FINAL_APPROVED=FALSE'

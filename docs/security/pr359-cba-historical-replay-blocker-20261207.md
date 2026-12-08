@@ -29,3 +29,9 @@ The Studio template creates an automatic RLS event trigger and its associated fu
 Independent review must determine the disposition, using authenticated historical project evidence if available, and explicitly approve the canonical bootstrap treatment. Existing historical SQL is unchanged, and the protected restore workflow is unchanged. No hosted DDL, no approval or release status changes.
 
 The disposable composed-catalog assertion now checks quota policy validity and resolver/summary parity within one read-only repeatable snapshot, and reports catalog-only success separately from exercised quota rows. It has not run on the restored schema. Full schema acceptance remains FALSE.
+
+## 2026-12-08 — exact-head diagnostic extension
+
+On candidate `92a5ad9fb04c2474acdde3f6e671ebd2b0b990fe`, [job 147528785819](https://github.com/mosabmalek-rgb/powerhub-platform/actions/runs/48081020279/job/147528785819) directly confirmed SQLSTATE 42883 for original replay and the five successful diagnostic markers: PINNED_UPSTREAM_0005_CHARACTERIZATION, PREFIX_0005_THROUGH_0010_A/B, DUPLICATE_0010_ORDER_WRITER_PARITY, PREFIX_DIAGNOSTIC_ROLLBACK (all PR359_CBA_..._PASS). Original replay remains failed.
+
+The next candidate extends the same disposable rollback probe through exact blobs 0011–0020, in both 0010 orderings, and checks 15 exact reading/invoicing/payment/account/settlement RPC signatures for service_role access and absence of PUBLIC/anon/authenticated EXECUTE. Definition/ACL/security-mode parity and rollback are required. This is a proposed catalog diagnostic; its results are not yet observed. It does not execute the business RPCs, prove their ownership, or approve any migration order. The five later duplicate versions remain unresolved. No hosted writes or historical migration modifications.
