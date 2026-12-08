@@ -898,7 +898,12 @@ emit_dated_file() {
       # E46 is a Staging snapshot predating the candidate's richer staff
       # contracts. Its stated intent is lock-overload repair, not replacement
       # of replay/archive/permission semantics. Keep the existing bodies and
-      # ACLs, repair only the two unsupported calls, and preserve valid keys.
+      # ACLs, repair only unsupported calls, and preserve source-proven valid keys.
+      # 0089 c92d6777 / 0024 3627414e contain the old delete overload;
+      # E46 e1ff9c40 contains the tenant-key repair. Production history
+      # 20260919153734 harden_custom_permission_role_replay_contracts uses
+      # the per-role key shared by the pinned 23a46d3e save RPC. Do not
+      # change an already valid key here; caller/lock-order acceptance remains open.
       [[ "$(git hash-object "$file")" == e1ff9c40c60ae3e99929a708bdeefed3be33b504 ]] || return 2
       printf '%s\n' 'BEGIN;'
       cat <<'SQL'
@@ -924,9 +929,29 @@ INSERT INTO cba_e46_lock_contract VALUES
  ('public.powerhub_update_staff_profile_status(bigint,bigint,bigint,bigint,text,timestamptz,timestamptz,boolean)',
   'TABLE(profile_id bigint, is_active boolean, suspension_ends_at timestamp with time zone, archived_at timestamp with time zone, replayed boolean)',
   'pg_advisory_xact_lock(hashtextextended(''staff-account-status:''||p_tenant_id||'':''||p_profile_id,0))',NULL);
+-- Emit bounded, catalog-only lock diagnostics for all five functions before
+-- the fail-closed repair loop, so a later mismatch cannot hide other inputs.
+DO $diagnose$
+DECLARE r record; fn regprocedure; src text; actual text; n integer;
+BEGIN
+ FOR r IN SELECT * FROM cba_e46_lock_contract ORDER BY signature LOOP
+  fn:=to_regprocedure(r.signature);
+  SELECT prosrc INTO src FROM pg_proc WHERE oid=fn;
+  SELECT count(*),min(m[1]) INTO n,actual
+    FROM regexp_matches(src,'(pg_advisory_xact_lock\([^;]+\))\s*;','gi') m;
+  -- Only bounded advisory-call syntax, never complete function bodies.
+  IF actual IS NULL OR length(actual)>240
+    OR actual !~ '^[a-zA-Z0-9_[:space:]():,|''.-]+$'
+  THEN actual:='[absent or noncanonical expression]'; END IF;
+  RAISE NOTICE 'PR359_CBA_E46_LOCK_INPUT: %; count=%; actual=%; expected=%; result=%',
+    r.signature,n,regexp_replace(actual,'[[:space:]]','','g'),r.expected_lock,
+    pg_get_function_result(fn);
+ END LOOP;
+END $diagnose$;
 DO $repair$
 DECLARE r record; fn regprocedure; before_row pg_proc%rowtype; after_row pg_proc%rowtype;
  original text; revised text; lock_statement text; target_lock text; lock_count integer;
+ normalized_lock text; normalized_expected text; preserve_valid boolean;
 BEGIN
  FOR r IN SELECT * FROM cba_e46_lock_contract ORDER BY signature LOOP
   fn:=to_regprocedure(r.signature);
@@ -943,12 +968,21 @@ BEGIN
   original:=pg_get_functiondef(fn);
   SELECT count(*),min(m[1]) INTO lock_count,lock_statement
     FROM regexp_matches(before_row.prosrc,'(pg_advisory_xact_lock\([^;]+\))\s*;','g') m;
-  IF lock_count<>1 OR regexp_replace(lock_statement,'[[:space:]]','','g')
-     IS DISTINCT FROM regexp_replace(r.expected_lock,'[[:space:]]','','g')
+  normalized_lock:=regexp_replace(lock_statement,'[[:space:]]','','g');
+  normalized_expected:=regexp_replace(r.expected_lock,'[[:space:]]','','g');
+  -- Permit only exact already-valid expressions from pinned E46 or the
+  -- historical production delete contract; this is not a generic bypass.
+  preserve_valid:=coalesce(
+    (r.replacement_lock IS NOT NULL AND normalized_lock=
+      regexp_replace(r.replacement_lock,'[[:space:]]','','g'))
+    OR (r.signature='public.powerhub_delete_custom_permission_role(bigint,bigint,bigint,bigint)'
+      AND normalized_lock='pg_advisory_xact_lock(hashtextextended(''custom-permission-role:''||p_tenant_id::text||'':''||p_role_id::text,0))'),
+    false);
+  IF lock_count<>1 OR (normalized_lock IS DISTINCT FROM normalized_expected AND NOT preserve_valid)
   THEN RAISE EXCEPTION 'CB_A_E46_UNEXPECTED_LOCK: %',r.signature; END IF;
-  target_lock:=coalesce(r.replacement_lock,lock_statement);
+  target_lock:=CASE WHEN preserve_valid THEN lock_statement ELSE coalesce(r.replacement_lock,lock_statement) END;
   revised:=replace(original,lock_statement,target_lock);
-  IF r.replacement_lock IS NOT NULL THEN
+  IF target_lock IS DISTINCT FROM lock_statement THEN
     IF (length(original)-length(replace(original,lock_statement,'')))<>length(lock_statement)
     THEN RAISE EXCEPTION 'CB_A_E46_LOCK_REWRITE_NOT_UNIQUE'; END IF;
     EXECUTE revised;
@@ -959,7 +993,7 @@ BEGIN
     OR pg_get_functiondef(fn) IS DISTINCT FROM revised
     OR after_row.prosrc ~ 'pg_advisory_xact_lock\(\s*p_tenant_id\s*,'
   THEN RAISE EXCEPTION 'CB_A_E46_POSTCONDITION_MISMATCH: %',r.signature; END IF;
-  RAISE NOTICE 'PR359_CBA_E46_PRESERVED_CONTRACT: %; lock_repaired=%',r.signature,r.replacement_lock IS NOT NULL;
+  RAISE NOTICE 'PR359_CBA_E46_PRESERVED_CONTRACT: %; lock_repaired=%',r.signature,target_lock IS DISTINCT FROM lock_statement;
  END LOOP;
 END $repair$;
 COMMIT;
