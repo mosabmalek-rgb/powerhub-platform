@@ -2144,7 +2144,7 @@ BEGIN
  AND c.confkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=sub AND attname='id')])
  OR NOT EXISTS(SELECT 1 FROM pg_index WHERE indrelid=t AND indexrelid='public.sms_package_requests_tenant_subscription_status_idx'::regclass AND indisvalid
  AND pg_get_indexdef(indexrelid) LIKE '%(tenant_id, subscription_id, status, reviewed_at)')
- OR EXISTS(SELECT 1 FROM cba_sms_table_before b JOIN pg_class c ON c.oid=b.oid WHERE c.relowner IS DISTINCT FROM b.relowner OR c.relacl IS DISTINCT FROM b.relacl OR c.relrowsecurity IS DISTINCT FROM b.relrowsecurity OR c.relforcerowsecurity IS DISTINCT FROM b.relforcerowsecurity)
+ OR EXISTS(SELECT 1 FROM cba_sms_table_before tb JOIN pg_class c ON c.oid=tb.oid WHERE c.relowner IS DISTINCT FROM tb.relowner OR c.relacl IS DISTINCT FROM tb.relacl OR c.relrowsecurity IS DISTINCT FROM tb.relrowsecurity OR c.relforcerowsecurity IS DISTINCT FROM tb.relforcerowsecurity)
  THEN RAISE EXCEPTION 'CB_A_SMS_SUBSCRIPTION_LINK_MISMATCH'; END IF;
  FOR b IN SELECT * FROM cba_sms_rpc_before LOOP
   fn:=to_regprocedure(b.sig);
@@ -2163,6 +2163,108 @@ BEGIN
   THEN RAISE EXCEPTION 'CB_A_SMS_RPC_TARGET_MISMATCH: %',b.sig; END IF;
  END LOOP;
  RAISE NOTICE 'PR359_CBA_SMS_SUBSCRIPTION_LINK_AND_DUAL_RPC_CANDIDATE_PASS; runtime and historical equivalence unapproved';
+END $verify$;
+COMMIT;
+SQL
+      ;;
+    20261005160000_chat_receipts_for_message.sql)
+      # The original UUID-to-bigint predicate cannot compile. Do not repair it
+      # by broadening tenant or platform access. Use the later exact, stricter
+      # recipient-privacy body as a candidate-only chronology adjustment.
+      # Preserve the October signature and explicit browser/service grants.
+      [[ "$(git hash-object "$file")" == 282291544fb65e4ad96fcca8fb713e49dbc40bad ]] || return 2
+      privacy_file=supabase/migrations/20261105130000_powerhub_chat_receipt_recipient_privacy.sql
+      [[ "$(git hash-object "$privacy_file")" == 481f016f72dce343fb8dcff05c9d55e1ece7e12f ]] || return 2
+      printf '%s\n' 'BEGIN;'
+      cat <<'SQL'
+DO $verify$
+BEGIN
+ IF to_regprocedure('private.chat_current_user_id()') IS NULL
+ OR to_regprocedure('private.chat_can_access_conversation(bigint)') IS NULL
+ OR to_regprocedure('private.powerhub_has_platform_capability(text)') IS NULL
+ OR NOT EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid='public.chat_messages'::regclass AND attname='visibility' AND NOT attisdropped)
+ THEN RAISE EXCEPTION 'CB_A_CHAT_RECEIPT_PRIVACY_PREREQUISITE_MISSING'; END IF;
+END $verify$;
+SQL
+      python3 - "$file" "$privacy_file" <<'PY' || return 2
+import pathlib,sys
+old,new=(pathlib.Path(p).read_text() for p in sys.argv[1:])
+start="CREATE OR REPLACE FUNCTION public.chat_receipts_for_message(p_message_id bigint)"
+end="$function$;"
+assert new.count(start)==1 and old.count("auth.uid()::bigint")==2
+body=new[new.index(start):].split(end,1)[0]+end
+assert "private.chat_can_access_conversation(c.id)" in body
+assert "u.auth_user_id=auth.uid()" in body
+assert "m.visibility = 'internal'" in body
+assert "r.user_id = private.chat_current_user_id()" in body
+assert "m.sender_user_id = private.chat_current_user_id()" in body
+assert "auth.uid()::bigint" not in body
+assert "c.tenant_id = m.tenant_id" in body
+assert "manageSupportChat" in body
+assert old.count(end)==1
+print(body)
+print(old.split(end,1)[1])
+PY
+      cat <<'SQL'
+DO $verify$
+DECLARE fn regprocedure:='public.chat_receipts_for_message(bigint)'::regprocedure;
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_proc WHERE oid=fn AND prosecdef AND proretset
+ AND prorettype='public.chat_message_receipts'::regtype AND pg_get_userbyid(proowner)='postgres'
+ AND proconfig=ARRAY['search_path=""']::text[])
+ OR NOT has_function_privilege('authenticated',fn,'EXECUTE')
+ OR NOT has_function_privilege('service_role',fn,'EXECUTE')
+ OR has_function_privilege('anon',fn,'EXECUTE')
+ OR EXISTS(SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) acl WHERE p.oid=fn AND acl.grantee=0)
+ THEN RAISE EXCEPTION 'CB_A_CHAT_RECEIPT_PRIVACY_CONTRACT_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_CHAT_RECEIPT_PRIVACY_CANDIDATE_PASS; later body used, behavioral equivalence unapproved';
+END $verify$;
+COMMIT;
+SQL
+      ;;
+    20261006153000_powerhub_subaccount_archive_and_payment_rpc_reconciliation.sql)
+      # September 171940 predecessor is INVOKER with three OUT columns.
+      # The pinned October migration adds archive/replay columns and an
+      # explicit service-only DEFINER boundary. Recreate only this identity.
+      [[ "$(git hash-object "$file")" == bc844524eddeb4bd4603cda5e10c0350064b3230 ]] || return 2
+      printf '%s\n' 'BEGIN;'
+      cat <<'SQL'
+CREATE TEMP TABLE cba_staff_status_before ON COMMIT DROP AS
+ SELECT proowner,proconfig,proacl,prosecdef,
+ pg_get_function_result(oid) result_type,array_to_string(proargnames,',') argnames
+ FROM pg_proc WHERE oid=to_regprocedure('public.powerhub_update_staff_profile_status(bigint,bigint,bigint,bigint,text,timestamptz,timestamptz,boolean)');
+DO $verify$
+DECLARE fn regprocedure:=to_regprocedure('public.powerhub_update_staff_profile_status(bigint,bigint,bigint,bigint,text,timestamptz,timestamptz,boolean)');
+BEGIN
+ IF fn IS NULL OR NOT EXISTS(SELECT 1 FROM cba_staff_status_before b
+ WHERE NOT b.prosecdef AND pg_get_userbyid(b.proowner)='postgres' AND b.proconfig=ARRAY['search_path=public, pg_temp']::text[]
+ AND b.result_type='TABLE(profile_id bigint, is_active boolean, suspension_ends_at timestamp with time zone)'
+ AND b.argnames='p_tenant_id,p_site_id,p_actor_user_id,p_profile_id,p_operation,p_suspension_started_at,p_suspension_ends_at,p_is_active,profile_id,is_active,suspension_ends_at')
+ OR NOT has_function_privilege('service_role',fn,'EXECUTE')
+ OR has_function_privilege('anon',fn,'EXECUTE') OR has_function_privilege('authenticated',fn,'EXECUTE')
+ OR EXISTS(SELECT 1 FROM cba_staff_status_before b CROSS JOIN LATERAL aclexplode(coalesce(b.proacl,acldefault('f',b.proowner))) acl WHERE acl.grantee=0)
+ THEN
+ RAISE NOTICE 'CB_A_STAFF_STATUS_PREDECESSOR_DIAGNOSTIC: %',(SELECT jsonb_agg(jsonb_build_object('result',result_type,'args',argnames,'definer',prosecdef,'config',proconfig)) FROM cba_staff_status_before);
+ RAISE EXCEPTION 'CB_A_STAFF_STATUS_PREDECESSOR_MISMATCH';
+ END IF;
+END $verify$;
+DROP FUNCTION public.powerhub_update_staff_profile_status(bigint,bigint,bigint,bigint,text,timestamptz,timestamptz,boolean) RESTRICT;
+SQL
+      cat "$file"
+      printf '\n'
+      cat <<'SQL'
+DO $verify$
+DECLARE fn regprocedure:='public.powerhub_update_staff_profile_status(bigint,bigint,bigint,bigint,text,timestamptz,timestamptz,boolean)'::regprocedure;
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_proc p CROSS JOIN cba_staff_status_before b WHERE p.oid=fn
+ AND p.proowner=b.proowner AND p.proconfig=b.proconfig AND p.prosecdef
+ AND pg_get_function_result(p.oid)='TABLE(profile_id bigint, is_active boolean, suspension_ends_at timestamp with time zone, archived_at timestamp with time zone, replayed boolean)'
+ AND array_to_string(p.proargnames,',')=b.argnames||',archived_at,replayed'
+ AND NOT EXISTS((SELECT * FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) EXCEPT SELECT * FROM aclexplode(coalesce(b.proacl,acldefault('f',b.proowner))))
+ UNION ALL (SELECT * FROM aclexplode(coalesce(b.proacl,acldefault('f',b.proowner))) EXCEPT SELECT * FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))))))
+ OR NOT has_function_privilege('service_role',fn,'EXECUTE') OR has_function_privilege('anon',fn,'EXECUTE') OR has_function_privilege('authenticated',fn,'EXECUTE')
+ THEN RAISE EXCEPTION 'CB_A_STAFF_STATUS_TARGET_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_STAFF_STATUS_ARCHIVE_REPLAY_CANDIDATE_PASS; runtime acceptance unresolved';
 END $verify$;
 COMMIT;
 SQL
