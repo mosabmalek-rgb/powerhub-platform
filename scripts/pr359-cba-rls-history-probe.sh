@@ -894,6 +894,51 @@ emit_dated_file() {
   local file="$1"
   printf '\\set VERBOSITY verbose\n'
   case "$(basename "$file")" in
+    20261110211645_powerhub_financial_gl_b4_document_source_audit.sql|20261110213320_powerhub_financial_gl_b4_company_movement_provenance.sql)
+      # Both pinned deployed definitions omit the SQL statement terminator.
+      # Restore only that delimiter, retaining bodies and restrictive ACLs.
+      case "$(basename "$file")" in
+        20261110211645_powerhub_financial_gl_b4_document_source_audit.sql)
+          [[ "$(git hash-object "$file")" == ca3f69a11218541c400468731e1d6a6dab09c04d ]] || return 2
+          fn=powerhub_financial_gl_subledger_document_audit ;;
+        20261110213320_powerhub_financial_gl_b4_company_movement_provenance.sql)
+          [[ "$(git hash-object "$file")" == b6f1f36575aad2f0f38995b7adee972168ed4d64 ]] || return 2
+          fn=powerhub_financial_gl_company_movement_audit ;;
+        *) return 2 ;;
+      esac
+      printf '%s\n' 'BEGIN;'
+      python3 - "$file" "$fn" <<'PY' || return 2
+import pathlib,sys
+source=pathlib.Path(sys.argv[1]).read_text()
+fn=sys.argv[2]
+old="$function$\n\nREVOKE ALL ON FUNCTION public."+fn+"(bigint,bigint,text) FROM PUBLIC,anon,authenticated;"
+new=old.replace("$function$\n","$function$;\n",1)
+assert source.count(old)==1
+assert source.count("$function$")==2
+assert source.count("GRANT EXECUTE ON FUNCTION public."+fn+"(bigint,bigint,text) TO service_role;")==1
+print(source.replace(old,new),end="")
+PY
+      printf '\n'
+      # Function identifier is selected exclusively by the pinned cases.
+      printf "SELECT set_config('cba.audit_signature','public.%s(bigint,bigint,text)',true);\n" "$fn"
+      cat <<'SQL'
+DO $verify$
+DECLARE fn regprocedure := current_setting('cba.audit_signature')::regprocedure;
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_proc WHERE oid=fn AND NOT prosecdef AND provolatile='s'
+    AND prorettype='jsonb'::regtype AND pg_get_userbyid(proowner)='postgres'
+    AND proconfig=ARRAY['search_path=pg_catalog, public, pg_temp'])
+ OR NOT has_function_privilege('service_role',fn,'EXECUTE')
+ OR has_function_privilege('anon',fn,'EXECUTE')
+ OR has_function_privilege('authenticated',fn,'EXECUTE')
+ OR EXISTS(SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+     WHERE p.oid=fn AND a.grantee=0 AND a.privilege_type='EXECUTE')
+ THEN RAISE EXCEPTION 'CB_A_FINANCIAL_AUDIT_DEFINITION_OR_ACL_MISMATCH: %',fn; END IF;
+ RAISE NOTICE 'PR359_CBA_FINANCIAL_AUDIT_DELIMITER_CANDIDATE_PASS: %; runtime acceptance unresolved',fn;
+END $verify$;
+COMMIT;
+SQL
+      ;;
     20261108225500_powerhub_account_transactions_identity_sequence_reconcile.sql)
       # The historical file requires the protected runner's transaction.
       # Retain its table lock, sequence checks, and transactional restart.
