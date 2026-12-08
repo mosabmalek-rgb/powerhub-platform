@@ -221,7 +221,27 @@ sql < supabase/tests/pr359_cba_composed_catalog_assert.sql
 writer_acl_after="$(sql -qAt < supabase/tests/pr359_cba_composed_writer_acl.sql)"
 [[ "$writer_acl_after" == "$writer_acl_before" ]] || { echo PR359_CBA_WRITER_OWNER_OR_ACL_DRIFT >&2; exit 1; }
 echo PR359_CBA_COMPOSED_WRITER_OWNER_ACL_PARITY_PASS
-sql < supabase/tests/pr359_cba_composed_runtime_role.sql
+# The positive automation fixture is independent of the subscriber fixture.
+# Run both in separate psql sessions; a failure must not hide the other result.
+# Keep the existing behavior for other composition modes.
+if [[ "$kind" == historical-candidate ]]; then
+  runtime_failed=0
+  if sql < supabase/tests/pr359_cba_composed_runtime_role.sql; then
+    echo 'PR359_CBA_RUNTIME_ROLE_GROUP_PASS'
+  else
+    echo 'PR359_CBA_RUNTIME_ROLE_GROUP_FAIL' >&2
+    runtime_failed=1
+  fi
+  if sql < supabase/tests/pr359_cba_composed_a2_positive_run.sql; then
+    echo 'PR359_CBA_A2_POSITIVE_RUN_GROUP_PASS'
+  else
+    echo 'PR359_CBA_A2_POSITIVE_RUN_GROUP_FAIL' >&2
+    runtime_failed=1
+  fi
+  [[ "$runtime_failed" == 0 ]] || exit 1
+else
+  sql < supabase/tests/pr359_cba_composed_runtime_role.sql
+fi
 cleanup
 created=false
 trap - EXIT
