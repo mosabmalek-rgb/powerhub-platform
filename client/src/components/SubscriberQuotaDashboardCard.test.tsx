@@ -59,4 +59,28 @@ describe("SubscriberQuotaDashboardCard", () => {
     expect(screen.getByText("بلغت الحد الأقصى للمشتركين في باقتك.")).toBeInTheDocument();
   });
 
+  it("does not display 100 percent while one slot remains or warn below 80 percent", () => {
+    const props = { packageCodes: ["basic", "advanced"], canRequestUpgrade: true, requesting: false, onRequestUpgrade: vi.fn() };
+    const { rerender } = render(<SubscriberQuotaDashboardCard {...props} quota={{ plan: "basic", limit: 1000, currentCount: 999, remaining: 1 }} />);
+    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "99");
+    expect(screen.queryByRole("button", { name: "طلب ترقية الباقة" })).not.toBeInTheDocument();
+    rerender(<SubscriberQuotaDashboardCard {...props} quota={{ plan: "basic", limit: 1000, currentCount: 799, remaining: 201 }} />);
+    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "79");
+    expect(screen.queryByText(/اقتربت من الحد الأقصى/)).not.toBeInTheDocument();
+    rerender(<SubscriberQuotaDashboardCard {...props} quota={{ plan: "basic", limit: 1000, currentCount: 800, remaining: 200 }} />);
+    expect(screen.getByText(/استهلكت 80%/)).toBeInTheDocument();
+  });
+
+  it.each([{ eligible: false, enabled: true }, { eligible: true, enabled: false }])("keeps disabled admission distinct from exhaustion: %o", (policy) => {
+    const props = { packageCodes: ["basic", "advanced"], canRequestUpgrade: true, requesting: false, onRequestUpgrade: vi.fn() };
+    const quota = { plan: "basic", limit: 5, currentCount: 5, remaining: 0, ...policy };
+    const { rerender } = render(<SubscriberQuotaDashboardCard {...props} quota={quota} />);
+    expect(screen.getByText("إضافة المشتركين غير متاحة وفق السياسة الحالية.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "طلب ترقية الباقة" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "طلب إضافة +50" })).not.toBeInTheDocument();
+    rerender(<SubscriberQuotaDashboardCard {...props} quota={{ ...quota, eligible: true, enabled: true }} />);
+    expect(screen.queryByText("إضافة المشتركين غير متاحة وفق السياسة الحالية.")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "طلب ترقية الباقة" })).toBeInTheDocument();
+  });
+
 });

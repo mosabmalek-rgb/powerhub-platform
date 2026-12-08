@@ -10,8 +10,9 @@ export function SubscriberQuotaDashboardCard({ quota, canRequestUpgrade, request
   if (!quota) return null;
   const unlimited = quota.limit === null;
   const disabled = quota.eligible === false || quota.enabled === false;
-  const percentage = quota.limit === null ? 0 : quota.limit === 0 ? 100 : Math.min(100, Math.round((quota.currentCount / quota.limit) * 100));
   const reached = quota.remaining === 0;
+  // Whole-percent display must never indicate exhaustion while capacity remains.
+  const percentage = quota.limit === null ? 0 : reached || quota.limit === 0 ? 100 : Math.min(99, Math.floor((quota.currentCount / quota.limit) * 100));
   const warning = !unlimited && percentage >= 80;
   const hasPendingRequest = upgradeRequest?.status === "pending" || upgradeRequest?.status === "reviewing";
   const now = Date.now();
