@@ -5,24 +5,27 @@ DO $guard$ BEGIN IF current_database()<>'pr359_cba_lifecycle_test' THEN RAISE EX
 CREATE TABLE public.subscribers (
  id bigint PRIMARY KEY, tenant_id bigint NOT NULL, site_id bigint NOT NULL,
  service_status text NOT NULL, archived_at timestamptz, archived_by_user_id bigint,
- purge_after_at timestamptz, purge_started_at timestamptz, updated_at timestamptz DEFAULT now()
+ purge_after_at timestamptz, purge_started_at timestamptz, updated_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE TABLE public.offline_sync_operations (
- user_id bigint, client_operation_id text, tenant_id bigint, site_id bigint,
- operation_type text, entity_type text, entity_id bigint, response jsonb,
+ user_id bigint NOT NULL, client_operation_id text NOT NULL, tenant_id bigint NOT NULL, site_id bigint NOT NULL,
+ operation_type text NOT NULL, entity_type text NOT NULL, entity_id bigint NOT NULL, response jsonb NOT NULL,
  UNIQUE(user_id,client_operation_id)
 );
 CREATE TABLE public.audit_logs (
- tenant_id bigint, site_id bigint, user_id bigint, entity_type text, entity_id text,
- action text, before_data jsonb, after_data jsonb
+ tenant_id bigint NOT NULL, site_id bigint NOT NULL, user_id bigint, entity_type text NOT NULL, entity_id text NOT NULL,
+ action text NOT NULL, before_data jsonb, after_data jsonb
 );
 CREATE TABLE public.fixture_quota(tenant_id bigint PRIMARY KEY, eligible boolean, enabled boolean, effective_limit_mode text, effective_limit integer);
 CREATE FUNCTION public.powerhub_resolve_tenant_feature_policy(p_tenant_id bigint,p_feature text)
 RETURNS TABLE(eligible boolean,enabled boolean,effective_limit_mode text,effective_limit integer)
 LANGUAGE sql AS $$ SELECT eligible,enabled,effective_limit_mode,effective_limit FROM public.fixture_quota WHERE tenant_id=p_tenant_id $$;
-CREATE FUNCTION public.powerhub_effective_tenant_quota(p_tenant_id bigint,p_resource text)
-RETURNS integer LANGUAGE sql AS $$ SELECT effective_limit FROM public.fixture_quota WHERE tenant_id=p_tenant_id $$;
-INSERT INTO public.fixture_quota VALUES(10,true,true,'manual',1);
+-- Mirror the observed Staging helper arity/default, not its implementation.
+-- Separate synthetic catalog capacity from the manual feature-policy limit.
+ALTER TABLE public.fixture_quota ADD COLUMN catalog_limit integer;
+CREATE FUNCTION public.powerhub_effective_tenant_quota(p_tenant_id bigint,p_resource text,p_at timestamptz DEFAULT now())
+RETURNS integer LANGUAGE sql AS $ SELECT catalog_limit FROM public.fixture_quota WHERE tenant_id=p_tenant_id AND p_resource='subscribers' AND p_at IS NOT NULL $;
+INSERT INTO public.fixture_quota(tenant_id,eligible,enabled,effective_limit_mode,effective_limit,catalog_limit) VALUES(10,true,true,'manual',1,1);
 INSERT INTO public.subscribers(id,tenant_id,site_id,service_status) VALUES(101,10,20,'active'),(102,10,21,'suspended'),(201,11,20,'active');
 
 -- Exact lifecycle function only from migration blob e41dd91c9eb76d49fb9834b57b2733ee96fc7cf8; no retention or purge DDL.
@@ -207,5 +210,36 @@ BEGIN
  THEN RAISE EXCEPTION 'missing policy was silently treated as quota'; END IF;
  RAISE NOTICE 'PR359_CBA_A1_QUOTA_POLICY_TRANSITIONS_FIXTURE_PASS';
 END $quota_policy_test$;
+
+-- The catalog-mode resolver must use the actual callable arity with its default
+-- timestamp and keep the quota summary and restoration decision consistent.
+DO $catalog_policy_test$
+DECLARE q record; r record; n bigint;
+BEGIN
+ IF current_database()<>'pr359_cba_lifecycle_test' THEN RAISE EXCEPTION 'fixture only'; END IF;
+ IF to_regprocedure('public.powerhub_effective_tenant_quota(bigint,text)') IS NOT NULL OR
+    to_regprocedure('public.powerhub_effective_tenant_quota(bigint,text,timestamptz)') IS NULL
+ THEN RAISE EXCEPTION 'synthetic helper signature mismatch'; END IF;
+ UPDATE public.fixture_quota SET eligible=true,enabled=true,effective_limit_mode='package',effective_limit=99,catalog_limit=2 WHERE tenant_id=10;
+ SELECT * INTO STRICT q FROM public.powerhub_subscriber_quota_summary_v2(10);
+ IF ROW(q.current_count,q.quota_limit,q.remaining,q.can_create,q.limit_source)
+    IS DISTINCT FROM ROW(2,2,0,false,'catalog_and_approved_addons'::text)
+ THEN RAISE EXCEPTION 'catalog capacity mismatch'; END IF;
+ SELECT count(*) INTO n FROM public.audit_logs;
+ BEGIN
+   PERFORM public.powerhub_change_subscriber_lifecycle(10,20,7,103,'restore','00000000-0000-4000-8000-000000000005');
+   RAISE EXCEPTION 'catalog limit restore accepted';
+ EXCEPTION WHEN OTHERS THEN IF SQLERRM<>'SUBSCRIBER_QUOTA_REACHED' THEN RAISE; END IF; END;
+ IF (SELECT count(*) FROM public.audit_logs)<>n OR EXISTS(SELECT 1 FROM public.offline_sync_operations WHERE client_operation_id='00000000-0000-4000-8000-000000000005')
+ THEN RAISE EXCEPTION 'catalog refusal persisted effects'; END IF;
+ UPDATE public.fixture_quota SET catalog_limit=3 WHERE tenant_id=10;
+ SELECT * INTO STRICT r FROM public.powerhub_change_subscriber_lifecycle(10,20,7,103,'restore','00000000-0000-4000-8000-000000000005');
+ SELECT * INTO STRICT q FROM public.powerhub_subscriber_quota_summary_v2(10);
+ IF r.archived_at IS NOT NULL OR r.replayed OR
+    ROW(q.current_count,q.quota_limit,q.remaining,q.can_create)
+    IS DISTINCT FROM ROW(3,3,0,false)
+ THEN RAISE EXCEPTION 'catalog capacity restore mismatch'; END IF;
+ RAISE NOTICE 'PR359_CBA_A1_CATALOG_DEFAULT_ARITY_FIXTURE_PASS';
+END $catalog_policy_test$;
 
 ROLLBACK;
