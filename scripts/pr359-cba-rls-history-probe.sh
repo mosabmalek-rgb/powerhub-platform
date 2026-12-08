@@ -976,7 +976,7 @@ BEGIN
  END IF;
  FOR old IN SELECT * FROM cba_portal_before LOOP
   IF old.result_type<>'TABLE(portal_code text, display_name text, primary_color text, accent_color text, site_name text, city text)'
-     OR old.argnames<>CASE WHEN old.signature LIKE '%theme(text)' THEN 'p_portal_code,' ELSE '' END||'portal_code,display_name,primary_color,accent_color,site_name,city'
+     OR old.argnames IS DISTINCT FROM ((CASE WHEN old.signature LIKE '%theme(text)' THEN 'p_portal_code,' ELSE '' END)||'portal_code,display_name,primary_color,accent_color,site_name,city')
      OR old.proowner<>(SELECT oid FROM pg_roles WHERE rolname='postgres') OR NOT old.prosecdef
      OR old.provolatile<>'s' OR old.proconfig IS DISTINCT FROM ARRAY['search_path=""']
      OR NOT has_function_privilege('service_role',old.signature,'EXECUTE')
@@ -989,6 +989,13 @@ BEGIN
  END LOOP;
  -- Check all known prerequisite objects together, before any DROP. Do not
  -- synthesize a policy helper or grant access based on a later live definition.
+ RAISE NOTICE 'CB_A_PORTAL_PREREQUISITE_CENSUS logo_access=% logo_key=% entitlement_table=% platform_settings=% feature_catalog=% tenant_controls=%',
+   to_regprocedure('public.powerhub_subscriber_portal_logo_access(bigint)') IS NOT NULL,
+   EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid='public.site_portal_settings'::regclass AND attname='logo_key' AND NOT attisdropped),
+   to_regclass('public.tenant_feature_entitlements') IS NOT NULL,
+   to_regclass('public.platform_settings') IS NOT NULL,
+   to_regclass('public.feature_catalog') IS NOT NULL,
+   to_regclass('public.tenant_feature_controls') IS NOT NULL;
  IF to_regprocedure('public.powerhub_subscriber_portal_logo_access(bigint)') IS NULL
     OR NOT EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid='public.site_portal_settings'::regclass AND attname='logo_key' AND NOT attisdropped)
  THEN
