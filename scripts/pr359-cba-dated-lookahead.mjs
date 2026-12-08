@@ -22,8 +22,8 @@ function splitSql(source) {
   if(source.slice(start).trim())out.push({sql:source.slice(start),header:masked.join(""),dollarCount});
   return out;
 }
-function selectDefinitions(source) {
-  return splitSql(source).flatMap(x=>{
+function selectDefinitions(source, statements=splitSql(source)) {
+  return statements.flatMap(x=>{
     const name=x.header.match(/^\s*create\s+or\s+replace\s+function\s+public\.([a-z_][a-z0-9_]*)\s*\(/i)?.[1];
     const languages=[...x.header.matchAll(/\blanguage\s+([a-z_][a-z0-9_]*)\b/gi)].map(m=>m[1].toLowerCase());
     if(!name||x.dollarCount<1||languages.length!==1||!["sql","plpgsql"].includes(languages[0])||!/\bas\b/i.test(x.header)||!x.header.trimEnd().endsWith(";"))return [];
@@ -33,6 +33,23 @@ function selectDefinitions(source) {
 
 assert.deepEqual(selectDefinitions("-- a;\nCREATE OR REPLACE FUNCTION public.a() RETURNS int LANGUAGE sql AS $$ SELECT 1; $$; /* nested /* x */ y */ SELECT ';';").map(x=>x.name),["a"]);
 assert.equal(selectDefinitions("CREATE OR REPLACE FUNCTION public.c() RETURNS int AS 'x','y' LANGUAGE c;").length,0);
+// Lexical declarations are diagnostic hints, never proof of a prerequisite.
+// Do not execute arbitrary DDL or skip the ordered replay to test a hint.
+function relationDeclarations(statements) {
+  return statements.flatMap(({header})=>{
+    const m=header.match(/^\s*create\s+(?:unlogged\s+)?(?:table|(?:materialized\s+)?view|sequence|type)\s+(?:if\s+not\s+exists\s+)?([a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*)\b/i);
+    return m?[m[1].toLowerCase()]:[];
+  });
+}
+function missingRelation(stderr) {
+  return stderr.match(/\bERROR:\s+42P01:\s+relation "([a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z_][a-zA-Z0-9_]*)?)" does not exist\b/)?.[1]||null;
+}
+assert.deepEqual(relationDeclarations(splitSql("CREATE TABLE IF NOT EXISTS public.sample(id int); -- ignored\n CREATE VIEW public.v AS SELECT 1; SELECT 'create table public.fake(x int)';")),["public.sample","public.v"]);
+assert.equal(missingRelation('ERROR:  42P01: relation "public.sample" does not exist'),"public.sample");
+assert.equal(missingRelation('ERROR:  42703: column "x" does not exist'),null);
+if(process.argv.length===3&&process.argv[2]==="--self-test"){
+  console.log("CB_A_LOOKAHEAD_PARSER_SELF_TEST_PASS");process.exit(0);
+}
 const [container, appliedRaw]=process.argv.slice(2);
 assert.equal(process.argv.length,4);
 assert.equal(process.env.GITHUB_ACTIONS,"true");
@@ -62,21 +79,30 @@ const manifest=fs.readFileSync("scripts/pr359-cba-dated-migrations.manifest","ut
  assert.ok(m,"manifest shape");return m[2];
 });
 assert.equal(manifest.length,624);
-const window=48, maxDefinitions=120;
+const window=96, maxDefinitions=240, budgetMs=240000;
 let total=0, unreadable=0, attempted=0, rollbackOk=0, failed=0, skipped=0;
-const queue=[];
+const queue=[], declarations=new Map(), byState=new Map(), byDependency=new Map();
 for(let i=0;i<manifest.length;i++){
  const filename=manifest[i];
  let defs;
- try{defs=selectDefinitions(fs.readFileSync(path.join("supabase/migrations",filename),"utf8"));}
+ try{
+  const source=fs.readFileSync(path.join("supabase/migrations",filename),"utf8");
+  const statements=splitSql(source);
+  defs=selectDefinitions(source,statements);
+  for(const name of relationDeclarations(statements)){
+    if(!declarations.has(name))declarations.set(name,[]);
+    declarations.get(name).push(i);
+  }
+ }
  catch{unreadable++;if(i>=applied&&i<applied+window)console.log("CB_A_LOOKAHEAD_UNPARSED file="+filename);continue;}
  total+=defs.length;
  if(i<applied||i>=applied+window)continue;
- for(const def of defs)queue.push({filename,...def});
+ for(const def of defs)queue.push({filename,index:i,...def});
 }
 console.log("CB_A_LOOKAHEAD_SOURCE_CENSUS files=624 sql_plpgsql_definitions="+total+" unparsed_files="+unreadable);
+const started=Date.now();
 for(const def of queue){
- if(attempted>=maxDefinitions||Buffer.byteLength(def.sql)>90000){skipped++;continue;}
+ if(attempted>=maxDefinitions||Date.now()-started>=budgetMs||Buffer.byteLength(def.sql)>90000){skipped++;continue;}
  attempted++;
  // -c passes the text as SQL, not as a psql script. No psql metacommands.
  // Independent transaction; SQL and PL/pgSQL function definitions only.
@@ -85,8 +111,22 @@ for(const def of queue){
  if(result.status===0){rollbackOk++;continue;}
  failed++;
  const state=(result.stderr||"").match(/\bERROR:\s+([0-9A-Z]{5}):/)?.[1]||"UNKNOWN";
- console.log("CB_A_LOOKAHEAD_BLOCKED_AT_CURRENT_PREFIX file="+def.filename+" function="+def.name+" SQLSTATE="+state);
+ byState.set(state,(byState.get(state)||0)+1);
+ const rel=missingRelation(result.stderr||"");
+ let hint="";
+ if(rel){
+  // The first unquoted declaration in the pinned manifest is a source hint,
+  // not an assertion that the relation exists or that the source is correct.
+  const qualified=rel.includes(".")?rel:"public."+rel;
+  const first=declarations.get(qualified.toLowerCase())?.[0];
+  const category=first===undefined?"no-lexical-declaration":first<applied?"prior-prefix":first===def.index?"same-file":first<def.index?"earlier-unapplied-file":"later-file";
+  byDependency.set(category,(byDependency.get(category)||0)+1);
+  hint=" missing_relation="+rel+" dependency_hint="+category+(first===undefined?"":" declared_in="+manifest[first]);
+ }
+ console.log("CB_A_LOOKAHEAD_BLOCKED_AT_CURRENT_PREFIX file="+def.filename+" function="+def.name+" SQLSTATE="+state+hint);
 }
 const post=query("SELECT current_database()='postgres' AND current_setting('cron.launch_active_jobs',true)='off';");
 assert.equal(post.status,0);assert.equal(post.stdout.trim(),"t");
+console.log("CB_A_LOOKAHEAD_SQLSTATE_COUNTS "+JSON.stringify(Object.fromEntries(byState)));
+console.log("CB_A_LOOKAHEAD_DEPENDENCY_HINT_COUNTS "+JSON.stringify(Object.fromEntries(byDependency)));
 console.log("CB_A_LOOKAHEAD_NON_AUTHORIZING applied_prefix="+applied+" window_files="+Math.min(window,624-applied)+" definitions_attempted="+attempted+" rollback_ok="+rollbackOk+" blocked="+failed+" skipped="+skipped+" strict_progress_unchanged=true");

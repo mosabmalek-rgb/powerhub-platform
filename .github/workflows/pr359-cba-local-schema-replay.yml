@@ -17,6 +17,11 @@ jobs:
       - uses: supabase/setup-cli@v3
         with:
           version: 3.5.0
+      - name: Validate replay and larger batch diagnostics before starting Docker
+        run: |
+          bash -n scripts/pr359-cba-rls-history-probe.sh
+          node --check scripts/pr359-cba-dated-lookahead.mjs
+          node scripts/pr359-cba-dated-lookahead.mjs --self-test
       - name: Prepare fresh unlinked local project
         run: |
           set -euo pipefail
@@ -38,13 +43,45 @@ jobs:
           mkdir -p supabase/migrations
           sed -i 's/^project_id = .*/project_id = "pr359-cba-local-schema"/' supabase/config.toml
           grep -q '^project_id = "pr359-cba-local-schema"$' supabase/config.toml
+          # The mail UI is not a replay dependency, but retain the service
+          # and its other configuration. Allocate an unused local host port
+          # instead of failing on a runner process already using 54324.
+          python3 - <<'PY'
+          import copy, pathlib, re, socket, tomllib
+          p = pathlib.Path("supabase/config.toml")
+          original = p.read_text()
+          cfg = tomllib.loads(original)
+          sections = [k for k in ("inbucket", "mail", "mailpit")
+                      if isinstance(cfg.get(k), dict) and cfg[k].get("port") == 54324]
+          assert len(sections) == 1, "CB_A_LOCAL_MAIL_CONFIG_UNEXPECTED"
+          section = sections[0]
+          with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+              sock.bind(("0.0.0.0", 0))
+              port = sock.getsockname()[1]
+          assert port != 54324
+          pattern = rf"(?ms)(^\[{section}\][ \t]*\n[^\[]*?^port[ \t]*=[ \t]*)54324(?=[ \t]*(?:#.*)?$)"
+          changed, count = re.subn(pattern, lambda m: m.group(1) + str(port), original)
+          assert count == 1, "CB_A_LOCAL_MAIL_PORT_REWRITE_MISMATCH"
+          expected = copy.deepcopy(cfg)
+          expected[section]["port"] = port
+          assert tomllib.loads(changed) == expected, "CB_A_LOCAL_CONFIG_UNEXPECTED_CHANGE"
+          p.write_text(changed)
+          print(f"CB_A_LOCAL_MAIL_PORT_ALLOCATED={port}")
+          PY
+      - name: Start verified unlinked local stack
+        id: local_start
+        run: |
+          set -euo pipefail
+          cd "$LOCAL_PROJECT"
+          test ! -e supabase/.temp/project-ref
+          supabase start
+          test "$(docker --host unix:///var/run/docker.sock inspect -f '{{.State.Running}}' supabase_db_pr359-cba-local-schema)" = true
       - name: Replay unmodified historical migrations on local stack
         id: historical_replay
         run: |
           set -euo pipefail
           cd "$LOCAL_PROJECT"
           test ! -e supabase/.temp/project-ref
-          supabase start
           cp "$GITHUB_WORKSPACE"/supabase/migrations/*.sql supabase/migrations/
           printf 'Repository SQL files: '
           find supabase/migrations -maxdepth 1 -name '*.sql' | wc -l
@@ -61,7 +98,7 @@ jobs:
       - name: Compose and check exact candidate in disposable database
         run: bash scripts/pr359-cba-compose-local.sh historical supabase_db_pr359-cba-local-schema
       - name: Characterize missing 0005 prerequisite with pinned upstream template (non-authorizing)
-        if: failure() && steps.historical_replay.outcome == 'failure'
+        if: failure() && steps.local_start.outcome == 'success' && steps.historical_replay.outcome == 'failure'
         run: bash scripts/pr359-cba-rls-history-probe.sh
       - name: Cleanup disposable local stack
         if: always()
