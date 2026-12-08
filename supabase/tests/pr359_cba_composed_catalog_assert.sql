@@ -101,7 +101,7 @@ END $test$;
 -- Validate the effective actor at the trigger, not merely the RPC grant.
 DO $payment_roles$
 DECLARE writer record; fn regprocedure; proc_row record; r text; rel regclass;
-        effective_role text; unexpected text;
+        effective_role text; unexpected text; payment_write_count integer;
 BEGIN
  IF current_database()<>'pr359_runtime_integration_test' THEN
   RAISE EXCEPTION 'disposable payment writer check only';
@@ -121,7 +121,8 @@ BEGIN
   ('public.powerhub_create_payment(bigint,bigint,bigint,bigint,bigint,text,numeric,text,bigint,text,text,text,text,text,bigint,uuid)',false,'insert'),
   ('public.powerhub_record_security_deposit_receipt(bigint,bigint,bigint,bigint,text,numeric,bigint,text,text,uuid)',true,'insert'),
   ('public.powerhub_refund_subscriber_security_deposit(bigint,bigint,bigint,bigint,numeric,text,bigint,text,text,uuid,boolean)',true,'insert'),
-  ('public.powerhub_claim_storage_image_retention_objects(text[],uuid,timestamptz)',true,'receipt_image')
+  ('public.powerhub_claim_storage_image_retention_objects(text[],uuid,timestamptz)',true,'receipt_image'),
+  ('public.powerhub_exceptional_locked_edit(bigint,bigint,bigint,text,bigint,text,text,text,timestamptz,text)',false,'reference_only')
  ) AS w(signature,is_definer,kind) LOOP
   fn:=to_regprocedure(writer.signature);
   IF fn IS NULL THEN RAISE EXCEPTION 'CB_A_PAYMENT_WRITER_MISSING: %',writer.signature; END IF;
@@ -138,6 +139,17 @@ BEGIN
   THEN RAISE EXCEPTION 'CB_A_PAYMENT_WRITER_BODY_CHANGED: %',fn; END IF;
   IF writer.kind='receipt_image' AND proc_row.prosrc !~* 'update[[:space:]]+(public\.)?payments[[:space:]]+set[[:space:]]+receipt_image_key[[:space:]]*='
   THEN RAISE EXCEPTION 'CB_A_PAYMENT_RETENTION_BODY_CHANGED: %',fn; END IF;
+  -- Run 48151085088 found the legacy exceptional edit writer. Its pinned
+  -- 0020 source (5b139638915fbca4d8648ecf6e66bfa27360eb5f) changes only
+  -- reference_no and updated_at on payments. Do not infer authorization
+  -- from its name: require the exact statement and a single lexical write.
+  IF writer.kind='reference_only' THEN
+   SELECT count(*) INTO payment_write_count FROM regexp_matches(proc_row.prosrc,
+    '(insert[[:space:]]+into[[:space:]]+(public\.)?payments\M|update[[:space:]]+(public\.)?payments\M|delete[[:space:]]+from[[:space:]]+(public\.)?payments\M|truncate[[:space:]]+(table[[:space:]]+)?(public\.)?payments\M)', 'gi');
+   IF payment_write_count<>1
+      OR strpos(proc_row.prosrc,'update public.payments set reference_no=p_reference_no, updated_at=now() where id=p_entity_id returning to_jsonb(payments.*) into v_after;')=0
+   THEN RAISE EXCEPTION 'CB_A_PAYMENT_EXCEPTIONAL_REFERENCE_CONTRACT_CHANGED: %',fn; END IF;
+  END IF;
   effective_role:=CASE WHEN proc_row.prosecdef THEN proc_row.owner_name ELSE 'service_role' END;
   -- The capture trigger is SECURITY INVOKER. Both actual writer contexts
   -- must possess the required journal privileges and RLS bypass semantics.
@@ -151,7 +163,8 @@ BEGIN
   END LOOP;
   RAISE NOTICE 'CB_A_PAYMENT_WRITER_CONTEXT: % effective=%',fn,effective_role;
  END LOOP;
- -- A receipt-image-only UPDATE must not fire an UPDATE OF status trigger.
+ -- Receipt-image-only and exceptional reference-only UPDATE statements
+ -- must not fire an UPDATE OF status trigger.
  IF NOT EXISTS(SELECT 1 FROM pg_trigger t JOIN pg_attribute a ON a.attrelid=t.tgrelid AND a.attname='status'
     WHERE t.tgrelid='public.payments'::regclass AND t.tgname='powerhub_capture_payment_completion_v2'
       AND t.tgattr::text=a.attnum::text AND t.tgtype::integer & 4=4 AND t.tgtype::integer & 16=16)
@@ -166,7 +179,8 @@ BEGIN
      'public.powerhub_create_payment(bigint,bigint,bigint,bigint,bigint,text,numeric,text,bigint,text,text,text,text,text,bigint,uuid)'::regprocedure,
      'public.powerhub_record_security_deposit_receipt(bigint,bigint,bigint,bigint,text,numeric,bigint,text,text,uuid)'::regprocedure,
      'public.powerhub_refund_subscriber_security_deposit(bigint,bigint,bigint,bigint,numeric,text,bigint,text,text,uuid,boolean)'::regprocedure,
-     'public.powerhub_claim_storage_image_retention_objects(text[],uuid,timestamptz)'::regprocedure
+     'public.powerhub_claim_storage_image_retention_objects(text[],uuid,timestamptz)'::regprocedure,
+     'public.powerhub_exceptional_locked_edit(bigint,bigint,bigint,text,bigint,text,text,text,timestamptz,text)'::regprocedure
    );
  IF unexpected IS NOT NULL THEN RAISE EXCEPTION 'CB_A_PAYMENT_UNREVIEWED_LEXICAL_WRITERS: %',unexpected; END IF;
  RAISE NOTICE 'PR359_CBA_COMPOSED_PAYMENT_WRITER_CONTEXT_PASS; direct lexical census only; caller closure and functional acceptance remain open';
