@@ -358,11 +358,16 @@ DO $patch$ DECLARE d text; old text; replacement text; BEGIN
  d:=replace(d,old,$body$if v_response->>'action' is distinct from p_action then raise exception 'SUBSCRIBER_OPERATION_SCOPE_CONFLICT'; end if;
      $body$||old);
 
- old:=$body$ if p_client_operation_id is not null then$body$;
- -- Existing lifecycle contains two such branches; replace the first only,
- -- after verifying the operation lock immediately follows the target branch.
+ -- The historical e41dd91c definition indents the operation lock three
+ -- spaces, while the isolated fixture indents it four. Match exactly one
+ -- of these two source forms, including the complete lock arguments.
+ -- Preserve the existing per-operation lock and its branch.
  old:=$body$ if p_client_operation_id is not null then
+   perform pg_advisory_xact_lock(hashtext('subscriber-lifecycle:'||p_user_id||':'||p_client_operation_id));$body$;
+ IF strpos(d,old)=0 THEN
+  old:=$body$ if p_client_operation_id is not null then
     perform pg_advisory_xact_lock(hashtext('subscriber-lifecycle:'$body$;
+ END IF;
  IF (length(d)-length(replace(d,old,'')))/length(old)<>1 THEN RAISE EXCEPTION 'lifecycle lock anchor drift'; END IF;
  d:=replace(d,old,$body$ perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('powerhub:company-account-delta-tenant:'||p_tenant_id::text,0));
  perform pg_advisory_xact_lock(p_tenant_id);
@@ -370,6 +375,11 @@ $body$||old);
  old:=$body$    select count(*)::integer into v_count from public.subscribers where tenant_id=p_tenant_id and archived_at is null and id<>p_subscriber_id;
     v_limit:=public.powerhub_effective_tenant_quota(p_tenant_id,'subscribers');
     if v_count>=v_limit then raise exception 'SUBSCRIBER_QUOTA_REACHED'; end if;$body$;
+ IF strpos(d,old)=0 THEN
+  old:=$body$   select count(*)::integer into v_count from public.subscribers where tenant_id=p_tenant_id and archived_at is null and id<>p_subscriber_id;
+   v_limit:=public.powerhub_effective_tenant_quota(p_tenant_id,'subscribers');
+   if v_count>=v_limit then raise exception 'SUBSCRIBER_QUOTA_REACHED'; end if;$body$;
+ END IF;
  replacement:=$body$    select * into strict v_quota_contract from public.powerhub_subscriber_quota_contract_v2(p_tenant_id);
     if not coalesce(v_quota_contract.eligible,false) or not coalesce(v_quota_contract.enabled,false) then raise exception 'SUBSCRIBER_FEATURE_DISABLED'; end if;
     v_count:=v_quota_contract.active_count;
@@ -390,6 +400,11 @@ $body$||old);
  -- Keep the existing archived identity matching/rejection semantics. The
  -- count anchor must be verified against the actual full schema.
  old:='select count(*)::int into cnt from public.subscribers where tenant_id=p_tenant_id and archived_at is null;';
+ -- 62c8f788 historical bulk definition counts every tenant row. The
+ -- same canonical quota contract must replace that count as well.
+ IF strpos(d,old)=0 THEN
+  old:='select count(*)::int into cnt from public.subscribers where tenant_id=p_tenant_id;';
+ END IF;
  IF (length(d)-length(replace(d,old,'')))/length(old)<>1 THEN RAISE EXCEPTION 'bulk nonarchived count anchor drift'; END IF;
  EXECUTE replace(d,old,'cnt:=v_feature_policy.active_count;');
 END $patch$;
