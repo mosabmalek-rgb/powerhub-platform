@@ -122,7 +122,95 @@ echo PR359_CBA_WRITER_PREREQUISITES_PASS
 writer_acl_before="$(sql -qAt < supabase/tests/pr359_cba_composed_writer_acl.sql)"
 [[ "$writer_acl_before" =~ ^[a-f0-9]{32}$ ]] || exit 1
 echo PR359_CBA_WRITER_ACL_PREFLIGHT_PASS
-sql < docs/security/pr359-cb-a-runtime-integration-draft-20261207.sql
+# Run 48158413758: the November 4 allow-list omitted the lifecycle type
+# already written by the October 7 lifecycle RPC. Reconcile only the disposable
+# historical candidate, preserving every existing type and refusing catalog drift.
+if [[ "$kind" == historical-candidate ]]; then
+  {
+    cat <<'SQL'
+BEGIN;
+DO $lifecycle_operation_type$
+DECLARE actual text; expected text;
+BEGIN
+  SELECT pg_get_constraintdef(oid) INTO STRICT actual
+  FROM pg_constraint
+  WHERE conrelid='public.offline_sync_operations'::regclass
+    AND conname='offline_sync_operations_operation_type_check'
+    AND contype='c' AND convalidated AND conislocal AND coninhcount=0;
+  CREATE TEMP TABLE cba_expected_offline_operation_types
+    (LIKE public.offline_sync_operations) ON COMMIT DROP;
+  ALTER TABLE pg_temp.cba_expected_offline_operation_types
+    ADD CONSTRAINT cba_expected_operation_type CHECK (operation_type = ANY (ARRAY[
+    'subscriber_create',
+    'subscriber_update',
+    'generator_create',
+    'generator_update',
+    'invoice_issue',
+    'payment_create',
+    'account_movement_create',
+    'account_transfer_create',
+    'expense_create',
+    'employee_create',
+    'site_create',
+    'collector_session_open',
+    'tariff_create',
+    'company_account_create',
+    'staff_create',
+    'subscription_renew',
+    'subscription_update',
+    'subscription_quick_upgrade',
+    'reading_update',
+    'reading_delete',
+    'subscriber_bulk_import',
+    'security_deposit_receipt',
+    'security_deposit_refund'
+    ]::text[]));
+  SELECT pg_get_constraintdef(oid) INTO STRICT expected
+  FROM pg_constraint
+  WHERE conrelid='pg_temp.cba_expected_offline_operation_types'::regclass
+    AND conname='cba_expected_operation_type';
+  IF actual IS DISTINCT FROM expected THEN
+    RAISE EXCEPTION 'CB_A_OFFLINE_OPERATION_TYPE_SOURCE_DRIFT';
+  END IF;
+  ALTER TABLE public.offline_sync_operations
+    DROP CONSTRAINT offline_sync_operations_operation_type_check;
+  ALTER TABLE public.offline_sync_operations
+    ADD CONSTRAINT offline_sync_operations_operation_type_check
+    CHECK (operation_type = ANY (ARRAY[
+    'subscriber_create',
+    'subscriber_update',
+    'generator_create',
+    'generator_update',
+    'invoice_issue',
+    'payment_create',
+    'account_movement_create',
+    'account_transfer_create',
+    'expense_create',
+    'employee_create',
+    'site_create',
+    'collector_session_open',
+    'tariff_create',
+    'company_account_create',
+    'staff_create',
+    'subscription_renew',
+    'subscription_update',
+    'subscription_quick_upgrade',
+    'reading_update',
+    'reading_delete',
+    'subscriber_bulk_import',
+    'security_deposit_receipt',
+    'security_deposit_refund',
+    'subscriber_lifecycle'
+    ]::text[]));
+  RAISE NOTICE 'PR359_CBA_LIFECYCLE_OPERATION_TYPE_CANDIDATE_PASS; historical allow-list plus one existing writer type';
+END $lifecycle_operation_type$;
+COMMIT;
+SQL
+    cat docs/security/pr359-cb-a-runtime-integration-draft-20261207.sql
+  } | sql
+else
+  sql < docs/security/pr359-cb-a-runtime-integration-draft-20261207.sql
+fi
 echo "PR359_CBA_LOCAL_DRAFT_INSTALL_PASS source=$kind"
 if [[ "$kind" == historical ]]; then
   echo PR359_CBA_HISTORICAL_SCHEMA_DRAFT_INSTALL_PASS
