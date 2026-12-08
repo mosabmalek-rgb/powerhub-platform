@@ -577,4 +577,63 @@ SQL
 [[ "$(printf "SELECT to_regprocedure('public.rls_auto_enable()') IS NULL AND to_regprocedure('public.powerhub_admin_invite_tenant_access(bigint,bigint,bigint,text,text,text,text,timestamptz)') IS NULL AND to_regprocedure('public.powerhub_dashboard_reading_kpis(bigint,bigint,timestamptz,timestamptz)') IS NULL;\n" | sql -qAt)" == t ]]
 echo PR359_CBA_PREFIX_0061_THROUGH_0081_CATALOG_ROLLBACK_PASS
 
+
+# The remaining four-digit files in the pinned repository prefix.
+post81=()
+while read -r expected filename; do
+  file="supabase/migrations/$filename"
+  [[ "$(git hash-object "$file")" == "$expected" ]] || exit 2
+  post81+=("$file")
+done <<'MANIFEST'
+9866249610e8c32f8be06368b3de497da2e08fd8 0082_p6_financial_rpc_runtime_fixes.sql
+005d54da7d4fad81ff00ef2abe2791c2eea57300 0083_powerhub_atomic_mobile_approval_invoice_notifications.sql
+ae8d979903de7de6858babb39307d59a059252f0 0084_powerhub_admin_branch_settings.sql
+0964d2164399f8f8f5ec201978471b706ea79854 0085_reconcile_staging_security_tables.sql
+6d36d188620e4d35bdd968f4de954df3d2400c0a 0086_accept_pending_invitations_supabase.sql
+e21a86f8c1545abbd0be43e49729743e160d497f 0087_admin_sms_plan_rpcs.sql
+ffd277fcac8e4bfcaea268155d55e3aae1bf479d 0088_admin_platform_access_rpcs.sql
+c92d677797f0f6cd6c9970414e847ac6e93ba470 0089_reconcile_staff_rbac_and_company_account_rpcs.sql
+MANIFEST
+[[ "${#post81[@]}" == 8 ]]
+cat > "$work/post81-assert.sql" <<'SQL'
+DO $verify$
+DECLARE fn regprocedure; rel text;
+BEGIN
+ FOREACH fn IN ARRAY ARRAY[
+ 'public.powerhub_approve_and_issue_mobile_reading(bigint,bigint,bigint,bigint,integer,timestamptz,text,numeric)'::regprocedure,
+ 'public.powerhub_admin_save_tenant_branch_settings(bigint,bigint,boolean,integer,text)'::regprocedure,
+ 'public.powerhub_accept_pending_platform_invitation(uuid,text)'::regprocedure,
+ 'public.powerhub_accept_pending_tenant_invitations(uuid,text)'::regprocedure,
+ 'public.powerhub_admin_invite_platform_access(bigint,text,text,text,timestamptz)'::regprocedure,
+ 'public.powerhub_admin_set_platform_account_status(bigint,bigint,text)'::regprocedure,
+ 'public.powerhub_admin_set_platform_access_role(bigint,bigint,text)'::regprocedure,
+ 'public.powerhub_create_company_account(bigint,bigint,bigint,text,text,text,numeric,text,bigint[])'::regprocedure,
+ 'public.powerhub_add_account_movement(bigint,bigint,bigint,bigint,text,numeric,text,text)'::regprocedure,
+ 'public.powerhub_transfer_company_accounts(bigint,bigint,bigint,bigint,bigint,numeric,text)'::regprocedure,
+ 'public.powerhub_update_staff_profile_permissions(bigint,bigint,bigint,bigint,bigint,jsonb)'::regprocedure
+ ] LOOP
+  IF NOT has_function_privilege('service_role',fn,'EXECUTE')
+     OR has_function_privilege('anon',fn,'EXECUTE')
+     OR has_function_privilege('authenticated',fn,'EXECUTE')
+     OR EXISTS(SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+               WHERE p.oid=fn AND a.grantee=0 AND a.privilege_type='EXECUTE')
+  THEN RAISE EXCEPTION 'CB_A_POST81_RPC_ACL: %',fn; END IF;
+ END LOOP;
+ FOREACH rel IN ARRAY ARRAY['platform_security_events','platform_security_settings'] LOOP
+  IF NOT EXISTS(SELECT 1 FROM pg_class WHERE oid=to_regclass('public.'||rel) AND relrowsecurity)
+  THEN RAISE EXCEPTION 'CB_A_POST81_SECURITY_RLS: %',rel; END IF;
+ END LOOP;
+END $verify$;
+ROLLBACK;
+SQL
+{ emit_before_0054
+  emit_migrations "$work/0054-acl-candidate.sql" "${later[@]:34:5}" "$m60a" "$m60b"
+  cat "$work/0060-acl-diagnostic.sql"
+  emit_migrations "${post60[@]}" "${post81[@]}"
+  cat "$work/post81-assert.sql"
+} | sql -qAt
+[[ "$(printf "SELECT count(*) FROM supabase_migrations.schema_migrations;\n" | sql -qAt)" == 4 ]]
+[[ "$(printf "SELECT to_regprocedure('public.rls_auto_enable()') IS NULL AND to_regprocedure('public.powerhub_approve_and_issue_mobile_reading(bigint,bigint,bigint,bigint,integer,timestamptz,text,numeric)') IS NULL AND to_regprocedure('public.powerhub_accept_pending_platform_invitation(uuid,text)') IS NULL;\n" | sql -qAt)" == t ]]
+echo PR359_CBA_PREFIX_0082_THROUGH_0089_CATALOG_ROLLBACK_PASS
+
 echo 'HISTORICAL_REPLAY_ACCEPTANCE=FALSE; FULL_SCHEMA_ACCEPTANCE=FALSE; CB_A_FINAL_APPROVED=FALSE'

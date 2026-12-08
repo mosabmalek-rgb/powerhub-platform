@@ -348,6 +348,16 @@ DO $patch$ DECLARE d text; old text; replacement text; BEGIN
  old:='v_before_archived timestamptz;';
  IF (length(d)-length(replace(d,old,'')))/length(old)<>1 THEN RAISE EXCEPTION 'lifecycle declaration drift'; END IF;
  d:=replace(d,old,old||' v_quota_contract record;');
+ -- Reject NULL actions and operation-ID reuse with a different action.
+ -- Match exact source anchors; no edits to the historical migration itself.
+ old:=$body$if p_action not in ('suspend','activate','archive','restore')$body$;
+ IF (length(d)-length(replace(d,old,'')))/length(old)<>1 THEN RAISE EXCEPTION 'lifecycle action validation anchor drift'; END IF;
+ d:=replace(d,old,$body$if p_action is null or p_action not in ('suspend','activate','archive','restore')$body$);
+ old:=$body$return query select (v_response->>'subscriberId')::bigint,v_response->>'action'$body$;
+ IF (length(d)-length(replace(d,old,'')))/length(old)<>1 THEN RAISE EXCEPTION 'lifecycle replay action anchor drift'; END IF;
+ d:=replace(d,old,$body$if v_response->>'action' is distinct from p_action then raise exception 'SUBSCRIBER_OPERATION_SCOPE_CONFLICT'; end if;
+     $body$||old);
+
  old:=$body$ if p_client_operation_id is not null then$body$;
  -- Existing lifecycle contains two such branches; replace the first only,
  -- after verifying the operation lock immediately follows the target branch.

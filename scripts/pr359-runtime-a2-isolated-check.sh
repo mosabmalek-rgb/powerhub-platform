@@ -18,3 +18,4 @@ grep -q '^CREATE FUNCTION public.powerhub_claim_unified_automation_run_v2(' "$tm
 printf '%s\n' 'COMMIT;' >> "$tmp"
 psql -X -w -v ON_ERROR_STOP=1 -f "$tmp"
 psql -X -w -v ON_ERROR_STOP=1 -f supabase/tests/pr359_runtime_a2_isolated_assert.sql
+psql -X -w -v ON_ERROR_STOP=1 -f supabase/tests/pr359_cba_a2_service_role_fixture.sql

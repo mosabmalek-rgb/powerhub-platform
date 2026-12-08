@@ -119,6 +119,16 @@ DO $patch$ DECLARE d text; old text; replacement text; BEGIN
  old:='v_before_archived timestamptz;';
  IF (length(d)-length(replace(d,old,'')))/length(old)<>1 THEN RAISE EXCEPTION 'lifecycle declaration drift'; END IF;
  d:=replace(d,old,old||' v_quota_contract record;');
+ -- Reject NULL actions and operation-ID reuse with a different action.
+ -- Match exact source anchors; no edits to the historical migration itself.
+ old:=$body$if p_action not in ('suspend','activate','archive','restore')$body$;
+ IF (length(d)-length(replace(d,old,'')))/length(old)<>1 THEN RAISE EXCEPTION 'lifecycle action validation anchor drift'; END IF;
+ d:=replace(d,old,$body$if p_action is null or p_action not in ('suspend','activate','archive','restore')$body$);
+ old:=$body$return query select (v_response->>'subscriberId')::bigint,v_response->>'action'$body$;
+ IF (length(d)-length(replace(d,old,'')))/length(old)<>1 THEN RAISE EXCEPTION 'lifecycle replay action anchor drift'; END IF;
+ d:=replace(d,old,$body$if v_response->>'action' is distinct from p_action then raise exception 'SUBSCRIBER_OPERATION_SCOPE_CONFLICT'; end if;
+     $body$||old);
+
  old:=$body$ if p_client_operation_id is not null then$body$;
  -- Existing lifecycle contains two such branches; replace the first only,
  -- after verifying the operation lock immediately follows the target branch.
@@ -159,6 +169,21 @@ BEGIN
  SELECT count(*) INTO audit_count FROM public.audit_logs;
  SELECT * INTO STRICT r FROM public.powerhub_change_subscriber_lifecycle(10,20,7,101,'restore','00000000-0000-4000-8000-000000000002');
  IF NOT r.replayed OR (SELECT count(*) FROM public.audit_logs)<>audit_count THEN RAISE EXCEPTION 'restore replay duplicated effects'; END IF;
+ -- A reused operation ID must bind to the original action, even when the
+ -- subscriber and caller match. NULL must not be treated as a valid action.
+ BEGIN
+   PERFORM public.powerhub_change_subscriber_lifecycle(10,20,7,101,'archive','00000000-0000-4000-8000-000000000002');
+   RAISE EXCEPTION 'conflicting lifecycle replay accepted';
+ EXCEPTION WHEN OTHERS THEN IF SQLERRM<>'SUBSCRIBER_OPERATION_SCOPE_CONFLICT' THEN RAISE; END IF; END;
+ BEGIN
+   PERFORM public.powerhub_change_subscriber_lifecycle(10,20,7,101,NULL::text,'00000000-0000-4000-8000-000000000099');
+   RAISE EXCEPTION 'null lifecycle action accepted';
+ EXCEPTION WHEN OTHERS THEN IF SQLERRM<>'INVALID_SUBSCRIBER_LIFECYCLE_ACTION' THEN RAISE; END IF; END;
+ IF (SELECT count(*) FROM public.audit_logs)<>audit_count
+    OR (SELECT archived_at FROM public.subscribers WHERE id=101) IS NOT NULL
+    OR EXISTS(SELECT 1 FROM public.offline_sync_operations WHERE client_operation_id='00000000-0000-4000-8000-000000000099')
+ THEN RAISE EXCEPTION 'invalid lifecycle request persisted effects'; END IF;
+ RAISE NOTICE 'PR359_CBA_A1_LIFECYCLE_REPLAY_ACTION_BINDING_PASS';
  PERFORM public.powerhub_change_subscriber_lifecycle(10,20,7,101,'archive','00000000-0000-4000-8000-000000000003');
  UPDATE public.fixture_quota SET enabled=false WHERE tenant_id=10;
  BEGIN
