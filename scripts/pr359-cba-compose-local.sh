@@ -81,10 +81,20 @@ SQL
   # postgres database; maintenance remains connected via template1.
   admin_local -c 'ALTER DATABASE postgres ALLOW_CONNECTIONS false;'
   source_fenced=true
-  [[ "$(admin_local -c "SELECT coalesce(bool_and(pg_terminate_backend(pid,5000)),true) FROM pg_stat_activity WHERE datname='postgres';")" == t ]] ||
+  # A session may exit between pg_stat_activity and pg_terminate_backend.
+  # Run 48152343570 observed a non-backend PID warning in that window.
+  # Do not ignore SQL failures or remaining sessions: the fresh census
+  # after fencing is authoritative, and CREATE DATABASE checks again.
+  if ! drain_result="$(admin_local -c "SELECT coalesce(bool_and(pg_terminate_backend(pid,5000)),true) FROM pg_stat_activity WHERE datname='postgres';")"; then
+    echo 'PR359_CBA_LOCAL_TEMPLATE_SESSION_DRAIN_FAILED' >&2; exit 1
+  fi
+  [[ "$drain_result" == t || "$drain_result" == f ]] ||
     { echo 'PR359_CBA_LOCAL_TEMPLATE_SESSION_DRAIN_FAILED' >&2; exit 1; }
   [[ "$(admin_local -c "SELECT count(*) FROM pg_stat_activity WHERE datname='postgres';")" == 0 ]] ||
     { echo 'PR359_CBA_LOCAL_TEMPLATE_SESSIONS_REMAIN' >&2; exit 1; }
+  if [[ "$drain_result" == f ]]; then
+    echo 'PR359_CBA_LOCAL_TEMPLATE_SESSION_EXIT_RACE_RESOLVED'
+  fi
   admin_local -c 'CREATE DATABASE pr359_runtime_integration_test WITH TEMPLATE postgres OWNER postgres;'
   created=true
   restore_source_connections
