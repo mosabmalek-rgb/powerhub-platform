@@ -1468,6 +1468,173 @@ SQL
         'TABLE(success boolean, platform_role text)' 'TABLE(success boolean, platform_role text, replayed boolean)' \
         'p_actor_user_id,p_user_id,p_platform_role,success,platform_role' \
         'p_actor_user_id,p_user_id,p_platform_role,success,platform_role,replayed' "$file" definer source platform_role_audit_path;;
+    20260924190000_powerhub_device_lock_recovery.sql)
+      # Restore only the schema from the missing 20260920152943 Production
+      # ledger source before the release RPC. Keep the full source for hash
+      # verification, but never replay its superseded function bodies or data.
+      [[ "$(git hash-object "$file")" == d4ed5e230b4b69fbcb84ba568ab5643e233076b9 ]] || return 2
+      printf '%s\n' 'BEGIN;'
+      cat > "$work/device-ledger-source.sql" <<'DEVICE_LEDGER_SQL'
+
+create table if not exists public.powerhub_user_device_locks (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  device_id uuid not null,
+  locked_until timestamptz not null,
+  last_seen_at timestamptz not null default now(),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+alter table public.powerhub_user_device_locks enable row level security;
+
+revoke all on table public.powerhub_user_device_locks from public, anon, authenticated;
+grant select, insert, update, delete on table public.powerhub_user_device_locks to service_role;
+
+create index if not exists powerhub_user_device_locks_locked_until_idx
+  on public.powerhub_user_device_locks (locked_until);
+
+create or replace function public.powerhub_claim_user_device(
+  p_user_id uuid,
+  p_device_id uuid,
+  p_lease_until timestamptz
+)
+returns table(
+  allowed boolean,
+  locked_until timestamptz,
+  active_device_id uuid
+)
+language plpgsql
+security definer
+set search_path = public
+as $
+declare
+  v_existing public.powerhub_user_device_locks%rowtype;
+begin
+  perform pg_advisory_xact_lock(hashtextextended(p_user_id::text, 0));
+
+  select *
+    into v_existing
+  from public.powerhub_user_device_locks
+  where user_id = p_user_id
+  for update;
+
+  if not found
+     or v_existing.locked_until <= now()
+     or v_existing.device_id = p_device_id then
+    insert into public.powerhub_user_device_locks (
+      user_id,
+      device_id,
+      locked_until,
+      last_seen_at,
+      updated_at
+    )
+    values (
+      p_user_id,
+      p_device_id,
+      p_lease_until,
+      now(),
+      now()
+    )
+    on conflict (user_id) do update
+      set device_id = excluded.device_id,
+          locked_until = excluded.locked_until,
+          last_seen_at = now(),
+          updated_at = now();
+
+    return query
+      select true, p_lease_until, p_device_id;
+    return;
+  end if;
+
+  return query
+    select false, v_existing.locked_until, v_existing.device_id;
+end;
+$;
+
+revoke all on function public.powerhub_claim_user_device(uuid, uuid, timestamptz) from public, anon, authenticated;
+grant execute on function public.powerhub_claim_user_device(uuid, uuid, timestamptz) to service_role;
+
+create or replace function public.powerhub_release_user_device(
+  p_user_id uuid,
+  p_device_id uuid
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = public
+as $
+begin
+  delete from public.powerhub_user_device_locks
+  where user_id = p_user_id
+    and device_id = p_device_id;
+
+  return found;
+end;
+$;
+
+revoke all on function public.powerhub_release_user_device(uuid, uuid) from public, anon, authenticated;
+grant execute on function public.powerhub_release_user_device(uuid, uuid) to service_role;
+DEVICE_LEDGER_SQL
+      python3 - "$work/device-ledger-source.sql" <<'PY'
+import hashlib, pathlib, sys
+source=pathlib.Path(sys.argv[1]).read_bytes()
+assert hashlib.sha256(source).hexdigest()=="b0a25ee3af5a1277c4e889d684a37a79b8c8994274084c54db34de75e7b4e616", "CB_A_DEVICE_LEDGER_SOURCE_HASH_MISMATCH"
+marker=b"create or replace function public.powerhub_claim_user_device("
+assert source.count(marker)==1
+prefix=source.split(marker)[0]
+assert b"enable row level security" in prefix
+assert b"grant select, insert, update, delete" in prefix
+sys.stdout.buffer.write(prefix)
+PY
+      cat <<'SQL'
+DO $verify$
+DECLARE t regclass := 'public.powerhub_user_device_locks'::regclass;
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_class WHERE oid=t AND relrowsecurity AND pg_get_userbyid(relowner)='postgres')
+    OR EXISTS(SELECT 1 FROM pg_class c CROSS JOIN LATERAL aclexplode(coalesce(c.relacl,acldefault('r',c.relowner))) a WHERE c.oid=t AND a.grantee=0)
+    OR has_table_privilege('anon',t,'SELECT,INSERT,UPDATE,DELETE')
+    OR has_table_privilege('authenticated',t,'SELECT,INSERT,UPDATE,DELETE')
+    OR NOT (has_table_privilege('service_role',t,'SELECT') AND has_table_privilege('service_role',t,'INSERT')
+        AND has_table_privilege('service_role',t,'UPDATE') AND has_table_privilege('service_role',t,'DELETE'))
+    OR NOT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid=t AND contype='p' AND convalidated)
+    OR NOT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid=t AND confrelid='auth.users'::regclass AND contype='f' AND confdeltype='c' AND convalidated)
+    OR NOT EXISTS(SELECT 1 FROM pg_index WHERE indrelid=t AND indexrelid=to_regclass('public.powerhub_user_device_locks_locked_until_idx') AND indisvalid)
+ THEN RAISE EXCEPTION 'CB_A_DEVICE_LEDGER_SCHEMA_CONTRACT_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_DEVICE_LEDGER_SCHEMA_CANDIDATE_PASS';
+END $verify$;
+SQL
+      cat "$file"
+      printf '\nCOMMIT;\n'
+      ;;
+    20260924210000_powerhub_device_lock_stale_recovery.sql)
+      # The stale-recovery source omits the original per-user advisory lock.
+      # Retain that exact original lock before the first SELECT in this
+      # candidate, protecting concurrent claims on an initially empty table.
+      [[ "$(git hash-object "$file")" == eb54ea0a07f1750689b874d2af68d8e6f93c715f ]] || return 2
+      printf '%s\n' 'BEGIN;'
+      python3 - "$file" <<'PY'
+import pathlib, sys
+source=pathlib.Path(sys.argv[1]).read_text()
+old="begin\n  select *"
+new="begin\n  perform pg_advisory_xact_lock(hashtextextended(p_user_id::text, 0));\n\n  select *"
+assert source.count(old)==1 and "pg_advisory_xact_lock" not in source
+print(source.replace(old,new))
+PY
+      cat <<'SQL'
+DO $verify$
+DECLARE fn regprocedure := 'public.powerhub_claim_user_device(uuid,uuid,timestamptz)'::regprocedure;
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_proc WHERE oid=fn AND prosecdef AND pg_get_userbyid(proowner)='postgres')
+    OR NOT has_function_privilege('service_role',fn,'EXECUTE')
+    OR has_function_privilege('anon',fn,'EXECUTE') OR has_function_privilege('authenticated',fn,'EXECUTE')
+    OR EXISTS(SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a WHERE p.oid=fn AND a.grantee=0)
+    OR strpos(pg_get_functiondef(fn),'pg_advisory_xact_lock(hashtextextended(p_user_id::text, 0))')=0
+ THEN RAISE EXCEPTION 'CB_A_DEVICE_CLAIM_CONTRACT_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_DEVICE_STALE_RECOVERY_LOCK_RETAINED_CANDIDATE_ONLY';
+END $verify$;
+COMMIT;
+SQL
+      ;;
     20260926123000_powerhub_upgrade_review_hardening.sql)
       [[ "$(git hash-object "$file")" == ae9100ff76d479576e3d7bab98a416b5b22d6e48 ]] || return 2
       emit_dated_contract_replacement 'public.powerhub_admin_review_subscription_upgrade_request(bigint,bigint,text,text)' \
