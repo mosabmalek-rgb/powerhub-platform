@@ -169,4 +169,43 @@ BEGIN
  IF (SELECT service_status FROM public.subscribers WHERE id=201)<>'active' THEN RAISE EXCEPTION 'unrelated tenant changed'; END IF;
  RAISE NOTICE 'PR359_CBA_HISTORICAL_LIFECYCLE_A1_FIXTURE_PASS';
 END $test$;
+
+-- Exercise the exact draft quota summary through policy transitions without
+-- changing its source or the historical lifecycle function.
+DO $quota_policy_test$
+DECLARE q record;
+BEGIN
+ IF current_database()<>'pr359_cba_lifecycle_test' THEN RAISE EXCEPTION 'fixture only'; END IF;
+ INSERT INTO public.subscribers(id,tenant_id,site_id,service_status,archived_at)
+ VALUES(103,10,20,'active',now());
+ UPDATE public.fixture_quota SET effective_limit_mode='manual',effective_limit=0 WHERE tenant_id=10;
+ SELECT * INTO STRICT q FROM public.powerhub_subscriber_quota_summary_v2(10);
+ IF ROW(q.current_count,q.quota_limit,q.remaining,q.can_create,q.limit_source)
+    IS DISTINCT FROM ROW(2,0,0,false,'manual'::text)
+ THEN RAISE EXCEPTION 'zero quota or archived-row accounting mismatch'; END IF;
+ UPDATE public.fixture_quota SET effective_limit=3 WHERE tenant_id=10;
+ SELECT * INTO STRICT q FROM public.powerhub_subscriber_quota_summary_v2(10);
+ IF ROW(q.current_count,q.quota_limit,q.remaining,q.can_create)
+    IS DISTINCT FROM ROW(2,3,1,true)
+ THEN RAISE EXCEPTION 'capacity increase mismatch'; END IF;
+ UPDATE public.fixture_quota SET eligible=false WHERE tenant_id=10;
+ SELECT * INTO STRICT q FROM public.powerhub_subscriber_quota_summary_v2(10);
+ IF ROW(q.eligible,q.enabled,q.remaining,q.can_create)
+    IS DISTINCT FROM ROW(false,true,1,false)
+ THEN RAISE EXCEPTION 'ineligible policy mismatch'; END IF;
+ UPDATE public.fixture_quota SET eligible=true,enabled=false WHERE tenant_id=10;
+ SELECT * INTO STRICT q FROM public.powerhub_subscriber_quota_summary_v2(10);
+ IF ROW(q.eligible,q.enabled,q.remaining,q.can_create)
+    IS DISTINCT FROM ROW(true,false,1,false)
+ THEN RAISE EXCEPTION 'disabled policy mismatch'; END IF;
+ UPDATE public.fixture_quota SET enabled=true,effective_limit_mode='unlimited',effective_limit=NULL WHERE tenant_id=10;
+ SELECT * INTO STRICT q FROM public.powerhub_subscriber_quota_summary_v2(10);
+ IF ROW(q.current_count,q.quota_limit,q.remaining,q.can_create,q.limit_source)
+    IS DISTINCT FROM ROW(2,NULL::integer,NULL::integer,true,'unlimited'::text)
+ THEN RAISE EXCEPTION 'unlimited policy mismatch'; END IF;
+ IF EXISTS(SELECT 1 FROM public.powerhub_subscriber_quota_summary_v2(11))
+ THEN RAISE EXCEPTION 'missing policy was silently treated as quota'; END IF;
+ RAISE NOTICE 'PR359_CBA_A1_QUOTA_POLICY_TRANSITIONS_FIXTURE_PASS';
+END $quota_policy_test$;
+
 ROLLBACK;

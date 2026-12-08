@@ -53,4 +53,47 @@ BEGIN
  IF EXISTS(SELECT 1 FROM public.powerhub_payment_completion_page_v2(10,20,a,'next',0)) THEN RAISE EXCEPTION 'already queued payment rediscovered'; END IF;
  RAISE NOTICE 'PR359_A2_ACTUAL_DRAFT_SYNTHETIC_FIXTURE_PASS';
 END $test$;
+
+-- Characterize the documented provisional eligibility policy on real draft
+-- bodies: no provider invocation, no historical backfill, no release approval.
+DO $payment_policy_test$
+DECLARE t bigint; early_id bigint; disabled_id bigint; late_id bigint;
+ occurrence text:='event:payment_received:policy-fixture';
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' THEN RAISE EXCEPTION 'fixture only'; END IF;
+ INSERT INTO public.powerhub_message_templates(tenant_id,name,channel,event_type,body)
+ VALUES(10,'cba payment policy fixture','sms','payment_received','receipt') RETURNING id INTO t;
+ INSERT INTO public.powerhub_message_automations(tenant_id,site_id,template_id,name,event_type,send_type,schedule_type)
+ VALUES(10,20,t,'cba early eligible','payment_received','automatic','none') RETURNING id INTO early_id;
+ INSERT INTO public.powerhub_message_automations(tenant_id,site_id,template_id,name,event_type,send_type,schedule_type,enabled)
+ VALUES(10,20,t,'cba initially disabled','payment_received','automatic','none',false) RETURNING id INTO disabled_id;
+ INSERT INTO public.payments(id,tenant_id,site_id,subscriber_id,invoice_id,amount,status)
+ VALUES(800002,10,20,101,502,12,'pending');
+ UPDATE public.payments SET status='completed' WHERE id=800002;
+ IF NOT EXISTS(SELECT 1 FROM public.powerhub_payment_completion_page_v2(10,20,early_id,occurrence,0) WHERE id=800002)
+ THEN RAISE EXCEPTION 'first completion missing'; END IF;
+ INSERT INTO public.powerhub_message_automations(tenant_id,site_id,template_id,name,event_type,send_type,schedule_type)
+ VALUES(10,20,t,'cba created after completion','payment_received','automatic','none') RETURNING id INTO late_id;
+ UPDATE public.powerhub_message_automations SET enabled=true WHERE id=disabled_id;
+ IF EXISTS(SELECT 1 FROM public.powerhub_payment_completion_targets_v2 WHERE payment_id=800002 AND automation_id IN(disabled_id,late_id))
+ THEN RAISE EXCEPTION 'historical target unexpectedly added'; END IF;
+ UPDATE public.powerhub_message_automations SET enabled=false WHERE id=early_id;
+ IF EXISTS(SELECT 1 FROM public.powerhub_payment_completion_page_v2(10,20,early_id,occurrence,0) WHERE id=800002)
+ THEN RAISE EXCEPTION 'disabled automation discovered payment'; END IF;
+ UPDATE public.powerhub_message_automations SET enabled=true WHERE id=early_id;
+ IF NOT EXISTS(SELECT 1 FROM public.powerhub_payment_completion_page_v2(10,20,early_id,occurrence,0) WHERE id=800002)
+ THEN RAISE EXCEPTION 'previously eligible automation lost backlog'; END IF;
+ UPDATE public.payments SET status='refunded' WHERE id=800002;
+ IF EXISTS(SELECT 1 FROM public.powerhub_payment_completion_page_v2(10,20,early_id,occurrence,0) WHERE id=800002)
+ THEN RAISE EXCEPTION 'refunded payment discovered'; END IF;
+ UPDATE public.payments SET status='completed' WHERE id=800002;
+ IF (SELECT count(*) FROM public.powerhub_payment_completion_events_v2 WHERE payment_id=800002)<>1
+    OR (SELECT count(*) FROM public.powerhub_payment_completion_targets_v2 WHERE payment_id=800002 AND automation_id=early_id)<>1
+    OR EXISTS(SELECT 1 FROM public.powerhub_payment_completion_targets_v2 WHERE payment_id=800002 AND automation_id IN(disabled_id,late_id))
+ THEN RAISE EXCEPTION 'recompletion changed first-event identity or target membership'; END IF;
+ IF NOT EXISTS(SELECT 1 FROM public.powerhub_payment_completion_page_v2(10,20,early_id,occurrence,0) WHERE id=800002)
+ THEN RAISE EXCEPTION 'recompleted payment missing for original eligible automation'; END IF;
+ RAISE NOTICE 'PR359_CBA_A2_PAYMENT_POLICY_TRANSITIONS_FIXTURE_PASS';
+END $payment_policy_test$;
+
 ROLLBACK;
