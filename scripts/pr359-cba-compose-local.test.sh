@@ -83,6 +83,7 @@ case "$1" in
     else
       [[ "$CASE" != install_failure ]] || exit 1
       if [[ "$CASE" == runtime_failure && "$input" == *PR359_CBA_COMPOSED_A2_SERVICE_ROLE_NEGATIVE_PATHS_PASS* ]]; then exit 1; fi
+      if [[ "$CASE" == positive_run_failure && "$input" == *PR359_CBA_COMPOSED_A2_POSITIVE_RUN_LIFECYCLE_PASS* ]]; then exit 1; fi
     fi;;
   *) exit 99;;
 esac
@@ -132,7 +133,18 @@ run_case() {
     missing|delegate|anchor) [[ $(grep -c '^psql$' "$CBA_TEST_LOG") == 1 ]]; grep -q '^dropdb$' "$CBA_TEST_LOG";;
     writer_acl_failure) [[ $(grep -c '^psql$' "$CBA_TEST_LOG") == 2 ]]; grep -q '^dropdb$' "$CBA_TEST_LOG";;
     writer_acl_drift) [[ $(grep -c '^psql$' "$CBA_TEST_LOG") == 5 ]]; grep -q '^dropdb$' "$CBA_TEST_LOG";;
-    runtime_failure) [[ $(grep -c '^psql$' "$CBA_TEST_LOG") == 6 ]]; grep -q '^dropdb$' "$CBA_TEST_LOG";;
+    runtime_failure)
+      if [[ "$1" == historical-candidate ]]; then
+        grep -q PR359_CBA_RUNTIME_ROLE_GROUP_FAIL "$work/out"
+        grep -q PR359_CBA_A2_POSITIVE_RUN_GROUP_PASS "$work/out"
+      else
+        [[ $(grep -c '^psql$' "$CBA_TEST_LOG") == 6 ]]
+      fi
+      grep -q '^dropdb$' "$CBA_TEST_LOG";;
+    positive_run_failure)
+      grep -q PR359_CBA_RUNTIME_ROLE_GROUP_PASS "$work/out"
+      grep -q PR359_CBA_A2_POSITIVE_RUN_GROUP_FAIL "$work/out"
+      [[ $(grep -c '^dropdb$' "$CBA_TEST_LOG") == 1 ]];;
     *) [[ $(grep -c '^dropdb$' "$CBA_TEST_LOG") == 1 ]];;
   esac
   printf 'PASS mock case %s\n' "$CASE"
@@ -141,6 +153,10 @@ run_case historical pass historical supabase_db_pr359-cba-local-schema
 run_case historical_candidate pass historical-candidate supabase_db_pr359-cba-local-schema
 grep -q PR359_CBA_NONAUTHORITATIVE_HISTORICAL_CANDIDATE_DRAFT_INSTALL_PASS "$work/out"
 ! grep -q "^PR359_CBA_HISTORICAL_SCHEMA_DRAFT_INSTALL_PASS$" "$work/out"
+grep -q PR359_CBA_RUNTIME_ROLE_GROUP_PASS "$work/out"
+grep -q PR359_CBA_A2_POSITIVE_RUN_GROUP_PASS "$work/out"
+run_case runtime_failure fail historical-candidate supabase_db_pr359-cba-local-schema
+run_case positive_run_failure fail historical-candidate supabase_db_pr359-cba-local-schema
 run_case template_exit_race pass historical-candidate supabase_db_pr359-cba-local-schema
 for c in template_preflight template_drain template_sessions template_create template_drift template_sql_error; do
   run_case "$c" fail historical-candidate supabase_db_pr359-cba-local-schema
