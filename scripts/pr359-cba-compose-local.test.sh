@@ -45,9 +45,10 @@ case "$1" in
           echo unfence >> "$CBA_TEST_STATE";;
         'SELECT coalesce(bool_and(pg_terminate_backend(pid,5000)),true) FROM pg_stat_activity WHERE datname='\''postgres'\'';')
           echo drain >> "$CBA_TEST_STATE"
-          if [[ "$CASE" == template_drain ]]; then echo f; else echo t; fi;;
+          if [[ "$CASE" == template_sql_error ]]; then exit 1; fi
+          if [[ "$CASE" == template_drain || "$CASE" == template_exit_race ]]; then echo f; else echo t; fi;;
         'SELECT count(*) FROM pg_stat_activity WHERE datname='\''postgres'\'';')
-          if [[ "$CASE" == template_sessions ]]; then echo 1; else echo 0; fi;;
+          if [[ "$CASE" == template_sessions || "$CASE" == template_drain ]]; then echo 1; else echo 0; fi;;
         'CREATE DATABASE pr359_runtime_integration_test WITH TEMPLATE postgres OWNER postgres;')
           echo create >> "$CBA_TEST_STATE"
           [[ "$CASE" != template_create ]];;
@@ -98,20 +99,27 @@ run_case() {
   if [[ "$expected" == pass ]]; then
     grep -q 'PR359_CBA_LOCAL_COMPOSITION_ONLY' "$work/out"
     grep -q 'PR359_CBA_COMPOSED_WRITER_OWNER_ACL_PARITY_PASS' "$work/out"
-    if [[ "$CASE" != historical_candidate ]]; then [[ $(grep -c '^psql$' "$CBA_TEST_LOG") == 6 ]]; fi
+    if [[ "$CASE" != historical_candidate && "$CASE" != template_exit_race ]]; then [[ $(grep -c '^psql$' "$CBA_TEST_LOG") == 6 ]]; fi
   else
     ! grep -q 'PR359_CBA_LOCAL_COMPOSITION_ONLY' "$work/out"
   fi
   case "$CASE" in
-    historical_candidate)
+    historical_candidate|template_exit_race)
       grep -q PR359_CBA_LOCAL_TEMPLATE_CATALOG_PARITY_PASS "$work/out"
+      if [[ "$CASE" == template_exit_race ]]; then grep -q PR359_CBA_LOCAL_TEMPLATE_SESSION_EXIT_RACE_RESOLVED "$work/out"; fi
       [[ "$(paste -sd, "$CBA_TEST_STATE")" == preflight,source_digest,fence,drain,create,unfence,clone_digest ]]
       ! grep -Eq '^(pg_dump|pg_restore|createdb)$' "$CBA_TEST_LOG"
       [[ $(grep -c '^dropdb$' "$CBA_TEST_LOG") == 1 ]];;
     template_preflight)
       [[ "$(cat "$CBA_TEST_STATE")" == preflight ]]
       ! grep -q '^dropdb$' "$CBA_TEST_LOG";;
-    template_drain|template_sessions|template_create)
+    template_drain|template_sessions|template_create|template_sql_error)
+      if [[ "$CASE" == template_drain || "$CASE" == template_sessions ]]; then
+        grep -q PR359_CBA_LOCAL_TEMPLATE_SESSIONS_REMAIN "$work/out"
+      elif [[ "$CASE" == template_sql_error ]]; then
+        grep -q PR359_CBA_LOCAL_TEMPLATE_SESSION_DRAIN_FAILED "$work/out"
+      fi
+      ! grep -q '^clone_digest$' "$CBA_TEST_STATE"
       [[ "$(tail -1 "$CBA_TEST_STATE")" == unfence ]]
       [[ $(grep -c '^unfence$' "$CBA_TEST_STATE") == 1 ]]
       ! grep -q '^dropdb$' "$CBA_TEST_LOG";;
@@ -133,7 +141,8 @@ run_case historical pass historical supabase_db_pr359-cba-local-schema
 run_case historical_candidate pass historical-candidate supabase_db_pr359-cba-local-schema
 grep -q PR359_CBA_NONAUTHORITATIVE_HISTORICAL_CANDIDATE_DRAFT_INSTALL_PASS "$work/out"
 ! grep -q "^PR359_CBA_HISTORICAL_SCHEMA_DRAFT_INSTALL_PASS$" "$work/out"
-for c in template_preflight template_drain template_sessions template_create template_drift; do
+run_case template_exit_race pass historical-candidate supabase_db_pr359-cba-local-schema
+for c in template_preflight template_drain template_sessions template_create template_drift template_sql_error; do
   run_case "$c" fail historical-candidate supabase_db_pr359-cba-local-schema
 done
 run_case restored pass restored 000000000001
