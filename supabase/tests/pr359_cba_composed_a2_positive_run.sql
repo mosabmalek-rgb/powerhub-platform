@@ -187,4 +187,72 @@ BEGIN
  RAISE NOTICE 'PR359_CBA_COMPOSED_A2_RECEIPT_QUEUE_REPLAY_OCCURRENCE_PASS; sequential SQL only; no delivery or share link';
 END $queue$;
 RESET ROLE;
+-- A synthetic invoice isolates the actual payment and queue RPCs from invoice
+-- issuance acceptance. No provider calls, real links, or hosted data.
+DO $invoice_fixture$
+DECLARE tenant bigint; site bigint; actor bigint; sub_id bigint; created record;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' THEN RAISE EXCEPTION 'disposable invoice fixture only'; END IF;
+ SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id
+ WHERE t.slug='cba-a2-run-fixture';
+ SELECT id INTO STRICT actor FROM public.users WHERE email='cba-a2-receipt@example.invalid';
+ SELECT * INTO STRICT created FROM public.powerhub_create_subscriber(tenant,site,actor,'CB-A invoice receipt','0000000121',NULL,NULL,'residential',gen_random_uuid(),9999);
+ sub_id:=created.subscriber_id;
+ INSERT INTO public.invoices(tenant_id,site_id,subscriber_id,invoice_no,billing_period,
+ due_date,previous_reading,current_reading,consumption_kwh,price_per_kwh,total_amount,paid_amount,balance_due,status,created_by_user_id)
+ VALUES(tenant,site,sub_id,'CBA-INV-'||gen_random_uuid()::text,to_char(now(),'YYYY-MM'),
+ now()+interval '10 days',10,20,10,5,50,0,50,'issued',actor);
+END $invoice_fixture$;
+SET LOCAL ROLE service_role;
+DO $invoice_queue$
+DECLARE tenant bigint; site bigint; automation bigint; template bigint; payer bigint; actor bigint; account bigint;
+ invoice bigint; subscriber bigint; phone text; payment record; repeated record; msg record; share_id bigint;
+ payment_no text:='CBA-'||gen_random_uuid()::text; payment_op uuid:=gen_random_uuid();
+ occurrence text:='cba-invoice-queue-1'; attempt uuid:=gen_random_uuid();
+ op text; page jsonb; fixture_hash text:=md5(gen_random_uuid()::text)||md5(gen_random_uuid()::text);
+BEGIN
+ IF current_user<>'service_role' THEN RAISE EXCEPTION 'CB_A_SERVICE_ROLE_NOT_ACTIVE'; END IF;
+ SELECT t.id,s.id,a.id,a.template_id INTO STRICT tenant,site,automation,template FROM public.tenants t
+ JOIN public.sites s ON s.tenant_id=t.id JOIN public.powerhub_message_automations a ON a.tenant_id=t.id AND a.site_id=s.id
+ WHERE t.slug='cba-a2-run-fixture' AND a.name='CB-A automatic payment';
+ SELECT id INTO STRICT payer FROM public.users WHERE email='cba-a2-receipt@example.invalid';
+ SELECT id INTO STRICT actor FROM public.users WHERE email='cba-a2-queue@example.invalid' AND role='admin' AND platform_role='platform_admin' AND account_status='active';
+ SELECT a.id INTO STRICT account FROM public.company_accounts a WHERE a.tenant_id=tenant AND a.name='CB-A receipt cash';
+ SELECT i.id,s.id,s.phone INTO STRICT invoice,subscriber,phone FROM public.invoices i JOIN public.subscribers s
+ ON s.id=i.subscriber_id AND s.tenant_id=i.tenant_id AND s.site_id=i.site_id
+ WHERE i.tenant_id=tenant AND i.site_id=site AND s.phone='0000000121';
+ SELECT * INTO STRICT payment FROM public.powerhub_create_payment(tenant,site,payer,subscriber,invoice,payment_no,50,'cash',account,NULL,NULL,NULL,NULL,NULL,NULL,payment_op);
+ SELECT * INTO STRICT repeated FROM public.powerhub_create_payment(tenant,site,payer,subscriber,invoice,payment_no,50,'cash',account,NULL,NULL,NULL,NULL,NULL,NULL,payment_op);
+ IF payment.replayed IS DISTINCT FROM false OR ROW(repeated.payment_id,repeated.replayed) IS DISTINCT FROM ROW(payment.payment_id,true)
+ OR NOT EXISTS(SELECT 1 FROM public.invoices i WHERE i.id=invoice AND i.tenant_id=tenant AND i.status='paid' AND i.paid_amount=50 AND i.balance_due=0)
+ OR NOT EXISTS(SELECT 1 FROM public.payments p WHERE p.id=payment.payment_id AND p.tenant_id=tenant AND p.invoice_id=invoice AND p.amount=50 AND p.invoice_applied_amount=50 AND p.subscriber_credit_amount=0)
+ OR (SELECT count(*) FROM public.account_transactions tx WHERE tx.tenant_id=tenant AND tx.account_id=account AND tx.related_payment_id=payment.payment_id AND tx.amount=50 AND tx.transaction_type='collection')<>1
+ THEN RAISE EXCEPTION 'CB_A_INVOICE_PAYMENT_MISMATCH'; END IF;
+ IF (SELECT count(*) FROM public.powerhub_payment_completion_page_v2(tenant,site,automation,occurrence,0))<>1
+ OR NOT EXISTS(SELECT 1 FROM public.powerhub_payment_completion_page_v2(tenant,site,automation,occurrence,0) p WHERE p.id=payment.payment_id AND p.invoice_id=invoice)
+ THEN RAISE EXCEPTION 'CB_A_INVOICE_PAYMENT_VISIBILITY_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_COMPOSED_A2_INVOICE_COLLECTION_REPLAY_PASS; synthetic invoice, real payment writer';
+ IF public.powerhub_claim_unified_automation_run_v2(tenant,site,automation,occurrence,attempt) IS DISTINCT FROM true
+ THEN RAISE EXCEPTION 'CB_A_INVOICE_QUEUE_CLAIM_FAILED'; END IF;
+ op:=format('automation:%s:payment:%s',automation,payment.payment_id);
+ page:=jsonb_build_array(jsonb_build_object('subscriber_id',subscriber,'invoice_id',invoice,'payment_id',payment.payment_id,
+ 'operation_key',op,'event_type','payment_received','template_id',template,'recipient',phone,'scheduled_at',now(),
+ 'link_token_hash',fixture_hash,'link_token_preview','CBAFIX01',
+ 'payload',jsonb_build_object('operationKey',op,'automationId',automation,'occurrenceKey',occurrence,'renderedText','Disposable invoice receipt')));
+ PERFORM public.powerhub_queue_automation_page_v2(tenant,site,automation,occurrence,attempt,actor,page);
+ SELECT id INTO STRICT share_id FROM public.invoice_share_links l WHERE l.tenant_id=tenant AND l.invoice_id=invoice AND l.token_hash=fixture_hash;
+ SELECT * INTO STRICT msg FROM public.notification_messages m WHERE m.tenant_id=tenant AND m.operation_key=op;
+ PERFORM public.powerhub_queue_automation_page_v2(tenant,site,automation,occurrence,attempt,actor,page);
+ IF msg.invoice_id IS DISTINCT FROM invoice OR msg.subscriber_id IS DISTINCT FROM subscriber OR msg.status IS DISTINCT FROM 'pending'
+ OR (SELECT count(*) FROM public.notification_messages m WHERE m.tenant_id=tenant AND m.operation_key=op)<>1
+ OR (SELECT count(*) FROM public.invoice_share_links l WHERE l.tenant_id=tenant AND l.invoice_id=invoice)<>1
+ OR (SELECT count(*) FROM public.audit_logs a WHERE a.tenant_id=tenant AND a.entity_type='invoice_share_link' AND a.entity_id=share_id::text AND a.action='create')<>1
+ OR NOT EXISTS(SELECT 1 FROM public.notification_messages m WHERE m.id=msg.id AND m.payload=msg.payload)
+ THEN RAISE EXCEPTION 'CB_A_INVOICE_LINK_QUEUE_REPLAY_MISMATCH'; END IF;
+ PERFORM public.powerhub_finish_unified_automation_run_v2(tenant,site,automation,occurrence,attempt,'completed',1,1,0,0,NULL);
+ IF EXISTS(SELECT 1 FROM public.powerhub_payment_completion_page_v2(tenant,site,automation,'cba-invoice-queue-2',0))
+ THEN RAISE EXCEPTION 'CB_A_INVOICE_QUEUE_REDISCOVERY'; END IF;
+ RAISE NOTICE 'PR359_CBA_COMPOSED_A2_INVOICE_LINK_QUEUE_REPLAY_PASS; sequential positive path only';
+END $invoice_queue$;
+RESET ROLE;
 ROLLBACK;
