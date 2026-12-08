@@ -3,16 +3,16 @@
 # Unix-socket sql helper and disposable database, not external credentials.
 cba_payment_visibility() (
   set -euo pipefail
-  [[ "$kind" == historical-candidate && "$clone" == pr359_runtime_integration_test ]]
-  [[ "$GITHUB_ACTIONS" == true && "$GITHUB_REF" == refs/heads/test/cba-runtime-integration-20261207 ]]
-  work="$(mktemp -d)"
+  [[ "$kind" == historical-candidate && "$clone" == pr359_runtime_integration_test ]] || exit 2
+  [[ "$GITHUB_ACTIONS" == true && "$GITHUB_REF" == refs/heads/test/cba-runtime-integration-20261207 ]] || exit 2
+  work="$(mktemp -d)" || exit 1
   writer_pid=
   cleanup_visibility() {
     if [[ -n "$writer_pid" ]]; then wait "$writer_pid" || :; fi
     rm -rf "$work"
   }
   trap cleanup_visibility EXIT
-  sql < supabase/tests/pr359_cba_composed_payment_visibility_fixture.sql
+  sql < supabase/tests/pr359_cba_composed_payment_visibility_fixture.sql || exit 1
   observe() {
     local phase="$1"
     sql -qAt -c "SET ROLE service_role; /* CBA_VISIBILITY_OBSERVE:$phase */
@@ -27,7 +27,8 @@ cba_payment_visibility() (
       (SELECT count(*) FROM scope q JOIN public.powerhub_payment_completion_targets_v2 x ON x.tenant_id=q.tenant_id AND x.site_id=q.site_id AND x.automation_id=q.automation_id),
       (SELECT count(*) FROM scope q CROSS JOIN LATERAL public.powerhub_payment_completion_page_v2(q.tenant_id,q.site_id,q.automation_id,'cba-visibility-observer',0));" </dev/null
   }
-  test "$(observe initial)" = '0|0|0|0'
+  observed="$(observe initial)" || exit 1
+  test "$observed" = '0|0|0|0' || exit 1
   for mode in COMMIT ROLLBACK; do
     {
       cat <<'SQL'
@@ -66,10 +67,12 @@ SQL
     [[ "$ready" == true ]] || { cat "$work/writer" >&2; exit 1; }
     expected_before='0|0|0|0'
     if [[ "$mode" == ROLLBACK ]]; then expected_before='1|1|1|1'; fi
-    [[ "$(observe "before_$mode")" == "$expected_before" ]] || { echo PR359_CBA_PAYMENT_VISIBILITY_PRECOMMIT_MISMATCH >&2; exit 1; }
+    observed="$(observe "before_$mode")" || exit 1
+    [[ "$observed" == "$expected_before" ]] || { echo PR359_CBA_PAYMENT_VISIBILITY_PRECOMMIT_MISMATCH >&2; exit 1; }
     if ! wait "$writer_pid"; then writer_pid=; cat "$work/writer" >&2; exit 1; fi
     writer_pid=
-    [[ "$(observe "after_$mode")" == '1|1|1|1' ]] || { echo PR359_CBA_PAYMENT_VISIBILITY_POSTTRANSACTION_MISMATCH >&2; exit 1; }
+    observed="$(observe "after_$mode")" || exit 1
+    [[ "$observed" == '1|1|1|1' ]] || { echo PR359_CBA_PAYMENT_VISIBILITY_POSTTRANSACTION_MISMATCH >&2; exit 1; }
     echo "PR359_CBA_COMPOSED_A2_REAL_PAYMENT_VISIBILITY_$mode-PASS"
   done
   echo 'PR359_CBA_COMPOSED_A2_REAL_PAYMENT_COMMIT_ROLLBACK_VISIBILITY_PASS; two sessions; out-of-order commits unresolved'
