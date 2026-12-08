@@ -2629,13 +2629,23 @@ export const powerhubRouter = router({
         p_tenant_id: access.tenantId, p_site_id: input.siteId, p_user_id: ctx.user.id,
         p_subscriber_id: input.subscriberId, p_action: input.action, p_client_operation_id: input.clientOperationId ?? null,
       });
-      if (!error && data?.[0]) return {
-        subscriberId: Number(data[0].subscriber_id), action: data[0].action, serviceStatus: data[0].service_status,
-        archivedAt: data[0].archived_at ? new Date(data[0].archived_at) : null,
-        purgeAfterAt: data[0].purge_after_at ? new Date(data[0].purge_after_at) : null,
-        replayed: Boolean(data[0].replayed),
-      };
+      if (!error) {
+        const row = Array.isArray(data) && data.length === 1 ? data[0] : null;
+        const subscriberId = row && (typeof row.subscriber_id === "number" || (typeof row.subscriber_id === "string" && /^\d+$/.test(row.subscriber_id))) ? Number(row.subscriber_id) : NaN;
+        if (!row || !Number.isSafeInteger(subscriberId) || subscriberId !== input.subscriberId ||
+            row.action !== input.action || typeof row.replayed !== "boolean" ||
+            !["active", "suspended", "disconnected"].includes(row.service_status)) {
+          throw new TRPCError({ code:"INTERNAL_SERVER_ERROR", message:"تعذر تأكيد نتيجة تغيير دورة حياة المشترك. تحقق من حالة العملية قبل إعادة المحاولة." });
+        }
+        return {
+          subscriberId, action: row.action, serviceStatus: row.service_status,
+          archivedAt: row.archived_at ? new Date(row.archived_at) : null,
+          purgeAfterAt: row.purge_after_at ? new Date(row.purge_after_at) : null,
+          replayed: row.replayed,
+        };
+      }
       const message = String(error?.message ?? "");
+      if (message.includes("SUBSCRIBER_FEATURE_DISABLED")) throw new TRPCError({ code:"PRECONDITION_FAILED", message:"استعادة المشترك غير متاحة وفق سياسة الاشتراك الحالية." });
       if (message.includes("SUBSCRIBER_QUOTA_REACHED")) throw new TRPCError({ code:"PRECONDITION_FAILED", message:"لا توجد سعة متاحة في الحصة لاستعادة المشترك." });
       if (message.includes("SUBSCRIBER_ALREADY_ARCHIVED")) throw new TRPCError({ code:"CONFLICT", message:"المشترك مؤرشف بالفعل." });
       if (message.includes("SUBSCRIBER_NOT_ARCHIVED")) throw new TRPCError({ code:"CONFLICT", message:"المشترك ليس مؤرشفة." });

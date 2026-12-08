@@ -2530,6 +2530,57 @@ describe("قوائم التشغيل الأساسية عبر Supabase", () => {
     expect(state.rpcCalls.some(call => call.name === "powerhub_record_quota_alert")).toBe(false);
   });
 
+  it.each([
+    { reason: "SUBSCRIBER_FEATURE_DISABLED", message: "استعادة المشترك غير متاحة وفق سياسة الاشتراك الحالية." },
+    { reason: "SUBSCRIBER_QUOTA_REACHED", message: "لا توجد سعة متاحة في الحصة لاستعادة المشترك." },
+  ])("reports authoritative lifecycle refusal: $reason", async ({ reason, message }) => {
+    const caller = powerhubRouter.createCaller({ user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never, req: {} as never, res: {} as never });
+    state.client.rpc = vi.fn(async (name: string, args: unknown) => {
+      if (name === "powerhub_change_subscriber_lifecycle") {
+        state.rpcCalls.push({ name, args });
+        return { data: null, error: { code: "P0001", message: reason } };
+      }
+      return state.defaultRpc(name, args);
+    });
+    await expect(caller.subscribers.lifecycle({ siteId: 10, subscriberId: 30, action: "restore" }))
+      .rejects.toMatchObject({ code: "PRECONDITION_FAILED", message });
+    expect(state.rpcCalls.filter(call => call.name === "powerhub_change_subscriber_lifecycle")).toHaveLength(1);
+  });
+
+  it.each([false, true])("preserves confirmed lifecycle replay status: %s", async (replayed) => {
+    const caller = powerhubRouter.createCaller({ user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never, req: {} as never, res: {} as never });
+    state.client.rpc = vi.fn(async (name: string, args: unknown) => {
+      if (name === "powerhub_change_subscriber_lifecycle") {
+        state.rpcCalls.push({ name, args });
+        return { data: [{ subscriber_id: "30", action: "restore", service_status: "active", archived_at: null, purge_after_at: null, replayed }], error: null };
+      }
+      return state.defaultRpc(name, args);
+    });
+    await expect(caller.subscribers.lifecycle({ siteId: 10, subscriberId: 30, action: "restore" })).resolves.toEqual({
+      subscriberId: 30, action: "restore", serviceStatus: "active", archivedAt: null, purgeAfterAt: null, replayed,
+    });
+    expect(state.rpcCalls.filter(call => call.name === "powerhub_change_subscriber_lifecycle")).toHaveLength(1);
+  });
+
+  it.each([
+    { label: "empty result", response: [] },
+    { label: "missing replay status", response: [{ subscriber_id: 30, action: "restore", service_status: "active" }] },
+    { label: "missing service status", response: [{ subscriber_id: 30, action: "restore", replayed: false }] },
+    { label: "ambiguous result", response: [{ subscriber_id: 30, action: "restore", service_status: "active", replayed: false }, { subscriber_id: 30, action: "restore", service_status: "active", replayed: false }] },
+  ])("does not confirm incomplete lifecycle outcome: $label", async ({ response }) => {
+    const caller = powerhubRouter.createCaller({ user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never, req: {} as never, res: {} as never });
+    state.client.rpc = vi.fn(async (name: string, args: unknown) => {
+      if (name === "powerhub_change_subscriber_lifecycle") {
+        state.rpcCalls.push({ name, args });
+        return { data: response, error: null };
+      }
+      return state.defaultRpc(name, args);
+    });
+    await expect(caller.subscribers.lifecycle({ siteId: 10, subscriberId: 30, action: "restore" }))
+      .rejects.toMatchObject({ code: "INTERNAL_SERVER_ERROR" });
+    expect(state.rpcCalls.filter(call => call.name === "powerhub_change_subscriber_lifecycle")).toHaveLength(1);
+  });
+
   it("rejects duplicate spreadsheet row identities before the bulk write", async () => {
     const caller = powerhubRouter.createCaller({ user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never, req: {} as never, res: {} as never });
     const row = { sourceRow: 2, fullName: "مشترك اختبار", subscriptionType: "residential" as const };
