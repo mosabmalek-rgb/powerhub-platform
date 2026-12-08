@@ -105,4 +105,81 @@ BEGIN
 END $cleanup$;
 SQL
 echo PR359_CBA_PINNED_UPSTREAM_0005_CHARACTERIZATION_PASS
+
+# Extend the experiment to the first duplicate migration version. These exact
+# files are independently pinned; neither ordering is claimed to be historical.
+m6=supabase/migrations/0006_powerhub_remaining_schema.sql
+m7=supabase/migrations/0007_powerhub_private_storage.sql
+m8=supabase/migrations/0008_powerhub_public_assets.sql
+m9=supabase/migrations/0009_powerhub_create_subscriber_rpc.sql
+m10a=supabase/migrations/0010_fix_subscriber_create_rpc_ambiguity.sql
+m10b=supabase/migrations/0010_powerhub_update_subscriber_rpc.sql
+[[ "$(git hash-object "$m6")" == 7275c097264891f3a2d180c99d456f49d10c630e ]]
+[[ "$(git hash-object "$m7")" == 3653524d85e9e3035ef9b40a47353d40f2b492c9 ]]
+[[ "$(git hash-object "$m8")" == 10ce0a836bf7f2e18e28556dbab7b1c4fd3a4e4d ]]
+[[ "$(git hash-object "$m9")" == b905b54a3f1f9555643d6982692c515ec757a7a6 ]]
+[[ "$(git hash-object "$m10a")" == 1feed54cfc6f59abfec361b11f3b513ce7d65089 ]]
+[[ "$(git hash-object "$m10b")" == 816213b5cc4707da3d1df421f6ad3febc5c33980 ]]
+
+cat > "$work/prefix-guard.sql" <<'SQL'
+DO $guard$
+BEGIN
+ IF to_regclass('public.user_quick_action_preferences') IS NOT NULL
+    OR EXISTS(SELECT 1 FROM storage.buckets WHERE id IN ('powerhub-private','powerhub-public'))
+    OR to_regprocedure('public.powerhub_create_subscriber(bigint,bigint,bigint,text,text,text,text,text,text,uuid,integer)') IS NOT NULL
+    OR to_regprocedure('public.powerhub_update_subscriber(bigint,bigint,bigint,bigint,text,text,text,text,text,timestamptz,uuid)') IS NOT NULL
+ THEN RAISE EXCEPTION 'CB_A_PREFIX_PROBE_UNEXPECTED_OBJECTS'; END IF;
+END $guard$;
+SQL
+cat > "$work/prefix-assert.sql" <<'SQL'
+DO $verify$
+DECLARE fn regprocedure;
+BEGIN
+ IF to_regclass('public.user_quick_action_preferences') IS NULL
+    OR NOT (SELECT relrowsecurity FROM pg_class WHERE oid='public.user_quick_action_preferences'::regclass)
+    OR NOT EXISTS(SELECT 1 FROM storage.buckets WHERE id='powerhub-private' AND public=false AND file_size_limit=10485760)
+    OR NOT EXISTS(SELECT 1 FROM storage.buckets WHERE id='powerhub-public' AND public=true AND file_size_limit=5242880)
+ THEN RAISE EXCEPTION 'CB_A_PREFIX_PROBE_SCHEMA_OR_STORAGE_MISMATCH'; END IF;
+ FOR fn IN SELECT x::regprocedure FROM unnest(ARRAY[
+   'public.powerhub_create_subscriber(bigint,bigint,bigint,text,text,text,text,text,text,uuid,integer)',
+   'public.powerhub_update_subscriber(bigint,bigint,bigint,bigint,text,text,text,text,text,timestamptz,uuid)'
+ ]) x LOOP
+   IF NOT has_function_privilege('service_role',fn,'EXECUTE')
+      OR has_function_privilege('anon',fn,'EXECUTE')
+      OR has_function_privilege('authenticated',fn,'EXECUTE')
+      OR (SELECT prosecdef FROM pg_proc WHERE oid=fn)
+   THEN RAISE EXCEPTION 'CB_A_PREFIX_PROBE_WRITER_ACL_MISMATCH'; END IF;
+ END LOOP;
+ IF has_function_privilege('anon','public.rls_auto_enable()','EXECUTE')
+    OR has_function_privilege('authenticated','public.rls_auto_enable()','EXECUTE')
+ THEN RAISE EXCEPTION 'CB_A_PREFIX_PROBE_RLS_ACL_DRIFT'; END IF;
+END $verify$;
+-- Compare the two exact function definitions, security mode and ACL across
+-- the two orders; do not expose row data or persist a migration ledger.
+SELECT md5(string_agg(pg_get_functiondef(p.oid)||'|'||coalesce(p.proacl::text,'')||'|'||p.prosecdef::text,
+                      E'\n' ORDER BY p.oid::regprocedure::text))
+FROM pg_proc p
+WHERE p.oid IN (
+ 'public.powerhub_create_subscriber(bigint,bigint,bigint,text,text,text,text,text,text,uuid,integer)'::regprocedure,
+ 'public.powerhub_update_subscriber(bigint,bigint,bigint,bigint,text,text,text,text,text,timestamptz,uuid)'::regprocedure
+);
+ROLLBACK;
+SQL
+run_prefix_order() {
+  cat "$work/preflight.sql" "$work/prefix-guard.sql" "$work/upstream.sql" "$migration" \
+      "$m6" "$m7" "$m8" "$m9" "$1" "$2" "$work/prefix-assert.sql" | sql -qAt
+}
+order_a="$(run_prefix_order "$m10a" "$m10b")"
+[[ "$order_a" =~ ^[a-f0-9]{32}$ ]]
+echo PR359_CBA_PREFIX_0005_THROUGH_0010_A_PASS
+order_b="$(run_prefix_order "$m10b" "$m10a")"
+[[ "$order_b" =~ ^[a-f0-9]{32}$ ]]
+echo PR359_CBA_PREFIX_0005_THROUGH_0010_B_PASS
+[[ "$order_a" == "$order_b" ]] || { echo PR359_CBA_DUPLICATE_0010_WRITER_DEFINITION_MISMATCH >&2; exit 1; }
+# Run the same absent-object guard after rollback, with no modifications.
+{ printf 'BEGIN READ ONLY;\n'; cat "$work/prefix-guard.sql"; printf 'ROLLBACK;\n'; } | sql -q
+[[ "$(printf "SELECT count(*) FROM supabase_migrations.schema_migrations;\n" | sql -qAt)" == 4 ]]
+[[ "$(printf "SELECT to_regprocedure('public.rls_auto_enable()') IS NULL AND NOT EXISTS(SELECT 1 FROM pg_event_trigger WHERE evtname='ensure_rls');\n" | sql -qAt)" == t ]]
+echo PR359_CBA_DUPLICATE_0010_ORDER_WRITER_PARITY_PASS
+echo PR359_CBA_PREFIX_DIAGNOSTIC_ROLLBACK_PASS
 echo 'HISTORICAL_REPLAY_ACCEPTANCE=FALSE; FULL_SCHEMA_ACCEPTANCE=FALSE; CB_A_FINAL_APPROVED=FALSE'
