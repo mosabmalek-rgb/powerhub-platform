@@ -433,6 +433,45 @@ for(let i=0;i<2;i++) reversed=reversed.replace(next[i],()=>old[i]);
 assert.equal(reversed,original,"only the two original ACL statements may change");
 process.stdout.write(fixed);
 NODE
+# Characterize the actual historical 0060 ACL before trying a restrictive
+# diagnostic candidate. Never change the original file or global defaults.
+cat > "$work/0060-acl-diagnostic.sql" <<'SQL'
+DO $verify$
+DECLARE fn regprocedure := to_regprocedure('public.powerhub_admin_subscription_upgrade_requests()');
+        service_ok boolean; anon_ok boolean; auth_ok boolean; public_ok boolean;
+        anon_direct boolean; auth_direct boolean;
+BEGIN
+ IF fn IS NULL OR NOT (SELECT prosecdef FROM pg_proc WHERE oid=fn)
+ THEN RAISE EXCEPTION 'CB_A_0060_EXPECTED_ADMIN_RPC_MISSING'; END IF;
+ service_ok:=has_function_privilege('service_role',fn,'EXECUTE');
+ anon_ok:=has_function_privilege('anon',fn,'EXECUTE');
+ auth_ok:=has_function_privilege('authenticated',fn,'EXECUTE');
+ SELECT coalesce(bool_or(a.grantee=0 AND a.privilege_type='EXECUTE'),false),
+        coalesce(bool_or(a.grantee='anon'::regrole AND a.privilege_type='EXECUTE'),false),
+        coalesce(bool_or(a.grantee='authenticated'::regrole AND a.privilege_type='EXECUTE'),false)
+ INTO public_ok,anon_direct,auth_direct
+ FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+ WHERE p.oid=fn;
+ RAISE NOTICE 'CB_A_0060_ORIGINAL_ACL service=% anon=% authenticated=% public=% anon_direct=% authenticated_direct=%',
+ service_ok,anon_ok,auth_ok,public_ok,anon_direct,auth_direct;
+ IF NOT service_ok OR public_ok OR NOT (anon_ok OR auth_ok)
+    OR anon_ok IS DISTINCT FROM anon_direct OR auth_ok IS DISTINCT FROM auth_direct
+ THEN RAISE EXCEPTION 'CB_A_0060_UNEXPECTED_ACL_PROVENANCE'; END IF;
+END $verify$;
+-- Explicit, narrowly scoped revocation, in the rolled-back diagnostic only.
+REVOKE ALL ON FUNCTION public.powerhub_admin_subscription_upgrade_requests() FROM PUBLIC, anon, authenticated;
+DO $verify$
+DECLARE fn regprocedure := 'public.powerhub_admin_subscription_upgrade_requests()'::regprocedure;
+BEGIN
+ IF NOT has_function_privilege('service_role',fn,'EXECUTE')
+    OR has_function_privilege('anon',fn,'EXECUTE')
+    OR has_function_privilege('authenticated',fn,'EXECUTE')
+    OR EXISTS(SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+              WHERE p.oid=fn AND a.grantee=0 AND a.privilege_type='EXECUTE')
+ THEN RAISE EXCEPTION 'CB_A_0060_RESTRICTIVE_ACL_CANDIDATE_FAILED'; END IF;
+ RAISE NOTICE 'PR359_CBA_0060_DIRECT_ACL_EXPOSURE_REPRODUCED_AND_RESTRICTED_PASS';
+END $verify$;
+SQL
 cat > "$work/later-assert.sql" <<'SQL'
 DO $verify$
 DECLARE signature text; fn regprocedure;
@@ -467,7 +506,7 @@ run_later_order() {
   local label="$1"; shift
   if ! { emit_before_0054
          emit_migrations "$work/0054-acl-candidate.sql" "${later[@]:34:5}" "$@"
-         cat "$work/later-assert.sql"; } | sql -qAt > "$work/later-$label.log" 2>&1; then
+         cat "$work/0060-acl-diagnostic.sql" "$work/later-assert.sql"; } | sql -qAt > "$work/later-$label.log" 2>&1; then
     cat "$work/later-$label.log" >&2
     return 1
   fi
@@ -475,9 +514,9 @@ run_later_order() {
   grep -E '^CB_A_0060_DIGEST=[a-f0-9]{32}$' "$work/later-$label.log"
 }
 digest_a="$(run_later_order A "$m60a" "$m60b")"
-echo PR359_CBA_0054_ACL_CANDIDATE_0060_A_PASS
+echo PR359_CBA_0054_AND_0060_ACL_CANDIDATES_ORDER_A_PASS
 digest_b="$(run_later_order B "$m60b" "$m60a")"
-echo PR359_CBA_0054_ACL_CANDIDATE_0060_B_PASS
+echo PR359_CBA_0054_AND_0060_ACL_CANDIDATES_ORDER_B_PASS
 [[ "$digest_a" == "$digest_b" && "$digest_a" =~ ^CB_A_0060_DIGEST=[a-f0-9]{32}$ ]]
 [[ "$(printf "SELECT count(*) FROM supabase_migrations.schema_migrations;\n" | sql -qAt)" == 4 ]]
 [[ "$(printf "SELECT to_regprocedure('public.rls_auto_enable()') IS NULL AND NOT EXISTS(SELECT 1 FROM pg_event_trigger WHERE evtname='ensure_rls') AND to_regclass('public.payroll_adjustment_allocations') IS NULL AND to_regprocedure('public.powerhub_admin_subscription_upgrade_requests()') IS NULL AND to_regprocedure('public.powerhub_admin_request_owner_access_recovery(bigint,bigint,text)') IS NULL;\n" | sql -qAt)" == t ]]
