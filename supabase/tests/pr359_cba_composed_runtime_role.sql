@@ -317,5 +317,66 @@ BEGIN
  THEN RAISE EXCEPTION 'CB_A_OFFLINE_CLAIM_OR_QUOTA_MISMATCH'; END IF;
  RAISE NOTICE 'PR359_CBA_COMPOSED_A1_OFFLINE_NUMBER_GRANT_CREATE_REPLAY_PASS; sequential SQL only';
 END $verify_offline$;
+
+-- A1 sixth writer: actual subscriber creation and liability receipt in one
+-- transaction. The account is a synthetic local fixture, not a historical seed.
+RESET ROLE;
+DO $deposit_fixture$
+DECLARE tenant bigint; site bigint; account bigint;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' THEN RAISE EXCEPTION 'disposable deposit fixture only'; END IF;
+ SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id
+ WHERE t.slug='cba-quota-fixture-unlimited';
+ INSERT INTO public.company_accounts(tenant_id,name,account_type,opening_balance,color,is_active)
+ VALUES(tenant,'CB-A disposable deposit cash','cash',0,'#64748b',true) RETURNING id INTO account;
+ INSERT INTO public.company_account_sites(tenant_id,account_id,site_id) VALUES(tenant,account,site);
+END $deposit_fixture$;
+SET LOCAL ROLE service_role;
+DO $verify_deposit$
+DECLARE actor bigint; tenant bigint; site bigint; account bigint;
+ op uuid:=gen_random_uuid(); deposit_op uuid:=gen_random_uuid();
+ payment_no text:='CBA-'||gen_random_uuid()::text;
+ created_row record; repeated_row record; before_count integer; q record;
+BEGIN
+ IF current_user<>'service_role' THEN RAISE EXCEPTION 'CB_A_SERVICE_ROLE_NOT_ACTIVE'; END IF;
+ SELECT id INTO STRICT actor FROM public.users WHERE email='cba-quota-writer@example.invalid';
+ SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id
+ WHERE t.slug='cba-quota-fixture-unlimited';
+ SELECT a.id INTO STRICT account FROM public.company_accounts a WHERE a.tenant_id=tenant AND a.name='CB-A disposable deposit cash';
+ SELECT current_count INTO STRICT before_count FROM public.powerhub_subscriber_quota_summary_v2(tenant);
+ SELECT * INTO STRICT created_row FROM public.powerhub_create_subscriber_with_security_deposit(
+ tenant,site,actor,'CB-A deposit subscriber','0000000110',NULL,NULL,'residential',op,9999,
+ NULL,NULL,NULL,NULL,false,NULL,NULL,NULL,75,account,'cash',payment_no,NULL,deposit_op);
+ IF created_row.replayed IS DISTINCT FROM false OR created_row.subscriber_id IS NULL
+ OR created_row.security_deposit_payment_id IS NULL OR created_row.opening_reading_id IS NOT NULL
+ THEN RAISE EXCEPTION 'CB_A_DEPOSIT_CREATE_MISMATCH'; END IF;
+ SELECT * INTO STRICT repeated_row FROM public.powerhub_create_subscriber_with_security_deposit(
+ tenant,site,actor,'CB-A deposit subscriber','0000000110',NULL,NULL,'residential',op,9999,
+ NULL,NULL,NULL,NULL,false,NULL,NULL,NULL,75,account,'cash',payment_no,NULL,deposit_op);
+ IF ROW(repeated_row.subscriber_id,repeated_row.security_deposit_payment_id,repeated_row.replayed)
+ IS DISTINCT FROM ROW(created_row.subscriber_id,created_row.security_deposit_payment_id,true)
+ THEN RAISE EXCEPTION 'CB_A_DEPOSIT_REPLAY_MISMATCH'; END IF;
+ IF (SELECT count(*) FROM public.payments p WHERE p.tenant_id=tenant AND p.site_id=site
+ AND p.subscriber_id=created_row.subscriber_id AND p.id=created_row.security_deposit_payment_id
+ AND p.payment_purpose='security_deposit' AND p.invoice_id IS NULL AND p.amount=75
+ AND p.invoice_applied_amount=0 AND p.subscriber_credit_amount=0 AND p.payment_method='cash'
+ AND p.status='completed')<>1
+ OR (SELECT count(*) FROM public.payments p WHERE p.tenant_id=tenant AND p.subscriber_id=created_row.subscriber_id)<>1
+ OR (SELECT count(*) FROM public.account_transactions t WHERE t.tenant_id=tenant AND t.account_id=account
+ AND t.related_payment_id=created_row.security_deposit_payment_id AND t.transaction_type='deposit' AND t.amount=75)<>1
+ OR (SELECT count(*) FROM public.subscriber_balance_ledger l WHERE l.tenant_id=tenant AND l.site_id=site
+ AND l.subscriber_id=created_row.subscriber_id AND l.payment_id=created_row.security_deposit_payment_id
+ AND l.balance_type='security_deposit' AND l.entry_type='receipt' AND l.direction='credit' AND l.amount=75)<>1
+ OR (SELECT count(*) FROM public.account_transactions t WHERE t.tenant_id=tenant AND t.related_payment_id=created_row.security_deposit_payment_id)<>1
+ OR (SELECT count(*) FROM public.subscriber_balance_ledger l WHERE l.tenant_id=tenant AND l.payment_id=created_row.security_deposit_payment_id)<>1
+ OR EXISTS(SELECT 1 FROM public.invoices i WHERE i.tenant_id=tenant AND i.subscriber_id=created_row.subscriber_id)
+ THEN RAISE EXCEPTION 'CB_A_DEPOSIT_FINANCIAL_ROWS_MISMATCH'; END IF;
+ SELECT * INTO STRICT q FROM public.powerhub_subscriber_quota_summary_v2(tenant);
+ IF q.current_count IS DISTINCT FROM before_count+1
+ OR (SELECT count(*) FROM public.offline_sync_operations o WHERE o.tenant_id=tenant AND o.site_id=site AND o.user_id=actor
+ AND o.client_operation_id IN(op::text,deposit_op::text))<>2
+ THEN RAISE EXCEPTION 'CB_A_DEPOSIT_QUOTA_OR_OPERATION_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_COMPOSED_A1_DEPOSIT_ATOMIC_RECEIPT_REPLAY_PASS; sequential SQL only; GL acceptance unresolved';
+END $verify_deposit$;
 RESET ROLE;
 ROLLBACK;
