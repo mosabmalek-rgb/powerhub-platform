@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import {isDeepStrictEqual} from "node:util";
 import {readFileSync,writeFileSync} from "node:fs";
+import {createHash} from "node:crypto";
 import {join,resolve} from "node:path";
 import {pathToFileURL} from "node:url";
 import {schemaComparisonDigest} from "./pr359-cba-compare-schema-packages.mjs";
@@ -114,6 +115,59 @@ export function summarizeReviewedColumnLayouts(source,restored){
  assert.ok([...right.keys()].every(k=>left.has(k)),"unexpected restored layout identity");
  return rows;
 }
+// Read-only, non-authorizing dump comparison. Never remove or accept any
+// SQL section; report hashes rather than function bodies or SQL contents.
+export function summarizeDumpSections(source,restored){
+ const digest=x=>createHash("sha256").update(x).digest("hex");
+ const parse=bytes=>{
+   const whole=schemaComparisonDigest(bytes);
+   const lines=bytes.toString("utf8").split("\n");
+   lines[4]="\\restrict <comparison-only>";
+   const footer=lines.findIndex(l=>l.startsWith("\\unrestrict "));
+   lines[footer]="\\unrestrict <comparison-only>";
+   const headings=[];
+   for(let i=1;i<lines.length-1;i++){
+     const m=/^-- Name: .+; Type: ([A-Z ]+); Schema: .+; Owner: .+$/.exec(lines[i]);
+     if(m&&lines[i-1]==="--"&&lines[i+1]==="--")headings.push({id:lines[i],type:m[1],start:i-1});
+   }
+   assert.ok(headings.length>0,"no pg_dump object headings");
+   const complete=lines.lastIndexOf("-- PostgreSQL database dump complete");
+   assert.ok(complete>headings.at(-1).start&&complete<footer,"invalid dump completion boundary");
+   const sections=[{id:"<header>",type:"HEADER",start:0},...headings,
+     {id:"<footer>",type:"FOOTER",start:complete-1}];
+   const mapped=new Map();
+   for(const [i,s] of sections.entries()){
+     assert.ok(!mapped.has(s.id),"duplicate pg_dump section heading");
+     const end=sections[i+1]?.start??lines.length;
+     mapped.set(s.id,{type:s.type,sha256:digest(lines.slice(s.start,end).join("\n"))});
+   }
+   return {whole,mapped,order:[...mapped.keys()]};
+ };
+ const left=parse(source),right=parse(restored);
+ const counts={matched:0,exact:0,changed:0,missing:0,extra:0};
+ const differences=[],byType={};
+ const mark=(side,id,s,other)=>{
+   counts[side]++;
+   byType[s.type]??={changed:0,missing:0,extra:0};
+   byType[s.type][side]++;
+   differences.push({kind:side,type:s.type,sectionSha256:digest(id),
+     sourceSha256:side==="extra"?null:s.sha256,
+     restoredSha256:side==="extra"?s.sha256:other?.sha256??null});
+ };
+ for(const [id,s] of left.mapped){
+   const r=right.mapped.get(id);
+   if(!r){mark("missing",id,s);continue}
+   counts.matched++;
+   if(s.sha256===r.sha256)counts.exact++;
+   else mark("changed",id,s,r);
+ }
+ for(const [id,s] of right.mapped)if(!left.mapped.has(id))mark("extra",id,s);
+ const commonOrderEqual=isDeepStrictEqual(left.order.filter(id=>right.mapped.has(id)),
+   right.order.filter(id=>left.mapped.has(id)));
+ return {sourceSections:left.mapped.size,restoredSections:right.mapped.size,...counts,
+   commonOrderEqual,sourceSha256:left.whole,restoredSha256:right.whole,
+   dumpEqual:left.whole===right.whole,byType,differences,releaseAuthorized:false};
+}
 export function compareRestoreMetadata(source,baseline,restored){
  const objects=diff(source.objects,restored.objects,objectKey);
  const baselineDefaults=diff(source.creationDefaults,baseline.creationDefaults,defaultKey);
@@ -121,6 +175,17 @@ export function compareRestoreMetadata(source,baseline,restored){
  const schemasEqual=isDeepStrictEqual(source.schemas,restored.schemas);
  const reviewedColumnLayouts=summarizeReviewedColumnLayouts(source.reviewedColumnLayouts,restored.reviewedColumnLayouts);
  const classification=classifyObjectParity(source.objects,restored.objects);
+ // Normalized-only comparisons of the two reviewed relations require both
+ // layout observations. Absent evidence is not evidence of equivalence.
+ const requiredLayouts=new Set(["public.tenants#r","public.tenant_subscriptions#r"]);
+ const layoutById=new Map(reviewedColumnLayouts.map(r=>[r.id,r]));
+ for(const a of source.objects){
+   if(a.schema!=="public"||a.kind!=="relation"||!requiredLayouts.has(a.id))continue;
+   const b=restored.objects.find(o=>objectKey(o)===objectKey(a));
+   if(b&&classifyObjectParity([a],[b]).normalizedOnly===1&&!layoutById.has(a.id)){
+     classification.normalizedOnly--;classification.substantiveOrUnresolved++;
+   }
+ }
  // Fail closed for a normalized-only layout difference unless its physical
  // change matches the independently recorded source-reviewed removal.
  for(const row of reviewedColumnLayouts){
@@ -139,13 +204,20 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
  const read=(d,n)=>readFileSync(join(d,n));
  const json=(d,n)=>JSON.parse(read(d,n));
  const report=compareRestoreMetadata(json(source,"candidate-catalog.json"),json(restored,"baseline-catalog.json"),json(restored,"catalog.json"));
- const expected=schemaComparisonDigest(read(source,"application-schema.sql")),actual=schemaComparisonDigest(read(restored,"restored.sql"));
- const summary={...report,dumpEqual:expected===actual};
+ const sourceDump=read(source,"application-schema.sql"),restoredDump=read(restored,"restored.sql");
+ const expected=schemaComparisonDigest(sourceDump),actual=schemaComparisonDigest(restoredDump);
+ // Diagnostic failures cannot turn an existing strict failure into success.
+ let dumpSections;
+ try {dumpSections=summarizeDumpSections(sourceDump,restoredDump);}
+ catch {dumpSections={available:false,reason:"section comparison could not be established",releaseAuthorized:false};}
+ const summary={...report,dumpEqual:expected===actual,dumpSections};
  writeFileSync(reportFile,JSON.stringify(summary,null,2)+"\n",{flag:"wx",mode:0o600});
  // Keep counts independently visible even when detailed lines exceed log limits.
  const concise=d=>({expected:d.expected,observed:d.observed,matched:d.matched,exact:d.exact,missing:d.missing.length,extra:d.extra.length,changed:d.changed.length,byField:d.byField,equal:d.equal});
  console.log("PR359_CBA_INDEPENDENT_RESTORE_METADATA_SUMMARY "+JSON.stringify({objects:concise(report.objects),objectParityClassification:report.objectParityClassification,grantDifferenceSummary:report.grantDifferenceSummary,reviewedColumnLayouts:report.reviewedColumnLayouts,baselineDefaults:concise(report.baselineDefaults),restoredDefaults:concise(report.restoredDefaults),schemasEqual:report.schemasEqual,dumpEqual:summary.dumpEqual,releaseAuthorized:false}));
- console.log("PR359_CBA_INDEPENDENT_RESTORE_METADATA_REPORT "+JSON.stringify(summary));
+ const {differences,...dumpSectionSummary}=dumpSections;
+ console.log("PR359_CBA_INDEPENDENT_RESTORE_DUMP_SECTION_SUMMARY "+JSON.stringify(dumpSectionSummary));
+ console.log("PR359_CBA_INDEPENDENT_RESTORE_METADATA_REPORT "+JSON.stringify({...summary,dumpSections:dumpSectionSummary}));
  assert.ok(report.metadataEqual,"independent restore metadata mismatch; see field report");
  assert.equal(actual,expected,"independent restore schema or ACL mismatch");
  console.log("PR359_CBA_INDEPENDENT_RESTORE_CATALOG_DDL_ACL_PARITY_PASS; extracted schema scope only");

@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {compareRestoreMetadata,classifyObjectParity,summarizeGrantDifferences,summarizeReviewedColumnLayouts} from "./pr359-cba-restore-parity.mjs";
+import {compareRestoreMetadata,classifyObjectParity,summarizeGrantDifferences,summarizeReviewedColumnLayouts,summarizeDumpSections} from "./pr359-cba-restore-parity.mjs";
 const fn={schema:"public",kind:"function",id:"sample()",anon_execute:false,acl_sha256:"a"};
 const relation={schema:"private",kind:"relation",id:"private.t#r",rls:true};
 const defaults={role:"postgres",scope:"<global>",objectType:"f",grants:[]};
@@ -63,4 +63,36 @@ test("classifies only reviewed dropped-slot compaction with unchanged ordered li
  assert.equal(compareRestoreMetadata(src,src,good).metadataEqual,false);
  assert.equal(compareRestoreMetadata(src,src,bad).objectParityClassification.substantiveOrUnresolved,1);
  assert.equal(compareRestoreMetadata(src,src,bad).releaseAuthorized,false);
+});
+
+test("dump section evidence reports changed, missing, extra and order without accepting drift",()=>{
+ const section=(name,type,body)=>["--","-- Name: "+name+"; Type: "+type+"; Schema: public; Owner: postgres","--","",body,"",""];
+ const table=section("sample","TABLE","CREATE TABLE public.sample (id bigint);");
+ const acl=section("sample","ACL","GRANT SELECT ON public.sample TO reader;");
+ const index=section("sample_idx","INDEX","CREATE INDEX sample_idx ON public.sample(id);");
+ const dump=(key,sections)=>Buffer.from(["--","-- PostgreSQL database dump","--","","\\restrict "+key,"",...sections.flat(),"--","-- PostgreSQL database dump complete","--","","\\unrestrict "+key,""].join("\n"));
+ const first=dump("abc",[table,acl,index]);
+ const identical=dump("def",[table,acl,index]);
+ assert.equal(summarizeDumpSections(first,identical).dumpEqual,true);
+ assert.equal(summarizeDumpSections(first,identical).exact,5);
+ const altered=dump("ghi",[index,section("sample","TABLE","CREATE TABLE public.sample (id text);"),section("other","TABLE","CREATE TABLE public.other (id bigint);")]);
+ const r=summarizeDumpSections(first,altered);
+ assert.equal(r.dumpEqual,false);
+ assert.equal(r.commonOrderEqual,false);
+ assert.deepEqual([r.changed,r.missing,r.extra],[1,1,1]);
+ assert.deepEqual(r.byType.TABLE,{changed:1,missing:0,extra:1});
+ assert.equal(r.byType.ACL.missing,1);
+ assert.equal(r.releaseAuthorized,false);
+ assert.ok(!JSON.stringify(r).includes("CREATE TABLE"));
+});
+test("missing reviewed physical-layout evidence cannot classify an unresolved relation as normalized-only",()=>{
+ const a={...relation,schema:"public",id:"public.tenants#r",acl_sha256:"a",
+   catalog_structure_sha256:"b",normalized_acl_sha256:"c".repeat(64),
+   normalized_catalog_structure_sha256:"d".repeat(64)};
+ const src={...source,objects:[a]};
+ const dst={...src,objects:[{...a,catalog_structure_sha256:"e"}]};
+ const r=compareRestoreMetadata(src,src,dst);
+ assert.equal(r.objectParityClassification.normalizedOnly,0);
+ assert.equal(r.objectParityClassification.substantiveOrUnresolved,1);
+ assert.equal(r.metadataEqual,false);
 });
