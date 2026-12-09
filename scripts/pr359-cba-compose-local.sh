@@ -247,6 +247,13 @@ if [[ "$kind" == historical-candidate ]]; then
     echo 'PR359_CBA_A2_PAYMENT_VISIBILITY_GROUP_FAIL' >&2
     runtime_failed=1
   fi
+  source scripts/pr359-cba-composed-quota-race.sh
+  if cba_quota_race; then
+    echo 'PR359_CBA_A1_QUOTA_RACE_GROUP_PASS'
+  else
+    echo 'PR359_CBA_A1_QUOTA_RACE_GROUP_FAIL' >&2
+    runtime_failed=1
+  fi
   [[ "$runtime_failed" == 0 ]] || exit 1
 else
   sql < supabase/tests/pr359_cba_composed_runtime_role.sql

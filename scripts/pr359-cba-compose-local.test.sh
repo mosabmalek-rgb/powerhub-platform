@@ -88,6 +88,10 @@ case "$1" in
         *CBA_VISIBILITY_OBSERVE:before_ROLLBACK*|*CBA_VISIBILITY_OBSERVE:after_ROLLBACK*) echo '1|1|1|1';;
         *) exit 98;;
       esac
+    elif [[ "$*" == *"application_name='cba_quota_race_first'"* ]]; then
+      echo t
+    elif [[ "$input" == *CB_A_QUOTA_RACE_* || "$input" == *PR359_CBA_QUOTA_RACE_FIXTURE_READY* ]]; then
+      :
     elif [[ "$*" == *CBA_SITE_SETTLEMENT_BLOCKED* ]]; then
       echo t
     elif [[ "$*" == *"application_name='cba_visibility_writer'"* ]]; then
@@ -115,6 +119,7 @@ chmod +x "$work/docker"
 export PATH="$work:$PATH"
 bash -n scripts/pr359-cba-compose-local.sh
 bash -n scripts/pr359-cba-composed-payment-visibility.sh
+bash -n scripts/pr359-cba-composed-quota-race.sh
 run_case() {
   export CASE="$1"; local expected="$2"; shift 2
   : > "$CBA_TEST_LOG"

@@ -335,11 +335,11 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
       .select(persistedOperationColumns)
       .eq("tenant_id", tenantId)
       .in("operation_key", keys);
-    if (error) throw new Error("تعذر التحقق من مفاتيح عمليات الأتمتة السابقة.");
+    if (error || !Array.isArray(data)) throw new Error("تعذر التحقق من مفاتيح عمليات الأتمتة السابقة.");
     const persisted = new Map<string, any>();
     const ids = new Set<number>();
     const expectedKeys = new Set(keys);
-    for (const row of data ?? []) {
+    for (const row of data) {
       const key = String(row.operation_key);
       const id = Number(row.id);
       if (!expectedKeys.has(key) || persisted.has(key) || ids.has(id)) {
@@ -382,7 +382,7 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
       .select(persistedOperationColumns)
       .eq("tenant_id", tenantId)
       .in("operation_key", operationKeys);
-    if (persistedError) throw new Error("تعذر التحقق من رسائل الأتمتة المثبتة في الطابور.");
+    if (persistedError || !Array.isArray(persistedRows)) throw new Error("تعذر التحقق من رسائل الأتمتة المثبتة في الطابور.");
     const persistedByKey = new Map((persistedRows ?? []).map((row: any) => [String(row.operation_key), row]));
     const persistedIds = (persistedRows ?? []).map((row: any) => Number(row.id));
     if (persistedByKey.size !== operationKeys.length ||
@@ -457,15 +457,17 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
       const { data: subscribers, error: subscribersError } = await admin.from("subscribers")
         .select("id,full_name,subscriber_no,phone")
         .eq("tenant_id", tenantId).eq("site_id", siteId).in("id", subscriberIds);
-      if (subscribersError) throw new Error("تعذر تحميل مشتركي الأتمتة.");
-      const subscriberMap = new Map((subscribers ?? []).map((s: any) => [Number(s.id), s]));
+      if (subscribersError || !Array.isArray(subscribers)) throw new Error("تعذر تحميل مشتركي الأتمتة.");
+      const subscriberMap = new Map(subscribers.map((s: any) => [Number(s.id), s]));
+      if (subscriberMap.size !== subscribers.length) throw new Error("تعذر تأكيد هوية مشتركي الأتمتة.");
 
       const invoiceIds = freshPayments.map((p: any) => p.invoice_id).filter(Boolean).map(Number);
       const { data: invoices, error: invoicesError } = invoiceIds.length
         ? await admin.from("invoices").select("id,subscriber_id,invoice_no,billing_period,total_amount,balance_due,due_date,previous_reading,current_reading,consumption_kwh").eq("tenant_id",tenantId).eq("site_id",siteId).in("id",invoiceIds)
         : { data: [], error: null };
-      if (invoicesError) throw new Error("تعذر تحميل فواتير الأتمتة.");
-      const invoiceMap = new Map((invoices ?? []).map((i: any) => [Number(i.id), i]));
+      if (invoicesError || !Array.isArray(invoices)) throw new Error("تعذر تحميل فواتير الأتمتة.");
+      const invoiceMap = new Map(invoices.map((i: any) => [Number(i.id), i]));
+      if (invoiceMap.size !== invoices.length) throw new Error("تعذر تأكيد هوية فواتير الأتمتة.");
       // Validate the entire fresh page before rendering any persistent links.
       // A genuinely unallocated payment is valid; a missing referenced invoice
       // or subscriber is not evidence that the payment can be silently skipped.
