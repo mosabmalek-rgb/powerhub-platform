@@ -1683,6 +1683,51 @@ describe("قوائم التشغيل الأساسية عبر Supabase", () => {
     }
   });
 
+  describe.each(["opening", "deposit"] as const)("opening image lifecycle for %s writer", (kind) => {
+    it.each([
+      { outcome: "connection failure", code: "08006", message: "connection lost", cleanup: false },
+      { outcome: "unknown transaction result", code: "40003", message: "statement completion unknown", cleanup: false },
+      { outcome: "gateway failure", code: "PGRST000", message: "connection unavailable", cleanup: false },
+      { outcome: "missing result", code: null, message: null, cleanup: false },
+      { outcome: "definitive rejection", code: "P0001", message: "OFFLINE_NUMBER_IDEMPOTENCY_MISMATCH", cleanup: true },
+    ])("handles $outcome without deleting committed evidence", async ({ code, message, cleanup }) => {
+      const storage = await import("./storage");
+      const upload = vi.spyOn(storage, "storagePut").mockResolvedValue({
+        key: "subscriber-readings/attempt.png", url: "https://signed.example/attempt.png",
+      });
+      const remove = vi.spyOn(storage, "storageRemove").mockResolvedValue();
+      const originalRpc = state.client.rpc;
+      const writer = kind === "deposit" ? "powerhub_create_subscriber_with_security_deposit" : "powerhub_create_subscriber_with_opening_reading";
+      state.client.rpc = vi.fn(async (name: string, args: unknown) => {
+        if (name !== writer) return originalRpc(name, args);
+        state.rpcCalls.push({ name, args });
+        return { data: null, error: code ? { code, message } : null };
+      });
+      try {
+        const caller = powerhubRouter.createCaller({ user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never, req: {} as never, res: {} as never });
+        await expect(caller.subscribers.create({
+          siteId: 10, fullName: "مشترك اختبار", phone: "+970595123456",
+          subscriptionType: "residential", clientOperationId: "11111111-1111-4111-8111-111111111119",
+          openingReading: "0", openingReadingAt: "2026-11-30T10:00:00.000Z",
+          openingReadingImageData: "aGVsbG8=", openingReadingImageMime: "image/png",
+          ...(kind === "deposit" ? {
+            securityDepositAmount: 25, securityDepositCompanyAccountId: 90,
+            securityDepositPaymentMethod: "cash" as const, securityDepositPaymentNo: "DEP-IMAGE-1",
+            securityDepositOperationId: "11111111-1111-4111-8111-111111111120",
+          } : {}),
+        })).rejects.toMatchObject({ code: cleanup ? "CONFLICT" : "INTERNAL_SERVER_ERROR" });
+        expect(upload).toHaveBeenCalledTimes(1);
+        expect(state.rpcCalls.filter(call => call.name === writer)).toHaveLength(1);
+        if (cleanup) expect(remove).toHaveBeenCalledWith("subscriber-readings/attempt.png");
+        else expect(remove).not.toHaveBeenCalled();
+      } finally {
+        state.client.rpc = originalRpc;
+        upload.mockRestore();
+        remove.mockRestore();
+      }
+    });
+  });
+
   it("يحدّث المشترك بالدالة الذرية في Supabase من دون استدعاء MySQL", async () => {
     const caller = powerhubRouter.createCaller({ user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never, req: {} as never, res: {} as never });
     await expect(caller.subscribers.update({ siteId: 10, id: 30, fullName: "مشترك محدث", phone: "+970595123456", address: "غزة", subscriptionType: "commercial", serviceStatus: "active", clientOperationId: "22222222-2222-4222-8222-222222222222", expectedUpdatedAt: new Date("2026-08-01T00:00:00.000Z") }))

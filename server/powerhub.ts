@@ -2889,7 +2889,17 @@ export const powerhubRouter = router({
       const { data, error } = hasSecurityDeposit
         ? await admin.rpc("powerhub_create_subscriber_with_security_deposit", depositRpcArgs)
         : await admin.rpc(rpcName, rpcArgs);
-      if (error && openingImageKey) await storageRemove(openingImageKey).catch(() => undefined);
+      // An ambiguous RPC result cannot prove rollback. Keep the opening image
+      // available for reconciliation if the subscriber transaction may have committed.
+      if (openingImageKey && (error || !data?.[0])) {
+        if (error && isDefinitivePostgresRpcFailure(error)) {
+          await storageRemove(openingImageKey).catch(() => undefined);
+        } else {
+          console.warn("[PowerHub] subscriber creation outcome is indeterminate; retaining opening reading image for reconciliation", {
+            errorCode: error?.code ?? "unknown",
+          });
+        }
+      }
       if (!error && data?.[0]) {
         const row = data[0] as { subscriber_id: number | string; subscriber_no: string; opening_reading_id?: number | string | null; opening_reading_status?: string | null; replayed: boolean; security_deposit_payment_id?: number | string | null };
         if (row.replayed && openingImageKey) await storageRemove(openingImageKey).catch(() => undefined);
