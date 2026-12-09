@@ -3267,13 +3267,13 @@ export const powerhubRouter = router({
         }
         offlineDeviceId = headerDeviceId;
       }
-      if (input.imageData) {
-        if (!input.imageMime) throw new TRPCError({ code: "BAD_REQUEST", message: "نوع صورة القراءة غير مدعوم." });
+      if (Boolean(input.imageData) !== Boolean(input.imageMime)) throw new TRPCError({ code: "BAD_REQUEST", message: "يجب إرفاق صورة القراءة ونوعها معًا." });
+      if (input.imageData && input.imageMime) {
         const imageBytes = Buffer.from(input.imageData, "base64");
         if (imageBytes.byteLength === 0 || imageBytes.byteLength > 7 * 1024 * 1024) throw new TRPCError({ code: "PAYLOAD_TOO_LARGE", message: "يجب ألا يتجاوز حجم صورة القراءة 7 ميغابايت." });
         imageHash = createHash("sha256").update(imageBytes).digest("hex");
         const extension = input.imageMime === "image/png" ? "png" : input.imageMime === "image/webp" ? "webp" : "jpg";
-        const stored = await storagePut(`subscriber-readings/${ctx.user.id}/${input.subscriberId}-${Date.now()}.${extension}`, imageBytes, input.imageMime);
+        const stored = await storagePut(`subscriber-readings/${ctx.user.id}/${input.subscriberId}-${randomUUID()}.${extension}`, imageBytes, input.imageMime);
         imageKey = stored.key;
       }
       const readingRpcArgs = {
@@ -3317,9 +3317,11 @@ export const powerhubRouter = router({
           totalAmount: Number(row.total_amount), alreadyProcessed: Boolean(row.already_processed), deliveries,
         };
       }
-      if (imageKey) {
+      if (imageKey && error && isDefinitivePostgresRpcFailure(error)) {
         try { await storageRemove(imageKey); }
-        catch (cleanupError) { console.error("[PowerHub] orphaned reading image cleanup failed after transaction rollback", cleanupError); }
+        catch (cleanupError) { console.error("[PowerHub] orphaned reading image cleanup failed after definitive SQL rejection", cleanupError); }
+      } else if (imageKey) {
+        console.warn("[PowerHub] reading transaction outcome indeterminate; retaining image for reconciliation", { errorCode: error?.code ?? "unknown" });
       }
       const errorText = `${error?.code ?? ""} ${error?.message ?? ""}`;
       if (errorText.includes("SUBSCRIBER_OUT_OF_SCOPE_OR_INACTIVE")) throw new TRPCError({ code: "NOT_FOUND", message: "المشترك لا يتبع للمحطة المحددة أو أن خدمته غير نشطة." });
@@ -3333,7 +3335,7 @@ export const powerhubRouter = router({
       if (errorText.includes("OFFLINE_NUMBER_IDEMPOTENCY_MISMATCH") || errorText.includes("OFFLINE_NUMBER_ALREADY_CLAIMED") || errorText.includes("OFFLINE_NUMBER_CLAIM_MISSING")) throw new TRPCError({ code: "CONFLICT", message: "تعارض رقم الفاتورة المحجوز؛ أوقفنا المزامنة لمنع تكرار الرقم." });
       if (errorText.includes("OFFLINE_NUMBER_") || errorText.includes("OFFLINE_INVOICE_CLAIM_INPUT_INVALID")) throw new TRPCError({ code: "CONFLICT", message: "انتهت صلاحية مطالبة رقم الفاتورة أو لم تعد صالحة. احتفظنا بالقراءة للمراجعة ولم نعتمد فاتورة جديدة." });
       if (errorText.includes("READING_NOT_PENDING") || errorText.includes("READING_VERSION_CONFLICT")) throw new TRPCError({ code: "CONFLICT", message: "تعذر اعتماد القراءة بسبب تغير حالتها؛ حدّث البيانات ثم أعد المحاولة." });
-      throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر حفظ القراءة واعتمادها وإصدار فاتورتها؛ لم يتم تثبيت معاملة جزئية." });
+      throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر تأكيد نتيجة حفظ القراءة وإصدار فاتورتها؛ تحقق من حالة العملية قبل إعادة المحاولة." });
     }),
     updatePending: protectedProcedure.input(z.object({ siteId: z.number().int().positive(), readingId: z.number().int().positive(), baseVersion: z.number().int().positive(), readingValue: z.string().regex(/^\d+(\.\d{1,2})?$/), readingAt: z.date(), notes: z.string().max(1000).optional() })).mutation(async ({ ctx, input }) => {
       const access = await requireSupabaseSiteRole(ctx.user.id, input.siteId, ["owner", "manager", "accountant"], "approveReadings");

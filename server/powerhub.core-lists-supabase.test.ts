@@ -1787,6 +1787,55 @@ describe("قوائم التشغيل الأساسية عبر Supabase", () => {
     })]);
   });
 
+  describe.each(["online", "reserved"] as const)("reading image custody for %s invoice writer", (kind) => {
+    const deviceId = "11111111-1111-4111-8111-111111111121";
+    const writer = kind === "reserved" ? "powerhub_create_reading_and_issue_invoice_with_offline_number" : "powerhub_create_reading_and_issue_invoice";
+    const request = {
+      siteId: 10, subscriberId: 30, readingValue: "115", captureMethod: "manual" as const,
+      readingAt: new Date("2026-12-01T10:00:00Z"), clientOperationId: "33333333-3333-4333-8333-333333333333",
+      ...(kind === "reserved" ? { offlineInvoiceNumberClaim: {
+        grantId: "11111111-1111-4111-8111-111111111122", deviceId,
+        numberValue: "1", partitionKey: "2026", formattedNumber: "INV-2026-00000001",
+      } } : {}),
+    };
+    const makeCaller = () => powerhubRouter.createCaller({
+      user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never,
+      req: { headers: { "x-powerhub-device-id": deviceId } } as never, res: {} as never,
+    });
+    it.each([
+      { code: "08006", cleanup: false },
+      { code: "40003", cleanup: false },
+      { code: "PGRST000", cleanup: false },
+      { code: null, cleanup: false },
+      { code: "P0001", cleanup: true },
+    ])("preserves custody according to confirmed outcome ($code)", async ({ code, cleanup }) => {
+      const storage = await import("./storage");
+      const upload = vi.spyOn(storage, "storagePut").mockResolvedValue({ key: "subscriber-readings/attempt.png", url: "https://signed.example/attempt.png" });
+      const remove = vi.spyOn(storage, "storageRemove").mockResolvedValue();
+      const originalRpc = state.client.rpc;
+      state.client.rpc = vi.fn(async (name: string, args: unknown) => {
+        if (name !== writer) return originalRpc(name, args);
+        state.rpcCalls.push({ name, args });
+        return { data: null, error: code ? { code, message: cleanup ? "READING_ALREADY_EXISTS_IN_CYCLE" : "unknown outcome" } : null };
+      });
+      try {
+        await expect(makeCaller().readings.create({ ...request, imageData: "aGVsbG8=", imageMime: "image/png" })).rejects.toMatchObject({ code: cleanup ? "CONFLICT" : "INTERNAL_SERVER_ERROR" });
+        expect(upload).toHaveBeenCalledTimes(1);
+        expect(state.rpcCalls.filter(call => call.name === writer)).toHaveLength(1);
+        if (cleanup) expect(remove).toHaveBeenCalledWith("subscriber-readings/attempt.png");
+        else expect(remove).not.toHaveBeenCalled();
+      } finally {
+        state.client.rpc = originalRpc;
+        upload.mockRestore();
+        remove.mockRestore();
+      }
+    });
+    it.each([{ imageMime: "image/png" as const }, { imageData: "aGVsbG8=" }])("rejects incomplete image metadata before issuing an invoice", async (image) => {
+      await expect(makeCaller().readings.create({ ...request, ...image })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+      expect(state.rpcCalls.some(call => call.name === writer)).toBe(false);
+    });
+  });
+
   it("يعدّل ويحذف القراءة المعلقة بدوال Supabase الذرية من دون MySQL", async () => {
     const caller = powerhubRouter.createCaller({ user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never, req: {} as never, res: {} as never });
     await expect(caller.readings.updatePending({ siteId: 10, readingId: 60, baseVersion: 1, readingValue: "110", readingAt: new Date("2026-08-03T00:00:00.000Z"), notes: "تصحيح" }))
