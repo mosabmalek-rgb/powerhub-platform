@@ -73,6 +73,14 @@ case "$1" in
         if [[ "$CASE" == anchor && "$label" == opening ]]; then anchor=f; fi
         printf '%s|signature|t|%s|%s\n' "$label" "$anchor" "$delegate"
       done
+    elif [[ "$*" == *'CBA_ORDERING_OBSERVE:'* ]]; then
+      case "$*" in
+        *CBA_ORDERING_OBSERVE:initial*) echo '0|0|0|0|0|0';;
+        *CBA_ORDERING_OBSERVE:before_late_commit*) echo '1|1|0|0|1|0';;
+        *CBA_ORDERING_OBSERVE:after_late_commit*)
+          if [[ "$CASE" == ordering_failure ]]; then echo '2|1|1|0|1|1'; else echo '2|1|1|0|2|1'; fi;;
+        *) exit 98;;
+      esac
     elif [[ "$*" == *'CBA_VISIBILITY_OBSERVE:'* ]]; then
       case "$*" in
         *CBA_VISIBILITY_OBSERVE:initial*|*CBA_VISIBILITY_OBSERVE:before_COMMIT*) echo '0|0|0|0';;
@@ -155,6 +163,12 @@ run_case() {
         [[ $(grep -c '^psql$' "$CBA_TEST_LOG") == 6 ]]
       fi
       grep -q '^dropdb$' "$CBA_TEST_LOG";;
+    ordering_failure)
+      grep -q PR359_CBA_RUNTIME_ROLE_GROUP_PASS "$work/out"
+      grep -q PR359_CBA_A2_POSITIVE_RUN_GROUP_PASS "$work/out"
+      grep -q PR359_CBA_PAYMENT_ORDERING_LATE_MISMATCH "$work/out"
+      grep -q PR359_CBA_A2_PAYMENT_VISIBILITY_GROUP_FAIL "$work/out"
+      [[ $(grep -c '^dropdb$' "$CBA_TEST_LOG") == 1 ]];;
     visibility_failure)
       grep -q PR359_CBA_RUNTIME_ROLE_GROUP_PASS "$work/out"
       grep -q PR359_CBA_A2_POSITIVE_RUN_GROUP_PASS "$work/out"
@@ -175,9 +189,11 @@ grep -q PR359_CBA_NONAUTHORITATIVE_HISTORICAL_CANDIDATE_DRAFT_INSTALL_PASS "$wor
 grep -q PR359_CBA_RUNTIME_ROLE_GROUP_PASS "$work/out"
 grep -q PR359_CBA_A2_POSITIVE_RUN_GROUP_PASS "$work/out"
 grep -q PR359_CBA_A2_PAYMENT_VISIBILITY_GROUP_PASS "$work/out"
+grep -q PR359_CBA_COMPOSED_A2_OUT_OF_ORDER_COMMIT_REDISCOVERY_PASS "$work/out"
 run_case runtime_failure fail historical-candidate supabase_db_pr359-cba-local-schema
 run_case positive_run_failure fail historical-candidate supabase_db_pr359-cba-local-schema
 run_case visibility_failure fail historical-candidate supabase_db_pr359-cba-local-schema
+run_case ordering_failure fail historical-candidate supabase_db_pr359-cba-local-schema
 run_case template_exit_race pass historical-candidate supabase_db_pr359-cba-local-schema
 for c in template_preflight template_drain template_sessions template_create template_drift template_sql_error; do
   run_case "$c" fail historical-candidate supabase_db_pr359-cba-local-schema
