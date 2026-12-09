@@ -1,6 +1,6 @@
 {
   "format": "PR359_CB_A_NONLITERAL_CANDIDATE_SOURCE_REVIEW_V1",
-  "reviewed_commit": "0e608d98f6fa0e182d19c3f92934bb731f1bb698",
+  "reviewed_commit": "f85baa0c29c6679309920d900a13c46dface8923",
   "historical_reference_blob": "47476cee7da4e4ab78cf6f43f215b5aa49c1beec",
   "scope": "Author source review of exact lexical sites and bounded target names only; no runtime, authorization, lock-order, or independent reviewer approval.",
   "review": [
@@ -45,7 +45,7 @@
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "b940198d5b92718dedbbb238e4e6fccad24596e5",
+      "blob": "daab7708e44505105225bb9af4fb6e8cce8e401d",
       "line": 877,
       "classification": "inline_literal_union",
       "targets": [
@@ -55,11 +55,11 @@
         "powerhub_pull_inventory_sync_delta",
         "powerhub_pull_sync_delta"
       ],
-      "observation": "Exact source rechecked after paired opening-reading image metadata validation; lexical call site and enumerated target union unchanged. Functional and full caller acceptance pending."
+      "observation": "Exact source rechecked after opening image retention on indeterminate RPC results; lexical call site and enumerated target union unchanged. Functional and full caller acceptance pending."
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "b940198d5b92718dedbbb238e4e6fccad24596e5",
+      "blob": "daab7708e44505105225bb9af4fb6e8cce8e401d",
       "line": 978,
       "classification": "inline_literal_union",
       "targets": [
@@ -69,29 +69,29 @@
         "powerhub_get_inventory_sync_snapshot",
         "powerhub_get_sync_snapshot"
       ],
-      "observation": "Exact source rechecked after paired opening-reading image metadata validation; lexical call site and enumerated target union unchanged. Functional and full caller acceptance pending."
+      "observation": "Exact source rechecked after opening image retention on indeterminate RPC results; lexical call site and enumerated target union unchanged. Functional and full caller acceptance pending."
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "b940198d5b92718dedbbb238e4e6fccad24596e5",
+      "blob": "daab7708e44505105225bb9af4fb6e8cce8e401d",
       "line": 1963,
       "classification": "inline_literal_union",
       "targets": [
         "powerhub_assign_existing_staff",
         "powerhub_assign_existing_staff_with_permissions"
       ],
-      "observation": "Exact source rechecked after paired opening-reading image metadata validation; lexical call site and enumerated target union unchanged. Functional and full caller acceptance pending."
+      "observation": "Exact source rechecked after opening image retention on indeterminate RPC results; lexical call site and enumerated target union unchanged. Functional and full caller acceptance pending."
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "b940198d5b92718dedbbb238e4e6fccad24596e5",
+      "blob": "daab7708e44505105225bb9af4fb6e8cce8e401d",
       "line": 2891,
       "classification": "local_literal_union",
       "targets": [
         "powerhub_create_subscriber_with_opening_reading",
         "powerhub_create_subscriber"
       ],
-      "observation": "Exact source rechecked after paired opening-reading image metadata validation; lexical call site and enumerated target union unchanged. Functional and full caller acceptance pending."
+      "observation": "Exact source rechecked after opening image retention on indeterminate RPC results; lexical call site and enumerated target union unchanged. Functional and full caller acceptance pending."
     },
     {
       "file": "server/staff-auth-provisioning.ts",
