@@ -69,6 +69,30 @@ function responseRecorder() {
   return response;
 }
 
+describe("Mobile API v1 readings-only product scope", () => {
+  it("registers exactly the supported field-app routes without a payment writer", () => {
+    const registered: string[] = [];
+    const app = {
+      get: (path: string, ..._handlers: RouteHandler[]) => { registered.push("GET " + path); },
+      post: (path: string, ..._handlers: RouteHandler[]) => { registered.push("POST " + path); },
+    };
+    registerMobileApi(app as unknown as Express);
+    expect(registered.sort()).toEqual([
+      "POST /api/mobile/v1/auth/login",
+      "POST /api/mobile/v1/auth/change-password",
+      "POST /api/mobile/v1/auth/refresh",
+      "POST /api/mobile/v1/auth/logout",
+      "GET /api/mobile/v1/auth/me",
+      "GET /api/mobile/v1/reading-cycle",
+      "GET /api/mobile/v1/reading-cycle-sync-stats",
+      "GET /api/mobile/v1/subscribers/delta",
+      "GET /api/mobile/v1/subscribers",
+      "POST /api/mobile/v1/readings",
+      "POST /api/mobile/v1/sync-events",
+    ].sort());
+  });
+});
+
 describe("Mobile API subscribers route", () => {
   let subscribersHandler: RouteHandler;
   let deltaHandler: RouteHandler;
