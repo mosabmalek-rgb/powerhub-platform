@@ -321,7 +321,7 @@ bash scripts/pr359-cba-compose-local.sh historical-candidate supabase_db_pr359-c
 grep -q PR359_CBA_PUBLIC_SCHEMA_SNAPSHOT_READY "$work/out"
 (cd "$CBA_SCHEMA_SNAPSHOT" && sha256sum -c SHA256SUMS)
 grep -Fxq 'release_authorized=false' "$CBA_SCHEMA_SNAPSHOT/manifest.txt"
-rm -f "$CBA_SCHEMA_SNAPSHOT/"{public-schema.sql,manifest.txt,SHA256SUMS}
+rm -f "$CBA_SCHEMA_SNAPSHOT/"{public-schema.sql,manifest.txt,SHA256SUMS,source-inventory.json}
 rmdir "$CBA_SCHEMA_SNAPSHOT"
 for CASE in snapshot_failure positive_run_failure; do
   export CASE

@@ -34,7 +34,7 @@ for(const e of migrations){
 }
 const duplicateVersions=[...byVersion].filter(([,paths])=>paths.length>1).map(([version,paths])=>({version,paths}));
 assert.deepEqual(duplicateVersions.filter(x=>x.version.length>=8).map(x=>x.version),["20260916190000","20260922123000","20260926123000","20261013170000"]);
-const candidateInputs=[
+const candidateRoots=[
   "scripts/pr359-cba-dated-migrations.manifest",
   "scripts/pr359-cba-rls-history-probe.sh",
   "scripts/pr359-cba-compose-local.sh",
@@ -45,13 +45,48 @@ const candidateInputs=[
   "scripts/pr359-cba-knowledge-source-check.mjs",
   "scripts/pr359-cba-source-package.mjs",
   ".github/workflows/pr359-cba-local-schema-replay.yml",
-].map(entry);
+  ".github/workflows/pr359-cba-integration-isolated.yml",
+  "scripts/pr359-cba-compose-local.test.sh",
+  "scripts/pr359-runtime-a2-isolated-check.sh",
+  "scripts/pr359-cba-a2-draft-concurrency-check.sh",
+  "scripts/pr359-cba-lifecycle-fixture-check.mjs",
+  "scripts/pr359-cba-writer-signature-check.mjs",
+  "scripts/pr359-quota-v2-local-check.mjs",
+];
+// Explicitly reviewed local build and fixture inputs. Do not claim dynamic closure.
+const candidatePaths=new Set([...candidateRoots, ...[
+  "supabase/tests/fixtures/pr359_cba_staging_dr_legacy_helper_catalog_20261208.sql",
+  "supabase/tests/fixtures/pr359_cba_staging_payment_documentation_ledger_20261208.sql",
+  "scripts/pr359-cba-dated-lookahead.mjs",
+  "supabase/tests/pr359_cba_writer_catalog_preflight.sql",
+  "supabase/tests/pr359_cba_composed_writer_acl.sql",
+  "supabase/tests/pr359_cba_composed_catalog_assert.sql",
+  "supabase/tests/pr359_cba_composed_runtime_role.sql",
+  "supabase/tests/pr359_cba_composed_a2_positive_run.sql",
+  "supabase/tests/fixtures/pr359_cba_knowledge_seed_candidate_20261209.sql",
+  "scripts/pr359-cba-composed-payment-visibility.sh",
+  "scripts/pr359-cba-composed-quota-race.sh",
+  "supabase/tests/pr359_cba_composed_late_payment_fixture.sql",
+  "supabase/tests/pr359_cba_composed_late_payment.sql",
+  "scripts/pr359-cba-composed-queue-race.sh",
+  "supabase/tests/pr359_cba_composed_payment_visibility_fixture.sql",
+  "supabase/tests/pr359_cba_composed_quota_race_fixture.sql",
+  "supabase/tests/pr359_cba_composed_queue_race_fixture.sql",
+  "supabase/tests/unified_invoice_issued_automation.sql",
+  "supabase/tests/pr359_runtime_a2_isolated_setup.sql",
+  "supabase/tests/pr359_runtime_a2_isolated_assert.sql",
+  "supabase/tests/pr359_cba_a2_service_role_fixture.sql",
+  "supabase/tests/pr359_cba_lifecycle_recovery_fixture.sql",
+  "scripts/pr359-canonical/run-browser-repair.mjs"
+]]);
+const candidateInputs=[...candidatePaths].sort().map(entry);
 const report={
-  format:"powerhub-cba-source-inventory-v1",revision,
+  format:"powerhub-cba-source-inventory-v2",revision,
   candidateOnly:true,releaseAuthorized:false,
   counts:{allMigrationFiles:migrations.length,datedMigrationFiles:dated.length,otherMigrationFiles:migrations.length-dated.length,candidateInputs:candidateInputs.length},
   migrationOrder:"lexical inventory only; not accepted execution order",
   migrations,duplicateVersions,candidateInputs,
+  candidateInputScope:"explicit build and fixture inventory; dynamic dependencies not certified",
   unresolved:["original historical replay","environment identity bootstrap","database metadata acceptance","ownership and dependency closure","runtime acceptance","final CB-A approval"],
 };
 writeFileSync(out,JSON.stringify(report,null,2)+"\n",{flag:"wx"});

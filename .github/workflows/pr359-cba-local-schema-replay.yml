@@ -151,8 +151,28 @@ jobs:
           CBA_SCHEMA_SNAPSHOT: ${{ runner.temp }}/cba-public-schema-candidate
         if: failure() && steps.local_start.outcome == 'success' && steps.historical_replay.outcome == 'failure'
         run: bash scripts/pr359-cba-rls-history-probe.sh
-      - name: Upload candidate public schema after successful local composition
+      - name: Verify candidate package identity and checksums
         if: always() && steps.candidate_compose.outcome == 'success'
+        id: candidate_package_verify
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/cba-public-schema-candidate"
+          sha256sum -c SHA256SUMS
+          grep -Fxq "commit=$GITHUB_SHA" manifest.txt
+          grep -Fxq 'release_authorized=false' manifest.txt
+          node --input-type=module -e '
+          import assert from "node:assert/strict";
+          import fs from "node:fs";
+          const r=JSON.parse(fs.readFileSync("source-inventory.json","utf8"));
+          assert.equal(r.revision,process.env.GITHUB_SHA);
+          assert.equal(r.releaseAuthorized,false);
+          assert.equal(r.counts.datedMigrationFiles,624);
+          assert.equal(r.candidateInputs.length,r.counts.candidateInputs);
+          assert.ok(r.candidateInputs.length>10);
+          console.log("PR359_CBA_SCHEMA_PACKAGE_IDENTITY_PASS; candidate only");
+          '
+      - name: Upload candidate public schema after successful local composition
+        if: always() && steps.candidate_package_verify.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: cba-public-schema-candidate

@@ -46,7 +46,7 @@ restore_source_connections() {
 }
 cleanup() {
   if [[ -n "$snapshot_stage" ]]; then
-    rm -f -- "$snapshot_stage/public-schema.sql" "$snapshot_stage/manifest.txt" "$snapshot_stage/SHA256SUMS"
+    rm -f -- "$snapshot_stage/public-schema.sql" "$snapshot_stage/manifest.txt" "$snapshot_stage/SHA256SUMS" "$snapshot_stage/source-inventory.json"
     rmdir -- "$snapshot_stage" || return 1
     snapshot_stage=''
   fi
@@ -362,13 +362,14 @@ if [[ "$kind" == historical-candidate ]]; then
   # before any business fixture. Managed schemas, data and globals are excluded.
   if [[ "$snapshot_requested" == true && "$runtime_failed" == 0 ]]; then
     snapshot_stage="$(mktemp -d "$RUNNER_TEMP/cba-schema-stage.XXXXXX")"
+    node scripts/pr359-cba-source-package.mjs "$snapshot_stage/source-inventory.json"
     if docker_local exec "$source" pg_dump -w -h /var/run/postgresql -U postgres -d "$clone" \
         --schema-only --schema=public --format=plain --no-comments --no-security-labels \
         > "$snapshot_stage/public-schema.sql" && [[ -s "$snapshot_stage/public-schema.sql" ]]; then
       printf '%s\n' "commit=$(git rev-parse HEAD)" 'scope=public schema only; no table data or cluster globals' \
         'ownership and ACL statements retained; managed dependencies not included' \
         'release_authorized=false' 'historical_replay_accepted=false' > "$snapshot_stage/manifest.txt"
-      (cd "$snapshot_stage" && sha256sum public-schema.sql manifest.txt > SHA256SUMS)
+      (cd "$snapshot_stage" && sha256sum public-schema.sql manifest.txt source-inventory.json > SHA256SUMS)
       echo 'PR359_CBA_PUBLIC_SCHEMA_SNAPSHOT_CAPTURED; candidate only'
     else
       echo 'PR359_CBA_PUBLIC_SCHEMA_SNAPSHOT_FAIL' >&2
