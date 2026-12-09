@@ -382,6 +382,8 @@ describe("unified messaging runtime contract", () => {
 
   it("derives manual campaign result counts from live notification statuses", () => {
     expect(runtime).toContain("async function getCampaignDeliveryCounts");
+    expect(runtime).toContain("loadCompleteCampaignStatuses(ids");
+    expect(runtime).toContain("queued !== ids.length");
     expect(runtime).toContain('select("id,status").eq("tenant_id",tenantId).eq("channel","sms").in("id",ids)');
     expect(runtime).toContain('pending: count(["pending","queued"])');
     expect(runtime).toContain('processing: count(["processing"])');

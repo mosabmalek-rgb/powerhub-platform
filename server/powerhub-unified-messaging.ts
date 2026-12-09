@@ -10,6 +10,7 @@ import { decimalAmountToMinorUnits, formatPolicyAwareMessageAmount, minorUnitsTo
 import { validateAutomationIdPage, buildAutomaticOccurrenceKey, buildInvoiceOverdueOperationKey, isIncrementalAutomaticEvent, isInvoiceOverdueEligible, isLaterOverdueInvoiceCandidate } from "./unified-messaging-automation-policy";
 import { normalizeInternationalPhone } from "../shared/phone";
 import { logSafeSupabaseWorkerQueryFailure } from "./safe-supabase-worker-error";
+import { loadCompleteCampaignStatuses } from "./unified-messaging-campaign-status";
 
 const channelSchema = z.enum(["sms", "whatsapp"]);
 const sendTypeSchema = z.enum(["manual", "automatic", "scheduled"]);
@@ -124,12 +125,24 @@ async function getCampaignDeliveryCounts(tenantId: number, siteId: number, campa
   const recipients = await admin.from("powerhub_message_campaign_recipients").select("notification_id")
     .eq("campaign_id", campaignId);
   if (recipients.error) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر تحميل رسائل الحملة." });
-  const ids = Array.from(new Set((recipients.data ?? []).map((r:any) => Number(r.notification_id)).filter((id:number) => Number.isSafeInteger(id) && id > 0)));
-  const notifications = ids.length
-    ? await admin.from("notification_messages").select("id,status").eq("tenant_id",tenantId).eq("channel","sms").in("id",ids)
-    : {data:[],error:null};
-  if (notifications.error) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر التحقق من حالة رسائل الحملة." });
-  const rows = notifications.data ?? [];
+  if (!Array.isArray(recipients.data)) throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"تعذر تحميل مستلمي الحملة."});
+  const ids = recipients.data.map((r:any) => Number(r.notification_id));
+  // The current manual campaign input is capped at 500. Refuse a truncated
+  // recipient list instead of publishing partial success statistics.
+  const queued = Number(campaign.data.queued);
+  if (!Number.isSafeInteger(queued) || queued < 0 || queued !== ids.length) {
+    throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"تعذر تأكيد اكتمال مستلمي الحملة."});
+  }
+  let rows: Array<{ id: number; status: string }>;
+  try {
+    rows = await loadCompleteCampaignStatuses(ids, async (ids) => {
+      const notifications = await admin.from("notification_messages").select("id,status").eq("tenant_id",tenantId).eq("channel","sms").in("id",ids);
+      if (notifications.error) throw new Error("Campaign notification read failed");
+      return notifications.data;
+    });
+  } catch {
+    throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"تعذر التحقق من حالة رسائل الحملة."});
+  }
   const count = (statuses:string[]) => rows.filter((r:any) => statuses.includes(String(r.status))).length;
   return {
     requested: Number(campaign.data.requested ?? ids.length),
