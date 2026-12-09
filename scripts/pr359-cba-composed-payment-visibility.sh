@@ -75,5 +75,100 @@ SQL
     [[ "$observed" == '1|1|1|1' ]] || { echo PR359_CBA_PAYMENT_VISIBILITY_POSTTRANSACTION_MISMATCH >&2; exit 1; }
     echo "PR359_CBA_COMPOSED_A2_REAL_PAYMENT_VISIBILITY_$mode-PASS"
   done
-  echo 'PR359_CBA_COMPOSED_A2_REAL_PAYMENT_COMMIT_ROLLBACK_VISIBILITY_PASS; two sessions; out-of-order commits unresolved'
+  echo 'PR359_CBA_COMPOSED_A2_REAL_PAYMENT_COMMIT_ROLLBACK_VISIBILITY_PASS; two sessions'
+  # Two real writers on distinct subscribers/accounts, same automation scope.
+  # The lower payment ID commits after the higher ID is already observable.
+  # No claim that a single occurrence can recover behind its cursor: verify
+  # explicitly that restarting at zero in a new occurrence restores discovery.
+  ordering_observe() {
+    local phase="$1"
+    sql -qAt -c "SET ROLE service_role; /* CBA_ORDERING_OBSERVE:$phase */
+      WITH scope AS (
+        SELECT t.id tenant_id,s.id site_id,a.id automation_id
+        FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id
+        JOIN public.powerhub_message_automations a ON a.tenant_id=t.id AND a.site_id=s.id
+        WHERE t.slug='cba-a2-vis-fixture' AND a.name='CB-A automatic payment'
+      ), visible AS (
+        SELECT p.id,p.payment_no FROM scope q JOIN public.payments p
+        ON p.tenant_id=q.tenant_id AND p.site_id=q.site_id
+        WHERE p.payment_no IN ('CBA-VIS-LATE','CBA-VIS-EARLY')
+      ), cursor AS (SELECT id FROM visible WHERE payment_no='CBA-VIS-EARLY'),
+      page AS (
+        SELECT p.id FROM scope q CROSS JOIN LATERAL
+        public.powerhub_payment_completion_page_v2(q.tenant_id,q.site_id,q.automation_id,'cba-ordering-first',0) p
+      ), next_page AS (
+        SELECT p.id FROM scope q CROSS JOIN cursor c CROSS JOIN LATERAL
+        public.powerhub_payment_completion_page_v2(q.tenant_id,q.site_id,q.automation_id,'cba-ordering-first',c.id) p
+      ), restarted AS (
+        SELECT p.id FROM scope q CROSS JOIN LATERAL
+        public.powerhub_payment_completion_page_v2(q.tenant_id,q.site_id,q.automation_id,'cba-ordering-next',0) p
+      )
+      SELECT (SELECT count(*) FROM visible),
+      (SELECT count(*) FROM page p JOIN visible v USING(id) WHERE v.payment_no='CBA-VIS-EARLY'),
+      (SELECT count(*) FROM page p JOIN visible v USING(id) WHERE v.payment_no='CBA-VIS-LATE'),
+      (SELECT count(*) FROM next_page),
+      (SELECT count(*) FROM restarted p JOIN visible v USING(id)),
+      (SELECT count(*) FROM visible v CROSS JOIN cursor c WHERE v.payment_no='CBA-VIS-LATE' AND v.id<c.id);" </dev/null
+  }
+  observed="$(ordering_observe initial)" || exit 1
+  [[ "$observed" == '0|0|0|0|0|0' ]] || exit 1
+  sql -qAt >"$work/writer" 2>&1 <<'SQL' &
+BEGIN;
+SET LOCAL statement_timeout='40s';
+SET LOCAL ROLE service_role;
+DO $payment$
+DECLARE tenant bigint; site bigint; actor bigint; account bigint; subscriber bigint; p record;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'service_role'
+ THEN RAISE EXCEPTION 'disposable visibility writer only'; END IF;
+ SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id WHERE t.slug='cba-a2-vis-fixture';
+ SELECT id INTO STRICT actor FROM public.users WHERE email='cba-a2-vis@example.invalid';
+ SELECT a.id INTO STRICT account FROM public.company_accounts a WHERE a.tenant_id=tenant AND a.name='CB-A receipt cash';
+ SELECT s.id INTO STRICT subscriber FROM public.subscribers s WHERE s.tenant_id=tenant AND s.site_id=site AND s.phone='0000000122';
+ SELECT * INTO STRICT p FROM public.powerhub_create_payment(tenant,site,actor,subscriber,NULL,'CBA-VIS-LATE',25,'cash',account,NULL,NULL,NULL,NULL,NULL,NULL,gen_random_uuid());
+ IF p.payment_id IS NULL OR p.replayed IS DISTINCT FROM false THEN RAISE EXCEPTION 'CB_A_VIS_WRITER_FAILED'; END IF;
+ IF NOT EXISTS(SELECT 1 FROM public.powerhub_payment_completion_events_v2 e WHERE e.payment_id=p.payment_id AND e.tenant_id=tenant AND e.site_id=site)
+ THEN RAISE EXCEPTION 'CB_A_VIS_WRITER_EVENT_MISSING'; END IF;
+END $payment$;
+SET LOCAL application_name='cba_visibility_writer';
+SELECT pg_sleep(24);
+COMMIT;
+SQL
+  writer_pid=$!
+  ready=false
+  for i in $(seq 1 100); do
+    if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND application_name='cba_visibility_writer' AND state='active' AND wait_event='PgSleep');" </dev/null)" == t ]]; then
+      ready=true; break
+    fi
+    if ! kill -0 "$writer_pid" 2>/dev/null; then cat "$work/writer" >&2; exit 1; fi
+    sleep 0.1
+  done
+  [[ "$ready" == true ]] || { cat "$work/writer" >&2; exit 1; }
+  sql -qAt <<'SQL' || exit 1
+BEGIN;
+SET LOCAL statement_timeout='10s';
+SET LOCAL ROLE service_role;
+DO $payment$
+DECLARE tenant bigint; site bigint; actor bigint; account bigint; subscriber bigint; p record;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'service_role'
+ THEN RAISE EXCEPTION 'disposable visibility writer only'; END IF;
+ SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id WHERE t.slug='cba-a2-vis-fixture';
+ SELECT id INTO STRICT actor FROM public.users WHERE email='cba-a2-vis@example.invalid';
+ SELECT a.id INTO STRICT account FROM public.company_accounts a WHERE a.tenant_id=tenant AND a.name='CB-A visibility second cash';
+ SELECT s.id INTO STRICT subscriber FROM public.subscribers s WHERE s.tenant_id=tenant AND s.site_id=site AND s.phone='0000000123';
+ SELECT * INTO STRICT p FROM public.powerhub_create_payment(tenant,site,actor,subscriber,NULL,'CBA-VIS-EARLY',25,'cash',account,NULL,NULL,NULL,NULL,NULL,NULL,gen_random_uuid());
+ IF p.payment_id IS NULL OR p.replayed IS DISTINCT FROM false THEN RAISE EXCEPTION 'CB_A_VIS_WRITER_FAILED'; END IF;
+ IF NOT EXISTS(SELECT 1 FROM public.powerhub_payment_completion_events_v2 e WHERE e.payment_id=p.payment_id AND e.tenant_id=tenant AND e.site_id=site)
+ THEN RAISE EXCEPTION 'CB_A_VIS_WRITER_EVENT_MISSING'; END IF;
+END $payment$;
+COMMIT;
+SQL
+  observed="$(ordering_observe before_late_commit)" || exit 1
+  [[ "$observed" == '1|1|0|0|1|0' ]] || { echo "PR359_CBA_PAYMENT_ORDERING_EARLY_MISMATCH $observed" >&2; exit 1; }
+  if ! wait "$writer_pid"; then writer_pid=; cat "$work/writer" >&2; exit 1; fi
+  writer_pid=
+  observed="$(ordering_observe after_late_commit)" || exit 1
+  [[ "$observed" == '2|1|1|0|2|1' ]] || { echo "PR359_CBA_PAYMENT_ORDERING_LATE_MISMATCH $observed" >&2; exit 1; }
+  echo 'PR359_CBA_COMPOSED_A2_OUT_OF_ORDER_COMMIT_REDISCOVERY_PASS; two real payment writers; fresh occurrence scan'
 )
