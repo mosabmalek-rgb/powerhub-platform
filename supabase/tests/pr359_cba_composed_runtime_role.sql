@@ -294,6 +294,42 @@ BEGIN
  RAISE NOTICE 'PR359_CBA_COMPOSED_A1_OPENING_BASELINE_PASS; sequential SQL only';
 END $verify_opening$;
 
+-- Independently prove the archived-row regression without waiting for the
+-- multi-session matrix. Roll back this case to preserve the bulk fixture.
+DO $opening_archived_quota$
+DECLARE tenant bigint; site bigint; actor bigint; archived_id bigint; created record; q record;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'service_role' THEN RAISE EXCEPTION 'disposable opening quota only'; END IF;
+ SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id WHERE t.slug='cba-quota-fixture-manual-two';
+ SELECT id INTO STRICT actor FROM public.users WHERE email='cba-quota-writer@example.invalid';
+ SELECT s.id INTO STRICT archived_id FROM public.subscribers s WHERE s.tenant_id=tenant AND s.site_id=site AND s.phone='0000000102' AND s.archived_at IS NULL;
+ BEGIN
+  PERFORM public.powerhub_change_subscriber_lifecycle(tenant,site,actor,archived_id,'archive',gen_random_uuid());
+  SELECT * INTO STRICT q FROM public.powerhub_subscriber_quota_summary_v2(tenant);
+  IF ROW(q.current_count,q.quota_limit,q.remaining,q.can_create) IS DISTINCT FROM ROW(1,2,1,true)
+  THEN RAISE EXCEPTION 'CB_A_OPENING_ARCHIVED_QUOTA_PRECONDITION'; END IF;
+  SELECT * INTO STRICT created FROM public.powerhub_create_subscriber_with_opening_reading(
+   tenant,site,actor,'CB-A opening after archive','0000000188',NULL,NULL,'residential',gen_random_uuid(),9999,10,now(),NULL,NULL,true);
+  SELECT * INTO STRICT q FROM public.powerhub_subscriber_quota_summary_v2(tenant);
+  IF created.replayed IS DISTINCT FROM false OR created.opening_reading_id IS NULL
+  OR ROW(q.current_count,q.quota_limit,q.remaining,q.can_create) IS DISTINCT FROM ROW(2,2,0,false)
+  OR (SELECT count(*) FROM public.subscribers s WHERE s.tenant_id=tenant AND s.archived_at IS NOT NULL)<>1
+  OR NOT EXISTS(SELECT 1 FROM public.meter_readings m WHERE m.tenant_id=tenant AND m.subscriber_id=created.subscriber_id AND m.id=created.opening_reading_id AND m.is_opening_baseline AND m.status='approved' AND m.consumption_kwh=0)
+  OR EXISTS(SELECT 1 FROM public.invoices i WHERE i.tenant_id=tenant AND i.subscriber_id=created.subscriber_id)
+  THEN RAISE EXCEPTION 'CB_A_OPENING_ARCHIVED_QUOTA_RESULT'; END IF;
+  BEGIN
+   PERFORM public.powerhub_change_subscriber_lifecycle(tenant,site,actor,archived_id,'restore',gen_random_uuid());
+   RAISE EXCEPTION 'CB_A_OPENING_ARCHIVED_QUOTA_OVERFLOW';
+  EXCEPTION WHEN raise_exception THEN IF SQLERRM<>'SUBSCRIBER_QUOTA_REACHED' THEN RAISE; END IF; END;
+  RAISE EXCEPTION 'CB_A_OPENING_ARCHIVED_QUOTA_FIXTURE_ROLLBACK';
+ EXCEPTION WHEN raise_exception THEN IF SQLERRM<>'CB_A_OPENING_ARCHIVED_QUOTA_FIXTURE_ROLLBACK' THEN RAISE; END IF; END;
+ SELECT * INTO STRICT q FROM public.powerhub_subscriber_quota_summary_v2(tenant);
+ IF ROW(q.current_count,q.remaining) IS DISTINCT FROM ROW(2,0)
+ OR EXISTS(SELECT 1 FROM public.subscribers s WHERE s.tenant_id=tenant AND s.phone='0000000188')
+ THEN RAISE EXCEPTION 'CB_A_OPENING_ARCHIVED_QUOTA_ROLLBACK'; END IF;
+ RAISE NOTICE 'PR359_CBA_COMPOSED_A1_OPENING_ARCHIVED_QUOTA_PASS; canonical active count, restore denied, no residue';
+END $opening_archived_quota$;
+
 -- Bulk import uses a freed quota slot. Assert partial result and exact replay.
 DO $verify_bulk$
 DECLARE actor bigint; tenant bigint; site bigint; archived_id bigint; imported_id bigint;

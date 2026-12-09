@@ -337,7 +337,14 @@ DO $patch$ DECLARE sig regprocedure; d text; old text; replacement text; BEGIN
  d:=pg_get_functiondef('public.powerhub_create_subscriber_with_opening_reading(bigint,bigint,bigint,text,text,text,text,text,uuid,integer,numeric,timestamptz,text,text,boolean)'::regprocedure);
  old:='from public.powerhub_resolve_tenant_feature_policy(p_tenant_id, ''subscriber_management'')';
  IF (length(d)-length(replace(d,old,'')))/length(old)<>1 THEN RAISE EXCEPTION 'opening quota resolver anchor drift'; END IF;
- EXECUTE replace(d,old,'from public.powerhub_subscriber_quota_contract_v2(p_tenant_id)');
+ d:=replace(d,old,'from public.powerhub_subscriber_quota_contract_v2(p_tenant_id)');
+ -- Run 48278899929: opening-restore failed before the competing session
+ -- started. Historical opening writer counted archived rows independently
+ -- despite reading the unified limit. Consume both values from one contract.
+ old:=$body$  select count(*)::integer into v_current_count
+  from public.subscribers where tenant_id = p_tenant_id;$body$;
+ IF (length(d)-length(replace(d,old,'')))/length(old)<>1 THEN RAISE EXCEPTION 'opening quota count anchor drift'; END IF;
+ EXECUTE replace(d,old,'  v_current_count := v_feature_policy.active_count;');
 
 END $patch$;
 
