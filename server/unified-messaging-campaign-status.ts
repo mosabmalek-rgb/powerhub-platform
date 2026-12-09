@@ -77,3 +77,16 @@ export function requireCompleteDispatchBatch<T extends { notificationId: number;
   if (remaining.size) throw new Error("Incomplete notification dispatch result");
   return results;
 }
+
+export function parsePreparedCampaign(data: unknown) {
+  const row = Array.isArray(data) && data.length === 1 ? data[0] : null;
+  if (!row || typeof row !== "object" || typeof row.replayed !== "boolean" ||
+      typeof row.queued !== "number" || !Number.isSafeInteger(row.queued) ||
+      row.queued < 0 || row.queued > 500) {
+    throw new Error("Invalid prepared campaign response");
+  }
+  const campaignId = parsePositiveId(row.campaign_id);
+  const requested = parseCampaignRequestedCount(row.requested, row.queued);
+  if (requested === 0) throw new Error("Empty prepared campaign");
+  return { campaignId, requested, queued: row.queued as number, replayed: row.replayed as boolean };
+}

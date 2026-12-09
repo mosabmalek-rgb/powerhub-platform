@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { loadCompleteCampaignStatuses, parseCompleteCampaignRecipientIds, selectCampaignStatusIds, parseCampaignRequestedCount, requireCompleteDispatchBatch } from "./unified-messaging-campaign-status";
+import { loadCompleteCampaignStatuses, parseCompleteCampaignRecipientIds, selectCampaignStatusIds, parseCampaignRequestedCount, requireCompleteDispatchBatch, parsePreparedCampaign } from "./unified-messaging-campaign-status";
 
 describe("complete campaign status aggregation", () => {
   it("reads 500 notifications in five bounded requests", async () => {
@@ -91,5 +91,20 @@ describe("campaign count and dispatch reconciliation", () => {
     [{notificationId:1,status:"submitted"},{notificationId:2,status:"pending"}],
   ].map(rows => ({rows})))("rejects incomplete or inconsistent dispatch results %#", ({rows}) => {
     expect(() => requireCompleteDispatchBatch([1,2],rows)).toThrow();
+  });
+});
+
+describe("prepared campaign response", () => {
+  const row = { campaign_id: "12", requested: 3, queued: 2, replayed: false };
+  it("binds one exact RPC row to a usable campaign identity and counts", () => {
+    expect(parsePreparedCampaign([row])).toEqual({campaignId:12,requested:3,queued:2,replayed:false});
+    expect(parsePreparedCampaign([{...row,queued:0,replayed:true}]).replayed).toBe(true);
+  });
+  it("does not classify missing or ambiguous preparation responses as new sends", () => {
+    for (const data of [null, row, [], [row,row], [{...row,campaign_id:0}], [{...row,campaign_id:"01"}],
+      [{...row,replayed:"false"}], [{...row,replayed:null}], [{...row,queued:4}], [{...row,queued:-1}],
+      [{...row,requested:0,queued:0}], [{...row,requested:null}]]) {
+      expect(() => parsePreparedCampaign(data)).toThrow();
+    }
   });
 });

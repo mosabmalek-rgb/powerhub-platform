@@ -447,7 +447,16 @@ describe("unified messaging runtime contract", () => {
   });
 
   it("resumes only pending rows on an idempotent manual campaign replay", () => {
-    const replay = runtime.slice(runtime.indexOf("if (row?.replayed)"), runtime.indexOf("\n    const notificationIds = await getCompleteCampaignRecipientIds", runtime.indexOf("if (row?.replayed)")));
+    const replayStart = runtime.indexOf("if (row.replayed)");
+    const replayEnd = runtime.indexOf("\n    const admin = supabaseAdmin();\n    const notificationIds = await getCompleteCampaignRecipientIds", replayStart);
+    const replay = runtime.slice(replayStart, replayEnd);
+    expect(replayStart).toBeGreaterThan(-1);
+    expect(replayEnd).toBeGreaterThan(replayStart);
+    const fresh = runtime.slice(replayEnd, runtime.indexOf("\n  history:", replayEnd));
+    expect(fresh).toContain('selectCampaignStatusIds(statuses, "pending")');
+    expect(fresh).toContain("getCompleteCampaignStatuses");
+    expect(fresh).toContain("processNotificationIdsInBatches(access.tenantId,ctx.user.id,pendingIds)");
+    expect(fresh).not.toContain('selectCampaignStatusIds(statuses, "failed")');
     expect(replay).toContain('selectCampaignStatusIds(statuses, "pending")');
     expect(replay).toContain("getCompleteCampaignStatuses");
     expect(replay).toContain("processNotificationIdsInBatches");

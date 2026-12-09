@@ -10,7 +10,7 @@ import { decimalAmountToMinorUnits, formatPolicyAwareMessageAmount, minorUnitsTo
 import { validateAutomationIdPage, buildAutomaticOccurrenceKey, buildInvoiceOverdueOperationKey, isIncrementalAutomaticEvent, isInvoiceOverdueEligible, isLaterOverdueInvoiceCandidate } from "./unified-messaging-automation-policy";
 import { normalizeInternationalPhone } from "../shared/phone";
 import { logSafeSupabaseWorkerQueryFailure } from "./safe-supabase-worker-error";
-import { loadCompleteCampaignStatuses, parseCompleteCampaignRecipientIds, selectCampaignStatusIds, parseCampaignRequestedCount, requireCompleteDispatchBatch } from "./unified-messaging-campaign-status";
+import { loadCompleteCampaignStatuses, parseCompleteCampaignRecipientIds, selectCampaignStatusIds, parseCampaignRequestedCount, requireCompleteDispatchBatch, parsePreparedCampaign } from "./unified-messaging-campaign-status";
 
 const channelSchema = z.enum(["sms", "whatsapp"]);
 const sendTypeSchema = z.enum(["manual", "automatic", "scheduled"]);
@@ -1337,11 +1337,18 @@ export const powerhubUnifiedMessagingRouter = router({
       p_tenant_id:access.tenantId,p_site_id:input.siteId,p_template_id:input.templateId,p_operation_id:input.operationId,p_subscriber_ids:input.subscriberIds,p_actor_user_id:ctx.user.id,
     });
     if(error) throw new TRPCError({code:"BAD_REQUEST",message:"تعذر تجهيز الحملة اليدوية للمراسلات."});
-    const row=Array.isArray(data)?data[0]:data;
-    const campaignId=Number(row?.campaign_id);
-    if(!campaignId) throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"لم تُعد قاعدة البيانات معرف الحملة."});
+    let row: ReturnType<typeof parsePreparedCampaign>;
+    try {
+      row = parsePreparedCampaign(data);
+    } catch {
+      throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"تعذر تأكيد نتيجة تجهيز الحملة."});
+    }
+    const campaignId = row.campaignId;
+    if (!row.replayed && row.requested !== new Set(input.subscriberIds).size) {
+      throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"تعذر تأكيد عدد مستلمي الحملة الجديدة."});
+    }
 
-    if (row?.replayed) {
+    if (row.replayed) {
       // An idempotent replay may resume only notifications that are still pending.
       // A pending record has not claimed the provider dispatch lock; failed,
       // submitted and needs_review records are deliberately excluded here.
@@ -1389,8 +1396,13 @@ export const powerhubUnifiedMessagingRouter = router({
       };
     }
 
-    const notificationIds = await getCompleteCampaignRecipientIds(supabaseAdmin(), campaignId, row.queued);
-    const result=notificationIds.length?await processNotificationIdsInBatches(access.tenantId,ctx.user.id,notificationIds):{requested:0,submitted:0,failed:0,skipped:0,needsReview:0,reviewPersistenceFailed:0,results:[]};
+    const admin = supabaseAdmin();
+    const notificationIds = await getCompleteCampaignRecipientIds(admin, campaignId, row.queued);
+    const statuses = await getCompleteCampaignStatuses(admin, access.tenantId, notificationIds);
+    // A concurrent exact replay can have already advanced a freshly prepared row.
+    // Use the same pending-only admission as resume; failed retries stay explicit.
+    const pendingIds = selectCampaignStatusIds(statuses, "pending");
+    const result=pendingIds.length?await processNotificationIdsInBatches(access.tenantId,ctx.user.id,pendingIds):{requested:0,submitted:0,failed:0,skipped:0,needsReview:0,reviewPersistenceFailed:0,results:[]};
     const refreshed = await supabaseAdmin().rpc("powerhub_refresh_message_campaign", {
       p_tenant_id: access.tenantId, p_site_id: input.siteId, p_campaign_id: campaignId,
     });
@@ -1400,7 +1412,7 @@ export const powerhubUnifiedMessagingRouter = router({
     const liveCounts = await getCampaignDeliveryCounts(access.tenantId, input.siteId, campaignId);
     const needsReview = effectiveNeedsReviewCount(liveCounts.needsReview, result.results);
     const reviewPersistenceFailed = countUnconfirmedNeedsReviewPersistence(result.results);
-    await writeSupabaseAudit({userId:ctx.user.id,tenantId:access.tenantId,siteId:input.siteId,entityType:"message_campaign",entityId:String(campaignId),action:"send_manual",metadata:{operationId:input.operationId,requested:input.subscriberIds.length,submitted:result.submitted,failed:result.failed,skipped:result.skipped,needsReview,reviewPersistenceFailed}});
+    await writeSupabaseAudit({userId:ctx.user.id,tenantId:access.tenantId,siteId:input.siteId,entityType:"message_campaign",entityId:String(campaignId),action:"send_manual",metadata:{operationId:input.operationId,requested:row.requested,submitted:result.submitted,failed:result.failed,skipped:result.skipped,needsReview,reviewPersistenceFailed}});
     return {campaignId,operationId:input.operationId,status:liveCounts.pending + liveCounts.processing > 0 ? "processing" : liveCounts.status,requested:liveCounts.requested,submitted:liveCounts.submitted,failed:liveCounts.failed,skipped:liveCounts.skipped,pending:liveCounts.pending,processing:liveCounts.processing,needsReview:Math.max(liveCounts.needsReview,needsReview),reviewPersistenceFailed,results:result.results,replayed:false};
   }),
   history: protectedProcedure.input(z.object({
