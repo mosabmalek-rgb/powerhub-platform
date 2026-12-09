@@ -25,6 +25,28 @@ const extraRoots=[
  'powerhub_inventory_update_item_v2','powerhub_inventory_update_supplier_with_type',
  'powerhub_inventory_update_warehouse_with_location','powerhub_broadcast_delta_scope_revision'
 ];
+// Explicit current candidate contracts, separate from historical review pins.
+export const candidateContracts=Object.freeze([
+ 'powerhub_create_subscriber',
+ 'powerhub_create_subscriber_with_offline_number',
+ 'powerhub_create_subscriber_with_opening_reading',
+ 'powerhub_create_subscriber_with_security_deposit',
+ 'powerhub_change_subscriber_lifecycle',
+ 'powerhub_bulk_upsert_subscribers',
+ 'powerhub_subscriber_quota_summary_v2',
+ 'powerhub_payment_completion_page_v2',
+ 'powerhub_claim_unified_automation_run_v2',
+ 'powerhub_touch_unified_automation_run_v2',
+ 'powerhub_finish_unified_automation_run_v2',
+ 'powerhub_queue_automation_page_v2'
+]);
+export function candidateCoverage(files){
+ return candidateContracts.map(name=>({
+  name,
+  mention_files:files.filter(f=>f.mentions.some(m=>m.names.includes(name))).map(f=>f.file).sort(),
+  literal_rpc_calls:files.flatMap(f=>f.rpc.filter(r=>r.kind==='literal'&&r.name===name).map(r=>({file:f.file,line:r.line})))
+ }));
+}
 export function runtimeCategory(file){
  const c=classify(file);
  if(c==='documentation'||c==='test_or_fixture'||c==='migration_history'||c==='audit_tooling')return null;
@@ -72,7 +94,7 @@ export function inventory(ref='HEAD',cwd=process.cwd()){
  const ids=unique([...source.slice(0,3).flatMap(x=>x.functions.map(f=>f.identity)),...source[3].external_caller_identities]);
  assert.equal(ids.length,88);
  assert.ok(ids.every(x=>/^(public|private)\.[a-z0-9_]+\(/.test(x)));
- const names=unique([...ids.map(x=>x.split('(')[0].split('.')[1]),...writerRoots,...extraRoots].flatMap(x=>[x,x.slice(0,63)]));
+ const names=unique([...ids.map(x=>x.split('(')[0].split('.')[1]),...writerRoots,...extraRoots,...candidateContracts].flatMap(x=>[x,x.slice(0,63)]));
  const tree=git(['ls-tree','-r','-z',sha]).split('\0').filter(Boolean);
  const blobs=new Map(),excluded=[];
  for(const entry of tree){
@@ -102,7 +124,9 @@ export function inventory(ref='HEAD',cwd=process.cwd()){
  for(const [file,name] of expect){
   assert.ok(files.find(x=>x.file===file)?.rpc.some(r=>r.kind==='literal'&&r.name===name&&r.target),'missing known RPC candidate: '+file+' '+name);
  }
- return {format:'PR359_CB_A_RUNTIME_CALLER_INVENTORY_V1',commit:sha,evidence_blobs:evidencePins.map(x=>x[1]),reviewed_function_identities:ids.length,target_names:names,tracked_runtime_candidate_blobs:blobs.size,excluded_tree_entries:excluded,matching_files:files.length,files,
+ const candidate_coverage=candidateCoverage(files);
+ assert.ok(candidate_coverage.every(c=>c.mention_files.length>0),'missing current contract mention: '+candidate_coverage.filter(c=>!c.mention_files.length).map(c=>c.name).join(','));
+ return {format:'PR359_CB_A_RUNTIME_CALLER_INVENTORY_V1',commit:sha,candidate_coverage,evidence_blobs:evidencePins.map(x=>x[1]),reviewed_function_identities:ids.length,target_names:names,tracked_runtime_candidate_blobs:blobs.size,excluded_tree_entries:excluded,matching_files:files.length,files,
   limitations:['tracked text only; binary, ignored and generated code excluded','lexical mentions and RPC-like calls may include comments, wrappers or non-call text','nonliteral_or_unparsed does not prove a dynamic call target','no complete AST, SQL construction, network or Android runtime closure','does not prove authorization, tenant isolation or transaction boundaries'],
   full_caller_closure_approved:false,global_lock_order_approved:false,ownership_approved:false,staging_inplace_go:false,production_inplace_go:false,pr359_merge_go:false,destructive_allowlist:[]};
 }

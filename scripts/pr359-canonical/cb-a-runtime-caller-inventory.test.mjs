@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {runtimeCategory,scanRuntimeFile} from './cb-a-runtime-caller-inventory.mjs';
+import {runtimeCategory,scanRuntimeFile,candidateContracts,candidateCoverage} from './cb-a-runtime-caller-inventory.mjs';
 const blob='a'.repeat(40);
 const names=['powerhub_inventory_record_fuel_fill','powerhub_maintenance_add_part'];
 test('runtime source classification excludes review evidence, migrations, tests and fixtures',()=>{
@@ -27,4 +27,20 @@ test('retains nonliteral-only files but rejects lookalike names and audit-only s
  const r=scanRuntimeFile('server/dynamic.ts',blob,'db.rpc(operationName, args);',names);
  assert.equal(r.rpc[0].kind,'nonliteral_or_unparsed');
  assert.equal(r.mentions.length,0);
+});
+
+test('current candidate contracts distinguish literal calls from references',()=>{
+ const names=[...candidateContracts];
+ const rows=[
+ scanRuntimeFile('server/a.ts',blob,'db.rpc("powerhub_payment_completion_page_v2", args);\nconst name = "powerhub_create_subscriber";\ndb.rpc(name, args);',names),
+ scanRuntimeFile('server/b.ts',blob,'db.rpc("powerhub_queue_automation_page_v2", args);',names)
+ ];
+ const coverage=candidateCoverage(rows);
+ assert.equal(coverage.length,12);
+ assert.equal(new Set(coverage.map(c=>c.name)).size,12);
+ assert.deepEqual(coverage.find(c=>c.name==='powerhub_create_subscriber').mention_files,['server/a.ts']);
+ assert.deepEqual(coverage.find(c=>c.name==='powerhub_create_subscriber').literal_rpc_calls,[]);
+ assert.deepEqual(coverage.find(c=>c.name==='powerhub_payment_completion_page_v2').literal_rpc_calls,[{file:'server/a.ts',line:1}]);
+ assert.deepEqual(coverage.find(c=>c.name==='powerhub_queue_automation_page_v2').literal_rpc_calls,[{file:'server/b.ts',line:1}]);
+ assert.deepEqual(coverage.find(c=>c.name==='powerhub_touch_unified_automation_run_v2').mention_files,[]);
 });

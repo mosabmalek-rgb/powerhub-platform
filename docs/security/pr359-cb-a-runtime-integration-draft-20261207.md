@@ -56,3 +56,10 @@ This follow-up extends the late-status characterization to commit the actual new
 Platform 44a2c3633cc27c9dc53dfdb0414a79aebfdc83ee: isolated and broader CI passed; historical job 148149451116/run 48259490454 emitted the 624-migration candidate execution, capacity replay, expired lease and late-only rediscovery markers. The original replay remains failed. Android 9f0383c0eea3a3732a2345e15f43784af8c73387 passed Android CI 48259337424 (pull_request event, job 148148920421). This is build/test evidence, not real device or HTTPS acceptance.
 
 Extend the disposable template-copy comparison to column/default, constraint, index, trigger, policy and local dependency catalog rows. Observe database owner/ACL, selected database properties and database-specific role settings separately, without logging values or making changes. Matching local metadata does not establish hosted identity, ownership or dependency closure; a measured difference remains unresolved. Malformed observations abort the candidate composition and the existing cleanup protocol remains. New CI evidence is pending. No source pin, release migration, approval flag or hosted state changes.
+
+
+## Candidate A3 inventory and A5 type correction — 2026-12-09
+
+On 3be1be6f76ece207893f793b790a5dd623a3d6c7, isolated and broader workflows passed. Historical job 148154481516/run 48260973686 reached the 624-migration candidate marker and then failed the expanded catalog query because concatenation of PostgreSQL internal "char" dependency type was ambiguous. Explicit text cast corrects this query only; no catalog comparison is claimed for the failed run.
+
+A3: extend the existing pinned lexical caller inventory with 12 named candidate RPC contracts and separate per-contract literal-call and mention evidence. Run the inventory and its tests as an independent job, retaining exact commit and blob provenance; missing candidate references fail the inventory. This does not resolve nonliteral calls, generated sources, indirect SQL dependencies, runtime behavior or global lock order. Historical evidence pins remain unchanged. No hosted action or approval flags.

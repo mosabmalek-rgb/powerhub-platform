@@ -42,3 +42,27 @@ jobs:
       - name: Non-authorizing result
         if: always()
         run: echo 'FULL_CALLER_CLOSURE_APPROVED=FALSE; FULL_SCHEMA_ACCEPTANCE=FALSE; CB_A_FINAL_APPROVED=FALSE'
+
+  caller-inventory:
+    if: github.ref == 'refs/heads/test/cba-runtime-integration-20261207'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Validate exact-commit caller inventory
+        run: |
+          node --test scripts/pr359-canonical/cb-a-runtime-caller-inventory.test.mjs
+          node scripts/pr359-canonical/cb-a-runtime-caller-inventory.mjs --out "$RUNNER_TEMP/cba-runtime-callers.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cba-runtime-callers
+          path: ${{ runner.temp }}/cba-runtime-callers.json
+          if-no-files-found: error
+      - name: Non-authorizing boundary
+        if: always()
+        run: echo 'FULL_CALLER_CLOSURE_APPROVED=FALSE; GLOBAL_LOCK_ORDER_APPROVED=FALSE'

@@ -94,7 +94,7 @@ WITH objects AS (
  FROM pg_policy p JOIN pg_class c ON c.oid=p.polrelid JOIN pg_namespace n ON n.oid=c.relnamespace
  WHERE n.nspname IN ('public','private','auth','storage','cron')
  UNION ALL
- SELECT 'dependency:'||dep.classid||':'||dep.objid||':'||dep.objsubid||':'||dep.refclassid||':'||dep.refobjid||':'||dep.refobjsubid||':'||dep.deptype,
+ SELECT 'dependency:'||dep.classid||':'||dep.objid||':'||dep.objsubid||':'||dep.refclassid||':'||dep.refobjid||':'||dep.refobjsubid||':'||dep.deptype::text,
    to_jsonb(dep)::text
  FROM pg_depend dep
  -- Local database catalog only; cross-database shared dependencies are
