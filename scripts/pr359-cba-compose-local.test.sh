@@ -93,6 +93,7 @@ case "$1" in
     elif [[ "$*" == *"application_name='cba_quota_race_first'"* ]]; then
       echo t
     elif [[ "$input" == *CB_A_QUOTA_RACE_* || "$input" == *PR359_CBA_QUOTA_RACE_FIXTURE_READY* || "$input" == *CB_A_LATE_REDISCOVERY_MISMATCH* || "$input" == *PR359_CBA_LATE_PAYMENT_FIXTURE_READY* ]]; then
+      if [[ "$CASE" == late_payment_failure && "$input" == *CB_A_LATE_REDISCOVERY_MISMATCH* ]]; then exit 1; fi
       :
     elif [[ "$*" == *CBA_SITE_SETTLEMENT_BLOCKED* ]]; then
       echo t
@@ -183,6 +184,12 @@ run_case() {
       grep -q PR359_CBA_A2_POSITIVE_RUN_GROUP_PASS "$work/out"
       grep -q PR359_CBA_A2_PAYMENT_VISIBILITY_GROUP_FAIL "$work/out"
       [[ $(grep -c '^dropdb$' "$CBA_TEST_LOG") == 1 ]];;
+    late_payment_failure)
+      grep -q PR359_CBA_RUNTIME_ROLE_GROUP_PASS "$work/out"
+      grep -q PR359_CBA_A2_POSITIVE_RUN_GROUP_PASS "$work/out"
+      grep -q 'PR359_CBA_A1_MIXED_QUOTA_CASE_PASS bulk_restore' "$work/out"
+      grep -q PR359_CBA_A2_LATE_PAYMENT_DISCOVERY_GROUP_FAIL "$work/out"
+      [[ $(grep -c '^dropdb$' "$CBA_TEST_LOG") == 1 ]];;
     positive_run_failure)
       grep -q PR359_CBA_RUNTIME_ROLE_GROUP_PASS "$work/out"
       grep -q PR359_CBA_A2_POSITIVE_RUN_GROUP_FAIL "$work/out"
@@ -203,6 +210,7 @@ run_case runtime_failure fail historical-candidate supabase_db_pr359-cba-local-s
 run_case positive_run_failure fail historical-candidate supabase_db_pr359-cba-local-schema
 run_case visibility_failure fail historical-candidate supabase_db_pr359-cba-local-schema
 run_case ordering_failure fail historical-candidate supabase_db_pr359-cba-local-schema
+run_case late_payment_failure fail historical-candidate supabase_db_pr359-cba-local-schema
 run_case template_exit_race pass historical-candidate supabase_db_pr359-cba-local-schema
 for c in template_preflight template_drain template_sessions template_create template_drift template_sql_error; do
   run_case "$c" fail historical-candidate supabase_db_pr359-cba-local-schema

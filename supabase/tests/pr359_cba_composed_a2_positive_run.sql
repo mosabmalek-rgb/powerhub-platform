@@ -341,5 +341,67 @@ BEGIN
  PERFORM public.powerhub_finish_unified_automation_run_v2(tenant,site,automation,occurrence,attempt,'failed',2,0,0,2,'disposable validation rejection');
  RAISE NOTICE 'PR359_CBA_COMPOSED_A2_ATOMIC_LINK_QUEUE_ROLLBACK_PASS; sequential SQL only';
 END $atomic_page$;
+
+-- Exercise normal producer replacement on the actual run and queue tables.
+-- Only the disposable test fixture advances lease expiry; no release DDL,
+-- grant changes, hosted data, external delivery, or financial mutation.
+DO $lease_recovery$
+DECLARE tenant bigint; site bigint; automation bigint; template bigint; actor bigint;
+ payment bigint; subscriber bigint; phone text; op text; page jsonb;
+ occurrence text:='cba-lease-recovery'; first_attempt uuid:=gen_random_uuid();
+ replacement uuid:=gen_random_uuid(); saved_run_id bigint; saved_message_id bigint;
+ saved_payload jsonb; expired_at timestamptz;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'service_role'
+ THEN RAISE EXCEPTION 'disposable lease recovery only'; END IF;
+ SELECT t.id,s.id,a.id,a.template_id INTO STRICT tenant,site,automation,template FROM public.tenants t
+ JOIN public.sites s ON s.tenant_id=t.id JOIN public.powerhub_message_automations a ON a.tenant_id=t.id AND a.site_id=s.id
+ WHERE t.slug='cba-a2-run-fixture' AND a.name='CB-A later payment automation';
+ SELECT id INTO STRICT actor FROM public.users WHERE email='cba-a2-queue@example.invalid' AND role='admin' AND platform_role='platform_admin' AND account_status='active';
+ SELECT p.id,p.subscriber_id,s.phone INTO STRICT payment,subscriber,phone FROM public.payments p
+ JOIN public.subscribers s ON s.id=p.subscriber_id AND s.tenant_id=p.tenant_id AND s.site_id=p.site_id
+ WHERE p.tenant_id=tenant AND p.site_id=site AND p.amount=5 AND p.invoice_id IS NULL AND p.status='completed';
+ IF public.powerhub_claim_unified_automation_run_v2(tenant,site,automation,occurrence,first_attempt) IS DISTINCT FROM true
+ THEN RAISE EXCEPTION 'CB_A_LEASE_RECOVERY_INITIAL_CLAIM'; END IF;
+ IF public.powerhub_claim_unified_automation_run_v2(tenant,site,automation,occurrence,replacement) IS DISTINCT FROM false
+ THEN RAISE EXCEPTION 'CB_A_LEASE_RECOVERY_PREMATURE_CLAIM'; END IF;
+ op:=format('automation:%s:payment:%s',automation,payment);
+ page:=jsonb_build_array(jsonb_build_object('subscriber_id',subscriber,'payment_id',payment,
+ 'operation_key',op,'event_type','payment_received','template_id',template,'recipient',phone,
+ 'scheduled_at',now(),'payload',jsonb_build_object('operationKey',op,'automationId',automation,
+ 'occurrenceKey',occurrence,'renderedText','Disposable lease recovery receipt')));
+ -- Commit/recovery semantics are covered separately by multi-session tests;
+ -- this transaction checks exact same-occurrence replay and lease fencing.
+ PERFORM public.powerhub_queue_automation_page_v2(tenant,site,automation,occurrence,first_attempt,actor,page);
+ SELECT m.id,m.payload INTO STRICT saved_message_id,saved_payload FROM public.notification_messages m
+ WHERE m.tenant_id=tenant AND m.operation_key=op;
+ expired_at:=clock_timestamp()-interval '1 second';
+ UPDATE public.powerhub_message_automation_runs r SET lease_until=expired_at
+ WHERE r.tenant_id=tenant AND r.site_id=site AND r.automation_id=automation
+ AND r.occurrence_key=occurrence AND r.producer_attempt_id=first_attempt AND r.status='processing'
+ RETURNING r.id INTO STRICT saved_run_id;
+ IF public.powerhub_claim_unified_automation_run_v2(tenant,site,automation,occurrence,replacement) IS DISTINCT FROM true
+ THEN RAISE EXCEPTION 'CB_A_LEASE_RECOVERY_REPLACEMENT_FAILED'; END IF;
+ BEGIN
+  PERFORM public.powerhub_touch_unified_automation_run_v2(tenant,site,automation,occurrence,first_attempt);
+  RAISE EXCEPTION 'CB_A_LEASE_RECOVERY_OLD_TOUCH_ACCEPTED';
+ EXCEPTION WHEN raise_exception THEN IF SQLERRM<>'AUTOMATION_RUN_LEASE_LOST' THEN RAISE; END IF; END;
+ BEGIN
+  PERFORM public.powerhub_finish_unified_automation_run_v2(tenant,site,automation,occurrence,first_attempt,'completed',1,1,0,0,NULL);
+  RAISE EXCEPTION 'CB_A_LEASE_RECOVERY_OLD_FINISH_ACCEPTED';
+ EXCEPTION WHEN raise_exception THEN IF SQLERRM<>'AUTOMATION_RUN_LEASE_LOST' THEN RAISE; END IF; END;
+ IF public.powerhub_touch_unified_automation_run_v2(tenant,site,automation,occurrence,replacement) IS DISTINCT FROM true
+ THEN RAISE EXCEPTION 'CB_A_LEASE_RECOVERY_NEW_TOUCH_FAILED'; END IF;
+ PERFORM public.powerhub_queue_automation_page_v2(tenant,site,automation,occurrence,replacement,actor,page);
+ IF (SELECT count(*) FROM public.notification_messages m WHERE m.tenant_id=tenant AND m.operation_key=op)<>1
+ OR NOT EXISTS(SELECT 1 FROM public.notification_messages m WHERE m.id=saved_message_id AND m.payload=saved_payload)
+ THEN RAISE EXCEPTION 'CB_A_LEASE_RECOVERY_DUPLICATE'; END IF;
+ PERFORM public.powerhub_finish_unified_automation_run_v2(tenant,site,automation,occurrence,replacement,'completed',1,1,0,0,NULL);
+ IF NOT EXISTS(SELECT 1 FROM public.powerhub_message_automation_runs r WHERE r.id=saved_run_id AND r.tenant_id=tenant
+ AND r.producer_attempt_id=replacement AND r.status='completed' AND r.requested=1 AND r.queued=1 AND r.finished_at IS NOT NULL)
+ OR EXISTS(SELECT 1 FROM public.powerhub_payment_completion_page_v2(tenant,site,automation,'cba-lease-followup',0) p WHERE p.id=payment)
+ THEN RAISE EXCEPTION 'CB_A_LEASE_RECOVERY_FINAL_STATE'; END IF;
+ RAISE NOTICE 'PR359_CBA_COMPOSED_A2_EXPIRED_LEASE_REPLAY_PASS; sequential fixture expiry, real run and queue RPCs, no duplicate message';
+END $lease_recovery$;
 RESET ROLE;
 ROLLBACK;
