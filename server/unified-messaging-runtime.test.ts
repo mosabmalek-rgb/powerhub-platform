@@ -231,7 +231,7 @@ describe("unified messaging runtime contract", () => {
     }
     for (const match of ["row.status === status", "row.requested === requested", "row.queued === queued",
       "row.skipped === skippedCount", "row.failed === failed", "row.error === expectedError",
-      "row.finished_at", "row.lease_until === null"]) {
+      "row.finished_at", "row.lease_until", "Number.isFinite(finishedAt)", "Number.isFinite(leaseUntil)", "leaseUntil <= finishedAt", "terminalLease"]) {
       expect(finish).toContain(match);
     }
     expect(finish).toContain("throw new AutomationFinalizationUnconfirmed");

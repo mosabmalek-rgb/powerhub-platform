@@ -268,10 +268,15 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
         .eq("occurrence_key", String(occ.occurrence_key))
         .maybeSingle();
       const expectedError = error ? Array.from(error).slice(0, 2000).join("") : null;
+      // The composed v2 contract stores an expired, non-null lease at finish.
+      // Compare database timestamps rather than the application host clock.
+      const finishedAt = typeof row?.finished_at === "string" ? Date.parse(row.finished_at) : NaN;
+      const leaseUntil = typeof row?.lease_until === "string" ? Date.parse(row.lease_until) : NaN;
+      const terminalLease = Number.isFinite(finishedAt) && Number.isFinite(leaseUntil) && leaseUntil <= finishedAt;
       if (!readError && row && row.producer_attempt_id === attemptId && row.status === status &&
           row.requested === requested && row.queued === queued &&
           row.skipped === skippedCount && row.failed === failed &&
-          row.error === expectedError && row.finished_at && row.lease_until === null) return;
+          row.error === expectedError && terminalLease) return;
     } catch {
       // Read-back failure leaves the result unconfirmed.
     }
