@@ -2,12 +2,16 @@
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
+import { compareCatalogFingerprints } from "./pr359-cba-compare-catalog-fingerprints.mjs";
 
 const [input, output] = process.argv.slice(2);
 assert.ok(input && output && process.argv.length === 4);
 const read = path => JSON.parse(readFileSync(path, "utf8"));
 const registry = read("docs/security/pr359-r4-staging-object-register-20261120.json");
 const candidate = read(input);
+const historicalFingerprints = read("docs/security/pr359-r4-staging-live-ownership-fingerprints-20261123.json");
+assert.equal(historicalFingerprints.format,"PR359_R4_STAGING_LIVE_OWNERSHIP_FINGERPRINTS_V1");
+assert.equal(historicalFingerprints.objects.length,978);
 const revision = execFileSync("git", ["rev-parse", "HEAD"], {encoding:"utf8"}).trim();
 assert.match(revision, /^[a-f0-9]{40}$/);
 const schemas = ["powerhub_private","private","public"];
@@ -38,8 +42,12 @@ const counts = {historical:historical.size,candidate:observed.size,matched:match
  historicalOnly:historicalOnly.length,candidateOnly:candidateOnly.length};
 assert.equal(counts.matched+counts.historicalOnly,counts.historical);
 assert.equal(counts.matched+counts.candidateOnly,counts.candidate);
-const report={format:"powerhub-cba-candidate-identity-comparison-v1",revision,schemas,counts,
+const fingerprints = compareCatalogFingerprints(historicalFingerprints.objects,candidate.objects);
+assert.equal(fingerprints.summary.matched,counts.matched);
+assert.deepEqual(index(historicalFingerprints.objects),historical,"historical fingerprint identities differ from register");
+const report={format:"powerhub-cba-candidate-identity-comparison-v1",revision,schemas,counts,fingerprints,
  matched,historicalOnly,candidateOnly,ownershipApproved:false,releaseAuthorized:false,
- scope:"Exact local catalog identity only; no DDL/ACL parity or managed/dynamic dependency closure"};
+ scope:"Local identity and historical metadata comparison; no complete executable DDL or managed/dynamic dependency closure"};
 writeFileSync(output,JSON.stringify(report,null,2)+"\n",{flag:"wx"});
 console.log("PR359_CBA_CANDIDATE_IDENTITY_COMPARISON_PASS "+JSON.stringify(counts)+"; no ownership approval");
+console.log("PR359_CBA_CANDIDATE_FINGERPRINT_COMPARISON_PASS "+JSON.stringify(fingerprints.summary)+"; no ownership approval");

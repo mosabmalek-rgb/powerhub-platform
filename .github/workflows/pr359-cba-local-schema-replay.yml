@@ -86,6 +86,10 @@ jobs:
           assert.equal(c.releaseAuthorized,false);
           assert.equal(c.counts.historical,978);
           assert.equal(c.counts.matched+c.counts.historicalOnly,978);
+          assert.equal(c.fingerprints.summary.matched,c.counts.matched);
+          assert.equal(c.fingerprints.summary.exact+c.fingerprints.summary.changed,c.counts.matched);
+          assert.equal(c.fingerprints.ownershipApproved,false);
+          assert.equal(c.fingerprints.fullRelationDdlProven,false);
           assert.ok(fs.statSync("application-schema.sql").size>0);
           console.log("PR359_CBA_SCHEMA_PACKAGE_IDENTITY_PASS; candidate only");
           '
