@@ -52,6 +52,102 @@ export function globalFunctionDefaultPlan(source,baseline){
   assert.deepEqual(existing,[],"unexpected baseline global default");
   return ["ALTER DEFAULT PRIVILEGES FOR ROLE postgres REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;"];
 }
+// The original 20260920170000 migration uses BETWEEN. pg_dump's expanded
+// pair of AND comparisons is flattened on parse, changing the raw dump even
+// though pg_get_constraintdef(..., true) is unchanged. Reconstitute only the
+// exact reviewed expression in the disposable import, never in the source.
+const announcementCheck="    CONSTRAINT platform_announcements_audience_roles_check CHECK ((((cardinality(audience_roles) >= 1) AND (cardinality(audience_roles) <= 7)) AND (audience_roles <@ ARRAY['all'::text, 'owner'::text, 'manager'::text, 'accountant'::text, 'collector'::text, 'technician'::text, 'viewer'::text, 'platform_owner'::text, 'platform_admin'::text, 'finance_admin'::text]) AND ((('all'::text = ANY (audience_roles)) AND (cardinality(audience_roles) = 1)) OR (NOT ('all'::text = ANY (audience_roles)))))),";
+export function preserveReviewedTableRepresentation(lines,sourceCatalog){
+ const exactIndex=(needle,label)=>{
+   const matches=lines.flatMap((line,i)=>line===needle?[i]:[]);
+   assert.equal(matches.length,1,label);
+   return matches[0];
+ };
+ const tableBounds=name=>{
+   const start=exactIndex("CREATE TABLE "+name+" (","reviewed table header changed");
+   const end=lines.indexOf(");",start+1);
+   assert.ok(end>start,"reviewed table body missing");
+   return {start,end};
+ };
+ if(lines.includes("CREATE TABLE public.platform_announcements (")){
+   const {start,end}=tableBounds("public.platform_announcements");
+   const i=exactIndex(announcementCheck,"reviewed announcement check changed");
+   assert.ok(i>start&&i<end,"announcement constraint outside its table");
+   lines[i]=announcementCheck.replace(
+     "((cardinality(audience_roles) >= 1) AND (cardinality(audience_roles) <= 7))",
+     "(cardinality(audience_roles) BETWEEN 1 AND 7)");
+ }
+ // pg_dump omits dropped physical slots. These two exact layouts were
+ // verified from the original catalog and the historical plan removal.
+ // Reproduce the gap with a temporary, dependency-free placeholder only
+ // inside creation of an empty table. Drop immediately, before any data
+ // or dependent object exists. No historical business column is invented.
+ const layouts=[
+   {name:"public.tenant_subscriptions",slot:3},
+   {name:"public.tenants",slot:5}
+ ];
+ for(const {name,slot} of layouts){
+   if(!lines.includes("CREATE TABLE "+name+" ("))continue;
+   const matches=(sourceCatalog.reviewedColumnLayouts??[]).filter(o=>o.schema==="public"&&o.kind==="relation"&&o.id===name+"#r");
+   assert.equal(matches.length,1,"reviewed physical slot evidence required");
+   const slots=matches[0].slots;
+   assert.ok(Array.isArray(slots)&&slots.length>slot,"invalid reviewed slots");
+   for(const [i,s] of slots.entries()){
+     assert.equal(s.number,i+1,"unexpected physical slot number");
+     assert.equal(s.dropped,i+1===slot,"unexpected dropped slot");
+     assert.ok(s.dropped?s.name===null:/^[a-z_][a-z0-9_]*$/.test(s.name),"unexpected column name");
+   }
+   const {start,end}=tableBounds(name);
+   const live=slots.filter(s=>!s.dropped).map(s=>s.name);
+   const body=lines.slice(start+1,end);
+   const observed=body.filter(l=>!l.startsWith("    CONSTRAINT ")).map(l=>{
+     const m=/^    ([a-z_][a-z0-9_]*) /.exec(l);
+     assert.ok(m,"unexpected reviewed table definition");
+     return m[1];
+   });
+   assert.deepEqual(observed,live,"reviewed live column order changed");
+   const placeholder="__cba_restore_dropped_slot";
+   assert.ok(!live.includes(placeholder));
+   lines.splice(end+1,0,"ALTER TABLE ONLY "+name+" DROP COLUMN "+placeholder+";");
+   lines.splice(start+slot,0,"    "+placeholder+" boolean,");
+ }
+ return lines;
+}
+// Only source-observed owner-only ACLs may be made explicit. No new role,
+// grant option, or effective privilege is introduced. Never modify a managed
+// role. The original raw hashes and strict post-import gate remain in force.
+const ownerOnlyRelations=[
+ ["private.chat_rate_limit_buckets","r"],
+ ["private.http_rate_limit_buckets","r"],
+ ["private.platform_admin_search_metrics_daily","r"],
+ ["private.platform_capability_policies","r"],
+ ["private.platform_tenant_search_metrics_daily","r"],
+ ["private.powerhub_storage_image_retention_claims","r"],
+ ["public.generator_fuel_alert_setting_operations_id_seq","S"],
+ ["public.generator_fuel_alert_settings_id_seq","S"],
+ ["public.powerhub_fuel_alert_dispatches_id_seq","S"]
+];
+export function reviewedOwnerAclPlan(sourceCatalog,lines){
+ const plan=[];
+ for(const [name,kind] of ownerOnlyRelations){
+   const ddl=kind==="S"?"CREATE SEQUENCE ":"CREATE TABLE ";
+   const prefix=ddl+name+(kind==="S"?"":" (");
+   if(!lines.some(l=>kind==="S"?l===prefix||l.startsWith(prefix+" "):l===prefix))continue;
+   const [schema,relname]=name.split(".");
+   const matches=(sourceCatalog.objects??[]).filter(o=>o.schema===schema&&o.kind==="relation"&&o.id===name+"#"+kind);
+   assert.equal(matches.length,1,"reviewed owner ACL evidence required");
+   const o=matches[0];
+   assert.equal(o.owner,"postgres");
+   assert.equal(o.extension_name,"");
+   assert.equal(o.relkind,kind);
+   assert.equal(o.acl_is_null,false);
+   const privileges=kind==="S"?["SELECT","UPDATE","USAGE"]:["DELETE","INSERT","MAINTAIN","REFERENCES","SELECT","TRIGGER","TRUNCATE","UPDATE"];
+   assert.deepEqual(o.acl_grants,privileges.map(p=>["postgres","postgres",p,false]),"reviewed owner-only ACL changed");
+   assert.equal(o.acl_sha256,kind==="S"?"4122d7a674a03821a0bb7eeac2f5a9d39469dc13a324ec8b5cd0ac0231f13d16":"d51696be62bea2471822f7114b081fc4989012a076cf2721dc1bf1139b89773d","reviewed raw owner ACL changed");
+   plan.push("GRANT ALL PRIVILEGES ON "+(kind==="S"?"SEQUENCE ":"TABLE ")+name+" TO postgres;");
+ }
+ return plan;
+}
 export function prepareIndependentRestore(bytes,baseline,sourceCatalog,baselineCatalog){
   const globalPlan=globalFunctionDefaultPlan(sourceCatalog,baselineCatalog);
   const sourceDefaults=managedDefaults(bytes);
@@ -59,6 +155,8 @@ export function prepareIndependentRestore(bytes,baseline,sourceCatalog,baselineC
   const baselineDefaults=managedDefaults(baseline);
   assert.deepEqual(sourceDefaults,baselineDefaults,"managed default ACL parity required");
   const lines=bytes.toString("utf8").split("\n");
+  const ownerAclPlan=reviewedOwnerAclPlan(sourceCatalog,lines);
+  preserveReviewedTableRepresentation(lines,sourceCatalog);
   const settings=lines.flatMap((line,i)=>line==="SET row_security = off;"?[i]:[]);
   const publicCreates=lines.flatMap((line,i)=>line==="CREATE SCHEMA public;"?[i]:[]);
   assert.equal(settings.length,1,"unexpected dump row-security setting");
@@ -84,7 +182,7 @@ export function prepareIndependentRestore(bytes,baseline,sourceCatalog,baselineC
   assert.ok(lastAppDefault>ownerIndex && lastAppDefault<footer[0]-1,"unexpected application default placement");
   // Put the schema-filtered, restrictive global default after all source
   // object ACL statements; leave pg_dump's original application defaults.
-  lines.splice(footer[0]-1,0,...globalPlan,"");
+  lines.splice(footer[0]-1,0,...ownerAclPlan,...globalPlan,"");
   lines.splice(ownerIndex+1,0,...appPlan.revocations);
   return Buffer.from(lines.join("\n"),"utf8");
 }
