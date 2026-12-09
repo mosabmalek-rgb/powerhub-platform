@@ -643,6 +643,50 @@ BEGIN
   AND o.user_id=actor AND o.client_operation_id=deposit_op::text AND o.request_fingerprint IS NOT DISTINCT FROM original_deposit_fingerprint)
  THEN RAISE EXCEPTION 'CB_A_COMPOUND_INTENT_JOURNAL_DRIFT'; END IF;
  RAISE NOTICE 'PR359_CBA_COMPOSED_A1_EQUIVALENT_INTENT_REPLAY_PASS; canonical scale and instant';
+ -- A retry is not an edit. Reject materially different business intent while
+ -- retaining the original two journal records and financial/reading identities.
+ DECLARE
+  changed record; saved_journals jsonb; after_journals jsonb; tested integer:=0;
+ BEGIN
+  SELECT jsonb_agg(to_jsonb(o) ORDER BY o.client_operation_id) INTO saved_journals
+  FROM public.offline_sync_operations o WHERE o.tenant_id=tenant AND o.site_id=site AND o.user_id=actor
+   AND o.client_operation_id IN(op::text,deposit_op::text);
+  IF jsonb_array_length(saved_journals) IS DISTINCT FROM 2 THEN
+   RAISE EXCEPTION 'CB_A_COMPOUND_CHANGED_INTENT_BASELINE';
+  END IF;
+  FOR changed IN SELECT * FROM (VALUES
+   ('name','CB-A changed compound',125.5::numeric,reading_time,75::numeric,payment_no,deposit_op),
+   ('reading','CB-A rollback compound',126.5::numeric,reading_time,75::numeric,payment_no,deposit_op),
+   ('instant','CB-A rollback compound',125.5::numeric,reading_time-interval '1 second',75::numeric,payment_no,deposit_op),
+   ('amount','CB-A rollback compound',125.5::numeric,reading_time,76::numeric,payment_no,deposit_op),
+   ('payment-number','CB-A rollback compound',125.5::numeric,reading_time,75::numeric,'CBA-'||gen_random_uuid()::text,deposit_op),
+   ('deposit-operation','CB-A rollback compound',125.5::numeric,reading_time,75::numeric,payment_no,gen_random_uuid())
+  ) AS v(label,full_name,reading_value,reading_at,deposit_amount,receipt_no,receipt_operation)
+  LOOP
+   BEGIN
+    PERFORM public.powerhub_create_subscriber_with_security_deposit(
+     tenant,site,actor,changed.full_name,'0000000143',NULL,NULL,'residential',op,9999,
+     changed.reading_value,changed.reading_at,NULL,NULL,true,NULL,NULL,NULL,
+     changed.deposit_amount,account,'cash',changed.receipt_no,NULL,changed.receipt_operation);
+    RAISE EXCEPTION 'CB_A_COMPOUND_CHANGED_INTENT_UNEXPECTED_SUCCESS: %',changed.label;
+   EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM<>'OFFLINE_NUMBER_IDEMPOTENCY_MISMATCH' THEN RAISE; END IF;
+   END;
+   SELECT jsonb_agg(to_jsonb(o) ORDER BY o.client_operation_id) INTO after_journals
+   FROM public.offline_sync_operations o WHERE o.tenant_id=tenant AND o.site_id=site AND o.user_id=actor
+    AND o.client_operation_id IN(op::text,deposit_op::text);
+   IF after_journals IS DISTINCT FROM saved_journals THEN
+    RAISE EXCEPTION 'CB_A_COMPOUND_CHANGED_INTENT_JOURNAL_DRIFT: %',changed.label;
+   END IF;
+   tested:=tested+1;
+  END LOOP;
+  IF tested<>6 THEN RAISE EXCEPTION 'CB_A_COMPOUND_CHANGED_INTENT_COUNT'; END IF;
+  RAISE NOTICE 'PR359_CBA_COMPOSED_A1_CHANGED_COMPOUND_INTENT_REJECTED_PASS count=%; original journals unchanged',tested;
+ END;
+ -- Original operation must still be replayable after all rejected edits.
+ SELECT * INTO STRICT replay FROM public.powerhub_create_subscriber_with_security_deposit(
+  tenant,site,actor,'CB-A rollback compound','0000000143',NULL,NULL,'residential',op,9999,
+  125.5,reading_time,NULL,NULL,true,NULL,NULL,NULL,75,account,'cash',payment_no,NULL,deposit_op);
  SELECT * INTO STRICT q FROM public.powerhub_subscriber_quota_summary_v2(tenant);
  IF created.replayed IS DISTINCT FROM false OR replay.replayed IS DISTINCT FROM true
  OR ROW(created.subscriber_id,created.opening_reading_id,created.security_deposit_payment_id)
