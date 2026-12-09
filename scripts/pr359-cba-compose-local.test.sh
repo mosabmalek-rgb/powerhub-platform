@@ -140,6 +140,7 @@ case "$1" in
       [[ "$CASE" != install_failure ]] || exit 1
       if [[ "$CASE" == runtime_failure && "$input" == *PR359_CBA_COMPOSED_A2_SERVICE_ROLE_NEGATIVE_PATHS_PASS* ]]; then exit 1; fi
       if [[ "$CASE" == positive_run_failure && "$input" == *PR359_CBA_COMPOSED_A2_POSITIVE_RUN_LIFECYCLE_PASS* ]]; then exit 1; fi
+      if [[ "$CASE" == clean_boundary_failure && "$input" == *CB_A_CLEAN_START_BUSINESS_OR_QUEUE_ROWS_PRESENT* ]]; then exit 1; fi
     fi;;
   *) exit 99;;
 esac
@@ -245,6 +246,52 @@ run_case() {
       grep -q 'PR359_CBA_A1_MIXED_QUOTA_CASE_PASS bulk_restore' "$work/out"
       grep -q PR359_CBA_A2_LATE_PAYMENT_DISCOVERY_GROUP_FAIL "$work/out"
       [[ $(grep -c '^dropdb$' "$CBA_TEST_LOG") == 1 ]];;
+    clean_boundary_failure)
+      grep -q PR359_CBA_CLEAN_START_GROUP_FAIL "$work/out"
+      ! grep -q PR359_CBA_A2_POSITIVE_RUN_GROUP_PASS "$work/out"
+      [[ $(grep -c '^dropdb
+      grep -q PR359_CBA_RUNTIME_ROLE_GROUP_PASS "$work/out"
+      grep -q PR359_CBA_A2_POSITIVE_RUN_GROUP_FAIL "$work/out"
+      [[ $(grep -c '^dropdb$' "$CBA_TEST_LOG") == 1 ]];;
+    *) [[ $(grep -c '^dropdb$' "$CBA_TEST_LOG") == 1 ]];;
+  esac
+  printf 'PASS mock case %s\n' "$CASE"
+}
+run_case historical pass historical supabase_db_pr359-cba-local-schema
+run_case historical_candidate pass historical-candidate supabase_db_pr359-cba-local-schema
+grep -q PR359_CBA_NONAUTHORITATIVE_HISTORICAL_CANDIDATE_DRAFT_INSTALL_PASS "$work/out"
+! grep -q "^PR359_CBA_HISTORICAL_SCHEMA_DRAFT_INSTALL_PASS$" "$work/out"
+grep -q PR359_CBA_RUNTIME_ROLE_GROUP_PASS "$work/out"
+grep -q PR359_CBA_A2_POSITIVE_RUN_GROUP_PASS "$work/out"
+grep -q PR359_CBA_A2_PAYMENT_VISIBILITY_GROUP_PASS "$work/out"
+grep -q PR359_CBA_COMPOSED_A2_SITE_SETTLEMENT_SERIALIZATION_PASS "$work/out"
+grep -q 'PR359_CBA_COMPOSED_A1_SUPPLEMENTAL_MATRIX_PASS count=24' "$work/out"
+[[ $(grep -c '^PR359_CBA_COMPOSED_A1_MATRIX_DIRECTION_PASS ' "$work/out") == 24 ]]
+run_case runtime_failure fail historical-candidate supabase_db_pr359-cba-local-schema
+run_case clean_boundary_failure fail historical-candidate supabase_db_pr359-cba-local-schema
+run_case positive_run_failure fail historical-candidate supabase_db_pr359-cba-local-schema
+run_case visibility_failure fail historical-candidate supabase_db_pr359-cba-local-schema
+run_case ordering_failure fail historical-candidate supabase_db_pr359-cba-local-schema
+run_case matrix_case_failure fail historical-candidate supabase_db_pr359-cba-local-schema
+run_case late_payment_failure fail historical-candidate supabase_db_pr359-cba-local-schema
+run_case queue_race_failure fail historical-candidate supabase_db_pr359-cba-local-schema
+run_case claim_race_failure fail historical-candidate supabase_db_pr359-cba-local-schema
+run_case template_exit_race pass historical-candidate supabase_db_pr359-cba-local-schema
+run_case template_metadata_difference pass historical-candidate supabase_db_pr359-cba-local-schema
+run_case template_metadata_invalid fail historical-candidate supabase_db_pr359-cba-local-schema
+run_case template_metadata_counts_invalid fail historical-candidate supabase_db_pr359-cba-local-schema
+for c in template_preflight template_drain template_sessions template_create template_drift template_sql_error; do
+  run_case "$c" fail historical-candidate supabase_db_pr359-cba-local-schema
+done
+run_case restored pass restored 000000000001
+run_case wrong_network fail restored 000000000001
+run_case external fail historical 'postgres://external.invalid/db'
+run_case bad_mode fail invalid supabase_db_pr359-cba-local-schema
+for c in existing dump_failure restore_failure missing delegate anchor install_failure writer_acl_failure writer_acl_drift runtime_failure; do
+  run_case "$c" fail historical supabase_db_pr359-cba-local-schema
+done
+echo PR359_CBA_COMPOSE_MOCK_PROTOCOL_PASS
+ "$CBA_TEST_LOG") == 1 ]];;
     positive_run_failure)
       grep -q PR359_CBA_RUNTIME_ROLE_GROUP_PASS "$work/out"
       grep -q PR359_CBA_A2_POSITIVE_RUN_GROUP_FAIL "$work/out"

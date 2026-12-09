@@ -302,6 +302,13 @@ echo PR359_CBA_COMPOSED_WRITER_OWNER_ACL_PARITY_PASS
 # Run both in separate psql sessions; a failure must not hide the other result.
 # Keep the existing behavior for other composition modes.
 if [[ "$kind" == historical-candidate ]]; then
+  # Establish the clean-start boundary before any business fixtures.
+  if sql < supabase/tests/pr359_cba_clean_start_boundary.sql; then
+    echo 'PR359_CBA_CLEAN_START_GROUP_PASS'
+  else
+    echo 'PR359_CBA_CLEAN_START_GROUP_FAIL' >&2
+    exit 1
+  fi
   runtime_failed=0
   # Install the previously isolated immutable-intent candidate only here.
   # Exact source anchors and unchanged writer ACL/owner are mandatory.
@@ -324,6 +331,7 @@ if [[ "$kind" == historical-candidate ]]; then
   # has provisioned its disposable author. Both groups share the outer rollback.
   if {
     sed '$d' supabase/tests/pr359_cba_composed_a2_positive_run.sql
+    cat docs/security/pr359-cb-a-knowledge-seed-candidate-20261209.sql
     cat supabase/tests/fixtures/pr359_cba_knowledge_seed_candidate_20261209.sql
     printf '\nROLLBACK;\n'
   } | sql; then

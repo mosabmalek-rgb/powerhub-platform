@@ -13,7 +13,7 @@ const sourcePins = [
   ['20261006100000_powerhub_ai_operational_knowledge_expansion.sql', '9b888c8e084c0ecdae4caf99675c0edad961f4e8', 10],
 ];
 const cols = 'title,primary_question,alternative_questions,answer,category,linked_route,related_operation,status,search_aliases,audience,source,version,published_at';
-const fixture = read('supabase/tests/fixtures/pr359_cba_knowledge_seed_candidate_20261209.sql');
+const fixture = read('docs/security/pr359-cb-a-knowledge-seed-candidate-20261209.sql');
 const questions = input => [...input.matchAll(/^\s*(?:\(\s*\n\s*|\()\s*'((?:[^']|'')*)'\s*,\s*'((?:[^']|'')*)'\s*,/gm)].map(match => match[2]);
 const allQuestions = [];
 let previousEnd = -1;
