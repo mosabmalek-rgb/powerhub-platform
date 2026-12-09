@@ -54,6 +54,10 @@ case "$1" in
           [[ "$CASE" != template_create ]];;
         'SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname='*)
           echo t;;
+        '/* CBA_DATABASE_METADATA_COMPARE */'*)
+          if [[ "$CASE" == template_metadata_invalid ]]; then echo unknown
+          elif [[ "$CASE" == template_metadata_difference ]]; then echo 'f|t|f'
+          else echo 't|t|t'; fi;;
         *) exit 98;;
       esac
     elif [[ "$input" == *'WITH objects AS ('* ]]; then
@@ -132,13 +136,20 @@ run_case() {
   if [[ "$expected" == pass ]]; then
     grep -q 'PR359_CBA_LOCAL_COMPOSITION_ONLY' "$work/out"
     grep -q 'PR359_CBA_COMPOSED_WRITER_OWNER_ACL_PARITY_PASS' "$work/out"
-    if [[ "$CASE" != historical_candidate && "$CASE" != template_exit_race ]]; then [[ $(grep -c '^psql$' "$CBA_TEST_LOG") == 6 ]]; fi
+    if [[ "$CASE" != historical_candidate && "$CASE" != template_exit_race && "$CASE" != template_metadata_difference ]]; then [[ $(grep -c '^psql$' "$CBA_TEST_LOG") == 6 ]]; fi
   else
     ! grep -q 'PR359_CBA_LOCAL_COMPOSITION_ONLY' "$work/out"
   fi
   case "$CASE" in
-    historical_candidate|template_exit_race)
+    historical_candidate|template_exit_race|template_metadata_difference)
       grep -q PR359_CBA_LOCAL_TEMPLATE_CATALOG_PARITY_PASS "$work/out"
+      if [[ "$CASE" == template_metadata_difference ]]; then
+        grep -q 'PR359_CBA_LOCAL_DATABASE_METADATA_OBSERVED acl_owner=f properties=t role_settings=f' "$work/out"
+        grep -q PR359_CBA_LOCAL_DATABASE_METADATA_DIFFERENCE "$work/out"
+      else
+        grep -q 'PR359_CBA_LOCAL_DATABASE_METADATA_OBSERVED acl_owner=t properties=t role_settings=t' "$work/out"
+        ! grep -q PR359_CBA_LOCAL_DATABASE_METADATA_DIFFERENCE "$work/out"
+      fi
       if [[ "$CASE" == template_exit_race ]]; then grep -q PR359_CBA_LOCAL_TEMPLATE_SESSION_EXIT_RACE_RESOLVED "$work/out"; fi
       [[ "$(paste -sd, "$CBA_TEST_STATE")" == preflight,source_digest,fence,drain,create,unfence,clone_digest ]]
       ! grep -Eq '^(pg_dump|pg_restore|createdb)$' "$CBA_TEST_LOG"
@@ -156,6 +167,10 @@ run_case() {
       [[ "$(tail -1 "$CBA_TEST_STATE")" == unfence ]]
       [[ $(grep -c '^unfence$' "$CBA_TEST_STATE") == 1 ]]
       ! grep -q '^dropdb$' "$CBA_TEST_LOG";;
+    template_metadata_invalid)
+      grep -q PR359_CBA_LOCAL_DATABASE_METADATA_UNCONFIRMED "$work/out"
+      [[ $(grep -c '^unfence$' "$CBA_TEST_STATE") == 1 ]]
+      [[ $(grep -c '^dropdb$' "$CBA_TEST_LOG") == 1 ]];;
     template_drift)
       grep -q PR359_CBA_LOCAL_TEMPLATE_CATALOG_MISMATCH "$work/out"
       [[ $(grep -c '^unfence$' "$CBA_TEST_STATE") == 1 ]]
@@ -212,6 +227,8 @@ run_case visibility_failure fail historical-candidate supabase_db_pr359-cba-loca
 run_case ordering_failure fail historical-candidate supabase_db_pr359-cba-local-schema
 run_case late_payment_failure fail historical-candidate supabase_db_pr359-cba-local-schema
 run_case template_exit_race pass historical-candidate supabase_db_pr359-cba-local-schema
+run_case template_metadata_difference pass historical-candidate supabase_db_pr359-cba-local-schema
+run_case template_metadata_invalid fail historical-candidate supabase_db_pr359-cba-local-schema
 for c in template_preflight template_drain template_sessions template_create template_drift template_sql_error; do
   run_case "$c" fail historical-candidate supabase_db_pr359-cba-local-schema
 done

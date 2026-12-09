@@ -69,6 +69,36 @@ WITH objects AS (
  WHERE n.nspname IN ('public','private','auth','storage','cron')
  UNION ALL
  SELECT 'extension:'||oid, to_jsonb(e)::text FROM pg_extension e
+ UNION ALL
+ SELECT 'attribute:'||a.attrelid||':'||a.attnum, to_jsonb(a)::text
+ FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid JOIN pg_namespace n ON n.oid=c.relnamespace
+ WHERE n.nspname IN ('public','private','auth','storage','cron')
+ UNION ALL
+ SELECT 'default:'||a.oid, to_jsonb(a)::text
+ FROM pg_attrdef a JOIN pg_class c ON c.oid=a.adrelid JOIN pg_namespace n ON n.oid=c.relnamespace
+ WHERE n.nspname IN ('public','private','auth','storage','cron')
+ UNION ALL
+ SELECT 'constraint:'||c.oid, to_jsonb(c)::text
+ FROM pg_constraint c JOIN pg_namespace n ON n.oid=c.connamespace
+ WHERE n.nspname IN ('public','private','auth','storage','cron')
+ UNION ALL
+ SELECT 'index:'||i.indexrelid, to_jsonb(i)::text
+ FROM pg_index i JOIN pg_class c ON c.oid=i.indrelid JOIN pg_namespace n ON n.oid=c.relnamespace
+ WHERE n.nspname IN ('public','private','auth','storage','cron')
+ UNION ALL
+ SELECT 'trigger:'||t.oid, to_jsonb(t)::text
+ FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace
+ WHERE n.nspname IN ('public','private','auth','storage','cron')
+ UNION ALL
+ SELECT 'policy:'||p.oid, to_jsonb(p)::text
+ FROM pg_policy p JOIN pg_class c ON c.oid=p.polrelid JOIN pg_namespace n ON n.oid=c.relnamespace
+ WHERE n.nspname IN ('public','private','auth','storage','cron')
+ UNION ALL
+ SELECT 'dependency:'||dep.classid||':'||dep.objid||':'||dep.objsubid||':'||dep.refclassid||':'||dep.refobjid||':'||dep.refobjsubid||':'||dep.deptype,
+   to_jsonb(dep)::text
+ FROM pg_depend dep
+ -- Local database catalog only; cross-database shared dependencies are
+ -- separate from this template-copy comparison.
 )
 SELECT md5(string_agg(key||':'||value,E'\n' ORDER BY key)) FROM objects;
 SQL
@@ -101,7 +131,29 @@ SQL
   [[ "$(admin_local -c "SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname='postgres' AND datallowconn) AND current_setting('cron.launch_active_jobs',true)='off';")" == t ]] || exit 1
   clone_catalog="$(catalog_fingerprint "$clone")"
   [[ "$clone_catalog" == "$source_catalog" ]] || { echo 'PR359_CBA_LOCAL_TEMPLATE_CATALOG_MISMATCH' >&2; exit 1; }
-  echo 'PR359_CBA_LOCAL_TEMPLATE_CATALOG_PARITY_PASS; database-level settings acceptance unresolved'
+  echo 'PR359_CBA_LOCAL_TEMPLATE_CATALOG_PARITY_PASS; expanded object, constraint, index, policy, trigger and local dependency comparison; database-level settings acceptance unresolved'
+  # CREATE DATABASE TEMPLATE does not copy all per-database properties.
+  # Measure equality separately. Never print settings/ACL contents, copy
+  # privileges, modify settings or treat a match as hosted acceptance.
+  db_metadata="$(admin_local -c "/* CBA_DATABASE_METADATA_COMPARE */
+    WITH src AS (SELECT * FROM pg_database WHERE datname='postgres'),
+         dst AS (SELECT * FROM pg_database WHERE datname='pr359_runtime_integration_test'),
+         cfg AS (
+          SELECT setdatabase, jsonb_agg(jsonb_build_array(setrole,to_jsonb(setconfig)) ORDER BY setrole) AS settings
+          FROM pg_db_role_setting WHERE setdatabase IN ((SELECT oid FROM src),(SELECT oid FROM dst))
+          GROUP BY setdatabase
+         )
+    SELECT (s.datdba=d.datdba AND s.datacl IS NOT DISTINCT FROM d.datacl),
+           (s.encoding=d.encoding AND s.datcollate=d.datcollate AND s.datctype=d.datctype
+            AND s.datlocprovider=d.datlocprovider AND s.dattablespace=d.dattablespace AND s.datconnlimit=d.datconnlimit),
+           (coalesce(sc.settings,'[]'::jsonb)=coalesce(dc.settings,'[]'::jsonb))
+    FROM src s CROSS JOIN dst d LEFT JOIN cfg sc ON sc.setdatabase=s.oid LEFT JOIN cfg dc ON dc.setdatabase=d.oid;")"
+  [[ "$db_metadata" =~ ^[tf]\\|[tf]\\|[tf]$ ]] || { echo 'PR359_CBA_LOCAL_DATABASE_METADATA_UNCONFIRMED' >&2; exit 1; }
+  IFS='|' read -r db_acl_equal db_properties_equal db_settings_equal <<< "$db_metadata"
+  echo "PR359_CBA_LOCAL_DATABASE_METADATA_OBSERVED acl_owner=$db_acl_equal properties=$db_properties_equal role_settings=$db_settings_equal; non-authorizing"
+  if [[ "$db_metadata" != 't|t|t' ]]; then
+    echo 'PR359_CBA_LOCAL_DATABASE_METADATA_DIFFERENCE; no changes applied; acceptance unresolved'
+  fi
 else
   # Retain the existing behavior for other workflows; no privilege changes.
   docker_local exec "$source" createdb -w -h /var/run/postgresql -U postgres "$clone"
