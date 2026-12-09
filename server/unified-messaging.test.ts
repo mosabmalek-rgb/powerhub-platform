@@ -10,9 +10,22 @@ const scheduleType = z.enum(["none","one_time","weekly","every_10_days","every_1
 
 describe("unified messaging contract", () => {
   it("fails closed when campaign recipient queries fail", () => {
-    expect(messagingRouterSource).toContain('if(ids.error) throw new TRPCError');
-    expect(messagingRouterSource).toContain('if(rows.error) throw new TRPCError');
-    expect(messagingRouterSource).toContain('if(failed.error) throw new TRPCError');
+    const recipientReader = messagingRouterSource.slice(messagingRouterSource.indexOf("async function getCompleteCampaignRecipientIds("), messagingRouterSource.indexOf("async function getCompleteCampaignStatuses("));
+    const statusReader = messagingRouterSource.slice(messagingRouterSource.indexOf("async function getCompleteCampaignStatuses("), messagingRouterSource.indexOf("async function getCampaignDeliveryCounts("));
+    expect(recipientReader).toContain("if (recipients.error) throw new TRPCError");
+    expect(recipientReader).toContain("parseCompleteCampaignRecipientIds(recipients.data, queued)");
+    expect(recipientReader).toContain("catch");
+    expect(statusReader).toContain('if (notifications.error) throw new Error');
+    expect(statusReader).toContain("loadCompleteCampaignStatuses");
+    expect(statusReader).toContain("catch");
+    expect(statusReader).toContain("throw new TRPCError");
+    const manual = messagingRouterSource.slice(messagingRouterSource.indexOf("sendManual: protectedProcedure"), messagingRouterSource.indexOf("history: protectedProcedure"));
+    expect(manual).toContain("await getCompleteCampaignRecipientIds(admin, campaignId, row.queued)");
+    expect(manual).toContain("await getCompleteCampaignStatuses(admin, access.tenantId, recipientIds)");
+    expect(manual).toContain("await getCompleteCampaignRecipientIds(supabaseAdmin(), campaignId, row.queued)");
+    const retry = messagingRouterSource.slice(messagingRouterSource.indexOf("retryFailed: protectedProcedure"));
+    expect(retry).toContain("await getCompleteCampaignRecipientIds(admin, input.campaignId, campaign.data.queued)");
+    expect(retry).toContain("await getCompleteCampaignStatuses(admin, access.tenantId, ids)");
     expect(messagingRouterSource).toContain('if(!finalRow) throw new TRPCError');
   });
   it("accounts for persisted review states and adds only outcomes whose review state failed to persist", () => {
