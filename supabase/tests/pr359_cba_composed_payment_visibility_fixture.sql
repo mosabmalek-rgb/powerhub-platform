@@ -47,6 +47,9 @@ BEGIN
  INSERT INTO public.company_accounts(tenant_id,name,account_type,opening_balance,color,is_active)
  VALUES(tenant,'CB-A receipt cash','cash',0,'#64748b',true) RETURNING id INTO account;
  INSERT INTO public.company_account_sites(tenant_id,account_id,site_id) VALUES(tenant,account,site);
+ INSERT INTO public.company_accounts(tenant_id,name,account_type,opening_balance,color,is_active)
+ VALUES(tenant,'CB-A visibility second cash','cash',0,'#64748b',true) RETURNING id INTO account;
+ INSERT INTO public.company_account_sites(tenant_id,account_id,site_id) VALUES(tenant,account,site);
 END $receipt_fixture$;
 SET LOCAL ROLE service_role;
 DO $subscriber$
@@ -56,6 +59,8 @@ BEGIN
  SELECT id INTO STRICT actor FROM public.users WHERE email='cba-a2-vis@example.invalid';
  SELECT * INTO STRICT sub FROM public.powerhub_create_subscriber(tenant,site,actor,'CB-A visibility subscriber','0000000122',NULL,NULL,'residential',gen_random_uuid(),9999);
  IF sub.subscriber_id IS NULL OR sub.replayed IS DISTINCT FROM false THEN RAISE EXCEPTION 'CB_A_VIS_FIXTURE_SUBSCRIBER'; END IF;
+ SELECT * INTO STRICT sub FROM public.powerhub_create_subscriber(tenant,site,actor,'CB-A second visibility subscriber','0000000123',NULL,NULL,'residential',gen_random_uuid(),9999);
+ IF sub.subscriber_id IS NULL OR sub.replayed IS DISTINCT FROM false THEN RAISE EXCEPTION 'CB_A_VIS_SECOND_SUBSCRIBER'; END IF;
 END $subscriber$;
 RESET ROLE;
 COMMIT;
