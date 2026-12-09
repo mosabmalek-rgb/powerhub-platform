@@ -22,7 +22,12 @@ describe("unified messaging contract", () => {
     const manual = messagingRouterSource.slice(messagingRouterSource.indexOf("sendManual: protectedProcedure"), messagingRouterSource.indexOf("history: protectedProcedure"));
     expect(manual).toContain("await getCompleteCampaignRecipientIds(admin, campaignId, row.queued)");
     expect(manual).toContain("await getCompleteCampaignStatuses(admin, access.tenantId, recipientIds)");
-    expect(manual).toContain("await getCompleteCampaignRecipientIds(supabaseAdmin(), campaignId, row.queued)");
+    const fresh = manual.slice(manual.indexOf("const notificationIds = await getCompleteCampaignRecipientIds"));
+    expect(fresh).toContain("await getCompleteCampaignRecipientIds(admin, campaignId, row.queued)");
+    expect(fresh).toContain("await getCompleteCampaignStatuses(admin, access.tenantId, notificationIds)");
+    expect(fresh).toContain('selectCampaignStatusIds(statuses, "pending")');
+    expect(fresh.indexOf("await getCompleteCampaignRecipientIds")).toBeLessThan(fresh.indexOf("await getCompleteCampaignStatuses"));
+    expect(fresh.indexOf("await getCompleteCampaignStatuses")).toBeLessThan(fresh.indexOf("processNotificationIdsInBatches"));
     const retry = messagingRouterSource.slice(messagingRouterSource.indexOf("retryFailed: protectedProcedure"));
     expect(retry).toContain("await getCompleteCampaignRecipientIds(admin, input.campaignId, campaign.data.queued)");
     expect(retry).toContain("await getCompleteCampaignStatuses(admin, access.tenantId, ids)");
