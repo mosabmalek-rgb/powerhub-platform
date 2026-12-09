@@ -121,7 +121,7 @@ ROLLBACK;
 -- at approval, so this is NOT an older-payment-ID transition test.
 BEGIN;
 DO $backlog_fixture$
-DECLARE tenant bigint; site bigint; actor bigint; account bigint; sub record; n integer;
+DECLARE tenant bigint; site bigint; actor bigint; account bigint; sub record; n integer; template bigint;
 BEGIN
  IF current_database()<>'pr359_runtime_integration_test' THEN RAISE EXCEPTION 'disposable documentation backlog only'; END IF;
  SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id WHERE t.slug='cba-a2-late-fixture';
@@ -129,6 +129,12 @@ BEGIN
  INSERT INTO public.company_accounts(tenant_id,name,account_type,opening_balance,color,is_active,allow_payment_documentation)
  VALUES(tenant,'CB-A backlog cash','cash',0,'#64748b',true,true) RETURNING id INTO account;
  INSERT INTO public.company_account_sites(tenant_id,account_id,site_id) VALUES(tenant,account,site);
+ -- Separate occurrence targets: the earlier synthetic source remains
+ -- unqueued by design and must not enter the real-documentation batch.
+ INSERT INTO public.powerhub_message_templates(tenant_id,name,channel,event_type,body)
+ VALUES(tenant,'CB-A backlog payment template','sms','payment_received','Disposable backlog receipt') RETURNING id INTO template;
+ INSERT INTO public.powerhub_message_automations(tenant_id,site_id,template_id,name,event_type,send_type)
+ VALUES(tenant,site,template,'CB-A backlog payment automation','payment_received','automatic');
  FOR n IN 1..3 LOOP
   SELECT * INTO STRICT sub FROM public.powerhub_create_subscriber(tenant,site,actor,'CB-A backlog subscriber '||n,'000000013'||n,NULL,NULL,'residential',gen_random_uuid(),9999);
   IF sub.subscriber_id IS NULL OR sub.replayed IS DISTINCT FROM false THEN RAISE EXCEPTION 'CB_A_LATE_REDISCOVERY_MISMATCH: backlog seed'; END IF;
@@ -149,7 +155,7 @@ BEGIN
  IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'service_role' THEN RAISE EXCEPTION 'disposable backlog only'; END IF;
  SELECT t.id,s.id,a.id,a.template_id INTO STRICT tenant,site,automation,template
  FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id JOIN public.powerhub_message_automations a ON a.tenant_id=t.id AND a.site_id=s.id
- WHERE t.slug='cba-a2-late-fixture';
+ WHERE t.slug='cba-a2-late-fixture' AND a.name='CB-A backlog payment automation';
  SELECT id INTO STRICT actor FROM public.users WHERE email='cba-a2-late@example.invalid';
  SELECT id INTO STRICT queue_actor FROM public.users WHERE email='cba-a2-late-queue@example.invalid' AND role='admin' AND platform_role='platform_admin' AND account_status='active';
  SELECT a.id INTO STRICT account FROM public.company_accounts a WHERE a.tenant_id=tenant AND a.name='CB-A backlog cash';
