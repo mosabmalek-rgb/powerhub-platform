@@ -16,5 +16,5 @@ export function isUsableReadingCycleBounds(
   const end = parseReadingCycleInstant(bounds.endAt);
   if (!start || !end) return false;
   const lower = start.millis + (start.subMillisNanos > 0 ? 1 : 0);
-  return lower < end.millis;
+  return lower >= 0 && lower < end.millis;
 }

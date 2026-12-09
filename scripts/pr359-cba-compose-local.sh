@@ -154,6 +154,31 @@ SQL
   if [[ "$db_metadata" != 't|t|t|t' ]]; then
     echo 'PR359_CBA_LOCAL_DATABASE_METADATA_DIFFERENCE; no changes applied; acceptance unresolved'
   fi
+  # Distinguish raw ACL representation from actual explicit/default grant
+  # tuples. Compare per-database role settings as sets, without logging values,
+  # role identities or configuration names. This is read-only characterization.
+  metadata_counts="$(admin_local -c "/* CBA_DATABASE_METADATA_COUNTS */
+    WITH db AS (
+      SELECT oid,datname,datdba,datacl FROM pg_database WHERE datname IN ('postgres','pr359_runtime_integration_test')
+    ), grants AS (
+      SELECT d.datname,a.grantor,a.grantee,a.privilege_type,a.is_grantable
+      FROM db d CROSS JOIN LATERAL aclexplode(coalesce(d.datacl,acldefault('d',d.datdba))) a
+    ), settings AS (
+      SELECT d.datname,s.setrole,c.setting
+      FROM db d JOIN pg_db_role_setting s ON s.setdatabase=d.oid
+      CROSS JOIN LATERAL unnest(s.setconfig) c(setting)
+    ), src_grants AS (SELECT grantor,grantee,privilege_type,is_grantable FROM grants WHERE datname='postgres'),
+    dst_grants AS (SELECT grantor,grantee,privilege_type,is_grantable FROM grants WHERE datname='pr359_runtime_integration_test'),
+    src_settings AS (SELECT setrole,setting FROM settings WHERE datname='postgres'),
+    dst_settings AS (SELECT setrole,setting FROM settings WHERE datname='pr359_runtime_integration_test')
+    SELECT (SELECT count(*) FROM (SELECT * FROM src_grants EXCEPT SELECT * FROM dst_grants) x),
+           (SELECT count(*) FROM (SELECT * FROM dst_grants EXCEPT SELECT * FROM src_grants) x),
+           (SELECT count(*) FROM (SELECT * FROM src_settings EXCEPT SELECT * FROM dst_settings) x),
+           (SELECT count(*) FROM (SELECT * FROM dst_settings EXCEPT SELECT * FROM src_settings) x)
+    WHERE (SELECT count(*) FROM db)=2;")"
+  [[ "$metadata_counts" =~ ^[0-9]+[|][0-9]+[|][0-9]+[|][0-9]+$ ]] || { echo 'PR359_CBA_LOCAL_DATABASE_METADATA_COUNTS_UNCONFIRMED' >&2; exit 1; }
+  IFS='|' read -r source_only_grants clone_only_grants source_only_settings clone_only_settings <<< "$metadata_counts"
+  echo "PR359_CBA_LOCAL_DATABASE_METADATA_COUNTS source_only_grants=$source_only_grants clone_only_grants=$clone_only_grants source_only_settings=$source_only_settings clone_only_settings=$clone_only_settings; non-authorizing"
 else
   # Retain the existing behavior for other workflows; no privilege changes.
   docker_local exec "$source" createdb -w -h /var/run/postgresql -U postgres "$clone"

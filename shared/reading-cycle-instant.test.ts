@@ -14,7 +14,7 @@ describe("canonical reading-cycle wire contract", () => {
     expect(parseCanonicalReadingCycle({...short,cycle_end_at:"2026-11-01T00:00:00.000000Z"},"2026-11-01T00:00:00.000002Z")).toBeNull();
   });
   it("rejects missing, multiple, malformed and impossible results",()=>{
-    for(const value of [null,[],[row,row],{...row,cycle_key:" "},{...row,cycle_label:42},{...row,cycle_start_at:"2026-11-31T00:00:00Z"},{...row,cycle_end_at:"2026-11-08T00:00:00Z\n"}]) expect(parseCanonicalReadingCycle(value,"2026-11-03T00:00:00Z")).toBeNull();
+    for(const value of [null,[],[row,row],{...row,cycle_key:" "},{...row,cycle_key:" "+row.cycle_key},{...row,cycle_key:row.cycle_key+" "},{...row,cycle_label:42},{...row,cycle_start_at:"2026-11-31T00:00:00Z"},{...row,cycle_end_at:"2026-11-08T00:00:00Z\n"}]) expect(parseCanonicalReadingCycle(value,"2026-11-03T00:00:00Z")).toBeNull();
     expect(parseReadingCycleInstant("2026-11-03T00:00:00")).toBeNull();
   });
 });

@@ -32,7 +32,7 @@ export function parseCanonicalReadingCycle(data: unknown, asOf: string) {
   const row = Array.isArray(data) ? (data.length === 1 ? data[0] : null) : data;
   if (!row || typeof row !== "object") return null;
   const r = row as Record<string, unknown>;
-  if (typeof r.cycle_key !== "string" || !r.cycle_key.trim() ||
+  if (typeof r.cycle_key !== "string" || !r.cycle_key.trim() || r.cycle_key !== r.cycle_key.trim() ||
       typeof r.cycle_start_at !== "string" || typeof r.cycle_end_at !== "string" ||
       (r.cycle_label != null && typeof r.cycle_label !== "string")) return null;
   const start = parseReadingCycleInstant(r.cycle_start_at);

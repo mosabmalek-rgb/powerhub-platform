@@ -58,6 +58,10 @@ case "$1" in
           if [[ "$CASE" == template_metadata_invalid ]]; then echo unknown
           elif [[ "$CASE" == template_metadata_difference ]]; then echo 't|f|t|f'
           else echo 't|t|t|t'; fi;;
+        '/* CBA_DATABASE_METADATA_COUNTS */'*)
+          if [[ "$CASE" == template_metadata_counts_invalid ]]; then echo unknown
+          elif [[ "$CASE" == template_metadata_difference ]]; then echo '2|0|3|0'
+          else echo '0|0|0|0'; fi;;
         *) exit 98;;
       esac
     elif [[ "$input" == *'WITH objects AS ('* ]]; then
@@ -155,9 +159,11 @@ run_case() {
       if [[ "$CASE" == template_metadata_difference ]]; then
         grep -q 'PR359_CBA_LOCAL_DATABASE_METADATA_OBSERVED owner=t acl=f properties=t role_settings=f' "$work/out"
         grep -q PR359_CBA_LOCAL_DATABASE_METADATA_DIFFERENCE "$work/out"
+        grep -q 'PR359_CBA_LOCAL_DATABASE_METADATA_COUNTS source_only_grants=2 clone_only_grants=0 source_only_settings=3 clone_only_settings=0' "$work/out"
       else
         grep -q 'PR359_CBA_LOCAL_DATABASE_METADATA_OBSERVED owner=t acl=t properties=t role_settings=t' "$work/out"
         ! grep -q PR359_CBA_LOCAL_DATABASE_METADATA_DIFFERENCE "$work/out"
+        grep -q 'PR359_CBA_LOCAL_DATABASE_METADATA_COUNTS source_only_grants=0 clone_only_grants=0 source_only_settings=0 clone_only_settings=0' "$work/out"
       fi
       if [[ "$CASE" == template_exit_race ]]; then grep -q PR359_CBA_LOCAL_TEMPLATE_SESSION_EXIT_RACE_RESOLVED "$work/out"; fi
       [[ "$(paste -sd, "$CBA_TEST_STATE")" == preflight,source_digest,fence,drain,create,unfence,clone_digest ]]
@@ -176,6 +182,10 @@ run_case() {
       [[ "$(tail -1 "$CBA_TEST_STATE")" == unfence ]]
       [[ $(grep -c '^unfence$' "$CBA_TEST_STATE") == 1 ]]
       ! grep -q '^dropdb$' "$CBA_TEST_LOG";;
+    template_metadata_counts_invalid)
+      grep -q PR359_CBA_LOCAL_DATABASE_METADATA_COUNTS_UNCONFIRMED "$work/out"
+      [[ $(grep -c '^unfence$' "$CBA_TEST_STATE") == 1 ]]
+      [[ $(grep -c '^dropdb$' "$CBA_TEST_LOG") == 1 ]];;
     template_metadata_invalid)
       grep -q PR359_CBA_LOCAL_DATABASE_METADATA_UNCONFIRMED "$work/out"
       [[ $(grep -c '^unfence$' "$CBA_TEST_STATE") == 1 ]]
@@ -243,6 +253,7 @@ run_case queue_race_failure fail historical-candidate supabase_db_pr359-cba-loca
 run_case template_exit_race pass historical-candidate supabase_db_pr359-cba-local-schema
 run_case template_metadata_difference pass historical-candidate supabase_db_pr359-cba-local-schema
 run_case template_metadata_invalid fail historical-candidate supabase_db_pr359-cba-local-schema
+run_case template_metadata_counts_invalid fail historical-candidate supabase_db_pr359-cba-local-schema
 for c in template_preflight template_drain template_sessions template_create template_drift template_sql_error; do
   run_case "$c" fail historical-candidate supabase_db_pr359-cba-local-schema
 done
