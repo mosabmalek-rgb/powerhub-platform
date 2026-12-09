@@ -14,6 +14,11 @@ WITH functions AS (
    'definition_sha256',encode(extensions.digest(pg_get_functiondef(p.oid),'sha256'),'hex'),
    'acl_sha256',encode(extensions.digest(coalesce(p.proacl::text,''),'sha256'),'hex'),
    'acl_is_null',p.proacl IS NULL,
+   'acl_grants',(SELECT coalesce(jsonb_agg(jsonb_build_array(pg_get_userbyid(g.grantor),
+          CASE WHEN g.grantee=0 THEN 'PUBLIC' ELSE pg_get_userbyid(g.grantee) END,
+          g.privilege_type,g.is_grantable)
+        ORDER BY pg_get_userbyid(g.grantor),CASE WHEN g.grantee=0 THEN 'PUBLIC' ELSE pg_get_userbyid(g.grantee) END,g.privilege_type,g.is_grantable),'[]'::jsonb)
+        FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) g),
    'normalized_acl_sha256',encode(extensions.digest((SELECT coalesce(jsonb_agg(jsonb_build_object(
         'grantor',pg_get_userbyid(g.grantor),'grantee',CASE WHEN g.grantee=0 THEN 'PUBLIC' ELSE pg_get_userbyid(g.grantee) END,
         'privilege',g.privilege_type,'grantable',g.is_grantable)
@@ -37,6 +42,11 @@ WITH functions AS (
        LIMIT 1),''),
    'acl_sha256',encode(extensions.digest(coalesce(c.relacl::text,''),'sha256'),'hex'),
    'acl_is_null',c.relacl IS NULL,
+   'acl_grants',(SELECT coalesce(jsonb_agg(jsonb_build_array(pg_get_userbyid(g.grantor),
+          CASE WHEN g.grantee=0 THEN 'PUBLIC' ELSE pg_get_userbyid(g.grantee) END,
+          g.privilege_type,g.is_grantable)
+        ORDER BY pg_get_userbyid(g.grantor),CASE WHEN g.grantee=0 THEN 'PUBLIC' ELSE pg_get_userbyid(g.grantee) END,g.privilege_type,g.is_grantable),'[]'::jsonb)
+        FROM aclexplode(coalesce(c.relacl,acldefault(CASE WHEN c.relkind='S' THEN 's'::"char" ELSE 'r'::"char" END,c.relowner))) g),
    'normalized_acl_sha256',encode(extensions.digest((SELECT coalesce(jsonb_agg(jsonb_build_object(
         'grantor',pg_get_userbyid(g.grantor),'grantee',CASE WHEN g.grantee=0 THEN 'PUBLIC' ELSE pg_get_userbyid(g.grantee) END,
         'privilege',g.privilege_type,'grantable',g.is_grantable)

@@ -88,4 +88,4 @@ END $clean$;
 ROLLBACK;
 SQL
 echo 'PR359_CBA_INDEPENDENT_RESTORE_EMPTY_BOUNDARY_PASS; FULL_SCHEMA_ACCEPTANCE=FALSE; CB_A_FINAL_APPROVED=FALSE'
-node scripts/pr359-cba-restore-parity.mjs "$package" "$work"
+node scripts/pr359-cba-restore-parity.mjs "$package" "$work" "$RUNNER_TEMP/cba-independent-parity-report.json"

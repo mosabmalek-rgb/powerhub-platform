@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {compareRestoreMetadata,classifyObjectParity} from "./pr359-cba-restore-parity.mjs";
+import {compareRestoreMetadata,classifyObjectParity,summarizeGrantDifferences} from "./pr359-cba-restore-parity.mjs";
 const fn={schema:"public",kind:"function",id:"sample()",anon_execute:false,acl_sha256:"a"};
 const relation={schema:"private",kind:"relation",id:"private.t#r",rls:true};
 const defaults={role:"postgres",scope:"<global>",objectType:"f",grants:[]};
@@ -32,4 +32,15 @@ test("distinguishes normalized ACL parity from strict raw parity without authori
  const rel={...relation,acl_sha256:"a",catalog_structure_sha256:"b",normalized_acl_sha256:"c".repeat(64),normalized_catalog_structure_sha256:"d".repeat(64)};
  assert.equal(classifyObjectParity([rel],[{...rel,catalog_structure_sha256:"e"}]).normalizedOnly,1);
  assert.equal(classifyObjectParity([rel],[{...rel,normalized_catalog_structure_sha256:"e".repeat(64)}]).substantiveOrUnresolved,1);
+});
+
+test("counts grant differences with direction and grant option, without authorizing",()=>{
+ const row={...fn,acl_grants:[["owner","role","EXECUTE",false]]};
+ const after={...row,acl_grants:[["owner","role","EXECUTE",true]]};
+ const result=summarizeGrantDifferences([row],[after]);
+ assert.equal(result.different,1);assert.equal(result.missingTuples,1);assert.equal(result.extraTuples,1);
+ assert.deepEqual(result.byPrivilege,{"function:EXECUTE:not_grantable":{missing:1,extra:0},"function:EXECUTE:grantable":{missing:0,extra:1}});
+ assert.equal(summarizeGrantDifferences([row],[row]).equal,1);
+ assert.equal(summarizeGrantDifferences([fn],[row]).missingEvidence,1);
+ assert.throws(()=>summarizeGrantDifferences([row],[{...row,acl_grants:[...row.acl_grants,...row.acl_grants]}]),/duplicate/);
 });

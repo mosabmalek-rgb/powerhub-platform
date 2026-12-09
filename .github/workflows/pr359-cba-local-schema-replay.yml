@@ -168,6 +168,14 @@ jobs:
           test "$(docker --host unix:///var/run/docker.sock inspect -f '{{.State.Running}}' supabase_db_pr359-cba-independent-restore)" = true
       - name: Import and compare expanded schema independently
         run: bash scripts/pr359-cba-independent-restore.sh
+      - name: Upload independent parity report even when the strict comparison fails
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-independent-parity-report
+          path: ${{ runner.temp }}/cba-independent-parity-report.json
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Cleanup independent local stack
         if: always()
         run: |
