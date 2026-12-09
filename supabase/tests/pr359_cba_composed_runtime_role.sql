@@ -493,7 +493,9 @@ BEGIN
    IF mode='compound' THEN
     IF ROW(repeated.opening_reading_id,repeated.opening_reading_status) IS DISTINCT FROM ROW(created.opening_reading_id,created.opening_reading_status)
     OR (SELECT count(*) FROM public.meter_readings m WHERE m.tenant_id=tenant AND m.subscriber_id=created.subscriber_id)<>1
-    OR NOT EXISTS(SELECT 1 FROM public.meter_readings m WHERE m.id=created.opening_reading_id AND m.tenant_id=tenant AND m.site_id=site
+    OR NOT EXISTS(SELECT 1 FROM public.meter_readings m JOIN public.subscribers sub
+     ON sub.id=m.subscriber_id AND sub.tenant_id=m.tenant_id
+     WHERE m.id=created.opening_reading_id AND m.tenant_id=tenant AND sub.site_id=site
      AND m.subscriber_id=created.subscriber_id AND m.reading_at=reading_time AND m.reading_value=125.5
      AND m.consumption_kwh=0 AND m.is_opening_baseline AND m.status='approved')
     OR (SELECT count(*) FROM public.offline_sync_operations o WHERE o.tenant_id=tenant AND o.site_id=site AND o.user_id=actor
