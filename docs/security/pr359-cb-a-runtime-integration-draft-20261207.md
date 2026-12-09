@@ -63,3 +63,9 @@ Extend the disposable template-copy comparison to column/default, constraint, in
 On 3be1be6f76ece207893f793b790a5dd623a3d6c7, isolated and broader workflows passed. Historical job 148154481516/run 48260973686 reached the 624-migration candidate marker and then failed the expanded catalog query because concatenation of PostgreSQL internal "char" dependency type was ambiguous. Explicit text cast corrects this query only; no catalog comparison is claimed for the failed run.
 
 A3: extend the existing pinned lexical caller inventory with 12 named candidate RPC contracts and separate per-contract literal-call and mention evidence. Run the inventory and its tests as an independent job, retaining exact commit and blob provenance; missing candidate references fail the inventory. This does not resolve nonliteral calls, generated sources, indirect SQL dependencies, runtime behavior or global lock order. Historical evidence pins remain unchanged. No hosted action or approval flags.
+
+## Concurrent queue candidate — 2026-12-09
+
+On de921ba8664cf64e38687645f7ebe6ccddb87a12 the isolated checks and six broader jobs passed. Caller inventory job 148157733843 recorded 88 reference identities, 109 matching files, 43 literal target candidates and nine nonliteral/unparsed candidates. This is lexical evidence, not full caller acceptance. Historical run 48261941106 was still running when this batch began.
+
+New independent disposable fixture creates a real payment and claims a run, then submits the identical prepared page from two local sessions. Require observed blocking, no visible message before commit, one after both commits, successful finish and exclusion from the next occurrence. No delivery, hosted access, release DDL or flags. This tests same-attempt concurrent exact retry; different-attempt expiry and full global lock ordering remain separate. New markers require real PostgreSQL evidence.

@@ -92,6 +92,14 @@ case "$1" in
         *CBA_VISIBILITY_OBSERVE:before_ROLLBACK*|*CBA_VISIBILITY_OBSERVE:after_ROLLBACK*) echo '1|1|1|1';;
         *) exit 98;;
       esac
+    elif [[ "$*" == *CBA_QUEUE_RACE_READY* || "$*" == *CBA_QUEUE_RACE_BLOCKED* ]]; then
+      echo t
+    elif [[ "$*" == *CBA_QUEUE_RACE_OBSERVE:* ]]; then
+      if [[ "$*" == *CBA_QUEUE_RACE_OBSERVE:after_commit* ]]; then
+        if [[ "$CASE" == queue_race_failure ]]; then echo 2; else echo 1; fi
+      else echo 0; fi
+    elif [[ "$input" == *CB_A_QUEUE_RACE_* || "$input" == *PR359_CBA_QUEUE_RACE_FIXTURE_READY* ]]; then
+      :
     elif [[ "$*" == *CBA_QUOTA_RACE_BLOCKED* ]]; then
       echo t
     elif [[ "$*" == *"application_name='cba_quota_race_first'"* ]]; then
@@ -127,6 +135,7 @@ export PATH="$work:$PATH"
 bash -n scripts/pr359-cba-compose-local.sh
 bash -n scripts/pr359-cba-composed-payment-visibility.sh
 bash -n scripts/pr359-cba-composed-quota-race.sh
+bash -n scripts/pr359-cba-composed-queue-race.sh
 run_case() {
   export CASE="$1"; local expected="$2"; shift 2
   : > "$CBA_TEST_LOG"
@@ -199,6 +208,10 @@ run_case() {
       grep -q PR359_CBA_A2_POSITIVE_RUN_GROUP_PASS "$work/out"
       grep -q PR359_CBA_A2_PAYMENT_VISIBILITY_GROUP_FAIL "$work/out"
       [[ $(grep -c '^dropdb$' "$CBA_TEST_LOG") == 1 ]];;
+    queue_race_failure)
+      grep -q PR359_CBA_A2_LATE_PAYMENT_DISCOVERY_GROUP_PASS "$work/out"
+      grep -q PR359_CBA_A2_CONCURRENT_QUEUE_GROUP_FAIL "$work/out"
+      [[ $(grep -c '^dropdb$' "$CBA_TEST_LOG") == 1 ]];;
     late_payment_failure)
       grep -q PR359_CBA_RUNTIME_ROLE_GROUP_PASS "$work/out"
       grep -q PR359_CBA_A2_POSITIVE_RUN_GROUP_PASS "$work/out"
@@ -226,6 +239,7 @@ run_case positive_run_failure fail historical-candidate supabase_db_pr359-cba-lo
 run_case visibility_failure fail historical-candidate supabase_db_pr359-cba-local-schema
 run_case ordering_failure fail historical-candidate supabase_db_pr359-cba-local-schema
 run_case late_payment_failure fail historical-candidate supabase_db_pr359-cba-local-schema
+run_case queue_race_failure fail historical-candidate supabase_db_pr359-cba-local-schema
 run_case template_exit_race pass historical-candidate supabase_db_pr359-cba-local-schema
 run_case template_metadata_difference pass historical-candidate supabase_db_pr359-cba-local-schema
 run_case template_metadata_invalid fail historical-candidate supabase_db_pr359-cba-local-schema

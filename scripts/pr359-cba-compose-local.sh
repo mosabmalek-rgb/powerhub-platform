@@ -321,6 +321,13 @@ if [[ "$kind" == historical-candidate ]]; then
     echo 'PR359_CBA_A2_LATE_PAYMENT_DISCOVERY_GROUP_FAIL' >&2
     runtime_failed=1
   fi
+  source scripts/pr359-cba-composed-queue-race.sh
+  if cba_queue_race; then
+    echo 'PR359_CBA_A2_CONCURRENT_QUEUE_GROUP_PASS'
+  else
+    echo 'PR359_CBA_A2_CONCURRENT_QUEUE_GROUP_FAIL' >&2
+    runtime_failed=1
+  fi
   [[ "$runtime_failed" == 0 ]] || exit 1
 else
   sql < supabase/tests/pr359_cba_composed_runtime_role.sql
