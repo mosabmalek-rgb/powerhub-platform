@@ -2747,7 +2747,7 @@ export const powerhubRouter = router({
       // Opening readings establish a baseline and are approved immediately; they do not issue consumption invoices.
       if (input.clientOperationId && !input.offlineNumberClaim) {
         const { data: applied, error: appliedError } = await admin.from("offline_sync_operations")
-          .select("tenant_id, site_id, entity_type, operation_type, response")
+          .select("tenant_id, site_id, entity_type, operation_type, response, request_fingerprint")
           .eq("user_id", ctx.user.id).eq("client_operation_id", input.clientOperationId).maybeSingle();
         if (appliedError) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر التحقق من مفتاح المزامنة في Supabase." });
         if (applied) {
@@ -2761,7 +2761,16 @@ export const powerhubRouter = router({
           // intent. A journal row proves identity/scope, not payload equality.
           // Retain the legacy plain-create response contract separately.
           if (!hasSecurityDeposit && !input.openingReading && !input.openingReadingAt && !input.openingReadingApproved && !input.openingReadingImageData && !input.openingReadingImageMime) {
-            const previous = applied.response as { id: number; subscriberNo: string; referenceNotifications: Array<{ notificationId: number; status: string; error?: string }> };
+            const previous = applied.response as { id: number; subscriberNo: string; referenceNotifications: Array<{ notificationId: number; status: string; error?: string }>; openingReadingId?: number | string | null; securityDepositPaymentId?: number | string | null } | null;
+            const fingerprint = applied.request_fingerprint;
+            const composed = typeof fingerprint === "string" &&
+              (fingerprint.startsWith("subscriber-opening-v1:") || fingerprint.startsWith("subscriber-deposit-v1:"));
+            if (composed || previous?.openingReadingId != null || previous?.securityDepositPaymentId != null) {
+              throw new TRPCError({ code: "CONFLICT", message: "تختلف بيانات العملية عن العملية الأصلية؛ أعد إرسال بيانات الإنشاء المركبة الأصلية." });
+            }
+            if (!previous || !Number.isSafeInteger(Number(previous.id)) || Number(previous.id) <= 0 || typeof previous.subscriberNo !== "string" || !previous.subscriberNo.trim()) {
+              throw new TRPCError({ code: "CONFLICT", message: "تعذر التحقق من نتيجة العملية السابقة." });
+            }
             return { ...previous, replayed: true };
           }
         }

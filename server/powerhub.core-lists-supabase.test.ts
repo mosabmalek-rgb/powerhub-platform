@@ -1617,6 +1617,31 @@ describe("قوائم التشغيل الأساسية عبر Supabase", () => {
     }
   });
 
+  it.each([
+    { request_fingerprint: "subscriber-opening-v1:" + "a".repeat(64), response: { id: 31, subscriberNo: "MAIN-002", referenceNotifications: [] } },
+    { request_fingerprint: "subscriber-deposit-v1:" + "b".repeat(64), response: { id: 31, subscriberNo: "MAIN-002", referenceNotifications: [] } },
+    { request_fingerprint: null, response: { id: 31, subscriberNo: "MAIN-002", openingReadingId: 61, referenceNotifications: [] } },
+    { request_fingerprint: null, response: { id: 31, subscriberNo: "MAIN-002", securityDepositPaymentId: 81, referenceNotifications: [] } },
+  ])("rejects a plain request for a recorded composed operation", async (journal) => {
+    const previousOperations = state.tables.offline_sync_operations;
+    const operationId = "11111111-1111-4111-8111-111111111119";
+    state.tables.offline_sync_operations = [{
+      tenant_id: 20, site_id: 10, user_id: 1, client_operation_id: operationId,
+      entity_type: "subscriber", operation_type: "subscriber_create", ...journal,
+    }];
+    try {
+      const caller = powerhubRouter.createCaller({ user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never, req: {} as never, res: {} as never });
+      await expect(caller.subscribers.create({
+        siteId: 10, fullName: "مشترك اختبار", phone: "+970595123456",
+        subscriptionType: "residential", clientOperationId: operationId,
+      })).rejects.toMatchObject({ code: "CONFLICT" });
+      expect(state.rpcCalls.some(call => call.name.startsWith("powerhub_create_subscriber"))).toBe(false);
+    } finally {
+      if (previousOperations) state.tables.offline_sync_operations = previousOperations;
+      else delete state.tables.offline_sync_operations;
+    }
+  });
+
   it("يحدّث المشترك بالدالة الذرية في Supabase من دون استدعاء MySQL", async () => {
     const caller = powerhubRouter.createCaller({ user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never, req: {} as never, res: {} as never });
     await expect(caller.subscribers.update({ siteId: 10, id: 30, fullName: "مشترك محدث", phone: "+970595123456", address: "غزة", subscriptionType: "commercial", serviceStatus: "active", clientOperationId: "22222222-2222-4222-8222-222222222222", expectedUpdatedAt: new Date("2026-08-01T00:00:00.000Z") }))
