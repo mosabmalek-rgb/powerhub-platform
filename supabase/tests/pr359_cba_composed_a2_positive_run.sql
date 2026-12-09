@@ -418,6 +418,12 @@ BEGIN
  INSERT INTO public.company_account_sites(tenant_id,account_id,site_id) VALUES(tenant,account,site);
  INSERT INTO public.invoices(tenant_id,site_id,subscriber_id,invoice_no,billing_period,due_date,previous_reading,current_reading,consumption_kwh,price_per_kwh,total_amount,paid_amount,balance_due,status,created_by_user_id)
  VALUES(tenant,site,sub.subscriber_id,'CBA-DOC-'||gen_random_uuid()::text,to_char(now(),'YYYY-MM'),now()+interval '10 days',10,20,10,5,50,0,50,'issued',actor);
+ -- Supply genuine fixture cycle bounds before any payment, not a repair of
+ -- a settled source. GL source planning requires explicit cycle evidence.
+ UPDATE public.invoices i SET cycle_start_at=now()-interval '1 hour',cycle_end_at=now(),
+  tax_amount=0,credit_applied_amount=0
+ WHERE i.tenant_id=tenant AND i.site_id=site AND i.subscriber_id=sub.subscriber_id;
+ IF NOT FOUND THEN RAISE EXCEPTION 'CB_A_DOCUMENTATION_GL_CYCLE_FIXTURE'; END IF;
 END $approval_fixture$;
 SET LOCAL ROLE service_role;
 DO $approve$
@@ -561,5 +567,79 @@ BEGIN
   RAISE NOTICE 'PR359_CBA_COMPOSED_A2_DOCUMENTATION_TWO_INSTALLMENT_SETTLEMENT_PASS; two payments, two cash movements, two pending receipts; GL acceptance unresolved';
  END;
 END $approve$;
+RESET ROLE;
+
+-- Real source-backed posting of the already verified two-installment chain.
+-- Only a disposable tenant with no preceding-period activity may use a zero
+-- opening. Independent local actors are fixtures, not historical identities.
+DO $gl_reviewer_fixture$
+DECLARE tenant bigint; auth_id uuid:=gen_random_uuid(); reviewer bigint;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' THEN RAISE EXCEPTION 'disposable GL fixture only'; END IF;
+ SELECT id INTO STRICT tenant FROM public.tenants WHERE slug='cba-a2-run-fixture';
+ INSERT INTO auth.users(id,email,aud,role) VALUES(auth_id,'cba-a2-gl-reviewer@example.invalid','authenticated','authenticated');
+ INSERT INTO public.users(auth_user_id,name,email,role,account_status)
+ VALUES(auth_id,'CB-A disposable GL reviewer','cba-a2-gl-reviewer@example.invalid','user','active') ON CONFLICT(auth_user_id) DO NOTHING;
+ SELECT id INTO STRICT reviewer FROM public.users WHERE auth_user_id=auth_id AND account_status='active';
+ INSERT INTO public.tenant_members(tenant_id,user_id,role,is_active,membership_status)
+ VALUES(tenant,reviewer,'accountant',true,'active');
+END $gl_reviewer_fixture$;
+SET LOCAL ROLE service_role;
+DO $gl_documentation$
+DECLARE tenant bigint; site bigint; creator bigint; reviewer bigint; invoice bigint; account bigint;
+ cutoff date:=(date_trunc('month',now() AT TIME ZONE 'Asia/Gaza')::date-1);
+ opening jsonb; opened jsonb; posted jsonb; repeated jsonb; item record;
+ invoice_entry bigint; payment_entry bigint; payment_count integer:=0; entries bigint[]:=ARRAY[]::bigint[];
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'service_role' THEN RAISE EXCEPTION 'disposable GL only'; END IF;
+ SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id WHERE t.slug='cba-a2-run-fixture';
+ SELECT id INTO STRICT creator FROM public.users WHERE email='cba-a2-receipt@example.invalid';
+ SELECT id INTO STRICT reviewer FROM public.users WHERE email='cba-a2-gl-reviewer@example.invalid';
+ SELECT i.id INTO STRICT invoice FROM public.invoices i JOIN public.subscribers s ON s.id=i.subscriber_id AND s.tenant_id=i.tenant_id AND s.site_id=i.site_id
+ WHERE i.tenant_id=tenant AND i.site_id=site AND s.phone='0000000124';
+ SELECT a.id INTO STRICT account FROM public.company_accounts a WHERE a.tenant_id=tenant AND a.name='CB-A documentation cash';
+ IF creator=reviewer OR public.powerhub_financial_gl_zero_opening_preflight(tenant,site,cutoff) IS DISTINCT FROM true
+ OR EXISTS(SELECT 1 FROM public.financial_gl_entries e WHERE e.tenant_id=tenant AND e.site_id=site)
+ THEN RAISE EXCEPTION 'CB_A_DOCUMENTATION_GL_OPENING_PRECONDITION'; END IF;
+ opening:=public.powerhub_financial_gl_opening_create(tenant,site,creator,cutoff,'ZERO-OPENING:CB-A-DISPOSABLE','Synthetic local zero opening; preceding activity verified absent','cba-disposable-documentation-gl-opening','[]'::jsonb);
+ opened:=public.powerhub_financial_gl_opening_post(tenant,site,(opening->>'openingId')::bigint,reviewer);
+ IF opened->>'status' IS DISTINCT FROM 'posted' OR (opened->>'zeroOpening')::boolean IS DISTINCT FROM true
+ OR EXISTS(SELECT 1 FROM public.financial_gl_lines l WHERE l.entry_id=(opened->>'entryId')::bigint)
+ THEN RAISE EXCEPTION 'CB_A_DOCUMENTATION_GL_ZERO_OPENING'; END IF;
+ posted:=public.powerhub_financial_gl_post_source(tenant,site,'invoice',invoice,reviewer);
+ repeated:=public.powerhub_financial_gl_post_source(tenant,site,'invoice',invoice,reviewer);
+ invoice_entry:=(posted->>'entryId')::bigint;
+ IF invoice_entry IS NULL OR posted->>'status' IS DISTINCT FROM 'posted' OR (posted->>'alreadyPosted')::boolean IS DISTINCT FROM false
+ OR (repeated->>'entryId')::bigint IS DISTINCT FROM invoice_entry OR (repeated->>'alreadyPosted')::boolean IS DISTINCT FROM true
+ OR (SELECT count(*) FROM public.financial_gl_lines l WHERE l.entry_id=invoice_entry)<>2
+ OR NOT EXISTS(SELECT 1 FROM public.financial_gl_lines l WHERE l.entry_id=invoice_entry AND l.account_code='1200' AND l.side='debit' AND l.amount=50)
+ OR NOT EXISTS(SELECT 1 FROM public.financial_gl_lines l WHERE l.entry_id=invoice_entry AND l.account_code='2200' AND l.side='credit' AND l.amount=50)
+ THEN RAISE EXCEPTION 'CB_A_DOCUMENTATION_GL_INVOICE_POSTING'; END IF;
+ entries:=array_append(entries,invoice_entry);
+ FOR item IN SELECT p.id FROM public.payments p WHERE p.tenant_id=tenant AND p.site_id=site AND p.invoice_id=invoice AND p.status='completed' ORDER BY p.id LOOP
+  posted:=public.powerhub_financial_gl_post_source(tenant,site,'payment',item.id,reviewer);
+  repeated:=public.powerhub_financial_gl_post_source(tenant,site,'payment',item.id,reviewer);
+  payment_entry:=(posted->>'entryId')::bigint;
+  IF payment_entry IS NULL OR payment_entry=ANY(entries) OR posted->>'status' IS DISTINCT FROM 'posted'
+  OR (posted->>'alreadyPosted')::boolean IS DISTINCT FROM false OR (repeated->>'alreadyPosted')::boolean IS DISTINCT FROM true
+  OR (repeated->>'entryId')::bigint IS DISTINCT FROM payment_entry
+  OR (SELECT count(*) FROM public.financial_gl_lines l WHERE l.entry_id=payment_entry)<>2
+  OR NOT EXISTS(SELECT 1 FROM public.financial_gl_lines l WHERE l.entry_id=payment_entry AND l.account_code='1010' AND l.side='debit' AND l.amount=25)
+  OR NOT EXISTS(SELECT 1 FROM public.financial_gl_lines l WHERE l.entry_id=payment_entry AND l.account_code='1200' AND l.side='credit' AND l.amount=25)
+  OR (SELECT count(*) FROM public.account_transactions t WHERE t.tenant_id=tenant AND t.site_id=site AND t.account_id=account AND t.related_payment_id=item.id AND t.amount=25 AND t.transaction_type='collection')<>1
+  THEN RAISE EXCEPTION 'CB_A_DOCUMENTATION_GL_PAYMENT_POSTING'; END IF;
+  entries:=array_append(entries,payment_entry); payment_count:=payment_count+1;
+ END LOOP;
+ IF payment_count<>2 OR cardinality(entries)<>3
+ OR (SELECT count(*) FROM public.financial_gl_entries e WHERE e.tenant_id=tenant AND e.site_id=site AND e.id=ANY(entries))<>3
+ OR (SELECT count(*) FROM public.financial_gl_entries e WHERE e.tenant_id=tenant AND e.site_id=site)<>4
+ OR (SELECT count(*) FROM public.financial_gl_lines l WHERE l.entry_id=ANY(entries))<>6
+ OR (SELECT sum(CASE WHEN l.side='debit' THEN l.amount ELSE -l.amount END) FROM public.financial_gl_lines l WHERE l.entry_id=ANY(entries) AND l.account_code='1200') IS DISTINCT FROM 0::numeric
+ OR (SELECT sum(l.amount) FROM public.financial_gl_lines l WHERE l.entry_id=ANY(entries) AND l.account_code='1010' AND l.side='debit') IS DISTINCT FROM 50::numeric
+ OR (SELECT sum(l.amount) FROM public.financial_gl_lines l WHERE l.entry_id=ANY(entries) AND l.side='debit') IS DISTINCT FROM 100::numeric
+ OR (SELECT sum(l.amount) FROM public.financial_gl_lines l WHERE l.entry_id=ANY(entries) AND l.side='credit') IS DISTINCT FROM 100::numeric
+ THEN RAISE EXCEPTION 'CB_A_DOCUMENTATION_GL_BALANCE_RECONCILIATION'; END IF;
+ RAISE NOTICE 'PR359_CBA_COMPOSED_A2_DOCUMENTATION_GL_SOURCE_CHAIN_PASS; zero opening, invoice and two payments, balanced exact retries; no full-site accounting certification';
+END $gl_documentation$;
 RESET ROLE;
 ROLLBACK;

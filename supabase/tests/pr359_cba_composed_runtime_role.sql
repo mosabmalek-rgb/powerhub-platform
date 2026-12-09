@@ -683,6 +683,42 @@ BEGIN
   IF tested<>6 THEN RAISE EXCEPTION 'CB_A_COMPOUND_CHANGED_INTENT_COUNT'; END IF;
   RAISE NOTICE 'PR359_CBA_COMPOSED_A1_CHANGED_COMPOUND_INTENT_REJECTED_PASS count=%; original journals unchanged',tested;
  END;
+
+ -- Local-only characterization of missing historic intent evidence. Never
+ -- infer an original fingerprint from present-day request values. Simulate
+ -- missing evidence inside a subtransaction and undo the fixture afterward.
+ DECLARE
+  affected integer; before_journal jsonb; after_journal jsonb;
+ BEGIN
+  UPDATE public.offline_sync_operations o SET request_fingerprint=NULL
+  WHERE o.tenant_id=tenant AND o.site_id=site AND o.user_id=actor AND o.client_operation_id=op::text;
+  GET DIAGNOSTICS affected=ROW_COUNT;
+  IF affected<>1 THEN RAISE EXCEPTION 'CB_A_LEGACY_INTENT_FIXTURE'; END IF;
+  SELECT to_jsonb(o) INTO STRICT before_journal FROM public.offline_sync_operations o
+  WHERE o.tenant_id=tenant AND o.site_id=site AND o.user_id=actor AND o.client_operation_id=op::text;
+  BEGIN
+   PERFORM public.powerhub_create_subscriber_with_security_deposit(
+    tenant,site,actor,'CB-A rollback compound','0000000143',NULL,NULL,'residential',op,9999,
+    125.5,reading_time,NULL,NULL,true,NULL,NULL,NULL,75,account,'cash',payment_no,NULL,deposit_op);
+   RAISE EXCEPTION 'CB_A_LEGACY_UNVERIFIED_REPLAY_ACCEPTED';
+  EXCEPTION WHEN raise_exception THEN
+   IF SQLERRM<>'OFFLINE_NUMBER_IDEMPOTENCY_MISMATCH' THEN RAISE; END IF;
+  END;
+  SELECT to_jsonb(o) INTO STRICT after_journal FROM public.offline_sync_operations o
+  WHERE o.tenant_id=tenant AND o.site_id=site AND o.user_id=actor AND o.client_operation_id=op::text;
+  IF after_journal IS DISTINCT FROM before_journal
+  OR (SELECT count(*) FROM public.payments p WHERE p.tenant_id=tenant)<>1
+  OR (SELECT count(*) FROM public.account_transactions t WHERE t.tenant_id=tenant AND t.account_id=account)<>1
+  OR (SELECT count(*) FROM public.subscriber_balance_ledger l WHERE l.tenant_id=tenant)<>1
+  OR (SELECT count(*) FROM public.meter_readings m WHERE m.tenant_id=tenant)<>1
+  THEN RAISE EXCEPTION 'CB_A_LEGACY_UNVERIFIED_REPLAY_RESIDUE'; END IF;
+  RAISE EXCEPTION 'CB_A_LEGACY_FIXTURE_ROLLBACK' USING ERRCODE='P0001';
+ EXCEPTION WHEN raise_exception THEN
+  IF SQLERRM<>'CB_A_LEGACY_FIXTURE_ROLLBACK' THEN RAISE; END IF;
+ END;
+ IF NOT EXISTS(SELECT 1 FROM public.offline_sync_operations o WHERE o.tenant_id=tenant AND o.site_id=site AND o.user_id=actor AND o.client_operation_id=op::text AND o.request_fingerprint=original_fingerprint)
+ THEN RAISE EXCEPTION 'CB_A_LEGACY_FIXTURE_RESTORE'; END IF;
+ RAISE NOTICE 'PR359_CBA_COMPOSED_A1_UNVERIFIED_LEGACY_INTENT_REJECTED_PASS; no fingerprint fabricated; no financial replay';
  -- Original operation must still be replayable after all rejected edits.
  SELECT * INTO STRICT replay FROM public.powerhub_create_subscriber_with_security_deposit(
   tenant,site,actor,'CB-A rollback compound','0000000143',NULL,NULL,'residential',op,9999,
