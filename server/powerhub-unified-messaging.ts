@@ -216,9 +216,26 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
       p_now: now.toISOString(),
     });
     if (occurrence.error) throw new Error("تعذر حساب موعد أتمتة المراسلة.");
-    if (!occurrence.data?.[0]) throw new Error("لم تُعد قاعدة البيانات موعد أتمتة المراسلة.");
-    if (!occurrence.data[0].due) return { status: "skipped", requested: 0, queued: 0, failed: 0, skipped: 0 };
-    occ = occurrence.data[0];
+    if (!Array.isArray(occurrence.data) || occurrence.data.length !== 1 ||
+        !occurrence.data[0] || typeof occurrence.data[0].due !== "boolean") {
+      throw new Error("لم تُعد قاعدة البيانات موعد أتمتة المراسلة.");
+    }
+    const scheduled = occurrence.data[0];
+    if (!scheduled.due) {
+      if (scheduled.occurrence_at !== null || scheduled.occurrence_key !== null) {
+        throw new Error("تعذر تأكيد موعد أتمتة المراسلة.");
+      }
+      return { status: "skipped", requested: 0, queued: 0, failed: 0, skipped: 0 };
+    }
+    if (typeof scheduled.occurrence_at !== "string" ||
+        !Number.isFinite(Date.parse(scheduled.occurrence_at)) ||
+        Date.parse(scheduled.occurrence_at) > now.getTime() ||
+        typeof scheduled.occurrence_key !== "string" ||
+        !scheduled.occurrence_key.trim() ||
+        scheduled.occurrence_key.trim() !== scheduled.occurrence_key) {
+      throw new Error("تعذر تأكيد موعد أتمتة المراسلة.");
+    }
+    occ = scheduled;
   }
   const attemptId = crypto.randomUUID();
   let claimed: boolean;
