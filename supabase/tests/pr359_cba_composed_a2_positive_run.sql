@@ -404,4 +404,57 @@ BEGIN
  RAISE NOTICE 'PR359_CBA_COMPOSED_A2_EXPIRED_LEASE_REPLAY_PASS; sequential fixture expiry, real run and queue RPCs, no duplicate message';
 END $lease_recovery$;
 RESET ROLE;
+-- Isolate approval from earlier invoice fixtures. Actual submit and approve
+-- RPCs, synthetic invoice and account settings; no provider or storage call.
+DO $approval_fixture$
+DECLARE tenant bigint; site bigint; actor bigint; account bigint; sub record;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' THEN RAISE EXCEPTION 'disposable documentation fixture only'; END IF;
+ SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id WHERE t.slug='cba-a2-run-fixture';
+ SELECT id INTO STRICT actor FROM public.users WHERE email='cba-a2-receipt@example.invalid';
+ SELECT * INTO STRICT sub FROM public.powerhub_create_subscriber(tenant,site,actor,'CB-A documentation receipt','0000000124',NULL,NULL,'residential',gen_random_uuid(),9999);
+ INSERT INTO public.company_accounts(tenant_id,name,account_type,opening_balance,color,is_active,allow_payment_documentation)
+ VALUES(tenant,'CB-A documentation cash','cash',0,'#64748b',true,true) RETURNING id INTO account;
+ INSERT INTO public.company_account_sites(tenant_id,account_id,site_id) VALUES(tenant,account,site);
+ INSERT INTO public.invoices(tenant_id,site_id,subscriber_id,invoice_no,billing_period,due_date,previous_reading,current_reading,consumption_kwh,price_per_kwh,total_amount,paid_amount,balance_due,status,created_by_user_id)
+ VALUES(tenant,site,sub.subscriber_id,'CBA-DOC-'||gen_random_uuid()::text,to_char(now(),'YYYY-MM'),now()+interval '10 days',10,20,10,5,50,0,50,'issued',actor);
+END $approval_fixture$;
+SET LOCAL ROLE service_role;
+DO $approve$
+DECLARE tenant bigint; site bigint; automation bigint; actor bigint; account bigint; subscriber bigint; invoice bigint;
+ request record; repeated_request record; payment record; repeated_payment record; operation_id uuid:=gen_random_uuid();
+ event_before bigint; message_before bigint;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'service_role' THEN RAISE EXCEPTION 'disposable approval only'; END IF;
+ SELECT t.id,s.id,a.id INTO STRICT tenant,site,automation FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id
+ JOIN public.powerhub_message_automations a ON a.tenant_id=t.id AND a.site_id=s.id WHERE t.slug='cba-a2-run-fixture' AND a.name='CB-A automatic payment';
+ SELECT id INTO STRICT actor FROM public.users WHERE email='cba-a2-receipt@example.invalid';
+ SELECT a.id INTO STRICT account FROM public.company_accounts a WHERE a.tenant_id=tenant AND a.name='CB-A documentation cash';
+ SELECT s.id,i.id INTO STRICT subscriber,invoice FROM public.subscribers s JOIN public.invoices i ON i.subscriber_id=s.id AND i.tenant_id=s.tenant_id AND i.site_id=s.site_id
+ WHERE s.tenant_id=tenant AND s.site_id=site AND s.phone='0000000124';
+ SELECT count(*) INTO event_before FROM public.powerhub_payment_completion_events_v2 e WHERE e.tenant_id=tenant AND e.site_id=site;
+ SELECT count(*) INTO message_before FROM public.notification_messages m WHERE m.tenant_id=tenant;
+ SELECT * INTO STRICT request FROM public.powerhub_submit_payment_documentation(tenant,site,actor,subscriber,invoice,account,25,'cash',NULL,NULL,NULL,NULL,operation_id);
+ SELECT * INTO STRICT repeated_request FROM public.powerhub_submit_payment_documentation(tenant,site,actor,subscriber,invoice,account,25,'cash',NULL,NULL,NULL,NULL,operation_id);
+ IF request.replayed IS DISTINCT FROM false OR ROW(repeated_request.request_id,repeated_request.replayed) IS DISTINCT FROM ROW(request.request_id,true)
+ OR EXISTS(SELECT 1 FROM public.payments p WHERE p.tenant_id=tenant AND p.invoice_id=invoice)
+ OR (SELECT count(*) FROM public.powerhub_payment_completion_events_v2 e WHERE e.tenant_id=tenant AND e.site_id=site)<>event_before
+ OR NOT EXISTS(SELECT 1 FROM public.invoices i WHERE i.id=invoice AND i.tenant_id=tenant AND i.paid_amount=0 AND i.balance_due=50)
+ THEN RAISE EXCEPTION 'CB_A_DOCUMENTATION_PENDING_EFFECT'; END IF;
+ SELECT * INTO STRICT payment FROM public.powerhub_approve_payment_documentation(tenant,site,actor,request.request_id);
+ SELECT * INTO STRICT repeated_payment FROM public.powerhub_approve_payment_documentation(tenant,site,actor,request.request_id);
+ IF payment.replayed IS DISTINCT FROM false OR ROW(repeated_payment.payment_id,repeated_payment.replayed) IS DISTINCT FROM ROW(payment.payment_id,true)
+ OR NOT EXISTS(SELECT 1 FROM public.payment_documentation_requests r WHERE r.id=request.request_id AND r.tenant_id=tenant AND r.site_id=site AND r.status='approved' AND r.payment_id=payment.payment_id)
+ OR (SELECT count(*) FROM public.payments p WHERE p.tenant_id=tenant AND p.invoice_id=invoice)<>1
+ OR NOT EXISTS(SELECT 1 FROM public.payments p WHERE p.id=payment.payment_id AND p.tenant_id=tenant AND p.site_id=site AND p.invoice_id=invoice AND p.amount=25 AND p.status='completed' AND p.invoice_applied_amount=25 AND p.subscriber_credit_amount=0)
+ OR NOT EXISTS(SELECT 1 FROM public.invoices i WHERE i.id=invoice AND i.tenant_id=tenant AND i.paid_amount=25 AND i.balance_due=25)
+ OR (SELECT count(*) FROM public.account_transactions t WHERE t.tenant_id=tenant AND t.account_id=account AND t.related_payment_id=payment.payment_id AND t.amount=25 AND t.transaction_type='collection')<>1
+ OR (SELECT count(*) FROM public.powerhub_payment_completion_events_v2 e WHERE e.tenant_id=tenant AND e.site_id=site)<>event_before+1
+ OR (SELECT count(*) FROM public.powerhub_payment_completion_targets_v2 t WHERE t.tenant_id=tenant AND t.site_id=site AND t.automation_id=automation AND t.payment_id=payment.payment_id)<>1
+ OR NOT EXISTS(SELECT 1 FROM public.powerhub_payment_completion_page_v2(tenant,site,automation,'cba-documentation-approval',0) p WHERE p.id=payment.payment_id AND p.invoice_id=invoice)
+ OR (SELECT count(*) FROM public.notification_messages m WHERE m.tenant_id=tenant)<>message_before
+ THEN RAISE EXCEPTION 'CB_A_DOCUMENTATION_APPROVAL_RECONCILIATION'; END IF;
+ RAISE NOTICE 'PR359_CBA_COMPOSED_A2_REAL_DOCUMENTATION_APPROVAL_REPLAY_PASS; real submit/approve RPCs, invoice and account reconciliation, no GL acceptance';
+END $approve$;
+RESET ROLE;
 ROLLBACK;

@@ -54,6 +54,7 @@ BEGIN
   ('deposit-replay','enabled','manual',2),
   ('compound-replay','enabled','manual',2),
   ('compound-rollback','enabled','manual',2),
+  ('addon-inherit','enabled','inherit',NULL::integer),
   ('unlimited','enabled','unlimited',NULL::integer),
   ('disabled','disabled','manual',2)
  ) AS f(suffix,control_status,limit_mode,manual_limit) LOOP
@@ -127,7 +128,48 @@ BEGIN
   VALUES(t.id,site,actor,'owner',true);
  END LOOP;
 END $writer_fixture$;
+DO $addon_actor$
+DECLARE auth_id uuid:=gen_random_uuid();
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' THEN RAISE EXCEPTION 'disposable addon actor only'; END IF;
+ INSERT INTO auth.users(id,email,aud,role) VALUES(auth_id,'cba-addon-reviewer@example.invalid','authenticated','authenticated');
+ INSERT INTO public.users(auth_user_id,name,email,role,platform_role,account_status)
+ VALUES(auth_id,'CB-A addon reviewer','cba-addon-reviewer@example.invalid','admin','platform_admin','active')
+ ON CONFLICT(auth_user_id) DO UPDATE SET role='admin',platform_role='platform_admin';
+END $addon_actor$;
 SET LOCAL ROLE service_role;
+DO $addon$
+DECLARE tenant bigint; site bigint; owner_actor bigint; reviewer bigint; base integer; q record; requested record; decision record; sub record;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'service_role' THEN RAISE EXCEPTION 'disposable addon only'; END IF;
+ SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id WHERE t.slug='cba-quota-fixture-addon-inherit';
+ SELECT id INTO STRICT owner_actor FROM public.users WHERE email='cba-quota-writer@example.invalid';
+ SELECT id INTO STRICT reviewer FROM public.users WHERE email='cba-addon-reviewer@example.invalid' AND role='admin' AND platform_role='platform_admin';
+ base:=public.powerhub_effective_tenant_quota(tenant,'subscribers');
+ SELECT * INTO STRICT q FROM public.powerhub_subscriber_quota_summary_v2(tenant);
+ IF base IS NULL OR base<0 OR ROW(q.eligible,q.enabled,q.current_count,q.quota_limit,q.remaining,q.limit_source) IS DISTINCT FROM ROW(true,true,0,base,base,'catalog_and_approved_addons'::text)
+ THEN RAISE EXCEPTION 'CB_A_ADDON_BASE_CONTRACT'; END IF;
+ SELECT * INTO STRICT requested FROM public.powerhub_request_tenant_addon(tenant,site,owner_actor,'subscribers50',2,'Disposable quota test');
+ IF requested.request_id IS NULL OR requested.already_requested IS DISTINCT FROM false THEN RAISE EXCEPTION 'CB_A_ADDON_REQUEST'; END IF;
+ SELECT * INTO STRICT q FROM public.powerhub_subscriber_quota_summary_v2(tenant);
+ IF q.quota_limit IS DISTINCT FROM base THEN RAISE EXCEPTION 'CB_A_ADDON_PENDING_COUNTED'; END IF;
+ SELECT * INTO STRICT decision FROM public.powerhub_admin_review_tenant_addon_request(reviewer,requested.request_id,'approved','Disposable quota test',2);
+ IF decision.success IS DISTINCT FROM true OR decision.status IS DISTINCT FROM 'approved' OR decision.ends_at IS NULL THEN RAISE EXCEPTION 'CB_A_ADDON_APPROVAL'; END IF;
+ SELECT * INTO STRICT q FROM public.powerhub_subscriber_quota_summary_v2(tenant);
+ IF ROW(q.quota_limit,q.remaining,q.can_create) IS DISTINCT FROM ROW(base+100,base+100,true)
+ OR public.powerhub_effective_tenant_quota(tenant,'subscribers',decision.ends_at) IS DISTINCT FROM base
+ THEN RAISE EXCEPTION 'CB_A_ADDON_APPROVED_OR_EXPIRY_BOUNDARY'; END IF;
+ SELECT * INTO STRICT sub FROM public.powerhub_create_subscriber(tenant,site,owner_actor,'CB-A addon subscriber','0000000144',NULL,NULL,'residential',gen_random_uuid(),9999);
+ SELECT * INTO STRICT q FROM public.powerhub_subscriber_quota_summary_v2(tenant);
+ IF sub.replayed IS DISTINCT FROM false OR ROW(q.current_count,q.quota_limit,q.remaining) IS DISTINCT FROM ROW(1,base+100,base+99)
+ THEN RAISE EXCEPTION 'CB_A_ADDON_ADMISSION'; END IF;
+ SELECT * INTO STRICT requested FROM public.powerhub_request_tenant_addon(tenant,site,owner_actor,'subscribers50',1,'Disposable rejected addon');
+ SELECT * INTO STRICT decision FROM public.powerhub_admin_review_tenant_addon_request(reviewer,requested.request_id,'rejected','Disposable rejected addon',NULL);
+ SELECT * INTO STRICT q FROM public.powerhub_subscriber_quota_summary_v2(tenant);
+ IF decision.status IS DISTINCT FROM 'rejected' OR ROW(q.quota_limit,q.remaining) IS DISTINCT FROM ROW(base+100,base+99)
+ THEN RAISE EXCEPTION 'CB_A_ADDON_REJECTION_COUNTED'; END IF;
+ RAISE NOTICE 'PR359_CBA_COMPOSED_A1_ADDON_REQUEST_APPROVAL_EXPIRY_PASS; real request and review RPCs; synthetic tenant';
+END $addon$;
 DO $verify_writers$
 DECLARE actor bigint; tenant bigint; site bigint; other_tenant bigint; other_site bigint;
  first_row record; second_row record; replay_row record; third_row record; lifecycle record; q record;
