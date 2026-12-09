@@ -15,8 +15,25 @@ function managedDefaults(bytes){
  assert.deepEqual(entries.sort(),expectedManagedDefaults,"managed default ACL differs from reviewed prerequisites");
  return new Set(entries);
 }
+const appKinds=["SEQUENCES","FUNCTIONS","TABLES"];
+const appDefault=(kind,role)=>"ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT ALL ON "+kind+" TO "+role+";";
+const requiredAppDefaults=appKinds.flatMap(kind=>["postgres","service_role"].map(role=>appDefault(kind,role))).sort();
+const optionalAppDefaults=appKinds.flatMap(kind=>["anon","authenticated"].map(role=>appDefault(kind,role)));
+function applicationDefaultPlan(bytes,baseline){
+  const collect=b=>b.toString("utf8").split("\n").filter(line=>/^ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public\b/.test(line));
+  const expected=collect(bytes).sort(), existing=collect(baseline);
+  assert.deepEqual(expected,requiredAppDefaults,"application creation defaults changed");
+  assert.equal(new Set(existing).size,existing.length,"duplicate baseline application default");
+  assert.ok(requiredAppDefaults.every(line=>existing.includes(line)),"baseline lacks expected application default");
+  assert.ok(existing.every(line=>requiredAppDefaults.includes(line)||optionalAppDefaults.includes(line)),"unexpected baseline application default");
+  // Restrict only the extra, verified application-role defaults on the
+  // independent disposable stack. Never change managed-role privileges.
+  const revocations=optionalAppDefaults.filter(line=>existing.includes(line)).map(line=>line.replace(" GRANT ALL ON "," REVOKE ALL ON ").replace(" TO "," FROM "));
+  return {expected,revocations};
+}
 export function prepareIndependentRestore(bytes,baseline){
   const sourceDefaults=managedDefaults(bytes);
+  const appPlan=applicationDefaultPlan(bytes,baseline);
   const baselineDefaults=managedDefaults(baseline);
   assert.deepEqual(sourceDefaults,baselineDefaults,"managed default ACL parity required");
   const lines=bytes.toString("utf8").split("\n");
@@ -36,11 +53,16 @@ export function prepareIndependentRestore(bytes,baseline){
   // are redundant; retain line positions and require post-import dump parity.
   for(let i=0;i<lines.length;i++){
     if(sourceDefaults.has(lines[i]))lines[i]="-- verified existing managed default ACL; no change";
+    else if(appPlan.expected.includes(lines[i]))lines[i]="-- application creation default checked before object creation";
   }
+  const ownerIndex=lines.indexOf("ALTER SCHEMA public OWNER TO pg_database_owner;");
+  assert.ok(ownerIndex>publicCreates[0] && ownerIndex<50);
+  lines.splice(ownerIndex+1,0,...appPlan.revocations);
   return Buffer.from(lines.join("\n"),"utf8");
 }
 if(process.argv[1] && import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
   assert.equal(process.argv.length,5,"input, fresh baseline dump and new output file required");
   writeFileSync(process.argv[4],prepareIndependentRestore(readFileSync(process.argv[2]),readFileSync(process.argv[3])),{flag:"wx"});
   console.log("PR359_CBA_INDEPENDENT_RESTORE_MANAGED_DEFAULT_ACL_PARITY_PASS count=12; no managed ACL changes");
+  console.log("PR359_CBA_INDEPENDENT_RESTORE_APPLICATION_DEFAULT_PLAN_READY; restrictive local changes only");
 }
