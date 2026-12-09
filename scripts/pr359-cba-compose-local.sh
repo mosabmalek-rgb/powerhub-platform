@@ -148,7 +148,7 @@ SQL
             AND s.datlocprovider=d.datlocprovider AND s.dattablespace=d.dattablespace AND s.datconnlimit=d.datconnlimit),
            (coalesce(sc.settings,'[]'::jsonb)=coalesce(dc.settings,'[]'::jsonb))
     FROM src s CROSS JOIN dst d LEFT JOIN cfg sc ON sc.setdatabase=s.oid LEFT JOIN cfg dc ON dc.setdatabase=d.oid;")"
-  [[ "$db_metadata" =~ ^[tf]\\|[tf]\\|[tf]$ ]] || { echo 'PR359_CBA_LOCAL_DATABASE_METADATA_UNCONFIRMED' >&2; exit 1; }
+  [[ "$db_metadata" =~ ^[tf][|][tf][|][tf]$ ]] || { echo 'PR359_CBA_LOCAL_DATABASE_METADATA_UNCONFIRMED' >&2; exit 1; }
   IFS='|' read -r db_acl_equal db_properties_equal db_settings_equal <<< "$db_metadata"
   echo "PR359_CBA_LOCAL_DATABASE_METADATA_OBSERVED acl_owner=$db_acl_equal properties=$db_properties_equal role_settings=$db_settings_equal; non-authorizing"
   if [[ "$db_metadata" != 't|t|t' ]]; then
