@@ -43,6 +43,9 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
  const report=compareRestoreMetadata(json(source,"candidate-catalog.json"),json(restored,"baseline-catalog.json"),json(restored,"catalog.json"));
  const expected=schemaComparisonDigest(read(source,"application-schema.sql")),actual=schemaComparisonDigest(read(restored,"restored.sql"));
  const summary={...report,dumpEqual:expected===actual};
+ // Keep counts independently visible even when detailed lines exceed log limits.
+ const concise=d=>({expected:d.expected,observed:d.observed,matched:d.matched,exact:d.exact,missing:d.missing.length,extra:d.extra.length,changed:d.changed.length,byField:d.byField,equal:d.equal});
+ console.log("PR359_CBA_INDEPENDENT_RESTORE_METADATA_SUMMARY "+JSON.stringify({objects:concise(report.objects),baselineDefaults:concise(report.baselineDefaults),restoredDefaults:concise(report.restoredDefaults),schemasEqual:report.schemasEqual,dumpEqual:summary.dumpEqual,releaseAuthorized:false}));
  console.log("PR359_CBA_INDEPENDENT_RESTORE_METADATA_REPORT "+JSON.stringify(summary));
  assert.ok(report.metadataEqual,"independent restore metadata mismatch; see field report");
  assert.equal(actual,expected,"independent restore schema or ACL mismatch");

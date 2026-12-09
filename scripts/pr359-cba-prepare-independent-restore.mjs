@@ -31,7 +31,24 @@ function applicationDefaultPlan(bytes,baseline){
   const revocations=optionalAppDefaults.filter(line=>existing.includes(line)).map(line=>line.replace(" GRANT ALL ON "," REVOKE ALL ON ").replace(" TO "," FROM "));
   return {expected,revocations};
 }
-export function prepareIndependentRestore(bytes,baseline){
+// A schema-filtered dump omits global defaults. Restore only this verified,
+// restrictive postgres-owned prerequisite, not arbitrary catalog-derived SQL.
+export function globalFunctionDefaultPlan(source,baseline){
+  const collect=c=>{
+    assert.ok(Array.isArray(c.creationDefaults),"creation-default evidence required");
+    return c.creationDefaults.filter(d=>d.role==="postgres"&&d.scope==="<global>");
+  };
+  const expected={role:"postgres",scope:"<global>",objectType:"f",grants:[
+    {grantor:"postgres",grantee:"postgres",privilege:"EXECUTE",grantable:false}
+  ]};
+  assert.deepEqual(collect(source),[expected],"unexpected source global default");
+  const existing=collect(baseline);
+  if(existing.length===0)return ["ALTER DEFAULT PRIVILEGES FOR ROLE postgres REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;"];
+  assert.deepEqual(existing,[expected],"unexpected baseline global default");
+  return [];
+}
+export function prepareIndependentRestore(bytes,baseline,sourceCatalog,baselineCatalog){
+  const globalPlan=globalFunctionDefaultPlan(sourceCatalog,baselineCatalog);
   const sourceDefaults=managedDefaults(bytes);
   const appPlan=applicationDefaultPlan(bytes,baseline);
   const baselineDefaults=managedDefaults(baseline);
@@ -57,12 +74,14 @@ export function prepareIndependentRestore(bytes,baseline){
   }
   const ownerIndex=lines.indexOf("ALTER SCHEMA public OWNER TO pg_database_owner;");
   assert.ok(ownerIndex>publicCreates[0] && ownerIndex<50);
-  lines.splice(ownerIndex+1,0,...appPlan.revocations);
+  lines.splice(ownerIndex+1,0,...globalPlan,...appPlan.revocations);
   return Buffer.from(lines.join("\n"),"utf8");
 }
 if(process.argv[1] && import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
-  assert.equal(process.argv.length,5,"input, fresh baseline dump and new output file required");
-  writeFileSync(process.argv[4],prepareIndependentRestore(readFileSync(process.argv[2]),readFileSync(process.argv[3])),{flag:"wx"});
+  assert.equal(process.argv.length,7,"input, fresh baseline dump, two catalog files and new output required");
+  const readJson=path=>JSON.parse(readFileSync(path,"utf8"));
+  writeFileSync(process.argv[6],prepareIndependentRestore(readFileSync(process.argv[2]),readFileSync(process.argv[3]),readJson(process.argv[4]),readJson(process.argv[5])),{flag:"wx"});
   console.log("PR359_CBA_INDEPENDENT_RESTORE_MANAGED_DEFAULT_ACL_PARITY_PASS count=12; no managed ACL changes");
   console.log("PR359_CBA_INDEPENDENT_RESTORE_APPLICATION_DEFAULT_PLAN_READY; restrictive local changes only");
+  console.log("PR359_CBA_INDEPENDENT_RESTORE_GLOBAL_FUNCTION_DEFAULT_PLAN_READY; no grant expansion");
 }

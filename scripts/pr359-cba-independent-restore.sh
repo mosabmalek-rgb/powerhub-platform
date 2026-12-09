@@ -34,7 +34,7 @@ docker_local exec "$container" pg_dump -w -h /var/run/postgresql -U postgres -d 
  --schema-only --schema=public --strict-names --format=plain --no-comments --no-security-labels \
  > "$work/baseline-public.sql"
 sql -qAt < scripts/pr359-cba-candidate-catalog.sql > "$work/baseline-catalog.json"
-node scripts/pr359-cba-prepare-independent-restore.mjs "$package/application-schema.sql" "$work/baseline-public.sql" "$work/import.sql"
+node scripts/pr359-cba-prepare-independent-restore.mjs "$package/application-schema.sql" "$work/baseline-public.sql" "$package/candidate-catalog.json" "$work/baseline-catalog.json" "$work/import.sql"
 # Reproduce only the explicit extension prerequisite from historical migration
 # 20261105184832_powerhub_company_account_history_trigram_search.sql.
 # The selected application schemas do not carry extension installation DDL.
