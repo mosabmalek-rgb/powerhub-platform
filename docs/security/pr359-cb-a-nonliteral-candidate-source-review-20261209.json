@@ -1,6 +1,6 @@
 {
   "format": "PR359_CB_A_NONLITERAL_CANDIDATE_SOURCE_REVIEW_V1",
-  "reviewed_commit": "3fd36547dd89bf332e67f6d2e1214bc51413ae09",
+  "reviewed_commit": "a3339e157c6b92bf30a59d2fefbbbaef1b6f2878",
   "historical_reference_blob": "47476cee7da4e4ab78cf6f43f215b5aa49c1beec",
   "scope": "Author source review of exact lexical sites and bounded target names only; no runtime, authorization, lock-order, or independent reviewer approval.",
   "review": [
@@ -45,7 +45,7 @@
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "ecd1e3fbc9539bc60f8f2bc878e881a941b4833d",
+      "blob": "b53acfa74a11bff4b798698a5bdfa6370bf7a8af",
       "line": 877,
       "classification": "inline_literal_union",
       "targets": [
@@ -55,11 +55,11 @@
         "powerhub_pull_inventory_sync_delta",
         "powerhub_pull_sync_delta"
       ],
-      "observation": "Current exact source inspected; three inline unions and subscriber create union retain previously enumerated targets. Deposit is a separate literal call."
+      "observation": "Current exact source inspected; three inline unions and subscriber create union retain previously enumerated targets. Deposit is a separate literal call. Candidate replay-only change; same nonliteral call site and target union re-reviewed; functional acceptance pending."
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "ecd1e3fbc9539bc60f8f2bc878e881a941b4833d",
+      "blob": "b53acfa74a11bff4b798698a5bdfa6370bf7a8af",
       "line": 978,
       "classification": "inline_literal_union",
       "targets": [
@@ -69,29 +69,29 @@
         "powerhub_get_inventory_sync_snapshot",
         "powerhub_get_sync_snapshot"
       ],
-      "observation": "Current exact source inspected; three inline unions and subscriber create union retain previously enumerated targets. Deposit is a separate literal call."
+      "observation": "Current exact source inspected; three inline unions and subscriber create union retain previously enumerated targets. Deposit is a separate literal call. Candidate replay-only change; same nonliteral call site and target union re-reviewed; functional acceptance pending."
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "ecd1e3fbc9539bc60f8f2bc878e881a941b4833d",
+      "blob": "b53acfa74a11bff4b798698a5bdfa6370bf7a8af",
       "line": 1963,
       "classification": "inline_literal_union",
       "targets": [
         "powerhub_assign_existing_staff",
         "powerhub_assign_existing_staff_with_permissions"
       ],
-      "observation": "Current exact source inspected; three inline unions and subscriber create union retain previously enumerated targets. Deposit is a separate literal call."
+      "observation": "Current exact source inspected; three inline unions and subscriber create union retain previously enumerated targets. Deposit is a separate literal call. Candidate replay-only change; same nonliteral call site and target union re-reviewed; functional acceptance pending."
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "ecd1e3fbc9539bc60f8f2bc878e881a941b4833d",
-      "line": 2877,
+      "blob": "b53acfa74a11bff4b798698a5bdfa6370bf7a8af",
+      "line": 2882,
       "classification": "local_literal_union",
       "targets": [
         "powerhub_create_subscriber_with_opening_reading",
         "powerhub_create_subscriber"
       ],
-      "observation": "Current exact source inspected; three inline unions and subscriber create union retain previously enumerated targets. Deposit is a separate literal call."
+      "observation": "Current exact source inspected; three inline unions and subscriber create union retain previously enumerated targets. Deposit is a separate literal call. Candidate replay-only change; same nonliteral call site and target union re-reviewed; functional acceptance pending."
     },
     {
       "file": "server/staff-auth-provisioning.ts",
