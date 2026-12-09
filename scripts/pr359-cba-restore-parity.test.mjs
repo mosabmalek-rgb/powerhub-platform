@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {compareRestoreMetadata,classifyObjectParity,summarizeGrantDifferences} from "./pr359-cba-restore-parity.mjs";
+import {compareRestoreMetadata,classifyObjectParity,summarizeGrantDifferences,summarizeReviewedColumnLayouts} from "./pr359-cba-restore-parity.mjs";
 const fn={schema:"public",kind:"function",id:"sample()",anon_execute:false,acl_sha256:"a"};
 const relation={schema:"private",kind:"relation",id:"private.t#r",rls:true};
 const defaults={role:"postgres",scope:"<global>",objectType:"f",grants:[]};
@@ -43,4 +43,24 @@ test("counts grant differences with direction and grant option, without authoriz
  assert.equal(summarizeGrantDifferences([row],[row]).equal,1);
  assert.equal(summarizeGrantDifferences([fn],[row]).missingEvidence,1);
  assert.throws(()=>summarizeGrantDifferences([row],[{...row,acl_grants:[...row.acl_grants,...row.acl_grants]}]),/duplicate/);
+});
+
+test("classifies only reviewed dropped-slot compaction with unchanged ordered live names",()=>{
+ const row={schema:"public",kind:"relation",id:"public.tenants#r",slots:[
+  {number:1,name:"id",dropped:false},{number:2,name:null,dropped:true},{number:3,name:"name",dropped:false}]};
+ const restored={...row,slots:[{number:1,name:"id",dropped:false},{number:2,name:"name",dropped:false}]};
+ assert.equal(summarizeReviewedColumnLayouts([row],[restored])[0].reviewedCompaction,true);
+ assert.equal(summarizeReviewedColumnLayouts([row],[row])[0].physicalEqual,true);
+ const drift={...restored,slots:[{number:1,name:"name",dropped:false},{number:2,name:"id",dropped:false}]};
+ assert.equal(summarizeReviewedColumnLayouts([row],[drift])[0].reviewedCompaction,false);
+ const obj={...relation,schema:"public",id:row.id,acl_sha256:"a",catalog_structure_sha256:"b",
+   normalized_acl_sha256:"c".repeat(64),normalized_catalog_structure_sha256:"d".repeat(64)};
+ const next={...obj,catalog_structure_sha256:"e"};
+ const src={...source,objects:[obj],reviewedColumnLayouts:[row]};
+ const good={...src,objects:[next],reviewedColumnLayouts:[restored]};
+ const bad={...good,reviewedColumnLayouts:[drift]};
+ assert.equal(compareRestoreMetadata(src,src,good).objectParityClassification.normalizedOnly,1);
+ assert.equal(compareRestoreMetadata(src,src,good).metadataEqual,false);
+ assert.equal(compareRestoreMetadata(src,src,bad).objectParityClassification.substantiveOrUnresolved,1);
+ assert.equal(compareRestoreMetadata(src,src,bad).releaseAuthorized,false);
 });

@@ -83,12 +83,55 @@ export function summarizeGrantDifferences(source,restored){
  }
  return {...counts,byPrivilege};
 }
+// The 20260922151000 legacy-package migration drops plan on both relations.
+ // Keep raw attnum evidence. A logical hash is diagnostic only; require
+ // matching live order and exactly one historical removed slot before
+ // characterizing these differences as a reviewed layout compaction.
+export function summarizeReviewedColumnLayouts(source,restored){
+ const left=index(source??[],objectKey),right=index(restored??[],objectKey);
+ const reviewed=new Set(["public.tenants#r","public.tenant_subscriptions#r"]);
+ const rows=[];
+ for(const [key,a] of left){
+   assert.ok(a.schema==="public"&&a.kind==="relation"&&reviewed.has(a.id),"unexpected reviewed layout");
+   const b=right.get(key);
+   const verify=x=>{
+     assert.ok(Array.isArray(x.slots)&&x.slots.length>0,"missing layout slots");
+     for(const [i,s] of x.slots.entries()){
+       assert.equal(s.number,i+1,"noncontiguous physical slots");
+       assert.equal(typeof s.dropped,"boolean");
+       assert.ok(s.dropped?s.name===null:typeof s.name==="string"&&s.name.length>0,"invalid layout slot");
+     }
+     const live=x.slots.filter(s=>!s.dropped).map(s=>s.name);
+     assert.equal(new Set(live).size,live.length,"duplicate live column");
+     return {live,dropped:x.slots.filter(s=>s.dropped).length};
+   };
+   const x=verify(a),y=b?verify(b):null;
+   rows.push({id:a.id,sourceDropped:x.dropped,restoredDropped:y?.dropped??null,
+     liveOrderEqual:!!y&&isDeepStrictEqual(x.live,y.live),
+     physicalEqual:!!b&&isDeepStrictEqual(a.slots,b.slots),
+     reviewedCompaction:!!y&&x.dropped===1&&y.dropped===0&&isDeepStrictEqual(x.live,y.live)});
+ }
+ assert.ok([...right.keys()].every(k=>left.has(k)),"unexpected restored layout identity");
+ return rows;
+}
 export function compareRestoreMetadata(source,baseline,restored){
  const objects=diff(source.objects,restored.objects,objectKey);
  const baselineDefaults=diff(source.creationDefaults,baseline.creationDefaults,defaultKey);
  const restoredDefaults=diff(source.creationDefaults,restored.creationDefaults,defaultKey);
  const schemasEqual=isDeepStrictEqual(source.schemas,restored.schemas);
- return {objects,objectParityClassification:classifyObjectParity(source.objects,restored.objects),grantDifferenceSummary:summarizeGrantDifferences(source.objects,restored.objects),baselineDefaults,restoredDefaults,schemasEqual,metadataEqual:objects.equal&&restoredDefaults.equal&&schemasEqual,releaseAuthorized:false};
+ const reviewedColumnLayouts=summarizeReviewedColumnLayouts(source.reviewedColumnLayouts,restored.reviewedColumnLayouts);
+ const classification=classifyObjectParity(source.objects,restored.objects);
+ // Fail closed for a normalized-only layout difference unless its physical
+ // change matches the independently recorded source-reviewed removal.
+ for(const row of reviewedColumnLayouts){
+   if(row.physicalEqual||row.reviewedCompaction)continue;
+   const a=source.objects.find(o=>o.id===row.id&&o.schema==="public"&&o.kind==="relation");
+   const b=restored.objects.find(o=>o.id===row.id&&o.schema==="public"&&o.kind==="relation");
+   if(a&&b&&classifyObjectParity([a],[b]).normalizedOnly===1){
+     classification.normalizedOnly--;classification.substantiveOrUnresolved++;
+   }
+ }
+ return {objects,objectParityClassification:classification,grantDifferenceSummary:summarizeGrantDifferences(source.objects,restored.objects),reviewedColumnLayouts,baselineDefaults,restoredDefaults,schemasEqual,metadataEqual:objects.equal&&restoredDefaults.equal&&schemasEqual,releaseAuthorized:false};
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
  assert.equal(process.argv.length,5);
@@ -101,7 +144,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
  writeFileSync(reportFile,JSON.stringify(summary,null,2)+"\n",{flag:"wx",mode:0o600});
  // Keep counts independently visible even when detailed lines exceed log limits.
  const concise=d=>({expected:d.expected,observed:d.observed,matched:d.matched,exact:d.exact,missing:d.missing.length,extra:d.extra.length,changed:d.changed.length,byField:d.byField,equal:d.equal});
- console.log("PR359_CBA_INDEPENDENT_RESTORE_METADATA_SUMMARY "+JSON.stringify({objects:concise(report.objects),objectParityClassification:report.objectParityClassification,grantDifferenceSummary:report.grantDifferenceSummary,baselineDefaults:concise(report.baselineDefaults),restoredDefaults:concise(report.restoredDefaults),schemasEqual:report.schemasEqual,dumpEqual:summary.dumpEqual,releaseAuthorized:false}));
+ console.log("PR359_CBA_INDEPENDENT_RESTORE_METADATA_SUMMARY "+JSON.stringify({objects:concise(report.objects),objectParityClassification:report.objectParityClassification,grantDifferenceSummary:report.grantDifferenceSummary,reviewedColumnLayouts:report.reviewedColumnLayouts,baselineDefaults:concise(report.baselineDefaults),restoredDefaults:concise(report.restoredDefaults),schemasEqual:report.schemasEqual,dumpEqual:summary.dumpEqual,releaseAuthorized:false}));
  console.log("PR359_CBA_INDEPENDENT_RESTORE_METADATA_REPORT "+JSON.stringify(summary));
  assert.ok(report.metadataEqual,"independent restore metadata mismatch; see field report");
  assert.equal(actual,expected,"independent restore schema or ACL mismatch");

@@ -109,7 +109,13 @@ WITH functions AS (
         'partition_bound',CASE WHEN c.relispartition THEN pg_get_expr(c.relpartbound,c.oid) ELSE NULL END,
         'viewdef',CASE WHEN c.relkind IN ('v','m') THEN pg_get_viewdef(c.oid,true) ELSE NULL END,
         'columns',(SELECT coalesce(jsonb_agg(jsonb_build_object(
-             'number',a.attnum,'name',a.attname,'type',format_type(a.atttypid,a.atttypmod),
+             -- Only the two source-reviewed legacy plan removals can change
+             -- physical positions here. Preserve strict attnum above, and
+             -- compare ordered live columns in this diagnostic hash.
+             'number',CASE WHEN n.nspname='public' AND c.relname IN ('tenants','tenant_subscriptions')
+                THEN (SELECT count(*) FROM pg_attribute live WHERE live.attrelid=c.oid
+                       AND live.attnum>0 AND NOT live.attisdropped AND live.attnum<=a.attnum)
+                ELSE a.attnum END,'name',a.attname,'type',format_type(a.atttypid,a.atttypmod),
              'nullable',NOT a.attnotnull,'identity',a.attidentity,
              'generated',a.attgenerated,'default',pg_get_expr(d.adbin,d.adrelid),
              'acl',(SELECT coalesce(jsonb_agg(jsonb_build_array(
@@ -163,6 +169,18 @@ SELECT jsonb_build_object(
  'schemas',(SELECT jsonb_agg(nspname ORDER BY nspname) FROM pg_namespace
    WHERE nspname IN ('public','private','powerhub_private')),
  'objects',coalesce(items,'[]'::jsonb),
+ -- Separate evidence: raw positions including removed slots, without
+ -- weakening the existing strict object fingerprints.
+ 'reviewedColumnLayouts',(
+   SELECT coalesce(jsonb_agg(jsonb_build_object('schema',n.nspname,'kind','relation',
+     'id',n.nspname||'.'||c.relname||'#'||c.relkind::text,
+     'slots',(SELECT coalesce(jsonb_agg(jsonb_build_object('number',a.attnum,
+       'dropped',a.attisdropped,'name',CASE WHEN a.attisdropped THEN NULL ELSE a.attname::text END)
+       ORDER BY a.attnum),'[]'::jsonb) FROM pg_attribute a WHERE a.attrelid=c.oid AND a.attnum>0))
+     ORDER BY c.relname),'[]'::jsonb)
+   FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+   WHERE n.nspname='public' AND c.relname IN ('tenants','tenant_subscriptions') AND c.relkind='r'
+ ),
  'creationDefaults',(
    SELECT coalesce(jsonb_agg(default_row ORDER BY role_name,scope,object_type),'[]'::jsonb)
    FROM (
