@@ -249,7 +249,8 @@ run_case() {
     clean_boundary_failure)
       grep -q PR359_CBA_CLEAN_START_GROUP_FAIL "$work/out"
       ! grep -q PR359_CBA_A2_POSITIVE_RUN_GROUP_PASS "$work/out"
-      [[ $(grep -c '^dropdb
+      [[ $(grep -c '^dropdb$' "$CBA_TEST_LOG") == 1 ]];;
+    positive_run_failure)
       grep -q PR359_CBA_RUNTIME_ROLE_GROUP_PASS "$work/out"
       grep -q PR359_CBA_A2_POSITIVE_RUN_GROUP_FAIL "$work/out"
       [[ $(grep -c '^dropdb$' "$CBA_TEST_LOG") == 1 ]];;
