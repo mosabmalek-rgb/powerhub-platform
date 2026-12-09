@@ -582,7 +582,9 @@ BEGIN
  VALUES(auth_id,'CB-A disposable GL reviewer','cba-a2-gl-reviewer@example.invalid','user','active') ON CONFLICT(auth_user_id) DO NOTHING;
  SELECT id INTO STRICT reviewer FROM public.users WHERE auth_user_id=auth_id AND account_status='active';
  INSERT INTO public.tenant_members(tenant_id,user_id,role,is_active,membership_status)
- VALUES(tenant,reviewer,'accountant',true,'active');
+ -- The restored tenant_members check does not admit accountant. Use the
+ -- existing owner role with a separate fixture identity and retain all guards.
+ VALUES(tenant,reviewer,'owner',true,'active');
 END $gl_reviewer_fixture$;
 SET LOCAL ROLE service_role;
 DO $gl_documentation$
