@@ -90,6 +90,23 @@ WITH functions AS (
 SELECT jsonb_build_object(
  'schemas',(SELECT jsonb_agg(nspname ORDER BY nspname) FROM pg_namespace
    WHERE nspname IN ('public','private','powerhub_private')),
- 'objects',items
-)::text FROM verified WHERE total=distinct_ids AND total>0;
+ 'objects',coalesce(items,'[]'::jsonb),
+ 'creationDefaults',(
+   SELECT coalesce(jsonb_agg(default_row ORDER BY role_name,scope,object_type),'[]'::jsonb)
+   FROM (
+     SELECT pg_get_userbyid(d.defaclrole) AS role_name,
+       coalesce(n.nspname,'<global>') AS scope,d.defaclobjtype::text AS object_type,
+       jsonb_build_object('role',pg_get_userbyid(d.defaclrole),
+         'scope',coalesce(n.nspname,'<global>'),'objectType',d.defaclobjtype::text,
+         'grants',(SELECT coalesce(jsonb_agg(jsonb_build_object(
+           'grantor',pg_get_userbyid(a.grantor),'grantee',CASE WHEN a.grantee=0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END,
+           'privilege',a.privilege_type,'grantable',a.is_grantable)
+           ORDER BY pg_get_userbyid(a.grantor),CASE WHEN a.grantee=0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END,a.privilege_type,a.is_grantable),'[]'::jsonb)
+           FROM aclexplode(d.defaclacl) a)) AS default_row
+     FROM pg_default_acl d LEFT JOIN pg_namespace n ON n.oid=d.defaclnamespace
+     WHERE pg_get_userbyid(d.defaclrole) IN ('postgres','supabase_admin')
+       AND (d.defaclnamespace=0 OR n.nspname IN ('public','private','powerhub_private'))
+   ) defaults
+ )
+)::text FROM verified WHERE total=distinct_ids;
 COMMIT;

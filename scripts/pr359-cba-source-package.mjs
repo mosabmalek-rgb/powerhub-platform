@@ -48,6 +48,8 @@ const candidateRoots=[
   "scripts/pr359-cba-candidate-catalog.mjs",
   "scripts/pr359-cba-compare-catalog-fingerprints.mjs",
   "scripts/pr359-cba-compare-catalog-fingerprints.test.mjs",
+  "scripts/pr359-cba-restore-parity.mjs",
+  "scripts/pr359-cba-restore-parity.test.mjs",
   "scripts/pr359-cba-delta-source-review.mjs",
   "scripts/pr359-cba-delta-source-review.test.mjs",
   "docs/security/pr359-r4-staging-live-ownership-fingerprints-20261123.json",

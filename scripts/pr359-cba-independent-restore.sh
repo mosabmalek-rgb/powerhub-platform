@@ -27,12 +27,13 @@ sql() { docker_local exec -i "$container" psql -X -w -h /var/run/postgresql -U p
 preflight="$(sql -qAt -c "SELECT current_database()='postgres' AND NOT pg_is_in_recovery() AND EXISTS(SELECT 1 FROM pg_namespace WHERE nspname='public' AND pg_get_userbyid(nspowner)='pg_database_owner') AND NOT EXISTS(SELECT 1 FROM pg_namespace WHERE nspname IN ('private','powerhub_private')) AND to_regclass('public.subscribers') IS NULL AND to_regclass('public.payments') IS NULL AND to_regclass('auth.users') IS NOT NULL;" </dev/null)"
 [[ "$preflight" == t ]] || { echo PR359_CBA_INDEPENDENT_RESTORE_BASELINE_BLOCKED >&2; exit 1; }
 work="$(mktemp -d "$RUNNER_TEMP/cba-import.XXXXXX")"
-trap 'rm -f -- "$work/import.sql" "$work/catalog.json" "$work/restored.sql" "$work/baseline-public.sql"; rmdir -- "$work"' EXIT
+trap 'rm -f -- "$work/import.sql" "$work/catalog.json" "$work/restored.sql" "$work/baseline-public.sql" "$work/baseline-catalog.json"; rmdir -- "$work"' EXIT
 # Capture fresh provider defaults without modifying them. The temporary
 # import adapter refuses any difference, and final dump parity includes them.
 docker_local exec "$container" pg_dump -w -h /var/run/postgresql -U postgres -d postgres \
  --schema-only --schema=public --strict-names --format=plain --no-comments --no-security-labels \
  > "$work/baseline-public.sql"
+sql -qAt < scripts/pr359-cba-candidate-catalog.sql > "$work/baseline-catalog.json"
 node scripts/pr359-cba-prepare-independent-restore.mjs "$package/application-schema.sql" "$work/baseline-public.sql" "$work/import.sql"
 # Reproduce only the explicit extension prerequisite from historical migration
 # 20261105184832_powerhub_company_account_history_trigram_search.sql.
@@ -68,17 +69,6 @@ sql -qAt < scripts/pr359-cba-candidate-catalog.sql > "$work/catalog.json"
 docker_local exec "$container" pg_dump -w -h /var/run/postgresql -U postgres -d postgres \
  --schema-only --schema=public --schema=private --schema=powerhub_private --strict-names --format=plain --no-comments --no-security-labels \
  > "$work/restored.sql"
-node --input-type=module - "$package" "$work" <<'JS'
-import assert from "node:assert/strict";
-import {readFileSync} from "node:fs";
-import {join} from "node:path";
-import {schemaComparisonDigest} from "./scripts/pr359-cba-compare-schema-packages.mjs";
-const [source,restored]=process.argv.slice(2);
-const read=(d,n)=>readFileSync(join(d,n));
-assert.deepEqual(JSON.parse(read(restored,"catalog.json")),JSON.parse(read(source,"candidate-catalog.json")),"independent restore identity mismatch");
-assert.equal(schemaComparisonDigest(read(restored,"restored.sql")),schemaComparisonDigest(read(source,"application-schema.sql")),"independent restore schema or ACL mismatch");
-console.log("PR359_CBA_INDEPENDENT_RESTORE_CATALOG_DDL_ACL_PARITY_PASS; extracted schema scope only");
-JS
 sql -qAt <<'SQL'
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 DO $clean$
@@ -98,3 +88,4 @@ END $clean$;
 ROLLBACK;
 SQL
 echo 'PR359_CBA_INDEPENDENT_RESTORE_EMPTY_BOUNDARY_PASS; FULL_SCHEMA_ACCEPTANCE=FALSE; CB_A_FINAL_APPROVED=FALSE'
+node scripts/pr359-cba-restore-parity.mjs "$package" "$work"

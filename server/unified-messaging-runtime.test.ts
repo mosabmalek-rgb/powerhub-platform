@@ -48,7 +48,8 @@ describe("unified messaging runtime contract", () => {
   it("uses canonical campaigns and deterministic operation ids for manual sends", () => {
     expect(runtime).toContain("powerhub_prepare_manual_message_campaign");
     expect(runtime).toContain("processNotificationIdsInBatches");
-    expect(runtime).toContain("slice(offset, offset + 50)");
+    expect(runtime).toContain("const batches = planNotificationDispatchBatches(notificationIds);");
+    expect(runtime).toContain("for (const [index, batch] of batches.entries())");
     expect(runtime).toContain("operationId:z.string().uuid()");
     expect(migration).toContain("unique (tenant_id, site_id, operation_id)");
     expect(migration).toContain("unique (tenant_id, operation_key)");

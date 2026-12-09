@@ -1,0 +1,50 @@
+// Read-only comparison of extracted and independently restored metadata.
+// Preserve strict parity; report compact field differences instead of a truncated assertion dump.
+import assert from "node:assert/strict";
+import {isDeepStrictEqual} from "node:util";
+import {readFileSync} from "node:fs";
+import {join,resolve} from "node:path";
+import {pathToFileURL} from "node:url";
+import {schemaComparisonDigest} from "./pr359-cba-compare-schema-packages.mjs";
+function index(rows,key){
+ assert.ok(Array.isArray(rows));
+ const m=new Map();
+ for(const row of rows){const id=key(row);assert.ok(!m.has(id),"duplicate metadata identity");m.set(id,row);}
+ return m;
+}
+function diff(a,b,key){
+ const left=index(a,key),right=index(b,key);
+ const missing=[],extra=[],changed=[],byField={};
+ for(const [id,row] of left){
+  if(!right.has(id)){missing.push(id);continue;}
+  const other=right.get(id);
+  const fields=[...new Set([...Object.keys(row),...Object.keys(other)])].filter(f=>!isDeepStrictEqual(row[f],other[f])).sort();
+  if(fields.length){changed.push({id,fields});for(const f of fields)byField[f]=(byField[f]??0)+1;}
+ }
+ for(const id of right.keys())if(!left.has(id))extra.push(id);
+ return {expected:left.size,observed:right.size,matched:left.size-missing.length,
+  exact:left.size-missing.length-changed.length,missing,extra,changed,byField,
+  equal:missing.length===0&&extra.length===0&&changed.length===0};
+}
+const objectKey=o=>{assert.ok(o&&typeof o.schema==="string"&&typeof o.kind==="string"&&typeof o.id==="string");return JSON.stringify([o.schema,o.kind,o.id]);};
+const defaultKey=o=>{assert.ok(o&&typeof o.role==="string"&&typeof o.scope==="string"&&typeof o.objectType==="string");return JSON.stringify([o.role,o.scope,o.objectType]);};
+export function compareRestoreMetadata(source,baseline,restored){
+ const objects=diff(source.objects,restored.objects,objectKey);
+ const baselineDefaults=diff(source.creationDefaults,baseline.creationDefaults,defaultKey);
+ const restoredDefaults=diff(source.creationDefaults,restored.creationDefaults,defaultKey);
+ const schemasEqual=isDeepStrictEqual(source.schemas,restored.schemas);
+ return {objects,baselineDefaults,restoredDefaults,schemasEqual,metadataEqual:objects.equal&&restoredDefaults.equal&&schemasEqual,releaseAuthorized:false};
+}
+if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
+ assert.equal(process.argv.length,4);
+ const [source,restored]=process.argv.slice(2);
+ const read=(d,n)=>readFileSync(join(d,n));
+ const json=(d,n)=>JSON.parse(read(d,n));
+ const report=compareRestoreMetadata(json(source,"candidate-catalog.json"),json(restored,"baseline-catalog.json"),json(restored,"catalog.json"));
+ const expected=schemaComparisonDigest(read(source,"application-schema.sql")),actual=schemaComparisonDigest(read(restored,"restored.sql"));
+ const summary={...report,dumpEqual:expected===actual};
+ console.log("PR359_CBA_INDEPENDENT_RESTORE_METADATA_REPORT "+JSON.stringify(summary));
+ assert.ok(report.metadataEqual,"independent restore metadata mismatch; see field report");
+ assert.equal(actual,expected,"independent restore schema or ACL mismatch");
+ console.log("PR359_CBA_INDEPENDENT_RESTORE_CATALOG_DDL_ACL_PARITY_PASS; extracted schema scope only");
+}
