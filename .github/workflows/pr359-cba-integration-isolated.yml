@@ -38,6 +38,8 @@ jobs:
       - run: node scripts/pr359-cba-writer-signature-check.mjs
       - run: npm install --global pnpm@10.34.5
       - run: pnpm install --frozen-lockfile
+      - name: Verify exact historical knowledge payload and precedence
+        run: node scripts/pr359-cba-knowledge-source-check.mjs
       - name: Full TypeScript check
         run: pnpm check
       - name: Focused contract and UI tests
