@@ -70,9 +70,9 @@ export function comparePackages(first,second){
     digests[n]=x;
   }
   assert.ok(a.files["candidate-catalog.json"].equals(b.files["candidate-catalog.json"]),"catalog differs");
-  const {revision:ra,...ia}=a.identities,{revision:rb,...ib}=b.identities;
+  const {revision:ra,sourceReview:sa,...ia}=a.identities,{revision:rb,sourceReview:sb,...ib}=b.identities;
   assert.deepEqual(ia,ib,"identity comparison differs");
-  return {format:"powerhub-cba-extraction-comparison-v1",revisions:[ra,rb],digests,catalogSha256:hash(a.files["candidate-catalog.json"]),counts:a.identities.counts,matchingInputs:a.source.candidateInputs.length,extractionParity:true,independentRestoreProven:false,ownershipApproved:false,releaseAuthorized:false};
+  return {format:"powerhub-cba-extraction-comparison-v1",revisions:[ra,rb],digests,catalogSha256:hash(a.files["candidate-catalog.json"]),counts:a.identities.counts,matchingInputs:a.source.candidateInputs.length,extractionParity:true,sourceReferenceParity:JSON.stringify(sa)===JSON.stringify(sb),independentRestoreProven:false,ownershipApproved:false,releaseAuthorized:false};
 }
 if(process.argv[1] && import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
   assert.equal(process.argv.length,4,"two extracted package directories required");

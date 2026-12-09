@@ -90,6 +90,10 @@ jobs:
           assert.equal(c.fingerprints.summary.exact+c.fingerprints.summary.changed,c.counts.matched);
           assert.equal(c.fingerprints.ownershipApproved,false);
           assert.equal(c.fingerprints.fullRelationDdlProven,false);
+          assert.equal(c.sourceReview.counts.total,c.counts.historicalOnly+c.counts.candidateOnly+c.fingerprints.summary.changed);
+          assert.equal(c.sourceReview.counts.withReferences+c.sourceReview.counts.withoutReferences,c.sourceReview.counts.total);
+          assert.equal(c.sourceReview.fullCallerClosureApproved,false);
+          assert.equal(c.sourceReview.releaseAuthorized,false);
           assert.ok(fs.statSync("application-schema.sql").size>0);
           console.log("PR359_CBA_SCHEMA_PACKAGE_IDENTITY_PASS; candidate only");
           '

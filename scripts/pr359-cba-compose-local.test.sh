@@ -329,6 +329,7 @@ grep -q PR359_CBA_PUBLIC_SCHEMA_SNAPSHOT_READY "$work/out"
 grep -Fxq 'release_authorized=false' "$CBA_SCHEMA_SNAPSHOT/manifest.txt"
 grep -q PR359_CBA_CANDIDATE_IDENTITY_COMPARISON_PASS "$work/out"
 grep -q PR359_CBA_CANDIDATE_FINGERPRINT_COMPARISON_PASS "$work/out"
+grep -q PR359_CBA_DELTA_SOURCE_REVIEW_PASS "$work/out"
 test -s "$CBA_SCHEMA_SNAPSHOT/application-schema.sql"
 rm -f "$CBA_SCHEMA_SNAPSHOT/"{public-schema.sql,application-schema.sql,candidate-catalog.json,candidate-identity-comparison.json,manifest.txt,SHA256SUMS,source-inventory.json}
 rmdir "$CBA_SCHEMA_SNAPSHOT"
