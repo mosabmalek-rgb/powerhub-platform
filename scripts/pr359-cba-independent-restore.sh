@@ -83,9 +83,36 @@ BEGIN
  OR EXISTS(SELECT 1 FROM public.powerhub_message_automation_runs)
  OR EXISTS(SELECT 1 FROM public.powerhub_payment_completion_events_v2)
  OR EXISTS(SELECT 1 FROM public.powerhub_payment_completion_targets_v2)
+ OR EXISTS(SELECT 1 FROM public.invoice_lines)
+ OR EXISTS(SELECT 1 FROM public.invoice_share_links)
+ OR EXISTS(SELECT 1 FROM public.payment_documentation_requests)
+ OR EXISTS(SELECT 1 FROM public.subscriber_balance_ledger)
+ OR EXISTS(SELECT 1 FROM public.company_account_movement_operations)
+ OR EXISTS(SELECT 1 FROM public.financial_supplier_payment_corrections)
+ OR EXISTS(SELECT 1 FROM public.supplier_payments)
+ OR EXISTS(SELECT 1 FROM public.supplier_payment_allocations)
+ OR EXISTS(SELECT 1 FROM public.powerhub_message_campaigns)
+ OR EXISTS(SELECT 1 FROM public.powerhub_message_campaign_recipients)
+ OR EXISTS(SELECT 1 FROM public.powerhub_user_notifications)
+ OR EXISTS(SELECT 1 FROM public.mobile_subscriber_change_log)
+ OR EXISTS(SELECT 1 FROM public.inventory_stock_movements)
+ OR EXISTS(SELECT 1 FROM public.inventory_stock_transfers)
+ OR EXISTS(SELECT 1 FROM public.inventory_stocktake_lines)
+ OR EXISTS(SELECT 1 FROM public.inventory_stocktakes)
+ OR EXISTS(SELECT 1 FROM public.powerhub_inventory_stocktake_count_operations)
+ OR EXISTS(SELECT 1 FROM public.generator_fuel_events)
+ OR EXISTS(SELECT 1 FROM public.generator_fuel_readings)
+ OR EXISTS(SELECT 1 FROM public.generator_maintenance_audit_events)
+ OR EXISTS(SELECT 1 FROM public.generator_maintenance_work_orders)
+ OR EXISTS(SELECT 1 FROM public.generator_maintenance_work_order_parts)
+ OR EXISTS(SELECT 1 FROM public.payroll_runs)
+ OR EXISTS(SELECT 1 FROM public.payroll_items)
+ OR EXISTS(SELECT 1 FROM public.employee_adjustment_repayments)
+ OR EXISTS(SELECT 1 FROM public.employee_adjustments)
+ OR EXISTS(SELECT 1 FROM public.employee_attendance)
  THEN RAISE EXCEPTION 'CB_A_INDEPENDENT_RESTORE_NONEMPTY_BOUNDARY'; END IF;
 END $clean$;
 ROLLBACK;
 SQL
-echo 'PR359_CBA_INDEPENDENT_RESTORE_EMPTY_BOUNDARY_PASS; FULL_SCHEMA_ACCEPTANCE=FALSE; CB_A_FINAL_APPROVED=FALSE'
+echo 'PR359_CBA_INDEPENDENT_RESTORE_EMPTY_BOUNDARY_PASS relations=37; FULL_SCHEMA_ACCEPTANCE=FALSE; CB_A_FINAL_APPROVED=FALSE'
 node scripts/pr359-cba-restore-parity.mjs "$package" "$work" "$RUNNER_TEMP/cba-independent-parity-report.json"
