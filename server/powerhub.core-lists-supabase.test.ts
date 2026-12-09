@@ -1789,6 +1789,18 @@ describe("قوائم التشغيل الأساسية عبر Supabase", () => {
 
   describe.each(["online", "reserved"] as const)("reading image custody for %s invoice writer", (kind) => {
     const deviceId = "11111111-1111-4111-8111-111111111121";
+    const openId = "11111111-1111-4111-8111-111111111123";
+    beforeEach(() => {
+      const baseRpc = state.client.rpc;
+      state.client.rpc = vi.fn(async (name: string, args: unknown) => {
+        if (name !== "powerhub_claim_user_device") return baseRpc(name, args);
+        state.rpcCalls.push({ name, args });
+        const claim = args as { p_user_id?: string; p_device_id?: string; p_lease_until?: string };
+        const allowed = claim.p_user_id === openId && claim.p_device_id === deviceId &&
+          Number.isFinite(Date.parse(claim.p_lease_until ?? ""));
+        return { data: [{ allowed }], error: null };
+      });
+    });
     const writer = kind === "reserved" ? "powerhub_create_reading_and_issue_invoice_with_offline_number" : "powerhub_create_reading_and_issue_invoice";
     const request = {
       siteId: 10, subscriberId: 30, readingValue: "115", captureMethod: "manual" as const,
@@ -1799,7 +1811,7 @@ describe("قوائم التشغيل الأساسية عبر Supabase", () => {
       } } : {}),
     };
     const makeCaller = () => powerhubRouter.createCaller({
-      user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never,
+      user: { id: 1, openId, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never,
       req: { headers: { "x-powerhub-device-id": deviceId } } as never, res: {} as never,
     });
     it.each([
@@ -1821,6 +1833,9 @@ describe("قوائم التشغيل الأساسية عبر Supabase", () => {
       try {
         await expect(makeCaller().readings.create({ ...request, imageData: "aGVsbG8=", imageMime: "image/png" })).rejects.toMatchObject({ code: cleanup ? "CONFLICT" : "INTERNAL_SERVER_ERROR" });
         expect(upload).toHaveBeenCalledTimes(1);
+        expect(state.rpcCalls.filter(call => call.name === "powerhub_claim_user_device")).toEqual([
+          expect.objectContaining({ args: expect.objectContaining({ p_user_id: openId, p_device_id: deviceId, p_lease_until: expect.any(String) }) }),
+        ]);
         expect(state.rpcCalls.filter(call => call.name === writer)).toHaveLength(1);
         if (cleanup) expect(remove).toHaveBeenCalledWith("subscriber-readings/attempt.png");
         else expect(remove).not.toHaveBeenCalled();
