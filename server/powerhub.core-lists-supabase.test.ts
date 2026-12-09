@@ -1570,32 +1570,48 @@ describe("قوائم التشغيل الأساسية عبر Supabase", () => {
     expect(state.inserts.some((entry) => entry.table === "notification_messages")).toBe(false);
   });
 
-  it("characterizes the online subscriber journal shortcut accepting a changed compound request", async () => {
-    // This is a gap characterization, not the intended replay contract. The
-    // server currently returns the old response before validating the new
-    // opening/deposit intent or calling the atomic database routine.
+  it.each(["opening", "deposit"] as const)("delegates %s replay to the composed writer and preserves its decision", async (kind) => {
     const previousOperations = state.tables.offline_sync_operations;
     const operationId = "11111111-1111-4111-8111-111111111119";
+    const originalRpc = state.client.rpc;
+    const writer = kind === "deposit" ? "powerhub_create_subscriber_with_security_deposit" : "powerhub_create_subscriber_with_opening_reading";
     state.tables.offline_sync_operations = [{
       tenant_id: 20, site_id: 10, user_id: 1, client_operation_id: operationId,
       entity_type: "subscriber", operation_type: "subscriber_create",
       response: { id: 31, subscriberNo: "MAIN-002", referenceNotifications: [] },
     }];
+    let verified = false;
+    state.client.rpc = vi.fn(async (name: string, args: unknown) => {
+      if (name !== writer) return originalRpc(name, args);
+      state.rpcCalls.push({ name, args });
+      if (!verified) return { data: null, error: { code: "P0001", message: "OFFLINE_NUMBER_IDEMPOTENCY_MISMATCH" } };
+      return { data: [{ subscriber_id: 31, subscriber_no: "MAIN-002", replayed: true,
+        opening_reading_id: 61, opening_reading_status: "approved",
+        ...(kind === "deposit" ? { security_deposit_payment_id: 81 } : {}) }], error: null };
+    });
     try {
       const caller = powerhubRouter.createCaller({ user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never, req: {} as never, res: {} as never });
-      const changedCompoundIntent = {
-        siteId: 10, fullName: "مشترك مختلف", phone: "+970595123456",
+      const intent = {
+        siteId: 10, fullName: "مشترك اختبار", phone: "+970595123456",
         subscriptionType: "commercial" as const, clientOperationId: operationId,
         openingReading: "81.25", openingReadingAt: "2026-11-30T10:00:00.000Z",
-        securityDepositAmount: 25, securityDepositCompanyAccountId: 90,
-        securityDepositPaymentMethod: "cash" as const, securityDepositPaymentNo: "DEP-CHANGED-1",
-        securityDepositOperationId: "11111111-1111-4111-8111-111111111120",
+        ...(kind === "deposit" ? {
+          securityDepositAmount: 25, securityDepositCompanyAccountId: 90,
+          securityDepositPaymentMethod: "cash" as const, securityDepositPaymentNo: "DEP-REPLAY-1",
+          securityDepositOperationId: "11111111-1111-4111-8111-111111111120",
+        } : {}),
       };
-      await expect(caller.subscribers.create(changedCompoundIntent)).resolves.toEqual({
-        id: 31, subscriberNo: "MAIN-002", referenceNotifications: [], replayed: true,
+      await expect(caller.subscribers.create(intent)).rejects.toMatchObject({ code: "CONFLICT" });
+      verified = true;
+      await expect(caller.subscribers.create(intent)).resolves.toMatchObject({
+        id: 31, subscriberNo: "MAIN-002", replayed: true, openingReadingId: 61,
+        openingReadingStatus: "approved",
+        ...(kind === "deposit" ? { securityDepositPaymentId: 81 } : {}),
       });
-      expect(state.rpcCalls.some((call) => call.name.startsWith("powerhub_create_subscriber"))).toBe(false);
+      expect(state.rpcCalls.filter(call => call.name === writer)).toHaveLength(2);
+      expect(state.rpcCalls.some(call => call.name === "powerhub_create_subscriber")).toBe(false);
     } finally {
+      state.client.rpc = originalRpc;
       if (previousOperations) state.tables.offline_sync_operations = previousOperations;
       else delete state.tables.offline_sync_operations;
     }

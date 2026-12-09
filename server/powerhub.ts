@@ -2757,8 +2757,13 @@ export const powerhubRouter = router({
             throw new TRPCError({ code: "CONFLICT", message: "معرّف عملية المزامنة مستخدم ضمن مستأجر أو فرع مختلف." });
           }
           if (applied.operation_type !== "subscriber_create") throw new TRPCError({ code: "CONFLICT", message: "مفتاح عملية المزامنة مستخدم لنوع عملية مختلف." });
-          const previous = applied.response as { id: number; subscriberNo: string; referenceNotifications: Array<{ notificationId: number; status: string; error?: string }> };
-          return { ...previous, replayed: true };
+          // The composed writer must verify the immutable opening/deposit
+          // intent. A journal row proves identity/scope, not payload equality.
+          // Retain the legacy plain-create response contract separately.
+          if (!hasSecurityDeposit && !input.openingReading && !input.openingReadingAt && !input.openingReadingApproved && !input.openingReadingImageData && !input.openingReadingImageMime) {
+            const previous = applied.response as { id: number; subscriberNo: string; referenceNotifications: Array<{ notificationId: number; status: string; error?: string }> };
+            return { ...previous, replayed: true };
+          }
         }
       }
       const quota = await getSupabaseOwnerSubscriberQuota(access.tenantId);
@@ -2912,6 +2917,8 @@ export const powerhubRouter = router({
       }
       if (errorText.includes("SITE_OUT_OF_SCOPE")) throw new TRPCError({ code: "FORBIDDEN", message: "المحطة لا تتبع لمساحة صاحب المولد الحالية." });
       if (errorText.includes("INVALID_SUBSCRIBER_PHONE")) throw new TRPCError({ code: "BAD_REQUEST", message: "رقم الهاتف مطلوب وصالح." });
+      if (errorText.includes("OFFLINE_NUMBER_IDEMPOTENCY_MISMATCH")) throw new TRPCError({ code: "CONFLICT", message: "تختلف بيانات العملية عن العملية الأصلية؛ لم يتم اعتماد التعديل." });
+      if (errorText.includes("SUBSCRIBER_COMPOSITION_INPUT_INVALID") || errorText.includes("OPENING_IMAGE_BINDING_INVALID")) throw new TRPCError({ code: "BAD_REQUEST", message: "بيانات إنشاء المشترك المركبة غير متطابقة." });
       throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر إنشاء المشترك في Supabase." });
     }),
     bulkImport: protectedProcedure.input(z.object({
