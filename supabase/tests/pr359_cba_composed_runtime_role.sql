@@ -49,6 +49,9 @@ BEGIN
  FOR fixture IN SELECT * FROM (VALUES
   ('manual-zero','enabled','manual',0),
   ('manual-two','enabled','manual',2),
+  ('opening-replay','enabled','manual',2),
+  ('offline-replay','enabled','manual',2),
+  ('deposit-replay','enabled','manual',2),
   ('unlimited','enabled','unlimited',NULL::integer),
   ('disabled','disabled','manual',2)
  ) AS f(suffix,control_status,limit_mode,manual_limit) LOOP
@@ -77,6 +80,9 @@ BEGIN
  FOR expected IN SELECT * FROM (VALUES
   ('manual-zero',true,0,'manual',false),
   ('manual-two',true,2,'manual',true),
+  ('opening-replay',true,2,'manual',true),
+  ('offline-replay',true,2,'manual',true),
+  ('deposit-replay',true,2,'manual',true),
   ('unlimited',true,NULL::integer,'unlimited',true),
   ('disabled',false,2,'manual',false)
  ) AS e(suffix,enabled,quota_limit,limit_source,can_create) LOOP
@@ -90,7 +96,7 @@ BEGIN
   THEN RAISE EXCEPTION 'CB_A_COMPOSED_QUOTA_FIXTURE_MISMATCH: %',expected.suffix; END IF;
   checked:=checked+1;
  END LOOP;
- IF checked<>4 THEN RAISE EXCEPTION 'CB_A_QUOTA_FIXTURE_COUNT_MISMATCH'; END IF;
+ IF checked<>7 THEN RAISE EXCEPTION 'CB_A_QUOTA_FIXTURE_COUNT_MISMATCH'; END IF;
  RAISE NOTICE 'PR359_CBA_COMPOSED_A1_SERVICE_ROLE_QUOTA_FIXTURES_PASS count=%; zero-subscriber read contract only',checked;
 END $verify_quota$;
 RESET ROLE;
@@ -379,4 +385,108 @@ BEGIN
  RAISE NOTICE 'PR359_CBA_COMPOSED_A1_DEPOSIT_ATOMIC_RECEIPT_REPLAY_PASS; sequential SQL only; GL acceptance unresolved';
 END $verify_deposit$;
 RESET ROLE;
+
+-- Exact replay at capacity after a different writer has consumed the
+-- final slot. Each branch uses a separate tenant with a limit of two;
+-- no artificial reduction of the limit or synthetic business-row insertion.
+DO $capacity_account$
+DECLARE tenant bigint; site bigint; account bigint;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' THEN RAISE EXCEPTION 'disposable capacity account only'; END IF;
+ SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id
+ WHERE t.slug='cba-quota-fixture-deposit-replay';
+ INSERT INTO public.company_accounts(tenant_id,name,account_type,opening_balance,color,is_active)
+ VALUES(tenant,'CB-A capacity deposit cash','cash',0,'#64748b',true) RETURNING id INTO account;
+ INSERT INTO public.company_account_sites(tenant_id,account_id,site_id) VALUES(tenant,account,site);
+END $capacity_account$;
+SET LOCAL ROLE service_role;
+DO $capacity_replay$
+DECLARE actor bigint; tenant bigint; site bigint; account bigint; mode text; q record;
+ created record; plain record; repeated record; grant_row record;
+ op uuid; deposit_op uuid; device uuid; request_id uuid; number_value text;
+ payment_no text; reading_time timestamptz;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'service_role'
+ THEN RAISE EXCEPTION 'disposable capacity replay only'; END IF;
+ SELECT id INTO STRICT actor FROM public.users WHERE email='cba-quota-writer@example.invalid';
+ FOREACH mode IN ARRAY ARRAY['opening','offline','deposit'] LOOP
+  SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id
+  WHERE t.slug='cba-quota-fixture-'||mode||'-replay';
+  op:=gen_random_uuid();
+  reading_time:=date_trunc('milliseconds',now()-interval '1 hour');
+  IF mode='opening' THEN
+   SELECT * INTO STRICT created FROM public.powerhub_create_subscriber_with_opening_reading(
+    tenant,site,actor,'CB-A replay opening','0000000141',NULL,NULL,'residential',op,9999,
+    125.5,reading_time,NULL,NULL,true);
+   IF created.opening_reading_id IS NULL OR created.opening_reading_status IS DISTINCT FROM 'approved'
+   THEN RAISE EXCEPTION 'CB_A_CAPACITY_OPENING_CREATE'; END IF;
+  ELSIF mode='offline' THEN
+   device:=gen_random_uuid(); request_id:=gen_random_uuid();
+   SELECT * INTO STRICT grant_row FROM public.powerhub_reserve_offline_number_grant(
+    tenant,site,actor,device,request_id,'subscriber','global',2,2880);
+   number_value:=grant_row.reserved_values[1];
+   SELECT * INTO STRICT created FROM public.powerhub_create_subscriber_with_offline_number(
+    tenant,site,actor,device,grant_row.grant_id,number_value,'CB-A replay offline','0000000141',NULL,NULL,'residential',op);
+   IF created.subscriber_no IS DISTINCT FROM format('SUB-%s',lpad(number_value,6,'0'))
+   THEN RAISE EXCEPTION 'CB_A_CAPACITY_OFFLINE_NUMBER'; END IF;
+  ELSE
+   SELECT a.id INTO STRICT account FROM public.company_accounts a WHERE a.tenant_id=tenant AND a.name='CB-A capacity deposit cash';
+   deposit_op:=gen_random_uuid(); payment_no:='CBA-'||gen_random_uuid()::text;
+   SELECT * INTO STRICT created FROM public.powerhub_create_subscriber_with_security_deposit(
+    tenant,site,actor,'CB-A replay deposit','0000000141',NULL,NULL,'residential',op,9999,
+    NULL,NULL,NULL,NULL,false,NULL,NULL,NULL,75,account,'cash',payment_no,NULL,deposit_op);
+   IF created.security_deposit_payment_id IS NULL THEN RAISE EXCEPTION 'CB_A_CAPACITY_DEPOSIT_CREATE'; END IF;
+  END IF;
+  IF created.replayed IS DISTINCT FROM false OR created.subscriber_id IS NULL
+  THEN RAISE EXCEPTION 'CB_A_CAPACITY_FIRST_CREATE: %',mode; END IF;
+  SELECT * INTO STRICT q FROM public.powerhub_subscriber_quota_summary_v2(tenant);
+  IF ROW(q.current_count,q.quota_limit,q.remaining,q.can_create) IS DISTINCT FROM ROW(1,2,1,true)
+  THEN RAISE EXCEPTION 'CB_A_CAPACITY_FIRST_QUOTA: %',mode; END IF;
+  SELECT * INTO STRICT plain FROM public.powerhub_create_subscriber(
+   tenant,site,actor,'CB-A capacity second writer','0000000142',NULL,NULL,'residential',gen_random_uuid(),9999);
+  IF plain.replayed IS DISTINCT FROM false OR plain.subscriber_id=created.subscriber_id
+  THEN RAISE EXCEPTION 'CB_A_CAPACITY_SECOND_CREATE: %',mode; END IF;
+  SELECT * INTO STRICT q FROM public.powerhub_subscriber_quota_summary_v2(tenant);
+  IF ROW(q.current_count,q.quota_limit,q.remaining,q.can_create) IS DISTINCT FROM ROW(2,2,0,false)
+  THEN RAISE EXCEPTION 'CB_A_CAPACITY_LIMIT_NOT_REACHED: %',mode; END IF;
+  IF mode='opening' THEN
+   SELECT * INTO STRICT repeated FROM public.powerhub_create_subscriber_with_opening_reading(
+    tenant,site,actor,'CB-A replay opening','0000000141',NULL,NULL,'residential',op,9999,
+    125.5,reading_time,NULL,NULL,true);
+   IF ROW(repeated.opening_reading_id,repeated.opening_reading_status) IS DISTINCT FROM ROW(created.opening_reading_id,created.opening_reading_status)
+   OR (SELECT count(*) FROM public.meter_readings m WHERE m.tenant_id=tenant AND m.subscriber_id=created.subscriber_id)<>1
+   OR NOT EXISTS(SELECT 1 FROM public.meter_readings m WHERE m.id=created.opening_reading_id
+    AND m.tenant_id=tenant AND m.subscriber_id=created.subscriber_id AND m.reading_at=reading_time
+    AND m.reading_value=125.5 AND m.consumption_kwh=0 AND m.is_opening_baseline AND m.status='approved')
+   THEN RAISE EXCEPTION 'CB_A_CAPACITY_OPENING_REPLAY'; END IF;
+  ELSIF mode='offline' THEN
+   SELECT * INTO STRICT repeated FROM public.powerhub_create_subscriber_with_offline_number(
+    tenant,site,actor,device,grant_row.grant_id,number_value,'CB-A replay offline','0000000141',NULL,NULL,'residential',op);
+   IF (SELECT count(*) FROM public.powerhub_offline_number_claims c WHERE c.tenant_id=tenant AND c.grant_id=grant_row.grant_id AND c.client_operation_id=op::text)<>1
+   THEN RAISE EXCEPTION 'CB_A_CAPACITY_OFFLINE_REPLAY'; END IF;
+  ELSE
+   SELECT * INTO STRICT repeated FROM public.powerhub_create_subscriber_with_security_deposit(
+    tenant,site,actor,'CB-A replay deposit','0000000141',NULL,NULL,'residential',op,9999,
+    NULL,NULL,NULL,NULL,false,NULL,NULL,NULL,75,account,'cash',payment_no,NULL,deposit_op);
+   IF repeated.security_deposit_payment_id IS DISTINCT FROM created.security_deposit_payment_id
+   OR (SELECT count(*) FROM public.payments p WHERE p.tenant_id=tenant AND p.subscriber_id=created.subscriber_id)<>1
+   OR NOT EXISTS(SELECT 1 FROM public.payments p WHERE p.id=created.security_deposit_payment_id
+    AND p.tenant_id=tenant AND p.payment_purpose='security_deposit' AND p.amount=75 AND p.status='completed')
+   OR (SELECT count(*) FROM public.account_transactions t WHERE t.tenant_id=tenant AND t.related_payment_id=created.security_deposit_payment_id)<>1
+   OR (SELECT count(*) FROM public.subscriber_balance_ledger l WHERE l.tenant_id=tenant AND l.payment_id=created.security_deposit_payment_id)<>1
+   OR NOT EXISTS(SELECT 1 FROM public.subscriber_balance_ledger l WHERE l.tenant_id=tenant
+    AND l.payment_id=created.security_deposit_payment_id AND l.balance_type='security_deposit' AND l.entry_type='receipt' AND l.direction='credit' AND l.amount=75)
+   THEN RAISE EXCEPTION 'CB_A_CAPACITY_DEPOSIT_REPLAY'; END IF;
+  END IF;
+  SELECT * INTO STRICT q FROM public.powerhub_subscriber_quota_summary_v2(tenant);
+  IF ROW(repeated.subscriber_id,repeated.subscriber_no,repeated.replayed) IS DISTINCT FROM ROW(created.subscriber_id,created.subscriber_no,true)
+   OR ROW(q.current_count,q.quota_limit,q.remaining,q.can_create) IS DISTINCT FROM ROW(2,2,0,false)
+   OR (SELECT count(*) FROM public.offline_sync_operations o WHERE o.tenant_id=tenant AND o.site_id=site AND o.user_id=actor AND o.client_operation_id=op::text)<>1
+   OR EXISTS(SELECT 1 FROM public.invoices i WHERE i.tenant_id=tenant)
+  THEN RAISE EXCEPTION 'CB_A_CAPACITY_REPLAY_FINAL_STATE: %',mode; END IF;
+  RAISE NOTICE 'PR359_CBA_COMPOSED_A1_MIXED_WRITER_CAPACITY_REPLAY_PASS mode=%; exact retry, no duplicate',mode;
+ END LOOP;
+END $capacity_replay$;
+RESET ROLE;
 ROLLBACK;
+
