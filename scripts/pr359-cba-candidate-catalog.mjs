@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { compareCatalogFingerprints } from "./pr359-cba-compare-catalog-fingerprints.mjs";
-import { buildDeltaReview } from "./pr359-cba-delta-source-review.mjs";
+import { buildDeltaReview,reconcileOwnershipObservations } from "./pr359-cba-delta-source-review.mjs";
 
 const [input, output] = process.argv.slice(2);
 assert.ok(input && output && process.argv.length === 4);
@@ -48,7 +48,11 @@ assert.equal(fingerprints.summary.matched,counts.matched);
 assert.deepEqual(index(historicalFingerprints.objects),historical,"historical fingerprint identities differ from register");
 const sourceReview=buildDeltaReview(revision,historicalOnly,candidateOnly,fingerprints.entries);
 assert.equal(sourceReview.counts.total,counts.historicalOnly+counts.candidateOnly+fingerprints.summary.changed);
-const report={format:"powerhub-cba-candidate-identity-comparison-v1",revision,schemas,counts,fingerprints,sourceReview,
+const ownershipObservations=reconcileOwnershipObservations(sourceReview.review,historicalFingerprints.objects,candidate.objects);
+assert.equal(ownershipObservations.counts.total,sourceReview.counts.total);
+assert.equal(ownershipObservations.counts.currentDependencyEvidence,counts.candidateOnly+fingerprints.summary.changed,
+ "present delta identities require direct catalog dependency evidence");
+const report={format:"powerhub-cba-candidate-identity-comparison-v1",revision,schemas,counts,fingerprints,sourceReview,ownershipObservations,
  matched,historicalOnly,candidateOnly,ownershipApproved:false,releaseAuthorized:false,
  scope:"Local identity and historical metadata comparison; no complete executable DDL or managed/dynamic dependency closure"};
 writeFileSync(output,JSON.stringify(report,null,2)+"\n",{flag:"wx"});
@@ -56,3 +60,5 @@ console.log("PR359_CBA_CANDIDATE_IDENTITY_COMPARISON_PASS "+JSON.stringify(count
 console.log("PR359_CBA_CANDIDATE_FINGERPRINT_COMPARISON_PASS "+JSON.stringify(fingerprints.summary)+"; no ownership approval");
 
 console.log("PR359_CBA_DELTA_SOURCE_REVIEW_PASS "+JSON.stringify(sourceReview.counts)+"; no removal or ownership approval");
+
+console.log("PR359_CBA_OWNERSHIP_OBSERVATIONS_PASS "+JSON.stringify(ownershipObservations.counts)+"; no final ownership approval");

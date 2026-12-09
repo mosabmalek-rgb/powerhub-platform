@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {reviewEntries,referenceCategory,scanReferences} from "./pr359-cba-delta-source-review.mjs";
+import {reviewEntries,referenceCategory,scanReferences,reconcileOwnershipObservations} from "./pr359-cba-delta-source-review.mjs";
 const f={schema:"public",kind:"function",id:"sample(bigint)"};
 const g={schema:"private",kind:"function",id:"private.sample(text)"};
 const r={schema:"public",kind:"relation",id:"public.sample_table#r"};
@@ -19,4 +19,23 @@ test("bind exact token references and omit source text and tests",()=>{
  assert.deepEqual(scanReferences("server/a.test.ts",blob,text,["sample"]),[]);
  assert.equal(referenceCategory("supabase/migrations/a.sql"),"migration");
  assert.equal(referenceCategory("docs/security/pr359-cb-a-runtime-integration-draft-20261207.sql"),"candidate_sql");
+});
+
+test("separates exact owner observations from retirement and dependency approval",()=>{
+ const old={...f,owner:"postgres",extension_name:""};
+ const changed={...old,directApplicationDependencies:{count:2,sha256:"a".repeat(64)}};
+ const added={...r,owner:"postgres",extension_name:"",directApplicationDependencies:{count:0,sha256:"b".repeat(64)}};
+ const absent={...g,owner:"postgres",extension_name:""};
+ const refs=[{category:"migration"}];
+ const rows=[{...f,category:"changed",references:refs},
+  {...r,category:"candidate_only",references:refs},{...g,category:"historical_only",references:[]}];
+ const result=reconcileOwnershipObservations(rows,[old,absent],[changed,added]);
+ assert.deepEqual(result.counts,{total:3,retainedOwnerAndExtension:1,retainedOwnerOrExtensionChanged:0,
+  candidateOwnerObserved:1,historicalAbsent:1,candidateWithSourceReference:1,currentDependencyEvidence:2});
+ assert.ok(result.entries.every(x=>!x.ownershipApproved&&!x.retirementApproved&&!x.dependencyClosureApproved));
+ assert.equal(result.entries[2].directDependencyEvidence,null);
+ assert.throws(()=>reconcileOwnershipObservations(rows,[old,absent],[changed,added,absent]),/category/);
+ assert.throws(()=>reconcileOwnershipObservations([...rows,rows[0]],[old,absent],[changed,added]),/duplicate/);
+ const mismatch=reconcileOwnershipObservations(rows,[old,absent],[{...changed,owner:"other"},added]);
+ assert.equal(mismatch.counts.retainedOwnerOrExtensionChanged,1);
 });

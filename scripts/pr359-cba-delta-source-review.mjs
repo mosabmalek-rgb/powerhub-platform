@@ -80,3 +80,57 @@ export function buildDeltaReview(revision,historicalOnly,candidateOnly,entries){
   historicalOnly:historicalOnly.length,candidateOnly:candidateOnly.length,changed:entries.filter(o=>o.changedFields.length).length},
   review,fullCallerClosureApproved:false,ownershipApproved:false,releaseAuthorized:false};
 }
+
+// Reconcile exact identities against the archived owner snapshot and the
+// current candidate catalog. Lexical references and recorded direct edges
+// are evidence, not proof of dynamic callers, historical retirement or
+// authorization to delete/alter any object.
+export function reconcileOwnershipObservations(review,historical,candidate){
+ const key=o=>JSON.stringify([o.schema,o.kind,o.id]);
+ const index=rows=>{
+  const out=new Map();
+  for(const o of rows){assert.ok(!out.has(key(o)),"duplicate catalog identity");out.set(key(o),o);}
+  return out;
+ };
+ const before=index(historical),after=index(candidate);
+ const seen=new Set();
+ const counts={total:0,retainedOwnerAndExtension:0,retainedOwnerOrExtensionChanged:0,
+   candidateOwnerObserved:0,historicalAbsent:0,candidateWithSourceReference:0,
+   currentDependencyEvidence:0};
+ const entries=review.map(o=>{
+  const k=key(o),old=before.get(k),next=after.get(k);
+  assert.ok(!seen.has(k),"duplicate ownership review identity");seen.add(k);
+  assert.ok(o.category==="historical_only"?old&&!next:
+    o.category==="candidate_only"?!old&&next:o.category==="changed"&&old&&next,
+    "ownership review category disagrees with catalogs");
+  counts.total++;
+  let ownerObservation;
+  if(old&&next){
+   const equal=old.owner===next.owner&&old.extension_name===next.extension_name;
+   ownerObservation=equal?"RETAINED_OWNER_AND_EXTENSION":"OWNER_OR_EXTENSION_CHANGED";
+   counts[equal?"retainedOwnerAndExtension":"retainedOwnerOrExtensionChanged"]++;
+  }else if(next){
+   assert.ok(typeof next.owner==="string"&&next.owner.length>0&&typeof next.extension_name==="string");
+   ownerObservation="CANDIDATE_OWNER_OBSERVED";
+   counts.candidateOwnerObserved++;
+   if(o.references.some(r=>r.category==="migration"||r.category==="candidate_sql"))counts.candidateWithSourceReference++;
+  }else{
+   ownerObservation="HISTORICAL_IDENTITY_ABSENT_NO_RETIREMENT_DECISION";
+   counts.historicalAbsent++;
+  }
+  let directDependencyEvidence=null;
+  if(next?.directApplicationDependencies){
+   const dep=next.directApplicationDependencies;
+   assert.ok(Number.isSafeInteger(dep.count)&&dep.count>=0,"invalid direct dependency count");
+   assert.match(dep.sha256,/^[a-f0-9]{64}$/,"invalid direct dependency digest");
+   directDependencyEvidence={count:dep.count,sha256:dep.sha256};
+   counts.currentDependencyEvidence++;
+  }
+  return {schema:o.schema,kind:o.kind,id:o.id,category:o.category,ownerObservation,
+   sourceReferenceObserved:o.references.some(r=>r.category==="migration"||r.category==="candidate_sql"),
+   directDependencyEvidence,dependencyClosureApproved:false,ownershipApproved:false,retirementApproved:false};
+ });
+ return {format:"powerhub-cba-ownership-observations-v1",counts,entries,
+   scope:"Exact identity owner and extension observation; direct application catalog edges only, no historical/dynamic/managed dependency closure",
+   ownershipApproved:false,releaseAuthorized:false};
+}

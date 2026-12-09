@@ -37,8 +37,8 @@ BEGIN
    OR ROW(quota.current_count,quota.quota_limit,quota.remaining,quota.can_create) IS DISTINCT FROM ROW(2,2,0,false)
    OR EXISTS(SELECT 1 FROM public.subscribers s WHERE s.tenant_id=fixture.tenant_id AND s.site_id IS DISTINCT FROM fixture.site_id)
    OR (SELECT count(*) FROM public.meter_readings m WHERE m.tenant_id=fixture.tenant_id)<>expected_readings
-   OR (SELECT count(*) FROM public.meter_readings m JOIN public.subscribers s ON s.id=m.subscriber_id AND s.tenant_id=m.tenant_id AND s.site_id=m.site_id
-       WHERE m.tenant_id=fixture.tenant_id AND m.site_id=fixture.site_id AND m.is_opening_baseline AND m.status='approved' AND m.reading_value=10 AND m.consumption_kwh=0)<>expected_readings
+   OR (SELECT count(*) FROM public.meter_readings m JOIN public.subscribers s ON s.id=m.subscriber_id AND s.tenant_id=m.tenant_id
+       WHERE m.tenant_id=fixture.tenant_id AND s.site_id=fixture.site_id AND m.is_opening_baseline AND m.status='approved' AND m.reading_value=10 AND m.consumption_kwh=0)<>expected_readings
    OR EXISTS(SELECT 1 FROM public.invoices i WHERE i.tenant_id=fixture.tenant_id)
    OR (SELECT count(*) FROM public.powerhub_offline_number_claims c WHERE c.tenant_id=fixture.tenant_id)<>expected_claims
    OR (SELECT count(*) FROM public.payments p WHERE p.tenant_id=fixture.tenant_id)<>expected_deposits

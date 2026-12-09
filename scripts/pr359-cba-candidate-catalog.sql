@@ -157,13 +157,51 @@ WITH functions AS (
  WHERE n.nspname IN ('public','private','powerhub_private') AND c.relkind IN ('r','p','v','m','S')
 ), objects AS (
  SELECT object FROM functions UNION ALL SELECT object FROM relations
+), application_nodes AS (
+ -- Stable identities, never compare cluster-specific OIDs. Only direct
+ -- catalog-recorded dependencies between extracted application objects.
+ SELECT 'pg_proc'::regclass::oid AS class_id,p.oid AS object_id,n.nspname::text AS schema_name,
+        'function'::text AS kind,p.oid::regprocedure::text AS identity
+ FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+ WHERE n.nspname IN ('public','private','powerhub_private') AND p.prokind='f'
+ UNION ALL
+ SELECT 'pg_class'::regclass::oid,c.oid,n.nspname::text,'relation',
+        n.nspname||'.'||c.relname||'#'||c.relkind::text
+ FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+ WHERE n.nspname IN ('public','private','powerhub_private') AND c.relkind IN ('r','p','v','m','S')
+), application_edges AS (
+ SELECT src.schema_name AS src_schema,src.kind AS src_kind,src.identity AS src_identity,
+        dst.schema_name AS dst_schema,dst.kind AS dst_kind,dst.identity AS dst_identity,
+        d.objsubid AS source_slot,d.refobjsubid AS target_slot,d.deptype::text AS dependency_type
+ FROM pg_depend d
+ JOIN application_nodes src ON src.class_id=d.classid AND src.object_id=d.objid
+ JOIN application_nodes dst ON dst.class_id=d.refclassid AND dst.object_id=d.refobjid
+), directional_edges AS (
+ SELECT src_schema AS schema_name,src_kind AS kind,src_identity AS identity,
+        jsonb_build_array('out',dst_schema,dst_kind,dst_identity,source_slot,target_slot,dependency_type) AS edge
+ FROM application_edges
+ UNION ALL
+ SELECT dst_schema,dst_kind,dst_identity,
+        jsonb_build_array('in',src_schema,src_kind,src_identity,target_slot,source_slot,dependency_type)
+ FROM application_edges
+), edge_summary AS (
+ SELECT schema_name,kind,identity,count(*) AS edge_count,
+        encode(extensions.digest(jsonb_agg(edge ORDER BY edge)::text,'sha256'),'hex') AS edge_hash
+ FROM directional_edges GROUP BY schema_name,kind,identity
+), enriched AS (
+ SELECT o.object||jsonb_build_object('directApplicationDependencies',jsonb_build_object(
+   'count',coalesce(e.edge_count,0),
+   'sha256',coalesce(e.edge_hash,encode(extensions.digest('[]','sha256'),'hex'))
+ )) AS object
+ FROM objects o LEFT JOIN edge_summary e ON e.schema_name=o.object->>'schema'
+   AND e.kind=o.object->>'kind' AND e.identity=o.object->>'id'
 ), verified AS (
  SELECT count(*) AS total,
         count(*) FILTER (WHERE object->>'kind'='function') AS fn_total,
         count(*) FILTER (WHERE object->>'kind'='relation') AS rel_total,
         count(DISTINCT object->>'id') AS distinct_ids,
         jsonb_agg(object ORDER BY object->>'schema',object->>'kind',object->>'id') AS items
- FROM objects
+ FROM enriched
 )
 SELECT jsonb_build_object(
  'schemas',(SELECT jsonb_agg(nspname ORDER BY nspname) FROM pg_namespace
