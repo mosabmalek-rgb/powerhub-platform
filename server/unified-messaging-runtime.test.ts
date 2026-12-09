@@ -383,7 +383,7 @@ describe("unified messaging runtime contract", () => {
   it("derives manual campaign result counts from live notification statuses", () => {
     expect(runtime).toContain("async function getCampaignDeliveryCounts");
     expect(runtime).toContain("loadCompleteCampaignStatuses(ids");
-    expect(runtime).toContain("queued !== ids.length");
+    expect(runtime).toContain("parseCompleteCampaignRecipientIds(recipients.data, queued)");
     expect(runtime).toContain('select("id,status").eq("tenant_id",tenantId).eq("channel","sms").in("id",ids)');
     expect(runtime).toContain('pending: count(["pending","queued"])');
     expect(runtime).toContain('processing: count(["processing"])');
@@ -447,11 +447,12 @@ describe("unified messaging runtime contract", () => {
   });
 
   it("resumes only pending rows on an idempotent manual campaign replay", () => {
-    const replay = runtime.slice(runtime.indexOf("if (row?.replayed)"), runtime.indexOf("\n    const ids=", runtime.indexOf("if (row?.replayed)")));
-    expect(replay).toContain('.eq("status","pending")');
+    const replay = runtime.slice(runtime.indexOf("if (row?.replayed)"), runtime.indexOf("\n    const notificationIds = await getCompleteCampaignRecipientIds", runtime.indexOf("if (row?.replayed)")));
+    expect(replay).toContain('selectCampaignStatusIds(statuses, "pending")');
+    expect(replay).toContain("getCompleteCampaignStatuses");
     expect(replay).toContain("processNotificationIdsInBatches");
     expect(replay).toContain("resumedPending");
-    expect(replay).not.toContain('.eq("status","failed")');
+    expect(replay).not.toContain('selectCampaignStatusIds(statuses, "failed")');
     expect(replay).not.toContain('.eq("status","needs_review")');
     expect(ui).toContain('if (result.status !== "processing") setManualOperationId(crypto.randomUUID());');
   });

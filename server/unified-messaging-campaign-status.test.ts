@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { loadCompleteCampaignStatuses } from "./unified-messaging-campaign-status";
+import { loadCompleteCampaignStatuses, parseCompleteCampaignRecipientIds, selectCampaignStatusIds } from "./unified-messaging-campaign-status";
 
 describe("complete campaign status aggregation", () => {
   it("reads 500 notifications in five bounded requests", async () => {
@@ -37,5 +37,30 @@ describe("complete campaign status aggregation", () => {
     });
     await expect(loadCompleteCampaignStatuses(ids, read)).rejects.toThrow("Read interrupted");
     expect(read).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("campaign recipient and resume contract", () => {
+  it("validates the stored count and accepts canonical bigint strings", () => {
+    expect(parseCompleteCampaignRecipientIds([{ notification_id: "12" }, { notification_id: 15 }], 2)).toEqual([12, 15]);
+    expect(parseCompleteCampaignRecipientIds([], 0)).toEqual([]);
+  });
+  it.each([
+    {rows: [], queued: 1}, {rows: null, queued: 0}, {rows: [], queued: null},
+    {rows: [{notification_id: 1}, {notification_id: "1"}], queued: 2},
+    {rows: [{notification_id: true}], queued: 1},
+    {rows: [{notification_id: "01"}], queued: 1},
+    {rows: [{notification_id: "9007199254740992"}], queued: 1},
+  ])("rejects malformed or incomplete recipient sets %#", ({rows, queued}) => {
+    expect(() => parseCompleteCampaignRecipientIds(rows, queued)).toThrow();
+  });
+  it("selects only the intended current state, never submitted or uncertain rows", () => {
+    const rows = ["pending", "failed", "needs_review", "submitted", "processing", "queued", "delivered", "read"]
+      .map((status, index) => ({id:index+1, status}));
+    expect(selectCampaignStatusIds(rows, "pending")).toEqual([1]);
+    expect(selectCampaignStatusIds(rows, "failed")).toEqual([2]);
+  });
+  it("rejects a noncanonical returned identity rather than coercing it", async () => {
+    await expect(loadCompleteCampaignStatuses([1], async () => [{id:true,status:"pending"}])).rejects.toThrow();
   });
 });

@@ -10,7 +10,7 @@ import { decimalAmountToMinorUnits, formatPolicyAwareMessageAmount, minorUnitsTo
 import { validateAutomationIdPage, buildAutomaticOccurrenceKey, buildInvoiceOverdueOperationKey, isIncrementalAutomaticEvent, isInvoiceOverdueEligible, isLaterOverdueInvoiceCandidate } from "./unified-messaging-automation-policy";
 import { normalizeInternationalPhone } from "../shared/phone";
 import { logSafeSupabaseWorkerQueryFailure } from "./safe-supabase-worker-error";
-import { loadCompleteCampaignStatuses } from "./unified-messaging-campaign-status";
+import { loadCompleteCampaignStatuses, parseCompleteCampaignRecipientIds, selectCampaignStatusIds } from "./unified-messaging-campaign-status";
 
 const channelSchema = z.enum(["sms", "whatsapp"]);
 const sendTypeSchema = z.enum(["manual", "automatic", "scheduled"]);
@@ -117,25 +117,24 @@ async function prepareAutomationMessage(
   return { renderedText, linkTokenHash, linkTokenPreview };
 }
 
-async function getCampaignDeliveryCounts(tenantId: number, siteId: number, campaignId: number) {
-  const admin = supabaseAdmin();
-  const campaign = await admin.from("powerhub_message_campaigns").select("requested,queued,status")
-    .eq("id", campaignId).eq("tenant_id", tenantId).eq("site_id", siteId).maybeSingle();
-  if (campaign.error || !campaign.data) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر تحميل حالة مستلمي الحملة." });
+async function getCompleteCampaignRecipientIds(
+  admin: ReturnType<typeof supabaseAdmin>, campaignId: number, queued: unknown,
+) {
   const recipients = await admin.from("powerhub_message_campaign_recipients").select("notification_id")
     .eq("campaign_id", campaignId);
-  if (recipients.error) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر تحميل رسائل الحملة." });
-  if (!Array.isArray(recipients.data)) throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"تعذر تحميل مستلمي الحملة."});
-  const ids = recipients.data.map((r:any) => Number(r.notification_id));
-  // The current manual campaign input is capped at 500. Refuse a truncated
-  // recipient list instead of publishing partial success statistics.
-  const queued = Number(campaign.data.queued);
-  if (!Number.isSafeInteger(queued) || queued < 0 || queued !== ids.length) {
+  if (recipients.error) throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"تعذر تحميل مستلمي الحملة."});
+  try {
+    return parseCompleteCampaignRecipientIds(recipients.data, queued);
+  } catch {
     throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"تعذر تأكيد اكتمال مستلمي الحملة."});
   }
-  let rows: Array<{ id: number; status: string }>;
+}
+
+async function getCompleteCampaignStatuses(
+  admin: ReturnType<typeof supabaseAdmin>, tenantId: number, ids: number[],
+) {
   try {
-    rows = await loadCompleteCampaignStatuses(ids, async (ids) => {
+    return await loadCompleteCampaignStatuses(ids, async (ids) => {
       const notifications = await admin.from("notification_messages").select("id,status").eq("tenant_id",tenantId).eq("channel","sms").in("id",ids);
       if (notifications.error) throw new Error("Campaign notification read failed");
       return notifications.data;
@@ -143,6 +142,15 @@ async function getCampaignDeliveryCounts(tenantId: number, siteId: number, campa
   } catch {
     throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"تعذر التحقق من حالة رسائل الحملة."});
   }
+}
+
+async function getCampaignDeliveryCounts(tenantId: number, siteId: number, campaignId: number) {
+  const admin = supabaseAdmin();
+  const campaign = await admin.from("powerhub_message_campaigns").select("requested,queued,status")
+    .eq("id", campaignId).eq("tenant_id", tenantId).eq("site_id", siteId).maybeSingle();
+  if (campaign.error || !campaign.data) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر تحميل حالة مستلمي الحملة." });
+  const ids = await getCompleteCampaignRecipientIds(admin, campaignId, campaign.data.queued);
+  const rows = await getCompleteCampaignStatuses(admin, tenantId, ids);
   const count = (statuses:string[]) => rows.filter((r:any) => statuses.includes(String(r.status))).length;
   return {
     requested: Number(campaign.data.requested ?? ids.length),
@@ -1331,17 +1339,10 @@ export const powerhubUnifiedMessagingRouter = router({
       // An idempotent replay may resume only notifications that are still pending.
       // A pending record has not claimed the provider dispatch lock; failed,
       // submitted and needs_review records are deliberately excluded here.
-      const recipients = await supabaseAdmin().from("powerhub_message_campaign_recipients")
-        .select("notification_id").eq("campaign_id", campaignId);
-      if (recipients.error) throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"تعذر تحميل مستلمي الحملة السابقة؛ لم يبدأ الاستئناف."});
-      const recipientIds = Array.from(new Set((recipients.data ?? [])
-        .map((r:any)=>Number(r.notification_id)).filter((id:number)=>Number.isSafeInteger(id)&&id>0)));
-      const pendingRows = recipientIds.length
-        ? await supabaseAdmin().from("notification_messages").select("id")
-            .eq("tenant_id",access.tenantId).eq("channel","sms").eq("status","pending").in("id",recipientIds)
-        : {data:[],error:null};
-      if (pendingRows.error) throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"تعذر تحديد الرسائل المعلّقة لاستكمال الحملة."});
-      const pendingIds=(pendingRows.data??[]).map((r:any)=>Number(r.id)).filter((id:number)=>Number.isSafeInteger(id)&&id>0);
+      const admin = supabaseAdmin();
+      const recipientIds = await getCompleteCampaignRecipientIds(admin, campaignId, row.queued);
+      const statuses = await getCompleteCampaignStatuses(admin, access.tenantId, recipientIds);
+      const pendingIds = selectCampaignStatusIds(statuses, "pending");
       const resumedResult=pendingIds.length
         ? await processNotificationIdsInBatches(access.tenantId,ctx.user.id,pendingIds)
         : {requested:0,submitted:0,failed:0,skipped:0,needsReview:0,reviewPersistenceFailed:0,results:[]};
@@ -1382,9 +1383,7 @@ export const powerhubUnifiedMessagingRouter = router({
       };
     }
 
-    const ids=await supabaseAdmin().from("powerhub_message_campaign_recipients").select("notification_id").eq("campaign_id",campaignId);
-    if(ids.error) throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"تعذر تحميل مستلمي الحملة اليدوية؛ لم يبدأ الإرسال."});
-    const notificationIds=(ids.data??[]).map((r:any)=>Number(r.notification_id)).filter(Number.isInteger);
+    const notificationIds = await getCompleteCampaignRecipientIds(supabaseAdmin(), campaignId, row.queued);
     const result=notificationIds.length?await processNotificationIdsInBatches(access.tenantId,ctx.user.id,notificationIds):{requested:0,submitted:0,failed:0,skipped:0,needsReview:0,reviewPersistenceFailed:0,results:[]};
     const refreshed = await supabaseAdmin().rpc("powerhub_refresh_message_campaign", {
       p_tenant_id: access.tenantId, p_site_id: input.siteId, p_campaign_id: campaignId,
@@ -1447,17 +1446,13 @@ export const powerhubUnifiedMessagingRouter = router({
   retryFailed: protectedProcedure.input(z.object({siteId:z.number().int().positive(),campaignId:z.number().int().positive()})).mutation(async({ctx,input})=>{
     const access=await requireSupabaseSiteRole(ctx.user.id,input.siteId,["owner","manager","accountant"],"manageMessaging");
     const campaign=await supabaseAdmin().from("powerhub_message_campaigns")
-      .select("id,site_id").eq("id",input.campaignId).eq("tenant_id",access.tenantId).eq("site_id",input.siteId).maybeSingle();
+      .select("id,site_id,queued").eq("id",input.campaignId).eq("tenant_id",access.tenantId).eq("site_id",input.siteId).maybeSingle();
     if(campaign.error) throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"تعذر التحقق من نطاق الحملة."});
     if(!campaign.data) throw new TRPCError({code:"NOT_FOUND",message:"الحملة غير موجودة ضمن الفرع المحدد."});
-    const rows=await supabaseAdmin().from("powerhub_message_campaign_recipients").select("notification_id").eq("campaign_id",input.campaignId);
-    if(rows.error) throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"تعذر تحميل مستلمي الحملة؛ لم تبدأ إعادة المحاولة."});
-    const ids=(rows.data??[]).map((r:any)=>Number(r.notification_id)).filter(Number.isInteger);
-    const failed=ids.length
-      ? await supabaseAdmin().from("notification_messages").select("id").eq("tenant_id",access.tenantId).in("id",ids).eq("status","failed")
-      : {data:[],error:null};
-    if(failed.error) throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"تعذر تحديد الرسائل الفاشلة؛ لم تبدأ إعادة المحاولة."});
-    const failedIds=(failed.data??[]).map((r:any)=>Number(r.id)).filter(Number.isInteger);
+    const admin = supabaseAdmin();
+    const ids = await getCompleteCampaignRecipientIds(admin, input.campaignId, campaign.data.queued);
+    const statuses = await getCompleteCampaignStatuses(admin, access.tenantId, ids);
+    const failedIds = selectCampaignStatusIds(statuses, "failed");
     const result=failedIds.length?await processNotificationIdsInBatches(access.tenantId,ctx.user.id,failedIds):{requested:0,submitted:0,failed:0,skipped:0,needsReview:0,reviewPersistenceFailed:0,results:[]};
     const refreshed = await supabaseAdmin().rpc("powerhub_refresh_message_campaign", {
       p_tenant_id: access.tenantId, p_site_id: input.siteId, p_campaign_id: input.campaignId,

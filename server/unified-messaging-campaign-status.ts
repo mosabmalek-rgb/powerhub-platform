@@ -1,4 +1,24 @@
 // Read-only status aggregation for manual campaigns.
+function parsePositiveId(value: unknown): number {
+  const id = typeof value === "number" || (typeof value === "string" && /^[1-9][0-9]*$/.test(value))
+    ? Number(value) : NaN;
+  if (!Number.isSafeInteger(id) || id < 1) throw new Error("Invalid campaign notification identity");
+  return id;
+}
+
+export function parseCompleteCampaignRecipientIds(rows: unknown, queued: unknown): number[] {
+  if (!Array.isArray(rows) || typeof queued !== "number" || !Number.isSafeInteger(queued) ||
+      queued < 0 || queued > 500 || rows.length !== queued) {
+    throw new Error("Incomplete campaign recipients");
+  }
+  const ids = rows.map(row => parsePositiveId(row?.notification_id));
+  if (new Set(ids).size !== ids.length) throw new Error("Duplicate campaign recipients");
+  return ids;
+}
+
+export function selectCampaignStatusIds(rows: readonly { id: number; status: string }[], status: "pending" | "failed"): number[] {
+  return rows.filter(row => row.status === status).map(row => row.id);
+}
 export async function loadCompleteCampaignStatuses(
   notificationIds: readonly number[],
   read: (ids: number[]) => Promise<unknown>,
@@ -14,7 +34,7 @@ export async function loadCompleteCampaignStatuses(
     const rows = await read(ids);
     if (!Array.isArray(rows)) throw new Error("Invalid campaign notification response");
     for (const row of rows) {
-      const id = Number(row?.id);
+      const id = parsePositiveId(row?.id);
       if (!Number.isSafeInteger(id) || !remaining.delete(id) ||
           typeof row?.status !== "string" || !row.status.trim()) {
         throw new Error("Invalid campaign notification response");
