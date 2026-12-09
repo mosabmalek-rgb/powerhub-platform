@@ -28,12 +28,34 @@ function diff(a,b,key){
 }
 const objectKey=o=>{assert.ok(o&&typeof o.schema==="string"&&typeof o.kind==="string"&&typeof o.id==="string");return JSON.stringify([o.schema,o.kind,o.id]);};
 const defaultKey=o=>{assert.ok(o&&typeof o.role==="string"&&typeof o.scope==="string"&&typeof o.objectType==="string");return JSON.stringify([o.role,o.scope,o.objectType]);};
+// This additional comparison never substitutes for exact acceptance. Raw ACLs,
+// including NULL versus explicit ACL, remain part of the original strict gate.
+export function classifyObjectParity(source,restored){
+ const prior=index(source,objectKey),next=index(restored,objectKey);
+ const counts={matched:0,strictEqual:0,normalizedOnly:0,substantiveOrUnresolved:0};
+ for(const [key,a] of prior){
+  const b=next.get(key);
+  if(!b)continue;
+  counts.matched++;
+  if(isDeepStrictEqual(a,b)){counts.strictEqual++;continue;}
+  const hasEvidence=o=>/^[a-f0-9]{64}$/.test(o.normalized_acl_sha256??"")&&
+    (o.kind!=="relation"||/^[a-f0-9]{64}$/.test(o.normalized_catalog_structure_sha256??""));
+  if(!hasEvidence(a)||!hasEvidence(b)){counts.substantiveOrUnresolved++;continue;}
+  const normalize=o=>{
+   const {acl_sha256,acl_is_null,catalog_structure_sha256,...retained}=o;
+   return retained;
+  };
+  if(isDeepStrictEqual(normalize(a),normalize(b)))counts.normalizedOnly++;
+  else counts.substantiveOrUnresolved++;
+ }
+ return counts;
+}
 export function compareRestoreMetadata(source,baseline,restored){
  const objects=diff(source.objects,restored.objects,objectKey);
  const baselineDefaults=diff(source.creationDefaults,baseline.creationDefaults,defaultKey);
  const restoredDefaults=diff(source.creationDefaults,restored.creationDefaults,defaultKey);
  const schemasEqual=isDeepStrictEqual(source.schemas,restored.schemas);
- return {objects,baselineDefaults,restoredDefaults,schemasEqual,metadataEqual:objects.equal&&restoredDefaults.equal&&schemasEqual,releaseAuthorized:false};
+ return {objects,objectParityClassification:classifyObjectParity(source.objects,restored.objects),baselineDefaults,restoredDefaults,schemasEqual,metadataEqual:objects.equal&&restoredDefaults.equal&&schemasEqual,releaseAuthorized:false};
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
  assert.equal(process.argv.length,4);
@@ -45,7 +67,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
  const summary={...report,dumpEqual:expected===actual};
  // Keep counts independently visible even when detailed lines exceed log limits.
  const concise=d=>({expected:d.expected,observed:d.observed,matched:d.matched,exact:d.exact,missing:d.missing.length,extra:d.extra.length,changed:d.changed.length,byField:d.byField,equal:d.equal});
- console.log("PR359_CBA_INDEPENDENT_RESTORE_METADATA_SUMMARY "+JSON.stringify({objects:concise(report.objects),baselineDefaults:concise(report.baselineDefaults),restoredDefaults:concise(report.restoredDefaults),schemasEqual:report.schemasEqual,dumpEqual:summary.dumpEqual,releaseAuthorized:false}));
+ console.log("PR359_CBA_INDEPENDENT_RESTORE_METADATA_SUMMARY "+JSON.stringify({objects:concise(report.objects),objectParityClassification:report.objectParityClassification,baselineDefaults:concise(report.baselineDefaults),restoredDefaults:concise(report.restoredDefaults),schemasEqual:report.schemasEqual,dumpEqual:summary.dumpEqual,releaseAuthorized:false}));
  console.log("PR359_CBA_INDEPENDENT_RESTORE_METADATA_REPORT "+JSON.stringify(summary));
  assert.ok(report.metadataEqual,"independent restore metadata mismatch; see field report");
  assert.equal(actual,expected,"independent restore schema or ACL mismatch");
