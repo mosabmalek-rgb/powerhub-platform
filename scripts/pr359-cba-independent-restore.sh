@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Strict candidate import on a separately started, unlinked local Supabase stack.
 # Never touches a hosted project, skips restore errors, drops existing objects,
-# strips grants/ownership, or promotes CB-A acceptance.
+# changes managed grants/ownership, or promotes CB-A acceptance.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ $# -eq 0 && "${GITHUB_ACTIONS:-}" == true &&
@@ -27,8 +27,13 @@ sql() { docker_local exec -i "$container" psql -X -w -h /var/run/postgresql -U p
 preflight="$(sql -qAt -c "SELECT current_database()='postgres' AND NOT pg_is_in_recovery() AND EXISTS(SELECT 1 FROM pg_namespace WHERE nspname='public' AND pg_get_userbyid(nspowner)='pg_database_owner') AND NOT EXISTS(SELECT 1 FROM pg_namespace WHERE nspname IN ('private','powerhub_private')) AND to_regclass('public.subscribers') IS NULL AND to_regclass('public.payments') IS NULL AND to_regclass('auth.users') IS NOT NULL;" </dev/null)"
 [[ "$preflight" == t ]] || { echo PR359_CBA_INDEPENDENT_RESTORE_BASELINE_BLOCKED >&2; exit 1; }
 work="$(mktemp -d "$RUNNER_TEMP/cba-import.XXXXXX")"
-trap 'rm -f -- "$work/import.sql" "$work/catalog.json" "$work/restored.sql"; rmdir -- "$work"' EXIT
-node scripts/pr359-cba-prepare-independent-restore.mjs "$package/application-schema.sql" "$work/import.sql"
+trap 'rm -f -- "$work/import.sql" "$work/catalog.json" "$work/restored.sql" "$work/baseline-public.sql"; rmdir -- "$work"' EXIT
+# Capture fresh provider defaults without modifying them. The temporary
+# import adapter refuses any difference, and final dump parity includes them.
+docker_local exec "$container" pg_dump -w -h /var/run/postgresql -U postgres -d postgres \
+ --schema-only --schema=public --strict-names --format=plain --no-comments --no-security-labels \
+ > "$work/baseline-public.sql"
+node scripts/pr359-cba-prepare-independent-restore.mjs "$package/application-schema.sql" "$work/baseline-public.sql" "$work/import.sql"
 # Reproduce only the explicit extension prerequisite from historical migration
 # 20261105184832_powerhub_company_account_history_trigram_search.sql.
 # The selected application schemas do not carry extension installation DDL.
