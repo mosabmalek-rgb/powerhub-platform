@@ -53,6 +53,7 @@ BEGIN
   ('offline-replay','enabled','manual',2),
   ('deposit-replay','enabled','manual',2),
   ('compound-replay','enabled','manual',2),
+  ('compound-rollback','enabled','manual',2),
   ('unlimited','enabled','unlimited',NULL::integer),
   ('disabled','disabled','manual',2)
  ) AS f(suffix,control_status,limit_mode,manual_limit) LOOP
@@ -85,6 +86,7 @@ BEGIN
   ('offline-replay',true,2,'manual',true),
   ('deposit-replay',true,2,'manual',true),
   ('compound-replay',true,2,'manual',true),
+  ('compound-rollback',true,2,'manual',true),
   ('unlimited',true,NULL::integer,'unlimited',true),
   ('disabled',false,2,'manual',false)
  ) AS e(suffix,enabled,quota_limit,limit_source,can_create) LOOP
@@ -98,7 +100,7 @@ BEGIN
   THEN RAISE EXCEPTION 'CB_A_COMPOSED_QUOTA_FIXTURE_MISMATCH: %',expected.suffix; END IF;
   checked:=checked+1;
  END LOOP;
- IF checked<>8 THEN RAISE EXCEPTION 'CB_A_QUOTA_FIXTURE_COUNT_MISMATCH'; END IF;
+ IF checked<>9 THEN RAISE EXCEPTION 'CB_A_QUOTA_FIXTURE_COUNT_MISMATCH'; END IF;
  RAISE NOTICE 'PR359_CBA_COMPOSED_A1_SERVICE_ROLE_QUOTA_FIXTURES_PASS count=%; zero-subscriber read contract only',checked;
 END $verify_quota$;
 RESET ROLE;
@@ -509,6 +511,84 @@ BEGIN
   RAISE NOTICE 'PR359_CBA_COMPOSED_A1_MIXED_WRITER_CAPACITY_REPLAY_PASS mode=%; exact retry, no duplicate',mode;
  END LOOP;
 END $capacity_replay$;
+RESET ROLE;
+-- Independent tenant for the combined operation's transaction rollback.
+DO $rollback_account$
+DECLARE tenant bigint; site bigint; account bigint;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' THEN RAISE EXCEPTION 'disposable rollback account only'; END IF;
+ SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id
+ WHERE t.slug='cba-quota-fixture-compound-rollback';
+ INSERT INTO public.company_accounts(tenant_id,name,account_type,opening_balance,color,is_active)
+ VALUES(tenant,'CB-A compound rollback cash','cash',0,'#64748b',true) RETURNING id INTO account;
+ INSERT INTO public.company_account_sites(tenant_id,account_id,site_id) VALUES(tenant,account,site);
+END $rollback_account$;
+SET LOCAL ROLE service_role;
+DO $compound_rollback$
+DECLARE tenant bigint; site bigint; actor bigint; account bigint; q record; created record; replay record;
+ op uuid:=gen_random_uuid(); deposit_op uuid:=gen_random_uuid();
+ reading_time timestamptz:=date_trunc('milliseconds',now()-interval '1 hour');
+ payment_no text:='CBA-'||gen_random_uuid()::text;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'service_role'
+ THEN RAISE EXCEPTION 'disposable rollback only'; END IF;
+ SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id
+ WHERE t.slug='cba-quota-fixture-compound-rollback';
+ SELECT id INTO STRICT actor FROM public.users WHERE email='cba-quota-writer@example.invalid';
+ SELECT a.id INTO STRICT account FROM public.company_accounts a WHERE a.tenant_id=tenant AND a.name='CB-A compound rollback cash';
+ -- PL/pgSQL exception block is a subtransaction. Force its rollback only
+ -- after the real compound writer has returned and its effects are visible.
+ BEGIN
+  SELECT * INTO STRICT created FROM public.powerhub_create_subscriber_with_security_deposit(
+   tenant,site,actor,'CB-A rollback compound','0000000143',NULL,NULL,'residential',op,9999,
+   125.5,reading_time,NULL,NULL,true,NULL,NULL,NULL,75,account,'cash',payment_no,NULL,deposit_op);
+  IF created.replayed IS DISTINCT FROM false OR created.opening_reading_id IS NULL OR created.security_deposit_payment_id IS NULL
+   OR NOT EXISTS(SELECT 1 FROM public.meter_readings m WHERE m.id=created.opening_reading_id AND m.tenant_id=tenant)
+   OR NOT EXISTS(SELECT 1 FROM public.payments p WHERE p.id=created.security_deposit_payment_id AND p.tenant_id=tenant)
+   OR (SELECT count(*) FROM public.offline_sync_operations o WHERE o.tenant_id=tenant AND o.site_id=site AND o.user_id=actor
+        AND o.client_operation_id IN(op::text,deposit_op::text))<>2
+  THEN RAISE EXCEPTION 'CB_A_COMPOUND_ROLLBACK_PRECONDITION'; END IF;
+  RAISE EXCEPTION 'CB_A_DISPOSABLE_ROLLBACK_SENTINEL' USING ERRCODE='P0001';
+ EXCEPTION WHEN raise_exception THEN
+  IF SQLERRM<>'CB_A_DISPOSABLE_ROLLBACK_SENTINEL' THEN RAISE; END IF;
+ END;
+ SELECT * INTO STRICT q FROM public.powerhub_subscriber_quota_summary_v2(tenant);
+ IF ROW(q.current_count,q.quota_limit,q.remaining,q.can_create) IS DISTINCT FROM ROW(0,2,2,true)
+ OR EXISTS(SELECT 1 FROM public.subscribers s WHERE s.tenant_id=tenant)
+ OR EXISTS(SELECT 1 FROM public.meter_readings m WHERE m.tenant_id=tenant)
+ OR EXISTS(SELECT 1 FROM public.payments p WHERE p.tenant_id=tenant)
+ OR EXISTS(SELECT 1 FROM public.account_transactions t WHERE t.tenant_id=tenant AND t.account_id=account)
+ OR EXISTS(SELECT 1 FROM public.subscriber_balance_ledger l WHERE l.tenant_id=tenant)
+ OR EXISTS(SELECT 1 FROM public.invoices i WHERE i.tenant_id=tenant)
+ OR EXISTS(SELECT 1 FROM public.offline_sync_operations o WHERE o.tenant_id=tenant AND o.client_operation_id IN(op::text,deposit_op::text))
+ OR EXISTS(SELECT 1 FROM public.mobile_subscriber_change_log m WHERE m.tenant_id=tenant)
+ THEN RAISE EXCEPTION 'CB_A_COMPOUND_ROLLBACK_RESIDUE'; END IF;
+ SELECT * INTO STRICT created FROM public.powerhub_create_subscriber_with_security_deposit(
+  tenant,site,actor,'CB-A rollback compound','0000000143',NULL,NULL,'residential',op,9999,
+  125.5,reading_time,NULL,NULL,true,NULL,NULL,NULL,75,account,'cash',payment_no,NULL,deposit_op);
+ SELECT * INTO STRICT replay FROM public.powerhub_create_subscriber_with_security_deposit(
+  tenant,site,actor,'CB-A rollback compound','0000000143',NULL,NULL,'residential',op,9999,
+  125.5,reading_time,NULL,NULL,true,NULL,NULL,NULL,75,account,'cash',payment_no,NULL,deposit_op);
+ SELECT * INTO STRICT q FROM public.powerhub_subscriber_quota_summary_v2(tenant);
+ IF created.replayed IS DISTINCT FROM false OR replay.replayed IS DISTINCT FROM true
+ OR ROW(created.subscriber_id,created.opening_reading_id,created.security_deposit_payment_id)
+ IS DISTINCT FROM ROW(replay.subscriber_id,replay.opening_reading_id,replay.security_deposit_payment_id)
+ OR ROW(q.current_count,q.quota_limit,q.remaining,q.can_create) IS DISTINCT FROM ROW(1,2,1,true)
+ OR (SELECT count(*) FROM public.subscribers s WHERE s.tenant_id=tenant)<>1
+ OR (SELECT count(*) FROM public.meter_readings m WHERE m.tenant_id=tenant AND m.subscriber_id=created.subscriber_id
+ AND m.id=created.opening_reading_id AND m.reading_at=reading_time AND m.reading_value=125.5 AND m.status='approved' AND m.is_opening_baseline AND m.consumption_kwh=0)<>1
+ OR (SELECT count(*) FROM public.payments p WHERE p.tenant_id=tenant AND p.id=created.security_deposit_payment_id AND p.amount=75 AND p.status='completed' AND p.payment_purpose='security_deposit')<>1
+ OR (SELECT count(*) FROM public.account_transactions t WHERE t.tenant_id=tenant AND t.account_id=account AND t.related_payment_id=created.security_deposit_payment_id AND t.amount=75)<>1
+ OR (SELECT count(*) FROM public.subscriber_balance_ledger l WHERE l.tenant_id=tenant AND l.payment_id=created.security_deposit_payment_id AND l.balance_type='security_deposit' AND l.amount=75)<>1
+ OR (SELECT count(*) FROM public.meter_readings m WHERE m.tenant_id=tenant)<>1
+ OR (SELECT count(*) FROM public.payments p WHERE p.tenant_id=tenant)<>1
+ OR (SELECT count(*) FROM public.account_transactions t WHERE t.tenant_id=tenant AND t.account_id=account)<>1
+ OR (SELECT count(*) FROM public.subscriber_balance_ledger l WHERE l.tenant_id=tenant)<>1
+ OR (SELECT count(*) FROM public.offline_sync_operations o WHERE o.tenant_id=tenant AND o.site_id=site AND o.user_id=actor AND o.client_operation_id IN(op::text,deposit_op::text))<>2
+ OR EXISTS(SELECT 1 FROM public.invoices i WHERE i.tenant_id=tenant)
+ THEN RAISE EXCEPTION 'CB_A_COMPOUND_ROLLBACK_RETRY_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_COMPOSED_A1_COMPOUND_ROLLBACK_RETRY_PASS; subtransaction rollback and exact retry; GL acceptance unresolved';
+END $compound_rollback$;
 RESET ROLE;
 ROLLBACK;
 
