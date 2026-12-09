@@ -320,7 +320,13 @@ if [[ "$kind" == historical-candidate ]]; then
     echo 'PR359_CBA_RUNTIME_ROLE_GROUP_FAIL' >&2
     runtime_failed=1
   fi
-  if sql < supabase/tests/pr359_cba_composed_a2_positive_run.sql; then
+  # Install the exact historical knowledge payload after the positive A2 fixture
+  # has provisioned its disposable author. Both groups share the outer rollback.
+  if {
+    sed '$d' supabase/tests/pr359_cba_composed_a2_positive_run.sql
+    cat supabase/tests/fixtures/pr359_cba_knowledge_seed_candidate_20261209.sql
+    printf '\nROLLBACK;\n'
+  } | sql; then
     echo 'PR359_CBA_A2_POSITIVE_RUN_GROUP_PASS'
   else
     echo 'PR359_CBA_A2_POSITIVE_RUN_GROUP_FAIL' >&2
