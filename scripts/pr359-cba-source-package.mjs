@@ -46,6 +46,8 @@ const candidateRoots=[
   "scripts/pr359-cba-source-package.mjs",
   "scripts/pr359-cba-candidate-catalog.sql",
   "scripts/pr359-cba-candidate-catalog.mjs",
+  "scripts/pr359-cba-compare-schema-packages.mjs",
+  "scripts/pr359-cba-compare-schema-packages.test.mjs",
   "docs/security/pr359-r4-staging-object-register-20261120.json",
   ".github/workflows/pr359-cba-local-schema-replay.yml",
   ".github/workflows/pr359-cba-integration-isolated.yml",
