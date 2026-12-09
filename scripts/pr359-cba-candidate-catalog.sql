@@ -116,7 +116,7 @@ WITH functions AS (
                  pg_get_userbyid(g.grantor),CASE WHEN g.grantee=0 THEN 'PUBLIC' ELSE pg_get_userbyid(g.grantee) END,
                  g.privilege_type,g.is_grantable)
                  ORDER BY pg_get_userbyid(g.grantor),CASE WHEN g.grantee=0 THEN 'PUBLIC' ELSE pg_get_userbyid(g.grantee) END,g.privilege_type,g.is_grantable),'[]'::jsonb)
-                 FROM aclexplode(coalesce(a.attacl,'{}'::aclitem[])) g)) ORDER BY a.attnum),'[]'::jsonb)
+                 FROM aclexplode(CASE WHEN cardinality(a.attacl)>0 THEN a.attacl ELSE NULL::aclitem[] END) g)) ORDER BY a.attnum),'[]'::jsonb)
           FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
           WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped),
         'indexes',(SELECT coalesce(jsonb_agg(jsonb_build_object(
