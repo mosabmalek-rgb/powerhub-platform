@@ -48,3 +48,32 @@ export async function loadCompleteCampaignStatuses(
   }
   return result;
 }
+
+export function parseCampaignRequestedCount(requested: unknown, queued: number): number {
+  if (typeof requested !== "number" || !Number.isSafeInteger(requested) ||
+      requested < queued || requested > 500) {
+    throw new Error("Invalid campaign requested count");
+  }
+  return requested;
+}
+
+const dispatchResultStatuses = new Set(["submitted", "failed", "skipped", "needs_review"]);
+
+// An incomplete dispatch response is uncertain, not a successful or failed send.
+// Never retry here: the worker may have committed or submitted to the provider.
+export function requireCompleteDispatchBatch<T extends { notificationId: number; status: string }>(
+  ids: readonly number[], results: readonly T[],
+): readonly T[] {
+  const remaining = new Set(ids);
+  if (remaining.size !== ids.length || ids.some(id => !Number.isSafeInteger(id) || id < 1) ||
+      !Array.isArray(results) || results.length !== ids.length) {
+    throw new Error("Incomplete notification dispatch result");
+  }
+  for (const row of results) {
+    if (!row || !remaining.delete(row.notificationId) || !dispatchResultStatuses.has(row.status)) {
+      throw new Error("Invalid notification dispatch result");
+    }
+  }
+  if (remaining.size) throw new Error("Incomplete notification dispatch result");
+  return results;
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { loadCompleteCampaignStatuses, parseCompleteCampaignRecipientIds, selectCampaignStatusIds } from "./unified-messaging-campaign-status";
+import { loadCompleteCampaignStatuses, parseCompleteCampaignRecipientIds, selectCampaignStatusIds, parseCampaignRequestedCount, requireCompleteDispatchBatch } from "./unified-messaging-campaign-status";
 
 describe("complete campaign status aggregation", () => {
   it("reads 500 notifications in five bounded requests", async () => {
@@ -68,5 +68,28 @@ describe("campaign recipient and resume contract", () => {
   });
   it("rejects a noncanonical returned identity rather than coercing it", async () => {
     await expect(loadCompleteCampaignStatuses([1], async () => [{id:true,status:"pending"}])).rejects.toThrow();
+  });
+});
+
+describe("campaign count and dispatch reconciliation", () => {
+  it("requires the persisted requested count to cover every queued recipient", () => {
+    expect(parseCampaignRequestedCount(500, 499)).toBe(500);
+    expect(parseCampaignRequestedCount(0, 0)).toBe(0);
+    for (const value of [null, undefined, "3", 2, 501, 3.5, NaN]) {
+      expect(() => parseCampaignRequestedCount(value, 3)).toThrow();
+    }
+  });
+  it("accepts each complete dispatch state, independent of result order", () => {
+    const rows = ["submitted", "failed", "skipped", "needs_review"].map((status, i) => ({notificationId:i+1,status})).reverse();
+    expect(requireCompleteDispatchBatch([1,2,3,4],rows)).toEqual(rows);
+  });
+  it.each([
+    [],
+    [{notificationId:1,status:"submitted"}],
+    [{notificationId:1,status:"submitted"},{notificationId:1,status:"failed"}],
+    [{notificationId:1,status:"submitted"},{notificationId:3,status:"failed"}],
+    [{notificationId:1,status:"submitted"},{notificationId:2,status:"pending"}],
+  ].map(rows => ({rows})))("rejects incomplete or inconsistent dispatch results %#", ({rows}) => {
+    expect(() => requireCompleteDispatchBatch([1,2],rows)).toThrow();
   });
 });

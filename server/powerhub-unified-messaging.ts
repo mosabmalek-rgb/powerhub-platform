@@ -10,7 +10,7 @@ import { decimalAmountToMinorUnits, formatPolicyAwareMessageAmount, minorUnitsTo
 import { validateAutomationIdPage, buildAutomaticOccurrenceKey, buildInvoiceOverdueOperationKey, isIncrementalAutomaticEvent, isInvoiceOverdueEligible, isLaterOverdueInvoiceCandidate } from "./unified-messaging-automation-policy";
 import { normalizeInternationalPhone } from "../shared/phone";
 import { logSafeSupabaseWorkerQueryFailure } from "./safe-supabase-worker-error";
-import { loadCompleteCampaignStatuses, parseCompleteCampaignRecipientIds, selectCampaignStatusIds } from "./unified-messaging-campaign-status";
+import { loadCompleteCampaignStatuses, parseCompleteCampaignRecipientIds, selectCampaignStatusIds, parseCampaignRequestedCount, requireCompleteDispatchBatch } from "./unified-messaging-campaign-status";
 
 const channelSchema = z.enum(["sms", "whatsapp"]);
 const sendTypeSchema = z.enum(["manual", "automatic", "scheduled"]);
@@ -150,14 +150,20 @@ async function getCampaignDeliveryCounts(tenantId: number, siteId: number, campa
     .eq("id", campaignId).eq("tenant_id", tenantId).eq("site_id", siteId).maybeSingle();
   if (campaign.error || !campaign.data) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر تحميل حالة مستلمي الحملة." });
   const ids = await getCompleteCampaignRecipientIds(admin, campaignId, campaign.data.queued);
+  let requested: number;
+  try {
+    requested = parseCampaignRequestedCount(campaign.data.requested, ids.length);
+  } catch {
+    throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"تعذر التحقق من العدد الأصلي لمستلمي الحملة."});
+  }
   const rows = await getCompleteCampaignStatuses(admin, tenantId, ids);
   const count = (statuses:string[]) => rows.filter((r:any) => statuses.includes(String(r.status))).length;
   return {
-    requested: Number(campaign.data.requested ?? ids.length),
-    queued: Number(campaign.data.queued ?? ids.length),
+    requested,
+    queued: ids.length,
     submitted: count(["submitted","delivered","read"]),
     failed: count(["failed"]),
-    skipped: Math.max(0, Number(campaign.data.requested ?? ids.length) - ids.length),
+    skipped: requested - ids.length,
     pending: count(["pending","queued"]),
     processing: count(["processing"]),
     needsReview: count(["needs_review"]),
@@ -175,7 +181,7 @@ async function processNotificationIdsInBatches(
   for (let offset = 0; offset < notificationIds.length; offset += 50) {
     const batch = notificationIds.slice(offset, offset + 50);
     const result = await processNotificationQueueForTenant(tenantId, actorUserId, batch);
-    all.push(...(result.results ?? []));
+    all.push(...requireCompleteDispatchBatch(batch, result.results));
     if (heartbeat && offset + 50 < notificationIds.length) await heartbeat();
   }
   return {
@@ -1361,7 +1367,7 @@ export const powerhubUnifiedMessagingRouter = router({
       const rawPreviousReviewFailed = Number((previousAudit.data?.metadata as any)?.reviewPersistenceFailed ?? 0);
       const previousReviewFailed = Number.isFinite(rawPreviousReviewFailed) ? Math.max(0,Math.trunc(rawPreviousReviewFailed)) : 0;
       const reviewPersistenceFailed = previousReviewFailed + countUnconfirmedNeedsReviewPersistence(resumedResult.results);
-      const needsReview = effectiveNeedsReviewCount(replayRow.needs_review,resumedResult.results);
+      const needsReview = effectiveNeedsReviewCount(liveCounts.needsReview,resumedResult.results);
       await writeSupabaseAudit({
         userId:ctx.user.id,tenantId:access.tenantId,siteId:input.siteId,entityType:"message_campaign",
         entityId:String(campaignId),action:"send_manual_replay",
@@ -1372,13 +1378,13 @@ export const powerhubUnifiedMessagingRouter = router({
       if (pendingIds.length === 0) {
         return {campaignId,operationId:input.operationId,status:liveCounts.pending + liveCounts.processing > 0 ? "processing" : liveCounts.status,
           requested:liveCounts.requested,submitted:liveCounts.submitted,failed:liveCounts.failed,skipped:liveCounts.skipped,
-          pending:liveCounts.pending,processing:liveCounts.processing,needsReview:liveCounts.needsReview,
+          pending:liveCounts.pending,processing:liveCounts.processing,needsReview:Math.max(liveCounts.needsReview,needsReview),
           reviewPersistenceFailed,results:[],replayed:true};
       }
       return {
         campaignId,operationId:input.operationId,status:liveCounts.pending + liveCounts.processing > 0 ? "processing" : liveCounts.status,
         requested:liveCounts.requested,submitted:liveCounts.submitted,failed:liveCounts.failed,skipped:liveCounts.skipped,
-        pending:liveCounts.pending,processing:liveCounts.processing,needsReview:liveCounts.needsReview,
+        pending:liveCounts.pending,processing:liveCounts.processing,needsReview:Math.max(liveCounts.needsReview,needsReview),
         reviewPersistenceFailed,results:resumedResult.results,replayed:true,resumedPending:pendingIds.length,
       };
     }
