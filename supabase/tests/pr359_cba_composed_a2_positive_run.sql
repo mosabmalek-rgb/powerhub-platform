@@ -503,6 +503,63 @@ BEGIN
  IF EXISTS(SELECT 1 FROM public.powerhub_payment_completion_page_v2(tenant,site,automation,'cba-documentation-followup',0) p WHERE p.id=payment.payment_id)
  THEN RAISE EXCEPTION 'CB_A_DOCUMENTATION_QUEUE_REDISCOVERY'; END IF;
  RAISE NOTICE 'PR359_CBA_COMPOSED_A2_DOCUMENTATION_APPROVED_RECEIPT_QUEUE_PASS; pending only; no provider delivery';
+ -- A second documented installment must settle the same invoice without
+ -- conflating the two payment identities, cash movements or receipt messages.
+ DECLARE
+  final_request record; final_payment record; final_replay record;
+  final_operation uuid:=gen_random_uuid(); final_attempt uuid:=gen_random_uuid();
+  final_occurrence text:='cba-documentation-final-installment';
+  final_op text; final_page jsonb; final_msg record;
+ BEGIN
+  SELECT * INTO STRICT final_request FROM public.powerhub_submit_payment_documentation(tenant,site,actor,subscriber,invoice,account,25,'cash',NULL,NULL,NULL,NULL,final_operation);
+  IF final_request.replayed IS DISTINCT FROM false
+   OR final_request.request_id IN (request.request_id,rejected_request.request_id)
+   OR NOT EXISTS(SELECT 1 FROM public.invoices i WHERE i.id=invoice AND i.tenant_id=tenant AND i.paid_amount=25 AND i.balance_due=25)
+   OR (SELECT count(*) FROM public.payments p WHERE p.tenant_id=tenant AND p.invoice_id=invoice)<>1
+   OR (SELECT count(*) FROM public.account_transactions t WHERE t.tenant_id=tenant AND t.account_id=account)<>1
+   OR (SELECT count(*) FROM public.powerhub_payment_completion_events_v2 e WHERE e.tenant_id=tenant AND e.site_id=site)<>event_before+1
+  THEN RAISE EXCEPTION 'CB_A_DOCUMENTATION_FINAL_PENDING_EFFECT'; END IF;
+  SELECT * INTO STRICT final_payment FROM public.powerhub_approve_payment_documentation(tenant,site,actor,final_request.request_id);
+  SELECT * INTO STRICT final_replay FROM public.powerhub_approve_payment_documentation(tenant,site,actor,final_request.request_id);
+  IF final_payment.replayed IS DISTINCT FROM false
+   OR final_payment.payment_id IS NOT DISTINCT FROM payment.payment_id
+   OR ROW(final_replay.payment_id,final_replay.replayed) IS DISTINCT FROM ROW(final_payment.payment_id,true)
+   OR NOT EXISTS(SELECT 1 FROM public.payment_documentation_requests r WHERE r.id=final_request.request_id AND r.tenant_id=tenant AND r.site_id=site AND r.status='approved' AND r.payment_id=final_payment.payment_id)
+   OR NOT EXISTS(SELECT 1 FROM public.invoices i WHERE i.id=invoice AND i.tenant_id=tenant AND i.total_amount=50 AND i.paid_amount=50 AND i.balance_due=0)
+   OR (SELECT count(*) FROM public.payments p WHERE p.tenant_id=tenant AND p.invoice_id=invoice)<>2
+   OR (SELECT count(*) FROM public.payments p WHERE p.tenant_id=tenant AND p.site_id=site AND p.invoice_id=invoice AND p.id IN (payment.payment_id,final_payment.payment_id) AND p.status='completed' AND p.amount=25 AND p.invoice_applied_amount=25 AND p.subscriber_credit_amount=0)<>2
+   OR (SELECT count(*) FROM public.account_transactions t WHERE t.tenant_id=tenant AND t.account_id=account AND t.related_payment_id=final_payment.payment_id AND t.amount=25 AND t.transaction_type='collection')<>1
+   OR (SELECT count(*) FROM public.powerhub_payment_completion_events_v2 e WHERE e.tenant_id=tenant AND e.site_id=site)<>event_before+2
+   OR (SELECT count(*) FROM public.powerhub_payment_completion_targets_v2 t WHERE t.tenant_id=tenant AND t.site_id=site AND t.automation_id=automation AND t.payment_id=final_payment.payment_id)<>1
+   OR NOT EXISTS(SELECT 1 FROM public.powerhub_payment_completion_page_v2(tenant,site,automation,final_occurrence,0) p WHERE p.id=final_payment.payment_id AND p.invoice_id=invoice)
+   OR EXISTS(SELECT 1 FROM public.powerhub_payment_completion_page_v2(tenant,site,automation,final_occurrence,0) p WHERE p.id=payment.payment_id)
+  THEN RAISE EXCEPTION 'CB_A_DOCUMENTATION_FINAL_INSTALLMENT_RECONCILIATION'; END IF;
+  IF public.powerhub_claim_unified_automation_run_v2(tenant,site,automation,final_occurrence,final_attempt) IS DISTINCT FROM true
+  THEN RAISE EXCEPTION 'CB_A_DOCUMENTATION_FINAL_QUEUE_CLAIM'; END IF;
+  final_op:=format('automation:%s:payment:%s',automation,final_payment.payment_id);
+  final_page:=jsonb_build_array(jsonb_build_object('subscriber_id',subscriber,'invoice_id',invoice,'payment_id',final_payment.payment_id,
+  'operation_key',final_op,'event_type','payment_received','template_id',template,'recipient',phone,'scheduled_at',now(),
+  'payload',jsonb_build_object('operationKey',final_op,'automationId',automation,'occurrenceKey',final_occurrence,'renderedText','Disposable final installment receipt')));
+  PERFORM public.powerhub_queue_automation_page_v2(tenant,site,automation,final_occurrence,final_attempt,queue_actor,final_page);
+  SELECT * INTO STRICT final_msg FROM public.notification_messages m WHERE m.tenant_id=tenant AND m.operation_key=final_op;
+  PERFORM public.powerhub_queue_automation_page_v2(tenant,site,automation,final_occurrence,final_attempt,queue_actor,final_page);
+  PERFORM public.powerhub_finish_unified_automation_run_v2(tenant,site,automation,final_occurrence,final_attempt,'completed',1,1,0,0,NULL);
+  IF final_msg.id IS NOT DISTINCT FROM msg.id
+   OR (SELECT count(*) FROM public.notification_messages m WHERE m.tenant_id=tenant)<>message_before+2
+   OR (SELECT count(*) FROM public.notification_messages m WHERE m.tenant_id=tenant AND m.operation_key IN (op,final_op))<>2
+   OR NOT EXISTS(SELECT 1 FROM public.notification_messages m WHERE m.id=msg.id AND m.payload=msg.payload AND m.status='pending')
+   OR NOT EXISTS(SELECT 1 FROM public.notification_messages m WHERE m.id=final_msg.id AND m.payload=final_msg.payload AND m.status='pending' AND m.invoice_id=invoice AND m.subscriber_id=subscriber AND m.automation_id=automation)
+   OR EXISTS(SELECT 1 FROM public.powerhub_payment_completion_page_v2(tenant,site,automation,'cba-documentation-final-followup',0) p WHERE p.id IN (payment.payment_id,final_payment.payment_id))
+   OR (SELECT count(*) FROM public.payments p WHERE p.tenant_id=tenant AND p.invoice_id=invoice)<>2
+   OR (SELECT count(*) FROM public.account_transactions t WHERE t.tenant_id=tenant AND t.account_id=account)<>2
+   OR (SELECT sum(t.amount) FROM public.account_transactions t WHERE t.tenant_id=tenant AND t.account_id=account AND t.transaction_type='collection') IS DISTINCT FROM 50::numeric
+   OR (SELECT count(*) FROM public.account_transactions t WHERE t.tenant_id=tenant AND t.account_id=account AND t.related_payment_id=payment.payment_id AND t.amount=25 AND t.transaction_type='collection')<>1
+   OR (SELECT count(*) FROM public.audit_logs a WHERE a.tenant_id=tenant AND a.site_id=site AND a.entity_type='payment_documentation_request' AND a.entity_id=final_request.request_id::text AND a.action='approve')<>1
+   OR NOT EXISTS(SELECT 1 FROM public.payment_documentation_requests r WHERE r.id=rejected_request.request_id AND r.tenant_id=tenant AND r.site_id=site AND r.status='rejected' AND r.payment_id IS NULL)
+   OR NOT EXISTS(SELECT 1 FROM public.invoices i WHERE i.id=invoice AND i.tenant_id=tenant AND i.paid_amount=50 AND i.balance_due=0)
+  THEN RAISE EXCEPTION 'CB_A_DOCUMENTATION_FINAL_QUEUE_RECONCILIATION'; END IF;
+  RAISE NOTICE 'PR359_CBA_COMPOSED_A2_DOCUMENTATION_TWO_INSTALLMENT_SETTLEMENT_PASS; two payments, two cash movements, two pending receipts; GL acceptance unresolved';
+ END;
 END $approve$;
 RESET ROLE;
 ROLLBACK;
