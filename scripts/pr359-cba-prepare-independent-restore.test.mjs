@@ -110,3 +110,15 @@ test("reconstructs the original BETWEEN expression only for the exact reviewed c
  assert.throws(()=>preserveReviewedTableRepresentation([lines[0],check.replace("<= 7","<= 8"),lines[2]],{}),/check changed/);
  assert.equal(lines[1],check);
 });
+
+test("recognizes reviewed identity sequence definitions and rejects missing or ambiguous creation evidence",()=>{
+ const names=["generator_fuel_alert_setting_operations","generator_fuel_alert_settings","powerhub_fuel_alert_dispatches"];
+ const objects=names.map(name=>({schema:"public",kind:"relation",id:"public."+name+"_id_seq#S",owner:"postgres",extension_name:"",relkind:"S",acl_is_null:false,
+ acl_sha256:"4122d7a674a03821a0bb7eeac2f5a9d39469dc13a324ec8b5cd0ac0231f13d16",
+ acl_grants:["SELECT","UPDATE","USAGE"].map(p=>["postgres","postgres",p,false])}));
+ const lines=names.flatMap(name=>["ALTER TABLE public."+name+" ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (","    SEQUENCE NAME public."+name+"_id_seq","    START WITH 1","    INCREMENT BY 1",");"]);
+ assert.deepEqual(reviewedOwnerAclPlan({objects},lines),names.map(name=>"GRANT ALL PRIVILEGES ON SEQUENCE public."+name+"_id_seq TO postgres;"));
+ assert.throws(()=>reviewedOwnerAclPlan({objects},lines.slice(5)),/creation evidence changed/);
+ assert.throws(()=>reviewedOwnerAclPlan({objects},lines.map(l=>l.replace("ALTER COLUMN id ","ALTER COLUMN other "))),/creation evidence changed/);
+ assert.throws(()=>reviewedOwnerAclPlan({objects},[...lines,...lines.slice(0,5)]),/creation evidence changed/);
+});

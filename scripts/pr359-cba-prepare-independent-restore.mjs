@@ -132,7 +132,17 @@ export function reviewedOwnerAclPlan(sourceCatalog,lines){
  for(const [name,kind] of ownerOnlyRelations){
    const ddl=kind==="S"?"CREATE SEQUENCE ":"CREATE TABLE ";
    const prefix=ddl+name+(kind==="S"?"":" (");
-   if(!lines.some(l=>kind==="S"?l===prefix||l.startsWith(prefix+" "):l===prefix))continue;
+   // pg_dump emits an identity-owned sequence as an ALTER TABLE identity
+   // clause rather than CREATE SEQUENCE. Match the exact reviewed parent
+   // and column; a reference alone is not creation evidence.
+   const parent=kind==="S"?name.slice(0,-"_id_seq".length):null;
+   const standalone=lines.flatMap((l,i)=>(kind==="S"?l===prefix||l.startsWith(prefix+" "):l===prefix)?[i]:[]);
+   const identity=kind==="S"?lines.flatMap((l,i)=>l==="    SEQUENCE NAME "+name&&
+     lines[i-1]==="ALTER TABLE "+parent+" ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY ("?[i]:[]):[];
+   const evidence=[...standalone,...identity];
+   const sourcePresent=(sourceCatalog.objects??[]).some(o=>o.id===name+"#"+kind&&o.kind==="relation");
+   if(!evidence.length&&!sourcePresent)continue;
+   assert.equal(evidence.length,1,"reviewed owner ACL creation evidence changed");
    const [schema,relname]=name.split(".");
    const matches=(sourceCatalog.objects??[]).filter(o=>o.schema===schema&&o.kind==="relation"&&o.id===name+"#"+kind);
    assert.equal(matches.length,1,"reviewed owner ACL evidence required");
