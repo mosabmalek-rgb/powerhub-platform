@@ -29,6 +29,31 @@ preflight="$(sql -qAt -c "SELECT current_database()='postgres' AND NOT pg_is_in_
 work="$(mktemp -d "$RUNNER_TEMP/cba-import.XXXXXX")"
 trap 'rm -f -- "$work/import.sql" "$work/catalog.json" "$work/restored.sql"; rmdir -- "$work"' EXIT
 node scripts/pr359-cba-prepare-independent-restore.mjs "$package/application-schema.sql" "$work/import.sql"
+# Reproduce only the explicit extension prerequisite from historical migration
+# 20261105184832_powerhub_company_account_history_trigram_search.sql.
+# The selected application schemas do not carry extension installation DDL.
+# Do not relocate or replace a conflicting installation, or grant privileges.
+sql -qAt <<'SQL'
+BEGIN;
+DO $extension_prerequisite$
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_namespace WHERE nspname='extensions')
+ THEN RAISE EXCEPTION 'CB_A_INDEPENDENT_RESTORE_EXTENSIONS_SCHEMA_MISSING'; END IF;
+ IF EXISTS(SELECT 1 FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace
+    WHERE e.extname='pg_trgm' AND n.nspname<>'extensions')
+ THEN RAISE EXCEPTION 'CB_A_INDEPENDENT_RESTORE_PG_TRGM_SCHEMA_MISMATCH'; END IF;
+END $extension_prerequisite$;
+CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA extensions;
+DO $extension_verify$
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace
+     JOIN pg_opclass c ON c.opcnamespace=n.oid JOIN pg_am a ON a.oid=c.opcmethod
+     WHERE e.extname='pg_trgm' AND n.nspname='extensions' AND c.opcname='gin_trgm_ops' AND a.amname='gin')
+ THEN RAISE EXCEPTION 'CB_A_INDEPENDENT_RESTORE_PG_TRGM_PREREQUISITE_MISSING'; END IF;
+END $extension_verify$;
+COMMIT;
+SQL
+echo PR359_CBA_INDEPENDENT_RESTORE_PG_TRGM_PREREQUISITE_PASS
 echo PR359_CBA_INDEPENDENT_RESTORE_BEGIN
 # Use the existing owner context, no escalation or error suppression. If any
 # dependency, owner, ACL, or schema definition fails, rollback the entire import.
