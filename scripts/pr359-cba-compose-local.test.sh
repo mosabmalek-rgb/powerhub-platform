@@ -103,6 +103,7 @@ case "$1" in
         if [[ "$CASE" == queue_race_failure ]]; then echo 2; else echo 1; fi
       else echo 0; fi
     elif [[ "$input" == *CB_A_QUEUE_RACE_* || "$input" == *PR359_CBA_QUEUE_RACE_FIXTURE_READY* ]]; then
+      if [[ "$CASE" == claim_race_failure && "$input" == *CB_A_QUEUE_RACE_CLAIM_FINAL_STATE* ]]; then exit 1; fi
       :
     elif [[ "$*" == *CBA_QUOTA_RACE_BLOCKED* ]]; then
       echo t
@@ -218,7 +219,7 @@ run_case() {
       grep -q PR359_CBA_A2_POSITIVE_RUN_GROUP_PASS "$work/out"
       grep -q PR359_CBA_A2_PAYMENT_VISIBILITY_GROUP_FAIL "$work/out"
       [[ $(grep -c '^dropdb$' "$CBA_TEST_LOG") == 1 ]];;
-    queue_race_failure)
+    queue_race_failure|claim_race_failure)
       grep -q PR359_CBA_A2_LATE_PAYMENT_DISCOVERY_GROUP_PASS "$work/out"
       grep -q PR359_CBA_A2_CONCURRENT_QUEUE_GROUP_FAIL "$work/out"
       [[ $(grep -c '^dropdb$' "$CBA_TEST_LOG") == 1 ]];;
@@ -250,6 +251,7 @@ run_case visibility_failure fail historical-candidate supabase_db_pr359-cba-loca
 run_case ordering_failure fail historical-candidate supabase_db_pr359-cba-local-schema
 run_case late_payment_failure fail historical-candidate supabase_db_pr359-cba-local-schema
 run_case queue_race_failure fail historical-candidate supabase_db_pr359-cba-local-schema
+run_case claim_race_failure fail historical-candidate supabase_db_pr359-cba-local-schema
 run_case template_exit_race pass historical-candidate supabase_db_pr359-cba-local-schema
 run_case template_metadata_difference pass historical-candidate supabase_db_pr359-cba-local-schema
 run_case template_metadata_invalid fail historical-candidate supabase_db_pr359-cba-local-schema

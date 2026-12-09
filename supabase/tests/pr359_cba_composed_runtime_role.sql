@@ -528,6 +528,7 @@ END $rollback_account$;
 SET LOCAL ROLE service_role;
 DO $compound_rollback$
 DECLARE tenant bigint; site bigint; actor bigint; account bigint; q record; created record; replay record;
+ original_fingerprint text; original_deposit_fingerprint text; old_timezone text;
  op uuid:=gen_random_uuid(); deposit_op uuid:=gen_random_uuid();
  reading_time timestamptz:=date_trunc('milliseconds',now()-interval '1 hour');
  payment_no text:='CBA-'||gen_random_uuid()::text;
@@ -568,9 +569,26 @@ BEGIN
  SELECT * INTO STRICT created FROM public.powerhub_create_subscriber_with_security_deposit(
   tenant,site,actor,'CB-A rollback compound','0000000143',NULL,NULL,'residential',op,9999,
   125.5,reading_time,NULL,NULL,true,NULL,NULL,NULL,75,account,'cash',payment_no,NULL,deposit_op);
+ SELECT o.request_fingerprint INTO STRICT original_fingerprint FROM public.offline_sync_operations o
+ WHERE o.tenant_id=tenant AND o.site_id=site AND o.user_id=actor AND o.client_operation_id=op::text;
+ SELECT o.request_fingerprint INTO STRICT original_deposit_fingerprint FROM public.offline_sync_operations o
+ WHERE o.tenant_id=tenant AND o.site_id=site AND o.user_id=actor AND o.client_operation_id=deposit_op::text;
+ IF original_fingerprint IS NULL OR btrim(original_fingerprint)='' THEN
+  RAISE EXCEPTION 'CB_A_COMPOUND_ORIGINAL_INTENT_MISSING';
+ END IF;
+ -- Equivalent numeric scale and session timezone must not change intent.
+ old_timezone:=current_setting('TimeZone');
+ PERFORM set_config('TimeZone','Pacific/Auckland',true);
  SELECT * INTO STRICT replay FROM public.powerhub_create_subscriber_with_security_deposit(
   tenant,site,actor,'CB-A rollback compound','0000000143',NULL,NULL,'residential',op,9999,
-  125.5,reading_time,NULL,NULL,true,NULL,NULL,NULL,75,account,'cash',payment_no,NULL,deposit_op);
+  125.500,reading_time::text::timestamptz,NULL,NULL,true,NULL,NULL,NULL,75.00,account,'cash',payment_no,NULL,deposit_op);
+ PERFORM set_config('TimeZone',old_timezone,true);
+ IF NOT EXISTS(SELECT 1 FROM public.offline_sync_operations o WHERE o.tenant_id=tenant AND o.site_id=site
+  AND o.user_id=actor AND o.client_operation_id=op::text AND o.request_fingerprint IS NOT DISTINCT FROM original_fingerprint)
+ OR NOT EXISTS(SELECT 1 FROM public.offline_sync_operations o WHERE o.tenant_id=tenant AND o.site_id=site
+  AND o.user_id=actor AND o.client_operation_id=deposit_op::text AND o.request_fingerprint IS NOT DISTINCT FROM original_deposit_fingerprint)
+ THEN RAISE EXCEPTION 'CB_A_COMPOUND_INTENT_JOURNAL_DRIFT'; END IF;
+ RAISE NOTICE 'PR359_CBA_COMPOSED_A1_EQUIVALENT_INTENT_REPLAY_PASS; canonical scale and instant';
  SELECT * INTO STRICT q FROM public.powerhub_subscriber_quota_summary_v2(tenant);
  IF created.replayed IS DISTINCT FROM false OR replay.replayed IS DISTINCT FROM true
  OR ROW(created.subscriber_id,created.opening_reading_id,created.security_deposit_payment_id)
