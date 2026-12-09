@@ -92,7 +92,7 @@ case "$1" in
       echo t
     elif [[ "$*" == *"application_name='cba_quota_race_first'"* ]]; then
       echo t
-    elif [[ "$input" == *CB_A_QUOTA_RACE_* || "$input" == *PR359_CBA_QUOTA_RACE_FIXTURE_READY* ]]; then
+    elif [[ "$input" == *CB_A_QUOTA_RACE_* || "$input" == *PR359_CBA_QUOTA_RACE_FIXTURE_READY* || "$input" == *CB_A_LATE_REDISCOVERY_MISMATCH* || "$input" == *PR359_CBA_LATE_PAYMENT_FIXTURE_READY* ]]; then
       :
     elif [[ "$*" == *CBA_SITE_SETTLEMENT_BLOCKED* ]]; then
       echo t

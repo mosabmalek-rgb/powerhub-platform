@@ -254,6 +254,21 @@ if [[ "$kind" == historical-candidate ]]; then
     echo 'PR359_CBA_A1_QUOTA_RACE_GROUP_FAIL' >&2
     runtime_failed=1
   fi
+  # Run each mixed writer pair independently; do not short-circuit on a failure.
+  for quota_case in offline_deposit deposit_offline restore_bulk bulk_restore; do
+    if "cba_quota_race_$quota_case"; then
+      echo "PR359_CBA_A1_MIXED_QUOTA_CASE_PASS $quota_case"
+    else
+      echo "PR359_CBA_A1_MIXED_QUOTA_CASE_FAIL $quota_case" >&2
+      runtime_failed=1
+    fi
+  done
+  if sql < supabase/tests/pr359_cba_composed_late_payment_fixture.sql && sql < supabase/tests/pr359_cba_composed_late_payment.sql; then
+    echo 'PR359_CBA_A2_LATE_PAYMENT_DISCOVERY_GROUP_PASS'
+  else
+    echo 'PR359_CBA_A2_LATE_PAYMENT_DISCOVERY_GROUP_FAIL' >&2
+    runtime_failed=1
+  fi
   [[ "$runtime_failed" == 0 ]] || exit 1
 else
   sql < supabase/tests/pr359_cba_composed_runtime_role.sql
