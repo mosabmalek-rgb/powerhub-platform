@@ -148,6 +148,26 @@ jobs:
       - name: Characterize missing 0005 prerequisite with pinned upstream template (non-authorizing)
         if: failure() && steps.local_start.outcome == 'success' && steps.historical_replay.outcome == 'failure'
         run: bash scripts/pr359-cba-rls-history-probe.sh
+      - name: Classify disposable PostgreSQL failure without exposing log contents
+        if: failure() && steps.local_start.outcome == 'success'
+        run: |
+          set -euo pipefail
+          docker --host unix:///var/run/docker.sock logs --since 20m supabase_db_pr359-cba-local-schema 2>&1 | python3 -c '
+          import sys
+          patterns = {
+              "recovery": ("database system is in recovery mode", "redo starts at", "automatic recovery"),
+              "backend_exit": ("terminated by signal", "server process was terminated", "terminating any other active server processes"),
+              "panic": ("panic:",),
+              "resource": ("no space left on device", "out of memory", "cannot allocate memory"),
+          }
+          counts = dict.fromkeys(patterns, 0)
+          for line in sys.stdin:
+              line = line.lower()
+              for key, terms in patterns.items():
+                  if any(term in line for term in terms):
+                      counts[key] += 1
+          print("PR359_CBA_LOCAL_POSTGRES_DIAGNOSTIC_COUNTS " + " ".join(f"{k}={v}" for k, v in counts.items()))
+          ' || echo 'PR359_CBA_LOCAL_POSTGRES_DIAGNOSTIC_UNAVAILABLE'
       - name: Cleanup disposable local stack
         if: always()
         run: |

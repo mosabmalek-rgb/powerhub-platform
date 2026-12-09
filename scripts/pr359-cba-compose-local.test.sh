@@ -129,6 +129,14 @@ case "$1" in
       :
     elif [[ "$input" == *PR359_CBA_VISIBILITY_FIXTURE_READY* ]]; then
       echo PR359_CBA_VISIBILITY_FIXTURE_READY
+    elif [[ "$*" == *"SELECT current_database()='pr359_runtime_integration_test' AND NOT pg_is_in_recovery();"* ]]; then
+      if [[ "$CASE" == readiness_failure ]]; then echo 'unavailable' >&2; exit 1; fi
+      if [[ "$CASE" == readiness_recovery ]] && ! grep -q '^readiness-recovery$' "$CBA_TEST_LOG"; then
+        echo readiness-recovery >> "$CBA_TEST_LOG"
+        echo 'FATAL:  the database system is in recovery mode' >&2
+        exit 1
+      fi
+      echo t
     elif [[ "$*" == *'-qAt'* ]]; then
       if [[ "$CASE" == writer_acl_failure ]]; then exit 1; fi
       if [[ "$CASE" == writer_acl_drift && $(grep -c '^psql$' "$CBA_TEST_LOG") == 5 ]]; then
@@ -160,12 +168,14 @@ run_case() {
   if [[ "$expected" == pass ]]; then
     grep -q 'PR359_CBA_LOCAL_COMPOSITION_ONLY' "$work/out"
     grep -q 'PR359_CBA_COMPOSED_WRITER_OWNER_ACL_PARITY_PASS' "$work/out"
-    if [[ "$CASE" != historical_candidate && "$CASE" != template_exit_race && "$CASE" != template_metadata_difference ]]; then [[ $(grep -c '^psql$' "$CBA_TEST_LOG") == 6 ]]; fi
+    if [[ "$CASE" != historical_candidate && "$CASE" != template_exit_race && "$CASE" != template_metadata_difference && "$CASE" != readiness_recovery ]]; then [[ $(grep -c '^psql$' "$CBA_TEST_LOG") == 6 ]]; fi
   else
     ! grep -q 'PR359_CBA_LOCAL_COMPOSITION_ONLY' "$work/out"
   fi
   case "$CASE" in
-    historical_candidate|template_exit_race|template_metadata_difference)
+    historical_candidate|template_exit_race|template_metadata_difference|readiness_recovery)
+      grep -q PR359_CBA_POST_TRANSACTION_CLEAN_BOUNDARY_PASS "$work/out"
+      if [[ "$CASE" == readiness_recovery ]]; then grep -q 'PR359_CBA_LOCAL_READINESS_PASS attempts=2' "$work/out"; fi
       grep -q PR359_CBA_LOCAL_TEMPLATE_CATALOG_PARITY_PASS "$work/out"
       if [[ "$CASE" == template_metadata_difference ]]; then
         grep -q 'PR359_CBA_LOCAL_DATABASE_METADATA_OBSERVED owner=t acl=f properties=t role_settings=f' "$work/out"
@@ -246,6 +256,10 @@ run_case() {
       grep -q 'PR359_CBA_A1_MIXED_QUOTA_CASE_PASS bulk_restore' "$work/out"
       grep -q PR359_CBA_A2_LATE_PAYMENT_DISCOVERY_GROUP_FAIL "$work/out"
       [[ $(grep -c '^dropdb$' "$CBA_TEST_LOG") == 1 ]];;
+    readiness_failure)
+      grep -q PR359_CBA_LOCAL_READINESS_UNEXPECTED_FAILURE "$work/out"
+      ! grep -q PR359_CBA_CLEAN_START_GROUP_PASS "$work/out"
+      [[ $(grep -c '^dropdb$' "$CBA_TEST_LOG") == 1 ]];;
     clean_boundary_failure)
       grep -q PR359_CBA_CLEAN_START_GROUP_FAIL "$work/out"
       ! grep -q PR359_CBA_A2_POSITIVE_RUN_GROUP_PASS "$work/out"
@@ -269,6 +283,8 @@ grep -q PR359_CBA_COMPOSED_A2_SITE_SETTLEMENT_SERIALIZATION_PASS "$work/out"
 grep -q 'PR359_CBA_COMPOSED_A1_SUPPLEMENTAL_MATRIX_PASS count=24' "$work/out"
 [[ $(grep -c '^PR359_CBA_COMPOSED_A1_MATRIX_DIRECTION_PASS ' "$work/out") == 24 ]]
 run_case runtime_failure fail historical-candidate supabase_db_pr359-cba-local-schema
+run_case readiness_recovery pass historical-candidate supabase_db_pr359-cba-local-schema
+run_case readiness_failure fail historical-candidate supabase_db_pr359-cba-local-schema
 run_case clean_boundary_failure fail historical-candidate supabase_db_pr359-cba-local-schema
 run_case positive_run_failure fail historical-candidate supabase_db_pr359-cba-local-schema
 run_case visibility_failure fail historical-candidate supabase_db_pr359-cba-local-schema

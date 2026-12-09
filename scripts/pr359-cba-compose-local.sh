@@ -302,6 +302,27 @@ echo PR359_CBA_COMPOSED_WRITER_OWNER_ACL_PARITY_PASS
 # Run both in separate psql sessions; a failure must not hide the other result.
 # Keep the existing behavior for other composition modes.
 if [[ "$kind" == historical-candidate ]]; then
+  # Retry only a read-only connection probe before business fixtures.
+  # Never retry a mutating SQL file, change database settings or waive a failure.
+  candidate_ready=false
+  for attempt in {1..12}; do
+    if readiness="$(sql -qAt -c "SELECT current_database()='pr359_runtime_integration_test' AND NOT pg_is_in_recovery();" </dev/null 2>&1)"; then
+      if [[ "$readiness" == t ]]; then
+        candidate_ready=true
+        echo "PR359_CBA_LOCAL_READINESS_PASS attempts=$attempt"
+        break
+      fi
+      echo 'PR359_CBA_LOCAL_READINESS_UNEXPECTED_RESULT' >&2
+      exit 1
+    fi
+    if [[ "$readiness" != *'database system is in recovery mode'* && "$readiness" != *'database system is starting up'* ]]; then
+      echo 'PR359_CBA_LOCAL_READINESS_UNEXPECTED_FAILURE' >&2
+      exit 1
+    fi
+    echo "PR359_CBA_LOCAL_READINESS_RECOVERY_WAIT attempt=$attempt"
+    if [[ "$attempt" != 12 ]]; then sleep 2; fi
+  done
+  [[ "$candidate_ready" == true ]] || { echo 'PR359_CBA_LOCAL_READINESS_RECOVERY_TIMEOUT' >&2; exit 1; }
   # Establish the clean-start boundary before any business fixtures.
   if sql < supabase/tests/pr359_cba_clean_start_boundary.sql; then
     echo 'PR359_CBA_CLEAN_START_GROUP_PASS'
@@ -338,6 +359,14 @@ if [[ "$kind" == historical-candidate ]]; then
     echo 'PR359_CBA_A2_POSITIVE_RUN_GROUP_PASS'
   else
     echo 'PR359_CBA_A2_POSITIVE_RUN_GROUP_FAIL' >&2
+    runtime_failed=1
+  fi
+  # The preceding positive and runtime-role fixtures must roll back every
+  # business/queue row. Check this before the intentionally committed races.
+  if sql < supabase/tests/pr359_cba_clean_start_boundary.sql; then
+    echo 'PR359_CBA_POST_TRANSACTION_CLEAN_BOUNDARY_PASS'
+  else
+    echo 'PR359_CBA_POST_TRANSACTION_CLEAN_BOUNDARY_FAIL' >&2
     runtime_failed=1
   fi
   # Independent real-payment visibility test. Its committed fixture is
