@@ -81,6 +81,34 @@ export function scanRuntimeFile(file,blob,source,names){
  if(!mentions.length&&!rpc.some(x=>x.target||x.kind==='nonliteral_or_unparsed'))return null;
  return {file,blob,category,mentions,rpc};
 }
+// Bind a separate author-review packet to the current lexical census.
+ // A changed source blob, new site, or missing site requires re-review.
+export function reconcileNonliteral(files,review){
+ assert.equal(review.format,'PR359_CB_A_NONLITERAL_CANDIDATE_SOURCE_REVIEW_V1');
+ assert.match(review.reviewed_commit,/^[a-f0-9]{40}$/);
+ assert.equal(review.full_caller_closure_approved,false);
+ assert.equal(review.global_lock_order_approved,false);
+ assert.equal(review.ownership_approved,false);
+ assert.deepEqual(review.destructive_allowlist,[]);
+ const key=r=>JSON.stringify([r.file,r.blob,r.line]);
+ const observed=files.flatMap(f=>f.rpc.filter(r=>r.kind==='nonliteral_or_unparsed').map(r=>({file:f.file,blob:f.blob,line:r.line})));
+ const reviewed=new Map();
+ for(const r of review.review){
+  assert.match(r.blob,/^[a-f0-9]{40}$/);
+  assert.ok(Number.isInteger(r.line)&&r.line>0);
+  assert.ok(!reviewed.has(key(r)),'duplicate reviewed site');
+  assert.ok(Array.isArray(r.targets)&&r.targets.every(n=>/^[a-z0-9_]+$/.test(n)));
+  reviewed.set(key(r),r);
+ }
+ assert.equal(new Set(observed.map(key)).size,observed.length,'duplicate observed site');
+ const missing=observed.filter(r=>!reviewed.has(key(r)));
+ const stale=[...reviewed.values()].filter(r=>!observed.some(o=>key(o)===key(r)));
+ assert.deepEqual(missing,[],'unreviewed or changed nonliteral source sites');
+ assert.deepEqual(stale,[],'stale nonliteral review sites');
+ return {observed:observed.length,source_bound:observed.length,reviewed_commit:review.reviewed_commit,
+  sites:observed.map(r=>({...r,classification:reviewed.get(key(r)).classification,targets:reviewed.get(key(r)).targets})),
+  full_caller_closure_approved:false,global_lock_order_approved:false};
+}
 export function inventory(ref='HEAD',cwd=process.cwd()){
  assert.ok(ref==='HEAD'||/^[a-f0-9]{40}$/.test(ref));
  const git=args=>execFileSync('git',args,{cwd,encoding:'utf8',maxBuffer:128*1024*1024});
@@ -124,14 +152,16 @@ export function inventory(ref='HEAD',cwd=process.cwd()){
  for(const [file,name] of expect){
   assert.ok(files.find(x=>x.file===file)?.rpc.some(r=>r.kind==='literal'&&r.name===name&&r.target),'missing known RPC candidate: '+file+' '+name);
  }
+ const review=JSON.parse(git(['cat-file','blob',sha+':docs/security/pr359-cb-a-nonliteral-candidate-source-review-20261209.json']));
+ const nonliteral_source_review=reconcileNonliteral(files,review);
  const candidate_coverage=candidateCoverage(files);
  assert.ok(candidate_coverage.every(c=>c.mention_files.length>0),'missing current contract mention: '+candidate_coverage.filter(c=>!c.mention_files.length).map(c=>c.name).join(','));
- return {format:'PR359_CB_A_RUNTIME_CALLER_INVENTORY_V1',commit:sha,candidate_coverage,evidence_blobs:evidencePins.map(x=>x[1]),reviewed_function_identities:ids.length,target_names:names,tracked_runtime_candidate_blobs:blobs.size,excluded_tree_entries:excluded,matching_files:files.length,files,
+ return {format:'PR359_CB_A_RUNTIME_CALLER_INVENTORY_V1',commit:sha,candidate_coverage,nonliteral_source_review,evidence_blobs:evidencePins.map(x=>x[1]),reviewed_function_identities:ids.length,target_names:names,tracked_runtime_candidate_blobs:blobs.size,excluded_tree_entries:excluded,matching_files:files.length,files,
   limitations:['tracked text only; binary, ignored and generated code excluded','lexical mentions and RPC-like calls may include comments, wrappers or non-call text','nonliteral_or_unparsed does not prove a dynamic call target','no complete AST, SQL construction, network or Android runtime closure','does not prove authorization, tenant isolation or transaction boundaries'],
   full_caller_closure_approved:false,global_lock_order_approved:false,ownership_approved:false,staging_inplace_go:false,production_inplace_go:false,pr359_merge_go:false,destructive_allowlist:[]};
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(path.resolve(process.argv[1])).href){
  const args=process.argv.slice(2);assert.ok(args.length===2&&args[0]==='--out','usage: node cb-a-runtime-caller-inventory.mjs --out new-file.json');
  const report=inventory();writeFileSync(args[1],JSON.stringify(report,null,2)+'\n',{flag:'wx',mode:0o600});
- console.log(JSON.stringify({format:report.format,commit:report.commit,reviewed_function_identities:report.reviewed_function_identities,matching_files:report.matching_files,literal_target_candidates:report.files.flatMap(f=>f.rpc).filter(r=>r.target).length,nonliteral_or_unparsed_candidates:report.files.flatMap(f=>f.rpc).filter(r=>r.kind==='nonliteral_or_unparsed').length,full_caller_closure_approved:false}));
+ console.log(JSON.stringify({format:report.format,commit:report.commit,reviewed_function_identities:report.reviewed_function_identities,matching_files:report.matching_files,literal_target_candidates:report.files.flatMap(f=>f.rpc).filter(r=>r.target).length,nonliteral_or_unparsed_candidates:report.files.flatMap(f=>f.rpc).filter(r=>r.kind==='nonliteral_or_unparsed').length,nonliteral_source_bound:report.nonliteral_source_review.source_bound,full_caller_closure_approved:false}));
 }

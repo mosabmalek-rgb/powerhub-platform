@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {runtimeCategory,scanRuntimeFile,candidateContracts,candidateCoverage} from './cb-a-runtime-caller-inventory.mjs';
+import {runtimeCategory,scanRuntimeFile,candidateContracts,candidateCoverage,reconcileNonliteral} from './cb-a-runtime-caller-inventory.mjs';
 const blob='a'.repeat(40);
 const names=['powerhub_inventory_record_fuel_fill','powerhub_maintenance_add_part'];
 test('runtime source classification excludes review evidence, migrations, tests and fixtures',()=>{
@@ -43,4 +43,17 @@ test('current candidate contracts distinguish literal calls from references',()=
  assert.deepEqual(coverage.find(c=>c.name==='powerhub_payment_completion_page_v2').literal_rpc_calls,[{file:'server/a.ts',line:1}]);
  assert.deepEqual(coverage.find(c=>c.name==='powerhub_queue_automation_page_v2').literal_rpc_calls,[{file:'server/b.ts',line:1}]);
  assert.deepEqual(coverage.find(c=>c.name==='powerhub_touch_unified_automation_run_v2').mention_files,[]);
+});
+
+test('binds nonliteral review to exact sites and refuses drift, missing and extra entries',()=>{
+ const files=[scanRuntimeFile('server/a.ts',blob,'db.rpc(name, args);',names)];
+ const packet={format:'PR359_CB_A_NONLITERAL_CANDIDATE_SOURCE_REVIEW_V1',reviewed_commit:'b'.repeat(40),
+  full_caller_closure_approved:false,global_lock_order_approved:false,ownership_approved:false,destructive_allowlist:[],
+  review:[{file:'server/a.ts',blob,line:1,classification:'local_literal_union',targets:[names[0]]}]};
+ assert.equal(reconcileNonliteral(files,packet).source_bound,1);
+ assert.throws(()=>reconcileNonliteral([{...files[0],blob:'c'.repeat(40)}],packet),/unreviewed/);
+ assert.throws(()=>reconcileNonliteral([],packet),/stale/);
+ assert.throws(()=>reconcileNonliteral(files,{...packet,review:[]}),/unreviewed/);
+ assert.throws(()=>reconcileNonliteral(files,{...packet,review:[...packet.review,...packet.review]}),/duplicate reviewed/);
+ assert.throws(()=>reconcileNonliteral(files,{...packet,full_caller_closure_approved:true}));
 });

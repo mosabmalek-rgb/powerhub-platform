@@ -56,8 +56,8 @@ case "$1" in
           echo t;;
         '/* CBA_DATABASE_METADATA_COMPARE */'*)
           if [[ "$CASE" == template_metadata_invalid ]]; then echo unknown
-          elif [[ "$CASE" == template_metadata_difference ]]; then echo 'f|t|f'
-          else echo 't|t|t'; fi;;
+          elif [[ "$CASE" == template_metadata_difference ]]; then echo 't|f|t|f'
+          else echo 't|t|t|t'; fi;;
         *) exit 98;;
       esac
     elif [[ "$input" == *'WITH objects AS ('* ]]; then
@@ -153,10 +153,10 @@ run_case() {
     historical_candidate|template_exit_race|template_metadata_difference)
       grep -q PR359_CBA_LOCAL_TEMPLATE_CATALOG_PARITY_PASS "$work/out"
       if [[ "$CASE" == template_metadata_difference ]]; then
-        grep -q 'PR359_CBA_LOCAL_DATABASE_METADATA_OBSERVED acl_owner=f properties=t role_settings=f' "$work/out"
+        grep -q 'PR359_CBA_LOCAL_DATABASE_METADATA_OBSERVED owner=t acl=f properties=t role_settings=f' "$work/out"
         grep -q PR359_CBA_LOCAL_DATABASE_METADATA_DIFFERENCE "$work/out"
       else
-        grep -q 'PR359_CBA_LOCAL_DATABASE_METADATA_OBSERVED acl_owner=t properties=t role_settings=t' "$work/out"
+        grep -q 'PR359_CBA_LOCAL_DATABASE_METADATA_OBSERVED owner=t acl=t properties=t role_settings=t' "$work/out"
         ! grep -q PR359_CBA_LOCAL_DATABASE_METADATA_DIFFERENCE "$work/out"
       fi
       if [[ "$CASE" == template_exit_race ]]; then grep -q PR359_CBA_LOCAL_TEMPLATE_SESSION_EXIT_RACE_RESOLVED "$work/out"; fi
