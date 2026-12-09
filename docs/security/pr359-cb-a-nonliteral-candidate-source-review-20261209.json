@@ -1,6 +1,6 @@
 {
   "format": "PR359_CB_A_NONLITERAL_CANDIDATE_SOURCE_REVIEW_V1",
-  "reviewed_commit": "6c1cd1c575a9434077e48191c4c570834082b98f",
+  "reviewed_commit": "0e608d98f6fa0e182d19c3f92934bb731f1bb698",
   "historical_reference_blob": "47476cee7da4e4ab78cf6f43f215b5aa49c1beec",
   "scope": "Author source review of exact lexical sites and bounded target names only; no runtime, authorization, lock-order, or independent reviewer approval.",
   "review": [
@@ -45,7 +45,7 @@
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "11d6500ca38d6b1ed26c9b2b9fe9e091f9d4a10a",
+      "blob": "b940198d5b92718dedbbb238e4e6fccad24596e5",
       "line": 877,
       "classification": "inline_literal_union",
       "targets": [
@@ -55,11 +55,11 @@
         "powerhub_pull_inventory_sync_delta",
         "powerhub_pull_sync_delta"
       ],
-      "observation": "Current exact source inspected; three inline unions and subscriber create union retain previously enumerated targets. Deposit is a separate literal call. Candidate replay-only change; same nonliteral call site and target union re-reviewed; functional acceptance pending. Legacy caller classification change; target unions unchanged, acceptance pending."
+      "observation": "Exact source rechecked after paired opening-reading image metadata validation; lexical call site and enumerated target union unchanged. Functional and full caller acceptance pending."
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "11d6500ca38d6b1ed26c9b2b9fe9e091f9d4a10a",
+      "blob": "b940198d5b92718dedbbb238e4e6fccad24596e5",
       "line": 978,
       "classification": "inline_literal_union",
       "targets": [
@@ -69,29 +69,29 @@
         "powerhub_get_inventory_sync_snapshot",
         "powerhub_get_sync_snapshot"
       ],
-      "observation": "Current exact source inspected; three inline unions and subscriber create union retain previously enumerated targets. Deposit is a separate literal call. Candidate replay-only change; same nonliteral call site and target union re-reviewed; functional acceptance pending. Legacy caller classification change; target unions unchanged, acceptance pending."
+      "observation": "Exact source rechecked after paired opening-reading image metadata validation; lexical call site and enumerated target union unchanged. Functional and full caller acceptance pending."
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "11d6500ca38d6b1ed26c9b2b9fe9e091f9d4a10a",
+      "blob": "b940198d5b92718dedbbb238e4e6fccad24596e5",
       "line": 1963,
       "classification": "inline_literal_union",
       "targets": [
         "powerhub_assign_existing_staff",
         "powerhub_assign_existing_staff_with_permissions"
       ],
-      "observation": "Current exact source inspected; three inline unions and subscriber create union retain previously enumerated targets. Deposit is a separate literal call. Candidate replay-only change; same nonliteral call site and target union re-reviewed; functional acceptance pending. Legacy caller classification change; target unions unchanged, acceptance pending."
+      "observation": "Exact source rechecked after paired opening-reading image metadata validation; lexical call site and enumerated target union unchanged. Functional and full caller acceptance pending."
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "11d6500ca38d6b1ed26c9b2b9fe9e091f9d4a10a",
+      "blob": "b940198d5b92718dedbbb238e4e6fccad24596e5",
       "line": 2891,
       "classification": "local_literal_union",
       "targets": [
         "powerhub_create_subscriber_with_opening_reading",
         "powerhub_create_subscriber"
       ],
-      "observation": "Current exact source inspected; three inline unions and subscriber create union retain previously enumerated targets. Deposit is a separate literal call. Candidate replay-only change; same nonliteral call site and target union re-reviewed; functional acceptance pending. Legacy caller classification change; target unions unchanged, acceptance pending."
+      "observation": "Exact source rechecked after paired opening-reading image metadata validation; lexical call site and enumerated target union unchanged. Functional and full caller acceptance pending."
     },
     {
       "file": "server/staff-auth-provisioning.ts",
