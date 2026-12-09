@@ -112,7 +112,11 @@ WITH functions AS (
              'number',a.attnum,'name',a.attname,'type',format_type(a.atttypid,a.atttypmod),
              'nullable',NOT a.attnotnull,'identity',a.attidentity,
              'generated',a.attgenerated,'default',pg_get_expr(d.adbin,d.adrelid),
-             'acl',a.attacl::text) ORDER BY a.attnum),'[]'::jsonb)
+             'acl',(SELECT coalesce(jsonb_agg(jsonb_build_array(
+                 pg_get_userbyid(g.grantor),CASE WHEN g.grantee=0 THEN 'PUBLIC' ELSE pg_get_userbyid(g.grantee) END,
+                 g.privilege_type,g.is_grantable)
+                 ORDER BY pg_get_userbyid(g.grantor),CASE WHEN g.grantee=0 THEN 'PUBLIC' ELSE pg_get_userbyid(g.grantee) END,g.privilege_type,g.is_grantable),'[]'::jsonb)
+                 FROM aclexplode(coalesce(a.attacl,'{}'::aclitem[])) g)) ORDER BY a.attnum),'[]'::jsonb)
           FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
           WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped),
         'indexes',(SELECT coalesce(jsonb_agg(jsonb_build_object(

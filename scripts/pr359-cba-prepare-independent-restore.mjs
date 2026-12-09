@@ -26,9 +26,12 @@ function applicationDefaultPlan(bytes,baseline){
   assert.equal(new Set(existing).size,existing.length,"duplicate baseline application default");
   assert.ok(requiredAppDefaults.every(line=>existing.includes(line)),"baseline lacks expected application default");
   assert.ok(existing.every(line=>requiredAppDefaults.includes(line)||optionalAppDefaults.includes(line)),"unexpected baseline application default");
-  // Restrict only the extra, verified application-role defaults on the
-  // independent disposable stack. Never change managed-role privileges.
-  const revocations=optionalAppDefaults.filter(line=>existing.includes(line)).map(line=>line.replace(" GRANT ALL ON "," REVOKE ALL ON ").replace(" TO "," FROM "));
+  // pg_dump object ACL commands describe changes from PostgreSQL built-in
+  // defaults, not from the final per-schema default ACL of this database.
+  // Remove only verified per-schema application defaults before creation.
+  // The original dump restores the exact source defaults at its end.
+  // This runs on a fresh, disposable stack; never change managed defaults.
+  const revocations=existing.map(line=>line.replace(" GRANT ALL ON "," REVOKE ALL ON ").replace(" TO "," FROM "));
   return {expected,revocations};
 }
 // A schema-filtered dump omits global defaults. Restore only this verified,
@@ -43,9 +46,11 @@ export function globalFunctionDefaultPlan(source,baseline){
   ]};
   assert.deepEqual(collect(source),[expected],"unexpected source global default");
   const existing=collect(baseline);
-  if(existing.length===0)return ["ALTER DEFAULT PRIVILEGES FOR ROLE postgres REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;"];
-  assert.deepEqual(existing,[expected],"unexpected baseline global default");
-  return [];
+  // Require the independently observed fresh provider baseline. Do not
+  // grant privileges to manufacture a different baseline. Apply the source's
+  // restrictive global default only after the dump creates its objects.
+  assert.deepEqual(existing,[],"unexpected baseline global default");
+  return ["ALTER DEFAULT PRIVILEGES FOR ROLE postgres REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;"];
 }
 export function prepareIndependentRestore(bytes,baseline,sourceCatalog,baselineCatalog){
   const globalPlan=globalFunctionDefaultPlan(sourceCatalog,baselineCatalog);
@@ -70,11 +75,17 @@ export function prepareIndependentRestore(bytes,baseline,sourceCatalog,baselineC
   // are redundant; retain line positions and require post-import dump parity.
   for(let i=0;i<lines.length;i++){
     if(sourceDefaults.has(lines[i]))lines[i]="-- verified existing managed default ACL; no change";
-    else if(appPlan.expected.includes(lines[i]))lines[i]="-- application creation default checked before object creation";
   }
   const ownerIndex=lines.indexOf("ALTER SCHEMA public OWNER TO pg_database_owner;");
   assert.ok(ownerIndex>publicCreates[0] && ownerIndex<50);
-  lines.splice(ownerIndex+1,0,...globalPlan,...appPlan.revocations);
+  const footer=lines.flatMap((line,i)=>line==="-- PostgreSQL database dump complete"?[i]:[]);
+  assert.equal(footer.length,1,"unexpected dump completion marker");
+  const lastAppDefault=Math.max(...appPlan.expected.map(line=>lines.indexOf(line)));
+  assert.ok(lastAppDefault>ownerIndex && lastAppDefault<footer[0]-1,"unexpected application default placement");
+  // Put the schema-filtered, restrictive global default after all source
+  // object ACL statements; leave pg_dump's original application defaults.
+  lines.splice(footer[0]-1,0,...globalPlan,"");
+  lines.splice(ownerIndex+1,0,...appPlan.revocations);
   return Buffer.from(lines.join("\n"),"utf8");
 }
 if(process.argv[1] && import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
@@ -82,6 +93,6 @@ if(process.argv[1] && import.meta.url===pathToFileURL(resolve(process.argv[1])).
   const readJson=path=>JSON.parse(readFileSync(path,"utf8"));
   writeFileSync(process.argv[6],prepareIndependentRestore(readFileSync(process.argv[2]),readFileSync(process.argv[3]),readJson(process.argv[4]),readJson(process.argv[5])),{flag:"wx"});
   console.log("PR359_CBA_INDEPENDENT_RESTORE_MANAGED_DEFAULT_ACL_PARITY_PASS count=12; no managed ACL changes");
-  console.log("PR359_CBA_INDEPENDENT_RESTORE_APPLICATION_DEFAULT_PLAN_READY; restrictive local changes only");
+  console.log("PR359_CBA_INDEPENDENT_RESTORE_APPLICATION_DEFAULT_PLAN_READY; built-in creation defaults, exact source defaults restored at tail");
   console.log("PR359_CBA_INDEPENDENT_RESTORE_GLOBAL_FUNCTION_DEFAULT_PLAN_READY; no grant expansion");
 }
