@@ -52,6 +52,7 @@ BEGIN
   ('opening-replay','enabled','manual',2),
   ('offline-replay','enabled','manual',2),
   ('deposit-replay','enabled','manual',2),
+  ('compound-replay','enabled','manual',2),
   ('unlimited','enabled','unlimited',NULL::integer),
   ('disabled','disabled','manual',2)
  ) AS f(suffix,control_status,limit_mode,manual_limit) LOOP
@@ -83,6 +84,7 @@ BEGIN
   ('opening-replay',true,2,'manual',true),
   ('offline-replay',true,2,'manual',true),
   ('deposit-replay',true,2,'manual',true),
+  ('compound-replay',true,2,'manual',true),
   ('unlimited',true,NULL::integer,'unlimited',true),
   ('disabled',false,2,'manual',false)
  ) AS e(suffix,enabled,quota_limit,limit_source,can_create) LOOP
@@ -96,7 +98,7 @@ BEGIN
   THEN RAISE EXCEPTION 'CB_A_COMPOSED_QUOTA_FIXTURE_MISMATCH: %',expected.suffix; END IF;
   checked:=checked+1;
  END LOOP;
- IF checked<>7 THEN RAISE EXCEPTION 'CB_A_QUOTA_FIXTURE_COUNT_MISMATCH'; END IF;
+ IF checked<>8 THEN RAISE EXCEPTION 'CB_A_QUOTA_FIXTURE_COUNT_MISMATCH'; END IF;
  RAISE NOTICE 'PR359_CBA_COMPOSED_A1_SERVICE_ROLE_QUOTA_FIXTURES_PASS count=%; zero-subscriber read contract only',checked;
 END $verify_quota$;
 RESET ROLE;
@@ -398,6 +400,11 @@ BEGIN
  INSERT INTO public.company_accounts(tenant_id,name,account_type,opening_balance,color,is_active)
  VALUES(tenant,'CB-A capacity deposit cash','cash',0,'#64748b',true) RETURNING id INTO account;
  INSERT INTO public.company_account_sites(tenant_id,account_id,site_id) VALUES(tenant,account,site);
+ SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id
+ WHERE t.slug='cba-quota-fixture-compound-replay';
+ INSERT INTO public.company_accounts(tenant_id,name,account_type,opening_balance,color,is_active)
+ VALUES(tenant,'CB-A capacity deposit cash','cash',0,'#64748b',true) RETURNING id INTO account;
+ INSERT INTO public.company_account_sites(tenant_id,account_id,site_id) VALUES(tenant,account,site);
 END $capacity_account$;
 SET LOCAL ROLE service_role;
 DO $capacity_replay$
@@ -409,7 +416,7 @@ BEGIN
  IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'service_role'
  THEN RAISE EXCEPTION 'disposable capacity replay only'; END IF;
  SELECT id INTO STRICT actor FROM public.users WHERE email='cba-quota-writer@example.invalid';
- FOREACH mode IN ARRAY ARRAY['opening','offline','deposit'] LOOP
+ FOREACH mode IN ARRAY ARRAY['opening','offline','deposit','compound'] LOOP
   SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id
   WHERE t.slug='cba-quota-fixture-'||mode||'-replay';
   op:=gen_random_uuid();
@@ -434,8 +441,11 @@ BEGIN
    deposit_op:=gen_random_uuid(); payment_no:='CBA-'||gen_random_uuid()::text;
    SELECT * INTO STRICT created FROM public.powerhub_create_subscriber_with_security_deposit(
     tenant,site,actor,'CB-A replay deposit','0000000141',NULL,NULL,'residential',op,9999,
-    NULL,NULL,NULL,NULL,false,NULL,NULL,NULL,75,account,'cash',payment_no,NULL,deposit_op);
+    CASE WHEN mode='compound' THEN 125.5::numeric ELSE NULL END,
+    CASE WHEN mode='compound' THEN reading_time ELSE NULL END,NULL,NULL,mode='compound',NULL,NULL,NULL,75,account,'cash',payment_no,NULL,deposit_op);
    IF created.security_deposit_payment_id IS NULL THEN RAISE EXCEPTION 'CB_A_CAPACITY_DEPOSIT_CREATE'; END IF;
+   IF mode='compound' AND (created.opening_reading_id IS NULL OR created.opening_reading_status IS DISTINCT FROM 'approved')
+   THEN RAISE EXCEPTION 'CB_A_CAPACITY_COMPOUND_CREATE'; END IF;
   END IF;
   IF created.replayed IS DISTINCT FROM false OR created.subscriber_id IS NULL
   THEN RAISE EXCEPTION 'CB_A_CAPACITY_FIRST_CREATE: %',mode; END IF;
@@ -467,7 +477,8 @@ BEGIN
   ELSE
    SELECT * INTO STRICT repeated FROM public.powerhub_create_subscriber_with_security_deposit(
     tenant,site,actor,'CB-A replay deposit','0000000141',NULL,NULL,'residential',op,9999,
-    NULL,NULL,NULL,NULL,false,NULL,NULL,NULL,75,account,'cash',payment_no,NULL,deposit_op);
+    CASE WHEN mode='compound' THEN 125.5::numeric ELSE NULL END,
+    CASE WHEN mode='compound' THEN reading_time ELSE NULL END,NULL,NULL,mode='compound',NULL,NULL,NULL,75,account,'cash',payment_no,NULL,deposit_op);
    IF repeated.security_deposit_payment_id IS DISTINCT FROM created.security_deposit_payment_id
    OR (SELECT count(*) FROM public.payments p WHERE p.tenant_id=tenant AND p.subscriber_id=created.subscriber_id)<>1
    OR NOT EXISTS(SELECT 1 FROM public.payments p WHERE p.id=created.security_deposit_payment_id
@@ -477,6 +488,17 @@ BEGIN
    OR NOT EXISTS(SELECT 1 FROM public.subscriber_balance_ledger l WHERE l.tenant_id=tenant
     AND l.payment_id=created.security_deposit_payment_id AND l.balance_type='security_deposit' AND l.entry_type='receipt' AND l.direction='credit' AND l.amount=75)
    THEN RAISE EXCEPTION 'CB_A_CAPACITY_DEPOSIT_REPLAY'; END IF;
+   IF mode='compound' THEN
+    IF ROW(repeated.opening_reading_id,repeated.opening_reading_status) IS DISTINCT FROM ROW(created.opening_reading_id,created.opening_reading_status)
+    OR (SELECT count(*) FROM public.meter_readings m WHERE m.tenant_id=tenant AND m.subscriber_id=created.subscriber_id)<>1
+    OR NOT EXISTS(SELECT 1 FROM public.meter_readings m WHERE m.id=created.opening_reading_id AND m.tenant_id=tenant AND m.site_id=site
+     AND m.subscriber_id=created.subscriber_id AND m.reading_at=reading_time AND m.reading_value=125.5
+     AND m.consumption_kwh=0 AND m.is_opening_baseline AND m.status='approved')
+    OR (SELECT count(*) FROM public.offline_sync_operations o WHERE o.tenant_id=tenant AND o.site_id=site AND o.user_id=actor
+     AND o.client_operation_id IN(op::text,deposit_op::text))<>2
+    THEN RAISE EXCEPTION 'CB_A_CAPACITY_COMPOUND_REPLAY'; END IF;
+    RAISE NOTICE 'PR359_CBA_COMPOSED_A1_OPENING_DEPOSIT_CAPACITY_REPLAY_PASS; exact retry only; GL acceptance unresolved';
+   END IF;
   END IF;
   SELECT * INTO STRICT q FROM public.powerhub_subscriber_quota_summary_v2(tenant);
   IF ROW(repeated.subscriber_id,repeated.subscriber_no,repeated.replayed) IS DISTINCT FROM ROW(created.subscriber_id,created.subscriber_no,true)
