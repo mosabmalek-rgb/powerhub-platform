@@ -110,9 +110,21 @@ BEGIN
  OR EXISTS(SELECT 1 FROM public.employee_adjustment_repayments)
  OR EXISTS(SELECT 1 FROM public.employee_adjustments)
  OR EXISTS(SELECT 1 FROM public.employee_attendance)
+ OR EXISTS(SELECT 1 FROM public.financial_gl_entries)
+ OR EXISTS(SELECT 1 FROM public.financial_gl_lines)
+ OR EXISTS(SELECT 1 FROM public.financial_gl_opening_batches)
+ OR EXISTS(SELECT 1 FROM public.financial_gl_opening_lines)
+ OR EXISTS(SELECT 1 FROM public.financial_gl_opening_evidence)
+ OR EXISTS(SELECT 1 FROM public.financial_gl_opening_document_custody)
+ OR EXISTS(SELECT 1 FROM public.financial_accrual_journals)
+ OR EXISTS(SELECT 1 FROM public.financial_settlements)
+ OR EXISTS(SELECT 1 FROM public.supplier_ledger_entries)
+ OR EXISTS(SELECT 1 FROM public.powerhub_offline_number_claims)
+ OR EXISTS(SELECT 1 FROM public.powerhub_offline_number_grants)
+ OR EXISTS(SELECT 1 FROM public.powerhub_quota_alerts)
  THEN RAISE EXCEPTION 'CB_A_INDEPENDENT_RESTORE_NONEMPTY_BOUNDARY'; END IF;
 END $clean$;
 ROLLBACK;
 SQL
-echo 'PR359_CBA_INDEPENDENT_RESTORE_EMPTY_BOUNDARY_PASS relations=37; FULL_SCHEMA_ACCEPTANCE=FALSE; CB_A_FINAL_APPROVED=FALSE'
+echo 'PR359_CBA_INDEPENDENT_RESTORE_EMPTY_BOUNDARY_PASS relations=49; FULL_SCHEMA_ACCEPTANCE=FALSE; CB_A_FINAL_APPROVED=FALSE'
 node scripts/pr359-cba-restore-parity.mjs "$package" "$work" "$RUNNER_TEMP/cba-independent-parity-report.json"

@@ -464,6 +464,13 @@ if [[ "$kind" == historical-candidate ]]; then
     echo "PR359_CBA_COMPOSED_A1_SUPPLEMENTAL_MATRIX_FAIL count=$matrix_passed" >&2
     runtime_failed=1
   fi
+  # Independent final stored-state reconciliation after every quota writer commits.
+  if sql < supabase/tests/pr359_cba_composed_quota_matrix_reconciliation.sql; then
+    echo 'PR359_CBA_A1_A2_MATRIX_RECONCILIATION_GROUP_PASS'
+  else
+    echo 'PR359_CBA_A1_A2_MATRIX_RECONCILIATION_GROUP_FAIL' >&2
+    runtime_failed=1
+  fi
   if sql < supabase/tests/pr359_cba_composed_late_payment_fixture.sql && sql < supabase/tests/pr359_cba_composed_late_payment.sql; then
     echo 'PR359_CBA_A2_LATE_PAYMENT_DISCOVERY_GROUP_PASS'
   else

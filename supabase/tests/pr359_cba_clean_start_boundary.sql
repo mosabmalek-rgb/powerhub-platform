@@ -43,7 +43,19 @@ BEGIN
  OR EXISTS(SELECT 1 FROM public.employee_adjustment_repayments)
  OR EXISTS(SELECT 1 FROM public.employee_adjustments)
  OR EXISTS(SELECT 1 FROM public.employee_attendance)
+ OR EXISTS(SELECT 1 FROM public.financial_gl_entries)
+ OR EXISTS(SELECT 1 FROM public.financial_gl_lines)
+ OR EXISTS(SELECT 1 FROM public.financial_gl_opening_batches)
+ OR EXISTS(SELECT 1 FROM public.financial_gl_opening_lines)
+ OR EXISTS(SELECT 1 FROM public.financial_gl_opening_evidence)
+ OR EXISTS(SELECT 1 FROM public.financial_gl_opening_document_custody)
+ OR EXISTS(SELECT 1 FROM public.financial_accrual_journals)
+ OR EXISTS(SELECT 1 FROM public.financial_settlements)
+ OR EXISTS(SELECT 1 FROM public.supplier_ledger_entries)
+ OR EXISTS(SELECT 1 FROM public.powerhub_offline_number_claims)
+ OR EXISTS(SELECT 1 FROM public.powerhub_offline_number_grants)
+ OR EXISTS(SELECT 1 FROM public.powerhub_quota_alerts)
  THEN RAISE EXCEPTION 'CB_A_CLEAN_START_BUSINESS_OR_QUEUE_ROWS_PRESENT'; END IF;
- RAISE NOTICE 'PR359_CBA_CLEAN_START_BOUNDARY_PASS; 37 empty business and queue relations; disposable only';
+ RAISE NOTICE 'PR359_CBA_CLEAN_START_BOUNDARY_PASS; 49 empty business and queue relations; disposable only';
 END $clean_start$;
 ROLLBACK;
