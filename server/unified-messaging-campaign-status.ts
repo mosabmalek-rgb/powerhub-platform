@@ -1,4 +1,7 @@
 // Read-only status aggregation for manual campaigns.
+// Keep legacy queued rows visible in statistics; reject unknown states instead
+// of silently dropping them from the campaign's accounting buckets.
+const campaignNotificationStatuses = new Set(["pending", "queued", "processing", "submitted", "delivered", "read", "failed", "needs_review"]);
 function parsePositiveId(value: unknown): number {
   const id = typeof value === "number" || (typeof value === "string" && /^[1-9][0-9]*$/.test(value))
     ? Number(value) : NaN;
@@ -36,7 +39,7 @@ export async function loadCompleteCampaignStatuses(
     for (const row of rows) {
       const id = parsePositiveId(row?.id);
       if (!Number.isSafeInteger(id) || !remaining.delete(id) ||
-          typeof row?.status !== "string" || !row.status.trim()) {
+          typeof row?.status !== "string" || !campaignNotificationStatuses.has(row.status)) {
         throw new Error("Invalid campaign notification response");
       }
       result.push({ id, status: row.status });

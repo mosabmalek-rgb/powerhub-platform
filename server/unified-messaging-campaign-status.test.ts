@@ -11,6 +11,10 @@ describe("complete campaign status aggregation", () => {
     expect(rows.filter(row => row.status === "submitted")).toHaveLength(250);
     expect(rows.filter(row => row.status === "pending")).toHaveLength(250);
   });
+  it("accepts every accounted notification state", async () => {
+    const rows = ["pending", "queued", "processing", "submitted", "delivered", "read", "failed", "needs_review"].map((status, i) => ({ id: i + 1, status }));
+    expect(await loadCompleteCampaignStatuses(rows.map(row => row.id), async () => rows)).toEqual(rows);
+  });
   it("does not issue an empty request", async () => {
     const read = vi.fn(async () => []);
     expect(await loadCompleteCampaignStatuses([], read)).toEqual([]);
@@ -26,6 +30,8 @@ describe("complete campaign status aggregation", () => {
     [{ id: 1, status: "submitted" }, { id: 1, status: "pending" }],
     [{ id: 1, status: "submitted" }, { id: 3, status: "pending" }],
     [{ id: 1, status: "submitted" }, { id: 2, status: "" }],
+    [{ id: 1, status: "submitted" }, { id: 2, status: "pending " }],
+    [{ id: 1, status: "submitted" }, { id: 2, status: "unknown" }],
   ].map(rows => ({ rows })))("rejects incomplete or malformed result $rows", async ({ rows }) => {
     await expect(loadCompleteCampaignStatuses([1, 2], async () => rows)).rejects.toThrow();
   });
