@@ -455,7 +455,7 @@ DO $capacity_replay$
 DECLARE actor bigint; tenant bigint; site bigint; account bigint; mode text; q record;
  created record; plain record; repeated record; grant_row record;
  op uuid; deposit_op uuid; device uuid; request_id uuid; number_value text;
- payment_no text; reading_time timestamptz;
+ payment_no text; reading_time timestamptz; original_journal jsonb; original_fingerprint text; required_prefix text;
 BEGIN
  IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'service_role'
  THEN RAISE EXCEPTION 'disposable capacity replay only'; END IF;
@@ -493,6 +493,13 @@ BEGIN
   END IF;
   IF created.replayed IS DISTINCT FROM false OR created.subscriber_id IS NULL
   THEN RAISE EXCEPTION 'CB_A_CAPACITY_FIRST_CREATE: %',mode; END IF;
+  SELECT o.response,o.request_fingerprint INTO STRICT original_journal,original_fingerprint
+  FROM public.offline_sync_operations o WHERE o.tenant_id=tenant AND o.site_id=site AND o.user_id=actor
+   AND o.client_operation_id=op::text AND o.entity_id=created.subscriber_id AND o.entity_type='subscriber' AND o.operation_type='subscriber_create';
+  required_prefix:=CASE WHEN mode='opening' THEN 'subscriber-opening-v1:' WHEN mode IN('deposit','compound') THEN 'subscriber-deposit-v1:' ELSE NULL END;
+  IF original_journal->>'id' IS DISTINCT FROM created.subscriber_id::text
+   OR (required_prefix IS NOT NULL AND (original_fingerprint IS NULL OR original_fingerprint !~ ('^'||required_prefix||'[0-9a-f]{64}$')))
+  THEN RAISE EXCEPTION 'CB_A_CAPACITY_ORIGINAL_JOURNAL_UNVERIFIED: %',mode; END IF;
   SELECT * INTO STRICT q FROM public.powerhub_subscriber_quota_summary_v2(tenant);
   IF ROW(q.current_count,q.quota_limit,q.remaining,q.can_create) IS DISTINCT FROM ROW(1,2,1,true)
   THEN RAISE EXCEPTION 'CB_A_CAPACITY_FIRST_QUOTA: %',mode; END IF;
@@ -550,6 +557,9 @@ BEGIN
   IF ROW(repeated.subscriber_id,repeated.subscriber_no,repeated.replayed) IS DISTINCT FROM ROW(created.subscriber_id,created.subscriber_no,true)
    OR ROW(q.current_count,q.quota_limit,q.remaining,q.can_create) IS DISTINCT FROM ROW(2,2,0,false)
    OR (SELECT count(*) FROM public.offline_sync_operations o WHERE o.tenant_id=tenant AND o.site_id=site AND o.user_id=actor AND o.client_operation_id=op::text)<>1
+   OR NOT EXISTS(SELECT 1 FROM public.offline_sync_operations o WHERE o.tenant_id=tenant AND o.site_id=site AND o.user_id=actor
+      AND o.client_operation_id=op::text AND o.entity_id=created.subscriber_id AND o.entity_type='subscriber'
+      AND o.operation_type='subscriber_create' AND o.response=original_journal AND o.request_fingerprint IS NOT DISTINCT FROM original_fingerprint)
    OR EXISTS(SELECT 1 FROM public.invoices i WHERE i.tenant_id=tenant)
   THEN RAISE EXCEPTION 'CB_A_CAPACITY_REPLAY_FINAL_STATE: %',mode; END IF;
   RAISE NOTICE 'PR359_CBA_COMPOSED_A1_MIXED_WRITER_CAPACITY_REPLAY_PASS mode=%; exact retry, no duplicate',mode;

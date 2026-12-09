@@ -423,6 +423,7 @@ SET LOCAL ROLE service_role;
 DO $approve$
 DECLARE tenant bigint; site bigint; automation bigint; actor bigint; account bigint; subscriber bigint; invoice bigint;
  request record; repeated_request record; payment record; repeated_payment record; operation_id uuid:=gen_random_uuid();
+ rejected_request record; rejected_result record; repeated_reject record; rejected_operation uuid:=gen_random_uuid();
  event_before bigint; message_before bigint;
 BEGIN
  IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'service_role' THEN RAISE EXCEPTION 'disposable approval only'; END IF;
@@ -434,7 +435,24 @@ BEGIN
  WHERE s.tenant_id=tenant AND s.site_id=site AND s.phone='0000000124';
  SELECT count(*) INTO event_before FROM public.powerhub_payment_completion_events_v2 e WHERE e.tenant_id=tenant AND e.site_id=site;
  SELECT count(*) INTO message_before FROM public.notification_messages m WHERE m.tenant_id=tenant;
+ -- A real rejected request must not settle the invoice or emit a payment event.
+ SELECT * INTO STRICT rejected_request FROM public.powerhub_submit_payment_documentation(tenant,site,actor,subscriber,invoice,account,25,'cash',NULL,NULL,NULL,NULL,rejected_operation);
+ SELECT * INTO STRICT rejected_result FROM public.powerhub_reject_payment_documentation(tenant,site,actor,rejected_request.request_id,'Disposable rejection');
+ SELECT * INTO STRICT repeated_reject FROM public.powerhub_reject_payment_documentation(tenant,site,actor,rejected_request.request_id,'Disposable rejection');
+ IF rejected_request.replayed IS DISTINCT FROM false
+ OR rejected_result.request_id IS DISTINCT FROM rejected_request.request_id
+ OR repeated_reject.request_id IS DISTINCT FROM rejected_request.request_id
+ OR NOT EXISTS(SELECT 1 FROM public.payment_documentation_requests r WHERE r.id=rejected_request.request_id
+  AND r.tenant_id=tenant AND r.site_id=site AND r.status='rejected' AND r.payment_id IS NULL)
+ OR EXISTS(SELECT 1 FROM public.payments p WHERE p.tenant_id=tenant AND p.invoice_id=invoice)
+ OR EXISTS(SELECT 1 FROM public.account_transactions t WHERE t.tenant_id=tenant AND t.account_id=account)
+ OR (SELECT count(*) FROM public.powerhub_payment_completion_events_v2 e WHERE e.tenant_id=tenant AND e.site_id=site)<>event_before
+ OR (SELECT count(*) FROM public.notification_messages m WHERE m.tenant_id=tenant)<>message_before
+ OR NOT EXISTS(SELECT 1 FROM public.invoices i WHERE i.id=invoice AND i.tenant_id=tenant AND i.paid_amount=0 AND i.balance_due=50)
+ THEN RAISE EXCEPTION 'CB_A_DOCUMENTATION_REJECTION_EFFECT'; END IF;
+ RAISE NOTICE 'PR359_CBA_COMPOSED_A2_DOCUMENTATION_REJECTION_REPLAY_PASS; real reject and retry; no financial effect';
  SELECT * INTO STRICT request FROM public.powerhub_submit_payment_documentation(tenant,site,actor,subscriber,invoice,account,25,'cash',NULL,NULL,NULL,NULL,operation_id);
+ IF request.request_id IS NOT DISTINCT FROM rejected_request.request_id THEN RAISE EXCEPTION 'CB_A_DOCUMENTATION_FRESH_REQUEST_IDENTITY'; END IF;
  SELECT * INTO STRICT repeated_request FROM public.powerhub_submit_payment_documentation(tenant,site,actor,subscriber,invoice,account,25,'cash',NULL,NULL,NULL,NULL,operation_id);
  IF request.replayed IS DISTINCT FROM false OR ROW(repeated_request.request_id,repeated_request.replayed) IS DISTINCT FROM ROW(request.request_id,true)
  OR EXISTS(SELECT 1 FROM public.payments p WHERE p.tenant_id=tenant AND p.invoice_id=invoice)
