@@ -351,6 +351,22 @@ if [[ "$kind" == historical-candidate ]]; then
       runtime_failed=1
     fi
   done
+  # All 24 previously uncovered ordered pairs, independently checked.
+  matrix_passed=0
+  for matrix_case in plain-offline plain-deposit plain-restore plain-bulk opening-offline opening-deposit opening-restore opening-bulk offline-plain offline-opening offline-restore offline-bulk deposit-plain deposit-opening deposit-restore deposit-bulk restore-plain restore-opening restore-offline restore-deposit bulk-plain bulk-opening bulk-offline bulk-deposit; do
+    if cba_quota_race_matrix_case "${matrix_case%%-*}" "${matrix_case#*-}"; then
+      matrix_passed=$((matrix_passed+1))
+    else
+      echo "PR359_CBA_COMPOSED_A1_MATRIX_DIRECTION_FAIL $matrix_case" >&2
+      runtime_failed=1
+    fi
+  done
+  if [[ "$matrix_passed" == 24 ]]; then
+    echo 'PR359_CBA_COMPOSED_A1_SUPPLEMENTAL_MATRIX_PASS count=24'
+  else
+    echo "PR359_CBA_COMPOSED_A1_SUPPLEMENTAL_MATRIX_FAIL count=$matrix_passed" >&2
+    runtime_failed=1
+  fi
   if sql < supabase/tests/pr359_cba_composed_late_payment_fixture.sql && sql < supabase/tests/pr359_cba_composed_late_payment.sql; then
     echo 'PR359_CBA_A2_LATE_PAYMENT_DISCOVERY_GROUP_PASS'
   else

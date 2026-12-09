@@ -245,6 +245,8 @@ grep -q PR359_CBA_RUNTIME_ROLE_GROUP_PASS "$work/out"
 grep -q PR359_CBA_A2_POSITIVE_RUN_GROUP_PASS "$work/out"
 grep -q PR359_CBA_A2_PAYMENT_VISIBILITY_GROUP_PASS "$work/out"
 grep -q PR359_CBA_COMPOSED_A2_SITE_SETTLEMENT_SERIALIZATION_PASS "$work/out"
+grep -q 'PR359_CBA_COMPOSED_A1_SUPPLEMENTAL_MATRIX_PASS count=24' "$work/out"
+[[ $(grep -c '^PR359_CBA_COMPOSED_A1_MATRIX_DIRECTION_PASS ' "$work/out") == 24 ]]
 run_case runtime_failure fail historical-candidate supabase_db_pr359-cba-local-schema
 run_case positive_run_failure fail historical-candidate supabase_db_pr359-cba-local-schema
 run_case visibility_failure fail historical-candidate supabase_db_pr359-cba-local-schema

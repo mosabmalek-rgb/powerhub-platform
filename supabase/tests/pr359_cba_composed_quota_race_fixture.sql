@@ -22,7 +22,31 @@ BEGIN
   ('offline-deposit','enabled','manual',2),
   ('deposit-offline','enabled','manual',2),
   ('restore-bulk','enabled','manual',2),
-  ('bulk-restore','enabled','manual',2)
+  ('bulk-restore','enabled','manual',2),
+  ('plain-offline','enabled','manual',2),
+  ('plain-deposit','enabled','manual',2),
+  ('plain-restore','enabled','manual',2),
+  ('plain-bulk','enabled','manual',2),
+  ('opening-offline','enabled','manual',2),
+  ('opening-deposit','enabled','manual',2),
+  ('opening-restore','enabled','manual',2),
+  ('opening-bulk','enabled','manual',2),
+  ('offline-plain','enabled','manual',2),
+  ('offline-opening','enabled','manual',2),
+  ('offline-restore','enabled','manual',2),
+  ('offline-bulk','enabled','manual',2),
+  ('deposit-plain','enabled','manual',2),
+  ('deposit-opening','enabled','manual',2),
+  ('deposit-restore','enabled','manual',2),
+  ('deposit-bulk','enabled','manual',2),
+  ('restore-plain','enabled','manual',2),
+  ('restore-opening','enabled','manual',2),
+  ('restore-offline','enabled','manual',2),
+  ('restore-deposit','enabled','manual',2),
+  ('bulk-plain','enabled','manual',2),
+  ('bulk-opening','enabled','manual',2),
+  ('bulk-offline','enabled','manual',2),
+  ('bulk-deposit','enabled','manual',2)
  ) AS f(suffix,control_status,limit_mode,manual_limit) LOOP
   -- Run 48154323056: the reconciled catalog retains package_code and
   -- its validation trigger. Supply the selected real catalog package
@@ -52,7 +76,31 @@ BEGIN
   ('offline-deposit',true,2,'manual',true),
   ('deposit-offline',true,2,'manual',true),
   ('restore-bulk',true,2,'manual',true),
-  ('bulk-restore',true,2,'manual',true)
+  ('bulk-restore',true,2,'manual',true),
+  ('plain-offline',true,2,'manual',true),
+  ('plain-deposit',true,2,'manual',true),
+  ('plain-restore',true,2,'manual',true),
+  ('plain-bulk',true,2,'manual',true),
+  ('opening-offline',true,2,'manual',true),
+  ('opening-deposit',true,2,'manual',true),
+  ('opening-restore',true,2,'manual',true),
+  ('opening-bulk',true,2,'manual',true),
+  ('offline-plain',true,2,'manual',true),
+  ('offline-opening',true,2,'manual',true),
+  ('offline-restore',true,2,'manual',true),
+  ('offline-bulk',true,2,'manual',true),
+  ('deposit-plain',true,2,'manual',true),
+  ('deposit-opening',true,2,'manual',true),
+  ('deposit-restore',true,2,'manual',true),
+  ('deposit-bulk',true,2,'manual',true),
+  ('restore-plain',true,2,'manual',true),
+  ('restore-opening',true,2,'manual',true),
+  ('restore-offline',true,2,'manual',true),
+  ('restore-deposit',true,2,'manual',true),
+  ('bulk-plain',true,2,'manual',true),
+  ('bulk-opening',true,2,'manual',true),
+  ('bulk-offline',true,2,'manual',true),
+  ('bulk-deposit',true,2,'manual',true)
  ) AS e(suffix,enabled,quota_limit,limit_source,can_create) LOOP
   SELECT id INTO STRICT tenant FROM public.tenants WHERE slug='cba-quota-race-fixture-'||expected.suffix;
   SELECT * INTO STRICT q FROM public.powerhub_subscriber_quota_contract_v2(tenant);
@@ -64,7 +112,7 @@ BEGIN
   THEN RAISE EXCEPTION 'CB_A_COMPOSED_QUOTA_FIXTURE_MISMATCH: %',expected.suffix; END IF;
   checked:=checked+1;
  END LOOP;
- IF checked<>6 THEN RAISE EXCEPTION 'CB_A_QUOTA_FIXTURE_COUNT_MISMATCH'; END IF;
+ IF checked<>30 THEN RAISE EXCEPTION 'CB_A_QUOTA_FIXTURE_COUNT_MISMATCH'; END IF;
  RAISE NOTICE 'PR359_CBA_QUOTA_RACE_FIXTURE_READY count=%; zero-subscriber read contract only',checked;
 END $verify_quota$;
 RESET ROLE;
