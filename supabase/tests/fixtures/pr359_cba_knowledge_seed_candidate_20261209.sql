@@ -113,14 +113,14 @@ values
 )
 )
 SELECT title,primary_question,alternative_questions::jsonb AS alternative_questions,answer,category,
- linked_route,related_operation,status,search_aliases,audience,source,version,published_at FROM seed;
-INSERT INTO cba_knowledge_seed_payload(title,primary_question,alternative_questions,answer,category,linked_route,related_operation,status,search_aliases,audience,source,version,published_at)
-select title,primary_question,alternative_questions,answer,category,linked_route,related_operation,status,search_aliases,audience,source,version,published_at from (values
+ linked_route,related_operation,status,search_aliases,audience,source,version,published_at,1 AS source_order FROM seed;
+INSERT INTO cba_knowledge_seed_payload(title,primary_question,alternative_questions,answer,category,linked_route,related_operation,status,search_aliases,audience,source,version,published_at,source_order)
+select title,primary_question,alternative_questions,answer,category,linked_route,related_operation,status,search_aliases,audience,source,version,published_at,2 from (values
 ('كيف أحذف أو أوقف مشتركًا','كيف أحذف مشترك؟','["حذف مشترك","إزالة مشترك","إلغاء مشترك","تعطيل مشترك"]'::jsonb,'تعامل مع المشترك من قسم المشتركين وفق الإجراءات المتاحة للحساب والصلاحيات. لا تحذف سجلًا إذا كان النظام يعرض بدلًا منه إجراء إيقاف أو تعطيل أو إلغاء؛ استخدم الإجراء الذي يظهره النظام لأن السجل قد يكون مرتبطًا بقراءات وفواتير وتحصيلات. إذا لم يظهر لك إجراء الحذف/الإيقاف أو رفض النظام العملية، راجع الصلاحية وسجل التدقيق أو اطلب من الدعم المراجعة.','subscribers','المشتركين','subscriber_management','published','حذف مشترك,إزالة مشترك,تعطيل مشترك,إلغاء مشترك','generator_owner','powerhub',1,now(),1,1),
 ('كيف أنشئ فاتورة؟','كيف أعمل فاتورة لمشترك؟','["إنشاء فاتورة","إصدار فاتورة","عمل فاتورة","فاتورة لمشترك"]'::jsonb,'إصدار الفاتورة يتم من المسار المالي بعد توفر القراءة المعتمدة. من قسم المالية والتحصيل اختر إصدار/إنشاء الفاتورة المرتبطة بالقراءة المعتمدة، ثم راجع المبلغ والفترة قبل الاعتماد. في PowerHub لا تُنشأ الفاتورة لمجرد تسجيل القراءة الافتتاحية؛ إصدار الفاتورة مرتبط بمسار القراءة والفوترة المعتمد. بعد الإصدار تظهر الفاتورة في الاستعلامات ويمكن تطبيق مسار إرسالها أو توثيق الدفع بحسب حالتها.','billing','المالية والتحصيل','invoice_create','published','فاتورة,إنشاء فاتورة,إصدار فاتورة,عمل فاتورة','generator_owner','powerhub',1,now(),1,1)
 ) as v(title,primary_question,alternative_questions,answer,category,linked_route,related_operation,status,search_aliases,audience,source,version,published_at,created_by_user_id,updated_by_user_id);
-INSERT INTO cba_knowledge_seed_payload(title,primary_question,alternative_questions,answer,category,linked_route,related_operation,status,search_aliases,audience,source,version,published_at)
-select title,primary_question,alternative_questions,answer,category,linked_route,related_operation,status,search_aliases,audience,source,version,published_at from (values
+INSERT INTO cba_knowledge_seed_payload(title,primary_question,alternative_questions,answer,category,linked_route,related_operation,status,search_aliases,audience,source,version,published_at,source_order)
+select title,primary_question,alternative_questions,answer,category,linked_route,related_operation,status,search_aliases,audience,source,version,published_at,3 from (values
 ('كيف أضيف مشتركًا؟','كيف أنشئ مشتركًا جديدًا؟','["إضافة مشترك","إنشاء مشترك","تسجيل مشترك جديد","مشترك جديد"]'::jsonb,'من قسم المشتركين اختر إضافة/إنشاء مشترك، ثم أدخل البيانات المطلوبة وفق الحقول التي تظهر لك واحفظ. بعد الإنشاء راجع بطاقة المشترك للتأكد من حالته وبياناته. لا تنشئ سجلًا مكررًا إذا كان المشترك موجودًا بالفعل؛ استخدم البحث والتعديل بدل إنشاء سجل جديد.','subscribers','المشتركين','subscriber_create','published','إضافة مشترك,إنشاء مشترك,تسجيل مشترك جديد,مشترك جديد','generator_owner','powerhub',1,now(),1,1),
 ('كيف أعدّل بيانات مشترك؟','كيف أعدل المشترك؟','["تعديل مشترك","تغيير بيانات المشترك","تحديث بيانات مشترك"]'::jsonb,'افتح قسم المشتركين وابحث عن المشترك المطلوب ثم اختر التعديل، غيّر الحقول المسموح بها واحفظ. راجع نتيجة الحفظ قبل مغادرة البطاقة. إذا رفض النظام التعديل، فالسبب قد يكون الصلاحية أو حالة السجل أو ارتباطه بعمليات أخرى.','subscribers','المشتركين','subscriber_update','published','تعديل مشترك,تغيير بيانات المشترك,تحديث بيانات مشترك','generator_owner','powerhub',1,now(),1,1),
 ('كيف أسجل قراءة العداد؟','كيف أدخل قراءة العداد؟','["تسجيل قراءة","قراءة عداد","إدخال القراءة","قراءة جديدة"]'::jsonb,'من مسار القراءات اختر تسجيل القراءة للمشترك وأدخل القراءة الحالية وفق الحقول الظاهرة، ثم احفظ. في التطبيق الميداني يقتصر المسار على تسجيل قراءة العداد؛ أما اعتماد القراءة والفوترة فيتبعان المسارات المخصصة لهما.','field_app','القراءات','meter_reading_create','published','تسجيل قراءة,قراءة عداد,إدخال القراءة,قراءة جديدة','generator_owner','powerhub',1,now(),1,1),
@@ -135,9 +135,20 @@ select title,primary_question,alternative_questions,answer,category,linked_route
 DO $payload$
 BEGIN
  IF (SELECT count(*) FROM cba_knowledge_seed_payload)<>28
- OR (SELECT count(DISTINCT primary_question) FROM cba_knowledge_seed_payload)<>28
+ OR (SELECT count(DISTINCT primary_question) FROM cba_knowledge_seed_payload)<>27
+ OR (SELECT count(*) FROM (SELECT primary_question FROM cba_knowledge_seed_payload GROUP BY primary_question HAVING count(*)>1) d)<>1
+ OR (SELECT count(*) FROM cba_knowledge_seed_payload WHERE primary_question='كيف أنشئ مشتركًا جديدًا؟')<>2
  THEN RAISE EXCEPTION 'CB_A_KNOWLEDGE_SEED_PAYLOAD_COUNT_OR_DUPLICATE'; END IF;
 END $payload$;
+-- Original migrations use insert-if-absent in chronological order.
+-- Keep the first historical version of the repeated question.
+CREATE TEMP TABLE cba_knowledge_seed_effective ON COMMIT DROP AS
+SELECT DISTINCT ON (primary_question) title,primary_question,alternative_questions,answer,category,linked_route,related_operation,status,search_aliases,audience,source,version,published_at,source_order
+FROM cba_knowledge_seed_payload ORDER BY primary_question,source_order;
+DO $dedup$ BEGIN
+ IF (SELECT source_order FROM cba_knowledge_seed_effective WHERE primary_question='كيف أنشئ مشتركًا جديدًا؟')<>1
+ THEN RAISE EXCEPTION 'CB_A_KNOWLEDGE_SEED_PRECEDENCE_MISMATCH'; END IF;
+END $dedup$;
 
 -- Transaction-local installer: the caller supplies an existing approved author.
 -- Existing questions are preserved; explicit content parity is checked separately.
@@ -151,7 +162,7 @@ BEGIN
  THEN RAISE EXCEPTION 'CB_A_KNOWLEDGE_SEED_AUTHOR_REQUIRED'; END IF;
  INSERT INTO public.chat_knowledge_articles(title,primary_question,alternative_questions,answer,category,linked_route,related_operation,status,search_aliases,audience,source,version,published_at,created_by_user_id,updated_by_user_id)
  SELECT p.title,p.primary_question,p.alternative_questions,p.answer,p.category,p.linked_route,p.related_operation,p.status,p.search_aliases,p.audience,p.source,p.version,p.published_at,p_author_id,p_author_id
- FROM pg_temp.cba_knowledge_seed_payload p
+ FROM pg_temp.cba_knowledge_seed_effective p
  WHERE NOT EXISTS(SELECT 1 FROM public.chat_knowledge_articles a WHERE a.primary_question=p.primary_question);
  GET DIAGNOSTICS inserted_count=ROW_COUNT;
  RETURN inserted_count;
@@ -163,19 +174,19 @@ DECLARE author_id bigint; missing_count integer; inserted_count integer;
 BEGIN
  SELECT u.id INTO STRICT author_id FROM public.users u WHERE u.email='cba-a2-queue@example.invalid'
  AND u.role='admin' AND u.account_status='active' AND u.platform_role='platform_admin';
- SELECT count(*) INTO missing_count FROM pg_temp.cba_knowledge_seed_payload p
+ SELECT count(*) INTO missing_count FROM pg_temp.cba_knowledge_seed_effective p
  WHERE NOT EXISTS(SELECT 1 FROM public.chat_knowledge_articles a WHERE a.primary_question=p.primary_question);
- IF missing_count<>28 THEN RAISE EXCEPTION 'CB_A_KNOWLEDGE_SEED_CLEAN_FIXTURE_REQUIRED'; END IF;
+ IF missing_count<>27 THEN RAISE EXCEPTION 'CB_A_KNOWLEDGE_SEED_CLEAN_FIXTURE_REQUIRED'; END IF;
  inserted_count:=pg_temp.cba_install_knowledge_seed(author_id);
- IF inserted_count<>28 OR pg_temp.cba_install_knowledge_seed(author_id)<>0
- OR (SELECT count(*) FROM public.chat_knowledge_articles a JOIN pg_temp.cba_knowledge_seed_payload p
- ON p.primary_question=a.primary_question)<>28
- OR EXISTS(SELECT 1 FROM pg_temp.cba_knowledge_seed_payload p
+ IF inserted_count<>27 OR pg_temp.cba_install_knowledge_seed(author_id)<>0
+ OR (SELECT count(*) FROM public.chat_knowledge_articles a JOIN pg_temp.cba_knowledge_seed_effective p
+ ON p.primary_question=a.primary_question)<>27
+ OR EXISTS(SELECT 1 FROM pg_temp.cba_knowledge_seed_effective p
  WHERE NOT EXISTS(SELECT 1 FROM public.chat_knowledge_articles a
  WHERE a.primary_question=p.primary_question AND a.created_by_user_id=author_id AND a.updated_by_user_id=author_id
  AND ROW(a.title,a.alternative_questions,a.answer,a.category,a.linked_route,a.related_operation,a.status,a.search_aliases,a.audience,a.source,a.version)
  IS NOT DISTINCT FROM ROW(p.title,p.alternative_questions,p.answer,p.category,p.linked_route,p.related_operation,p.status,p.search_aliases,p.audience,p.source,p.version)))
  THEN RAISE EXCEPTION 'CB_A_KNOWLEDGE_SEED_INSTALL_OR_REPLAY_MISMATCH'; END IF;
- RAISE NOTICE 'PR359_CBA_KNOWLEDGE_SEED_CANDIDATE_PASS rows=28 replay=0; disposable author only; production bootstrap remains open';
+ RAISE NOTICE 'PR359_CBA_KNOWLEDGE_SEED_CANDIDATE_PASS source_rows=28 unique_rows=27 replay=0; disposable author only; production bootstrap remains open';
 END $verify$;
 DROP FUNCTION pg_temp.cba_install_knowledge_seed(bigint);
