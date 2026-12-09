@@ -96,4 +96,63 @@ BEGIN
  RAISE NOTICE 'PR359_CBA_A2_PAYMENT_POLICY_TRANSITIONS_FIXTURE_PASS';
 END $payment_policy_test$;
 
+
+-- Exercise multiple full pages using the actual capture, discovery and queue
+-- definitions on the isolated fixture. No real payment writer or delivery.
+DO $payment_volume$
+DECLARE
+ template_id bigint; volume_automation_id bigint; page_size integer; cursor_id bigint:=0;
+ page_ids bigint[]; all_ids bigint[]:=ARRAY[]::bigint[]; page_rows jsonb;
+ occurrence text:='event:payment_received:volume-fixture';
+ attempt uuid:='00000000-0000-4000-8000-000000000009';
+ expected_sizes integer[]:=ARRAY[500,500,1];
+ page_number integer:=0;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' THEN RAISE EXCEPTION 'fixture only'; END IF;
+ INSERT INTO public.powerhub_message_templates(tenant_id,name,channel,event_type,body)
+ VALUES(10,'cba volume receipt','sms','payment_received','receipt') RETURNING id INTO template_id;
+ INSERT INTO public.powerhub_message_automations(tenant_id,site_id,template_id,name,event_type,send_type,schedule_type)
+ VALUES(10,20,template_id,'cba volume automation','payment_received','automatic','none') RETURNING id INTO volume_automation_id;
+ INSERT INTO public.payments(id,tenant_id,site_id,subscriber_id,invoice_id,amount,status)
+ SELECT 900000+g,10,20,101,502,10,'completed' FROM generate_series(1,1001) g;
+ IF NOT public.powerhub_claim_unified_automation_run_v2(10,20,volume_automation_id,occurrence,attempt) THEN
+  RAISE EXCEPTION 'CB_A_VOLUME_CLAIM_FAILED'; END IF;
+ LOOP
+  SELECT coalesce(array_agg(p.id ORDER BY p.id),ARRAY[]::bigint[]),
+    coalesce(jsonb_agg(jsonb_build_object(
+     'subscriber_id',p.subscriber_id,'invoice_id',p.invoice_id,'payment_id',p.id,
+     'operation_key',format('automation:%s:payment:%s',volume_automation_id,p.id),
+     'event_type','payment_received','template_id',template_id,
+     'recipient',(SELECT phone FROM public.subscribers WHERE id=101),'scheduled_at',now(),
+     'payload',jsonb_build_object('operationKey',format('automation:%s:payment:%s',volume_automation_id,p.id),
+      'automationId',volume_automation_id,'occurrenceKey',occurrence,'renderedText','volume fixture receipt')
+    ) ORDER BY p.id),'[]'::jsonb)
+  INTO page_ids,page_rows
+  FROM public.powerhub_payment_completion_page_v2(10,20,volume_automation_id,occurrence,cursor_id) p;
+  page_size:=cardinality(page_ids);
+  EXIT WHEN page_size=0;
+  page_number:=page_number+1;
+  IF page_number>3 OR page_size IS DISTINCT FROM expected_sizes[page_number]
+   OR page_ids[1]<>900001+cardinality(all_ids)
+   OR page_ids[page_size]<>900000+cardinality(all_ids)+page_size
+   OR page_ids && all_ids
+  THEN RAISE EXCEPTION 'CB_A_VOLUME_PAGE_MISMATCH'; END IF;
+  PERFORM public.powerhub_queue_automation_page_v2(10,20,volume_automation_id,occurrence,attempt,1,page_rows);
+  PERFORM public.powerhub_queue_automation_page_v2(10,20,volume_automation_id,occurrence,attempt,1,page_rows);
+  all_ids:=all_ids||page_ids;
+  cursor_id:=page_ids[page_size];
+  IF NOT public.powerhub_touch_unified_automation_run_v2(10,20,volume_automation_id,occurrence,attempt) THEN
+   RAISE EXCEPTION 'CB_A_VOLUME_HEARTBEAT_FAILED'; END IF;
+ END LOOP;
+ IF page_number<>3 OR cardinality(all_ids)<>1001
+ OR (SELECT count(*) FROM public.notification_messages m WHERE m.automation_id=volume_automation_id)<>1001
+ OR (SELECT count(DISTINCT m.operation_key) FROM public.notification_messages m WHERE m.automation_id=volume_automation_id)<>1001
+ OR (SELECT count(*) FROM public.powerhub_payment_completion_targets_v2 t WHERE t.automation_id=volume_automation_id)<>1001
+ THEN RAISE EXCEPTION 'CB_A_VOLUME_QUEUE_CARDINALITY'; END IF;
+ PERFORM public.powerhub_finish_unified_automation_run_v2(10,20,volume_automation_id,occurrence,attempt,'completed',1001,1001,0,0,NULL);
+ IF EXISTS(SELECT 1 FROM public.powerhub_payment_completion_page_v2(10,20,volume_automation_id,'event:payment_received:volume-next',0))
+ THEN RAISE EXCEPTION 'CB_A_VOLUME_REDISCOVERY'; END IF;
+ RAISE NOTICE 'PR359_CBA_A2_VOLUME_PAGINATION_PASS rows=1001 pages=500,500,1 duplicate_replays=0; isolated synthetic fixture';
+END $payment_volume$;
+
 ROLLBACK;
