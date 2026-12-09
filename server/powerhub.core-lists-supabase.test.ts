@@ -1642,6 +1642,47 @@ describe("قوائم التشغيل الأساسية عبر Supabase", () => {
     }
   });
 
+  it.each([
+    { openingReading: "0", openingReadingImageMime: "image/png" as const },
+    { openingReading: "0", openingReadingImageData: "aGVsbG8=" },
+    { openingReading: "0", openingReadingImageData: "", openingReadingImageMime: "image/png" as const },
+  ])("rejects incomplete opening reading image metadata before writing a subscriber", async (image) => {
+    const caller = powerhubRouter.createCaller({ user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never, req: {} as never, res: {} as never });
+    await expect(caller.subscribers.create({
+      siteId: 10, fullName: "مشترك اختبار", phone: "+970595123456",
+      subscriptionType: "residential", clientOperationId: "11111111-1111-4111-8111-111111111119", ...image,
+    })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(state.rpcCalls.some(call => call.name.startsWith("powerhub_create_subscriber"))).toBe(false);
+  });
+
+  it.each([
+    { response: { id: 31, subscriberNo: "MAIN-002", referenceNotifications: [] }, valid: true },
+    { response: null, valid: false },
+    { response: { id: 0, subscriberNo: "MAIN-002", referenceNotifications: [] }, valid: false },
+    { response: { id: 31, subscriberNo: " ", referenceNotifications: [] }, valid: false },
+  ])("preserves only a usable legacy plain replay response", async ({ response, valid }) => {
+    const previousOperations = state.tables.offline_sync_operations;
+    const operationId = "11111111-1111-4111-8111-111111111119";
+    state.tables.offline_sync_operations = [{
+      tenant_id: 20, site_id: 10, user_id: 1, client_operation_id: operationId,
+      entity_type: "subscriber", operation_type: "subscriber_create",
+      request_fingerprint: null, response,
+    }];
+    try {
+      const caller = powerhubRouter.createCaller({ user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never, req: {} as never, res: {} as never });
+      const result = caller.subscribers.create({
+        siteId: 10, fullName: "مشترك اختبار", phone: "+970595123456",
+        subscriptionType: "residential", clientOperationId: operationId,
+      });
+      if (valid) await expect(result).resolves.toEqual({ id: 31, subscriberNo: "MAIN-002", referenceNotifications: [], replayed: true });
+      else await expect(result).rejects.toMatchObject({ code: "CONFLICT" });
+      expect(state.rpcCalls.some(call => call.name.startsWith("powerhub_create_subscriber"))).toBe(false);
+    } finally {
+      if (previousOperations) state.tables.offline_sync_operations = previousOperations;
+      else delete state.tables.offline_sync_operations;
+    }
+  });
+
   it("يحدّث المشترك بالدالة الذرية في Supabase من دون استدعاء MySQL", async () => {
     const caller = powerhubRouter.createCaller({ user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never, req: {} as never, res: {} as never });
     await expect(caller.subscribers.update({ siteId: 10, id: 30, fullName: "مشترك محدث", phone: "+970595123456", address: "غزة", subscriptionType: "commercial", serviceStatus: "active", clientOperationId: "22222222-2222-4222-8222-222222222222", expectedUpdatedAt: new Date("2026-08-01T00:00:00.000Z") }))

@@ -2779,7 +2779,7 @@ export const powerhubRouter = router({
       // The authoritative writer checks capacity after verified replay. Do not reject a replay using an advisory quota snapshot.
       const phone = normalizeInternationalPhone(input.phone);
       const whatsappNumber = input.whatsappNumber ? normalizeInternationalPhone(input.whatsappNumber) : undefined;
-      if (input.openingReadingImageData && !input.openingReadingImageMime) throw new TRPCError({ code: "BAD_REQUEST", message: "تعذر تحديد نوع صورة القراءة الافتتاحية." });
+      if (Boolean(input.openingReadingImageData) !== Boolean(input.openingReadingImageMime)) throw new TRPCError({ code: "BAD_REQUEST", message: "يجب إرفاق صورة القراءة الافتتاحية ونوعها معًا." });
       if (!input.openingReading && (input.openingReadingImageData || input.openingReadingApproved || input.openingReadingAt)) throw new TRPCError({ code: "BAD_REQUEST", message: "أدخل قيمة القراءة الافتتاحية قبل إضافة صورتها أو اعتمادها." });
       if (input.offlineNumberClaim) {
         const claim = input.offlineNumberClaim;
