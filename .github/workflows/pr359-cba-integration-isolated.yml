@@ -19,6 +19,24 @@ jobs:
           persist-credentials: false
       - name: Test disposable composition protocol without database access
         run: bash scripts/pr359-cba-compose-local.test.sh
+  source-package:
+    if: github.ref == 'refs/heads/test/cba-runtime-integration-20261207'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Emit exact revision candidate source inventory
+        run: node scripts/pr359-cba-source-package.mjs "$RUNNER_TEMP/cba-source-inventory.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cba-source-inventory
+          path: ${{ runner.temp }}/cba-source-inventory.json
+          if-no-files-found: error
   caller-check:
     if: github.ref == 'refs/heads/test/cba-runtime-integration-20261207'
     runs-on: ubuntu-latest
