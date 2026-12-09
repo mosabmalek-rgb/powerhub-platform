@@ -97,6 +97,21 @@ describe("overdue invoice reminder hour eligibility", () => {
 });
 
 
+describe("overdue evaluation instant integrity", () => {
+  const dueDate = "2026-10-10T12:00:00.000Z";
+  it.each([NaN, Infinity, -Infinity])("does not qualify an invoice with invalid evaluation instant %s", (instant) => {
+    expect(isInvoiceOverdueEligible({ dueDate, balanceDue: 50, now: new Date(instant), afterDueHours: 0 })).toBe(false);
+  });
+  it("does not qualify a delay whose deadline overflows", () => {
+    expect(isInvoiceOverdueEligible({ dueDate, balanceDue: 50, now: new Date("2026-10-11T12:00:00Z"), afterDueHours: Number.MAX_VALUE })).toBe(false);
+  });
+  it("qualifies exactly at the zero-delay boundary, not one millisecond earlier", () => {
+    const input = { dueDate, balanceDue: 50, afterDueHours: 0 };
+    expect(isInvoiceOverdueEligible({ ...input, now: new Date("2026-10-10T11:59:59.999Z") })).toBe(false);
+    expect(isInvoiceOverdueEligible({ ...input, now: new Date(dueDate) })).toBe(true);
+  });
+});
+
 describe("latest eligible overdue invoice selection", () => {
   it("prefers the newest due invoice over unpaid invoices from previous cycles", () => {
     expect(isLaterOverdueInvoiceCandidate(
