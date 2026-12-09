@@ -303,6 +303,17 @@ echo PR359_CBA_COMPOSED_WRITER_OWNER_ACL_PARITY_PASS
 # Keep the existing behavior for other composition modes.
 if [[ "$kind" == historical-candidate ]]; then
   runtime_failed=0
+  # Install the previously isolated immutable-intent candidate only here.
+  # Exact source anchors and unchanged writer ACL/owner are mandatory.
+  # Failure is reported separately; independent A2/race tests still run.
+  if sql < supabase/tests/fixtures/pr359_cba_composed_intent_candidate_20261209.sql; then
+    writer_acl_intent="$(sql -qAt < supabase/tests/pr359_cba_composed_writer_acl.sql)" || exit 1
+    [[ "$writer_acl_intent" == "$writer_acl_before" ]] || { echo PR359_CBA_INTENT_WRITER_OWNER_OR_ACL_DRIFT >&2; exit 1; }
+    echo PR359_CBA_COMPOSED_INTENT_CANDIDATE_INSTALL_PASS
+  else
+    echo PR359_CBA_COMPOSED_INTENT_CANDIDATE_INSTALL_FAIL >&2
+    runtime_failed=1
+  fi
   if sql < supabase/tests/pr359_cba_composed_runtime_role.sql; then
     echo 'PR359_CBA_RUNTIME_ROLE_GROUP_PASS'
   else
