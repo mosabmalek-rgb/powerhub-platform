@@ -51,6 +51,17 @@ BEGIN
  VALUES(tenant,'CB-A visibility second cash','cash',0,'#64748b',true) RETURNING id INTO account;
  INSERT INTO public.company_account_sites(tenant_id,account_id,site_id) VALUES(tenant,account,site);
 END $receipt_fixture$;
+-- Local-only actor follows the already accepted positive queue fixture.
+DO $queue_actor$
+DECLARE auth_id uuid:=gen_random_uuid();
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' THEN RAISE EXCEPTION 'disposable queue actor only'; END IF;
+ INSERT INTO auth.users(id,email,aud,role)
+ VALUES(auth_id,'cba-a2-late-queue@example.invalid','authenticated','authenticated');
+ INSERT INTO public.users(auth_user_id,name,email,role,platform_role,account_status)
+ VALUES(auth_id,'CB-A late queue operator','cba-a2-late-queue@example.invalid','admin','platform_admin','active')
+ ON CONFLICT(auth_user_id) DO UPDATE SET role='admin',platform_role='platform_admin';
+END $queue_actor$;
 SET LOCAL ROLE service_role;
 DO $subscriber$
 DECLARE tenant bigint; site bigint; actor bigint; sub record;
