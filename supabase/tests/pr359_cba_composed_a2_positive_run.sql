@@ -159,6 +159,46 @@ BEGIN
  RAISE NOTICE 'PR359_CBA_COMPOSED_A2_PAYMENT_COMPLETION_RECEIPT_PAGE_PASS; sequential SQL only; GL and commit ordering unresolved';
 END $receipt$;
 RESET ROLE;
+-- Characterize suspension/resumption of an existing event target. Only the
+-- disposable automation fixture is changed, and the outer transaction rolls back.
+UPDATE public.powerhub_message_automations a SET enabled=false
+ FROM public.tenants t WHERE a.tenant_id=t.id AND t.slug='cba-a2-run-fixture'
+ AND a.name='CB-A automatic payment';
+SET LOCAL ROLE service_role;
+DO $paused$
+DECLARE tenant bigint; site bigint; automation bigint;
+BEGIN
+ SELECT t.id,s.id,a.id INTO STRICT tenant,site,automation
+ FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id
+ JOIN public.powerhub_message_automations a ON a.tenant_id=t.id AND a.site_id=s.id
+ WHERE t.slug='cba-a2-run-fixture' AND a.name='CB-A automatic payment' AND NOT a.enabled;
+ IF EXISTS(SELECT 1 FROM public.powerhub_payment_completion_page_v2(tenant,site,automation,'cba-paused',0))
+ OR (SELECT count(*) FROM public.powerhub_payment_completion_targets_v2 t
+ WHERE t.tenant_id=tenant AND t.site_id=site AND t.automation_id=automation)<>1
+ THEN RAISE EXCEPTION 'CB_A_PAUSED_TARGET_MISMATCH'; END IF;
+END $paused$;
+RESET ROLE;
+UPDATE public.powerhub_message_automations a SET enabled=true
+ FROM public.tenants t WHERE a.tenant_id=t.id AND t.slug='cba-a2-run-fixture'
+ AND a.name='CB-A automatic payment';
+SET LOCAL ROLE service_role;
+DO $resumed$
+DECLARE tenant bigint; site bigint; automation bigint; payment bigint;
+BEGIN
+ SELECT t.id,s.id,a.id INTO STRICT tenant,site,automation
+ FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id
+ JOIN public.powerhub_message_automations a ON a.tenant_id=t.id AND a.site_id=s.id
+ WHERE t.slug='cba-a2-run-fixture' AND a.name='CB-A automatic payment' AND a.enabled;
+ SELECT p.id INTO STRICT payment FROM public.payments p WHERE p.tenant_id=tenant AND p.site_id=site AND p.amount=25;
+ IF (SELECT count(*) FROM public.powerhub_payment_completion_page_v2(tenant,site,automation,'cba-resumed',0))<>1
+ OR NOT EXISTS(SELECT 1 FROM public.powerhub_payment_completion_page_v2(tenant,site,automation,'cba-resumed',0) p WHERE p.id=payment)
+ OR (SELECT count(*) FROM public.powerhub_payment_completion_targets_v2 t
+ WHERE t.tenant_id=tenant AND t.site_id=site AND t.automation_id=automation)<>1
+ OR EXISTS(SELECT 1 FROM public.notification_messages m WHERE m.tenant_id=tenant)
+ THEN RAISE EXCEPTION 'CB_A_RESUMED_TARGET_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_COMPOSED_A2_PAUSE_RESUME_TARGET_PASS; provisional policy; no delivery or activation';
+END $resumed$;
+RESET ROLE;
 -- Separate synthetic operator in the disposable transaction. No login, ACL
 -- changes or historical identity transfer. The local test rolls back all rows.
 DO $queue_fixture$
