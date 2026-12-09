@@ -17,7 +17,8 @@ BEGIN
  ORDER BY p.package_code LIMIT 1;
  IF package IS NULL THEN RAISE EXCEPTION 'CB_A_QUOTA_FIXTURE_PACKAGE_MISSING'; END IF;
  FOR fixture IN SELECT * FROM (VALUES
-  ('manual-two','enabled','manual',2)
+  ('manual-two','enabled','manual',2),
+  ('reverse-two','enabled','manual',2)
  ) AS f(suffix,control_status,limit_mode,manual_limit) LOOP
   -- Run 48154323056: the reconciled catalog retains package_code and
   -- its validation trigger. Supply the selected real catalog package
@@ -42,7 +43,8 @@ DECLARE expected record; tenant bigint; q record; s record; checked integer:=0;
 BEGIN
  IF current_user<>'service_role' THEN RAISE EXCEPTION 'CB_A_SERVICE_ROLE_NOT_ACTIVE'; END IF;
  FOR expected IN SELECT * FROM (VALUES
-  ('manual-two',true,2,'manual',true)
+  ('manual-two',true,2,'manual',true),
+  ('reverse-two',true,2,'manual',true)
  ) AS e(suffix,enabled,quota_limit,limit_source,can_create) LOOP
   SELECT id INTO STRICT tenant FROM public.tenants WHERE slug='cba-quota-race-fixture-'||expected.suffix;
   SELECT * INTO STRICT q FROM public.powerhub_subscriber_quota_contract_v2(tenant);
@@ -54,7 +56,7 @@ BEGIN
   THEN RAISE EXCEPTION 'CB_A_COMPOSED_QUOTA_FIXTURE_MISMATCH: %',expected.suffix; END IF;
   checked:=checked+1;
  END LOOP;
- IF checked<>1 THEN RAISE EXCEPTION 'CB_A_QUOTA_FIXTURE_COUNT_MISMATCH'; END IF;
+ IF checked<>2 THEN RAISE EXCEPTION 'CB_A_QUOTA_FIXTURE_COUNT_MISMATCH'; END IF;
  RAISE NOTICE 'PR359_CBA_QUOTA_RACE_FIXTURE_READY count=%; zero-subscriber read contract only',checked;
 END $verify_quota$;
 RESET ROLE;

@@ -46,12 +46,16 @@ async function loadSubscriberTotalBalances(
       const nextInvoiceId = validateAutomationIdPage(data, lastInvoiceId);
       for (const invoice of data) {
         const id = Number(invoice.subscriber_id);
+        if (!Number.isSafeInteger(id) || !ids.includes(id)) {
+          throw new Error("تعذر تأكيد نطاق مستحقات المشترك.");
+        }
         let balanceMinorUnits: bigint;
         try {
           balanceMinorUnits = decimalAmountToMinorUnits(invoice.balance_due);
         } catch {
           throw new Error("تعذر حساب إجمالي مستحقات المشترك بسبب قيمة مالية غير صالحة.");
         }
+        if (balanceMinorUnits <= 0n) throw new Error("تعذر حساب إجمالي مستحقات المشترك بسبب رصيد غير موجب.");
         totals.set(id, (totals.get(id) ?? 0n) + balanceMinorUnits);
       }
       if (data.length < 500) break;

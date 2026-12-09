@@ -88,6 +88,8 @@ case "$1" in
         *CBA_VISIBILITY_OBSERVE:before_ROLLBACK*|*CBA_VISIBILITY_OBSERVE:after_ROLLBACK*) echo '1|1|1|1';;
         *) exit 98;;
       esac
+    elif [[ "$*" == *CBA_QUOTA_RACE_BLOCKED* ]]; then
+      echo t
     elif [[ "$*" == *"application_name='cba_quota_race_first'"* ]]; then
       echo t
     elif [[ "$input" == *CB_A_QUOTA_RACE_* || "$input" == *PR359_CBA_QUOTA_RACE_FIXTURE_READY* ]]; then

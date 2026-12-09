@@ -248,7 +248,7 @@ if [[ "$kind" == historical-candidate ]]; then
     runtime_failed=1
   fi
   source scripts/pr359-cba-composed-quota-race.sh
-  if cba_quota_race; then
+  if cba_quota_race && cba_quota_race_reverse; then
     echo 'PR359_CBA_A1_QUOTA_RACE_GROUP_PASS'
   else
     echo 'PR359_CBA_A1_QUOTA_RACE_GROUP_FAIL' >&2
