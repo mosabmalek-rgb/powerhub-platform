@@ -482,3 +482,16 @@ describe("unified messaging runtime contract", () => {
     expect(ui).toContain("{sms.characterCount} حرفاً · {sms.segmentCount} رسالة SMS");
   });
 });
+
+describe("whole dispatch plan admission", () => {
+  it("validates all notification identities before the first worker call", () => {
+    const start=runtime.indexOf("async function processNotificationIdsInBatches(");
+    const end=runtime.indexOf("async function getPlatformActorId(",start);
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const body=runtime.slice(start,end);
+    expect(body).toContain("const batches = planNotificationDispatchBatches(notificationIds);");
+    expect(body.indexOf("planNotificationDispatchBatches(notificationIds)")).toBeLessThan(body.indexOf("processNotificationQueueForTenant("));
+    expect(body).toContain("requireCompleteDispatchBatch(batch, result.results)");
+  });
+});

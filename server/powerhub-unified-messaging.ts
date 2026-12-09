@@ -10,7 +10,7 @@ import { decimalAmountToMinorUnits, formatPolicyAwareMessageAmount, minorUnitsTo
 import { validateAutomationIdPage, buildAutomaticOccurrenceKey, buildInvoiceOverdueOperationKey, isIncrementalAutomaticEvent, isInvoiceOverdueEligible, isLaterOverdueInvoiceCandidate } from "./unified-messaging-automation-policy";
 import { normalizeInternationalPhone } from "../shared/phone";
 import { logSafeSupabaseWorkerQueryFailure } from "./safe-supabase-worker-error";
-import { loadCompleteCampaignStatuses, parseCompleteCampaignRecipientIds, selectCampaignStatusIds, parseCampaignRequestedCount, requireCompleteDispatchBatch, parsePreparedCampaign } from "./unified-messaging-campaign-status";
+import { loadCompleteCampaignStatuses, parseCompleteCampaignRecipientIds, selectCampaignStatusIds, parseCampaignRequestedCount, requireCompleteDispatchBatch, parsePreparedCampaign, planNotificationDispatchBatches } from "./unified-messaging-campaign-status";
 
 const channelSchema = z.enum(["sms", "whatsapp"]);
 const sendTypeSchema = z.enum(["manual", "automatic", "scheduled"]);
@@ -178,11 +178,11 @@ async function processNotificationIdsInBatches(
   heartbeat?: () => Promise<void>,
 ) {
   const all: Array<{ notificationId: number; status: "submitted" | "failed" | "skipped" | "needs_review"; providerMessageId?: string | null; error?: string; reviewPersistenceState?: "persisted" | "not_persisted" | "unknown" }> = [];
-  for (let offset = 0; offset < notificationIds.length; offset += 50) {
-    const batch = notificationIds.slice(offset, offset + 50);
+  const batches = planNotificationDispatchBatches(notificationIds);
+  for (const [index, batch] of batches.entries()) {
     const result = await processNotificationQueueForTenant(tenantId, actorUserId, batch);
     all.push(...requireCompleteDispatchBatch(batch, result.results));
-    if (heartbeat && offset + 50 < notificationIds.length) await heartbeat();
+    if (heartbeat && index + 1 < batches.length) await heartbeat();
   }
   return {
     requested: notificationIds.length,

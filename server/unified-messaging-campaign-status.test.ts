@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { loadCompleteCampaignStatuses, parseCompleteCampaignRecipientIds, selectCampaignStatusIds, parseCampaignRequestedCount, requireCompleteDispatchBatch, parsePreparedCampaign } from "./unified-messaging-campaign-status";
+import { loadCompleteCampaignStatuses, parseCompleteCampaignRecipientIds, selectCampaignStatusIds, parseCampaignRequestedCount, requireCompleteDispatchBatch, parsePreparedCampaign, planNotificationDispatchBatches } from "./unified-messaging-campaign-status";
 
 describe("complete campaign status aggregation", () => {
   it("reads 500 notifications in five bounded requests", async () => {
@@ -105,6 +105,22 @@ describe("prepared campaign response", () => {
       [{...row,replayed:"false"}], [{...row,replayed:null}], [{...row,queued:4}], [{...row,queued:-1}],
       [{...row,requested:0,queued:0}], [{...row,requested:null}]]) {
       expect(() => parsePreparedCampaign(data)).toThrow();
+    }
+  });
+});
+
+describe("whole dispatch plan preflight", () => {
+  it("keeps all identities in order and splits a large page into bounded batches", () => {
+    const ids=Array.from({length:501},(_,i)=>i+1);
+    const batches=planNotificationDispatchBatches(ids);
+    expect(batches.map(b=>b.length)).toEqual([50,50,50,50,50,50,50,50,50,50,1]);
+    expect(batches.flat()).toEqual(ids);
+    expect(planNotificationDispatchBatches([])).toEqual([]);
+  });
+  it("rejects cross-batch duplicates or late invalid identities before returning any batch", () => {
+    const first=Array.from({length:100},(_,i)=>i+1);
+    for(const last of [1,50,100,0,-1,1.5,Number.MAX_SAFE_INTEGER+1,NaN]){
+      expect(()=>planNotificationDispatchBatches([...first,last])).toThrow("Invalid notification dispatch identities");
     }
   });
 });

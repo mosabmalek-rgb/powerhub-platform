@@ -19,6 +19,20 @@ export function parseCompleteCampaignRecipientIds(rows: unknown, queued: unknown
   return ids;
 }
 
+// Validate the entire dispatch plan before its first side effect. Duplicates
+// across separate worker batches must not be discovered after an earlier send.
+export function planNotificationDispatchBatches(ids: readonly number[]): number[][] {
+  if (!Array.isArray(ids) || ids.some(id => !Number.isSafeInteger(id) || id < 1) ||
+      new Set(ids).size !== ids.length) {
+    throw new Error("Invalid notification dispatch identities");
+  }
+  const batches: number[][] = [];
+  for (let offset = 0; offset < ids.length; offset += 50) {
+    batches.push(ids.slice(offset, offset + 50));
+  }
+  return batches;
+}
+
 export function selectCampaignStatusIds(rows: readonly { id: number; status: string }[], status: "pending" | "failed"): number[] {
   return rows.filter(row => row.status === status).map(row => row.id);
 }
