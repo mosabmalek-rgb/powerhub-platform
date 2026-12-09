@@ -627,6 +627,9 @@ cba_quota_race_matrix_case() (
     plain-offline|plain-deposit|plain-restore|plain-bulk|opening-offline|opening-deposit|opening-restore|opening-bulk|offline-plain|offline-opening|offline-restore|offline-bulk|deposit-plain|deposit-opening|deposit-restore|deposit-bulk|restore-plain|restore-opening|restore-offline|restore-deposit|bulk-plain|bulk-opening|bulk-offline|bulk-deposit) ;;
     *) echo 'Invalid supplemental quota matrix case' >&2; exit 2;;
   esac
+  # Pair identities are distinct across concurrent disposable tenants.
+  first_app="cba_matrix_${winner}_${loser}_first"
+  second_app="cba_matrix_${winner}_${loser}_second"
   [[ "$kind" == historical-candidate && "$clone" == pr359_runtime_integration_test ]] || exit 2
   [[ "$GITHUB_ACTIONS" == true && "$GITHUB_REF" == refs/heads/test/cba-runtime-integration-20261207 ]] || exit 2
   work="$(mktemp -d)" || exit 1
@@ -697,14 +700,14 @@ BEGIN
  ELSE RAISE EXCEPTION 'CB_A_QUOTA_RACE_MATRIX_WRITER_UNKNOWN';
  END CASE;
 END \$matrix\$;
-SET LOCAL application_name='cba_quota_race_first';
+SET LOCAL application_name='$first_app';
 SELECT pg_sleep(24);
 COMMIT;
 SQL
   first_pid=$!
   ready=false
   for i in $(seq 1 100); do
-    if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND application_name='cba_quota_race_first' AND state='active' AND wait_event='PgSleep');" </dev/null)" == t ]]; then
+    if [[ "$(sql -qAt -c "/* CBA_QUOTA_MATRIX_READY */ SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND application_name='$first_app' AND state='active' AND wait_event='PgSleep');" </dev/null)" == t ]]; then
       ready=true; break
     fi
     if ! kill -0 "$first_pid" 2>/dev/null; then cat "$work/first" >&2; exit 1; fi
@@ -715,7 +718,7 @@ SQL
 BEGIN;
 SET LOCAL statement_timeout='45s';
 SET LOCAL ROLE service_role;
-SET LOCAL application_name='cba_quota_race_second';
+SET LOCAL application_name='$second_app';
 DO \$matrix\$
 DECLARE tenant bigint; site bigint; actor bigint; r record; g record; account bigint; archived_id bigint;
 BEGIN
@@ -760,7 +763,7 @@ SQL
     if [[ "$(sql -qAt -c "/* CBA_QUOTA_RACE_BLOCKED */ SELECT EXISTS(
       SELECT 1 FROM pg_stat_activity a JOIN pg_stat_activity b ON b.pid=ANY(pg_blocking_pids(a.pid))
       WHERE a.datname=current_database() AND b.datname=current_database()
-        AND a.application_name='cba_quota_race_second' AND b.application_name='cba_quota_race_first'
+        AND a.application_name='$second_app' AND b.application_name='$first_app'
         AND a.wait_event_type='Lock' AND a.wait_event='advisory');" </dev/null)" == t ]]; then
       blocked=true; break
     fi

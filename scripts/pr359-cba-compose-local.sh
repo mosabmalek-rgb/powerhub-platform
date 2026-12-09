@@ -351,16 +351,30 @@ if [[ "$kind" == historical-candidate ]]; then
       runtime_failed=1
     fi
   done
-  # All 24 previously uncovered ordered pairs, independently checked.
+  # Bounded concurrency: four independent tenant pairs, eight writer sessions.
   matrix_passed=0
+  matrix_pids=()
+  matrix_names=()
+  matrix_reap_batch() {
+    local index
+    for index in "${!matrix_pids[@]}"; do
+      if wait "${matrix_pids[index]}"; then
+        matrix_passed=$((matrix_passed+1))
+      else
+        echo "PR359_CBA_COMPOSED_A1_MATRIX_DIRECTION_FAIL ${matrix_names[index]}" >&2
+        runtime_failed=1
+      fi
+    done
+    matrix_pids=()
+    matrix_names=()
+  }
   for matrix_case in plain-offline plain-deposit plain-restore plain-bulk opening-offline opening-deposit opening-restore opening-bulk offline-plain offline-opening offline-restore offline-bulk deposit-plain deposit-opening deposit-restore deposit-bulk restore-plain restore-opening restore-offline restore-deposit bulk-plain bulk-opening bulk-offline bulk-deposit; do
-    if cba_quota_race_matrix_case "${matrix_case%%-*}" "${matrix_case#*-}"; then
-      matrix_passed=$((matrix_passed+1))
-    else
-      echo "PR359_CBA_COMPOSED_A1_MATRIX_DIRECTION_FAIL $matrix_case" >&2
-      runtime_failed=1
-    fi
+    cba_quota_race_matrix_case "${matrix_case%%-*}" "${matrix_case#*-}" &
+    matrix_pids+=("$!")
+    matrix_names+=("$matrix_case")
+    if [[ "${#matrix_pids[@]}" == 4 ]]; then matrix_reap_batch; fi
   done
+  matrix_reap_batch
   if [[ "$matrix_passed" == 24 ]]; then
     echo 'PR359_CBA_COMPOSED_A1_SUPPLEMENTAL_MATRIX_PASS count=24'
   else
