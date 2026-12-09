@@ -169,9 +169,16 @@ jobs:
           assert.equal(r.counts.datedMigrationFiles,624);
           assert.equal(r.candidateInputs.length,r.counts.candidateInputs);
           assert.ok(r.candidateInputs.length>10);
+          const c=JSON.parse(fs.readFileSync("candidate-identity-comparison.json","utf8"));
+          assert.equal(c.revision,process.env.GITHUB_SHA);
+          assert.equal(c.ownershipApproved,false);
+          assert.equal(c.releaseAuthorized,false);
+          assert.equal(c.counts.historical,978);
+          assert.equal(c.counts.matched+c.counts.historicalOnly,978);
+          assert.ok(fs.statSync("application-schema.sql").size>0);
           console.log("PR359_CBA_SCHEMA_PACKAGE_IDENTITY_PASS; candidate only");
           '
-      - name: Upload candidate public schema after successful local composition
+      - name: Upload candidate schema and identity comparison after successful local composition
         if: always() && steps.candidate_package_verify.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:

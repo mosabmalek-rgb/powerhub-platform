@@ -46,7 +46,7 @@ restore_source_connections() {
 }
 cleanup() {
   if [[ -n "$snapshot_stage" ]]; then
-    rm -f -- "$snapshot_stage/public-schema.sql" "$snapshot_stage/manifest.txt" "$snapshot_stage/SHA256SUMS" "$snapshot_stage/source-inventory.json"
+    rm -f -- "$snapshot_stage/public-schema.sql" "$snapshot_stage/manifest.txt" "$snapshot_stage/SHA256SUMS" "$snapshot_stage/source-inventory.json" "$snapshot_stage/application-schema.sql" "$snapshot_stage/candidate-catalog.json" "$snapshot_stage/candidate-identity-comparison.json"
     rmdir -- "$snapshot_stage" || return 1
     snapshot_stage=''
   fi
@@ -74,41 +74,41 @@ if [[ "$kind" == historical-candidate ]]; then
     docker_local exec -i "$source" psql -X -w -h /var/run/postgresql -U postgres -d "$1" -v ON_ERROR_STOP=1 -qAt <<'SQL'
 WITH objects AS (
  SELECT 'schema:'||oid AS key, to_jsonb(n)::text AS value
- FROM pg_namespace n WHERE nspname IN ('public','private','auth','storage','cron')
+ FROM pg_namespace n WHERE nspname IN ('public','private','powerhub_private','auth','storage','cron')
  UNION ALL
  SELECT 'relation:'||c.oid, (to_jsonb(c)-ARRAY['relpages','reltuples','relallvisible','relallfrozen','relfrozenxid','relminmxid'])::text
  FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
- WHERE n.nspname IN ('public','private','auth','storage','cron')
+ WHERE n.nspname IN ('public','private','powerhub_private','auth','storage','cron')
  UNION ALL
  SELECT 'routine:'||p.oid, to_jsonb(p)::text
  FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
- WHERE n.nspname IN ('public','private','auth','storage','cron')
+ WHERE n.nspname IN ('public','private','powerhub_private','auth','storage','cron')
  UNION ALL
  SELECT 'extension:'||oid, to_jsonb(e)::text FROM pg_extension e
  UNION ALL
  SELECT 'attribute:'||a.attrelid||':'||a.attnum, to_jsonb(a)::text
  FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid JOIN pg_namespace n ON n.oid=c.relnamespace
- WHERE n.nspname IN ('public','private','auth','storage','cron')
+ WHERE n.nspname IN ('public','private','powerhub_private','auth','storage','cron')
  UNION ALL
  SELECT 'default:'||a.oid, to_jsonb(a)::text
  FROM pg_attrdef a JOIN pg_class c ON c.oid=a.adrelid JOIN pg_namespace n ON n.oid=c.relnamespace
- WHERE n.nspname IN ('public','private','auth','storage','cron')
+ WHERE n.nspname IN ('public','private','powerhub_private','auth','storage','cron')
  UNION ALL
  SELECT 'constraint:'||c.oid, to_jsonb(c)::text
  FROM pg_constraint c JOIN pg_namespace n ON n.oid=c.connamespace
- WHERE n.nspname IN ('public','private','auth','storage','cron')
+ WHERE n.nspname IN ('public','private','powerhub_private','auth','storage','cron')
  UNION ALL
  SELECT 'index:'||i.indexrelid, to_jsonb(i)::text
  FROM pg_index i JOIN pg_class c ON c.oid=i.indrelid JOIN pg_namespace n ON n.oid=c.relnamespace
- WHERE n.nspname IN ('public','private','auth','storage','cron')
+ WHERE n.nspname IN ('public','private','powerhub_private','auth','storage','cron')
  UNION ALL
  SELECT 'trigger:'||t.oid, to_jsonb(t)::text
  FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace
- WHERE n.nspname IN ('public','private','auth','storage','cron')
+ WHERE n.nspname IN ('public','private','powerhub_private','auth','storage','cron')
  UNION ALL
  SELECT 'policy:'||p.oid, to_jsonb(p)::text
  FROM pg_policy p JOIN pg_class c ON c.oid=p.polrelid JOIN pg_namespace n ON n.oid=c.relnamespace
- WHERE n.nspname IN ('public','private','auth','storage','cron')
+ WHERE n.nspname IN ('public','private','powerhub_private','auth','storage','cron')
  UNION ALL
  SELECT 'dependency:'||dep.classid||':'||dep.objid||':'||dep.objsubid||':'||dep.refclassid||':'||dep.refobjid||':'||dep.refobjsubid||':'||dep.deptype::text,
    to_jsonb(dep)::text
@@ -365,11 +365,17 @@ if [[ "$kind" == historical-candidate ]]; then
     node scripts/pr359-cba-source-package.mjs "$snapshot_stage/source-inventory.json"
     if docker_local exec "$source" pg_dump -w -h /var/run/postgresql -U postgres -d "$clone" \
         --schema-only --schema=public --format=plain --no-comments --no-security-labels \
-        > "$snapshot_stage/public-schema.sql" && [[ -s "$snapshot_stage/public-schema.sql" ]]; then
-      printf '%s\n' "commit=$(git rev-parse HEAD)" 'scope=public schema only; no table data or cluster globals' \
+        > "$snapshot_stage/public-schema.sql" && [[ -s "$snapshot_stage/public-schema.sql" ]] &&
+       docker_local exec "$source" pg_dump -w -h /var/run/postgresql -U postgres -d "$clone" \
+         --schema-only --schema=public --schema=private --schema=powerhub_private --strict-names --format=plain --no-comments --no-security-labels \
+         > "$snapshot_stage/application-schema.sql" && [[ -s "$snapshot_stage/application-schema.sql" ]] &&
+       sql -qAt < scripts/pr359-cba-candidate-catalog.sql > "$snapshot_stage/candidate-catalog.json" &&
+       node scripts/pr359-cba-candidate-catalog.mjs "$snapshot_stage/candidate-catalog.json" "$snapshot_stage/candidate-identity-comparison.json"; then
+      printf '%s\n' "commit=$(git rev-parse HEAD)" 'scope=public and selected application namespace candidates; no table data or cluster globals' \
+         'application_schema_candidates=public,private,powerhub_private; ownership not approved' \
         'ownership and ACL statements retained; managed dependencies not included' \
         'release_authorized=false' 'historical_replay_accepted=false' > "$snapshot_stage/manifest.txt"
-      (cd "$snapshot_stage" && sha256sum public-schema.sql manifest.txt source-inventory.json > SHA256SUMS)
+      (cd "$snapshot_stage" && sha256sum public-schema.sql application-schema.sql candidate-catalog.json candidate-identity-comparison.json manifest.txt source-inventory.json > SHA256SUMS)
       echo 'PR359_CBA_PUBLIC_SCHEMA_SNAPSHOT_CAPTURED; candidate only'
     else
       echo 'PR359_CBA_PUBLIC_SCHEMA_SNAPSHOT_FAIL' >&2

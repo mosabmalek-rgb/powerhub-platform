@@ -28,7 +28,7 @@ printf '%s\n' "$1" >> "$CBA_TEST_LOG"
 case "$1" in
   createdb) [[ "$CASE" != existing ]];;
   pg_dump)
-    if [[ "$*" == *'--schema-only --schema=public --format=plain'* ]]; then
+    if [[ "$*" == *'--schema-only --schema=public'* ]]; then
       [[ "$CASE" != snapshot_failure ]] || exit 1
       printf '%s\n' 'CREATE TABLE public.fixture_only (id bigint);'
     else
@@ -70,6 +70,12 @@ case "$1" in
           else echo '0|0|0|0'; fi;;
         *) exit 98;;
       esac
+    elif [[ "$input" == *'Candidate-only catalog identities.'* ]]; then
+      if [[ "$CASE" == catalog_failure ]]; then
+        printf '%s\n' '{"schemas":["public"],"objects":[]}'
+      else
+        printf '%s\n' '{"schemas":["powerhub_private","private","public"],"objects":[{"schema":"public","name":"fixture_only","id":"public.fixture_only#r","kind":"relation"}]}'
+      fi
     elif [[ "$input" == *'WITH objects AS ('* ]]; then
       if [[ "$*" == *'-d postgres '* ]]; then
         echo source_digest >> "$CBA_TEST_STATE"
@@ -321,9 +327,11 @@ bash scripts/pr359-cba-compose-local.sh historical-candidate supabase_db_pr359-c
 grep -q PR359_CBA_PUBLIC_SCHEMA_SNAPSHOT_READY "$work/out"
 (cd "$CBA_SCHEMA_SNAPSHOT" && sha256sum -c SHA256SUMS)
 grep -Fxq 'release_authorized=false' "$CBA_SCHEMA_SNAPSHOT/manifest.txt"
-rm -f "$CBA_SCHEMA_SNAPSHOT/"{public-schema.sql,manifest.txt,SHA256SUMS,source-inventory.json}
+grep -q PR359_CBA_CANDIDATE_IDENTITY_COMPARISON_PASS "$work/out"
+test -s "$CBA_SCHEMA_SNAPSHOT/application-schema.sql"
+rm -f "$CBA_SCHEMA_SNAPSHOT/"{public-schema.sql,application-schema.sql,candidate-catalog.json,candidate-identity-comparison.json,manifest.txt,SHA256SUMS,source-inventory.json}
 rmdir "$CBA_SCHEMA_SNAPSHOT"
-for CASE in snapshot_failure positive_run_failure; do
+for CASE in snapshot_failure catalog_failure positive_run_failure; do
   export CASE
   : > "$CBA_TEST_LOG"; : > "$CBA_TEST_STATE"
   if bash scripts/pr359-cba-compose-local.sh historical-candidate supabase_db_pr359-cba-local-schema > "$work/out" 2>&1; then cat "$work/out"; exit 1; fi
