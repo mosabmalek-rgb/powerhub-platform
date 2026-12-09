@@ -31,6 +31,14 @@ describe("unified messaging contract", () => {
     const retry = messagingRouterSource.slice(messagingRouterSource.indexOf("retryFailed: protectedProcedure"));
     expect(retry).toContain("await getCompleteCampaignRecipientIds(admin, input.campaignId, campaign.data.queued)");
     expect(retry).toContain("await getCompleteCampaignStatuses(admin, access.tenantId, ids)");
+    expect(retry).toContain("parseCampaignRequestedCount(campaign.data.requested, ids.length)");
+    expect(retry.indexOf("parseCampaignRequestedCount")).toBeLessThan(retry.indexOf("processNotificationIdsInBatches"));
+    expect(retry).toContain('selectCampaignStatusIds(statuses, "failed")');
+    expect(retry).toContain("await getCampaignDeliveryCounts(access.tenantId, input.siteId, input.campaignId)");
+    expect(retry.indexOf("await getCampaignDeliveryCounts")).toBeGreaterThan(retry.indexOf("processNotificationIdsInBatches"));
+    expect(retry).toContain("effectiveNeedsReviewCount(liveCounts.needsReview, result.results)");
+    expect(retry).not.toContain("effectiveNeedsReviewCount(finalRow.needs_review, result.results)");
+    expect(retry).toContain('campaignStatus:liveCounts.pending + liveCounts.processing > 0 ? "processing" : liveCounts.status');
     expect(messagingRouterSource).toContain('if(!finalRow) throw new TRPCError');
   });
   it("accounts for persisted review states and adds only outcomes whose review state failed to persist", () => {
@@ -38,7 +46,7 @@ describe("unified messaging contract", () => {
       messagingRouterSource.includes("effectiveNeedsReviewCount(finalRow?.needs_review, result.results)") ||
       messagingRouterSource.includes("effectiveNeedsReviewCount(liveCounts.needsReview, result.results)")
     ).toBe(true);
-    expect(messagingRouterSource).toContain("effectiveNeedsReviewCount(finalRow.needs_review, result.results)");
+    expect(messagingRouterSource).toContain("effectiveNeedsReviewCount(liveCounts.needsReview, result.results)");
     expect(messagingRouterSource).toContain("reviewPersistenceFailed");
   });
   it("restores the non-persisted review count from the audit record when replaying a manual campaign", () => {
@@ -52,7 +60,7 @@ describe("unified messaging contract", () => {
       messagingRouterSource.includes("effectiveNeedsReviewCount(finalRow?.needs_review, result.results)") ||
       messagingRouterSource.includes("effectiveNeedsReviewCount(liveCounts.needsReview, result.results)")
     ).toBe(true);
-    expect(messagingRouterSource).toContain("effectiveNeedsReviewCount(finalRow.needs_review, result.results)");
+    expect(messagingRouterSource).toContain("effectiveNeedsReviewCount(liveCounts.needsReview, result.results)");
     expect(messagingRouterSource).toContain("countUnconfirmedNeedsReviewPersistence(result.results)");
   });
   it("renders subscriber and portal tokens independently", () => {

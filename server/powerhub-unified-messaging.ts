@@ -1464,11 +1464,16 @@ export const powerhubUnifiedMessagingRouter = router({
   retryFailed: protectedProcedure.input(z.object({siteId:z.number().int().positive(),campaignId:z.number().int().positive()})).mutation(async({ctx,input})=>{
     const access=await requireSupabaseSiteRole(ctx.user.id,input.siteId,["owner","manager","accountant"],"manageMessaging");
     const campaign=await supabaseAdmin().from("powerhub_message_campaigns")
-      .select("id,site_id,queued").eq("id",input.campaignId).eq("tenant_id",access.tenantId).eq("site_id",input.siteId).maybeSingle();
+      .select("id,site_id,requested,queued").eq("id",input.campaignId).eq("tenant_id",access.tenantId).eq("site_id",input.siteId).maybeSingle();
     if(campaign.error) throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"تعذر التحقق من نطاق الحملة."});
     if(!campaign.data) throw new TRPCError({code:"NOT_FOUND",message:"الحملة غير موجودة ضمن الفرع المحدد."});
     const admin = supabaseAdmin();
     const ids = await getCompleteCampaignRecipientIds(admin, input.campaignId, campaign.data.queued);
+    try {
+      parseCampaignRequestedCount(campaign.data.requested, ids.length);
+    } catch {
+      throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"تعذر التحقق من العدد الأصلي لمستلمي الحملة."});
+    }
     const statuses = await getCompleteCampaignStatuses(admin, access.tenantId, ids);
     const failedIds = selectCampaignStatusIds(statuses, "failed");
     const result=failedIds.length?await processNotificationIdsInBatches(access.tenantId,ctx.user.id,failedIds):{requested:0,submitted:0,failed:0,skipped:0,needsReview:0,reviewPersistenceFailed:0,results:[]};
@@ -1479,9 +1484,10 @@ export const powerhubUnifiedMessagingRouter = router({
     const finalRow = Array.isArray(refreshed.data) ? refreshed.data[0] : refreshed.data;
     if(!finalRow) throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"لم تُعد قاعدة البيانات نتيجة إعادة المحاولة."});
     const requested=failedIds.length;
-    const needsReview = effectiveNeedsReviewCount(finalRow.needs_review, result.results);
+    const liveCounts = await getCampaignDeliveryCounts(access.tenantId, input.siteId, input.campaignId);
+    const needsReview = effectiveNeedsReviewCount(liveCounts.needsReview, result.results);
     const reviewPersistenceFailed = countUnconfirmedNeedsReviewPersistence(result.results);
     await writeSupabaseAudit({userId:ctx.user.id,tenantId:access.tenantId,siteId:input.siteId,entityType:"message_campaign",entityId:String(input.campaignId),action:"retry_failed",metadata:{requested,submitted:result.submitted,failed:result.failed,skipped:result.skipped,needsReview,reviewPersistenceFailed}});
-    return {requested,submitted:result.submitted,failed:result.failed,skipped:result.skipped,needsReview,reviewPersistenceFailed,results:result.results,campaignStatus:finalRow.status};
+    return {requested,submitted:result.submitted,failed:result.failed,skipped:result.skipped,needsReview,reviewPersistenceFailed,results:result.results,campaignStatus:liveCounts.pending + liveCounts.processing > 0 ? "processing" : liveCounts.status};
   }),
 });
