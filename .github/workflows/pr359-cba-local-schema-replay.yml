@@ -146,8 +146,19 @@ jobs:
       - name: Compose and check exact candidate in disposable database
         run: bash scripts/pr359-cba-compose-local.sh historical supabase_db_pr359-cba-local-schema
       - name: Characterize missing 0005 prerequisite with pinned upstream template (non-authorizing)
+        id: candidate_compose
+        env:
+          CBA_SCHEMA_SNAPSHOT: ${{ runner.temp }}/cba-public-schema-candidate
         if: failure() && steps.local_start.outcome == 'success' && steps.historical_replay.outcome == 'failure'
         run: bash scripts/pr359-cba-rls-history-probe.sh
+      - name: Upload candidate public schema after successful local composition
+        if: always() && steps.candidate_compose.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-public-schema-candidate
+          path: ${{ runner.temp }}/cba-public-schema-candidate/
+          if-no-files-found: error
+          retention-days: 14
       - name: Classify disposable PostgreSQL failure without exposing log contents
         if: failure() && steps.local_start.outcome == 'success'
         run: |

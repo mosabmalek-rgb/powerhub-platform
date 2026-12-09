@@ -27,7 +27,13 @@ fi
 printf '%s\n' "$1" >> "$CBA_TEST_LOG"
 case "$1" in
   createdb) [[ "$CASE" != existing ]];;
-  pg_dump) printf mock; [[ "$CASE" != dump_failure ]];;
+  pg_dump)
+    if [[ "$*" == *'--schema-only --schema=public --format=plain'* ]]; then
+      [[ "$CASE" != snapshot_failure ]] || exit 1
+      printf '%s\n' 'CREATE TABLE public.fixture_only (id bigint);'
+    else
+      printf mock; [[ "$CASE" != dump_failure ]]
+    fi;;
   pg_restore) cat >/dev/null; [[ "$CASE" != restore_failure ]];;
   dropdb) ;;
   psql)
@@ -307,4 +313,23 @@ run_case bad_mode fail invalid supabase_db_pr359-cba-local-schema
 for c in existing dump_failure restore_failure missing delegate anchor install_failure writer_acl_failure writer_acl_drift runtime_failure; do
   run_case "$c" fail historical supabase_db_pr359-cba-local-schema
 done
+# Test snapshot publication separately from the unchanged protocol census.
+export RUNNER_TEMP="$work" CBA_SCHEMA_SNAPSHOT="$work/cba-public-schema-candidate"
+export CASE=historical_candidate
+: > "$CBA_TEST_LOG"; : > "$CBA_TEST_STATE"
+bash scripts/pr359-cba-compose-local.sh historical-candidate supabase_db_pr359-cba-local-schema > "$work/out" 2>&1
+grep -q PR359_CBA_PUBLIC_SCHEMA_SNAPSHOT_READY "$work/out"
+(cd "$CBA_SCHEMA_SNAPSHOT" && sha256sum -c SHA256SUMS)
+grep -Fxq 'release_authorized=false' "$CBA_SCHEMA_SNAPSHOT/manifest.txt"
+rm -f "$CBA_SCHEMA_SNAPSHOT/"{public-schema.sql,manifest.txt,SHA256SUMS}
+rmdir "$CBA_SCHEMA_SNAPSHOT"
+for CASE in snapshot_failure positive_run_failure; do
+  export CASE
+  : > "$CBA_TEST_LOG"; : > "$CBA_TEST_STATE"
+  if bash scripts/pr359-cba-compose-local.sh historical-candidate supabase_db_pr359-cba-local-schema > "$work/out" 2>&1; then cat "$work/out"; exit 1; fi
+  [[ ! -e "$CBA_SCHEMA_SNAPSHOT" ]]
+  ! grep -q PR359_CBA_PUBLIC_SCHEMA_SNAPSHOT_READY "$work/out"
+  [[ $(grep -c '^dropdb$' "$CBA_TEST_LOG") == 1 ]]
+done
+unset CBA_SCHEMA_SNAPSHOT RUNNER_TEMP
 echo PR359_CBA_COMPOSE_MOCK_PROTOCOL_PASS

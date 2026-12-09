@@ -23,6 +23,17 @@ source="$(docker_local inspect -f '{{.Id}}' "$source")"
 clone=pr359_runtime_integration_test
 created=false
 source_fenced=false
+snapshot_requested=false
+snapshot_stage=''
+if [[ -n "${CBA_SCHEMA_SNAPSHOT:-}" ]]; then
+  [[ "$kind" == historical-candidate &&
+     "${GITHUB_ACTIONS:-}" == true &&
+     "${GITHUB_REF:-}" == refs/heads/test/cba-runtime-integration-20261207 &&
+     -n "${RUNNER_TEMP:-}" &&
+     "$CBA_SCHEMA_SNAPSHOT" == "$RUNNER_TEMP/cba-public-schema-candidate" &&
+     ! -e "$CBA_SCHEMA_SNAPSHOT" && ! -L "$CBA_SCHEMA_SNAPSHOT" ]] || exit 2
+  snapshot_requested=true
+fi
 # Only the historical candidate may use the privileged local maintenance
 # session. It is needed to preserve Supabase-owned objects and pg_cron
 # extension membership rather than changing owners to make pg_restore pass.
@@ -34,6 +45,11 @@ restore_source_connections() {
   fi
 }
 cleanup() {
+  if [[ -n "$snapshot_stage" ]]; then
+    rm -f -- "$snapshot_stage/public-schema.sql" "$snapshot_stage/manifest.txt" "$snapshot_stage/SHA256SUMS"
+    rmdir -- "$snapshot_stage" || return 1
+    snapshot_stage=''
+  fi
   restore_source_connections || return 1
   if [[ "$created" == true ]]; then
     docker_local exec "$source" dropdb -w -h /var/run/postgresql -U postgres "$clone" || return 1
@@ -342,6 +358,23 @@ if [[ "$kind" == historical-candidate ]]; then
     echo PR359_CBA_COMPOSED_INTENT_CANDIDATE_INSTALL_FAIL >&2
     runtime_failed=1
   fi
+  # Capture only the application schema after candidate installation and
+  # before any business fixture. Managed schemas, data and globals are excluded.
+  if [[ "$snapshot_requested" == true && "$runtime_failed" == 0 ]]; then
+    snapshot_stage="$(mktemp -d "$RUNNER_TEMP/cba-schema-stage.XXXXXX")"
+    if docker_local exec "$source" pg_dump -w -h /var/run/postgresql -U postgres -d "$clone" \
+        --schema-only --schema=public --format=plain --no-comments --no-security-labels \
+        > "$snapshot_stage/public-schema.sql" && [[ -s "$snapshot_stage/public-schema.sql" ]]; then
+      printf '%s\n' "commit=$(git rev-parse HEAD)" 'scope=public schema only; no table data or cluster globals' \
+        'ownership and ACL statements retained; managed dependencies not included' \
+        'release_authorized=false' 'historical_replay_accepted=false' > "$snapshot_stage/manifest.txt"
+      (cd "$snapshot_stage" && sha256sum public-schema.sql manifest.txt > SHA256SUMS)
+      echo 'PR359_CBA_PUBLIC_SCHEMA_SNAPSHOT_CAPTURED; candidate only'
+    else
+      echo 'PR359_CBA_PUBLIC_SCHEMA_SNAPSHOT_FAIL' >&2
+      runtime_failed=1
+    fi
+  fi
   if sql < supabase/tests/pr359_cba_composed_runtime_role.sql; then
     echo 'PR359_CBA_RUNTIME_ROLE_GROUP_PASS'
   else
@@ -441,7 +474,19 @@ if [[ "$kind" == historical-candidate ]]; then
 else
   sql < supabase/tests/pr359_cba_composed_runtime_role.sql
 fi
-cleanup
-created=false
+# Do not publish an incomplete or failed snapshot. Cleanup the clone first;
+# preserve the staged files only after every runtime group has passed.
+if [[ "$snapshot_requested" == true ]]; then
+  [[ -n "$snapshot_stage" && -s "$snapshot_stage/SHA256SUMS" ]] || exit 1
+  restore_source_connections
+  docker_local exec "$source" dropdb -w -h /var/run/postgresql -U postgres "$clone"
+  created=false
+  mv -T -- "$snapshot_stage" "$CBA_SCHEMA_SNAPSHOT"
+  snapshot_stage=''
+  echo 'PR359_CBA_PUBLIC_SCHEMA_SNAPSHOT_READY; not a restore artifact'
+else
+  cleanup
+  created=false
+fi
 trap - EXIT
 echo 'PR359_CBA_LOCAL_COMPOSITION_ONLY; FULL_SCHEMA_ACCEPTANCE=FALSE; CB_A_FINAL_APPROVED=FALSE'
