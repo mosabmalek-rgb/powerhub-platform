@@ -157,7 +157,9 @@ BEGIN
  IF decision.success IS DISTINCT FROM true OR decision.status IS DISTINCT FROM 'approved' OR decision.ends_at IS NULL THEN RAISE EXCEPTION 'CB_A_ADDON_APPROVAL'; END IF;
  SELECT * INTO STRICT q FROM public.powerhub_subscriber_quota_summary_v2(tenant);
  IF ROW(q.quota_limit,q.remaining,q.can_create) IS DISTINCT FROM ROW(base+100,base+100,true)
+ OR public.powerhub_effective_tenant_quota(tenant,'subscribers',decision.ends_at-interval '1 microsecond') IS DISTINCT FROM base+100
  OR public.powerhub_effective_tenant_quota(tenant,'subscribers',decision.ends_at) IS DISTINCT FROM base
+ OR public.powerhub_effective_tenant_quota(tenant,'subscribers',decision.ends_at+interval '1 microsecond') IS DISTINCT FROM base
  THEN RAISE EXCEPTION 'CB_A_ADDON_APPROVED_OR_EXPIRY_BOUNDARY'; END IF;
  SELECT * INTO STRICT sub FROM public.powerhub_create_subscriber(tenant,site,owner_actor,'CB-A addon subscriber','0000000144',NULL,NULL,'residential',gen_random_uuid(),9999);
  SELECT * INTO STRICT q FROM public.powerhub_subscriber_quota_summary_v2(tenant);

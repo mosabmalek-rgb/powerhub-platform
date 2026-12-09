@@ -425,6 +425,8 @@ DECLARE tenant bigint; site bigint; automation bigint; actor bigint; account big
  request record; repeated_request record; payment record; repeated_payment record; operation_id uuid:=gen_random_uuid();
  rejected_request record; rejected_result record; repeated_reject record; rejected_operation uuid:=gen_random_uuid();
  event_before bigint; message_before bigint;
+ queue_actor bigint; template bigint; phone text; msg record; page jsonb; op text;
+ occurrence text:='cba-documentation-approval'; attempt uuid:=gen_random_uuid();
 BEGIN
  IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'service_role' THEN RAISE EXCEPTION 'disposable approval only'; END IF;
  SELECT t.id,s.id,a.id INTO STRICT tenant,site,automation FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id
@@ -472,7 +474,35 @@ BEGIN
  OR NOT EXISTS(SELECT 1 FROM public.powerhub_payment_completion_page_v2(tenant,site,automation,'cba-documentation-approval',0) p WHERE p.id=payment.payment_id AND p.invoice_id=invoice)
  OR (SELECT count(*) FROM public.notification_messages m WHERE m.tenant_id=tenant)<>message_before
  THEN RAISE EXCEPTION 'CB_A_DOCUMENTATION_APPROVAL_RECONCILIATION'; END IF;
+ IF (SELECT count(*) FROM public.audit_logs a WHERE a.tenant_id=tenant AND a.site_id=site AND a.entity_type='payment_documentation_request'
+   AND a.entity_id=request.request_id::text AND a.action='approve')<>1
+ OR (SELECT count(*) FROM public.audit_logs a WHERE a.tenant_id=tenant AND a.site_id=site AND a.entity_type='payment_documentation_request'
+   AND a.entity_id=rejected_request.request_id::text AND a.action='reject')<>1
+ OR (SELECT count(*) FROM public.account_transactions t WHERE t.tenant_id=tenant AND t.account_id=account)<>1
+ THEN RAISE EXCEPTION 'CB_A_DOCUMENTATION_AUDIT_RECONCILIATION'; END IF;
  RAISE NOTICE 'PR359_CBA_COMPOSED_A2_REAL_DOCUMENTATION_APPROVAL_REPLAY_PASS; real submit/approve RPCs, invoice and account reconciliation, no GL acceptance';
+ -- Close the receipt path through the real candidate queue, not merely page visibility.
+ SELECT id INTO STRICT queue_actor FROM public.users WHERE email='cba-a2-queue@example.invalid' AND role='admin' AND platform_role='platform_admin' AND account_status='active';
+ SELECT a.template_id INTO STRICT template FROM public.powerhub_message_automations a WHERE a.id=automation AND a.tenant_id=tenant AND a.site_id=site;
+ SELECT s.phone INTO STRICT phone FROM public.subscribers s WHERE s.id=subscriber AND s.tenant_id=tenant AND s.site_id=site;
+ IF public.powerhub_claim_unified_automation_run_v2(tenant,site,automation,occurrence,attempt) IS DISTINCT FROM true
+ THEN RAISE EXCEPTION 'CB_A_DOCUMENTATION_QUEUE_CLAIM'; END IF;
+ op:=format('automation:%s:payment:%s',automation,payment.payment_id);
+ page:=jsonb_build_array(jsonb_build_object('subscriber_id',subscriber,'invoice_id',invoice,'payment_id',payment.payment_id,
+ 'operation_key',op,'event_type','payment_received','template_id',template,'recipient',phone,'scheduled_at',now(),
+ 'payload',jsonb_build_object('operationKey',op,'automationId',automation,'occurrenceKey',occurrence,'renderedText','Disposable approved receipt')));
+ PERFORM public.powerhub_queue_automation_page_v2(tenant,site,automation,occurrence,attempt,queue_actor,page);
+ SELECT * INTO STRICT msg FROM public.notification_messages m WHERE m.tenant_id=tenant AND m.operation_key=op;
+ PERFORM public.powerhub_queue_automation_page_v2(tenant,site,automation,occurrence,attempt,queue_actor,page);
+ IF (SELECT count(*) FROM public.notification_messages m WHERE m.tenant_id=tenant)<>message_before+1
+ OR (SELECT count(*) FROM public.notification_messages m WHERE m.tenant_id=tenant AND m.operation_key=op)<>1
+ OR NOT EXISTS(SELECT 1 FROM public.notification_messages m WHERE m.id=msg.id AND m.payload=msg.payload AND m.status='pending'
+ AND m.invoice_id=invoice AND m.subscriber_id=subscriber AND m.automation_id=automation AND m.template_id=template)
+ THEN RAISE EXCEPTION 'CB_A_DOCUMENTATION_QUEUE_REPLAY'; END IF;
+ PERFORM public.powerhub_finish_unified_automation_run_v2(tenant,site,automation,occurrence,attempt,'completed',1,1,0,0,NULL);
+ IF EXISTS(SELECT 1 FROM public.powerhub_payment_completion_page_v2(tenant,site,automation,'cba-documentation-followup',0) p WHERE p.id=payment.payment_id)
+ THEN RAISE EXCEPTION 'CB_A_DOCUMENTATION_QUEUE_REDISCOVERY'; END IF;
+ RAISE NOTICE 'PR359_CBA_COMPOSED_A2_DOCUMENTATION_APPROVED_RECEIPT_QUEUE_PASS; pending only; no provider delivery';
 END $approve$;
 RESET ROLE;
 ROLLBACK;
