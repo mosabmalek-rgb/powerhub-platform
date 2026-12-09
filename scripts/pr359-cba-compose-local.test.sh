@@ -76,9 +76,9 @@ case "$1" in
     elif [[ "$*" == *'CBA_ORDERING_OBSERVE:'* ]]; then
       case "$*" in
         *CBA_ORDERING_OBSERVE:initial*) echo '0|0|0|0|0|0';;
-        *CBA_ORDERING_OBSERVE:before_late_commit*) echo '1|1|0|0|1|0';;
-        *CBA_ORDERING_OBSERVE:after_late_commit*)
-          if [[ "$CASE" == ordering_failure ]]; then echo '2|1|1|0|1|1'; else echo '2|1|1|0|2|1'; fi;;
+        *CBA_ORDERING_OBSERVE:while_blocked*) echo '0|0|0|0|0|0';;
+        *CBA_ORDERING_OBSERVE:after_serial_commits*)
+          if [[ "$CASE" == ordering_failure ]]; then echo '2|1|1|1|1|1'; else echo '2|1|1|1|2|1'; fi;;
         *) exit 98;;
       esac
     elif [[ "$*" == *'CBA_VISIBILITY_OBSERVE:'* ]]; then
@@ -88,6 +88,8 @@ case "$1" in
         *CBA_VISIBILITY_OBSERVE:before_ROLLBACK*|*CBA_VISIBILITY_OBSERVE:after_ROLLBACK*) echo '1|1|1|1';;
         *) exit 98;;
       esac
+    elif [[ "$*" == *CBA_SITE_SETTLEMENT_BLOCKED* ]]; then
+      echo t
     elif [[ "$*" == *"application_name='cba_visibility_writer'"* ]]; then
       echo t
     elif [[ "$input" == *CB_A_VIS_WRITER_EVENT_MISSING* ]]; then
@@ -166,7 +168,7 @@ run_case() {
     ordering_failure)
       grep -q PR359_CBA_RUNTIME_ROLE_GROUP_PASS "$work/out"
       grep -q PR359_CBA_A2_POSITIVE_RUN_GROUP_PASS "$work/out"
-      grep -q PR359_CBA_PAYMENT_ORDERING_LATE_MISMATCH "$work/out"
+      grep -q PR359_CBA_PAYMENT_ORDERING_SERIAL_MISMATCH "$work/out"
       grep -q PR359_CBA_A2_PAYMENT_VISIBILITY_GROUP_FAIL "$work/out"
       [[ $(grep -c '^dropdb$' "$CBA_TEST_LOG") == 1 ]];;
     visibility_failure)
@@ -189,7 +191,7 @@ grep -q PR359_CBA_NONAUTHORITATIVE_HISTORICAL_CANDIDATE_DRAFT_INSTALL_PASS "$wor
 grep -q PR359_CBA_RUNTIME_ROLE_GROUP_PASS "$work/out"
 grep -q PR359_CBA_A2_POSITIVE_RUN_GROUP_PASS "$work/out"
 grep -q PR359_CBA_A2_PAYMENT_VISIBILITY_GROUP_PASS "$work/out"
-grep -q PR359_CBA_COMPOSED_A2_OUT_OF_ORDER_COMMIT_REDISCOVERY_PASS "$work/out"
+grep -q PR359_CBA_COMPOSED_A2_SITE_SETTLEMENT_SERIALIZATION_PASS "$work/out"
 run_case runtime_failure fail historical-candidate supabase_db_pr359-cba-local-schema
 run_case positive_run_failure fail historical-candidate supabase_db_pr359-cba-local-schema
 run_case visibility_failure fail historical-candidate supabase_db_pr359-cba-local-schema
