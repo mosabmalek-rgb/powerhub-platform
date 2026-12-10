@@ -109,6 +109,13 @@ jobs:
           node scripts/pr359-cba-lifecycle-fixture-check.mjs
           createdb pr359_cba_lifecycle_test
           psql -X -w -d pr359_cba_lifecycle_test -v ON_ERROR_STOP=1 -f supabase/tests/pr359_cba_lifecycle_recovery_fixture.sql
+      - name: Verify A3 deterministic field reader reconciliation on dedicated local fixture
+        run: |
+          set -euo pipefail
+          test "$PGHOST" = 127.0.0.1
+          test "$PGPORT" = 5432
+          createdb field_reading_distribution_test
+          psql -X -w -d field_reading_distribution_test -v ON_ERROR_STOP=1 -v cba_order_candidate=1 -f supabase/tests/field_reading_distribution.sql
       - name: Non-authorizing result
         if: always()
         run: echo 'CB_A_FINAL_APPROVED=FALSE; FULL_RUNTIME_BROWSER_ACCEPTANCE=FALSE; FULL_SCHEMA_ACCEPTANCE=FALSE'

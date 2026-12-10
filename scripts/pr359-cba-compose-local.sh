@@ -366,6 +366,13 @@ if [[ "$kind" == historical-candidate ]]; then
     echo PR359_CBA_OWNER_MAIN_SITE_ATTACHMENT_GROUP_FAIL >&2
     runtime_failed=1
   fi
+  # A3: deterministic field-reader settings traversal on the same candidate.
+  if sql < supabase/tests/fixtures/pr359_cba_field_reader_order_candidate_20261210.sql; then
+    echo PR359_CBA_FIELD_RECONCILIATION_ORDER_GROUP_PASS
+  else
+    echo PR359_CBA_FIELD_RECONCILIATION_ORDER_GROUP_FAIL >&2
+    runtime_failed=1
+  fi
   # Capture only the application schema after candidate installation and
   # before any business fixture. Managed schemas, data and globals are excluded.
   if [[ "$snapshot_requested" == true && "$runtime_failed" == 0 ]]; then

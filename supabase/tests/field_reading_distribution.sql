@@ -49,6 +49,9 @@ $function$;
 
 \ir ../migrations/20261102143834_powerhub_field_reader_management.sql
 \ir ../migrations/20261102150000_powerhub_membership_expiry_mobile_atomicity.sql
+\if :{?cba_order_candidate}
+\ir fixtures/pr359_cba_field_reader_order_candidate_20261210.sql
+\endif
 
 insert into public.tenants values (1),(2);
 insert into public.sites(id,tenant_id) values (11,1),(22,2);
@@ -337,3 +340,36 @@ BEGIN
  IF before_state IS DISTINCT FROM after_state THEN RAISE EXCEPTION 'reconciliation rollback leaked durable effects'; END IF;
 END $reconcile_rollback$;
 SELECT 'PR359_FIELD_RECONCILIATION_ATOMIC_ROLLBACK_PASS';
+
+\if :{?cba_order_candidate}
+-- Ordinary multi-site reconciliation: create a second eligible branch, then
+-- remove one reader through the normal membership lifecycle. Verify the
+-- already-established two-reader branch and the new branch both reconcile.
+BEGIN;
+INSERT INTO public.sites(id,tenant_id) VALUES (12,1);
+INSERT INTO public.staff_profiles(tenant_id,site_id,user_id,role,permissions) VALUES
+ (1,12,11,'technician','["recordReadings","accessFieldApp"]'),
+ (1,12,12,'technician','["recordReadings","accessFieldApp"]');
+INSERT INTO public.subscribers(id,tenant_id,site_id,address) VALUES (120,1,12,'Second branch');
+SELECT * FROM public.powerhub_configure_field_reading_distribution(1,12,1,true,ARRAY[11,12]::bigint[]);
+DO $multi_site$
+DECLARE baseline bigint; touched bigint[]; other_before jsonb;
+BEGIN
+ IF (SELECT count(*) FROM public.field_reading_distribution_settings s
+ WHERE s.tenant_id=1 AND s.site_id IN(11,12) AND s.is_enabled AND s.reader_user_ids @> ARRAY[11,12]::bigint[])<>2
+ THEN RAISE EXCEPTION 'CB_A_FIELD_ORDER_MULTI_SITE_PRECONDITION'; END IF;
+ SELECT coalesce(max(id),0) INTO baseline FROM public.audit_logs;
+ SELECT jsonb_agg(to_jsonb(s) ORDER BY s.id) INTO other_before FROM public.subscribers s WHERE s.tenant_id=2;
+ UPDATE public.tenant_members SET is_active=false WHERE tenant_id=1 AND user_id=11;
+ SELECT array_agg(a.site_id ORDER BY a.id) INTO touched FROM public.audit_logs a
+ WHERE a.id>baseline AND a.tenant_id=1 AND a.action='auto_disable_no_active_readers';
+ IF touched IS DISTINCT FROM ARRAY[11,12]::bigint[]
+ OR EXISTS(SELECT 1 FROM public.field_reading_distribution_settings s WHERE s.tenant_id=1 AND s.site_id IN(11,12)
+   AND (s.is_enabled OR cardinality(s.reader_user_ids)<>0))
+ OR EXISTS(SELECT 1 FROM public.subscribers s WHERE s.tenant_id=1 AND s.site_id IN(11,12) AND s.assigned_reader_user_id IS NOT NULL)
+ OR (SELECT jsonb_agg(to_jsonb(s) ORDER BY s.id) FROM public.subscribers s WHERE s.tenant_id=2) IS DISTINCT FROM other_before
+ THEN RAISE EXCEPTION 'CB_A_FIELD_ORDER_MULTI_SITE_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_FIELD_RECONCILIATION_ORDER_BEHAVIOR_PASS sites=2 ordered_audits=2; local fixture only';
+END $multi_site$;
+ROLLBACK;
+\endif

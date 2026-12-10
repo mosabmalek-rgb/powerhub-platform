@@ -5,6 +5,7 @@ import {execFileSync} from "node:child_process";
 const candidates=[
  "docs/security/pr359-cb-a-runtime-integration-draft-20261207.sql",
  "supabase/tests/fixtures/pr359_cba_composed_intent_candidate_20261209.sql",
+ "supabase/tests/fixtures/pr359_cba_field_reader_order_candidate_20261210.sql",
  "supabase/tests/fixtures/pr359_cba_owner_main_site_attachment_candidate_20261210.sql"
 ];
 export function reviewEntries(historicalOnly,candidateOnly,entries){
