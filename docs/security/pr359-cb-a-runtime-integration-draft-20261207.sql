@@ -74,7 +74,8 @@ CREATE FUNCTION public.powerhub_capture_payment_completion_v2()
 RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path=public,pg_temp AS $function$
 DECLARE inserted_id bigint;
 BEGIN
- IF NEW.status IS DISTINCT FROM 'completed' THEN RETURN NEW; END IF;
+ -- A refundable-deposit payout is an outgoing movement, not a payment received.
+ IF NEW.status IS DISTINCT FROM 'completed' OR NEW.payment_purpose='security_deposit_refund' THEN RETURN NEW; END IF;
  IF TG_OP='UPDATE' THEN
   IF OLD.status IS NOT DISTINCT FROM 'completed' THEN RETURN NEW; END IF;
  END IF;
@@ -115,6 +116,7 @@ LANGUAGE sql SECURITY INVOKER SET search_path=public,pg_temp AS $function$
  WHERE t.tenant_id=p_tenant_id AND t.site_id=p_site_id AND t.automation_id=p_automation_id
    AND a.enabled AND a.archived_at IS NULL AND a.event_type='payment_received'
    AND a.send_type IN ('automatic','scheduled') AND p.status='completed'
+   AND p.payment_purpose IS DISTINCT FROM 'security_deposit_refund'
    AND p_after_payment_id>=0 AND p_occurrence_key IS NOT NULL AND btrim(p_occurrence_key)<>''
    AND p.id>p_after_payment_id
    AND NOT EXISTS(
@@ -284,7 +286,8 @@ BEGIN
    PERFORM 1 FROM public.payments p JOIN public.powerhub_payment_completion_targets_v2 t
    ON t.payment_id=p.id AND t.tenant_id=p.tenant_id AND t.site_id=p.site_id AND t.automation_id=a.id
    WHERE p.id=v_payment AND p.tenant_id=p_tenant_id AND p.site_id=p_site_id AND p.subscriber_id=v_sub
-   AND p.invoice_id IS NOT DISTINCT FROM v_invoice AND p.status='completed' FOR SHARE OF p;
+   AND p.invoice_id IS NOT DISTINCT FROM v_invoice AND p.status='completed'
+   AND p.payment_purpose IS DISTINCT FROM 'security_deposit_refund' FOR SHARE OF p;
    IF NOT FOUND THEN RAISE EXCEPTION 'PAYMENT_COMPLETION_CHANGED'; END IF;
   END IF;
   v_link:=NULL;
