@@ -31,7 +31,24 @@ DECLARE fn oid:=to_regprocedure('public.powerhub_financial_gl_subledger_reconcil
  FROM public.subscriber_balance_ledger l
  WHERE l.tenant_id=p_tenant_id AND l.site_id=p_site_id AND l.balance_type='security_deposit'
  AND l.created_at<v_cutoff
- AND (l.entry_type NOT IN ('receipt','refund') OR l.payment_id IS NULL OR NOT EXISTS(
+ AND (CASE WHEN l.entry_type='application' THEN
+ NOT EXISTS(SELECT 1 FROM public.billing_adjustments b
+   JOIN public.financial_gl_entries e ON e.tenant_id=b.tenant_id AND e.site_id=b.site_id
+    AND e.source_type='deposit_application' AND e.source_id=b.id::text AND e.source_revision=1
+   WHERE b.tenant_id=l.tenant_id AND b.site_id=l.site_id AND b.subscriber_id=l.subscriber_id
+    AND b.invoice_id=l.invoice_id AND b.adjustment_type='security_deposit_applied' AND b.state='applied'
+    AND b.created_at<v_cutoff AND b.metadata->>'operationId'=l.metadata->>'settlementOperationId'
+    AND l.direction='debit' AND l.payment_id IS NULL AND e.period<=p_period
+    AND e.accounting_policy_version='subscriber-refundable-deposit-application-candidate-v1'
+    AND b.amount=(SELECT sum(k.amount) FROM public.subscriber_balance_ledger k
+       WHERE k.tenant_id=b.tenant_id AND k.site_id=b.site_id AND k.subscriber_id=b.subscriber_id
+        AND k.invoice_id=b.invoice_id AND k.balance_type='security_deposit' AND k.entry_type='application'
+        AND k.direction='debit' AND k.metadata->>'settlementOperationId'=b.metadata->>'operationId')
+    AND EXISTS(SELECT 1 FROM public.financial_gl_lines gl WHERE gl.entry_id=e.id
+       AND gl.account_code='2260' AND gl.side='debit' AND gl.amount=b.amount)
+    AND EXISTS(SELECT 1 FROM public.financial_gl_lines gl WHERE gl.entry_id=e.id
+       AND gl.account_code='1200' AND gl.side='credit' AND gl.amount=b.amount))
+ ELSE (l.entry_type NOT IN ('receipt','refund') OR l.payment_id IS NULL OR NOT EXISTS(
    SELECT 1 FROM public.financial_gl_entries e
    WHERE e.tenant_id=l.tenant_id AND e.site_id=l.site_id AND e.source_type='payment'
    AND e.source_id=l.payment_id::text AND e.source_revision=1 AND e.period<=p_period
@@ -42,7 +59,7 @@ DECLARE fn oid:=to_regprocedure('public.powerhub_financial_gl_subledger_reconcil
      AND gl.account_code='2260' AND gl.side=l.direction
      AND gl.amount=(SELECT sum(k.amount) FROM public.subscriber_balance_ledger k
        WHERE k.tenant_id=l.tenant_id AND k.site_id=l.site_id AND k.payment_id=l.payment_id
-       AND k.balance_type='security_deposit' AND k.entry_type=l.entry_type AND k.direction=l.direction))));
+       AND k.balance_type='security_deposit' AND k.entry_type=l.entry_type AND k.direction=l.direction)))) END);
  IF v_deposit_events>0 OR v_deposit_gl_net<>0 THEN v_bad:=v_bad+1; END IF;
  RETURN jsonb_build_object$a$,
   $a$ 'checks',v_rows,
@@ -51,6 +68,7 @@ DECLARE fn oid:=to_regprocedure('public.powerhub_financial_gl_subledger_reconcil
   'eventCount',v_deposit_events,'receiptAmount',v_deposit_receipts,'ledgerNet',v_deposit_net,
   'glLiabilityNet',v_deposit_gl_net,'liabilityDifference',v_deposit_net-v_deposit_gl_net,
   'unmappedEventCount',v_deposit_unmapped,
+  'candidateNumericallyMatched',v_deposit_unmapped=0 AND v_deposit_net=v_deposit_gl_net,
   'accountingMappingApproved',false,'includedInDifferenceCount',false),$a$
  ];
  i integer;
