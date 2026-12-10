@@ -956,6 +956,9 @@ BEGIN
  OR (SELECT count(*) FROM public.financial_gl_lines l WHERE l.entry_id=v_posted_entry_id AND l.amount=75 AND ((l.account_code='1010' AND l.side='debit') OR (l.account_code='2260' AND l.side='credit')))<>2
  OR NOT EXISTS(SELECT 1 FROM public.financial_gl_accounts a WHERE a.tenant_id=tenant AND a.code='2260' AND a.account_class='liability' AND a.normal_side='credit')
  OR before_rows IS DISTINCT FROM after_rows
+ OR (report->'securityDepositAccounting'->>'glLiabilityNet')::numeric IS DISTINCT FROM 75::numeric
+ OR (report->'securityDepositAccounting'->>'liabilityDifference')::numeric IS DISTINCT FROM 0::numeric
+ OR (report->'securityDepositAccounting'->>'unmappedEventCount')::bigint IS DISTINCT FROM 0::bigint
  OR report->'securityDepositAccounting'->>'status' IS DISTINCT FROM 'BLOCKED_UNMAPPED_LIABILITY'
  OR report->>'accountingCertification' IS DISTINCT FROM 'NOT_CERTIFIED'
  THEN RAISE EXCEPTION 'CB_A_DEPOSIT_GL_CANDIDATE_MISMATCH'; END IF;
@@ -1030,6 +1033,14 @@ BEGIN
    OR retried.security_deposit_balance IS DISTINCT FROM expected_balance
    OR refund_snapshot IS DISTINCT FROM replay_snapshot
   THEN RAISE EXCEPTION 'CB_A_DEPOSIT_REFUND_REPLAY_MISMATCH amount=%',refund_amount; END IF;
+  -- A net-zero operational ledger must still reveal the outstanding GL
+  -- refund before posting; net-zero alone cannot certify source coverage.
+  report:=public.powerhub_financial_gl_subledger_reconciliation(tenant,site,period_key);
+  IF (report->'securityDepositAccounting'->>'ledgerNet')::numeric IS DISTINCT FROM 0::numeric
+   OR (report->'securityDepositAccounting'->>'glLiabilityNet')::numeric IS DISTINCT FROM 75::numeric
+   OR (report->'securityDepositAccounting'->>'liabilityDifference')::numeric IS DISTINCT FROM -75::numeric
+   OR (report->'securityDepositAccounting'->>'unmappedEventCount')::bigint IS DISTINCT FROM 1::bigint
+  THEN RAISE EXCEPTION 'CB_A_DEPOSIT_REFUND_UNPOSTED_DIFFERENCE_NOT_VISIBLE'; END IF;
   refund_post:=public.powerhub_financial_gl_post_source(tenant,site,'payment',refunded.payment_id,reviewer);
   refund_replay:=public.powerhub_financial_gl_post_source(tenant,site,'payment',refunded.payment_id,reviewer);
   refund_entry:=(refund_post->>'entryId')::bigint;
@@ -1059,6 +1070,9 @@ BEGIN
   THEN RAISE EXCEPTION 'CB_A_DEPOSIT_REFUND_GL_MUTATED_OPERATIONAL_SOURCE'; END IF;
   report:=public.powerhub_financial_gl_subledger_reconciliation(tenant,site,period_key);
   IF (report->'securityDepositAccounting'->>'ledgerNet')::numeric IS DISTINCT FROM expected_balance
+   OR (report->'securityDepositAccounting'->>'glLiabilityNet')::numeric IS DISTINCT FROM expected_balance
+   OR (report->'securityDepositAccounting'->>'liabilityDifference')::numeric IS DISTINCT FROM 0::numeric
+   OR (report->'securityDepositAccounting'->>'unmappedEventCount')::bigint IS DISTINCT FROM 0::bigint
    OR report->'securityDepositAccounting'->>'status' IS DISTINCT FROM 'BLOCKED_UNMAPPED_LIABILITY'
    OR report->>'accountingCertification' IS DISTINCT FROM 'NOT_CERTIFIED'
    OR (SELECT coalesce(sum(CASE WHEN t.transaction_type='deposit' THEN t.amount
