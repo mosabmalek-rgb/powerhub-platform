@@ -1,6 +1,6 @@
 -- Disposable candidate: source-backed receipt and cash refund posting. 2260 is proposed
 -- for refundable subscriber deposits, distinct from advances (2250).
--- No historical backfill, invoice application posting, release or accounting certification.
+-- No historical backfill, release or accounting certification.
 BEGIN;
 DO $deposit_posting$
 DECLARE fn oid; original text; expected text; prior_metadata jsonb; next_metadata jsonb;
@@ -231,4 +231,108 @@ BEGIN
  THEN RAISE EXCEPTION 'CB_A_REFUND_LOT_REPLAY_METADATA_DRIFT'; END IF;
  RAISE NOTICE 'PR359_CBA_REFUND_LOT_REPLAY_CANDIDATE_INSTALL_PASS';
 END $refund_lot_replay$;
+-- Source-backed noncash settlement: debit refundable deposit liability,
+-- credit receivables. Only a real applied billing adjustment is a source.
+DO $deposit_application$
+DECLARE fn oid; original text; expected text; before_metadata jsonb; after_metadata jsonb;
+ old_anchor text; new_anchor text;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'postgres'
+ THEN RAISE EXCEPTION 'disposable deposit application only'; END IF;
+ SELECT pg_get_constraintdef(c.oid) INTO STRICT original FROM pg_constraint c
+ WHERE c.conrelid='public.financial_gl_entries'::regclass
+ AND c.conname='financial_gl_entries_source_type_check' AND c.convalidated;
+ old_anchor:=$a
+payroll_payment'::text]$a$;
+ new_anchor:=$a
+payroll_payment'::text, 'deposit_application'::text]$a$;
+ IF original NOT LIKE '%''service_recognition''%' OR original LIKE '%''deposit_application''%'
+ OR (length(original)-length(replace(original,old_anchor,'')))/length(old_anchor)<>1
+ THEN RAISE EXCEPTION 'CB_A_DEPOSIT_APPLICATION_SOURCE_CHECK_DRIFT'; END IF;
+ EXECUTE 'ALTER TABLE public.financial_gl_entries DROP CONSTRAINT financial_gl_entries_source_type_check';
+ EXECUTE 'ALTER TABLE public.financial_gl_entries ADD CONSTRAINT financial_gl_entries_source_type_check '||replace(original,old_anchor,new_anchor);
+ fn:=to_regprocedure('public.powerhub_financial_gl_source_plan(bigint,bigint,text,bigint)');
+ SELECT to_jsonb(p)-'prosrc',pg_get_functiondef(p.oid) INTO STRICT before_metadata,original FROM pg_proc p WHERE p.oid=fn;
+ old_anchor:=$a
+payroll_payment','account_movement')$a$;
+ new_anchor:=$a
+payroll_payment','account_movement','deposit_application')$a$;
+ IF (length(original)-length(replace(original,old_anchor,'')))/length(old_anchor)<>1
+ THEN RAISE EXCEPTION 'CB_A_DEPOSIT_APPLICATION_PLAN_SCOPE_DRIFT'; END IF;
+ expected:=replace(original,old_anchor,new_anchor);
+ old_anchor:=$a$ IF p_source_type='invoice' THEN$a$;
+ new_anchor:=$a$ IF p_source_type='deposit_application' THEN
+  SELECT b.amount,to_char(b.created_at AT TIME ZONE 'Asia/Gaza','YYYY-MM'),
+    jsonb_build_object('adjustment',to_jsonb(b),'lots',q.lots)
+   INTO v_amount,v_period,v_payload
+  FROM public.billing_adjustments b
+  JOIN public.invoices inv ON inv.id=b.invoice_id AND inv.tenant_id=b.tenant_id
+    AND inv.site_id=b.site_id AND inv.subscriber_id=b.subscriber_id
+  CROSS JOIN LATERAL (
+   SELECT count(*) AS n,coalesce(sum(l.amount),0) AS total,jsonb_agg(to_jsonb(l) ORDER BY l.id) AS lots
+   FROM public.subscriber_balance_ledger l
+   WHERE l.tenant_id=b.tenant_id AND l.site_id=b.site_id AND l.subscriber_id=b.subscriber_id
+     AND l.invoice_id=b.invoice_id AND l.balance_type='security_deposit' AND l.entry_type='application'
+     AND l.direction='debit' AND l.payment_id IS NULL
+     AND l.metadata->>'settlementOperationId'=b.metadata->>'operationId'
+  ) q
+  WHERE b.id=p_source_id AND b.tenant_id=p_tenant_id AND b.site_id=p_site_id
+   AND b.adjustment_type='security_deposit_applied' AND b.state='applied'
+   AND b.amount>0 AND b.amount=round(b.amount,2) AND q.n>0 AND q.total=b.amount
+   AND coalesce(b.metadata->>'operationId','')<>'' AND inv.credit_applied_amount>=b.amount
+   AND inv.status IN ('issued','overdue','partially_paid','paid') AND b.created_at>=inv.issue_date
+   AND b.idempotency_key='security-deposit:settlement:'||(b.metadata->>'operationId')||':invoice:'||b.invoice_id::text
+   AND EXISTS(SELECT 1 FROM public.financial_gl_entries e JOIN public.financial_gl_lines gl ON gl.entry_id=e.id
+     WHERE e.tenant_id=b.tenant_id AND e.site_id=b.site_id AND e.source_type='invoice'
+     AND e.source_id=inv.id::text AND e.source_revision=1
+     AND e.period<=to_char(b.created_at AT TIME ZONE 'Asia/Gaza','YYYY-MM')
+     AND gl.account_code='1200' AND gl.side='debit' AND gl.amount=inv.total_amount)
+   AND NOT EXISTS(SELECT 1 FROM public.subscriber_balance_ledger l
+      LEFT JOIN public.subscriber_balance_ledger r ON r.id=l.source_ledger_id
+      WHERE l.tenant_id=b.tenant_id AND l.site_id=b.site_id AND l.subscriber_id=b.subscriber_id
+       AND l.invoice_id=b.invoice_id AND l.balance_type='security_deposit' AND l.entry_type='application'
+       AND l.metadata->>'settlementOperationId'=b.metadata->>'operationId'
+       AND (l.direction IS DISTINCT FROM 'debit' OR l.amount<=0 OR l.payment_id IS NOT NULL
+        OR r.id IS NULL OR r.tenant_id IS DISTINCT FROM b.tenant_id OR r.site_id IS DISTINCT FROM b.site_id
+        OR r.subscriber_id IS DISTINCT FROM b.subscriber_id OR r.entry_type IS DISTINCT FROM 'receipt'
+        OR r.balance_type IS DISTINCT FROM 'security_deposit' OR r.direction IS DISTINCT FROM 'credit'
+        OR r.created_at>l.created_at OR (SELECT coalesce(sum(u.amount),0)
+          FROM public.subscriber_balance_ledger u WHERE u.source_ledger_id=r.id
+            AND u.entry_type IN ('application','refund') AND u.direction='debit')>r.amount
+        OR NOT EXISTS(SELECT 1 FROM public.financial_gl_entries e JOIN public.financial_gl_lines gl ON gl.entry_id=e.id
+          WHERE e.tenant_id=b.tenant_id AND e.site_id=b.site_id AND e.source_type='payment'
+          AND e.source_id=r.payment_id::text AND e.source_revision=1
+          AND e.accounting_policy_version='subscriber-refundable-deposit-receipt-candidate-v1'
+          AND e.period<=to_char(b.created_at AT TIME ZONE 'Asia/Gaza','YYYY-MM')
+          AND gl.account_code='2260' AND gl.side='credit' AND gl.amount=r.amount)))
+   FOR SHARE OF b,inv;
+  IF NOT FOUND THEN RAISE EXCEPTION 'GL_DEPOSIT_APPLICATION_UNVERIFIED' USING ERRCODE='22023'; END IF;
+  v_lines:=jsonb_build_array(jsonb_build_object('code','2260','side','debit','amount',v_amount),
+   jsonb_build_object('code','1200','side','credit','amount',v_amount));
+  v_policy:='subscriber-refundable-deposit-application-candidate-v1';
+ ELSIF p_source_type='invoice' THEN$a$;
+ IF (length(expected)-length(replace(expected,old_anchor,'')))/length(old_anchor)<>1
+ THEN RAISE EXCEPTION 'CB_A_DEPOSIT_APPLICATION_PLAN_BRANCH_DRIFT'; END IF;
+ expected:=replace(expected,old_anchor,new_anchor);
+ EXECUTE expected;
+ SELECT to_jsonb(p)-'prosrc' INTO STRICT after_metadata FROM pg_proc p WHERE p.oid=fn;
+ IF before_metadata IS DISTINCT FROM after_metadata OR pg_get_functiondef(fn) IS DISTINCT FROM expected
+ THEN RAISE EXCEPTION 'CB_A_DEPOSIT_APPLICATION_PLAN_METADATA_DRIFT'; END IF;
+ -- Existing GL posting enforces opening, actor, period/site serialization,
+ -- exact replay and available 2260 liability. Add the receivable cap for
+ -- this source only; do not change payment or unrelated source policies.
+ fn:=to_regprocedure('public.powerhub_financial_gl_post_source(bigint,bigint,text,bigint,bigint)');
+ SELECT to_jsonb(p)-'prosrc',pg_get_functiondef(p.oid) INTO STRICT before_metadata,original FROM pg_proc p WHERE p.oid=fn;
+ old_anchor:=$a$(v_line->>'code') IN ('1300','1700')$a$;
+ new_anchor:=$a$((v_line->>'code') IN ('1300','1700') OR
+       (p_source_type='deposit_application' AND v_line->>'code'='1200'))$a$;
+ IF (length(original)-length(replace(original,old_anchor,'')))/length(old_anchor)<>1
+ THEN RAISE EXCEPTION 'CB_A_DEPOSIT_APPLICATION_ASSET_GUARD_DRIFT'; END IF;
+ expected:=replace(original,old_anchor,new_anchor);
+ EXECUTE expected;
+ SELECT to_jsonb(p)-'prosrc' INTO STRICT after_metadata FROM pg_proc p WHERE p.oid=fn;
+ IF before_metadata IS DISTINCT FROM after_metadata OR pg_get_functiondef(fn) IS DISTINCT FROM expected
+ THEN RAISE EXCEPTION 'CB_A_DEPOSIT_APPLICATION_POST_METADATA_DRIFT'; END IF;
+ RAISE NOTICE 'PR359_CBA_DEPOSIT_APPLICATION_GL_CANDIDATE_INSTALL_PASS; no certification';
+END $deposit_application$;
 COMMIT;
