@@ -10,7 +10,7 @@ DECLARE fn oid:=to_regprocedure('public.powerhub_financial_gl_subledger_reconcil
   ' ''checks'',v_rows,'
  ];
  replacements text[]:=ARRAY[
-  E' v_rows jsonb; v_bad bigint; v_mismatch bigint; v_gl_entries bigint;\n v_deposit_events bigint; v_deposit_receipts numeric; v_deposit_net numeric;',
+  E' v_rows jsonb; v_bad bigint; v_mismatch bigint; v_gl_entries bigint;\n v_deposit_events bigint; v_deposit_receipts numeric; v_deposit_net numeric; v_deposit_gl_net numeric; v_deposit_unmapped bigint;',
   $a$ INTO v_bad,v_mismatch FROM jsonb_array_elements(v_rows) x;
  -- A zero net liability is not evidence that receipts, applications and refunds
  -- were mapped to approved GL accounts. Preserve the existing check counts;
@@ -21,12 +21,36 @@ DECLARE fn oid:=to_regprocedure('public.powerhub_financial_gl_subledger_reconcil
  FROM public.subscriber_balance_ledger l
  WHERE l.tenant_id=p_tenant_id AND l.site_id=p_site_id
  AND l.balance_type='security_deposit' AND l.created_at<v_cutoff;
- IF v_deposit_events>0 THEN v_bad:=v_bad+1; END IF;
+ -- Expose numerical reconciliation independently of policy certification.
+ SELECT coalesce(sum(CASE WHEN l.side='credit' THEN l.amount ELSE -l.amount END),0)
+ INTO v_deposit_gl_net
+ FROM public.financial_gl_lines l JOIN public.financial_gl_entries e ON e.id=l.entry_id
+ WHERE e.tenant_id=p_tenant_id AND e.site_id=p_site_id AND e.period<=p_period
+ AND l.account_code='2260';
+ SELECT count(*) INTO v_deposit_unmapped
+ FROM public.subscriber_balance_ledger l
+ WHERE l.tenant_id=p_tenant_id AND l.site_id=p_site_id AND l.balance_type='security_deposit'
+ AND l.created_at<v_cutoff
+ AND (l.entry_type NOT IN ('receipt','refund') OR l.payment_id IS NULL OR NOT EXISTS(
+   SELECT 1 FROM public.financial_gl_entries e
+   WHERE e.tenant_id=l.tenant_id AND e.site_id=l.site_id AND e.source_type='payment'
+   AND e.source_id=l.payment_id::text AND e.source_revision=1 AND e.period<=p_period
+   AND e.accounting_policy_version=CASE WHEN l.entry_type='receipt'
+    THEN 'subscriber-refundable-deposit-receipt-candidate-v1'
+    ELSE 'subscriber-refundable-deposit-refund-candidate-v1' END
+   AND EXISTS(SELECT 1 FROM public.financial_gl_lines gl WHERE gl.entry_id=e.id
+     AND gl.account_code='2260' AND gl.side=l.direction
+     AND gl.amount=(SELECT sum(k.amount) FROM public.subscriber_balance_ledger k
+       WHERE k.tenant_id=l.tenant_id AND k.site_id=l.site_id AND k.payment_id=l.payment_id
+       AND k.balance_type='security_deposit' AND k.entry_type=l.entry_type AND k.direction=l.direction))));
+ IF v_deposit_events>0 OR v_deposit_gl_net<>0 THEN v_bad:=v_bad+1; END IF;
  RETURN jsonb_build_object$a$,
   $a$ 'checks',v_rows,
  'securityDepositAccounting',jsonb_build_object(
-  'status',CASE WHEN v_deposit_events=0 THEN 'NOT_APPLICABLE' ELSE 'BLOCKED_UNMAPPED_LIABILITY' END,
+  'status',CASE WHEN v_deposit_events=0 AND v_deposit_gl_net=0 THEN 'NOT_APPLICABLE' ELSE 'BLOCKED_UNMAPPED_LIABILITY' END,
   'eventCount',v_deposit_events,'receiptAmount',v_deposit_receipts,'ledgerNet',v_deposit_net,
+  'glLiabilityNet',v_deposit_gl_net,'liabilityDifference',v_deposit_net-v_deposit_gl_net,
+  'unmappedEventCount',v_deposit_unmapped,
   'accountingMappingApproved',false,'includedInDifferenceCount',false),$a$
  ];
  i integer;
