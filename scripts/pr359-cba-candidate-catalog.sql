@@ -263,6 +263,22 @@ SELECT jsonb_build_object(
  'archivedAlgorithmRootDependencies',(
    SELECT coalesce(jsonb_agg(to_jsonb(entries) ORDER BY identity),'[]'::jsonb) FROM entries
  ),
+ -- Enumerate actual managed-schema peers, not just root-level digests.
+ -- Group duplicate edges explicitly so the report accounts for every edge.
+ 'managedRootDependencyEdges',(
+   SELECT coalesce(jsonb_agg(jsonb_build_object(
+     'identity',m.identity,'direction',m.direction,'peerSchema',m.peer_schema,
+     'peer',m.edge,'multiplicity',m.multiplicity)
+     ORDER BY m.identity,m.direction,m.peer_schema,m.edge),'[]'::jsonb)
+   FROM (
+     SELECT identity,direction,peer_schema,edge,count(*)::int AS multiplicity
+     FROM adjacency
+     WHERE peer_schema IN ('auth','storage','realtime','vault','extensions','cron','net',
+       'supabase_migrations','supabase_functions')
+     GROUP BY identity,direction,peer_schema,edge
+   ) m
+ ),
+
  -- Separate evidence: raw positions including removed slots, without
  -- weakening the existing strict object fingerprints.
  'reviewedColumnLayouts',(
