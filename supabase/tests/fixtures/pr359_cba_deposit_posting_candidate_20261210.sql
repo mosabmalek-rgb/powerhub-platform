@@ -1,6 +1,6 @@
--- Disposable candidate: source-backed receipt posting only. 2260 is proposed
+-- Disposable candidate: source-backed receipt and cash refund posting. 2260 is proposed
 -- for refundable subscriber deposits, distinct from advances (2250).
--- No historical backfill, refund posting, release or accounting certification.
+-- No historical backfill, invoice application posting, release or accounting certification.
 BEGIN;
 DO $deposit_posting$
 DECLARE fn oid; original text; expected text; prior_metadata jsonb; next_metadata jsonb;
@@ -14,7 +14,7 @@ BEGIN
  old_anchor:=$a$  IF NOT FOUND OR pay.status<>'completed' OR pay.amount<=0$a$;
  new_anchor:=$a$  IF FOUND AND pay.payment_purpose='security_deposit' THEN
    -- Require a unique receipt and cash movement at the same source scope.
-   -- Applications, refunds and corrections are deliberately not mapped here.
+   -- Applications and corrections are deliberately not mapped here.
    IF pay.status<>'completed' OR pay.amount<=0 OR pay.amount<>round(pay.amount,2)
      OR pay.invoice_id IS NOT NULL OR pay.invoice_applied_amount IS DISTINCT FROM 0::numeric
      OR pay.subscriber_credit_amount IS DISTINCT FROM 0::numeric
@@ -49,6 +49,57 @@ BEGIN
     INTO STRICT v_payload FROM public.subscriber_balance_ledger l
     WHERE l.tenant_id=p_tenant_id AND l.payment_id=pay.id;
    v_policy:='subscriber-refundable-deposit-receipt-candidate-v1';
+  ELSIF FOUND AND pay.payment_purpose='security_deposit_refund' THEN
+   IF pay.status IS DISTINCT FROM 'completed' OR pay.amount IS NULL OR pay.amount<=0
+     OR pay.amount<>round(pay.amount,2) OR pay.invoice_id IS NOT NULL
+     OR pay.invoice_applied_amount IS DISTINCT FROM 0::numeric
+     OR pay.subscriber_credit_amount IS DISTINCT FROM 0::numeric
+   THEN RAISE EXCEPTION 'GL_DEPOSIT_REFUND_INVALID' USING ERRCODE='22023'; END IF;
+   -- Refunds may consume several receipt lots. Verify every lot and the exact
+   -- sum, rather than assuming a single debit equal to the payment amount.
+   SELECT count(*),coalesce(sum(l.amount),0) INTO v_count,v_sum
+   FROM public.subscriber_balance_ledger l
+   WHERE l.tenant_id=p_tenant_id AND l.payment_id=pay.id;
+   IF v_count<1 OR v_sum IS DISTINCT FROM pay.amount OR EXISTS(
+     SELECT 1 FROM public.subscriber_balance_ledger l
+     LEFT JOIN public.subscriber_balance_ledger r ON r.id=l.source_ledger_id
+     LEFT JOIN public.financial_gl_entries e ON e.tenant_id=p_tenant_id AND e.site_id=p_site_id
+       AND e.source_type='payment' AND e.source_id=r.payment_id::text AND e.source_revision=1
+     WHERE l.tenant_id=p_tenant_id AND l.payment_id=pay.id AND (
+       l.site_id IS DISTINCT FROM p_site_id OR l.subscriber_id IS DISTINCT FROM pay.subscriber_id
+       OR l.balance_type IS DISTINCT FROM 'security_deposit' OR l.entry_type IS DISTINCT FROM 'refund'
+       OR l.direction IS DISTINCT FROM 'debit' OR l.invoice_id IS NOT NULL OR l.amount<=0
+       OR r.id IS NULL OR r.tenant_id IS DISTINCT FROM p_tenant_id OR r.site_id IS DISTINCT FROM p_site_id
+       OR r.subscriber_id IS DISTINCT FROM pay.subscriber_id OR r.balance_type IS DISTINCT FROM 'security_deposit'
+       OR r.entry_type IS DISTINCT FROM 'receipt' OR r.direction IS DISTINCT FROM 'credit'
+       OR r.amount<l.amount OR e.id IS NULL OR e.accounting_policy_version IS DISTINCT FROM 'subscriber-refundable-deposit-receipt-candidate-v1'
+       OR NOT EXISTS(SELECT 1 FROM public.financial_gl_lines gl WHERE gl.entry_id=e.id
+         AND gl.account_code='2260' AND gl.side='credit' AND gl.amount=r.amount)
+       OR (SELECT coalesce(sum(used.amount),0) FROM public.subscriber_balance_ledger used
+           WHERE used.source_ledger_id=r.id AND used.balance_type='security_deposit'
+             AND used.entry_type IN ('application','refund') AND used.direction='debit')>r.amount))
+   THEN RAISE EXCEPTION 'GL_DEPOSIT_REFUND_LEDGER_MISMATCH' USING ERRCODE='22023'; END IF;
+   SELECT count(*) INTO v_count FROM public.account_transactions t
+    WHERE t.tenant_id=p_tenant_id AND t.related_payment_id=pay.id;
+   IF v_count<>1 THEN RAISE EXCEPTION 'GL_DEPOSIT_REFUND_CASH_LINK_MISSING' USING ERRCODE='22023'; END IF;
+   SELECT * INTO STRICT a FROM public.account_transactions t
+    WHERE t.tenant_id=p_tenant_id AND t.related_payment_id=pay.id FOR SHARE;
+   IF a.site_id IS DISTINCT FROM p_site_id OR a.transaction_type IS DISTINCT FROM 'withdrawal'
+     OR a.amount IS DISTINCT FROM pay.amount
+   THEN RAISE EXCEPTION 'GL_DEPOSIT_REFUND_CASH_MISMATCH' USING ERRCODE='22023'; END IF;
+   SELECT * INTO ca FROM public.company_accounts WHERE id=a.account_id AND tenant_id=p_tenant_id;
+   IF NOT FOUND OR ca.account_type NOT IN ('cash','jawwal_pay','palpay','bank_of_palestine','other')
+   THEN RAISE EXCEPTION 'GL_DEPOSIT_REFUND_CASH_ACCOUNT_UNKNOWN' USING ERRCODE='22023'; END IF;
+   v_cash_account:=CASE WHEN ca.account_type='cash' THEN '1010' ELSE '1020' END;
+   v_period:=to_char(pay.paid_at AT TIME ZONE 'Asia/Gaza','YYYY-MM');
+   v_lines:=jsonb_build_array(
+    jsonb_build_object('code','2260','side','debit','amount',pay.amount),
+    jsonb_build_object('code',v_cash_account,'side','credit','amount',pay.amount));
+   SELECT jsonb_build_object('payment',to_jsonb(pay),'movement',to_jsonb(a),
+    'refunds',jsonb_agg(to_jsonb(l) ORDER BY l.id),'accountType',ca.account_type)
+    INTO STRICT v_payload FROM public.subscriber_balance_ledger l
+    WHERE l.tenant_id=p_tenant_id AND l.payment_id=pay.id;
+   v_policy:='subscriber-refundable-deposit-refund-candidate-v1';
   ELSE
   IF NOT FOUND OR pay.status<>'completed' OR pay.amount<=0$a$;
  IF (length(original)-length(replace(original,old_anchor,'')))/length(old_anchor)<>1
@@ -71,7 +122,7 @@ BEGIN
  SELECT to_jsonb(p)-'prosrc',pg_get_functiondef(p.oid) INTO STRICT prior_metadata,original FROM pg_proc p WHERE p.oid=fn;
  old_anchor:=$a$ PERFORM public.powerhub_financial_gl_seed_chart(p_tenant_id);$a$;
  new_anchor:=$a$ PERFORM public.powerhub_financial_gl_seed_chart(p_tenant_id);
- IF v_policy='subscriber-refundable-deposit-receipt-candidate-v1' THEN
+ IF v_policy IN ('subscriber-refundable-deposit-receipt-candidate-v1','subscriber-refundable-deposit-refund-candidate-v1') THEN
   INSERT INTO public.financial_gl_accounts(tenant_id,code,name,account_class,normal_side,is_contra)
   VALUES(p_tenant_id,'2260','تأمينات المشتركين المستردة','liability','credit',false)
   ON CONFLICT(tenant_id,code) DO NOTHING;
@@ -83,10 +134,16 @@ BEGIN
  IF (length(original)-length(replace(original,old_anchor,'')))/length(old_anchor)<>1
  THEN RAISE EXCEPTION 'CB_A_DEPOSIT_POST_ANCHOR_DRIFT'; END IF;
  expected:=replace(original,old_anchor,new_anchor);
+ -- The existing liability check executes after the period/site locks.
+ old_anchor:=$a$(v_line->>'code') IN ('2300','2400')$a$;
+ new_anchor:=$a$(v_line->>'code') IN ('2260','2300','2400')$a$;
+ IF (length(expected)-length(replace(expected,old_anchor,'')))/length(old_anchor)<>1
+ THEN RAISE EXCEPTION 'CB_A_DEPOSIT_LIABILITY_GUARD_ANCHOR_DRIFT'; END IF;
+ expected:=replace(expected,old_anchor,new_anchor);
  EXECUTE expected;
  SELECT to_jsonb(p)-'prosrc' INTO STRICT next_metadata FROM pg_proc p WHERE p.oid=fn;
  IF next_metadata IS DISTINCT FROM prior_metadata OR pg_get_functiondef(fn) IS DISTINCT FROM expected
  THEN RAISE EXCEPTION 'CB_A_DEPOSIT_POST_METADATA_DRIFT'; END IF;
- RAISE NOTICE 'PR359_CBA_DEPOSIT_RECEIPT_POSTING_CANDIDATE_INSTALL_PASS; provisional chart mapping; no certification';
+ RAISE NOTICE 'PR359_CBA_DEPOSIT_RECEIPT_POSTING_CANDIDATE_INSTALL_PASS; receipt and refund; provisional chart mapping; no certification';
 END $deposit_posting$;
 COMMIT;
