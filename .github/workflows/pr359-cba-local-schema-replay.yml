@@ -156,6 +156,30 @@ jobs:
         with:
           name: cba-public-schema-candidate
           path: ${{ runner.temp }}/cba-independent-input
+      - name: Verify and classify the complete A5 identity union
+        run: |
+          set -euo pipefail
+          node scripts/pr359-cba-a5-disposition.mjs "$RUNNER_TEMP/cba-independent-input" "$RUNNER_TEMP/cba-a5-disposition.json"
+          node --input-type=module -e '
+          import assert from "node:assert/strict";
+          import fs from "node:fs";
+          const r=JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP+"/cba-a5-disposition.json","utf8"));
+          assert.equal(r.revision,process.env.GITHUB_SHA);
+          assert.equal(r.counts.total,r.counts.candidate+r.counts.historicalProtected);
+          assert.equal(r.counts.unboundManagedSections,0);
+          assert.equal(r.counts.historicalWithoutGroup,0);
+          assert.deepEqual(r.destructiveAllowlist,[]);
+          assert.equal(r.ownershipApproved,false);
+          assert.equal(r.dependencyClosureApproved,false);
+          assert.equal(r.releaseAuthorized,false);
+          '
+      - name: Upload verified A5 disposition evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-a5-disposition
+          path: ${{ runner.temp }}/cba-a5-disposition.json
+          if-no-files-found: error
+          retention-days: 14
       - name: Prepare second fresh unlinked project on independent runner
         run: bash scripts/pr359-cba-prepare-local-project.sh pr359-cba-independent-restore
       - name: Start second disposable local stack without application migrations
