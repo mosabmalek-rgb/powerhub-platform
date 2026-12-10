@@ -182,6 +182,49 @@ BEGIN
  IF (length(original)-length(replace(original,old_anchor,'')))/length(old_anchor)<>1
  THEN RAISE EXCEPTION 'CB_A_REFUND_LOT_REPLAY_ANCHOR_DRIFT'; END IF;
  expected:=replace(original,old_anchor,new_anchor);
+ -- The application portion must reconcile to the original settlement, even
+ -- when there is no cash payout. Compare both lot allocation and adjustment totals.
+ old_anchor:=$a$    if coalesce((v_operation.response->>'appliedToInvoices')::numeric,0)>0
+       and not exists(
+         select 1 from public.subscriber_balance_ledger l
+         where l.tenant_id=p_tenant_id and l.site_id=p_site_id and l.subscriber_id=p_subscriber_id
+           and l.balance_type='security_deposit' and l.entry_type='application'
+           and l.direction='debit' and l.metadata->>'settlementOperationId'=p_client_operation_id::text
+       ) then$a$;
+ new_anchor:=$a$    if (select coalesce(sum(l.amount),0) from public.subscriber_balance_ledger l
+         where l.tenant_id=p_tenant_id and l.site_id=p_site_id and l.subscriber_id=p_subscriber_id
+           and l.balance_type='security_deposit' and l.entry_type='application'
+           and l.direction='debit' and l.metadata->>'settlementOperationId'=p_client_operation_id::text)
+       is distinct from coalesce((v_operation.response->>'appliedToInvoices')::numeric,0)
+       or (select coalesce(sum(b.amount),0) from public.billing_adjustments b
+         where b.tenant_id=p_tenant_id and b.site_id=p_site_id and b.subscriber_id=p_subscriber_id
+           and b.adjustment_type='security_deposit_applied' and b.state='applied'
+           and b.metadata->>'operationId'=p_client_operation_id::text)
+       is distinct from coalesce((v_operation.response->>'appliedToInvoices')::numeric,0)
+       or exists (
+         select 1 from public.subscriber_balance_ledger l
+         left join public.subscriber_balance_ledger r on r.id=l.source_ledger_id
+         where l.tenant_id=p_tenant_id and l.site_id=p_site_id and l.subscriber_id=p_subscriber_id
+           and l.balance_type='security_deposit' and l.entry_type='application'
+           and l.metadata->>'settlementOperationId'=p_client_operation_id::text
+           and (l.direction is distinct from 'debit' or l.amount<=0 or l.invoice_id is null
+             or r.id is null or r.tenant_id is distinct from p_tenant_id
+             or r.site_id is distinct from p_site_id or r.subscriber_id is distinct from p_subscriber_id
+             or r.balance_type is distinct from 'security_deposit' or r.entry_type is distinct from 'receipt'
+             or r.direction is distinct from 'credit' or r.amount<l.amount
+             or not exists(select 1 from public.billing_adjustments b
+               where b.tenant_id=l.tenant_id and b.site_id=l.site_id and b.subscriber_id=l.subscriber_id
+                 and b.invoice_id=l.invoice_id and b.adjustment_type='security_deposit_applied'
+                 and b.state='applied' and b.metadata->>'operationId'=p_client_operation_id::text
+                 and b.amount=(select sum(x.amount) from public.subscriber_balance_ledger x
+                   where x.tenant_id=l.tenant_id and x.site_id=l.site_id and x.subscriber_id=l.subscriber_id
+                     and x.invoice_id=l.invoice_id and x.balance_type='security_deposit'
+                     and x.entry_type='application' and x.direction='debit'
+                     and x.metadata->>'settlementOperationId'=p_client_operation_id::text))))
+       then$a$;
+ IF (length(expected)-length(replace(expected,old_anchor,'')))/length(old_anchor)<>1
+ THEN RAISE EXCEPTION 'CB_A_DEPOSIT_APPLICATION_REPLAY_ANCHOR_DRIFT'; END IF;
+ expected:=replace(expected,old_anchor,new_anchor);
  EXECUTE expected;
  SELECT to_jsonb(p)-'prosrc' INTO STRICT after_metadata FROM pg_proc p WHERE p.oid=fn;
  IF before_metadata IS DISTINCT FROM after_metadata OR pg_get_functiondef(fn) IS DISTINCT FROM expected
