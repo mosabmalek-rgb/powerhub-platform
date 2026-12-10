@@ -66,11 +66,18 @@ BEGIN
   RETURNING id INTO tenant;
   IF NOT EXISTS(SELECT 1 FROM public.tenants t WHERE t.id=tenant AND t.package_code=package)
   THEN RAISE EXCEPTION 'CB_A_QUOTA_FIXTURE_TENANT_PACKAGE_MISMATCH'; END IF;
+  -- Provision the single intended fixture branch before the subscription.
+  -- The restored historical main-site trigger must preserve this branch.
+  INSERT INTO public.sites(tenant_id,name,code,status)
+  VALUES(tenant,'CB-A disposable site','CBA-Q-'||tenant::text,'active');
   INSERT INTO public.tenant_subscriptions(
    tenant_id,package_code,status,billing_cycle,started_at,ends_at,
    auto_renew,renewal_count,trial_duration_days,trial_enabled,trial_ends_at)
   VALUES(tenant,package,'active','monthly',now()-interval '1 day',
    now()+interval '20 days',false,0,NULL,false,NULL);
+  IF (SELECT count(*) FROM public.sites s WHERE s.tenant_id=tenant)<>1
+    OR NOT EXISTS(SELECT 1 FROM public.sites s WHERE s.tenant_id=tenant AND s.code='CBA-Q-'||tenant::text AND s.status='active')
+  THEN RAISE EXCEPTION 'CB_A_QUOTA_FIXTURE_MAIN_SITE_CARDINALITY'; END IF;
   INSERT INTO public.tenant_feature_controls(tenant_id,feature_key,status,limit_mode,manual_limit)
   VALUES(tenant,'subscriber_management',fixture.control_status,fixture.limit_mode,fixture.manual_limit);
  END LOOP;
@@ -120,8 +127,10 @@ BEGIN
  ON CONFLICT(auth_user_id) DO NOTHING;
  SELECT id INTO STRICT actor FROM public.users WHERE auth_user_id=auth_id AND role='user' AND account_status='active';
  FOR t IN SELECT id,slug FROM public.tenants WHERE slug LIKE 'cba-quota-fixture-%' ORDER BY id LOOP
-  INSERT INTO public.sites(tenant_id,name,code,status)
-  VALUES(t.id,'CB-A disposable site','CBA-Q-'||t.id::text,'active') RETURNING id INTO site;
+  SELECT s.id INTO STRICT site FROM public.sites s
+   WHERE s.tenant_id=t.id AND s.code='CBA-Q-'||t.id::text AND s.status='active';
+  IF (SELECT count(*) FROM public.sites s WHERE s.tenant_id=t.id)<>1
+  THEN RAISE EXCEPTION 'CB_A_QUOTA_WRITER_FIXTURE_MAIN_SITE_CARDINALITY'; END IF;
   INSERT INTO public.tenant_members(tenant_id,user_id,role,is_active,membership_status)
   VALUES(t.id,actor,'owner',true,'active');
   INSERT INTO public.staff_profiles(tenant_id,site_id,user_id,role,is_active)
