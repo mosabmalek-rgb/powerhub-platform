@@ -195,6 +195,57 @@ WITH functions AS (
  )) AS object
  FROM objects o LEFT JOIN edge_summary e ON e.schema_name=o.object->>'schema'
    AND e.kind=o.object->>'kind' AND e.identity=o.object->>'id'
+), roots AS (
+ SELECT 'pg_class'::regclass::oid AS classid,c.oid AS objid,
+   n.nspname||'.'||c.relname||'#'||c.relkind::text AS identity,
+   'relation'::text AS kind
+ FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+ WHERE n.nspname IN ('public','private','powerhub_private') AND c.relkind IN ('r','p','v','m','S')
+ UNION ALL
+ SELECT 'pg_proc'::regclass::oid,p.oid,p.oid::regprocedure::text,
+   'function'::text
+ FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+ WHERE n.nspname IN ('public','private','powerhub_private') AND p.prokind='f'
+), adjacency AS (
+ SELECT a.identity,'incoming'::text AS direction,
+   jsonb_build_object(
+     'peer_catalog',d.classid::regclass::text,
+     'peer_type',src.type,'peer_schema',src.schema,'peer_identity',src.identity,
+     'peer_subid',d.objsubid,'root_subid',d.refobjsubid,'dependency',d.deptype
+   ) AS edge,src.schema AS peer_schema,src.identity AS peer_identity
+ FROM roots a JOIN pg_depend d ON d.refclassid=a.classid AND d.refobjid=a.objid
+ CROSS JOIN LATERAL pg_identify_object(d.classid,d.objid,d.objsubid) src
+ UNION ALL
+ SELECT a.identity,'outgoing',
+   jsonb_build_object(
+     'peer_catalog',d.refclassid::regclass::text,
+     'peer_type',target.type,'peer_schema',target.schema,'peer_identity',target.identity,
+     'peer_subid',d.refobjsubid,'root_subid',d.objsubid,'dependency',d.deptype
+   ),target.schema,target.identity
+ FROM roots a JOIN pg_depend d ON d.classid=a.classid AND d.objid=a.objid
+ CROSS JOIN LATERAL pg_identify_object(d.refclassid,d.refobjid,d.refobjsubid) target
+), summary AS (
+ SELECT identity,direction,
+   count(*)::int AS edge_count,
+   count(*) FILTER (WHERE peer_schema IN (
+      'auth','storage','realtime','vault','extensions','cron','net',
+      'supabase_migrations','supabase_functions'))::int AS managed_peer_edges,
+   count(*) FILTER (WHERE peer_identity IS NULL)::int AS unidentified_peer_edges,
+   encode(extensions.digest(coalesce(string_agg(edge::text,E'\n'
+      ORDER BY edge::text),''),'sha256'),'hex') AS sha256
+ FROM adjacency GROUP BY identity,direction
+), entries AS (
+ SELECT r.identity,r.kind,
+   coalesce(i.edge_count,0)::int AS incoming_edges,
+   coalesce(o.edge_count,0)::int AS outgoing_edges,
+   coalesce(i.managed_peer_edges,0)::int AS managed_incoming,
+   coalesce(o.managed_peer_edges,0)::int AS managed_outgoing,
+   coalesce(i.unidentified_peer_edges,0)::int AS unidentified_incoming,
+   coalesce(o.unidentified_peer_edges,0)::int AS unidentified_outgoing,
+   coalesce(i.sha256,encode(extensions.digest('','sha256'),'hex')) AS incoming_sha256,
+   coalesce(o.sha256,encode(extensions.digest('','sha256'),'hex')) AS outgoing_sha256
+ FROM roots r LEFT JOIN summary i ON i.identity=r.identity AND i.direction='incoming'
+ LEFT JOIN summary o ON o.identity=r.identity AND o.direction='outgoing'
 ), verified AS (
  SELECT count(*) AS total,
         count(*) FILTER (WHERE object->>'kind'='function') AS fn_total,
@@ -207,6 +258,11 @@ SELECT jsonb_build_object(
  'schemas',(SELECT jsonb_agg(nspname ORDER BY nspname) FROM pg_namespace
    WHERE nspname IN ('public','private','powerhub_private')),
  'objects',coalesce(items,'[]'::jsonb),
+ -- Exact archived R4 root adjacency algorithm, separate from strict
+ -- application-only restore parity. Never infer caller closure from this.
+ 'archivedAlgorithmRootDependencies',(
+   SELECT coalesce(jsonb_agg(to_jsonb(entries) ORDER BY identity),'[]'::jsonb) FROM entries
+ ),
  -- Separate evidence: raw positions including removed slots, without
  -- weakening the existing strict object fingerprints.
  'reviewedColumnLayouts',(

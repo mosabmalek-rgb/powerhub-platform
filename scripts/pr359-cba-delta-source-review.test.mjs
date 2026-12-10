@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {reviewEntries,referenceCategory,scanReferences,reconcileOwnershipObservations,bindArchivedDependencies,bindHistoricalDisposition} from "./pr359-cba-delta-source-review.mjs";
+import {reviewEntries,referenceCategory,scanReferences,reconcileOwnershipObservations,bindArchivedDependencies,bindHistoricalDisposition,compareHistoricalRootAdjacency} from "./pr359-cba-delta-source-review.mjs";
 const f={schema:"public",kind:"function",id:"sample(bigint)"};
 const g={schema:"private",kind:"function",id:"private.sample(text)"};
 const r={schema:"public",kind:"relation",id:"public.sample_table#r"};
@@ -72,4 +72,19 @@ test("archived table group records both identities and refuses evidence drift",(
  assert.deepEqual(r.unclassified,["unknown()"]);
  assert.throws(()=>bindHistoricalDisposition(binding,functions,relations,{objects:structures.objects.slice(1)}));
  assert.throws(()=>bindHistoricalDisposition({...binding,pairs:[]},functions,relations,structures),/ownership evidence/);
+});
+
+test("comparable historical adjacency detects changes outside the original metadata delta",()=>{
+ const third={schema:"public",kind:"relation",id:"public.other#r"};
+ const row=o=>({kind:o.kind,identity:o.id,incoming_edges:1,outgoing_edges:2,
+  managed_incoming:0,managed_outgoing:0,unidentified_incoming:0,unidentified_outgoing:0,
+  incoming_sha256:"a".repeat(64),outgoing_sha256:"b".repeat(64)});
+ const archive={format:"PR359_R4_STAGING_ROOT_DEPENDENCY_DIGESTS_V1",root_count:3,unique_root_count:3,entries:[row(f),row(r),row(third)]};
+ const current=[row(f),{...row(r),incoming_sha256:"c".repeat(64)},row(g)];
+ const result=compareHistoricalRootAdjacency(archive,current,[f,r,g],[f,third,g]);
+ assert.deepEqual(result.counts,{historical:3,current:3,matched:2,exact:1,changed:1,historicalOnly:1,candidateOnly:1,deltaMatched:1,deltaExact:1,deltaChanged:0,additionalChanged:1});
+ assert.equal(result.entries.find(x=>x.id===r.id).inOriginalDelta,false);
+ assert.equal(result.releaseAuthorized,false);
+ assert.throws(()=>compareHistoricalRootAdjacency(archive,current.slice(1),[f,r,g],[f,third,g]),/coverage/);
+ assert.throws(()=>compareHistoricalRootAdjacency(archive,[...current,current[0]],[f,r,g],[f,third,g]),/duplicate/);
 });

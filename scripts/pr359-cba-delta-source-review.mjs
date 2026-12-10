@@ -236,3 +236,57 @@ export function bindHistoricalDisposition(binding,functions,relations,structures
   reviewed:reviewed.size,reviewGroups:decisions.length,unclassified:unclassified.length,
   historicalRetirementApproved:0},decisions,unclassified,ownershipApproved:false,releaseAuthorized:false};
 }
+
+// Compare like-for-like archived and current root adjacency observations.
+// This is metadata equality only: external/dynamic callers and managed
+// subobject dependency reviews remain distinct requirements.
+export function compareHistoricalRootAdjacency(archive,current,expectedIdentities,deltaReview){
+ assert.equal(archive.format,"PR359_R4_STAGING_ROOT_DEPENDENCY_DIGESTS_V1");
+ const key=(kind,id)=>JSON.stringify([kind,id]);
+ const countFields=["incoming_edges","outgoing_edges","managed_incoming","managed_outgoing","unidentified_incoming","unidentified_outgoing"];
+ const digestFields=["incoming_sha256","outgoing_sha256"];
+ const fields=[...countFields,...digestFields];
+ const index=rows=>{
+  assert.ok(Array.isArray(rows),"root adjacency evidence missing");
+  const out=new Map();
+  for(const row of rows){
+   assert.ok(["function","relation"].includes(row.kind)&&typeof row.identity==="string"&&row.identity.length>0);
+   const k=key(row.kind,row.identity);
+   assert.ok(!out.has(k),"duplicate root adjacency identity");
+   for(const field of countFields)assert.ok(Number.isSafeInteger(row[field])&&row[field]>=0,"invalid adjacency count");
+   for(const field of digestFields)assert.match(row[field],/^[a-f0-9]{64}$/);
+   out.set(k,row);
+  }
+  return out;
+ };
+ const prior=index(archive.entries),next=index(current);
+ assert.equal(prior.size,archive.root_count);assert.equal(prior.size,archive.unique_root_count);
+ const expected=new Set(expectedIdentities.map(o=>key(o.kind,o.id)));
+ assert.equal(expected.size,expectedIdentities.length);
+ assert.equal(next.size,expected.size,"current root coverage mismatch");
+ assert.ok([...expected].every(k=>next.has(k)),"current root identity missing");
+ const delta=new Set(deltaReview.map(o=>key(o.kind,o.id)));
+ assert.equal(delta.size,deltaReview.length);
+ const counts={historical:prior.size,current:next.size,matched:0,exact:0,changed:0,
+  historicalOnly:0,candidateOnly:0,deltaMatched:0,deltaExact:0,deltaChanged:0,additionalChanged:0};
+ const entries=[];
+ for(const [k,old] of prior){
+  const observed=next.get(k);
+  if(!observed){counts.historicalOnly++;entries.push({kind:old.kind,id:old.identity,status:"historical_only"});continue}
+  counts.matched++;
+  const changedFields=fields.filter(field=>old[field]!==observed[field]);
+  const equal=changedFields.length===0;
+  counts[equal?"exact":"changed"]++;
+  if(delta.has(k)){counts.deltaMatched++;counts[equal?"deltaExact":"deltaChanged"]++;}
+  else if(!equal)counts.additionalChanged++;
+  if(delta.has(k)||!equal)entries.push({kind:old.kind,id:old.identity,
+   status:equal?"exact_root_adjacency":"changed_root_adjacency",changedFields,
+   inOriginalDelta:delta.has(k),dependencyClosureApproved:false});
+ }
+ for(const [k,row] of next)if(!prior.has(k)){
+  counts.candidateOnly++;entries.push({kind:row.kind,id:row.identity,status:"candidate_only"});
+ }
+ return {format:"powerhub-cba-comparable-root-adjacency-v1",counts,entries,
+  scope:"Same archived R4 root adjacency algorithm; no dynamic caller or managed subobject closure",
+  ownershipApproved:false,releaseAuthorized:false};
+}

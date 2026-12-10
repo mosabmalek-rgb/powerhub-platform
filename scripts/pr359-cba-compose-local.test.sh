@@ -74,7 +74,7 @@ case "$1" in
       if [[ "$CASE" == catalog_failure ]]; then
         printf '%s\n' '{"schemas":["public"],"objects":[]}'
       else
-        printf '%s\n' '{"schemas":["powerhub_private","private","public"],"objects":[{"schema":"public","name":"fixture_only","id":"public.fixture_only#r","kind":"relation","owner":"postgres","extension_name":"","acl_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","relkind":"r","rls":true,"force_rls":false,"catalog_structure_not_full_ddl":true,"catalog_structure_sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","directApplicationDependencies":{"count":0,"sha256":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}}]}'
+        printf '%s\n' '{"schemas":["powerhub_private","private","public"],"objects":[{"schema":"public","name":"fixture_only","id":"public.fixture_only#r","kind":"relation","owner":"postgres","extension_name":"","acl_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","relkind":"r","rls":true,"force_rls":false,"catalog_structure_not_full_ddl":true,"catalog_structure_sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","directApplicationDependencies":{"count":0,"sha256":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}}],"archivedAlgorithmRootDependencies":[{"kind":"relation","identity":"public.fixture_only#r","incoming_edges":0,"outgoing_edges":0,"managed_incoming":0,"managed_outgoing":0,"unidentified_incoming":0,"unidentified_outgoing":0,"incoming_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","outgoing_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}'
       fi
     elif [[ "$input" == *'WITH objects AS ('* ]]; then
       if [[ "$*" == *'-d postgres '* ]]; then
@@ -331,6 +331,7 @@ grep -q PR359_CBA_CANDIDATE_IDENTITY_COMPARISON_PASS "$work/out"
 grep -q PR359_CBA_CANDIDATE_FINGERPRINT_COMPARISON_PASS "$work/out"
 grep -q PR359_CBA_DELTA_SOURCE_REVIEW_PASS "$work/out"
 grep -q PR359_CBA_OWNERSHIP_OBSERVATIONS_PASS "$work/out"
+grep -q PR359_CBA_COMPARABLE_ROOT_ADJACENCY_PASS "$work/out"
 test -s "$CBA_SCHEMA_SNAPSHOT/application-schema.sql"
 rm -f "$CBA_SCHEMA_SNAPSHOT/"{public-schema.sql,application-schema.sql,candidate-catalog.json,candidate-identity-comparison.json,manifest.txt,SHA256SUMS,source-inventory.json}
 rmdir "$CBA_SCHEMA_SNAPSHOT"
