@@ -358,6 +358,14 @@ if [[ "$kind" == historical-candidate ]]; then
     echo PR359_CBA_COMPOSED_INTENT_CANDIDATE_INSTALL_FAIL >&2
     runtime_failed=1
   fi
+  # Recover the exact archived owner main-site attachment in the disposable
+  # candidate; fail closed on definition or behavior drift.
+  if sql < supabase/tests/fixtures/pr359_cba_owner_main_site_attachment_candidate_20261210.sql; then
+    echo PR359_CBA_OWNER_MAIN_SITE_ATTACHMENT_GROUP_PASS
+  else
+    echo PR359_CBA_OWNER_MAIN_SITE_ATTACHMENT_GROUP_FAIL >&2
+    runtime_failed=1
+  fi
   # Capture only the application schema after candidate installation and
   # before any business fixture. Managed schemas, data and globals are excluded.
   if [[ "$snapshot_requested" == true && "$runtime_failed" == 0 ]]; then

@@ -187,6 +187,7 @@ run_case() {
   case "$CASE" in
     historical_candidate|template_exit_race|template_metadata_difference|readiness_recovery)
       grep -q PR359_CBA_POST_TRANSACTION_CLEAN_BOUNDARY_PASS "$work/out"
+      grep -q PR359_CBA_OWNER_MAIN_SITE_ATTACHMENT_GROUP_PASS "$work/out"
       if [[ "$CASE" == readiness_recovery ]]; then grep -q 'PR359_CBA_LOCAL_READINESS_PASS attempts=2' "$work/out"; fi
       grep -q PR359_CBA_LOCAL_TEMPLATE_CATALOG_PARITY_PASS "$work/out"
       if [[ "$CASE" == template_metadata_difference ]]; then
