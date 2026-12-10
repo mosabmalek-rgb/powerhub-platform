@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {reviewEntries,referenceCategory,scanReferences,reconcileOwnershipObservations} from "./pr359-cba-delta-source-review.mjs";
+import {reviewEntries,referenceCategory,scanReferences,reconcileOwnershipObservations,bindArchivedDependencies} from "./pr359-cba-delta-source-review.mjs";
 const f={schema:"public",kind:"function",id:"sample(bigint)"};
 const g={schema:"private",kind:"function",id:"private.sample(text)"};
 const r={schema:"public",kind:"relation",id:"public.sample_table#r"};
@@ -38,4 +38,21 @@ test("separates exact owner observations from retirement and dependency approval
  assert.throws(()=>reconcileOwnershipObservations([...rows,rows[0]],[old,absent],[changed,added]),/duplicate/);
  const mismatch=reconcileOwnershipObservations(rows,[old,absent],[{...changed,owner:"other"},added]);
  assert.equal(mismatch.counts.retainedOwnerOrExtensionChanged,1);
+});
+
+test("bind archived roots and missing identity-owned pairs without retirement or digest equivalence",()=>{
+ const seq={schema:"public",kind:"relation",id:"public.sample_table_id_seq#S"};
+ const review=[{...r,category:"historical_only"},{...seq,category:"historical_only"},
+  {...f,category:"changed"},{...g,category:"candidate_only"}];
+ const entries=[r,seq,f].map(x=>({kind:x.kind,identity:x.id,incoming_edges:1,outgoing_edges:2,
+  incoming_sha256:"a".repeat(64),outgoing_sha256:"b".repeat(64)}));
+ const archive={format:"PR359_R4_STAGING_ROOT_DEPENDENCY_DIGESTS_V1",root_count:3,unique_root_count:3,entries};
+ const sequences={format:"PR359_CB_A_STAGING_SEQUENCE_OWNERSHIP_CATALOG_V1",expected_sequences:1,
+  rows:[{sequence_schema:"public",sequence_name:"sample_table_id_seq",owning_table_schema:"public",
+   owning_table_name:"sample_table",owning_column_name:"id",ownership_dependency_type:"i"}]};
+ const result=bindArchivedDependencies(review,archive,sequences);
+ assert.deepEqual(result.counts,{reviewed:4,archivedRootsBound:3,absentRoots:2,absentIdentityPairs:1});
+ assert.ok(result.rows.every(x=>!x.comparableWithCurrentDirectDigest&&!x.dependencyClosureApproved));
+ assert.equal(result.pairs[0].retirementApproved,false);
+ assert.throws(()=>bindArchivedDependencies(review,{...archive,entries:entries.slice(1),root_count:2,unique_root_count:2},sequences),/identity mismatch/);
 });

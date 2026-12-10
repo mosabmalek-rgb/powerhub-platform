@@ -134,3 +134,49 @@ export function reconcileOwnershipObservations(review,historical,candidate){
    scope:"Exact identity owner and extension observation; direct application catalog edges only, no historical/dynamic/managed dependency closure",
    ownershipApproved:false,releaseAuthorized:false};
 }
+
+// Archived root adjacency has a different scope from the current direct
+// application digest. Bind the observations, never assert equivalence.
+export function bindArchivedDependencies(review,archive,sequenceArchive){
+ assert.equal(archive.format,"PR359_R4_STAGING_ROOT_DEPENDENCY_DIGESTS_V1");
+ assert.equal(sequenceArchive.format,"PR359_CB_A_STAGING_SEQUENCE_OWNERSHIP_CATALOG_V1");
+ const key=(kind,id)=>JSON.stringify([kind,id]);
+ const roots=new Map();
+ for(const row of archive.entries){
+  const k=key(row.kind,row.identity);assert.ok(!roots.has(k),"duplicate archived root");
+  roots.set(k,row);
+ }
+ assert.equal(roots.size,archive.root_count);
+ assert.equal(roots.size,archive.unique_root_count);
+ const absent=new Set(review.filter(o=>o.category==="historical_only").map(o=>key(o.kind,o.id)));
+ const seen=new Set();
+ const rows=review.map(o=>{
+  const k=key(o.kind,o.id),old=roots.get(k);
+  assert.ok(!seen.has(k),"duplicate review root");seen.add(k);
+  assert.equal(!!old,o.category!=="candidate_only","archived root identity mismatch");
+  if(old){
+   for(const field of ["incoming_edges","outgoing_edges"])assert.ok(Number.isSafeInteger(old[field])&&old[field]>=0);
+   for(const field of ["incoming_sha256","outgoing_sha256"])assert.match(old[field],/^[a-f0-9]{64}$/);
+  }
+  return {schema:o.schema,kind:o.kind,id:o.id,category:o.category,archivedRootObserved:!!old,
+   historicalIncomingCount:old?.incoming_edges??null,historicalOutgoingCount:old?.outgoing_edges??null,
+   historicalIncomingSha256:old?.incoming_sha256??null,historicalOutgoingSha256:old?.outgoing_sha256??null,
+   comparableWithCurrentDirectDigest:false,dependencyClosureApproved:false};
+ });
+ const pairs=[];
+ for(const s of sequenceArchive.rows){
+  const seq=s.sequence_schema+"."+s.sequence_name+"#S";
+  if(!absent.has(key("relation",seq)))continue;
+  const table=s.owning_table_schema+"."+s.owning_table_name+"#r";
+  if(s.ownership_dependency_type==="i"&&absent.has(key("relation",table))){
+   assert.ok(!pairs.some(x=>x.sequence===seq),"duplicate archived sequence ownership");
+   pairs.push({sequence:seq,table,column:s.owning_column_name,identityOwnershipObserved:true,retirementApproved:false});
+  }
+ }
+ assert.equal(sequenceArchive.rows.length,sequenceArchive.expected_sequences);
+ return {format:"powerhub-cba-archived-dependency-binding-v1",counts:{reviewed:rows.length,
+  archivedRootsBound:rows.filter(o=>o.archivedRootObserved).length,
+  absentRoots:absent.size,absentIdentityPairs:pairs.length},rows,pairs,
+  scope:"Archived root adjacency and sequence ownership; current direct-edge digest has a different scope. Not dependency closure or retirement approval.",
+  ownershipApproved:false,releaseAuthorized:false};
+}
