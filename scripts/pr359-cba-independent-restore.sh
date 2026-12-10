@@ -60,11 +60,55 @@ END $extension_verify$;
 COMMIT;
 SQL
 echo PR359_CBA_INDEPENDENT_RESTORE_PG_TRGM_PREREQUISITE_PASS
+# Provider prerequisites observed in the verified application dump:
+# auth.uid, auth.users, realtime.broadcast_changes, realtime.send,
+# extensions.digest and extensions.gin_trgm_ops. Record only a digest,
+# never provider definitions or data. Verify their metadata is unchanged
+# across the disposable application import.
+managed_prerequisites() {
+ sql -qAt <<'SQL'
+WITH provider_functions AS (
+ SELECT n.nspname||'.'||p.proname AS symbol,
+        pg_get_function_identity_arguments(p.oid) AS signature,
+        jsonb_build_object('owner',pg_get_userbyid(p.proowner),'acl',p.proacl,
+          'definition',pg_get_functiondef(p.oid)) AS metadata
+ FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+ WHERE p.prokind='f' AND (n.nspname,p.proname) IN
+   (('auth','uid'),('realtime','broadcast_changes'),('realtime','send'),('extensions','digest'))
+), provider_table AS (
+ SELECT 'auth.users' AS symbol,''::text AS signature,
+        jsonb_build_object('owner',pg_get_userbyid(c.relowner),'acl',c.relacl,
+          'rls',c.relrowsecurity,'forceRls',c.relforcerowsecurity,
+          'columns',(SELECT jsonb_agg(jsonb_build_array(a.attname,format_type(a.atttypid,a.atttypmod),a.attnotnull) ORDER BY a.attnum)
+           FROM pg_attribute a WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped)) AS metadata
+ FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+ WHERE n.nspname='auth' AND c.relname='users' AND c.relkind='r'
+), provider_opclass AS (
+ SELECT 'extensions.gin_trgm_ops' AS symbol,a.amname AS signature,
+  jsonb_build_object('owner',pg_get_userbyid(c.opcowner),'input',format_type(c.opcintype,NULL),
+    'family',c.opcfamily,'default',c.opcdefault) AS metadata
+ FROM pg_opclass c JOIN pg_namespace n ON n.oid=c.opcnamespace
+ JOIN pg_am a ON a.oid=c.opcmethod
+ WHERE n.nspname='extensions' AND c.opcname='gin_trgm_ops' AND a.amname='gin'
+), all_symbols AS (
+ SELECT * FROM provider_functions UNION ALL SELECT * FROM provider_table UNION ALL SELECT * FROM provider_opclass
+)
+SELECT count(DISTINCT symbol)::text||'|'||
+ encode(sha256(convert_to(jsonb_agg(jsonb_build_array(symbol,signature,metadata) ORDER BY symbol,signature)::text,'UTF8')),'hex')
+FROM all_symbols;
+SQL
+}
+managed_before="$(managed_prerequisites)"
+[[ "$managed_before" =~ ^6\|[a-f0-9]{64}$ ]] || { echo PR359_CBA_MANAGED_PREREQUISITES_MISSING >&2; exit 1; }
+echo PR359_CBA_MANAGED_PREREQUISITES_PRESENT count=6
 echo PR359_CBA_INDEPENDENT_RESTORE_BEGIN
 # Use the existing owner context, no escalation or error suppression. If any
 # dependency, owner, ACL, or schema definition fails, rollback the entire import.
 sql --single-transaction -q -f - < "$work/import.sql"
 echo PR359_CBA_INDEPENDENT_RESTORE_SQL_PASS
+managed_after="$(managed_prerequisites)"
+[[ "$managed_after" == "$managed_before" ]] || { echo PR359_CBA_MANAGED_PREREQUISITES_CHANGED >&2; exit 1; }
+echo PR359_CBA_MANAGED_PREREQUISITES_PRESERVED count=6
 sql -qAt < scripts/pr359-cba-candidate-catalog.sql > "$work/catalog.json"
 docker_local exec "$container" pg_dump -w -h /var/run/postgresql -U postgres -d postgres \
  --schema-only --schema=public --schema=private --schema=powerhub_private --strict-names --format=plain --no-comments --no-security-labels \
