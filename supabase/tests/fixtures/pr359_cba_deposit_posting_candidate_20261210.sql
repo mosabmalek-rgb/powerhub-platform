@@ -146,4 +146,46 @@ BEGIN
  THEN RAISE EXCEPTION 'CB_A_DEPOSIT_POST_METADATA_DRIFT'; END IF;
  RAISE NOTICE 'PR359_CBA_DEPOSIT_RECEIPT_POSTING_CANDIDATE_INSTALL_PASS; receipt and refund; provisional chart mapping; no certification';
 END $deposit_posting$;
+-- A1: one refund payment can consume multiple original receipt lots.
+-- Preserve the existing operation fingerprint, source checks and ACL.
+DO $refund_lot_replay$
+DECLARE fn oid:=to_regprocedure('public.powerhub_refund_subscriber_security_deposit(bigint,bigint,bigint,bigint,numeric,text,bigint,text,text,uuid,boolean)');
+ original text; expected text; before_metadata jsonb; after_metadata jsonb;
+ old_anchor text:=$a$         or not exists(
+           select 1 from public.subscriber_balance_ledger l
+           where l.payment_id=v_payment_id and l.tenant_id=p_tenant_id and l.site_id=p_site_id
+             and l.subscriber_id=p_subscriber_id and l.balance_type='security_deposit'
+             and l.entry_type='refund' and l.direction='debit' and l.amount=v_existing_payment.amount
+         ) then$a$;
+ new_anchor text:=$a$         or (select coalesce(sum(l.amount),0) from public.subscriber_balance_ledger l
+           where l.payment_id=v_payment_id and l.tenant_id=p_tenant_id and l.site_id=p_site_id
+             and l.subscriber_id=p_subscriber_id and l.balance_type='security_deposit'
+             and l.entry_type='refund' and l.direction='debit') is distinct from v_existing_payment.amount
+         or exists(
+           select 1 from public.subscriber_balance_ledger l
+           left join public.subscriber_balance_ledger r on r.id=l.source_ledger_id
+           where l.payment_id=v_payment_id and (
+             l.tenant_id is distinct from p_tenant_id or l.site_id is distinct from p_site_id
+             or l.subscriber_id is distinct from p_subscriber_id
+             or l.balance_type is distinct from 'security_deposit' or l.entry_type is distinct from 'refund'
+             or l.direction is distinct from 'debit' or l.amount<=0
+             or r.id is null or r.tenant_id is distinct from p_tenant_id or r.site_id is distinct from p_site_id
+             or r.subscriber_id is distinct from p_subscriber_id or r.balance_type is distinct from 'security_deposit'
+             or r.entry_type is distinct from 'receipt' or r.direction is distinct from 'credit'
+             or r.amount<l.amount)
+         ) then$a$;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'postgres'
+ THEN RAISE EXCEPTION 'disposable refund lot replay only'; END IF;
+ IF fn IS NULL THEN RAISE EXCEPTION 'CB_A_REFUND_LOT_REPLAY_MISSING'; END IF;
+ SELECT to_jsonb(p)-'prosrc',pg_get_functiondef(p.oid) INTO STRICT before_metadata,original FROM pg_proc p WHERE p.oid=fn;
+ IF (length(original)-length(replace(original,old_anchor,'')))/length(old_anchor)<>1
+ THEN RAISE EXCEPTION 'CB_A_REFUND_LOT_REPLAY_ANCHOR_DRIFT'; END IF;
+ expected:=replace(original,old_anchor,new_anchor);
+ EXECUTE expected;
+ SELECT to_jsonb(p)-'prosrc' INTO STRICT after_metadata FROM pg_proc p WHERE p.oid=fn;
+ IF before_metadata IS DISTINCT FROM after_metadata OR pg_get_functiondef(fn) IS DISTINCT FROM expected
+ THEN RAISE EXCEPTION 'CB_A_REFUND_LOT_REPLAY_METADATA_DRIFT'; END IF;
+ RAISE NOTICE 'PR359_CBA_REFUND_LOT_REPLAY_CANDIDATE_INSTALL_PASS';
+END $refund_lot_replay$;
 COMMIT;
