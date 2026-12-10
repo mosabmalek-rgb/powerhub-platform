@@ -826,5 +826,68 @@ BEGIN
  RAISE NOTICE 'PR359_CBA_SUBLEDGER_SETTLEMENT_PREVIEW_PARITY_PASS stages=3; read-only settlement and GL reconciliation; local only';
  RAISE NOTICE 'PR359_CBA_ISOLATED_SUBLEDGER_THREE_STAGE_PASS stages=3 checks=15 cash=50 receivables=0; NOT_CERTIFIED; local only';
 END $subledger_acceptance$;
+
+-- Exercise the actual settlement lifecycle on the isolated, fully
+-- reconciled site. All writes remain inside this rolled-back fixture.
+DO $settlement_lifecycle$
+DECLARE tenant bigint; site bigint; creator bigint; reviewer bigint;
+ settlement bigint; returned_id bigint; stage text; stage_actor bigint;
+ original_snapshot jsonb; saved public.financial_settlements%rowtype;
+ stable_row jsonb; stable_report jsonb; stable_preview jsonb;
+ fingerprint text; expected_audits integer:=1;
+ period_key text:=to_char(now() AT TIME ZONE 'Asia/Gaza','YYYY-MM');
+ start_at timestamptz:=date_trunc('month',now() AT TIME ZONE 'Asia/Gaza') AT TIME ZONE 'Asia/Gaza';
+ end_at timestamptz:=(date_trunc('month',now() AT TIME ZONE 'Asia/Gaza')+interval '1 month'-interval '1 microsecond') AT TIME ZONE 'Asia/Gaza';
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'service_role'
+ THEN RAISE EXCEPTION 'disposable settlement lifecycle only'; END IF;
+ SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id WHERE t.slug='cba-a2-subledger-fixture';
+ SELECT id INTO STRICT creator FROM public.users WHERE email='cba-a2-receipt@example.invalid';
+ SELECT id INTO STRICT reviewer FROM public.users WHERE email='cba-a2-gl-reviewer@example.invalid';
+ IF creator=reviewer THEN RAISE EXCEPTION 'CB_A_SETTLEMENT_DISTINCT_ACTORS_REQUIRED'; END IF;
+ stable_report:=public.powerhub_financial_gl_subledger_reconciliation(tenant,site,period_key);
+ stable_preview:=public.powerhub_financial_settlement_preview(tenant,site,start_at,end_at);
+ fingerprint:=public.powerhub_financial_settlement_source_fingerprint(tenant,site,start_at,end_at);
+ SELECT settlement_id INTO STRICT settlement FROM public.powerhub_create_financial_settlement(
+  tenant,site,creator,start_at,end_at,50,'Disposable reconciled settlement');
+ SELECT * INTO STRICT saved FROM public.financial_settlements f WHERE f.id=settlement AND f.tenant_id=tenant AND f.site_id=site;
+ original_snapshot:=saved.ledger_snapshot;
+ IF saved.status IS DISTINCT FROM 'draft'
+ OR saved.created_by_user_id IS DISTINCT FROM creator
+ OR saved.approved_by_user_id IS NOT NULL OR saved.locked_at IS NOT NULL
+ OR saved.total_collected IS DISTINCT FROM 50::numeric
+ OR saved.total_expenses IS DISTINCT FROM 0::numeric
+ OR saved.book_cash_balance IS DISTINCT FROM 50::numeric
+ OR saved.actual_cash IS DISTINCT FROM 50::numeric
+ OR saved.difference IS DISTINCT FROM 0::numeric
+ OR saved.ledger_reconciliation_status IS DISTINCT FROM 'reconciled'
+ OR original_snapshot->>'sourceFingerprint' IS DISTINCT FROM fingerprint
+ OR (SELECT count(*) FROM public.audit_logs a WHERE a.tenant_id=tenant AND a.site_id=site AND a.entity_type='financial_settlement' AND a.entity_id=settlement::text AND a.action='create')<>1
+ THEN RAISE EXCEPTION 'CB_A_SETTLEMENT_DRAFT_MISMATCH'; END IF;
+ FOREACH stage IN ARRAY ARRAY['submitted','approved','locked'] LOOP
+  stage_actor:=CASE WHEN stage='submitted' THEN creator ELSE reviewer END;
+  SELECT settlement_id INTO STRICT returned_id FROM public.powerhub_set_financial_settlement_status(tenant,site,stage_actor,settlement,stage);
+  expected_audits:=expected_audits+1;
+  SELECT * INTO STRICT saved FROM public.financial_settlements f WHERE f.id=settlement AND f.tenant_id=tenant AND f.site_id=site;
+  IF returned_id IS DISTINCT FROM settlement OR saved.status IS DISTINCT FROM stage
+   OR saved.ledger_snapshot IS DISTINCT FROM original_snapshot
+   OR saved.created_by_user_id IS DISTINCT FROM creator
+   OR saved.approved_by_user_id IS DISTINCT FROM (CASE WHEN stage='submitted' THEN NULL::bigint ELSE reviewer END)
+   OR (saved.locked_at IS NOT NULL) IS DISTINCT FROM (stage='locked')
+   OR (SELECT count(*) FROM public.audit_logs a WHERE a.tenant_id=tenant AND a.site_id=site AND a.entity_type='financial_settlement' AND a.entity_id=settlement::text)<>expected_audits
+   OR (SELECT count(*) FROM public.audit_logs a WHERE a.tenant_id=tenant AND a.site_id=site AND a.entity_type='financial_settlement' AND a.entity_id=settlement::text AND a.action='status_change' AND a.user_id=stage_actor AND a.after_data->>'status'=stage)<>1
+  THEN RAISE EXCEPTION 'CB_A_SETTLEMENT_TRANSITION_MISMATCH stage=%',stage; END IF;
+  stable_row:=to_jsonb(saved);
+  SELECT settlement_id INTO STRICT returned_id FROM public.powerhub_set_financial_settlement_status(tenant,site,stage_actor,settlement,stage);
+  IF returned_id IS DISTINCT FROM settlement
+   OR (SELECT to_jsonb(f) FROM public.financial_settlements f WHERE f.id=settlement) IS DISTINCT FROM stable_row
+   OR (SELECT count(*) FROM public.audit_logs a WHERE a.tenant_id=tenant AND a.site_id=site AND a.entity_type='financial_settlement' AND a.entity_id=settlement::text)<>expected_audits
+   OR public.powerhub_financial_settlement_source_fingerprint(tenant,site,start_at,end_at) IS DISTINCT FROM fingerprint
+   OR public.powerhub_financial_settlement_preview(tenant,site,start_at,end_at) IS DISTINCT FROM stable_preview
+   OR public.powerhub_financial_gl_subledger_reconciliation(tenant,site,period_key) IS DISTINCT FROM stable_report
+  THEN RAISE EXCEPTION 'CB_A_SETTLEMENT_REPLAY_MISMATCH stage=%',stage; END IF;
+ END LOOP;
+ RAISE NOTICE 'PR359_CBA_SETTLEMENT_FULL_LIFECYCLE_PASS stages=4 exact_replays=3 audit_records=4 difference=0; local fixture only';
+END $settlement_lifecycle$;
 RESET ROLE;
 ROLLBACK;
