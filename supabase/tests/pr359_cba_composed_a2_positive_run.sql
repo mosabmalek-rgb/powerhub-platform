@@ -918,7 +918,7 @@ DO $deposit_gl_acceptance$
 DECLARE tenant bigint; site bigint; actor bigint; reviewer bigint; account bigint; receipt record;
  cutoff date:=(date_trunc('month',now() AT TIME ZONE 'Asia/Gaza')::date-1);
  period_key text:=to_char(now() AT TIME ZONE 'Asia/Gaza','YYYY-MM');
- opening jsonb; opened jsonb; plan jsonb; posted jsonb; replay jsonb; report jsonb; entry_id bigint;
+ opening jsonb; opened jsonb; plan jsonb; posted jsonb; replay jsonb; report jsonb; v_posted_entry_id bigint;
  before_rows jsonb; after_rows jsonb;
 BEGIN
  IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'service_role' THEN RAISE EXCEPTION 'disposable deposit GL only'; END IF;
@@ -940,17 +940,17 @@ BEGIN
  plan:=public.powerhub_financial_gl_source_plan(tenant,site,'payment',receipt.security_deposit_payment_id);
  posted:=public.powerhub_financial_gl_post_source(tenant,site,'payment',receipt.security_deposit_payment_id,reviewer);
  replay:=public.powerhub_financial_gl_post_source(tenant,site,'payment',receipt.security_deposit_payment_id,reviewer);
- entry_id:=(posted->>'entryId')::bigint;
+ v_posted_entry_id:=(posted->>'entryId')::bigint;
  report:=public.powerhub_financial_gl_subledger_reconciliation(tenant,site,period_key);
  SELECT jsonb_build_array((SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id) FROM public.payments p WHERE p.tenant_id=tenant),
  (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM public.account_transactions t WHERE t.tenant_id=tenant),
  (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM public.subscriber_balance_ledger l WHERE l.tenant_id=tenant)) INTO after_rows;
  IF plan->>'policyVersion' IS DISTINCT FROM 'subscriber-refundable-deposit-receipt-candidate-v1'
  OR posted->>'status' IS DISTINCT FROM 'posted' OR (posted->>'alreadyPosted')::boolean IS DISTINCT FROM false
- OR (replay->>'alreadyPosted')::boolean IS DISTINCT FROM true OR (replay->>'entryId')::bigint IS DISTINCT FROM entry_id
+ OR (replay->>'alreadyPosted')::boolean IS DISTINCT FROM true OR (replay->>'entryId')::bigint IS DISTINCT FROM v_posted_entry_id
  OR (SELECT count(*) FROM public.financial_gl_entries e WHERE e.tenant_id=tenant AND e.site_id=site AND e.source_type='payment' AND e.source_id=receipt.security_deposit_payment_id::text)<>1
- OR (SELECT count(*) FROM public.financial_gl_lines l WHERE l.entry_id=entry_id)<>2
- OR (SELECT count(*) FROM public.financial_gl_lines l WHERE l.entry_id=entry_id AND l.amount=75 AND ((l.account_code='1010' AND l.side='debit') OR (l.account_code='2260' AND l.side='credit')))<>2
+ OR (SELECT count(*) FROM public.financial_gl_lines l WHERE l.entry_id=v_posted_entry_id)<>2
+ OR (SELECT count(*) FROM public.financial_gl_lines l WHERE l.entry_id=v_posted_entry_id AND l.amount=75 AND ((l.account_code='1010' AND l.side='debit') OR (l.account_code='2260' AND l.side='credit')))<>2
  OR NOT EXISTS(SELECT 1 FROM public.financial_gl_accounts a WHERE a.tenant_id=tenant AND a.code='2260' AND a.account_class='liability' AND a.normal_side='credit')
  OR before_rows IS DISTINCT FROM after_rows
  OR report->'securityDepositAccounting'->>'status' IS DISTINCT FROM 'BLOCKED_UNMAPPED_LIABILITY'
