@@ -931,6 +931,9 @@ DECLARE tenant bigint; site bigint; actor bigint; reviewer bigint; account bigin
  mixed_receipt record; mixed_result record; mixed_replay record; mixed_invoice bigint;
  mixed_op uuid:=gen_random_uuid(); mixed_no text; mixed_before jsonb; mixed_after jsonb;
  application_id bigint; application_entry bigint; application_post jsonb; application_replay jsonb;
+ noncash_sub record; noncash_receipt record; noncash_result record; noncash_replay record;
+ noncash_invoice bigint; noncash_op uuid:=gen_random_uuid(); noncash_no text;
+ noncash_payment_count bigint; noncash_cash_count bigint; noncash_adjustment bigint;
 BEGIN
  IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'service_role' THEN RAISE EXCEPTION 'disposable deposit GL only'; END IF;
  SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id WHERE t.slug='cba-a2-deposit-gl-fixture';
@@ -1217,6 +1220,65 @@ BEGIN
   OR report->>'accountingCertification' IS DISTINCT FROM 'NOT_CERTIFIED'
  THEN RAISE EXCEPTION 'CB_A_DEPOSIT_APPLICATION_FINAL_GL_RECONCILIATION_MISMATCH'; END IF;
  RAISE NOTICE 'PR359_CBA_MIXED_DEPOSIT_APPLICATION_GL_PASS receipt=100 application=60 refund=40 liability=0 ar=0 cash=60 exact_replay=1; NOT_CERTIFIED';
+ -- Full noncash use with remaining receivables: no payout or termination.
+ SELECT * INTO STRICT noncash_sub FROM public.powerhub_create_subscriber(
+  tenant,site,actor,'CB-A noncash settlement subscriber','0000000199',NULL,NULL,'residential',gen_random_uuid(),9999);
+ SELECT * INTO STRICT noncash_receipt FROM public.powerhub_record_security_deposit_receipt(
+  tenant,site,actor,noncash_sub.subscriber_id,'CBA-DGL-NC-R-'||gen_random_uuid()::text,
+  50,account,'cash',NULL,gen_random_uuid());
+ posted:=public.powerhub_financial_gl_post_source(tenant,site,'payment',noncash_receipt.payment_id,reviewer);
+ IF posted->>'status' IS DISTINCT FROM 'posted' THEN RAISE EXCEPTION 'CB_A_NONCASH_RECEIPT_POST'; END IF;
+ INSERT INTO public.invoices(tenant_id,site_id,subscriber_id,invoice_no,billing_period,due_date,
+ previous_reading,current_reading,consumption_kwh,price_per_kwh,total_amount,paid_amount,balance_due,
+ status,created_by_user_id,cycle_start_at,cycle_end_at,tax_amount,credit_applied_amount)
+ VALUES(tenant,site,noncash_sub.subscriber_id,'CBA-DGL-NC-I-'||gen_random_uuid()::text,to_char(now(),'YYYY-MM'),
+ now()+interval '10 days',10,20,10,8,80,0,80,'issued',actor,now()-interval '1 hour',now(),0,0)
+ RETURNING id INTO noncash_invoice;
+ posted:=public.powerhub_financial_gl_post_source(tenant,site,'invoice',noncash_invoice,reviewer);
+ IF posted->>'status' IS DISTINCT FROM 'posted' THEN RAISE EXCEPTION 'CB_A_NONCASH_INVOICE_POST'; END IF;
+ SELECT count(*) INTO noncash_payment_count FROM public.payments p WHERE p.tenant_id=tenant AND p.site_id=site;
+ SELECT count(*) INTO noncash_cash_count FROM public.account_transactions t WHERE t.tenant_id=tenant AND t.site_id=site;
+ noncash_no:='CBA-DGL-NC-P-'||noncash_op::text;
+ SELECT * INTO STRICT noncash_result FROM public.powerhub_refund_subscriber_security_deposit(
+  tenant,site,actor,noncash_sub.subscriber_id,50,noncash_no,account,'cash',NULL,noncash_op,true);
+ SELECT * INTO STRICT noncash_replay FROM public.powerhub_refund_subscriber_security_deposit(
+  tenant,site,actor,noncash_sub.subscriber_id,50,noncash_no,account,'cash',NULL,noncash_op,true);
+ IF noncash_result.replayed IS DISTINCT FROM false OR noncash_replay.replayed IS DISTINCT FROM true
+ OR noncash_result.payment_id IS NOT NULL OR noncash_replay.payment_id IS NOT NULL
+ OR noncash_result.applied_to_invoices IS DISTINCT FROM 50::numeric
+ OR noncash_replay.applied_to_invoices IS DISTINCT FROM 50::numeric
+ OR noncash_result.refunded_amount IS DISTINCT FROM 0::numeric
+ OR noncash_result.security_deposit_balance IS DISTINCT FROM 0::numeric
+ OR noncash_result.remaining_outstanding IS DISTINCT FROM 30::numeric
+ OR noncash_result.terminated IS DISTINCT FROM false
+ OR noncash_result.termination_blocked IS DISTINCT FROM true
+ OR noncash_replay.termination_blocked IS DISTINCT FROM true
+ OR (SELECT count(*) FROM public.payments p WHERE p.tenant_id=tenant AND p.site_id=site)<>noncash_payment_count
+ OR (SELECT count(*) FROM public.account_transactions t WHERE t.tenant_id=tenant AND t.site_id=site)<>noncash_cash_count
+ OR NOT EXISTS(SELECT 1 FROM public.invoices i WHERE i.id=noncash_invoice AND i.paid_amount=0
+   AND i.credit_applied_amount=50 AND i.balance_due=30 AND i.status='partially_paid')
+ OR (SELECT count(*) FROM public.subscriber_balance_ledger l WHERE l.tenant_id=tenant
+   AND l.site_id=site AND l.invoice_id=noncash_invoice AND l.entry_type='application'
+   AND l.metadata->>'settlementOperationId'=noncash_op::text AND l.amount=50 AND l.direction='debit')<>1
+ THEN RAISE EXCEPTION 'CB_A_NONCASH_SETTLEMENT_MISMATCH'; END IF;
+ SELECT b.id INTO STRICT noncash_adjustment FROM public.billing_adjustments b
+ WHERE b.tenant_id=tenant AND b.site_id=site AND b.invoice_id=noncash_invoice
+ AND b.adjustment_type='security_deposit_applied' AND b.metadata->>'operationId'=noncash_op::text;
+ application_post:=public.powerhub_financial_gl_post_source(tenant,site,'deposit_application',noncash_adjustment,reviewer);
+ application_replay:=public.powerhub_financial_gl_post_source(tenant,site,'deposit_application',noncash_adjustment,reviewer);
+ IF application_post->>'status' IS DISTINCT FROM 'posted'
+ OR (application_replay->>'alreadyPosted')::boolean IS DISTINCT FROM true
+ OR application_post->>'entryId' IS DISTINCT FROM application_replay->>'entryId'
+ THEN RAISE EXCEPTION 'CB_A_NONCASH_GL_REPLAY'; END IF;
+ report:=public.powerhub_financial_gl_subledger_reconciliation(tenant,site,period_key);
+ IF (report->'securityDepositAccounting'->>'candidateNumericallyMatched')::boolean IS DISTINCT FROM true
+ OR (report->'securityDepositAccounting'->>'ledgerNet')::numeric IS DISTINCT FROM 0::numeric
+ OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements(report->'checks') c WHERE c->>'code'='1200'
+  AND (c->>'glBalance')::numeric=30 AND (c->>'subledgerBalance')::numeric=30 AND c->>'status'='MATCHED')
+ OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements(report->'checks') c WHERE c->>'code'='1010'
+  AND (c->>'glBalance')::numeric=110 AND (c->>'subledgerBalance')::numeric=110 AND c->>'status'='MATCHED')
+ THEN RAISE EXCEPTION 'CB_A_NONCASH_GL_RECONCILIATION'; END IF;
+ RAISE NOTICE 'PR359_CBA_NONCASH_DEPOSIT_APPLICATION_PASS application=50 refund=0 outstanding=30 termination_blocked=true; NOT_CERTIFIED';
 END $deposit_gl_acceptance$;
 RESET ROLE;
 ROLLBACK;
