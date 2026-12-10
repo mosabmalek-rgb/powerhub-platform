@@ -487,6 +487,41 @@ BEGIN
  THEN RAISE EXCEPTION 'CB_A_DEPOSIT_QUOTA_OR_OPERATION_MISMATCH'; END IF;
  RAISE NOTICE 'PR359_CBA_COMPOSED_A1_DEPOSIT_ATOMIC_RECEIPT_REPLAY_PASS; sequential SQL only; GL acceptance unresolved';
 END $verify_deposit$;
+
+-- Confirm the actual report does not silently accept the unsupported liability
+-- domain, while retaining the existing receipt and five-account contracts.
+DO $deposit_report$
+DECLARE tenant bigint; site bigint; other_tenant bigint; other_site bigint;
+ period_key text:=to_char(now() AT TIME ZONE 'Asia/Gaza','YYYY-MM');
+ report jsonb; other_report jsonb; ledger_before jsonb; entries_before bigint;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'service_role'
+ THEN RAISE EXCEPTION 'disposable deposit report only'; END IF;
+ SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id
+ WHERE t.slug='cba-quota-fixture-unlimited';
+ SELECT t.id,s.id INTO STRICT other_tenant,other_site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id
+ WHERE t.slug='cba-quota-fixture-manual-zero';
+ SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) INTO ledger_before FROM public.subscriber_balance_ledger l WHERE l.tenant_id=tenant;
+ SELECT count(*) INTO entries_before FROM public.financial_gl_entries e WHERE e.tenant_id=tenant;
+ report:=public.powerhub_financial_gl_subledger_reconciliation(tenant,site,period_key);
+ other_report:=public.powerhub_financial_gl_subledger_reconciliation(other_tenant,other_site,period_key);
+ IF report->>'status' IS DISTINCT FROM 'BLOCKED_RECONCILIATION'
+ OR (report->>'isMathematicallyMatched')::boolean IS DISTINCT FROM false
+ OR (report->>'unresolvedCount')::bigint IS DISTINCT FROM
+    (1+(SELECT count(*) FROM jsonb_array_elements(report->'checks') r WHERE r->>'status'<>'MATCHED'))
+ OR report->'securityDepositAccounting'->>'status' IS DISTINCT FROM 'BLOCKED_UNMAPPED_LIABILITY'
+ OR (report->'securityDepositAccounting'->>'eventCount')::bigint IS DISTINCT FROM 1
+ OR (report->'securityDepositAccounting'->>'receiptAmount')::numeric IS DISTINCT FROM 75::numeric
+ OR (report->'securityDepositAccounting'->>'ledgerNet')::numeric IS DISTINCT FROM 75::numeric
+ OR (report->'securityDepositAccounting'->>'accountingMappingApproved')::boolean IS DISTINCT FROM false
+ OR jsonb_array_length(report->'checks') IS DISTINCT FROM 5
+ OR other_report->'securityDepositAccounting'->>'status' IS DISTINCT FROM 'NOT_APPLICABLE'
+ OR (other_report->'securityDepositAccounting'->>'eventCount')::bigint IS DISTINCT FROM 0
+ OR (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM public.subscriber_balance_ledger l WHERE l.tenant_id=tenant) IS DISTINCT FROM ledger_before
+ OR (SELECT count(*) FROM public.financial_gl_entries e WHERE e.tenant_id=tenant)<>entries_before
+ THEN RAISE EXCEPTION 'CB_A_DEPOSIT_REPORT_UNMAPPED_LIABILITY_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_DEPOSIT_REPORT_UNMAPPED_LIABILITY_PASS; receipt=75; no fictitious GL; local only';
+END $deposit_report$;
 RESET ROLE;
 
 -- Exact replay at capacity after a different writer has consumed the
