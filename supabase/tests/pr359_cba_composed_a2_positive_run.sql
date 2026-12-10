@@ -890,4 +890,73 @@ BEGIN
  RAISE NOTICE 'PR359_CBA_SETTLEMENT_FULL_LIFECYCLE_PASS stages=4 exact_replays=3 audit_records=4 difference=0; local fixture only';
 END $settlement_lifecycle$;
 RESET ROLE;
+
+-- Separate open site; no writes into the locked settlement fixture.
+DO $deposit_gl_fixture$
+DECLARE tenant bigint; site bigint; package text; actor bigint; reviewer bigint; account bigint;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' THEN RAISE EXCEPTION 'disposable deposit GL only'; END IF;
+ SELECT package_code INTO STRICT package FROM public.tenants WHERE slug='cba-a2-run-fixture';
+ SELECT id INTO STRICT actor FROM public.users WHERE email='cba-a2-receipt@example.invalid';
+ SELECT id INTO STRICT reviewer FROM public.users WHERE email='cba-a2-gl-reviewer@example.invalid';
+ INSERT INTO public.tenants(name,slug,status,package_code)
+ VALUES('CB-A deposit GL fixture','cba-a2-deposit-gl-fixture','active',package) RETURNING id INTO tenant;
+ INSERT INTO public.sites(tenant_id,name,code,status) VALUES(tenant,'CB-A deposit GL site','CBA-DGL-'||tenant,'active') RETURNING id INTO site;
+ INSERT INTO public.tenant_subscriptions(tenant_id,package_code,status,billing_cycle,started_at,ends_at,auto_renew,renewal_count,trial_duration_days,trial_enabled,trial_ends_at)
+ VALUES(tenant,package,'active','monthly',now()-interval '1 day',now()+interval '20 days',false,0,NULL,false,NULL);
+ INSERT INTO public.tenant_feature_controls(tenant_id,feature_key,status,limit_mode,manual_limit)
+ VALUES(tenant,'subscriber_management','enabled','unlimited',NULL);
+ INSERT INTO public.tenant_members(tenant_id,user_id,role,is_active,membership_status)
+ VALUES(tenant,actor,'owner',true,'active'),(tenant,reviewer,'owner',true,'active');
+ INSERT INTO public.staff_profiles(tenant_id,site_id,user_id,role,is_active) VALUES(tenant,site,actor,'owner',true);
+ INSERT INTO public.company_accounts(tenant_id,name,account_type,opening_balance,color,is_active)
+ VALUES(tenant,'CB-A deposit GL cash','cash',0,'#64748b',true) RETURNING id INTO account;
+ INSERT INTO public.company_account_sites(tenant_id,account_id,site_id) VALUES(tenant,account,site);
+END $deposit_gl_fixture$;
+SET LOCAL ROLE service_role;
+DO $deposit_gl_acceptance$
+DECLARE tenant bigint; site bigint; actor bigint; reviewer bigint; account bigint; receipt record;
+ cutoff date:=(date_trunc('month',now() AT TIME ZONE 'Asia/Gaza')::date-1);
+ period_key text:=to_char(now() AT TIME ZONE 'Asia/Gaza','YYYY-MM');
+ opening jsonb; opened jsonb; plan jsonb; posted jsonb; replay jsonb; report jsonb; entry_id bigint;
+ before_rows jsonb; after_rows jsonb;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'service_role' THEN RAISE EXCEPTION 'disposable deposit GL only'; END IF;
+ SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id WHERE t.slug='cba-a2-deposit-gl-fixture';
+ SELECT id INTO STRICT actor FROM public.users WHERE email='cba-a2-receipt@example.invalid';
+ SELECT id INTO STRICT reviewer FROM public.users WHERE email='cba-a2-gl-reviewer@example.invalid';
+ SELECT id INTO STRICT account FROM public.company_accounts WHERE tenant_id=tenant AND name='CB-A deposit GL cash';
+ IF public.powerhub_financial_gl_zero_opening_preflight(tenant,site,cutoff) IS DISTINCT FROM true THEN RAISE EXCEPTION 'CB_A_DEPOSIT_GL_OPENING_PRECONDITION'; END IF;
+ opening:=public.powerhub_financial_gl_opening_create(tenant,site,actor,cutoff,'ZERO-OPENING:CB-A-DEPOSIT-GL','Synthetic deposit zero opening','cba-deposit-gl-opening','[]'::jsonb);
+ opened:=public.powerhub_financial_gl_opening_post(tenant,site,(opening->>'openingId')::bigint,reviewer);
+ IF opened->>'status' IS DISTINCT FROM 'posted' OR (opened->>'zeroOpening')::boolean IS DISTINCT FROM true THEN RAISE EXCEPTION 'CB_A_DEPOSIT_GL_OPENING'; END IF;
+ SELECT * INTO STRICT receipt FROM public.powerhub_create_subscriber_with_security_deposit(
+ tenant,site,actor,'CB-A GL deposit subscriber','0000000198',NULL,NULL,'residential',gen_random_uuid(),9999,
+ NULL,NULL,NULL,NULL,false,NULL,NULL,NULL,75,account,'cash','CBA-DGL-'||gen_random_uuid(),NULL,gen_random_uuid());
+ IF receipt.security_deposit_payment_id IS NULL THEN RAISE EXCEPTION 'CB_A_DEPOSIT_GL_RECEIPT_MISSING'; END IF;
+ SELECT jsonb_build_array((SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id) FROM public.payments p WHERE p.tenant_id=tenant),
+ (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM public.account_transactions t WHERE t.tenant_id=tenant),
+ (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM public.subscriber_balance_ledger l WHERE l.tenant_id=tenant)) INTO before_rows;
+ plan:=public.powerhub_financial_gl_source_plan(tenant,site,'payment',receipt.security_deposit_payment_id);
+ posted:=public.powerhub_financial_gl_post_source(tenant,site,'payment',receipt.security_deposit_payment_id,reviewer);
+ replay:=public.powerhub_financial_gl_post_source(tenant,site,'payment',receipt.security_deposit_payment_id,reviewer);
+ entry_id:=(posted->>'entryId')::bigint;
+ report:=public.powerhub_financial_gl_subledger_reconciliation(tenant,site,period_key);
+ SELECT jsonb_build_array((SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id) FROM public.payments p WHERE p.tenant_id=tenant),
+ (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM public.account_transactions t WHERE t.tenant_id=tenant),
+ (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM public.subscriber_balance_ledger l WHERE l.tenant_id=tenant)) INTO after_rows;
+ IF plan->>'policyVersion' IS DISTINCT FROM 'subscriber-refundable-deposit-receipt-candidate-v1'
+ OR posted->>'status' IS DISTINCT FROM 'posted' OR (posted->>'alreadyPosted')::boolean IS DISTINCT FROM false
+ OR (replay->>'alreadyPosted')::boolean IS DISTINCT FROM true OR (replay->>'entryId')::bigint IS DISTINCT FROM entry_id
+ OR (SELECT count(*) FROM public.financial_gl_entries e WHERE e.tenant_id=tenant AND e.site_id=site AND e.source_type='payment' AND e.source_id=receipt.security_deposit_payment_id::text)<>1
+ OR (SELECT count(*) FROM public.financial_gl_lines l WHERE l.entry_id=entry_id)<>2
+ OR (SELECT count(*) FROM public.financial_gl_lines l WHERE l.entry_id=entry_id AND l.amount=75 AND ((l.account_code='1010' AND l.side='debit') OR (l.account_code='2260' AND l.side='credit')))<>2
+ OR NOT EXISTS(SELECT 1 FROM public.financial_gl_accounts a WHERE a.tenant_id=tenant AND a.code='2260' AND a.account_class='liability' AND a.normal_side='credit')
+ OR before_rows IS DISTINCT FROM after_rows
+ OR report->'securityDepositAccounting'->>'status' IS DISTINCT FROM 'BLOCKED_UNMAPPED_LIABILITY'
+ OR report->>'accountingCertification' IS DISTINCT FROM 'NOT_CERTIFIED'
+ THEN RAISE EXCEPTION 'CB_A_DEPOSIT_GL_CANDIDATE_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_DEPOSIT_RECEIPT_GL_CANDIDATE_PASS debit=75 credit=75 exact_replay=1; receipt only; NOT_CERTIFIED';
+END $deposit_gl_acceptance$;
+RESET ROLE;
 ROLLBACK;

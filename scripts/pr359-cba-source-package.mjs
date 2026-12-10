@@ -41,6 +41,7 @@ const candidateRoots=[
   "docs/security/pr359-cb-a-runtime-integration-draft-20261207.sql",
   "supabase/tests/fixtures/pr359_cba_composed_intent_candidate_20261209.sql",
   "supabase/tests/fixtures/pr359_cba_deposit_reconciliation_candidate_20261210.sql",
+  "supabase/tests/fixtures/pr359_cba_deposit_posting_candidate_20261210.sql",
   "supabase/tests/fixtures/pr359_cba_field_reader_order_candidate_20261210.sql",
   "supabase/tests/field_reading_distribution.sql",
   "supabase/migrations/20261102150000_powerhub_membership_expiry_mobile_atomicity.sql",

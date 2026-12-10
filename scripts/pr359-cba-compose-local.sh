@@ -380,6 +380,13 @@ if [[ "$kind" == historical-candidate ]]; then
     echo PR359_CBA_DEPOSIT_REPORT_GATE_GROUP_FAIL >&2
     runtime_failed=1
   fi
+  # Install receipt-only GL mapping; reconciliation gate remains non-authorizing.
+  if sql < supabase/tests/fixtures/pr359_cba_deposit_posting_candidate_20261210.sql; then
+    echo PR359_CBA_DEPOSIT_RECEIPT_POSTING_GROUP_PASS
+  else
+    echo PR359_CBA_DEPOSIT_RECEIPT_POSTING_GROUP_FAIL >&2
+    runtime_failed=1
+  fi
   # Capture only the application schema after candidate installation and
   # before any business fixture. Managed schemas, data and globals are excluded.
   if [[ "$snapshot_requested" == true && "$runtime_failed" == 0 ]]; then

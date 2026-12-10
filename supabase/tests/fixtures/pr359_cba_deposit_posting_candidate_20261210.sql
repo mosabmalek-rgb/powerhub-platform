@@ -1,0 +1,92 @@
+-- Disposable candidate: source-backed receipt posting only. 2260 is proposed
+-- for refundable subscriber deposits, distinct from advances (2250).
+-- No historical backfill, refund posting, release or accounting certification.
+BEGIN;
+DO $deposit_posting$
+DECLARE fn oid; original text; expected text; prior_metadata jsonb; next_metadata jsonb;
+ old_anchor text; new_anchor text;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'postgres'
+ THEN RAISE EXCEPTION 'disposable deposit posting only'; END IF;
+ fn:=to_regprocedure('public.powerhub_financial_gl_source_plan(bigint,bigint,text,bigint)');
+ IF fn IS NULL THEN RAISE EXCEPTION 'CB_A_DEPOSIT_PLAN_MISSING'; END IF;
+ SELECT to_jsonb(p)-'prosrc',pg_get_functiondef(p.oid) INTO STRICT prior_metadata,original FROM pg_proc p WHERE p.oid=fn;
+ old_anchor:=$a$  IF NOT FOUND OR pay.status<>'completed' OR pay.amount<=0$a$;
+ new_anchor:=$a$  IF FOUND AND pay.payment_purpose='security_deposit' THEN
+   -- Require a unique receipt and cash movement at the same source scope.
+   -- Applications, refunds and corrections are deliberately not mapped here.
+   IF pay.status<>'completed' OR pay.amount<=0 OR pay.amount<>round(pay.amount,2)
+     OR pay.invoice_id IS NOT NULL OR pay.invoice_applied_amount IS DISTINCT FROM 0::numeric
+     OR pay.subscriber_credit_amount IS DISTINCT FROM 0::numeric
+   THEN RAISE EXCEPTION 'GL_DEPOSIT_RECEIPT_INVALID' USING ERRCODE='22023'; END IF;
+   SELECT count(*) INTO v_count FROM public.subscriber_balance_ledger l
+    WHERE l.tenant_id=p_tenant_id AND l.payment_id=pay.id;
+   IF v_count<>1 OR NOT EXISTS(
+     SELECT 1 FROM public.subscriber_balance_ledger l
+     WHERE l.tenant_id=p_tenant_id AND l.site_id=p_site_id
+       AND l.payment_id=pay.id AND l.subscriber_id=pay.subscriber_id
+       AND l.balance_type='security_deposit' AND l.entry_type='receipt'
+       AND l.direction='credit' AND l.amount=pay.amount)
+   THEN RAISE EXCEPTION 'GL_DEPOSIT_RECEIPT_LEDGER_MISMATCH' USING ERRCODE='22023'; END IF;
+   SELECT count(*) INTO v_count FROM public.account_transactions t
+    WHERE t.tenant_id=p_tenant_id AND t.related_payment_id=pay.id;
+   IF v_count<>1 THEN RAISE EXCEPTION 'GL_DEPOSIT_CASH_LINK_MISSING' USING ERRCODE='22023'; END IF;
+   SELECT * INTO STRICT a FROM public.account_transactions t
+    WHERE t.tenant_id=p_tenant_id AND t.related_payment_id=pay.id FOR SHARE;
+   IF a.site_id IS DISTINCT FROM p_site_id OR a.transaction_type<>'deposit'
+     OR a.amount IS DISTINCT FROM pay.amount OR a.amount<=0
+   THEN RAISE EXCEPTION 'GL_DEPOSIT_CASH_MISMATCH' USING ERRCODE='22023'; END IF;
+   SELECT * INTO ca FROM public.company_accounts WHERE id=a.account_id AND tenant_id=p_tenant_id;
+   IF NOT FOUND OR ca.account_type NOT IN ('cash','jawwal_pay','palpay','bank_of_palestine','other')
+   THEN RAISE EXCEPTION 'GL_DEPOSIT_CASH_ACCOUNT_UNKNOWN' USING ERRCODE='22023'; END IF;
+   v_cash_account:=CASE WHEN ca.account_type='cash' THEN '1010' ELSE '1020' END;
+   v_period:=to_char(pay.paid_at AT TIME ZONE 'Asia/Gaza','YYYY-MM');
+   v_lines:=jsonb_build_array(
+    jsonb_build_object('code',v_cash_account,'side','debit','amount',pay.amount),
+    jsonb_build_object('code','2260','side','credit','amount',pay.amount));
+   SELECT jsonb_build_object('payment',to_jsonb(pay),'movement',to_jsonb(a),
+    'receipt',to_jsonb(l),'accountType',ca.account_type)
+    INTO STRICT v_payload FROM public.subscriber_balance_ledger l
+    WHERE l.tenant_id=p_tenant_id AND l.payment_id=pay.id;
+   v_policy:='subscriber-refundable-deposit-receipt-candidate-v1';
+  ELSE
+  IF NOT FOUND OR pay.status<>'completed' OR pay.amount<=0$a$;
+ IF (length(original)-length(replace(original,old_anchor,'')))/length(old_anchor)<>1
+ THEN RAISE EXCEPTION 'CB_A_DEPOSIT_PLAN_ANCHOR_DRIFT'; END IF;
+ expected:=replace(original,old_anchor,new_anchor);
+ old_anchor:=$a$  v_policy:='payment-receivable-and-prepayment-v1';
+ ELSIF p_source_type='expense' THEN$a$;
+ new_anchor:=$a$  v_policy:='payment-receivable-and-prepayment-v1';
+  END IF;
+ ELSIF p_source_type='expense' THEN$a$;
+ IF (length(expected)-length(replace(expected,old_anchor,'')))/length(old_anchor)<>1
+ THEN RAISE EXCEPTION 'CB_A_DEPOSIT_PLAN_END_DRIFT'; END IF;
+ expected:=replace(expected,old_anchor,new_anchor);
+ EXECUTE expected;
+ SELECT to_jsonb(p)-'prosrc' INTO STRICT next_metadata FROM pg_proc p WHERE p.oid=fn;
+ IF next_metadata IS DISTINCT FROM prior_metadata OR pg_get_functiondef(fn) IS DISTINCT FROM expected
+ THEN RAISE EXCEPTION 'CB_A_DEPOSIT_PLAN_METADATA_DRIFT'; END IF;
+ fn:=to_regprocedure('public.powerhub_financial_gl_post_source(bigint,bigint,text,bigint,bigint)');
+ IF fn IS NULL THEN RAISE EXCEPTION 'CB_A_DEPOSIT_POST_MISSING'; END IF;
+ SELECT to_jsonb(p)-'prosrc',pg_get_functiondef(p.oid) INTO STRICT prior_metadata,original FROM pg_proc p WHERE p.oid=fn;
+ old_anchor:=$a$ PERFORM public.powerhub_financial_gl_seed_chart(p_tenant_id);$a$;
+ new_anchor:=$a$ PERFORM public.powerhub_financial_gl_seed_chart(p_tenant_id);
+ IF v_policy='subscriber-refundable-deposit-receipt-candidate-v1' THEN
+  INSERT INTO public.financial_gl_accounts(tenant_id,code,name,account_class,normal_side,is_contra)
+  VALUES(p_tenant_id,'2260','تأمينات المشتركين المستردة','liability','credit',false)
+  ON CONFLICT(tenant_id,code) DO NOTHING;
+  IF NOT EXISTS(SELECT 1 FROM public.financial_gl_accounts a WHERE a.tenant_id=p_tenant_id
+   AND a.code='2260' AND a.name='تأمينات المشتركين المستردة'
+   AND a.account_class='liability' AND a.normal_side='credit' AND NOT a.is_contra)
+  THEN RAISE EXCEPTION 'GL_DEPOSIT_ACCOUNT_CATALOG_CONFLICT' USING ERRCODE='23514'; END IF;
+ END IF;$a$;
+ IF (length(original)-length(replace(original,old_anchor,'')))/length(old_anchor)<>1
+ THEN RAISE EXCEPTION 'CB_A_DEPOSIT_POST_ANCHOR_DRIFT'; END IF;
+ expected:=replace(original,old_anchor,new_anchor);
+ EXECUTE expected;
+ SELECT to_jsonb(p)-'prosrc' INTO STRICT next_metadata FROM pg_proc p WHERE p.oid=fn;
+ IF next_metadata IS DISTINCT FROM prior_metadata OR pg_get_functiondef(fn) IS DISTINCT FROM expected
+ THEN RAISE EXCEPTION 'CB_A_DEPOSIT_POST_METADATA_DRIFT'; END IF;
+ RAISE NOTICE 'PR359_CBA_DEPOSIT_RECEIPT_POSTING_CANDIDATE_INSTALL_PASS; provisional chart mapping; no certification';
+END $deposit_posting$;
+COMMIT;
