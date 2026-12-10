@@ -683,5 +683,48 @@ BEGIN
  THEN RAISE EXCEPTION 'CB_A_DOCUMENTATION_GL_BALANCE_RECONCILIATION'; END IF;
  RAISE NOTICE 'PR359_CBA_COMPOSED_A2_DOCUMENTATION_GL_SOURCE_CHAIN_PASS; zero opening, invoice and two payments, balanced exact retries; no full-site accounting certification';
 END $gl_documentation$;
+
+-- Exercise the current seven-argument share contract directly, on the
+-- already reconciled disposable invoice. No public URL, token delivery,
+-- or external request. Sharing must not modify any financial source.
+DO $direct_invoice_share$
+DECLARE tenant bigint; site bigint; actor bigint; invoice bigint; link record;
+ fixture_hash text:=repeat('d',64);
+ expiry timestamptz:=now()+interval '1 day';
+ invoice_before jsonb; payment_before jsonb; account_before jsonb; gl_before jsonb;
+ links_before bigint; audit_before bigint; messages_before bigint;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'service_role'
+ THEN RAISE EXCEPTION 'disposable direct invoice share only'; END IF;
+ SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id WHERE t.slug='cba-a2-run-fixture';
+ SELECT id INTO STRICT actor FROM public.users WHERE email='cba-a2-receipt@example.invalid';
+ SELECT i.id INTO STRICT invoice FROM public.invoices i JOIN public.subscribers s ON s.id=i.subscriber_id AND s.tenant_id=i.tenant_id
+ WHERE i.tenant_id=tenant AND i.site_id=site AND s.phone='0000000124';
+ SELECT to_jsonb(i) INTO STRICT invoice_before FROM public.invoices i WHERE i.id=invoice;
+ SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id) INTO payment_before FROM public.payments p WHERE p.tenant_id=tenant AND p.site_id=site;
+ SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) INTO account_before FROM public.account_transactions t WHERE t.tenant_id=tenant;
+ SELECT jsonb_agg(to_jsonb(e) ORDER BY e.id) INTO gl_before FROM public.financial_gl_entries e WHERE e.tenant_id=tenant AND e.site_id=site;
+ SELECT count(*) INTO links_before FROM public.invoice_share_links l WHERE l.tenant_id=tenant AND l.invoice_id=invoice;
+ SELECT count(*) INTO audit_before FROM public.audit_logs a WHERE a.tenant_id=tenant AND a.entity_type='invoice_share_link';
+ SELECT count(*) INTO messages_before FROM public.notification_messages m WHERE m.tenant_id=tenant;
+ SELECT * INTO STRICT link FROM public.powerhub_create_invoice_share_link(
+   p_tenant_id=>tenant,p_site_id=>site,p_user_id=>actor,p_invoice_id=>invoice,
+   p_token_hash=>fixture_hash,p_token_preview=>'CBA-DIRECT',p_expires_at=>expiry);
+ IF link.share_link_id IS NULL
+ OR (SELECT count(*) FROM public.invoice_share_links l WHERE l.tenant_id=tenant AND l.invoice_id=invoice)<>links_before+1
+ OR NOT EXISTS(SELECT 1 FROM public.invoice_share_links l WHERE l.id=link.share_link_id AND l.tenant_id=tenant
+    AND l.invoice_id=invoice AND l.token_hash=fixture_hash AND l.token_preview='CBA-DIRECT'
+    AND l.expires_at=expiry AND l.revoked_at IS NULL AND l.view_count=0)
+ OR (SELECT count(*) FROM public.audit_logs a WHERE a.tenant_id=tenant AND a.entity_type='invoice_share_link')<>audit_before+1
+ OR (SELECT count(*) FROM public.audit_logs a WHERE a.tenant_id=tenant AND a.site_id=site
+    AND a.user_id=actor AND a.entity_type='invoice_share_link' AND a.entity_id=link.share_link_id::text AND a.action='create')<>1
+ OR (SELECT to_jsonb(i) FROM public.invoices i WHERE i.id=invoice) IS DISTINCT FROM invoice_before
+ OR (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id) FROM public.payments p WHERE p.tenant_id=tenant AND p.site_id=site) IS DISTINCT FROM payment_before
+ OR (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM public.account_transactions t WHERE t.tenant_id=tenant) IS DISTINCT FROM account_before
+ OR (SELECT jsonb_agg(to_jsonb(e) ORDER BY e.id) FROM public.financial_gl_entries e WHERE e.tenant_id=tenant AND e.site_id=site) IS DISTINCT FROM gl_before
+ OR (SELECT count(*) FROM public.notification_messages m WHERE m.tenant_id=tenant)<>messages_before
+ THEN RAISE EXCEPTION 'CB_A_DIRECT_INVOICE_SHARE_RECONCILIATION'; END IF;
+ RAISE NOTICE 'PR359_CBA_DIRECT_INVOICE_SHARE_CURRENT_CONTRACT_PASS; link and audit only; financial source unchanged; local only';
+END $direct_invoice_share$;
 RESET ROLE;
 ROLLBACK;
