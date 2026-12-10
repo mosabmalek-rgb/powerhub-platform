@@ -242,10 +242,8 @@ BEGIN
  SELECT pg_get_constraintdef(c.oid) INTO STRICT original FROM pg_constraint c
  WHERE c.conrelid='public.financial_gl_entries'::regclass
  AND c.conname='financial_gl_entries_source_type_check' AND c.convalidated;
- old_anchor:=$a
-payroll_payment'::text]$a$;
- new_anchor:=$a
-payroll_payment'::text, 'deposit_application'::text]$a$;
+ old_anchor:='''payroll_payment''::text]';
+ new_anchor:='''payroll_payment''::text, ''deposit_application''::text]';
  IF original NOT LIKE '%''service_recognition''%' OR original LIKE '%''deposit_application''%'
  OR (length(original)-length(replace(original,old_anchor,'')))/length(old_anchor)<>1
  THEN RAISE EXCEPTION 'CB_A_DEPOSIT_APPLICATION_SOURCE_CHECK_DRIFT'; END IF;
@@ -253,10 +251,8 @@ payroll_payment'::text, 'deposit_application'::text]$a$;
  EXECUTE 'ALTER TABLE public.financial_gl_entries ADD CONSTRAINT financial_gl_entries_source_type_check '||replace(original,old_anchor,new_anchor);
  fn:=to_regprocedure('public.powerhub_financial_gl_source_plan(bigint,bigint,text,bigint)');
  SELECT to_jsonb(p)-'prosrc',pg_get_functiondef(p.oid) INTO STRICT before_metadata,original FROM pg_proc p WHERE p.oid=fn;
- old_anchor:=$a
-payroll_payment','account_movement')$a$;
- new_anchor:=$a
-payroll_payment','account_movement','deposit_application')$a$;
+ old_anchor:='''payroll_payment'',''account_movement'')';
+ new_anchor:='''payroll_payment'',''account_movement'',''deposit_application'')';
  IF (length(original)-length(replace(original,old_anchor,'')))/length(old_anchor)<>1
  THEN RAISE EXCEPTION 'CB_A_DEPOSIT_APPLICATION_PLAN_SCOPE_DRIFT'; END IF;
  expected:=replace(original,old_anchor,new_anchor);
