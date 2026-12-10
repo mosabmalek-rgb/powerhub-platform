@@ -163,4 +163,49 @@ BEGIN
  RAISE NOTICE 'PR359_CBA_A2_VOLUME_PAGINATION_PASS rows=1001 pages=500,500,1 duplicate_replays=0; isolated synthetic fixture';
 END $payment_volume$;
 
+-- Distinguish subscriber ordering from invoice ordering, then reverse the
+-- supplied page for an exact replay. This checks deterministic page order,
+-- not the global lock graph of all application writers.
+DO $page_order$
+DECLARE template_id bigint; automation_id bigint; attempt uuid:=gen_random_uuid();
+ occurrence text:='event:payment_received:page-order'; rows_desc jsonb; rows_asc jsonb;
+ observed bigint[]; before_messages jsonb; after_messages jsonb;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' THEN RAISE EXCEPTION 'fixture only'; END IF;
+ INSERT INTO public.subscribers(id,tenant_id,site_id,full_name,subscriber_no,phone)
+ VALUES(102,10,20,'Second fixture subscriber','SUB-102','+970599000102');
+ INSERT INTO public.invoices(id,tenant_id,site_id,subscriber_id,invoice_no,total_amount,balance_due)
+ VALUES(499,10,20,102,'ORDER-499',10,10);
+ INSERT INTO public.powerhub_message_templates(tenant_id,name,channel,event_type,body)
+ VALUES(10,'cba ordering fixture','sms','payment_received','receipt') RETURNING id INTO template_id;
+ INSERT INTO public.powerhub_message_automations(tenant_id,site_id,template_id,name,event_type,send_type,schedule_type)
+ VALUES(10,20,template_id,'cba ordering fixture','payment_received','automatic','none') RETURNING id INTO automation_id;
+ INSERT INTO public.payments(id,tenant_id,site_id,subscriber_id,invoice_id,amount,status)
+ VALUES(910001,10,20,101,502,10,'completed'),(910002,10,20,102,499,10,'completed');
+ IF NOT public.powerhub_claim_unified_automation_run_v2(10,20,automation_id,occurrence,attempt)
+ THEN RAISE EXCEPTION 'CB_A_PAGE_ORDER_CLAIM'; END IF;
+ SELECT jsonb_agg(q.row_data ORDER BY q.subscriber_id DESC),jsonb_agg(q.row_data ORDER BY q.subscriber_id ASC)
+ INTO rows_desc,rows_asc
+ FROM (
+ SELECT p.subscriber_id,jsonb_build_object('subscriber_id',p.subscriber_id,'invoice_id',p.invoice_id,
+ 'payment_id',p.id,'operation_key',format('automation:%s:payment:%s',automation_id,p.id),
+ 'event_type','payment_received','template_id',template_id,'recipient',s.phone,'scheduled_at',now(),
+ 'payload',jsonb_build_object('operationKey',format('automation:%s:payment:%s',automation_id,p.id),
+ 'automationId',automation_id,'occurrenceKey',occurrence,'renderedText','ordering fixture')) AS row_data
+ FROM public.powerhub_payment_completion_page_v2(10,20,automation_id,occurrence,0) p
+ JOIN public.subscribers s ON s.id=p.subscriber_id WHERE p.id IN(910001,910002)
+ ) q;
+ IF jsonb_array_length(rows_desc) IS DISTINCT FROM 2 THEN RAISE EXCEPTION 'CB_A_PAGE_ORDER_INPUT'; END IF;
+ PERFORM public.powerhub_queue_automation_page_v2(10,20,automation_id,occurrence,attempt,1,rows_desc);
+ SELECT array_agg(m.subscriber_id ORDER BY m.id),jsonb_agg(to_jsonb(m) ORDER BY m.id)
+ INTO observed,before_messages FROM public.notification_messages m WHERE m.automation_id=automation_id;
+ IF observed IS DISTINCT FROM ARRAY[101,102]::bigint[] THEN RAISE EXCEPTION 'CB_A_PAGE_ORDER_MISMATCH'; END IF;
+ PERFORM public.powerhub_queue_automation_page_v2(10,20,automation_id,occurrence,attempt,1,rows_asc);
+ SELECT jsonb_agg(to_jsonb(m) ORDER BY m.id) INTO after_messages
+ FROM public.notification_messages m WHERE m.automation_id=automation_id;
+ IF before_messages IS DISTINCT FROM after_messages THEN RAISE EXCEPTION 'CB_A_PAGE_ORDER_REPLAY_MUTATION'; END IF;
+ PERFORM public.powerhub_finish_unified_automation_run_v2(10,20,automation_id,occurrence,attempt,'completed',2,2,0,0,NULL);
+ RAISE NOTICE 'PR359_CBA_PAGE_SUBSCRIBER_ORDER_REPLAY_PASS';
+END $page_order$;
+
 ROLLBACK;
