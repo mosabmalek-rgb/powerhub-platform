@@ -923,6 +923,7 @@ DECLARE tenant bigint; site bigint; actor bigint; reviewer bigint; account bigin
  refund_amount numeric; expected_balance numeric:=75; refund_op uuid; refund_no text;
  refunded record; retried record; refund_snapshot jsonb; replay_snapshot jsonb;
  refund_post jsonb; refund_replay jsonb; refund_entry bigint; rejected boolean:=false;
+ second_receipt record; second_post jsonb; second_op uuid:=gen_random_uuid();
 BEGIN
  IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'service_role' THEN RAISE EXCEPTION 'disposable deposit GL only'; END IF;
  SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id WHERE t.slug='cba-a2-deposit-gl-fixture';
@@ -984,7 +985,18 @@ BEGIN
  INTO refund_snapshot;
  IF NOT rejected OR refund_snapshot IS DISTINCT FROM after_rows
  THEN RAISE EXCEPTION 'CB_A_DEPOSIT_REFUND_STALE_BALANCE_NOT_ATOMIC'; END IF;
- FOREACH refund_amount IN ARRAY ARRAY[75::numeric] LOOP
+ -- Add a second real receipt to the same subscriber. The full refund must
+ -- reconcile two source lots, not require a single ledger row for 100.
+ SELECT * INTO STRICT second_receipt FROM public.powerhub_record_security_deposit_receipt(
+  tenant,site,actor,receipt.subscriber_id,'CBA-DGL-SECOND-'||second_op::text,
+  25,account,'cash',NULL,second_op);
+ IF second_receipt.payment_id IS NULL OR second_receipt.replayed IS DISTINCT FROM false
+ THEN RAISE EXCEPTION 'CB_A_DEPOSIT_SECOND_RECEIPT_MISMATCH'; END IF;
+ second_post:=public.powerhub_financial_gl_post_source(tenant,site,'payment',second_receipt.payment_id,reviewer);
+ IF second_post->>'status' IS DISTINCT FROM 'posted' OR (second_post->>'alreadyPosted')::boolean IS DISTINCT FROM false
+ THEN RAISE EXCEPTION 'CB_A_DEPOSIT_SECOND_RECEIPT_GL_MISMATCH'; END IF;
+ expected_balance:=100;
+ FOREACH refund_amount IN ARRAY ARRAY[100::numeric] LOOP
   refund_op:=gen_random_uuid();
   refund_no:='CBA-DGL-R-'||refund_op::text;
   expected_balance:=expected_balance-refund_amount;
@@ -1007,12 +1019,13 @@ BEGIN
     AND t.site_id=site AND t.account_id=account AND t.related_payment_id=refunded.payment_id
     AND t.transaction_type='withdrawal' AND t.amount=refund_amount)
    OR (SELECT count(*) FROM public.subscriber_balance_ledger l WHERE l.tenant_id=tenant
-    AND l.payment_id=refunded.payment_id)<>1
-   OR NOT EXISTS(SELECT 1 FROM public.subscriber_balance_ledger l WHERE l.tenant_id=tenant
-    AND l.site_id=site AND l.subscriber_id=receipt.subscriber_id AND l.payment_id=refunded.payment_id
-    AND l.balance_type='security_deposit' AND l.entry_type='refund' AND l.direction='debit' AND l.amount=refund_amount
-    AND EXISTS(SELECT 1 FROM public.subscriber_balance_ledger r WHERE r.id=l.source_ledger_id
-     AND r.tenant_id=tenant AND r.site_id=site AND r.payment_id=receipt.security_deposit_payment_id))
+    AND l.payment_id=refunded.payment_id)<>2
+   OR (SELECT count(*) FROM public.subscriber_balance_ledger l JOIN public.subscriber_balance_ledger r ON r.id=l.source_ledger_id
+    WHERE l.tenant_id=tenant AND l.site_id=site AND l.subscriber_id=receipt.subscriber_id
+    AND l.payment_id=refunded.payment_id AND l.balance_type='security_deposit'
+    AND l.entry_type='refund' AND l.direction='debit' AND r.tenant_id=tenant AND r.site_id=site
+    AND ((r.payment_id=receipt.security_deposit_payment_id AND l.amount=75)
+      OR (r.payment_id=second_receipt.payment_id AND l.amount=25)))<>2
   THEN RAISE EXCEPTION 'CB_A_DEPOSIT_REFUND_SOURCE_MISMATCH amount=%',refund_amount; END IF;
   SELECT jsonb_build_array(
    (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id) FROM public.payments p WHERE p.tenant_id=tenant),
@@ -1037,9 +1050,9 @@ BEGIN
   -- refund before posting; net-zero alone cannot certify source coverage.
   report:=public.powerhub_financial_gl_subledger_reconciliation(tenant,site,period_key);
   IF (report->'securityDepositAccounting'->>'ledgerNet')::numeric IS DISTINCT FROM 0::numeric
-   OR (report->'securityDepositAccounting'->>'glLiabilityNet')::numeric IS DISTINCT FROM 75::numeric
-   OR (report->'securityDepositAccounting'->>'liabilityDifference')::numeric IS DISTINCT FROM -75::numeric
-   OR (report->'securityDepositAccounting'->>'unmappedEventCount')::bigint IS DISTINCT FROM 1::bigint
+   OR (report->'securityDepositAccounting'->>'glLiabilityNet')::numeric IS DISTINCT FROM 100::numeric
+   OR (report->'securityDepositAccounting'->>'liabilityDifference')::numeric IS DISTINCT FROM -100::numeric
+   OR (report->'securityDepositAccounting'->>'unmappedEventCount')::bigint IS DISTINCT FROM 2::bigint
   THEN RAISE EXCEPTION 'CB_A_DEPOSIT_REFUND_UNPOSTED_DIFFERENCE_NOT_VISIBLE'; END IF;
   refund_post:=public.powerhub_financial_gl_post_source(tenant,site,'payment',refunded.payment_id,reviewer);
   refund_replay:=public.powerhub_financial_gl_post_source(tenant,site,'payment',refunded.payment_id,reviewer);
@@ -1082,10 +1095,10 @@ BEGIN
   THEN RAISE EXCEPTION 'CB_A_DEPOSIT_REFUND_OPERATIONAL_RECONCILIATION_MISMATCH amount=%',refund_amount; END IF;
  END LOOP;
  IF (SELECT count(*) FROM public.subscriber_balance_ledger l WHERE l.tenant_id=tenant AND l.site_id=site
-     AND l.subscriber_id=receipt.subscriber_id AND l.balance_type='security_deposit')<>2
- OR (SELECT count(*) FROM public.account_transactions t WHERE t.tenant_id=tenant AND t.site_id=site AND t.account_id=account)<>2
+     AND l.subscriber_id=receipt.subscriber_id AND l.balance_type='security_deposit')<>4
+ OR (SELECT count(*) FROM public.account_transactions t WHERE t.tenant_id=tenant AND t.site_id=site AND t.account_id=account)<>3
  THEN RAISE EXCEPTION 'CB_A_DEPOSIT_REFUND_FINAL_CARDINALITY'; END IF;
- RAISE NOTICE 'PR359_CBA_DEPOSIT_FULL_REFUND_GL_CANDIDATE_PASS receipt=75 stale_amount=20 rejected refund=75 ledger_net=0 cash_net=0 gl_net=0 exact_operational_and_gl_replays=2; NOT_CERTIFIED';
+ RAISE NOTICE 'PR359_CBA_DEPOSIT_MULTI_LOT_REFUND_GL_CANDIDATE_PASS receipts=75+25 stale_amount=20 rejected refund=100 ledger_net=0 cash_net=0 gl_net=0 exact_operational_and_gl_replays=2; NOT_CERTIFIED';
 END $deposit_gl_acceptance$;
 RESET ROLE;
 ROLLBACK;
