@@ -15,6 +15,14 @@ BEGIN
  UPDATE public.payments SET status='completed' WHERE id=800001;
  SELECT count(*) INTO n FROM public.powerhub_payment_completion_page_v2(10,20,a,occurrence,0);
  IF n<>1 THEN RAISE EXCEPTION 'completion not discovered'; END IF;
+ -- A completed payout must never enter the payment-received audience.
+ INSERT INTO public.payments(id,tenant_id,site_id,subscriber_id,invoice_id,amount,status,payment_purpose)
+ VALUES(800099,10,20,101,NULL,25,'completed','security_deposit_refund');
+ IF EXISTS(SELECT 1 FROM public.powerhub_payment_completion_events_v2 WHERE payment_id=800099)
+ OR EXISTS(SELECT 1 FROM public.powerhub_payment_completion_targets_v2 WHERE payment_id=800099)
+ OR EXISTS(SELECT 1 FROM public.powerhub_payment_completion_page_v2(10,20,a,occurrence,0) WHERE id=800099)
+ THEN RAISE EXCEPTION 'deposit refund misclassified as payment received'; END IF;
+ RAISE NOTICE 'PR359_CBA_PAYMENT_RECEIVED_EXCLUDES_DEPOSIT_PAYOUT_PASS';
  IF NOT public.powerhub_claim_unified_automation_run_v2(10,20,a,occurrence,attempt_a) THEN RAISE EXCEPTION 'claim failed'; END IF;
  IF public.powerhub_claim_unified_automation_run_v2(10,20,a,occurrence,attempt_b) THEN RAISE EXCEPTION 'concurrent claim accepted'; END IF;
  UPDATE public.powerhub_message_automation_runs SET lease_until=clock_timestamp()-interval '1 second' WHERE automation_id=a;
