@@ -893,7 +893,7 @@ RESET ROLE;
 
 -- Separate open site; no writes into the locked settlement fixture.
 DO $deposit_gl_fixture$
-DECLARE tenant bigint; site bigint; package text; actor bigint; reviewer bigint; account bigint;
+DECLARE tenant bigint; site bigint; package text; actor bigint; reviewer bigint; account bigint; template bigint;
 BEGIN
  IF current_database()<>'pr359_runtime_integration_test' THEN RAISE EXCEPTION 'disposable deposit GL only'; END IF;
  SELECT package_code INTO STRICT package FROM public.tenants WHERE slug='cba-a2-run-fixture';
@@ -912,6 +912,10 @@ BEGIN
  INSERT INTO public.company_accounts(tenant_id,name,account_type,opening_balance,color,is_active)
  VALUES(tenant,'CB-A deposit GL cash','cash',0,'#64748b',true) RETURNING id INTO account;
  INSERT INTO public.company_account_sites(tenant_id,account_id,site_id) VALUES(tenant,account,site);
+ INSERT INTO public.powerhub_message_templates(tenant_id,name,channel,event_type,body)
+ VALUES(tenant,'CB-A deposit message fixture','sms','payment_received','Disposable acceptance text') RETURNING id INTO template;
+ INSERT INTO public.powerhub_message_automations(tenant_id,site_id,template_id,name,event_type,send_type,schedule_type,enabled)
+ VALUES(tenant,site,template,'CB-A deposit receipt messaging','payment_received','automatic','none',true);
 END $deposit_gl_fixture$;
 SET LOCAL ROLE service_role;
 DO $deposit_gl_acceptance$
@@ -923,7 +927,7 @@ DECLARE tenant bigint; site bigint; actor bigint; reviewer bigint; account bigin
  refund_amount numeric; expected_balance numeric:=75; refund_op uuid; refund_no text;
  refunded record; retried record; refund_snapshot jsonb; replay_snapshot jsonb;
  refund_post jsonb; refund_replay jsonb; refund_entry bigint; rejected boolean:=false;
- second_receipt record; second_post jsonb; second_op uuid:=gen_random_uuid();
+ second_receipt record; second_post jsonb; second_op uuid:=gen_random_uuid(); automation bigint;
 BEGIN
  IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'service_role' THEN RAISE EXCEPTION 'disposable deposit GL only'; END IF;
  SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id WHERE t.slug='cba-a2-deposit-gl-fixture';
@@ -938,6 +942,11 @@ BEGIN
  tenant,site,actor,'CB-A GL deposit subscriber','0000000198',NULL,NULL,'residential',gen_random_uuid(),9999,
  NULL,NULL,NULL,NULL,false,NULL,NULL,NULL,75,account,'cash','CBA-DGL-'||gen_random_uuid(),NULL,gen_random_uuid());
  IF receipt.security_deposit_payment_id IS NULL THEN RAISE EXCEPTION 'CB_A_DEPOSIT_GL_RECEIPT_MISSING'; END IF;
+ SELECT a.id INTO STRICT automation FROM public.powerhub_message_automations a
+ WHERE a.tenant_id=tenant AND a.site_id=site AND a.name='CB-A deposit receipt messaging';
+ IF NOT EXISTS(SELECT 1 FROM public.powerhub_payment_completion_page_v2(tenant,site,automation,'cba-deposit-direction',0)
+ WHERE id=receipt.security_deposit_payment_id)
+ THEN RAISE EXCEPTION 'CB_A_DEPOSIT_RECEIPT_EVENT_MISSING'; END IF;
  SELECT jsonb_build_array((SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id) FROM public.payments p WHERE p.tenant_id=tenant),
  (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM public.account_transactions t WHERE t.tenant_id=tenant),
  (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM public.subscriber_balance_ledger l WHERE l.tenant_id=tenant)) INTO before_rows;
@@ -1027,6 +1036,13 @@ BEGIN
     AND ((r.payment_id=receipt.security_deposit_payment_id AND l.amount=75)
       OR (r.payment_id=second_receipt.payment_id AND l.amount=25)))<>2
   THEN RAISE EXCEPTION 'CB_A_DEPOSIT_REFUND_SOURCE_MISMATCH amount=%',refund_amount; END IF;
+  IF EXISTS(SELECT 1 FROM public.powerhub_payment_completion_events_v2 e WHERE e.payment_id=refunded.payment_id)
+   OR EXISTS(SELECT 1 FROM public.powerhub_payment_completion_targets_v2 t WHERE t.payment_id=refunded.payment_id)
+   OR EXISTS(SELECT 1 FROM public.powerhub_payment_completion_page_v2(tenant,site,automation,'cba-deposit-direction',0) p WHERE p.id=refunded.payment_id)
+   OR (SELECT count(*) FROM public.powerhub_payment_completion_page_v2(tenant,site,automation,'cba-deposit-direction',0) p
+       WHERE p.id IN(receipt.security_deposit_payment_id,second_receipt.payment_id))<>2
+  THEN RAISE EXCEPTION 'CB_A_DEPOSIT_PAYMENT_DIRECTION_MISMATCH'; END IF;
+  RAISE NOTICE 'PR359_CBA_REAL_DEPOSIT_PAYMENT_DIRECTION_PASS receipts=2 payout_excluded=1; no delivery';
   SELECT jsonb_build_array(
    (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id) FROM public.payments p WHERE p.tenant_id=tenant),
    (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM public.account_transactions t WHERE t.tenant_id=tenant),
