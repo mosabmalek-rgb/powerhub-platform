@@ -1211,9 +1211,12 @@ BEGIN
   OR (report->'securityDepositAccounting'->>'candidateNumericallyMatched')::boolean IS DISTINCT FROM true
   OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements(report->'checks') c WHERE c->>'code'='1200'
     AND (c->>'glBalance')::numeric=0 AND (c->>'subledgerBalance')::numeric=0)
+  OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements(report->'checks') c WHERE c->>'code'='1010'
+    AND (c->>'glBalance')::numeric=60 AND (c->>'subledgerBalance')::numeric=60
+    AND c->>'status'='MATCHED')
   OR report->>'accountingCertification' IS DISTINCT FROM 'NOT_CERTIFIED'
  THEN RAISE EXCEPTION 'CB_A_DEPOSIT_APPLICATION_FINAL_GL_RECONCILIATION_MISMATCH'; END IF;
- RAISE NOTICE 'PR359_CBA_MIXED_DEPOSIT_APPLICATION_GL_PASS receipt=100 application=60 refund=40 liability=0 ar=0 exact_replay=1; NOT_CERTIFIED';
+ RAISE NOTICE 'PR359_CBA_MIXED_DEPOSIT_APPLICATION_GL_PASS receipt=100 application=60 refund=40 liability=0 ar=0 cash=60 exact_replay=1; NOT_CERTIFIED';
 END $deposit_gl_acceptance$;
 RESET ROLE;
 ROLLBACK;
