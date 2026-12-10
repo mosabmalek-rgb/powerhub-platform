@@ -150,9 +150,9 @@ jobs:
     timeout-minutes: 20
     strategy:
       fail-fast: false
-      max-parallel: 8
+      max-parallel: 11
       matrix:
-        domain: [account-delta, account-movement, inventory-receipt, maintenance-fuel, hr-delta, invoice-delta, payment-delta, expense-delta]
+        domain: [account-delta, account-movement, inventory-receipt, maintenance-fuel, hr-delta, invoice-delta, payment-delta, expense-delta, supplier-refund, supplier-correction, source-cash-gl]
     services:
       postgres:
         image: postgres:17
@@ -193,6 +193,9 @@ jobs:
             invoice-delta) db=invoice_delta_sync_test; files=(invoice_delta_sync_history.sql);;
             payment-delta) db=payment_delta_sync_test; files=(payment_delta_sync_history.sql);;
             expense-delta) db=expense_delta_sync_test; files=(expense_delta_sync_history.sql);;
+            supplier-refund) db=financial_d11_supplier_cash_test; files=(financial_d11_supplier_refund_subledger_cash.sql);;
+            supplier-correction) db=financial_d12_supplier_correction_test; files=(financial_d12_supplier_correction_subledger.sql);;
+            source-cash-gl) db=financial_d28_source_gl_test; files=(financial_d28_source_cash_gl_chain.sql);;
             *) echo 'Unrecognized fixture domain' >&2; exit 1;;
           esac
           createdb "$db"
