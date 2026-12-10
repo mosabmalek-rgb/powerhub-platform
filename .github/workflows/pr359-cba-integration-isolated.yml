@@ -138,3 +138,68 @@ jobs:
       - name: Preserve runtime acceptance boundary
         if: always()
         run: echo 'FULL_RUNTIME_BROWSER_ACCEPTANCE=FALSE; CB_A_FINAL_APPROVED=FALSE'
+
+  # Reuse established operational fixtures on the exact integration revision.
+  # Independent PostgreSQL services allow all domains to finish in parallel.
+  # These source-level fixtures do not certify global transaction ordering or
+  # the fully composed schema; the historical composition workflow remains required.
+  operational-domain-regressions:
+    if: github.ref == 'refs/heads/test/cba-runtime-integration-20261207'
+    name: operational (${{ matrix.domain }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        domain: [account-delta, account-movement, inventory-receipt, maintenance-fuel, hr-delta, invoice-delta, payment-delta, expense-delta]
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      DOMAIN: ${{ matrix.domain }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install --yes postgresql-client
+      - name: Run established local operational SQL contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$PGHOST" = 127.0.0.1
+          test "$PGPORT" = 5432
+          case "$DOMAIN" in
+            account-delta) db=company_account_delta_sync_test; files=(company_account_delta_sync_history.sql);;
+            account-movement) db=company_account_movement_idempotency_test; files=(company_account_movement_idempotency.sql);;
+            inventory-receipt) db=inventory_purchase_receiving_test; files=(inventory_purchase_receiving_workflow.sql inventory_purchase_auto_receipt.sql);;
+            maintenance-fuel) db=maintenance_phase_c_test; files=(inventory_maintenance_phase_c.sql);;
+            hr-delta) db=hr_delta_sync_test; files=(hr_delta_sync.sql);;
+            invoice-delta) db=invoice_delta_sync_test; files=(invoice_delta_sync_history.sql);;
+            payment-delta) db=payment_delta_sync_test; files=(payment_delta_sync_history.sql);;
+            expense-delta) db=expense_delta_sync_test; files=(expense_delta_sync_history.sql);;
+            *) echo 'Unrecognized fixture domain' >&2; exit 1;;
+          esac
+          createdb "$db"
+          for fixture in "${files[@]}"; do
+            psql -X -w -d "$db" -v ON_ERROR_STOP=1 -f "supabase/tests/$fixture"
+          done
+          printf 'PR359_CBA_OPERATIONAL_DOMAIN_PASS domain=%s revision=%s fixtures=%s; local source-level only\n' "$DOMAIN" "$GITHUB_SHA" "${#files[@]}"
+      - name: Preserve final acceptance boundaries
+        if: always()
+        run: echo 'FULL_CALLER_CLOSURE_APPROVED=FALSE; GLOBAL_LOCK_ORDER_APPROVED=FALSE; CB_A_FINAL_APPROVED=FALSE'
