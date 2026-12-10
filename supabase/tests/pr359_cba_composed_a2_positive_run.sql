@@ -761,7 +761,9 @@ DO $subledger_acceptance$
 DECLARE tenant bigint; site bigint; actor bigint; reviewer bigint; account bigint; invoice bigint; subscriber bigint;
  cutoff date:=(date_trunc('month',now() AT TIME ZONE 'Asia/Gaza')::date-1);
  period_key text:=to_char(now() AT TIME ZONE 'Asia/Gaza','YYYY-MM');
- opening jsonb; opened jsonb; posted jsonb; report jsonb; step integer;
+ opening jsonb; opened jsonb; posted jsonb; report jsonb; preview jsonb; step integer;
+ period_start timestamptz:=date_trunc('month',now() AT TIME ZONE 'Asia/Gaza') AT TIME ZONE 'Asia/Gaza';
+ period_end timestamptz:=(date_trunc('month',now() AT TIME ZONE 'Asia/Gaza')+interval '1 month'-interval '1 microsecond') AT TIME ZONE 'Asia/Gaza';
  request record; payment record; cash_expected numeric; ar_expected numeric;
 BEGIN
  IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'service_role'
@@ -803,7 +805,25 @@ BEGIN
    OR (SELECT count(*) FROM public.payments p WHERE p.tenant_id=tenant AND p.invoice_id=invoice AND p.status='completed')<>step
    OR (SELECT count(*) FROM public.account_transactions t WHERE t.tenant_id=tenant AND t.account_id=account AND t.transaction_type='collection')<>step
   THEN RAISE EXCEPTION 'CB_A_SUBLEDGER_STAGE_MISMATCH step=%',step; END IF;
+  -- Independently reconcile the installed settlement preview against the
+  -- same operational sources and GL report. Read only, no financial lock
+  -- or certification is created by this additional check.
+  preview:=public.powerhub_financial_settlement_preview(tenant,site,period_start,period_end);
+  IF (preview->>'totalCollected')::numeric IS DISTINCT FROM cash_expected
+   OR (preview->>'totalExpenses')::numeric IS DISTINCT FROM 0::numeric
+   OR (preview->>'inventoryConsumptionCost')::numeric IS DISTINCT FROM 0::numeric
+   OR (preview->>'cashOpeningBalance')::numeric IS DISTINCT FROM 0::numeric
+   OR (preview->>'cashInflows')::numeric IS DISTINCT FROM cash_expected
+   OR (preview->>'cashOutflows')::numeric IS DISTINCT FROM 0::numeric
+   OR (preview->>'bookCashBalance')::numeric IS DISTINCT FROM cash_expected
+   OR (preview->>'cashBalanceComplete')::boolean IS DISTINCT FROM true
+   OR (preview->>'isReconciled')::boolean IS DISTINCT FROM true
+   OR (preview->'reconciliation'->>'issueCount')::integer IS DISTINCT FROM 0
+   OR (preview->'cashBreakdown'->'inflows'->>'subscriberCollections')::numeric IS DISTINCT FROM cash_expected
+   OR public.powerhub_financial_settlement_preview(tenant,site,period_start,period_end) IS DISTINCT FROM preview
+  THEN RAISE EXCEPTION 'CB_A_SUBLEDGER_SETTLEMENT_PREVIEW_MISMATCH step=%',step; END IF;
  END LOOP;
+ RAISE NOTICE 'PR359_CBA_SUBLEDGER_SETTLEMENT_PREVIEW_PARITY_PASS stages=3; read-only settlement and GL reconciliation; local only';
  RAISE NOTICE 'PR359_CBA_ISOLATED_SUBLEDGER_THREE_STAGE_PASS stages=3 checks=15 cash=50 receivables=0; NOT_CERTIFIED; local only';
 END $subledger_acceptance$;
 RESET ROLE;
