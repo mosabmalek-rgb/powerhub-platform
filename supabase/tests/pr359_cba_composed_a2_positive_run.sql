@@ -928,6 +928,8 @@ DECLARE tenant bigint; site bigint; actor bigint; reviewer bigint; account bigin
  refunded record; retried record; refund_snapshot jsonb; replay_snapshot jsonb;
  refund_post jsonb; refund_replay jsonb; refund_entry bigint; rejected boolean:=false;
  second_receipt record; second_post jsonb; second_op uuid:=gen_random_uuid(); automation bigint;
+ mixed_receipt record; mixed_result record; mixed_replay record; mixed_invoice bigint;
+ mixed_op uuid:=gen_random_uuid(); mixed_no text; mixed_before jsonb; mixed_after jsonb;
 BEGIN
  IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'service_role' THEN RAISE EXCEPTION 'disposable deposit GL only'; END IF;
  SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id WHERE t.slug='cba-a2-deposit-gl-fixture';
@@ -1115,6 +1117,67 @@ BEGIN
  OR (SELECT count(*) FROM public.account_transactions t WHERE t.tenant_id=tenant AND t.site_id=site AND t.account_id=account)<>3
  THEN RAISE EXCEPTION 'CB_A_DEPOSIT_REFUND_FINAL_CARDINALITY'; END IF;
  RAISE NOTICE 'PR359_CBA_DEPOSIT_MULTI_LOT_REFUND_GL_CANDIDATE_PASS receipts=75+25 stale_amount=20 rejected refund=100 ledger_net=0 cash_net=0 gl_net=0 exact_operational_and_gl_replays=2; NOT_CERTIFIED';
+ -- Mixed settlement: the same operational RPC applies 60 to a real invoice
+ -- and returns the remaining 40. This is not yet application GL certification.
+ SELECT * INTO STRICT mixed_receipt FROM public.powerhub_record_security_deposit_receipt(
+  tenant,site,actor,receipt.subscriber_id,'CBA-DGL-MIX-R-'||gen_random_uuid()::text,
+  100,account,'cash',NULL,gen_random_uuid());
+ posted:=public.powerhub_financial_gl_post_source(tenant,site,'payment',mixed_receipt.payment_id,reviewer);
+ IF posted->>'status' IS DISTINCT FROM 'posted' THEN RAISE EXCEPTION 'CB_A_MIXED_RECEIPT_POST'; END IF;
+ INSERT INTO public.invoices(tenant_id,site_id,subscriber_id,invoice_no,billing_period,due_date,
+ previous_reading,current_reading,consumption_kwh,price_per_kwh,total_amount,paid_amount,balance_due,
+ status,created_by_user_id,cycle_start_at,cycle_end_at,tax_amount,credit_applied_amount)
+ VALUES(tenant,site,receipt.subscriber_id,'CBA-DGL-MIX-I-'||gen_random_uuid()::text,to_char(now(),'YYYY-MM'),
+ now()+interval '10 days',10,20,10,6,60,0,60,'issued',actor,now()-interval '1 hour',now(),0,0)
+ RETURNING id INTO mixed_invoice;
+ posted:=public.powerhub_financial_gl_post_source(tenant,site,'invoice',mixed_invoice,reviewer);
+ IF posted->>'status' IS DISTINCT FROM 'posted' THEN RAISE EXCEPTION 'CB_A_MIXED_INVOICE_POST'; END IF;
+ mixed_no:='CBA-DGL-MIX-P-'||mixed_op::text;
+ SELECT * INTO STRICT mixed_result FROM public.powerhub_refund_subscriber_security_deposit(
+  tenant,site,actor,receipt.subscriber_id,100,mixed_no,account,'cash',NULL,mixed_op,false);
+ IF mixed_result.replayed IS DISTINCT FROM false OR mixed_result.payment_id IS NULL
+  OR mixed_result.applied_to_invoices IS DISTINCT FROM 60::numeric
+  OR mixed_result.refunded_amount IS DISTINCT FROM 40::numeric
+  OR mixed_result.security_deposit_balance IS DISTINCT FROM 0::numeric
+  OR mixed_result.remaining_outstanding IS DISTINCT FROM 0::numeric
+  OR NOT EXISTS(SELECT 1 FROM public.invoices i WHERE i.id=mixed_invoice
+    AND i.credit_applied_amount=60 AND i.balance_due=0 AND i.paid_amount=0 AND i.status='paid')
+  OR (SELECT count(*) FROM public.billing_adjustments b WHERE b.tenant_id=tenant AND b.site_id=site
+    AND b.invoice_id=mixed_invoice AND b.adjustment_type='security_deposit_applied'
+    AND b.state='applied' AND b.amount=60 AND b.metadata->>'operationId'=mixed_op::text)<>1
+  OR (SELECT coalesce(sum(l.amount),0) FROM public.subscriber_balance_ledger l WHERE l.tenant_id=tenant
+    AND l.invoice_id=mixed_invoice AND l.entry_type='application' AND l.direction='debit'
+    AND l.metadata->>'settlementOperationId'=mixed_op::text)<>60
+ THEN RAISE EXCEPTION 'CB_A_MIXED_DEPOSIT_SETTLEMENT_MISMATCH'; END IF;
+ SELECT jsonb_build_array(
+  (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id) FROM public.payments p WHERE p.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM public.account_transactions t WHERE t.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM public.subscriber_balance_ledger l WHERE l.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(b) ORDER BY b.id) FROM public.billing_adjustments b WHERE b.tenant_id=tenant),
+  (SELECT to_jsonb(i) FROM public.invoices i WHERE i.id=mixed_invoice)) INTO mixed_before;
+ SELECT * INTO STRICT mixed_replay FROM public.powerhub_refund_subscriber_security_deposit(
+  tenant,site,actor,receipt.subscriber_id,100,mixed_no,account,'cash',NULL,mixed_op,false);
+ SELECT jsonb_build_array(
+  (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id) FROM public.payments p WHERE p.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM public.account_transactions t WHERE t.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM public.subscriber_balance_ledger l WHERE l.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(b) ORDER BY b.id) FROM public.billing_adjustments b WHERE b.tenant_id=tenant),
+  (SELECT to_jsonb(i) FROM public.invoices i WHERE i.id=mixed_invoice)) INTO mixed_after;
+ IF mixed_replay.replayed IS DISTINCT FROM true OR mixed_replay.payment_id IS DISTINCT FROM mixed_result.payment_id
+  OR mixed_replay.applied_to_invoices IS DISTINCT FROM 60::numeric
+  OR mixed_replay.refunded_amount IS DISTINCT FROM 40::numeric
+  OR mixed_before IS DISTINCT FROM mixed_after
+ THEN RAISE EXCEPTION 'CB_A_MIXED_DEPOSIT_SETTLEMENT_REPLAY_MISMATCH'; END IF;
+ posted:=public.powerhub_financial_gl_post_source(tenant,site,'payment',mixed_result.payment_id,reviewer);
+ IF posted->>'status' IS DISTINCT FROM 'posted' THEN RAISE EXCEPTION 'CB_A_MIXED_PAYOUT_POST'; END IF;
+ report:=public.powerhub_financial_gl_subledger_reconciliation(tenant,site,period_key);
+ IF (report->'securityDepositAccounting'->>'ledgerNet')::numeric IS DISTINCT FROM 0::numeric
+  OR (report->'securityDepositAccounting'->>'glLiabilityNet')::numeric IS DISTINCT FROM 60::numeric
+  OR (report->'securityDepositAccounting'->>'liabilityDifference')::numeric IS DISTINCT FROM -60::numeric
+  OR (report->'securityDepositAccounting'->>'unmappedEventCount')::bigint IS DISTINCT FROM 1::bigint
+  OR report->>'accountingCertification' IS DISTINCT FROM 'NOT_CERTIFIED'
+ THEN RAISE EXCEPTION 'CB_A_MIXED_DEPOSIT_APPLICATION_GL_GAP_NOT_VISIBLE'; END IF;
+ RAISE NOTICE 'PR359_CBA_MIXED_DEPOSIT_SETTLEMENT_REPLAY_PASS receipt=100 application=60 refund=40; application GL gap=60; NOT_CERTIFIED';
 END $deposit_gl_acceptance$;
 RESET ROLE;
 ROLLBACK;
