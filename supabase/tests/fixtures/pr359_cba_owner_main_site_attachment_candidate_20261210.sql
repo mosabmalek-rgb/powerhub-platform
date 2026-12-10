@@ -15,9 +15,13 @@ BEGIN
  THEN RAISE EXCEPTION 'CB_A_OWNER_MAIN_SITE_UNEXPECTED_EXISTING_ATTACHMENT'; END IF;
  CREATE TRIGGER trg_powerhub_owner_subscription_main_site AFTER INSERT ON public.tenant_subscriptions
  FOR EACH ROW EXECUTE FUNCTION public.powerhub_ensure_owner_main_site();
- SELECT tgfoid,tgenabled,pg_get_triggerdef(oid) AS ddl INTO STRICT t FROM pg_trigger
+ -- Historical attachment capture uses the pretty deparser and an explicit
+ -- public-visible search path. Its archived text hashes to the R0 digest.
+ SELECT tgfoid,tgenabled,tgtype,pg_get_triggerdef(oid,true) AS ddl INTO STRICT t FROM pg_trigger
  WHERE tgrelid='public.tenant_subscriptions'::regclass AND tgname='trg_powerhub_owner_subscription_main_site' AND NOT tgisinternal;
  IF t.tgfoid IS DISTINCT FROM fn OR t.tgenabled::text IS DISTINCT FROM 'O'
+ OR t.tgtype::integer IS DISTINCT FROM 5
+ OR t.ddl IS DISTINCT FROM 'CREATE TRIGGER trg_powerhub_owner_subscription_main_site AFTER INSERT ON tenant_subscriptions FOR EACH ROW EXECUTE FUNCTION powerhub_ensure_owner_main_site()'
  OR encode(extensions.digest(t.ddl,'sha256'),'hex') IS DISTINCT FROM 'ccd5e6c00fcca41097ede309af76453bd3c00e670266ee89ad22048c7559defa'
  THEN RAISE EXCEPTION 'CB_A_OWNER_MAIN_SITE_ATTACHMENT_DRIFT'; END IF;
 END $attachment$;
