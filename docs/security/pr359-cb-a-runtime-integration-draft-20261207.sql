@@ -243,8 +243,12 @@ BEGIN
  v_event:=CASE WHEN a.event_type='subscriber_created' THEN 'subscriber_reference' ELSE a.event_type END;
  IF a.send_type NOT IN ('automatic','scheduled') OR v_event NOT IN ('subscriber_reference','payment_received','invoice_overdue','service_alert')
  THEN RAISE EXCEPTION 'INVALID_AUTOMATION_EVENT'; END IF;
- -- Deterministic order within a page; full global lock ordering remains under review.
- FOR r IN SELECT x FROM jsonb_array_elements(p_rows) AS e(x) ORDER BY (x->>'invoice_id')::bigint NULLS LAST,x->>'operation_key' LOOP
+ -- Use subscriber before invoice in every page, including invoice-less
+ -- events. A stable tie-breaker keeps same-source retries deterministic.
+ -- Global ordering with other financial and inventory writers remains separate.
+ FOR r IN SELECT x FROM jsonb_array_elements(p_rows) AS e(x)
+ ORDER BY (x->>'subscriber_id')::bigint NULLS LAST,
+          (x->>'invoice_id')::bigint NULLS LAST,x->>'operation_key' LOOP
   v_sub:=(r->>'subscriber_id')::bigint; v_invoice:=(r->>'invoice_id')::bigint;
   v_payment:=(r->>'payment_id')::bigint; v_key:=r->>'operation_key';
   v_payload:=r->'payload'; v_hash:=r->>'link_token_hash'; v_preview:=r->>'link_token_preview';
