@@ -56,7 +56,7 @@ BEGIN
    INSERT INTO public.sites(tenant_id,name,code,status)
     VALUES(tenant,'Existing owner branch','CBA-OWNER-'||tenant::text,'active') RETURNING id INTO site;
   END IF;
-  IF (SELECT count(*) FROM public.sites s WHERE s.tenant_id=tenant)<>CASE WHEN mode='existing' THEN 1 ELSE 0 END
+  IF (SELECT count(*) FROM public.sites s WHERE s.tenant_id=tenant)<>(CASE WHEN mode='existing' THEN 1 ELSE 0 END)
   THEN RAISE EXCEPTION 'CB_A_OWNER_MAIN_SITE_PRECONDITION'; END IF;
   INSERT INTO public.tenant_subscriptions(tenant_id,package_code,status,billing_cycle,started_at,ends_at,
     auto_renew,renewal_count,trial_duration_days,trial_enabled,trial_ends_at)
