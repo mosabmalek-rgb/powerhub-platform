@@ -76,7 +76,37 @@ const combinedSourceReview=buildDeltaReview(revision,
 assert.equal(combinedSourceReview.counts.total,combinedFrontier.counts.total);
 const combinedOwnershipObservations=reconcileOwnershipObservations(combinedSourceReview.review,historicalFingerprints.objects,candidate.objects);
 assert.equal(combinedOwnershipObservations.counts.total,combinedFrontier.counts.total);
-const report={format:"powerhub-cba-candidate-identity-comparison-v1",revision,schemas,counts,fingerprints,sourceReview,ownershipObservations,archivedDependencyBinding,historicalDisposition,comparableRootAdjacency,combinedFrontier,combinedSourceReview,combinedOwnershipObservations,
+// Account for every managed edge in the previously measured root adjacency.
+const managedSchemas=new Set(["auth","storage","realtime","vault","extensions","cron","net","supabase_migrations","supabase_functions"]);
+const managedRoots=new Map(candidate.archivedAlgorithmRootDependencies.map(row=>[row.identity,row]));
+const managedTotals=new Map(), managedSeen=new Set(), managedBySchema={};
+assert.ok(Array.isArray(candidate.managedRootDependencyEdges),"managed dependency evidence missing");
+for(const row of candidate.managedRootDependencyEdges){
+ assert.ok(managedRoots.has(row.identity),"unknown managed dependency root");
+ assert.ok(["incoming","outgoing"].includes(row.direction)&&managedSchemas.has(row.peerSchema));
+ assert.equal(row.peer.peer_schema,row.peerSchema);
+ assert.ok(Number.isSafeInteger(row.multiplicity)&&row.multiplicity>0);
+ const edgeKey=JSON.stringify([row.identity,row.direction,row.peerSchema,row.peer]);
+ assert.ok(!managedSeen.has(edgeKey),"duplicate managed dependency edge group");managedSeen.add(edgeKey);
+ const k=JSON.stringify([row.identity,row.direction]);
+ managedTotals.set(k,(managedTotals.get(k)??0)+row.multiplicity);
+ managedBySchema[row.peerSchema]=(managedBySchema[row.peerSchema]??0)+row.multiplicity;
+}
+for(const [identity,row] of managedRoots){
+ for(const direction of ["incoming","outgoing"]){
+  assert.equal(managedTotals.get(JSON.stringify([identity,direction]))??0,row["managed_"+direction],
+   "managed dependency edge coverage mismatch");
+ }
+}
+const managedFrontier=new Set(combinedFrontier.review.map(row=>row.id));
+const managedDependencyReview={format:"powerhub-cba-managed-dependency-review-v1",
+ rootsObserved:managedRoots.size,rootCountWithManagedEdges:new Set(candidate.managedRootDependencyEdges.map(row=>row.identity)).size,
+ edgeCount:Object.values(managedBySchema).reduce((a,b)=>a+b,0),bySchema:managedBySchema,
+ frontierRootCount:new Set(candidate.managedRootDependencyEdges.filter(row=>managedFrontier.has(row.identity)).map(row=>row.identity)).size,
+ entries:candidate.managedRootDependencyEdges.map(row=>({...row,inHistoricalFrontier:managedFrontier.has(row.identity),
+  disposition:"MANAGED_DEPENDENCY_REVIEW_REQUIRED",dependencyClosureApproved:false})),
+ dependencyClosureApproved:false,ownershipApproved:false,releaseAuthorized:false};
+const report={format:"powerhub-cba-candidate-identity-comparison-v1",revision,schemas,counts,fingerprints,sourceReview,ownershipObservations,archivedDependencyBinding,historicalDisposition,comparableRootAdjacency,combinedFrontier,combinedSourceReview,combinedOwnershipObservations,managedDependencyReview,
  matched,historicalOnly,candidateOnly,ownershipApproved:false,releaseAuthorized:false,
  scope:"Local identity and historical metadata comparison; no complete executable DDL or managed/dynamic dependency closure"};
 writeFileSync(output,JSON.stringify(report,null,2)+"\n",{flag:"wx"});
@@ -94,3 +124,5 @@ console.log("PR359_CBA_HISTORICAL_DISPOSITION_REGISTER_PASS "+JSON.stringify(his
 console.log("PR359_CBA_COMPARABLE_ROOT_ADJACENCY_PASS "+JSON.stringify(comparableRootAdjacency.counts)+"; metadata comparison only");
 
 console.log("PR359_CBA_COMBINED_HISTORICAL_FRONTIER_PASS "+JSON.stringify(combinedFrontier.counts)+"; source and ownership review coverage only");
+
+console.log("PR359_CBA_MANAGED_DEPENDENCY_EDGE_COVERAGE_PASS "+JSON.stringify({roots:managedDependencyReview.rootsObserved,managedRoots:managedDependencyReview.rootCountWithManagedEdges,edges:managedDependencyReview.edgeCount,bySchema:managedDependencyReview.bySchema,frontierRoots:managedDependencyReview.frontierRootCount})+"; no managed dependency approval");
