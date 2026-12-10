@@ -290,3 +290,54 @@ export function compareHistoricalRootAdjacency(archive,current,expectedIdentitie
   scope:"Same archived R4 root adjacency algorithm; no dynamic caller or managed subobject closure",
   ownershipApproved:false,releaseAuthorized:false};
 }
+
+// The metadata-only register is not the full historical frontier. Join the
+// independently observed adjacency changes, retain exact identity and
+// classify changed counts separately from changed digests. No closure by
+// cardinality alone; all authorization flags remain false.
+export function combinedHistoricalFrontier(metadataEntries,adjacency,objects){
+ const key=o=>JSON.stringify([o.kind,o.id]);
+ const current=new Map(objects.map(o=>[key(o),o]));
+ assert.equal(current.size,objects.length);
+ const rows=new Map();
+ for(const o of metadataEntries){
+  assert.ok(!rows.has(key(o)),"duplicate metadata frontier");
+  rows.set(key(o),{schema:o.schema,kind:o.kind,id:o.id,
+   metadataFields:[...o.changedFields],metadataCategory:o.category,
+   dependencyFields:[],dependencyStatus:null});
+ }
+ const seen=new Set();
+ for(const d of adjacency.entries){
+  const k=key(d);assert.ok(!seen.has(k),"duplicate adjacency frontier");seen.add(k);
+  let row=rows.get(k);
+  if(!row){
+   assert.equal(d.status,"changed_root_adjacency","unexpected adjacency-only identity");
+   const observed=current.get(k);assert.ok(observed,"missing current identity");
+   row={schema:observed.schema,kind:d.kind,id:d.id,metadataFields:[],metadataCategory:null,dependencyFields:[],dependencyStatus:null};
+   rows.set(k,row);
+  }
+  row.dependencyStatus=d.status;
+  row.dependencyFields=[...(d.changedFields??[])];
+ }
+ const review=[...rows.values()].map(o=>{
+  assert.ok(o.dependencyStatus,"missing dependency observation");
+  const category=o.metadataCategory==="historical_only"?"historical_only":o.metadataCategory==="candidate_only"?"candidate_only":"changed";
+  const changedFields=[...o.metadataFields,...o.dependencyFields.map(f=>"root_dependency:"+f)];
+  const countChanged=o.dependencyFields.some(f=>!f.endsWith("_sha256"));
+  const priority=category==="historical_only"?"HISTORICAL_SOURCE_DISPOSITION":
+   category==="candidate_only"?"NEW_OBJECT_REVIEW":countChanged?"DEPENDENCY_COUNT_CHANGED":
+   o.dependencyStatus==="changed_root_adjacency"?"DEPENDENCY_DIGEST_CHANGED":"METADATA_ONLY";
+  return {...o,category,changedFields,priority,dependencyClosureApproved:false,ownershipApproved:false};
+ });
+ const counts={total:review.length,metadata:metadataEntries.length,
+  additionalDependencyOnly:review.filter(o=>!o.metadataCategory).length,
+  dependencyCountChanged:review.filter(o=>o.priority==="DEPENDENCY_COUNT_CHANGED").length,
+  dependencyDigestOnlyChanged:review.filter(o=>o.priority==="DEPENDENCY_DIGEST_CHANGED").length,
+  metadataOnly:review.filter(o=>o.priority==="METADATA_ONLY").length,
+  historicalOnly:review.filter(o=>o.category==="historical_only").length,
+  candidateOnly:review.filter(o=>o.category==="candidate_only").length};
+ assert.equal(counts.total,counts.metadata+counts.additionalDependencyOnly);
+ assert.equal(counts.total,counts.dependencyCountChanged+counts.dependencyDigestOnlyChanged+counts.metadataOnly+counts.historicalOnly+counts.candidateOnly);
+ assert.equal(counts.additionalDependencyOnly,adjacency.counts.additionalChanged);
+ return {format:"powerhub-cba-combined-historical-frontier-v1",counts,review,ownershipApproved:false,releaseAuthorized:false};
+}

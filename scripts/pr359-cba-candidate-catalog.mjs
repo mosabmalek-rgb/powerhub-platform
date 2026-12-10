@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { compareCatalogFingerprints } from "./pr359-cba-compare-catalog-fingerprints.mjs";
-import { buildDeltaReview,reconcileOwnershipObservations,bindArchivedDependencies,bindHistoricalDisposition,compareHistoricalRootAdjacency } from "./pr359-cba-delta-source-review.mjs";
+import { buildDeltaReview,reconcileOwnershipObservations,bindArchivedDependencies,bindHistoricalDisposition,compareHistoricalRootAdjacency,combinedHistoricalFrontier } from "./pr359-cba-delta-source-review.mjs";
 
 const [input, output] = process.argv.slice(2);
 assert.ok(input && output && process.argv.length === 4);
@@ -68,7 +68,15 @@ assert.equal(comparableRootAdjacency.counts.matched,counts.matched);
 assert.equal(comparableRootAdjacency.counts.historicalOnly,counts.historicalOnly);
 assert.equal(comparableRootAdjacency.counts.candidateOnly,counts.candidateOnly);
 assert.equal(comparableRootAdjacency.counts.deltaMatched,fingerprints.summary.changed);
-const report={format:"powerhub-cba-candidate-identity-comparison-v1",revision,schemas,counts,fingerprints,sourceReview,ownershipObservations,archivedDependencyBinding,historicalDisposition,comparableRootAdjacency,
+const combinedFrontier=combinedHistoricalFrontier(sourceReview.review,comparableRootAdjacency,candidate.objects);
+const combinedSourceReview=buildDeltaReview(revision,
+ combinedFrontier.review.filter(o=>o.category==="historical_only"),
+ combinedFrontier.review.filter(o=>o.category==="candidate_only"),
+ combinedFrontier.review.filter(o=>o.category==="changed").map(o=>({schema:o.schema,kind:o.kind,id:o.id,changedFields:o.changedFields})));
+assert.equal(combinedSourceReview.counts.total,combinedFrontier.counts.total);
+const combinedOwnershipObservations=reconcileOwnershipObservations(combinedSourceReview.review,historicalFingerprints.objects,candidate.objects);
+assert.equal(combinedOwnershipObservations.counts.total,combinedFrontier.counts.total);
+const report={format:"powerhub-cba-candidate-identity-comparison-v1",revision,schemas,counts,fingerprints,sourceReview,ownershipObservations,archivedDependencyBinding,historicalDisposition,comparableRootAdjacency,combinedFrontier,combinedSourceReview,combinedOwnershipObservations,
  matched,historicalOnly,candidateOnly,ownershipApproved:false,releaseAuthorized:false,
  scope:"Local identity and historical metadata comparison; no complete executable DDL or managed/dynamic dependency closure"};
 writeFileSync(output,JSON.stringify(report,null,2)+"\n",{flag:"wx"});
@@ -84,3 +92,5 @@ console.log("PR359_CBA_ARCHIVED_DEPENDENCY_BINDING_PASS "+JSON.stringify(archive
 console.log("PR359_CBA_HISTORICAL_DISPOSITION_REGISTER_PASS "+JSON.stringify(historicalDisposition.counts)+"; protected historical decisions only");
 
 console.log("PR359_CBA_COMPARABLE_ROOT_ADJACENCY_PASS "+JSON.stringify(comparableRootAdjacency.counts)+"; metadata comparison only");
+
+console.log("PR359_CBA_COMBINED_HISTORICAL_FRONTIER_PASS "+JSON.stringify(combinedFrontier.counts)+"; source and ownership review coverage only");

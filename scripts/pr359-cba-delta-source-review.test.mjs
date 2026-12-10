@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {reviewEntries,referenceCategory,scanReferences,reconcileOwnershipObservations,bindArchivedDependencies,bindHistoricalDisposition,compareHistoricalRootAdjacency} from "./pr359-cba-delta-source-review.mjs";
+import {reviewEntries,referenceCategory,scanReferences,reconcileOwnershipObservations,bindArchivedDependencies,bindHistoricalDisposition,compareHistoricalRootAdjacency,combinedHistoricalFrontier} from "./pr359-cba-delta-source-review.mjs";
 const f={schema:"public",kind:"function",id:"sample(bigint)"};
 const g={schema:"private",kind:"function",id:"private.sample(text)"};
 const r={schema:"public",kind:"relation",id:"public.sample_table#r"};
@@ -87,4 +87,20 @@ test("comparable historical adjacency detects changes outside the original metad
  assert.equal(result.releaseAuthorized,false);
  assert.throws(()=>compareHistoricalRootAdjacency(archive,current.slice(1),[f,r,g],[f,third,g]),/coverage/);
  assert.throws(()=>compareHistoricalRootAdjacency(archive,[...current,current[0]],[f,r,g],[f,third,g]),/duplicate/);
+});
+
+test("combines metadata and additional dependency-only changes without losing identities or granting approval",()=>{
+ const other={schema:"public",kind:"relation",id:"public.other#r"};
+ const metadata=[{...f,category:"changed",changedFields:["definition_sha256"]},{...g,category:"candidate_only",changedFields:[]}];
+ const adjacency={counts:{additionalChanged:1},entries:[
+  {...f,status:"exact_root_adjacency",changedFields:[]},
+  {...g,status:"candidate_only"},
+  {...other,status:"changed_root_adjacency",changedFields:["incoming_edges","incoming_sha256"]}
+ ]};
+ const result=combinedHistoricalFrontier(metadata,adjacency,[f,g,other]);
+ assert.deepEqual(result.counts,{total:3,metadata:2,additionalDependencyOnly:1,dependencyCountChanged:1,dependencyDigestOnlyChanged:0,metadataOnly:1,historicalOnly:0,candidateOnly:1});
+ assert.equal(result.review.find(x=>x.id===other.id).priority,"DEPENDENCY_COUNT_CHANGED");
+ assert.ok(result.review.every(x=>!x.dependencyClosureApproved&&!x.ownershipApproved));
+ assert.throws(()=>combinedHistoricalFrontier(metadata,{...adjacency,entries:adjacency.entries.slice(1)},[f,g,other]),/missing dependency/);
+ assert.throws(()=>combinedHistoricalFrontier(metadata,adjacency,[f,g]),/missing current/);
 });
