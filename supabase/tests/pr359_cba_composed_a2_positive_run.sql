@@ -727,4 +727,84 @@ BEGIN
  RAISE NOTICE 'PR359_CBA_DIRECT_INVOICE_SHARE_CURRENT_CONTRACT_PASS; link and audit only; financial source unchanged; local only';
 END $direct_invoice_share$;
 RESET ROLE;
+
+-- A separate disposable tenant has no unrelated unposted financial sources.
+-- Exercise the installed site-level subledger report, not a hand-built report.
+DO $subledger_fixture$
+DECLARE tenant bigint; site bigint; package text; actor bigint; reviewer bigint; account bigint; sub record;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' THEN RAISE EXCEPTION 'disposable subledger only'; END IF;
+ SELECT package_code INTO STRICT package FROM public.tenants WHERE slug='cba-a2-run-fixture';
+ SELECT id INTO STRICT actor FROM public.users WHERE email='cba-a2-receipt@example.invalid';
+ SELECT id INTO STRICT reviewer FROM public.users WHERE email='cba-a2-gl-reviewer@example.invalid';
+ INSERT INTO public.tenants(name,slug,status,package_code)
+ VALUES('CB-A subledger fixture','cba-a2-subledger-fixture','active',package) RETURNING id INTO tenant;
+ INSERT INTO public.sites(tenant_id,name,code,status)
+ VALUES(tenant,'CB-A subledger site','CBA-SL-'||tenant::text,'active') RETURNING id INTO site;
+ INSERT INTO public.tenant_subscriptions(tenant_id,package_code,status,billing_cycle,started_at,ends_at,
+ auto_renew,renewal_count,trial_duration_days,trial_enabled,trial_ends_at)
+ VALUES(tenant,package,'active','monthly',now()-interval '1 day',now()+interval '20 days',false,0,NULL,false,NULL);
+ INSERT INTO public.tenant_feature_controls(tenant_id,feature_key,status,limit_mode,manual_limit)
+ VALUES(tenant,'subscriber_management','enabled','unlimited',NULL);
+ INSERT INTO public.tenant_members(tenant_id,user_id,role,is_active,membership_status)
+ VALUES(tenant,actor,'owner',true,'active'),(tenant,reviewer,'owner',true,'active');
+ INSERT INTO public.staff_profiles(tenant_id,site_id,user_id,role,is_active) VALUES(tenant,site,actor,'owner',true);
+ INSERT INTO public.company_accounts(tenant_id,name,account_type,opening_balance,color,is_active,allow_payment_documentation)
+ VALUES(tenant,'CB-A subledger cash','cash',0,'#64748b',true,true) RETURNING id INTO account;
+ INSERT INTO public.company_account_sites(tenant_id,account_id,site_id) VALUES(tenant,account,site);
+ SELECT * INTO STRICT sub FROM public.powerhub_create_subscriber(tenant,site,actor,'CB-A isolated subledger subscriber','0000000188',NULL,NULL,'residential',gen_random_uuid(),9999);
+ INSERT INTO public.invoices(tenant_id,site_id,subscriber_id,invoice_no,billing_period,due_date,previous_reading,current_reading,consumption_kwh,price_per_kwh,total_amount,paid_amount,balance_due,status,created_by_user_id,cycle_start_at,cycle_end_at,tax_amount,credit_applied_amount)
+ VALUES(tenant,site,sub.subscriber_id,'CBA-SL-'||gen_random_uuid()::text,to_char(now(),'YYYY-MM'),now()+interval '10 days',10,20,10,5,50,0,50,'issued',actor,now()-interval '1 hour',now(),0,0);
+END $subledger_fixture$;
+SET LOCAL ROLE service_role;
+DO $subledger_acceptance$
+DECLARE tenant bigint; site bigint; actor bigint; reviewer bigint; account bigint; invoice bigint; subscriber bigint;
+ cutoff date:=(date_trunc('month',now() AT TIME ZONE 'Asia/Gaza')::date-1);
+ period_key text:=to_char(now() AT TIME ZONE 'Asia/Gaza','YYYY-MM');
+ opening jsonb; opened jsonb; posted jsonb; report jsonb; step integer;
+ request record; payment record; cash_expected numeric; ar_expected numeric;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'service_role'
+ THEN RAISE EXCEPTION 'disposable subledger acceptance only'; END IF;
+ SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id WHERE t.slug='cba-a2-subledger-fixture';
+ SELECT id INTO STRICT actor FROM public.users WHERE email='cba-a2-receipt@example.invalid';
+ SELECT id INTO STRICT reviewer FROM public.users WHERE email='cba-a2-gl-reviewer@example.invalid';
+ SELECT id INTO STRICT account FROM public.company_accounts WHERE tenant_id=tenant AND name='CB-A subledger cash';
+ SELECT i.id,i.subscriber_id INTO STRICT invoice,subscriber FROM public.invoices i WHERE i.tenant_id=tenant AND i.site_id=site;
+ IF public.powerhub_financial_gl_zero_opening_preflight(tenant,site,cutoff) IS DISTINCT FROM true THEN RAISE EXCEPTION 'CB_A_SUBLEDGER_ZERO_OPENING_PRECONDITION'; END IF;
+ opening:=public.powerhub_financial_gl_opening_create(tenant,site,actor,cutoff,'ZERO-OPENING:CB-A-SUBLEDGER','Synthetic zero opening, no preceding activity','cba-isolated-subledger-opening','[]'::jsonb);
+ opened:=public.powerhub_financial_gl_opening_post(tenant,site,(opening->>'openingId')::bigint,reviewer);
+ IF opened->>'status' IS DISTINCT FROM 'posted' OR (opened->>'zeroOpening')::boolean IS DISTINCT FROM true THEN RAISE EXCEPTION 'CB_A_SUBLEDGER_OPENING'; END IF;
+ posted:=public.powerhub_financial_gl_post_source(tenant,site,'invoice',invoice,reviewer);
+ IF posted->>'status' IS DISTINCT FROM 'posted' THEN RAISE EXCEPTION 'CB_A_SUBLEDGER_INVOICE'; END IF;
+ FOR step IN 0..2 LOOP
+  IF step>0 THEN
+   SELECT * INTO STRICT request FROM public.powerhub_submit_payment_documentation(tenant,site,actor,subscriber,invoice,account,25,'cash',NULL,NULL,NULL,NULL,gen_random_uuid());
+   SELECT * INTO STRICT payment FROM public.powerhub_approve_payment_documentation(tenant,site,actor,request.request_id);
+   posted:=public.powerhub_financial_gl_post_source(tenant,site,'payment',payment.payment_id,reviewer);
+   IF posted->>'status' IS DISTINCT FROM 'posted' OR (posted->>'alreadyPosted')::boolean IS DISTINCT FROM false THEN RAISE EXCEPTION 'CB_A_SUBLEDGER_PAYMENT_POST'; END IF;
+  END IF;
+  cash_expected:=25*step; ar_expected:=50-cash_expected;
+  report:=public.powerhub_financial_gl_subledger_reconciliation(tenant,site,period_key);
+  IF report->>'status' IS DISTINCT FROM 'MATCHED_NUMERICALLY_NOT_CERTIFIED'
+   OR report->>'accountingCertification' IS DISTINCT FROM 'NOT_CERTIFIED'
+   OR (report->>'isApproved')::boolean IS DISTINCT FROM false
+   OR (report->>'isMathematicallyMatched')::boolean IS DISTINCT FROM true
+   OR (report->>'differenceCount')::integer IS DISTINCT FROM 0
+   OR (report->>'unresolvedCount')::integer IS DISTINCT FROM 0
+   OR jsonb_array_length(report->'checks') IS DISTINCT FROM 5
+   OR (SELECT count(*) FROM jsonb_array_elements(report->'checks') c
+        WHERE c->>'status'='MATCHED' AND (c->>'difference')::numeric=0
+        AND c->>'code' IN ('1010','1020','1200','1300','2300')
+        AND (c->>'glBalance')::numeric=CASE c->>'code' WHEN '1010' THEN cash_expected WHEN '1200' THEN ar_expected ELSE 0 END
+        AND (c->>'subledgerBalance')::numeric=CASE c->>'code' WHEN '1010' THEN cash_expected WHEN '1200' THEN ar_expected ELSE 0 END)<>5
+   OR (SELECT count(DISTINCT c->>'code') FROM jsonb_array_elements(report->'checks') c)<>5
+   OR NOT EXISTS(SELECT 1 FROM public.invoices i WHERE i.id=invoice AND i.paid_amount=cash_expected AND i.balance_due=ar_expected)
+   OR (SELECT count(*) FROM public.payments p WHERE p.tenant_id=tenant AND p.invoice_id=invoice AND p.status='completed')<>step
+   OR (SELECT count(*) FROM public.account_transactions t WHERE t.tenant_id=tenant AND t.account_id=account AND t.transaction_type='collection')<>step
+  THEN RAISE EXCEPTION 'CB_A_SUBLEDGER_STAGE_MISMATCH step=%',step; END IF;
+ END LOOP;
+ RAISE NOTICE 'PR359_CBA_ISOLATED_SUBLEDGER_THREE_STAGE_PASS stages=3 checks=15 cash=50 receivables=0; NOT_CERTIFIED; local only';
+END $subledger_acceptance$;
+RESET ROLE;
 ROLLBACK;
