@@ -180,3 +180,59 @@ export function bindArchivedDependencies(review,archive,sequenceArchive){
   scope:"Archived root adjacency and sequence ownership; current direct-edge digest has a different scope. Not dependency closure or retirement approval.",
   ownershipApproved:false,releaseAuthorized:false};
 }
+
+// Reviewed historical disposition register, not a destructive allowlist.
+// Exact historical identities are retained as explicit canonical decisions
+// even when they are absent from this extracted application schema.
+export function bindHistoricalDisposition(binding,functions,relations,structures){
+ assert.equal(functions.format,"R0 functions inventory v1");
+ assert.equal(relations.format,"R0 relations inventory v1");
+ const missing=new Map(binding.rows.filter(r=>r.category==="historical_only").map(r=>[r.id,r]));
+ const groups=[
+  {table:"emergency_requests",constraints:7,indexes:1},
+  {table:"sms_dispatch_queue",constraints:7,indexes:1},
+  {table:"tweet_sms_report_snapshots",constraints:2,indexes:1}
+ ];
+ const signatures=[
+  "p6_assert_subscription_guard()",
+  "p6_subscription_access_status(bigint,timestamp with time zone)",
+  "powerhub_mobile_touch_session(bigint,bigint,bigint,timestamp with time zone)",
+  "powerhub_create_invoice_share_link(bigint,bigint,bigint,bigint,text,text,timestamp with time zone,text)"
+ ];
+ const reviewed=new Set();
+ const decisions=[];
+ for(const group of groups){
+  const table="public."+group.table+"#r",sequence="public."+group.table+"_id_seq#S";
+  const absent=[table,sequence].filter(id=>missing.has(id));
+  if(!absent.length)continue;
+  const historical=relations.objects.filter(o=>o.schema==="public"&&o.name===group.table&&o.kind==="r");
+  assert.equal(historical.length,1,"missing or ambiguous archived table");
+  const archivedStructures=structures.objects.filter(o=>o.schema==="public"&&o.details?.table===group.table);
+  assert.equal(archivedStructures.filter(o=>o.category==="CONSTRAINT").length,group.constraints);
+  assert.equal(archivedStructures.filter(o=>o.category==="INDEX").length,group.indexes);
+  const pairObserved=binding.pairs.some(p=>p.table===table&&p.sequence===sequence&&p.identityOwnershipObserved===true);
+  if(absent.length===2)assert.ok(pairObserved,"missing historical table/sequence ownership evidence");
+  absent.forEach(id=>reviewed.add(id));
+  decisions.push({group:group.table,identities:absent,archivedTableObserved:true,
+   archivedConstraintCount:group.constraints,archivedIndexCount:group.indexes,
+   historicalPairObserved:pairObserved,disposition:"PRESERVE_HISTORICAL_UNTIL_CANONICAL_DECISION",
+   missingEvidence:["approved executable historical DDL or evidenced replacement","data disposition","complete incoming and runtime dependency review"],
+   retirementApproved:false});
+ }
+ for(const signature of signatures){
+  if(!missing.has(signature))continue;
+  const historical=functions.objects.filter(o=>o.schema==="public"&&o.signature===signature);
+  assert.equal(historical.length,1,"missing or ambiguous archived function");
+  assert.match(historical[0].definition_sha256,/^[a-f0-9]{64}$/,"missing archived definition digest");
+  reviewed.add(signature);
+  const share=signature.startsWith("powerhub_create_invoice_share_link(");
+  decisions.push({group:signature,identities:[signature],archivedDefinitionDigestObserved:true,
+   disposition:share?"CURRENT_CONTRACT_TESTED_HISTORICAL_OVERLOAD_UNRESOLVED":"PRESERVE_HISTORICAL_UNTIL_CANONICAL_DECISION",
+   missingEvidence:["approved historical source disposition","complete caller and dependency review"],
+   retirementApproved:false});
+ }
+ const unclassified=[...missing.keys()].filter(id=>!reviewed.has(id)).sort();
+ return {format:"powerhub-cba-historical-disposition-v1",counts:{historicalAbsent:missing.size,
+  reviewed:reviewed.size,reviewGroups:decisions.length,unclassified:unclassified.length,
+  historicalRetirementApproved:0},decisions,unclassified,ownershipApproved:false,releaseAuthorized:false};
+}

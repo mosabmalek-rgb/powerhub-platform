@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {reviewEntries,referenceCategory,scanReferences,reconcileOwnershipObservations,bindArchivedDependencies} from "./pr359-cba-delta-source-review.mjs";
+import {reviewEntries,referenceCategory,scanReferences,reconcileOwnershipObservations,bindArchivedDependencies,bindHistoricalDisposition} from "./pr359-cba-delta-source-review.mjs";
 const f={schema:"public",kind:"function",id:"sample(bigint)"};
 const g={schema:"private",kind:"function",id:"private.sample(text)"};
 const r={schema:"public",kind:"relation",id:"public.sample_table#r"};
@@ -55,4 +55,21 @@ test("bind archived roots and missing identity-owned pairs without retirement or
  assert.ok(result.rows.every(x=>!x.comparableWithCurrentDirectDigest&&!x.dependencyClosureApproved));
  assert.equal(result.pairs[0].retirementApproved,false);
  assert.throws(()=>bindArchivedDependencies(review,{...archive,entries:entries.slice(1),root_count:2,unique_root_count:2},sequences),/identity mismatch/);
+});
+
+test("archived table group records both identities and refuses evidence drift",()=>{
+ const table="public.emergency_requests#r",sequence="public.emergency_requests_id_seq#S";
+ const signature="p6_assert_subscription_guard()";
+ const binding={rows:[table,sequence,signature,"unknown()"].map(id=>({id,category:"historical_only"})),
+  pairs:[{table,sequence,identityOwnershipObserved:true}]};
+ const functions={format:"R0 functions inventory v1",objects:[{schema:"public",signature,definition_sha256:"a".repeat(64)}]};
+ const relations={format:"R0 relations inventory v1",objects:[{schema:"public",name:"emergency_requests",kind:"r"}]};
+ const structures={objects:[...Array.from({length:7},()=>({schema:"public",category:"CONSTRAINT",details:{table:"emergency_requests"}})),
+  {schema:"public",category:"INDEX",details:{table:"emergency_requests"}}]};
+ const r=bindHistoricalDisposition(binding,functions,relations,structures);
+ assert.deepEqual(r.counts,{historicalAbsent:4,reviewed:3,reviewGroups:2,unclassified:1,historicalRetirementApproved:0});
+ assert.ok(r.decisions.every(x=>!x.retirementApproved));
+ assert.deepEqual(r.unclassified,["unknown()"]);
+ assert.throws(()=>bindHistoricalDisposition(binding,functions,relations,{objects:structures.objects.slice(1)}));
+ assert.throws(()=>bindHistoricalDisposition({...binding,pairs:[]},functions,relations,structures),/ownership evidence/);
 });

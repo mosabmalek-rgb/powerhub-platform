@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { compareCatalogFingerprints } from "./pr359-cba-compare-catalog-fingerprints.mjs";
-import { buildDeltaReview,reconcileOwnershipObservations,bindArchivedDependencies } from "./pr359-cba-delta-source-review.mjs";
+import { buildDeltaReview,reconcileOwnershipObservations,bindArchivedDependencies,bindHistoricalDisposition } from "./pr359-cba-delta-source-review.mjs";
 
 const [input, output] = process.argv.slice(2);
 assert.ok(input && output && process.argv.length === 4);
@@ -56,7 +56,12 @@ const archivedDependencyBinding=bindArchivedDependencies(sourceReview.review,
  read("docs/security/pr359-r4-staging-root-dependency-digests-20261123.json"),
  read("docs/security/pr359-cb-a-staging-sequence-ownership-20261123.json"));
 assert.equal(archivedDependencyBinding.counts.archivedRootsBound,counts.historicalOnly+fingerprints.summary.changed);
-const report={format:"powerhub-cba-candidate-identity-comparison-v1",revision,schemas,counts,fingerprints,sourceReview,ownershipObservations,archivedDependencyBinding,
+const historicalDisposition=bindHistoricalDisposition(archivedDependencyBinding,
+ read("docs/security/pr359-r0-staging-functions-20261119.json"),
+ read("docs/security/pr359-r0-staging-relations-20261119.json"),
+ read("docs/security/pr359-r0-staging-indexes-constraints-20261119.json"));
+assert.equal(historicalDisposition.counts.reviewed+historicalDisposition.counts.unclassified,counts.historicalOnly);
+const report={format:"powerhub-cba-candidate-identity-comparison-v1",revision,schemas,counts,fingerprints,sourceReview,ownershipObservations,archivedDependencyBinding,historicalDisposition,
  matched,historicalOnly,candidateOnly,ownershipApproved:false,releaseAuthorized:false,
  scope:"Local identity and historical metadata comparison; no complete executable DDL or managed/dynamic dependency closure"};
 writeFileSync(output,JSON.stringify(report,null,2)+"\n",{flag:"wx"});
@@ -68,3 +73,5 @@ console.log("PR359_CBA_DELTA_SOURCE_REVIEW_PASS "+JSON.stringify(sourceReview.co
 console.log("PR359_CBA_OWNERSHIP_OBSERVATIONS_PASS "+JSON.stringify(ownershipObservations.counts)+"; no final ownership approval");
 
 console.log("PR359_CBA_ARCHIVED_DEPENDENCY_BINDING_PASS "+JSON.stringify(archivedDependencyBinding.counts)+"; non-authorizing historical evidence");
+
+console.log("PR359_CBA_HISTORICAL_DISPOSITION_REGISTER_PASS "+JSON.stringify(historicalDisposition.counts)+"; protected historical decisions only");
