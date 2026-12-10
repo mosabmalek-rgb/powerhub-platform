@@ -74,7 +74,7 @@ case "$1" in
       if [[ "$CASE" == catalog_failure ]]; then
         printf '%s\n' '{"schemas":["public"],"objects":[]}'
       else
-        printf '%s\n' '{"schemas":["powerhub_private","private","public"],"objects":[{"schema":"public","name":"fixture_only","id":"public.fixture_only#r","kind":"relation","owner":"postgres","extension_name":"","acl_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","relkind":"r","rls":true,"force_rls":false,"catalog_structure_not_full_ddl":true,"catalog_structure_sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]}'
+        printf '%s\n' '{"schemas":["powerhub_private","private","public"],"objects":[{"schema":"public","name":"fixture_only","id":"public.fixture_only#r","kind":"relation","owner":"postgres","extension_name":"","acl_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","relkind":"r","rls":true,"force_rls":false,"catalog_structure_not_full_ddl":true,"catalog_structure_sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","directApplicationDependencies":{"count":0,"sha256":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}}]}'
       fi
     elif [[ "$input" == *'WITH objects AS ('* ]]; then
       if [[ "$*" == *'-d postgres '* ]]; then
@@ -330,6 +330,7 @@ grep -Fxq 'release_authorized=false' "$CBA_SCHEMA_SNAPSHOT/manifest.txt"
 grep -q PR359_CBA_CANDIDATE_IDENTITY_COMPARISON_PASS "$work/out"
 grep -q PR359_CBA_CANDIDATE_FINGERPRINT_COMPARISON_PASS "$work/out"
 grep -q PR359_CBA_DELTA_SOURCE_REVIEW_PASS "$work/out"
+grep -q PR359_CBA_OWNERSHIP_OBSERVATIONS_PASS "$work/out"
 test -s "$CBA_SCHEMA_SNAPSHOT/application-schema.sql"
 rm -f "$CBA_SCHEMA_SNAPSHOT/"{public-schema.sql,application-schema.sql,candidate-catalog.json,candidate-identity-comparison.json,manifest.txt,SHA256SUMS,source-inventory.json}
 rmdir "$CBA_SCHEMA_SNAPSHOT"
