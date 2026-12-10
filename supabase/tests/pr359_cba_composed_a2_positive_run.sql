@@ -930,6 +930,7 @@ DECLARE tenant bigint; site bigint; actor bigint; reviewer bigint; account bigin
  second_receipt record; second_post jsonb; second_op uuid:=gen_random_uuid(); automation bigint;
  mixed_receipt record; mixed_result record; mixed_replay record; mixed_invoice bigint;
  mixed_op uuid:=gen_random_uuid(); mixed_no text; mixed_before jsonb; mixed_after jsonb;
+ application_id bigint; application_entry bigint; application_post jsonb; application_replay jsonb;
 BEGIN
  IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'service_role' THEN RAISE EXCEPTION 'disposable deposit GL only'; END IF;
  SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id WHERE t.slug='cba-a2-deposit-gl-fixture';
@@ -1178,6 +1179,41 @@ BEGIN
   OR report->>'accountingCertification' IS DISTINCT FROM 'NOT_CERTIFIED'
  THEN RAISE EXCEPTION 'CB_A_MIXED_DEPOSIT_APPLICATION_GL_GAP_NOT_VISIBLE'; END IF;
  RAISE NOTICE 'PR359_CBA_MIXED_DEPOSIT_SETTLEMENT_REPLAY_PASS receipt=100 application=60 refund=40; application GL gap=60; NOT_CERTIFIED';
+ SELECT b.id INTO STRICT application_id FROM public.billing_adjustments b
+ WHERE b.tenant_id=tenant AND b.site_id=site AND b.invoice_id=mixed_invoice
+   AND b.adjustment_type='security_deposit_applied' AND b.metadata->>'operationId'=mixed_op::text;
+ application_post:=public.powerhub_financial_gl_post_source(tenant,site,'deposit_application',application_id,reviewer);
+ application_replay:=public.powerhub_financial_gl_post_source(tenant,site,'deposit_application',application_id,reviewer);
+ application_entry:=(application_post->>'entryId')::bigint;
+ IF application_post->>'status' IS DISTINCT FROM 'posted'
+ OR (application_post->>'alreadyPosted')::boolean IS DISTINCT FROM false
+ OR (application_replay->>'alreadyPosted')::boolean IS DISTINCT FROM true
+ OR (application_replay->>'entryId')::bigint IS DISTINCT FROM application_entry
+ OR (SELECT count(*) FROM public.financial_gl_entries e WHERE e.tenant_id=tenant AND e.site_id=site
+  AND e.source_type='deposit_application' AND e.source_id=application_id::text
+  AND e.accounting_policy_version='subscriber-refundable-deposit-application-candidate-v1')<>1
+ OR (SELECT count(*) FROM public.financial_gl_lines l WHERE l.entry_id=application_entry)<>2
+ OR (SELECT count(*) FROM public.financial_gl_lines l WHERE l.entry_id=application_entry AND l.amount=60
+  AND ((l.account_code='2260' AND l.side='debit') OR (l.account_code='1200' AND l.side='credit')))<>2
+ THEN RAISE EXCEPTION 'CB_A_DEPOSIT_APPLICATION_GL_MISMATCH'; END IF;
+ SELECT jsonb_build_array(
+  (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id) FROM public.payments p WHERE p.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM public.account_transactions t WHERE t.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM public.subscriber_balance_ledger l WHERE l.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(b) ORDER BY b.id) FROM public.billing_adjustments b WHERE b.tenant_id=tenant),
+  (SELECT to_jsonb(i) FROM public.invoices i WHERE i.id=mixed_invoice)) INTO mixed_after;
+ IF mixed_after IS DISTINCT FROM mixed_before THEN RAISE EXCEPTION 'CB_A_DEPOSIT_APPLICATION_GL_MUTATED_SOURCE'; END IF;
+ report:=public.powerhub_financial_gl_subledger_reconciliation(tenant,site,period_key);
+ IF (report->'securityDepositAccounting'->>'ledgerNet')::numeric IS DISTINCT FROM 0::numeric
+  OR (report->'securityDepositAccounting'->>'glLiabilityNet')::numeric IS DISTINCT FROM 0::numeric
+  OR (report->'securityDepositAccounting'->>'liabilityDifference')::numeric IS DISTINCT FROM 0::numeric
+  OR (report->'securityDepositAccounting'->>'unmappedEventCount')::bigint IS DISTINCT FROM 0::bigint
+  OR (report->'securityDepositAccounting'->>'candidateNumericallyMatched')::boolean IS DISTINCT FROM true
+  OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements(report->'checks') c WHERE c->>'code'='1200'
+    AND (c->>'glBalance')::numeric=0 AND (c->>'subledgerBalance')::numeric=0)
+  OR report->>'accountingCertification' IS DISTINCT FROM 'NOT_CERTIFIED'
+ THEN RAISE EXCEPTION 'CB_A_DEPOSIT_APPLICATION_FINAL_GL_RECONCILIATION_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_MIXED_DEPOSIT_APPLICATION_GL_PASS receipt=100 application=60 refund=40 liability=0 ar=0 exact_replay=1; NOT_CERTIFIED';
 END $deposit_gl_acceptance$;
 RESET ROLE;
 ROLLBACK;
