@@ -7,10 +7,11 @@ DECLARE fn oid:=to_regprocedure('public.powerhub_financial_gl_subledger_reconcil
  anchors text[]:=ARRAY[
   ' v_rows jsonb; v_bad bigint; v_mismatch bigint; v_gl_entries bigint;',
   E' INTO v_bad,v_mismatch FROM jsonb_array_elements(v_rows) x;\n RETURN jsonb_build_object',
-  ' ''checks'',v_rows,'
+  ' ''checks'',v_rows,',
+  ' v_rows:=jsonb_build_array('
  ];
  replacements text[]:=ARRAY[
-  E' v_rows jsonb; v_bad bigint; v_mismatch bigint; v_gl_entries bigint;\n v_deposit_events bigint; v_deposit_receipts numeric; v_deposit_net numeric; v_deposit_gl_net numeric; v_deposit_unmapped bigint;',
+  E' v_rows jsonb; v_bad bigint; v_mismatch bigint; v_gl_entries bigint;\n v_deposit_events bigint; v_deposit_receipts numeric; v_deposit_net numeric; v_deposit_gl_net numeric; v_deposit_unmapped bigint; v_deposit_cash numeric; v_deposit_wallet numeric; v_deposit_cash_count bigint;',
   $a$ INTO v_bad,v_mismatch FROM jsonb_array_elements(v_rows) x;
  -- A zero net liability is not evidence that receipts, applications and refunds
  -- were mapped to approved GL accounts. Preserve the existing check counts;
@@ -69,7 +70,39 @@ DECLARE fn oid:=to_regprocedure('public.powerhub_financial_gl_subledger_reconcil
   'glLiabilityNet',v_deposit_gl_net,'liabilityDifference',v_deposit_net-v_deposit_gl_net,
   'unmappedEventCount',v_deposit_unmapped,
   'candidateNumericallyMatched',v_deposit_unmapped=0 AND v_deposit_net=v_deposit_gl_net,
-  'accountingMappingApproved',false,'includedInDifferenceCount',false),$a$
+  'accountingMappingApproved',false,'includedInDifferenceCount',false),$a$,
+  $a$ -- Count only verified, posted refundable-deposit receipts as cash inflow.
+ -- Unknown deposits remain blocked; withdrawals are already included above.
+ SELECT coalesce(sum(t.amount) FILTER(WHERE ca.account_type='cash'),0),
+        coalesce(sum(t.amount) FILTER(WHERE ca.account_type<>'cash'),0),count(*)
+ INTO v_deposit_cash,v_deposit_wallet,v_deposit_cash_count
+ FROM public.account_transactions t
+ JOIN public.company_accounts ca ON ca.id=t.account_id AND ca.tenant_id=t.tenant_id
+ JOIN public.payments p ON p.id=t.related_payment_id AND p.tenant_id=t.tenant_id AND p.site_id=t.site_id
+ JOIN public.financial_gl_entries e ON e.tenant_id=p.tenant_id AND e.site_id=p.site_id
+   AND e.source_type='payment' AND e.source_id=p.id::text AND e.source_revision=1
+ WHERE t.tenant_id=p_tenant_id AND t.site_id=p_site_id AND t.occurred_at<v_cutoff
+   AND t.transaction_type='deposit' AND t.related_supplier_return_id IS NULL
+   AND p.payment_purpose='security_deposit' AND p.status='completed'
+   AND p.invoice_id IS NULL AND p.paid_at<v_cutoff AND p.amount=t.amount AND t.amount>0
+   AND e.period<=p_period AND e.accounting_policy_version='subscriber-refundable-deposit-receipt-candidate-v1'
+   AND (SELECT count(*) FROM public.account_transactions x
+       WHERE x.tenant_id=t.tenant_id AND x.related_payment_id=p.id)=1
+   AND (SELECT count(*) FROM public.subscriber_balance_ledger l
+       WHERE l.tenant_id=p.tenant_id AND l.site_id=p.site_id AND l.payment_id=p.id
+         AND l.subscriber_id=p.subscriber_id AND l.balance_type='security_deposit'
+         AND l.entry_type='receipt' AND l.direction='credit' AND l.amount=p.amount)=1
+   AND (SELECT count(*) FROM public.financial_gl_lines l WHERE l.entry_id=e.id)=2
+   AND EXISTS(SELECT 1 FROM public.financial_gl_lines l WHERE l.entry_id=e.id
+       AND l.account_code=CASE WHEN ca.account_type='cash' THEN '1010' ELSE '1020' END
+       AND l.side='debit' AND l.amount=p.amount)
+   AND EXISTS(SELECT 1 FROM public.financial_gl_lines l WHERE l.entry_id=e.id
+       AND l.account_code='2260' AND l.side='credit' AND l.amount=p.amount)
+   AND ca.account_type IN ('cash','jawwal_pay','palpay','bank_of_palestine','other');
+ s_cash:=s_cash+v_deposit_cash;
+ s_wallet:=s_wallet+v_deposit_wallet;
+ v_cash_unknown:=greatest(0,v_cash_unknown-v_deposit_cash_count);
+ v_rows:=jsonb_build_array($a$
  ];
  i integer;
 BEGIN
