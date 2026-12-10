@@ -1,0 +1,93 @@
+// A5 non-destructive disposition of every identity in a verified candidate package.
+// Catalog dependency summaries omit references inside routine bodies and some
+// dependent DDL. Lexical evidence is deliberately not a complete dependency graph.
+import assert from "node:assert/strict";
+import {readFileSync,writeFileSync} from "node:fs";
+import {join} from "node:path";
+import {createHash} from "node:crypto";
+
+const [directory,output]=process.argv.slice(2);
+assert.ok(directory&&output&&process.argv.length===4,"usage: node pr359-cba-a5-disposition.mjs <package-directory> <new-json>");
+const required=["application-schema.sql","candidate-catalog.json","candidate-identity-comparison.json","manifest.txt","public-schema.sql","source-inventory.json"].sort();
+const hashes=new Map();
+for(const line of readFileSync(join(directory,"SHA256SUMS"),"utf8").trim().split(/\r?\n/)){
+ const m=/^([a-f0-9]{64}) [ *]([a-z-]+\.(?:sql|json|txt))$/.exec(line);
+ assert.ok(m,"invalid manifest hash entry");assert.ok(!hashes.has(m[2]),"duplicate hash entry");
+ hashes.set(m[2],m[1]);
+}
+assert.deepEqual([...hashes.keys()].sort(),required);
+for(const [name,digest] of hashes)assert.equal(createHash("sha256").update(readFileSync(join(directory,name))).digest("hex"),digest,"package hash mismatch: "+name);
+const load=name=>JSON.parse(readFileSync(join(directory,name),"utf8"));
+const catalog=load("candidate-catalog.json"),comparison=load("candidate-identity-comparison.json");
+assert.match(comparison.revision,/^[a-f0-9]{40}$/);
+assert.ok(readFileSync(join(directory,"manifest.txt"),"utf8").split(/\r?\n/).includes("commit="+comparison.revision));
+assert.equal(comparison.releaseAuthorized,false);assert.equal(comparison.ownershipApproved,false);
+const key=o=>JSON.stringify([o.schema,o.kind,o.id]);
+function index(rows){const m=new Map();for(const row of rows){const k=key(row);assert.ok(!m.has(k),"duplicate identity");m.set(k,row);}return m;}
+const roots=index(catalog.objects),frontier=index(comparison.combinedFrontier.review);
+const sources=index(comparison.combinedSourceReview.review),owners=index(comparison.combinedOwnershipObservations.entries);
+assert.equal(roots.size,comparison.counts.candidate);assert.equal(frontier.size,comparison.combinedFrontier.counts.total);
+assert.deepEqual([...sources.keys()].sort(),[...frontier.keys()].sort());
+assert.deepEqual([...owners.keys()].sort(),[...frontier.keys()].sort());
+const absent=index(comparison.historicalOnly);
+assert.equal(absent.size,comparison.counts.historicalOnly);
+for(const [k,row] of frontier)assert.equal(roots.has(k),row.category!=="historical_only");
+const historicalGroups=new Map();
+for(const group of comparison.historicalDisposition.decisions){
+ assert.equal(group.retirementApproved,false);
+ for(const id of group.identities){assert.ok(!historicalGroups.has(id),"duplicate historical disposition");historicalGroups.set(id,group.group);}
+}
+const sql=readFileSync(join(directory,"application-schema.sql"),"utf8");
+const headings=[...sql.matchAll(/^-- Name: (.*); Type: (.*); Schema: (.*); Owner: (.*)$/gm)];
+assert.ok(headings.length>0,"missing dump headings");
+const managedPattern=/(?<![\w$])"?\b(auth|storage|realtime|vault|extensions|cron|net|supabase_migrations|supabase_functions)"?\s*\./gi;
+const rootHits=new Map(),unbound=[],sections=[];
+for(let i=0;i<headings.length;i++){
+ const h=headings[i],body=sql.slice(h.index+h[0].length,headings[i+1]?.index??sql.length);
+ const schemas=[...new Set([...body.matchAll(managedPattern)].map(m=>m[1].toLowerCase()))].sort();
+ if(!schemas.length)continue;
+ const [,name,type,schema]=h;
+ let root=null;
+ if(type==="FUNCTION")root={schema,kind:"function",id:(schema==="public"?"":schema+".")+name.replace(/,\s*/g,",")};
+ else if(["FK CONSTRAINT","CONSTRAINT","POLICY","TRIGGER","INDEX"].includes(type)){
+  const relation=/(?:ALTER TABLE(?: ONLY)?|\bON(?: ONLY)?)\s+([a-z_][a-z0-9_]*)\.([a-z_][a-z0-9_]*)\b/i.exec(body);
+  if(relation){const matches=catalog.objects.filter(o=>o.kind==="relation"&&o.schema===relation[1]&&o.id.startsWith(relation[1]+"."+relation[2]+"#"));if(matches.length===1)root=matches[0];}
+ }
+ const k=root?key(root):null;
+ const section={name,type,schema,managedSchemas:schemas,root:k&&roots.has(k)?roots.get(k).id:null};
+ sections.push(section);
+ if(!section.root){unbound.push(section);continue;}
+ const hits=rootHits.get(k)??[];hits.push(section);rootHits.set(k,hits);
+}
+const rows=[];
+for(const [k,o] of roots){
+ const delta=frontier.get(k),refs=rootHits.get(k)??[];
+ const direct=catalog.managedRootDependencyEdges.filter(e=>e.identity===o.id);
+ const managed=!!o.extension_name||refs.length>0||direct.length>0;
+ rows.push({schema:o.schema,kind:o.kind,id:o.id,owner:o.owner,extension:o.extension_name,
+  classification:o.extension_name?"MANAGED_OWNED_PROTECTED":managed?"SHARED_DEPENDENCY_CANDIDATE":"APP_OWNED_CANDIDATE",
+  disposition:delta?"RETAIN_CANDIDATE_REVIEW_DELTA":"RETAIN_CANDIDATE_NO_OBSERVED_DELTA",
+  frontier:delta?.category??null,metadataFields:delta?.metadataFields??[],dependencyFields:delta?.dependencyFields??[],
+  managedSourceSections:refs,managedCatalogEdgeGroups:direct.length,
+  provenanceObserved:delta?sources.get(k).references.some(r=>["migration","candidate_sql"].includes(r.category)):null,
+  ownershipApproved:false,dependencyClosureApproved:false,retirementApproved:false});
+}
+for(const [k,o] of absent){
+ assert.ok(!roots.has(k));assert.ok(frontier.has(k));
+ rows.push({schema:o.schema,kind:o.kind,id:o.id,classification:"HISTORICAL_PROTECTED",
+  disposition:"PRESERVE_HISTORICAL_UNTIL_CANONICAL_DECISION",frontier:"historical_only",
+  historicalGroup:historicalGroups.get(o.id)??null,ownershipApproved:false,dependencyClosureApproved:false,retirementApproved:false});
+}
+assert.equal(index(rows).size,roots.size+absent.size);
+assert.equal(rows.filter(r=>r.frontier!==null).length,frontier.size);
+const tally=items=>items.reduce((a,r)=>(a[r.classification]=(a[r.classification]??0)+1,a),{});
+const result={format:"powerhub-cba-a5-disposition-v1",revision:comparison.revision,
+ packageHashes:Object.fromEntries(hashes),counts:{total:rows.length,candidate:roots.size,historicalProtected:absent.size,
+ frontier:frontier.size,classification:tally(rows),frontierClassification:tally(rows.filter(r=>r.frontier!==null)),
+ managedLexicalSections:sections.length,managedLexicalRoots:rootHits.size,unboundManagedSections:unbound.length,
+ historicalWithoutGroup:rows.filter(r=>r.classification==="HISTORICAL_PROTECTED"&&!r.historicalGroup).length},
+ managedSections:sections,unboundManagedSections:unbound,rows,destructiveAllowlist:[],
+ ownershipApproved:false,appOwnedApproved:false,dependencyClosureApproved:false,releaseAuthorized:false,
+ limitations:["lexical source references are not resolved execution dependencies","unqualified/dynamic calls and external managed jobs are not covered","historical absence is not retirement authorization","retention does not approve changed executable definitions or privileges"]};
+writeFileSync(output,JSON.stringify(result,null,2)+"\n",{flag:"wx"});
+console.log("PR359_CBA_A5_NONDESTRUCTIVE_DISPOSITION "+JSON.stringify(result.counts));
