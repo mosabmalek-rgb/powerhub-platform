@@ -934,6 +934,7 @@ DECLARE tenant bigint; site bigint; actor bigint; reviewer bigint; account bigin
  noncash_sub record; noncash_receipt record; noncash_result record; noncash_replay record;
  noncash_invoice bigint; noncash_op uuid:=gen_random_uuid(); noncash_no text;
  noncash_payment_count bigint; noncash_cash_count bigint; noncash_adjustment bigint;
+ integrity_report jsonb; invoice_replay jsonb;
 BEGIN
  IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'service_role' THEN RAISE EXCEPTION 'disposable deposit GL only'; END IF;
  SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id WHERE t.slug='cba-a2-deposit-gl-fixture';
@@ -1279,6 +1280,25 @@ BEGIN
   AND (c->>'glBalance')::numeric=110 AND (c->>'subledgerBalance')::numeric=110 AND c->>'status'='MATCHED')
  THEN RAISE EXCEPTION 'CB_A_NONCASH_GL_RECONCILIATION'; END IF;
  RAISE NOTICE 'PR359_CBA_NONCASH_DEPOSIT_APPLICATION_PASS application=50 refund=0 outstanding=30 termination_blocked=true; NOT_CERTIFIED';
+ -- Audit both original invoices after their separately journaled credits.
+ -- The original invoice fingerprint must remain stable; no new journal.
+ invoice_replay:=public.powerhub_financial_gl_post_source(tenant,site,'invoice',mixed_invoice,reviewer);
+ IF invoice_replay->>'status' IS DISTINCT FROM 'posted'
+ OR (invoice_replay->>'alreadyPosted')::boolean IS DISTINCT FROM true
+ THEN RAISE EXCEPTION 'CB_A_MIXED_INVOICE_ORIGINAL_REPLAY'; END IF;
+ invoice_replay:=public.powerhub_financial_gl_post_source(tenant,site,'invoice',noncash_invoice,reviewer);
+ IF invoice_replay->>'status' IS DISTINCT FROM 'posted'
+ OR (invoice_replay->>'alreadyPosted')::boolean IS DISTINCT FROM true
+ THEN RAISE EXCEPTION 'CB_A_NONCASH_INVOICE_ORIGINAL_REPLAY'; END IF;
+ integrity_report:=public.powerhub_financial_gl_source_integrity(tenant,site,period_key);
+ IF (integrity_report->>'isClean')::boolean IS DISTINCT FROM true
+ OR (integrity_report->>'driftedEntries')::bigint IS DISTINCT FROM 0::bigint
+ OR (integrity_report->>'invalidSources')::bigint IS DISTINCT FROM 0::bigint
+ OR (integrity_report->>'unauditedEntries')::bigint IS DISTINCT FROM 0::bigint
+ OR (integrity_report->>'checkedEntries')::bigint IS DISTINCT FROM
+   (SELECT count(*) FROM public.financial_gl_entries e WHERE e.tenant_id=tenant AND e.site_id=site AND e.period<=period_key)
+ THEN RAISE EXCEPTION 'CB_A_DEPOSIT_SOURCE_INTEGRITY_MISMATCH %',integrity_report; END IF;
+ RAISE NOTICE 'PR359_CBA_DEPOSIT_SOURCE_INTEGRITY_PASS original_invoice_replays=2; all posted entries audited; NOT_CERTIFIED';
 END $deposit_gl_acceptance$;
 RESET ROLE;
 ROLLBACK;
