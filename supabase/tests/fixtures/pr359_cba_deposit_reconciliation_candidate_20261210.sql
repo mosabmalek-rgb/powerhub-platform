@@ -1,4 +1,4 @@
--- Candidate-only: make unsupported refundable-deposit accounting visible.
+-- Candidate-only: distinguish numeric refundable-deposit reconciliation from policy approval.
 -- No new GL code, journal, cash movement or change to the existing five checks.
 BEGIN;
 DO $deposit_gate$
@@ -15,7 +15,8 @@ DECLARE fn oid:=to_regprocedure('public.powerhub_financial_gl_subledger_reconcil
   $a$ INTO v_bad,v_mismatch FROM jsonb_array_elements(v_rows) x;
  -- A zero net liability is not evidence that receipts, applications and refunds
  -- were mapped to approved GL accounts. Preserve the existing check counts;
- -- this separately counts the unmapped liability domain as one unresolved item.
+ -- this separately counts the deposit domain as unresolved until policy approval,
+ -- even if every candidate event is mapped and numeric balances agree.
  SELECT count(*),coalesce(sum(l.amount) FILTER(WHERE l.entry_type='receipt' AND l.direction='credit'),0),
   coalesce(sum(CASE WHEN l.direction='credit' THEN l.amount ELSE -l.amount END),0)
  INTO v_deposit_events,v_deposit_receipts,v_deposit_net
@@ -65,7 +66,12 @@ DECLARE fn oid:=to_regprocedure('public.powerhub_financial_gl_subledger_reconcil
  RETURN jsonb_build_object$a$,
   $a$ 'checks',v_rows,
  'securityDepositAccounting',jsonb_build_object(
-  'status',CASE WHEN v_deposit_events=0 AND v_deposit_gl_net=0 THEN 'NOT_APPLICABLE' ELSE 'BLOCKED_UNMAPPED_LIABILITY' END,
+  'status',CASE WHEN v_deposit_events=0 AND v_deposit_gl_net=0 THEN 'NOT_APPLICABLE'
+    WHEN v_deposit_unmapped<>0 THEN 'BLOCKED_UNMAPPED_LIABILITY'
+    WHEN v_deposit_net IS DISTINCT FROM v_deposit_gl_net THEN 'BLOCKED_LIABILITY_DIFFERENCE'
+    ELSE 'MATCHED_NUMERICALLY_NOT_CERTIFIED' END,
+  'policyApprovalStatus',CASE WHEN v_deposit_events=0 AND v_deposit_gl_net=0
+    THEN 'NOT_APPLICABLE' ELSE 'PENDING_ACCOUNTING_MAPPING_APPROVAL' END,
   'eventCount',v_deposit_events,'receiptAmount',v_deposit_receipts,'ledgerNet',v_deposit_net,
   'glLiabilityNet',v_deposit_gl_net,'liabilityDifference',v_deposit_net-v_deposit_gl_net,
   'unmappedEventCount',v_deposit_unmapped,
