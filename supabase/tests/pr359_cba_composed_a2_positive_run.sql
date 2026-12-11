@@ -247,6 +247,7 @@ BEGIN
  PERFORM public.powerhub_queue_automation_page_v2(tenant,site,automation,occurrence,attempt,actor,page);
  SELECT * INTO STRICT msg FROM public.notification_messages m WHERE m.tenant_id=tenant AND m.operation_key=op;
  IF msg.subscriber_id IS DISTINCT FROM subscriber OR msg.invoice_id IS NOT NULL
+ OR msg.payment_id IS DISTINCT FROM payment
  OR msg.automation_id IS DISTINCT FROM automation OR msg.template_id IS DISTINCT FROM template
  OR msg.status IS DISTINCT FROM 'pending' OR msg.channel IS DISTINCT FROM 'sms' OR msg.recipient IS DISTINCT FROM phone
  THEN RAISE EXCEPTION 'CB_A_QUEUE_MESSAGE_MISMATCH'; END IF;
@@ -258,6 +259,18 @@ BEGIN
  PERFORM public.powerhub_finish_unified_automation_run_v2(tenant,site,automation,occurrence,attempt,'completed',1,1,0,0,NULL);
  IF EXISTS(SELECT 1 FROM public.powerhub_payment_completion_page_v2(tenant,site,automation,'cba-receipt-queue-2',0))
  THEN RAISE EXCEPTION 'CB_A_QUEUED_PAYMENT_REDISCOVERED'; END IF;
+ -- A queued payment must be suppressed only when the durable identity agrees.
+ -- Exercise the actual read and replay contracts without modifying hosted data.
+ BEGIN
+  UPDATE public.notification_messages SET payment_id=NULL WHERE id=msg.id;
+  IF NOT EXISTS(SELECT 1 FROM public.powerhub_payment_completion_page_v2(tenant,site,automation,'cba-receipt-queue-2',0) p WHERE p.id=payment)
+  THEN RAISE EXCEPTION 'CB_A_QUEUE_UNCONFIRMED_PAYMENT_HIDDEN'; END IF;
+  RAISE EXCEPTION 'CB_A_EXPECTED_FIXTURE_ROLLBACK' USING ERRCODE='P0002';
+ EXCEPTION WHEN SQLSTATE 'P0002' THEN
+  IF SQLERRM<>'CB_A_EXPECTED_FIXTURE_ROLLBACK' THEN RAISE; END IF;
+ END;
+ IF NOT EXISTS(SELECT 1 FROM public.notification_messages m WHERE m.id=msg.id AND m.payment_id=payment AND m.payload=msg.payload)
+ THEN RAISE EXCEPTION 'CB_A_QUEUE_IDENTITY_ROLLBACK_MISMATCH'; END IF;
  RAISE NOTICE 'PR359_CBA_COMPOSED_A2_RECEIPT_QUEUE_REPLAY_OCCURRENCE_PASS; sequential SQL only; no delivery or share link';
 END $queue$;
 RESET ROLE;

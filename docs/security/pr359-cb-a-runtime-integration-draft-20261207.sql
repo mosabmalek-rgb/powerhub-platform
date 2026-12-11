@@ -42,6 +42,9 @@ $function$;
 REVOKE ALL ON FUNCTION public.powerhub_subscriber_quota_summary_v2(bigint) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.powerhub_subscriber_quota_summary_v2(bigint) TO service_role;
 
+-- The candidate queue must durably persist the payment identity used by
+-- the server readback. Do not backfill or silently adopt historical rows.
+ALTER TABLE public.notification_messages ADD COLUMN IF NOT EXISTS payment_id bigint;
 -- Event identity is the first observed completion after installation. Retain the
 -- journal identity if the source is deleted; deletion/retention policy remains
 -- a review decision. Source identity and scope are rechecked on every read.
@@ -124,6 +127,7 @@ LANGUAGE sql SECURITY INVOKER SET search_path=public,pg_temp AS $function$
      WHERE m.tenant_id=p_tenant_id
        AND m.operation_key=format('automation:%s:payment:%s',p_automation_id,p.id)
        AND m.subscriber_id=p.subscriber_id AND m.invoice_id IS NOT DISTINCT FROM p.invoice_id
+       AND m.payment_id=p.id
        AND m.id>0 AND m.payload->>'operationKey'=m.operation_key
        AND m.payload->>'automationId'=p_automation_id::text
        AND jsonb_typeof(m.payload->'occurrenceKey')='string'
@@ -272,6 +276,7 @@ BEGIN
   SELECT * INTO m FROM public.notification_messages WHERE tenant_id=p_tenant_id AND operation_key=v_key FOR UPDATE;
   IF FOUND THEN
    IF m.subscriber_id IS DISTINCT FROM v_sub OR m.invoice_id IS DISTINCT FROM v_invoice
+    OR (a.event_type='payment_received' AND m.payment_id IS DISTINCT FROM v_payment)
     OR m.automation_id IS DISTINCT FROM a.id OR m.channel IS DISTINCT FROM 'sms' OR m.event_type IS DISTINCT FROM v_event
     OR m.payload->>'operationKey' IS DISTINCT FROM v_key
     OR m.payload->>'automationId' IS DISTINCT FROM a.id::text
@@ -309,9 +314,10 @@ BEGIN
    VALUES(p_tenant_id,p_site_id,p_actor_user_id,v_role,'invoice_share_link',v_link::text,'create',jsonb_build_object('invoiceId',v_invoice));
   END IF;
   INSERT INTO public.notification_messages(tenant_id,subscriber_id,invoice_id,channel,event_type,recipient,status,
-   scheduled_at,send_type,schedule_type,template_id,automation_id,operation_key,payload)
+   scheduled_at,send_type,schedule_type,template_id,automation_id,operation_key,payload,payment_id)
   VALUES(p_tenant_id,v_sub,v_invoice,'sms',v_event,coalesce(v_phone,''),'pending',
-   (r->>'scheduled_at')::timestamptz,a.send_type,a.schedule_type,a.template_id,a.id,v_key,v_payload);
+   (r->>'scheduled_at')::timestamptz,a.send_type,a.schedule_type,a.template_id,a.id,v_key,v_payload,
+   CASE WHEN a.event_type='payment_received' THEN v_payment ELSE NULL END);
  END LOOP;
  -- Refuse to commit a page after its lease expires, including all link effects.
  PERFORM public.powerhub_require_automation_attempt_v2(p_tenant_id,p_site_id,p_automation_id,p_occurrence_key,p_attempt_id);
