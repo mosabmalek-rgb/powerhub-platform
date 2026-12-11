@@ -75,6 +75,7 @@ jobs:
           SQL
           } | docker --host unix:///var/run/docker.sock exec -i supabase_db_pr359-cba-local-schema psql -X -w -h /var/run/postgresql -U postgres -d postgres -v ON_ERROR_STOP=1
       - name: Replay entire repaired migration directory using normal CLI
+        id: original_versions
         if: always() && steps.start.outcome == 'success'
         run: |
           set -euo pipefail
@@ -88,6 +89,34 @@ jobs:
             supabase db reset --no-seed
           fi
           echo PR359_CBA_REPAIRED_HISTORICAL_FULL_REPLAY_PASS
+      - name: Replay byte-identical repaired SQL with unique local-only versions
+        if: always() && steps.start.outcome == 'success' && steps.original_versions.outcome == 'failure'
+        run: |
+          set -euo pipefail
+          test "$LOCAL_PROJECT" = "$RUNNER_TEMP/pr359-cba-local-schema"
+          test ! -e "$LOCAL_PROJECT/supabase/.temp/project-ref"
+          test "$(docker --host unix:///var/run/docker.sock inspect -f '{{.Name}}' supabase_db_pr359-cba-local-schema)" = /supabase_db_pr359-cba-local-schema
+          test ! -e "$RUNNER_TEMP/cba-original-version-sql"
+          mv "$LOCAL_PROJECT/supabase/migrations" "$RUNNER_TEMP/cba-original-version-sql"
+          mkdir "$LOCAL_PROJECT/supabase/migrations"
+          node scripts/pr359-cba-replay-version-map.mjs "$GITHUB_WORKSPACE/supabase/migrations" "$LOCAL_PROJECT/supabase/migrations" "$RUNNER_TEMP/cba-repaired-version-map.json"
+          cd "$LOCAL_PROJECT"
+          test ! -e supabase/.temp/project-ref
+          reset_help="$(supabase db reset --help)"
+          if grep -q -- '--local' <<< "$reset_help"; then
+            supabase db reset --local --no-seed
+          else
+            supabase db reset --no-seed
+          fi
+          echo PR359_CBA_REPAIRED_UNIQUE_LOCAL_VERSION_REPLAY_PASS
+      - name: Upload local version provenance
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-repaired-version-map
+          path: ${{ runner.temp }}/cba-repaired-version-map.json
+          if-no-files-found: warn
+          retention-days: 14
       - name: Cleanup disposable local stack
         if: always()
         run: |
