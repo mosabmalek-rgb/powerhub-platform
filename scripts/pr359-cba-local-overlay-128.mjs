@@ -145,6 +145,16 @@ BEGIN
  RAISE NOTICE 'PR359_CBA_LOCAL_CRON_METADATA_PASS; worker disabled';
 END $verify$;
 `);
+// Reuse the previously reviewed chronological candidate, not a new historical source.
+const portal=JSON.parse(readFileSync(join(process.env.GITHUB_WORKSPACE,"supabase/tests/fixtures/pr359_cba_local_portal_contract_overlay_20261211.json"),"utf8"));
+assert.equal(portal.status,"CANDIDATE_ONLY");
+assert.equal(portal.historicalProvenanceApproved,false);
+assert.equal(portal.sourceProbeBlob,"8f537a4b283b5f26656afa04d0d63fc29b7d5ad4");
+assert.equal(portal.sourceMigrationBlob,"9e36dfac9fcd30338172d1c45cf312b64694c2eb");
+overlay("20260920190000_powerhub_subscriber_portal_identity_policy.sql",portal.sourceMigrationBlob,(source,n)=>{
+ assert.equal(n,159);
+ return portal.before+"\n"+source+"\n"+portal.after+"\n";
+});
 writeFileSync(join(process.env.RUNNER_TEMP,"cba-local-overlay-additional.json"),JSON.stringify({status:"CANDIDATE_ONLY",historicalProvenanceApproved:false,releaseAuthorized:false,overlays},null,2)+"\n",{flag:"wx"});
 
 writeFileSync(join(process.env.RUNNER_TEMP,"cba-local-overlay-128.json"),JSON.stringify({status:"CANDIDATE_ONLY",historicalProvenanceApproved:false,releaseAuthorized:false,fixtureBlob:"82340d7fe344d2f925fbaff51f89a0db32cb763a",sourceBlob:"fcafc96e4fc5d503f3699f93fc864eb590464cbc",originalSha256:sha(source),overlaySha256:sha(bytes),localFile:row.localFile},null,2)+"\n",{flag:"wx"});
