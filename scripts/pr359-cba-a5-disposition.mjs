@@ -59,16 +59,33 @@ for(let i=0;i<headings.length;i++){
  if(!section.root){unbound.push(section);continue;}
  const hits=rootHits.get(k)??[];hits.push(section);rootHits.set(k,hits);
 }
+const childEdges=catalog.managedChildDependencyEdges;
+assert.ok(Array.isArray(childEdges)&&childEdges.length>0,"managed child dependencies missing");
+const childrenByRoot=new Map(),childKeys=new Set();
+const relationIds=new Set(catalog.objects.filter(o=>o.kind==="relation").map(o=>o.id));
+for(const row of childEdges){
+ assert.ok(relationIds.has(row.identity),"unknown managed child root");
+ assert.ok(Number.isSafeInteger(row.multiplicity)&&row.multiplicity>0);
+ assert.ok(["auth","storage","realtime","vault","extensions","cron","net","supabase_migrations","supabase_functions"].includes(row.edge.peerSchema));
+ assert.ok(row.edge.childIdentity&&row.edge.peerIdentity);
+ const childKey=JSON.stringify([row.identity,row.edge]);
+ assert.ok(!childKeys.has(childKey),"duplicate child dependency group");
+ childKeys.add(childKey);
+ const list=childrenByRoot.get(row.identity)??[];
+ list.push(row);childrenByRoot.set(row.identity,list);
+}
 const rows=[];
 for(const [k,o] of roots){
  const delta=frontier.get(k),refs=rootHits.get(k)??[];
  const direct=catalog.managedRootDependencyEdges.filter(e=>e.identity===o.id);
- const managed=!!o.extension_name||refs.length>0||direct.length>0;
+ const children=childrenByRoot.get(o.id)??[];
+ const managed=!!o.extension_name||refs.length>0||direct.length>0||children.length>0;
  rows.push({schema:o.schema,kind:o.kind,id:o.id,owner:o.owner,extension:o.extension_name,
   classification:o.extension_name?"MANAGED_OWNED_PROTECTED":managed?"SHARED_DEPENDENCY_CANDIDATE":"APP_OWNED_CANDIDATE",
   disposition:delta?"RETAIN_CANDIDATE_REVIEW_DELTA":"RETAIN_CANDIDATE_NO_OBSERVED_DELTA",
   frontier:delta?.category??null,metadataFields:delta?.metadataFields??[],dependencyFields:delta?.dependencyFields??[],
   managedSourceSections:refs,managedCatalogEdgeGroups:direct.length,
+  managedChildDependencyEdges:children,
   provenanceObserved:delta?sources.get(k).references.some(r=>["migration","candidate_sql"].includes(r.category)):null,
   ownershipApproved:false,dependencyClosureApproved:false,retirementApproved:false});
 }
@@ -85,6 +102,7 @@ const result={format:"powerhub-cba-a5-disposition-v1",revision:comparison.revisi
  packageHashes:Object.fromEntries(hashes),counts:{total:rows.length,candidate:roots.size,historicalProtected:absent.size,
  frontier:frontier.size,classification:tally(rows),frontierClassification:tally(rows.filter(r=>r.frontier!==null)),
  managedLexicalSections:sections.length,managedLexicalRoots:rootHits.size,unboundManagedSections:unbound.length,
+ managedChildDependencyGroups:childEdges.length,managedChildDependencyRoots:childrenByRoot.size,
  historicalWithoutGroup:rows.filter(r=>r.classification==="HISTORICAL_PROTECTED"&&!r.historicalGroup).length},
  managedSections:sections,unboundManagedSections:unbound,rows,destructiveAllowlist:[],
  ownershipApproved:false,appOwnedApproved:false,dependencyClosureApproved:false,releaseAuthorized:false,
