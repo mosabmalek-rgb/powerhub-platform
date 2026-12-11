@@ -1,0 +1,99 @@
+name: CB-A historical source repair validation
+on:
+  push:
+    branches: [fix/cba-historical-source-repair-20261211]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  repaired-history:
+    if: github.ref == 'refs/heads/fix/cba-historical-source-repair-20261211'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: supabase/setup-cli@v3
+        with:
+          version: 3.5.0
+      - name: Prepare fresh unlinked local project
+        run: bash scripts/pr359-cba-prepare-local-project.sh pr359-cba-local-schema
+      - name: Start fresh local database
+        id: start
+        run: |
+          set -euo pipefail
+          cd "$LOCAL_PROJECT"
+          test ! -e supabase/.temp/project-ref
+          supabase start
+          test "$(docker --host unix:///var/run/docker.sock inspect -f '{{.State.Running}}' supabase_db_pr359-cba-local-schema)" = true
+      - name: Prove the three repaired source files in chronological prefix
+        run: |
+          set -euo pipefail
+          test "$LOCAL_PROJECT" = "$RUNNER_TEMP/pr359-cba-local-schema"
+          test ! -e "$LOCAL_PROJECT/supabase/.temp/project-ref"
+          test "$(docker --host unix:///var/run/docker.sock inspect -f '{{.Name}}' supabase_db_pr359-cba-local-schema)" = /supabase_db_pr359-cba-local-schema
+          test "$(git hash-object supabase/migrations/0005_restrict_rls_event_trigger.sql)" = 0e6b574af25090f921fb22d1593f3192fc62291c
+          test "$(git hash-object supabase/migrations/0022_powerhub_branch_settings.sql)" = 6d41d9804156115f4f1739f825fc83271322137a
+          test "$(git hash-object supabase/migrations/0054_powerhub_create_generator_owner_subscription.sql)" = 4d16f8411da34fc668ee5e8c9d7b4369b032affe
+          {
+            printf 'BEGIN;\n'
+            while IFS= read -r file; do
+              printf '\\echo CB_A_REPAIRED_PREFIX_APPLY %s\n' "$(basename "$file")"
+              cat "$file"
+              printf '\n'
+            done < <(find supabase/migrations -maxdepth 1 -type f -name '[0-9][0-9][0-9][0-9]_*.sql' | LC_ALL=C sort | awk -F/ '$NF < "0055_"')
+            cat <<'SQL'
+          CREATE TABLE public.pr359_cba_repaired_rls_probe(id bigint);
+          CREATE TABLE public.pr359_cba_repaired_rls_ctas AS SELECT 1 AS id;
+          DO $verify$
+          DECLARE fn regprocedure;
+          BEGIN
+            IF NOT EXISTS(SELECT 1 FROM pg_event_trigger
+              WHERE evtname='ensure_rls' AND evtfoid=to_regprocedure('public.rls_auto_enable()')
+                AND evtenabled IN ('O','A') AND evtevent='ddl_command_end')
+              OR NOT (SELECT relrowsecurity FROM pg_class WHERE oid='public.pr359_cba_repaired_rls_probe'::regclass)
+              OR NOT (SELECT relrowsecurity FROM pg_class WHERE oid='public.pr359_cba_repaired_rls_ctas'::regclass)
+            THEN RAISE EXCEPTION 'CB_A_REPAIRED_0005_RLS_NOT_VERIFIED'; END IF;
+            FOREACH fn IN ARRAY ARRAY[
+              'public.rls_auto_enable()'::regprocedure,
+              'public.powerhub_create_site(bigint,bigint,text,text,text,text)'::regprocedure,
+              'public.powerhub_update_site_anomaly(bigint,bigint,bigint,integer)'::regprocedure,
+              'public.powerhub_update_site(bigint,bigint,bigint,text,text,text,text,integer)'::regprocedure,
+              'public.powerhub_create_generator_owner_subscription(bigint,uuid,text,text,text,text,text,text,text,text,text,text,text,text,text,text,text,timestamptz)'::regprocedure
+            ] LOOP
+              IF has_function_privilege('anon',fn,'EXECUTE') OR has_function_privilege('authenticated',fn,'EXECUTE')
+                OR EXISTS(SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+                WHERE p.oid=fn AND a.grantee=0 AND a.privilege_type='EXECUTE')
+              THEN RAISE EXCEPTION 'CB_A_REPAIRED_RPC_ACL_MISMATCH'; END IF;
+              IF fn<>to_regprocedure('public.rls_auto_enable()') AND NOT has_function_privilege('service_role',fn,'EXECUTE')
+              THEN RAISE EXCEPTION 'CB_A_REPAIRED_SERVICE_ROLE_ACL_MISMATCH'; END IF;
+            END LOOP;
+            RAISE NOTICE 'PR359_CBA_REPAIRED_SOURCE_0005_0022_0054_PASS';
+          END $verify$;
+          ROLLBACK;
+          SQL
+          } | docker --host unix:///var/run/docker.sock exec -i supabase_db_pr359-cba-local-schema psql -X -w -h /var/run/postgresql -U postgres -d postgres -v ON_ERROR_STOP=1
+      - name: Replay entire repaired migration directory using normal CLI
+        if: always() && steps.start.outcome == 'success'
+        run: |
+          set -euo pipefail
+          cd "$LOCAL_PROJECT"
+          test ! -e supabase/.temp/project-ref
+          cp "$GITHUB_WORKSPACE"/supabase/migrations/*.sql supabase/migrations/
+          reset_help="$(supabase db reset --help)"
+          if grep -q -- '--local' <<< "$reset_help"; then
+            supabase db reset --local --no-seed
+          else
+            supabase db reset --no-seed
+          fi
+          echo PR359_CBA_REPAIRED_HISTORICAL_FULL_REPLAY_PASS
+      - name: Cleanup disposable local stack
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP/pr359-cba-local-schema"
+          test ! -e supabase/.temp/project-ref
+          supabase stop --no-backup
+      - name: Preserve non-authorizing boundary
+        if: always()
+        run: echo 'FULL_SCHEMA_ACCEPTANCE=FALSE; CB_A_FINAL_APPROVED=FALSE; RELEASE_AUTHORIZED=FALSE'
