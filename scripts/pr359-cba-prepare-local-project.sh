@@ -2,7 +2,11 @@
 # Shared preparation of fresh, unlinked local projects only.
 set -euo pipefail
 [[ $# -eq 1 && "$1" =~ ^pr359-cba-(local-schema|independent-restore)$ ]]
-[[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_REF:-}" == refs/heads/test/cba-runtime-integration-20261207 && -n "${RUNNER_TEMP:-}" ]] || exit 2
+[[ "${GITHUB_ACTIONS:-}" == true && -n "${RUNNER_TEMP:-}" ]] || exit 2
+case "${GITHUB_REF:-}:$1" in
+  refs/heads/test/cba-runtime-integration-20261207:pr359-cba-local-schema|refs/heads/test/cba-runtime-integration-20261207:pr359-cba-independent-restore|refs/heads/fix/cba-historical-source-repair-20261211:pr359-cba-local-schema) ;;
+  *) exit 2 ;;
+esac
 LOCAL_PROJECT="$RUNNER_TEMP/$1"
 echo "LOCAL_PROJECT=$LOCAL_PROJECT" >> "$GITHUB_ENV"
 mkdir "$LOCAL_PROJECT"
