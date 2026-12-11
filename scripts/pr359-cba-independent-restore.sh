@@ -172,3 +172,34 @@ ROLLBACK;
 SQL
 echo 'PR359_CBA_INDEPENDENT_RESTORE_EMPTY_BOUNDARY_PASS relations=49; FULL_SCHEMA_ACCEPTANCE=FALSE; CB_A_FINAL_APPROVED=FALSE'
 node scripts/pr359-cba-restore-parity.mjs "$package" "$work" "$RUNNER_TEMP/cba-independent-parity-report.json"
+# A schema-only baseline must contain no rows in any application table, not
+# just the previously selected operational boundary. Use the verified catalog
+# identity list and a read-only transaction; never inspect managed schemas.
+expected_tables="$(node -e '
+ const c=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));
+ const t=c.objects.filter(o=>o.kind==="relation"&&["r","p"].includes(o.relkind));
+ if(!t.length||t.some(o=>!["public","private","powerhub_private"].includes(o.schema)||o.extension_name))process.exit(2);
+ process.stdout.write(String(t.length));
+' "$package/candidate-catalog.json")"
+actual_tables="$(sql -qAt <<'SQL'
+BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+DO $all_empty$
+DECLARE t record; has_rows boolean;
+BEGIN
+ FOR t IN SELECT n.nspname,c.relname FROM pg_class c
+ JOIN pg_namespace n ON n.oid=c.relnamespace
+ WHERE n.nspname IN ('public','private','powerhub_private') AND c.relkind IN ('r','p')
+ ORDER BY n.nspname,c.relname
+ LOOP
+  EXECUTE format('SELECT EXISTS(SELECT 1 FROM %I.%I)',t.nspname,t.relname) INTO has_rows;
+  IF has_rows THEN RAISE EXCEPTION 'CB_A_SCHEMA_ONLY_BASELINE_NOT_EMPTY'; END IF;
+ END LOOP;
+END $all_empty$;
+SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+WHERE n.nspname IN ('public','private','powerhub_private') AND c.relkind IN ('r','p');
+ROLLBACK;
+SQL
+)"
+[[ "$expected_tables" =~ ^[1-9][0-9]*$ && "$actual_tables" == "$expected_tables" ]] || { echo PR359_CBA_FULL_EMPTY_BOUNDARY_COUNT_MISMATCH >&2; exit 1; }
+echo "PR359_CBA_INDEPENDENT_RESTORE_FULL_EMPTY_BOUNDARY_PASS tables=$actual_tables; schema-only; seed acceptance separate"
+
