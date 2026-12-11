@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildAutomaticOccurrenceKey, buildInvoiceOverdueOperationKey, isIncrementalAutomaticEvent, isInvoiceOverdueEligible, isLaterOverdueInvoiceCandidate } from "./unified-messaging-automation-policy";
+import { isMatchingPaymentIdentity, buildAutomaticOccurrenceKey, buildInvoiceOverdueOperationKey, isIncrementalAutomaticEvent, isInvoiceOverdueEligible, isLaterOverdueInvoiceCandidate } from "./unified-messaging-automation-policy";
 
 describe("automatic messaging occurrence policy", () => {
   it("creates separate scan occurrences each minute for subscriber and payment events", () => {
@@ -144,5 +144,19 @@ describe("latest eligible overdue invoice selection", () => {
       { dueDate: "2026-10-10T12:00:00.000Z", invoiceId: 102 },
       { dueDate: "invalid-date", invoiceId: 91 },
     )).toBe(true);
+  });
+});
+
+describe("payment message replay identity", () => {
+  it("matches the exact positive committed payment id in numeric or canonical string form", () => {
+    expect(isMatchingPaymentIdentity(42, 42)).toBe(true);
+    expect(isMatchingPaymentIdentity("42", 42)).toBe(true);
+  });
+  it.each([null, undefined, 41, "41", "042", " 42", true, {}, 42.5])("rejects missing or mismatched payment identity %s", (value) => {
+    expect(isMatchingPaymentIdentity(value, 42)).toBe(false);
+  });
+  it("rejects unsafe expected identifiers", () => {
+    expect(isMatchingPaymentIdentity(0, 0)).toBe(false);
+    expect(isMatchingPaymentIdentity(Number.MAX_SAFE_INTEGER + 1, Number.MAX_SAFE_INTEGER + 1)).toBe(false);
   });
 });

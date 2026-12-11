@@ -7,7 +7,7 @@ import { requireSupabaseSiteRole, writeSupabaseAudit } from "./powerhub-supabase
 import { countUnconfirmedNeedsReviewPersistence, countUnpersistedNeedsReview, effectiveNeedsReviewCount, processNotificationById, processNotificationQueueForTenant } from "./notification-worker";
 import { renderAutomationTemplate } from "./unified-messaging-template";
 import { decimalAmountToMinorUnits, formatPolicyAwareMessageAmount, minorUnitsToAmountString } from "./decimal-money";
-import { validateAutomationIdPage, buildAutomaticOccurrenceKey, buildInvoiceOverdueOperationKey, isIncrementalAutomaticEvent, isInvoiceOverdueEligible, isLaterOverdueInvoiceCandidate } from "./unified-messaging-automation-policy";
+import { validateAutomationIdPage, isMatchingPaymentIdentity, buildAutomaticOccurrenceKey, buildInvoiceOverdueOperationKey, isIncrementalAutomaticEvent, isInvoiceOverdueEligible, isLaterOverdueInvoiceCandidate } from "./unified-messaging-automation-policy";
 import { normalizeInternationalPhone } from "../shared/phone";
 import { logSafeSupabaseWorkerQueryFailure } from "./safe-supabase-worker-error";
 import { loadCompleteCampaignStatuses, parseCompleteCampaignRecipientIds, selectCampaignStatusIds, parseCampaignRequestedCount, requireCompleteDispatchBatch, parsePreparedCampaign, planNotificationDispatchBatches } from "./unified-messaging-campaign-status";
@@ -355,10 +355,10 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
     return { status: "skipped", requested: 0, queued: 0, failed: 0, skipped: 0 };
   }
 
-  const persistedOperationColumns = "id,operation_key,payload,tenant_id,subscriber_id,invoice_id,automation_id,channel,event_type";
+  const persistedOperationColumns = "id,operation_key,payload,tenant_id,subscriber_id,invoice_id,payment_id,automation_id,channel,event_type";
   const expectedEventType = eventType === "subscriber_created" ? "subscriber_reference" : eventType;
 
-  function verifyPersistedOperation(operationKey: string, persisted: any, subscriberId?: number, invoiceId?: number | null) {
+  function verifyPersistedOperation(operationKey: string, persisted: any, subscriberId?: number, invoiceId?: number | null, paymentId?: number) {
     if (!Number.isSafeInteger(Number(persisted.id)) || Number(persisted.id) < 1 ||
         persisted.operation_key !== operationKey ||
         Number(persisted.tenant_id) !== tenantId ||
@@ -366,6 +366,7 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
         persisted.channel !== "sms" || persisted.event_type !== expectedEventType ||
         (subscriberId !== undefined && Number(persisted.subscriber_id) !== subscriberId) ||
         (invoiceId !== undefined && (persisted.invoice_id == null ? null : Number(persisted.invoice_id)) !== invoiceId) ||
+        (paymentId !== undefined && !isMatchingPaymentIdentity(persisted.payment_id, paymentId)) ||
         persisted.payload?.operationKey !== operationKey ||
         String(persisted.payload?.automationId ?? "") !== String(automation.id) ||
         typeof persisted.payload?.occurrenceKey !== "string" || !persisted.payload.occurrenceKey.trim()) {
@@ -400,9 +401,9 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
     return persisted;
   }
 
-  function accountForExistingOperation(operationKey: string, persisted: any, subscriberId: number, invoiceId?: number | null): boolean {
+  function accountForExistingOperation(operationKey: string, persisted: any, subscriberId: number, invoiceId?: number | null, paymentId?: number): boolean {
     if (!persisted) return false;
-    verifyPersistedOperation(operationKey, persisted, subscriberId, invoiceId);
+    verifyPersistedOperation(operationKey, persisted, subscriberId, invoiceId, paymentId);
     if (String(persisted.payload?.occurrenceKey ?? "") === String(occ.occurrence_key)) queuedCount++;
     else skipped++;
     return true;
@@ -445,7 +446,8 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
     for (const row of rows) {
       const key = String(row.operation_key);
       verifyPersistedOperation(key, persistedByKey.get(key), Number(row.subscriber_id),
-        row.invoice_id == null ? null : Number(row.invoice_id));
+        row.invoice_id == null ? null : Number(row.invoice_id),
+        row.payment_id == null ? undefined : Number(row.payment_id));
     }
     const currentOccurrenceRows = (persistedRows ?? []).filter((row: any) =>
       String(row.payload?.occurrenceKey ?? "") === String(occ.occurrence_key)
@@ -494,7 +496,7 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
       const freshPayments = payments.filter((payment: any) => {
         const key = `automation:${automation.id}:payment:${payment.id}`;
         return !accountForExistingOperation(key, persistedPayments.get(key), Number(payment.subscriber_id),
-          payment.invoice_id == null ? null : Number(payment.invoice_id));
+          payment.invoice_id == null ? null : Number(payment.invoice_id), Number(payment.id));
       });
       if (!freshPayments.length) {
         if (payments.length === 500) { await heartbeat(); continue; }

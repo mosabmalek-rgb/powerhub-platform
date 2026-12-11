@@ -99,3 +99,10 @@ export function validateAutomationIdPage(rows: readonly { id: unknown }[], previ
   }
   return cursor;
 }
+
+/** A replay must refer to the exact committed payment, not just its operation key. */
+export function isMatchingPaymentIdentity(raw: unknown, expected: number): boolean {
+  if (!Number.isSafeInteger(expected) || expected < 1) return false;
+  if (typeof raw === "number") return Number.isSafeInteger(raw) && raw === expected;
+  return typeof raw === "string" && raw === String(expected);
+}

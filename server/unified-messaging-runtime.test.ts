@@ -190,6 +190,13 @@ describe("unified messaging runtime contract", () => {
       .toBeLessThan(runtime.indexOf("for (const candidate of freshCandidates)"));
   });
 
+  it("requires payment identity in both existing operation and queue read-back", () => {
+    expect(runtime).toContain("subscriber_id,invoice_id,payment_id,automation_id");
+    expect(runtime).toContain("!isMatchingPaymentIdentity(persisted.payment_id, paymentId)");
+    expect(runtime).toContain("payment.invoice_id == null ? null : Number(payment.invoice_id), Number(payment.id)");
+    expect(runtime).toContain("row.payment_id == null ? undefined : Number(row.payment_id)");
+  });
+
   it("serializes active run claims across different occurrence keys", () => {
     expect(migration).toContain("pg_advisory_xact_lock(hashtextextended");
     expect(migration).toContain("occurrence_key<>p_occurrence_key");
