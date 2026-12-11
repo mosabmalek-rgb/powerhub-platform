@@ -275,6 +275,25 @@ describe("Mobile API subscribers route", () => {
       expect(res.statusCode).toBeGreaterThanOrEqual(400);
     });
 
+  it.each([false, true])("retains committed photo or removes only the redundant replay upload: %s", async (replayed) => {
+    state.rpc.mockResolvedValue({ data: [{ reading_id: 601, status: "pending_review", consumption_kwh: "5", replayed }], error: null });
+    const req = {
+      ip: "127.0.0.1", socket: { remoteAddress: "127.0.0.1" },
+      headers: { authorization: `Bearer ${await accessToken()}` },
+      body: { clientOperationId: "550e8400-e29b-41d4-a716-446655440000", branchId: 12,
+        subscriberId: 201, readingValue: "1250.50", readingAt: "2026-11-02T08:30:00.000Z",
+        captureMethod: "photo", imageData: "/9j/", imageMime: "image/jpeg" },
+    } as unknown as Request;
+    const res = responseRecorder();
+    await readingHandler(req, res as unknown as Response);
+    expect(res.statusCode).toBe(replayed ? 200 : 201);
+    expect(res.body).toMatchObject({ id: 601, status: "pending_review", replayed });
+    expect(state.upload).toHaveBeenCalledTimes(1);
+    expect(state.rpc).toHaveBeenCalledWith("powerhub_mobile_create_field_reading", expect.objectContaining({ p_image_key: "fixture-reading-photo" }));
+    expect(state.remove).toHaveBeenCalledTimes(replayed ? 1 : 0);
+    if (replayed) expect(state.remove).toHaveBeenCalledWith("fixture-reading-photo");
+  });
+
   function setupDeltaFixture() {
     state.rpc.mockImplementation(async (name: string, args: Record<string, unknown>) => {
       if (name === "powerhub_cycle_for_reading") return { data: [{

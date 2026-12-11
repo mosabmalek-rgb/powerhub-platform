@@ -1312,6 +1312,15 @@ BEGIN
  OR (coverage_report->'sourceIntegrity'->>'isClean')::boolean IS DISTINCT FROM true
  OR coverage_report->>'accountingCertification' IS DISTINCT FROM 'NOT_CERTIFIED'
  THEN RAISE EXCEPTION 'CB_A_DEPOSIT_SOURCE_COVERAGE_MISMATCH %',coverage_report; END IF;
+ -- All synthetic lifecycle movements reconcile; the policy approval gate must
+ -- nevertheless remain false even after source coverage and GL integrity pass.
+ IF report->'securityDepositAccounting'->>'status' IS DISTINCT FROM 'MATCHED_NUMERICALLY_NOT_CERTIFIED'
+ OR report->'securityDepositAccounting'->>'policyApprovalStatus' IS DISTINCT FROM 'PENDING_ACCOUNTING_MAPPING_APPROVAL'
+ OR (report->'securityDepositAccounting'->>'accountingMappingApproved')::boolean IS DISTINCT FROM false
+ OR (report->'securityDepositAccounting'->>'includedInDifferenceCount')::boolean IS DISTINCT FROM false
+ OR report->>'accountingCertification' IS DISTINCT FROM 'NOT_CERTIFIED'
+ THEN RAISE EXCEPTION 'CB_A_DEPOSIT_POLICY_GATE_NOT_PRESERVED'; END IF;
+ RAISE NOTICE 'PR359_CBA_DEPOSIT_POLICY_GATE_PRESERVED; numeric matching is not accounting approval';
  RAISE NOTICE 'PR359_CBA_DEPOSIT_SOURCE_COVERAGE_PASS application_sources=2 missingGL=0 payment_movement_mismatch=0; NOT_CERTIFIED';
 END $deposit_gl_acceptance$;
 RESET ROLE;
