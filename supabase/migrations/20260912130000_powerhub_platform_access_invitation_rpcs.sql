@@ -1,3 +1,21 @@
+-- Preserve the previously verified contract boundary when changing OUT parameters.
+-- Fresh replay repair: no CASCADE and no privilege expansion.
+CREATE TEMP TABLE cba_repair_20260912130000 ON COMMIT DROP AS
+SELECT p.proowner,p.prosecdef,p.proconfig,p.proacl,pg_get_function_result(p.oid) AS result_type,array_to_string(p.proargnames,',') AS argnames
+FROM pg_proc p WHERE p.oid=to_regprocedure('public.powerhub_accept_pending_platform_invitation(uuid,text)');
+DO $verify$
+BEGIN
+ IF (SELECT count(*) FROM cba_repair_20260912130000)<>1 OR NOT EXISTS(
+ SELECT 1 FROM cba_repair_20260912130000 WHERE result_type='TABLE(accepted boolean, invitation_id bigint)' AND argnames='p_auth_user_id,p_email,accepted,invitation_id'
+ AND prosecdef AND proowner=(SELECT oid FROM pg_roles WHERE rolname=current_user)
+ AND has_function_privilege('service_role','public.powerhub_accept_pending_platform_invitation(uuid,text)','EXECUTE')
+ AND NOT has_function_privilege('anon','public.powerhub_accept_pending_platform_invitation(uuid,text)','EXECUTE')
+ AND NOT has_function_privilege('authenticated','public.powerhub_accept_pending_platform_invitation(uuid,text)','EXECUTE')
+ AND NOT EXISTS(SELECT 1 FROM aclexplode(proacl) a WHERE a.grantee=0))
+ THEN RAISE EXCEPTION 'CB_A_REPAIRED_SOURCE_CONTRACT_MISMATCH'; END IF;
+END $verify$;
+DROP FUNCTION public.powerhub_accept_pending_platform_invitation(uuid,text) RESTRICT;
+
 create or replace function public.powerhub_admin_invite_platform_access(
   p_actor_user_id bigint,
   p_email text,
@@ -59,3 +77,22 @@ revoke all on function public.powerhub_admin_invite_platform_access(bigint, text
 grant execute on function public.powerhub_admin_invite_platform_access(bigint, text, text, integer) to service_role;
 revoke all on function public.powerhub_accept_pending_platform_invitation(uuid, text) from public, anon, authenticated;
 grant execute on function public.powerhub_accept_pending_platform_invitation(uuid, text) to service_role;
+
+DO $verify$
+DECLARE old record; actual record; fn regprocedure:=to_regprocedure('public.powerhub_accept_pending_platform_invitation(uuid,text)');
+BEGIN
+ SELECT * INTO STRICT old FROM cba_repair_20260912130000;
+ IF fn IS NULL THEN RAISE EXCEPTION 'CB_A_REPAIRED_CONTRACT_MISSING'; END IF;
+ SELECT p.proowner,p.prosecdef,p.proconfig,p.proacl,pg_get_function_result(p.oid) AS result_type,
+ array_to_string(p.proargnames,',') AS argnames INTO STRICT actual FROM pg_proc p WHERE p.oid=fn;
+ IF actual.proowner IS DISTINCT FROM old.proowner OR actual.prosecdef IS DISTINCT FROM old.prosecdef
+ OR actual.proconfig IS DISTINCT FROM old.proconfig
+ OR actual.result_type IS DISTINCT FROM 'TABLE(accepted boolean, platform_role text, invitation_id bigint)'
+ OR actual.argnames IS DISTINCT FROM 'p_auth_user_id,p_email,accepted,platform_role,invitation_id'
+ OR NOT has_function_privilege('service_role',fn,'EXECUTE')
+ OR has_function_privilege('anon',fn,'EXECUTE') OR has_function_privilege('authenticated',fn,'EXECUTE')
+ OR EXISTS((SELECT * FROM aclexplode(old.proacl) EXCEPT SELECT * FROM aclexplode(actual.proacl))
+ UNION ALL (SELECT * FROM aclexplode(actual.proacl) EXCEPT SELECT * FROM aclexplode(old.proacl)))
+ THEN RAISE EXCEPTION 'CB_A_REPAIRED_CONTRACT_METADATA_MISMATCH: %',fn; END IF;
+ RAISE NOTICE 'PR359_CBA_REPAIRED_DATED_CONTRACT_PASS: %',fn;
+END $verify$;
