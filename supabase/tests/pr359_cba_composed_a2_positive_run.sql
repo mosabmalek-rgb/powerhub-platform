@@ -935,6 +935,7 @@ DECLARE tenant bigint; site bigint; actor bigint; reviewer bigint; account bigin
  noncash_invoice bigint; noncash_op uuid:=gen_random_uuid(); noncash_no text;
  noncash_payment_count bigint; noncash_cash_count bigint; noncash_adjustment bigint;
  integrity_report jsonb; invoice_replay jsonb;
+ coverage_report jsonb;
 BEGIN
  IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'service_role' THEN RAISE EXCEPTION 'disposable deposit GL only'; END IF;
  SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id WHERE t.slug='cba-a2-deposit-gl-fixture';
@@ -1299,6 +1300,16 @@ BEGIN
    (SELECT count(*) FROM public.financial_gl_entries e WHERE e.tenant_id=tenant AND e.site_id=site AND e.period<=period_key)
  THEN RAISE EXCEPTION 'CB_A_DEPOSIT_SOURCE_INTEGRITY_MISMATCH %',integrity_report; END IF;
  RAISE NOTICE 'PR359_CBA_DEPOSIT_SOURCE_INTEGRITY_PASS original_invoice_replays=2; all posted entries audited; NOT_CERTIFIED';
+ coverage_report:=public.powerhub_financial_gl_source_coverage(tenant,site,period_key);
+ IF (coverage_report->'sources'->'depositApplications'->>'throughPeriod')::bigint IS DISTINCT FROM 2::bigint
+ OR (coverage_report->'sources'->'depositApplications'->>'missingGL')::bigint IS DISTINCT FROM 0::bigint
+ OR (coverage_report->'sources'->'payments'->>'missingGL')::bigint IS DISTINCT FROM 0::bigint
+ OR (coverage_report->'sources'->'payments'->>'withoutLinkedCollection')::bigint IS DISTINCT FROM 0::bigint
+ OR (coverage_report->'sources'->'payments'->>'linkedCollectionMismatch')::bigint IS DISTINCT FROM 0::bigint
+ OR (coverage_report->'sourceIntegrity'->>'isClean')::boolean IS DISTINCT FROM true
+ OR coverage_report->>'accountingCertification' IS DISTINCT FROM 'NOT_CERTIFIED'
+ THEN RAISE EXCEPTION 'CB_A_DEPOSIT_SOURCE_COVERAGE_MISMATCH %',coverage_report; END IF;
+ RAISE NOTICE 'PR359_CBA_DEPOSIT_SOURCE_COVERAGE_PASS application_sources=2 missingGL=0 payment_movement_mismatch=0; NOT_CERTIFIED';
 END $deposit_gl_acceptance$;
 RESET ROLE;
 ROLLBACK;
