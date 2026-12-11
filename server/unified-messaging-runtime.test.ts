@@ -84,6 +84,19 @@ describe("unified messaging runtime contract", () => {
     expect(runtime).toContain('logSafeSupabaseWorkerQueryFailure("unified-messaging", "enabled automation query", error)');
   });
 
+  it("reports unresolved enabled automation scopes without attempting their execution", () => {
+    const start = runtime.indexOf("const scopedRows = rows.filter");
+    const end = runtime.indexOf("for (const row of scopedRows)", start);
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const admission = runtime.slice(start, end);
+    expect(admission).toContain("Number.isSafeInteger(Number(row.tenant_id))");
+    expect(admission).toContain("Number.isSafeInteger(Number(row.site_id))");
+    expect(admission).toContain('status: "failed", scopeState: "invalid"');
+    expect(admission).toContain("return scoped;");
+    expect(runtime).toContain('blockedScopes: results.filter((row) => row.scopeState === "invalid").length');
+  });
+
   it("does not turn scheduler/template/portal query errors into benign skips", () => {
     expect(runtime).toContain('if (occurrence.error) throw new Error("تعذر حساب موعد أتمتة المراسلة.")');
     expect(runtime).toContain('if (templateError) throw new Error("تعذر تحميل قالب أتمتة المراسلة.")');
