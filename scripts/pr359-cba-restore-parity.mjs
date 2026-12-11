@@ -203,7 +203,28 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
  const [source,restored,reportFile]=process.argv.slice(2);
  const read=(d,n)=>readFileSync(join(d,n));
  const json=(d,n)=>JSON.parse(read(d,n));
- const report=compareRestoreMetadata(json(source,"candidate-catalog.json"),json(restored,"baseline-catalog.json"),json(restored,"catalog.json"));
+ const sourceCatalog=json(source,"candidate-catalog.json"),restoredCatalog=json(restored,"catalog.json");
+ const report=compareRestoreMetadata(sourceCatalog,json(restored,"baseline-catalog.json"),restoredCatalog);
+ const managedChildren=sourceCatalog.managedChildDependencyEdges;
+ assert.ok(Array.isArray(managedChildren)&&managedChildren.length>0,"managed child dependency evidence missing");
+ const rootIds=new Set(sourceCatalog.objects.filter(o=>o.kind==="relation").map(o=>o.id));
+ const groups=new Set();
+ for(const row of managedChildren){
+   assert.ok(rootIds.has(row.identity),"unknown managed child relation");
+   assert.ok(Number.isSafeInteger(row.multiplicity)&&row.multiplicity>0);
+   assert.ok(["auth","storage","realtime","vault","extensions","cron","net","supabase_migrations","supabase_functions"].includes(row.edge.peerSchema));
+   assert.ok(row.edge.childIdentity&&row.edge.peerIdentity);
+   const key=JSON.stringify([row.identity,row.edge]);
+   assert.ok(!groups.has(key),"duplicate managed child group");
+   groups.add(key);
+ }
+ const managedChildDependencyParity=isDeepStrictEqual(managedChildren,restoredCatalog.managedChildDependencyEdges);
+ report.managedChildDependencyParity={equal:managedChildDependencyParity,
+   sourceGroups:managedChildren.length,restoredGroups:restoredCatalog.managedChildDependencyEdges?.length??0,
+   sourceRoots:new Set(managedChildren.map(row=>row.identity)).size,
+   sourceEdges:managedChildren.reduce((sum,row)=>sum+row.multiplicity,0)};
+ report.metadataEqual=report.metadataEqual&&managedChildDependencyParity;
+ console.log("PR359_CBA_MANAGED_CHILD_DEPENDENCY_PARITY "+JSON.stringify(report.managedChildDependencyParity));
  const sourceDump=read(source,"application-schema.sql"),restoredDump=read(restored,"restored.sql");
  const expected=schemaComparisonDigest(sourceDump),actual=schemaComparisonDigest(restoredDump);
  // Diagnostic failures cannot turn an existing strict failure into success.
