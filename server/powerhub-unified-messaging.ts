@@ -723,7 +723,17 @@ export async function processUnifiedMessagingAutomations(now = new Date()) {
     if (!Array.isArray(rows)) throw new Error("تعذر تحميل أتمتة المراسلة المفعلة.");
     if (rows.length === 0) break;
     const nextAutomationId = validateAutomationIdPage(rows, lastAutomationId);
-    const scopedRows = rows.filter((row: any) => row.site_id != null);
+    // The v2 contracts operate on an explicit tenant/site. Never silently
+    // drop enabled automations with unresolved scope, and do not execute them.
+    const scopedRows = rows.filter((row: any) => {
+      const scoped = Number.isSafeInteger(Number(row.tenant_id)) && Number(row.tenant_id) > 0
+        && Number.isSafeInteger(Number(row.site_id)) && Number(row.site_id) > 0;
+      if (!scoped) results.push({
+        automationId: Number(row.id), status: "failed", scopeState: "invalid",
+        error: "تعذر تحديد نطاق الفرع للأتمتة المفعلة.",
+      });
+      return scoped;
+    });
     if (scopedRows.length && actorUserId === null) actorUserId = await getPlatformActorId();
     for (const row of scopedRows) {
       try {
@@ -747,7 +757,7 @@ export async function processUnifiedMessagingAutomations(now = new Date()) {
     lastAutomationId = nextAutomationId;
     if (rows.length < 500) break;
   }
-  return { automations: results.length, unconfirmedAudits: results.filter((row) => row.auditState === "unconfirmed").length, unconfirmedClaims: results.filter((row) => row.claimState === "unconfirmed").length, unconfirmedFinalizations: results.filter((row) => row.status === "unconfirmed" && row.claimState !== "unconfirmed").length, results };
+  return { automations: results.length, blockedScopes: results.filter((row) => row.scopeState === "invalid").length, unconfirmedAudits: results.filter((row) => row.auditState === "unconfirmed").length, unconfirmedClaims: results.filter((row) => row.claimState === "unconfirmed").length, unconfirmedFinalizations: results.filter((row) => row.status === "unconfirmed" && row.claimState !== "unconfirmed").length, results };
 }
 
 
