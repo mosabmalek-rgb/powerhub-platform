@@ -368,10 +368,8 @@ BEGIN
  IF (length(original)-length(replace(original,old_anchor,'')))/length(old_anchor)<>1
  THEN RAISE EXCEPTION 'CB_A_DEPOSIT_INVOICE_INTEGRITY_ANCHOR_DRIFT'; END IF;
  expected:=replace(original,old_anchor,new_anchor);
- old_anchor:=$a
-creditApplied',i.credit_applied_amount,$a$;
- new_anchor:=$a
-creditApplied',0::numeric(14,2),$a$;
+ old_anchor:='''creditApplied'',i.credit_applied_amount,';
+ new_anchor:='''creditApplied'',0::numeric(14,2),';
  IF (length(expected)-length(replace(expected,old_anchor,'')))/length(old_anchor)<>1
  THEN RAISE EXCEPTION 'CB_A_DEPOSIT_INVOICE_FINGERPRINT_ANCHOR_DRIFT'; END IF;
  expected:=replace(expected,old_anchor,new_anchor);
@@ -381,10 +379,8 @@ creditApplied',0::numeric(14,2),$a$;
  THEN RAISE EXCEPTION 'CB_A_DEPOSIT_INVOICE_INTEGRITY_METADATA_DRIFT'; END IF;
  fn:=to_regprocedure('public.powerhub_financial_gl_source_integrity(bigint,bigint,text)');
  SELECT to_jsonb(p)-'prosrc',pg_get_functiondef(p.oid) INTO STRICT before_metadata,original FROM pg_proc p WHERE p.oid=fn;
- old_anchor:=$a
-stock_movement','payroll','payroll_payment') THEN$a$;
- new_anchor:=$a
-stock_movement','payroll','payroll_payment','deposit_application') THEN$a$;
+ old_anchor:='''stock_movement'',''payroll'',''payroll_payment'') THEN';
+ new_anchor:='''stock_movement'',''payroll'',''payroll_payment'',''deposit_application'') THEN';
  IF (length(original)-length(replace(original,old_anchor,'')))/length(old_anchor)<>1
  THEN RAISE EXCEPTION 'CB_A_DEPOSIT_SOURCE_INTEGRITY_ANCHOR_DRIFT'; END IF;
  expected:=replace(original,old_anchor,new_anchor);
