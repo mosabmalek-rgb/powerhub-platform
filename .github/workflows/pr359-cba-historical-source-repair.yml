@@ -109,6 +109,24 @@ jobs:
             supabase db reset --no-seed
           fi
           echo PR359_CBA_REPAIRED_UNIQUE_LOCAL_VERSION_REPLAY_PASS
+      - name: Replay local candidate with explicitly labeled missing helper overlay
+        if: always() && steps.start.outcome == 'success' && steps.original_versions.outcome == 'failure'
+        run: |
+          set -euo pipefail
+          test "$LOCAL_PROJECT" = "$RUNNER_TEMP/pr359-cba-local-schema"
+          test ! -e "$LOCAL_PROJECT/supabase/.temp/project-ref"
+          node scripts/pr359-cba-local-overlay-128.mjs
+          cd "$LOCAL_PROJECT"
+          supabase db reset --local --no-seed
+          echo PR359_CBA_LOCAL_OVERLAY_REPLAY_PASS
+      - name: Upload candidate overlay provenance
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-local-overlay-128
+          path: ${{ runner.temp }}/cba-local-overlay-128.json
+          if-no-files-found: warn
+          retention-days: 14
       - name: Upload local version provenance
         if: always()
         uses: actions/upload-artifact@v4
