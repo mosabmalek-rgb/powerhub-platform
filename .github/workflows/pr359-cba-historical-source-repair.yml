@@ -140,9 +140,15 @@ jobs:
           echo PR359_CBA_LOCAL_PREFIX_158_PASS
           local_sql -c "SELECT current_database(),current_setting('cron.database_name',true),current_setting('cron.launch_active_jobs',true);"
           # Do not reset again: it recreates the container and loses its config.
-          # This CLI version must advertise an explicit local target.
-          grep -q -- '--local' <<< "$(supabase migration up --help)"
-          supabase migration up --local
+          # CLI v3 targets local by default. It may hide the legacy --local
+          # option from help. Require an unlinked project and no remote inputs.
+          test ! -e .supabase/project.json
+          test ! -e supabase/.temp/project-ref
+          test ! -e .env
+          test ! -e supabase/.env
+          unset SUPABASE_REMOTE SUPABASE_DB_URL SUPABASE_ACCESS_TOKEN SUPABASE_DB_PASSWORD SUPABASE_WORKDIR
+          supabase migration up --help > "$RUNNER_TEMP/cba-migration-up-help.txt"
+          supabase migration up
           test "$(local_sql -c "SELECT count(*)=700 AND min(version)='00000000000001' AND max(version)='00000000000700' FROM supabase_migrations.schema_migrations;")" = t
           test "$(local_sql -c "SELECT current_setting('cron.launch_active_jobs',true);")" = off
           echo PR359_CBA_LOCAL_OVERLAY_REPLAY_PASS
