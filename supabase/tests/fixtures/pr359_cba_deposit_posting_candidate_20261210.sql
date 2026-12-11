@@ -331,4 +331,67 @@ BEGIN
  THEN RAISE EXCEPTION 'CB_A_DEPOSIT_APPLICATION_POST_METADATA_DRIFT'; END IF;
  RAISE NOTICE 'PR359_CBA_DEPOSIT_APPLICATION_GL_CANDIDATE_INSTALL_PASS; no certification';
 END $deposit_application$;
+-- Preserve original invoice identity after a separately posted settlement.
+-- Do not allow new invoice postings with unverified credits.
+DO $deposit_integrity$
+DECLARE fn oid; original text; expected text; before_metadata jsonb; after_metadata jsonb;
+ old_anchor text; new_anchor text;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'postgres'
+ THEN RAISE EXCEPTION 'disposable deposit integrity only'; END IF;
+ fn:=to_regprocedure('public.powerhub_financial_gl_source_plan(bigint,bigint,text,bigint)');
+ SELECT to_jsonb(p)-'prosrc',pg_get_functiondef(p.oid) INTO STRICT before_metadata,original FROM pg_proc p WHERE p.oid=fn;
+ old_anchor:=$a$     OR i.credit_applied_amount<>0 OR i.cycle_start_at IS NULL OR i.cycle_end_at IS NULL$a$;
+ new_anchor:=$a$     OR i.credit_applied_amount<0 OR i.cycle_start_at IS NULL OR i.cycle_end_at IS NULL
+     OR (i.credit_applied_amount<>0 AND (
+       NOT EXISTS(SELECT 1 FROM public.financial_gl_entries e
+        WHERE e.tenant_id=i.tenant_id AND e.site_id=i.site_id AND e.source_type='invoice'
+          AND e.source_id=i.id::text AND e.source_revision=1
+          AND e.accounting_policy_version='invoice-receivable-v1-defer-service')
+       OR i.credit_applied_amount IS DISTINCT FROM
+        (SELECT coalesce(sum(b.amount),0) FROM public.billing_adjustments b
+         WHERE b.tenant_id=i.tenant_id AND b.site_id=i.site_id AND b.subscriber_id=i.subscriber_id
+           AND b.invoice_id=i.id AND b.adjustment_type='security_deposit_applied' AND b.state='applied')
+       OR EXISTS(SELECT 1 FROM public.billing_adjustments b
+          WHERE b.tenant_id=i.tenant_id AND b.site_id=i.site_id AND b.subscriber_id=i.subscriber_id
+           AND b.invoice_id=i.id AND b.adjustment_type='security_deposit_applied' AND b.state='applied'
+           AND NOT EXISTS(SELECT 1 FROM public.financial_gl_entries e
+            WHERE e.tenant_id=b.tenant_id AND e.site_id=b.site_id AND e.source_type='deposit_application'
+              AND e.source_id=b.id::text AND e.source_revision=1
+              AND e.accounting_policy_version='subscriber-refundable-deposit-application-candidate-v1'
+              AND (SELECT count(*) FROM public.financial_gl_lines gl WHERE gl.entry_id=e.id)=2
+              AND EXISTS(SELECT 1 FROM public.financial_gl_lines gl WHERE gl.entry_id=e.id
+                AND gl.account_code='2260' AND gl.side='debit' AND gl.amount=b.amount)
+              AND EXISTS(SELECT 1 FROM public.financial_gl_lines gl WHERE gl.entry_id=e.id
+                AND gl.account_code='1200' AND gl.side='credit' AND gl.amount=b.amount)))
+     ))$a$;
+ IF (length(original)-length(replace(original,old_anchor,'')))/length(old_anchor)<>1
+ THEN RAISE EXCEPTION 'CB_A_DEPOSIT_INVOICE_INTEGRITY_ANCHOR_DRIFT'; END IF;
+ expected:=replace(original,old_anchor,new_anchor);
+ old_anchor:=$a
+creditApplied',i.credit_applied_amount,$a$;
+ new_anchor:=$a
+creditApplied',0::numeric(14,2),$a$;
+ IF (length(expected)-length(replace(expected,old_anchor,'')))/length(old_anchor)<>1
+ THEN RAISE EXCEPTION 'CB_A_DEPOSIT_INVOICE_FINGERPRINT_ANCHOR_DRIFT'; END IF;
+ expected:=replace(expected,old_anchor,new_anchor);
+ EXECUTE expected;
+ SELECT to_jsonb(p)-'prosrc' INTO STRICT after_metadata FROM pg_proc p WHERE p.oid=fn;
+ IF before_metadata IS DISTINCT FROM after_metadata OR pg_get_functiondef(fn) IS DISTINCT FROM expected
+ THEN RAISE EXCEPTION 'CB_A_DEPOSIT_INVOICE_INTEGRITY_METADATA_DRIFT'; END IF;
+ fn:=to_regprocedure('public.powerhub_financial_gl_source_integrity(bigint,bigint,text)');
+ SELECT to_jsonb(p)-'prosrc',pg_get_functiondef(p.oid) INTO STRICT before_metadata,original FROM pg_proc p WHERE p.oid=fn;
+ old_anchor:=$a
+stock_movement','payroll','payroll_payment') THEN$a$;
+ new_anchor:=$a
+stock_movement','payroll','payroll_payment','deposit_application') THEN$a$;
+ IF (length(original)-length(replace(original,old_anchor,'')))/length(old_anchor)<>1
+ THEN RAISE EXCEPTION 'CB_A_DEPOSIT_SOURCE_INTEGRITY_ANCHOR_DRIFT'; END IF;
+ expected:=replace(original,old_anchor,new_anchor);
+ EXECUTE expected;
+ SELECT to_jsonb(p)-'prosrc' INTO STRICT after_metadata FROM pg_proc p WHERE p.oid=fn;
+ IF before_metadata IS DISTINCT FROM after_metadata OR pg_get_functiondef(fn) IS DISTINCT FROM expected
+ THEN RAISE EXCEPTION 'CB_A_DEPOSIT_SOURCE_INTEGRITY_METADATA_DRIFT'; END IF;
+ RAISE NOTICE 'PR359_CBA_DEPOSIT_SOURCE_INTEGRITY_CANDIDATE_INSTALL_PASS';
+END $deposit_integrity$;
 COMMIT;
