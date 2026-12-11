@@ -45,7 +45,8 @@ DECLARE fn oid:=to_regprocedure('public.powerhub_financial_gl_subledger_reconcil
     AND b.amount=(SELECT sum(k.amount) FROM public.subscriber_balance_ledger k
        WHERE k.tenant_id=b.tenant_id AND k.site_id=b.site_id AND k.subscriber_id=b.subscriber_id
         AND k.invoice_id=b.invoice_id AND k.balance_type='security_deposit' AND k.entry_type='application'
-        AND k.direction='debit' AND k.metadata->>'settlementOperationId'=b.metadata->>'operationId')
+        AND k.direction='debit' AND k.created_at<v_cutoff AND k.metadata->>'settlementOperationId'=b.metadata->>'operationId')
+    AND (SELECT count(*) FROM public.financial_gl_lines gl WHERE gl.entry_id=e.id)=2
     AND EXISTS(SELECT 1 FROM public.financial_gl_lines gl WHERE gl.entry_id=e.id
        AND gl.account_code='2260' AND gl.side='debit' AND gl.amount=b.amount)
     AND EXISTS(SELECT 1 FROM public.financial_gl_lines gl WHERE gl.entry_id=e.id
@@ -57,10 +58,12 @@ DECLARE fn oid:=to_regprocedure('public.powerhub_financial_gl_subledger_reconcil
    AND e.accounting_policy_version=CASE WHEN l.entry_type='receipt'
     THEN 'subscriber-refundable-deposit-receipt-candidate-v1'
     ELSE 'subscriber-refundable-deposit-refund-candidate-v1' END
+   AND (SELECT count(*) FROM public.financial_gl_lines gl WHERE gl.entry_id=e.id)=2
    AND EXISTS(SELECT 1 FROM public.financial_gl_lines gl WHERE gl.entry_id=e.id
      AND gl.account_code='2260' AND gl.side=l.direction
      AND gl.amount=(SELECT sum(k.amount) FROM public.subscriber_balance_ledger k
        WHERE k.tenant_id=l.tenant_id AND k.site_id=l.site_id AND k.payment_id=l.payment_id
+       AND k.subscriber_id=l.subscriber_id AND k.created_at<v_cutoff
        AND k.balance_type='security_deposit' AND k.entry_type=l.entry_type AND k.direction=l.direction)))) END);
  IF v_deposit_events>0 OR v_deposit_gl_net<>0 THEN v_bad:=v_bad+1; END IF;
  RETURN jsonb_build_object$a$,
