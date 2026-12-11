@@ -53,8 +53,26 @@ DECLARE fn oid:=to_regprocedure('public.powerhub_financial_gl_subledger_reconcil
        AND gl.account_code='1200' AND gl.side='credit' AND gl.amount=b.amount))
  ELSE (l.entry_type NOT IN ('receipt','refund') OR l.payment_id IS NULL OR NOT EXISTS(
    SELECT 1 FROM public.financial_gl_entries e
+   JOIN public.payments p ON p.tenant_id=e.tenant_id AND p.site_id=e.site_id
+      AND p.id=l.payment_id AND p.subscriber_id=l.subscriber_id
+   JOIN public.account_transactions t ON t.tenant_id=p.tenant_id AND t.site_id=p.site_id AND t.related_payment_id=p.id
+   JOIN public.company_accounts ca ON ca.tenant_id=t.tenant_id AND ca.id=t.account_id
    WHERE e.tenant_id=l.tenant_id AND e.site_id=l.site_id AND e.source_type='payment'
    AND e.source_id=l.payment_id::text AND e.source_revision=1 AND e.period<=p_period
+   AND p.status='completed' AND p.invoice_id IS NULL AND p.paid_at<v_cutoff
+   AND p.amount>0 AND p.amount=t.amount AND t.occurred_at<v_cutoff
+   AND p.payment_purpose=CASE WHEN l.entry_type='receipt' THEN 'security_deposit' ELSE 'security_deposit_refund' END
+   AND l.direction=CASE WHEN l.entry_type='receipt' THEN 'credit' ELSE 'debit' END
+   AND t.transaction_type=CASE WHEN l.entry_type='receipt' THEN 'deposit' ELSE 'withdrawal' END
+   AND ca.account_type IN ('cash','jawwal_pay','palpay','bank_of_palestine','other')
+   AND (SELECT count(*) FROM public.account_transactions x WHERE x.tenant_id=p.tenant_id AND x.related_payment_id=p.id)=1
+   AND p.amount=(SELECT sum(k.amount) FROM public.subscriber_balance_ledger k
+     WHERE k.tenant_id=l.tenant_id AND k.site_id=l.site_id AND k.payment_id=l.payment_id
+       AND k.subscriber_id=l.subscriber_id AND k.created_at<v_cutoff
+       AND k.balance_type='security_deposit' AND k.entry_type=l.entry_type AND k.direction=l.direction)
+   AND EXISTS(SELECT 1 FROM public.financial_gl_lines gl WHERE gl.entry_id=e.id
+       AND gl.account_code=CASE WHEN ca.account_type='cash' THEN '1010' ELSE '1020' END
+       AND gl.side=CASE WHEN l.entry_type='receipt' THEN 'debit' ELSE 'credit' END AND gl.amount=p.amount)
    AND e.accounting_policy_version=CASE WHEN l.entry_type='receipt'
     THEN 'subscriber-refundable-deposit-receipt-candidate-v1'
     ELSE 'subscriber-refundable-deposit-refund-candidate-v1' END

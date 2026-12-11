@@ -42,7 +42,14 @@ export const candidateContracts=Object.freeze([
  'powerhub_refund_subscriber_security_deposit',
  'powerhub_financial_gl_post_source',
  'powerhub_financial_gl_source_coverage',
- 'powerhub_financial_gl_subledger_reconciliation'
+ 'powerhub_financial_gl_subledger_reconciliation',
+ 'powerhub_cycle_for_reading',
+ 'powerhub_get_reading_cycle',
+ 'powerhub_mobile_create_single_device_session',
+ 'powerhub_mobile_rotate_refresh_session',
+ 'powerhub_mobile_create_field_reading',
+ 'powerhub_mobile_delta_fence',
+ 'powerhub_mobile_subscriber_projection'
 ]);
 export function candidateCoverage(files,sourceBoundSites=[]){
  return candidateContracts.map(name=>({
@@ -156,7 +163,14 @@ export function inventory(ref='HEAD',cwd=process.cwd()){
   ['server/powerhub-maintenance-router.ts','powerhub_maintenance_add_part'],
   ['server/powerhub-inventory-router.ts','powerhub_inventory_record_fuel_fill'],
   ['server/powerhub-inventory-router.ts','powerhub_inventory_record_stock_movement'],
-  ['server/powerhub-inventory-router.ts','powerhub_get_inventory_sync_snapshot']
+  ['server/powerhub-inventory-router.ts','powerhub_get_inventory_sync_snapshot'],
+  ['server/mobile-api.ts','powerhub_cycle_for_reading'],
+  ['server/mobile-api.ts','powerhub_get_reading_cycle'],
+  ['server/mobile-api.ts','powerhub_mobile_create_single_device_session'],
+  ['server/mobile-api.ts','powerhub_mobile_rotate_refresh_session'],
+  ['server/mobile-api.ts','powerhub_mobile_create_field_reading'],
+  ['server/mobile-delta-service.ts','powerhub_mobile_delta_fence'],
+  ['server/mobile-delta-service.ts','powerhub_mobile_subscriber_projection']
  ];
  for(const [file,name] of expect){
   assert.ok(files.find(x=>x.file===file)?.rpc.some(r=>r.kind==='literal'&&r.name===name&&r.target),'missing known RPC candidate: '+file+' '+name);
