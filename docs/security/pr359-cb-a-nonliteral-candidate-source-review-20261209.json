@@ -1,6 +1,6 @@
 {
   "format": "PR359_CB_A_NONLITERAL_CANDIDATE_SOURCE_REVIEW_V1",
-  "reviewed_commit": "5e8b17635fe07d1e6db04f00ada8e771f3035a51",
+  "reviewed_commit": "2e502e996d8c82b791215e0adce301ed09e1ed93",
   "historical_reference_blob": "47476cee7da4e4ab78cf6f43f215b5aa49c1beec",
   "scope": "Author source review of exact lexical sites and bounded target names only; no runtime, authorization, lock-order, or independent reviewer approval.",
   "review": [
@@ -45,7 +45,7 @@
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "7c48e43cc341eaa81e23854954a86a65ab023ad5",
+      "blob": "23739f629e03b7a296abb9dc21920dda72512756",
       "line": 877,
       "classification": "inline_literal_union",
       "targets": [
@@ -55,11 +55,11 @@
         "powerhub_pull_inventory_sync_delta",
         "powerhub_pull_sync_delta"
       ],
-      "observation": "Exact source rechecked after operational reading image custody update; lexical call site and enumerated target union unchanged. Functional and full caller acceptance pending."
+      "observation": "Exact source rechecked: deposit application source type added in financial posting route only; this nonliteral site and enumerated target union unchanged. Full caller acceptance pending."
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "7c48e43cc341eaa81e23854954a86a65ab023ad5",
+      "blob": "23739f629e03b7a296abb9dc21920dda72512756",
       "line": 978,
       "classification": "inline_literal_union",
       "targets": [
@@ -69,29 +69,29 @@
         "powerhub_get_inventory_sync_snapshot",
         "powerhub_get_sync_snapshot"
       ],
-      "observation": "Exact source rechecked after operational reading image custody update; lexical call site and enumerated target union unchanged. Functional and full caller acceptance pending."
+      "observation": "Exact source rechecked: deposit application source type added in financial posting route only; this nonliteral site and enumerated target union unchanged. Full caller acceptance pending."
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "7c48e43cc341eaa81e23854954a86a65ab023ad5",
+      "blob": "23739f629e03b7a296abb9dc21920dda72512756",
       "line": 1963,
       "classification": "inline_literal_union",
       "targets": [
         "powerhub_assign_existing_staff",
         "powerhub_assign_existing_staff_with_permissions"
       ],
-      "observation": "Exact source rechecked after operational reading image custody update; lexical call site and enumerated target union unchanged. Functional and full caller acceptance pending."
+      "observation": "Exact source rechecked: deposit application source type added in financial posting route only; this nonliteral site and enumerated target union unchanged. Full caller acceptance pending."
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "7c48e43cc341eaa81e23854954a86a65ab023ad5",
+      "blob": "23739f629e03b7a296abb9dc21920dda72512756",
       "line": 2891,
       "classification": "local_literal_union",
       "targets": [
         "powerhub_create_subscriber_with_opening_reading",
         "powerhub_create_subscriber"
       ],
-      "observation": "Exact source rechecked after operational reading image custody update; lexical call site and enumerated target union unchanged. Functional and full caller acceptance pending."
+      "observation": "Exact source rechecked: deposit application source type added in financial posting route only; this nonliteral site and enumerated target union unchanged. Full caller acceptance pending."
     },
     {
       "file": "server/staff-auth-provisioning.ts",
