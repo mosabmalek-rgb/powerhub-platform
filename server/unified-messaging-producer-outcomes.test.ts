@@ -30,7 +30,7 @@ function setup(partialReadback = false, finalization: "ok" | "committed-error" |
   }
   if (linkMode === "historical") {
     stored.push({ id: 100, tenant_id: 20, automation_id: 9, subscriber_id: 1,
-      invoice_id: 41, channel: "sms", event_type: "payment_received", operation_key: "automation:9:payment:51",
+      invoice_id: 41, payment_id: 51, channel: "sms", event_type: "payment_received", operation_key: "automation:9:payment:51",
       payload: { occurrenceKey: "event:payment_received:1", renderedText: "Original durable message" } });
   }
   if (overdueReplay !== "none") {
@@ -401,6 +401,16 @@ describe("automation producer persistence and audit outcomes", () => {
     expect(state.rpc.mock.calls.some(([name]) => name === "powerhub_create_invoice_share_link" || name === "powerhub_public_base_url")).toBe(false);
     expect(JSON.stringify(stored)).toBe(original);
     expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "completed", p_skipped: 1, p_queued: 0 }));
+  });
+  it.each([undefined, null, 52])("rejects a historical payment message with unconfirmed identity %s", async (paymentId) => {
+    const { stored, finish, upserts } = setup(false, "ok", true, "ok", "none", "historical");
+    stored[0].payment_id = paymentId;
+    const original = JSON.stringify(stored);
+    const result = await processUnifiedMessagingAutomations(now);
+    expect(result.results).toMatchObject([{ status: "failed" }]);
+    expect(upserts).not.toHaveBeenCalled();
+    expect(JSON.stringify(stored)).toBe(original);
+    expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "failed", p_queued: 0 }));
   });
   it("does not mint an invoice link if the required portal lookup fails", async () => {
     const { finish, upserts } = setup(false, "ok", true, "ok", "none", "portal-error");
