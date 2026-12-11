@@ -1,5 +1,5 @@
 create or replace function public.powerhub_create_site(p_tenant_id bigint,p_user_id bigint,p_name text,p_code text,p_city text default null,p_address text default null)
-returns table (site_id bigint) language plpgsql security invoker set search_path=public,pg_temp as $
+returns table (site_id bigint) language plpgsql security invoker set search_path=public,pg_temp as $$
 declare v_package_code text; v_setting public.platform_settings%rowtype; v_tenant_setting public.tenant_branch_settings%rowtype; v_limit int; v_count int; v_enabled boolean; v_site_id bigint; v_role text;
 begin
   if p_name is null or char_length(btrim(p_name)) < 2 or p_code is null or char_length(btrim(p_code)) < 2 then raise exception 'INVALID_SITE_INPUT' using errcode='P0001'; end if;
@@ -18,7 +18,7 @@ begin
   select platform_role into v_role from public.users where id=p_user_id;
   insert into public.audit_logs(tenant_id,site_id,user_id,actor_platform_role,entity_type,entity_id,action,after_data) values(p_tenant_id,v_site_id,p_user_id,v_role,'site',v_site_id::text,'create',jsonb_build_object('name',p_name,'code',p_code,'city',p_city,'address',p_address));
   return query select v_site_id;
-end; $;
+end; $$;
 
 create or replace function public.powerhub_update_site_anomaly(p_tenant_id bigint,p_site_id bigint,p_user_id bigint,p_anomaly_alert_percent int)
 returns table (site_id bigint) language plpgsql security invoker set search_path=public,pg_temp as $$
