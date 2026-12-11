@@ -390,4 +390,65 @@ BEGIN
  THEN RAISE EXCEPTION 'CB_A_DEPOSIT_SOURCE_INTEGRITY_METADATA_DRIFT'; END IF;
  RAISE NOTICE 'PR359_CBA_DEPOSIT_SOURCE_INTEGRITY_CANDIDATE_INSTALL_PASS';
 END $deposit_integrity$;
+-- Distinguish receipt, refund and noncash application in source coverage.
+DO $deposit_coverage$
+DECLARE fn oid; original text; expected text; before_metadata jsonb; after_metadata jsonb;
+ old_anchor text; new_anchor text;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'postgres'
+ THEN RAISE EXCEPTION 'disposable deposit coverage only'; END IF;
+ fn:=to_regprocedure('public.powerhub_financial_gl_source_coverage_raw(bigint,bigint,text)');
+ SELECT to_jsonb(p)-'prosrc',pg_get_functiondef(p.oid) INTO STRICT before_metadata,original FROM pg_proc p WHERE p.oid=fn;
+ old_anchor:=$a$ v_payment_ledger_mismatches bigint;v_payment_missing_ledger bigint;$a$;
+ new_anchor:=$a$ v_payment_ledger_mismatches bigint;v_payment_missing_ledger bigint;
+ v_deposit_applications bigint;v_deposit_applications_missing bigint;$a$;
+ IF (length(original)-length(replace(original,old_anchor,'')))/length(old_anchor)<>1
+ THEN RAISE EXCEPTION 'CB_A_DEPOSIT_COVERAGE_DECLARATION_DRIFT'; END IF;
+ expected:=replace(original,old_anchor,new_anchor);
+ old_anchor:=$a$          coalesce(p.invoice_applied_amount,0)+
+            coalesce(p.subscriber_credit_amount,0)<>p.amount OR$a$;
+ new_anchor:=$a$          (CASE WHEN p.payment_purpose IN ('security_deposit','security_deposit_refund')
+             THEN p.invoice_id IS NOT NULL OR coalesce(p.invoice_applied_amount,0)<>0
+                 OR coalesce(p.subscriber_credit_amount,0)<>0
+             ELSE coalesce(p.invoice_applied_amount,0)+coalesce(p.subscriber_credit_amount,0)<>p.amount
+           END) OR$a$;
+ IF (length(expected)-length(replace(expected,old_anchor,'')))/length(old_anchor)<>1
+ THEN RAISE EXCEPTION 'CB_A_DEPOSIT_COVERAGE_AMOUNT_DRIFT'; END IF;
+ expected:=replace(expected,old_anchor,new_anchor);
+ old_anchor:=$a$        a.site_id=p.site_id AND a.transaction_type='collection') AS correct_count,$a$;
+ new_anchor:=$a$        a.site_id=p.site_id AND a.transaction_type=CASE
+          WHEN p.payment_purpose='security_deposit_refund' THEN 'withdrawal'
+          ELSE 'collection' END) AS correct_count,$a$;
+ IF (length(expected)-length(replace(expected,old_anchor,'')))/length(old_anchor)<>1
+ THEN RAISE EXCEPTION 'CB_A_DEPOSIT_COVERAGE_MOVEMENT_DRIFT'; END IF;
+ expected:=replace(expected,old_anchor,new_anchor);
+ old_anchor:=$a$ v_missing:=v_invoice_unposted+v_invoice_missing_cycle+v_payments_unposted+$a$;
+ new_anchor:=$a$ SELECT count(*),count(*) FILTER(WHERE NOT EXISTS(
+   SELECT 1 FROM public.financial_gl_entries e
+   WHERE e.tenant_id=b.tenant_id AND e.site_id=b.site_id
+     AND e.source_type='deposit_application' AND e.source_id=b.id::text
+     AND e.source_revision=1 AND e.period<=p_period
+     AND e.accounting_policy_version='subscriber-refundable-deposit-application-candidate-v1'))
+ INTO v_deposit_applications,v_deposit_applications_missing
+ FROM public.billing_adjustments b
+ WHERE b.tenant_id=p_tenant_id AND b.site_id=p_site_id
+   AND b.adjustment_type='security_deposit_applied' AND b.state='applied'
+   AND b.created_at<v_end;
+ v_missing:=v_deposit_applications_missing+v_invoice_unposted+v_invoice_missing_cycle+v_payments_unposted+$a$;
+ IF (length(expected)-length(replace(expected,old_anchor,'')))/length(old_anchor)<>1
+ THEN RAISE EXCEPTION 'CB_A_DEPOSIT_COVERAGE_MISSING_DRIFT'; END IF;
+ expected:=replace(expected,old_anchor,new_anchor);
+ old_anchor:='    ''payments'',jsonb_build_object(''inScope'',v_payments_total,';
+ new_anchor:=$a$    'depositApplications',jsonb_build_object('throughPeriod',v_deposit_applications,
+      'missingGL',v_deposit_applications_missing),
+    'payments',jsonb_build_object('inScope',v_payments_total,$a$;
+ IF (length(expected)-length(replace(expected,old_anchor,'')))/length(old_anchor)<>1
+ THEN RAISE EXCEPTION 'CB_A_DEPOSIT_COVERAGE_REPORT_DRIFT'; END IF;
+ expected:=replace(expected,old_anchor,new_anchor);
+ EXECUTE expected;
+ SELECT to_jsonb(p)-'prosrc' INTO STRICT after_metadata FROM pg_proc p WHERE p.oid=fn;
+ IF before_metadata IS DISTINCT FROM after_metadata OR pg_get_functiondef(fn) IS DISTINCT FROM expected
+ THEN RAISE EXCEPTION 'CB_A_DEPOSIT_COVERAGE_METADATA_DRIFT'; END IF;
+ RAISE NOTICE 'PR359_CBA_DEPOSIT_SOURCE_COVERAGE_CANDIDATE_INSTALL_PASS';
+END $deposit_coverage$;
 COMMIT;
