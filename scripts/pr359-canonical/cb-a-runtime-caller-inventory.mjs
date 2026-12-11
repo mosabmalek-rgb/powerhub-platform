@@ -38,7 +38,11 @@ export const candidateContracts=Object.freeze([
  'powerhub_claim_unified_automation_run_v2',
  'powerhub_touch_unified_automation_run_v2',
  'powerhub_finish_unified_automation_run_v2',
- 'powerhub_queue_automation_page_v2'
+ 'powerhub_queue_automation_page_v2',
+ 'powerhub_refund_subscriber_security_deposit',
+ 'powerhub_financial_gl_post_source',
+ 'powerhub_financial_gl_source_coverage',
+ 'powerhub_financial_gl_subledger_reconciliation'
 ]);
 export function candidateCoverage(files){
  return candidateContracts.map(name=>({
@@ -144,6 +148,10 @@ export function inventory(ref='HEAD',cwd=process.cwd()){
  }
  files.sort((a,b)=>a.file.localeCompare(b.file,'en'));
  const expect=[
+  ['server/powerhub.ts','powerhub_refund_subscriber_security_deposit'],
+  ['server/powerhub.ts','powerhub_financial_gl_post_source'],
+  ['server/powerhub.ts','powerhub_financial_gl_source_coverage'],
+  ['server/powerhub.ts','powerhub_financial_gl_subledger_reconciliation'],
   ['server/powerhub-maintenance-router.ts','powerhub_maintenance_add_part'],
   ['server/powerhub-inventory-router.ts','powerhub_inventory_record_fuel_fill'],
   ['server/powerhub-inventory-router.ts','powerhub_inventory_record_stock_movement'],
