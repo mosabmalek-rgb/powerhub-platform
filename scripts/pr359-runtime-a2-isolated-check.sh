@@ -12,7 +12,8 @@ psql -X -w -v ON_ERROR_STOP=1 -f supabase/tests/pr359_runtime_a2_isolated_setup.
 tmp="$(mktemp)"
 trap 'rm -f "$tmp"' EXIT
 printf '%s\n' 'BEGIN;' "DO \$guard\$ BEGIN IF current_database()<>'pr359_runtime_integration_test' THEN RAISE EXCEPTION 'fixture only'; END IF; END \$guard\$;" > "$tmp"
-awk '/^-- Event identity is the first observed completion/{copy=1} /^-- Disposable catalog composition only:/{copy=0} copy' docs/security/pr359-cb-a-runtime-integration-draft-20261207.sql >> "$tmp"
+awk '/^-- The candidate queue must durably persist the payment identity/{copy=1} /^-- Disposable catalog composition only:/{copy=0} copy' docs/security/pr359-cb-a-runtime-integration-draft-20261207.sql >> "$tmp"
+grep -Fxq 'ALTER TABLE public.notification_messages ADD COLUMN IF NOT EXISTS payment_id bigint;' "$tmp"
 grep -q '^CREATE FUNCTION public.powerhub_queue_automation_page_v2(' "$tmp"
 grep -q '^CREATE FUNCTION public.powerhub_claim_unified_automation_run_v2(' "$tmp"
 printf '%s\n' 'COMMIT;' >> "$tmp"

@@ -155,6 +155,7 @@ BEGIN
  IF page_number<>3 OR cardinality(all_ids)<>1001
  OR (SELECT count(*) FROM public.notification_messages m WHERE m.automation_id=volume_automation_id)<>1001
  OR (SELECT count(DISTINCT m.operation_key) FROM public.notification_messages m WHERE m.automation_id=volume_automation_id)<>1001
+ OR (SELECT count(DISTINCT m.payment_id) FROM public.notification_messages m WHERE m.automation_id=volume_automation_id)<>1001
  OR (SELECT count(*) FROM public.powerhub_payment_completion_targets_v2 t WHERE t.automation_id=volume_automation_id)<>1001
  THEN RAISE EXCEPTION 'CB_A_VOLUME_QUEUE_CARDINALITY'; END IF;
  PERFORM public.powerhub_finish_unified_automation_run_v2(10,20,volume_automation_id,occurrence,attempt,'completed',1001,1001,0,0,NULL);
