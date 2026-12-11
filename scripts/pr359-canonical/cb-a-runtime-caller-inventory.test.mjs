@@ -36,8 +36,10 @@ test('current candidate contracts distinguish literal calls from references',()=
  scanRuntimeFile('server/b.ts',blob,'db.rpc("powerhub_queue_automation_page_v2", args);',names)
  ];
  const coverage=candidateCoverage(rows);
- assert.equal(coverage.length,12);
- assert.equal(new Set(coverage.map(c=>c.name)).size,12);
+ assert.equal(coverage.length,16);
+ assert.equal(new Set(coverage.map(c=>c.name)).size,16);
+ for(const name of ['powerhub_refund_subscriber_security_deposit','powerhub_financial_gl_post_source','powerhub_financial_gl_source_coverage','powerhub_financial_gl_subledger_reconciliation'])
+  assert.ok(coverage.some(c=>c.name===name));
  assert.deepEqual(coverage.find(c=>c.name==='powerhub_create_subscriber').mention_files,['server/a.ts']);
  assert.deepEqual(coverage.find(c=>c.name==='powerhub_create_subscriber').literal_rpc_calls,[]);
  assert.deepEqual(coverage.find(c=>c.name==='powerhub_payment_completion_page_v2').literal_rpc_calls,[{file:'server/a.ts',line:1}]);
