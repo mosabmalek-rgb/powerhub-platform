@@ -84,6 +84,18 @@ describe("unified messaging runtime contract", () => {
     expect(runtime).toContain('logSafeSupabaseWorkerQueryFailure("unified-messaging", "enabled automation query", error)');
   });
 
+  it("accounts for blocked queued-message scopes and preserves deterministic dispatch ordering", () => {
+    const start = notificationWorker.indexOf("export async function processAutomaticUnifiedNotifications");
+    const end = notificationWorker.indexOf("export async function processAutomaticInvoiceNotifications", start);
+    const worker = notificationWorker.slice(start, end);
+    expect(worker).toContain("let blockedScopes = messages.length - notificationRows.length");
+    expect(worker).toContain("blockedScopes++");
+    expect(worker).toContain("a.tenantId - b.tenantId || a.siteId - b.siteId");
+    expect(worker).toContain("blockedScopes,");
+    expect(scheduler).toContain("unifiedDispatchResult.blockedScopes > 0");
+    expect(scheduler).toContain('status: requiresReview ? "completed_with_unresolved" : "completed"');
+  });
+
   it("reports unresolved enabled automation scopes without attempting their execution", () => {
     const start = runtime.indexOf("const scopedRows = rows.filter");
     const end = runtime.indexOf("for (const row of scopedRows)", start);
