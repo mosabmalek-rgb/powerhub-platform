@@ -106,6 +106,7 @@ export function createPowerHubApp() {
         unifiedAutomationResult.results.some(row =>
           row.status === "failed" || row.status === "unconfirmed" ||
           (typeof row.failed === "number" && row.failed > 0)) ||
+        unifiedDispatchResult.blockedScopes > 0 ||
         unifiedDispatchResult.failed > 0 || unifiedDispatchResult.needsReview > 0 ||
         unifiedDispatchResult.unconfirmedAudits > 0;
       return res.status(200).json({
