@@ -44,11 +44,12 @@ export const candidateContracts=Object.freeze([
  'powerhub_financial_gl_source_coverage',
  'powerhub_financial_gl_subledger_reconciliation'
 ]);
-export function candidateCoverage(files){
+export function candidateCoverage(files,sourceBoundSites=[]){
  return candidateContracts.map(name=>({
   name,
   mention_files:files.filter(f=>f.mentions.some(m=>m.names.includes(name))).map(f=>f.file).sort(),
-  literal_rpc_calls:files.flatMap(f=>f.rpc.filter(r=>r.kind==='literal'&&r.name===name).map(r=>({file:f.file,line:r.line})))
+  literal_rpc_calls:files.flatMap(f=>f.rpc.filter(r=>r.kind==='literal'&&r.target&&r.name===name).map(r=>({file:f.file,line:r.line}))),
+  source_bound_rpc_calls:sourceBoundSites.filter(r=>['local_literal_union','inline_literal_union'].includes(r.classification)&&r.targets.includes(name)).map(r=>({file:r.file,line:r.line,blob:r.blob,classification:r.classification}))
  }));
 }
 export function runtimeCategory(file){
@@ -162,8 +163,9 @@ export function inventory(ref='HEAD',cwd=process.cwd()){
  }
  const review=JSON.parse(git(['cat-file','blob',sha+':docs/security/pr359-cb-a-nonliteral-candidate-source-review-20261209.json']));
  const nonliteral_source_review=reconcileNonliteral(files,review);
- const candidate_coverage=candidateCoverage(files);
- assert.ok(candidate_coverage.every(c=>c.mention_files.length>0),'missing current contract mention: '+candidate_coverage.filter(c=>!c.mention_files.length).map(c=>c.name).join(','));
+ const candidate_coverage=candidateCoverage(files,nonliteral_source_review.sites);
+ const unbound=candidate_coverage.filter(c=>!c.literal_rpc_calls.length&&!c.source_bound_rpc_calls.length);
+ assert.deepEqual(unbound.map(c=>c.name),[],'missing current contract call-site evidence; textual mention alone is insufficient');
  return {format:'PR359_CB_A_RUNTIME_CALLER_INVENTORY_V1',commit:sha,candidate_coverage,nonliteral_source_review,evidence_blobs:evidencePins.map(x=>x[1]),reviewed_function_identities:ids.length,target_names:names,tracked_runtime_candidate_blobs:blobs.size,excluded_tree_entries:excluded,matching_files:files.length,files,
   limitations:['tracked text only; binary, ignored and generated code excluded','lexical mentions and RPC-like calls may include comments, wrappers or non-call text','nonliteral_or_unparsed does not prove a dynamic call target','no complete AST, SQL construction, network or Android runtime closure','does not prove authorization, tenant isolation or transaction boundaries'],
   full_caller_closure_approved:false,global_lock_order_approved:false,ownership_approved:false,staging_inplace_go:false,production_inplace_go:false,pr359_merge_go:false,destructive_allowlist:[]};
