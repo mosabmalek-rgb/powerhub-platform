@@ -5822,7 +5822,7 @@ export const powerhubRouter = router({
     financialGLPostSource: protectedProcedure.input(z.object({
       siteId:z.number().int().positive(),
       sourceType:z.enum(["invoice","payment","expense","stock_movement",
-        "supplier_ledger","payroll","payroll_payment","account_movement"]),
+        "supplier_ledger","payroll","payroll_payment","account_movement","deposit_application"]),
       sourceId:z.number().int().positive(),
     })).mutation(async ({ctx,input})=>{
       const access=await requireSupabaseSiteRole(ctx.user.id,input.siteId,
@@ -5830,7 +5830,7 @@ export const powerhubRouter = router({
       // Posting a ledger projection does not bypass the source operation's
       // feature-specific capability. Both checks must pass.
       const sourceCapability=input.sourceType==="invoice"?"issueInvoices"
-        :input.sourceType==="payment"?"collectPayments"
+        :input.sourceType==="payment" || input.sourceType==="deposit_application"?"collectPayments"
         :input.sourceType==="payroll" || input.sourceType==="payroll_payment"
           ?"managePayroll"
         :input.sourceType==="account_movement"?"manageExpenses":null;
