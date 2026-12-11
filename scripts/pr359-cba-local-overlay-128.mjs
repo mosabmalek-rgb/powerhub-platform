@@ -121,9 +121,30 @@ overlay("20260920180000_platform_announcements_scheduler.sql","d96c33f90143bf571
 DO $guard$
 BEGIN
  IF current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'off'
+ OR current_setting('cron.database_name',true) IS DISTINCT FROM current_database()
  THEN RAISE EXCEPTION 'CB_A_LOCAL_CRON_WORKER_NOT_PROVEN_DISABLED'; END IF;
 END $guard$;
-`+source);
+CREATE EXTENSION IF NOT EXISTS pg_cron WITH SCHEMA pg_catalog;
+DO $extension$
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_depend d JOIN pg_extension e ON e.oid=d.refobjid
+  WHERE e.extname='pg_cron' AND d.refclassid='pg_extension'::regclass
+    AND d.classid='pg_class'::regclass AND d.objid=to_regclass('cron.job') AND d.deptype='e')
+ OR current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'off'
+ THEN RAISE EXCEPTION 'CB_A_LOCAL_CRON_CATALOG_MISMATCH'; END IF;
+END $extension$;
+`+source+`
+DO $verify$
+BEGIN
+ IF current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'off'
+ OR (SELECT count(*) FROM cron.job WHERE jobname='powerhub-platform-announcements-publish')<>1
+ OR NOT EXISTS(SELECT 1 FROM cron.job WHERE jobname='powerhub-platform-announcements-publish'
+   AND schedule='* * * * *' AND btrim(command)='select public.powerhub_publish_due_platform_announcements();'
+   AND username='postgres' AND database=current_database())
+ THEN RAISE EXCEPTION 'CB_A_LOCAL_CRON_METADATA_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_LOCAL_CRON_METADATA_PASS; worker disabled';
+END $verify$;
+`);
 writeFileSync(join(process.env.RUNNER_TEMP,"cba-local-overlay-additional.json"),JSON.stringify({status:"CANDIDATE_ONLY",historicalProvenanceApproved:false,releaseAuthorized:false,overlays},null,2)+"\n",{flag:"wx"});
 
 writeFileSync(join(process.env.RUNNER_TEMP,"cba-local-overlay-128.json"),JSON.stringify({status:"CANDIDATE_ONLY",historicalProvenanceApproved:false,releaseAuthorized:false,fixtureBlob:"82340d7fe344d2f925fbaff51f89a0db32cb763a",sourceBlob:"fcafc96e4fc5d503f3699f93fc864eb590464cbc",originalSha256:sha(source),overlaySha256:sha(bytes),localFile:row.localFile},null,2)+"\n",{flag:"wx"});

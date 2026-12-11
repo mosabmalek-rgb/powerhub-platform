@@ -115,6 +115,21 @@ jobs:
           set -euo pipefail
           test "$LOCAL_PROJECT" = "$RUNNER_TEMP/pr359-cba-local-schema"
           test ! -e "$LOCAL_PROJECT/supabase/.temp/project-ref"
+          test "$GITHUB_ACTIONS" = true
+          test "$GITHUB_REF" = refs/heads/fix/cba-historical-source-repair-20261211
+          container=supabase_db_pr359-cba-local-schema
+          test "$(docker --host unix:///var/run/docker.sock inspect -f '{{.Name}}' "$container")" = "/$container"
+          local_sql() {
+            docker --host unix:///var/run/docker.sock exec -i "$container" psql -X -w -h /var/run/postgresql -U supabase_admin -d postgres -v ON_ERROR_STOP=1 -qAt "$@"
+          }
+          test "$(local_sql -c "SELECT current_database()='postgres' AND EXISTS(SELECT 1 FROM pg_settings WHERE name='cron.launch_active_jobs' AND context='sighup') AND EXISTS(SELECT 1 FROM pg_available_extensions WHERE name='pg_cron');")" = t
+          local_sql -c "ALTER SYSTEM SET cron.launch_active_jobs = 'off';"
+          test "$(local_sql -c 'SELECT pg_reload_conf();')" = t
+          for attempt in $(seq 1 50); do
+            if test "$(local_sql -c "SELECT current_setting('cron.launch_active_jobs',true);")" = off; then break; fi
+            sleep 0.2
+          done
+          test "$(local_sql -c "SELECT current_setting('cron.launch_active_jobs',true);")" = off
           node scripts/pr359-cba-local-overlay-128.mjs
           cd "$LOCAL_PROJECT"
           supabase db reset --local --no-seed
