@@ -279,6 +279,40 @@ SELECT jsonb_build_object(
    ) m
  ),
 
+ -- Table-owned catalog objects can carry dependencies that are not on the
+ -- table root itself (foreign keys, indexes, policies, rules and defaults).
+ -- Keep this evidence separate from the historical root digest algorithm.
+ 'managedChildDependencyEdges',(
+   WITH children AS (
+     SELECT 'pg_constraint'::regclass::oid AS classid,c.oid AS objid,c.conrelid AS relation_id
+     FROM pg_constraint c WHERE c.conrelid<>0
+     UNION ALL SELECT 'pg_class'::regclass::oid,i.indexrelid,i.indrelid FROM pg_index i
+     UNION ALL SELECT 'pg_policy'::regclass::oid,p.oid,p.polrelid FROM pg_policy p
+     UNION ALL SELECT 'pg_trigger'::regclass::oid,t.oid,t.tgrelid FROM pg_trigger t WHERE NOT t.tgisinternal
+     UNION ALL SELECT 'pg_rewrite'::regclass::oid,r.oid,r.ev_class FROM pg_rewrite r
+     UNION ALL SELECT 'pg_attrdef'::regclass::oid,a.oid,a.adrelid FROM pg_attrdef a
+   ), observations AS (
+     SELECT n.nspname||'.'||c.relname||'#'||c.relkind::text AS identity,
+       jsonb_build_object('childType',child.type,'childIdentity',child.identity,
+         'peerType',peer.type,'peerSchema',peer.schema,'peerIdentity',peer.identity,
+         'dependency',d.deptype::text) AS edge
+     FROM children k JOIN pg_class c ON c.oid=k.relation_id
+     JOIN pg_namespace n ON n.oid=c.relnamespace
+     JOIN pg_depend d ON d.classid=k.classid AND d.objid=k.objid
+     CROSS JOIN LATERAL pg_identify_object(k.classid,k.objid,d.objsubid) child
+     CROSS JOIN LATERAL pg_identify_object(d.refclassid,d.refobjid,d.refobjsubid) peer
+     WHERE n.nspname IN ('public','private','powerhub_private')
+       AND c.relkind IN ('r','p','v','m','S')
+       AND peer.schema IN ('auth','storage','realtime','vault','extensions','cron','net',
+         'supabase_migrations','supabase_functions')
+   ), grouped AS (
+     SELECT identity,edge,count(*)::int AS multiplicity
+     FROM observations GROUP BY identity,edge
+   )
+   SELECT coalesce(jsonb_agg(jsonb_build_object('identity',identity,'edge',edge,
+     'multiplicity',multiplicity) ORDER BY identity,edge),'[]'::jsonb)
+   FROM grouped
+ ),
  -- Separate evidence: raw positions including removed slots, without
  -- weakening the existing strict object fingerprints.
  'reviewedColumnLayouts',(
