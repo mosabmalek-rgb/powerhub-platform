@@ -418,6 +418,7 @@ BEGIN
  old_anchor:=$a$        a.site_id=p.site_id AND a.transaction_type='collection') AS correct_count,$a$;
  new_anchor:=$a$        a.site_id=p.site_id AND a.transaction_type=CASE
           WHEN p.payment_purpose='security_deposit_refund' THEN 'withdrawal'
+          WHEN p.payment_purpose='security_deposit' THEN 'deposit'
           ELSE 'collection' END) AS correct_count,$a$;
  IF (length(expected)-length(replace(expected,old_anchor,'')))/length(old_anchor)<>1
  THEN RAISE EXCEPTION 'CB_A_DEPOSIT_COVERAGE_MOVEMENT_DRIFT'; END IF;
