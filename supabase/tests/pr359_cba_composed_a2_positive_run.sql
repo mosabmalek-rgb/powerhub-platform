@@ -977,7 +977,8 @@ BEGIN
  OR (report->'securityDepositAccounting'->>'glLiabilityNet')::numeric IS DISTINCT FROM 75::numeric
  OR (report->'securityDepositAccounting'->>'liabilityDifference')::numeric IS DISTINCT FROM 0::numeric
  OR (report->'securityDepositAccounting'->>'unmappedEventCount')::bigint IS DISTINCT FROM 0::bigint
- OR report->'securityDepositAccounting'->>'status' IS DISTINCT FROM 'BLOCKED_UNMAPPED_LIABILITY'
+ OR report->'securityDepositAccounting'->>'status' IS DISTINCT FROM 'MATCHED_NUMERICALLY_NOT_CERTIFIED'
+ OR report->'securityDepositAccounting'->>'policyApprovalStatus' IS DISTINCT FROM 'PENDING_ACCOUNTING_MAPPING_APPROVAL'
  OR report->>'accountingCertification' IS DISTINCT FROM 'NOT_CERTIFIED'
  THEN RAISE EXCEPTION 'CB_A_DEPOSIT_GL_CANDIDATE_MISMATCH'; END IF;
  RAISE NOTICE 'PR359_CBA_DEPOSIT_RECEIPT_GL_CANDIDATE_PASS debit=75 credit=75 exact_replay=1; receipt only; NOT_CERTIFIED';
@@ -1110,7 +1111,8 @@ BEGIN
    OR (report->'securityDepositAccounting'->>'glLiabilityNet')::numeric IS DISTINCT FROM expected_balance
    OR (report->'securityDepositAccounting'->>'liabilityDifference')::numeric IS DISTINCT FROM 0::numeric
    OR (report->'securityDepositAccounting'->>'unmappedEventCount')::bigint IS DISTINCT FROM 0::bigint
-   OR report->'securityDepositAccounting'->>'status' IS DISTINCT FROM 'BLOCKED_UNMAPPED_LIABILITY'
+   OR report->'securityDepositAccounting'->>'status' IS DISTINCT FROM 'MATCHED_NUMERICALLY_NOT_CERTIFIED'
+ OR report->'securityDepositAccounting'->>'policyApprovalStatus' IS DISTINCT FROM 'PENDING_ACCOUNTING_MAPPING_APPROVAL'
    OR report->>'accountingCertification' IS DISTINCT FROM 'NOT_CERTIFIED'
    OR (SELECT coalesce(sum(CASE WHEN t.transaction_type='deposit' THEN t.amount
      WHEN t.transaction_type='withdrawal' THEN -t.amount ELSE 0 END),0)
@@ -1181,6 +1183,7 @@ BEGIN
   OR (report->'securityDepositAccounting'->>'glLiabilityNet')::numeric IS DISTINCT FROM 60::numeric
   OR (report->'securityDepositAccounting'->>'liabilityDifference')::numeric IS DISTINCT FROM -60::numeric
   OR (report->'securityDepositAccounting'->>'unmappedEventCount')::bigint IS DISTINCT FROM 1::bigint
+  OR report->'securityDepositAccounting'->>'status' IS DISTINCT FROM 'BLOCKED_UNMAPPED_LIABILITY'
   OR report->>'accountingCertification' IS DISTINCT FROM 'NOT_CERTIFIED'
  THEN RAISE EXCEPTION 'CB_A_MIXED_DEPOSIT_APPLICATION_GL_GAP_NOT_VISIBLE'; END IF;
  RAISE NOTICE 'PR359_CBA_MIXED_DEPOSIT_SETTLEMENT_REPLAY_PASS receipt=100 application=60 refund=40; application GL gap=60; NOT_CERTIFIED';
