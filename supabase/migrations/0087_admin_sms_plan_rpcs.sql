@@ -1,3 +1,22 @@
+-- Corrected historical source; preserve owner, ACL and security mode while removing defaults.
+-- Validated RESTRICT-only approach from the isolated CB-A history probe.
+CREATE TEMP TABLE cba_0087_before ON COMMIT DROP AS
+SELECT p.oid::regprocedure::text AS signature,p.proowner,p.prosecdef,p.proconfig,p.proacl,p.pronargdefaults
+FROM pg_proc p
+WHERE p.oid IN ('public.powerhub_admin_create_sms_plan(bigint,text,text,text,integer,boolean)'::regprocedure,
+                'public.powerhub_admin_update_sms_plan(bigint,bigint,text,text,integer,boolean)'::regprocedure);
+DO $verify$
+BEGIN
+ IF (SELECT count(*) FROM cba_0087_before)<>2
+    OR (SELECT count(*) FROM cba_0087_before WHERE pronargdefaults IN (3,4) AND prosecdef
+           AND proowner=(SELECT oid FROM pg_roles WHERE rolname=current_user))<>2
+    OR (SELECT count(*) FROM cba_0087_before WHERE signature LIKE '%create_sms_plan%' AND pronargdefaults=3)<>1
+    OR (SELECT count(*) FROM cba_0087_before WHERE signature LIKE '%update_sms_plan%' AND pronargdefaults=4)<>1
+ THEN RAISE EXCEPTION 'CB_A_0087_UNEXPECTED_SOURCE_CONTRACT'; END IF;
+END $verify$;
+DROP FUNCTION public.powerhub_admin_create_sms_plan(bigint,text,text,text,integer,boolean) RESTRICT;
+DROP FUNCTION public.powerhub_admin_update_sms_plan(bigint,bigint,text,text,integer,boolean) RESTRICT;
+
 create or replace function public.powerhub_admin_create_sms_plan(
   p_actor_user_id bigint,
   p_code text,
@@ -83,3 +102,31 @@ revoke all on function public.powerhub_admin_update_sms_plan(bigint,bigint,text,
 revoke all on function public.powerhub_admin_update_sms_plan(bigint,bigint,text,text,integer,boolean) from authenticated;
 grant execute on function public.powerhub_admin_create_sms_plan(bigint,text,text,text,integer,boolean) to service_role;
 grant execute on function public.powerhub_admin_update_sms_plan(bigint,bigint,text,text,integer,boolean) to service_role;
+
+DO $verify$
+DECLARE old record; fn regprocedure; actual record;
+BEGIN
+ FOR old IN SELECT * FROM cba_0087_before LOOP
+  fn:=to_regprocedure(old.signature);
+  IF fn IS NULL THEN RAISE EXCEPTION 'CB_A_0087_MISSING_FUNCTION: %',old.signature; END IF;
+  SELECT p.proowner,p.prosecdef,p.proconfig,p.pronargdefaults INTO STRICT actual FROM pg_proc p WHERE p.oid=fn;
+  IF actual.proowner IS DISTINCT FROM old.proowner
+     OR actual.prosecdef IS DISTINCT FROM old.prosecdef
+     OR actual.proconfig IS DISTINCT FROM old.proconfig
+     OR actual.pronargdefaults<>0
+     OR NOT has_function_privilege('service_role',fn,'EXECUTE')
+     OR has_function_privilege('anon',fn,'EXECUTE')
+     OR has_function_privilege('authenticated',fn,'EXECUTE')
+     OR EXISTS(SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+       WHERE p.oid=fn AND a.grantee=0 AND a.privilege_type='EXECUTE')
+     OR EXISTS(
+       (SELECT grantor,grantee,privilege_type,is_grantable FROM aclexplode(old.proacl)
+        EXCEPT SELECT grantor,grantee,privilege_type,is_grantable FROM pg_proc p CROSS JOIN LATERAL aclexplode(p.proacl) WHERE p.oid=fn)
+       UNION ALL
+       (SELECT grantor,grantee,privilege_type,is_grantable FROM pg_proc p CROSS JOIN LATERAL aclexplode(p.proacl) WHERE p.oid=fn
+        EXCEPT SELECT grantor,grantee,privilege_type,is_grantable FROM aclexplode(old.proacl))
+     )
+  THEN RAISE EXCEPTION 'CB_A_0087_RECREATED_CONTRACT_MISMATCH: %',fn; END IF;
+ END LOOP;
+ RAISE NOTICE 'PR359_CBA_0087_REPAIRED_SOURCE_PASS';
+END $verify$;
