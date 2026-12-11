@@ -40,4 +40,90 @@ BEGIN
 END $verify$;\n`;
 const bytes=Buffer.from(prefix+"\n"+source.toString("utf8")+"\n"+post);
 writeFileSync(path,bytes);
+
+const overlays=[];
+function overlay(original,expectedBlob,transform){
+ const r=manifest.rows.find(x=>x.original===original);
+ assert.ok(r);
+ const local=join(project,"supabase","migrations",r.localFile);
+ const raw=readFileSync(local);
+ assert.equal(gitBlob(raw),expectedBlob);
+ assert.equal(sha(raw),r.sha256);
+ const patched=Buffer.from(transform(raw.toString("utf8"),Number(r.localVersion)-1));
+ writeFileSync(local,patched);
+ overlays.push({original,localVersion:r.localVersion,sourceBlob:expectedBlob,originalSha256:sha(raw),overlaySha256:sha(patched)});
+}
+// Restrictive replacement of the source-pinned OUT contract. All work is
+// transactional under the local migration runner; retain owner and ACL.
+overlay("20260920114622_powerhub_staff_permissions_deny_all_fix.sql","e630e0b89cb9d82322620b6e7e0af1523d610e93",(source,n)=>`
+CREATE TEMP TABLE cba_staff_before ON COMMIT DROP AS
+SELECT p.proowner,p.prosecdef,p.proconfig,p.proacl,pg_get_function_result(p.oid) AS result_type,array_to_string(p.proargnames,',') AS argnames
+FROM pg_proc p WHERE p.oid=to_regprocedure('public.powerhub_update_staff_profile_permissions(bigint,bigint,bigint,bigint,bigint,jsonb)');
+DO $guard$
+DECLARE old record; fn regprocedure:='public.powerhub_update_staff_profile_permissions(bigint,bigint,bigint,bigint,bigint,jsonb)'::regprocedure;
+BEGIN
+ SELECT * INTO STRICT old FROM cba_staff_before;
+ IF current_user<>'postgres' OR (SELECT count(*) FROM supabase_migrations.schema_migrations)<>${n}
+ OR old.proowner<>(SELECT oid FROM pg_roles WHERE rolname=current_user) OR old.prosecdef
+ OR old.result_type<>'TABLE(profile_id bigint, target_user_id bigint)'
+ OR old.argnames<>'p_tenant_id,p_site_id,p_actor_user_id,p_profile_id,p_custom_role_id,p_permissions,profile_id,target_user_id'
+ OR NOT has_function_privilege('service_role',fn,'EXECUTE') OR has_function_privilege('anon',fn,'EXECUTE') OR has_function_privilege('authenticated',fn,'EXECUTE')
+ OR (SELECT count(*) FROM aclexplode(old.proacl))<>2
+ OR NOT EXISTS(SELECT 1 FROM aclexplode(old.proacl) a WHERE a.grantee=old.proowner AND a.grantor=old.proowner AND a.privilege_type='EXECUTE' AND NOT a.is_grantable)
+ OR NOT EXISTS(SELECT 1 FROM aclexplode(old.proacl) a JOIN pg_roles r ON r.oid=a.grantee WHERE r.rolname='service_role' AND a.grantor=old.proowner AND a.privilege_type='EXECUTE' AND NOT a.is_grantable)
+ THEN RAISE EXCEPTION 'CB_A_STAFF_PREDECESSOR_MISMATCH'; END IF;
+END $guard$;
+DROP FUNCTION public.powerhub_update_staff_profile_permissions(bigint,bigint,bigint,bigint,bigint,jsonb) RESTRICT;
+${source}
+REVOKE ALL ON FUNCTION public.powerhub_update_staff_profile_permissions(bigint,bigint,bigint,bigint,bigint,jsonb) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.powerhub_update_staff_profile_permissions(bigint,bigint,bigint,bigint,bigint,jsonb) TO service_role;
+DO $verify$
+DECLARE old record; actual record; fn regprocedure:='public.powerhub_update_staff_profile_permissions(bigint,bigint,bigint,bigint,bigint,jsonb)'::regprocedure;
+BEGIN
+ SELECT * INTO STRICT old FROM cba_staff_before;
+ SELECT p.proowner,p.prosecdef,p.proconfig,p.proacl,pg_get_function_result(p.oid) AS result_type,array_to_string(p.proargnames,',') AS argnames INTO STRICT actual FROM pg_proc p WHERE p.oid=fn;
+ IF actual.proowner IS DISTINCT FROM old.proowner OR actual.prosecdef IS DISTINCT FROM old.prosecdef OR actual.proconfig IS DISTINCT FROM old.proconfig
+ OR actual.result_type<>'TABLE(profile_id bigint, target_user_id bigint, replayed boolean)' OR actual.argnames<>old.argnames||',replayed'
+ OR NOT has_function_privilege('service_role',fn,'EXECUTE') OR has_function_privilege('anon',fn,'EXECUTE') OR has_function_privilege('authenticated',fn,'EXECUTE')
+ OR EXISTS((SELECT * FROM aclexplode(old.proacl) EXCEPT SELECT * FROM aclexplode(actual.proacl)) UNION ALL (SELECT * FROM aclexplode(actual.proacl) EXCEPT SELECT * FROM aclexplode(old.proacl)))
+ THEN RAISE EXCEPTION 'CB_A_STAFF_REPLACEMENT_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_LOCAL_STAFF_CONTRACT_CANDIDATE_PASS';
+END $verify$;
+`);
+const paymentFixture=readFileSync(join(process.env.GITHUB_WORKSPACE,"supabase/tests/fixtures/pr359_cba_staging_payment_documentation_ledger_20261208.sql"));
+assert.equal(gitBlob(paymentFixture),"e6b55d5a7ff243a5f13603151a8a0c2efe3f95a3");
+overlay("20260920143000_payment_documentation_financial_uniqueness.sql","fa97d92ca864c411bac5e470e694f5d9f6603640",(source,n)=>{
+ const f=paymentFixture.toString("utf8");
+ assert.equal(f.split(old).length,2);
+ return f.replace(old,"(SELECT count(*) FROM supabase_migrations.schema_migrations)<>"+n)+"\n"+source+`
+DO $verify$
+DECLARE rel regclass:='public.payment_documentation_requests'::regclass; idx text;
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_class WHERE oid=rel AND relrowsecurity AND pg_get_userbyid(relowner)='postgres')
+ OR has_table_privilege('anon',rel,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+ OR has_table_privilege('authenticated',rel,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+ OR NOT has_table_privilege('service_role',rel,'SELECT') OR NOT has_table_privilege('service_role',rel,'INSERT') OR NOT has_table_privilege('service_role',rel,'UPDATE')
+ OR EXISTS(SELECT 1 FROM pg_class c CROSS JOIN LATERAL aclexplode(coalesce(c.relacl,acldefault('r',c.relowner))) a WHERE c.oid=rel AND a.grantee=0)
+ OR (SELECT count(*) FROM pg_constraint WHERE conrelid=rel AND contype='f' AND convalidated)<>8
+ OR EXISTS(SELECT 1 FROM public.payment_documentation_requests)
+ THEN RAISE EXCEPTION 'CB_A_LOCAL_PAYMENT_DOCUMENTATION_MISMATCH'; END IF;
+ FOREACH idx IN ARRAY ARRAY['payment_documentation_requests_pending_invoice_uidx','payment_documentation_requests_payment_uidx'] LOOP
+  IF NOT EXISTS(SELECT 1 FROM pg_index WHERE indexrelid=to_regclass('public.'||idx) AND indrelid=rel AND indisunique AND indisvalid AND indpred IS NOT NULL)
+  THEN RAISE EXCEPTION 'CB_A_LOCAL_PAYMENT_DOCUMENTATION_INDEX'; END IF;
+ END LOOP;
+ RAISE NOTICE 'PR359_CBA_LOCAL_PAYMENT_DOCUMENTATION_CANDIDATE_PASS; historical provenance unresolved';
+END $verify$;
+`;
+});
+// Never activate a scheduler in the candidate replay. Stop before this
+// source until the managed extension and disabled worker are proven.
+overlay("20260920180000_platform_announcements_scheduler.sql","d96c33f90143bf571722515a2f14a1bf0b87324c",(source)=>`
+DO $guard$
+BEGIN
+ IF current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'off'
+ THEN RAISE EXCEPTION 'CB_A_LOCAL_CRON_WORKER_NOT_PROVEN_DISABLED'; END IF;
+END $guard$;
+`+source);
+writeFileSync(join(process.env.RUNNER_TEMP,"cba-local-overlay-additional.json"),JSON.stringify({status:"CANDIDATE_ONLY",historicalProvenanceApproved:false,releaseAuthorized:false,overlays},null,2)+"\n",{flag:"wx"});
+
 writeFileSync(join(process.env.RUNNER_TEMP,"cba-local-overlay-128.json"),JSON.stringify({status:"CANDIDATE_ONLY",historicalProvenanceApproved:false,releaseAuthorized:false,fixtureBlob:"82340d7fe344d2f925fbaff51f89a0db32cb763a",sourceBlob:"fcafc96e4fc5d503f3699f93fc864eb590464cbc",originalSha256:sha(source),overlaySha256:sha(bytes),localFile:row.localFile},null,2)+"\n",{flag:"wx"});
