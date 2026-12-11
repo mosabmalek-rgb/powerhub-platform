@@ -11,19 +11,19 @@ where s.tenant_id = t.id
   and s.package_code is not null
   and t.package_code is distinct from s.package_code;
 
-do $
+do $$
 begin
   if exists (select 1 from public.tenants where package_code is null) then
     raise exception 'TENANT_PACKAGE_CODE_BACKFILL_INCOMPLETE'
       using errcode='23514';
   end if;
 end
-$;
+$$;
 
 alter table public.tenants
   alter column package_code set not null;
 
-do $
+do $$
 begin
   if not exists (
     select 1 from pg_constraint
@@ -35,7 +35,7 @@ begin
       check (package_code in ('basic','advanced','professional','business','vip'));
   end if;
 end
-$;
+$$;
 
 drop function if exists public.powerhub_admin_update_subscription(bigint, bigint, text, text, text, timestamptz, boolean, text, bigint);
 drop function if exists public.powerhub_admin_quick_upgrade_owner_plan(bigint, bigint, text, text);
@@ -380,6 +380,6 @@ $$;
 revoke all on function public.powerhub_create_generator_owner_subscription(bigint, uuid, text, text, text, text, text, text, text, text, text, text, text, text, text, text, text, timestamptz, integer) from public, anon, authenticated;
 grant execute on function public.powerhub_create_generator_owner_subscription(bigint, uuid, text, text, text, text, text, text, text, text, text, text, text, text, text, text, text, timestamptz, integer) to service_role;
 
-comment on function public.powerhub_create_generator_owner_subscription(bigint, uuid, text, text, text, text, text, text, text, text, text, text, text, text, text, text, timestamptz, integer)
+comment on function public.powerhub_create_generator_owner_subscription(bigint, uuid, text, text, text, text, text, text, text, text, text, text, text, text, text, text, text, timestamptz, integer)
 is 'Creates a generator-owner subscription atomically with its active main branch named الفرع الرئيسي by default.';;
 

@@ -174,7 +174,7 @@ BEGIN
   'limitations',jsonb_build_array('NOT_A_FINANCIAL_CERTIFICATION','OPENING_EVIDENCE_IS_SEPARATE',
      'CASH_TRANSACTION_PROVENANCE_IS_AGGREGATE_ONLY','OTHER_GL_SOURCES_ARE_OUT_OF_SCOPE'));
 END;
-$function$
+$function$;
 
 REVOKE ALL ON FUNCTION public.powerhub_financial_gl_subledger_document_audit(bigint,bigint,text) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.powerhub_financial_gl_subledger_document_audit(bigint,bigint,text) TO service_role;

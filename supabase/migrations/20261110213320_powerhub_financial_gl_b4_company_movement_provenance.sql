@@ -267,7 +267,7 @@ BEGIN
       'HISTORICAL_OPENING_DOCUMENTS_ARE_SEPARATE',
       'NO_FINAL_ACCOUNTING_CERTIFICATION'));
 END;
-$function$
+$function$;
 
 REVOKE ALL ON FUNCTION public.powerhub_financial_gl_company_movement_audit(bigint,bigint,text) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.powerhub_financial_gl_company_movement_audit(bigint,bigint,text) TO service_role;
