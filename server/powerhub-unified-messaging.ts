@@ -489,6 +489,14 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
       if (paymentsError || !Array.isArray(payments)) throw new Error("تعذر تحميل دفعات الأتمتة.");
       if (payments.length === 0) break;
       lastPaymentId = validateAutomationIdPage(payments, lastPaymentId);
+      // Validate source associations before accounting for either historical
+      // or newly queued rows. Coercion alone is not proof of identity.
+      for (const payment of payments) {
+        if (!isMatchingPaymentIdentity(payment.subscriber_id, Number(payment.subscriber_id)) ||
+            (payment.invoice_id !== null && !isMatchingPaymentIdentity(payment.invoice_id, Number(payment.invoice_id)))) {
+          throw new Error("تعذر تأكيد هوية المشترك أو الفاتورة في دفعات الأتمتة.");
+        }
+      }
       requestedCount += payments.length;
 
       const paymentOperationKeys = payments.map((payment: any) => `automation:${automation.id}:payment:${payment.id}`);
