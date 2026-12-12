@@ -192,6 +192,28 @@ jobs:
           SQL
           node -e 'const fs=require("fs"),a=require("assert/strict");const x=JSON.parse(fs.readFileSync(process.argv[1]));a.equal(x.localLedgerCount,700);a.equal(x.exactVersionCoverage,true);a.equal(x.operationalEmptyBoundary,true);a.equal(x.releaseAuthorized,false)' "$RUNNER_TEMP/cba-complete-local-replay.json"
           echo PR359_CBA_COMPLETE_LOCAL_LEDGER_AND_OPERATIONAL_BOUNDARY_PASS
+      - name: Capture raw CLI replay catalog before composition
+        if: always() && steps.overlay_replay.outcome == 'success'
+        run: |
+          set -euo pipefail
+          test "$LOCAL_PROJECT" = "$RUNNER_TEMP/pr359-cba-local-schema"
+          test ! -e "$LOCAL_PROJECT/supabase/.temp/project-ref"
+          test "$(git hash-object scripts/pr359-cba-candidate-catalog.sql)" = 7c92ec59125fb84f7b18de7833391e2726585ddb
+          container=supabase_db_pr359-cba-local-schema
+          test "$(docker --host unix:///var/run/docker.sock inspect -f '{{.Name}}' "$container")" = "/$container"
+          docker --host unix:///var/run/docker.sock exec -i "$container" psql -X -w -h /var/run/postgresql -U postgres -d postgres -v ON_ERROR_STOP=1 -qAt < scripts/pr359-cba-candidate-catalog.sql > "$RUNNER_TEMP/cba-raw-cli-catalog.json"
+          node -e 'const a=require("assert/strict"),fs=require("fs");const c=JSON.parse(fs.readFileSync(process.argv[1]));a.deepEqual(c.schemas,["powerhub_private","private","public"]);a.ok(c.objects.length>0);console.log("PR359_CBA_RAW_CLI_CATALOG_CAPTURED objects="+c.objects.length)' "$RUNNER_TEMP/cba-raw-cli-catalog.json"
+          printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/cba-raw-cli-revision.txt"
+      - name: Upload raw CLI replay catalog
+        if: always() && steps.overlay_replay.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-raw-cli-catalog
+          path: |
+            ${{ runner.temp }}/cba-raw-cli-catalog.json
+            ${{ runner.temp }}/cba-raw-cli-revision.txt
+          if-no-files-found: error
+          retention-days: 14
       - name: Upload complete local replay evidence
         if: always() && steps.overlay_replay.outcome == 'success'
         uses: actions/upload-artifact@v4
