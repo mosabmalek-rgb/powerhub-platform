@@ -971,6 +971,19 @@ BEGIN
  SELECT jsonb_build_array((SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id) FROM public.payments p WHERE p.tenant_id=tenant),
  (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM public.account_transactions t WHERE t.tenant_id=tenant),
  (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM public.subscriber_balance_ledger l WHERE l.tenant_id=tenant)) INTO before_rows;
+ -- A real receipt exists but has not yet been posted to the GL.
+ report:=public.powerhub_financial_gl_subledger_reconciliation(tenant,site,period_key);
+ IF (report->'securityDepositAccounting'->>'eventCount')::bigint IS DISTINCT FROM 1::bigint
+ OR (report->'securityDepositAccounting'->>'ledgerNet')::numeric IS DISTINCT FROM 75::numeric
+ OR (report->'securityDepositAccounting'->>'glLiabilityNet')::numeric IS DISTINCT FROM 0::numeric
+ OR (report->'securityDepositAccounting'->>'liabilityDifference')::numeric IS DISTINCT FROM 75::numeric
+ OR (report->'securityDepositAccounting'->>'unmappedEventCount')::bigint IS DISTINCT FROM 1::bigint
+ OR (report->'securityDepositAccounting'->>'candidateNumericallyMatched')::boolean IS DISTINCT FROM false
+ OR report->'securityDepositAccounting'->>'status' IS DISTINCT FROM 'BLOCKED_UNMAPPED_LIABILITY'
+ OR (report->'securityDepositAccounting'->>'accountingMappingApproved')::boolean IS DISTINCT FROM false
+ OR report->>'accountingCertification' IS DISTINCT FROM 'NOT_CERTIFIED'
+ THEN RAISE EXCEPTION 'CB_A_UNPOSTED_DEPOSIT_RECONCILIATION_GATE_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_UNPOSTED_DEPOSIT_RECONCILIATION_GATE_PASS';
  plan:=public.powerhub_financial_gl_source_plan(tenant,site,'payment',receipt.security_deposit_payment_id);
  posted:=public.powerhub_financial_gl_post_source(tenant,site,'payment',receipt.security_deposit_payment_id,reviewer);
  replay:=public.powerhub_financial_gl_post_source(tenant,site,'payment',receipt.security_deposit_payment_id,reviewer);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mobileSyncApproveInput, mobileSyncBulkApprovalInput, mobileSyncReadingDetailInput, mobileSyncReadingsInput, mobileSyncSummaryInput } from "./powerhub";
+import { mobileSyncPageIds, mobileSyncApproveInput, mobileSyncBulkApprovalInput, mobileSyncReadingDetailInput, mobileSyncReadingsInput, mobileSyncSummaryInput } from "./powerhub";
 
 describe("mobile sync reading details input", () => {
   it("accepts a scoped reading-details request and supplies safe pagination defaults", () => {
@@ -49,5 +49,18 @@ describe("mobile sync summary filter contract", () => {
 
   it("rejects invalid technician filters", () => {
     expect(mobileSyncSummaryInput.safeParse({ siteId: 16, userId: 0 }).success).toBe(false);
+  });
+});
+
+
+describe("mobile sync page subscriber lookup IDs", () => {
+  it("deduplicates numeric and canonical string IDs without limiting them to the first thousand subscribers", () => {
+    expect(mobileSyncPageIds([10001, "10002", 10001, "10001", 10003])).toEqual([10001, 10002, 10003]);
+  });
+  it("returns no lookup IDs for an empty page", () => {
+    expect(mobileSyncPageIds([])).toEqual([]);
+  });
+  it("ignores invalid or imprecise identifiers", () => {
+    expect(mobileSyncPageIds([null, undefined, true, false, "", "001", "1e3", "1.2", -1, 0, 1.2, Number.MAX_SAFE_INTEGER + 1, "9007199254740992", 4])).toEqual([4]);
   });
 });

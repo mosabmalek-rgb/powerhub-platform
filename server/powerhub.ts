@@ -271,6 +271,14 @@ const siteInput = z.object({
 });
 
 const siteScoped = z.object({ siteId: z.number().int().positive() });
+// Retain the distinct, exact positive safe integer IDs of the bounded page.
+export function mobileSyncPageIds(values: readonly unknown[]): number[] {
+  return [...new Set(values.flatMap(value => {
+    if (typeof value !== "number" && (typeof value !== "string" || !/^[1-9][0-9]*$/.test(value))) return [];
+    const id = Number(value);
+    return Number.isSafeInteger(id) && id > 0 ? [id] : [];
+  }))];
+}
 export const mobileSyncSummaryInput = siteScoped.extend({
   userId: z.number().int().positive().optional(),
   from: z.string().datetime().optional(),
@@ -8700,13 +8708,20 @@ export const powerhubRouter = router({
       if (input.to) auditQuery = auditQuery.lte("created_at", input.to);
       const { data: auditRows, error: auditError } = await auditQuery.order("created_at", { ascending: false }).range((input.page - 1) * input.pageSize, input.page * input.pageSize - 1);
       if (auditError) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر تحميل تدقيق القراءات الميدانية من Supabase." });
-      const readingIds = (auditRows ?? []).map((row) => Number(row.entity_id)).filter(Number.isInteger);
+      const readingIds = mobileSyncPageIds((auditRows ?? []).map((row) => row.entity_id));
       if (!readingIds.length) return [];
-      const [readingsResult, subscribersResult] = await Promise.all([
-        supabaseAdmin().from("meter_readings").select("id, version_no, subscriber_id, previous_reading_value, reading_value, reading_at, status").eq("tenant_id", access.tenantId).in("id", readingIds),
-        supabaseAdmin().from("subscribers").select("id, full_name, subscriber_no").eq("tenant_id", access.tenantId).eq("site_id", input.siteId),
-      ]);
-      if (readingsResult.error || subscribersResult.error) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر تحميل تفاصيل القراءات الميدانية من Supabase." });
+      const readingsResult = await supabaseAdmin().from("meter_readings")
+        .select("id, version_no, subscriber_id, previous_reading_value, reading_value, reading_at, status")
+        .eq("tenant_id", access.tenantId).in("id", readingIds);
+      if (readingsResult.error || !Array.isArray(readingsResult.data)) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر تحميل تفاصيل القراءات الميدانية من Supabase." });
+      const subscriberIds = mobileSyncPageIds(readingsResult.data.map(reading => reading.subscriber_id));
+      if (!subscriberIds.length) return [];
+      // A branch can contain more rows than the PostgREST default response
+      // limit. Load only subscribers referenced by this bounded reading page.
+      const subscribersResult = await supabaseAdmin().from("subscribers")
+        .select("id, full_name, subscriber_no").eq("tenant_id", access.tenantId)
+        .eq("site_id", input.siteId).in("id", subscriberIds);
+      if (subscribersResult.error || !Array.isArray(subscribersResult.data)) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر تحميل تفاصيل القراءات الميدانية من Supabase." });
       const readingsById = new Map((readingsResult.data ?? []).map((reading) => [Number(reading.id), reading]));
       const subscribersById = new Map((subscribersResult.data ?? []).map((subscriber) => [Number(subscriber.id), subscriber]));
       return (auditRows ?? []).flatMap((audit) => {
