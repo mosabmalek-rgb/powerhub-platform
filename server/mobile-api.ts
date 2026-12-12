@@ -1063,7 +1063,8 @@ export function registerMobileApi(app: Express) {
     }
     const { data, error } = outcome;
     const row = Array.isArray(data) ? (data.length === 1 ? data[0] : null) : data;
-    if (!error && (!row || !Number.isSafeInteger(Number(row.reading_id)) ||
+    if (!error && (!row || !(typeof row.reading_id === "number" || (typeof row.reading_id === "string" && /^[1-9][0-9]*$/.test(row.reading_id))) ||
+        !Number.isSafeInteger(Number(row.reading_id)) ||
         Number(row.reading_id) <= 0 || !["draft", "pending_review", "approved", "rejected"].includes(row.status) ||
         typeof row.replayed !== "boolean")) {
       return sendError(res, 503, "READING_OUTCOME_UNCONFIRMED", "لم يتأكد حفظ القراءة. أعد المزامنة بنفس العملية.", true);

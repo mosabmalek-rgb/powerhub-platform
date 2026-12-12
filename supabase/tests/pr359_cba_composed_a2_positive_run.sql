@@ -1003,6 +1003,7 @@ BEGIN
  OR (SELECT count(*) FROM public.financial_gl_lines l WHERE l.entry_id=v_posted_entry_id AND l.amount=75 AND ((l.account_code='1010' AND l.side='debit') OR (l.account_code='2260' AND l.side='credit')))<>2
  OR NOT EXISTS(SELECT 1 FROM public.financial_gl_accounts a WHERE a.tenant_id=tenant AND a.code='2260' AND a.account_class='liability' AND a.normal_side='credit')
  OR before_rows IS DISTINCT FROM after_rows
+ OR (report->'securityDepositAccounting'->>'glLiabilityLineCount')::bigint IS DISTINCT FROM 1::bigint
  OR (report->'securityDepositAccounting'->>'glLiabilityNet')::numeric IS DISTINCT FROM 75::numeric
  OR (report->'securityDepositAccounting'->>'liabilityDifference')::numeric IS DISTINCT FROM 0::numeric
  OR (report->'securityDepositAccounting'->>'unmappedEventCount')::bigint IS DISTINCT FROM 0::bigint
@@ -1019,6 +1020,7 @@ BEGIN
  IF (report->'securityDepositAccounting'->>'eventCount')::bigint IS DISTINCT FROM 0::bigint
  OR (report->'securityDepositAccounting'->>'ledgerNet')::numeric IS DISTINCT FROM 0::numeric
  OR (report->'securityDepositAccounting'->>'glLiabilityNet')::numeric IS DISTINCT FROM 0::numeric
+ OR (report->'securityDepositAccounting'->>'glLiabilityLineCount')::bigint IS DISTINCT FROM 0::bigint
  OR report->'securityDepositAccounting'->>'status' IS DISTINCT FROM 'NOT_APPLICABLE'
  THEN RAISE EXCEPTION 'CB_A_DEPOSIT_PRIOR_PERIOD_RECONCILIATION_MISMATCH'; END IF;
  RAISE NOTICE 'PR359_CBA_DEPOSIT_PRIOR_PERIOD_BOUNDARY_PASS';

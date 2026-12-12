@@ -11,7 +11,7 @@ DECLARE fn oid:=to_regprocedure('public.powerhub_financial_gl_subledger_reconcil
   ' v_rows:=jsonb_build_array('
  ];
  replacements text[]:=ARRAY[
-  E' v_rows jsonb; v_bad bigint; v_mismatch bigint; v_gl_entries bigint;\n v_deposit_events bigint; v_deposit_receipts numeric; v_deposit_net numeric; v_deposit_gl_net numeric; v_deposit_unmapped bigint; v_deposit_cash numeric; v_deposit_wallet numeric; v_deposit_cash_count bigint;',
+  E' v_rows jsonb; v_bad bigint; v_mismatch bigint; v_gl_entries bigint;\n v_deposit_events bigint; v_deposit_receipts numeric; v_deposit_net numeric; v_deposit_gl_net numeric; v_deposit_gl_line_count bigint; v_deposit_unmapped bigint; v_deposit_cash numeric; v_deposit_wallet numeric; v_deposit_cash_count bigint;',
   $a$ INTO v_bad,v_mismatch FROM jsonb_array_elements(v_rows) x;
  -- A zero net liability is not evidence that receipts, applications and refunds
  -- were mapped to approved GL accounts. Preserve the existing check counts;
@@ -24,8 +24,8 @@ DECLARE fn oid:=to_regprocedure('public.powerhub_financial_gl_subledger_reconcil
  WHERE l.tenant_id=p_tenant_id AND l.site_id=p_site_id
  AND l.balance_type='security_deposit' AND l.created_at<v_cutoff;
  -- Expose numerical reconciliation independently of policy certification.
- SELECT coalesce(sum(CASE WHEN l.side='credit' THEN l.amount ELSE -l.amount END),0)
- INTO v_deposit_gl_net
+ SELECT coalesce(sum(CASE WHEN l.side='credit' THEN l.amount ELSE -l.amount END),0),count(*)
+ INTO v_deposit_gl_net,v_deposit_gl_line_count
  FROM public.financial_gl_lines l JOIN public.financial_gl_entries e ON e.id=l.entry_id
  WHERE e.tenant_id=p_tenant_id AND e.site_id=p_site_id AND e.period<=p_period
  AND l.account_code='2260';
@@ -84,20 +84,21 @@ DECLARE fn oid:=to_regprocedure('public.powerhub_financial_gl_subledger_reconcil
        WHERE k.tenant_id=l.tenant_id AND k.site_id=l.site_id AND k.payment_id=l.payment_id
        AND k.subscriber_id=l.subscriber_id AND k.created_at<v_cutoff
        AND k.balance_type='security_deposit' AND k.entry_type=l.entry_type AND k.direction=l.direction)))) END);
- IF v_deposit_events>0 OR v_deposit_gl_net<>0 THEN v_bad:=v_bad+1; END IF;
+ IF v_deposit_events>0 OR v_deposit_gl_line_count>0 THEN v_bad:=v_bad+1; END IF;
  RETURN jsonb_build_object$a$,
   $a$ 'checks',v_rows,
  'securityDepositAccounting',jsonb_build_object(
-  'status',CASE WHEN v_deposit_events=0 AND v_deposit_gl_net=0 THEN 'NOT_APPLICABLE'
+  'status',CASE WHEN v_deposit_events=0 AND v_deposit_gl_line_count=0 THEN 'NOT_APPLICABLE'
+    WHEN v_deposit_events=0 AND v_deposit_gl_line_count>0 THEN 'BLOCKED_UNMAPPED_LIABILITY'
     WHEN v_deposit_unmapped<>0 THEN 'BLOCKED_UNMAPPED_LIABILITY'
     WHEN v_deposit_net IS DISTINCT FROM v_deposit_gl_net THEN 'BLOCKED_LIABILITY_DIFFERENCE'
     ELSE 'MATCHED_NUMERICALLY_NOT_CERTIFIED' END,
-  'policyApprovalStatus',CASE WHEN v_deposit_events=0 AND v_deposit_gl_net=0
+  'policyApprovalStatus',CASE WHEN v_deposit_events=0 AND v_deposit_gl_line_count=0
     THEN 'NOT_APPLICABLE' ELSE 'PENDING_ACCOUNTING_MAPPING_APPROVAL' END,
   'eventCount',v_deposit_events,'receiptAmount',v_deposit_receipts,'ledgerNet',v_deposit_net,
-  'glLiabilityNet',v_deposit_gl_net,'liabilityDifference',v_deposit_net-v_deposit_gl_net,
+  'glLiabilityNet',v_deposit_gl_net,'glLiabilityLineCount',v_deposit_gl_line_count,'liabilityDifference',v_deposit_net-v_deposit_gl_net,
   'unmappedEventCount',v_deposit_unmapped,
-  'candidateNumericallyMatched',v_deposit_unmapped=0 AND v_deposit_net=v_deposit_gl_net,
+  'candidateNumericallyMatched',v_deposit_unmapped=0 AND v_deposit_net=v_deposit_gl_net AND (v_deposit_events>0 OR v_deposit_gl_line_count=0),
   'accountingMappingApproved',false,'includedInDifferenceCount',false),$a$,
   $a$ -- Count only verified, posted refundable-deposit receipts as cash inflow.
  -- Unknown deposits remain blocked; withdrawals are already included above.

@@ -38,7 +38,7 @@ export function isInvoiceOverdueEligible(input: {
   const nowTimestamp = input.now.getTime();
   const eligibleTimestamp = dueTimestamp + input.afterDueHours * 60 * 60 * 1000;
   if (!Number.isFinite(nowTimestamp) || !Number.isFinite(eligibleTimestamp) || nowTimestamp < eligibleTimestamp) return false;
-  if (input.minBalance != null && (!Number.isFinite(input.minBalance) || balance < input.minBalance)) return false;
+  if (input.minBalance != null && (!Number.isFinite(input.minBalance) || input.minBalance < 0 || balance < input.minBalance)) return false;
   return true;
 }
 

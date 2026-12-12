@@ -86,6 +86,10 @@ describe("overdue invoice reminder hour eligibility", () => {
     expect(isInvoiceOverdueEligible({ ...args, balanceDue: null })).toBe(false);
   });
 
+  it.each([-1, NaN, Infinity])("rejects invalid minimum balance configuration %s", (minBalance) => {
+    expect(isInvoiceOverdueEligible({ dueDate, balanceDue: 50, now: new Date("2026-10-12T12:00:00Z"), afterDueHours: 0, minBalance })).toBe(false);
+  });
+
   it("rejects invalid dates and invalid delay configuration", () => {
     expect(isInvoiceOverdueEligible({
       dueDate: "not-a-date", balanceDue: 50, now: new Date("2026-10-12T12:00:00.000Z"), afterDueHours: 24,

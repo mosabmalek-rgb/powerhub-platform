@@ -275,10 +275,10 @@ describe("Mobile API subscribers route", () => {
       expect(res.statusCode).toBeGreaterThanOrEqual(400);
     });
 
-  it.each(["rejected", "empty", "ambiguous", "incomplete", "unknown-status"] as const)("keeps evidence and returns a retryable result for an unconfirmed write: %s", async (mode) => {
+  it.each(["rejected", "empty", "ambiguous", "incomplete", "unknown-status", "boolean-id", "noncanonical-id"] as const)("keeps evidence and returns a retryable result for an unconfirmed write: %s", async (mode) => {
     const row = { reading_id: 601, status: "pending_review", consumption_kwh: "5", replayed: false };
     if (mode === "rejected") state.rpc.mockRejectedValue(new Error("fixture response lost"));
-    else state.rpc.mockResolvedValue({ data: mode === "empty" ? [] : mode === "ambiguous" ? [row, row] : mode === "unknown-status" ? [{ ...row, status: "unknown" }] : [{ reading_id: 601 }], error: null });
+    else state.rpc.mockResolvedValue({ data: mode === "empty" ? [] : mode === "ambiguous" ? [row, row] : mode === "unknown-status" ? [{ ...row, status: "unknown" }] : mode === "boolean-id" ? [{ ...row, reading_id: true }] : mode === "noncanonical-id" ? [{ ...row, reading_id: "0601" }] : [{ reading_id: 601 }], error: null });
     const req = {
       ip: "127.0.0.1", socket: { remoteAddress: "127.0.0.1" },
       headers: { authorization: `Bearer ${await accessToken()}` },
