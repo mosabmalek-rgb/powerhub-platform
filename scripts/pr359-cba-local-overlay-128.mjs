@@ -320,6 +320,30 @@ overlay("20260928200000_revoke_public_helper_execute.sql",invoiceSchedule.source
  assert.equal(n,240);
  return invoiceSchedule.before+"\n"+invoiceHelper+"\n"+source+"\n"+invoiceSchedule.after+"\n";
 });
+// Transfer previously reviewed chronological candidate repairs in one batch.
+const octNov=JSON.parse(readFileSync(join(process.env.GITHUB_WORKSPACE,"supabase/tests/fixtures/pr359_cba_local_oct_nov_batch_overlays_20261212.json"),"utf8"));
+assert.equal(octNov.status,"CANDIDATE_ONLY");
+assert.equal(octNov.historicalProvenanceApproved,false);
+assert.equal(octNov.releaseAuthorized,false);
+assert.equal(octNov.sourceProbeBlob,"8f537a4b283b5f26656afa04d0d63fc29b7d5ad4");
+const octNovPins={"20261001170000_powerhub_dynamic_package_catalog_runtime.sql":"139701d5a9bc423adab5629291f37a4ee4214caa","20261001191000_powerhub_dynamic_package_lifecycle_bridge.sql":"be123a7041df60e81462d390b9a71254ace15d31","20261001193000_powerhub_catalog_driven_legacy_guard_cleanup.sql":"995b66fc2034cc7bab46306198d2dd5941f843ca","20261004114500_powerhub_ai_search_actor_context.sql":"2f5afff2ded248cc58e0648a8be9ff9ae616c030","20261023162500_powerhub_generator_reading_index_reconciliation.sql":"3a0facc4620369d52b5d2a4990420cababc31312","20261025101753_powerhub_missing_schema_and_rpc_reconciliation.sql":"26511cea8f62267fffdfcc670309b3785f312f0c","20261108225500_powerhub_account_transactions_identity_sequence_reconcile.sql":"603a5fe52f1538cce8af5888b72bc6275579fc0b","20261105091623_powerhub_security_performance_advisor_hardening.sql":"0942aee0e41a71103e23e5a400e6ee7af7b1666a"};
+assert.equal(octNov.rows.length,Object.keys(octNovPins).length);
+assert.equal(new Set(octNov.rows.map(r=>r.original)).size,octNov.rows.length);
+for(const item of octNov.rows){
+ assert.equal(item.sourceBlob,octNovPins[item.original]);
+ overlay(item.original,item.sourceBlob,(source,n)=>{
+  assert.ok(n>=261);
+  let before=item.before;
+  if(item.schemaHex){
+   const schema=Buffer.from(item.schemaHex,"hex");
+   assert.equal(schema.length,1260);
+   assert.equal(sha(schema),"a3760fb497c3ebcc0af70ada1f102559e0eeef3b0fa057bba460ad15446fbafd");
+   assert.equal(before.split("@@PROVISION_SCHEMA@@").length,2);
+   before=before.replace("@@PROVISION_SCHEMA@@",()=>schema.toString("utf8"));
+  }
+  return before+"\n"+(item.replacement===null?source:item.replacement)+"\n"+item.after+"\n";
+ });
+}
 writeFileSync(join(process.env.RUNNER_TEMP,"cba-local-overlay-additional.json"),JSON.stringify({status:"CANDIDATE_ONLY",historicalProvenanceApproved:false,releaseAuthorized:false,overlays},null,2)+"\n",{flag:"wx"});
 
 writeFileSync(join(process.env.RUNNER_TEMP,"cba-local-overlay-128.json"),JSON.stringify({status:"CANDIDATE_ONLY",historicalProvenanceApproved:false,releaseAuthorized:false,fixtureBlob:"82340d7fe344d2f925fbaff51f89a0db32cb763a",sourceBlob:"fcafc96e4fc5d503f3699f93fc864eb590464cbc",originalSha256:sha(source),overlaySha256:sha(bytes),localFile:row.localFile},null,2)+"\n",{flag:"wx"});
