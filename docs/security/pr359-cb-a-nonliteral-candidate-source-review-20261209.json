@@ -1,8 +1,8 @@
 {
   "format": "PR359_CB_A_NONLITERAL_CANDIDATE_SOURCE_REVIEW_V1",
-  "reviewed_commit": "39448e8f57a955bdb02ee8f468b358bbcdfae50d",
+  "reviewed_commit": "0ac47c6bebb71d35b3ba8a293240b17a040fb232",
   "historical_reference_blob": "47476cee7da4e4ab78cf6f43f215b5aa49c1beec",
-  "scope": "Exact lexical sites and bounded targets; current powerhub.ts includes financial RPC acknowledgement checks. No runtime, authorization, lock-order or independent reviewer approval.",
+  "scope": "Exact lexical sites and bounded targets; financial and subscriber acknowledgement checks. Non-authorizing.",
   "review": [
     {
       "file": "client/src/pages/SupportCenterPage.tsx",
@@ -45,7 +45,7 @@
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "02c37c7e8874fdb48ce5cef9cda22c4bc7da83ec",
+      "blob": "0f7035d871cfe707b79b9f0c3bbbafae08fafddf",
       "line": 885,
       "classification": "inline_literal_union",
       "targets": [
@@ -55,11 +55,11 @@
         "powerhub_pull_inventory_sync_delta",
         "powerhub_pull_sync_delta"
       ],
-      "observation": "Compared current and immediately preceding source context; exact caller targets, argument construction and local selection unchanged by financial acknowledgement checks. Full caller and lock-order acceptance remain pending."
+      "observation": "Rechecked exact dynamic caller selection and arguments; only downstream acknowledgement handling changed. No lock-order or full caller approval."
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "02c37c7e8874fdb48ce5cef9cda22c4bc7da83ec",
+      "blob": "0f7035d871cfe707b79b9f0c3bbbafae08fafddf",
       "line": 986,
       "classification": "inline_literal_union",
       "targets": [
@@ -69,29 +69,29 @@
         "powerhub_get_inventory_sync_snapshot",
         "powerhub_get_sync_snapshot"
       ],
-      "observation": "Compared current and immediately preceding source context; exact caller targets, argument construction and local selection unchanged by financial acknowledgement checks. Full caller and lock-order acceptance remain pending."
+      "observation": "Rechecked exact dynamic caller selection and arguments; only downstream acknowledgement handling changed. No lock-order or full caller approval."
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "02c37c7e8874fdb48ce5cef9cda22c4bc7da83ec",
+      "blob": "0f7035d871cfe707b79b9f0c3bbbafae08fafddf",
       "line": 1971,
       "classification": "inline_literal_union",
       "targets": [
         "powerhub_assign_existing_staff",
         "powerhub_assign_existing_staff_with_permissions"
       ],
-      "observation": "Compared current and immediately preceding source context; exact caller targets, argument construction and local selection unchanged by financial acknowledgement checks. Full caller and lock-order acceptance remain pending."
+      "observation": "Rechecked exact dynamic caller selection and arguments; only downstream acknowledgement handling changed. No lock-order or full caller approval."
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "02c37c7e8874fdb48ce5cef9cda22c4bc7da83ec",
-      "line": 2899,
+      "blob": "0f7035d871cfe707b79b9f0c3bbbafae08fafddf",
+      "line": 2900,
       "classification": "local_literal_union",
       "targets": [
         "powerhub_create_subscriber_with_opening_reading",
         "powerhub_create_subscriber"
       ],
-      "observation": "Compared current and immediately preceding source context; exact caller targets, argument construction and local selection unchanged by financial acknowledgement checks. Full caller and lock-order acceptance remain pending."
+      "observation": "Rechecked exact dynamic caller selection and arguments; only downstream acknowledgement handling changed. No lock-order or full caller approval."
     },
     {
       "file": "server/staff-auth-provisioning.ts",
