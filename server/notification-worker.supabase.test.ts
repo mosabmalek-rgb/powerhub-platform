@@ -372,6 +372,47 @@ describe("عامل TweetSMS عبر Supabase", () => {
     }
   });
 
+  it.each([
+    {mode:"duplicate", rows:[{id:21,subscriber_id:301},{id:21,subscriber_id:301}]},
+    {mode:"unexpected", rows:[{id:99,subscriber_id:301}]},
+    {mode:"changed-subscriber", rows:[{id:21,subscriber_id:302}]},
+    {mode:"malformed", rows:[{id:"021",subscriber_id:301}]},
+    {mode:"missing-response", rows:null},
+  ])("blocks an unconfirmed unified recheck without sending: $mode", async ({rows}) => {
+    state.rpc.mockImplementation(async (name: string) => {
+      if(name==="powerhub_reclaim_stale_sms_notifications") return {data:0,error:null};
+      throw new Error("Unexpected RPC "+name);
+    });
+    state.from.mockImplementation((table: string) => {
+      const query: any = {
+        selection:"", select(value:string){query.selection=value;return query;},
+        eq(){return query;}, in(){return query;}, neq(){return query;}, not(){return query;},
+        lte(){return query;}, order(){return query;}, limit(){return query;},
+        maybeSingle:async()=>({data:{id:7},error:null}),
+        then(resolve:(value:unknown)=>unknown){
+          const data=table==="subscribers"?[{id:301,tenant_id:20,site_id:30}]
+            :query.selection.includes("tenant_id")?[{id:21,tenant_id:20,subscriber_id:301}]:rows;
+          return Promise.resolve({data,error:null}).then(resolve);
+        },
+      };return query;
+    });
+    await expect(processAutomaticUnifiedNotifications()).resolves.toMatchObject({blockedScopes:1,scanned:0,submitted:0});
+    expect(state.rpc.mock.calls.map(call=>call[0])).toEqual(["powerhub_reclaim_stale_sms_notifications"]);
+    expect(provider.send).not.toHaveBeenCalled();
+  });
+
+  it.each([{rows:null},{rows:[{id:true,tenant_id:20}]},{rows:[{id:21,tenant_id:20},{id:21,tenant_id:21}]}])("rejects unconfirmed legacy invoice page %j", async ({rows}) => {
+    state.rpc.mockResolvedValue({data:0,error:null});
+    state.from.mockImplementation(() => {
+      const query:any={select(){return query;},eq(){return query;},or(){return query;},in(){return query;},order(){return query;},limit(){return query;},
+        maybeSingle:async()=>({data:{id:7},error:null}),then(resolve:(value:unknown)=>unknown){return Promise.resolve({data:rows,error:null}).then(resolve);}};
+      return query;
+    });
+    await expect(processAutomaticInvoiceNotifications()).rejects.toThrow("تعذر تأكيد هويات طابور فواتير SMS.");
+    expect(state.rpc.mock.calls.map(call=>call[0])).toEqual(["powerhub_reclaim_stale_sms_notifications"]);
+    expect(provider.send).not.toHaveBeenCalled();
+  });
+
   it("يعالج الدفعات الداخلية بحد 50 دون Promise.all غير محدود", async () => {
     const source = await import("node:fs");
     const worker = source.readFileSync(new URL("./notification-worker.ts", import.meta.url), "utf8");

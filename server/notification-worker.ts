@@ -20,6 +20,25 @@ function logSupabaseWorkerQueryFailure(operation: string, error: SafeSupabaseWor
   });
 }
 
+// Never interpret booleans, fractional or non-canonical string values as persisted IDs.
+function canonicalQueueId(value: unknown): number | null {
+  if (typeof value !== "number" && !(typeof value === "string" && /^[1-9][0-9]*$/.test(value))) return null;
+  const id = Number(value);
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
+}
+function uniqueQueueRows(data: unknown, requiredKeys: string[], maximum: number): data is Record<string, unknown>[] {
+  if (!Array.isArray(data) || data.length > maximum) return false;
+  const seen = new Set<number>();
+  for (const row of data) {
+    if (!row || typeof row !== "object" || Array.isArray(row) ||
+        requiredKeys.some(key => canonicalQueueId(row[key]) === null)) return false;
+    const id = canonicalQueueId(row.id);
+    if (id === null || seen.has(id)) return false;
+    seen.add(id);
+  }
+  return true;
+}
+
 type ReviewPersistenceState = "persisted" | "not_persisted" | "unknown";
 type DispatchResult = { status: "submitted" | "failed" | "skipped" | "needs_review"; providerMessageId?: string | null; error?: string; reviewPersistenceState?: ReviewPersistenceState };
 type SmsClaim = {
@@ -314,24 +333,29 @@ export async function processAutomaticUnifiedNotifications(now = new Date()) {
     .limit(1)
     .maybeSingle();
   if (actorError) { logSupabaseWorkerQueryFailure("unified platform actor lookup", actorError); throw new Error("تعذر تحديد منفذ المعالجة المركزي للمراسلات الموحدة."); }
-  if (!actor) throw new Error("لا يوجد حساب آدمن منصة نشط لمعالجة المراسلات الموحدة.");
+  if (!actor || canonicalQueueId(actor.id) === null) throw new Error("لا يوجد حساب آدمن منصة نشط لمعالجة المراسلات الموحدة.");
 
-  if (!Array.isArray(messages)) throw new Error("تعذر تأكيد قائمة الرسائل المعلقة.");
-  const validId = (value: unknown) => Number.isSafeInteger(Number(value)) && Number(value) > 0;
-  const notificationRows = messages.filter((row: any) => validId(row.id) && validId(row.tenant_id) && validId(row.subscriber_id));
-  let blockedScopes = messages.length - notificationRows.length;
-  const subscriberIds = notificationRows.map((row: any) => Number(row.subscriber_id));
+  if (!uniqueQueueRows(messages, ["id","tenant_id","subscriber_id"], 200)) throw new Error("تعذر تأكيد قائمة الرسائل المعلقة.");
+  const notificationRows = messages;
+  let blockedScopes = 0;
+  const subscriberIds = Array.from(new Set(notificationRows.map(row => Number(row.subscriber_id))));
+  const requestedSubscribers = new Set(subscriberIds);
+  const originalSubscriberByMessage = new Map(notificationRows.map(row => [Number(row.id), Number(row.subscriber_id)]));
   const { data: subscribers, error: subscribersError } = subscriberIds.length
     ? await admin.from("subscribers").select("id,tenant_id,site_id").in("id", subscriberIds)
     : { data: [], error: null };
   if (subscribersError) { logSupabaseWorkerQueryFailure("unified subscriber-scope query", subscribersError); throw new Error("تعذر التحقق من فروع رسائل المراسلة الموحدة."); }
-  const subscriberScope = new Map((subscribers ?? []).map((row: any) => [Number(row.id), { tenantId: Number(row.tenant_id), siteId: Number(row.site_id) }]));
+  if (!uniqueQueueRows(subscribers, ["id","tenant_id","site_id"], subscriberIds.length) ||
+      subscribers.some(row => !requestedSubscribers.has(Number(row.id)))) {
+    throw new Error("تعذر تأكيد هويات مشتركي المراسلات الموحدة.");
+  }
+  const subscriberScope = new Map(subscribers.map(row => [Number(row.id), { tenantId: Number(row.tenant_id), siteId: Number(row.site_id) }]));
   const byScope = new Map<string, { tenantId: number; siteId: number; ids: number[] }>();
   for (const row of notificationRows) {
     const tenantId = Number(row.tenant_id);
     const notificationId = Number(row.id);
     const scope = subscriberScope.get(Number(row.subscriber_id));
-    if (!scope || scope.tenantId !== tenantId || !validId(scope.siteId)) {
+    if (!scope || scope.tenantId !== tenantId || canonicalQueueId(scope.siteId) === null) {
       blockedScopes++;
       continue;
     }
@@ -356,10 +380,18 @@ export async function processAutomaticUnifiedNotifications(now = new Date()) {
       .not("scheduled_at", "is", null)
       .lte("scheduled_at", now.toISOString());
     if (scopeError) { logSupabaseWorkerQueryFailure("unified message tenant-scope recheck", scopeError); throw new Error("تعذر التحقق من عزل مستأجر رسائل المراسلة الموحدة."); }
-    const scopedIds = (scopedRows ?? [])
-      .filter((row: any) => subscriberScope.get(Number(row.subscriber_id))?.tenantId === tenantId && subscriberScope.get(Number(row.subscriber_id))?.siteId === siteId)
-      .map((row: any) => Number(row.id))
-      .filter(validId);
+    const expectedIds = new Set(notificationIds);
+    if (!uniqueQueueRows(scopedRows, ["id","subscriber_id"], notificationIds.length) ||
+        scopedRows.some(row => !expectedIds.has(Number(row.id)) ||
+          originalSubscriberByMessage.get(Number(row.id)) !== Number(row.subscriber_id) ||
+          subscriberScope.get(Number(row.subscriber_id))?.tenantId !== tenantId ||
+          subscriberScope.get(Number(row.subscriber_id))?.siteId !== siteId)) {
+      blockedScopes += notificationIds.length;
+      continue;
+    }
+    // Missing rows can legitimately have been claimed since the scan. Only
+    // exact surviving identities may be dispatched; do not retry missing rows.
+    const scopedIds = scopedRows.map(row => Number(row.id));
     if (!scopedIds.length) continue;
 
     const totals = { requested: 0, submitted: 0, failed: 0, skipped: 0, needsReview: 0 };
@@ -447,13 +479,13 @@ export async function processAutomaticInvoiceNotifications(now = new Date()) {
     .maybeSingle();
 
   if (actorError) { logSupabaseWorkerQueryFailure("invoice SMS platform actor lookup", actorError); throw new Error("تعذر تحديد منفذ المعالجة المركزي."); }
-  if (!actor) throw new Error("لا يوجد حساب آدمن منصة نشط لمعالجة طابور SMS.");
+  if (!actor || canonicalQueueId(actor.id) === null) throw new Error("لا يوجد حساب آدمن منصة نشط لمعالجة طابور SMS.");
 
+  if (!uniqueQueueRows(messages, ["id","tenant_id"], 200)) throw new Error("تعذر تأكيد هويات طابور فواتير SMS.");
   const byTenant = new Map<number, number[]>();
-  for (const row of messages ?? []) {
+  for (const row of messages) {
     const tenantId = Number(row.tenant_id);
     const id = Number(row.id);
-    if (!Number.isInteger(tenantId) || !Number.isInteger(id)) continue;
     const ids = byTenant.get(tenantId) ?? [];
     ids.push(id);
     byTenant.set(tenantId, ids);
