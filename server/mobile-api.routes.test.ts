@@ -21,6 +21,8 @@ const state = vi.hoisted(() => {
     const chain: Record<string, any> = {};
     chain.select = (columns = "*") => { query.selected = String(columns); return chain; };
     chain.update = (payload: unknown) => { query.operation = "update"; query.payload = payload; return chain; };
+    chain.insert = (payload: unknown) => { query.operation = "insert"; query.payload = payload; return chain; };
+    chain.single = () => Promise.resolve(store.resolve(table, query, "single"));
     for (const method of ["eq", "neq", "in", "gte", "lte", "gt", "is", "or", "order", "limit"]) {
       chain[method] = (...args: unknown[]) => { query.filters.push([method, ...args]); return chain; };
     }
@@ -104,6 +106,7 @@ describe("Mobile API subscribers route", () => {
   let subscribersHandler: RouteHandler;
   let deltaHandler: RouteHandler;
   let readingHandler: RouteHandler;
+  let syncEventHandler: RouteHandler;
 
   beforeEach(() => {
     vi.setSystemTime(new Date("2026-11-16T12:00:00.000Z"));
@@ -205,6 +208,9 @@ describe("Mobile API subscribers route", () => {
       }
       await delta(req, res);
     };
+    const syncEvent = routes.get("/api/mobile/v1/sync-events");
+    if (!syncEvent) throw new Error("Mobile sync event route was not registered");
+    syncEventHandler = syncEvent;
     const reading = routes.get("/api/mobile/v1/readings");
     if (!reading) throw new Error("Mobile readings route was not registered");
     readingHandler = async (req, res) => {
@@ -221,6 +227,29 @@ describe("Mobile API subscribers route", () => {
     vi.useRealTimers();
     if (originalJwtSecret === undefined) delete process.env.JWT_SECRET;
     else process.env.JWT_SECRET = originalJwtSecret;
+  });
+
+  it.each(["exact","changed-count","changed-owner","changed-branch","invalid-id","concurrent"] as const)("confirms only the original sync event: %s", async mode => {
+    const event = {eventKey:"7f2d7c9e-3921-4cc5-9dc2-53a79f998b8e",branchId:12,eventType:"sync_cycle",status:"partial",syncedCount:8,retryableCount:1,needsReviewCount:0,occurredAt:"2026-11-16T10:00:00.000Z"};
+    const row = {id:501,tenant_id:20,site_id:12,user_id:7,event_type:"sync_cycle",status:"partial",synced_count:8,retryable_count:1,needs_review_count:0,error_code:null,error_message:null,occurred_at:event.occurredAt};
+    const previous=state.resolve.getMockImplementation();
+    let reads=0;
+    state.resolve.mockImplementation(async(table:string,query:any,terminal:string)=>{
+      if(table!=="mobile_sync_events") return previous ? previous(table,query,terminal) : {data:null,error:null};
+      if(query.operation==="insert") return {data:null,error:{code:"23505",message:"fixture concurrent insert"}};
+      reads++;
+      if(mode==="concurrent"&&reads===1) return {data:null,error:null};
+      return {data:{...row,...(mode==="changed-count"?{synced_count:9}:mode==="changed-owner"?{user_id:8}:mode==="changed-branch"?{site_id:13}:mode==="invalid-id"?{id:true}:{})},error:null};
+    });
+    const req={ip:"127.0.0.1",socket:{remoteAddress:"127.0.0.1"},headers:{authorization:`Bearer ${await accessToken()}`},body:event} as unknown as Request;
+    const res=responseRecorder();
+    await syncEventHandler(req,res as unknown as Response);
+    if(mode==="exact"||mode==="concurrent"){
+      expect(res.statusCode).toBe(200);
+      expect(res.body).toEqual({id:501,replayed:true});
+    }else expect(res.statusCode).toBe(mode==="invalid-id"?503:409);
+    expect(state.queries.filter(q=>q.table==="mobile_sync_events"&&q.operation==="insert")).toHaveLength(mode==="concurrent"?1:0);
+    expect(state.queries.some(q=>q.table==="audit_logs")).toBe(false);
   });
 
   async function callDelta(query: Record<string, string>, token?: string) {

@@ -1137,19 +1137,47 @@ export function registerMobileApi(app: Express) {
     const input = parsed.data;
     if (!context.scope.branchIds.includes(input.branchId)) return sendError(res, 403, "BRANCH_ACCESS_DENIED", "لا تملك صلاحية تسجيل حدث لهذا الفرع.");
     const admin = supabaseAdmin();
-    const { data: existing, error: existingError } = await admin.from("mobile_sync_events").select("id")
+    const confirmedEventId = (value: unknown) => {
+      if (typeof value !== "number" && !(typeof value === "string" && /^[1-9][0-9]*$/.test(value))) return null;
+      const id = Number(value);
+      return Number.isSafeInteger(id) && id > 0 ? id : null;
+    };
+    const findExisting = () => admin.from("mobile_sync_events")
+      .select("id,tenant_id,site_id,user_id,event_type,status,synced_count,retryable_count,needs_review_count,error_code,error_message,occurred_at")
       .eq("tenant_id", context.scope.tenantId).eq("event_key", input.eventKey).maybeSingle();
+    const confirmExisting = (row: NonNullable<Awaited<ReturnType<typeof findExisting>>["data"]>) => {
+      const id = confirmedEventId(row.id);
+      if (id === null) return sendError(res, 503, "SYNC_EVENT_OUTCOME_UNCONFIRMED", "لم يتأكد حفظ حدث المزامنة؛ أعد المحاولة بنفس المعرف.", true);
+      if (confirmedEventId(row.tenant_id) !== context.scope.tenantId ||
+          confirmedEventId(row.site_id) !== input.branchId || confirmedEventId(row.user_id) !== context.scope.userId ||
+          row.event_type !== input.eventType || row.status !== input.status ||
+          row.synced_count !== input.syncedCount || row.retryable_count !== input.retryableCount || row.needs_review_count !== input.needsReviewCount ||
+          (row.error_code ?? null) !== (input.errorCode ?? null) || (row.error_message ?? null) !== (input.errorMessage ?? null) ||
+          (input.occurredAt !== undefined && new Date(row.occurred_at).getTime() !== new Date(input.occurredAt).getTime())) {
+        return sendError(res, 409, "SYNC_EVENT_OPERATION_CONFLICT", "بيانات الحدث لا تطابق عملية المزامنة الأصلية.");
+      }
+      return res.status(200).json({ id, replayed: true });
+    };
+    const { data: existing, error: existingError } = await findExisting();
     if (existingError) return sendSupabaseError(res, existingError);
-    if (existing) return res.status(200).json({ id: toNumber(existing.id), replayed: true });
+    if (existing) return confirmExisting(existing);
     const { data: inserted, error: insertError } = await admin.from("mobile_sync_events").insert({
       tenant_id: context.scope.tenantId, site_id: input.branchId, user_id: context.scope.userId, session_id: context.sessionId, event_key: input.eventKey, event_type: input.eventType, status: input.status,
       synced_count: input.syncedCount, retryable_count: input.retryableCount, needs_review_count: input.needsReviewCount, error_code: input.errorCode, error_message: input.errorMessage,
       app_version: input.appVersion, device_label: input.deviceLabel, metadata: input.metadata, occurred_at: input.occurredAt ?? isoNow(),
     }).select("id").single();
-    if (insertError || !inserted) return sendSupabaseError(res, insertError, "تعذر تسجيل حدث المزامنة.");
+    if (insertError?.code === "23505") {
+      // A competing attempt can commit between lookup and insert. Only the
+      // exact existing event in the same scope may acknowledge that replay.
+      const { data: concurrent, error: concurrentError } = await findExisting();
+      if (!concurrentError && concurrent) return confirmExisting(concurrent);
+    }
+    if (insertError) return sendSupabaseError(res, insertError, "تعذر تسجيل حدث المزامنة.");
+    const eventId = confirmedEventId(inserted?.id);
+    if (eventId === null) return sendError(res, 503, "SYNC_EVENT_OUTCOME_UNCONFIRMED", "لم يتأكد حفظ حدث المزامنة؛ أعد المحاولة بنفس المعرف.", true);
     try {
-      await writeAudit({ tenantId: context.scope.tenantId, branchId: input.branchId, userId: context.scope.userId, role: context.scope.role, entityType: "mobile_sync_event", entityId: String(inserted.id), action: input.eventType, afterData: { status: input.status, syncedCount: input.syncedCount, retryableCount: input.retryableCount, needsReviewCount: input.needsReviewCount, errorCode: input.errorCode } });
-      return res.status(201).json({ id: toNumber(inserted.id), replayed: false });
+      await writeAudit({ tenantId: context.scope.tenantId, branchId: input.branchId, userId: context.scope.userId, role: context.scope.role, entityType: "mobile_sync_event", entityId: String(eventId), action: input.eventType, afterData: { status: input.status, syncedCount: input.syncedCount, retryableCount: input.retryableCount, needsReviewCount: input.needsReviewCount, errorCode: input.errorCode } });
+      return res.status(201).json({ id: eventId, replayed: false });
     } catch (auditError) {
       return sendSupabaseError(res, auditError instanceof Error ? auditError : null, "تم تسجيل الحدث لكن تعذر تسجيل التدقيق.");
     }
