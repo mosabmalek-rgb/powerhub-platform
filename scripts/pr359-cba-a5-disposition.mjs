@@ -37,6 +37,42 @@ for(const group of comparison.historicalDisposition.decisions){
  assert.equal(group.retirementApproved,false);
  for(const id of group.identities){assert.ok(!historicalGroups.has(id),"duplicate historical disposition");historicalGroups.set(id,group.group);}
 }
+assert.deepEqual([...historicalGroups.keys()].sort(),[...absent.values()].map(o=>o.id).sort(),"historical disposition must cover exactly the protected absent identities");
+// Independently bind the grouped managed edges to the raw root summaries,
+// rather than relying on a previously generated comparison report alone.
+const managedSchemas=new Set(["auth","storage","realtime","vault","extensions","cron","net","supabase_migrations","supabase_functions"]);
+const rootIds=new Set([...roots.values()].map(o=>o.id));
+assert.equal(rootIds.size,roots.size,"ambiguous root identity");
+const summaryById=new Map();
+for(const row of catalog.archivedAlgorithmRootDependencies){
+ assert.ok(rootIds.has(row.identity)&&!summaryById.has(row.identity),"unknown or duplicate dependency summary");
+ summaryById.set(row.identity,row);
+}
+assert.equal(summaryById.size,roots.size,"incomplete dependency summaries");
+const directByRoot=new Map(),directKeys=new Set(),directTotals=new Map();
+assert.ok(Array.isArray(catalog.managedRootDependencyEdges));
+for(const row of catalog.managedRootDependencyEdges){
+ assert.ok(rootIds.has(row.identity),"unknown managed root");
+ assert.ok(["incoming","outgoing"].includes(row.direction)&&managedSchemas.has(row.peerSchema));
+ assert.equal(row.peer.peer_schema,row.peerSchema);
+ assert.ok(Number.isSafeInteger(row.multiplicity)&&row.multiplicity>0);
+ const group=JSON.stringify([row.identity,row.direction,row.peerSchema,row.peer]);
+ assert.ok(!directKeys.has(group),"duplicate managed root edge group");
+ directKeys.add(group);
+ const countKey=JSON.stringify([row.identity,row.direction]);
+ directTotals.set(countKey,(directTotals.get(countKey)??0)+row.multiplicity);
+ const list=directByRoot.get(row.identity)??[];
+ list.push(row);directByRoot.set(row.identity,list);
+}
+for(const [id,row] of summaryById){
+ assert.equal(directTotals.get(JSON.stringify([id,"incoming"]))??0,row.managed_incoming,"incoming managed edge mismatch: "+id);
+ assert.equal(directTotals.get(JSON.stringify([id,"outgoing"]))??0,row.managed_outgoing,"outgoing managed edge mismatch: "+id);
+}
+assert.equal(comparison.managedDependencyReview.dependencyClosureApproved,false);
+assert.deepEqual(comparison.managedDependencyReview.entries.map(({inHistoricalFrontier,disposition,dependencyClosureApproved,...row})=>{
+ assert.equal(dependencyClosureApproved,false);
+ return row;
+}),catalog.managedRootDependencyEdges,"managed dependency evidence differs from comparison");
 const sql=readFileSync(join(directory,"application-schema.sql"),"utf8");
 const headings=[...sql.matchAll(/^-- Name: (.*); Type: (.*); Schema: (.*); Owner: (.*)$/gm)];
 assert.ok(headings.length>0,"missing dump headings");
@@ -77,7 +113,7 @@ for(const row of childEdges){
 const rows=[];
 for(const [k,o] of roots){
  const delta=frontier.get(k),refs=rootHits.get(k)??[];
- const direct=catalog.managedRootDependencyEdges.filter(e=>e.identity===o.id);
+ const direct=directByRoot.get(o.id)??[];
  const children=childrenByRoot.get(o.id)??[];
  const managed=!!o.extension_name||refs.length>0||direct.length>0||children.length>0;
  rows.push({schema:o.schema,kind:o.kind,id:o.id,owner:o.owner,extension:o.extension_name,
@@ -85,6 +121,7 @@ for(const [k,o] of roots){
   disposition:delta?"RETAIN_CANDIDATE_REVIEW_DELTA":"RETAIN_CANDIDATE_NO_OBSERVED_DELTA",
   frontier:delta?.category??null,metadataFields:delta?.metadataFields??[],dependencyFields:delta?.dependencyFields??[],
   managedSourceSections:refs,managedCatalogEdgeGroups:direct.length,
+  managedCatalogDependencyEdges:direct,
   managedChildDependencyEdges:children,
   provenanceObserved:delta?sources.get(k).references.some(r=>["migration","candidate_sql"].includes(r.category)):null,
   ownershipApproved:false,dependencyClosureApproved:false,retirementApproved:false});
@@ -102,6 +139,8 @@ const result={format:"powerhub-cba-a5-disposition-v1",revision:comparison.revisi
  packageHashes:Object.fromEntries(hashes),counts:{total:rows.length,candidate:roots.size,historicalProtected:absent.size,
  frontier:frontier.size,classification:tally(rows),frontierClassification:tally(rows.filter(r=>r.frontier!==null)),
  managedLexicalSections:sections.length,managedLexicalRoots:rootHits.size,unboundManagedSections:unbound.length,
+ managedRootDependencyGroups:directKeys.size,managedRootDependencyRoots:directByRoot.size,
+ managedRootDependencyEdges:[...directTotals.values()].reduce((a,b)=>a+b,0),
  managedChildDependencyGroups:childEdges.length,managedChildDependencyRoots:childrenByRoot.size,
  historicalWithoutGroup:rows.filter(r=>r.classification==="HISTORICAL_PROTECTED"&&!r.historicalGroup).length},
  managedSections:sections,unboundManagedSections:unbound,rows,destructiveAllowlist:[],

@@ -88,7 +88,11 @@ describe("unified messaging runtime contract", () => {
     const start = notificationWorker.indexOf("export async function processAutomaticUnifiedNotifications");
     const end = notificationWorker.indexOf("export async function processAutomaticInvoiceNotifications", start);
     const worker = notificationWorker.slice(start, end);
-    expect(worker).toContain("let blockedScopes = messages.length - notificationRows.length");
+    expect(worker).toContain('uniqueQueueRows(messages, ["id","tenant_id","subscriber_id"], 200)');
+    expect(worker).toContain("let blockedScopes = 0");
+    expect(worker).toContain("blockedScopes += notificationIds.length");
+    expect(worker).toContain("!expectedIds.has(Number(row.id))");
+    expect(worker).toContain("originalSubscriberByMessage.get(Number(row.id)) !== Number(row.subscriber_id)");
     expect(worker).toContain("blockedScopes++");
     expect(worker).toContain("a.tenantId - b.tenantId || a.siteId - b.siteId");
     expect(worker).toContain("blockedScopes,");
