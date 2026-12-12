@@ -59,6 +59,7 @@ BEGIN
  IF (SELECT count(*) FROM public.notification_messages WHERE tenant_id=10 AND operation_key=op)<>1 OR (SELECT count(*) FROM public.invoice_share_links WHERE token_hash IN (repeat('a',64),repeat('b',64)))<>1 OR (SELECT count(*) FROM public.audit_logs WHERE entity_type='invoice_share_link')<>1 THEN RAISE EXCEPTION 'replay produced duplicate effects'; END IF;
  PERFORM public.powerhub_finish_unified_automation_run_v2(10,20,a,occurrence,attempt_b,'completed',1,1,0,0,NULL);
  IF EXISTS(SELECT 1 FROM public.powerhub_payment_completion_page_v2(10,20,a,'next',0)) THEN RAISE EXCEPTION 'already queued payment rediscovered'; END IF;
+ IF (SELECT count(*) FROM public.notification_messages WHERE tenant_id=10 AND operation_key=op AND payment_id=800001)<>1 THEN RAISE EXCEPTION 'durable payment identity mismatch'; END IF;
  RAISE NOTICE 'PR359_A2_ACTUAL_DRAFT_SYNTHETIC_FIXTURE_PASS';
 END $test$;
 

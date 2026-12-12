@@ -13,7 +13,7 @@ assert.ok(fixture.includes(history.slice(begin,end).trim()),"historical lifecycl
 assert.ok(!fixture.includes("create or replace function public.powerhub_finalize_expired_subscriber_purge"));
 const draft=read("docs/security/pr359-cb-a-runtime-integration-draft-20261207.sql");
 const a1start=draft.indexOf("CREATE FUNCTION public.powerhub_subscriber_quota_contract_v2(");
-const a1end=draft.indexOf("-- Event identity is the first observed completion",a1start);
+const a1end=draft.indexOf("-- The candidate queue must durably persist the payment identity",a1start);
 assert.ok(a1start>=0&&a1end>a1start);
 assert.ok(fixture.includes(draft.slice(a1start,a1end)),"A1 resolver drift");
 // Check the synthetic helper delimiter and observed default arity before SQL execution.
