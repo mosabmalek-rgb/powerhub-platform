@@ -1369,6 +1369,10 @@ BEGIN
  RAISE NOTICE 'PR359_CBA_NONCASH_DEPOSIT_APPLICATION_PASS application=50 refund=0 outstanding=30 termination_blocked=true; NOT_CERTIFIED';
  -- Audit both original invoices after their separately journaled credits.
  -- The original invoice fingerprint must remain stable; no new journal.
+ SELECT jsonb_build_array(
+  (SELECT jsonb_agg(to_jsonb(e) ORDER BY e.id) FROM public.financial_gl_entries e WHERE e.tenant_id=tenant AND e.site_id=site),
+  (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.entry_id,l.id) FROM public.financial_gl_lines l
+   JOIN public.financial_gl_entries e ON e.id=l.entry_id WHERE e.tenant_id=tenant AND e.site_id=site)) INTO noncash_gl_before_replay;
  invoice_replay:=public.powerhub_financial_gl_post_source(tenant,site,'invoice',mixed_invoice,reviewer);
  IF invoice_replay->>'status' IS DISTINCT FROM 'posted'
  OR (invoice_replay->>'alreadyPosted')::boolean IS DISTINCT FROM true
@@ -1377,6 +1381,12 @@ BEGIN
  IF invoice_replay->>'status' IS DISTINCT FROM 'posted'
  OR (invoice_replay->>'alreadyPosted')::boolean IS DISTINCT FROM true
  THEN RAISE EXCEPTION 'CB_A_NONCASH_INVOICE_ORIGINAL_REPLAY'; END IF;
+ SELECT jsonb_build_array(
+  (SELECT jsonb_agg(to_jsonb(e) ORDER BY e.id) FROM public.financial_gl_entries e WHERE e.tenant_id=tenant AND e.site_id=site),
+  (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.entry_id,l.id) FROM public.financial_gl_lines l
+   JOIN public.financial_gl_entries e ON e.id=l.entry_id WHERE e.tenant_id=tenant AND e.site_id=site)) INTO noncash_gl_after_replay;
+ IF noncash_gl_before_replay IS DISTINCT FROM noncash_gl_after_replay THEN RAISE EXCEPTION 'CB_A_ORIGINAL_INVOICE_REPLAY_MUTATED_JOURNAL'; END IF;
+ RAISE NOTICE 'PR359_CBA_ORIGINAL_INVOICE_GL_REPLAY_SNAPSHOT_PASS';
  integrity_report:=public.powerhub_financial_gl_source_integrity(tenant,site,period_key);
  IF (integrity_report->>'isClean')::boolean IS DISTINCT FROM true
  OR (integrity_report->>'driftedEntries')::bigint IS DISTINCT FROM 0::bigint
