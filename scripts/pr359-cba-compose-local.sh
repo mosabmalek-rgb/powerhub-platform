@@ -203,6 +203,15 @@ else
     docker_local exec -i "$source" pg_restore -w -h /var/run/postgresql -U postgres -d "$clone" --exit-on-error
 fi
 sql() { docker_local exec -i "$source" psql -X -w -h /var/run/postgresql -U postgres -d "$clone" -v ON_ERROR_STOP=1 "$@"; }
+# Snapshot the raw candidate before installing any draft contracts. The
+# local template fingerprint above establishes source/clone metadata parity.
+if [[ "$snapshot_requested" == true ]]; then
+  test "$(git hash-object scripts/pr359-cba-candidate-catalog.sql)" = 7c92ec59125fb84f7b18de7833391e2726585ddb
+  test ! -e "$RUNNER_TEMP/cba-raw-probe-catalog.json"
+  sql -qAt < scripts/pr359-cba-candidate-catalog.sql > "$RUNNER_TEMP/cba-raw-probe-catalog.json"
+  node -e 'const a=require("assert/strict"),fs=require("fs");const c=JSON.parse(fs.readFileSync(process.argv[1]));a.deepEqual(c.schemas,["powerhub_private","private","public"]);a.ok(c.objects.length>0);console.log("PR359_CBA_RAW_PROBE_CATALOG_CAPTURED objects="+c.objects.length)' "$RUNNER_TEMP/cba-raw-probe-catalog.json"
+  printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/cba-raw-probe-revision.txt"
+fi
 # Census is read-only; fail before candidate installation on missing writer prerequisites.
 rows="$(sql -At -F '|' < supabase/tests/pr359_cba_writer_catalog_preflight.sql)"
 printf '%s\n' "$rows" | awk -F '|' '

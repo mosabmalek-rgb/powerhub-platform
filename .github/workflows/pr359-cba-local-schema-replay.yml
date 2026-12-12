@@ -24,6 +24,7 @@ jobs:
           bash -n scripts/pr359-cba-rls-history-probe.sh
           node --check scripts/pr359-cba-dated-lookahead.mjs
           node scripts/pr359-cba-dated-lookahead.mjs --self-test
+          node --test scripts/pr359-cba-compare-raw-replays.test.mjs
       - name: Prepare fresh unlinked local project
         run: |
           bash scripts/pr359-cba-prepare-local-project.sh pr359-cba-local-schema
@@ -103,6 +104,16 @@ jobs:
         with:
           name: cba-public-schema-candidate
           path: ${{ runner.temp }}/cba-public-schema-candidate/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload raw pre-composition probe catalog
+        if: always() && steps.candidate_compose.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-raw-probe-catalog
+          path: |
+            ${{ runner.temp }}/cba-raw-probe-catalog.json
+            ${{ runner.temp }}/cba-raw-probe-revision.txt
           if-no-files-found: error
           retention-days: 14
       - name: Classify disposable PostgreSQL failure without exposing log contents
