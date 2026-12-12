@@ -114,6 +114,7 @@ jobs:
           path: |
             ${{ runner.temp }}/cba-raw-probe-catalog.json
             ${{ runner.temp }}/cba-raw-probe-revision.txt
+            ${{ runner.temp }}/cba-raw-probe-dependencies.json
           if-no-files-found: error
           retention-days: 14
       - name: Classify disposable PostgreSQL failure without exposing log contents

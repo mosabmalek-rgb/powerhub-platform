@@ -210,6 +210,7 @@ if [[ "$snapshot_requested" == true ]]; then
   test ! -e "$RUNNER_TEMP/cba-raw-probe-catalog.json"
   sql -qAt < scripts/pr359-cba-candidate-catalog.sql > "$RUNNER_TEMP/cba-raw-probe-catalog.json"
   node -e 'const a=require("assert/strict"),fs=require("fs");const c=JSON.parse(fs.readFileSync(process.argv[1]));a.deepEqual(c.schemas,["powerhub_private","private","public"]);a.ok(c.objects.length>0);console.log("PR359_CBA_RAW_PROBE_CATALOG_CAPTURED objects="+c.objects.length)' "$RUNNER_TEMP/cba-raw-probe-catalog.json"
+  sql -qAt < scripts/pr359-cba-raw-dependency-evidence.sql > "$RUNNER_TEMP/cba-raw-probe-dependencies.json"
   printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/cba-raw-probe-revision.txt"
 fi
 # Census is read-only; fail before candidate installation on missing writer prerequisites.
