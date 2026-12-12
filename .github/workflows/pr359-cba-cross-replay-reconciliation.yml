@@ -1,0 +1,51 @@
+name: CB-A reconcile two verified local replay catalogs
+on:
+  push:
+    branches: [fix/cba-historical-source-repair-20261211]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  reconcile:
+    if: github.ref == 'refs/heads/fix/cba-historical-source-repair-20261211'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify reconciliation logic
+        run: node --test scripts/pr359-cba-reconcile-cross-replay.test.mjs
+      - uses: actions/download-artifact@v4
+        with:
+          name: cba-raw-cli-catalog
+          run-id: 49024283436
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/cba-cli
+      - uses: actions/download-artifact@v4
+        with:
+          name: cba-raw-probe-catalog
+          run-id: 49022590885
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/cba-probe
+      - name: Reconcile exact historical candidate revisions without changing either source
+        run: |
+          set -euo pipefail
+          node scripts/pr359-cba-reconcile-cross-replay.mjs \
+            "$RUNNER_TEMP/cba-cli/cba-raw-cli-catalog.json" \
+            "$RUNNER_TEMP/cba-cli/cba-raw-cli-dependencies.json" \
+            "$RUNNER_TEMP/cba-cli/cba-raw-cli-revision.txt" \
+            "$RUNNER_TEMP/cba-probe/cba-raw-probe-catalog.json" \
+            "$RUNNER_TEMP/cba-probe/cba-raw-probe-dependencies.json" \
+            "$RUNNER_TEMP/cba-probe/cba-raw-probe-revision.txt" \
+            "$RUNNER_TEMP/cba-cross-replay-reconciliation.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cba-cross-replay-reconciliation
+          path: ${{ runner.temp }}/cba-cross-replay-reconciliation.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Preserve acceptance boundary
+        if: always()
+        run: echo 'HISTORICAL_REPLAY_ACCEPTANCE=FALSE; FULL_SCHEMA_ACCEPTANCE=FALSE; CB_A_FINAL_APPROVED=FALSE'
