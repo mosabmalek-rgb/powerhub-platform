@@ -116,6 +116,7 @@ jobs:
           fi
           echo PR359_CBA_REPAIRED_UNIQUE_LOCAL_VERSION_REPLAY_PASS
       - name: Replay local candidate with explicitly labeled missing helper overlay
+        id: overlay_replay
         if: always() && steps.start.outcome == 'success' && steps.original_versions.outcome == 'failure'
         run: |
           set -euo pipefail
@@ -158,6 +159,47 @@ jobs:
           test "$(local_sql -c "SELECT count(*)=700 AND min(version)='00000000000001' AND max(version)='00000000000700' FROM supabase_migrations.schema_migrations;")" = t
           test "$(local_sql -c "SELECT current_setting('cron.launch_active_jobs',true);")" = off
           echo PR359_CBA_LOCAL_OVERLAY_REPLAY_PASS
+      - name: Verify complete local ledger and operational empty boundary
+        if: always() && steps.overlay_replay.outcome == 'success'
+        run: |
+          set -euo pipefail
+          test "$LOCAL_PROJECT" = "$RUNNER_TEMP/pr359-cba-local-schema"
+          test ! -e "$LOCAL_PROJECT/supabase/.temp/project-ref"
+          container=supabase_db_pr359-cba-local-schema
+          test "$(docker --host unix:///var/run/docker.sock inspect -f '{{.Name}}' "$container")" = "/$container"
+          docker --host unix:///var/run/docker.sock exec -i "$container" psql -X -w -h /var/run/postgresql -U postgres -d postgres -v ON_ERROR_STOP=1 -qAt > "$RUNNER_TEMP/cba-complete-local-replay.json" <<'SQL'
+          BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+          DO $verify$
+          BEGIN
+            IF EXISTS(SELECT lpad(i::text,14,'0') FROM generate_series(1,700) i
+                      EXCEPT SELECT version FROM supabase_migrations.schema_migrations)
+               OR (SELECT count(*) FROM supabase_migrations.schema_migrations)<>700
+               OR current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'off'
+            THEN RAISE EXCEPTION 'CB_A_LOCAL_LEDGER_INCOMPLETE'; END IF;
+            IF EXISTS(SELECT 1 FROM public.users) OR EXISTS(SELECT 1 FROM public.tenants)
+               OR EXISTS(SELECT 1 FROM public.subscribers) OR EXISTS(SELECT 1 FROM public.meter_readings)
+               OR EXISTS(SELECT 1 FROM public.invoices) OR EXISTS(SELECT 1 FROM public.payments)
+               OR EXISTS(SELECT 1 FROM public.account_transactions)
+               OR EXISTS(SELECT 1 FROM public.financial_gl_entries)
+               OR EXISTS(SELECT 1 FROM public.notification_messages)
+            THEN RAISE EXCEPTION 'CB_A_LOCAL_OPERATIONAL_BOUNDARY_NONEMPTY'; END IF;
+          END $verify$;
+          SELECT jsonb_build_object('localLedgerCount',700,'exactVersionCoverage',true,
+            'operationalEmptyBoundary',true,'operationalTablesChecked',9,
+            'historicalProvenanceApproved',false,'identityTransferAccepted',false,
+            'seedDataAccepted',false,'releaseAuthorized',false);
+          ROLLBACK;
+          SQL
+          node -e 'const fs=require("fs"),a=require("assert/strict");const x=JSON.parse(fs.readFileSync(process.argv[1]));a.equal(x.localLedgerCount,700);a.equal(x.exactVersionCoverage,true);a.equal(x.operationalEmptyBoundary,true);a.equal(x.releaseAuthorized,false)' "$RUNNER_TEMP/cba-complete-local-replay.json"
+          echo PR359_CBA_COMPLETE_LOCAL_LEDGER_AND_OPERATIONAL_BOUNDARY_PASS
+      - name: Upload complete local replay evidence
+        if: always() && steps.overlay_replay.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-complete-local-replay
+          path: ${{ runner.temp }}/cba-complete-local-replay.json
+          if-no-files-found: error
+          retention-days: 14
       - name: Upload candidate overlay provenance
         if: always()
         uses: actions/upload-artifact@v4
