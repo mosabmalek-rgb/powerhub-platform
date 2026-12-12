@@ -8,7 +8,7 @@ import { measureB5Stage } from "./b5-request-trace";
 import { measureSlowStage, withAbortSignalIfSupported, withTimeout } from "./performance-telemetry";
 import { publicProcedure, protectedProcedure, router } from "./_core/trpc";
 import { calculateCompanyAccountBalance } from "./company-account-utils";
-import { calculateInvoiceAmounts, generateInvoiceShareToken, hashInvoiceShareToken, nextInvoiceNo } from "./powerhub-utils";
+import { confirmedPaymentResult, confirmedDepositRefundResult, calculateInvoiceAmounts, generateInvoiceShareToken, hashInvoiceShareToken, nextInvoiceNo } from "./powerhub-utils";
 import { buildFinancialOverview } from "./financial-overview-utils";
 import { buildDashboardPeriodMetrics } from "./dashboard-period-metrics";
 import { normalizeSettlementLedgerSnapshot } from "./financial-settlement-snapshot";
@@ -3601,15 +3601,16 @@ export const powerhubRouter = router({
         }
         throw rpcFailure;
       }
-      if (!error && data?.[0]) {
-        const row = data[0] as { payment_id: number | string; replayed: boolean };
+      if (!error) {
+        const row = confirmedPaymentResult(data);
+        if (!row) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "لم يتأكد تسجيل التحصيل؛ راجع العملية أو أعد المحاولة بنفس معرفها." });
         if (row.replayed && receiptImageKey) {
           // The existing payment owns its original receipt; discard the new upload
           // attached to this transport retry to prevent orphaned duplicate images.
           try { await storageRemove(receiptImageKey); }
           catch (cleanupError) { console.error("[PowerHub] orphaned payment retry image cleanup failed", cleanupError); }
         }
-        return { id: Number(row.payment_id), replayed: Boolean(row.replayed) };
+        return row;
       }
       const errorText = `${error?.code ?? ""} ${error?.message ?? ""}`;
       if (receiptImageKey) {
@@ -3649,16 +3650,11 @@ export const powerhubRouter = router({
         p_reference_no: input.referenceNo ?? null, p_client_operation_id: input.clientOperationId,
         p_terminate_subscription: input.terminateSubscription,
       });
-      if (!error && data?.[0]) return {
-        id: data[0].payment_id == null ? null : Number(data[0].payment_id),
-        replayed: Boolean(data[0].replayed),
-        securityDepositBalance: String(data[0].security_deposit_balance ?? 0),
-        appliedToInvoices: String(data[0].applied_to_invoices ?? 0),
-        refundedAmount: String(data[0].refunded_amount ?? 0),
-        remainingOutstanding: String(data[0].remaining_outstanding ?? 0),
-        terminated: Boolean(data[0].terminated),
-        terminationBlocked: Boolean(data[0].termination_blocked),
-      };
+      if (!error) {
+        const result = confirmedDepositRefundResult(data, input.amount);
+        if (!result) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "لم يتأكد رد التأمين؛ راجع العملية أو أعد المحاولة بنفس معرفها." });
+        return result;
+      }
       const message = String(error?.message ?? "");
       if (message.includes("SECURITY_DEPOSIT_BALANCE_INSUFFICIENT") || message.includes("SECURITY_DEPOSIT_BALANCE_CHANGED")) throw new TRPCError({ code: "CONFLICT", message: "تغير رصيد التأمين منذ فتح النموذج؛ حدّث بيانات المشترك ثم أعد العملية." });
       if (message.includes("INSUFFICIENT_ACCOUNT_BALANCE")) throw new TRPCError({ code: "PRECONDITION_FAILED", message: "رصيد حساب الصرف المحدد لا يكفي لإتمام رد التأمين." });

@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { decimalAmountToMinorUnits } from "./decimal-money";
 
 export function calculateInvoiceAmounts(input: {
   consumptionKwh: number;
@@ -32,4 +33,44 @@ export function hashInvoiceShareToken(token: string) {
 export function nextInvoiceNo(_siteCode: string, period: string, sequence: number) {
   const year = period.slice(0, 4);
   return `INV-${year}-${String(sequence).padStart(4, "0")}`;
+}
+
+function singletonRpcRow(data: unknown): Record<string, unknown> | null {
+  if (!Array.isArray(data) || data.length !== 1) return null;
+  const row = data[0];
+  return row && typeof row === "object" && !Array.isArray(row) ? row : null;
+}
+
+function confirmedPaymentId(value: unknown): number | null {
+  if (typeof value !== "number" && !(typeof value === "string" && /^[1-9][0-9]*$/.test(value))) return null;
+  const id = Number(value);
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
+}
+
+export function confirmedPaymentResult(data: unknown) {
+  const row = singletonRpcRow(data);
+  if (!row || typeof row.replayed !== "boolean") return null;
+  const id = confirmedPaymentId(row.payment_id);
+  return id === null ? null : { id, replayed: row.replayed };
+}
+
+/** Confirm the full settlement response; a null payment ID is valid only for noncash application. */
+export function confirmedDepositRefundResult(data: unknown, requestedAmount: number) {
+  const row = singletonRpcRow(data);
+  if (!row || typeof row.replayed !== "boolean" || typeof row.terminated !== "boolean" ||
+      typeof row.termination_blocked !== "boolean" || (row.terminated && row.termination_blocked)) return null;
+  const keys = ["security_deposit_balance", "applied_to_invoices", "refunded_amount", "remaining_outstanding"] as const;
+  const amounts = keys.map(key => row[key]);
+  if (amounts.some(v => (typeof v !== "string" && typeof v !== "number") || !/^\d+(?:\.\d{1,2})?$/.test(String(v)))) return null;
+  try {
+    const [balance, applied, refunded, outstanding] = amounts.map(v => decimalAmountToMinorUnits(v as string | number));
+    if (applied + refunded !== decimalAmountToMinorUnits(requestedAmount) || balance !== 0n) return null;
+    const id = row.payment_id === null ? null : confirmedPaymentId(row.payment_id);
+    if ((refunded > 0n && id === null) || (refunded === 0n && row.payment_id !== null) ||
+        (row.terminated && outstanding > 0n)) return null;
+    return { id, replayed: row.replayed, securityDepositBalance: String(amounts[0]),
+      appliedToInvoices: String(amounts[1]), refundedAmount: String(amounts[2]),
+      remainingOutstanding: String(amounts[3]), terminated: row.terminated,
+      terminationBlocked: row.termination_blocked };
+  } catch { return null; }
 }

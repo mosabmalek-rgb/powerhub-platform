@@ -1955,6 +1955,26 @@ describe("قوائم التشغيل الأساسية عبر Supabase", () => {
     }
   });
 
+  it.each([{data:[]},{data:[{payment_id:81,replayed:"true"}]},{data:[{payment_id:true,replayed:true}]},{data:[{payment_id:81,replayed:true},{payment_id:81,replayed:true}]}])("retains receipt on unconfirmed payment acknowledgement %j", async ({data}) => {
+    const storage = await import("./storage");
+    const upload = vi.spyOn(storage, "storagePut").mockResolvedValue({key:"payment-receipts/unconfirmed.png",url:"https://signed.example/unconfirmed.png"});
+    const remove = vi.spyOn(storage, "storageRemove").mockResolvedValue();
+    state.client.rpc = vi.fn(async (name: string, args: unknown) => {
+      if (name === "powerhub_create_payment") return {data,error:null};
+      return state.defaultRpc(name,args);
+    });
+    try {
+      const caller = powerhubRouter.createCaller({ user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never, req: {} as never, res: {} as never });
+      await expect(caller.payments.create({ siteId:10, subscriberId:30, invoiceId:70, paymentNo:"PAY-202608-0001", amount:25, paymentMethod:"cash", companyAccountId:90, receiptImageData:"aGVsbG8=", receiptImageMime:"image/png", clientOperationId:"55555555-5555-4555-8555-555555555555" })).rejects.toMatchObject({code:"INTERNAL_SERVER_ERROR"});
+      expect(upload).toHaveBeenCalledTimes(1);
+      expect(remove).not.toHaveBeenCalled();
+    } finally {
+      state.client.rpc = state.defaultRpc;
+      upload.mockRestore();
+      remove.mockRestore();
+    }
+  });
+
   it("does not upload a receipt until a collector session has been validated", async () => {
     const storage = await import("./storage");
     const upload = vi.spyOn(storage, "storagePut").mockResolvedValue({
