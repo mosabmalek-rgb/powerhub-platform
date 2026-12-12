@@ -213,6 +213,9 @@ BEGIN
  FROM public.notification_messages m WHERE m.automation_id=v_order_automation;
  IF before_messages IS DISTINCT FROM after_messages THEN RAISE EXCEPTION 'CB_A_PAGE_ORDER_REPLAY_MUTATION'; END IF;
  PERFORM public.powerhub_finish_unified_automation_run_v2(10,20,v_order_automation,occurrence,attempt,'completed',2,2,0,0,NULL);
+ IF EXISTS(SELECT 1 FROM public.powerhub_payment_completion_page_v2(10,20,v_order_automation,'event:payment_received:page-order-next',0) p
+    WHERE p.id IN(910001,910002))
+ THEN RAISE EXCEPTION 'CB_A_PAGE_ORDER_NEXT_OCCURRENCE_DUPLICATE'; END IF;
  RAISE NOTICE 'PR359_CBA_PAGE_SUBSCRIBER_ORDER_REPLAY_PASS';
 END $page_order$;
 

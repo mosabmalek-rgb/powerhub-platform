@@ -940,7 +940,7 @@ DECLARE tenant bigint; site bigint; actor bigint; reviewer bigint; account bigin
  refund_amount numeric; expected_balance numeric:=75; refund_op uuid; refund_no text;
  refunded record; retried record; refund_snapshot jsonb; replay_snapshot jsonb;
  refund_post jsonb; refund_replay jsonb; refund_entry bigint; rejected boolean:=false;
- second_receipt record; second_post jsonb; second_op uuid:=gen_random_uuid(); automation bigint;
+ second_receipt record; second_receipt_replay record; second_post jsonb; second_op uuid:=gen_random_uuid(); automation bigint;
  mixed_receipt record; mixed_result record; mixed_replay record; mixed_invoice bigint;
  mixed_op uuid:=gen_random_uuid(); mixed_no text; mixed_before jsonb; mixed_after jsonb;
  application_id bigint; application_entry bigint; application_post jsonb; application_replay jsonb;
@@ -1032,6 +1032,24 @@ BEGIN
   25,account,'cash',NULL,second_op);
  IF second_receipt.payment_id IS NULL OR second_receipt.replayed IS DISTINCT FROM false
  THEN RAISE EXCEPTION 'CB_A_DEPOSIT_SECOND_RECEIPT_MISMATCH'; END IF;
+ SELECT jsonb_build_array(
+   (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id) FROM public.payments p WHERE p.tenant_id=tenant),
+   (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM public.account_transactions t WHERE t.tenant_id=tenant),
+   (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM public.subscriber_balance_ledger l WHERE l.tenant_id=tenant))
+ INTO refund_snapshot;
+ SELECT * INTO STRICT second_receipt_replay FROM public.powerhub_record_security_deposit_receipt(
+  tenant,site,actor,receipt.subscriber_id,'CBA-DGL-SECOND-'||second_op::text,
+  25,account,'cash',NULL,second_op);
+ SELECT jsonb_build_array(
+   (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id) FROM public.payments p WHERE p.tenant_id=tenant),
+   (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM public.account_transactions t WHERE t.tenant_id=tenant),
+   (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM public.subscriber_balance_ledger l WHERE l.tenant_id=tenant))
+ INTO replay_snapshot;
+ IF second_receipt_replay.payment_id IS DISTINCT FROM second_receipt.payment_id
+ OR second_receipt_replay.replayed IS DISTINCT FROM true
+ OR refund_snapshot IS DISTINCT FROM replay_snapshot
+ THEN RAISE EXCEPTION 'CB_A_DEPOSIT_SECOND_RECEIPT_REPLAY_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_DEPOSIT_SECOND_RECEIPT_EXACT_REPLAY_PASS';
  second_post:=public.powerhub_financial_gl_post_source(tenant,site,'payment',second_receipt.payment_id,reviewer);
  IF second_post->>'status' IS DISTINCT FROM 'posted' OR (second_post->>'alreadyPosted')::boolean IS DISTINCT FROM false
  THEN RAISE EXCEPTION 'CB_A_DEPOSIT_SECOND_RECEIPT_GL_MISMATCH'; END IF;
