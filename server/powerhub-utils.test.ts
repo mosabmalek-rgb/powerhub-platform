@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { confirmedPaymentResult, confirmedDepositRefundResult, calculateInvoiceAmounts, hashInvoiceShareToken, nextInvoiceNo } from "./powerhub-utils";
+import { confirmedSubscriberResult, confirmedPaymentResult, confirmedDepositRefundResult, calculateInvoiceAmounts, hashInvoiceShareToken, nextInvoiceNo } from "./powerhub-utils";
 
 describe("PowerHub financial utilities", () => {
   it("calculates invoice totals including fixed fee, tax and discount", () => {
@@ -41,5 +41,22 @@ describe("financial RPC acknowledgement contracts", () => {
   });
   it.each([{payment_id:null},{replayed:"false"},{refunded_amount:39},{security_deposit_balance:1},{remaining_outstanding:null},{terminated:true,remaining_outstanding:30},{termination_blocked:true,terminated:true},{applied_to_invoices:"60.001"}])("rejects inconsistent settlement %j", patch => {
     expect(confirmedDepositRefundResult([{...mixed,...patch}],100)).toBeNull();
+  });
+});
+
+describe("subscriber creation acknowledgement", () => {
+  const row = {subscriber_id:31,subscriber_no:"SUB-000031",replayed:false};
+  it("accepts an exact offline number and a confirmed composite result", () => {
+    expect(confirmedSubscriberResult([row],{deposit:false,expectedNumber:"SUB-000031"})).toMatchObject({subscriber_id:31});
+    expect(confirmedSubscriberResult([{...row,security_deposit_payment_id:"81",opening_reading_id:61,opening_reading_status:"approved"}],{deposit:true,opening:true})).toMatchObject({security_deposit_payment_id:81,opening_reading_id:61});
+  });
+  it.each([{subscriber_id:true},{subscriber_id:"031"},{subscriber_no:" "},{replayed:"false"},{security_deposit_payment_id:81},{opening_reading_id:61,opening_reading_status:"unknown"}])("rejects ambiguous subscriber outcome %j", patch => {
+    expect(confirmedSubscriberResult([{...row,...patch}],{deposit:false})).toBeNull();
+  });
+  it("requires a confirmed deposit and fresh opening reading where requested", () => {
+    expect(confirmedSubscriberResult([row],{deposit:true})).toBeNull();
+    expect(confirmedSubscriberResult([row],{deposit:false,opening:true})).toBeNull();
+    expect(confirmedSubscriberResult([row],{deposit:false,expectedNumber:"SUB-000032"})).toBeNull();
+    expect(confirmedSubscriberResult([row,row],{deposit:false})).toBeNull();
   });
 });

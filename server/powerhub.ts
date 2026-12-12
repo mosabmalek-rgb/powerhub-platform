@@ -8,7 +8,7 @@ import { measureB5Stage } from "./b5-request-trace";
 import { measureSlowStage, withAbortSignalIfSupported, withTimeout } from "./performance-telemetry";
 import { publicProcedure, protectedProcedure, router } from "./_core/trpc";
 import { calculateCompanyAccountBalance } from "./company-account-utils";
-import { confirmedPaymentResult, confirmedDepositRefundResult, calculateInvoiceAmounts, generateInvoiceShareToken, hashInvoiceShareToken, nextInvoiceNo } from "./powerhub-utils";
+import { confirmedSubscriberResult, confirmedPaymentResult, confirmedDepositRefundResult, calculateInvoiceAmounts, generateInvoiceShareToken, hashInvoiceShareToken, nextInvoiceNo } from "./powerhub-utils";
 import { buildFinancialOverview } from "./financial-overview-utils";
 import { buildDashboardPeriodMetrics } from "./dashboard-period-metrics";
 import { normalizeSettlementLedgerSnapshot } from "./financial-settlement-snapshot";
@@ -2826,8 +2826,9 @@ export const powerhubRouter = router({
               p_security_deposit_operation_id: input.securityDepositOperationId,
             })
           : await admin.rpc("powerhub_create_subscriber_with_offline_number", offlineCreateArgs);
-        if (!error && data?.[0]) {
-          const row = data[0] as { subscriber_id: number | string; subscriber_no: string; replayed: boolean; security_deposit_payment_id?: number | string | null };
+        if (!error) {
+          const row = confirmedSubscriberResult(data, {deposit:hasSecurityDeposit,expectedNumber});
+          if (!row) throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"لم يتأكد إنشاء المشترك؛ احتفظ بالمسودة وأعد المحاولة بنفس معرف العملية."});
           const response = {
             id: Number(row.subscriber_id), subscriberNo: row.subscriber_no,
             referenceNotifications: [] as Array<{ notificationId: number; status: string; error?: string }>,
@@ -2908,8 +2909,9 @@ export const powerhubRouter = router({
           });
         }
       }
-      if (!error && data?.[0]) {
-        const row = data[0] as { subscriber_id: number | string; subscriber_no: string; opening_reading_id?: number | string | null; opening_reading_status?: string | null; replayed: boolean; security_deposit_payment_id?: number | string | null };
+      if (!error) {
+        const row = confirmedSubscriberResult(data,{deposit:hasSecurityDeposit,opening:hasOpeningReading});
+        if (!row) throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"لم يتأكد إنشاء المشترك؛ احتفظ بالمسودة وأعد المحاولة بنفس معرف العملية."});
         if (row.replayed && openingImageKey) await storageRemove(openingImageKey).catch(() => undefined);
         let openingReadingId = row.opening_reading_id ? Number(row.opening_reading_id) : undefined;
         let openingReadingStatus = row.opening_reading_status ?? undefined;

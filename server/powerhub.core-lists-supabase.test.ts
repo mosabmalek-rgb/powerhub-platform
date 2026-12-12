@@ -1570,6 +1570,18 @@ describe("قوائم التشغيل الأساسية عبر Supabase", () => {
     expect(state.inserts.some((entry) => entry.table === "notification_messages")).toBe(false);
   });
 
+  it.each([{data:[]},{data:[{subscriber_id:true,subscriber_no:"SUB-000031",replayed:true}]},{data:[{subscriber_id:31,subscriber_no:"SUB-000031",replayed:"false"}]}])("rejects unconfirmed subscriber creation %j", async ({data}) => {
+    const originalRpc = state.client.rpc;
+    state.client.rpc = vi.fn(async (name: string,args: unknown) => {
+      if(name==="powerhub_create_subscriber") return {data,error:null};
+      return originalRpc(name,args);
+    });
+    try {
+      const caller = powerhubRouter.createCaller({user:{id:1,role:"admin",platform_role:"platform_admin",account_status:"active",platformRole:"platform_admin",accountStatus:"active"} as never,req:{} as never,res:{} as never});
+      await expect(caller.subscribers.create({siteId:10,fullName:"مشترك جديد",phone:"+970595123456",subscriptionType:"residential",clientOperationId:"11111111-1111-4111-8111-111111111111"})).rejects.toMatchObject({code:"INTERNAL_SERVER_ERROR"});
+    } finally { state.client.rpc=originalRpc; }
+  });
+
   it.each(["opening", "deposit"] as const)("delegates %s replay to the composed writer and preserves its decision", async (kind) => {
     const previousOperations = state.tables.offline_sync_operations;
     const operationId = "11111111-1111-4111-8111-111111111119";

@@ -74,3 +74,20 @@ export function confirmedDepositRefundResult(data: unknown, requestedAmount: num
       terminationBlocked: row.termination_blocked };
   } catch { return null; }
 }
+
+// A malformed transport acknowledgement is not proof of rollback.
+export function confirmedSubscriberResult(data: unknown, options: {deposit: boolean; expectedNumber?: string; opening?: boolean}) {
+  const row = singletonRpcRow(data);
+  if (!row || typeof row.replayed !== "boolean" || typeof row.subscriber_no !== "string" ||
+      !row.subscriber_no.trim() || (options.expectedNumber !== undefined && row.subscriber_no !== options.expectedNumber)) return null;
+  const id = confirmedPaymentId(row.subscriber_id);
+  const depositId = row.security_deposit_payment_id == null ? null : confirmedPaymentId(row.security_deposit_payment_id);
+  const openingId = row.opening_reading_id == null ? null : confirmedPaymentId(row.opening_reading_id);
+  if (id === null || (row.security_deposit_payment_id != null && depositId === null) ||
+      options.deposit !== (depositId !== null) || (row.opening_reading_id != null && openingId === null)) return null;
+  if (openingId !== null && (typeof row.opening_reading_status !== "string" || !["draft","pending_review","approved","rejected"].includes(row.opening_reading_status))) return null;
+  if (options.opening && !row.replayed && openingId === null) return null;
+  return {subscriber_id:id, subscriber_no:row.subscriber_no, replayed:row.replayed,
+    security_deposit_payment_id:depositId, opening_reading_id:openingId,
+    opening_reading_status:typeof row.opening_reading_status === "string" ? row.opening_reading_status : null};
+}
