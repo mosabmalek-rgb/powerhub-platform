@@ -17,6 +17,12 @@ jobs:
       - uses: supabase/setup-cli@v3
         with:
           version: 3.5.0
+      - name: Validate candidate replay tooling before starting database
+        run: |
+          set -euo pipefail
+          node --check scripts/pr359-cba-local-overlay-128.mjs
+          node --check scripts/pr359-cba-replay-version-map.mjs
+          bash -n scripts/pr359-cba-prepare-local-project.sh
       - name: Prepare fresh unlinked local project
         run: bash scripts/pr359-cba-prepare-local-project.sh pr359-cba-local-schema
       - name: Start fresh local database

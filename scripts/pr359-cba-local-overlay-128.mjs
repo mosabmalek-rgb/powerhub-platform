@@ -205,14 +205,8 @@ overlay("20260922161000_powerhub_staff_package_quotas_and_admin_overrides.sql",u
  assert.deepEqual(lines.slice(40,45),lines.slice(60,65));
  assert.equal(lines[45]," and v_limit_text::integer between 0 and 999 then v_limit:=v_limit_text::integer; end if;");
  assert.equal(lines[52]," and v_override_limit_text::integer between 0 and 999 then v_limit:=v_override_limit_text::integer; end if;");
- const rebuilt=[...lines.slice(0,39),"    if v_limit_text~'^[0-9]+,JSON.stringify({status:"CANDIDATE_ONLY",historicalProvenanceApproved:false,releaseAuthorized:false,overlays},null,2)+"\n",{flag:"wx"});
-
-writeFileSync(join(process.env.RUNNER_TEMP,"cba-local-overlay-128.json"),JSON.stringify({status:"CANDIDATE_ONLY",historicalProvenanceApproved:false,releaseAuthorized:false,fixtureBlob:"82340d7fe344d2f925fbaff51f89a0db32cb763a",sourceBlob:"fcafc96e4fc5d503f3699f93fc864eb590464cbc",originalSha256:sha(source),overlaySha256:sha(bytes),localFile:row.localFile},null,2)+"\n",{flag:"wx"});
-"+lines[45],"    v_override_limit_text:=v_override->>'fieldUserLimit'; if v_override_limit_text~'^[0-9]+,JSON.stringify({status:"CANDIDATE_ONLY",historicalProvenanceApproved:false,releaseAuthorized:false,overlays},null,2)+"\n",{flag:"wx"});
-
-writeFileSync(join(process.env.RUNNER_TEMP,"cba-local-overlay-128.json"),JSON.stringify({status:"CANDIDATE_ONLY",historicalProvenanceApproved:false,releaseAuthorized:false,fixtureBlob:"82340d7fe344d2f925fbaff51f89a0db32cb763a",sourceBlob:"fcafc96e4fc5d503f3699f93fc864eb590464cbc",originalSha256:sha(source),overlaySha256:sha(bytes),localFile:row.localFile},null,2)+"\n",{flag:"wx"});
-"+lines[52],...lines.slice(53)].join("\n")+"\n";
- assert.equal(rebuilt.split("end; $;").length,2);
+ const rebuilt=[...lines.slice(0,39),"    if v_limit_text~'^[0-9]+$'"+lines[45],"    v_override_limit_text:=v_override->>'fieldUserLimit'; if v_override_limit_text~'^[0-9]+$'"+lines[52],...lines.slice(53)].join("\n")+"\n";
+ assert.equal(rebuilt.split("end; $$;").length,2);
  assert.equal(rebuilt.split("insert into public.tenant_members(").length,2);
  assert.equal(rebuilt.split("FIELD_USER_LIMIT_REACHED").length,2);
  return rebuilt+"\n"+upgrade.staffAfter+"\n";
