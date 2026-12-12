@@ -11,7 +11,7 @@ DECLARE fn oid:=to_regprocedure('public.powerhub_financial_gl_subledger_reconcil
   ' v_rows:=jsonb_build_array('
  ];
  replacements text[]:=ARRAY[
-  E' v_rows jsonb; v_bad bigint; v_mismatch bigint; v_gl_entries bigint;\n v_deposit_events bigint; v_deposit_receipts numeric; v_deposit_net numeric; v_deposit_gl_net numeric; v_deposit_gl_line_count bigint; v_deposit_unmapped bigint; v_deposit_cash numeric; v_deposit_wallet numeric; v_deposit_cash_count bigint;',
+  E' v_rows jsonb; v_bad bigint; v_mismatch bigint; v_gl_entries bigint;\n v_deposit_events bigint; v_deposit_receipts numeric; v_deposit_net numeric; v_deposit_gl_net numeric; v_deposit_gl_line_count bigint; v_deposit_source_count bigint; v_deposit_unmapped bigint; v_deposit_cash numeric; v_deposit_wallet numeric; v_deposit_cash_count bigint;',
   $a$ INTO v_bad,v_mismatch FROM jsonb_array_elements(v_rows) x;
  -- A zero net liability is not evidence that receipts, applications and refunds
  -- were mapped to approved GL accounts. Preserve the existing check counts;
@@ -20,6 +20,16 @@ DECLARE fn oid:=to_regprocedure('public.powerhub_financial_gl_subledger_reconcil
  SELECT count(*),coalesce(sum(l.amount) FILTER(WHERE l.entry_type='receipt' AND l.direction='credit'),0),
   coalesce(sum(CASE WHEN l.direction='credit' THEN l.amount ELSE -l.amount END),0)
  INTO v_deposit_events,v_deposit_receipts,v_deposit_net
+ FROM public.subscriber_balance_ledger l
+ WHERE l.tenant_id=p_tenant_id AND l.site_id=p_site_id
+ AND l.balance_type='security_deposit' AND l.created_at<v_cutoff;
+ -- Each validated source produces exactly one liability line; multiple ledger
+ -- rows for the same payment or application are one source. Detect extra GL
+ -- lines even when their credits and debits cancel to a zero net difference.
+ SELECT count(DISTINCT CASE WHEN l.entry_type='application' THEN
+   jsonb_build_array('application',l.subscriber_id,l.invoice_id,l.metadata->>'settlementOperationId')
+   ELSE jsonb_build_array(l.entry_type,l.payment_id) END)
+ INTO v_deposit_source_count
  FROM public.subscriber_balance_ledger l
  WHERE l.tenant_id=p_tenant_id AND l.site_id=p_site_id
  AND l.balance_type='security_deposit' AND l.created_at<v_cutoff;
@@ -91,14 +101,15 @@ DECLARE fn oid:=to_regprocedure('public.powerhub_financial_gl_subledger_reconcil
   'status',CASE WHEN v_deposit_events=0 AND v_deposit_gl_line_count=0 THEN 'NOT_APPLICABLE'
     WHEN v_deposit_events=0 AND v_deposit_gl_line_count>0 THEN 'BLOCKED_UNMAPPED_LIABILITY'
     WHEN v_deposit_unmapped<>0 THEN 'BLOCKED_UNMAPPED_LIABILITY'
+    WHEN v_deposit_source_count<>v_deposit_gl_line_count THEN 'BLOCKED_UNMAPPED_LIABILITY'
     WHEN v_deposit_net IS DISTINCT FROM v_deposit_gl_net THEN 'BLOCKED_LIABILITY_DIFFERENCE'
     ELSE 'MATCHED_NUMERICALLY_NOT_CERTIFIED' END,
   'policyApprovalStatus',CASE WHEN v_deposit_events=0 AND v_deposit_gl_line_count=0
     THEN 'NOT_APPLICABLE' ELSE 'PENDING_ACCOUNTING_MAPPING_APPROVAL' END,
   'eventCount',v_deposit_events,'receiptAmount',v_deposit_receipts,'ledgerNet',v_deposit_net,
-  'glLiabilityNet',v_deposit_gl_net,'glLiabilityLineCount',v_deposit_gl_line_count,'liabilityDifference',v_deposit_net-v_deposit_gl_net,
+  'glLiabilityNet',v_deposit_gl_net,'glLiabilityLineCount',v_deposit_gl_line_count,'expectedLiabilitySourceCount',v_deposit_source_count,'liabilityDifference',v_deposit_net-v_deposit_gl_net,
   'unmappedEventCount',v_deposit_unmapped,
-  'candidateNumericallyMatched',v_deposit_unmapped=0 AND v_deposit_net=v_deposit_gl_net AND (v_deposit_events>0 OR v_deposit_gl_line_count=0),
+  'candidateNumericallyMatched',v_deposit_unmapped=0 AND v_deposit_net=v_deposit_gl_net AND v_deposit_source_count=v_deposit_gl_line_count,
   'accountingMappingApproved',false,'includedInDifferenceCount',false),$a$,
   $a$ -- Count only verified, posted refundable-deposit receipts as cash inflow.
  -- Unknown deposits remain blocked; withdrawals are already included above.

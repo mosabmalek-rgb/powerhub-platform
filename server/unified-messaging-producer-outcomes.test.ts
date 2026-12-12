@@ -136,6 +136,7 @@ function setup(partialReadback = false, finalization: "ok" | "committed-error" |
         return query;
       }, is() { return query; },
       gt() { return query; }, gte() { return query; }, lte() { return query; }, not() { return query; }, like() { return query; }, in(key: string, values: unknown[]) {
+        if (key === "id") query.requestedIds = values;
         if (table === "invoices" && key === "id") invoiceReadIds.push([...values]);
         if (key === "operation_key") query.operationKeys = values;
         if (key === "subscriber_id") query.subscriberIds = values;
@@ -180,6 +181,9 @@ function setup(partialReadback = false, finalization: "ok" | "committed-error" |
         }
         if (table === "subscribers") data = [{ id: 1, full_name: "One", subscriber_no: "SUB-1", phone: "+970599000001" },
           { id: 2, full_name: "Two", subscriber_no: "SUB-2", phone: "+970599000002" }];
+        if (query.requestedIds && (table === "subscribers" || table === "invoices")) {
+          data = data.filter((row: any) => query.requestedIds.includes(row.id));
+        }
         if ((table === "payments" && pageFault === "payment") || (table === "subscribers" && pageFault === "subscriber")) {
           if (data.length) data.push(data[0]);
         }
