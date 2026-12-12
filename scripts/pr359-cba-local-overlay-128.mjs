@@ -344,6 +344,21 @@ for(const item of octNov.rows){
   return before+"\n"+(item.replacement===null?source:item.replacement)+"\n"+item.after+"\n";
  });
 }
+// Restore the exact pinned SMS linkage schema in the empty local candidate.
+// Original lifecycle bodies and their explicit role restrictions are retained.
+const smsLink=JSON.parse(readFileSync(join(process.env.GITHUB_WORKSPACE,"supabase/tests/fixtures/pr359_cba_local_sms_link_overlay_20261212.json"),"utf8"));
+assert.equal(smsLink.status,"CANDIDATE_ONLY");
+assert.equal(smsLink.historicalProvenanceApproved,false);
+assert.equal(smsLink.releaseAuthorized,false);
+assert.equal(smsLink.sourceProbeBlob,"8f537a4b283b5f26656afa04d0d63fc29b7d5ad4");
+assert.equal(smsLink.sourceMigrationBlob,"8ff17311c44ffe9bb86cb87ed602d70a816ee100");
+const smsLinkBytes=Buffer.from(smsLink.hex,"hex");
+assert.equal(smsLinkBytes.length,553);
+assert.equal(sha(smsLinkBytes),"0a39638839aefbd15f80c20fbbb67e111d4fc830a6e7a01fb626ce2d9f1651c2");
+overlay("20261001210000_powerhub_sms_addon_and_topup_lifecycle.sql",smsLink.sourceMigrationBlob,(source,n)=>{
+ assert.equal(n,265);
+ return smsLink.before+"\n"+smsLinkBytes.toString("utf8")+"\n"+smsLink.middle+"\n"+source+"\n"+smsLink.after+"\n";
+});
 writeFileSync(join(process.env.RUNNER_TEMP,"cba-local-overlay-additional.json"),JSON.stringify({status:"CANDIDATE_ONLY",historicalProvenanceApproved:false,releaseAuthorized:false,overlays},null,2)+"\n",{flag:"wx"});
 
 writeFileSync(join(process.env.RUNNER_TEMP,"cba-local-overlay-128.json"),JSON.stringify({status:"CANDIDATE_ONLY",historicalProvenanceApproved:false,releaseAuthorized:false,fixtureBlob:"82340d7fe344d2f925fbaff51f89a0db32cb763a",sourceBlob:"fcafc96e4fc5d503f3699f93fc864eb590464cbc",originalSha256:sha(source),overlaySha256:sha(bytes),localFile:row.localFile},null,2)+"\n",{flag:"wx"});
