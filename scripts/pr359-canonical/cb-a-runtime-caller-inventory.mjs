@@ -65,7 +65,15 @@ export const candidateContracts=Object.freeze([
  'powerhub_mobile_rotate_refresh_session',
  'powerhub_mobile_create_field_reading',
  'powerhub_mobile_delta_fence',
- 'powerhub_mobile_subscriber_projection'
+ 'powerhub_mobile_subscriber_projection',
+ 'powerhub_create_payment',
+ 'powerhub_create_payment_with_discount',
+ 'powerhub_submit_payment_documentation',
+ 'powerhub_approve_payment_documentation',
+ 'powerhub_reject_payment_documentation',
+ 'powerhub_create_reading_and_issue_invoice',
+ 'powerhub_create_reading_and_issue_invoice_with_offline_number',
+ 'powerhub_approve_reading'
 ]);
 export function candidateCoverage(files,sourceBoundSites=[]){
  return candidateContracts.map(name=>({
@@ -202,7 +210,15 @@ export function inventory(ref='HEAD',cwd=process.cwd()){
   ['server/mobile-api.ts','powerhub_mobile_rotate_refresh_session'],
   ['server/mobile-api.ts','powerhub_mobile_create_field_reading'],
   ['server/mobile-delta-service.ts','powerhub_mobile_delta_fence'],
-  ['server/mobile-delta-service.ts','powerhub_mobile_subscriber_projection']
+  ['server/mobile-delta-service.ts','powerhub_mobile_subscriber_projection'],
+  ['server/powerhub.ts','powerhub_create_payment'],
+  ['server/powerhub.ts','powerhub_create_payment_with_discount'],
+  ['server/powerhub.ts','powerhub_submit_payment_documentation'],
+  ['server/powerhub.ts','powerhub_approve_payment_documentation'],
+  ['server/powerhub.ts','powerhub_reject_payment_documentation'],
+  ['server/powerhub.ts','powerhub_create_reading_and_issue_invoice'],
+  ['server/powerhub.ts','powerhub_create_reading_and_issue_invoice_with_offline_number'],
+  ['server/powerhub.ts','powerhub_approve_reading']
  ];
  for(const [file,name] of expect){
   assert.ok(files.find(x=>x.file===file)?.rpc.some(r=>r.kind==='literal'&&r.name===name&&r.target),'missing known RPC candidate: '+file+' '+name);
