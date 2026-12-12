@@ -948,6 +948,7 @@ DECLARE tenant bigint; site bigint; actor bigint; reviewer bigint; account bigin
  noncash_invoice bigint; noncash_op uuid:=gen_random_uuid(); noncash_no text;
  noncash_payment_count bigint; noncash_cash_count bigint; noncash_adjustment bigint;
  noncash_before_replay jsonb; noncash_after_replay jsonb;
+ noncash_gl_before_replay jsonb; noncash_gl_after_replay jsonb;
  integrity_report jsonb; invoice_replay jsonb;
  coverage_report jsonb;
 BEGIN
@@ -1342,7 +1343,17 @@ BEGIN
  WHERE b.tenant_id=tenant AND b.site_id=site AND b.invoice_id=noncash_invoice
  AND b.adjustment_type='security_deposit_applied' AND b.metadata->>'operationId'=noncash_op::text;
  application_post:=public.powerhub_financial_gl_post_source(tenant,site,'deposit_application',noncash_adjustment,reviewer);
+ SELECT jsonb_build_array(
+  (SELECT jsonb_agg(to_jsonb(e) ORDER BY e.id) FROM public.financial_gl_entries e WHERE e.tenant_id=tenant AND e.site_id=site),
+  (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.entry_id,l.id) FROM public.financial_gl_lines l
+   JOIN public.financial_gl_entries e ON e.id=l.entry_id WHERE e.tenant_id=tenant AND e.site_id=site)) INTO noncash_gl_before_replay;
  application_replay:=public.powerhub_financial_gl_post_source(tenant,site,'deposit_application',noncash_adjustment,reviewer);
+ SELECT jsonb_build_array(
+  (SELECT jsonb_agg(to_jsonb(e) ORDER BY e.id) FROM public.financial_gl_entries e WHERE e.tenant_id=tenant AND e.site_id=site),
+  (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.entry_id,l.id) FROM public.financial_gl_lines l
+   JOIN public.financial_gl_entries e ON e.id=l.entry_id WHERE e.tenant_id=tenant AND e.site_id=site)) INTO noncash_gl_after_replay;
+ IF noncash_gl_before_replay IS DISTINCT FROM noncash_gl_after_replay THEN RAISE EXCEPTION 'CB_A_NONCASH_GL_REPLAY_MUTATED_JOURNAL'; END IF;
+ RAISE NOTICE 'PR359_CBA_NONCASH_GL_REPLAY_JOURNAL_SNAPSHOT_PASS';
  IF application_post->>'status' IS DISTINCT FROM 'posted'
  OR (application_replay->>'alreadyPosted')::boolean IS DISTINCT FROM true
  OR application_post->>'entryId' IS DISTINCT FROM application_replay->>'entryId'

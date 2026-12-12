@@ -1032,7 +1032,9 @@ export function registerMobileApi(app: Express) {
       }
     }
 
-    const { data, error } = await admin.rpc("powerhub_mobile_create_field_reading", {
+    const outcome = await (async () => {
+      try {
+        return await admin.rpc("powerhub_mobile_create_field_reading", {
       p_tenant_id: context.scope.tenantId,
       p_site_id: input.branchId,
       p_user_id: context.scope.userId,
@@ -1049,8 +1051,23 @@ export function registerMobileApi(app: Express) {
       p_actor_tenant_role: context.scope.role,
       p_latitude: input.latitude ?? null,
       p_longitude: input.longitude ?? null,
-    });
-    const row = Array.isArray(data) ? data[0] : data;
+        });
+      } catch {
+        return null;
+      }
+    })();
+    if (!outcome) {
+      // A rejected request is not proof of rollback. Retain the original
+      // photo and let the client retry the same operation identifier.
+      return sendError(res, 503, "READING_OUTCOME_UNCONFIRMED", "لم يتأكد حفظ القراءة. أعد المزامنة بنفس العملية.", true);
+    }
+    const { data, error } = outcome;
+    const row = Array.isArray(data) ? (data.length === 1 ? data[0] : null) : data;
+    if (!error && (!row || !Number.isSafeInteger(Number(row.reading_id)) ||
+        Number(row.reading_id) <= 0 || typeof row.status !== "string" ||
+        typeof row.replayed !== "boolean")) {
+      return sendError(res, 503, "READING_OUTCOME_UNCONFIRMED", "لم يتأكد حفظ القراءة. أعد المزامنة بنفس العملية.", true);
+    }
     if (error || !row) {
       // A transport or schema-cache failure does not prove the write rolled back.
       // Preserve the uploaded evidence unless PostgreSQL explicitly rejected the statement.
