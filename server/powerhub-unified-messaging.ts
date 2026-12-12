@@ -519,7 +519,7 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
       const subscriberMap = new Map(subscribers.map((s: any) => [Number(s.id), s]));
       if (subscriberMap.size !== subscribers.length) throw new Error("تعذر تأكيد هوية مشتركي الأتمتة.");
 
-      const invoiceIds = freshPayments.map((p: any) => p.invoice_id).filter(Boolean).map(Number);
+      const invoiceIds = Array.from(new Set<number>(freshPayments.filter((p: any) => p.invoice_id !== null).map((p: any) => Number(p.invoice_id))));
       const { data: invoices, error: invoicesError } = invoiceIds.length
         ? await admin.from("invoices").select("id,subscriber_id,invoice_no,billing_period,total_amount,balance_due,due_date,previous_reading,current_reading,consumption_kwh").eq("tenant_id",tenantId).eq("site_id",siteId).in("id",invoiceIds)
         : { data: [], error: null };

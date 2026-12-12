@@ -73,7 +73,15 @@ export const candidateContracts=Object.freeze([
  'powerhub_reject_payment_documentation',
  'powerhub_create_reading_and_issue_invoice',
  'powerhub_create_reading_and_issue_invoice_with_offline_number',
- 'powerhub_approve_reading'
+ 'powerhub_approve_reading',
+ 'powerhub_update_pending_reading',
+ 'powerhub_delete_pending_reading',
+ 'powerhub_issue_invoice_from_reading',
+ 'powerhub_payment_documentation_access',
+ 'powerhub_submit_public_payment_documentation',
+ 'powerhub_owner_set_payment_documentation',
+ 'powerhub_payment_receipt_context',
+ 'powerhub_queue_payment_sms'
 ]);
 export function candidateCoverage(files,sourceBoundSites=[]){
  return candidateContracts.map(name=>({
@@ -218,7 +226,15 @@ export function inventory(ref='HEAD',cwd=process.cwd()){
   ['server/powerhub.ts','powerhub_reject_payment_documentation'],
   ['server/powerhub.ts','powerhub_create_reading_and_issue_invoice'],
   ['server/powerhub.ts','powerhub_create_reading_and_issue_invoice_with_offline_number'],
-  ['server/powerhub.ts','powerhub_approve_reading']
+  ['server/powerhub.ts','powerhub_approve_reading'],
+  ['server/powerhub.ts','powerhub_update_pending_reading'],
+  ['server/powerhub.ts','powerhub_delete_pending_reading'],
+  ['server/powerhub.ts','powerhub_issue_invoice_from_reading'],
+  ['server/powerhub.ts','powerhub_payment_documentation_access'],
+  ['server/powerhub.ts','powerhub_submit_public_payment_documentation'],
+  ['server/powerhub.ts','powerhub_owner_set_payment_documentation'],
+  ['server/powerhub.ts','powerhub_payment_receipt_context'],
+  ['server/powerhub.ts','powerhub_queue_payment_sms']
  ];
  for(const [file,name] of expect){
   assert.ok(files.find(x=>x.file===file)?.rpc.some(r=>r.kind==='literal'&&r.name===name&&r.target),'missing known RPC candidate: '+file+' '+name);
