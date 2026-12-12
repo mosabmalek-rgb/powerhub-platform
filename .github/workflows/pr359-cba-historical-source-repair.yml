@@ -204,6 +204,7 @@ jobs:
           docker --host unix:///var/run/docker.sock exec -i "$container" psql -X -w -h /var/run/postgresql -U postgres -d postgres -v ON_ERROR_STOP=1 -qAt < scripts/pr359-cba-candidate-catalog.sql > "$RUNNER_TEMP/cba-raw-cli-catalog.json"
           node -e 'const a=require("assert/strict"),fs=require("fs");const c=JSON.parse(fs.readFileSync(process.argv[1]));a.deepEqual(c.schemas,["powerhub_private","private","public"]);a.ok(c.objects.length>0);console.log("PR359_CBA_RAW_CLI_CATALOG_CAPTURED objects="+c.objects.length)' "$RUNNER_TEMP/cba-raw-cli-catalog.json"
           docker --host unix:///var/run/docker.sock exec -i "$container" psql -X -w -h /var/run/postgresql -U postgres -d postgres -v ON_ERROR_STOP=1 -qAt < scripts/pr359-cba-raw-dependency-evidence.sql > "$RUNNER_TEMP/cba-raw-cli-dependencies.json"
+          node scripts/pr359-cba-verify-raw-dependency-evidence.mjs "$RUNNER_TEMP/cba-raw-cli-catalog.json" "$RUNNER_TEMP/cba-raw-cli-dependencies.json"
           printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/cba-raw-cli-revision.txt"
       - name: Upload raw CLI replay catalog
         if: always() && steps.overlay_replay.outcome == 'success'

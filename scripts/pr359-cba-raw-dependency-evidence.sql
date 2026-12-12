@@ -32,7 +32,13 @@ WITH roots AS (
  encode(extensions.digest(string_agg(edge::text,E'\n' ORDER BY edge::text),'sha256'),'hex') AS raw_sha256,
  encode(extensions.digest(string_agg(structural_edge::text,E'\n' ORDER BY structural_edge::text),'sha256'),'hex') AS structural_sha256
  FROM normalized GROUP BY identity
+), complete AS (
+ SELECT r.identity,coalesce(s.edge_count,0) AS edge_count,
+ coalesce(s.verified_toast_edges,0) AS verified_toast_edges,
+ coalesce(s.raw_sha256,encode(extensions.digest('','sha256'),'hex')) AS raw_sha256,
+ coalesce(s.structural_sha256,encode(extensions.digest('','sha256'),'hex')) AS structural_sha256
+ FROM roots r LEFT JOIN summary s ON s.identity=r.identity
 )
-SELECT jsonb_build_object('format','cba-raw-incoming-dependency-evidence-v1','releaseAuthorized',false,
- 'rows',coalesce(jsonb_agg(to_jsonb(summary) ORDER BY identity),'[]'::jsonb)) FROM summary;
+SELECT jsonb_build_object('format','cba-raw-incoming-dependency-evidence-v2','releaseAuthorized',false,
+ 'rows',coalesce(jsonb_agg(to_jsonb(complete) ORDER BY identity),'[]'::jsonb)) FROM complete;
 ROLLBACK;
