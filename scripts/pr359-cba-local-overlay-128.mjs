@@ -155,6 +155,16 @@ overlay("20260920190000_powerhub_subscriber_portal_identity_policy.sql",portal.s
  assert.equal(n,159);
  return portal.before+"\n"+source+"\n"+portal.after+"\n";
 });
+// Restore the missing package identity at its chronological predecessor.
+const packageIdentity=JSON.parse(readFileSync(join(process.env.GITHUB_WORKSPACE,"supabase/tests/fixtures/pr359_cba_local_package_identity_overlay_20261212.json"),"utf8"));
+assert.equal(packageIdentity.status,"CANDIDATE_ONLY");
+assert.equal(packageIdentity.historicalProvenanceApproved,false);
+assert.equal(packageIdentity.sourceProbeBlob,"8f537a4b283b5f26656afa04d0d63fc29b7d5ad4");
+assert.equal(packageIdentity.sourceMigrationBlob,"0d7067a62609b1ac48662b24bf57546047a7c57f");
+overlay("20260919213000_powerhub_package_quotas.sql",packageIdentity.sourceMigrationBlob,(source,n)=>{
+ assert.ok(n<166);
+ return packageIdentity.before+"\n"+source+"\n";
+});
 writeFileSync(join(process.env.RUNNER_TEMP,"cba-local-overlay-additional.json"),JSON.stringify({status:"CANDIDATE_ONLY",historicalProvenanceApproved:false,releaseAuthorized:false,overlays},null,2)+"\n",{flag:"wx"});
 
 writeFileSync(join(process.env.RUNNER_TEMP,"cba-local-overlay-128.json"),JSON.stringify({status:"CANDIDATE_ONLY",historicalProvenanceApproved:false,releaseAuthorized:false,fixtureBlob:"82340d7fe344d2f925fbaff51f89a0db32cb763a",sourceBlob:"fcafc96e4fc5d503f3699f93fc864eb590464cbc",originalSha256:sha(source),overlaySha256:sha(bytes),localFile:row.localFile},null,2)+"\n",{flag:"wx"});
