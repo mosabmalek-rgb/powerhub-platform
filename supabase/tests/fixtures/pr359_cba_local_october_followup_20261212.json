@@ -1,0 +1,45 @@
+{
+  "status": "CANDIDATE_ONLY",
+  "historicalProvenanceApproved": false,
+  "releaseAuthorized": false,
+  "sourceProbeBlob": "8f537a4b283b5f26656afa04d0d63fc29b7d5ad4",
+  "specs": {
+    "receipt": {
+      "name": "20261005160000_chat_receipts_for_message.sql",
+      "blob": "282291544fb65e4ad96fcca8fb713e49dbc40bad",
+      "sql": [
+        "DO $verify$\nBEGIN\n IF to_regprocedure('private.chat_current_user_id()') IS NULL\n OR to_regprocedure('private.chat_can_access_conversation(bigint)') IS NULL\n OR to_regprocedure('private.powerhub_has_platform_capability(text)') IS NULL\n OR NOT EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid='public.chat_messages'::regclass AND attname='visibility' AND NOT attisdropped)\n THEN RAISE EXCEPTION 'CB_A_CHAT_RECEIPT_PRIVACY_PREREQUISITE_MISSING'; END IF;\nEND $verify$;",
+        "DO $verify$\nDECLARE fn regprocedure:='public.chat_receipts_for_message(bigint)'::regprocedure;\nBEGIN\n IF NOT EXISTS(SELECT 1 FROM pg_proc WHERE oid=fn AND prosecdef AND proretset\n AND prorettype='public.chat_message_receipts'::regtype AND pg_get_userbyid(proowner)='postgres'\n AND proconfig=ARRAY['search_path=\"\"']::text[])\n OR NOT has_function_privilege('authenticated',fn,'EXECUTE')\n OR NOT has_function_privilege('service_role',fn,'EXECUTE')\n OR has_function_privilege('anon',fn,'EXECUTE')\n OR EXISTS(SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) acl WHERE p.oid=fn AND acl.grantee=0)\n THEN RAISE EXCEPTION 'CB_A_CHAT_RECEIPT_PRIVACY_CONTRACT_MISMATCH'; END IF;\n RAISE NOTICE 'PR359_CBA_CHAT_RECEIPT_PRIVACY_CANDIDATE_PASS; later body used, behavioral equivalence unapproved';\nEND $verify$;"
+      ]
+    },
+    "staff": {
+      "name": "20261006153000_powerhub_subaccount_archive_and_payment_rpc_reconciliation.sql",
+      "blob": "bc844524eddeb4bd4603cda5e10c0350064b3230",
+      "sql": [
+        "CREATE TEMP TABLE cba_staff_status_before ON COMMIT DROP AS\n SELECT proowner,proconfig,proacl,prosecdef,\n pg_get_function_result(oid) result_type,array_to_string(proargnames,',') argnames\n FROM pg_proc WHERE oid=to_regprocedure('public.powerhub_update_staff_profile_status(bigint,bigint,bigint,bigint,text,timestamptz,timestamptz,boolean)');\nDO $verify$\nDECLARE fn regprocedure:=to_regprocedure('public.powerhub_update_staff_profile_status(bigint,bigint,bigint,bigint,text,timestamptz,timestamptz,boolean)');\nBEGIN\n IF fn IS NULL OR NOT EXISTS(SELECT 1 FROM cba_staff_status_before b\n WHERE NOT b.prosecdef AND pg_get_userbyid(b.proowner)='postgres' AND b.proconfig=ARRAY['search_path=public, pg_temp']::text[]\n AND b.result_type='TABLE(profile_id bigint, is_active boolean, suspension_ends_at timestamp with time zone)'\n AND b.argnames='p_tenant_id,p_site_id,p_actor_user_id,p_profile_id,p_operation,p_suspension_started_at,p_suspension_ends_at,p_is_active,profile_id,is_active,suspension_ends_at')\n OR NOT has_function_privilege('service_role',fn,'EXECUTE')\n OR has_function_privilege('anon',fn,'EXECUTE') OR has_function_privilege('authenticated',fn,'EXECUTE')\n OR EXISTS(SELECT 1 FROM cba_staff_status_before b CROSS JOIN LATERAL aclexplode(coalesce(b.proacl,acldefault('f',b.proowner))) acl WHERE acl.grantee=0)\n THEN\n RAISE NOTICE 'CB_A_STAFF_STATUS_PREDECESSOR_DIAGNOSTIC: %',(SELECT jsonb_agg(jsonb_build_object('result',result_type,'args',argnames,'definer',prosecdef,'config',proconfig)) FROM cba_staff_status_before);\n RAISE EXCEPTION 'CB_A_STAFF_STATUS_PREDECESSOR_MISMATCH';\n END IF;\nEND $verify$;\nDROP FUNCTION public.powerhub_update_staff_profile_status(bigint,bigint,bigint,bigint,text,timestamptz,timestamptz,boolean) RESTRICT;",
+        "DO $verify$\nDECLARE fn regprocedure:='public.powerhub_update_staff_profile_status(bigint,bigint,bigint,bigint,text,timestamptz,timestamptz,boolean)'::regprocedure;\nBEGIN\n IF NOT EXISTS(SELECT 1 FROM pg_proc p CROSS JOIN cba_staff_status_before b WHERE p.oid=fn\n AND p.proowner=b.proowner AND p.proconfig=b.proconfig AND p.prosecdef\n AND pg_get_function_result(p.oid)='TABLE(profile_id bigint, is_active boolean, suspension_ends_at timestamp with time zone, archived_at timestamp with time zone, replayed boolean)'\n AND array_to_string(p.proargnames,',')=b.argnames||',archived_at,replayed'\n AND NOT EXISTS((SELECT * FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) EXCEPT SELECT * FROM aclexplode(coalesce(b.proacl,acldefault('f',b.proowner))))\n UNION ALL (SELECT * FROM aclexplode(coalesce(b.proacl,acldefault('f',b.proowner))) EXCEPT SELECT * FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))))))\n OR NOT has_function_privilege('service_role',fn,'EXECUTE') OR has_function_privilege('anon',fn,'EXECUTE') OR has_function_privilege('authenticated',fn,'EXECUTE')\n THEN RAISE EXCEPTION 'CB_A_STAFF_STATUS_TARGET_MISMATCH'; END IF;\n RAISE NOTICE 'PR359_CBA_STAFF_STATUS_ARCHIVE_REPLAY_CANDIDATE_PASS; runtime acceptance unresolved';\nEND $verify$;"
+      ]
+    }
+  },
+  "seedGuard": "DO $verify$\nDECLARE t regclass:='public.chat_knowledge_articles'::regclass;\nBEGIN\n IF (SELECT count(*) FROM cba_ai_seed_payload)<>current_setting('cba.seed_expected_count')::integer\n OR (SELECT count(DISTINCT primary_question) FROM cba_ai_seed_payload)<>(SELECT count(*) FROM cba_ai_seed_payload)\n OR EXISTS(SELECT 1 FROM cba_ai_seed_payload WHERE nullif(btrim(title),'') IS NULL OR nullif(btrim(primary_question),'') IS NULL\n OR nullif(btrim(answer),'') IS NULL OR source IS DISTINCT FROM 'powerhub' OR status IS DISTINCT FROM 'published'\n OR jsonb_typeof(alternative_questions::jsonb) IS DISTINCT FROM 'array')\n OR (SELECT count(*) FROM pg_constraint c WHERE c.conrelid=t AND c.confrelid='public.users'::regclass AND c.contype='f' AND c.convalidated\n AND c.conname IN ('chat_knowledge_articles_created_by_user_id_fkey','chat_knowledge_articles_updated_by_user_id_fkey'))<>2\n THEN RAISE EXCEPTION 'CB_A_AI_SEED_PAYLOAD_OR_FK_MISMATCH'; END IF;\n -- A nonempty user catalog must use the original seed's intended author,\n -- and that author must be an active platform admin. Ambiguity fails closed.\n IF EXISTS(SELECT 1 FROM public.users) THEN\n  IF current_setting('cba.seed_kind')='initial' THEN\n   IF NOT EXISTS(SELECT 1 FROM (SELECT role,account_status,platform_role FROM public.users WHERE platform_role IS NOT NULL ORDER BY id LIMIT 1) u\n     WHERE u.role='admin' AND u.account_status='active' AND u.platform_role IN ('platform_owner','platform_admin'))\n   THEN RAISE EXCEPTION 'CB_A_AI_INITIAL_SEED_AUTHOR_NOT_APPROVED'; END IF;\n  ELSE\n   IF NOT EXISTS(SELECT 1 FROM public.users WHERE id=1 AND role='admin' AND account_status='active' AND platform_role IN ('platform_owner','platform_admin'))\n   THEN RAISE EXCEPTION 'CB_A_AI_OPERATIONAL_SEED_AUTHOR_NOT_APPROVED'; END IF;\n  END IF;\n END IF;\nEND $verify$;",
+  "seedPins": [
+    [
+      "20261002171000_powerhub_ai_support_knowledge_seed.sql",
+      "30e87fb901879e6f4ea49127a6aeb666205e6247",
+      "initial",
+      16
+    ],
+    [
+      "20261005113000_powerhub_ai_operational_knowledge.sql",
+      "413803223b7ead45b6551d6fb91452290dbe6db0",
+      "operational",
+      2
+    ],
+    [
+      "20261006100000_powerhub_ai_operational_knowledge_expansion.sql",
+      "9b888c8e084c0ecdae4caf99675c0edad961f4e8",
+      "operational",
+      10
+    ]
+  ]
+}

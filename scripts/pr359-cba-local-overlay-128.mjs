@@ -359,6 +359,52 @@ overlay("20261001210000_powerhub_sms_addon_and_topup_lifecycle.sql",smsLink.sour
  assert.equal(n,265);
  return smsLink.before+"\n"+smsLinkBytes.toString("utf8")+"\n"+smsLink.middle+"\n"+source+"\n"+smsLink.after+"\n";
 });
+// Batch further reviewed contracts and explicit empty-catalog seed deferrals.
+const octoberFollowup=JSON.parse(readFileSync(join(process.env.GITHUB_WORKSPACE,"supabase/tests/fixtures/pr359_cba_local_october_followup_20261212.json"),"utf8"));
+assert.equal(octoberFollowup.status,"CANDIDATE_ONLY");
+assert.equal(octoberFollowup.historicalProvenanceApproved,false);
+assert.equal(octoberFollowup.releaseAuthorized,false);
+assert.equal(octoberFollowup.sourceProbeBlob,"8f537a4b283b5f26656afa04d0d63fc29b7d5ad4");
+const receiptSpec=octoberFollowup.specs.receipt;
+assert.equal(receiptSpec.name,"20261005160000_chat_receipts_for_message.sql");
+assert.equal(receiptSpec.blob,"282291544fb65e4ad96fcca8fb713e49dbc40bad");
+overlay(receiptSpec.name,receiptSpec.blob,(source)=>{
+ const later=readFileSync(join(process.env.GITHUB_WORKSPACE,"supabase","migrations","20261105130000_powerhub_chat_receipt_recipient_privacy.sql"));
+ assert.equal(gitBlob(later),"481f016f72dce343fb8dcff05c9d55e1ece7e12f");
+ const text=later.toString("utf8"),start="CREATE OR REPLACE FUNCTION public.chat_receipts_for_message(p_message_id bigint)",end="$function$;";
+ assert.equal(text.split(start).length,2);assert.equal(source.split("auth.uid()::bigint").length,3);
+ const from=text.indexOf(start),to=text.indexOf(end,from);assert.ok(to>from);
+ const body=text.slice(from,to+end.length);
+ for(const required of ["private.chat_can_access_conversation(c.id)","u.auth_user_id=auth.uid()","m.visibility = 'internal'","r.user_id = private.chat_current_user_id()","m.sender_user_id = private.chat_current_user_id()","c.tenant_id = m.tenant_id","manageSupportChat"])assert.ok(body.includes(required));
+ assert.ok(!body.includes("auth.uid()::bigint"));assert.equal(source.split(end).length,2);
+ return receiptSpec.sql[0]+"\n"+body+"\n"+source.split(end)[1]+"\n"+receiptSpec.sql[1]+"\n";
+});
+const staffSpec=octoberFollowup.specs.staff;
+assert.equal(staffSpec.name,"20261006153000_powerhub_subaccount_archive_and_payment_rpc_reconciliation.sql");
+assert.equal(staffSpec.blob,"bc844524eddeb4bd4603cda5e10c0350064b3230");
+overlay(staffSpec.name,staffSpec.blob,(source)=>staffSpec.sql[0]+"\n"+source+"\n"+staffSpec.sql[1]+"\n");
+const octoberSeedPins=[["20261002171000_powerhub_ai_support_knowledge_seed.sql","30e87fb901879e6f4ea49127a6aeb666205e6247","initial",16],["20261005113000_powerhub_ai_operational_knowledge.sql","413803223b7ead45b6551d6fb91452290dbe6db0","operational",2],["20261006100000_powerhub_ai_operational_knowledge_expansion.sql","9b888c8e084c0ecdae4caf99675c0edad961f4e8","operational",10]];
+assert.deepEqual(octoberFollowup.seedPins,octoberSeedPins);
+for(const [name,blob,kind,count] of octoberSeedPins){
+ overlay(name,blob,(source)=>{
+  let payload;
+  if(kind==="initial"){
+   const start=source.indexOf("with seed("),end="\ninsert into public.chat_knowledge_articles(";
+   assert.equal(source.split(end).length,2);assert.ok(start>=0&&source.indexOf(end)>start);
+   payload=source.slice(start,source.indexOf(end))+"\nSELECT * FROM seed;";
+  }else{
+   const start="select * from (values",end="\nwhere not exists (select 1 from public.chat_knowledge_articles a where a.primary_question=v.primary_question);";
+   assert.equal(source.split(start).length,2);assert.equal(source.split(end).length,2);assert.ok(source.indexOf(start)<source.indexOf(end));
+   payload=source.slice(source.indexOf(start),source.indexOf(end))+";";
+  }
+  return "DO $empty$ BEGIN IF EXISTS(SELECT 1 FROM public.users) THEN RAISE EXCEPTION 'CB_A_SEED_DEFERRAL_NOT_EMPTY'; END IF; END $empty$;\n"
+   +"SELECT set_config('cba.seed_articles_before',(SELECT count(*)::text FROM public.chat_knowledge_articles),true);\n"
+   +"CREATE TEMP TABLE cba_ai_seed_payload ON COMMIT DROP AS\n"+payload+"\n"
+   +"SELECT set_config('cba.seed_expected_count','"+count+"',true),set_config('cba.seed_kind','"+kind+"',true);\n"
+   +octoberFollowup.seedGuard+"\n"
+   +"DO $deferred$ BEGIN IF EXISTS(SELECT 1 FROM public.users) OR (SELECT count(*) FROM public.chat_knowledge_articles)<>current_setting('cba.seed_articles_before')::bigint THEN RAISE EXCEPTION 'CB_A_SEED_DEFERRAL_MUTATED_DATA'; END IF; RAISE NOTICE 'PR359_CBA_AI_SEED_DATA_DEFERRED rows=%; author and seed acceptance remain REQUIRED',(SELECT count(*) FROM cba_ai_seed_payload); END $deferred$;\n";
+ });
+}
 writeFileSync(join(process.env.RUNNER_TEMP,"cba-local-overlay-additional.json"),JSON.stringify({status:"CANDIDATE_ONLY",historicalProvenanceApproved:false,releaseAuthorized:false,overlays},null,2)+"\n",{flag:"wx"});
 
 writeFileSync(join(process.env.RUNNER_TEMP,"cba-local-overlay-128.json"),JSON.stringify({status:"CANDIDATE_ONLY",historicalProvenanceApproved:false,releaseAuthorized:false,fixtureBlob:"82340d7fe344d2f925fbaff51f89a0db32cb763a",sourceBlob:"fcafc96e4fc5d503f3699f93fc864eb590464cbc",originalSha256:sha(source),overlaySha256:sha(bytes),localFile:row.localFile},null,2)+"\n",{flag:"wx"});
