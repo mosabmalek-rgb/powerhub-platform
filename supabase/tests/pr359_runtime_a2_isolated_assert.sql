@@ -203,8 +203,9 @@ BEGIN
  INTO observed,before_messages FROM public.notification_messages m WHERE m.automation_id=v_order_automation;
  IF observed IS DISTINCT FROM ARRAY[101,102]::bigint[] THEN RAISE EXCEPTION 'CB_A_PAGE_ORDER_MISMATCH'; END IF;
  IF (SELECT count(*) FROM public.notification_messages m
+      JOIN public.powerhub_message_automations a ON a.id=m.automation_id AND a.tenant_id=m.tenant_id
       JOIN public.payments p ON p.id=m.payment_id AND p.tenant_id=m.tenant_id
-      AND p.site_id=m.site_id AND p.subscriber_id=m.subscriber_id AND p.invoice_id=m.invoice_id
+      AND p.site_id=a.site_id AND p.subscriber_id=m.subscriber_id AND p.invoice_id=m.invoice_id
       WHERE m.automation_id=v_order_automation AND p.id IN(910001,910002))<>2
  THEN RAISE EXCEPTION 'CB_A_PAGE_ORDER_PAYMENT_IDENTITY_MISMATCH'; END IF;
  PERFORM public.powerhub_queue_automation_page_v2(10,20,v_order_automation,occurrence,attempt,1,rows_asc);
