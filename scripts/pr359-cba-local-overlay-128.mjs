@@ -215,36 +215,37 @@ overlay("20260922161000_powerhub_staff_package_quotas_and_admin_overrides.sql",u
 // replacements with catalog parity, never relax the audited security context.
 const roleSig="public.powerhub_admin_set_platform_access_role(bigint,bigint,text)";
 const roleResult="TABLE(success boolean, platform_role text)";
-function roleContract(source,n,oldNames,newNames,newResult,retainAuditPath){
+function roleContract(source,n,oldNames,newNames,newResult,retainAuditPath,signature=roleSig,oldResult=roleResult){
+ assert.ok(!retainAuditPath || signature===roleSig);
  const expectedPath=retainAuditPath?"AND proconfig=ARRAY['search_path=\"\"']::text[]":"";
  const pathPost=retainAuditPath?`
 DO $path$
 BEGIN
- IF NOT EXISTS(SELECT 1 FROM pg_proc WHERE oid=to_regprocedure('${roleSig}') AND proconfig=ARRAY['search_path=public, pg_temp']::text[])
+ IF NOT EXISTS(SELECT 1 FROM pg_proc WHERE oid=to_regprocedure('${signature}') AND proconfig=ARRAY['search_path=public, pg_temp']::text[])
  THEN RAISE EXCEPTION 'CB_A_ROLE_SOURCE_PATH_MISMATCH'; END IF;
 END $path$;
-ALTER FUNCTION ${roleSig} SET search_path = '';
+ALTER FUNCTION ${signature} SET search_path = '';
 `:"";
  return `
 CREATE TEMP TABLE cba_role_before ON COMMIT DROP AS
 SELECT p.proowner,p.prosecdef,p.provolatile,p.proconfig,p.proacl,pg_get_function_result(p.oid) AS result_type,array_to_string(p.proargnames,',') AS argnames
-FROM pg_proc p WHERE p.oid=to_regprocedure('${roleSig}');
+FROM pg_proc p WHERE p.oid=to_regprocedure('${signature}');
 DO $guard$
 BEGIN
  IF (SELECT count(*) FROM supabase_migrations.schema_migrations)<>${n}
  OR (SELECT count(*) FROM cba_role_before)<>1
- OR NOT EXISTS(SELECT 1 FROM cba_role_before WHERE result_type='${roleResult}' AND argnames='${oldNames}'
+ OR NOT EXISTS(SELECT 1 FROM cba_role_before WHERE result_type='${oldResult}' AND argnames='${oldNames}'
    AND proowner=(SELECT oid FROM pg_roles WHERE rolname=current_user) AND prosecdef ${expectedPath}
    AND proacl IS NOT NULL AND NOT EXISTS(SELECT 1 FROM aclexplode(proacl) a WHERE a.grantee=0))
- OR NOT has_function_privilege('service_role','${roleSig}','EXECUTE')
- OR has_function_privilege('anon','${roleSig}','EXECUTE') OR has_function_privilege('authenticated','${roleSig}','EXECUTE')
+ OR NOT has_function_privilege('service_role','${signature}','EXECUTE')
+ OR has_function_privilege('anon','${signature}','EXECUTE') OR has_function_privilege('authenticated','${signature}','EXECUTE')
  THEN RAISE EXCEPTION 'CB_A_ROLE_PREDECESSOR_MISMATCH'; END IF;
 END $guard$;
-DROP FUNCTION ${roleSig} RESTRICT;
+DROP FUNCTION ${signature} RESTRICT;
 ${source}
 ${pathPost}
 DO $verify$
-DECLARE old record; actual record; fn regprocedure:='${roleSig}'::regprocedure;
+DECLARE old record; actual record; fn regprocedure:='${signature}'::regprocedure;
 BEGIN
  SELECT * INTO STRICT old FROM cba_role_before;
  SELECT p.proowner,p.prosecdef,p.provolatile,p.proconfig,p.proacl,pg_get_function_result(p.oid) AS result_type,array_to_string(p.proargnames,',') AS argnames
@@ -282,6 +283,17 @@ BEGIN
  THEN RAISE EXCEPTION 'CB_A_DEVICE_SCHEMA_UNEXPECTED_PREFIX'; END IF;
 END $guard$;
 `+deviceSchema.schema+"\n"+deviceSchema.verify+"\n"+source+"\n";
+});
+// Preserve the original review implementation and ACL; only replace
+// the exact OUT contract on the disposable local catalog.
+overlay("20260926123000_powerhub_upgrade_review_hardening.sql","ae9100ff76d479576e3d7bab98a416b5b22d6e48",(source,n)=>{
+ assert.equal(n,225);
+ return roleContract(source,n,
+  "p_actor_user_id,p_request_id,p_decision,p_note,success,package_code",
+  "p_actor_user_id,p_request_id,p_decision,p_note,success,package_code,replayed",
+  "TABLE(success boolean, package_code text, replayed boolean)",false,
+  "public.powerhub_admin_review_subscription_upgrade_request(bigint,bigint,text,text)",
+  "TABLE(success boolean, package_code text)");
 });
 writeFileSync(join(process.env.RUNNER_TEMP,"cba-local-overlay-additional.json"),JSON.stringify({status:"CANDIDATE_ONLY",historicalProvenanceApproved:false,releaseAuthorized:false,overlays},null,2)+"\n",{flag:"wx"});
 
