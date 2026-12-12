@@ -7,7 +7,7 @@ import { requireSupabaseSiteRole, writeSupabaseAudit } from "./powerhub-supabase
 import { countUnconfirmedNeedsReviewPersistence, countUnpersistedNeedsReview, effectiveNeedsReviewCount, processNotificationById, processNotificationQueueForTenant } from "./notification-worker";
 import { renderAutomationTemplate } from "./unified-messaging-template";
 import { decimalAmountToMinorUnits, formatPolicyAwareMessageAmount, minorUnitsToAmountString } from "./decimal-money";
-import { validateAutomationIdPage, isMatchingPaymentIdentity, buildAutomaticOccurrenceKey, buildInvoiceOverdueOperationKey, isIncrementalAutomaticEvent, isInvoiceOverdueEligible, isLaterOverdueInvoiceCandidate } from "./unified-messaging-automation-policy";
+import { exactAutomationIdentityMap, validateAutomationIdPage, isMatchingPaymentIdentity, buildAutomaticOccurrenceKey, buildInvoiceOverdueOperationKey, isIncrementalAutomaticEvent, isInvoiceOverdueEligible, isLaterOverdueInvoiceCandidate } from "./unified-messaging-automation-policy";
 import { normalizeInternationalPhone } from "../shared/phone";
 import { logSafeSupabaseWorkerQueryFailure } from "./safe-supabase-worker-error";
 import { loadCompleteCampaignStatuses, parseCompleteCampaignRecipientIds, selectCampaignStatusIds, parseCampaignRequestedCount, requireCompleteDispatchBatch, parsePreparedCampaign, planNotificationDispatchBatches } from "./unified-messaging-campaign-status";
@@ -516,16 +516,14 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
         .select("id,full_name,subscriber_no,phone")
         .eq("tenant_id", tenantId).eq("site_id", siteId).in("id", subscriberIds);
       if (subscribersError || !Array.isArray(subscribers)) throw new Error("تعذر تحميل مشتركي الأتمتة.");
-      const subscriberMap = new Map(subscribers.map((s: any) => [Number(s.id), s]));
-      if (subscriberMap.size !== subscribers.length) throw new Error("تعذر تأكيد هوية مشتركي الأتمتة.");
+      const subscriberMap = exactAutomationIdentityMap<any>(subscribers, subscriberIds);
 
       const invoiceIds = Array.from(new Set<number>(freshPayments.filter((p: any) => p.invoice_id !== null).map((p: any) => Number(p.invoice_id))));
       const { data: invoices, error: invoicesError } = invoiceIds.length
         ? await admin.from("invoices").select("id,subscriber_id,invoice_no,billing_period,total_amount,balance_due,due_date,previous_reading,current_reading,consumption_kwh").eq("tenant_id",tenantId).eq("site_id",siteId).in("id",invoiceIds)
         : { data: [], error: null };
       if (invoicesError || !Array.isArray(invoices)) throw new Error("تعذر تحميل فواتير الأتمتة.");
-      const invoiceMap = new Map(invoices.map((i: any) => [Number(i.id), i]));
-      if (invoiceMap.size !== invoices.length) throw new Error("تعذر تأكيد هوية فواتير الأتمتة.");
+      const invoiceMap = exactAutomationIdentityMap<any>(invoices, invoiceIds);
       // Validate the entire fresh page before rendering any persistent links.
       // A genuinely unallocated payment is valid; a missing referenced invoice
       // or subscriber is not evidence that the payment can be silently skipped.
@@ -538,7 +536,7 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
           const invoiceId = Number(payment.invoice_id);
           const invoice = invoiceMap.get(invoiceId);
           if (!Number.isSafeInteger(invoiceId) || invoiceId < 1 || !invoice ||
-              Number(invoice.subscriber_id) !== subscriberId) {
+              !isMatchingPaymentIdentity(invoice.subscriber_id, subscriberId)) {
             throw new Error("تعذر تأكيد فاتورة الدفعة في أتمتة المراسلة.");
           }
         }

@@ -106,3 +106,21 @@ export function isMatchingPaymentIdentity(raw: unknown, expected: number): boole
   if (typeof raw === "number") return Number.isSafeInteger(raw) && raw === expected;
   return typeof raw === "string" && raw === String(expected);
 }
+
+/** Accept exactly the requested canonical IDs before any message-side writes. */
+export function exactAutomationIdentityMap<T extends { id: unknown }>(rows: readonly T[], expectedIds: readonly number[]): Map<number, T> {
+  const expected = new Set(expectedIds);
+  if (expected.size !== expectedIds.length || rows.length !== expected.size ||
+      expectedIds.some(id => !Number.isSafeInteger(id) || id < 1)) {
+    throw new Error("تعذر تأكيد هويات سجلات الأتمتة.");
+  }
+  const result = new Map<number, T>();
+  for (const row of rows) {
+    const id = Number(row.id);
+    if (!isMatchingPaymentIdentity(row.id, id) || !expected.has(id) || result.has(id)) {
+      throw new Error("تعذر تأكيد هويات سجلات الأتمتة.");
+    }
+    result.set(id, row);
+  }
+  return result;
+}

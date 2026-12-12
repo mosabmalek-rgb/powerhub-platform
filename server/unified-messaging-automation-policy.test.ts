@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isMatchingPaymentIdentity, buildAutomaticOccurrenceKey, buildInvoiceOverdueOperationKey, isIncrementalAutomaticEvent, isInvoiceOverdueEligible, isLaterOverdueInvoiceCandidate } from "./unified-messaging-automation-policy";
+import { exactAutomationIdentityMap, isMatchingPaymentIdentity, buildAutomaticOccurrenceKey, buildInvoiceOverdueOperationKey, isIncrementalAutomaticEvent, isInvoiceOverdueEligible, isLaterOverdueInvoiceCandidate } from "./unified-messaging-automation-policy";
 
 describe("automatic messaging occurrence policy", () => {
   it("creates separate scan occurrences each minute for subscriber and payment events", () => {
@@ -162,5 +162,18 @@ describe("payment message replay identity", () => {
   it("rejects unsafe expected identifiers", () => {
     expect(isMatchingPaymentIdentity(0, 0)).toBe(false);
     expect(isMatchingPaymentIdentity(Number.MAX_SAFE_INTEGER + 1, Number.MAX_SAFE_INTEGER + 1)).toBe(false);
+  });
+});
+
+describe("exact automation lookup identity", () => {
+  it("accepts canonical IDs in arbitrary query order", () => {
+    expect([...exactAutomationIdentityMap([{id: "2"}, {id: 1}], [1, 2]).keys()]).toEqual([2, 1]);
+    expect(exactAutomationIdentityMap([], []).size).toBe(0);
+  });
+  it.each([{rows:[{id: 1}]}, {rows:[{id: 1}, {id: 1}]}, {rows:[{id: 1}, {id: 3}]}, {rows:[{id: 1}, {id: "02"}]}, {rows:[{id: true}, {id: 2}]}, {rows:[{id: 1}, {id: 2}, {id: 3}]}])("rejects an incomplete or mismatched lookup", ({rows}) => {
+    expect(() => exactAutomationIdentityMap<{id: unknown}>(rows, [1, 2])).toThrow();
+  });
+  it("rejects duplicate requested IDs", () => {
+    expect(() => exactAutomationIdentityMap([{id: 1}], [1, 1])).toThrow();
   });
 });
