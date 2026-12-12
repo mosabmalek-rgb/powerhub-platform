@@ -165,6 +165,58 @@ overlay("20260919213000_powerhub_package_quotas.sql",packageIdentity.sourceMigra
  assert.ok(n<166);
  return packageIdentity.before+"\n"+source+"\n";
 });
+// Transfer the reviewed empty-catalog upgrade reader and chronological
+// rename slice, leaving all commercial settings at the original slot.
+const upgrade=JSON.parse(readFileSync(join(process.env.GITHUB_WORKSPACE,"supabase/tests/fixtures/pr359_cba_local_upgrade_contract_overlays_20261212.json"),"utf8"));
+assert.equal(upgrade.status,"CANDIDATE_ONLY");
+assert.equal(upgrade.historicalProvenanceApproved,false);
+assert.equal(upgrade.sourceProbeBlob,"8f537a4b283b5f26656afa04d0d63fc29b7d5ad4");
+assert.equal(upgrade.readerBlob,"0cd1b8c04d7c2d49c30b9b02ba89f713453c08a3");
+assert.equal(upgrade.finalizeBlob,"91cd4fedab31c5032ae48079b6e04e4394155205");
+assert.equal(upgrade.staffBlob,"817ba35c7ea1265c422e5b0d02db5e38bd76f740");
+const finalName="20260922160000_powerhub_finalize_five_package_catalog_and_upgrade_requests.sql";
+const finalBytes=readFileSync(join(process.env.GITHUB_WORKSPACE,"supabase","migrations",finalName));
+assert.equal(gitBlob(finalBytes),upgrade.finalizeBlob);
+const finalText=finalBytes.toString("utf8");
+const renameStart="-- 2) Upgrade-request storage: rename legacy plan columns to package-code columns.";
+const renameEnd="-- 3) Canonical owner request RPC.";
+assert.equal(finalText.split(renameStart).length,2);
+assert.equal(finalText.split(renameEnd).length,2);
+const renameFrom=finalText.indexOf(renameStart),renameTo=finalText.indexOf(renameEnd);
+assert.ok(renameFrom<renameTo);
+const renameSql=finalText.slice(renameFrom,renameTo);
+overlay("20260922154000_powerhub_upgrade_request_list_five_packages.sql",upgrade.readerBlob,(source,n)=>{
+ assert.equal(n,180);
+ return upgrade.readerBefore+"\n"+renameSql+"\n"+source+"\n"+upgrade.readerAfter+"\n";
+});
+overlay(finalName,upgrade.finalizeBlob,(source,n)=>{
+ assert.ok(n>180);
+ assert.equal(source,finalText);
+ return upgrade.finalizeBefore+"\n"+source.slice(0,renameFrom)+source.slice(renameTo)+"\n";
+});
+// Preserve the prior reviewed reconstruction only in the disposable overlay.
+// This does not certify historical behavioral equivalence.
+overlay("20260922161000_powerhub_staff_package_quotas_and_admin_overrides.sql",upgrade.staffBlob,(source)=>{
+ const lines=source.trimEnd().split("\n");
+ assert.equal(lines.length,69);
+ assert.ok(lines[39].startsWith("    if v_limit_text~"));
+ assert.ok(lines[46].startsWith("    v_override_limit_text:=v_override->>'fieldUserLimit'; if v_override_limit_text~"));
+ assert.deepEqual(lines.slice(40,45),lines.slice(47,52));
+ assert.deepEqual(lines.slice(40,45),lines.slice(60,65));
+ assert.equal(lines[45]," and v_limit_text::integer between 0 and 999 then v_limit:=v_limit_text::integer; end if;");
+ assert.equal(lines[52]," and v_override_limit_text::integer between 0 and 999 then v_limit:=v_override_limit_text::integer; end if;");
+ const rebuilt=[...lines.slice(0,39),"    if v_limit_text~'^[0-9]+,JSON.stringify({status:"CANDIDATE_ONLY",historicalProvenanceApproved:false,releaseAuthorized:false,overlays},null,2)+"\n",{flag:"wx"});
+
+writeFileSync(join(process.env.RUNNER_TEMP,"cba-local-overlay-128.json"),JSON.stringify({status:"CANDIDATE_ONLY",historicalProvenanceApproved:false,releaseAuthorized:false,fixtureBlob:"82340d7fe344d2f925fbaff51f89a0db32cb763a",sourceBlob:"fcafc96e4fc5d503f3699f93fc864eb590464cbc",originalSha256:sha(source),overlaySha256:sha(bytes),localFile:row.localFile},null,2)+"\n",{flag:"wx"});
+"+lines[45],"    v_override_limit_text:=v_override->>'fieldUserLimit'; if v_override_limit_text~'^[0-9]+,JSON.stringify({status:"CANDIDATE_ONLY",historicalProvenanceApproved:false,releaseAuthorized:false,overlays},null,2)+"\n",{flag:"wx"});
+
+writeFileSync(join(process.env.RUNNER_TEMP,"cba-local-overlay-128.json"),JSON.stringify({status:"CANDIDATE_ONLY",historicalProvenanceApproved:false,releaseAuthorized:false,fixtureBlob:"82340d7fe344d2f925fbaff51f89a0db32cb763a",sourceBlob:"fcafc96e4fc5d503f3699f93fc864eb590464cbc",originalSha256:sha(source),overlaySha256:sha(bytes),localFile:row.localFile},null,2)+"\n",{flag:"wx"});
+"+lines[52],...lines.slice(53)].join("\n")+"\n";
+ assert.equal(rebuilt.split("end; $;").length,2);
+ assert.equal(rebuilt.split("insert into public.tenant_members(").length,2);
+ assert.equal(rebuilt.split("FIELD_USER_LIMIT_REACHED").length,2);
+ return rebuilt+"\n"+upgrade.staffAfter+"\n";
+});
 writeFileSync(join(process.env.RUNNER_TEMP,"cba-local-overlay-additional.json"),JSON.stringify({status:"CANDIDATE_ONLY",historicalProvenanceApproved:false,releaseAuthorized:false,overlays},null,2)+"\n",{flag:"wx"});
 
 writeFileSync(join(process.env.RUNNER_TEMP,"cba-local-overlay-128.json"),JSON.stringify({status:"CANDIDATE_ONLY",historicalProvenanceApproved:false,releaseAuthorized:false,fixtureBlob:"82340d7fe344d2f925fbaff51f89a0db32cb763a",sourceBlob:"fcafc96e4fc5d503f3699f93fc864eb590464cbc",originalSha256:sha(source),overlaySha256:sha(bytes),localFile:row.localFile},null,2)+"\n",{flag:"wx"});
