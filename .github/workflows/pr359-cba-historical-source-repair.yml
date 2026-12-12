@@ -22,6 +22,7 @@ jobs:
           set -euo pipefail
           node --check scripts/pr359-cba-local-overlay-128.mjs
           node --check scripts/pr359-cba-replay-version-map.mjs
+          node --test scripts/pr359-cba-verify-local-input.test.mjs
           bash -n scripts/pr359-cba-prepare-local-project.sh
       - name: Prepare fresh unlinked local project
         run: bash scripts/pr359-cba-prepare-local-project.sh pr359-cba-local-schema
@@ -130,6 +131,7 @@ jobs:
             docker --host unix:///var/run/docker.sock exec -i "$container" psql -X -w -h /var/run/postgresql -U supabase_admin -d postgres -v ON_ERROR_STOP=1 -qAt "$@"
           }
           node scripts/pr359-cba-local-overlay-128.mjs
+          node scripts/pr359-cba-verify-local-input.mjs capture
           cd "$LOCAL_PROJECT"
           grep -q -- '--version' <<< "$(supabase db reset --help)"
           supabase db reset --local --no-seed --version 00000000000158
@@ -158,6 +160,7 @@ jobs:
           supabase migration up
           test "$(local_sql -c "SELECT count(*)=700 AND min(version)='00000000000001' AND max(version)='00000000000700' FROM supabase_migrations.schema_migrations;")" = t
           test "$(local_sql -c "SELECT current_setting('cron.launch_active_jobs',true);")" = off
+          node "$GITHUB_WORKSPACE/scripts/pr359-cba-verify-local-input.mjs" recheck
           echo PR359_CBA_LOCAL_OVERLAY_REPLAY_PASS
       - name: Verify complete local ledger and operational empty boundary
         if: always() && steps.overlay_replay.outcome == 'success'
@@ -222,7 +225,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: cba-complete-local-replay
-          path: ${{ runner.temp }}/cba-complete-local-replay.json
+          path: |
+            ${{ runner.temp }}/cba-complete-local-replay.json
+            ${{ runner.temp }}/cba-verified-local-input.json
           if-no-files-found: error
           retention-days: 14
       - name: Upload candidate overlay provenance
