@@ -211,6 +211,62 @@ overlay("20260922161000_powerhub_staff_package_quotas_and_admin_overrides.sql",u
  assert.equal(rebuilt.split("FIELD_USER_LIMIT_REACHED").length,2);
  return rebuilt+"\n"+upgrade.staffAfter+"\n";
 });
+// Local candidate only: apply the already reviewed restrictive contract
+// replacements with catalog parity, never relax the audited security context.
+const roleSig="public.powerhub_admin_set_platform_access_role(bigint,bigint,text)";
+const roleResult="TABLE(success boolean, platform_role text)";
+function roleContract(source,n,oldNames,newNames,newResult,retainAuditPath){
+ const expectedPath=retainAuditPath?"AND proconfig=ARRAY['search_path=\"\"']::text[]":"";
+ const pathPost=retainAuditPath?`
+DO $path$
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_proc WHERE oid=to_regprocedure('${roleSig}') AND proconfig=ARRAY['search_path=public, pg_temp']::text[])
+ THEN RAISE EXCEPTION 'CB_A_ROLE_SOURCE_PATH_MISMATCH'; END IF;
+END $path$;
+ALTER FUNCTION ${roleSig} SET search_path = '';
+`:"";
+ return `
+CREATE TEMP TABLE cba_role_before ON COMMIT DROP AS
+SELECT p.proowner,p.prosecdef,p.provolatile,p.proconfig,p.proacl,pg_get_function_result(p.oid) AS result_type,array_to_string(p.proargnames,',') AS argnames
+FROM pg_proc p WHERE p.oid=to_regprocedure('${roleSig}');
+DO $guard$
+BEGIN
+ IF (SELECT count(*) FROM supabase_migrations.schema_migrations)<>${n}
+ OR (SELECT count(*) FROM cba_role_before)<>1
+ OR NOT EXISTS(SELECT 1 FROM cba_role_before WHERE result_type='${roleResult}' AND argnames='${oldNames}'
+   AND proowner=(SELECT oid FROM pg_roles WHERE rolname=current_user) AND prosecdef ${expectedPath}
+   AND proacl IS NOT NULL AND NOT EXISTS(SELECT 1 FROM aclexplode(proacl) a WHERE a.grantee=0))
+ OR NOT has_function_privilege('service_role','${roleSig}','EXECUTE')
+ OR has_function_privilege('anon','${roleSig}','EXECUTE') OR has_function_privilege('authenticated','${roleSig}','EXECUTE')
+ THEN RAISE EXCEPTION 'CB_A_ROLE_PREDECESSOR_MISMATCH'; END IF;
+END $guard$;
+DROP FUNCTION ${roleSig} RESTRICT;
+${source}
+${pathPost}
+DO $verify$
+DECLARE old record; actual record; fn regprocedure:='${roleSig}'::regprocedure;
+BEGIN
+ SELECT * INTO STRICT old FROM cba_role_before;
+ SELECT p.proowner,p.prosecdef,p.provolatile,p.proconfig,p.proacl,pg_get_function_result(p.oid) AS result_type,array_to_string(p.proargnames,',') AS argnames
+ INTO STRICT actual FROM pg_proc p WHERE p.oid=fn;
+ IF actual.proowner IS DISTINCT FROM old.proowner OR actual.prosecdef IS DISTINCT FROM old.prosecdef
+ OR actual.provolatile IS DISTINCT FROM old.provolatile OR actual.proconfig IS DISTINCT FROM old.proconfig
+ OR actual.result_type IS DISTINCT FROM '${newResult}' OR actual.argnames IS DISTINCT FROM '${newNames}'
+ OR NOT has_function_privilege('service_role',fn,'EXECUTE') OR has_function_privilege('anon',fn,'EXECUTE') OR has_function_privilege('authenticated',fn,'EXECUTE')
+ OR actual.proacl IS NULL OR EXISTS((SELECT * FROM aclexplode(old.proacl) EXCEPT SELECT * FROM aclexplode(actual.proacl))
+ UNION ALL (SELECT * FROM aclexplode(actual.proacl) EXCEPT SELECT * FROM aclexplode(old.proacl)))
+ THEN RAISE EXCEPTION 'CB_A_ROLE_REPLACEMENT_PARITY_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_LOCAL_ROLE_CONTRACT_CANDIDATE_PASS';
+END $verify$;
+`;
+}
+overlay("20260922190000_powerhub_platform_support_role_v1.sql","93b519486f364518c513a514d584d082b32e7ce3",(source,n)=>{
+ assert.equal(n,193);
+ return roleContract(source,n,"p_actor_user_id,p_user_id,p_platform_role,success,platform_role","p_actor_user_id,p_target_user_id,p_platform_role,success,platform_role",roleResult,false);
+});
+overlay("20260924170000_powerhub_platform_support_production_reconciliation.sql","2db235d33f6f0edee5bfe9f8512d9caacdfa464f",(source,n)=>{
+ return roleContract(source,n,"p_actor_user_id,p_user_id,p_platform_role,success,platform_role","p_actor_user_id,p_user_id,p_platform_role,success,platform_role,replayed","TABLE(success boolean, platform_role text, replayed boolean)",true);
+});
 writeFileSync(join(process.env.RUNNER_TEMP,"cba-local-overlay-additional.json"),JSON.stringify({status:"CANDIDATE_ONLY",historicalProvenanceApproved:false,releaseAuthorized:false,overlays},null,2)+"\n",{flag:"wx"});
 
 writeFileSync(join(process.env.RUNNER_TEMP,"cba-local-overlay-128.json"),JSON.stringify({status:"CANDIDATE_ONLY",historicalProvenanceApproved:false,releaseAuthorized:false,fixtureBlob:"82340d7fe344d2f925fbaff51f89a0db32cb763a",sourceBlob:"fcafc96e4fc5d503f3699f93fc864eb590464cbc",originalSha256:sha(source),overlaySha256:sha(bytes),localFile:row.localFile},null,2)+"\n",{flag:"wx"});
