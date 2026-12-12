@@ -341,7 +341,18 @@ for(const item of octNov.rows){
    assert.equal(before.split("@@PROVISION_SCHEMA@@").length,2);
    before=before.replace("@@PROVISION_SCHEMA@@",()=>schema.toString("utf8"));
   }
-  return before+"\n"+(item.replacement===null?source:item.replacement)+"\n"+item.after+"\n";
+  const sql=before+"\n"+(item.replacement===null?source:item.replacement)+"\n"+item.after+"\n";
+  // CLI v3.5 does not provide the explicit transaction required by LOCK TABLE.
+  // Retain the original sequence guards and prove the lock before committing.
+  if(item.original==="20261108225500_powerhub_account_transactions_identity_sequence_reconcile.sql"){
+   assert.equal(n,581);
+   assert.equal(item.sourceBlob,"603a5fe52f1538cce8af5888b72bc6275579fc0b");
+   assert.equal(item.replacement,null);
+   assert.ok(source.includes("LOCK TABLE public.account_transactions IN SHARE ROW EXCLUSIVE MODE;"));
+   assert.ok(item.after.includes("CB_A_ACCOUNT_TRANSACTION_IDENTITY_LOCK_NOT_HELD"));
+   return "BEGIN;\n"+sql+"COMMIT;\n";
+  }
+  return sql;
  });
 }
 // Restore the exact pinned SMS linkage schema in the empty local candidate.
