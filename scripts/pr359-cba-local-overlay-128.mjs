@@ -267,6 +267,22 @@ overlay("20260922190000_powerhub_platform_support_role_v1.sql","93b519486f364518
 overlay("20260924170000_powerhub_platform_support_production_reconciliation.sql","2db235d33f6f0edee5bfe9f8512d9caacdfa464f",(source,n)=>{
  return roleContract(source,n,"p_actor_user_id,p_user_id,p_platform_role,success,platform_role","p_actor_user_id,p_user_id,p_platform_role,success,platform_role,replayed","TABLE(success boolean, platform_role text, replayed boolean)",true);
 });
+// Exact historical ledger schema only. No legacy function replay, no
+// session policy changes, no remote application.
+const deviceSchema=JSON.parse(readFileSync(join(process.env.GITHUB_WORKSPACE,"supabase/tests/fixtures/pr359_cba_local_device_schema_overlay_20261212.json"),"utf8"));
+assert.equal(deviceSchema.status,"CANDIDATE_ONLY");
+assert.equal(deviceSchema.historicalProvenanceApproved,false);
+assert.equal(deviceSchema.sourceProbeBlob,"8f537a4b283b5f26656afa04d0d63fc29b7d5ad4");
+assert.equal(deviceSchema.sourceMigrationBlob,"d4ed5e230b4b69fbcb84ba568ab5643e233076b9");
+overlay("20260924190000_powerhub_device_lock_recovery.sql",deviceSchema.sourceMigrationBlob,(source,n)=>{
+ assert.equal(n,207);
+ return `DO $guard$
+BEGIN
+ IF to_regclass('public.powerhub_user_device_locks') IS NOT NULL
+ THEN RAISE EXCEPTION 'CB_A_DEVICE_SCHEMA_UNEXPECTED_PREFIX'; END IF;
+END $guard$;
+`+deviceSchema.schema+"\n"+deviceSchema.verify+"\n"+source+"\n";
+});
 writeFileSync(join(process.env.RUNNER_TEMP,"cba-local-overlay-additional.json"),JSON.stringify({status:"CANDIDATE_ONLY",historicalProvenanceApproved:false,releaseAuthorized:false,overlays},null,2)+"\n",{flag:"wx"});
 
 writeFileSync(join(process.env.RUNNER_TEMP,"cba-local-overlay-128.json"),JSON.stringify({status:"CANDIDATE_ONLY",historicalProvenanceApproved:false,releaseAuthorized:false,fixtureBlob:"82340d7fe344d2f925fbaff51f89a0db32cb763a",sourceBlob:"fcafc96e4fc5d503f3699f93fc864eb590464cbc",originalSha256:sha(source),overlaySha256:sha(bytes),localFile:row.localFile},null,2)+"\n",{flag:"wx"});
