@@ -947,6 +947,7 @@ DECLARE tenant bigint; site bigint; actor bigint; reviewer bigint; account bigin
  noncash_sub record; noncash_receipt record; noncash_result record; noncash_replay record;
  noncash_invoice bigint; noncash_op uuid:=gen_random_uuid(); noncash_no text;
  noncash_payment_count bigint; noncash_cash_count bigint; noncash_adjustment bigint;
+ noncash_before_replay jsonb; noncash_after_replay jsonb;
  integrity_report jsonb; invoice_replay jsonb;
  coverage_report jsonb;
 BEGIN
@@ -1303,9 +1304,22 @@ BEGIN
  noncash_no:='CBA-DGL-NC-P-'||noncash_op::text;
  SELECT * INTO STRICT noncash_result FROM public.powerhub_refund_subscriber_security_deposit(
   tenant,site,actor,noncash_sub.subscriber_id,50,noncash_no,account,'cash',NULL,noncash_op,true);
+ SELECT jsonb_build_array(
+  (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id) FROM public.payments p WHERE p.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM public.account_transactions t WHERE t.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM public.subscriber_balance_ledger l WHERE l.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(b) ORDER BY b.id) FROM public.billing_adjustments b WHERE b.tenant_id=tenant),
+  (SELECT to_jsonb(i) FROM public.invoices i WHERE i.id=noncash_invoice)) INTO noncash_before_replay;
  SELECT * INTO STRICT noncash_replay FROM public.powerhub_refund_subscriber_security_deposit(
   tenant,site,actor,noncash_sub.subscriber_id,50,noncash_no,account,'cash',NULL,noncash_op,true);
- IF noncash_result.replayed IS DISTINCT FROM false OR noncash_replay.replayed IS DISTINCT FROM true
+ SELECT jsonb_build_array(
+  (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id) FROM public.payments p WHERE p.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM public.account_transactions t WHERE t.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM public.subscriber_balance_ledger l WHERE l.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(b) ORDER BY b.id) FROM public.billing_adjustments b WHERE b.tenant_id=tenant),
+  (SELECT to_jsonb(i) FROM public.invoices i WHERE i.id=noncash_invoice)) INTO noncash_after_replay;
+ IF noncash_before_replay IS DISTINCT FROM noncash_after_replay
+ OR noncash_result.replayed IS DISTINCT FROM false OR noncash_replay.replayed IS DISTINCT FROM true
  OR noncash_result.payment_id IS NOT NULL OR noncash_replay.payment_id IS NOT NULL
  OR noncash_result.applied_to_invoices IS DISTINCT FROM 50::numeric
  OR noncash_replay.applied_to_invoices IS DISTINCT FROM 50::numeric
@@ -1323,6 +1337,7 @@ BEGIN
    AND l.site_id=site AND l.invoice_id=noncash_invoice AND l.entry_type='application'
    AND l.metadata->>'settlementOperationId'=noncash_op::text AND l.amount=50 AND l.direction='debit')<>1
  THEN RAISE EXCEPTION 'CB_A_NONCASH_SETTLEMENT_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_NONCASH_DEPOSIT_EXACT_REPLAY_SNAPSHOT_PASS';
  SELECT b.id INTO STRICT noncash_adjustment FROM public.billing_adjustments b
  WHERE b.tenant_id=tenant AND b.site_id=site AND b.invoice_id=noncash_invoice
  AND b.adjustment_type='security_deposit_applied' AND b.metadata->>'operationId'=noncash_op::text;

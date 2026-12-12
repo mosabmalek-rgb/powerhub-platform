@@ -8786,17 +8786,18 @@ export const powerhubRouter = router({
         if (input.to) auditQuery = auditQuery.lte("created_at", input.to);
         const { data: pageRows, error: auditError } = await auditQuery
           .order("created_at", { ascending: false })
+          .order("id", { ascending: false })
           .range(auditOffset, auditOffset + auditScanPageSize - 1);
-        if (auditError) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر تحميل القراءات المؤهلة للاعتماد الجماعي." });
+        if (auditError || !Array.isArray(pageRows)) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر تحميل القراءات المؤهلة للاعتماد الجماعي." });
 
-        const page = pageRows ?? [];
+        const page = pageRows;
         if (!page.length) break;
         auditOffset += page.length;
 
         const newAuditRows: Array<{ entity_id: string; user_id: number | null; created_at: string }> = [];
         for (const audit of page) {
-          const readingId = Number(audit.entity_id);
-          if (!Number.isSafeInteger(readingId) || readingId <= 0 || seenReadingIds.has(readingId)) continue;
+          const [readingId] = mobileSyncPageIds([audit.entity_id]);
+          if (readingId === undefined || seenReadingIds.has(readingId)) continue;
           seenReadingIds.add(readingId);
           newAuditRows.push(audit);
         }
@@ -8807,7 +8808,7 @@ export const powerhubRouter = router({
             .select("id, status")
             .eq("tenant_id", access.tenantId)
             .in("id", candidateIds);
-          if (candidateError) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر التحقق من حالات القراءات قبل الاعتماد الجماعي." });
+          if (candidateError || !Array.isArray(candidateReadings)) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر التحقق من حالات القراءات قبل الاعتماد الجماعي." });
 
           const pendingIds = new Set((candidateReadings ?? [])
             .filter((reading) => reading.status === "pending_review")
@@ -8831,7 +8832,7 @@ export const powerhubRouter = router({
         .select("id, subscriber_id, reading_at, status, version_no")
         .eq("tenant_id", access.tenantId)
         .in("id", readingIds);
-      if (readingsError) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر تحميل حالات القراءات للاعتماد الجماعي." });
+      if (readingsError || !Array.isArray(readingRows)) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر تحميل حالات القراءات للاعتماد الجماعي." });
 
       const pendingById = new Map((readingRows ?? []).filter((row) => row.status === "pending_review").map((row) => [Number(row.id), row]));
       const results: Array<{ readingId: number; status: "succeeded" | "failed" | "replayed"; invoiceNo?: string; error?: string }> = [];

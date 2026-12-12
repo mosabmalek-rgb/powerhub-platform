@@ -1,8 +1,8 @@
 {
   "format": "PR359_CB_A_NONLITERAL_CANDIDATE_SOURCE_REVIEW_V1",
-  "reviewed_commit": "7228cfde50aa6cb78978836c28dc018e020771c7",
+  "reviewed_commit": "864c81ef62af5e420fe7322920d1848672543f4a",
   "historical_reference_blob": "47476cee7da4e4ab78cf6f43f215b5aa49c1beec",
-  "scope": "Exact lexical sites and bounded targets; current powerhub.ts source blob includes deterministic audit pagination; no runtime, authorization, lock-order, or independent reviewer approval.",
+  "scope": "Exact lexical sites and bounded targets; current powerhub.ts includes deterministic bulk audit pagination. No runtime, authorization, lock-order or independent reviewer approval.",
   "review": [
     {
       "file": "client/src/pages/SupportCenterPage.tsx",
@@ -45,7 +45,7 @@
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "a3fa08ad9486b43f9023d2d5c097906cb7b04904",
+      "blob": "c7c0c875491bbd1506d0eb66ba6adf9b3dcbb4af",
       "line": 885,
       "classification": "inline_literal_union",
       "targets": [
@@ -55,11 +55,11 @@
         "powerhub_pull_inventory_sync_delta",
         "powerhub_pull_sync_delta"
       ],
-      "observation": "Exact prior and current 20-line caller contexts compared; pagination changes elsewhere do not alter the enumerated target union. Full caller and lock-order acceptance remain pending."
+      "observation": "Exact caller context unchanged; deterministic bulk audit pagination and array result checks are outside the enumerated caller site. Full caller and lock-order acceptance remain pending."
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "a3fa08ad9486b43f9023d2d5c097906cb7b04904",
+      "blob": "c7c0c875491bbd1506d0eb66ba6adf9b3dcbb4af",
       "line": 986,
       "classification": "inline_literal_union",
       "targets": [
@@ -69,29 +69,29 @@
         "powerhub_get_inventory_sync_snapshot",
         "powerhub_get_sync_snapshot"
       ],
-      "observation": "Exact prior and current 20-line caller contexts compared; pagination changes elsewhere do not alter the enumerated target union. Full caller and lock-order acceptance remain pending."
+      "observation": "Exact caller context unchanged; deterministic bulk audit pagination and array result checks are outside the enumerated caller site. Full caller and lock-order acceptance remain pending."
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "a3fa08ad9486b43f9023d2d5c097906cb7b04904",
+      "blob": "c7c0c875491bbd1506d0eb66ba6adf9b3dcbb4af",
       "line": 1971,
       "classification": "inline_literal_union",
       "targets": [
         "powerhub_assign_existing_staff",
         "powerhub_assign_existing_staff_with_permissions"
       ],
-      "observation": "Exact prior and current 20-line caller contexts compared; pagination changes elsewhere do not alter the enumerated target union. Full caller and lock-order acceptance remain pending."
+      "observation": "Exact caller context unchanged; deterministic bulk audit pagination and array result checks are outside the enumerated caller site. Full caller and lock-order acceptance remain pending."
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "a3fa08ad9486b43f9023d2d5c097906cb7b04904",
+      "blob": "c7c0c875491bbd1506d0eb66ba6adf9b3dcbb4af",
       "line": 2899,
       "classification": "local_literal_union",
       "targets": [
         "powerhub_create_subscriber_with_opening_reading",
         "powerhub_create_subscriber"
       ],
-      "observation": "Exact prior and current 20-line caller contexts compared; pagination changes elsewhere do not alter the enumerated target union. Full caller and lock-order acceptance remain pending."
+      "observation": "Exact caller context unchanged; deterministic bulk audit pagination and array result checks are outside the enumerated caller site. Full caller and lock-order acceptance remain pending."
     },
     {
       "file": "server/staff-auth-provisioning.ts",
