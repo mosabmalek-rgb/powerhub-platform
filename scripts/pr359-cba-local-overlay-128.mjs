@@ -418,6 +418,35 @@ overlay("20261026101438_powerhub_trial_subscription_lifecycle_20261026.sql",tria
  assert.equal(n,438);
  return trialLifecycle.before+"\n"+source+"\n"+trialLifecycle.trigger+"\n"+trialLifecycle.after+"\n";
 });
+// Separate environment-specific data transfer from empty-schema replay.
+// Keep the original function and revoked ACL. Never create/promote identities.
+const novemberContracts=JSON.parse(readFileSync(join(process.env.GITHUB_WORKSPACE,"supabase/tests/fixtures/pr359_cba_local_november_final_contracts_20261212.json"),"utf8"));
+assert.equal(novemberContracts.status,"CANDIDATE_ONLY");
+assert.equal(novemberContracts.historicalProvenanceApproved,false);
+assert.equal(novemberContracts.releaseAuthorized,false);
+assert.equal(novemberContracts.identityTransferAcceptance,false);
+assert.equal(novemberContracts.sourceProbeBlob,"8f537a4b283b5f26656afa04d0d63fc29b7d5ad4");
+const transfer=novemberContracts.transfer;
+assert.equal(transfer.sourceBlob,"62815073d511ed06e3a97942c8cf81c75f3f79ef");
+overlay("20261101104729_powerhub_staging_platform_admin_transfer_to_known_e2e_account.sql",transfer.sourceBlob,(source,n)=>{
+ assert.equal(n,477);
+ assert.equal(source.split(transfer.before).length,2);
+ return source.replace(transfer.before,()=>transfer.after)+"\n"+transfer.verify+"\n";
+});
+// Use the existing reviewed lock-only candidate, not the older full
+// staff function bodies. All metadata and ACL postconditions are retained.
+const e46=novemberContracts.e46;
+assert.equal(e46.sourceBlob,"e1ff9c40c60ae3e99929a708bdeefed3be33b504");
+for(const [name,blob] of [
+ ["20260920134000_extend_custom_rbac_for_payment_approval.sql","48bb719d4e17bd840c3d7132e29820d85cf6ac3c"],
+ ["20260920114622_powerhub_staff_permissions_deny_all_fix.sql","e630e0b89cb9d82322620b6e7e0af1523d610e93"],
+ ["20260922192000_powerhub_staff_password_reset_intents.sql","335d665c9f7a03ddbd548e2a9f5aba4ce4ac2a43"]]){
+ assert.equal(gitBlob(readFileSync(join(process.env.GITHUB_WORKSPACE,"supabase","migrations",name))),blob);
+}
+overlay("20261116150000_powerhub_e46_staff_advisory_lock_overload.sql",e46.sourceBlob,(_source,n)=>{
+ assert.ok(n>477);
+ return e46.sql+"\n";
+});
 writeFileSync(join(process.env.RUNNER_TEMP,"cba-local-overlay-additional.json"),JSON.stringify({status:"CANDIDATE_ONLY",historicalProvenanceApproved:false,releaseAuthorized:false,overlays},null,2)+"\n",{flag:"wx"});
 
 writeFileSync(join(process.env.RUNNER_TEMP,"cba-local-overlay-128.json"),JSON.stringify({status:"CANDIDATE_ONLY",historicalProvenanceApproved:false,releaseAuthorized:false,fixtureBlob:"82340d7fe344d2f925fbaff51f89a0db32cb763a",sourceBlob:"fcafc96e4fc5d503f3699f93fc864eb590464cbc",originalSha256:sha(source),overlaySha256:sha(bytes),localFile:row.localFile},null,2)+"\n",{flag:"wx"});
