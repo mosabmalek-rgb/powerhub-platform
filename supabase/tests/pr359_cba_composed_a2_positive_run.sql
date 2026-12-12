@@ -994,6 +994,15 @@ BEGIN
  OR report->'securityDepositAccounting'->>'policyApprovalStatus' IS DISTINCT FROM 'PENDING_ACCOUNTING_MAPPING_APPROVAL'
  OR report->>'accountingCertification' IS DISTINCT FROM 'NOT_CERTIFIED'
  THEN RAISE EXCEPTION 'CB_A_DEPOSIT_GL_CANDIDATE_MISMATCH'; END IF;
+ -- Before this month's receipt, the deposit domain must not include its
+ -- ledger or GL movement. This verifies reporting at the period boundary.
+ report:=public.powerhub_financial_gl_subledger_reconciliation(tenant,site,to_char(cutoff,'YYYY-MM'));
+ IF (report->'securityDepositAccounting'->>'eventCount')::bigint IS DISTINCT FROM 0::bigint
+ OR (report->'securityDepositAccounting'->>'ledgerNet')::numeric IS DISTINCT FROM 0::numeric
+ OR (report->'securityDepositAccounting'->>'glLiabilityNet')::numeric IS DISTINCT FROM 0::numeric
+ OR report->'securityDepositAccounting'->>'status' IS DISTINCT FROM 'NOT_APPLICABLE'
+ THEN RAISE EXCEPTION 'CB_A_DEPOSIT_PRIOR_PERIOD_RECONCILIATION_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_DEPOSIT_PRIOR_PERIOD_BOUNDARY_PASS';
  RAISE NOTICE 'PR359_CBA_DEPOSIT_RECEIPT_GL_CANDIDATE_PASS debit=75 credit=75 exact_replay=1; receipt only; NOT_CERTIFIED';
  -- Continue from the existing posted receipt; test real refund writers, not
  -- fabricated ledger rows. The outer transaction rolls all fixture data back.

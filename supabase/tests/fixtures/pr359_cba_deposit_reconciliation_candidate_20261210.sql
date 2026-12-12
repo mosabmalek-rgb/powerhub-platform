@@ -61,6 +61,7 @@ DECLARE fn oid:=to_regprocedure('public.powerhub_financial_gl_subledger_reconcil
    AND e.source_id=l.payment_id::text AND e.source_revision=1 AND e.period<=p_period
    AND p.status='completed' AND p.invoice_id IS NULL AND p.paid_at<v_cutoff
    AND p.amount>0 AND p.amount=t.amount AND t.occurred_at<v_cutoff
+   AND t.related_supplier_return_id IS NULL
    AND p.payment_purpose=CASE WHEN l.entry_type='receipt' THEN 'security_deposit' ELSE 'security_deposit_refund' END
    AND l.direction=CASE WHEN l.entry_type='receipt' THEN 'credit' ELSE 'debit' END
    AND t.transaction_type=CASE WHEN l.entry_type='receipt' THEN 'deposit' ELSE 'withdrawal' END
@@ -118,7 +119,8 @@ DECLARE fn oid:=to_regprocedure('public.powerhub_financial_gl_subledger_reconcil
    AND (SELECT count(*) FROM public.subscriber_balance_ledger l
        WHERE l.tenant_id=p.tenant_id AND l.site_id=p.site_id AND l.payment_id=p.id
          AND l.subscriber_id=p.subscriber_id AND l.balance_type='security_deposit'
-         AND l.entry_type='receipt' AND l.direction='credit' AND l.amount=p.amount)=1
+         AND l.entry_type='receipt' AND l.direction='credit' AND l.amount=p.amount
+         AND l.created_at<v_cutoff)=1
    AND (SELECT count(*) FROM public.financial_gl_lines l WHERE l.entry_id=e.id)=2
    AND EXISTS(SELECT 1 FROM public.financial_gl_lines l WHERE l.entry_id=e.id
        AND l.account_code=CASE WHEN ca.account_type='cash' THEN '1010' ELSE '1020' END
