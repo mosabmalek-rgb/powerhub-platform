@@ -2025,6 +2025,48 @@ describe("قوائم التشغيل الأساسية عبر Supabase", () => {
     }
   });
 
+  it.each(["40P01","40001"])("retries a rolled-back payment with the identical receipt and operation: %s", async (code) => {
+    const originalRpc = state.client.rpc;
+    const storage = await import("./storage");
+    const key = "payment-receipts/rollback-retry.png";
+    const upload = vi.spyOn(storage, "storagePut").mockResolvedValue({key,url:"https://signed.example/rollback.png"});
+    const remove = vi.spyOn(storage, "storageRemove").mockResolvedValue();
+    const attempts: unknown[] = [];
+    state.client.rpc = vi.fn(async (name:string,args:unknown) => {
+      if(name!=="powerhub_create_payment") return originalRpc(name,args);
+      attempts.push(args);
+      return attempts.length===1 ? {data:null,error:{code,message:"transaction rolled back"}} : {data:[{payment_id:81,replayed:false}],error:null};
+    });
+    try {
+      const caller=powerhubRouter.createCaller({user:{id:1,role:"admin",platform_role:"platform_admin",account_status:"active",platformRole:"platform_admin",accountStatus:"active"} as never,req:{} as never,res:{} as never});
+      await expect(caller.payments.create({siteId:10,subscriberId:30,invoiceId:70,paymentNo:"PAY-202608-0001",amount:25,paymentMethod:"cash",companyAccountId:90,receiptImageData:"aGVsbG8=",receiptImageMime:"image/png",clientOperationId:"55555555-5555-4555-8555-555555555555"})).resolves.toEqual({id:81,replayed:false});
+      expect(attempts).toHaveLength(2);
+      expect(attempts[0]).toEqual(attempts[1]);
+      expect(upload).toHaveBeenCalledTimes(1);
+      expect(remove).not.toHaveBeenCalled();
+    } finally {
+      state.client.rpc=originalRpc;
+      upload.mockRestore();
+      remove.mockRestore();
+    }
+  });
+
+  it.each(["40P01","40001"])("retries a rolled-back deposit refund with identical intent: %s", async (code) => {
+    const originalRpc=state.client.rpc;
+    const attempts:unknown[]=[];
+    state.client.rpc=vi.fn(async(name:string,args:unknown)=>{
+      if(name!=="powerhub_refund_subscriber_security_deposit") return originalRpc(name,args);
+      attempts.push(args);
+      return attempts.length===1 ? {data:null,error:{code,message:"transaction rolled back"}} : {data:[{payment_id:81,replayed:false,security_deposit_balance:0,applied_to_invoices:0,refunded_amount:25,remaining_outstanding:0,terminated:false,termination_blocked:false}],error:null};
+    });
+    try {
+      const caller=powerhubRouter.createCaller({user:{id:1,role:"admin",platform_role:"platform_admin",account_status:"active",platformRole:"platform_admin",accountStatus:"active"} as never,req:{} as never,res:{} as never});
+      await expect(caller.payments.refundSecurityDeposit({siteId:10,subscriberId:30,paymentNo:"REF-202608-0001",amount:25,paymentMethod:"cash",companyAccountId:90,clientOperationId:"55555555-5555-4555-8555-555555555555"})).resolves.toMatchObject({id:81,replayed:false,refundedAmount:"25"});
+      expect(attempts).toHaveLength(2);
+      expect(attempts[0]).toEqual(attempts[1]);
+    } finally { state.client.rpc=originalRpc; }
+  });
+
   it("retains the uploaded receipt when the payment RPC outcome is indeterminate", async () => {
     const storage = await import("./storage");
     const upload = vi.spyOn(storage, "storagePut").mockResolvedValue({
