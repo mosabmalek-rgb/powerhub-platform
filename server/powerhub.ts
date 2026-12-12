@@ -8706,8 +8706,8 @@ export const powerhubRouter = router({
       if (input.userId) auditQuery = auditQuery.eq("user_id", input.userId);
       if (input.from) auditQuery = auditQuery.gte("created_at", input.from);
       if (input.to) auditQuery = auditQuery.lte("created_at", input.to);
-      const { data: auditRows, error: auditError } = await auditQuery.order("created_at", { ascending: false }).range((input.page - 1) * input.pageSize, input.page * input.pageSize - 1);
-      if (auditError) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر تحميل تدقيق القراءات الميدانية من Supabase." });
+      const { data: auditRows, error: auditError } = await auditQuery.order("created_at", { ascending: false }).order("id", { ascending: false }).range((input.page - 1) * input.pageSize, input.page * input.pageSize - 1);
+      if (auditError || !Array.isArray(auditRows)) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر تحميل تدقيق القراءات الميدانية من Supabase." });
       const readingIds = mobileSyncPageIds((auditRows ?? []).map((row) => row.entity_id));
       if (!readingIds.length) return [];
       const readingsResult = await supabaseAdmin().from("meter_readings")

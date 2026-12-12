@@ -981,6 +981,7 @@ BEGIN
  OR (report->'securityDepositAccounting'->>'candidateNumericallyMatched')::boolean IS DISTINCT FROM false
  OR report->'securityDepositAccounting'->>'status' IS DISTINCT FROM 'BLOCKED_UNMAPPED_LIABILITY'
  OR (report->'securityDepositAccounting'->>'accountingMappingApproved')::boolean IS DISTINCT FROM false
+ OR (report->'securityDepositAccounting'->>'includedInDifferenceCount')::boolean IS DISTINCT FROM false
  OR report->>'accountingCertification' IS DISTINCT FROM 'NOT_CERTIFIED'
  THEN RAISE EXCEPTION 'CB_A_UNPOSTED_DEPOSIT_RECONCILIATION_GATE_MISMATCH'; END IF;
  RAISE NOTICE 'PR359_CBA_UNPOSTED_DEPOSIT_RECONCILIATION_GATE_PASS';
@@ -1004,6 +1005,9 @@ BEGIN
  OR (report->'securityDepositAccounting'->>'liabilityDifference')::numeric IS DISTINCT FROM 0::numeric
  OR (report->'securityDepositAccounting'->>'unmappedEventCount')::bigint IS DISTINCT FROM 0::bigint
  OR report->'securityDepositAccounting'->>'status' IS DISTINCT FROM 'MATCHED_NUMERICALLY_NOT_CERTIFIED'
+ OR (report->'securityDepositAccounting'->>'candidateNumericallyMatched')::boolean IS DISTINCT FROM true
+ OR (report->'securityDepositAccounting'->>'accountingMappingApproved')::boolean IS DISTINCT FROM false
+ OR (report->'securityDepositAccounting'->>'includedInDifferenceCount')::boolean IS DISTINCT FROM false
  OR report->'securityDepositAccounting'->>'policyApprovalStatus' IS DISTINCT FROM 'PENDING_ACCOUNTING_MAPPING_APPROVAL'
  OR report->>'accountingCertification' IS DISTINCT FROM 'NOT_CERTIFIED'
  THEN RAISE EXCEPTION 'CB_A_DEPOSIT_GL_CANDIDATE_MISMATCH'; END IF;

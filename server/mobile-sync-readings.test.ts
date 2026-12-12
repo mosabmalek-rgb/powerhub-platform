@@ -57,6 +57,10 @@ describe("mobile sync page subscriber lookup IDs", () => {
   it("deduplicates numeric and canonical string IDs without limiting them to the first thousand subscribers", () => {
     expect(mobileSyncPageIds([10001, "10002", 10001, "10001", 10003])).toEqual([10001, 10002, 10003]);
   });
+  it("preserves the first occurrence order for a full bounded page", () => {
+    const ids = Array.from({ length: 100 }, (_, i) => 12000 - i);
+    expect(mobileSyncPageIds(ids.flatMap(id => [String(id), id]))).toEqual(ids);
+  });
   it("returns no lookup IDs for an empty page", () => {
     expect(mobileSyncPageIds([])).toEqual([]);
   });

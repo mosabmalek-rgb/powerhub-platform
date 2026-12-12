@@ -1,8 +1,8 @@
 {
   "format": "PR359_CB_A_NONLITERAL_CANDIDATE_SOURCE_REVIEW_V1",
-  "reviewed_commit": "2e502e996d8c82b791215e0adce301ed09e1ed93",
+  "reviewed_commit": "7228cfde50aa6cb78978836c28dc018e020771c7",
   "historical_reference_blob": "47476cee7da4e4ab78cf6f43f215b5aa49c1beec",
-  "scope": "Author source review of exact lexical sites and bounded target names only; no runtime, authorization, lock-order, or independent reviewer approval.",
+  "scope": "Exact lexical sites and bounded targets; current powerhub.ts source blob includes deterministic audit pagination; no runtime, authorization, lock-order, or independent reviewer approval.",
   "review": [
     {
       "file": "client/src/pages/SupportCenterPage.tsx",
@@ -45,8 +45,8 @@
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "23739f629e03b7a296abb9dc21920dda72512756",
-      "line": 877,
+      "blob": "a3fa08ad9486b43f9023d2d5c097906cb7b04904",
+      "line": 885,
       "classification": "inline_literal_union",
       "targets": [
         "powerhub_pull_hr_sync_delta",
@@ -55,12 +55,12 @@
         "powerhub_pull_inventory_sync_delta",
         "powerhub_pull_sync_delta"
       ],
-      "observation": "Exact source rechecked: deposit application source type added in financial posting route only; this nonliteral site and enumerated target union unchanged. Full caller acceptance pending."
+      "observation": "Exact prior and current 20-line caller contexts compared; pagination changes elsewhere do not alter the enumerated target union. Full caller and lock-order acceptance remain pending."
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "23739f629e03b7a296abb9dc21920dda72512756",
-      "line": 978,
+      "blob": "a3fa08ad9486b43f9023d2d5c097906cb7b04904",
+      "line": 986,
       "classification": "inline_literal_union",
       "targets": [
         "powerhub_get_hr_sync_snapshot",
@@ -69,29 +69,29 @@
         "powerhub_get_inventory_sync_snapshot",
         "powerhub_get_sync_snapshot"
       ],
-      "observation": "Exact source rechecked: deposit application source type added in financial posting route only; this nonliteral site and enumerated target union unchanged. Full caller acceptance pending."
+      "observation": "Exact prior and current 20-line caller contexts compared; pagination changes elsewhere do not alter the enumerated target union. Full caller and lock-order acceptance remain pending."
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "23739f629e03b7a296abb9dc21920dda72512756",
-      "line": 1963,
+      "blob": "a3fa08ad9486b43f9023d2d5c097906cb7b04904",
+      "line": 1971,
       "classification": "inline_literal_union",
       "targets": [
         "powerhub_assign_existing_staff",
         "powerhub_assign_existing_staff_with_permissions"
       ],
-      "observation": "Exact source rechecked: deposit application source type added in financial posting route only; this nonliteral site and enumerated target union unchanged. Full caller acceptance pending."
+      "observation": "Exact prior and current 20-line caller contexts compared; pagination changes elsewhere do not alter the enumerated target union. Full caller and lock-order acceptance remain pending."
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "23739f629e03b7a296abb9dc21920dda72512756",
-      "line": 2891,
+      "blob": "a3fa08ad9486b43f9023d2d5c097906cb7b04904",
+      "line": 2899,
       "classification": "local_literal_union",
       "targets": [
         "powerhub_create_subscriber_with_opening_reading",
         "powerhub_create_subscriber"
       ],
-      "observation": "Exact source rechecked: deposit application source type added in financial posting route only; this nonliteral site and enumerated target union unchanged. Full caller acceptance pending."
+      "observation": "Exact prior and current 20-line caller contexts compared; pagination changes elsewhere do not alter the enumerated target union. Full caller and lock-order acceptance remain pending."
     },
     {
       "file": "server/staff-auth-provisioning.ts",
