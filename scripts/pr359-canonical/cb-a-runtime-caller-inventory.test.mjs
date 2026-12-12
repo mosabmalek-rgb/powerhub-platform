@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {runtimeCategory,scanRuntimeFile} from './cb-a-runtime-caller-inventory.mjs';
+import {runtimeCategory,scanRuntimeFile,candidateContracts,candidateCoverage,reconcileNonliteral} from './cb-a-runtime-caller-inventory.mjs';
 const blob='a'.repeat(40);
 const names=['powerhub_inventory_record_fuel_fill','powerhub_maintenance_add_part'];
 test('runtime source classification excludes review evidence, migrations, tests and fixtures',()=>{
@@ -27,4 +27,38 @@ test('retains nonliteral-only files but rejects lookalike names and audit-only s
  const r=scanRuntimeFile('server/dynamic.ts',blob,'db.rpc(operationName, args);',names);
  assert.equal(r.rpc[0].kind,'nonliteral_or_unparsed');
  assert.equal(r.mentions.length,0);
+});
+
+test('current candidate contracts distinguish literal calls from references',()=>{
+ const names=[...candidateContracts];
+ const rows=[
+ scanRuntimeFile('server/a.ts',blob,'db.rpc("powerhub_payment_completion_page_v2", args);\nconst name = "powerhub_create_subscriber";\ndb.rpc(name, args);',names),
+ scanRuntimeFile('server/b.ts',blob,'db.rpc("powerhub_queue_automation_page_v2", args);',names)
+ ];
+ const coverage=candidateCoverage(rows);
+ assert.equal(coverage.length,39);
+ assert.equal(new Set(coverage.map(c=>c.name)).size,39);
+ for(const name of ['powerhub_refund_subscriber_security_deposit','powerhub_financial_gl_post_source','powerhub_financial_gl_source_coverage','powerhub_financial_gl_subledger_reconciliation'])
+  assert.ok(coverage.some(c=>c.name===name));
+ for(const name of ['powerhub_cycle_for_reading','powerhub_get_reading_cycle','powerhub_mobile_create_single_device_session','powerhub_mobile_rotate_refresh_session','powerhub_mobile_create_field_reading','powerhub_mobile_delta_fence','powerhub_mobile_subscriber_projection'])
+  assert.ok(coverage.some(c=>c.name===name));
+ for(const name of ["powerhub_financial_gl_seed_chart","powerhub_financial_gl_opening_evidence_review","powerhub_financial_gl_tenant_rollup","powerhub_financial_gl_central_pool_check","powerhub_financial_gl_central_policy_preview","powerhub_financial_gl_central_policy_prepare","powerhub_financial_gl_central_policy_approve","powerhub_financial_gl_monthly_trend"]) assert.ok(coverage.some(c=>c.name===name));
+ assert.deepEqual(coverage.find(c=>c.name==='powerhub_create_subscriber').mention_files,['server/a.ts']);
+ assert.deepEqual(coverage.find(c=>c.name==='powerhub_create_subscriber').literal_rpc_calls,[]);
+ assert.deepEqual(coverage.find(c=>c.name==='powerhub_payment_completion_page_v2').literal_rpc_calls,[{file:'server/a.ts',line:1}]);
+ assert.deepEqual(coverage.find(c=>c.name==='powerhub_queue_automation_page_v2').literal_rpc_calls,[{file:'server/b.ts',line:1}]);
+ assert.deepEqual(coverage.find(c=>c.name==='powerhub_touch_unified_automation_run_v2').mention_files,[]);
+});
+
+test('binds nonliteral review to exact sites and refuses drift, missing and extra entries',()=>{
+ const files=[scanRuntimeFile('server/a.ts',blob,'db.rpc(name, args);',names)];
+ const packet={format:'PR359_CB_A_NONLITERAL_CANDIDATE_SOURCE_REVIEW_V1',reviewed_commit:'b'.repeat(40),
+  full_caller_closure_approved:false,global_lock_order_approved:false,ownership_approved:false,destructive_allowlist:[],
+  review:[{file:'server/a.ts',blob,line:1,classification:'local_literal_union',targets:[names[0]]}]};
+ assert.equal(reconcileNonliteral(files,packet).source_bound,1);
+ assert.throws(()=>reconcileNonliteral([{...files[0],blob:'c'.repeat(40)}],packet),/unreviewed/);
+ assert.throws(()=>reconcileNonliteral([],packet),/stale/);
+ assert.throws(()=>reconcileNonliteral(files,{...packet,review:[]}),/unreviewed/);
+ assert.throws(()=>reconcileNonliteral(files,{...packet,review:[...packet.review,...packet.review]}),/duplicate reviewed/);
+ assert.throws(()=>reconcileNonliteral(files,{...packet,full_caller_closure_approved:true}));
 });

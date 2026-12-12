@@ -1,0 +1,22 @@
+-- Use the existing A2 disposable fixture author, not a fabricated production identity.
+DO $verify$
+DECLARE author_id bigint; missing_count integer; inserted_count integer;
+BEGIN
+ SELECT u.id INTO STRICT author_id FROM public.users u WHERE u.email='cba-a2-queue@example.invalid'
+ AND u.role='admin' AND u.account_status='active' AND u.platform_role='platform_admin';
+ SELECT count(*) INTO missing_count FROM pg_temp.cba_knowledge_seed_effective p
+ WHERE NOT EXISTS(SELECT 1 FROM public.chat_knowledge_articles a WHERE a.primary_question=p.primary_question);
+ IF missing_count<>27 THEN RAISE EXCEPTION 'CB_A_KNOWLEDGE_SEED_CLEAN_FIXTURE_REQUIRED'; END IF;
+ inserted_count:=pg_temp.cba_install_knowledge_seed(author_id);
+ IF inserted_count<>27 OR pg_temp.cba_install_knowledge_seed(author_id)<>0
+ OR (SELECT count(*) FROM public.chat_knowledge_articles a JOIN pg_temp.cba_knowledge_seed_effective p
+ ON p.primary_question=a.primary_question)<>27
+ OR EXISTS(SELECT 1 FROM pg_temp.cba_knowledge_seed_effective p
+ WHERE NOT EXISTS(SELECT 1 FROM public.chat_knowledge_articles a
+ WHERE a.primary_question=p.primary_question AND a.created_by_user_id=author_id AND a.updated_by_user_id=author_id
+ AND ROW(a.title,a.alternative_questions,a.answer,a.category,a.linked_route,a.related_operation,a.status,a.search_aliases,a.audience,a.source,a.version)
+ IS NOT DISTINCT FROM ROW(p.title,p.alternative_questions,p.answer,p.category,p.linked_route,p.related_operation,p.status,p.search_aliases,p.audience,p.source,p.version)))
+ THEN RAISE EXCEPTION 'CB_A_KNOWLEDGE_SEED_INSTALL_OR_REPLAY_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_KNOWLEDGE_SEED_CANDIDATE_PASS source_rows=28 unique_rows=27 replay=0; disposable author only; production bootstrap remains open';
+END $verify$;
+DROP FUNCTION pg_temp.cba_install_knowledge_seed(bigint);

@@ -1,0 +1,205 @@
+#!/usr/bin/env bash
+# Strict candidate import on a separately started, unlinked local Supabase stack.
+# Never touches a hosted project, skips restore errors, drops existing objects,
+# changes managed grants/ownership, or promotes CB-A acceptance.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+[[ $# -eq 0 && "${GITHUB_ACTIONS:-}" == true &&
+   "${GITHUB_REF:-}" == refs/heads/test/cba-runtime-integration-20261207 &&
+   -n "${RUNNER_TEMP:-}" && "${LOCAL_PROJECT:-}" == "$RUNNER_TEMP/pr359-cba-independent-restore" ]] || exit 2
+[[ -f "$LOCAL_PROJECT/supabase/config.toml" && ! -e "$LOCAL_PROJECT/supabase/.temp/project-ref" ]] || exit 2
+grep -Fxq 'project_id = "pr359-cba-independent-restore"' "$LOCAL_PROJECT/supabase/config.toml"
+[[ -z "$(find "$LOCAL_PROJECT/supabase/migrations" -maxdepth 1 -name '*.sql' -print)" ]] || exit 2
+package="$RUNNER_TEMP/cba-independent-input"
+[[ -d "$package" && ! -L "$package" ]]
+(cd "$package" && sha256sum --strict -c SHA256SUMS)
+grep -Fxq "commit=$(git rev-parse HEAD)" "$package/manifest.txt"
+grep -Fxq 'release_authorized=false' "$package/manifest.txt"
+container=supabase_db_pr359-cba-independent-restore
+docker_local() { docker --host unix:///var/run/docker.sock "$@"; }
+[[ "$(docker_local inspect -f '{{.Name}}' "$container")" == "/$container" &&
+   "$(docker_local inspect -f '{{.State.Running}}' "$container")" == true ]] || exit 2
+container="$(docker_local inspect -f '{{.Id}}' "$container")"
+[[ "$container" =~ ^[a-f0-9]{64}$ ]] || exit 2
+sql() { docker_local exec -i "$container" psql -X -w -h /var/run/postgresql -U postgres -d postgres -v ON_ERROR_STOP=1 "$@"; }
+# No cleanup of existing app objects is permitted. Verify the expected managed
+# starting namespace, absence of private app namespaces, and no business tables.
+preflight="$(sql -qAt -c "SELECT current_database()='postgres' AND NOT pg_is_in_recovery() AND EXISTS(SELECT 1 FROM pg_namespace WHERE nspname='public' AND pg_get_userbyid(nspowner)='pg_database_owner') AND NOT EXISTS(SELECT 1 FROM pg_namespace WHERE nspname IN ('private','powerhub_private')) AND to_regclass('public.subscribers') IS NULL AND to_regclass('public.payments') IS NULL AND to_regclass('auth.users') IS NOT NULL;" </dev/null)"
+[[ "$preflight" == t ]] || { echo PR359_CBA_INDEPENDENT_RESTORE_BASELINE_BLOCKED >&2; exit 1; }
+work="$(mktemp -d "$RUNNER_TEMP/cba-import.XXXXXX")"
+trap 'rm -f -- "$work/import.sql" "$work/catalog.json" "$work/restored.sql" "$work/baseline-public.sql" "$work/baseline-catalog.json"; rmdir -- "$work"' EXIT
+# Capture fresh provider defaults without modifying them. The temporary
+# import adapter refuses any difference, and final dump parity includes them.
+docker_local exec "$container" pg_dump -w -h /var/run/postgresql -U postgres -d postgres \
+ --schema-only --schema=public --strict-names --format=plain --no-comments --no-security-labels \
+ > "$work/baseline-public.sql"
+sql -qAt < scripts/pr359-cba-candidate-catalog.sql > "$work/baseline-catalog.json"
+node scripts/pr359-cba-prepare-independent-restore.mjs "$package/application-schema.sql" "$work/baseline-public.sql" "$package/candidate-catalog.json" "$work/baseline-catalog.json" "$work/import.sql"
+# Reproduce only the explicit extension prerequisite from historical migration
+# 20261105184832_powerhub_company_account_history_trigram_search.sql.
+# The selected application schemas do not carry extension installation DDL.
+# Do not relocate or replace a conflicting installation, or grant privileges.
+sql -qAt <<'SQL'
+BEGIN;
+DO $extension_prerequisite$
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_namespace WHERE nspname='extensions')
+ THEN RAISE EXCEPTION 'CB_A_INDEPENDENT_RESTORE_EXTENSIONS_SCHEMA_MISSING'; END IF;
+ IF EXISTS(SELECT 1 FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace
+    WHERE e.extname='pg_trgm' AND n.nspname<>'extensions')
+ THEN RAISE EXCEPTION 'CB_A_INDEPENDENT_RESTORE_PG_TRGM_SCHEMA_MISMATCH'; END IF;
+END $extension_prerequisite$;
+CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA extensions;
+DO $extension_verify$
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace
+     JOIN pg_opclass c ON c.opcnamespace=n.oid JOIN pg_am a ON a.oid=c.opcmethod
+     WHERE e.extname='pg_trgm' AND n.nspname='extensions' AND c.opcname='gin_trgm_ops' AND a.amname='gin')
+ THEN RAISE EXCEPTION 'CB_A_INDEPENDENT_RESTORE_PG_TRGM_PREREQUISITE_MISSING'; END IF;
+END $extension_verify$;
+COMMIT;
+SQL
+echo PR359_CBA_INDEPENDENT_RESTORE_PG_TRGM_PREREQUISITE_PASS
+# Provider prerequisites observed in the verified application dump:
+# auth.uid, auth.users, realtime.broadcast_changes, realtime.send,
+# extensions.digest and extensions.gin_trgm_ops. Record only a digest,
+# never provider definitions or data. Verify their metadata is unchanged
+# across the disposable application import.
+managed_prerequisites() {
+ sql -qAt <<'SQL'
+WITH provider_functions AS (
+ SELECT n.nspname||'.'||p.proname AS symbol,
+        pg_get_function_identity_arguments(p.oid) AS signature,
+        jsonb_build_object('owner',pg_get_userbyid(p.proowner),'acl',p.proacl,
+          'definition',pg_get_functiondef(p.oid)) AS metadata
+ FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+ WHERE p.prokind='f' AND (n.nspname,p.proname) IN
+   (('auth','uid'),('realtime','broadcast_changes'),('realtime','send'),('extensions','digest'))
+), provider_table AS (
+ SELECT 'auth.users' AS symbol,''::text AS signature,
+        jsonb_build_object('owner',pg_get_userbyid(c.relowner),'acl',c.relacl,
+          'rls',c.relrowsecurity,'forceRls',c.relforcerowsecurity,
+          'columns',(SELECT jsonb_agg(jsonb_build_array(a.attname,format_type(a.atttypid,a.atttypmod),a.attnotnull) ORDER BY a.attnum)
+           FROM pg_attribute a WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped)) AS metadata
+ FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+ WHERE n.nspname='auth' AND c.relname='users' AND c.relkind='r'
+), provider_opclass AS (
+ SELECT 'extensions.gin_trgm_ops' AS symbol,a.amname AS signature,
+  jsonb_build_object('owner',pg_get_userbyid(c.opcowner),'input',format_type(c.opcintype,NULL),
+    'family',c.opcfamily,'default',c.opcdefault) AS metadata
+ FROM pg_opclass c JOIN pg_namespace n ON n.oid=c.opcnamespace
+ JOIN pg_am a ON a.oid=c.opcmethod
+ WHERE n.nspname='extensions' AND c.opcname='gin_trgm_ops' AND a.amname='gin'
+), all_symbols AS (
+ SELECT * FROM provider_functions UNION ALL SELECT * FROM provider_table UNION ALL SELECT * FROM provider_opclass
+)
+SELECT count(DISTINCT symbol)::text||'|'||
+ encode(sha256(convert_to(jsonb_agg(jsonb_build_array(symbol,signature,metadata) ORDER BY symbol,signature)::text,'UTF8')),'hex')
+FROM all_symbols;
+SQL
+}
+managed_before="$(managed_prerequisites)"
+[[ "$managed_before" =~ ^6\|[a-f0-9]{64}$ ]] || { echo PR359_CBA_MANAGED_PREREQUISITES_MISSING >&2; exit 1; }
+echo PR359_CBA_MANAGED_PREREQUISITES_PRESENT count=6
+echo PR359_CBA_INDEPENDENT_RESTORE_BEGIN
+# Use the existing owner context, no escalation or error suppression. If any
+# dependency, owner, ACL, or schema definition fails, rollback the entire import.
+sql --single-transaction -q -f - < "$work/import.sql"
+echo PR359_CBA_INDEPENDENT_RESTORE_SQL_PASS
+managed_after="$(managed_prerequisites)"
+[[ "$managed_after" == "$managed_before" ]] || { echo PR359_CBA_MANAGED_PREREQUISITES_CHANGED >&2; exit 1; }
+echo PR359_CBA_MANAGED_PREREQUISITES_PRESERVED count=6
+sql -qAt < scripts/pr359-cba-candidate-catalog.sql > "$work/catalog.json"
+docker_local exec "$container" pg_dump -w -h /var/run/postgresql -U postgres -d postgres \
+ --schema-only --schema=public --schema=private --schema=powerhub_private --strict-names --format=plain --no-comments --no-security-labels \
+ > "$work/restored.sql"
+sql -qAt <<'SQL'
+BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+DO $clean$
+BEGIN
+ IF EXISTS(SELECT 1 FROM public.subscribers)
+ OR EXISTS(SELECT 1 FROM public.meter_readings)
+ OR EXISTS(SELECT 1 FROM public.invoices)
+ OR EXISTS(SELECT 1 FROM public.payments)
+ OR EXISTS(SELECT 1 FROM public.account_transactions)
+ OR EXISTS(SELECT 1 FROM public.offline_sync_operations)
+ OR EXISTS(SELECT 1 FROM public.notification_messages)
+ OR EXISTS(SELECT 1 FROM public.powerhub_message_automation_runs)
+ OR EXISTS(SELECT 1 FROM public.powerhub_payment_completion_events_v2)
+ OR EXISTS(SELECT 1 FROM public.powerhub_payment_completion_targets_v2)
+ OR EXISTS(SELECT 1 FROM public.invoice_lines)
+ OR EXISTS(SELECT 1 FROM public.invoice_share_links)
+ OR EXISTS(SELECT 1 FROM public.payment_documentation_requests)
+ OR EXISTS(SELECT 1 FROM public.subscriber_balance_ledger)
+ OR EXISTS(SELECT 1 FROM public.company_account_movement_operations)
+ OR EXISTS(SELECT 1 FROM public.financial_supplier_payment_corrections)
+ OR EXISTS(SELECT 1 FROM public.supplier_payments)
+ OR EXISTS(SELECT 1 FROM public.supplier_payment_allocations)
+ OR EXISTS(SELECT 1 FROM public.powerhub_message_campaigns)
+ OR EXISTS(SELECT 1 FROM public.powerhub_message_campaign_recipients)
+ OR EXISTS(SELECT 1 FROM public.powerhub_user_notifications)
+ OR EXISTS(SELECT 1 FROM public.mobile_subscriber_change_log)
+ OR EXISTS(SELECT 1 FROM public.inventory_stock_movements)
+ OR EXISTS(SELECT 1 FROM public.inventory_stock_transfers)
+ OR EXISTS(SELECT 1 FROM public.inventory_stocktake_lines)
+ OR EXISTS(SELECT 1 FROM public.inventory_stocktakes)
+ OR EXISTS(SELECT 1 FROM public.powerhub_inventory_stocktake_count_operations)
+ OR EXISTS(SELECT 1 FROM public.generator_fuel_events)
+ OR EXISTS(SELECT 1 FROM public.generator_fuel_readings)
+ OR EXISTS(SELECT 1 FROM public.generator_maintenance_audit_events)
+ OR EXISTS(SELECT 1 FROM public.generator_maintenance_work_orders)
+ OR EXISTS(SELECT 1 FROM public.generator_maintenance_work_order_parts)
+ OR EXISTS(SELECT 1 FROM public.payroll_runs)
+ OR EXISTS(SELECT 1 FROM public.payroll_items)
+ OR EXISTS(SELECT 1 FROM public.employee_adjustment_repayments)
+ OR EXISTS(SELECT 1 FROM public.employee_adjustments)
+ OR EXISTS(SELECT 1 FROM public.employee_attendance)
+ OR EXISTS(SELECT 1 FROM public.financial_gl_entries)
+ OR EXISTS(SELECT 1 FROM public.financial_gl_lines)
+ OR EXISTS(SELECT 1 FROM public.financial_gl_opening_batches)
+ OR EXISTS(SELECT 1 FROM public.financial_gl_opening_lines)
+ OR EXISTS(SELECT 1 FROM public.financial_gl_opening_evidence)
+ OR EXISTS(SELECT 1 FROM public.financial_gl_opening_document_custody)
+ OR EXISTS(SELECT 1 FROM public.financial_accrual_journals)
+ OR EXISTS(SELECT 1 FROM public.financial_settlements)
+ OR EXISTS(SELECT 1 FROM public.supplier_ledger_entries)
+ OR EXISTS(SELECT 1 FROM public.powerhub_offline_number_claims)
+ OR EXISTS(SELECT 1 FROM public.powerhub_offline_number_grants)
+ OR EXISTS(SELECT 1 FROM public.powerhub_quota_alerts)
+ THEN RAISE EXCEPTION 'CB_A_INDEPENDENT_RESTORE_NONEMPTY_BOUNDARY'; END IF;
+END $clean$;
+ROLLBACK;
+SQL
+echo 'PR359_CBA_INDEPENDENT_RESTORE_EMPTY_BOUNDARY_PASS relations=49; FULL_SCHEMA_ACCEPTANCE=FALSE; CB_A_FINAL_APPROVED=FALSE'
+node scripts/pr359-cba-restore-parity.mjs "$package" "$work" "$RUNNER_TEMP/cba-independent-parity-report.json"
+# A schema-only baseline must contain no rows in any application table, not
+# just the previously selected operational boundary. Use the verified catalog
+# identity list and a read-only transaction; never inspect managed schemas.
+expected_tables="$(node -e '
+ const c=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));
+ const t=c.objects.filter(o=>o.kind==="relation"&&["r","p"].includes(o.relkind));
+ if(!t.length||t.some(o=>!["public","private","powerhub_private"].includes(o.schema)||o.extension_name))process.exit(2);
+ process.stdout.write(String(t.length));
+' "$package/candidate-catalog.json")"
+actual_tables="$(sql -qAt <<'SQL'
+BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+DO $all_empty$
+DECLARE t record; has_rows boolean;
+BEGIN
+ FOR t IN SELECT n.nspname,c.relname FROM pg_class c
+ JOIN pg_namespace n ON n.oid=c.relnamespace
+ WHERE n.nspname IN ('public','private','powerhub_private') AND c.relkind IN ('r','p')
+ ORDER BY n.nspname,c.relname
+ LOOP
+  EXECUTE format('SELECT EXISTS(SELECT 1 FROM %I.%I)',t.nspname,t.relname) INTO has_rows;
+  IF has_rows THEN RAISE EXCEPTION 'CB_A_SCHEMA_ONLY_BASELINE_NOT_EMPTY'; END IF;
+ END LOOP;
+END $all_empty$;
+SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+WHERE n.nspname IN ('public','private','powerhub_private') AND c.relkind IN ('r','p');
+ROLLBACK;
+SQL
+)"
+[[ "$expected_tables" =~ ^[1-9][0-9]*$ && "$actual_tables" == "$expected_tables" ]] || { echo PR359_CBA_FULL_EMPTY_BOUNDARY_COUNT_MISMATCH >&2; exit 1; }
+echo "PR359_CBA_INDEPENDENT_RESTORE_FULL_EMPTY_BOUNDARY_PASS tables=$actual_tables; schema-only; seed acceptance separate"
+

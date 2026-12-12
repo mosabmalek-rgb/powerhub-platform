@@ -2,7 +2,7 @@ import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { router } from "./_core/trpc";
 import { supabaseAdmin } from "./supabase-admin";
-import { countTenantSubscriberUsage, parseSubscriberUsageCount } from "./tenant-subscriber-usage";
+import { parseSubscriberQuotaSummary } from "./tenant-subscriber-usage";
 import { authenticatedProcedure } from "./_core/trpc";
 import { activeTenantMembershipOrFilter, isTenantMembershipUnexpired } from "./tenant-membership-expiry";
 
@@ -20,12 +20,22 @@ const addonBillingModeSchema = z.enum(["free","paid"]);
 const addonFeatureMap: Record<string, string> = { subscriber_management: "subscribers50", platform_users: "platformUser", field_users: "fieldUser", branch_management: "branch", sms: "sms" };
 
 // Quota counts all nonarchived subscribers, including suspended subscribers.
-async function exactSubscriberUsage(admin: ReturnType<typeof supabaseAdmin>, tenantIds: number[]) {
+async function exactSubscriberQuota(admin: ReturnType<typeof supabaseAdmin>, tenantIds: number[]) {
+  const ids = [...new Set(tenantIds)];
+  if (ids.some(id => !Number.isSafeInteger(id) || id <= 0)) throw new Error("Invalid tenant identity");
+  const result = new Map<number, ReturnType<typeof parseSubscriberQuotaSummary>>();
   try {
-    return await countTenantSubscriberUsage(tenantIds, tenantId =>
-      admin.from("subscribers").select("id", { count: "exact", head: true }).eq("tenant_id", tenantId).is("archived_at", null));
+    for (let offset = 0; offset < ids.length; offset += 8) {
+      const batch = await Promise.all(ids.slice(offset, offset + 8).map(async id => {
+        const response = await admin.rpc("powerhub_subscriber_quota_summary_v2", { p_tenant_id: id });
+        if (response.error) throw response.error;
+        return [id, parseSubscriberQuotaSummary(response.data)] as const;
+      }));
+      for (const [id, quota] of batch) result.set(id, quota);
+    }
+    return result;
   } catch {
-    throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر احتساب استهلاك المشتركين." });
+    throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر تأكيد حصة المشتركين." });
   }
 }
 
@@ -36,7 +46,7 @@ async function tenantFeatureSnapshot(tenantId: number) {
     admin.from("tenant_owner_profiles").select("tenant_id,owner_user_id,full_name,phone,email,company_name").eq("tenant_id",tenantId).maybeSingle(),
     admin.from("tenant_subscriptions").select("id,package_code,status,started_at,ends_at,billing_cycle").eq("tenant_id",tenantId).order("created_at",{ascending:false}).limit(1).maybeSingle(),
     admin.from("sites").select("id,status",{count:"exact",head:true}).eq("tenant_id",tenantId),
-    admin.from("subscribers").select("id",{count:"exact",head:true}).eq("tenant_id",tenantId).is("archived_at", null),
+    admin.rpc("powerhub_subscriber_quota_summary_v2", {p_tenant_id:tenantId}),
     admin.from("tenant_members").select("user_id,role,is_active,membership_status,expires_at").eq("tenant_id",tenantId),
     admin.rpc("powerhub_admin_tenant_feature_controls",{p_tenant_id:tenantId}),
     admin.from("package_feature_policies").select("package_code,feature_key,policy,default_limit,limit_mode").order("feature_key"),
@@ -45,7 +55,6 @@ async function tenantFeatureSnapshot(tenantId: number) {
     admin.rpc("powerhub_resolve_tenant_feature_policy",{p_tenant_id:tenantId,p_feature_key:"support_chat"}),
     admin.rpc("powerhub_resolve_tenant_feature_policy",{p_tenant_id:tenantId,p_feature_key:"powerhub_ai_assistant"}),
     Promise.all([
-      admin.rpc("powerhub_effective_tenant_quota",{p_tenant_id:tenantId,p_resource:"subscribers"}),
       admin.rpc("powerhub_effective_tenant_quota",{p_tenant_id:tenantId,p_resource:"platformUser"}),
       admin.rpc("powerhub_effective_tenant_quota",{p_tenant_id:tenantId,p_resource:"fieldUser"}),
       admin.rpc("powerhub_effective_tenant_quota",{p_tenant_id:tenantId,p_resource:"branch"}),
@@ -54,9 +63,9 @@ async function tenantFeatureSnapshot(tenantId: number) {
   ]);
   const errors = [tenantResult.error,ownerResult.error,subscriptionResult.error,sitesResult.error,subscribersResult.error,membersResult.error,controlsResult.error,policiesResult.error,addonsResult.error,paymentDocumentationAccessResult.error,supportChatPolicyResult.error,aiAssistantPolicyResult.error, ...quotaResults.map((result:any)=>result.error)].filter(Boolean);
   if (errors.length) throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"تعذر تحميل مصفوفة ميزات صاحب المولد."});
-  let subscriberUsage: number;
+  let subscriberQuota: ReturnType<typeof parseSubscriberQuotaSummary>;
   try {
-    subscriberUsage = parseSubscriberUsageCount(subscribersResult.count);
+    subscriberQuota = parseSubscriberQuotaSummary(subscribersResult.data);
   } catch {
     throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر احتساب استهلاك المشتركين." });
   }
@@ -69,24 +78,26 @@ async function tenantFeatureSnapshot(tenantId: number) {
     owner: ownerResult.data ? { fullName:ownerResult.data.full_name, phone:ownerResult.data.phone, email:ownerResult.data.email, companyName:ownerResult.data.company_name, userId:ownerResult.data.owner_user_id ? Number(ownerResult.data.owner_user_id) : null } : null,
     subscription: subscription ? { id:Number(subscription.id), packageCode:subscription.package_code, status:subscription.status, startedAt:subscription.started_at, endsAt:subscription.ends_at, billingCycle:subscription.billing_cycle, isEffectivelyActive: ["trial","active"].includes(String(subscription.status)) && (!subscription.ends_at || new Date(subscription.ends_at).getTime() > Date.now()) } : null,
     usage: {
-      subscribers: subscriberUsage,
+      subscribers: subscriberQuota.currentCount,
       branches: Number(sitesResult.count ?? 0),
       platformUsers: members.filter((m:any)=>m.is_active && m.membership_status === "active" && m.role !== "owner").length,
       fieldUsers: members.filter((m:any)=>m.is_active && m.membership_status === "active" && m.role === "technician").length,
     },
     controls: controls.map((row:any)=>({tenantId:Number(row.tenant_id),featureKey:row.feature_key,status:row.status,limitMode:row.limit_mode,manualLimit:row.manual_limit == null ? null : Number(row.manual_limit),overrideReason:row.override_reason,updatedByUserId:row.updated_by_user_id == null ? null : Number(row.updated_by_user_id),updatedAt:row.updated_at})),
     packagePolicies: packagePolicies.map((row:any)=>({featureKey:row.feature_key,policy:row.policy,defaultLimit:row.default_limit == null ? null : Number(row.default_limit),limitMode:row.limit_mode})),
+    subscriberQuota,
     effectiveFeatureStates: {
+      subscriber_management: subscriberQuota.eligible && subscriberQuota.enabled,
       payment_documentation: Boolean(paymentDocumentationAccessResult.data?.[0]?.allowed),
       support_chat: supportChatPolicyResult.data?.[0]?.enabled === true,
       powerhub_ai_assistant: aiAssistantPolicyResult.data?.[0]?.enabled === true,
     },
     effectiveQuotas: {
-      subscriber_management: Number(Array.isArray(quotaResults[0].data) ? quotaResults[0].data[0] : quotaResults[0].data ?? 0),
-      platform_users: Number(Array.isArray(quotaResults[1].data) ? quotaResults[1].data[0] : quotaResults[1].data ?? 0),
-      field_users: Number(Array.isArray(quotaResults[2].data) ? quotaResults[2].data[0] : quotaResults[2].data ?? 0),
-      branch_management: Number(Array.isArray(quotaResults[3].data) ? quotaResults[3].data[0] : quotaResults[3].data ?? 0),
-      sms: Number(Array.isArray(quotaResults[4].data) ? quotaResults[4].data[0] : quotaResults[4].data ?? 0),
+      subscriber_management: subscriberQuota.limit,
+      platform_users: Number(Array.isArray(quotaResults[0].data) ? quotaResults[0].data[0] : quotaResults[0].data ?? 0),
+      field_users: Number(Array.isArray(quotaResults[1].data) ? quotaResults[1].data[0] : quotaResults[1].data ?? 0),
+      branch_management: Number(Array.isArray(quotaResults[2].data) ? quotaResults[2].data[0] : quotaResults[2].data ?? 0),
+      sms: Number(Array.isArray(quotaResults[3].data) ? quotaResults[3].data[0] : quotaResults[3].data ?? 0),
     },
     activeAddons: (addonsResult.data ?? []).filter((row:any)=>!row.starts_at || new Date(row.starts_at).getTime() <= Date.now()).filter((row:any)=>!row.ends_at || new Date(row.ends_at).getTime() > Date.now()).map((row:any)=>({id:Number(row.id),addonCode:String(row.addon_code),quantity:Number(row.quantity),billingMode:String(row.billing_mode ?? "free"),source:String(row.source ?? "owner_request"),startsAt:row.starts_at,endsAt:row.ends_at,durationDays:Number(row.duration_days ?? 0)})),
   };
@@ -132,7 +143,7 @@ export const adminFeatureControlsRouter = router({
       const tenantId = Number(row.tenant_id);
       branches.set(tenantId, (branches.get(tenantId) ?? 0) + 1);
     }
-    const subscribers = await exactSubscriberUsage(admin, (tenantsResult.data ?? []).map(tenant => Number(tenant.id)));
+    const subscribers = await exactSubscriberQuota(admin, (tenantsResult.data ?? []).map(tenant => Number(tenant.id)));
     const users = new Map<number, { platform: number; field: number }>();
     for (const row of membersResult.data ?? []) {
       if (!row.is_active || row.membership_status !== "active" || row.role === "owner" || !isTenantMembershipUnexpired(row)) continue;
@@ -150,7 +161,7 @@ export const adminFeatureControlsRouter = router({
         tenant: { id: tenantId, name: tenant.name, status: tenant.status, slug: tenant.slug },
         owner: owners.get(tenantId) ? { fullName: owners.get(tenantId)?.full_name ?? null, companyName: owners.get(tenantId)?.company_name ?? null } : null,
         subscription: subscription ? { packageCode: subscription.package_code, status: subscription.status, endsAt: subscription.ends_at } : null,
-        usage: { subscribers: subscribers.get(tenantId) ?? 0, branches: branches.get(tenantId) ?? 0, platformUsers: usage.platform, fieldUsers: usage.field },
+        usage: { subscribers: subscribers.get(tenantId)!.currentCount, branches: branches.get(tenantId) ?? 0, platformUsers: usage.platform, fieldUsers: usage.field },
       };
     });
   }),
@@ -192,7 +203,7 @@ export const adminFeatureControlsRouter = router({
     const subscriptions=new Map<number,any>();
     for(const row of subscriptionsResult.data??[]){const id=Number(row.tenant_id);if(!subscriptions.has(id))subscriptions.set(id,row);}
     const branches=new Map<number,number>(); for(const row of sitesResult.data??[]){if(row.status==="archived")continue;const id=Number(row.tenant_id);branches.set(id,(branches.get(id)??0)+1);}
-    const subscribers=await exactSubscriberUsage(admin, tenants.map(tenant=>Number(tenant.id)));
+    const subscribers=await exactSubscriberQuota(admin, tenants.map(tenant=>Number(tenant.id)));
     const members=new Map<number,{platform:number;field:number}>(); for(const row of membersResult.data??[]){if(!row.is_active||row.membership_status!=="active"||row.role==="owner"||!isTenantMembershipUnexpired(row))continue;const id=Number(row.tenant_id);const v=members.get(id)??{platform:0,field:0};if(row.role==="technician")v.field+=1;else v.platform+=1;members.set(id,v);}
     const smsAccounts=new Map((smsAccountsResult.data??[]).map(r=>[Number(r.tenant_id),r]));
     const smsUsed=new Map<number,number>(); for(const row of smsUsageResult.data??[]){const id=Number(row.tenant_id);smsUsed.set(id,(smsUsed.get(id)??0)+Math.max(1,Number(row.segment_count??1)));}
@@ -205,9 +216,11 @@ export const adminFeatureControlsRouter = router({
     for(const tenant of tenants){
       const id=Number(tenant.id); const sub=subscriptions.get(id); const pkg=pkgMap.get(String(sub?.package_code)); const u=members.get(id)??{platform:0,field:0}; const sms=smsAccounts.get(id); const a=addons.get(id)??[];
       const baseLimits={subscribers:Number(pkg?.includedSubscribers??0),branches:Number(pkg?.branches??0),platformUsers:Number(pkg?.platformUsers??0),fieldUsers:Number(pkg?.fieldUsers??0),messages:Number(pkg?.includedMessages??0)};
-      const [subscriberLimit,branchLimit,platformLimit,fieldLimit,smsLimit]=await Promise.all([quota(id,"subscribers"),quota(id,"branch"),quota(id,"platformUser"),quota(id,"fieldUser"),quota(id,"sms")]);
+      const subscriberQuota = subscribers.get(id)!;
+      const subscriberLimit = subscriberQuota.limit;
+      const [branchLimit,platformLimit,fieldLimit,smsLimit]=await Promise.all([quota(id,"branch"),quota(id,"platformUser"),quota(id,"fieldUser"),quota(id,"sms")]);
       const smsValue=smsUsed.get(id)??0;
-      rows.push({tenant:{id,name:tenant.name,status:tenant.status,createdAt:(tenant as { created_at?: string | null }).created_at ?? null},owner:owners.get(id)?{fullName:owners.get(id)?.full_name??null,companyName:owners.get(id)?.company_name??null}:null,subscription:sub?{packageCode:sub.package_code,status:sub.status,startedAt:sub.started_at,endsAt:sub.ends_at,billingCycle:sub.billing_cycle,archivedAt:sub.archived_at}:null,package:{name:pkg?.name??sub?.package_code??"—"},usage:{subscribers:subscribers.get(id)??0,branches:branches.get(id)??0,platformUsers:u.platform,fieldUsers:u.field},baseLimits,limits:{subscribers:subscriberLimit,branches:branchLimit,platformUsers:platformLimit,fieldUsers:fieldLimit,messages:smsLimit},messages:{used:smsValue,remaining:Math.max(0,smsLimit-smsValue)},addons:a.map(x=>({id:Number(x.id),code:x.addon_code,quantity:Number(x.quantity),durationDays:x.duration_days,billingMode:x.billing_mode ?? "free",source:x.source ?? "owner_request",startsAt:x.starts_at,endsAt:x.ends_at})),daysRemaining:sub?.ends_at?Math.max(0,Math.ceil((new Date(sub.ends_at).getTime()-Date.now())/86400000)):null});
+      rows.push({tenant:{id,name:tenant.name,status:tenant.status,createdAt:(tenant as { created_at?: string | null }).created_at ?? null},owner:owners.get(id)?{fullName:owners.get(id)?.full_name??null,companyName:owners.get(id)?.company_name??null}:null,subscription:sub?{packageCode:sub.package_code,status:sub.status,startedAt:sub.started_at,endsAt:sub.ends_at,billingCycle:sub.billing_cycle,archivedAt:sub.archived_at}:null,package:{name:pkg?.name??sub?.package_code??"—"},subscriberQuota,usage:{subscribers:subscriberQuota.currentCount,branches:branches.get(id)??0,platformUsers:u.platform,fieldUsers:u.field},baseLimits,limits:{subscribers:subscriberLimit,branches:branchLimit,platformUsers:platformLimit,fieldUsers:fieldLimit,messages:smsLimit},messages:{used:smsValue,remaining:Math.max(0,smsLimit-smsValue)},addons:a.map(x=>({id:Number(x.id),code:x.addon_code,quantity:Number(x.quantity),durationDays:x.duration_days,billingMode:x.billing_mode ?? "free",source:x.source ?? "owner_request",startsAt:x.starts_at,endsAt:x.ends_at})),daysRemaining:sub?.ends_at?Math.max(0,Math.ceil((new Date(sub.ends_at).getTime()-Date.now())/86400000)):null});
     }
     return rows;
   }),

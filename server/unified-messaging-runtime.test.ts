@@ -48,7 +48,8 @@ describe("unified messaging runtime contract", () => {
   it("uses canonical campaigns and deterministic operation ids for manual sends", () => {
     expect(runtime).toContain("powerhub_prepare_manual_message_campaign");
     expect(runtime).toContain("processNotificationIdsInBatches");
-    expect(runtime).toContain("slice(offset, offset + 50)");
+    expect(runtime).toContain("const batches = planNotificationDispatchBatches(notificationIds);");
+    expect(runtime).toContain("for (const [index, batch] of batches.entries())");
     expect(runtime).toContain("operationId:z.string().uuid()");
     expect(migration).toContain("unique (tenant_id, site_id, operation_id)");
     expect(migration).toContain("unique (tenant_id, operation_key)");
@@ -83,6 +84,31 @@ describe("unified messaging runtime contract", () => {
     expect(runtime).toContain('logSafeSupabaseWorkerQueryFailure("unified-messaging", "enabled automation query", error)');
   });
 
+  it("accounts for blocked queued-message scopes and preserves deterministic dispatch ordering", () => {
+    const start = notificationWorker.indexOf("export async function processAutomaticUnifiedNotifications");
+    const end = notificationWorker.indexOf("export async function processAutomaticInvoiceNotifications", start);
+    const worker = notificationWorker.slice(start, end);
+    expect(worker).toContain("let blockedScopes = messages.length - notificationRows.length");
+    expect(worker).toContain("blockedScopes++");
+    expect(worker).toContain("a.tenantId - b.tenantId || a.siteId - b.siteId");
+    expect(worker).toContain("blockedScopes,");
+    expect(scheduler).toContain("unifiedDispatchResult.blockedScopes > 0");
+    expect(scheduler).toContain('status: requiresReview ? "completed_with_unresolved" : "completed"');
+  });
+
+  it("reports unresolved enabled automation scopes without attempting their execution", () => {
+    const start = runtime.indexOf("const scopedRows = rows.filter");
+    const end = runtime.indexOf("for (const row of scopedRows)", start);
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const admission = runtime.slice(start, end);
+    expect(admission).toContain("Number.isSafeInteger(Number(row.tenant_id))");
+    expect(admission).toContain("Number.isSafeInteger(Number(row.site_id))");
+    expect(admission).toContain('status: "failed", scopeState: "invalid"');
+    expect(admission).toContain("return scoped;");
+    expect(runtime).toContain('blockedScopes: results.filter((row) => row.scopeState === "invalid").length');
+  });
+
   it("does not turn scheduler/template/portal query errors into benign skips", () => {
     expect(runtime).toContain('if (occurrence.error) throw new Error("تعذر حساب موعد أتمتة المراسلة.")');
     expect(runtime).toContain('if (templateError) throw new Error("تعذر تحميل قالب أتمتة المراسلة.")');
@@ -90,9 +116,11 @@ describe("unified messaging runtime contract", () => {
   });
 
   it("resolves generated links before rendering template tokens in both automation paths", () => {
-    expect(runtime).toContain("return renderAutomationTemplate(body, values, async");
-    expect(runtime).toContain("const renderedText = await renderAutomationMessage(template.body, values");
-    expect(runtime).toContain("const textBody = await renderAutomationMessage(template.body, values");
+    expect(runtime).toContain("const renderedText = await renderAutomationTemplate(body, values, async");
+    expect(runtime.match(/const prepared = await prepareAutomationMessage\(template\.body, values,/g)).toHaveLength(2);
+    expect(runtime.match(/link_token_hash: prepared\.linkTokenHash, link_token_preview: prepared\.linkTokenPreview/g)).toHaveLength(2);
+    expect(runtime).toContain('admin.rpc("powerhub_queue_automation_page_v2", {');
+    expect(runtime).not.toContain('admin.rpc("powerhub_create_invoice_share_link"');
     expect(runtime).not.toContain('textBody.includes("{{invoice_link}}")');
   });
 
@@ -141,7 +169,16 @@ describe("unified messaging runtime contract", () => {
     expect(runtime).toContain("buildAutomaticOccurrenceKey(eventType, now)");
     expect(runtime).toContain('.like("occurrence_key", `event:${eventType}:%`)');
     expect(runtime).toContain('query = query.gte("created_at", eventScanSince)');
-    expect(runtime).toContain('.gte("created_at", incrementalAutomaticEvent ? eventScanSince : new Date(automation.created_at).toISOString())');
+    expect(runtime).toContain('if (incrementalAutomaticEvent && eventType !== "payment_received")');
+    const paymentStart = runtime.indexOf('if (eventType === "payment_received") {');
+    const paymentEnd = runtime.indexOf("let lastSubscriberId = 0;", paymentStart);
+    expect(paymentStart).toBeGreaterThan(-1);
+    expect(paymentEnd).toBeGreaterThan(paymentStart);
+    const payment = runtime.slice(paymentStart, paymentEnd);
+    expect(payment).toContain('admin.rpc("powerhub_payment_completion_page_v2", {');
+    expect(payment).toContain("p_after_payment_id: lastPaymentId");
+    expect(payment).toContain("lastPaymentId = validateAutomationIdPage(payments, lastPaymentId)");
+    expect(payment).not.toContain('.gte("created_at"');
   });
 
   it("deduplicates persisted operation keys before rendering links again", () => {
@@ -151,6 +188,13 @@ describe("unified messaging runtime contract", () => {
     expect(runtime).toContain("const freshCandidates = candidates.filter((candidate) =>");
     expect(runtime.indexOf("const freshCandidates = candidates.filter((candidate) =>"))
       .toBeLessThan(runtime.indexOf("for (const candidate of freshCandidates)"));
+  });
+
+  it("requires payment identity in both existing operation and queue read-back", () => {
+    expect(runtime).toContain("subscriber_id,invoice_id,payment_id,automation_id");
+    expect(runtime).toContain("!isMatchingPaymentIdentity(persisted.payment_id, paymentId)");
+    expect(runtime).toContain("payment.invoice_id == null ? null : Number(payment.invoice_id), Number(payment.id)");
+    expect(runtime).toContain("row.payment_id == null ? undefined : Number(row.payment_id)");
   });
 
   it("serializes active run claims across different occurrence keys", () => {
@@ -210,7 +254,9 @@ describe("unified messaging runtime contract", () => {
     expect(start).toBeGreaterThan(-1);
     expect(end).toBeGreaterThan(start);
     const finish = runtime.slice(start, end);
-    expect(finish).toContain('admin.rpc("powerhub_finish_unified_automation_run"');
+    expect(finish).toContain('admin.rpc("powerhub_finish_unified_automation_run_v2"');
+    expect(finish).toContain("p_attempt_id: attemptId");
+    expect(finish).toContain("row.producer_attempt_id === attemptId");
     expect(finish).toContain('if (!result.error) return;');
     expect(finish).toContain('admin.from("powerhub_message_automation_runs")');
     for (const field of ["tenant_id", "site_id", "automation_id", "occurrence_key"]) {
@@ -218,7 +264,7 @@ describe("unified messaging runtime contract", () => {
     }
     for (const match of ["row.status === status", "row.requested === requested", "row.queued === queued",
       "row.skipped === skippedCount", "row.failed === failed", "row.error === expectedError",
-      "row.finished_at", "row.lease_until === null"]) {
+      "row.finished_at", "row.lease_until", "Number.isFinite(finishedAt)", "Number.isFinite(leaseUntil)", "leaseUntil <= finishedAt", "terminalLease"]) {
       expect(finish).toContain(match);
     }
     expect(finish).toContain("throw new AutomationFinalizationUnconfirmed");
@@ -369,6 +415,8 @@ describe("unified messaging runtime contract", () => {
 
   it("derives manual campaign result counts from live notification statuses", () => {
     expect(runtime).toContain("async function getCampaignDeliveryCounts");
+    expect(runtime).toContain("loadCompleteCampaignStatuses(ids");
+    expect(runtime).toContain("parseCompleteCampaignRecipientIds(recipients.data, queued)");
     expect(runtime).toContain('select("id,status").eq("tenant_id",tenantId).eq("channel","sms").in("id",ids)');
     expect(runtime).toContain('pending: count(["pending","queued"])');
     expect(runtime).toContain('processing: count(["processing"])');
@@ -432,11 +480,21 @@ describe("unified messaging runtime contract", () => {
   });
 
   it("resumes only pending rows on an idempotent manual campaign replay", () => {
-    const replay = runtime.slice(runtime.indexOf("if (row?.replayed)"), runtime.indexOf("\n    const ids=", runtime.indexOf("if (row?.replayed)")));
-    expect(replay).toContain('.eq("status","pending")');
+    const replayStart = runtime.indexOf("if (row.replayed)");
+    const replayEnd = runtime.indexOf("\n    const admin = supabaseAdmin();\n    const notificationIds = await getCompleteCampaignRecipientIds", replayStart);
+    const replay = runtime.slice(replayStart, replayEnd);
+    expect(replayStart).toBeGreaterThan(-1);
+    expect(replayEnd).toBeGreaterThan(replayStart);
+    const fresh = runtime.slice(replayEnd, runtime.indexOf("\n  history:", replayEnd));
+    expect(fresh).toContain('selectCampaignStatusIds(statuses, "pending")');
+    expect(fresh).toContain("getCompleteCampaignStatuses");
+    expect(fresh).toContain("processNotificationIdsInBatches(access.tenantId,ctx.user.id,pendingIds)");
+    expect(fresh).not.toContain('selectCampaignStatusIds(statuses, "failed")');
+    expect(replay).toContain('selectCampaignStatusIds(statuses, "pending")');
+    expect(replay).toContain("getCompleteCampaignStatuses");
     expect(replay).toContain("processNotificationIdsInBatches");
     expect(replay).toContain("resumedPending");
-    expect(replay).not.toContain('.eq("status","failed")');
+    expect(replay).not.toContain('selectCampaignStatusIds(statuses, "failed")');
     expect(replay).not.toContain('.eq("status","needs_review")');
     expect(ui).toContain('if (result.status !== "processing") setManualOperationId(crypto.randomUUID());');
   });
@@ -455,5 +513,18 @@ describe("unified messaging runtime contract", () => {
     expect(ui).toContain("failed");
     expect(ui).toContain("تقدير للنص الحالي");
     expect(ui).toContain("{sms.characterCount} حرفاً · {sms.segmentCount} رسالة SMS");
+  });
+});
+
+describe("whole dispatch plan admission", () => {
+  it("validates all notification identities before the first worker call", () => {
+    const start=runtime.indexOf("async function processNotificationIdsInBatches(");
+    const end=runtime.indexOf("async function getPlatformActorId(",start);
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const body=runtime.slice(start,end);
+    expect(body).toContain("const batches = planNotificationDispatchBatches(notificationIds);");
+    expect(body.indexOf("planNotificationDispatchBatches(notificationIds)")).toBeLessThan(body.indexOf("processNotificationQueueForTenant("));
+    expect(body).toContain("requireCompleteDispatchBatch(batch, result.results)");
   });
 });

@@ -25,6 +25,56 @@ const extraRoots=[
  'powerhub_inventory_update_item_v2','powerhub_inventory_update_supplier_with_type',
  'powerhub_inventory_update_warehouse_with_location','powerhub_broadcast_delta_scope_revision'
 ];
+// Explicit current candidate contracts, separate from historical review pins.
+export const candidateContracts=Object.freeze([
+ 'powerhub_create_subscriber',
+ 'powerhub_create_subscriber_with_offline_number',
+ 'powerhub_create_subscriber_with_opening_reading',
+ 'powerhub_create_subscriber_with_security_deposit',
+ 'powerhub_change_subscriber_lifecycle',
+ 'powerhub_bulk_upsert_subscribers',
+ 'powerhub_subscriber_quota_summary_v2',
+ 'powerhub_payment_completion_page_v2',
+ 'powerhub_claim_unified_automation_run_v2',
+ 'powerhub_touch_unified_automation_run_v2',
+ 'powerhub_finish_unified_automation_run_v2',
+ 'powerhub_queue_automation_page_v2',
+ 'powerhub_refund_subscriber_security_deposit',
+ 'powerhub_financial_gl_post_source',
+ 'powerhub_financial_gl_source_coverage',
+ 'powerhub_financial_gl_subledger_reconciliation',
+ 'powerhub_financial_gl_opening_create',
+ 'powerhub_financial_gl_opening_post',
+ 'powerhub_financial_gl_opening_void',
+ 'powerhub_financial_gl_company_movement_audit',
+ 'powerhub_financial_gl_subledger_document_audit',
+ 'powerhub_financial_gl_site_statements',
+ 'powerhub_financial_gl_trial_balance',
+ 'powerhub_financial_gl_monthly_comparison',
+ 'powerhub_financial_gl_seed_chart',
+ 'powerhub_financial_gl_opening_evidence_review',
+ 'powerhub_financial_gl_tenant_rollup',
+ 'powerhub_financial_gl_central_pool_check',
+ 'powerhub_financial_gl_central_policy_preview',
+ 'powerhub_financial_gl_central_policy_prepare',
+ 'powerhub_financial_gl_central_policy_approve',
+ 'powerhub_financial_gl_monthly_trend',
+ 'powerhub_cycle_for_reading',
+ 'powerhub_get_reading_cycle',
+ 'powerhub_mobile_create_single_device_session',
+ 'powerhub_mobile_rotate_refresh_session',
+ 'powerhub_mobile_create_field_reading',
+ 'powerhub_mobile_delta_fence',
+ 'powerhub_mobile_subscriber_projection'
+]);
+export function candidateCoverage(files,sourceBoundSites=[]){
+ return candidateContracts.map(name=>({
+  name,
+  mention_files:files.filter(f=>f.mentions.some(m=>m.names.includes(name))).map(f=>f.file).sort(),
+  literal_rpc_calls:files.flatMap(f=>f.rpc.filter(r=>r.kind==='literal'&&r.target&&r.name===name).map(r=>({file:f.file,line:r.line}))),
+  source_bound_rpc_calls:sourceBoundSites.filter(r=>['local_literal_union','inline_literal_union'].includes(r.classification)&&r.targets.includes(name)).map(r=>({file:r.file,line:r.line,blob:r.blob,classification:r.classification}))
+ }));
+}
 export function runtimeCategory(file){
  const c=classify(file);
  if(c==='documentation'||c==='test_or_fixture'||c==='migration_history'||c==='audit_tooling')return null;
@@ -59,6 +109,34 @@ export function scanRuntimeFile(file,blob,source,names){
  if(!mentions.length&&!rpc.some(x=>x.target||x.kind==='nonliteral_or_unparsed'))return null;
  return {file,blob,category,mentions,rpc};
 }
+// Bind a separate author-review packet to the current lexical census.
+ // A changed source blob, new site, or missing site requires re-review.
+export function reconcileNonliteral(files,review){
+ assert.equal(review.format,'PR359_CB_A_NONLITERAL_CANDIDATE_SOURCE_REVIEW_V1');
+ assert.match(review.reviewed_commit,/^[a-f0-9]{40}$/);
+ assert.equal(review.full_caller_closure_approved,false);
+ assert.equal(review.global_lock_order_approved,false);
+ assert.equal(review.ownership_approved,false);
+ assert.deepEqual(review.destructive_allowlist,[]);
+ const key=r=>JSON.stringify([r.file,r.blob,r.line]);
+ const observed=files.flatMap(f=>f.rpc.filter(r=>r.kind==='nonliteral_or_unparsed').map(r=>({file:f.file,blob:f.blob,line:r.line})));
+ const reviewed=new Map();
+ for(const r of review.review){
+  assert.match(r.blob,/^[a-f0-9]{40}$/);
+  assert.ok(Number.isInteger(r.line)&&r.line>0);
+  assert.ok(!reviewed.has(key(r)),'duplicate reviewed site');
+  assert.ok(Array.isArray(r.targets)&&r.targets.every(n=>/^[a-z0-9_]+$/.test(n)));
+  reviewed.set(key(r),r);
+ }
+ assert.equal(new Set(observed.map(key)).size,observed.length,'duplicate observed site');
+ const missing=observed.filter(r=>!reviewed.has(key(r)));
+ const stale=[...reviewed.values()].filter(r=>!observed.some(o=>key(o)===key(r)));
+ assert.deepEqual(missing,[],'unreviewed or changed nonliteral source sites');
+ assert.deepEqual(stale,[],'stale nonliteral review sites');
+ return {observed:observed.length,source_bound:observed.length,reviewed_commit:review.reviewed_commit,
+  sites:observed.map(r=>({...r,classification:reviewed.get(key(r)).classification,targets:reviewed.get(key(r)).targets})),
+  full_caller_closure_approved:false,global_lock_order_approved:false};
+}
 export function inventory(ref='HEAD',cwd=process.cwd()){
  assert.ok(ref==='HEAD'||/^[a-f0-9]{40}$/.test(ref));
  const git=args=>execFileSync('git',args,{cwd,encoding:'utf8',maxBuffer:128*1024*1024});
@@ -72,7 +150,7 @@ export function inventory(ref='HEAD',cwd=process.cwd()){
  const ids=unique([...source.slice(0,3).flatMap(x=>x.functions.map(f=>f.identity)),...source[3].external_caller_identities]);
  assert.equal(ids.length,88);
  assert.ok(ids.every(x=>/^(public|private)\.[a-z0-9_]+\(/.test(x)));
- const names=unique([...ids.map(x=>x.split('(')[0].split('.')[1]),...writerRoots,...extraRoots].flatMap(x=>[x,x.slice(0,63)]));
+ const names=unique([...ids.map(x=>x.split('(')[0].split('.')[1]),...writerRoots,...extraRoots,...candidateContracts].flatMap(x=>[x,x.slice(0,63)]));
  const tree=git(['ls-tree','-r','-z',sha]).split('\0').filter(Boolean);
  const blobs=new Map(),excluded=[];
  for(const entry of tree){
@@ -94,20 +172,52 @@ export function inventory(ref='HEAD',cwd=process.cwd()){
  }
  files.sort((a,b)=>a.file.localeCompare(b.file,'en'));
  const expect=[
+  ['server/powerhub.ts','powerhub_refund_subscriber_security_deposit'],
+  ['server/powerhub.ts','powerhub_financial_gl_post_source'],
+  ['server/powerhub.ts','powerhub_financial_gl_source_coverage'],
+  ['server/powerhub.ts','powerhub_financial_gl_subledger_reconciliation'],
+  ['server/powerhub.ts','powerhub_financial_gl_opening_create'],
+  ['server/powerhub.ts','powerhub_financial_gl_opening_post'],
+  ['server/powerhub.ts','powerhub_financial_gl_opening_void'],
+  ['server/powerhub.ts','powerhub_financial_gl_company_movement_audit'],
+  ['server/powerhub.ts','powerhub_financial_gl_subledger_document_audit'],
+  ['server/powerhub.ts','powerhub_financial_gl_site_statements'],
+  ['server/powerhub.ts','powerhub_financial_gl_trial_balance'],
+  ['server/powerhub.ts','powerhub_financial_gl_monthly_comparison'],
+  ['server/powerhub.ts','powerhub_financial_gl_seed_chart'],
+  ['server/powerhub.ts','powerhub_financial_gl_opening_evidence_review'],
+  ['server/powerhub.ts','powerhub_financial_gl_tenant_rollup'],
+  ['server/powerhub.ts','powerhub_financial_gl_central_pool_check'],
+  ['server/powerhub.ts','powerhub_financial_gl_central_policy_preview'],
+  ['server/powerhub.ts','powerhub_financial_gl_central_policy_prepare'],
+  ['server/powerhub.ts','powerhub_financial_gl_central_policy_approve'],
+  ['server/powerhub.ts','powerhub_financial_gl_monthly_trend'],
   ['server/powerhub-maintenance-router.ts','powerhub_maintenance_add_part'],
   ['server/powerhub-inventory-router.ts','powerhub_inventory_record_fuel_fill'],
   ['server/powerhub-inventory-router.ts','powerhub_inventory_record_stock_movement'],
-  ['server/powerhub-inventory-router.ts','powerhub_get_inventory_sync_snapshot']
+  ['server/powerhub-inventory-router.ts','powerhub_get_inventory_sync_snapshot'],
+  ['server/mobile-api.ts','powerhub_cycle_for_reading'],
+  ['server/mobile-api.ts','powerhub_get_reading_cycle'],
+  ['server/mobile-api.ts','powerhub_mobile_create_single_device_session'],
+  ['server/mobile-api.ts','powerhub_mobile_rotate_refresh_session'],
+  ['server/mobile-api.ts','powerhub_mobile_create_field_reading'],
+  ['server/mobile-delta-service.ts','powerhub_mobile_delta_fence'],
+  ['server/mobile-delta-service.ts','powerhub_mobile_subscriber_projection']
  ];
  for(const [file,name] of expect){
   assert.ok(files.find(x=>x.file===file)?.rpc.some(r=>r.kind==='literal'&&r.name===name&&r.target),'missing known RPC candidate: '+file+' '+name);
  }
- return {format:'PR359_CB_A_RUNTIME_CALLER_INVENTORY_V1',commit:sha,evidence_blobs:evidencePins.map(x=>x[1]),reviewed_function_identities:ids.length,target_names:names,tracked_runtime_candidate_blobs:blobs.size,excluded_tree_entries:excluded,matching_files:files.length,files,
+ const review=JSON.parse(git(['cat-file','blob',sha+':docs/security/pr359-cb-a-nonliteral-candidate-source-review-20261209.json']));
+ const nonliteral_source_review=reconcileNonliteral(files,review);
+ const candidate_coverage=candidateCoverage(files,nonliteral_source_review.sites);
+ const unbound=candidate_coverage.filter(c=>!c.literal_rpc_calls.length&&!c.source_bound_rpc_calls.length);
+ assert.deepEqual(unbound.map(c=>c.name),[],'missing current contract call-site evidence; textual mention alone is insufficient');
+ return {format:'PR359_CB_A_RUNTIME_CALLER_INVENTORY_V1',commit:sha,candidate_coverage,nonliteral_source_review,evidence_blobs:evidencePins.map(x=>x[1]),reviewed_function_identities:ids.length,target_names:names,tracked_runtime_candidate_blobs:blobs.size,excluded_tree_entries:excluded,matching_files:files.length,files,
   limitations:['tracked text only; binary, ignored and generated code excluded','lexical mentions and RPC-like calls may include comments, wrappers or non-call text','nonliteral_or_unparsed does not prove a dynamic call target','no complete AST, SQL construction, network or Android runtime closure','does not prove authorization, tenant isolation or transaction boundaries'],
   full_caller_closure_approved:false,global_lock_order_approved:false,ownership_approved:false,staging_inplace_go:false,production_inplace_go:false,pr359_merge_go:false,destructive_allowlist:[]};
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(path.resolve(process.argv[1])).href){
  const args=process.argv.slice(2);assert.ok(args.length===2&&args[0]==='--out','usage: node cb-a-runtime-caller-inventory.mjs --out new-file.json');
  const report=inventory();writeFileSync(args[1],JSON.stringify(report,null,2)+'\n',{flag:'wx',mode:0o600});
- console.log(JSON.stringify({format:report.format,commit:report.commit,reviewed_function_identities:report.reviewed_function_identities,matching_files:report.matching_files,literal_target_candidates:report.files.flatMap(f=>f.rpc).filter(r=>r.target).length,nonliteral_or_unparsed_candidates:report.files.flatMap(f=>f.rpc).filter(r=>r.kind==='nonliteral_or_unparsed').length,full_caller_closure_approved:false}));
+ console.log(JSON.stringify({format:report.format,commit:report.commit,reviewed_function_identities:report.reviewed_function_identities,matching_files:report.matching_files,literal_target_candidates:report.files.flatMap(f=>f.rpc).filter(r=>r.target).length,nonliteral_or_unparsed_candidates:report.files.flatMap(f=>f.rpc).filter(r=>r.kind==='nonliteral_or_unparsed').length,nonliteral_source_bound:report.nonliteral_source_review.source_bound,full_caller_closure_approved:false}));
 }

@@ -2629,13 +2629,23 @@ export const powerhubRouter = router({
         p_tenant_id: access.tenantId, p_site_id: input.siteId, p_user_id: ctx.user.id,
         p_subscriber_id: input.subscriberId, p_action: input.action, p_client_operation_id: input.clientOperationId ?? null,
       });
-      if (!error && data?.[0]) return {
-        subscriberId: Number(data[0].subscriber_id), action: data[0].action, serviceStatus: data[0].service_status,
-        archivedAt: data[0].archived_at ? new Date(data[0].archived_at) : null,
-        purgeAfterAt: data[0].purge_after_at ? new Date(data[0].purge_after_at) : null,
-        replayed: Boolean(data[0].replayed),
-      };
+      if (!error) {
+        const row = Array.isArray(data) && data.length === 1 ? data[0] : null;
+        const subscriberId = row && (typeof row.subscriber_id === "number" || (typeof row.subscriber_id === "string" && /^\d+$/.test(row.subscriber_id))) ? Number(row.subscriber_id) : NaN;
+        if (!row || !Number.isSafeInteger(subscriberId) || subscriberId !== input.subscriberId ||
+            row.action !== input.action || typeof row.replayed !== "boolean" ||
+            !["active", "suspended", "disconnected"].includes(row.service_status)) {
+          throw new TRPCError({ code:"INTERNAL_SERVER_ERROR", message:"تعذر تأكيد نتيجة تغيير دورة حياة المشترك. تحقق من حالة العملية قبل إعادة المحاولة." });
+        }
+        return {
+          subscriberId, action: row.action, serviceStatus: row.service_status,
+          archivedAt: row.archived_at ? new Date(row.archived_at) : null,
+          purgeAfterAt: row.purge_after_at ? new Date(row.purge_after_at) : null,
+          replayed: row.replayed,
+        };
+      }
       const message = String(error?.message ?? "");
+      if (message.includes("SUBSCRIBER_FEATURE_DISABLED")) throw new TRPCError({ code:"PRECONDITION_FAILED", message:"استعادة المشترك غير متاحة وفق سياسة الاشتراك الحالية." });
       if (message.includes("SUBSCRIBER_QUOTA_REACHED")) throw new TRPCError({ code:"PRECONDITION_FAILED", message:"لا توجد سعة متاحة في الحصة لاستعادة المشترك." });
       if (message.includes("SUBSCRIBER_ALREADY_ARCHIVED")) throw new TRPCError({ code:"CONFLICT", message:"المشترك مؤرشف بالفعل." });
       if (message.includes("SUBSCRIBER_NOT_ARCHIVED")) throw new TRPCError({ code:"CONFLICT", message:"المشترك ليس مؤرشفة." });
@@ -2737,7 +2747,7 @@ export const powerhubRouter = router({
       // Opening readings establish a baseline and are approved immediately; they do not issue consumption invoices.
       if (input.clientOperationId && !input.offlineNumberClaim) {
         const { data: applied, error: appliedError } = await admin.from("offline_sync_operations")
-          .select("tenant_id, site_id, entity_type, operation_type, response")
+          .select("tenant_id, site_id, entity_type, operation_type, response, request_fingerprint")
           .eq("user_id", ctx.user.id).eq("client_operation_id", input.clientOperationId).maybeSingle();
         if (appliedError) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر التحقق من مفتاح المزامنة في Supabase." });
         if (applied) {
@@ -2747,15 +2757,29 @@ export const powerhubRouter = router({
             throw new TRPCError({ code: "CONFLICT", message: "معرّف عملية المزامنة مستخدم ضمن مستأجر أو فرع مختلف." });
           }
           if (applied.operation_type !== "subscriber_create") throw new TRPCError({ code: "CONFLICT", message: "مفتاح عملية المزامنة مستخدم لنوع عملية مختلف." });
-          const previous = applied.response as { id: number; subscriberNo: string; referenceNotifications: Array<{ notificationId: number; status: string; error?: string }> };
-          return { ...previous, replayed: true };
+          // The composed writer must verify the immutable opening/deposit
+          // intent. A journal row proves identity/scope, not payload equality.
+          // Retain the legacy plain-create response contract separately.
+          if (!hasSecurityDeposit && !input.openingReading && !input.openingReadingAt && !input.openingReadingApproved && !input.openingReadingImageData && !input.openingReadingImageMime) {
+            const previous = applied.response as { id: number; subscriberNo: string; referenceNotifications: Array<{ notificationId: number; status: string; error?: string }>; openingReadingId?: number | string | null; securityDepositPaymentId?: number | string | null } | null;
+            const fingerprint = applied.request_fingerprint;
+            const composed = typeof fingerprint === "string" &&
+              (fingerprint.startsWith("subscriber-opening-v1:") || fingerprint.startsWith("subscriber-deposit-v1:"));
+            if (composed || previous?.openingReadingId != null || previous?.securityDepositPaymentId != null) {
+              throw new TRPCError({ code: "CONFLICT", message: "تختلف بيانات العملية عن العملية الأصلية؛ أعد إرسال بيانات الإنشاء المركبة الأصلية." });
+            }
+            if (!previous || !Number.isSafeInteger(Number(previous.id)) || Number(previous.id) <= 0 || typeof previous.subscriberNo !== "string" || !previous.subscriberNo.trim()) {
+              throw new TRPCError({ code: "CONFLICT", message: "تعذر التحقق من نتيجة العملية السابقة." });
+            }
+            return { ...previous, replayed: true };
+          }
         }
       }
       const quota = await getSupabaseOwnerSubscriberQuota(access.tenantId);
-      if (!input.offlineNumberClaim && quota.currentCount >= quota.limit) throw new TRPCError({ code: "PRECONDITION_FAILED", message: `وصلت إلى الحد الأقصى للمشتركين في باقتك (${quota.limit}). تواصل مع إدارة المنصة لترقية الاشتراك.` });
+      // The authoritative writer checks capacity after verified replay. Do not reject a replay using an advisory quota snapshot.
       const phone = normalizeInternationalPhone(input.phone);
       const whatsappNumber = input.whatsappNumber ? normalizeInternationalPhone(input.whatsappNumber) : undefined;
-      if (input.openingReadingImageData && !input.openingReadingImageMime) throw new TRPCError({ code: "BAD_REQUEST", message: "تعذر تحديد نوع صورة القراءة الافتتاحية." });
+      if (Boolean(input.openingReadingImageData) !== Boolean(input.openingReadingImageMime)) throw new TRPCError({ code: "BAD_REQUEST", message: "يجب إرفاق صورة القراءة الافتتاحية ونوعها معًا." });
       if (!input.openingReading && (input.openingReadingImageData || input.openingReadingApproved || input.openingReadingAt)) throw new TRPCError({ code: "BAD_REQUEST", message: "أدخل قيمة القراءة الافتتاحية قبل إضافة صورتها أو اعتمادها." });
       if (input.offlineNumberClaim) {
         const claim = input.offlineNumberClaim;
@@ -2803,7 +2827,7 @@ export const powerhubRouter = router({
             ...(row.security_deposit_payment_id ? { securityDepositPaymentId: Number(row.security_deposit_payment_id) } : {}),
           };
           if (!row.replayed) {
-            try { await recordSupabaseSubscriberQuotaAlert({ tenantId: access.tenantId, siteId: input.siteId, userId: ctx.user.id, quota: { ...quota, currentCount: quota.currentCount + 1, remaining: Math.max(0, quota.remaining - 1) } }); }
+            try { await recordSupabaseSubscriberQuotaAlert({ tenantId: access.tenantId, siteId: input.siteId, userId: ctx.user.id, quota: { ...quota, currentCount: quota.currentCount + 1, remaining: quota.remaining === null ? null : Math.max(0, quota.remaining - 1) } }); }
             catch (alertError) { console.error("[PowerHub] subscriber quota alert failed after offline creation", alertError); }
           }
           return response;
@@ -2865,7 +2889,17 @@ export const powerhubRouter = router({
       const { data, error } = hasSecurityDeposit
         ? await admin.rpc("powerhub_create_subscriber_with_security_deposit", depositRpcArgs)
         : await admin.rpc(rpcName, rpcArgs);
-      if (error && openingImageKey) await storageRemove(openingImageKey).catch(() => undefined);
+      // An ambiguous RPC result cannot prove rollback. Keep the opening image
+      // available for reconciliation if the subscriber transaction may have committed.
+      if (openingImageKey && (error || !data?.[0])) {
+        if (error && isDefinitivePostgresRpcFailure(error)) {
+          await storageRemove(openingImageKey).catch(() => undefined);
+        } else {
+          console.warn("[PowerHub] subscriber creation outcome is indeterminate; retaining opening reading image for reconciliation", {
+            errorCode: error?.code ?? "unknown",
+          });
+        }
+      }
       if (!error && data?.[0]) {
         const row = data[0] as { subscriber_id: number | string; subscriber_no: string; opening_reading_id?: number | string | null; opening_reading_status?: string | null; replayed: boolean; security_deposit_payment_id?: number | string | null };
         if (row.replayed && openingImageKey) await storageRemove(openingImageKey).catch(() => undefined);
@@ -2886,7 +2920,7 @@ export const powerhubRouter = router({
         }
         const response = { id: Number(row.subscriber_id), subscriberNo: row.subscriber_no, referenceNotifications: [] as Array<{ notificationId: number; status: string; error?: string }>, replayed: Boolean(row.replayed) };
         if (!row.replayed) {
-          try { await recordSupabaseSubscriberQuotaAlert({ tenantId: access.tenantId, siteId: input.siteId, userId: ctx.user.id, quota: { ...quota, currentCount: quota.currentCount + 1, remaining: Math.max(0, quota.remaining - 1) } }); } catch (alertError) { console.error("[PowerHub] subscriber quota alert failed after successful creation", alertError); }
+          try { await recordSupabaseSubscriberQuotaAlert({ tenantId: access.tenantId, siteId: input.siteId, userId: ctx.user.id, quota: { ...quota, currentCount: quota.currentCount + 1, remaining: quota.remaining === null ? null : Math.max(0, quota.remaining - 1) } }); } catch (alertError) { console.error("[PowerHub] subscriber quota alert failed after successful creation", alertError); }
         }
         const withDeposit = row.security_deposit_payment_id ? { ...response, securityDepositPaymentId: Number(row.security_deposit_payment_id) } : response;
         return openingReadingId ? { ...withDeposit, openingReadingId, openingReadingStatus } : withDeposit;
@@ -2902,6 +2936,8 @@ export const powerhubRouter = router({
       }
       if (errorText.includes("SITE_OUT_OF_SCOPE")) throw new TRPCError({ code: "FORBIDDEN", message: "المحطة لا تتبع لمساحة صاحب المولد الحالية." });
       if (errorText.includes("INVALID_SUBSCRIBER_PHONE")) throw new TRPCError({ code: "BAD_REQUEST", message: "رقم الهاتف مطلوب وصالح." });
+      if (errorText.includes("OFFLINE_NUMBER_IDEMPOTENCY_MISMATCH")) throw new TRPCError({ code: "CONFLICT", message: "تختلف بيانات العملية عن العملية الأصلية؛ لم يتم اعتماد التعديل." });
+      if (errorText.includes("SUBSCRIBER_COMPOSITION_INPUT_INVALID") || errorText.includes("OPENING_IMAGE_BINDING_INVALID")) throw new TRPCError({ code: "BAD_REQUEST", message: "بيانات إنشاء المشترك المركبة غير متطابقة." });
       throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر إنشاء المشترك في Supabase." });
     }),
     bulkImport: protectedProcedure.input(z.object({
@@ -2923,6 +2959,10 @@ export const powerhubRouter = router({
     })).mutation(async ({ ctx, input }) => {
       const access = await requireSupabaseSiteRole(ctx.user.id, input.siteId, createRoles, "manageSubscribers");
       const quota = await getSupabaseOwnerSubscriberQuota(access.tenantId);
+      // Reject ambiguous spreadsheet row identities before any import mutation.
+      if (new Set(input.rows.map(row => row.sourceRow)).size !== input.rows.length) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: "أرقام الصفوف مكررة في ملف الاستيراد. صحح الملف وأعد المحاولة." });
+      }
       // Opening readings are baseline values, so approve them for every authorized subscriber import.
       const failureRows: Array<{ sourceRow: number; fullName: string; reason: string }> = [];
       const seenPhones = new Set<string>();
@@ -2936,13 +2976,14 @@ export const powerhubRouter = router({
         let whatsappNumber: string | undefined;
         try { whatsappNumber = row.whatsappNumber ? normalizeInternationalPhone(row.whatsappNumber) : undefined; } catch { failureRows.push({ sourceRow: row.sourceRow, fullName: row.fullName, reason: "رقم واتساب غير صالح؛ اتركه فارغاً أو استخدم رمز الدولة مثل +970." }); continue; }
         if (seenPhones.has(phone)) { failureRows.push({ sourceRow: row.sourceRow, fullName: row.fullName, reason: "رقم الجوال مكرر داخل ملف الاستيراد." }); continue; }
-        seenPhones.add(phone);
         const subscriberNo = input.updateExisting ? row.subscriberNo?.replace(/\s+/g, "").toUpperCase() : undefined;
         if (subscriberNo) {
           if (!/^[A-Z0-9][A-Z0-9_-]{1,79}$/.test(subscriberNo)) { failureRows.push({ sourceRow: row.sourceRow, fullName: row.fullName, reason: "الرقم المرجعي غير صالح." }); continue; }
           if (seenReferences.has(subscriberNo)) { failureRows.push({ sourceRow: row.sourceRow, fullName: row.fullName, reason: "الرقم المرجعي مكرر داخل ملف الاستيراد." }); continue; }
           seenReferences.add(subscriberNo);
         }
+        // Only accepted rows reserve a phone for in-file duplicate detection.
+        seenPhones.add(phone);
         accepted.push({ sourceRow: row.sourceRow, subscriberNo, fullName: row.fullName.trim(), phone, whatsappNumber, address: row.address?.trim() || undefined, subscriptionType: row.subscriptionType, openingReading: row.openingReading, openingReadingAt: row.openingReadingAt, openingReadingApproved: Boolean(row.openingReading) });
       }
       if (!accepted.length) return { created: [], updated: [], failed: failureRows.sort((a, b) => a.sourceRow - b.sourceRow), notificationsQueued: 0, message: "لا توجد صفوف صالحة للحفظ." };
@@ -2967,11 +3008,23 @@ export const powerhubRouter = router({
         throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر حفظ الاستيراد الجماعي في Supabase." });
       }
       const row = (data as Array<{ created?: unknown; updated?: unknown; failed?: unknown; replayed?: boolean }> | null)?.[0];
-      const created = Array.isArray(row?.created) ? row.created : [];
-      const updated = Array.isArray(row?.updated) ? row.updated : [];
-      const failed = [...failureRows, ...(Array.isArray(row?.failed) ? row.failed : [])].sort((a, b) => Number(a.sourceRow) - Number(b.sourceRow));
+      // A successful transport response is not proof of a complete import result.
+      // Do not claim rollback or retry the write on an unconfirmed outcome.
+      const unconfirmed = () => new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر تأكيد نتيجة الاستيراد الجماعي. تحقق من حالة العملية قبل إعادة المحاولة." });
+      if (!Array.isArray(data) || data.length !== 1 || !row ||
+          !Array.isArray(row.created) || !Array.isArray(row.updated) || !Array.isArray(row.failed) ||
+          typeof row.replayed !== "boolean") throw unconfirmed();
+      const pendingRows = new Set(accepted.map(item => item.sourceRow));
+      for (const item of [...row.created, ...row.updated, ...row.failed]) {
+        if (!item || typeof item !== "object" || !Number.isSafeInteger(item.sourceRow) ||
+            !pendingRows.delete(item.sourceRow)) throw unconfirmed();
+      }
+      if (pendingRows.size !== 0 || (!input.updateExisting && row.updated.length !== 0)) throw unconfirmed();
+      const created = row.created;
+      const updated = row.updated;
+      const failed = [...failureRows, ...row.failed].sort((a, b) => Number(a.sourceRow) - Number(b.sourceRow));
       if (created.length && !row?.replayed) {
-        try { await recordSupabaseSubscriberQuotaAlert({ tenantId: access.tenantId, siteId: input.siteId, userId: ctx.user.id, quota: { ...quota, currentCount: quota.currentCount + created.length, remaining: Math.max(0, quota.remaining - created.length) } }); } catch (alertError) { console.error("[PowerHub] subscriber bulk quota alert failed after successful import", alertError); }
+        try { await recordSupabaseSubscriberQuotaAlert({ tenantId: access.tenantId, siteId: input.siteId, userId: ctx.user.id, quota: { ...quota, currentCount: quota.currentCount + created.length, remaining: quota.remaining === null ? null : Math.max(0, quota.remaining - created.length) } }); } catch (alertError) { console.error("[PowerHub] subscriber bulk quota alert failed after successful import", alertError); }
       }
       return { created, updated, failed, notificationsQueued: 0, message: row?.replayed ? "تمت إعادة نتيجة استيراد جماعي سابقة بأمان دون إعادة إنشاء المشتركين." : "تم حفظ الاستيراد الجماعي ذرياً في Supabase دون إرسال رسائل تلقائية." };
     }),
@@ -3214,13 +3267,13 @@ export const powerhubRouter = router({
         }
         offlineDeviceId = headerDeviceId;
       }
-      if (input.imageData) {
-        if (!input.imageMime) throw new TRPCError({ code: "BAD_REQUEST", message: "نوع صورة القراءة غير مدعوم." });
+      if (Boolean(input.imageData) !== Boolean(input.imageMime)) throw new TRPCError({ code: "BAD_REQUEST", message: "يجب إرفاق صورة القراءة ونوعها معًا." });
+      if (input.imageData && input.imageMime) {
         const imageBytes = Buffer.from(input.imageData, "base64");
         if (imageBytes.byteLength === 0 || imageBytes.byteLength > 7 * 1024 * 1024) throw new TRPCError({ code: "PAYLOAD_TOO_LARGE", message: "يجب ألا يتجاوز حجم صورة القراءة 7 ميغابايت." });
         imageHash = createHash("sha256").update(imageBytes).digest("hex");
         const extension = input.imageMime === "image/png" ? "png" : input.imageMime === "image/webp" ? "webp" : "jpg";
-        const stored = await storagePut(`subscriber-readings/${ctx.user.id}/${input.subscriberId}-${Date.now()}.${extension}`, imageBytes, input.imageMime);
+        const stored = await storagePut(`subscriber-readings/${ctx.user.id}/${input.subscriberId}-${randomUUID()}.${extension}`, imageBytes, input.imageMime);
         imageKey = stored.key;
       }
       const readingRpcArgs = {
@@ -3264,9 +3317,11 @@ export const powerhubRouter = router({
           totalAmount: Number(row.total_amount), alreadyProcessed: Boolean(row.already_processed), deliveries,
         };
       }
-      if (imageKey) {
+      if (imageKey && error && isDefinitivePostgresRpcFailure(error)) {
         try { await storageRemove(imageKey); }
-        catch (cleanupError) { console.error("[PowerHub] orphaned reading image cleanup failed after transaction rollback", cleanupError); }
+        catch (cleanupError) { console.error("[PowerHub] orphaned reading image cleanup failed after definitive SQL rejection", cleanupError); }
+      } else if (imageKey) {
+        console.warn("[PowerHub] reading transaction outcome indeterminate; retaining image for reconciliation", { errorCode: error?.code ?? "unknown" });
       }
       const errorText = `${error?.code ?? ""} ${error?.message ?? ""}`;
       if (errorText.includes("SUBSCRIBER_OUT_OF_SCOPE_OR_INACTIVE")) throw new TRPCError({ code: "NOT_FOUND", message: "المشترك لا يتبع للمحطة المحددة أو أن خدمته غير نشطة." });
@@ -3280,7 +3335,7 @@ export const powerhubRouter = router({
       if (errorText.includes("OFFLINE_NUMBER_IDEMPOTENCY_MISMATCH") || errorText.includes("OFFLINE_NUMBER_ALREADY_CLAIMED") || errorText.includes("OFFLINE_NUMBER_CLAIM_MISSING")) throw new TRPCError({ code: "CONFLICT", message: "تعارض رقم الفاتورة المحجوز؛ أوقفنا المزامنة لمنع تكرار الرقم." });
       if (errorText.includes("OFFLINE_NUMBER_") || errorText.includes("OFFLINE_INVOICE_CLAIM_INPUT_INVALID")) throw new TRPCError({ code: "CONFLICT", message: "انتهت صلاحية مطالبة رقم الفاتورة أو لم تعد صالحة. احتفظنا بالقراءة للمراجعة ولم نعتمد فاتورة جديدة." });
       if (errorText.includes("READING_NOT_PENDING") || errorText.includes("READING_VERSION_CONFLICT")) throw new TRPCError({ code: "CONFLICT", message: "تعذر اعتماد القراءة بسبب تغير حالتها؛ حدّث البيانات ثم أعد المحاولة." });
-      throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر حفظ القراءة واعتمادها وإصدار فاتورتها؛ لم يتم تثبيت معاملة جزئية." });
+      throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر تأكيد نتيجة حفظ القراءة وإصدار فاتورتها؛ تحقق من حالة العملية قبل إعادة المحاولة." });
     }),
     updatePending: protectedProcedure.input(z.object({ siteId: z.number().int().positive(), readingId: z.number().int().positive(), baseVersion: z.number().int().positive(), readingValue: z.string().regex(/^\d+(\.\d{1,2})?$/), readingAt: z.date(), notes: z.string().max(1000).optional() })).mutation(async ({ ctx, input }) => {
       const access = await requireSupabaseSiteRole(ctx.user.id, input.siteId, ["owner", "manager", "accountant"], "approveReadings");
@@ -5767,7 +5822,7 @@ export const powerhubRouter = router({
     financialGLPostSource: protectedProcedure.input(z.object({
       siteId:z.number().int().positive(),
       sourceType:z.enum(["invoice","payment","expense","stock_movement",
-        "supplier_ledger","payroll","payroll_payment","account_movement"]),
+        "supplier_ledger","payroll","payroll_payment","account_movement","deposit_application"]),
       sourceId:z.number().int().positive(),
     })).mutation(async ({ctx,input})=>{
       const access=await requireSupabaseSiteRole(ctx.user.id,input.siteId,
@@ -5775,7 +5830,7 @@ export const powerhubRouter = router({
       // Posting a ledger projection does not bypass the source operation's
       // feature-specific capability. Both checks must pass.
       const sourceCapability=input.sourceType==="invoice"?"issueInvoices"
-        :input.sourceType==="payment"?"collectPayments"
+        :input.sourceType==="payment" || input.sourceType==="deposit_application"?"collectPayments"
         :input.sourceType==="payroll" || input.sourceType==="payroll_payment"
           ?"managePayroll"
         :input.sourceType==="account_movement"?"manageExpenses":null;

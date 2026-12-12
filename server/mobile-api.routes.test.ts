@@ -7,6 +7,8 @@ const state = vi.hoisted(() => {
   const store: any = {
     queries: [] as Array<{ table: string; filters: unknown[][]; selected: string | null; operation: string; payload?: unknown }>,
     rpc: vi.fn(),
+    upload: vi.fn(),
+    remove: vi.fn(),
     resolve: vi.fn(),
     distributionEnabled: false,
     profileSiteIds: [12] as number[],
@@ -39,6 +41,11 @@ vi.mock("./supabase-admin", () => ({
   supabaseAdmin: () => ({ from: state.from, rpc: state.rpc }),
 }));
 
+vi.mock("./storage", () => ({
+  storagePutPrivate: state.upload,
+  storageRemove: state.remove,
+}));
+
 vi.mock("./http-rate-limit", () => ({
   consumeHttpRateLimit: vi.fn().mockResolvedValue(true),
   getClientIp: vi.fn().mockReturnValue("127.0.0.1"),
@@ -69,12 +76,37 @@ function responseRecorder() {
   return response;
 }
 
+describe("Mobile API v1 readings-only product scope", () => {
+  it("registers exactly the supported field-app routes without a payment writer", () => {
+    const registered: string[] = [];
+    const app = {
+      get: (path: string, ..._handlers: RouteHandler[]) => { registered.push("GET " + path); },
+      post: (path: string, ..._handlers: RouteHandler[]) => { registered.push("POST " + path); },
+    };
+    registerMobileApi(app as unknown as Express);
+    expect(registered.sort()).toEqual([
+      "POST /api/mobile/v1/auth/login",
+      "POST /api/mobile/v1/auth/change-password",
+      "POST /api/mobile/v1/auth/refresh",
+      "POST /api/mobile/v1/auth/logout",
+      "GET /api/mobile/v1/auth/me",
+      "GET /api/mobile/v1/reading-cycle",
+      "GET /api/mobile/v1/reading-cycle-sync-stats",
+      "GET /api/mobile/v1/subscribers/delta",
+      "GET /api/mobile/v1/subscribers",
+      "POST /api/mobile/v1/readings",
+      "POST /api/mobile/v1/sync-events",
+    ].sort());
+  });
+});
+
 describe("Mobile API subscribers route", () => {
   let subscribersHandler: RouteHandler;
   let deltaHandler: RouteHandler;
   let readingHandler: RouteHandler;
 
   beforeEach(() => {
+    vi.setSystemTime(new Date("2026-11-16T12:00:00.000Z"));
     process.env.JWT_SECRET = JWT_SECRET;
     state.queries.length = 0;
     state.distributionEnabled = false;
@@ -82,6 +114,8 @@ describe("Mobile API subscribers route", () => {
     state.activeSiteIds = [12];
     vi.mocked(consumeHttpRateLimit).mockReset().mockResolvedValue(true);
     state.from.mockClear();
+    state.upload.mockReset().mockResolvedValue({ key: "fixture-reading-photo" });
+    state.remove.mockReset().mockResolvedValue(undefined);
     state.rpc.mockReset().mockResolvedValue({
       data: [{
         cycle_key: "cycle-2026-11",
@@ -184,6 +218,7 @@ describe("Mobile API subscribers route", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     if (originalJwtSecret === undefined) delete process.env.JWT_SECRET;
     else process.env.JWT_SECRET = originalJwtSecret;
   });
@@ -220,6 +255,43 @@ describe("Mobile API subscribers route", () => {
     expect(res.statusCode).toBe(200);
     expect(res.body).toMatchObject({ id: 601, replayed: true });
     expect(state.rpc).not.toHaveBeenCalledWith("powerhub_mobile_create_field_reading", expect.anything());
+  });
+
+  it.each([["PGRST000", false], ["08006", false], ["40003", false], ["22023", true], [undefined, false]] as const)(
+    "preserves reading evidence when the database outcome is unconfirmed: %s", async (code, removeExpected) => {
+      state.rpc.mockResolvedValue({ data: null, error: code === undefined ? null : { code, message: "fixture failure" } });
+      const req = {
+        ip: "127.0.0.1", socket: { remoteAddress: "127.0.0.1" },
+        headers: { authorization: `Bearer ${await accessToken()}` },
+        body: { clientOperationId: "550e8400-e29b-41d4-a716-446655440000", branchId: 12,
+          subscriberId: 201, readingValue: "1250.50", readingAt: "2026-11-02T08:30:00.000Z",
+          captureMethod: "photo", imageData: "/9j/", imageMime: "image/jpeg" },
+      } as unknown as Request;
+      const res = responseRecorder();
+      await readingHandler(req, res as unknown as Response);
+      expect(state.upload).toHaveBeenCalledTimes(1);
+      expect(state.remove).toHaveBeenCalledTimes(removeExpected ? 1 : 0);
+      if (removeExpected) expect(state.remove).toHaveBeenCalledWith("fixture-reading-photo");
+      expect(res.statusCode).toBeGreaterThanOrEqual(400);
+    });
+
+  it.each([false, true])("retains committed photo or removes only the redundant replay upload: %s", async (replayed) => {
+    state.rpc.mockResolvedValue({ data: [{ reading_id: 601, status: "pending_review", consumption_kwh: "5", replayed }], error: null });
+    const req = {
+      ip: "127.0.0.1", socket: { remoteAddress: "127.0.0.1" },
+      headers: { authorization: `Bearer ${await accessToken()}` },
+      body: { clientOperationId: "550e8400-e29b-41d4-a716-446655440000", branchId: 12,
+        subscriberId: 201, readingValue: "1250.50", readingAt: "2026-11-02T08:30:00.000Z",
+        captureMethod: "photo", imageData: "/9j/", imageMime: "image/jpeg" },
+    } as unknown as Request;
+    const res = responseRecorder();
+    await readingHandler(req, res as unknown as Response);
+    expect(res.statusCode).toBe(replayed ? 200 : 201);
+    expect(res.body).toMatchObject({ id: 601, status: "pending_review", replayed });
+    expect(state.upload).toHaveBeenCalledTimes(1);
+    expect(state.rpc).toHaveBeenCalledWith("powerhub_mobile_create_field_reading", expect.objectContaining({ p_image_key: "fixture-reading-photo" }));
+    expect(state.remove).toHaveBeenCalledTimes(replayed ? 1 : 0);
+    if (replayed) expect(state.remove).toHaveBeenCalledWith("fixture-reading-photo");
   });
 
   function setupDeltaFixture() {
@@ -479,4 +551,31 @@ describe("Mobile API subscribers route", () => {
     expect(res.body.error.code).toBe("DATABASE_UNAVAILABLE");
     expect(state.queries.some((query) => query.table === "meter_readings")).toBe(false);
   });
+  it("rejects ambiguous and out-of-period canonical cycles before returning subscribers", async () => {
+    const row = {cycle_key:"cycle-2026-11",cycle_start_at:"2026-11-01T00:00:00Z",cycle_end_at:"2026-11-30T23:59:59.999999Z",cycle_label:"November"};
+    for (const data of [[row,row], [{...row,cycle_start_at:"2026-11-01T00:00:00"}], [{...row,cycle_end_at:"2026-11-15T23:59:59.999999Z"}]]) {
+      state.rpc.mockResolvedValue({data,error:null});
+      state.queries.length=0;
+      const result=await callRoute({branchId:"12"},await accessToken());
+      expect(result.statusCode).toBe(503);
+      expect(result.body.currentCycle).toBeUndefined();
+      expect(state.queries.some(q=>q.table==="meter_readings")).toBe(false);
+    }
+  });
+
+  it("does not publish a Delta cursor when the final cycle lookup is invalid", async () => {
+    setupDeltaFixture();
+    const previous=state.rpc.getMockImplementation();
+    let count=0;
+    state.rpc.mockImplementation(async (name:string,args:Record<string,unknown>)=>{
+      if(name==="powerhub_cycle_for_reading" && ++count===2) return {data:[{cycle_key:"cycle-2026-11",cycle_start_at:"2026-11-01T00:00:00Z",cycle_end_at:"2026-11-15T00:00:00Z"}],error:null};
+      return previous!(name,args);
+    });
+    const result=await callDelta({branchId:"12",bootstrap:"true"},await accessToken());
+    expect(count).toBe(2);
+    expect(result.statusCode).toBe(503);
+    expect(result.body.nextCursor).toBeUndefined();
+    expect(result.body.upserts).toBeUndefined();
+  });
+
 });

@@ -1,0 +1,120 @@
+{
+  "format": "PR359_CB_A_NONLITERAL_CANDIDATE_SOURCE_REVIEW_V1",
+  "reviewed_commit": "2e502e996d8c82b791215e0adce301ed09e1ed93",
+  "historical_reference_blob": "47476cee7da4e4ab78cf6f43f215b5aa49c1beec",
+  "scope": "Author source review of exact lexical sites and bounded target names only; no runtime, authorization, lock-order, or independent reviewer approval.",
+  "review": [
+    {
+      "file": "client/src/pages/SupportCenterPage.tsx",
+      "blob": "af2dd538c89d5a8fbe7a51af895f678ad87af507",
+      "line": 405,
+      "classification": "unused_local_helper_candidate",
+      "targets": [],
+      "observation": "Only declaration of saveAdminRpc found in exact file; not proof of global dead code."
+    },
+    {
+      "file": "client/src/pages/SupportCenterPage.tsx",
+      "blob": "af2dd538c89d5a8fbe7a51af895f678ad87af507",
+      "line": 452,
+      "classification": "local_literal_union",
+      "targets": [
+        "chat_send_internal_note",
+        "chat_send_message"
+      ],
+      "observation": "Exact historical blob retained; current source inspected."
+    },
+    {
+      "file": "server/powerhub-maintenance-router.ts",
+      "blob": "0071cfab43b16a3a1c691b6bfa5d0dc601e0f8bf",
+      "line": 147,
+      "classification": "local_wrapper_literal_callers",
+      "targets": [
+        "powerhub_maintenance_report_by_generator",
+        "powerhub_maintenance_assign_supplier",
+        "powerhub_maintenance_list_work_orders",
+        "powerhub_maintenance_list_preventive_plans",
+        "powerhub_maintenance_evaluate_due_plans",
+        "powerhub_maintenance_list_parts",
+        "powerhub_maintenance_create_work_order",
+        "powerhub_maintenance_add_part",
+        "powerhub_maintenance_reopen_completed_work_order",
+        "powerhub_maintenance_transition_work_order",
+        "powerhub_maintenance_create_preventive_plan"
+      ],
+      "observation": "Exact historical blob retained; current source inspected."
+    },
+    {
+      "file": "server/powerhub.ts",
+      "blob": "23739f629e03b7a296abb9dc21920dda72512756",
+      "line": 877,
+      "classification": "inline_literal_union",
+      "targets": [
+        "powerhub_pull_hr_sync_delta",
+        "powerhub_pull_fuel_maintenance_sync_delta",
+        "powerhub_pull_operational_sync_delta",
+        "powerhub_pull_inventory_sync_delta",
+        "powerhub_pull_sync_delta"
+      ],
+      "observation": "Exact source rechecked: deposit application source type added in financial posting route only; this nonliteral site and enumerated target union unchanged. Full caller acceptance pending."
+    },
+    {
+      "file": "server/powerhub.ts",
+      "blob": "23739f629e03b7a296abb9dc21920dda72512756",
+      "line": 978,
+      "classification": "inline_literal_union",
+      "targets": [
+        "powerhub_get_hr_sync_snapshot",
+        "powerhub_get_fuel_maintenance_sync_snapshot",
+        "powerhub_get_operational_sync_snapshot",
+        "powerhub_get_inventory_sync_snapshot",
+        "powerhub_get_sync_snapshot"
+      ],
+      "observation": "Exact source rechecked: deposit application source type added in financial posting route only; this nonliteral site and enumerated target union unchanged. Full caller acceptance pending."
+    },
+    {
+      "file": "server/powerhub.ts",
+      "blob": "23739f629e03b7a296abb9dc21920dda72512756",
+      "line": 1963,
+      "classification": "inline_literal_union",
+      "targets": [
+        "powerhub_assign_existing_staff",
+        "powerhub_assign_existing_staff_with_permissions"
+      ],
+      "observation": "Exact source rechecked: deposit application source type added in financial posting route only; this nonliteral site and enumerated target union unchanged. Full caller acceptance pending."
+    },
+    {
+      "file": "server/powerhub.ts",
+      "blob": "23739f629e03b7a296abb9dc21920dda72512756",
+      "line": 2891,
+      "classification": "local_literal_union",
+      "targets": [
+        "powerhub_create_subscriber_with_opening_reading",
+        "powerhub_create_subscriber"
+      ],
+      "observation": "Exact source rechecked: deposit application source type added in financial posting route only; this nonliteral site and enumerated target union unchanged. Full caller acceptance pending."
+    },
+    {
+      "file": "server/staff-auth-provisioning.ts",
+      "blob": "3a9bc8b4799f0edbcb81ee6926e43349ef7c9a9a",
+      "line": 17,
+      "classification": "inline_literal_union",
+      "targets": [
+        "powerhub_assign_existing_staff",
+        "powerhub_assign_existing_staff_with_permissions"
+      ],
+      "observation": "Exact historical blob retained; current source inspected."
+    },
+    {
+      "file": "server/storage-image-retention.ts",
+      "blob": "1ac4f879163a530976461b3ef749422d952059ef",
+      "line": 9,
+      "classification": "type_declaration_not_invocation",
+      "targets": [],
+      "observation": "Type member declaration, not an invocation."
+    }
+  ],
+  "full_caller_closure_approved": false,
+  "global_lock_order_approved": false,
+  "ownership_approved": false,
+  "destructive_allowlist": []
+}

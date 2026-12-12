@@ -1,0 +1,208 @@
+name: CB-A integration candidate isolated checks
+on:
+  push:
+    branches: [test/cba-runtime-integration-20261207]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: cba-isolated-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  compose-protocol-check:
+    if: github.ref == 'refs/heads/test/cba-runtime-integration-20261207'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test disposable composition protocol without database access
+        run: bash scripts/pr359-cba-compose-local.test.sh
+  source-package:
+    if: github.ref == 'refs/heads/test/cba-runtime-integration-20261207'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Check schema extraction comparison protocol
+        run: |
+          bash -n scripts/pr359-cba-prepare-local-project.sh
+          bash -n scripts/pr359-cba-independent-restore.sh
+          node --test scripts/pr359-cba-compare-schema-packages.test.mjs scripts/pr359-cba-prepare-independent-restore.test.mjs scripts/pr359-cba-compare-catalog-fingerprints.test.mjs scripts/pr359-cba-delta-source-review.test.mjs scripts/pr359-cba-restore-parity.test.mjs
+      - name: Emit exact revision candidate source inventory
+        run: node scripts/pr359-cba-source-package.mjs "$RUNNER_TEMP/cba-source-inventory.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cba-source-inventory
+          path: ${{ runner.temp }}/cba-source-inventory.json
+          if-no-files-found: error
+  caller-check:
+    if: github.ref == 'refs/heads/test/cba-runtime-integration-20261207'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      NODE_OPTIONS: --max-old-space-size=12288
+      VITE_SUPABASE_URL: https://powerhub-ci.supabase.co
+      VITE_SUPABASE_PUBLISHABLE_KEY: ci-public-key
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: node --experimental-strip-types scripts/pr359-quota-v2-local-check.mjs
+      - run: node scripts/pr359-cba-writer-signature-check.mjs
+      - run: npm install --global pnpm@10.34.5
+      - run: pnpm install --frozen-lockfile
+      - name: Verify exact historical knowledge payload and precedence
+        run: node scripts/pr359-cba-knowledge-source-check.mjs
+      - name: Full TypeScript check
+        run: pnpm check
+      - name: Focused contract and UI tests
+        if: always()
+        run: pnpm exec vitest run --maxWorkers=1 server/tenant-subscriber-quota-v2.test.ts client/src/components/SubscriberQuotaDashboardCard.test.tsx client/src/lib/reading-cycle-bounds.test.ts shared/reading-cycle-instant.test.ts server/mobile-api.routes.test.ts
+  sql-fixture-check:
+    if: github.ref == 'refs/heads/test/cba-runtime-integration-20261207'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: pr359_runtime_integration_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d pr359_runtime_integration_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PGDATABASE: pr359_runtime_integration_test
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install --yes postgresql-client
+      - name: Run candidate A2 bodies on isolated invoice fixture, not full schema
+        run: bash scripts/pr359-runtime-a2-isolated-check.sh
+      - name: Verify actual A2 draft across independent local PostgreSQL sessions
+        run: bash scripts/pr359-cba-a2-draft-concurrency-check.sh
+      - name: Test historical lifecycle recovery with A1 resolver on separate synthetic database
+        run: |
+          set -euo pipefail
+          test "$PGHOST" = 127.0.0.1
+          test "$PGPORT" = 5432
+          node scripts/pr359-cba-lifecycle-fixture-check.mjs
+          createdb pr359_cba_lifecycle_test
+          psql -X -w -d pr359_cba_lifecycle_test -v ON_ERROR_STOP=1 -f supabase/tests/pr359_cba_lifecycle_recovery_fixture.sql
+      - name: Verify A3 deterministic field reader reconciliation on dedicated local fixture
+        run: |
+          set -euo pipefail
+          test "$PGHOST" = 127.0.0.1
+          test "$PGPORT" = 5432
+          createdb field_reading_distribution_test
+          psql -X -w -d field_reading_distribution_test -v ON_ERROR_STOP=1 -v cba_order_candidate=1 -f supabase/tests/field_reading_distribution.sql
+      - name: Non-authorizing result
+        if: always()
+        run: echo 'CB_A_FINAL_APPROVED=FALSE; FULL_RUNTIME_BROWSER_ACCEPTANCE=FALSE; FULL_SCHEMA_ACCEPTANCE=FALSE'
+
+  native-browser-integration:
+    if: github.ref == 'refs/heads/test/cba-runtime-integration-20261207'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm install --global pnpm@10.34.5
+      - run: pnpm install --frozen-lockfile
+      - name: Run original native Chromium fixture against integration revision
+        run: node scripts/pr359-canonical/run-browser-repair.mjs
+      - name: Preserve runtime acceptance boundary
+        if: always()
+        run: echo 'FULL_RUNTIME_BROWSER_ACCEPTANCE=FALSE; CB_A_FINAL_APPROVED=FALSE'
+
+  # Reuse established operational fixtures on the exact integration revision.
+  # Independent PostgreSQL services allow all domains to finish in parallel.
+  # These source-level fixtures do not certify global transaction ordering or
+  # the fully composed schema; the historical composition workflow remains required.
+  operational-domain-regressions:
+    if: github.ref == 'refs/heads/test/cba-runtime-integration-20261207'
+    name: operational (${{ matrix.domain }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      max-parallel: 11
+      matrix:
+        domain: [account-delta, account-movement, inventory-receipt, maintenance-fuel, hr-delta, invoice-delta, payment-delta, expense-delta, supplier-refund, supplier-correction, source-cash-gl]
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      DOMAIN: ${{ matrix.domain }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install --yes postgresql-client
+      - name: Run established local operational SQL contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$PGHOST" = 127.0.0.1
+          test "$PGPORT" = 5432
+          case "$DOMAIN" in
+            account-delta) db=company_account_delta_sync_test; files=(company_account_delta_sync_history.sql);;
+            account-movement) db=company_account_movement_idempotency_test; files=(company_account_movement_idempotency.sql);;
+            inventory-receipt) db=inventory_purchase_receiving_test; files=(inventory_purchase_receiving_workflow.sql inventory_purchase_auto_receipt.sql);;
+            maintenance-fuel) db=maintenance_phase_c_test; files=(inventory_maintenance_phase_c.sql);;
+            hr-delta) db=hr_delta_sync_test; files=(hr_delta_sync.sql);;
+            invoice-delta) db=invoice_delta_sync_test; files=(invoice_delta_sync_history.sql);;
+            payment-delta) db=payment_delta_sync_test; files=(payment_delta_sync_history.sql);;
+            expense-delta) db=expense_delta_sync_test; files=(expense_delta_sync_history.sql);;
+            supplier-refund) db=financial_d11_supplier_cash_test; files=(financial_d11_supplier_refund_subledger_cash.sql);;
+            supplier-correction) db=financial_d12_supplier_correction_test; files=(financial_d12_supplier_correction_subledger.sql);;
+            source-cash-gl) db=financial_d28_source_gl_test; files=(financial_d28_source_cash_gl_chain.sql);;
+            *) echo 'Unrecognized fixture domain' >&2; exit 1;;
+          esac
+          createdb "$db"
+          for fixture in "${files[@]}"; do
+            psql -X -w -d "$db" -v ON_ERROR_STOP=1 -f "supabase/tests/$fixture"
+          done
+          printf 'PR359_CBA_OPERATIONAL_DOMAIN_PASS domain=%s revision=%s fixtures=%s; local source-level only\n' "$DOMAIN" "$GITHUB_SHA" "${#files[@]}"
+      - name: Preserve final acceptance boundaries
+        if: always()
+        run: echo 'FULL_CALLER_CLOSURE_APPROVED=FALSE; GLOBAL_LOCK_ORDER_APPROVED=FALSE; CB_A_FINAL_APPROVED=FALSE'

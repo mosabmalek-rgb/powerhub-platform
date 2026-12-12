@@ -1,0 +1,121 @@
+// Immutable source inventory for CB-A candidate construction, not release SQL.
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
+
+const [out] = process.argv.slice(2);
+assert.ok(out && process.argv.length === 3, "output path required");
+const git = (...args) => execFileSync("git", args, {encoding:"utf8"}).trim();
+const revision = git("rev-parse","HEAD");
+assert.match(revision,/^[a-f0-9]{40}$/);
+const tracked = execFileSync("git",["ls-files","-z","--","supabase/migrations"],{encoding:"utf8"}).split("\0").filter(Boolean)
+  .filter(name => /^supabase\/migrations\/[^/]+\.sql$/.test(name)).sort();
+assert.equal(new Set(tracked).size,tracked.length);
+function entry(path) {
+  const bytes=readFileSync(path);
+  const blob=createHash("sha1").update("blob "+bytes.length+"\0").update(bytes).digest("hex");
+  assert.equal(blob,git("rev-parse","HEAD:"+path),"worktree differs from revision: "+path);
+  return {path,blob,sha256:createHash("sha256").update(bytes).digest("hex"),bytes:bytes.length};
+}
+const migrations=tracked.map(entry);
+const dated=migrations.filter(e => /^supabase\/migrations\/\d{8,}_/.test(e.path));
+const manifest=readFileSync("scripts/pr359-cba-dated-migrations.manifest","utf8").trimEnd().split("\n").map(line=>{
+  const match=/^([a-f0-9]{40})\s+([0-9]{8,}_[A-Za-z0-9_.-]+\.sql)$/.exec(line);
+  assert.ok(match,"invalid dated manifest entry");
+  return {path:"supabase/migrations/"+match[2],blob:match[1]};
+});
+assert.equal(dated.length,624);
+assert.deepEqual(dated.map(({path,blob})=>({path,blob})),manifest);
+const byVersion=new Map();
+for(const e of migrations){
+  const version=e.path.split("/").at(-1).split("_")[0];
+  byVersion.set(version,[...(byVersion.get(version)??[]),e.path]);
+}
+const duplicateVersions=[...byVersion].filter(([,paths])=>paths.length>1).map(([version,paths])=>({version,paths}));
+assert.deepEqual(duplicateVersions.filter(x=>x.version.length>=8).map(x=>x.version),["20260916190000","20260922123000","20260926123000","20261013170000"]);
+const candidateRoots=[
+  "scripts/pr359-cba-dated-migrations.manifest",
+  "scripts/pr359-cba-rls-history-probe.sh",
+  "scripts/pr359-cba-compose-local.sh",
+  "docs/security/pr359-cb-a-runtime-integration-draft-20261207.sql",
+  "supabase/tests/fixtures/pr359_cba_composed_intent_candidate_20261209.sql",
+  "supabase/tests/fixtures/pr359_cba_deposit_reconciliation_candidate_20261210.sql",
+  "supabase/tests/fixtures/pr359_cba_deposit_posting_candidate_20261210.sql",
+  "supabase/tests/fixtures/pr359_cba_field_reader_order_candidate_20261210.sql",
+  "supabase/tests/field_reading_distribution.sql",
+  "supabase/migrations/20261102150000_powerhub_membership_expiry_mobile_atomicity.sql",
+  "supabase/tests/fixtures/pr359_cba_owner_main_site_attachment_candidate_20261210.sql",
+  "docs/security/pr359-cb-a-definer-trigger-live-evidence-20261123.json",
+  "docs/security/pr359-r0-staging-policies-triggers-20261119.json",
+  "docs/security/pr359-cb-a-knowledge-seed-candidate-20261209.sql",
+  "supabase/tests/pr359_cba_clean_start_boundary.sql",
+  "scripts/pr359-cba-knowledge-source-check.mjs",
+  "scripts/pr359-cba-source-package.mjs",
+  "scripts/pr359-cba-candidate-catalog.sql",
+  "scripts/pr359-cba-candidate-catalog.mjs",
+  "scripts/pr359-cba-compare-catalog-fingerprints.mjs",
+  "scripts/pr359-cba-compare-catalog-fingerprints.test.mjs",
+  "scripts/pr359-cba-restore-parity.mjs",
+  "scripts/pr359-cba-restore-parity.test.mjs",
+  "scripts/pr359-cba-delta-source-review.mjs",
+  "scripts/pr359-cba-delta-source-review.test.mjs",
+  "docs/security/pr359-r4-staging-live-ownership-fingerprints-20261123.json",
+  "scripts/pr359-r4/staging-live-ownership-fingerprints.sql",
+  "scripts/pr359-cba-compare-schema-packages.mjs",
+  "scripts/pr359-cba-compare-schema-packages.test.mjs",
+  "scripts/pr359-cba-prepare-local-project.sh",
+  "scripts/pr359-cba-independent-restore.sh",
+  "scripts/pr359-cba-prepare-independent-restore.mjs",
+  "scripts/pr359-cba-prepare-independent-restore.test.mjs",
+  "docs/security/pr359-r4-staging-object-register-20261120.json",
+  ".github/workflows/pr359-cba-local-schema-replay.yml",
+  ".github/workflows/pr359-cba-integration-isolated.yml",
+  "scripts/pr359-cba-compose-local.test.sh",
+  "scripts/pr359-runtime-a2-isolated-check.sh",
+  "scripts/pr359-cba-a2-draft-concurrency-check.sh",
+  "scripts/pr359-cba-lifecycle-fixture-check.mjs",
+  "scripts/pr359-cba-writer-signature-check.mjs",
+  "scripts/pr359-quota-v2-local-check.mjs",
+];
+// Explicitly reviewed local build and fixture inputs. Do not claim dynamic closure.
+const candidatePaths=new Set([...candidateRoots, ...[
+  "supabase/tests/fixtures/pr359_cba_staging_dr_legacy_helper_catalog_20261208.sql",
+  "supabase/tests/fixtures/pr359_cba_staging_payment_documentation_ledger_20261208.sql",
+  "scripts/pr359-cba-dated-lookahead.mjs",
+  "supabase/tests/pr359_cba_writer_catalog_preflight.sql",
+  "supabase/tests/pr359_cba_composed_writer_acl.sql",
+  "supabase/tests/pr359_cba_composed_catalog_assert.sql",
+  "supabase/tests/pr359_cba_composed_runtime_role.sql",
+  "supabase/tests/pr359_cba_composed_a2_positive_run.sql",
+  "supabase/tests/financial_d11_supplier_refund_subledger_cash.sql",
+  "supabase/tests/financial_d12_supplier_correction_subledger.sql",
+  "supabase/tests/financial_d28_source_cash_gl_chain.sql",
+  "supabase/tests/fixtures/pr359_cba_knowledge_seed_candidate_20261209.sql",
+  "scripts/pr359-cba-composed-payment-visibility.sh",
+  "scripts/pr359-cba-composed-quota-race.sh",
+  "supabase/tests/pr359_cba_composed_late_payment_fixture.sql",
+  "supabase/tests/pr359_cba_composed_late_payment.sql",
+  "scripts/pr359-cba-composed-queue-race.sh",
+  "supabase/tests/pr359_cba_composed_payment_visibility_fixture.sql",
+  "supabase/tests/pr359_cba_composed_quota_race_fixture.sql",
+  "supabase/tests/pr359_cba_composed_queue_race_fixture.sql",
+  "supabase/tests/unified_invoice_issued_automation.sql",
+  "supabase/tests/pr359_runtime_a2_isolated_setup.sql",
+  "supabase/tests/pr359_runtime_a2_isolated_assert.sql",
+  "supabase/tests/pr359_cba_a2_service_role_fixture.sql",
+  "supabase/tests/pr359_cba_lifecycle_recovery_fixture.sql",
+  "scripts/pr359-canonical/run-browser-repair.mjs"
+]]);
+const candidateInputs=[...candidatePaths].sort().map(entry);
+const report={
+  format:"powerhub-cba-source-inventory-v2",revision,
+  candidateOnly:true,releaseAuthorized:false,
+  counts:{allMigrationFiles:migrations.length,datedMigrationFiles:dated.length,otherMigrationFiles:migrations.length-dated.length,candidateInputs:candidateInputs.length},
+  migrationOrder:"lexical inventory only; not accepted execution order",
+  migrations,duplicateVersions,candidateInputs,
+  candidateInputScope:"explicit build and fixture inventory; dynamic dependencies not certified",
+  unresolved:["original historical replay","environment identity bootstrap","database metadata acceptance","ownership and dependency closure","runtime acceptance","final CB-A approval"],
+};
+writeFileSync(out,JSON.stringify(report,null,2)+"\n",{flag:"wx"});
+console.log("PR359_CBA_SOURCE_PACKAGE_PASS "+JSON.stringify(report.counts)+"; no execution or release approval");

@@ -316,7 +316,10 @@ export async function processAutomaticUnifiedNotifications(now = new Date()) {
   if (actorError) { logSupabaseWorkerQueryFailure("unified platform actor lookup", actorError); throw new Error("تعذر تحديد منفذ المعالجة المركزي للمراسلات الموحدة."); }
   if (!actor) throw new Error("لا يوجد حساب آدمن منصة نشط لمعالجة المراسلات الموحدة.");
 
-  const notificationRows = (messages ?? []).filter((row: any) => Number.isInteger(Number(row.id)) && Number.isInteger(Number(row.tenant_id)) && Number.isInteger(Number(row.subscriber_id)));
+  if (!Array.isArray(messages)) throw new Error("تعذر تأكيد قائمة الرسائل المعلقة.");
+  const validId = (value: unknown) => Number.isSafeInteger(Number(value)) && Number(value) > 0;
+  const notificationRows = messages.filter((row: any) => validId(row.id) && validId(row.tenant_id) && validId(row.subscriber_id));
+  let blockedScopes = messages.length - notificationRows.length;
   const subscriberIds = notificationRows.map((row: any) => Number(row.subscriber_id));
   const { data: subscribers, error: subscribersError } = subscriberIds.length
     ? await admin.from("subscribers").select("id,tenant_id,site_id").in("id", subscriberIds)
@@ -328,7 +331,10 @@ export async function processAutomaticUnifiedNotifications(now = new Date()) {
     const tenantId = Number(row.tenant_id);
     const notificationId = Number(row.id);
     const scope = subscriberScope.get(Number(row.subscriber_id));
-    if (!scope || scope.tenantId !== tenantId || !Number.isInteger(scope.siteId) || scope.siteId < 1) continue;
+    if (!scope || scope.tenantId !== tenantId || !validId(scope.siteId)) {
+      blockedScopes++;
+      continue;
+    }
     const key = `${tenantId}:${scope.siteId}`;
     const group = byScope.get(key) ?? { tenantId, siteId: scope.siteId, ids: [] };
     group.ids.push(notificationId);
@@ -336,7 +342,7 @@ export async function processAutomaticUnifiedNotifications(now = new Date()) {
   }
 
   const results: Array<{ tenantId: number; siteId: number; scanned: number; submitted: number; failed: number; skipped: number; needsReview: number; auditState: "recorded" | "unconfirmed" }> = [];
-  for (const { tenantId, siteId, ids: notificationIds } of byScope.values()) {
+  for (const { tenantId, siteId, ids: notificationIds } of [...byScope.values()].sort((a, b) => a.tenantId - b.tenantId || a.siteId - b.siteId)) {
     // Re-read the tenant scope before invoking the worker. Never hand a mixed-tenant
     // ID list to a tenant worker, even if the queue changed between the two reads.
     const { data: scopedRows, error: scopeError } = await admin.from("notification_messages")
@@ -353,7 +359,7 @@ export async function processAutomaticUnifiedNotifications(now = new Date()) {
     const scopedIds = (scopedRows ?? [])
       .filter((row: any) => subscriberScope.get(Number(row.subscriber_id))?.tenantId === tenantId && subscriberScope.get(Number(row.subscriber_id))?.siteId === siteId)
       .map((row: any) => Number(row.id))
-      .filter(Number.isInteger);
+      .filter(validId);
     if (!scopedIds.length) continue;
 
     const totals = { requested: 0, submitted: 0, failed: 0, skipped: 0, needsReview: 0 };
@@ -397,6 +403,7 @@ export async function processAutomaticUnifiedNotifications(now = new Date()) {
   }
 
   return {
+    blockedScopes,
     unconfirmedAudits: results.filter(row => row.auditState === "unconfirmed").length,
     scanned: results.reduce((sum, row) => sum + row.scanned, 0),
     submitted: results.reduce((sum, row) => sum + row.submitted, 0),

@@ -1,14 +1,20 @@
+import { parseReadingCycleInstant } from "../../../shared/reading-cycle-instant";
+export { parseReadingCycleInstant } from "../../../shared/reading-cycle-instant";
+
 export type ReadingCycleBoundsLike = {
   startAt?: unknown;
   endAt?: unknown;
 };
 
+
 export function isUsableReadingCycleBounds(
   bounds: ReadingCycleBoundsLike | null | undefined,
   authorizationDenied = false,
 ): boolean {
-  if (authorizationDenied || !bounds || typeof bounds.startAt !== "string" || typeof bounds.endAt !== "string") return false;
-  const start = Date.parse(bounds.startAt);
-  const end = Date.parse(bounds.endAt);
-  return Number.isFinite(start) && Number.isFinite(end) && start < end;
+  if (authorizationDenied || !bounds) return false;
+  const start = parseReadingCycleInstant(bounds.startAt);
+  const end = parseReadingCycleInstant(bounds.endAt);
+  if (!start || !end) return false;
+  const lower = start.millis + (start.subMillisNanos > 0 ? 1 : 0);
+  return lower >= 0 && lower < end.millis;
 }

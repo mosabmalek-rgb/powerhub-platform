@@ -1,3 +1,4 @@
+import { parseCanonicalReadingCycle } from "../shared/reading-cycle-instant";
 import type { Express, Request, Response } from "express";
 import { rateLimit } from "express-rate-limit";
 import { createClient } from "@supabase/supabase-js";
@@ -5,7 +6,7 @@ import { SignJWT, jwtVerify } from "jose";
 import { z } from "zod";
 import crypto from "node:crypto";
 import { can, applyStaffCapabilityOverrides, defaultCapabilitiesForRole, type PowerCapability, type PowerRole } from "../shared/powerhub-rbac";
-import { storagePut, storageRemove } from "./storage";
+import { storagePutPrivate, storageRemove } from "./storage";
 import { supabaseAdmin } from "./supabase-admin";
 import { consumeHttpRateLimit, getClientIp } from "./http-rate-limit";
 import { activeTenantMembershipOrFilter, isTenantMembershipUnexpired } from "./tenant-membership-expiry";
@@ -177,25 +178,11 @@ async function resolveMobileReadingCycle(tenantId: number, siteId: number, readi
     p_reading_at: at,
   });
   if (error) return { cycle: null, error };
-  const row = ((Array.isArray(data) ? data[0] : data) ?? null) as {
-    cycle_key?: string | null;
-    cycle_start_at?: string | null;
-    cycle_end_at?: string | null;
-    cycle_label?: string | null;
-  } | null;
-  if (!row?.cycle_key || !row.cycle_start_at || !row.cycle_end_at) {
-    return { cycle: null, error: { message: "Canonical reading-cycle boundaries were not returned." } };
+  const cycle = parseCanonicalReadingCycle(data, at);
+  if (!cycle) {
+    return { cycle: null, error: { message: "Canonical reading-cycle boundaries were not returned or were invalid." } };
   }
-  return {
-    cycle: {
-      key: row.cycle_key,
-      startAt: row.cycle_start_at,
-      endAt: row.cycle_end_at,
-      label: row.cycle_label ?? row.cycle_key,
-      asOf: at,
-    },
-    error: null,
-  };
+  return { cycle, error: null };
 }
 
 
@@ -1039,7 +1026,7 @@ export function registerMobileApi(app: Express) {
       imageHash = crypto.createHash("sha256").update(imageBytes).digest("hex");
       const extension = input.imageMime === "image/png" ? "png" : input.imageMime === "image/webp" ? "webp" : "jpg";
       try {
-        imageKey = (await storagePut(`subscriber-readings/mobile/${context.scope.userId}/${input.subscriberId}-${input.clientOperationId}.${extension}`, imageBytes, input.imageMime)).key;
+        imageKey = (await storagePutPrivate(`subscriber-readings/mobile/${context.scope.userId}/${input.subscriberId}-${input.clientOperationId}.${extension}`, imageBytes, input.imageMime)).key;
       } catch (storageError) {
         return sendSupabaseError(res, storageError instanceof Error ? storageError : null, "تعذر حفظ صورة القراءة.");
       }
@@ -1065,8 +1052,15 @@ export function registerMobileApi(app: Express) {
     });
     const row = Array.isArray(data) ? data[0] : data;
     if (error || !row) {
-      if (imageKey) {
+      // A transport or schema-cache failure does not prove the write rolled back.
+      // Preserve the uploaded evidence unless PostgreSQL explicitly rejected the statement.
+      const code = typeof error?.code === "string" ? error.code : "";
+      const definitiveFailure = /^[0-9A-Z]{5}$/.test(code) &&
+        !new Set(["08", "40", "57", "58", "XX"]).has(code.slice(0, 2));
+      if (imageKey && definitiveFailure) {
         try { await storageRemove(imageKey); } catch (cleanupError) { console.error("[Mobile API] rejected reading image cleanup failed", cleanupError); }
+      } else if (imageKey) {
+        console.warn("[Mobile API] reading outcome unconfirmed; preserving uploaded evidence");
       }
       const message = String(error?.message ?? "");
       if (message.includes("FIELD_READER_ASSIGNMENT_CHANGED") || message.includes("MOBILE_FIELD_READER_NOT_ELIGIBLE")) {

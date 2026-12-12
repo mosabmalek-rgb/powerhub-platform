@@ -1,0 +1,214 @@
+name: CB-A local historical schema replay and draft composition
+on:
+  push:
+    branches: [test/cba-runtime-integration-20261207]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  historical-schema:
+    outputs:
+      candidate_package_verified: ${{ steps.candidate_package_verify.outcome }}
+    if: github.ref == 'refs/heads/test/cba-runtime-integration-20261207'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: supabase/setup-cli@v3
+        with:
+          version: 3.5.0
+      - name: Validate replay and larger batch diagnostics before starting Docker
+        run: |
+          bash -n scripts/pr359-cba-rls-history-probe.sh
+          node --check scripts/pr359-cba-dated-lookahead.mjs
+          node scripts/pr359-cba-dated-lookahead.mjs --self-test
+      - name: Prepare fresh unlinked local project
+        run: |
+          bash scripts/pr359-cba-prepare-local-project.sh pr359-cba-local-schema
+      - name: Start verified unlinked local stack
+        id: local_start
+        run: |
+          set -euo pipefail
+          cd "$LOCAL_PROJECT"
+          test ! -e supabase/.temp/project-ref
+          supabase start
+          test "$(docker --host unix:///var/run/docker.sock inspect -f '{{.State.Running}}' supabase_db_pr359-cba-local-schema)" = true
+      - name: Replay unmodified historical migrations on local stack
+        id: historical_replay
+        run: |
+          set -euo pipefail
+          cd "$LOCAL_PROJECT"
+          test ! -e supabase/.temp/project-ref
+          cp "$GITHUB_WORKSPACE"/supabase/migrations/*.sql supabase/migrations/
+          printf 'Repository SQL files: '
+          find supabase/migrations -maxdepth 1 -name '*.sql' | wc -l
+          # v3 defaults to the unlinked local stack; retain an explicit local
+          # option if this installed CLI still exposes it.
+          test ! -e supabase/.temp/project-ref
+          reset_help="$(supabase db reset --help)"
+          if grep -q -- '--local' <<< "$reset_help"; then
+            supabase db reset --local --no-seed
+          else
+            supabase db reset --no-seed
+          fi
+          echo PR359_HISTORICAL_LOCAL_REPLAY_PASS
+      - name: Compose and check exact candidate in disposable database
+        run: bash scripts/pr359-cba-compose-local.sh historical supabase_db_pr359-cba-local-schema
+      - name: Characterize missing 0005 prerequisite with pinned upstream template (non-authorizing)
+        id: candidate_compose
+        env:
+          CBA_SCHEMA_SNAPSHOT: ${{ runner.temp }}/cba-public-schema-candidate
+        if: failure() && steps.local_start.outcome == 'success' && steps.historical_replay.outcome == 'failure'
+        run: bash scripts/pr359-cba-rls-history-probe.sh
+      - name: Verify candidate package identity and checksums
+        if: always() && steps.candidate_compose.outcome == 'success'
+        id: candidate_package_verify
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/cba-public-schema-candidate"
+          sha256sum -c SHA256SUMS
+          grep -Fxq "commit=$GITHUB_SHA" manifest.txt
+          grep -Fxq 'release_authorized=false' manifest.txt
+          node --input-type=module -e '
+          import assert from "node:assert/strict";
+          import fs from "node:fs";
+          const r=JSON.parse(fs.readFileSync("source-inventory.json","utf8"));
+          assert.equal(r.revision,process.env.GITHUB_SHA);
+          assert.equal(r.releaseAuthorized,false);
+          assert.equal(r.counts.datedMigrationFiles,624);
+          assert.equal(r.candidateInputs.length,r.counts.candidateInputs);
+          assert.ok(r.candidateInputs.length>10);
+          const c=JSON.parse(fs.readFileSync("candidate-identity-comparison.json","utf8"));
+          assert.equal(c.revision,process.env.GITHUB_SHA);
+          assert.equal(c.ownershipApproved,false);
+          assert.equal(c.releaseAuthorized,false);
+          assert.equal(c.counts.historical,978);
+          assert.equal(c.counts.matched+c.counts.historicalOnly,978);
+          assert.equal(c.fingerprints.summary.matched,c.counts.matched);
+          assert.equal(c.fingerprints.summary.exact+c.fingerprints.summary.changed,c.counts.matched);
+          assert.equal(c.fingerprints.ownershipApproved,false);
+          assert.equal(c.fingerprints.fullRelationDdlProven,false);
+          assert.equal(c.sourceReview.counts.total,c.counts.historicalOnly+c.counts.candidateOnly+c.fingerprints.summary.changed);
+          assert.equal(c.sourceReview.counts.withReferences+c.sourceReview.counts.withoutReferences,c.sourceReview.counts.total);
+          assert.equal(c.sourceReview.fullCallerClosureApproved,false);
+          assert.equal(c.sourceReview.releaseAuthorized,false);
+          assert.ok(fs.statSync("application-schema.sql").size>0);
+          console.log("PR359_CBA_SCHEMA_PACKAGE_IDENTITY_PASS; candidate only");
+          '
+      - name: Upload candidate schema and identity comparison after successful local composition
+        if: always() && steps.candidate_package_verify.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-public-schema-candidate
+          path: ${{ runner.temp }}/cba-public-schema-candidate/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Classify disposable PostgreSQL failure without exposing log contents
+        if: failure() && steps.local_start.outcome == 'success'
+        run: |
+          set -euo pipefail
+          docker --host unix:///var/run/docker.sock logs --since 20m supabase_db_pr359-cba-local-schema 2>&1 | python3 -c '
+          import sys
+          patterns = {
+              "recovery": ("database system is in recovery mode", "redo starts at", "automatic recovery"),
+              "backend_exit": ("terminated by signal", "server process was terminated", "terminating any other active server processes"),
+              "panic": ("panic:",),
+              "resource": ("no space left on device", "out of memory", "cannot allocate memory"),
+          }
+          counts = dict.fromkeys(patterns, 0)
+          for line in sys.stdin:
+              line = line.lower()
+              for key, terms in patterns.items():
+                  if any(term in line for term in terms):
+                      counts[key] += 1
+          print("PR359_CBA_LOCAL_POSTGRES_DIAGNOSTIC_COUNTS " + " ".join(f"{k}={v}" for k, v in counts.items()))
+          ' || echo 'PR359_CBA_LOCAL_POSTGRES_DIAGNOSTIC_UNAVAILABLE'
+      - name: Cleanup disposable local stack
+        if: always()
+        run: |
+          LOCAL_PROJECT="$RUNNER_TEMP/pr359-cba-local-schema"
+          if test -f "$LOCAL_PROJECT/supabase/config.toml" || test -f "$LOCAL_PROJECT/supabase/config.jsonc" || test -f "$LOCAL_PROJECT/supabase/config.json"; then
+            cd "$LOCAL_PROJECT"
+            supabase stop --no-backup
+          fi
+      - name: Preserve non-authorizing boundary
+        if: always()
+        run: echo 'FULL_SCHEMA_ACCEPTANCE=FALSE; FULL_CALLER_CLOSURE_APPROVED=FALSE; CB_A_FINAL_APPROVED=FALSE'
+
+  independent-schema-restore:
+    needs: historical-schema
+    if: ${{ always() && needs.historical-schema.outputs.candidate_package_verified == 'success' && github.ref == 'refs/heads/test/cba-runtime-integration-20261207' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: supabase/setup-cli@v3
+        with:
+          version: 3.5.0
+      - uses: actions/download-artifact@v4
+        with:
+          name: cba-public-schema-candidate
+          path: ${{ runner.temp }}/cba-independent-input
+      - name: Verify and classify the complete A5 identity union
+        run: |
+          set -euo pipefail
+          node scripts/pr359-cba-a5-disposition.mjs "$RUNNER_TEMP/cba-independent-input" "$RUNNER_TEMP/cba-a5-disposition.json"
+          node --input-type=module -e '
+          import assert from "node:assert/strict";
+          import fs from "node:fs";
+          const r=JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP+"/cba-a5-disposition.json","utf8"));
+          assert.equal(r.revision,process.env.GITHUB_SHA);
+          assert.equal(r.counts.total,r.counts.candidate+r.counts.historicalProtected);
+          assert.equal(r.counts.unboundManagedSections,0);
+          assert.equal(r.counts.historicalWithoutGroup,0);
+          assert.deepEqual(r.destructiveAllowlist,[]);
+          assert.equal(r.ownershipApproved,false);
+          assert.equal(r.dependencyClosureApproved,false);
+          assert.equal(r.releaseAuthorized,false);
+          '
+      - name: Upload verified A5 disposition evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-a5-disposition
+          path: ${{ runner.temp }}/cba-a5-disposition.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Prepare second fresh unlinked project on independent runner
+        run: bash scripts/pr359-cba-prepare-local-project.sh pr359-cba-independent-restore
+      - name: Start second disposable local stack without application migrations
+        run: |
+          set -euo pipefail
+          cd "$LOCAL_PROJECT"
+          test ! -e supabase/.temp/project-ref
+          test -z "$(find supabase/migrations -maxdepth 1 -name '*.sql' -print)"
+          supabase start
+          test "$(docker --host unix:///var/run/docker.sock inspect -f '{{.State.Running}}' supabase_db_pr359-cba-independent-restore)" = true
+      - name: Import and compare expanded schema independently
+        run: bash scripts/pr359-cba-independent-restore.sh
+      - name: Upload independent parity report even when the strict comparison fails
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-independent-parity-report
+          path: ${{ runner.temp }}/cba-independent-parity-report.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Cleanup independent local stack
+        if: always()
+        run: |
+          project="$RUNNER_TEMP/pr359-cba-independent-restore"
+          if test -f "$project/supabase/config.toml"; then
+            cd "$project"
+            test ! -e supabase/.temp/project-ref
+            supabase stop --no-backup
+          fi
+      - name: Preserve non-authorizing boundary
+        if: always()
+        run: echo 'FULL_SCHEMA_ACCEPTANCE=FALSE; OWNERSHIP_APPROVED=FALSE; CB_A_FINAL_APPROVED=FALSE'

@@ -7,9 +7,10 @@ import { requireSupabaseSiteRole, writeSupabaseAudit } from "./powerhub-supabase
 import { countUnconfirmedNeedsReviewPersistence, countUnpersistedNeedsReview, effectiveNeedsReviewCount, processNotificationById, processNotificationQueueForTenant } from "./notification-worker";
 import { renderAutomationTemplate } from "./unified-messaging-template";
 import { decimalAmountToMinorUnits, formatPolicyAwareMessageAmount, minorUnitsToAmountString } from "./decimal-money";
-import { validateAutomationIdPage, buildAutomaticOccurrenceKey, buildInvoiceOverdueOperationKey, isIncrementalAutomaticEvent, isInvoiceOverdueEligible, isLaterOverdueInvoiceCandidate } from "./unified-messaging-automation-policy";
+import { validateAutomationIdPage, isMatchingPaymentIdentity, buildAutomaticOccurrenceKey, buildInvoiceOverdueOperationKey, isIncrementalAutomaticEvent, isInvoiceOverdueEligible, isLaterOverdueInvoiceCandidate } from "./unified-messaging-automation-policy";
 import { normalizeInternationalPhone } from "../shared/phone";
 import { logSafeSupabaseWorkerQueryFailure } from "./safe-supabase-worker-error";
+import { loadCompleteCampaignStatuses, parseCompleteCampaignRecipientIds, selectCampaignStatusIds, parseCampaignRequestedCount, requireCompleteDispatchBatch, parsePreparedCampaign, planNotificationDispatchBatches } from "./unified-messaging-campaign-status";
 
 const channelSchema = z.enum(["sms", "whatsapp"]);
 const sendTypeSchema = z.enum(["manual", "automatic", "scheduled"]);
@@ -42,19 +43,23 @@ async function loadSubscriberTotalBalances(
         .eq("tenant_id", tenantId).eq("site_id", siteId)
         .in("subscriber_id", ids).in("status", ["issued", "partially_paid", "overdue"])
         .gt("balance_due", 0).gt("id", lastInvoiceId).order("id", { ascending: true }).limit(500);
-      if (error) throw new Error("تعذر حساب إجمالي مستحقات المشترك.");
-      const nextInvoiceId = validateAutomationIdPage(data ?? [], lastInvoiceId);
-      for (const invoice of data ?? []) {
+      if (error || !Array.isArray(data)) throw new Error("تعذر حساب إجمالي مستحقات المشترك.");
+      const nextInvoiceId = validateAutomationIdPage(data, lastInvoiceId);
+      for (const invoice of data) {
         const id = Number(invoice.subscriber_id);
+        if (!Number.isSafeInteger(id) || !ids.includes(id)) {
+          throw new Error("تعذر تأكيد نطاق مستحقات المشترك.");
+        }
         let balanceMinorUnits: bigint;
         try {
           balanceMinorUnits = decimalAmountToMinorUnits(invoice.balance_due);
         } catch {
           throw new Error("تعذر حساب إجمالي مستحقات المشترك بسبب قيمة مالية غير صالحة.");
         }
+        if (balanceMinorUnits <= 0n) throw new Error("تعذر حساب إجمالي مستحقات المشترك بسبب رصيد غير موجب.");
         totals.set(id, (totals.get(id) ?? 0n) + balanceMinorUnits);
       }
-      if (!data || data.length < 500) break;
+      if (data.length < 500) break;
       lastInvoiceId = nextInvoiceId;
     }
   }
@@ -67,14 +72,16 @@ async function loadSubscriberTotalBalances(
 
 type AutomationPageLinkDependencies = { baseUrl?: string; portalLink?: string };
 
-async function renderAutomationMessage(
+async function prepareAutomationMessage(
   body: string,
   values: Record<string, string | null | undefined>,
   context: { tenantId: number; siteId: number; actorUserId: number; invoiceId: number | null },
   dependencies: AutomationPageLinkDependencies,
 ) {
   const admin = supabaseAdmin();
-  return renderAutomationTemplate(body, values, async ({ invoiceLink: needsInvoiceLink, portalLink: needsPortalLink }) => {
+  let linkTokenHash: string | null = null;
+  let linkTokenPreview: string | null = null;
+  const renderedText = await renderAutomationTemplate(body, values, async ({ invoiceLink: needsInvoiceLink, portalLink: needsPortalLink }) => {
     let baseUrl = "";
     if ((needsInvoiceLink && context.invoiceId !== null) || needsPortalLink) {
       if (dependencies.baseUrl === undefined) {
@@ -100,43 +107,41 @@ async function renderAutomationMessage(
     let invoiceLink = "";
     if (needsInvoiceLink && context.invoiceId !== null) {
       const token = crypto.randomBytes(24).toString("base64url");
-      const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
-      const tokenPreview = token.slice(0, 8);
-      let confirmed = false;
-      try {
-        const link = await admin.rpc("powerhub_create_invoice_share_link", {
-          p_tenant_id: context.tenantId, p_site_id: context.siteId, p_user_id: context.actorUserId,
-          p_invoice_id: context.invoiceId,
-          p_token_hash: tokenHash, p_token_preview: tokenPreview, p_expires_at: null,
-        });
-        confirmed = !link.error;
-      } catch {
-        // A lost response does not establish that the link insert rolled back.
-      }
-      if (!confirmed) {
-        try {
-          // Read only the exact newly generated link; never mint a replacement
-          // or invoke the public link resolver (which increments view counters).
-          const { data: persisted, error: readError } = await admin.from("invoice_share_links")
-            .select("id,tenant_id,invoice_id,token_preview,expires_at,revoked_at")
-            .eq("tenant_id", context.tenantId).eq("invoice_id", context.invoiceId)
-            .eq("token_hash", tokenHash).maybeSingle();
-          confirmed = !readError && Boolean(persisted &&
-            Number.isSafeInteger(Number(persisted.id)) && Number(persisted.id) > 0 &&
-            Number(persisted.tenant_id) === context.tenantId &&
-            Number(persisted.invoice_id) === context.invoiceId &&
-            persisted.token_preview === tokenPreview && persisted.expires_at === null &&
-            persisted.revoked_at === null);
-        } catch {
-          // An unavailable read-back is not confirmation.
-        }
-      }
-      if (!confirmed) throw new Error("تعذر إنشاء رابط الفاتورة.");
+      linkTokenHash = crypto.createHash("sha256").update(token).digest("hex");
+      linkTokenPreview = token.slice(0, 8);
       invoiceLink = baseUrl + "/invoice/" + token;
     }
 
     return { invoiceLink, portalLink };
   });
+  return { renderedText, linkTokenHash, linkTokenPreview };
+}
+
+async function getCompleteCampaignRecipientIds(
+  admin: ReturnType<typeof supabaseAdmin>, campaignId: number, queued: unknown,
+) {
+  const recipients = await admin.from("powerhub_message_campaign_recipients").select("notification_id")
+    .eq("campaign_id", campaignId);
+  if (recipients.error) throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"تعذر تحميل مستلمي الحملة."});
+  try {
+    return parseCompleteCampaignRecipientIds(recipients.data, queued);
+  } catch {
+    throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"تعذر تأكيد اكتمال مستلمي الحملة."});
+  }
+}
+
+async function getCompleteCampaignStatuses(
+  admin: ReturnType<typeof supabaseAdmin>, tenantId: number, ids: number[],
+) {
+  try {
+    return await loadCompleteCampaignStatuses(ids, async (ids) => {
+      const notifications = await admin.from("notification_messages").select("id,status").eq("tenant_id",tenantId).eq("channel","sms").in("id",ids);
+      if (notifications.error) throw new Error("Campaign notification read failed");
+      return notifications.data;
+    });
+  } catch {
+    throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"تعذر التحقق من حالة رسائل الحملة."});
+  }
 }
 
 async function getCampaignDeliveryCounts(tenantId: number, siteId: number, campaignId: number) {
@@ -144,22 +149,21 @@ async function getCampaignDeliveryCounts(tenantId: number, siteId: number, campa
   const campaign = await admin.from("powerhub_message_campaigns").select("requested,queued,status")
     .eq("id", campaignId).eq("tenant_id", tenantId).eq("site_id", siteId).maybeSingle();
   if (campaign.error || !campaign.data) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر تحميل حالة مستلمي الحملة." });
-  const recipients = await admin.from("powerhub_message_campaign_recipients").select("notification_id")
-    .eq("campaign_id", campaignId);
-  if (recipients.error) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر تحميل رسائل الحملة." });
-  const ids = Array.from(new Set((recipients.data ?? []).map((r:any) => Number(r.notification_id)).filter((id:number) => Number.isSafeInteger(id) && id > 0)));
-  const notifications = ids.length
-    ? await admin.from("notification_messages").select("id,status").eq("tenant_id",tenantId).eq("channel","sms").in("id",ids)
-    : {data:[],error:null};
-  if (notifications.error) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر التحقق من حالة رسائل الحملة." });
-  const rows = notifications.data ?? [];
+  const ids = await getCompleteCampaignRecipientIds(admin, campaignId, campaign.data.queued);
+  let requested: number;
+  try {
+    requested = parseCampaignRequestedCount(campaign.data.requested, ids.length);
+  } catch {
+    throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"تعذر التحقق من العدد الأصلي لمستلمي الحملة."});
+  }
+  const rows = await getCompleteCampaignStatuses(admin, tenantId, ids);
   const count = (statuses:string[]) => rows.filter((r:any) => statuses.includes(String(r.status))).length;
   return {
-    requested: Number(campaign.data.requested ?? ids.length),
-    queued: Number(campaign.data.queued ?? ids.length),
+    requested,
+    queued: ids.length,
     submitted: count(["submitted","delivered","read"]),
     failed: count(["failed"]),
-    skipped: Math.max(0, Number(campaign.data.requested ?? ids.length) - ids.length),
+    skipped: requested - ids.length,
     pending: count(["pending","queued"]),
     processing: count(["processing"]),
     needsReview: count(["needs_review"]),
@@ -174,11 +178,11 @@ async function processNotificationIdsInBatches(
   heartbeat?: () => Promise<void>,
 ) {
   const all: Array<{ notificationId: number; status: "submitted" | "failed" | "skipped" | "needs_review"; providerMessageId?: string | null; error?: string; reviewPersistenceState?: "persisted" | "not_persisted" | "unknown" }> = [];
-  for (let offset = 0; offset < notificationIds.length; offset += 50) {
-    const batch = notificationIds.slice(offset, offset + 50);
+  const batches = planNotificationDispatchBatches(notificationIds);
+  for (const [index, batch] of batches.entries()) {
     const result = await processNotificationQueueForTenant(tenantId, actorUserId, batch);
-    all.push(...(result.results ?? []));
-    if (heartbeat && offset + 50 < notificationIds.length) await heartbeat();
+    all.push(...requireCompleteDispatchBatch(batch, result.results));
+    if (heartbeat && index + 1 < batches.length) await heartbeat();
   }
   return {
     requested: notificationIds.length,
@@ -210,7 +214,7 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
   if (eventType === "invoice_issued") return { status: "skipped", requested: 0, queued: 0, failed: 0, skipped: 0 };
   const incrementalAutomaticEvent = automation.send_type === "automatic" && isIncrementalAutomaticEvent(eventType);
   let eventScanSince = String(automation.created_at);
-  if (incrementalAutomaticEvent) {
+  if (incrementalAutomaticEvent && eventType !== "payment_received") {
     const previousRun = await admin.from("powerhub_message_automation_runs")
       .select("started_at")
       .eq("tenant_id", Number(automation.tenant_id))
@@ -239,13 +243,32 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
       p_now: now.toISOString(),
     });
     if (occurrence.error) throw new Error("تعذر حساب موعد أتمتة المراسلة.");
-    if (!occurrence.data?.[0]) throw new Error("لم تُعد قاعدة البيانات موعد أتمتة المراسلة.");
-    if (!occurrence.data[0].due) return { status: "skipped", requested: 0, queued: 0, failed: 0, skipped: 0 };
-    occ = occurrence.data[0];
+    if (!Array.isArray(occurrence.data) || occurrence.data.length !== 1 ||
+        !occurrence.data[0] || typeof occurrence.data[0].due !== "boolean") {
+      throw new Error("لم تُعد قاعدة البيانات موعد أتمتة المراسلة.");
+    }
+    const scheduled = occurrence.data[0];
+    if (!scheduled.due) {
+      if (scheduled.occurrence_at !== null || scheduled.occurrence_key !== null) {
+        throw new Error("تعذر تأكيد موعد أتمتة المراسلة.");
+      }
+      return { status: "skipped", requested: 0, queued: 0, failed: 0, skipped: 0 };
+    }
+    if (typeof scheduled.occurrence_at !== "string" ||
+        !Number.isFinite(Date.parse(scheduled.occurrence_at)) ||
+        Date.parse(scheduled.occurrence_at) > now.getTime() ||
+        typeof scheduled.occurrence_key !== "string" ||
+        !scheduled.occurrence_key.trim() ||
+        scheduled.occurrence_key.trim() !== scheduled.occurrence_key) {
+      throw new Error("تعذر تأكيد موعد أتمتة المراسلة.");
+    }
+    occ = scheduled;
   }
+  const attemptId = crypto.randomUUID();
   let claimed: boolean;
   try {
-    const claim = await admin.rpc("powerhub_claim_unified_automation_run", {
+    const claim = await admin.rpc("powerhub_claim_unified_automation_run_v2", {
+      p_attempt_id: attemptId,
       p_tenant_id: Number(automation.tenant_id), p_site_id: Number(automation.site_id),
       p_automation_id: Number(automation.id), p_occurrence_key: String(occ.occurrence_key),
     });
@@ -264,7 +287,9 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
   async function finishRun(status: "completed" | "skipped" | "failed", requested: number, queued: number, skippedCount: number, failed: number, error: string | null) {
     finalizationAttempted = true;
     try {
-      const result = await admin.rpc("powerhub_finish_unified_automation_run", {
+      const result = await admin.rpc("powerhub_finish_unified_automation_run_v2", {
+        p_attempt_id: attemptId,
+        p_site_id: Number(automation.site_id),
         p_tenant_id: Number(automation.tenant_id),
         p_automation_id: Number(automation.id),
         p_occurrence_key: String(occ.occurrence_key),
@@ -284,17 +309,22 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
     // Accept an exact durable outcome for this tenant, site, automation and occurrence.
     try {
       const { data: row, error: readError } = await admin.from("powerhub_message_automation_runs")
-        .select("status,requested,queued,skipped,failed,error,finished_at,lease_until")
+        .select("status,requested,queued,skipped,failed,error,finished_at,lease_until,producer_attempt_id")
         .eq("tenant_id", Number(automation.tenant_id))
         .eq("site_id", Number(automation.site_id))
         .eq("automation_id", Number(automation.id))
         .eq("occurrence_key", String(occ.occurrence_key))
         .maybeSingle();
       const expectedError = error ? Array.from(error).slice(0, 2000).join("") : null;
-      if (!readError && row && row.status === status &&
+      // The composed v2 contract stores an expired, non-null lease at finish.
+      // Compare database timestamps rather than the application host clock.
+      const finishedAt = typeof row?.finished_at === "string" ? Date.parse(row.finished_at) : NaN;
+      const leaseUntil = typeof row?.lease_until === "string" ? Date.parse(row.lease_until) : NaN;
+      const terminalLease = Number.isFinite(finishedAt) && Number.isFinite(leaseUntil) && leaseUntil <= finishedAt;
+      if (!readError && row && row.producer_attempt_id === attemptId && row.status === status &&
           row.requested === requested && row.queued === queued &&
           row.skipped === skippedCount && row.failed === failed &&
-          row.error === expectedError && row.finished_at && row.lease_until === null) return;
+          row.error === expectedError && terminalLease) return;
     } catch {
       // Read-back failure leaves the result unconfirmed.
     }
@@ -325,10 +355,10 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
     return { status: "skipped", requested: 0, queued: 0, failed: 0, skipped: 0 };
   }
 
-  const persistedOperationColumns = "id,operation_key,payload,tenant_id,subscriber_id,invoice_id,automation_id,channel,event_type";
+  const persistedOperationColumns = "id,operation_key,payload,tenant_id,subscriber_id,invoice_id,payment_id,automation_id,channel,event_type";
   const expectedEventType = eventType === "subscriber_created" ? "subscriber_reference" : eventType;
 
-  function verifyPersistedOperation(operationKey: string, persisted: any, subscriberId?: number, invoiceId?: number | null) {
+  function verifyPersistedOperation(operationKey: string, persisted: any, subscriberId?: number, invoiceId?: number | null, paymentId?: number) {
     if (!Number.isSafeInteger(Number(persisted.id)) || Number(persisted.id) < 1 ||
         persisted.operation_key !== operationKey ||
         Number(persisted.tenant_id) !== tenantId ||
@@ -336,6 +366,9 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
         persisted.channel !== "sms" || persisted.event_type !== expectedEventType ||
         (subscriberId !== undefined && Number(persisted.subscriber_id) !== subscriberId) ||
         (invoiceId !== undefined && (persisted.invoice_id == null ? null : Number(persisted.invoice_id)) !== invoiceId) ||
+        (paymentId !== undefined && !isMatchingPaymentIdentity(persisted.payment_id, paymentId)) ||
+        persisted.payload?.operationKey !== operationKey ||
+        String(persisted.payload?.automationId ?? "") !== String(automation.id) ||
         typeof persisted.payload?.occurrenceKey !== "string" || !persisted.payload.occurrenceKey.trim()) {
       throw new Error("تعذر تأكيد هوية رسالة الأتمتة المحفوظة.");
     }
@@ -351,11 +384,11 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
       .select(persistedOperationColumns)
       .eq("tenant_id", tenantId)
       .in("operation_key", keys);
-    if (error) throw new Error("تعذر التحقق من مفاتيح عمليات الأتمتة السابقة.");
+    if (error || !Array.isArray(data)) throw new Error("تعذر التحقق من مفاتيح عمليات الأتمتة السابقة.");
     const persisted = new Map<string, any>();
     const ids = new Set<number>();
     const expectedKeys = new Set(keys);
-    for (const row of data ?? []) {
+    for (const row of data) {
       const key = String(row.operation_key);
       const id = Number(row.id);
       if (!expectedKeys.has(key) || persisted.has(key) || ids.has(id)) {
@@ -368,9 +401,9 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
     return persisted;
   }
 
-  function accountForExistingOperation(operationKey: string, persisted: any, subscriberId: number, invoiceId?: number | null): boolean {
+  function accountForExistingOperation(operationKey: string, persisted: any, subscriberId: number, invoiceId?: number | null, paymentId?: number): boolean {
     if (!persisted) return false;
-    verifyPersistedOperation(operationKey, persisted, subscriberId, invoiceId);
+    verifyPersistedOperation(operationKey, persisted, subscriberId, invoiceId, paymentId);
     if (String(persisted.payload?.occurrenceKey ?? "") === String(occ.occurrence_key)) queuedCount++;
     else skipped++;
     return true;
@@ -385,10 +418,11 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
     // A lost upsert response is not proof of rollback. Reconcile through the
     // same durable read-back path, without repeating the write.
     try {
-      await admin.from("notification_messages").upsert(rows, {
-        onConflict: "tenant_id,operation_key",
-        ignoreDuplicates: true,
-      }).select("id");
+      await admin.rpc("powerhub_queue_automation_page_v2", {
+        p_tenant_id: tenantId, p_site_id: siteId, p_automation_id: Number(automation.id),
+        p_occurrence_key: String(occ.occurrence_key), p_attempt_id: attemptId,
+        p_actor_user_id: actorUserId, p_rows: rows,
+      });
     } catch {
       // The read-back below must independently confirm every operation.
     }
@@ -397,7 +431,7 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
       .select(persistedOperationColumns)
       .eq("tenant_id", tenantId)
       .in("operation_key", operationKeys);
-    if (persistedError) throw new Error("تعذر التحقق من رسائل الأتمتة المثبتة في الطابور.");
+    if (persistedError || !Array.isArray(persistedRows)) throw new Error("تعذر التحقق من رسائل الأتمتة المثبتة في الطابور.");
     const persistedByKey = new Map((persistedRows ?? []).map((row: any) => [String(row.operation_key), row]));
     const persistedIds = (persistedRows ?? []).map((row: any) => Number(row.id));
     if (persistedByKey.size !== operationKeys.length ||
@@ -412,7 +446,8 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
     for (const row of rows) {
       const key = String(row.operation_key);
       verifyPersistedOperation(key, persistedByKey.get(key), Number(row.subscriber_id),
-        row.invoice_id == null ? null : Number(row.invoice_id));
+        row.invoice_id == null ? null : Number(row.invoice_id),
+        row.payment_id == null ? undefined : Number(row.payment_id));
     }
     const currentOccurrenceRows = (persistedRows ?? []).filter((row: any) =>
       String(row.payload?.occurrenceKey ?? "") === String(occ.occurrence_key)
@@ -425,7 +460,9 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
   }
 
   async function heartbeat() {
-    const touched = await admin.rpc("powerhub_touch_unified_automation_run", {
+    const touched = await admin.rpc("powerhub_touch_unified_automation_run_v2", {
+      p_attempt_id: attemptId,
+      p_site_id: siteId,
       p_tenant_id: tenantId,
       p_automation_id: Number(automation.id),
       p_occurrence_key: occ.occurrence_key,
@@ -442,40 +479,53 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
   if (eventType === "payment_received") {
     let lastPaymentId = 0;
     for (;;) {
-      const { data: payments, error: paymentsError } = await admin.from("payments")
-        .select("id,subscriber_id,invoice_id,amount,paid_at")
-        .eq("tenant_id", tenantId).eq("site_id", siteId).eq("status", "completed")
-        .gte("created_at", incrementalAutomaticEvent ? eventScanSince : new Date(automation.created_at).toISOString())
-        .gt("id", lastPaymentId).order("id", { ascending: true }).limit(500);
-      if (paymentsError) throw new Error("تعذر تحميل دفعات الأتمتة.");
-      if (!payments?.length) break;
+      const { data: payments, error: paymentsError } = await admin.rpc("powerhub_payment_completion_page_v2", {
+        p_tenant_id: tenantId,
+        p_site_id: siteId,
+        p_automation_id: Number(automation.id),
+        p_occurrence_key: String(occ.occurrence_key),
+        p_after_payment_id: lastPaymentId,
+      });
+      if (paymentsError || !Array.isArray(payments)) throw new Error("تعذر تحميل دفعات الأتمتة.");
+      if (payments.length === 0) break;
       lastPaymentId = validateAutomationIdPage(payments, lastPaymentId);
+      // Validate source associations before accounting for either historical
+      // or newly queued rows. Coercion alone is not proof of identity.
+      for (const payment of payments) {
+        if (!isMatchingPaymentIdentity(payment.subscriber_id, Number(payment.subscriber_id)) ||
+            (payment.invoice_id !== null && !isMatchingPaymentIdentity(payment.invoice_id, Number(payment.invoice_id)))) {
+          throw new Error("تعذر تأكيد هوية المشترك أو الفاتورة في دفعات الأتمتة.");
+        }
+      }
       requestedCount += payments.length;
 
       const paymentOperationKeys = payments.map((payment: any) => `automation:${automation.id}:payment:${payment.id}`);
       const persistedPayments = await getPersistedOperationMap(paymentOperationKeys);
       const freshPayments = payments.filter((payment: any) => {
         const key = `automation:${automation.id}:payment:${payment.id}`;
-        return !accountForExistingOperation(key, persistedPayments.get(key), Number(payment.subscriber_id));
+        return !accountForExistingOperation(key, persistedPayments.get(key), Number(payment.subscriber_id),
+          payment.invoice_id == null ? null : Number(payment.invoice_id), Number(payment.id));
       });
       if (!freshPayments.length) {
         if (payments.length === 500) { await heartbeat(); continue; }
         break;
       }
 
-      const subscriberIds = Array.from(new Set(freshPayments.map((p: any) => Number(p.subscriber_id))));
+      const subscriberIds = Array.from(new Set<number>(freshPayments.map((p: any) => Number(p.subscriber_id))));
       const { data: subscribers, error: subscribersError } = await admin.from("subscribers")
         .select("id,full_name,subscriber_no,phone")
         .eq("tenant_id", tenantId).eq("site_id", siteId).in("id", subscriberIds);
-      if (subscribersError) throw new Error("تعذر تحميل مشتركي الأتمتة.");
-      const subscriberMap = new Map((subscribers ?? []).map((s: any) => [Number(s.id), s]));
+      if (subscribersError || !Array.isArray(subscribers)) throw new Error("تعذر تحميل مشتركي الأتمتة.");
+      const subscriberMap = new Map(subscribers.map((s: any) => [Number(s.id), s]));
+      if (subscriberMap.size !== subscribers.length) throw new Error("تعذر تأكيد هوية مشتركي الأتمتة.");
 
       const invoiceIds = freshPayments.map((p: any) => p.invoice_id).filter(Boolean).map(Number);
       const { data: invoices, error: invoicesError } = invoiceIds.length
         ? await admin.from("invoices").select("id,subscriber_id,invoice_no,billing_period,total_amount,balance_due,due_date,previous_reading,current_reading,consumption_kwh").eq("tenant_id",tenantId).eq("site_id",siteId).in("id",invoiceIds)
         : { data: [], error: null };
-      if (invoicesError) throw new Error("تعذر تحميل فواتير الأتمتة.");
-      const invoiceMap = new Map((invoices ?? []).map((i: any) => [Number(i.id), i]));
+      if (invoicesError || !Array.isArray(invoices)) throw new Error("تعذر تحميل فواتير الأتمتة.");
+      const invoiceMap = new Map(invoices.map((i: any) => [Number(i.id), i]));
+      if (invoiceMap.size !== invoices.length) throw new Error("تعذر تأكيد هوية فواتير الأتمتة.");
       // Validate the entire fresh page before rendering any persistent links.
       // A genuinely unallocated payment is valid; a missing referenced invoice
       // or subscriber is not evidence that the payment can be silently skipped.
@@ -515,7 +565,7 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
       const rows = [];
       const dependencies: AutomationPageLinkDependencies = {};
       for (const { payment, subscriber, invoice, values } of paymentCandidates) {
-        const renderedText = await renderAutomationMessage(template.body, values, {
+        const prepared = await prepareAutomationMessage(template.body, values, {
           tenantId, siteId, actorUserId, invoiceId: invoice?.id == null ? null : Number(invoice.id),
         }, dependencies);
         rows.push({
@@ -523,7 +573,8 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
           channel: "sms", event_type: "payment_received", recipient: subscriber.phone ?? "", status: "pending", scheduled_at: occ.occurrence_at,
           send_type: automation.send_type, schedule_type: automation.schedule_type, template_id: Number(template.id),
           automation_id: Number(automation.id), operation_key: `automation:${automation.id}:payment:${payment.id}`,
-          payload: { renderedText, operationKey: `automation:${automation.id}:payment:${payment.id}`, automationId: Number(automation.id), occurrenceKey: occ.occurrence_key },
+          payment_id: Number(payment.id), link_token_hash: prepared.linkTokenHash, link_token_preview: prepared.linkTokenPreview,
+          payload: { renderedText: prepared.renderedText, operationKey: `automation:${automation.id}:payment:${payment.id}`, automationId: Number(automation.id), occurrenceKey: occ.occurrence_key },
         });
       }
       await queueRows(rows);
@@ -538,8 +589,8 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
       if (Array.isArray(audience.subscriberIds) && audience.subscriberIds.length) query = query.in("id", audience.subscriberIds.map(Number));
       if (audience.serviceStatus) query = query.eq("service_status", audience.serviceStatus);
       const { data: rawSubscribers, error: subscribersError } = await query;
-      if (subscribersError) throw new Error("تعذر تحميل مشتركي الأتمتة.");
-      if (!rawSubscribers?.length) break;
+      if (subscribersError || !Array.isArray(rawSubscribers)) throw new Error("تعذر تحميل مشتركي الأتمتة.");
+      if (rawSubscribers.length === 0) break;
       lastSubscriberId = validateAutomationIdPage(rawSubscribers, lastSubscriberId);
       let subscribers = rawSubscribers;
       if (eventType === "subscriber_created") {
@@ -564,8 +615,8 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
               .eq("tenant_id", tenantId).eq("site_id", siteId).in("subscriber_id", ids)
               .in("status", ["issued","partially_paid","overdue"]).gt("balance_due", 0).lte("due_date", now.toISOString())
               .gt("id", lastInvoiceId).order("id", { ascending: true }).limit(500);
-            if (invoicesError) throw new Error("تعذر تحميل فواتير الأتمتة.");
-            if (!invoices?.length) break;
+            if (invoicesError || !Array.isArray(invoices)) throw new Error("تعذر تحميل فواتير الأتمتة.");
+            if (invoices.length === 0) break;
             const nextInvoiceId = validateAutomationIdPage(invoices, lastInvoiceId);
             for (const invoice of invoices) {
               if (!isInvoiceOverdueEligible({ dueDate: invoice.due_date, balanceDue: invoice.balance_due, now, afterDueHours, minBalance })) continue;
@@ -618,7 +669,7 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
         const dependencies: AutomationPageLinkDependencies = {};
         for (const candidate of freshCandidates) {
           const { subscriber, invoice, operationKey, values } = candidate;
-          const textBody = await renderAutomationMessage(template.body, values, {
+          const prepared = await prepareAutomationMessage(template.body, values, {
             tenantId, siteId, actorUserId, invoiceId: invoice?.id == null ? null : Number(invoice.id),
           }, dependencies);
           rows.push({
@@ -626,7 +677,8 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
             channel: "sms", event_type: eventType === "subscriber_created" ? "subscriber_reference" : eventType,
             recipient: subscriber.phone ?? "", status: "pending", scheduled_at: occ.occurrence_at, send_type: automation.send_type,
             schedule_type: automation.schedule_type, template_id: Number(template.id), automation_id: Number(automation.id),
-            operation_key: operationKey, payload: { renderedText: textBody, operationKey, automationId: Number(automation.id), occurrenceKey: occ.occurrence_key },
+            link_token_hash: prepared.linkTokenHash, link_token_preview: prepared.linkTokenPreview,
+            operation_key: operationKey, payload: { renderedText: prepared.renderedText, operationKey, automationId: Number(automation.id), occurrenceKey: occ.occurrence_key },
           });
         }
         await queueRows(rows);
@@ -678,9 +730,20 @@ export async function processUnifiedMessagingAutomations(now = new Date()) {
       logSafeSupabaseWorkerQueryFailure("unified-messaging", "enabled automation query", error);
       throw new Error("تعذر تحميل أتمتة المراسلة المفعلة.");
     }
-    if (!rows?.length) break;
+    if (!Array.isArray(rows)) throw new Error("تعذر تحميل أتمتة المراسلة المفعلة.");
+    if (rows.length === 0) break;
     const nextAutomationId = validateAutomationIdPage(rows, lastAutomationId);
-    const scopedRows = rows.filter((row: any) => row.site_id != null);
+    // The v2 contracts operate on an explicit tenant/site. Never silently
+    // drop enabled automations with unresolved scope, and do not execute them.
+    const scopedRows = rows.filter((row: any) => {
+      const scoped = Number.isSafeInteger(Number(row.tenant_id)) && Number(row.tenant_id) > 0
+        && Number.isSafeInteger(Number(row.site_id)) && Number(row.site_id) > 0;
+      if (!scoped) results.push({
+        automationId: Number(row.id), status: "failed", scopeState: "invalid",
+        error: "تعذر تحديد نطاق الفرع للأتمتة المفعلة.",
+      });
+      return scoped;
+    });
     if (scopedRows.length && actorUserId === null) actorUserId = await getPlatformActorId();
     for (const row of scopedRows) {
       try {
@@ -704,7 +767,7 @@ export async function processUnifiedMessagingAutomations(now = new Date()) {
     lastAutomationId = nextAutomationId;
     if (rows.length < 500) break;
   }
-  return { automations: results.length, unconfirmedAudits: results.filter((row) => row.auditState === "unconfirmed").length, unconfirmedClaims: results.filter((row) => row.claimState === "unconfirmed").length, unconfirmedFinalizations: results.filter((row) => row.status === "unconfirmed" && row.claimState !== "unconfirmed").length, results };
+  return { automations: results.length, blockedScopes: results.filter((row) => row.scopeState === "invalid").length, unconfirmedAudits: results.filter((row) => row.auditState === "unconfirmed").length, unconfirmedClaims: results.filter((row) => row.claimState === "unconfirmed").length, unconfirmedFinalizations: results.filter((row) => row.status === "unconfirmed" && row.claimState !== "unconfirmed").length, results };
 }
 
 
@@ -1294,25 +1357,25 @@ export const powerhubUnifiedMessagingRouter = router({
       p_tenant_id:access.tenantId,p_site_id:input.siteId,p_template_id:input.templateId,p_operation_id:input.operationId,p_subscriber_ids:input.subscriberIds,p_actor_user_id:ctx.user.id,
     });
     if(error) throw new TRPCError({code:"BAD_REQUEST",message:"تعذر تجهيز الحملة اليدوية للمراسلات."});
-    const row=Array.isArray(data)?data[0]:data;
-    const campaignId=Number(row?.campaign_id);
-    if(!campaignId) throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"لم تُعد قاعدة البيانات معرف الحملة."});
+    let row: ReturnType<typeof parsePreparedCampaign>;
+    try {
+      row = parsePreparedCampaign(data);
+    } catch {
+      throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"تعذر تأكيد نتيجة تجهيز الحملة."});
+    }
+    const campaignId = row.campaignId;
+    if (!row.replayed && row.requested !== new Set(input.subscriberIds).size) {
+      throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"تعذر تأكيد عدد مستلمي الحملة الجديدة."});
+    }
 
-    if (row?.replayed) {
+    if (row.replayed) {
       // An idempotent replay may resume only notifications that are still pending.
       // A pending record has not claimed the provider dispatch lock; failed,
       // submitted and needs_review records are deliberately excluded here.
-      const recipients = await supabaseAdmin().from("powerhub_message_campaign_recipients")
-        .select("notification_id").eq("campaign_id", campaignId);
-      if (recipients.error) throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"تعذر تحميل مستلمي الحملة السابقة؛ لم يبدأ الاستئناف."});
-      const recipientIds = Array.from(new Set((recipients.data ?? [])
-        .map((r:any)=>Number(r.notification_id)).filter((id:number)=>Number.isSafeInteger(id)&&id>0)));
-      const pendingRows = recipientIds.length
-        ? await supabaseAdmin().from("notification_messages").select("id")
-            .eq("tenant_id",access.tenantId).eq("channel","sms").eq("status","pending").in("id",recipientIds)
-        : {data:[],error:null};
-      if (pendingRows.error) throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"تعذر تحديد الرسائل المعلّقة لاستكمال الحملة."});
-      const pendingIds=(pendingRows.data??[]).map((r:any)=>Number(r.id)).filter((id:number)=>Number.isSafeInteger(id)&&id>0);
+      const admin = supabaseAdmin();
+      const recipientIds = await getCompleteCampaignRecipientIds(admin, campaignId, row.queued);
+      const statuses = await getCompleteCampaignStatuses(admin, access.tenantId, recipientIds);
+      const pendingIds = selectCampaignStatusIds(statuses, "pending");
       const resumedResult=pendingIds.length
         ? await processNotificationIdsInBatches(access.tenantId,ctx.user.id,pendingIds)
         : {requested:0,submitted:0,failed:0,skipped:0,needsReview:0,reviewPersistenceFailed:0,results:[]};
@@ -1331,7 +1394,7 @@ export const powerhubUnifiedMessagingRouter = router({
       const rawPreviousReviewFailed = Number((previousAudit.data?.metadata as any)?.reviewPersistenceFailed ?? 0);
       const previousReviewFailed = Number.isFinite(rawPreviousReviewFailed) ? Math.max(0,Math.trunc(rawPreviousReviewFailed)) : 0;
       const reviewPersistenceFailed = previousReviewFailed + countUnconfirmedNeedsReviewPersistence(resumedResult.results);
-      const needsReview = effectiveNeedsReviewCount(replayRow.needs_review,resumedResult.results);
+      const needsReview = effectiveNeedsReviewCount(liveCounts.needsReview,resumedResult.results);
       await writeSupabaseAudit({
         userId:ctx.user.id,tenantId:access.tenantId,siteId:input.siteId,entityType:"message_campaign",
         entityId:String(campaignId),action:"send_manual_replay",
@@ -1342,21 +1405,24 @@ export const powerhubUnifiedMessagingRouter = router({
       if (pendingIds.length === 0) {
         return {campaignId,operationId:input.operationId,status:liveCounts.pending + liveCounts.processing > 0 ? "processing" : liveCounts.status,
           requested:liveCounts.requested,submitted:liveCounts.submitted,failed:liveCounts.failed,skipped:liveCounts.skipped,
-          pending:liveCounts.pending,processing:liveCounts.processing,needsReview:liveCounts.needsReview,
+          pending:liveCounts.pending,processing:liveCounts.processing,needsReview:Math.max(liveCounts.needsReview,needsReview),
           reviewPersistenceFailed,results:[],replayed:true};
       }
       return {
         campaignId,operationId:input.operationId,status:liveCounts.pending + liveCounts.processing > 0 ? "processing" : liveCounts.status,
         requested:liveCounts.requested,submitted:liveCounts.submitted,failed:liveCounts.failed,skipped:liveCounts.skipped,
-        pending:liveCounts.pending,processing:liveCounts.processing,needsReview:liveCounts.needsReview,
+        pending:liveCounts.pending,processing:liveCounts.processing,needsReview:Math.max(liveCounts.needsReview,needsReview),
         reviewPersistenceFailed,results:resumedResult.results,replayed:true,resumedPending:pendingIds.length,
       };
     }
 
-    const ids=await supabaseAdmin().from("powerhub_message_campaign_recipients").select("notification_id").eq("campaign_id",campaignId);
-    if(ids.error) throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"تعذر تحميل مستلمي الحملة اليدوية؛ لم يبدأ الإرسال."});
-    const notificationIds=(ids.data??[]).map((r:any)=>Number(r.notification_id)).filter(Number.isInteger);
-    const result=notificationIds.length?await processNotificationIdsInBatches(access.tenantId,ctx.user.id,notificationIds):{requested:0,submitted:0,failed:0,skipped:0,needsReview:0,reviewPersistenceFailed:0,results:[]};
+    const admin = supabaseAdmin();
+    const notificationIds = await getCompleteCampaignRecipientIds(admin, campaignId, row.queued);
+    const statuses = await getCompleteCampaignStatuses(admin, access.tenantId, notificationIds);
+    // A concurrent exact replay can have already advanced a freshly prepared row.
+    // Use the same pending-only admission as resume; failed retries stay explicit.
+    const pendingIds = selectCampaignStatusIds(statuses, "pending");
+    const result=pendingIds.length?await processNotificationIdsInBatches(access.tenantId,ctx.user.id,pendingIds):{requested:0,submitted:0,failed:0,skipped:0,needsReview:0,reviewPersistenceFailed:0,results:[]};
     const refreshed = await supabaseAdmin().rpc("powerhub_refresh_message_campaign", {
       p_tenant_id: access.tenantId, p_site_id: input.siteId, p_campaign_id: campaignId,
     });
@@ -1366,7 +1432,7 @@ export const powerhubUnifiedMessagingRouter = router({
     const liveCounts = await getCampaignDeliveryCounts(access.tenantId, input.siteId, campaignId);
     const needsReview = effectiveNeedsReviewCount(liveCounts.needsReview, result.results);
     const reviewPersistenceFailed = countUnconfirmedNeedsReviewPersistence(result.results);
-    await writeSupabaseAudit({userId:ctx.user.id,tenantId:access.tenantId,siteId:input.siteId,entityType:"message_campaign",entityId:String(campaignId),action:"send_manual",metadata:{operationId:input.operationId,requested:input.subscriberIds.length,submitted:result.submitted,failed:result.failed,skipped:result.skipped,needsReview,reviewPersistenceFailed}});
+    await writeSupabaseAudit({userId:ctx.user.id,tenantId:access.tenantId,siteId:input.siteId,entityType:"message_campaign",entityId:String(campaignId),action:"send_manual",metadata:{operationId:input.operationId,requested:row.requested,submitted:result.submitted,failed:result.failed,skipped:result.skipped,needsReview,reviewPersistenceFailed}});
     return {campaignId,operationId:input.operationId,status:liveCounts.pending + liveCounts.processing > 0 ? "processing" : liveCounts.status,requested:liveCounts.requested,submitted:liveCounts.submitted,failed:liveCounts.failed,skipped:liveCounts.skipped,pending:liveCounts.pending,processing:liveCounts.processing,needsReview:Math.max(liveCounts.needsReview,needsReview),reviewPersistenceFailed,results:result.results,replayed:false};
   }),
   history: protectedProcedure.input(z.object({
@@ -1418,17 +1484,18 @@ export const powerhubUnifiedMessagingRouter = router({
   retryFailed: protectedProcedure.input(z.object({siteId:z.number().int().positive(),campaignId:z.number().int().positive()})).mutation(async({ctx,input})=>{
     const access=await requireSupabaseSiteRole(ctx.user.id,input.siteId,["owner","manager","accountant"],"manageMessaging");
     const campaign=await supabaseAdmin().from("powerhub_message_campaigns")
-      .select("id,site_id").eq("id",input.campaignId).eq("tenant_id",access.tenantId).eq("site_id",input.siteId).maybeSingle();
+      .select("id,site_id,requested,queued").eq("id",input.campaignId).eq("tenant_id",access.tenantId).eq("site_id",input.siteId).maybeSingle();
     if(campaign.error) throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"تعذر التحقق من نطاق الحملة."});
     if(!campaign.data) throw new TRPCError({code:"NOT_FOUND",message:"الحملة غير موجودة ضمن الفرع المحدد."});
-    const rows=await supabaseAdmin().from("powerhub_message_campaign_recipients").select("notification_id").eq("campaign_id",input.campaignId);
-    if(rows.error) throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"تعذر تحميل مستلمي الحملة؛ لم تبدأ إعادة المحاولة."});
-    const ids=(rows.data??[]).map((r:any)=>Number(r.notification_id)).filter(Number.isInteger);
-    const failed=ids.length
-      ? await supabaseAdmin().from("notification_messages").select("id").eq("tenant_id",access.tenantId).in("id",ids).eq("status","failed")
-      : {data:[],error:null};
-    if(failed.error) throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"تعذر تحديد الرسائل الفاشلة؛ لم تبدأ إعادة المحاولة."});
-    const failedIds=(failed.data??[]).map((r:any)=>Number(r.id)).filter(Number.isInteger);
+    const admin = supabaseAdmin();
+    const ids = await getCompleteCampaignRecipientIds(admin, input.campaignId, campaign.data.queued);
+    try {
+      parseCampaignRequestedCount(campaign.data.requested, ids.length);
+    } catch {
+      throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"تعذر التحقق من العدد الأصلي لمستلمي الحملة."});
+    }
+    const statuses = await getCompleteCampaignStatuses(admin, access.tenantId, ids);
+    const failedIds = selectCampaignStatusIds(statuses, "failed");
     const result=failedIds.length?await processNotificationIdsInBatches(access.tenantId,ctx.user.id,failedIds):{requested:0,submitted:0,failed:0,skipped:0,needsReview:0,reviewPersistenceFailed:0,results:[]};
     const refreshed = await supabaseAdmin().rpc("powerhub_refresh_message_campaign", {
       p_tenant_id: access.tenantId, p_site_id: input.siteId, p_campaign_id: input.campaignId,
@@ -1437,9 +1504,10 @@ export const powerhubUnifiedMessagingRouter = router({
     const finalRow = Array.isArray(refreshed.data) ? refreshed.data[0] : refreshed.data;
     if(!finalRow) throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"لم تُعد قاعدة البيانات نتيجة إعادة المحاولة."});
     const requested=failedIds.length;
-    const needsReview = effectiveNeedsReviewCount(finalRow.needs_review, result.results);
+    const liveCounts = await getCampaignDeliveryCounts(access.tenantId, input.siteId, input.campaignId);
+    const needsReview = effectiveNeedsReviewCount(liveCounts.needsReview, result.results);
     const reviewPersistenceFailed = countUnconfirmedNeedsReviewPersistence(result.results);
     await writeSupabaseAudit({userId:ctx.user.id,tenantId:access.tenantId,siteId:input.siteId,entityType:"message_campaign",entityId:String(input.campaignId),action:"retry_failed",metadata:{requested,submitted:result.submitted,failed:result.failed,skipped:result.skipped,needsReview,reviewPersistenceFailed}});
-    return {requested,submitted:result.submitted,failed:result.failed,skipped:result.skipped,needsReview,reviewPersistenceFailed,results:result.results,campaignStatus:finalRow.status};
+    return {requested,submitted:result.submitted,failed:result.failed,skipped:result.skipped,needsReview,reviewPersistenceFailed,results:result.results,campaignStatus:liveCounts.pending + liveCounts.processing > 0 ? "processing" : liveCounts.status};
   }),
 });

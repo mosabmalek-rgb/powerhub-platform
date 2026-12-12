@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildAutomaticOccurrenceKey, buildInvoiceOverdueOperationKey, isIncrementalAutomaticEvent, isInvoiceOverdueEligible, isLaterOverdueInvoiceCandidate } from "./unified-messaging-automation-policy";
+import { isMatchingPaymentIdentity, buildAutomaticOccurrenceKey, buildInvoiceOverdueOperationKey, isIncrementalAutomaticEvent, isInvoiceOverdueEligible, isLaterOverdueInvoiceCandidate } from "./unified-messaging-automation-policy";
 
 describe("automatic messaging occurrence policy", () => {
   it("creates separate scan occurrences each minute for subscriber and payment events", () => {
@@ -97,6 +97,21 @@ describe("overdue invoice reminder hour eligibility", () => {
 });
 
 
+describe("overdue evaluation instant integrity", () => {
+  const dueDate = "2026-10-10T12:00:00.000Z";
+  it.each([NaN, Infinity, -Infinity])("does not qualify an invoice with invalid evaluation instant %s", (instant) => {
+    expect(isInvoiceOverdueEligible({ dueDate, balanceDue: 50, now: new Date(instant), afterDueHours: 0 })).toBe(false);
+  });
+  it("does not qualify a delay whose deadline overflows", () => {
+    expect(isInvoiceOverdueEligible({ dueDate, balanceDue: 50, now: new Date("2026-10-11T12:00:00Z"), afterDueHours: Number.MAX_VALUE })).toBe(false);
+  });
+  it("qualifies exactly at the zero-delay boundary, not one millisecond earlier", () => {
+    const input = { dueDate, balanceDue: 50, afterDueHours: 0 };
+    expect(isInvoiceOverdueEligible({ ...input, now: new Date("2026-10-10T11:59:59.999Z") })).toBe(false);
+    expect(isInvoiceOverdueEligible({ ...input, now: new Date(dueDate) })).toBe(true);
+  });
+});
+
 describe("latest eligible overdue invoice selection", () => {
   it("prefers the newest due invoice over unpaid invoices from previous cycles", () => {
     expect(isLaterOverdueInvoiceCandidate(
@@ -129,5 +144,19 @@ describe("latest eligible overdue invoice selection", () => {
       { dueDate: "2026-10-10T12:00:00.000Z", invoiceId: 102 },
       { dueDate: "invalid-date", invoiceId: 91 },
     )).toBe(true);
+  });
+});
+
+describe("payment message replay identity", () => {
+  it("matches the exact positive committed payment id in numeric or canonical string form", () => {
+    expect(isMatchingPaymentIdentity(42, 42)).toBe(true);
+    expect(isMatchingPaymentIdentity("42", 42)).toBe(true);
+  });
+  it.each([null, undefined, 41, "41", "042", " 42", true, {}, 42.5])("rejects missing or mismatched payment identity %s", (value) => {
+    expect(isMatchingPaymentIdentity(value, 42)).toBe(false);
+  });
+  it("rejects unsafe expected identifiers", () => {
+    expect(isMatchingPaymentIdentity(0, 0)).toBe(false);
+    expect(isMatchingPaymentIdentity(Number.MAX_SAFE_INTEGER + 1, Number.MAX_SAFE_INTEGER + 1)).toBe(false);
   });
 });

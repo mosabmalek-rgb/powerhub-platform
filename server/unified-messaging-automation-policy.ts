@@ -35,7 +35,9 @@ export function isInvoiceOverdueEligible(input: {
   const balance = Number(input.balanceDue);
   if (!Number.isFinite(dueTimestamp) || !Number.isFinite(balance) || balance <= 0) return false;
   if (!Number.isFinite(input.afterDueHours) || input.afterDueHours < 0) return false;
-  if (input.now.getTime() < dueTimestamp + input.afterDueHours * 60 * 60 * 1000) return false;
+  const nowTimestamp = input.now.getTime();
+  const eligibleTimestamp = dueTimestamp + input.afterDueHours * 60 * 60 * 1000;
+  if (!Number.isFinite(nowTimestamp) || !Number.isFinite(eligibleTimestamp) || nowTimestamp < eligibleTimestamp) return false;
   if (input.minBalance != null && (!Number.isFinite(input.minBalance) || balance < input.minBalance)) return false;
   return true;
 }
@@ -96,4 +98,11 @@ export function validateAutomationIdPage(rows: readonly { id: unknown }[], previ
     cursor = id;
   }
   return cursor;
+}
+
+/** A replay must refer to the exact committed payment, not just its operation key. */
+export function isMatchingPaymentIdentity(raw: unknown, expected: number): boolean {
+  if (!Number.isSafeInteger(expected) || expected < 1) return false;
+  if (typeof raw === "number") return Number.isSafeInteger(raw) && raw === expected;
+  return typeof raw === "string" && raw === String(expected);
 }

@@ -405,7 +405,7 @@ const state = vi.hoisted(() => {
       });
       if (name === "powerhub_update_report_branding") return resolved([{ company_name: "شركة الاختبار", report_logo_key: null }]);
       if (name === "powerhub_update_subscriber") return resolved([{ updated_at: "2026-08-03T00:00:00.000Z", replayed: false }]);
-      if (name === "powerhub_bulk_upsert_subscribers") return resolved([{ created: [{ id: 31, sourceRow: 2, fullName: "مشترك اختبار", subscriberNo: "MAIN-NEW" }], updated: [], failed: [] }]);
+      if (name === "powerhub_bulk_upsert_subscribers") return resolved([{ created: [{ id: 31, sourceRow: 2, fullName: "مشترك اختبار", subscriberNo: "MAIN-NEW" }], updated: [], failed: [], replayed: false }]);
       if (name === "powerhub_create_reading") return resolved([{ reading_id: 61, consumption_kwh: 15, status: "pending_review", replayed: false }]);
       if (name === "powerhub_create_reading_and_issue_invoice") return resolved([{
         reading_id: 61, consumption_kwh: 15, reading_status: "approved", replayed: false,
@@ -419,9 +419,12 @@ const state = vi.hoisted(() => {
       if (name === "powerhub_approve_and_issue_mobile_reading") return resolved([{ invoice_id: 71, invoice_no: "PH-MAIN-202608-00002", total_amount: 150, notification_ids: [], already_processed: false }]);
       if (name === "powerhub_create_payment") return resolved([{ payment_id: 81, replayed: false }]);
       if (name === "powerhub_payment_documentation_access") return resolved([{ allowed: true, policy: "enabled", package_code: "basic", entitlement_enabled: true }]);
-      if (name === "powerhub_subscriber_quota_summary") return resolved([{
-        package_code: "professional", current_count: 0, quota_limit: 500,
-      }]);
+      if (name === "powerhub_subscriber_quota_summary_v2") {
+        const tenantId = Number((args as Record<string, unknown>).p_tenant_id);
+        const count = recordRows("subscribers").filter(row => Number(row.tenant_id) === tenantId && row.archived_at == null).length;
+        return resolved([{ eligible: true, enabled: true, current_count: subscriberHeadCount.missing ? null : count,
+          quota_limit: 500, remaining: Math.max(0, 500 - count), limit_source: "manual", can_create: count < 500 }]);
+      }
       if (name === "powerhub_effective_tenant_quota") {
         const resource = String((args as Record<string, unknown>)?.p_resource ?? "");
         const hasOwnerLimitOverride = Array.isArray(tables.platform_settings) && tables.platform_settings.some((row) => {
@@ -1567,35 +1570,162 @@ describe("قوائم التشغيل الأساسية عبر Supabase", () => {
     expect(state.inserts.some((entry) => entry.table === "notification_messages")).toBe(false);
   });
 
-  it("characterizes the online subscriber journal shortcut accepting a changed compound request", async () => {
-    // This is a gap characterization, not the intended replay contract. The
-    // server currently returns the old response before validating the new
-    // opening/deposit intent or calling the atomic database routine.
+  it.each(["opening", "deposit"] as const)("delegates %s replay to the composed writer and preserves its decision", async (kind) => {
     const previousOperations = state.tables.offline_sync_operations;
     const operationId = "11111111-1111-4111-8111-111111111119";
+    const originalRpc = state.client.rpc;
+    const writer = kind === "deposit" ? "powerhub_create_subscriber_with_security_deposit" : "powerhub_create_subscriber_with_opening_reading";
     state.tables.offline_sync_operations = [{
       tenant_id: 20, site_id: 10, user_id: 1, client_operation_id: operationId,
       entity_type: "subscriber", operation_type: "subscriber_create",
       response: { id: 31, subscriberNo: "MAIN-002", referenceNotifications: [] },
     }];
+    let verified = false;
+    state.client.rpc = vi.fn(async (name: string, args: unknown) => {
+      if (name !== writer) return originalRpc(name, args);
+      state.rpcCalls.push({ name, args });
+      if (!verified) return { data: null, error: { code: "P0001", message: "OFFLINE_NUMBER_IDEMPOTENCY_MISMATCH" } };
+      return { data: [{ subscriber_id: 31, subscriber_no: "MAIN-002", replayed: true,
+        opening_reading_id: 61, opening_reading_status: "approved",
+        ...(kind === "deposit" ? { security_deposit_payment_id: 81 } : {}) }], error: null };
+    });
     try {
       const caller = powerhubRouter.createCaller({ user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never, req: {} as never, res: {} as never });
-      const changedCompoundIntent = {
-        siteId: 10, fullName: "مشترك مختلف", phone: "+970595123456",
+      const intent = {
+        siteId: 10, fullName: "مشترك اختبار", phone: "+970595123456",
         subscriptionType: "commercial" as const, clientOperationId: operationId,
         openingReading: "81.25", openingReadingAt: "2026-11-30T10:00:00.000Z",
-        securityDepositAmount: 25, securityDepositCompanyAccountId: 90,
-        securityDepositPaymentMethod: "cash" as const, securityDepositPaymentNo: "DEP-CHANGED-1",
-        securityDepositOperationId: "11111111-1111-4111-8111-111111111120",
+        ...(kind === "deposit" ? {
+          securityDepositAmount: 25, securityDepositCompanyAccountId: 90,
+          securityDepositPaymentMethod: "cash" as const, securityDepositPaymentNo: "DEP-REPLAY-1",
+          securityDepositOperationId: "11111111-1111-4111-8111-111111111120",
+        } : {}),
       };
-      await expect(caller.subscribers.create(changedCompoundIntent)).resolves.toEqual({
-        id: 31, subscriberNo: "MAIN-002", referenceNotifications: [], replayed: true,
+      await expect(caller.subscribers.create(intent)).rejects.toMatchObject({ code: "CONFLICT" });
+      verified = true;
+      await expect(caller.subscribers.create(intent)).resolves.toMatchObject({
+        id: 31, subscriberNo: "MAIN-002", replayed: true, openingReadingId: 61,
+        openingReadingStatus: "approved",
+        ...(kind === "deposit" ? { securityDepositPaymentId: 81 } : {}),
       });
-      expect(state.rpcCalls.some((call) => call.name.startsWith("powerhub_create_subscriber"))).toBe(false);
+      expect(state.rpcCalls.filter(call => call.name === writer)).toHaveLength(2);
+      expect(state.rpcCalls.some(call => call.name === "powerhub_create_subscriber")).toBe(false);
+    } finally {
+      state.client.rpc = originalRpc;
+      if (previousOperations) state.tables.offline_sync_operations = previousOperations;
+      else delete state.tables.offline_sync_operations;
+    }
+  });
+
+  it.each([
+    { request_fingerprint: "subscriber-opening-v1:" + "a".repeat(64), response: { id: 31, subscriberNo: "MAIN-002", referenceNotifications: [] } },
+    { request_fingerprint: "subscriber-deposit-v1:" + "b".repeat(64), response: { id: 31, subscriberNo: "MAIN-002", referenceNotifications: [] } },
+    { request_fingerprint: null, response: { id: 31, subscriberNo: "MAIN-002", openingReadingId: 61, referenceNotifications: [] } },
+    { request_fingerprint: null, response: { id: 31, subscriberNo: "MAIN-002", securityDepositPaymentId: 81, referenceNotifications: [] } },
+  ])("rejects a plain request for a recorded composed operation", async (journal) => {
+    const previousOperations = state.tables.offline_sync_operations;
+    const operationId = "11111111-1111-4111-8111-111111111119";
+    state.tables.offline_sync_operations = [{
+      tenant_id: 20, site_id: 10, user_id: 1, client_operation_id: operationId,
+      entity_type: "subscriber", operation_type: "subscriber_create", ...journal,
+    }];
+    try {
+      const caller = powerhubRouter.createCaller({ user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never, req: {} as never, res: {} as never });
+      await expect(caller.subscribers.create({
+        siteId: 10, fullName: "مشترك اختبار", phone: "+970595123456",
+        subscriptionType: "residential", clientOperationId: operationId,
+      })).rejects.toMatchObject({ code: "CONFLICT" });
+      expect(state.rpcCalls.some(call => call.name.startsWith("powerhub_create_subscriber"))).toBe(false);
     } finally {
       if (previousOperations) state.tables.offline_sync_operations = previousOperations;
       else delete state.tables.offline_sync_operations;
     }
+  });
+
+  it.each([
+    { openingReading: "0", openingReadingImageMime: "image/png" as const },
+    { openingReading: "0", openingReadingImageData: "aGVsbG8=" },
+    { openingReading: "0", openingReadingImageData: "", openingReadingImageMime: "image/png" as const },
+  ])("rejects incomplete opening reading image metadata before writing a subscriber", async (image) => {
+    const caller = powerhubRouter.createCaller({ user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never, req: {} as never, res: {} as never });
+    await expect(caller.subscribers.create({
+      siteId: 10, fullName: "مشترك اختبار", phone: "+970595123456",
+      subscriptionType: "residential", clientOperationId: "11111111-1111-4111-8111-111111111119", ...image,
+    })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(state.rpcCalls.some(call => call.name.startsWith("powerhub_create_subscriber"))).toBe(false);
+  });
+
+  it.each([
+    { response: { id: 31, subscriberNo: "MAIN-002", referenceNotifications: [] }, valid: true },
+    { response: null, valid: false },
+    { response: { id: 0, subscriberNo: "MAIN-002", referenceNotifications: [] }, valid: false },
+    { response: { id: 31, subscriberNo: " ", referenceNotifications: [] }, valid: false },
+  ])("preserves only a usable legacy plain replay response", async ({ response, valid }) => {
+    const previousOperations = state.tables.offline_sync_operations;
+    const operationId = "11111111-1111-4111-8111-111111111119";
+    state.tables.offline_sync_operations = [{
+      tenant_id: 20, site_id: 10, user_id: 1, client_operation_id: operationId,
+      entity_type: "subscriber", operation_type: "subscriber_create",
+      request_fingerprint: null, response,
+    }];
+    try {
+      const caller = powerhubRouter.createCaller({ user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never, req: {} as never, res: {} as never });
+      const result = caller.subscribers.create({
+        siteId: 10, fullName: "مشترك اختبار", phone: "+970595123456",
+        subscriptionType: "residential", clientOperationId: operationId,
+      });
+      if (valid) await expect(result).resolves.toEqual({ id: 31, subscriberNo: "MAIN-002", referenceNotifications: [], replayed: true });
+      else await expect(result).rejects.toMatchObject({ code: "CONFLICT" });
+      expect(state.rpcCalls.some(call => call.name.startsWith("powerhub_create_subscriber"))).toBe(false);
+    } finally {
+      if (previousOperations) state.tables.offline_sync_operations = previousOperations;
+      else delete state.tables.offline_sync_operations;
+    }
+  });
+
+  describe.each(["opening", "deposit"] as const)("opening image lifecycle for %s writer", (kind) => {
+    it.each([
+      { outcome: "connection failure", code: "08006", message: "connection lost", cleanup: false },
+      { outcome: "unknown transaction result", code: "40003", message: "statement completion unknown", cleanup: false },
+      { outcome: "gateway failure", code: "PGRST000", message: "connection unavailable", cleanup: false },
+      { outcome: "missing result", code: null, message: null, cleanup: false },
+      { outcome: "definitive rejection", code: "P0001", message: "OFFLINE_NUMBER_IDEMPOTENCY_MISMATCH", cleanup: true },
+    ])("handles $outcome without deleting committed evidence", async ({ code, message, cleanup }) => {
+      const storage = await import("./storage");
+      const upload = vi.spyOn(storage, "storagePut").mockResolvedValue({
+        key: "subscriber-readings/attempt.png", url: "https://signed.example/attempt.png",
+      });
+      const remove = vi.spyOn(storage, "storageRemove").mockResolvedValue();
+      const originalRpc = state.client.rpc;
+      const writer = kind === "deposit" ? "powerhub_create_subscriber_with_security_deposit" : "powerhub_create_subscriber_with_opening_reading";
+      state.client.rpc = vi.fn(async (name: string, args: unknown) => {
+        if (name !== writer) return originalRpc(name, args);
+        state.rpcCalls.push({ name, args });
+        return { data: null, error: code ? { code, message } : null };
+      });
+      try {
+        const caller = powerhubRouter.createCaller({ user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never, req: {} as never, res: {} as never });
+        await expect(caller.subscribers.create({
+          siteId: 10, fullName: "مشترك اختبار", phone: "+970595123456",
+          subscriptionType: "residential", clientOperationId: "11111111-1111-4111-8111-111111111119",
+          openingReading: "0", openingReadingAt: "2026-11-30T10:00:00.000Z",
+          openingReadingImageData: "aGVsbG8=", openingReadingImageMime: "image/png",
+          ...(kind === "deposit" ? {
+            securityDepositAmount: 25, securityDepositCompanyAccountId: 90,
+            securityDepositPaymentMethod: "cash" as const, securityDepositPaymentNo: "DEP-IMAGE-1",
+            securityDepositOperationId: "11111111-1111-4111-8111-111111111120",
+          } : {}),
+        })).rejects.toMatchObject({ code: cleanup ? "CONFLICT" : "INTERNAL_SERVER_ERROR" });
+        expect(upload).toHaveBeenCalledTimes(1);
+        expect(state.rpcCalls.filter(call => call.name === writer)).toHaveLength(1);
+        if (cleanup) expect(remove).toHaveBeenCalledWith("subscriber-readings/attempt.png");
+        else expect(remove).not.toHaveBeenCalled();
+      } finally {
+        state.client.rpc = originalRpc;
+        upload.mockRestore();
+        remove.mockRestore();
+      }
+    });
   });
 
   it("يحدّث المشترك بالدالة الذرية في Supabase من دون استدعاء MySQL", async () => {
@@ -1655,6 +1785,70 @@ describe("قوائم التشغيل الأساسية عبر Supabase", () => {
         p_due_date: expect.any(String),
       }),
     })]);
+  });
+
+  describe.each(["online", "reserved"] as const)("reading image custody for %s invoice writer", (kind) => {
+    const deviceId = "11111111-1111-4111-8111-111111111121";
+    const openId = "11111111-1111-4111-8111-111111111123";
+    beforeEach(() => {
+      const baseRpc = state.client.rpc;
+      state.client.rpc = vi.fn(async (name: string, args: unknown) => {
+        if (name !== "powerhub_claim_user_device") return baseRpc(name, args);
+        state.rpcCalls.push({ name, args });
+        const claim = args as { p_user_id?: string; p_device_id?: string; p_lease_until?: string };
+        const allowed = claim.p_user_id === openId && claim.p_device_id === deviceId &&
+          Number.isFinite(Date.parse(claim.p_lease_until ?? ""));
+        return { data: [{ allowed }], error: null };
+      });
+    });
+    const writer = kind === "reserved" ? "powerhub_create_reading_and_issue_invoice_with_offline_number" : "powerhub_create_reading_and_issue_invoice";
+    const request = {
+      siteId: 10, subscriberId: 30, readingValue: "115", captureMethod: "manual" as const,
+      readingAt: new Date("2026-12-01T10:00:00Z"), clientOperationId: "33333333-3333-4333-8333-333333333333",
+      ...(kind === "reserved" ? { offlineInvoiceNumberClaim: {
+        grantId: "11111111-1111-4111-8111-111111111122", deviceId,
+        numberValue: "1", partitionKey: "2026", formattedNumber: "INV-2026-00000001",
+      } } : {}),
+    };
+    const makeCaller = () => powerhubRouter.createCaller({
+      user: { id: 1, openId, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never,
+      req: { headers: { "x-powerhub-device-id": deviceId } } as never, res: {} as never,
+    });
+    it.each([
+      { code: "08006", cleanup: false },
+      { code: "40003", cleanup: false },
+      { code: "PGRST000", cleanup: false },
+      { code: null, cleanup: false },
+      { code: "P0001", cleanup: true },
+    ])("preserves custody according to confirmed outcome ($code)", async ({ code, cleanup }) => {
+      const storage = await import("./storage");
+      const upload = vi.spyOn(storage, "storagePut").mockResolvedValue({ key: "subscriber-readings/attempt.png", url: "https://signed.example/attempt.png" });
+      const remove = vi.spyOn(storage, "storageRemove").mockResolvedValue();
+      const originalRpc = state.client.rpc;
+      state.client.rpc = vi.fn(async (name: string, args: unknown) => {
+        if (name !== writer) return originalRpc(name, args);
+        state.rpcCalls.push({ name, args });
+        return { data: null, error: code ? { code, message: cleanup ? "READING_ALREADY_EXISTS_IN_CYCLE" : "unknown outcome" } : null };
+      });
+      try {
+        await expect(makeCaller().readings.create({ ...request, imageData: "aGVsbG8=", imageMime: "image/png" })).rejects.toMatchObject({ code: cleanup ? "CONFLICT" : "INTERNAL_SERVER_ERROR" });
+        expect(upload).toHaveBeenCalledTimes(1);
+        expect(state.rpcCalls.filter(call => call.name === "powerhub_claim_user_device")).toEqual([
+          expect.objectContaining({ args: expect.objectContaining({ p_user_id: openId, p_device_id: deviceId, p_lease_until: expect.any(String) }) }),
+        ]);
+        expect(state.rpcCalls.filter(call => call.name === writer)).toHaveLength(1);
+        if (cleanup) expect(remove).toHaveBeenCalledWith("subscriber-readings/attempt.png");
+        else expect(remove).not.toHaveBeenCalled();
+      } finally {
+        state.client.rpc = originalRpc;
+        upload.mockRestore();
+        remove.mockRestore();
+      }
+    });
+    it.each([{ imageMime: "image/png" as const }, { imageData: "aGVsbG8=" }])("rejects incomplete image metadata before issuing an invoice", async (image) => {
+      await expect(makeCaller().readings.create({ ...request, ...image })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+      expect(state.rpcCalls.some(call => call.name === writer)).toBe(false);
+    });
   });
 
   it("يعدّل ويحذف القراءة المعلقة بدوال Supabase الذرية من دون MySQL", async () => {
@@ -2383,9 +2577,8 @@ describe("قوائم التشغيل الأساسية عبر Supabase", () => {
         { id: 32, tenant_id: 20, site_id: 10, service_status: "active", archived_at: "2026-11-30T00:00:00Z" },
         { id: 33, tenant_id: 21, site_id: 12, service_status: "active", archived_at: null },
       ];
-      // The legacy summary mock reports zero: the count must come from the
-      // independently validated, tenant-wide nonarchived HEAD query.
-      await expect(caller.subscribers.quota({ siteId: 10 })).resolves.toEqual({ limit: 500, currentCount: 2, remaining: 498, plan: "professional" });
+      // The v2 response is the authoritative tenant-wide snapshot.
+      await expect(caller.subscribers.quota({ siteId: 10 })).resolves.toMatchObject({ limit: 500, currentCount: 2, remaining: 498, plan: "professional", eligible: true, enabled: true, canCreate: true, limitSource: "manual" });
       state.subscriberHeadCount.missing = true;
       await expect(caller.subscribers.quota({ siteId: 10 })).rejects.toMatchObject({ code: "INTERNAL_SERVER_ERROR" });
     } finally {
@@ -2394,39 +2587,20 @@ describe("قوائم التشغيل الأساسية عبر Supabase", () => {
     }
   });
 
-  it("يعود لمسار قراءة الحصة المتوافق إذا لم تُطبّق ترحيلة RPC بعد", async () => {
-    state.client.rpc = vi.fn(async (name: string, args: unknown) => {
-      state.rpcCalls.push({ name, args });
-      if (name === "powerhub_subscriber_quota_summary") {
-        return { data: null, error: { code: "PGRST202", message: "Could not find the function public.powerhub_subscriber_quota_summary in the schema cache" } };
-      }
-      return state.defaultRpc(name, args);
-    });
+  it("fails closed when the required v2 quota RPC is missing, without legacy fallback", async () => {
+    state.missingRpcs.add("powerhub_subscriber_quota_summary_v2");
     const caller = powerhubRouter.createCaller({ user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never, req: {} as never, res: {} as never });
-    const original = state.tables.subscribers;
-    try {
-      state.tables.subscribers = [
-        { id: 30, tenant_id: 20, site_id: 10, service_status: "active", archived_at: null },
-        { id: 31, tenant_id: 20, site_id: 10, service_status: "active", archived_at: "2026-11-30T00:00:00Z" },
-        { id: 32, tenant_id: 21, site_id: 11, service_status: "active", archived_at: null },
-        { id: 33, tenant_id: 20, site_id: 11, service_status: "suspended", archived_at: null },
-      ];
-      await expect(caller.subscribers.quota({ siteId: 10 })).resolves.toMatchObject({ limit: 1000, currentCount: 2, remaining: 998, plan: "professional" });
-      expect(state.rpcCalls.map((call) => call.name)).toContain("powerhub_effective_tenant_quota");
-      state.tables.subscribers = [];
-      await expect(caller.subscribers.quota({ siteId: 10 })).resolves.toMatchObject({ limit: 1000, currentCount: 0, remaining: 1000 });
-    } finally {
-      state.tables.subscribers = original;
-    }
+    await expect(caller.subscribers.quota({ siteId: 10 })).rejects.toMatchObject({ code: "INTERNAL_SERVER_ERROR" });
+    expect(state.rpcCalls.some(call => call.name === "powerhub_subscriber_quota_summary_v2")).toBe(true);
+    expect(state.rpcCalls.some(call => call.name === "powerhub_subscriber_quota_summary" || call.name === "powerhub_effective_tenant_quota")).toBe(false);
   });
 
-  it("rejects a missing exact count in the legacy subscriber quota fallback", async () => {
-    state.missingRpcs.add("powerhub_subscriber_quota_summary");
+  it("rejects an incomplete count in the required v2 quota snapshot", async () => {
     state.subscriberHeadCount.missing = true;
     const caller = powerhubRouter.createCaller({ user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never, req: {} as never, res: {} as never });
     await expect(caller.subscribers.quota({ siteId: 10 })).rejects.toMatchObject({
       code: "INTERNAL_SERVER_ERROR",
-      message: "تعذر احتساب استهلاك المشتركين.",
+      message: "تعذر تأكيد عقد حصة المشتركين.",
     });
   });
 
@@ -2436,6 +2610,12 @@ describe("قوائم التشغيل الأساسية عبر Supabase", () => {
     const input = { tenantId: 20, siteId: 10, userId: 1,
       quota: { limit: 2, currentCount: 1, remaining: 1, plan: "professional" } };
     state.client.rpc = vi.fn(async (name: string, args: unknown) => {
+      if (name === "powerhub_subscriber_quota_summary_v2") {
+        state.rpcCalls.push({ name, args });
+        const count = state.tables.subscribers.filter(row => Number((row as Record<string, unknown>).tenant_id) === 20 && (row as Record<string, unknown>).archived_at == null).length;
+        return { data: [{ eligible: true, enabled: true, current_count: state.subscriberHeadCount.missing ? null : count,
+          quota_limit: 2, remaining: Math.max(0, 2 - count), limit_source: "manual", can_create: count < 2 }], error: null };
+      }
       if (name === "powerhub_record_quota_alert") {
         state.rpcCalls.push({ name, args });
         return { data: [{ recorded: true, alert_id: 901 }], error: null };
@@ -2478,6 +2658,127 @@ describe("قوائم التشغيل الأساسية عبر Supabase", () => {
     expect(state.rpcCalls).toEqual(expect.arrayContaining([expect.objectContaining({ name: "powerhub_bulk_upsert_subscribers", args: expect.objectContaining({ p_tenant_id: 20, p_site_id: 10, p_user_id: 1, p_update_existing: false, p_quota_limit: 500 }) })]));
     expect(state.inserts.filter((entry) => entry.table === "subscribers")).toEqual([]);
     expect(state.updates).toEqual([]);
+  });
+
+  it("does not let a rejected reference reserve the phone of a later valid import row", async () => {
+    const caller = powerhubRouter.createCaller({ user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never, req: {} as never, res: {} as never });
+    const row = { fullName: "مشترك اختبار", phone: "+970595000111", subscriptionType: "residential" as const };
+    const result = await caller.subscribers.bulkImport({ siteId: 10, updateExisting: true, rows: [
+      { ...row, sourceRow: 3, subscriberNo: "!" },
+      { ...row, sourceRow: 2, subscriberNo: "MAIN-NEW" },
+      { ...row, sourceRow: 4, subscriberNo: "MAIN-OTHER" },
+    ] });
+    expect(result.created).toHaveLength(1);
+    expect(result.failed).toEqual([
+      expect.objectContaining({ sourceRow: 3, reason: "الرقم المرجعي غير صالح." }),
+      expect.objectContaining({ sourceRow: 4, reason: "رقم الجوال مكرر داخل ملف الاستيراد." }),
+    ]);
+    expect(state.rpcCalls.filter(call => call.name === "powerhub_bulk_upsert_subscribers")).toEqual([
+      expect.objectContaining({ args: expect.objectContaining({ p_rows: [expect.objectContaining({ sourceRow: 2, subscriberNo: "MAIN-NEW" })] }) }),
+    ]);
+  });
+
+  it.each([
+    { label: "missing response", response: null },
+    { label: "no result row", response: [] },
+    { label: "missing accepted row", response: [{ created: [], updated: [], failed: [], replayed: false }] },
+    { label: "duplicate outcome", response: [{ created: [{ sourceRow: 2 }], updated: [], failed: [{ sourceRow: 2 }], replayed: false }] },
+    { label: "unexpected source row", response: [{ created: [{ sourceRow: 3 }], updated: [], failed: [], replayed: false }] },
+    { label: "missing replay flag", response: [{ created: [{ sourceRow: 2 }], updated: [], failed: [] }] },
+    { label: "non-array outcome", response: [{ created: null, updated: [], failed: [], replayed: false }] },
+    { label: "update with create-only request", response: [{ created: [], updated: [{ sourceRow: 2 }], failed: [], replayed: false }] },
+  ])("does not report unconfirmed bulk import as success: $label", async ({ response }) => {
+    const caller = powerhubRouter.createCaller({ user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never, req: {} as never, res: {} as never });
+    state.client.rpc = vi.fn(async (name: string, args: unknown) => {
+      if (name === "powerhub_bulk_upsert_subscribers") {
+        state.rpcCalls.push({ name, args });
+        return { data: response, error: null };
+      }
+      return state.defaultRpc(name, args);
+    });
+    await expect(caller.subscribers.bulkImport({ siteId: 10, updateExisting: false, rows: [{ sourceRow: 2, fullName: "مشترك اختبار", phone: "+970595000111", subscriptionType: "residential" }] }))
+      .rejects.toMatchObject({ code: "INTERNAL_SERVER_ERROR", message: "تعذر تأكيد نتيجة الاستيراد الجماعي. تحقق من حالة العملية قبل إعادة المحاولة." });
+    expect(state.rpcCalls.filter(call => call.name === "powerhub_bulk_upsert_subscribers")).toHaveLength(1);
+    expect(state.rpcCalls.some(call => call.name === "powerhub_record_quota_alert")).toBe(false);
+  });
+
+  it("returns complete replay results including rejected rows without issuing a second import", async () => {
+    const caller = powerhubRouter.createCaller({ user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never, req: {} as never, res: {} as never });
+    state.client.rpc = vi.fn(async (name: string, args: unknown) => {
+      if (name === "powerhub_bulk_upsert_subscribers") {
+        state.rpcCalls.push({ name, args });
+        return { data: [{ created: [{ id: 31, sourceRow: 2, fullName: "مشترك اختبار", subscriberNo: "MAIN-NEW" }], updated: [], failed: [{ sourceRow: 3, fullName: "مشترك آخر", reason: "quota" }], replayed: true }], error: null };
+      }
+      return state.defaultRpc(name, args);
+    });
+    const result = await caller.subscribers.bulkImport({ siteId: 10, updateExisting: false, rows: [
+      { sourceRow: 2, fullName: "مشترك اختبار", phone: "+970595000111", subscriptionType: "residential" },
+      { sourceRow: 3, fullName: "مشترك آخر", phone: "+970595000112", subscriptionType: "residential" },
+    ] });
+    expect(result).toMatchObject({ created: [{ sourceRow: 2 }], updated: [], failed: [{ sourceRow: 3 }], notificationsQueued: 0 });
+    expect(result.message).toContain("تمت إعادة نتيجة استيراد جماعي سابقة");
+    expect(state.rpcCalls.filter(call => call.name === "powerhub_bulk_upsert_subscribers")).toHaveLength(1);
+    expect(state.rpcCalls.some(call => call.name === "powerhub_record_quota_alert")).toBe(false);
+  });
+
+  it.each([
+    { reason: "SUBSCRIBER_FEATURE_DISABLED", message: "استعادة المشترك غير متاحة وفق سياسة الاشتراك الحالية." },
+    { reason: "SUBSCRIBER_QUOTA_REACHED", message: "لا توجد سعة متاحة في الحصة لاستعادة المشترك." },
+  ])("reports authoritative lifecycle refusal: $reason", async ({ reason, message }) => {
+    const caller = powerhubRouter.createCaller({ user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never, req: {} as never, res: {} as never });
+    state.client.rpc = vi.fn(async (name: string, args: unknown) => {
+      if (name === "powerhub_change_subscriber_lifecycle") {
+        state.rpcCalls.push({ name, args });
+        return { data: null, error: { code: "P0001", message: reason } };
+      }
+      return state.defaultRpc(name, args);
+    });
+    await expect(caller.subscribers.lifecycle({ siteId: 10, subscriberId: 30, action: "restore" }))
+      .rejects.toMatchObject({ code: "PRECONDITION_FAILED", message });
+    expect(state.rpcCalls.filter(call => call.name === "powerhub_change_subscriber_lifecycle")).toHaveLength(1);
+  });
+
+  it.each([false, true])("preserves confirmed lifecycle replay status: %s", async (replayed) => {
+    const caller = powerhubRouter.createCaller({ user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never, req: {} as never, res: {} as never });
+    state.client.rpc = vi.fn(async (name: string, args: unknown) => {
+      if (name === "powerhub_change_subscriber_lifecycle") {
+        state.rpcCalls.push({ name, args });
+        return { data: [{ subscriber_id: "30", action: "restore", service_status: "active", archived_at: null, purge_after_at: null, replayed }], error: null };
+      }
+      return state.defaultRpc(name, args);
+    });
+    await expect(caller.subscribers.lifecycle({ siteId: 10, subscriberId: 30, action: "restore" })).resolves.toEqual({
+      subscriberId: 30, action: "restore", serviceStatus: "active", archivedAt: null, purgeAfterAt: null, replayed,
+    });
+    expect(state.rpcCalls.filter(call => call.name === "powerhub_change_subscriber_lifecycle")).toHaveLength(1);
+  });
+
+  it.each([
+    { label: "empty result", response: [] },
+    { label: "missing replay status", response: [{ subscriber_id: 30, action: "restore", service_status: "active" }] },
+    { label: "missing service status", response: [{ subscriber_id: 30, action: "restore", replayed: false }] },
+    { label: "ambiguous result", response: [{ subscriber_id: 30, action: "restore", service_status: "active", replayed: false }, { subscriber_id: 30, action: "restore", service_status: "active", replayed: false }] },
+  ])("does not confirm incomplete lifecycle outcome: $label", async ({ response }) => {
+    const caller = powerhubRouter.createCaller({ user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never, req: {} as never, res: {} as never });
+    state.client.rpc = vi.fn(async (name: string, args: unknown) => {
+      if (name === "powerhub_change_subscriber_lifecycle") {
+        state.rpcCalls.push({ name, args });
+        return { data: response, error: null };
+      }
+      return state.defaultRpc(name, args);
+    });
+    await expect(caller.subscribers.lifecycle({ siteId: 10, subscriberId: 30, action: "restore" }))
+      .rejects.toMatchObject({ code: "INTERNAL_SERVER_ERROR" });
+    expect(state.rpcCalls.filter(call => call.name === "powerhub_change_subscriber_lifecycle")).toHaveLength(1);
+  });
+
+  it("rejects duplicate spreadsheet row identities before the bulk write", async () => {
+    const caller = powerhubRouter.createCaller({ user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never, req: {} as never, res: {} as never });
+    const row = { sourceRow: 2, fullName: "مشترك اختبار", subscriptionType: "residential" as const };
+    await expect(caller.subscribers.bulkImport({ siteId: 10, updateExisting: false, rows: [
+      { ...row, phone: "+970595000111" }, { ...row, phone: "+970595000112" },
+    ] })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(state.rpcCalls.some(call => call.name === "powerhub_bulk_upsert_subscribers")).toBe(false);
   });
 
   it("يراجع أرقام المشتركين من Supabase دون MySQL", async () => {
