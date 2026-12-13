@@ -123,14 +123,14 @@ export function bindSqlInternalEdges(coverage,read,edges=sqlInternalEdges){
 // Keep them separate from the application closure denominator and require a
 // fresh source review when their exact fixture changes.
 export const localCorrectionSource='supabase/tests/fixtures/pr359_cba_deposit_reconciliation_candidate_20261210.sql';
-export const localCorrectionBlob='7c441db145213fa4a4cff99759592d0de6899f86';
+export const localCorrectionBlob='8b3df43ab7adf7a836ece6ccfba65649375e2fd1';
 export const localCorrectionContracts=Object.freeze([
  ['powerhub_cba_deposit_unused_receipt_source',[]],
- ['powerhub_cba_deposit_receipt_correction_request',['powerhub_cba_deposit_unused_receipt_source']],
- ['powerhub_cba_deposit_receipt_correction_approve',['powerhub_cba_deposit_unused_receipt_source','powerhub_refund_subscriber_security_deposit','powerhub_financial_gl_post_source']],
- ['powerhub_cba_deposit_refund_recovery_request',[]],
- ['powerhub_cba_deposit_refund_recovery_approve',['powerhub_record_security_deposit_receipt','powerhub_financial_gl_post_source']],
- ['powerhub_cba_deposit_application_correction_request',['powerhub_financial_gl_source_plan']]
+ ['powerhub_cba_deposit_receipt_correction_request',['powerhub_financial_gl_authorized_actor','powerhub_cba_deposit_unused_receipt_source']],
+ ['powerhub_cba_deposit_receipt_correction_approve',['powerhub_financial_gl_authorized_actor','powerhub_cba_deposit_unused_receipt_source','powerhub_refund_subscriber_security_deposit','powerhub_financial_gl_post_source']],
+ ['powerhub_cba_deposit_refund_recovery_request',['powerhub_financial_gl_authorized_actor']],
+ ['powerhub_cba_deposit_refund_recovery_approve',['powerhub_financial_gl_authorized_actor','powerhub_record_security_deposit_receipt','powerhub_financial_gl_post_source']],
+ ['powerhub_cba_deposit_application_correction_request',['powerhub_financial_gl_authorized_actor','powerhub_financial_gl_source_plan']]
 ]);
 export function localCorrectionCoverage(read,files,expectedBlob=localCorrectionBlob){
  const {blob,source}=read(localCorrectionSource);

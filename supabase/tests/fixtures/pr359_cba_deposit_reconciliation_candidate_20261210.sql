@@ -285,8 +285,29 @@ BEGIN
   OR g.reverses_entry_id IS NOT NULL
   OR EXISTS(SELECT 1 FROM public.financial_gl_entries x WHERE x.reverses_entry_id=g.id)
   OR EXISTS(SELECT 1 FROM public.subscriber_balance_ledger x WHERE x.source_ledger_id=l.id)
-  OR (SELECT count(*) FROM public.subscriber_balance_ledger x WHERE x.tenant_id=p_tenant
-       AND x.site_id=p_site AND x.subscriber_id=p.subscriber_id AND x.balance_type='security_deposit')<>1
+  -- A prior fully allocated receipt is history, not available money. Only
+  -- the selected unused receipt may contribute to the current balance.
+  OR (SELECT coalesce(sum(CASE x.direction WHEN 'credit' THEN x.amount ELSE -x.amount END),0)
+       FROM public.subscriber_balance_ledger x WHERE x.tenant_id=p_tenant
+       AND x.site_id=p_site AND x.subscriber_id=p.subscriber_id AND x.balance_type='security_deposit')
+       IS DISTINCT FROM p.amount
+  OR EXISTS(SELECT 1 FROM public.subscriber_balance_ledger x
+       WHERE x.tenant_id=p_tenant AND x.site_id=p_site AND x.subscriber_id=p.subscriber_id
+        AND x.balance_type='security_deposit' AND NOT (
+         (x.entry_type='receipt' AND x.direction='credit' AND x.source_ledger_id IS NULL)
+         OR (x.entry_type IN ('application','refund') AND x.direction='debit'
+          AND EXISTS(SELECT 1 FROM public.subscriber_balance_ledger q
+           WHERE q.id=x.source_ledger_id AND q.tenant_id=x.tenant_id AND q.site_id=x.site_id
+            AND q.subscriber_id=x.subscriber_id AND q.balance_type='security_deposit'
+            AND q.entry_type='receipt' AND q.direction='credit' AND q.created_at<=x.created_at))))
+  OR EXISTS(SELECT 1 FROM public.subscriber_balance_ledger q
+       WHERE q.tenant_id=p_tenant AND q.site_id=p_site AND q.subscriber_id=p.subscriber_id
+        AND q.balance_type='security_deposit' AND q.entry_type='receipt' AND q.direction='credit'
+        AND q.id<>l.id AND q.amount IS DISTINCT FROM (
+          SELECT coalesce(sum(u.amount),0) FROM public.subscriber_balance_ledger u
+          WHERE u.source_ledger_id=q.id AND u.tenant_id=q.tenant_id AND u.site_id=q.site_id
+            AND u.subscriber_id=q.subscriber_id AND u.balance_type='security_deposit'
+            AND u.entry_type IN ('application','refund') AND u.direction='debit'))
   OR EXISTS(SELECT 1 FROM public.invoices i WHERE i.tenant_id=p_tenant AND i.site_id=p_site
        AND i.subscriber_id=p.subscriber_id AND i.balance_due>0 AND i.status NOT IN ('draft','cancelled','paid'))
  THEN RAISE EXCEPTION 'CBA_DEPOSIT_CORRECTION_REQUIRES_UNUSED_SINGLE_RECEIPT' USING ERRCODE='22023'; END IF;

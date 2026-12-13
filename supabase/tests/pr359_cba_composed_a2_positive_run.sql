@@ -1819,6 +1819,51 @@ BEGIN
  IF NOT rejected THEN RAISE EXCEPTION 'CB_A_DEPOSIT_DUPLICATE_CORRECTION_ACCEPTED'; END IF;
  RAISE NOTICE 'PR359_CBA_UNUSED_RECEIPT_COMPENSATION_PASS; maker/checker; atomic source and GL; exact replay; no outbound payment event; NOT_CERTIFIED';
 END $deposit_compensation$;
+-- A new unused receipt may be compensated even when earlier receipt lots are
+-- fully exhausted. A competing available receipt must block approval.
+DO $deposit_history_compensation$
+DECLARE tenant bigint; site bigint; maker bigint; checker bigint; account bigint; subscriber bigint;
+ op uuid:=gen_random_uuid(); rec record; extra record; post jsonb; outcome jsonb; rejected boolean:=false;
+ before_rows jsonb; after_rows jsonb;
+BEGIN
+ SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id WHERE t.slug='cba-a2-deposit-gl-fixture';
+ SELECT id INTO STRICT maker FROM public.users WHERE email='cba-a2-receipt@example.invalid';
+ SELECT id INTO STRICT checker FROM public.users WHERE email='cba-a2-gl-reviewer@example.invalid';
+ SELECT id INTO STRICT account FROM public.company_accounts WHERE tenant_id=tenant AND name='CB-A deposit GL cash';
+ SELECT id INTO STRICT subscriber FROM public.subscribers WHERE tenant_id=tenant AND site_id=site AND phone='0000000925';
+ SELECT * INTO STRICT rec FROM public.powerhub_record_security_deposit_receipt(
+  tenant,site,maker,subscriber,'CBA-HISTORY-'||op::text,20,account,'cash',NULL,gen_random_uuid());
+ post:=public.powerhub_financial_gl_post_source(tenant,site,'payment',rec.payment_id,checker);
+ PERFORM public.powerhub_cba_deposit_receipt_correction_request(tenant,site,rec.payment_id,maker,op,'New duplicate receipt after settled history');
+ SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) INTO before_rows FROM public.subscriber_balance_ledger l
+ WHERE l.tenant_id=tenant AND l.site_id=site AND l.subscriber_id=subscriber;
+ BEGIN
+  SELECT * INTO STRICT extra FROM public.powerhub_record_security_deposit_receipt(
+   tenant,site,maker,subscriber,'CBA-COMPETING-'||op::text,5,account,'cash',NULL,gen_random_uuid());
+  BEGIN
+   PERFORM public.powerhub_cba_deposit_receipt_correction_approve(tenant,site,op,checker);
+  EXCEPTION WHEN SQLSTATE '22023' THEN
+   IF SQLERRM='CBA_DEPOSIT_CORRECTION_REQUIRES_UNUSED_SINGLE_RECEIPT' THEN rejected:=true; ELSE RAISE; END IF;
+  END;
+  IF NOT rejected OR EXISTS(SELECT 1 FROM public.financial_deposit_receipt_corrections_cba c WHERE c.operation_id=op AND c.approved_by IS NOT NULL)
+  THEN RAISE EXCEPTION 'CB_A_COMPETING_RECEIPT_NOT_BLOCKED'; END IF;
+  RAISE EXCEPTION 'CB_A_COMPETING_FIXTURE_ROLLBACK' USING ERRCODE='P0002';
+ EXCEPTION WHEN SQLSTATE 'P0002' THEN
+  IF SQLERRM IS DISTINCT FROM 'CB_A_COMPETING_FIXTURE_ROLLBACK' THEN RAISE; END IF;
+ END;
+ SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) INTO after_rows FROM public.subscriber_balance_ledger l
+ WHERE l.tenant_id=tenant AND l.site_id=site AND l.subscriber_id=subscriber;
+ IF before_rows IS DISTINCT FROM after_rows THEN RAISE EXCEPTION 'CB_A_COMPETING_RECEIPT_ROLLBACK'; END IF;
+ outcome:=public.powerhub_cba_deposit_receipt_correction_approve(tenant,site,op,checker);
+ IF outcome->>'status' IS DISTINCT FROM 'compensated'
+ OR (SELECT coalesce(sum(CASE l.direction WHEN 'credit' THEN l.amount ELSE -l.amount END),0)
+    FROM public.subscriber_balance_ledger l WHERE l.tenant_id=tenant AND l.site_id=site
+      AND l.subscriber_id=subscriber AND l.balance_type='security_deposit')<>0
+ OR EXISTS(SELECT 1 FROM jsonb_array_elements(before_rows) j
+   WHERE NOT EXISTS(SELECT 1 FROM public.subscriber_balance_ledger l WHERE l.id=(j->>'id')::bigint AND to_jsonb(l)=j))
+ THEN RAISE EXCEPTION 'CB_A_HISTORICAL_RECEIPT_COMPENSATION'; END IF;
+ RAISE NOTICE 'PR359_CBA_SETTLED_HISTORY_COMPENSATION_PASS; competing receipt blocked; old rows preserved; exact balance';
+END $deposit_history_compensation$;
 -- A recovered payout is a new incoming receipt, backed by an independently
 -- attested reference. Test the existing wallet lifecycle without dispatch.
 DO $deposit_refund_recovery$
@@ -1896,6 +1941,33 @@ BEGIN
     CROSS JOIN LATERAL public.powerhub_payment_completion_page_v2(tenant,site,a.id,'cba-recovery-reconcile',0) p
     WHERE a.tenant_id=tenant AND a.site_id=site AND a.name='CB-A deposit receipt messaging' AND p.id=original_refund)
  THEN RAISE EXCEPTION 'CB_A_RECOVERY_INCOMING_PAGE_MISMATCH'; END IF;
+ -- Exercise the actual queue writer for the recovered incoming payment.
+ DECLARE
+  automation bigint; template bigint; actor bigint; subscriber bigint; phone text;
+  occurrence text:='cba-recovery-queue'; attempt uuid:=gen_random_uuid(); v_operation_key text; page jsonb;
+ BEGIN
+  SELECT a.id,a.template_id INTO STRICT automation,template FROM public.powerhub_message_automations a
+   WHERE a.tenant_id=tenant AND a.site_id=site AND a.name='CB-A deposit receipt messaging';
+  SELECT id INTO STRICT actor FROM public.users WHERE email='cba-a2-queue@example.invalid';
+  SELECT p.subscriber_id,s.phone INTO STRICT subscriber,phone FROM public.payments p JOIN public.subscribers s ON s.id=p.subscriber_id
+   WHERE p.id=receipt_id AND p.tenant_id=tenant AND p.site_id=site AND s.tenant_id=tenant AND s.site_id=site;
+  v_operation_key:=format('automation:%s:payment:%s',automation,receipt_id);
+  page:=jsonb_build_array(jsonb_build_object('subscriber_id',subscriber,'payment_id',receipt_id,
+   'operation_key',v_operation_key,'event_type','payment_received','template_id',template,'recipient',phone,
+   'scheduled_at',now(),'payload',jsonb_build_object('operationKey',v_operation_key,'automationId',automation,
+   'occurrenceKey',occurrence,'renderedText','Disposable recovered receipt')));
+  IF public.powerhub_claim_unified_automation_run_v2(tenant,site,automation,occurrence,attempt) IS DISTINCT FROM true
+  THEN RAISE EXCEPTION 'CB_A_RECOVERY_QUEUE_CLAIM'; END IF;
+  PERFORM public.powerhub_queue_automation_page_v2(tenant,site,automation,occurrence,attempt,actor,page);
+  PERFORM public.powerhub_queue_automation_page_v2(tenant,site,automation,occurrence,attempt,actor,page);
+  IF (SELECT count(*) FROM public.notification_messages m WHERE m.tenant_id=tenant AND m.automation_id=automation
+     AND m.payment_id=receipt_id AND m.status='pending' AND m.operation_key=v_operation_key)<>1
+   OR EXISTS(SELECT 1 FROM public.notification_messages m WHERE m.tenant_id=tenant AND m.automation_id=automation AND m.payment_id=original_refund)
+   OR EXISTS(SELECT 1 FROM public.powerhub_payment_completion_page_v2(tenant,site,automation,'cba-recovery-next',0) p WHERE p.id=receipt_id)
+  THEN RAISE EXCEPTION 'CB_A_RECOVERY_QUEUE_RECONCILIATION'; END IF;
+  PERFORM public.powerhub_finish_unified_automation_run_v2(tenant,site,automation,occurrence,attempt,'completed',1,1,0,0,NULL);
+ END;
+ RAISE NOTICE 'PR359_CBA_RECOVERY_QUEUE_EXACT_REPLAY_PASS; one pending receipt; no dispatch';
  RAISE NOTICE 'PR359_CBA_CORRECTION_DUPLICATE_INTENT_AND_INCOMING_PAGE_PASS; no dispatch';
  RAISE NOTICE 'PR359_CBA_REFUND_RECOVERY_PASS; wallet=45; source and GL; exact replay; new actual incoming event; no dispatch; NOT_CERTIFIED';
 END $deposit_refund_recovery$;
