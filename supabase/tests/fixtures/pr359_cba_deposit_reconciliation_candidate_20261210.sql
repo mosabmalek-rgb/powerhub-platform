@@ -324,7 +324,7 @@ CREATE FUNCTION public.powerhub_cba_deposit_receipt_correction_approve(
 ) RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog,public,pg_temp AS $approve$
 DECLARE c public.financial_deposit_receipt_corrections_cba%ROWTYPE; v jsonb; x record;
  original_post jsonb; refund_post jsonb; period_key text; original_receipt_id bigint;
- refund_id bigint; entry_id bigint; was_replay boolean;
+ refund_id bigint; v_refund_entry_id bigint; was_replay boolean;
 BEGIN
  IF current_database()<>'pr359_runtime_integration_test' THEN RAISE EXCEPTION 'CBA_DISPOSABLE_ONLY'; END IF;
  IF public.powerhub_financial_gl_authorized_actor(p_tenant,p_site,p_checker) IS DISTINCT FROM true
@@ -341,7 +341,7 @@ BEGIN
  was_replay:=c.approved_by IS NOT NULL;
  IF was_replay THEN
   IF c.approved_by IS DISTINCT FROM p_checker THEN RAISE EXCEPTION 'CBA_DEPOSIT_CORRECTION_REPLAY_CONFLICT' USING ERRCODE='23505'; END IF;
-  refund_id:=c.refund_payment_id; entry_id:=c.refund_gl_id;
+  refund_id:=c.refund_payment_id; v_refund_entry_id:=c.refund_gl_id;
  ELSE
   -- Match the existing refund writer's operation lock before taking subscriber lock.
   PERFORM pg_advisory_xact_lock(hashtextextended('security-deposit-refund:'||p_operation::text,0));
@@ -370,14 +370,14 @@ BEGIN
   refund_post:=public.powerhub_financial_gl_post_source(p_tenant,p_site,'payment',refund_id,p_checker);
   IF refund_post->>'status' IS DISTINCT FROM 'posted' OR (refund_post->>'alreadyPosted')::boolean IS DISTINCT FROM false
   THEN RAISE EXCEPTION 'CBA_DEPOSIT_CORRECTION_GL_POST' USING ERRCODE='23514'; END IF;
-  entry_id:=(refund_post->>'entryId')::bigint;
+  v_refund_entry_id:=(refund_post->>'entryId')::bigint;
  END IF;
  SELECT id INTO STRICT original_receipt_id FROM public.subscriber_balance_ledger
   WHERE tenant_id=p_tenant AND site_id=p_site AND payment_id=c.original_payment_id
    AND balance_type='security_deposit' AND entry_type='receipt' AND direction='credit' AND amount=c.amount;
  IF NOT EXISTS(SELECT 1 FROM public.financial_gl_entries e WHERE e.id=c.original_gl_id
    AND e.tenant_id=p_tenant AND e.site_id=p_site AND e.source_fingerprint=c.original_fingerprint)
- OR NOT EXISTS(SELECT 1 FROM public.financial_gl_entries e WHERE e.id=entry_id AND e.tenant_id=p_tenant AND e.site_id=p_site
+ OR NOT EXISTS(SELECT 1 FROM public.financial_gl_entries e WHERE e.id=v_refund_entry_id AND e.tenant_id=p_tenant AND e.site_id=p_site
    AND e.source_type='payment' AND e.source_id=refund_id::text AND e.accounting_policy_version='subscriber-refundable-deposit-refund-candidate-v1')
  OR (SELECT count(*) FROM public.subscriber_balance_ledger l WHERE l.source_ledger_id=original_receipt_id)<>1
  OR NOT EXISTS(SELECT 1 FROM public.subscriber_balance_ledger l WHERE l.tenant_id=p_tenant AND l.site_id=p_site
@@ -389,21 +389,21 @@ BEGIN
    AND b.tenant_id=p_tenant AND b.site_id=p_site AND b.related_payment_id=refund_id AND b.transaction_type='withdrawal'
    AND a.amount=c.amount AND b.amount=c.amount)
  OR (SELECT count(*) FROM public.financial_gl_lines WHERE entry_id=c.original_gl_id)<>2
- OR (SELECT count(*) FROM public.financial_gl_lines WHERE entry_id=entry_id)<>2
+ OR (SELECT count(*) FROM public.financial_gl_lines gl WHERE gl.entry_id=v_refund_entry_id)<>2
  OR EXISTS(SELECT 1 FROM public.financial_gl_lines a WHERE a.entry_id=c.original_gl_id AND NOT EXISTS(
-   SELECT 1 FROM public.financial_gl_lines b WHERE b.entry_id=entry_id AND b.account_code=a.account_code
+   SELECT 1 FROM public.financial_gl_lines b WHERE b.entry_id=v_refund_entry_id AND b.account_code=a.account_code
     AND b.side=CASE a.side WHEN 'debit' THEN 'credit' ELSE 'debit' END AND b.amount=a.amount))
  THEN RAISE EXCEPTION 'CBA_DEPOSIT_CORRECTION_COMPENSATION_PROOF' USING ERRCODE='23514'; END IF;
  IF NOT was_replay THEN
   UPDATE public.financial_deposit_receipt_corrections_cba SET approved_by=p_checker,approved_at=clock_timestamp(),
-    refund_payment_id=refund_id,refund_gl_id=entry_id WHERE operation_id=p_operation;
+    refund_payment_id=refund_id,refund_gl_id=v_refund_entry_id WHERE operation_id=p_operation;
   INSERT INTO public.audit_logs(tenant_id,site_id,user_id,entity_type,entity_id,action,after_data)
   VALUES(p_tenant,p_site,p_checker,'subscriber_balance',c.original_payment_id::text,'deposit_receipt_compensated',
    jsonb_build_object('operationId',p_operation,'makerId',c.requested_by,'checkerId',p_checker,'reason',c.reason,
-    'originalGLId',c.original_gl_id,'refundPaymentId',refund_id,'refundGLId',entry_id));
+    'originalGLId',c.original_gl_id,'refundPaymentId',refund_id,'refundGLId',v_refund_entry_id));
  END IF;
  RETURN jsonb_build_object('operationId',p_operation,'status','compensated','refundPaymentId',refund_id,
-  'refundGLEntryId',entry_id,'replayed',was_replay,'accountingCertification','NOT_CERTIFIED');
+  'refundGLEntryId',v_refund_entry_id,'replayed',was_replay,'accountingCertification','NOT_CERTIFIED');
 END $approve$;
 REVOKE ALL ON FUNCTION public.powerhub_cba_deposit_unused_receipt_source(bigint,bigint,bigint),
  public.powerhub_cba_deposit_receipt_correction_request(bigint,bigint,bigint,bigint,uuid,text),
