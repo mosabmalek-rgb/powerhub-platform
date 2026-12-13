@@ -411,4 +411,156 @@ REVOKE ALL ON FUNCTION public.powerhub_cba_deposit_unused_receipt_source(bigint,
 GRANT EXECUTE ON FUNCTION public.powerhub_cba_deposit_unused_receipt_source(bigint,bigint,bigint),
  public.powerhub_cba_deposit_receipt_correction_request(bigint,bigint,bigint,bigint,uuid,text),
  public.powerhub_cba_deposit_receipt_correction_approve(bigint,bigint,uuid,bigint) TO service_role;
+
+-- Refund recovery is a NEW confirmed receipt, never an assertion that cash
+-- previously paid out was never paid. No application reversal is implied.
+CREATE TABLE public.financial_deposit_refund_recoveries_cba (
+ operation_id uuid PRIMARY KEY,
+ tenant_id bigint NOT NULL, site_id bigint NOT NULL,
+ refund_payment_id bigint NOT NULL REFERENCES public.payments(id),
+ original_gl_id bigint NOT NULL,
+ original_fingerprint text NOT NULL,
+ amount numeric(14,2) NOT NULL CHECK(amount>0),
+ requested_by bigint NOT NULL REFERENCES public.users(id),
+ reason text NOT NULL CHECK(length(btrim(reason)) BETWEEN 10 AND 500),
+ recovery_reference text NOT NULL CHECK(length(btrim(recovery_reference)) BETWEEN 8 AND 160),
+ requested_at timestamptz NOT NULL DEFAULT now(),
+ approved_by bigint REFERENCES public.users(id),
+ approved_at timestamptz,
+ recovery_payment_id bigint UNIQUE REFERENCES public.payments(id),
+ recovery_gl_id bigint UNIQUE,
+ UNIQUE(tenant_id,site_id,refund_payment_id),
+ UNIQUE(tenant_id,recovery_reference),
+ FOREIGN KEY(original_gl_id,tenant_id,site_id) REFERENCES public.financial_gl_entries(id,tenant_id,site_id),
+ FOREIGN KEY(recovery_gl_id,tenant_id,site_id) REFERENCES public.financial_gl_entries(id,tenant_id,site_id),
+ CHECK((approved_by IS NULL AND approved_at IS NULL AND recovery_payment_id IS NULL AND recovery_gl_id IS NULL)
+ OR (approved_by IS NOT NULL AND approved_by<>requested_by AND approved_at IS NOT NULL
+     AND recovery_payment_id IS NOT NULL AND recovery_gl_id IS NOT NULL))
+);
+ALTER TABLE public.financial_deposit_refund_recoveries_cba ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.financial_deposit_refund_recoveries_cba FROM PUBLIC,anon,authenticated;
+GRANT SELECT,INSERT,UPDATE ON public.financial_deposit_refund_recoveries_cba TO service_role;
+
+CREATE FUNCTION public.powerhub_cba_deposit_refund_recovery_request(
+ p_tenant bigint,p_site bigint,p_refund bigint,p_maker bigint,p_operation uuid,p_reason text,p_reference text
+) RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog,public,pg_temp AS $request$
+DECLARE c public.financial_deposit_refund_recoveries_cba%ROWTYPE; p public.payments%ROWTYPE; g public.financial_gl_entries%ROWTYPE;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' THEN RAISE EXCEPTION 'CBA_DISPOSABLE_ONLY'; END IF;
+ IF p_operation IS NULL OR length(coalesce(btrim(p_reason),'')) NOT BETWEEN 10 AND 500
+  OR length(coalesce(btrim(p_reference),'')) NOT BETWEEN 8 AND 160
+  OR public.powerhub_financial_gl_authorized_actor(p_tenant,p_site,p_maker) IS DISTINCT FROM true
+ THEN RAISE EXCEPTION 'CBA_REFUND_RECOVERY_REQUEST_DENIED' USING ERRCODE='42501'; END IF;
+ PERFORM pg_advisory_xact_lock(hashtextextended('powerhub:cba-deposit-recovery:'||p_tenant||':'||p_site||':'||p_refund,0));
+ SELECT * INTO c FROM public.financial_deposit_refund_recoveries_cba
+ WHERE tenant_id=p_tenant AND site_id=p_site AND refund_payment_id=p_refund FOR UPDATE;
+ IF FOUND THEN
+  IF c.operation_id IS DISTINCT FROM p_operation OR c.requested_by IS DISTINCT FROM p_maker
+   OR c.reason IS DISTINCT FROM btrim(p_reason) OR c.recovery_reference IS DISTINCT FROM btrim(p_reference)
+  THEN RAISE EXCEPTION 'CBA_REFUND_RECOVERY_REQUEST_CONFLICT' USING ERRCODE='23505'; END IF;
+  RETURN jsonb_build_object('operationId',c.operation_id,'status',CASE WHEN c.approved_by IS NULL THEN 'pending_review' ELSE 'recovered' END,'replayed',true);
+ END IF;
+ SELECT * INTO STRICT p FROM public.payments x WHERE x.tenant_id=p_tenant AND x.site_id=p_site
+  AND x.id=p_refund AND x.payment_purpose='security_deposit_refund' AND x.status='completed';
+ SELECT * INTO STRICT g FROM public.financial_gl_entries x WHERE x.tenant_id=p_tenant AND x.site_id=p_site
+  AND x.source_type='payment' AND x.source_id=p.id::text AND x.source_revision=1
+  AND x.accounting_policy_version='subscriber-refundable-deposit-refund-candidate-v1';
+ IF p.amount<=0 OR g.reverses_entry_id IS NOT NULL
+  OR EXISTS(SELECT 1 FROM public.financial_gl_entries x WHERE x.reverses_entry_id=g.id)
+  OR EXISTS(SELECT 1 FROM public.financial_deposit_receipt_corrections_cba x WHERE x.refund_payment_id=p.id)
+ THEN RAISE EXCEPTION 'CBA_REFUND_RECOVERY_SOURCE_UNSUPPORTED' USING ERRCODE='22023'; END IF;
+ INSERT INTO public.financial_deposit_refund_recoveries_cba(operation_id,tenant_id,site_id,refund_payment_id,
+  original_gl_id,original_fingerprint,amount,requested_by,reason,recovery_reference)
+ VALUES(p_operation,p_tenant,p_site,p.id,g.id,g.source_fingerprint,p.amount,p_maker,btrim(p_reason),btrim(p_reference));
+ RETURN jsonb_build_object('operationId',p_operation,'status','pending_review','replayed',false);
+END $request$;
+
+CREATE FUNCTION public.powerhub_cba_deposit_refund_recovery_approve(
+ p_tenant bigint,p_site bigint,p_operation uuid,p_checker bigint
+) RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog,public,pg_temp AS $approve$
+DECLARE c public.financial_deposit_refund_recoveries_cba%ROWTYPE;
+ p public.payments%ROWTYPE; m public.account_transactions%ROWTYPE; x record;
+ original_post jsonb; recovery_post jsonb; period_key text; v_payment bigint; v_entry bigint; was_replay boolean;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' THEN RAISE EXCEPTION 'CBA_DISPOSABLE_ONLY'; END IF;
+ IF public.powerhub_financial_gl_authorized_actor(p_tenant,p_site,p_checker) IS DISTINCT FROM true
+ THEN RAISE EXCEPTION 'CBA_REFUND_RECOVERY_APPROVER_DENIED' USING ERRCODE='42501'; END IF;
+ SELECT * INTO STRICT c FROM public.financial_deposit_refund_recoveries_cba
+ WHERE tenant_id=p_tenant AND site_id=p_site AND operation_id=p_operation;
+ period_key:=to_char(clock_timestamp() AT TIME ZONE 'Asia/Gaza','YYYY-MM');
+ PERFORM pg_advisory_xact_lock(hashtextextended('powerhub:accrual-period:'||p_tenant||':'||p_site||':'||period_key,0));
+ PERFORM pg_advisory_xact_lock(hashtextextended('powerhub:gl-site:'||p_tenant||':'||p_site,0));
+ PERFORM pg_advisory_xact_lock(hashtextextended('powerhub:cba-deposit-recovery:'||p_tenant||':'||p_site||':'||c.refund_payment_id,0));
+ SELECT * INTO STRICT c FROM public.financial_deposit_refund_recoveries_cba
+ WHERE tenant_id=p_tenant AND site_id=p_site AND operation_id=p_operation FOR UPDATE;
+ IF c.requested_by=p_checker THEN RAISE EXCEPTION 'CBA_REFUND_RECOVERY_SELF_APPROVAL' USING ERRCODE='22023'; END IF;
+ was_replay:=c.approved_by IS NOT NULL;
+ IF was_replay AND c.approved_by IS DISTINCT FROM p_checker
+ THEN RAISE EXCEPTION 'CBA_REFUND_RECOVERY_REPLAY_CONFLICT' USING ERRCODE='23505'; END IF;
+ SELECT * INTO STRICT p FROM public.payments y WHERE y.tenant_id=p_tenant AND y.site_id=p_site
+  AND y.id=c.refund_payment_id AND y.payment_purpose='security_deposit_refund' AND y.status='completed';
+ SELECT * INTO STRICT m FROM public.account_transactions y WHERE y.tenant_id=p_tenant AND y.site_id=p_site
+  AND y.related_payment_id=p.id AND y.transaction_type='withdrawal';
+ IF p.amount IS DISTINCT FROM c.amount OR m.amount IS DISTINCT FROM c.amount
+ OR NOT EXISTS(SELECT 1 FROM public.financial_gl_entries g WHERE g.id=c.original_gl_id
+  AND g.tenant_id=p_tenant AND g.site_id=p_site AND g.source_fingerprint=c.original_fingerprint
+  AND g.source_type='payment' AND g.source_id=p.id::text AND g.accounting_policy_version='subscriber-refundable-deposit-refund-candidate-v1')
+ THEN RAISE EXCEPTION 'CBA_REFUND_RECOVERY_SOURCE_CHANGED' USING ERRCODE='23514'; END IF;
+ IF was_replay THEN
+  v_payment:=c.recovery_payment_id; v_entry:=c.recovery_gl_id;
+ ELSE
+  PERFORM pg_advisory_xact_lock(hashtextextended('security-deposit-receipt:'||p_operation::text,0));
+  PERFORM 1 FROM public.subscribers s WHERE s.tenant_id=p_tenant AND s.site_id=p_site AND s.id=p.subscriber_id FOR UPDATE;
+  IF NOT FOUND OR to_char(clock_timestamp() AT TIME ZONE 'Asia/Gaza','YYYY-MM')<>period_key
+   OR EXISTS(SELECT 1 FROM public.financial_gl_entries g WHERE g.reverses_entry_id=c.original_gl_id)
+   OR EXISTS(SELECT 1 FROM public.financial_deposit_receipt_corrections_cba y WHERE y.refund_payment_id=p.id)
+  THEN RAISE EXCEPTION 'CBA_REFUND_RECOVERY_SOURCE_CHANGED' USING ERRCODE='40001'; END IF;
+  original_post:=public.powerhub_financial_gl_post_source(p_tenant,p_site,'payment',p.id,p_checker);
+  IF (original_post->>'alreadyPosted')::boolean IS DISTINCT FROM true
+    OR (original_post->>'entryId')::bigint IS DISTINCT FROM c.original_gl_id
+  THEN RAISE EXCEPTION 'CBA_REFUND_RECOVERY_ORIGINAL_GL_PROOF' USING ERRCODE='23514'; END IF;
+  -- The checker attests actual recovered funds using the external reference.
+  -- The existing receipt writer retains its normal authorization and period checks.
+  SELECT * INTO STRICT x FROM public.powerhub_record_security_deposit_receipt(
+   p_tenant,p_site,p_checker,p.subscriber_id,'CBA-DR-'||p_operation::text,c.amount,m.account_id,
+   p.payment_method,c.recovery_reference,p_operation);
+  IF x.replayed IS DISTINCT FROM false OR x.payment_id IS NULL
+  THEN RAISE EXCEPTION 'CBA_REFUND_RECOVERY_RECEIPT_PROOF' USING ERRCODE='23514'; END IF;
+  v_payment:=x.payment_id;
+  recovery_post:=public.powerhub_financial_gl_post_source(p_tenant,p_site,'payment',v_payment,p_checker);
+  IF recovery_post->>'status' IS DISTINCT FROM 'posted' OR (recovery_post->>'alreadyPosted')::boolean IS DISTINCT FROM false
+  THEN RAISE EXCEPTION 'CBA_REFUND_RECOVERY_GL_POST' USING ERRCODE='23514'; END IF;
+  v_entry:=(recovery_post->>'entryId')::bigint;
+ END IF;
+ IF NOT EXISTS(SELECT 1 FROM public.payments y WHERE y.id=v_payment AND y.tenant_id=p_tenant AND y.site_id=p_site
+   AND y.subscriber_id=p.subscriber_id AND y.amount=c.amount AND y.payment_purpose='security_deposit'
+   AND y.status='completed' AND y.client_operation_id=p_operation::text AND y.reference_no=c.recovery_reference)
+ OR (SELECT count(*) FROM public.subscriber_balance_ledger l WHERE l.tenant_id=p_tenant AND l.site_id=p_site AND l.payment_id=v_payment
+   AND l.subscriber_id=p.subscriber_id AND l.balance_type='security_deposit' AND l.entry_type='receipt'
+   AND l.direction='credit' AND l.amount=c.amount AND l.source_ledger_id IS NULL)<>1
+ OR (SELECT count(*) FROM public.account_transactions y WHERE y.tenant_id=p_tenant AND y.site_id=p_site
+   AND y.related_payment_id=v_payment AND y.account_id=m.account_id AND y.transaction_type='deposit' AND y.amount=c.amount)<>1
+ OR NOT EXISTS(SELECT 1 FROM public.financial_gl_entries g WHERE g.id=v_entry AND g.tenant_id=p_tenant AND g.site_id=p_site
+   AND g.source_type='payment' AND g.source_id=v_payment::text AND g.accounting_policy_version='subscriber-refundable-deposit-receipt-candidate-v1')
+ OR (SELECT count(*) FROM public.financial_gl_lines l WHERE l.entry_id=c.original_gl_id)<>2
+ OR (SELECT count(*) FROM public.financial_gl_lines l WHERE l.entry_id=v_entry)<>2
+ OR EXISTS(SELECT 1 FROM public.financial_gl_lines a WHERE a.entry_id=c.original_gl_id AND NOT EXISTS(
+   SELECT 1 FROM public.financial_gl_lines b WHERE b.entry_id=v_entry AND b.account_code=a.account_code
+    AND b.side=CASE a.side WHEN 'debit' THEN 'credit' ELSE 'debit' END AND b.amount=a.amount))
+ THEN RAISE EXCEPTION 'CBA_REFUND_RECOVERY_PROOF' USING ERRCODE='23514'; END IF;
+ IF NOT was_replay THEN
+  UPDATE public.financial_deposit_refund_recoveries_cba SET approved_by=p_checker,approved_at=clock_timestamp(),
+   recovery_payment_id=v_payment,recovery_gl_id=v_entry WHERE operation_id=p_operation;
+  INSERT INTO public.audit_logs(tenant_id,site_id,user_id,entity_type,entity_id,action,after_data)
+  VALUES(p_tenant,p_site,p_checker,'subscriber_balance',p.id::text,'deposit_refund_recovered',
+   jsonb_build_object('operationId',p_operation,'makerId',c.requested_by,'checkerId',p_checker,'reason',c.reason,
+    'recoveryReference',c.recovery_reference,'originalGLId',c.original_gl_id,'recoveryPaymentId',v_payment,'recoveryGLId',v_entry));
+ END IF;
+ RETURN jsonb_build_object('operationId',p_operation,'status','recovered','recoveryPaymentId',v_payment,
+  'recoveryGLEntryId',v_entry,'replayed',was_replay,'accountingCertification','NOT_CERTIFIED');
+END $approve$;
+REVOKE ALL ON FUNCTION public.powerhub_cba_deposit_refund_recovery_request(bigint,bigint,bigint,bigint,uuid,text,text),
+ public.powerhub_cba_deposit_refund_recovery_approve(bigint,bigint,uuid,bigint) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.powerhub_cba_deposit_refund_recovery_request(bigint,bigint,bigint,bigint,uuid,text,text),
+ public.powerhub_cba_deposit_refund_recovery_approve(bigint,bigint,uuid,bigint) TO service_role;
 COMMIT;
