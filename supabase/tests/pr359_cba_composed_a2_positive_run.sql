@@ -1873,6 +1873,49 @@ BEGIN
  THEN RAISE EXCEPTION 'CB_A_REFUND_RECOVERY_RECONCILIATION'; END IF;
  RAISE NOTICE 'PR359_CBA_REFUND_RECOVERY_PASS; wallet=45; source and GL; exact replay; new actual incoming event; no dispatch; NOT_CERTIFIED';
 END $deposit_refund_recovery$;
+DO $deposit_application_correction_intent$
+DECLARE tenant bigint; site bigint; maker bigint; adjustment bigint; op uuid:=gen_random_uuid();
+ requested jsonb; replay jsonb; before_rows jsonb; after_rows jsonb; rejected boolean:=false;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'service_role' THEN RAISE EXCEPTION 'disposable correction intent only'; END IF;
+ SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id WHERE t.slug='cba-a2-deposit-gl-fixture';
+ SELECT id INTO STRICT maker FROM public.users WHERE email='cba-a2-receipt@example.invalid';
+ SELECT b.id INTO STRICT adjustment FROM public.billing_adjustments b
+ WHERE b.tenant_id=tenant AND b.site_id=site AND b.adjustment_type='security_deposit_applied' AND b.state='applied' AND b.amount=50;
+ SELECT jsonb_build_array(
+  (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id) FROM public.payments p WHERE p.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM public.account_transactions t WHERE t.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM public.subscriber_balance_ledger l WHERE l.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(i) ORDER BY i.id) FROM public.invoices i WHERE i.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(b) ORDER BY b.id) FROM public.billing_adjustments b WHERE b.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(e) ORDER BY e.id) FROM public.financial_gl_entries e WHERE e.tenant_id=tenant)) INTO before_rows;
+ requested:=public.powerhub_cba_deposit_application_correction_request(tenant,site,adjustment,maker,op,'Synthetic application correction review');
+ replay:=public.powerhub_cba_deposit_application_correction_request(tenant,site,adjustment,maker,op,'Synthetic application correction review');
+ IF requested->>'status' IS DISTINCT FROM 'pending_review'
+ OR (requested->>'replayed')::boolean IS DISTINCT FROM false
+ OR (replay->>'replayed')::boolean IS DISTINCT FROM true
+ OR (requested->>'executionAuthorized')::boolean IS DISTINCT FROM false
+ OR (replay->>'executionAuthorized')::boolean IS DISTINCT FROM false
+ OR (SELECT count(*) FROM public.financial_deposit_application_corrections_cba c
+    WHERE c.operation_id=op AND c.tenant_id=tenant AND c.site_id=site AND c.adjustment_id=adjustment
+      AND c.amount=50 AND c.requested_by=maker AND jsonb_array_length(c.source_snapshot->'lots')>=1)<>1
+ THEN RAISE EXCEPTION 'CB_A_APPLICATION_CORRECTION_INTENT_RESULT'; END IF;
+ BEGIN
+  PERFORM public.powerhub_cba_deposit_application_correction_request(tenant,site,adjustment,maker,op,'Changed correction review reason');
+ EXCEPTION WHEN SQLSTATE '23505' THEN
+  IF SQLERRM='CBA_APPLICATION_CORRECTION_REQUEST_CONFLICT' THEN rejected:=true; ELSE RAISE; END IF;
+ END;
+ IF NOT rejected THEN RAISE EXCEPTION 'CB_A_APPLICATION_CORRECTION_CHANGED_INTENT'; END IF;
+ SELECT jsonb_build_array(
+  (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id) FROM public.payments p WHERE p.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM public.account_transactions t WHERE t.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM public.subscriber_balance_ledger l WHERE l.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(i) ORDER BY i.id) FROM public.invoices i WHERE i.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(b) ORDER BY b.id) FROM public.billing_adjustments b WHERE b.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(e) ORDER BY e.id) FROM public.financial_gl_entries e WHERE e.tenant_id=tenant)) INTO after_rows;
+ IF before_rows IS DISTINCT FROM after_rows THEN RAISE EXCEPTION 'CB_A_APPLICATION_CORRECTION_INTENT_MUTATED_SOURCE'; END IF;
+ RAISE NOTICE 'PR359_CBA_APPLICATION_CORRECTION_INTENT_PASS; source verified; immutable request replay; no financial mutation; execution pending';
+END $deposit_application_correction_intent$;
 RESET ROLE;
 -- Verify the installed bodies as well as the pinned historical call sites.
 -- This is an observation on the composed schema, not global lock approval.
