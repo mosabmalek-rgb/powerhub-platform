@@ -182,4 +182,58 @@ BEGIN
  THEN RAISE EXCEPTION 'CB_A_DEPOSIT_REPORT_METADATA_DRIFT'; END IF;
  RAISE NOTICE 'PR359_CBA_DEPOSIT_REPORT_GATE_INSTALL_PASS; liability scope explicit; no GL policy change';
 END $deposit_gate$;
+-- Candidate-only source-specific correction evidence. Never creates an inverse
+-- journal or marks a correction executable. Existing approval and ACL stay intact.
+DO $deposit_correction_evidence$
+DECLARE fn oid:=to_regprocedure('public.powerhub_financial_gl_correction_readiness(bigint,bigint,text,integer,bigint)');
+ original text; expected text; before_metadata jsonb; after_metadata jsonb;
+ old_anchor text:=$a$    'accountingCertification','NOT_CERTIFIED'));$a$;
+ new_anchor text:=$a$    'depositCorrection',CASE
+     WHEN e.accounting_policy_version='subscriber-refundable-deposit-receipt-candidate-v1' AND e.source_type='payment' THEN
+       jsonb_build_object('kind','RECEIPT','requiresOperationalCorrection',true,'executionAuthorized',false,
+        'sourceAmount',(SELECT p.amount FROM public.payments p
+           WHERE p.tenant_id=e.tenant_id AND p.site_id=e.site_id AND p.id::text=e.source_id
+             AND p.payment_purpose='security_deposit'),
+        'dependentAllocationCount',(SELECT count(*) FROM public.subscriber_balance_ledger u
+           JOIN public.subscriber_balance_ledger r ON r.id=u.source_ledger_id
+           WHERE r.tenant_id=e.tenant_id AND r.site_id=e.site_id
+             AND r.payment_id::text=e.source_id AND r.balance_type='security_deposit'
+             AND r.entry_type='receipt' AND r.direction='credit'),
+        'dependentAllocationAmount',(SELECT coalesce(sum(u.amount),0) FROM public.subscriber_balance_ledger u
+           JOIN public.subscriber_balance_ledger r ON r.id=u.source_ledger_id
+           WHERE r.tenant_id=e.tenant_id AND r.site_id=e.site_id
+             AND r.payment_id::text=e.source_id AND r.balance_type='security_deposit'
+             AND r.entry_type='receipt' AND r.direction='credit'))
+     WHEN e.accounting_policy_version='subscriber-refundable-deposit-refund-candidate-v1' AND e.source_type='payment' THEN
+       jsonb_build_object('kind','REFUND','requiresOperationalCorrection',true,'executionAuthorized',false,
+        'sourceAmount',(SELECT p.amount FROM public.payments p
+           WHERE p.tenant_id=e.tenant_id AND p.site_id=e.site_id AND p.id::text=e.source_id
+             AND p.payment_purpose='security_deposit_refund'),
+        'allocationCount',(SELECT count(*) FROM public.subscriber_balance_ledger l
+           WHERE l.tenant_id=e.tenant_id AND l.site_id=e.site_id AND l.payment_id::text=e.source_id
+             AND l.balance_type='security_deposit' AND l.entry_type='refund' AND l.direction='debit'))
+     WHEN e.accounting_policy_version='subscriber-refundable-deposit-application-candidate-v1' AND e.source_type='deposit_application' THEN
+       jsonb_build_object('kind','APPLICATION','requiresOperationalCorrection',true,'executionAuthorized',false,
+        'sourceAmount',(SELECT b.amount FROM public.billing_adjustments b
+           WHERE b.tenant_id=e.tenant_id AND b.site_id=e.site_id AND b.id::text=e.source_id
+             AND b.adjustment_type='security_deposit_applied'),
+        'invoiceId',(SELECT b.invoice_id FROM public.billing_adjustments b
+           WHERE b.tenant_id=e.tenant_id AND b.site_id=e.site_id AND b.id::text=e.source_id
+             AND b.adjustment_type='security_deposit_applied'))
+     ELSE NULL END,
+    'accountingCertification','NOT_CERTIFIED'));$a$;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'postgres'
+ THEN RAISE EXCEPTION 'disposable correction evidence only'; END IF;
+ IF fn IS NULL THEN RAISE EXCEPTION 'CB_A_DEPOSIT_CORRECTION_REPORT_MISSING'; END IF;
+ SELECT to_jsonb(p)-'prosrc',pg_get_functiondef(p.oid) INTO STRICT before_metadata,original FROM pg_proc p WHERE p.oid=fn;
+ IF (length(original)-length(replace(original,old_anchor,'')))/length(old_anchor)<>1
+ THEN RAISE EXCEPTION 'CB_A_DEPOSIT_CORRECTION_REPORT_ANCHOR_DRIFT'; END IF;
+ expected:=replace(original,old_anchor,new_anchor);
+ EXECUTE expected;
+ SELECT to_jsonb(p)-'prosrc' INTO STRICT after_metadata FROM pg_proc p WHERE p.oid=fn;
+ IF before_metadata IS DISTINCT FROM after_metadata OR pg_get_functiondef(fn) IS DISTINCT FROM expected
+ THEN RAISE EXCEPTION 'CB_A_DEPOSIT_CORRECTION_REPORT_METADATA_DRIFT'; END IF;
+ RAISE NOTICE 'PR359_CBA_DEPOSIT_CORRECTION_SOURCE_EVIDENCE_INSTALL_PASS; read only; no execution authority';
+END $deposit_correction_evidence$;
 COMMIT;
