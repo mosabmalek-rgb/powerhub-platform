@@ -1727,6 +1727,69 @@ BEGIN
  IF wallet_before IS DISTINCT FROM wallet_after THEN RAISE EXCEPTION 'CB_A_DEPOSIT_CORRECTION_READINESS_MUTATED_SOURCE'; END IF;
  RAISE NOTICE 'PR359_CBA_DEPOSIT_CORRECTION_READINESS_PASS entries=%; source-specific correction required; no generic GL reversal; NOT_CERTIFIED',correction_count;
 END $deposit_gl_acceptance$;
+-- Isolated new receipt; the original lifecycle fixture remains unchanged.
+DO $deposit_compensation$
+DECLARE tenant bigint; site bigint; maker bigint; checker bigint; cash_account bigint;
+ sub record; rec record; op uuid:=gen_random_uuid(); posted jsonb; requested jsonb; approved jsonb; replay jsonb;
+ original_entry bigint; refund_id bigint; refund_entry bigint; before_rows jsonb; after_rows jsonb; report jsonb; rejected boolean;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'service_role' THEN RAISE EXCEPTION 'disposable correction only'; END IF;
+ SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id WHERE t.slug='cba-a2-deposit-gl-fixture';
+ SELECT id INTO STRICT maker FROM public.users WHERE email='cba-a2-receipt@example.invalid';
+ SELECT id INTO STRICT checker FROM public.users WHERE email='cba-a2-gl-reviewer@example.invalid';
+ SELECT id INTO STRICT cash_account FROM public.company_accounts WHERE tenant_id=tenant AND name='CB-A deposit GL cash';
+ SELECT * INTO STRICT sub FROM public.powerhub_create_subscriber(tenant,site,maker,
+  'CB-A unused deposit correction','0000000925',NULL,NULL,'residential',gen_random_uuid(),9999);
+ SELECT * INTO STRICT rec FROM public.powerhub_record_security_deposit_receipt(tenant,site,maker,sub.subscriber_id,
+  'CBA-DC-ORIG-'||op::text,35,cash_account,'cash',NULL,gen_random_uuid());
+ posted:=public.powerhub_financial_gl_post_source(tenant,site,'payment',rec.payment_id,checker);
+ original_entry:=(posted->>'entryId')::bigint;
+ requested:=public.powerhub_cba_deposit_receipt_correction_request(tenant,site,rec.payment_id,maker,op,'Synthetic duplicate receipt compensation');
+ IF requested->>'status' IS DISTINCT FROM 'pending_review' OR (requested->>'replayed')::boolean IS DISTINCT FROM false
+ THEN RAISE EXCEPTION 'CB_A_DEPOSIT_COMPENSATION_REQUEST'; END IF;
+ replay:=public.powerhub_cba_deposit_receipt_correction_request(tenant,site,rec.payment_id,maker,op,'Synthetic duplicate receipt compensation');
+ IF (replay->>'replayed')::boolean IS DISTINCT FROM true THEN RAISE EXCEPTION 'CB_A_DEPOSIT_COMPENSATION_REQUEST_REPLAY'; END IF;
+ rejected:=false;
+ BEGIN
+  PERFORM public.powerhub_cba_deposit_receipt_correction_approve(tenant,site,op,maker);
+ EXCEPTION WHEN SQLSTATE '22023' THEN
+  IF SQLERRM='CBA_DEPOSIT_CORRECTION_SELF_APPROVAL' THEN rejected:=true; ELSE RAISE; END IF;
+ END;
+ IF NOT rejected THEN RAISE EXCEPTION 'CB_A_DEPOSIT_COMPENSATION_SELF_APPROVAL'; END IF;
+ approved:=public.powerhub_cba_deposit_receipt_correction_approve(tenant,site,op,checker);
+ refund_id:=(approved->>'refundPaymentId')::bigint; refund_entry:=(approved->>'refundGLEntryId')::bigint;
+ IF approved->>'status' IS DISTINCT FROM 'compensated' OR (approved->>'replayed')::boolean IS DISTINCT FROM false
+ OR approved->>'accountingCertification' IS DISTINCT FROM 'NOT_CERTIFIED'
+ OR (SELECT count(*) FROM public.financial_deposit_receipt_corrections_cba c WHERE c.operation_id=op AND c.requested_by=maker AND c.approved_by=checker
+     AND c.original_gl_id=original_entry AND c.refund_gl_id=refund_entry AND c.refund_payment_id=refund_id)<>1
+ OR EXISTS(SELECT 1 FROM public.powerhub_payment_completion_events_v2 e WHERE e.payment_id=refund_id)
+ OR EXISTS(SELECT 1 FROM public.powerhub_payment_completion_targets_v2 t WHERE t.payment_id=refund_id)
+ THEN RAISE EXCEPTION 'CB_A_DEPOSIT_COMPENSATION_RESULT'; END IF;
+ SELECT jsonb_build_array(
+  (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id) FROM public.payments p WHERE p.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM public.account_transactions t WHERE t.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM public.subscriber_balance_ledger l WHERE l.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(e) ORDER BY e.id) FROM public.financial_gl_entries e WHERE e.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM public.financial_gl_lines l JOIN public.financial_gl_entries e ON e.id=l.entry_id WHERE e.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(c) ORDER BY c.operation_id) FROM public.financial_deposit_receipt_corrections_cba c WHERE c.tenant_id=tenant)) INTO before_rows;
+ replay:=public.powerhub_cba_deposit_receipt_correction_approve(tenant,site,op,checker);
+ SELECT jsonb_build_array(
+  (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id) FROM public.payments p WHERE p.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM public.account_transactions t WHERE t.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM public.subscriber_balance_ledger l WHERE l.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(e) ORDER BY e.id) FROM public.financial_gl_entries e WHERE e.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM public.financial_gl_lines l JOIN public.financial_gl_entries e ON e.id=l.entry_id WHERE e.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(c) ORDER BY c.operation_id) FROM public.financial_deposit_receipt_corrections_cba c WHERE c.tenant_id=tenant)) INTO after_rows;
+ IF (replay->>'replayed')::boolean IS DISTINCT FROM true OR (replay->>'refundPaymentId')::bigint IS DISTINCT FROM refund_id
+ OR (replay->>'refundGLEntryId')::bigint IS DISTINCT FROM refund_entry OR before_rows IS DISTINCT FROM after_rows
+ THEN RAISE EXCEPTION 'CB_A_DEPOSIT_COMPENSATION_REPLAY_MUTATED'; END IF;
+ report:=public.powerhub_financial_gl_subledger_reconciliation(tenant,site,to_char(now() AT TIME ZONE 'Asia/Gaza','YYYY-MM'));
+ IF (report->'securityDepositAccounting'->>'candidateNumericallyMatched')::boolean IS DISTINCT FROM true
+ OR (report->'securityDepositAccounting'->>'ledgerNet')::numeric IS DISTINCT FROM 0::numeric
+ OR (report->'securityDepositAccounting'->>'glLiabilityNet')::numeric IS DISTINCT FROM 0::numeric
+ THEN RAISE EXCEPTION 'CB_A_DEPOSIT_COMPENSATION_RECONCILIATION'; END IF;
+ RAISE NOTICE 'PR359_CBA_UNUSED_RECEIPT_COMPENSATION_PASS; maker/checker; atomic source and GL; exact replay; no outbound payment event; NOT_CERTIFIED';
+END $deposit_compensation$;
 RESET ROLE;
 -- Verify the installed bodies as well as the pinned historical call sites.
 -- This is an observation on the composed schema, not global lock approval.
