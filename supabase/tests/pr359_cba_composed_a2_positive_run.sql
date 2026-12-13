@@ -1809,6 +1809,14 @@ BEGIN
  OR (report->'securityDepositAccounting'->>'ledgerNet')::numeric IS DISTINCT FROM 0::numeric
  OR (report->'securityDepositAccounting'->>'glLiabilityNet')::numeric IS DISTINCT FROM 0::numeric
  THEN RAISE EXCEPTION 'CB_A_DEPOSIT_COMPENSATION_RECONCILIATION'; END IF;
+ -- A compensated source cannot be reused under a different correction intent.
+ rejected:=false;
+ BEGIN
+  PERFORM public.powerhub_cba_deposit_receipt_correction_request(tenant,site,rec.payment_id,maker,gen_random_uuid(),'Second correction of same receipt');
+ EXCEPTION WHEN SQLSTATE '23505' THEN
+  IF SQLERRM='CBA_DEPOSIT_CORRECTION_REQUEST_CONFLICT' THEN rejected:=true; ELSE RAISE; END IF;
+ END;
+ IF NOT rejected THEN RAISE EXCEPTION 'CB_A_DEPOSIT_DUPLICATE_CORRECTION_ACCEPTED'; END IF;
  RAISE NOTICE 'PR359_CBA_UNUSED_RECEIPT_COMPENSATION_PASS; maker/checker; atomic source and GL; exact replay; no outbound payment event; NOT_CERTIFIED';
 END $deposit_compensation$;
 -- A recovered payout is a new incoming receipt, backed by an independently
@@ -1871,6 +1879,24 @@ BEGIN
  OR (report->'securityDepositAccounting'->>'ledgerNet')::numeric IS DISTINCT FROM 45::numeric
  OR (report->'securityDepositAccounting'->>'glLiabilityNet')::numeric IS DISTINCT FROM 45::numeric
  THEN RAISE EXCEPTION 'CB_A_REFUND_RECOVERY_RECONCILIATION'; END IF;
+ rejected:=false;
+ BEGIN
+  PERFORM public.powerhub_cba_deposit_refund_recovery_request(tenant,site,original_refund,maker,gen_random_uuid(),
+   'Duplicate recovery of original payout','CBA-RECOVERY-'||gen_random_uuid()::text);
+ EXCEPTION WHEN SQLSTATE '23505' THEN
+  IF SQLERRM='CBA_REFUND_RECOVERY_REQUEST_CONFLICT' THEN rejected:=true; ELSE RAISE; END IF;
+ END;
+ IF NOT rejected THEN RAISE EXCEPTION 'CB_A_DUPLICATE_REFUND_RECOVERY_ACCEPTED'; END IF;
+ -- The actual recovered receipt remains discoverable after an exact replay.
+ -- The historical outgoing payout must never enter the incoming page.
+ IF (SELECT count(*) FROM public.powerhub_message_automations a
+    CROSS JOIN LATERAL public.powerhub_payment_completion_page_v2(tenant,site,a.id,'cba-recovery-reconcile',0) p
+    WHERE a.tenant_id=tenant AND a.site_id=site AND a.name='CB-A deposit receipt messaging' AND p.id=receipt_id)<>1
+ OR EXISTS(SELECT 1 FROM public.powerhub_message_automations a
+    CROSS JOIN LATERAL public.powerhub_payment_completion_page_v2(tenant,site,a.id,'cba-recovery-reconcile',0) p
+    WHERE a.tenant_id=tenant AND a.site_id=site AND a.name='CB-A deposit receipt messaging' AND p.id=original_refund)
+ THEN RAISE EXCEPTION 'CB_A_RECOVERY_INCOMING_PAGE_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_CORRECTION_DUPLICATE_INTENT_AND_INCOMING_PAGE_PASS; no dispatch';
  RAISE NOTICE 'PR359_CBA_REFUND_RECOVERY_PASS; wallet=45; source and GL; exact replay; new actual incoming event; no dispatch; NOT_CERTIFIED';
 END $deposit_refund_recovery$;
 DO $deposit_application_correction_intent$
