@@ -99,6 +99,47 @@ BEGIN
  THEN RAISE EXCEPTION 'CB_A_SCHEDULE_TERMINAL_COUNT_MISMATCH'; END IF;
  RAISE NOTICE 'PR359_CBA_COMPOSED_A2_RUN_SCHEDULING_EXCLUSION_PASS; sequential SQL only';
 END $schedule$;
+-- Legacy RPCs must not acquire, extend or finalize a v2 run.
+DO $legacy_fence$
+DECLARE tenant bigint; site bigint; automation bigint; attempt uuid:=gen_random_uuid();
+ occurrence text:='cba-legacy-fence'; before_row jsonb; after_row jsonb;
+BEGIN
+ SELECT t.id,s.id,a.id INTO STRICT tenant,site,automation
+ FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id
+ JOIN public.powerhub_message_automations a ON a.tenant_id=t.id AND a.site_id=s.id
+ WHERE t.slug='cba-a2-run-fixture' AND a.name='CB-A automatic payment';
+ IF public.powerhub_claim_unified_automation_run_v2(tenant,site,automation,occurrence,attempt) IS DISTINCT FROM true
+ THEN RAISE EXCEPTION 'CB_A_LEGACY_FENCE_V2_CLAIM_FAILED'; END IF;
+ SELECT to_jsonb(r) INTO STRICT before_row FROM public.powerhub_message_automation_runs r
+ WHERE r.automation_id=automation AND r.occurrence_key=occurrence;
+ BEGIN
+  PERFORM public.powerhub_claim_unified_automation_run(tenant,site,automation,'cba-legacy-new');
+  RAISE EXCEPTION 'CB_A_LEGACY_CLAIM_ACCEPTED';
+ EXCEPTION WHEN SQLSTATE '55000' THEN
+  IF SQLERRM IS DISTINCT FROM 'AUTOMATION_LEGACY_PRODUCER_RETIRED' THEN RAISE; END IF;
+ END;
+ BEGIN
+  PERFORM public.powerhub_touch_unified_automation_run(tenant,automation,occurrence);
+  RAISE EXCEPTION 'CB_A_LEGACY_TOUCH_ACCEPTED';
+ EXCEPTION WHEN SQLSTATE '55000' THEN
+  IF SQLERRM IS DISTINCT FROM 'AUTOMATION_LEGACY_PRODUCER_RETIRED' THEN RAISE; END IF;
+ END;
+ BEGIN
+  PERFORM public.powerhub_finish_unified_automation_run(tenant,automation,occurrence,'completed',0,0,0,0,NULL);
+  RAISE EXCEPTION 'CB_A_LEGACY_FINISH_ACCEPTED';
+ EXCEPTION WHEN SQLSTATE '55000' THEN
+  IF SQLERRM IS DISTINCT FROM 'AUTOMATION_LEGACY_PRODUCER_RETIRED' THEN RAISE; END IF;
+ END;
+ SELECT to_jsonb(r) INTO STRICT after_row FROM public.powerhub_message_automation_runs r
+ WHERE r.automation_id=automation AND r.occurrence_key=occurrence;
+ IF after_row IS DISTINCT FROM before_row OR EXISTS(SELECT 1 FROM public.powerhub_message_automation_runs r
+ WHERE r.automation_id=automation AND r.occurrence_key='cba-legacy-new')
+ THEN RAISE EXCEPTION 'CB_A_LEGACY_FENCE_MUTATED_RUN'; END IF;
+ IF public.powerhub_touch_unified_automation_run_v2(tenant,site,automation,occurrence,attempt) IS DISTINCT FROM true
+ THEN RAISE EXCEPTION 'CB_A_LEGACY_FENCE_V2_TOUCH_FAILED'; END IF;
+ PERFORM public.powerhub_finish_unified_automation_run_v2(tenant,site,automation,occurrence,attempt,'completed',0,0,0,0,NULL);
+ RAISE NOTICE 'PR359_CBA_LEGACY_AUTOMATION_RPC_FENCE_PASS; 3 retired entrypoints; v2 claim/touch/finish preserved';
+END $legacy_fence$;
 RESET ROLE;
 -- Real receipt writer, not direct payment inserts. All data rolls back.
 -- No delivery or external calls. Eligibility snapshot is candidate policy only.

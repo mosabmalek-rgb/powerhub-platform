@@ -397,6 +397,14 @@ if [[ "$kind" == historical-candidate ]]; then
     echo PR359_CBA_DEPOSIT_RECEIPT_POSTING_GROUP_FAIL >&2
     runtime_failed=1
   fi
+  # Retire the legacy automation RPC entrypoints on the clean candidate.
+  # A live worker drain and direct writer closure are still separate gates.
+  if sql < supabase/tests/fixtures/pr359_cba_legacy_automation_cutover_candidate_20261213.sql; then
+    echo 'PR359_CBA_LEGACY_AUTOMATION_RPC_FENCE_GROUP_PASS'
+  else
+    echo 'PR359_CBA_LEGACY_AUTOMATION_RPC_FENCE_GROUP_FAIL' >&2
+    runtime_failed=1
+  fi
   # Capture only the application schema after candidate installation and
   # before any business fixture. Managed schemas, data and globals are excluded.
   if [[ "$snapshot_requested" == true && "$runtime_failed" == 0 ]]; then
