@@ -209,6 +209,12 @@ echo "PR359_CBA_INDEPENDENT_RESTORE_FULL_EMPTY_BOUNDARY_PASS tables=$actual_tabl
 # full empty-table boundary both succeed. No hosted credentials or data.
 verified="$RUNNER_TEMP/cba-verified-baseline-candidate"
 mkdir -m 700 "$verified"
+# Ship the exact source-verified knowledge candidate separately from the
+# empty schema. Its local database guard stays intact; production author
+# selection and installation remain separately gated.
+node scripts/pr359-cba-knowledge-source-check.mjs
+install -m 600 docs/security/pr359-cb-a-knowledge-seed-candidate-20261209.sql "$verified/knowledge-seed-candidate.sql"
+install -m 600 supabase/tests/fixtures/pr359_cba_knowledge_seed_candidate_20261209.sql "$verified/knowledge-seed-local-verification.sql"
 for name in application-schema.sql public-schema.sql candidate-catalog.json candidate-identity-comparison.json manifest.txt source-inventory.json; do
   install -m 600 "$package/$name" "$verified/$name"
 done
@@ -222,7 +228,8 @@ printf '%s\n' "commit=$(git rev-parse HEAD)" "empty_application_tables=$actual_t
   'independent_restore_passed=true' 'candidate_only=true' 'release_authorized=false' \
   'ownership_approved=false' 'historical_replay_accepted=false' \
   'seed_data_accepted=false' 'identity_transfer_accepted=false' \
+  'knowledge_candidate_payload=source_verified_disposable_only; authorized production author required' \
   'provider_prerequisite=pg_trgm_in_extensions; exact fresh provider defaults required' \
   > "$verified/verified-candidate-manifest.txt"
-(cd "$verified" && sha256sum application-schema.sql public-schema.sql candidate-catalog.json candidate-identity-comparison.json manifest.txt source-inventory.json source-SHA256SUMS verified-import.sql fresh-provider-public.sql fresh-provider-catalog.json independent-parity-report.json a5-disposition.json verified-candidate-manifest.txt > SHA256SUMS && sha256sum --strict -c SHA256SUMS)
+(cd "$verified" && sha256sum application-schema.sql public-schema.sql candidate-catalog.json candidate-identity-comparison.json manifest.txt source-inventory.json source-SHA256SUMS verified-import.sql fresh-provider-public.sql fresh-provider-catalog.json independent-parity-report.json a5-disposition.json knowledge-seed-candidate.sql knowledge-seed-local-verification.sql verified-candidate-manifest.txt > SHA256SUMS && sha256sum --strict -c SHA256SUMS)
 echo 'PR359_CBA_VERIFIED_BASELINE_CANDIDATE_PACKAGE_PASS; no release authorization'
