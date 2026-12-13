@@ -86,6 +86,10 @@ test('local correction contracts remain separate from application closure and de
  const rows=localCorrectionCoverage(read,[],blob);
  assert.equal(rows.length,6);
  assert.ok(rows.every(r=>r.application_binding==='PENDING'&&r.installed_body_verification_required));
+ const withGrants=source.replace('END; $ LANGUAGE plpgsql;','END; $ LANGUAGE plpgsql;\nGRANT EXECUTE ON FUNCTION public.powerhub_cba_deposit_unused_receipt_source() TO service_role;');
+ assert.deepEqual(localCorrectionCoverage(()=>({blob,source:withGrants}),[],blob),rows);
+ const withTrailingSignature=source.replace('PERFORM public.powerhub_refund_subscriber_security_deposit();','NULL;').replace('CREATE FUNCTION public.powerhub_cba_deposit_refund_recovery_request','GRANT EXECUTE ON FUNCTION public.powerhub_refund_subscriber_security_deposit() TO service_role;\nCREATE FUNCTION public.powerhub_cba_deposit_refund_recovery_request');
+ assert.throws(()=>localCorrectionCoverage(()=>({blob,source:withTrailingSignature}),[],blob),/missing local correction dependency/);
  assert.throws(()=>localCorrectionCoverage(read,[],'b'.repeat(40)),/source drift/);
  assert.throws(()=>localCorrectionCoverage(()=>({blob,source:source.replace('PERFORM public.powerhub_refund_subscriber_security_deposit();','NULL;')}),[],blob),/missing local correction dependency/);
  const runtime=scanRuntimeFile('server/a.ts',blob,'db.rpc("powerhub_cba_deposit_receipt_correction_approve", args);',localCorrectionContracts.map(x=>x[0]));
