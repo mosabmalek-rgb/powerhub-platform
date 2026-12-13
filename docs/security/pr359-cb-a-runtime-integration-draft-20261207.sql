@@ -140,6 +140,46 @@ $function$;
 REVOKE ALL ON FUNCTION public.powerhub_payment_completion_page_v2(bigint,bigint,bigint,text,bigint) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.powerhub_payment_completion_page_v2(bigint,bigint,bigint,text,bigint) TO service_role;
 
+-- Subscriber creation retains the inclusive activation floor. Suppress only
+-- fully identified prior-occurrence messages; late commits remain discoverable
+-- from zero on each run. No timestamp watermark or historical backfill.
+CREATE FUNCTION public.powerhub_subscriber_creation_page_v2(
+ p_tenant_id bigint,p_site_id bigint,p_automation_id bigint,p_occurrence_key text,
+ p_activation_floor timestamptz,p_after_subscriber_id bigint
+) RETURNS TABLE(id bigint,full_name text,subscriber_no text,phone text)
+LANGUAGE sql SECURITY INVOKER SET search_path=public,pg_temp AS $function$
+ SELECT s.id,s.full_name::text,s.subscriber_no::text,s.phone::text
+ FROM public.subscribers s
+ JOIN public.powerhub_message_automations a ON a.id=p_automation_id
+  AND a.tenant_id=s.tenant_id AND a.site_id=s.site_id
+ WHERE s.tenant_id=p_tenant_id AND s.site_id=p_site_id AND s.archived_at IS NULL
+  AND a.enabled AND a.archived_at IS NULL AND a.event_type='subscriber_created'
+  AND a.send_type IN ('automatic','scheduled')
+  AND a.created_at=p_activation_floor AND s.created_at>=a.created_at
+  AND p_after_subscriber_id>=0 AND s.id>p_after_subscriber_id
+  AND coalesce(btrim(p_occurrence_key),'')<>''
+  AND (CASE WHEN jsonb_typeof(a.audience->'subscriberIds')='array'
+    THEN jsonb_array_length(a.audience->'subscriberIds')=0 OR EXISTS(
+      SELECT 1 FROM jsonb_array_elements_text(a.audience->'subscriberIds') AS e(x)
+      WHERE x=s.id::text)
+    ELSE true END)
+  AND (nullif(a.audience->>'serviceStatus','') IS NULL
+    OR s.service_status::text=a.audience->>'serviceStatus')
+  AND NOT EXISTS(
+    SELECT 1 FROM public.notification_messages m
+    WHERE m.tenant_id=p_tenant_id AND m.automation_id=a.id
+     AND m.operation_key=format('automation:%s:subscriber:%s',a.id,s.id)
+     AND m.subscriber_id=s.id AND m.invoice_id IS NULL AND m.payment_id IS NULL
+     AND m.id>0 AND m.channel='sms' AND m.event_type='subscriber_reference'
+     AND m.payload->>'operationKey'=m.operation_key AND m.payload->>'automationId'=a.id::text
+     AND jsonb_typeof(m.payload->'occurrenceKey')='string'
+     AND coalesce(btrim(m.payload->>'occurrenceKey'),'')<>''
+     AND m.payload->>'occurrenceKey' IS DISTINCT FROM p_occurrence_key)
+ ORDER BY s.id LIMIT 500;
+$function$;
+REVOKE ALL ON FUNCTION public.powerhub_subscriber_creation_page_v2(bigint,bigint,bigint,text,timestamptz,bigint) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.powerhub_subscriber_creation_page_v2(bigint,bigint,bigint,text,timestamptz,bigint) TO service_role;
+
 -- Draft coordinated cutover: drain legacy workers before any v2 activation.
 -- UUID is generated once per claim request and is not a message operation key.
 ALTER TABLE public.powerhub_message_automation_runs ADD COLUMN producer_attempt_id uuid;
@@ -266,7 +306,9 @@ BEGIN
   ELSIF a.event_type='service_alert' THEN
    v_expected:=format('automation:%s:subscriber:%s:occurrence:%s',a.id,v_sub,p_occurrence_key);
   ELSE v_expected:=format('automation:%s:subscriber:%s',a.id,v_sub); END IF;
-  IF v_sub IS NULL OR v_key IS DISTINCT FROM v_expected OR r->>'event_type' IS DISTINCT FROM v_event
+  IF v_sub IS NULL OR (a.event_type<>'payment_received' AND v_payment IS NOT NULL)
+   OR (a.event_type IN ('subscriber_created','service_alert') AND v_invoice IS NOT NULL)
+   OR v_key IS DISTINCT FROM v_expected OR r->>'event_type' IS DISTINCT FROM v_event
    OR (r->>'template_id')::bigint IS DISTINCT FROM a.template_id
    OR jsonb_typeof(v_payload->'renderedText') IS DISTINCT FROM 'string'
    OR v_payload->>'operationKey' IS DISTINCT FROM v_key
@@ -276,7 +318,7 @@ BEGIN
   SELECT * INTO m FROM public.notification_messages WHERE tenant_id=p_tenant_id AND operation_key=v_key FOR UPDATE;
   IF FOUND THEN
    IF m.subscriber_id IS DISTINCT FROM v_sub OR m.invoice_id IS DISTINCT FROM v_invoice
-    OR (a.event_type='payment_received' AND m.payment_id IS DISTINCT FROM v_payment)
+    OR m.payment_id IS DISTINCT FROM v_payment
     OR m.automation_id IS DISTINCT FROM a.id OR m.channel IS DISTINCT FROM 'sms' OR m.event_type IS DISTINCT FROM v_event
     OR m.payload->>'operationKey' IS DISTINCT FROM v_key
     OR m.payload->>'automationId' IS DISTINCT FROM a.id::text

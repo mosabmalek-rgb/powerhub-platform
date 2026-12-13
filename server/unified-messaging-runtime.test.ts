@@ -172,7 +172,9 @@ describe("unified messaging runtime contract", () => {
     expect(automationPolicy).toContain('new Set(["subscriber_created", "payment_received", "invoice_overdue"])');
     expect(runtime).toContain("buildAutomaticOccurrenceKey(eventType, now)");
     expect(runtime).toContain("subscriberCreatedScanFloor(automation.created_at)");
-    expect(runtime).toContain('query = query.gte("created_at", subscriberScanFloor)');
+    expect(runtime).toContain('admin.rpc("powerhub_subscriber_creation_page_v2", {');
+    expect(runtime).toContain("p_activation_floor: subscriberScanFloor");
+    expect(runtime).toContain("p_after_subscriber_id: lastSubscriberId");
     expect(runtime).not.toContain("eventScanSince");
     expect(runtime).not.toContain("previousRun.data?.started_at");
     expect(runtime).toContain('`automation:${automation.id}:subscriber:${subscriber.id}`');

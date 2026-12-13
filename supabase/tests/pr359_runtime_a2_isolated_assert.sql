@@ -219,4 +219,34 @@ BEGIN
  RAISE NOTICE 'PR359_CBA_PAGE_SUBSCRIBER_ORDER_REPLAY_PASS';
 END $page_order$;
 
+DO $subscriber_creation$
+DECLARE t bigint; a bigint; floor timestamptz:=clock_timestamp(); attempt uuid:=gen_random_uuid();
+ occ text:='subscriber-creation-fixture'; op text; row_data jsonb; observed bigint[];
+BEGIN
+ INSERT INTO public.powerhub_message_templates(tenant_id,name,channel,event_type,body)
+ VALUES(10,'cba subscriber creation','sms','subscriber_created','fixture') RETURNING id INTO t;
+ INSERT INTO public.powerhub_message_automations(tenant_id,site_id,template_id,name,event_type,send_type,created_at,audience)
+ VALUES(10,20,t,'cba subscriber creation','subscriber_created','automatic',floor,
+ '{"subscriberIds":[8101,8102,8103,8104],"serviceStatus":"active"}') RETURNING id INTO a;
+ INSERT INTO public.subscribers(id,tenant_id,site_id,full_name,subscriber_no,phone,created_at,service_status)
+ VALUES(8101,10,20,'late fixture','SC1','000',floor,'active'),
+ (8102,10,20,'fresh fixture','SC2','000',floor,'active'),
+ (8103,10,20,'before activation','SC3','000',floor-interval '1 second','active'),
+ (8104,10,20,'suspended fixture','SC4','000',floor,'suspended'),
+ (8105,10,20,'outside audience','SC5','000',floor,'active');
+ SELECT array_agg(id ORDER BY id) INTO observed FROM public.powerhub_subscriber_creation_page_v2(10,20,a,occ,floor,8101);
+ IF observed IS DISTINCT FROM ARRAY[8102]::bigint[] THEN RAISE EXCEPTION 'subscriber creation scope mismatch'; END IF;
+ IF NOT public.powerhub_claim_unified_automation_run_v2(10,20,a,occ,attempt) THEN RAISE EXCEPTION 'subscriber claim failed'; END IF;
+ op:=format('automation:%s:subscriber:8102',a);
+ row_data:=jsonb_build_object('subscriber_id',8102,'operation_key',op,'event_type','subscriber_reference',
+ 'template_id',t,'recipient','000','scheduled_at',now(),'payload',jsonb_build_object(
+ 'operationKey',op,'automationId',a,'occurrenceKey',occ,'renderedText','fixture'));
+ PERFORM public.powerhub_queue_automation_page_v2(10,20,a,occ,attempt,1,jsonb_build_array(row_data));
+ IF NOT EXISTS(SELECT 1 FROM public.powerhub_subscriber_creation_page_v2(10,20,a,occ,floor,0) WHERE id=8102)
+ THEN RAISE EXCEPTION 'same occurrence replay missing'; END IF;
+ PERFORM public.powerhub_finish_unified_automation_run_v2(10,20,a,occ,attempt,'completed',1,1,0,0,NULL);
+ SELECT array_agg(id ORDER BY id) INTO observed FROM public.powerhub_subscriber_creation_page_v2(10,20,a,'next',floor,0);
+ IF observed IS DISTINCT FROM ARRAY[8101]::bigint[] THEN RAISE EXCEPTION 'subscriber next occurrence discovery mismatch'; END IF;
+ RAISE NOTICE 'PR359_CBA_SUBSCRIBER_CREATION_PAGE_PASS; activation floor, audience, replay and restart cursor';
+END $subscriber_creation$;
 ROLLBACK;

@@ -20,6 +20,7 @@ BEGIN
     'public.powerhub_subscriber_quota_summary_v2(bigint)',
     'public.powerhub_capture_payment_completion_v2()',
     'public.powerhub_payment_completion_page_v2(bigint,bigint,bigint,text,bigint)',
+    'public.powerhub_subscriber_creation_page_v2(bigint,bigint,bigint,text,timestamptz,bigint)',
     'public.powerhub_claim_unified_automation_run_v2(bigint,bigint,bigint,text,uuid)',
     'public.powerhub_require_automation_attempt_v2(bigint,bigint,bigint,text,uuid)',
     'public.powerhub_touch_unified_automation_run_v2(bigint,bigint,bigint,text,uuid)',

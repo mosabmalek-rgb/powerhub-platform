@@ -215,7 +215,7 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
   // A run's start timestamp is not a commit watermark. A subscriber inserted
   // before that instant can become visible after the scan finishes. Until a
   // durable subscriber-completion stream is available, keep the activation
-  // floor and rely on the stable per-subscriber operation key for deduplication.
+  // floor. The database page excludes confirmed prior-occurrence messages.
   // Payment events continue to use their durable v2 completion targets.
   const subscriberScanFloor = eventType === "subscriber_created"
     ? subscriberCreatedScanFloor(automation.created_at)
@@ -360,6 +360,7 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
         (subscriberId !== undefined && Number(persisted.subscriber_id) !== subscriberId) ||
         (invoiceId !== undefined && (persisted.invoice_id == null ? null : Number(persisted.invoice_id)) !== invoiceId) ||
         (paymentId !== undefined && !isMatchingPaymentIdentity(persisted.payment_id, paymentId)) ||
+        (expectedEventType !== "payment_received" && persisted.payment_id !== null) ||
         persisted.payload?.operationKey !== operationKey ||
         String(persisted.payload?.automationId ?? "") !== String(automation.id) ||
         typeof persisted.payload?.occurrenceKey !== "string" || !persisted.payload.occurrenceKey.trim()) {
@@ -584,10 +585,15 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
     let lastSubscriberId = 0;
     for (;;) {
       let query = buildBaseQuery().gt("id", lastSubscriberId).order("id", { ascending: true }).limit(500);
-      if (subscriberScanFloor !== null) query = query.gte("created_at", subscriberScanFloor);
       if (Array.isArray(audience.subscriberIds) && audience.subscriberIds.length) query = query.in("id", audience.subscriberIds.map(Number));
       if (audience.serviceStatus) query = query.eq("service_status", audience.serviceStatus);
-      const { data: rawSubscribers, error: subscribersError } = await query;
+      const { data: rawSubscribers, error: subscribersError } = subscriberScanFloor !== null
+        ? await admin.rpc("powerhub_subscriber_creation_page_v2", {
+          p_tenant_id: tenantId, p_site_id: siteId, p_automation_id: Number(automation.id),
+          p_occurrence_key: String(occ.occurrence_key), p_activation_floor: subscriberScanFloor,
+          p_after_subscriber_id: lastSubscriberId,
+        })
+        : await query;
       if (subscribersError || !Array.isArray(rawSubscribers)) throw new Error("تعذر تحميل مشتركي الأتمتة.");
       if (rawSubscribers.length === 0) break;
       lastSubscriberId = validateAutomationIdPage(rawSubscribers, lastSubscriberId);

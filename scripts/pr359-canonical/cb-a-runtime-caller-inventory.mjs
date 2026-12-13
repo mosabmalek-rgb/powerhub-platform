@@ -35,6 +35,7 @@ export const candidateContracts=Object.freeze([
  'powerhub_bulk_upsert_subscribers',
  'powerhub_subscriber_quota_summary_v2',
  'powerhub_payment_completion_page_v2',
+ 'powerhub_subscriber_creation_page_v2',
  'powerhub_claim_unified_automation_run_v2',
  'powerhub_touch_unified_automation_run_v2',
  'powerhub_finish_unified_automation_run_v2',
