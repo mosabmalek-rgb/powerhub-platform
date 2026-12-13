@@ -45,6 +45,22 @@ describe("unified messaging runtime contract", () => {
     expect(notificationWorker).toContain('rpc("powerhub_inventory_evaluate_fuel_alerts"');
   });
 
+  it("keeps legacy automation run RPCs out of the current scheduler and worker paths", () => {
+    const currentSources = [runtime, notificationWorker, scheduler, api];
+    for (const source of currentSources) {
+      expect(source).not.toMatch(/["']powerhub_(?:claim|touch|finish)_unified_automation_run["']/);
+    }
+    for (const action of ["claim", "touch", "finish"]) {
+      expect(runtime).toContain("powerhub_" + action + "_unified_automation_run_v2");
+    }
+    // Invoice-issued delivery remains a separate supported producer, not a
+    // legacy automation run that can be removed during the V2 cutover.
+    expect(scheduler).toContain("processAutomaticInvoiceNotifications()");
+    expect(scheduler).toContain("processAutomaticUnifiedNotifications()");
+    expect(notificationWorker).toContain('.eq("event_type", "invoice_issued")');
+    expect(notificationWorker).toContain('.neq("event_type", "invoice_issued")');
+  });
+
   it("uses canonical campaigns and deterministic operation ids for manual sends", () => {
     expect(runtime).toContain("powerhub_prepare_manual_message_campaign");
     expect(runtime).toContain("processNotificationIdsInBatches");
