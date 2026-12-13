@@ -1103,6 +1103,7 @@ DECLARE tenant bigint; site bigint; actor bigint; reviewer bigint; account bigin
  noncash_gl_before_replay jsonb; noncash_gl_after_replay jsonb;
  integrity_report jsonb; invoice_replay jsonb;
  coverage_report jsonb; correction_report jsonb; correction_count bigint;
+ correction_page jsonb; correction_cursor bigint; correction_ids bigint[]:='{}'; correction_page_ids bigint[]; correction_expected bigint[]; correction_round integer:=0;
  wallet_account bigint; wallet_sub record; wallet_receipt record; wallet_refund record; wallet_replay record;
  wallet_op uuid:=gen_random_uuid(); wallet_no text; wallet_entry bigint; wallet_before jsonb; wallet_after jsonb;
 BEGIN
@@ -1671,6 +1672,52 @@ BEGIN
     AND (item->>'canPrepareAccrualSourceReversal')::boolean=false
     AND item->>'accountingCertification'='NOT_CERTIFIED')<>correction_count
  THEN RAISE EXCEPTION 'CB_A_DEPOSIT_CORRECTION_READINESS_MISMATCH %',correction_report; END IF;
+ -- All three kinds must identify their actual operational source while
+ -- preserving the no-execution gate. The fully refunded wallet receipt
+ -- must expose its dependent allocation, not look like an unused receipt.
+ IF (SELECT count(*) FROM jsonb_array_elements(correction_report->'items') item
+    JOIN public.financial_gl_entries e ON e.id=(item->>'entryId')::bigint
+    WHERE e.tenant_id=tenant AND e.site_id=site AND e.period=period_key
+    AND item->'depositCorrection'->>'kind'=CASE e.accounting_policy_version
+      WHEN 'subscriber-refundable-deposit-receipt-candidate-v1' THEN 'RECEIPT'
+      WHEN 'subscriber-refundable-deposit-refund-candidate-v1' THEN 'REFUND'
+      WHEN 'subscriber-refundable-deposit-application-candidate-v1' THEN 'APPLICATION' END
+    AND (item->'depositCorrection'->>'sourceAmount')::numeric>0
+    AND (item->'depositCorrection'->>'requiresOperationalCorrection')::boolean=true
+    AND (item->'depositCorrection'->>'executionAuthorized')::boolean=false)<>correction_count
+ THEN RAISE EXCEPTION 'CB_A_DEPOSIT_CORRECTION_SOURCE_CLASSIFICATION'; END IF;
+ IF NOT EXISTS(SELECT 1 FROM jsonb_array_elements(correction_report->'items') item
+   WHERE item->>'sourceType'='payment' AND item->>'sourceId'=wallet_receipt.payment_id::text
+   AND item->'depositCorrection'->>'kind'='RECEIPT'
+   AND (item->'depositCorrection'->>'dependentAllocationCount')::bigint=1
+   AND (item->'depositCorrection'->>'dependentAllocationAmount')::numeric=45)
+ OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements(correction_report->'items') item
+   WHERE item->>'sourceType'='payment' AND item->>'sourceId'=wallet_refund.payment_id::text
+   AND item->'depositCorrection'->>'kind'='REFUND'
+   AND (item->'depositCorrection'->>'allocationCount')::bigint=1)
+ THEN RAISE EXCEPTION 'CB_A_DEPOSIT_CORRECTION_SOURCE_DEPENDENCIES'; END IF;
+ SELECT array_agg((item->>'entryId')::bigint ORDER BY ord) INTO correction_expected
+ FROM jsonb_array_elements(correction_report->'items') WITH ORDINALITY AS x(item,ord);
+ LOOP
+  correction_round:=correction_round+1;
+  IF correction_round>50 THEN RAISE EXCEPTION 'CB_A_CORRECTION_PAGE_LOOP'; END IF;
+  correction_page:=public.powerhub_financial_gl_correction_readiness(tenant,site,period_key,3,correction_cursor);
+  SELECT coalesce(array_agg((item->>'entryId')::bigint ORDER BY ord),'{}'::bigint[]) INTO correction_page_ids
+  FROM jsonb_array_elements(correction_page->'items') WITH ORDINALITY AS x(item,ord);
+  IF cardinality(correction_page_ids)>3 OR correction_ids && correction_page_ids
+    OR EXISTS(SELECT 1 FROM jsonb_array_elements(correction_page->'items') item
+      WHERE (item->>'canReverseGLDirectly')::boolean IS DISTINCT FROM false
+        OR item->>'accountingCertification' IS DISTINCT FROM 'NOT_CERTIFIED')
+  THEN RAISE EXCEPTION 'CB_A_CORRECTION_PAGE_IDENTITY'; END IF;
+  correction_ids:=correction_ids||correction_page_ids;
+  EXIT WHEN (correction_page->>'hasMore')::boolean=false;
+  IF cardinality(correction_page_ids)=0 OR (correction_page->>'nextBeforeEntryId')::bigint
+    IS DISTINCT FROM correction_page_ids[cardinality(correction_page_ids)]
+  THEN RAISE EXCEPTION 'CB_A_CORRECTION_PAGE_CURSOR'; END IF;
+  correction_cursor:=(correction_page->>'nextBeforeEntryId')::bigint;
+ END LOOP;
+ IF correction_ids IS DISTINCT FROM correction_expected THEN RAISE EXCEPTION 'CB_A_CORRECTION_PAGE_COVERAGE'; END IF;
+ RAISE NOTICE 'PR359_CBA_DEPOSIT_CORRECTION_SOURCE_EVIDENCE_PAGE_PASS; three source kinds; complete cursor coverage; no execution authority';
  SELECT jsonb_build_array(
   (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id) FROM public.payments p WHERE p.tenant_id=tenant),
   (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM public.account_transactions t WHERE t.tenant_id=tenant),
