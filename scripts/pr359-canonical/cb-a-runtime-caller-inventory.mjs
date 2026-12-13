@@ -119,6 +119,38 @@ export function bindSqlInternalEdges(coverage,read,edges=sqlInternalEdges){
  assert.equal(new Set(bound.map(e=>e.target)).size,bound.length,'duplicate internal target');
  return bound;
 }
+// Local correction contracts are not yet exposed through the application.
+// Keep them separate from the application closure denominator and require a
+// fresh source review when their exact fixture changes.
+export const localCorrectionSource='supabase/tests/fixtures/pr359_cba_deposit_reconciliation_candidate_20261210.sql';
+export const localCorrectionBlob='7c441db145213fa4a4cff99759592d0de6899f86';
+export const localCorrectionContracts=Object.freeze([
+ ['powerhub_cba_deposit_unused_receipt_source',[]],
+ ['powerhub_cba_deposit_receipt_correction_request',['powerhub_cba_deposit_unused_receipt_source']],
+ ['powerhub_cba_deposit_receipt_correction_approve',['powerhub_cba_deposit_unused_receipt_source','powerhub_refund_subscriber_security_deposit','powerhub_financial_gl_post_source']],
+ ['powerhub_cba_deposit_refund_recovery_request',[]],
+ ['powerhub_cba_deposit_refund_recovery_approve',['powerhub_record_security_deposit_receipt','powerhub_financial_gl_post_source']],
+ ['powerhub_cba_deposit_application_correction_request',['powerhub_financial_gl_source_plan']]
+]);
+export function localCorrectionCoverage(read,files,expectedBlob=localCorrectionBlob){
+ const {blob,source}=read(localCorrectionSource);
+ assert.equal(blob,expectedBlob,'local correction source drift');
+ const definitions=[...source.matchAll(/^CREATE FUNCTION public\.(powerhub_cba_deposit_[a-z0-9_]+)\(/gm)];
+ assert.deepEqual(definitions.map(m=>m[1]).sort(),localCorrectionContracts.map(x=>x[0]).sort(),'local correction definition drift');
+ return localCorrectionContracts.map(([name,targets])=>{
+  const def=definitions.find(m=>m[1]===name);
+  const end=definitions.find(m=>m.index>def.index)?.index??source.length;
+  const body=source.slice(def.index,end);
+  const calls=targets.map(target=>{
+   const matches=[...body.matchAll(new RegExp('public\\.'+target+'\\s*\\(','g'))];
+   assert.ok(matches.length>0,'missing local correction dependency: '+name+' '+target);
+   return {target,count:matches.length};
+  });
+  const literal_rpc_calls=files.flatMap(f=>f.rpc.filter(r=>r.kind==='literal'&&r.name===name).map(r=>({file:f.file,line:r.line})));
+  assert.deepEqual(literal_rpc_calls,[],'local correction contract now has a runtime caller; review required');
+  return {name,source:localCorrectionSource,blob,calls,literal_rpc_calls,application_binding:'PENDING',installed_body_verification_required:true};
+ });
+}
 export function candidateCoverage(files,sourceBoundSites=[]){
  return candidateContracts.map(name=>({
   name,
@@ -202,7 +234,7 @@ export function inventory(ref='HEAD',cwd=process.cwd()){
  const ids=unique([...source.slice(0,3).flatMap(x=>x.functions.map(f=>f.identity)),...source[3].external_caller_identities]);
  assert.equal(ids.length,88);
  assert.ok(ids.every(x=>/^(public|private)\.[a-z0-9_]+\(/.test(x)));
- const names=unique([...ids.map(x=>x.split('(')[0].split('.')[1]),...writerRoots,...extraRoots,...candidateContracts].flatMap(x=>[x,x.slice(0,63)]));
+ const names=unique([...ids.map(x=>x.split('(')[0].split('.')[1]),...writerRoots,...extraRoots,...candidateContracts,...localCorrectionContracts.map(x=>x[0])].flatMap(x=>[x,x.slice(0,63)]));
  const tree=git(['ls-tree','-r','-z',sha]).split('\0').filter(Boolean);
  const blobs=new Map(),excluded=[];
  for(const entry of tree){
@@ -279,9 +311,10 @@ export function inventory(ref='HEAD',cwd=process.cwd()){
  const nonliteral_source_review=reconcileNonliteral(files,review);
  const candidate_coverage=candidateCoverage(files,nonliteral_source_review.sites);
  const internal_sql_edges=bindSqlInternalEdges(candidate_coverage,file=>({blob:git(['rev-parse',sha+':'+file]).trim(),source:git(['cat-file','blob',sha+':'+file])}));
+ const local_correction_coverage=localCorrectionCoverage(file=>({blob:git(['rev-parse',sha+':'+file]).trim(),source:git(['cat-file','blob',sha+':'+file])}),files);
  const unbound=candidate_coverage.filter(c=>!c.literal_rpc_calls.length&&!c.source_bound_rpc_calls.length&&!internal_sql_edges.some(e=>e.target===c.name));
  assert.deepEqual(unbound.map(c=>c.name),[],'missing current contract call-site evidence; textual mention alone is insufficient');
- return {format:'PR359_CB_A_RUNTIME_CALLER_INVENTORY_V1',commit:sha,candidate_coverage,internal_sql_edges,nonliteral_source_review,evidence_blobs:evidencePins.map(x=>x[1]),reviewed_function_identities:ids.length,target_names:names,tracked_runtime_candidate_blobs:blobs.size,excluded_tree_entries:excluded,matching_files:files.length,files,
+ return {format:'PR359_CB_A_RUNTIME_CALLER_INVENTORY_V1',commit:sha,candidate_coverage,local_correction_coverage,internal_sql_edges,nonliteral_source_review,evidence_blobs:evidencePins.map(x=>x[1]),reviewed_function_identities:ids.length,target_names:names,tracked_runtime_candidate_blobs:blobs.size,excluded_tree_entries:excluded,matching_files:files.length,files,
   limitations:['tracked text only; binary, ignored and generated code excluded','lexical mentions and RPC-like calls may include comments, wrappers or non-call text','nonliteral_or_unparsed does not prove a dynamic call target','no complete AST, SQL construction, network or Android runtime closure','does not prove authorization, tenant isolation or transaction boundaries'],
   full_caller_closure_approved:false,global_lock_order_approved:false,ownership_approved:false,staging_inplace_go:false,production_inplace_go:false,pr359_merge_go:false,destructive_allowlist:[]};
 }
