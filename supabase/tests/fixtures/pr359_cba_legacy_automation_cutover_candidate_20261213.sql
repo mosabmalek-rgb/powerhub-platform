@@ -14,6 +14,12 @@ BEGIN
  THEN RAISE EXCEPTION 'disposable legacy cutover only'; END IF;
  IF EXISTS(SELECT 1 FROM public.powerhub_message_automation_runs WHERE status='processing')
  THEN RAISE EXCEPTION 'CB_A_LEGACY_PRODUCER_DRAIN_REQUIRED'; END IF;
+ -- Clean-start cutover cannot silently carry historical automatic messages.
+ -- Preserve them for explicit disposition rather than deleting, replaying,
+ -- or treating old operation keys as proof of V2 identity.
+ IF EXISTS(SELECT 1 FROM public.notification_messages m
+  WHERE m.automation_id IS NOT NULL AND m.event_type IS DISTINCT FROM 'invoice_issued')
+ THEN RAISE EXCEPTION 'CB_A_LEGACY_MESSAGE_DISPOSITION_REQUIRED'; END IF;
  FOREACH signature IN ARRAY ARRAY[
  'public.powerhub_claim_unified_automation_run(bigint,bigint,bigint,text)',
  'public.powerhub_touch_unified_automation_run(bigint,bigint,text)',
