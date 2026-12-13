@@ -140,7 +140,14 @@ export function localCorrectionCoverage(read,files,expectedBlob=localCorrectionB
  return localCorrectionContracts.map(([name,targets])=>{
   const def=definitions.find(m=>m[1]===name);
   const end=definitions.find(m=>m.index>def.index)?.index??source.length;
-  const body=source.slice(def.index,end);
+  const statement=source.slice(def.index,end);
+  const opening=/\bAS\s+(\$[a-z0-9_]*\$)/i.exec(statement);
+  assert.ok(opening,'missing local correction body: '+name);
+  const start=opening.index+opening[0].length;
+  const close=statement.indexOf(opening[1],start);
+  assert.ok(close>=start,'unterminated local correction body: '+name);
+  // Exclude CREATE headers and subsequent GRANT/REVOKE signatures from call counts.
+  const body=statement.slice(start,close);
   const calls=targets.map(target=>{
    const matches=[...body.matchAll(new RegExp('public\\.'+target+'\\s*\\(','g'))];
    assert.ok(matches.length>0,'missing local correction dependency: '+name+' '+target);
