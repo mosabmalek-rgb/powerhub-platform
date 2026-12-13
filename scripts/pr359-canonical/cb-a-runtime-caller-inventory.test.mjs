@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {runtimeCategory,scanRuntimeFile,candidateContracts,candidateCoverage,reconcileNonliteral,bindSqlInternalEdges} from './cb-a-runtime-caller-inventory.mjs';
+import {runtimeCategory,scanRuntimeFile,candidateContracts,candidateCoverage,reconcileNonliteral,bindSqlInternalEdges,localCorrectionCoverage,localCorrectionContracts} from './cb-a-runtime-caller-inventory.mjs';
 const blob='a'.repeat(40);
 const names=['powerhub_inventory_record_fuel_fill','powerhub_maintenance_add_part'];
 test('runtime source classification excludes review evidence, migrations, tests and fixtures',()=>{
@@ -78,4 +78,16 @@ test('internal SQL requires exact caller source and a real application entrypoin
  assert.throws(()=>bindSqlInternalEdges(coverage,()=>({blob:'b'.repeat(40),source}),[edge]),/source drift/);
  assert.throws(()=>bindSqlInternalEdges(coverage,()=>({blob,source:source.replace('PERFORM public.powerhub_leaf();','NULL;')}),[edge]),/call count drift/);
  assert.throws(()=>bindSqlInternalEdges([coverage[0],{...coverage[1],literal_rpc_calls:[]}],read,[edge]),/lacks application entrypoint/);
+});
+
+test('local correction contracts remain separate from application closure and detect source drift',()=>{
+ const source=localCorrectionContracts.map(([name,targets])=>'CREATE FUNCTION public.'+name+'() RETURNS void AS $$ BEGIN '+targets.map(t=>'PERFORM public.'+t+'();').join(' ')+' END; $$ LANGUAGE plpgsql;').join('\n');
+ const read=()=>({blob,source});
+ const rows=localCorrectionCoverage(read,[],blob);
+ assert.equal(rows.length,6);
+ assert.ok(rows.every(r=>r.application_binding==='PENDING'&&r.installed_body_verification_required));
+ assert.throws(()=>localCorrectionCoverage(read,[],'b'.repeat(40)),/source drift/);
+ assert.throws(()=>localCorrectionCoverage(()=>({blob,source:source.replace('PERFORM public.powerhub_refund_subscriber_security_deposit();','NULL;')}),[],blob),/missing local correction dependency/);
+ const runtime=scanRuntimeFile('server/a.ts',blob,'db.rpc("powerhub_cba_deposit_receipt_correction_approve", args);',localCorrectionContracts.map(x=>x[0]));
+ assert.throws(()=>localCorrectionCoverage(read,[runtime],blob),/runtime caller/);
 });
