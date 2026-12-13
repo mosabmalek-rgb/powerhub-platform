@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {runtimeCategory,scanRuntimeFile,candidateContracts,candidateCoverage,reconcileNonliteral} from './cb-a-runtime-caller-inventory.mjs';
+import {runtimeCategory,scanRuntimeFile,candidateContracts,candidateCoverage,reconcileNonliteral,bindSqlInternalEdges} from './cb-a-runtime-caller-inventory.mjs';
 const blob='a'.repeat(40);
 const names=['powerhub_inventory_record_fuel_fill','powerhub_maintenance_add_part'];
 test('runtime source classification excludes review evidence, migrations, tests and fixtures',()=>{
@@ -65,4 +65,16 @@ test('binds nonliteral review to exact sites and refuses drift, missing and extr
  assert.throws(()=>reconcileNonliteral(files,{...packet,review:[]}),/unreviewed/);
  assert.throws(()=>reconcileNonliteral(files,{...packet,review:[...packet.review,...packet.review]}),/duplicate reviewed/);
  assert.throws(()=>reconcileNonliteral(files,{...packet,full_caller_closure_approved:true}));
+});
+
+
+test('internal SQL requires exact caller source and a real application entrypoint',()=>{
+ const edge={target:'powerhub_leaf',caller:'powerhub_parent',file:'supabase/migrations/test.sql',blob,expectedCalls:1};
+ const coverage=[{name:edge.target,literal_rpc_calls:[],source_bound_rpc_calls:[]},{name:edge.caller,literal_rpc_calls:[{file:'server/a.ts',line:1}],source_bound_rpc_calls:[]}];
+ const source='CREATE OR REPLACE FUNCTION public.powerhub_parent() RETURNS void AS $$ BEGIN PERFORM public.powerhub_leaf(); END; $$ LANGUAGE plpgsql;';
+ const read=()=>({blob,source});
+ assert.equal(bindSqlInternalEdges(coverage,read,[edge])[0].classification,'source_bound_internal_sql');
+ assert.throws(()=>bindSqlInternalEdges(coverage,()=>({blob:'b'.repeat(40),source}),[edge]),/source drift/);
+ assert.throws(()=>bindSqlInternalEdges(coverage,()=>({blob,source:source.replace('PERFORM public.powerhub_leaf();','NULL;')}),[edge]),/call count drift/);
+ assert.throws(()=>bindSqlInternalEdges([coverage[0],{...coverage[1],literal_rpc_calls:[]}],read,[edge]),/lacks application entrypoint/);
 });

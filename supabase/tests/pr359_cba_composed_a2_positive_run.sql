@@ -1529,4 +1529,19 @@ BEGIN
  RAISE NOTICE 'PR359_CBA_DEPOSIT_CORRECTION_READINESS_PASS entries=%; source-specific correction required; no generic GL reversal; NOT_CERTIFIED',correction_count;
 END $deposit_gl_acceptance$;
 RESET ROLE;
+-- Verify the installed bodies as well as the pinned historical call sites.
+-- This is an observation on the composed schema, not global lock approval.
+DO $internal_call_contract$
+DECLARE body text;
+BEGIN
+ SELECT prosrc INTO STRICT body FROM pg_proc WHERE oid=
+  'public.powerhub_create_subscriber_with_security_deposit(bigint,bigint,bigint,text,text,text,text,text,uuid,integer,numeric,timestamptz,text,text,boolean,uuid,uuid,text,numeric,bigint,text,text,text,uuid)'::regprocedure;
+ IF strpos(body,'public.powerhub_record_security_deposit_receipt(')=0
+ THEN RAISE EXCEPTION 'CB_A_INSTALLED_DEPOSIT_INTERNAL_CALL_MISSING'; END IF;
+ SELECT prosrc INTO STRICT body FROM pg_proc WHERE oid=
+  'public.powerhub_financial_gl_correction_readiness(bigint,bigint,text,integer,bigint)'::regprocedure;
+ IF (length(body)-length(replace(body,'public.powerhub_financial_gl_reversal_source_proof(','')))/length('public.powerhub_financial_gl_reversal_source_proof(')<>2
+ THEN RAISE EXCEPTION 'CB_A_INSTALLED_REVERSAL_INTERNAL_CALL_MISSING'; END IF;
+ RAISE NOTICE 'PR359_CBA_INSTALLED_INTERNAL_SQL_CALLS_PASS contracts=2; no global caller approval';
+END $internal_call_contract$;
 ROLLBACK;

@@ -86,6 +86,38 @@ export const candidateContracts=Object.freeze([
  'powerhub_payment_receipt_context',
  'powerhub_queue_payment_sms'
 ]);
+// Internal SQL helpers are not independent HTTP/RPC entrypoints. Bind the
+// exact source call to a caller with its own verified application entrypoint.
+export const sqlInternalEdges=Object.freeze([
+ {target:'powerhub_record_security_deposit_receipt',caller:'powerhub_create_subscriber_with_security_deposit',
+  file:'supabase/migrations/20261103131104_powerhub_subscriber_liability_and_cash_allocation.sql',
+  blob:'7c525354cb7f23ef92e0da8c7cb3cc2f6b17e2ed',expectedCalls:1},
+ {target:'powerhub_financial_gl_reversal_source_proof',caller:'powerhub_financial_gl_correction_readiness',
+  file:'supabase/migrations/20261112141000_powerhub_financial_b412_reversal_provenance_guard.sql',
+  blob:'6f4cab93c9753a38b181cac8c64d2561ac24ce58',expectedCalls:2}
+]);
+export function bindSqlInternalEdges(coverage,read,edges=sqlInternalEdges){
+ const byName=new Map(coverage.map(c=>[c.name,c]));
+ const bound=[];
+ for(const edge of edges){
+  assert.ok(byName.has(edge.target),'unknown internal target');
+  const caller=byName.get(edge.caller);
+  assert.ok(caller&&(caller.literal_rpc_calls.length||caller.source_bound_rpc_calls.length),'internal caller lacks application entrypoint');
+  const {blob,source}=read(edge.file);
+  assert.equal(blob,edge.blob,'internal SQL source drift: '+edge.file);
+  const definitions=[...source.matchAll(/\bcreate\s+(?:or\s+replace\s+)?function\s+public\.([a-z0-9_]+)\s*\(/gi)];
+  const matches=definitions.filter(m=>m[1].toLowerCase()===edge.caller);
+  assert.equal(matches.length,1,'missing or ambiguous SQL caller definition');
+  const start=matches[0].index;
+  const end=definitions.find(m=>m.index>start)?.index??source.length;
+  const body=source.slice(start,end);
+  const calls=[...body.matchAll(/\bpublic\.([a-z0-9_]+)\s*\(/gi)].filter(m=>m[1].toLowerCase()===edge.target).map(m=>source.slice(0,start+m.index).split('\n').length);
+  assert.equal(calls.length,edge.expectedCalls,'internal SQL call count drift');
+  bound.push({...edge,lines:calls,classification:'source_bound_internal_sql',installedBodyVerificationRequired:true});
+ }
+ assert.equal(new Set(bound.map(e=>e.target)).size,bound.length,'duplicate internal target');
+ return bound;
+}
 export function candidateCoverage(files,sourceBoundSites=[]){
  return candidateContracts.map(name=>({
   name,
@@ -245,9 +277,10 @@ export function inventory(ref='HEAD',cwd=process.cwd()){
  const review=JSON.parse(git(['cat-file','blob',sha+':docs/security/pr359-cb-a-nonliteral-candidate-source-review-20261209.json']));
  const nonliteral_source_review=reconcileNonliteral(files,review);
  const candidate_coverage=candidateCoverage(files,nonliteral_source_review.sites);
- const unbound=candidate_coverage.filter(c=>!c.literal_rpc_calls.length&&!c.source_bound_rpc_calls.length);
+ const internal_sql_edges=bindSqlInternalEdges(candidate_coverage,file=>({blob:git(['rev-parse',sha+':'+file]).trim(),source:git(['cat-file','blob',sha+':'+file])}));
+ const unbound=candidate_coverage.filter(c=>!c.literal_rpc_calls.length&&!c.source_bound_rpc_calls.length&&!internal_sql_edges.some(e=>e.target===c.name));
  assert.deepEqual(unbound.map(c=>c.name),[],'missing current contract call-site evidence; textual mention alone is insufficient');
- return {format:'PR359_CB_A_RUNTIME_CALLER_INVENTORY_V1',commit:sha,candidate_coverage,nonliteral_source_review,evidence_blobs:evidencePins.map(x=>x[1]),reviewed_function_identities:ids.length,target_names:names,tracked_runtime_candidate_blobs:blobs.size,excluded_tree_entries:excluded,matching_files:files.length,files,
+ return {format:'PR359_CB_A_RUNTIME_CALLER_INVENTORY_V1',commit:sha,candidate_coverage,internal_sql_edges,nonliteral_source_review,evidence_blobs:evidencePins.map(x=>x[1]),reviewed_function_identities:ids.length,target_names:names,tracked_runtime_candidate_blobs:blobs.size,excluded_tree_entries:excluded,matching_files:files.length,files,
   limitations:['tracked text only; binary, ignored and generated code excluded','lexical mentions and RPC-like calls may include comments, wrappers or non-call text','nonliteral_or_unparsed does not prove a dynamic call target','no complete AST, SQL construction, network or Android runtime closure','does not prove authorization, tenant isolation or transaction boundaries'],
   full_caller_closure_approved:false,global_lock_order_approved:false,ownership_approved:false,staging_inplace_go:false,production_inplace_go:false,pr359_merge_go:false,destructive_allowlist:[]};
 }
