@@ -322,9 +322,9 @@ SET LOCAL ROLE service_role;
 DO $subscriber_creation_composed$
 DECLARE tenant bigint; site bigint; creator bigint; queue_actor bigint;
  template bigint; automation bigint; floor timestamptz;
- late_id bigint; fresh_id bigint; older_id bigint; outside_id bigint;
+ late_id bigint; fresh_id bigint; older_id bigint; outside_id bigint; final_attempt uuid:=gen_random_uuid();
  observed bigint[]; attempt uuid:=gen_random_uuid(); next_attempt uuid:=gen_random_uuid();
- occ text:='cba-composed-subscriber-first'; next_occ text:='cba-composed-subscriber-next';
+ occ text:='cba-composed-subscriber-first'; next_occ text:='cba-composed-subscriber-next'; final_occ text:='cba-composed-subscriber-final';
  op text; phone text; page jsonb; before_row jsonb; after_row jsonb;
 BEGIN
  IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'service_role'
@@ -390,7 +390,27 @@ BEGIN
    FROM public.powerhub_subscriber_creation_page_v2(tenant,site,automation,next_occ,floor,0) p;
   IF observed IS DISTINCT FROM ARRAY[late_id]::bigint[]
    THEN RAISE EXCEPTION 'CB_A_COMPOSED_SUBSCRIBER_NEXT_DISCOVERY %',observed; END IF;
-  PERFORM public.powerhub_finish_unified_automation_run_v2(tenant,site,automation,next_occ,next_attempt,'skipped',0,0,0,0,NULL);
+  -- Complete the recovered lower ID, then prove that the next occurrence
+  -- does not rediscover either confirmed message, even when scanning from zero.
+  SELECT s.phone INTO STRICT phone FROM public.subscribers s WHERE s.id=late_id;
+  op:=format('automation:%s:subscriber:%s',automation,late_id);
+  page:=jsonb_build_array(jsonb_build_object('subscriber_id',late_id,'invoice_id',NULL,'payment_id',NULL,
+   'operation_key',op,'event_type','subscriber_reference','template_id',template,'recipient',coalesce(phone,''),
+   'scheduled_at',now(),'payload',jsonb_build_object('operationKey',op,'automationId',automation,
+   'occurrenceKey',next_occ,'renderedText','Disposable fixture')));
+  PERFORM public.powerhub_queue_automation_page_v2(tenant,site,automation,next_occ,next_attempt,queue_actor,page);
+  PERFORM public.powerhub_queue_automation_page_v2(tenant,site,automation,next_occ,next_attempt,queue_actor,page);
+  PERFORM public.powerhub_finish_unified_automation_run_v2(tenant,site,automation,next_occ,next_attempt,'completed',1,1,0,0,NULL);
+  IF public.powerhub_claim_unified_automation_run_v2(tenant,site,automation,final_occ,final_attempt) IS DISTINCT FROM true
+   THEN RAISE EXCEPTION 'CB_A_COMPOSED_SUBSCRIBER_FINAL_CLAIM'; END IF;
+  IF EXISTS(SELECT 1 FROM public.powerhub_subscriber_creation_page_v2(tenant,site,automation,final_occ,floor,0))
+   OR (SELECT count(*) FROM public.notification_messages m WHERE m.tenant_id=tenant AND m.automation_id=automation)<>2
+   OR (SELECT count(DISTINCT m.subscriber_id) FROM public.notification_messages m
+       WHERE m.tenant_id=tenant AND m.automation_id=automation AND m.status='pending'
+         AND m.payment_id IS NULL AND m.invoice_id IS NULL AND m.subscriber_id IN(late_id,fresh_id))<>2
+   THEN RAISE EXCEPTION 'CB_A_COMPOSED_SUBSCRIBER_FINAL_RECONCILIATION'; END IF;
+  PERFORM public.powerhub_finish_unified_automation_run_v2(tenant,site,automation,final_occ,final_attempt,'skipped',0,0,0,0,NULL);
+  RAISE NOTICE 'PR359_CBA_COMPOSED_SUBSCRIBER_RESTART_RECONCILIATION_PASS; two durable pending rows; third scan empty; no delivery';
   RAISE EXCEPTION 'CB_A_COMPOSED_SUBSCRIBER_FIXTURE_ROLLBACK' USING ERRCODE='P0002';
  EXCEPTION WHEN SQLSTATE 'P0002' THEN
   IF SQLERRM IS DISTINCT FROM 'CB_A_COMPOSED_SUBSCRIBER_FIXTURE_ROLLBACK' THEN RAISE; END IF;
@@ -1543,6 +1563,9 @@ BEGIN
  OR (coverage_report->'sourceIntegrity'->>'isClean')::boolean IS DISTINCT FROM true
  OR coverage_report->>'accountingCertification' IS DISTINCT FROM 'NOT_CERTIFIED'
  THEN RAISE EXCEPTION 'CB_A_DEPOSIT_SOURCE_COVERAGE_MISMATCH %',coverage_report; END IF;
+ IF (report->'securityDepositAccounting'->>'invalidReceiptLotEventCount')::bigint IS DISTINCT FROM 0::bigint
+ THEN RAISE EXCEPTION 'CB_A_DEPOSIT_RECEIPT_LOT_RECONCILIATION'; END IF;
+ RAISE NOTICE 'PR359_CBA_DEPOSIT_RECEIPT_LOT_RECONCILIATION_PASS; valid receipt allocations; NOT_CERTIFIED';
  -- All synthetic lifecycle movements reconcile; the policy approval gate must
  -- nevertheless remain false even after source coverage and GL integrity pass.
  IF report->'securityDepositAccounting'->>'status' IS DISTINCT FROM 'MATCHED_NUMERICALLY_NOT_CERTIFIED'
