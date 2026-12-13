@@ -925,6 +925,9 @@ BEGIN
  INSERT INTO public.company_accounts(tenant_id,name,account_type,opening_balance,color,is_active)
  VALUES(tenant,'CB-A deposit GL cash','cash',0,'#64748b',true) RETURNING id INTO account;
  INSERT INTO public.company_account_sites(tenant_id,account_id,site_id) VALUES(tenant,account,site);
+ INSERT INTO public.company_accounts(tenant_id,name,account_type,opening_balance,color,is_active)
+ VALUES(tenant,'CB-A deposit GL wallet','jawwal_pay',0,'#64748b',true) RETURNING id INTO account;
+ INSERT INTO public.company_account_sites(tenant_id,account_id,site_id) VALUES(tenant,account,site);
  INSERT INTO public.powerhub_message_templates(tenant_id,name,channel,event_type,body)
  VALUES(tenant,'CB-A deposit message fixture','sms','payment_received','Disposable acceptance text') RETURNING id INTO template;
  INSERT INTO public.powerhub_message_automations(tenant_id,site_id,template_id,name,event_type,send_type,schedule_type,enabled)
@@ -951,6 +954,8 @@ DECLARE tenant bigint; site bigint; actor bigint; reviewer bigint; account bigin
  noncash_gl_before_replay jsonb; noncash_gl_after_replay jsonb;
  integrity_report jsonb; invoice_replay jsonb;
  coverage_report jsonb;
+ wallet_account bigint; wallet_sub record; wallet_receipt record; wallet_refund record; wallet_replay record;
+ wallet_op uuid:=gen_random_uuid(); wallet_no text; wallet_entry bigint; wallet_before jsonb; wallet_after jsonb;
 BEGIN
  IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'service_role' THEN RAISE EXCEPTION 'disposable deposit GL only'; END IF;
  SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id WHERE t.slug='cba-a2-deposit-gl-fixture';
@@ -1419,6 +1424,75 @@ BEGIN
  THEN RAISE EXCEPTION 'CB_A_DEPOSIT_POLICY_GATE_NOT_PRESERVED'; END IF;
  RAISE NOTICE 'PR359_CBA_DEPOSIT_POLICY_GATE_PRESERVED; numeric matching is not accounting approval';
  RAISE NOTICE 'PR359_CBA_DEPOSIT_SOURCE_COVERAGE_PASS application_sources=2 missingGL=0 payment_movement_mismatch=0; NOT_CERTIFIED';
+ -- Electronic account lifecycle: the same liability must reconcile without
+ -- changing the physical cash balance or creating a receivable movement.
+ SELECT id INTO STRICT wallet_account FROM public.company_accounts WHERE tenant_id=tenant AND name='CB-A deposit GL wallet';
+ SELECT * INTO STRICT wallet_sub FROM public.powerhub_create_subscriber(
+  tenant,site,actor,'CB-A wallet deposit subscriber','0000000200',NULL,NULL,'residential',gen_random_uuid(),9999);
+ SELECT * INTO STRICT wallet_receipt FROM public.powerhub_record_security_deposit_receipt(
+  tenant,site,actor,wallet_sub.subscriber_id,'CBA-DGL-W-R-'||gen_random_uuid()::text,
+  45,wallet_account,'jawwal_pay',NULL,gen_random_uuid());
+ posted:=public.powerhub_financial_gl_post_source(tenant,site,'payment',wallet_receipt.payment_id,reviewer);
+ wallet_entry:=(posted->>'entryId')::bigint;
+ IF posted->>'status' IS DISTINCT FROM 'posted'
+ OR (SELECT count(*) FROM public.financial_gl_lines l WHERE l.entry_id=wallet_entry)<>2
+ OR (SELECT count(*) FROM public.financial_gl_lines l WHERE l.entry_id=wallet_entry AND l.amount=45
+   AND ((l.account_code='1020' AND l.side='debit') OR (l.account_code='2260' AND l.side='credit')))<>2
+ THEN RAISE EXCEPTION 'CB_A_WALLET_DEPOSIT_RECEIPT_GL'; END IF;
+ report:=public.powerhub_financial_gl_subledger_reconciliation(tenant,site,period_key);
+ IF (report->'securityDepositAccounting'->>'ledgerNet')::numeric IS DISTINCT FROM 45::numeric
+ OR (report->'securityDepositAccounting'->>'glLiabilityNet')::numeric IS DISTINCT FROM 45::numeric
+ OR (report->'securityDepositAccounting'->>'candidateNumericallyMatched')::boolean IS DISTINCT FROM true
+ OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements(report->'checks') c WHERE c->>'code'='1020'
+    AND (c->>'glBalance')::numeric=45 AND (c->>'subledgerBalance')::numeric=45 AND c->>'status'='MATCHED')
+ OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements(report->'checks') c WHERE c->>'code'='1010'
+    AND (c->>'glBalance')::numeric=110 AND (c->>'subledgerBalance')::numeric=110 AND c->>'status'='MATCHED')
+ THEN RAISE EXCEPTION 'CB_A_WALLET_RECEIPT_RECONCILIATION'; END IF;
+ wallet_no:='CBA-DGL-W-F-'||wallet_op::text;
+ SELECT * INTO STRICT wallet_refund FROM public.powerhub_refund_subscriber_security_deposit(
+  tenant,site,actor,wallet_sub.subscriber_id,45,wallet_no,wallet_account,'jawwal_pay',NULL,wallet_op,false);
+ IF wallet_refund.replayed IS DISTINCT FROM false OR wallet_refund.refunded_amount IS DISTINCT FROM 45::numeric
+ OR wallet_refund.applied_to_invoices IS DISTINCT FROM 0::numeric OR wallet_refund.security_deposit_balance IS DISTINCT FROM 0::numeric
+ THEN RAISE EXCEPTION 'CB_A_WALLET_REFUND_RESULT'; END IF;
+ posted:=public.powerhub_financial_gl_post_source(tenant,site,'payment',wallet_refund.payment_id,reviewer);
+ wallet_entry:=(posted->>'entryId')::bigint;
+ IF posted->>'status' IS DISTINCT FROM 'posted'
+ OR (SELECT count(*) FROM public.financial_gl_lines l WHERE l.entry_id=wallet_entry)<>2
+ OR (SELECT count(*) FROM public.financial_gl_lines l WHERE l.entry_id=wallet_entry AND l.amount=45
+    AND ((l.account_code='2260' AND l.side='debit') OR (l.account_code='1020' AND l.side='credit')))<>2
+ THEN RAISE EXCEPTION 'CB_A_WALLET_REFUND_GL'; END IF;
+ SELECT jsonb_build_array(
+  (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id) FROM public.payments p WHERE p.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM public.account_transactions t WHERE t.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM public.subscriber_balance_ledger l WHERE l.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(e) ORDER BY e.id) FROM public.financial_gl_entries e WHERE e.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM public.financial_gl_lines l JOIN public.financial_gl_entries e ON e.id=l.entry_id WHERE e.tenant_id=tenant)) INTO wallet_before;
+ SELECT * INTO STRICT wallet_replay FROM public.powerhub_refund_subscriber_security_deposit(
+  tenant,site,actor,wallet_sub.subscriber_id,45,wallet_no,wallet_account,'jawwal_pay',NULL,wallet_op,false);
+ replay:=public.powerhub_financial_gl_post_source(tenant,site,'payment',wallet_refund.payment_id,reviewer);
+ SELECT jsonb_build_array(
+  (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id) FROM public.payments p WHERE p.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM public.account_transactions t WHERE t.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM public.subscriber_balance_ledger l WHERE l.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(e) ORDER BY e.id) FROM public.financial_gl_entries e WHERE e.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM public.financial_gl_lines l JOIN public.financial_gl_entries e ON e.id=l.entry_id WHERE e.tenant_id=tenant)) INTO wallet_after;
+ IF wallet_replay.replayed IS DISTINCT FROM true OR wallet_replay.payment_id IS DISTINCT FROM wallet_refund.payment_id
+ OR (replay->>'alreadyPosted')::boolean IS DISTINCT FROM true OR (replay->>'entryId')::bigint IS DISTINCT FROM wallet_entry
+ OR wallet_before IS DISTINCT FROM wallet_after THEN RAISE EXCEPTION 'CB_A_WALLET_REFUND_REPLAY'; END IF;
+ report:=public.powerhub_financial_gl_subledger_reconciliation(tenant,site,period_key);
+ IF (report->'securityDepositAccounting'->>'ledgerNet')::numeric IS DISTINCT FROM 0::numeric
+ OR (report->'securityDepositAccounting'->>'glLiabilityNet')::numeric IS DISTINCT FROM 0::numeric
+ OR (report->'securityDepositAccounting'->>'candidateNumericallyMatched')::boolean IS DISTINCT FROM true
+ OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements(report->'checks') c WHERE c->>'code'='1020'
+    AND (c->>'glBalance')::numeric=0 AND (c->>'subledgerBalance')::numeric=0 AND c->>'status'='MATCHED')
+ OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements(report->'checks') c WHERE c->>'code'='1010'
+    AND (c->>'glBalance')::numeric=110 AND (c->>'subledgerBalance')::numeric=110 AND c->>'status'='MATCHED')
+ OR report->>'accountingCertification' IS DISTINCT FROM 'NOT_CERTIFIED'
+ THEN RAISE EXCEPTION 'CB_A_WALLET_FINAL_RECONCILIATION'; END IF;
+ IF NOT EXISTS(SELECT 1 FROM public.powerhub_payment_completion_page_v2(tenant,site,automation,'cba-wallet-direction',0) WHERE id=wallet_receipt.payment_id)
+ OR EXISTS(SELECT 1 FROM public.powerhub_payment_completion_page_v2(tenant,site,automation,'cba-wallet-direction',0) WHERE id=wallet_refund.payment_id)
+ THEN RAISE EXCEPTION 'CB_A_WALLET_PAYMENT_COMPLETION_DIRECTION'; END IF;
+ RAISE NOTICE 'PR359_CBA_WALLET_DEPOSIT_FULL_LIFECYCLE_PASS receipt=45 refund=45 wallet=0 liability=0 cash=110; exact replay; NOT_CERTIFIED';
 END $deposit_gl_acceptance$;
 RESET ROLE;
 ROLLBACK;
