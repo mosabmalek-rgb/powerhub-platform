@@ -36,8 +36,10 @@ test('current candidate contracts distinguish literal calls from references',()=
  scanRuntimeFile('server/b.ts',blob,'db.rpc("powerhub_queue_automation_page_v2", args);',names)
  ];
  const coverage=candidateCoverage(rows);
- assert.equal(coverage.length,55);
- assert.equal(new Set(coverage.map(c=>c.name)).size,55);
+ assert.equal(coverage.length,58);
+ assert.equal(new Set(coverage.map(c=>c.name)).size,58);
+ for(const name of ['powerhub_record_security_deposit_receipt','powerhub_financial_gl_correction_readiness','powerhub_financial_gl_reversal_source_proof'])
+  assert.ok(coverage.some(c=>c.name===name));
  for(const name of ["powerhub_update_pending_reading","powerhub_delete_pending_reading","powerhub_issue_invoice_from_reading","powerhub_payment_documentation_access","powerhub_submit_public_payment_documentation","powerhub_owner_set_payment_documentation","powerhub_payment_receipt_context","powerhub_queue_payment_sms"]) assert.ok(coverage.some(c=>c.name===name));
  for(const name of ["powerhub_create_payment","powerhub_create_payment_with_discount","powerhub_submit_payment_documentation","powerhub_approve_payment_documentation","powerhub_reject_payment_documentation","powerhub_create_reading_and_issue_invoice","powerhub_create_reading_and_issue_invoice_with_offline_number","powerhub_approve_reading"]) assert.ok(coverage.some(c=>c.name===name));
  for(const name of ['powerhub_refund_subscriber_security_deposit','powerhub_financial_gl_post_source','powerhub_financial_gl_source_coverage','powerhub_financial_gl_subledger_reconciliation'])

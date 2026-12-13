@@ -1,6 +1,6 @@
 {
   "format": "PR359_CB_A_NONLITERAL_CANDIDATE_SOURCE_REVIEW_V1",
-  "reviewed_commit": "2e5afd3872a33e78f05f94293cd7dc6dc9b5b882",
+  "reviewed_commit": "aec25a13c774ab6679bc1c5916e0692e023fd7c6",
   "historical_reference_blob": "47476cee7da4e4ab78cf6f43f215b5aa49c1beec",
   "scope": "Exact lexical sites and bounded targets; financial rollback retry. Non-authorizing.",
   "review": [
@@ -45,7 +45,7 @@
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "6d091377e232fd7bc9b6ed417ff6b0f67c035b25",
+      "blob": "477dea22c4a17cb1e02d57a761a778139c7293c9",
       "line": 886,
       "classification": "inline_literal_union",
       "targets": [
@@ -55,11 +55,11 @@
         "powerhub_pull_inventory_sync_delta",
         "powerhub_pull_sync_delta"
       ],
-      "observation": "Exact dynamic selection and arguments rechecked; only literal payment/refund RPC retry handling changed. No lock-order or full caller approval."
+      "observation": "Existing dynamic selection and arguments unchanged; this revision changes only the refund acknowledgement validation. No lock-order or full caller approval."
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "6d091377e232fd7bc9b6ed417ff6b0f67c035b25",
+      "blob": "477dea22c4a17cb1e02d57a761a778139c7293c9",
       "line": 987,
       "classification": "inline_literal_union",
       "targets": [
@@ -69,29 +69,29 @@
         "powerhub_get_inventory_sync_snapshot",
         "powerhub_get_sync_snapshot"
       ],
-      "observation": "Exact dynamic selection and arguments rechecked; only literal payment/refund RPC retry handling changed. No lock-order or full caller approval."
+      "observation": "Existing dynamic selection and arguments unchanged; this revision changes only the refund acknowledgement validation. No lock-order or full caller approval."
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "6d091377e232fd7bc9b6ed417ff6b0f67c035b25",
+      "blob": "477dea22c4a17cb1e02d57a761a778139c7293c9",
       "line": 1972,
       "classification": "inline_literal_union",
       "targets": [
         "powerhub_assign_existing_staff",
         "powerhub_assign_existing_staff_with_permissions"
       ],
-      "observation": "Exact dynamic selection and arguments rechecked; only literal payment/refund RPC retry handling changed. No lock-order or full caller approval."
+      "observation": "Existing dynamic selection and arguments unchanged; this revision changes only the refund acknowledgement validation. No lock-order or full caller approval."
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "6d091377e232fd7bc9b6ed417ff6b0f67c035b25",
+      "blob": "477dea22c4a17cb1e02d57a761a778139c7293c9",
       "line": 2901,
       "classification": "local_literal_union",
       "targets": [
         "powerhub_create_subscriber_with_opening_reading",
         "powerhub_create_subscriber"
       ],
-      "observation": "Exact dynamic selection and arguments rechecked; only literal payment/refund RPC retry handling changed. No lock-order or full caller approval."
+      "observation": "Existing dynamic selection and arguments unchanged; this revision changes only the refund acknowledgement validation. No lock-order or full caller approval."
     },
     {
       "file": "server/staff-auth-provisioning.ts",

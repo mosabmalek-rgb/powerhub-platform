@@ -55,16 +55,20 @@ export function confirmedPaymentResult(data: unknown) {
 }
 
 /** Confirm the full settlement response; a null payment ID is valid only for noncash application. */
-export function confirmedDepositRefundResult(data: unknown, requestedAmount: number) {
+export function confirmedDepositRefundResult(data: unknown, requestedAmount: number, terminateRequested?: boolean) {
   const row = singletonRpcRow(data);
   if (!row || typeof row.replayed !== "boolean" || typeof row.terminated !== "boolean" ||
       typeof row.termination_blocked !== "boolean" || (row.terminated && row.termination_blocked)) return null;
+  // A refund must not acknowledge a subscription termination that the caller
+  // did not request. Preserve the original result for explicit reconciliation.
+  if (terminateRequested === false && (row.terminated || row.termination_blocked)) return null;
   const keys = ["security_deposit_balance", "applied_to_invoices", "refunded_amount", "remaining_outstanding"] as const;
   const amounts = keys.map(key => row[key]);
   if (amounts.some(v => (typeof v !== "string" && typeof v !== "number") || !/^\d+(?:\.\d{1,2})?$/.test(String(v)))) return null;
   try {
     const [balance, applied, refunded, outstanding] = amounts.map(v => decimalAmountToMinorUnits(v as string | number));
-    if (applied + refunded !== decimalAmountToMinorUnits(requestedAmount) || balance !== 0n) return null;
+    const requested = decimalAmountToMinorUnits(requestedAmount);
+    if (requested <= 0n || applied + refunded !== requested || balance !== 0n) return null;
     const id = row.payment_id === null ? null : confirmedPaymentId(row.payment_id);
     if ((refunded > 0n && id === null) || (refunded === 0n && row.payment_id !== null) ||
         (row.terminated && outstanding > 0n)) return null;

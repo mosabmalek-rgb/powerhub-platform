@@ -203,3 +203,26 @@ SQL
 [[ "$expected_tables" =~ ^[1-9][0-9]*$ && "$actual_tables" == "$expected_tables" ]] || { echo PR359_CBA_FULL_EMPTY_BOUNDARY_COUNT_MISMATCH >&2; exit 1; }
 echo "PR359_CBA_INDEPENDENT_RESTORE_FULL_EMPTY_BOUNDARY_PASS tables=$actual_tables; schema-only; seed acceptance separate"
 
+
+# Preserve the exact independently exercised import and its evidence, not a
+# newly generated approximation. Publish only after strict parity and the
+# full empty-table boundary both succeed. No hosted credentials or data.
+verified="$RUNNER_TEMP/cba-verified-baseline-candidate"
+mkdir -m 700 "$verified"
+for name in application-schema.sql public-schema.sql candidate-catalog.json candidate-identity-comparison.json manifest.txt source-inventory.json; do
+  install -m 600 "$package/$name" "$verified/$name"
+done
+install -m 600 "$package/SHA256SUMS" "$verified/source-SHA256SUMS"
+install -m 600 "$work/import.sql" "$verified/verified-import.sql"
+install -m 600 "$work/baseline-public.sql" "$verified/fresh-provider-public.sql"
+install -m 600 "$work/baseline-catalog.json" "$verified/fresh-provider-catalog.json"
+install -m 600 "$RUNNER_TEMP/cba-independent-parity-report.json" "$verified/independent-parity-report.json"
+install -m 600 "$RUNNER_TEMP/cba-a5-disposition.json" "$verified/a5-disposition.json"
+printf '%s\n' "commit=$(git rev-parse HEAD)" "empty_application_tables=$actual_tables" \
+  'independent_restore_passed=true' 'candidate_only=true' 'release_authorized=false' \
+  'ownership_approved=false' 'historical_replay_accepted=false' \
+  'seed_data_accepted=false' 'identity_transfer_accepted=false' \
+  'provider_prerequisite=pg_trgm_in_extensions; exact fresh provider defaults required' \
+  > "$verified/verified-candidate-manifest.txt"
+(cd "$verified" && sha256sum application-schema.sql public-schema.sql candidate-catalog.json candidate-identity-comparison.json manifest.txt source-inventory.json source-SHA256SUMS verified-import.sql fresh-provider-public.sql fresh-provider-catalog.json independent-parity-report.json a5-disposition.json verified-candidate-manifest.txt > SHA256SUMS && sha256sum --strict -c SHA256SUMS)
+echo 'PR359_CBA_VERIFIED_BASELINE_CANDIDATE_PACKAGE_PASS; no release authorization'

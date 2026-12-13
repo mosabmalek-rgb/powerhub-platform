@@ -39,6 +39,13 @@ describe("financial RPC acknowledgement contracts", () => {
     expect(confirmedDepositRefundResult([mixed],100)).toMatchObject({id:81,appliedToInvoices:"60.00",refundedAmount:"40"});
     expect(confirmedDepositRefundResult([{...mixed,payment_id:null,applied_to_invoices:100,refunded_amount:0,remaining_outstanding:30,termination_blocked:true}],100)).toMatchObject({id:null,terminationBlocked:true});
   });
+  it("rejects termination not requested and a zero-value settlement", () => {
+    expect(confirmedDepositRefundResult([mixed],100,false)).not.toBeNull();
+    expect(confirmedDepositRefundResult([{...mixed,terminated:true}],100,false)).toBeNull();
+    expect(confirmedDepositRefundResult([{...mixed,termination_blocked:true}],100,false)).toBeNull();
+    expect(confirmedDepositRefundResult([{...mixed,terminated:true}],100,true)).not.toBeNull();
+    expect(confirmedDepositRefundResult([{...mixed,payment_id:null,applied_to_invoices:0,refunded_amount:0}],0,false)).toBeNull();
+  });
   it.each([{payment_id:null},{replayed:"false"},{refunded_amount:39},{security_deposit_balance:1},{remaining_outstanding:null},{terminated:true,remaining_outstanding:30},{termination_blocked:true,terminated:true},{applied_to_invoices:"60.001"}])("rejects inconsistent settlement %j", patch => {
     expect(confirmedDepositRefundResult([{...mixed,...patch}],100)).toBeNull();
   });

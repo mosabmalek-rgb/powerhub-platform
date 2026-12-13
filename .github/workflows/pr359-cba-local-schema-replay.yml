@@ -204,6 +204,13 @@ jobs:
           test "$(docker --host unix:///var/run/docker.sock inspect -f '{{.State.Running}}' supabase_db_pr359-cba-independent-restore)" = true
       - name: Import and compare expanded schema independently
         run: bash scripts/pr359-cba-independent-restore.sh
+      - name: Upload exact independently restored baseline candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-verified-baseline-candidate
+          path: ${{ runner.temp }}/cba-verified-baseline-candidate/
+          if-no-files-found: error
+          retention-days: 14
       - name: Upload independent parity report even when the strict comparison fails
         if: always()
         uses: actions/upload-artifact@v4

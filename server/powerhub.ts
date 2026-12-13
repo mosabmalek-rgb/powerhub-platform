@@ -3657,7 +3657,7 @@ export const powerhubRouter = router({
         p_terminate_subscription: input.terminateSubscription,
       }));
       if (!error) {
-        const result = confirmedDepositRefundResult(data, input.amount);
+        const result = confirmedDepositRefundResult(data, input.amount, input.terminateSubscription);
         if (!result) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "لم يتأكد رد التأمين؛ راجع العملية أو أعد المحاولة بنفس معرفها." });
         return result;
       }
