@@ -194,6 +194,11 @@ BEGIN
  WHERE a.id=p_automation_id AND a.tenant_id=p_tenant_id AND a.site_id=p_site_id
  AND a.enabled AND a.archived_at IS NULL FOR SHARE;
  IF NOT FOUND THEN RAISE EXCEPTION 'AUTOMATION_NOT_ACTIVE'; END IF;
+ -- An expired legacy lease is not evidence that a legacy producer drained.
+ -- Do not adopt or skip past unclassified historical processing runs.
+ IF EXISTS(SELECT 1 FROM public.powerhub_message_automation_runs r
+ WHERE r.tenant_id=p_tenant_id AND r.site_id=p_site_id AND r.automation_id=p_automation_id
+ AND r.status='processing' AND r.producer_attempt_id IS NULL) THEN RETURN false; END IF;
  IF EXISTS(SELECT 1 FROM public.powerhub_message_automation_runs r
  WHERE r.tenant_id=p_tenant_id AND r.automation_id=p_automation_id
  AND r.occurrence_key<>p_occurrence_key AND r.status='processing' AND r.lease_until>clock_timestamp()) THEN RETURN false; END IF;
