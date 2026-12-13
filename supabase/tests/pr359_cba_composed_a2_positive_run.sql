@@ -315,6 +315,94 @@ BEGIN
  RAISE NOTICE 'PR359_CBA_COMPOSED_A2_RECEIPT_QUEUE_REPLAY_OCCURRENCE_PASS; sequential SQL only; no delivery or share link';
 END $queue$;
 RESET ROLE;
+-- Exercise subscriber creation discovery on the composed schema, using the
+-- real subscriber writer and durable queue, not the isolated stub tables.
+-- Nested rollback preserves the other lifecycle fixtures in this file.
+SET LOCAL ROLE service_role;
+DO $subscriber_creation_composed$
+DECLARE tenant bigint; site bigint; creator bigint; queue_actor bigint;
+ template bigint; automation bigint; floor timestamptz;
+ late_id bigint; fresh_id bigint; older_id bigint; outside_id bigint;
+ observed bigint[]; attempt uuid:=gen_random_uuid(); next_attempt uuid:=gen_random_uuid();
+ occ text:='cba-composed-subscriber-first'; next_occ text:='cba-composed-subscriber-next';
+ op text; phone text; page jsonb; before_row jsonb; after_row jsonb;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'service_role'
+ THEN RAISE EXCEPTION 'disposable subscriber creation fixture only'; END IF;
+ BEGIN
+  SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id
+  WHERE t.slug='cba-a2-run-fixture';
+  SELECT id INTO STRICT creator FROM public.users WHERE email='cba-a2-receipt@example.invalid';
+  SELECT id INTO STRICT queue_actor FROM public.users WHERE email='cba-a2-queue@example.invalid'
+   AND platform_role='platform_admin' AND account_status='active';
+  SELECT subscriber_id INTO STRICT late_id FROM public.powerhub_create_subscriber(tenant,site,creator,
+   'CB-A subscriber discovery late','0000000911',NULL,NULL,'residential',gen_random_uuid(),9999);
+  SELECT subscriber_id INTO STRICT fresh_id FROM public.powerhub_create_subscriber(tenant,site,creator,
+   'CB-A subscriber discovery fresh','0000000912',NULL,NULL,'residential',gen_random_uuid(),9999);
+  SELECT subscriber_id INTO STRICT older_id FROM public.powerhub_create_subscriber(tenant,site,creator,
+   'CB-A subscriber discovery older','0000000913',NULL,NULL,'residential',gen_random_uuid(),9999);
+  SELECT subscriber_id INTO STRICT outside_id FROM public.powerhub_create_subscriber(tenant,site,creator,
+   'CB-A subscriber discovery outside','0000000914',NULL,NULL,'residential',gen_random_uuid(),9999);
+  SELECT s.created_at INTO STRICT floor FROM public.subscribers s WHERE s.id=late_id;
+  IF floor IS NULL OR late_id>=fresh_id THEN RAISE EXCEPTION 'CB_A_SUBSCRIBER_FIXTURE_ORDER'; END IF;
+  -- Set deterministic eligibility times only for the disposable fixture.
+  UPDATE public.subscribers s SET created_at=floor
+   WHERE s.tenant_id=tenant AND s.id IN(fresh_id,outside_id);
+  UPDATE public.subscribers s SET created_at=floor-interval '1 microsecond'
+   WHERE s.tenant_id=tenant AND s.id=older_id;
+  INSERT INTO public.powerhub_message_templates(tenant_id,name,channel,event_type,body)
+   VALUES(tenant,'CB-A composed subscriber template','sms','subscriber_created','Disposable fixture') RETURNING id INTO template;
+  INSERT INTO public.powerhub_message_automations(tenant_id,site_id,template_id,name,event_type,send_type,created_at,audience)
+   VALUES(tenant,site,template,'CB-A composed subscriber discovery','subscriber_created','automatic',floor,
+   jsonb_build_object('subscriberIds',jsonb_build_array(late_id,fresh_id,older_id))) RETURNING id INTO automation;
+  SELECT array_agg(p.id ORDER BY p.id) INTO observed
+   FROM public.powerhub_subscriber_creation_page_v2(tenant,site,automation,occ,floor,0) p;
+  IF observed IS DISTINCT FROM ARRAY[late_id,fresh_id]::bigint[]
+   THEN RAISE EXCEPTION 'CB_A_COMPOSED_SUBSCRIBER_ACTIVATION_AUDIENCE %',observed; END IF;
+  IF EXISTS(SELECT 1 FROM public.powerhub_subscriber_creation_page_v2(tenant,site,automation,occ,floor-interval '1 microsecond',0))
+   THEN RAISE EXCEPTION 'CB_A_COMPOSED_SUBSCRIBER_ACTIVATION_DRIFT'; END IF;
+  SELECT array_agg(p.id ORDER BY p.id) INTO observed
+   FROM public.powerhub_subscriber_creation_page_v2(tenant,site,automation,occ,floor,late_id) p;
+  IF observed IS DISTINCT FROM ARRAY[fresh_id]::bigint[]
+   THEN RAISE EXCEPTION 'CB_A_COMPOSED_SUBSCRIBER_CURSOR %',observed; END IF;
+  IF public.powerhub_claim_unified_automation_run_v2(tenant,site,automation,occ,attempt) IS DISTINCT FROM true
+   THEN RAISE EXCEPTION 'CB_A_COMPOSED_SUBSCRIBER_CLAIM'; END IF;
+  SELECT s.phone INTO STRICT phone FROM public.subscribers s WHERE s.id=fresh_id;
+  op:=format('automation:%s:subscriber:%s',automation,fresh_id);
+  page:=jsonb_build_array(jsonb_build_object('subscriber_id',fresh_id,'invoice_id',NULL,'payment_id',NULL,
+   'operation_key',op,'event_type','subscriber_reference','template_id',template,'recipient',coalesce(phone,''),
+   'scheduled_at',now(),'payload',jsonb_build_object('operationKey',op,'automationId',automation,
+   'occurrenceKey',occ,'renderedText','Disposable fixture')));
+  PERFORM public.powerhub_queue_automation_page_v2(tenant,site,automation,occ,attempt,queue_actor,page);
+  SELECT to_jsonb(m) INTO STRICT before_row FROM public.notification_messages m
+   WHERE m.tenant_id=tenant AND m.automation_id=automation AND m.operation_key=op
+   AND m.subscriber_id=fresh_id AND m.payment_id IS NULL AND m.invoice_id IS NULL AND m.status='pending';
+  PERFORM public.powerhub_queue_automation_page_v2(tenant,site,automation,occ,attempt,queue_actor,page);
+  SELECT to_jsonb(m) INTO STRICT after_row FROM public.notification_messages m
+   WHERE m.tenant_id=tenant AND m.automation_id=automation AND m.operation_key=op;
+  IF after_row IS DISTINCT FROM before_row THEN RAISE EXCEPTION 'CB_A_COMPOSED_SUBSCRIBER_REPLAY_MUTATION'; END IF;
+  IF NOT EXISTS(SELECT 1 FROM public.powerhub_subscriber_creation_page_v2(tenant,site,automation,occ,floor,0) p WHERE p.id=fresh_id)
+   THEN RAISE EXCEPTION 'CB_A_COMPOSED_SUBSCRIBER_SAME_OCCURRENCE_MISSING'; END IF;
+  PERFORM public.powerhub_finish_unified_automation_run_v2(tenant,site,automation,occ,attempt,'completed',1,1,0,0,NULL);
+  IF public.powerhub_claim_unified_automation_run_v2(tenant,site,automation,next_occ,next_attempt) IS DISTINCT FROM true
+   THEN RAISE EXCEPTION 'CB_A_COMPOSED_SUBSCRIBER_NEXT_CLAIM'; END IF;
+  SELECT array_agg(p.id ORDER BY p.id) INTO observed
+   FROM public.powerhub_subscriber_creation_page_v2(tenant,site,automation,next_occ,floor,0) p;
+  IF observed IS DISTINCT FROM ARRAY[late_id]::bigint[]
+   THEN RAISE EXCEPTION 'CB_A_COMPOSED_SUBSCRIBER_NEXT_DISCOVERY %',observed; END IF;
+  PERFORM public.powerhub_finish_unified_automation_run_v2(tenant,site,automation,next_occ,next_attempt,'skipped',0,0,0,0,NULL);
+  RAISE EXCEPTION 'CB_A_COMPOSED_SUBSCRIBER_FIXTURE_ROLLBACK' USING ERRCODE='P0002';
+ EXCEPTION WHEN SQLSTATE 'P0002' THEN
+  IF SQLERRM IS DISTINCT FROM 'CB_A_COMPOSED_SUBSCRIBER_FIXTURE_ROLLBACK' THEN RAISE; END IF;
+ END;
+ IF EXISTS(SELECT 1 FROM public.notification_messages m WHERE m.automation_id=automation)
+ OR EXISTS(SELECT 1 FROM public.subscribers s WHERE s.id IN(late_id,fresh_id,older_id,outside_id))
+ OR EXISTS(SELECT 1 FROM public.powerhub_message_automations a WHERE a.id=automation)
+ THEN RAISE EXCEPTION 'CB_A_COMPOSED_SUBSCRIBER_ROLLBACK_LEAK'; END IF;
+ RAISE NOTICE 'PR359_CBA_COMPOSED_SUBSCRIBER_CREATION_PAGE_PASS; real writer, exact activation, audience, durable queue replay, restart cursor, rollback; no delivery';
+END $subscriber_creation_composed$;
+RESET ROLE;
+
 -- A synthetic invoice isolates the actual payment and queue RPCs from invoice
 -- issuance acceptance. No provider calls, real links, or hosted data.
 DO $invoice_fixture$
