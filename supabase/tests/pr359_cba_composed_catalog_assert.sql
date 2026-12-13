@@ -233,5 +233,43 @@ RESET ROLE;
 \unset cba_admin_summary_digest
 \unset cba_service_summary_matches
 \unset cba_service_summary_exercised
+-- A3: installed candidate correction functions are distinct from HTTP closure.
+-- Check source call order in the installed catalog, not just the source fixture.
+DO $correction_contracts$
+DECLARE sig text; fn regprocedure; b text; a integer; z integer; x integer; y integer;
+BEGIN
+ FOREACH sig IN ARRAY ARRAY[
+ 'public.powerhub_cba_deposit_unused_receipt_source(bigint,bigint,bigint)',
+ 'public.powerhub_cba_deposit_receipt_correction_request(bigint,bigint,bigint,bigint,uuid,text)',
+ 'public.powerhub_cba_deposit_receipt_correction_approve(bigint,bigint,uuid,bigint)',
+ 'public.powerhub_cba_deposit_refund_recovery_request(bigint,bigint,bigint,bigint,uuid,text,text)',
+ 'public.powerhub_cba_deposit_refund_recovery_approve(bigint,bigint,uuid,bigint)',
+ 'public.powerhub_cba_deposit_application_correction_request(bigint,bigint,bigint,bigint,uuid,text)'
+ ] LOOP
+  fn:=to_regprocedure(sig);
+  IF fn IS NULL THEN RAISE EXCEPTION 'CB_A_LOCAL_CORRECTION_MISSING: %',sig; END IF;
+  IF NOT has_function_privilege('service_role',fn,'EXECUTE')
+    OR has_function_privilege('anon',fn,'EXECUTE') OR has_function_privilege('authenticated',fn,'EXECUTE')
+    OR EXISTS(SELECT 1 FROM pg_proc p WHERE p.oid=fn AND p.prosecdef)
+  THEN RAISE EXCEPTION 'CB_A_LOCAL_CORRECTION_CONTRACT_DRIFT: %',sig; END IF;
+ END LOOP;
+ FOREACH sig IN ARRAY ARRAY[
+ 'public.powerhub_cba_deposit_receipt_correction_approve(bigint,bigint,uuid,bigint)',
+ 'public.powerhub_cba_deposit_refund_recovery_approve(bigint,bigint,uuid,bigint)'
+ ] LOOP
+  SELECT prosrc INTO STRICT b FROM pg_proc WHERE oid=to_regprocedure(sig);
+  a:=strpos(b,'powerhub:accrual-period:');
+  z:=strpos(b,'powerhub:gl-site:');
+  x:=CASE WHEN sig LIKE '%receipt_correction%' THEN strpos(b,'powerhub:cba-deposit-correction:')
+     ELSE strpos(b,'powerhub:cba-deposit-recovery:') END;
+  y:=strpos(b,'FOR UPDATE;');
+  IF a=0 OR z<=a OR x<=z OR y<=x THEN RAISE EXCEPTION 'CB_A_LOCAL_CORRECTION_LOCK_ORDER_DRIFT: %',sig; END IF;
+  IF strpos(b,'public.powerhub_financial_gl_post_source(')=0
+    OR (sig LIKE '%receipt_correction%' AND strpos(b,'public.powerhub_refund_subscriber_security_deposit(')=0)
+    OR (sig LIKE '%refund_recovery%' AND strpos(b,'public.powerhub_record_security_deposit_receipt(')=0)
+  THEN RAISE EXCEPTION 'CB_A_LOCAL_CORRECTION_WRITER_DRIFT: %',sig; END IF;
+ END LOOP;
+ RAISE NOTICE 'PR359_CBA_LOCAL_CORRECTION_CATALOG_ORDER_PASS; contracts=6; approval paths=2; lexical order only; HTTP and global locks pending';
+END $correction_contracts$;
 -- No writer transaction or HTTP acceptance is established by this check.
 ROLLBACK;
