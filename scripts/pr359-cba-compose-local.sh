@@ -465,6 +465,15 @@ if [[ "$kind" == historical-candidate ]]; then
     echo 'PR359_CBA_A2_PAYMENT_VISIBILITY_GROUP_FAIL' >&2
     runtime_failed=1
   fi
+  # Two real correction approvals, including rollback/retry. Keep independent
+  # of payment and quota groups so no failure masks the other evidence.
+  source scripts/pr359-cba-composed-correction-race.sh
+  if cba_correction_race; then
+    echo 'PR359_CBA_CORRECTION_RACE_GROUP_PASS'
+  else
+    echo 'PR359_CBA_CORRECTION_RACE_GROUP_FAIL' >&2
+    runtime_failed=1
+  fi
   source scripts/pr359-cba-composed-quota-race.sh
   if cba_quota_race && cba_quota_race_reverse; then
     echo 'PR359_CBA_A1_QUOTA_RACE_GROUP_PASS'
