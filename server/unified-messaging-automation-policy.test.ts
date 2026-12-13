@@ -192,7 +192,13 @@ describe("subscriber creation activation floor", () => {
     const activation = "2026-12-13T12:00:00.123456+02:00";
     expect(subscriberCreatedScanFloor(activation)).toBe(activation);
   });
-  it.each([null, undefined, 0, "", "invalid", "2026-12-13", "2026-12-13T12:00:00", "2026-12-13T99:00:00Z"])("rejects malformed activation %s", (value) => {
+  it.each(["2024-02-29T23:59:59.999999Z", "2000-02-29T00:00:00+02:00", "2026-12-31T23:59:59-05:30"])("preserves valid calendar boundaries %s", (value) => {
+    expect(subscriberCreatedScanFloor(value)).toBe(value);
+  });
+  it.each([null, undefined, 0, "", "invalid", "2026-12-13", "2026-12-13T12:00:00", "2026-12-13T99:00:00Z",
+    "2026-02-29T12:00:00Z", "1900-02-29T12:00:00Z", "2026-04-31T00:00:00Z",
+    "2026-12-13T24:00:00Z", "2026-12-13T00:00:60Z", "2026-12-13T00:00:00+16:00",
+    "2026-12-13T00:00:00+02:60", "0000-01-01T00:00:00Z"])("rejects malformed activation %s", (value) => {
     expect(() => subscriberCreatedScanFloor(value)).toThrow();
   });
 });
