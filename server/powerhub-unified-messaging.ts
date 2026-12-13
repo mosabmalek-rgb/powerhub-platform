@@ -7,7 +7,7 @@ import { requireSupabaseSiteRole, writeSupabaseAudit } from "./powerhub-supabase
 import { countUnconfirmedNeedsReviewPersistence, countUnpersistedNeedsReview, effectiveNeedsReviewCount, processNotificationById, processNotificationQueueForTenant } from "./notification-worker";
 import { renderAutomationTemplate } from "./unified-messaging-template";
 import { decimalAmountToMinorUnits, formatPolicyAwareMessageAmount, minorUnitsToAmountString } from "./decimal-money";
-import { exactAutomationIdentityMap, validateAutomationIdPage, isMatchingPaymentIdentity, buildAutomaticOccurrenceKey, buildInvoiceOverdueOperationKey, isIncrementalAutomaticEvent, isInvoiceOverdueEligible, isLaterOverdueInvoiceCandidate } from "./unified-messaging-automation-policy";
+import { exactAutomationIdentityMap, validateAutomationIdPage, isMatchingPaymentIdentity, buildAutomaticOccurrenceKey, buildInvoiceOverdueOperationKey, isInvoiceOverdueEligible, isLaterOverdueInvoiceCandidate, subscriberCreatedScanFloor } from "./unified-messaging-automation-policy";
 import { normalizeInternationalPhone } from "../shared/phone";
 import { logSafeSupabaseWorkerQueryFailure } from "./safe-supabase-worker-error";
 import { loadCompleteCampaignStatuses, parseCompleteCampaignRecipientIds, selectCampaignStatusIds, parseCampaignRequestedCount, requireCompleteDispatchBatch, parsePreparedCampaign, planNotificationDispatchBatches } from "./unified-messaging-campaign-status";
@@ -212,21 +212,14 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
   // Invoice-issued messages are enqueued per invoice by the database issuance hook;
   // do not scan subscribers from the periodic automation runner.
   if (eventType === "invoice_issued") return { status: "skipped", requested: 0, queued: 0, failed: 0, skipped: 0 };
-  const incrementalAutomaticEvent = automation.send_type === "automatic" && isIncrementalAutomaticEvent(eventType);
-  let eventScanSince = String(automation.created_at);
-  if (incrementalAutomaticEvent && eventType !== "payment_received") {
-    const previousRun = await admin.from("powerhub_message_automation_runs")
-      .select("started_at")
-      .eq("tenant_id", Number(automation.tenant_id))
-      .eq("site_id", Number(automation.site_id))
-      .eq("automation_id", Number(automation.id))
-      .eq("status", "completed")
-      .not("finished_at", "is", null)
-      .like("occurrence_key", `event:${eventType}:%`)
-      .order("started_at", { ascending: false }).limit(1).maybeSingle();
-    if (previousRun.error) throw new Error("تعذر تحديد نقطة استئناف أتمتة الحدث.");
-    if (previousRun.data?.started_at) eventScanSince = String(previousRun.data.started_at);
-  }
+  // A run's start timestamp is not a commit watermark. A subscriber inserted
+  // before that instant can become visible after the scan finishes. Until a
+  // durable subscriber-completion stream is available, keep the activation
+  // floor and rely on the stable per-subscriber operation key for deduplication.
+  // Payment events continue to use their durable v2 completion targets.
+  const subscriberScanFloor = eventType === "subscriber_created"
+    ? subscriberCreatedScanFloor(automation.created_at)
+    : null;
 
   let occ: { due: boolean; occurrence_at: string; occurrence_key: string };
   if (automation.send_type === "automatic") {
@@ -583,18 +576,16 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
     let lastSubscriberId = 0;
     for (;;) {
       let query = buildBaseQuery().gt("id", lastSubscriberId).order("id", { ascending: true }).limit(500);
-      if (incrementalAutomaticEvent && eventType === "subscriber_created") query = query.gte("created_at", eventScanSince);
+      if (subscriberScanFloor !== null) query = query.gte("created_at", subscriberScanFloor);
       if (Array.isArray(audience.subscriberIds) && audience.subscriberIds.length) query = query.in("id", audience.subscriberIds.map(Number));
       if (audience.serviceStatus) query = query.eq("service_status", audience.serviceStatus);
       const { data: rawSubscribers, error: subscribersError } = await query;
       if (subscribersError || !Array.isArray(rawSubscribers)) throw new Error("تعذر تحميل مشتركي الأتمتة.");
       if (rawSubscribers.length === 0) break;
       lastSubscriberId = validateAutomationIdPage(rawSubscribers, lastSubscriberId);
-      let subscribers = rawSubscribers;
-      if (eventType === "subscriber_created") {
-        const createdSince = incrementalAutomaticEvent ? eventScanSince : String(automation.created_at);
-        subscribers = subscribers.filter((s: any) => new Date(s.created_at) >= new Date(createdSince));
-      }
+      // PostgreSQL applies the inclusive timestamp floor at full precision.
+      // Do not re-filter using JS millisecond timestamps or advance the floor.
+      const subscribers = rawSubscribers;
       requestedCount += subscribers.length;
 
       if (eventType === "invoice_issued") {

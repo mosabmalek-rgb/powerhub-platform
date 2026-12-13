@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { exactAutomationIdentityMap, isMatchingPaymentIdentity, buildAutomaticOccurrenceKey, buildInvoiceOverdueOperationKey, isIncrementalAutomaticEvent, isInvoiceOverdueEligible, isLaterOverdueInvoiceCandidate } from "./unified-messaging-automation-policy";
+import { exactAutomationIdentityMap, isMatchingPaymentIdentity, buildAutomaticOccurrenceKey, buildInvoiceOverdueOperationKey, isIncrementalAutomaticEvent, isInvoiceOverdueEligible, isLaterOverdueInvoiceCandidate, subscriberCreatedScanFloor } from "./unified-messaging-automation-policy";
 
 describe("automatic messaging occurrence policy", () => {
   it("creates separate scan occurrences each minute for subscriber and payment events", () => {
@@ -175,5 +175,24 @@ describe("exact automation lookup identity", () => {
   });
   it("rejects duplicate requested IDs", () => {
     expect(() => exactAutomationIdentityMap([{id: 1}], [1, 1])).toThrow();
+  });
+});
+
+
+describe("subscriber creation activation floor", () => {
+  it("retains the activation floor and does not skip a late-visible subscriber", () => {
+    const activation = "2026-12-13T10:00:00.123456+00:00";
+    const lateSubscriber = "2026-12-13T10:01:00.000Z";
+    const previousRunStarted = "2026-12-13T10:02:00.000Z";
+    expect(Date.parse(lateSubscriber)).toBeLessThan(Date.parse(previousRunStarted));
+    expect(Date.parse(lateSubscriber)).toBeGreaterThan(Date.parse(subscriberCreatedScanFloor(activation)));
+    expect(subscriberCreatedScanFloor(activation)).toBe(activation);
+  });
+  it("preserves inclusive sub-millisecond activation precision and timezone", () => {
+    const activation = "2026-12-13T12:00:00.123456+02:00";
+    expect(subscriberCreatedScanFloor(activation)).toBe(activation);
+  });
+  it.each([null, undefined, 0, "", "invalid", "2026-12-13", "2026-12-13T12:00:00", "2026-12-13T99:00:00Z"])("rejects malformed activation %s", (value) => {
+    expect(() => subscriberCreatedScanFloor(value)).toThrow();
   });
 });

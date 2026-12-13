@@ -124,3 +124,16 @@ export function exactAutomationIdentityMap<T extends { id: unknown }>(rows: read
   }
   return result;
 }
+
+/** Inclusive activation floor, not a completed-run timestamp. Keep the exact
+ * PostgreSQL timestamp (including fractional precision and UTC offset).
+ * Malformed activation data must fail closed instead of silently skipping rows.
+ */
+export function subscriberCreatedScanFloor(createdAt: unknown): string {
+  if (typeof createdAt !== "string" ||
+      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/.test(createdAt) ||
+      !Number.isFinite(Date.parse(createdAt))) {
+    throw new Error("تعذر تأكيد تاريخ تفعيل أتمتة إنشاء المشترك.");
+  }
+  return createdAt;
+}
