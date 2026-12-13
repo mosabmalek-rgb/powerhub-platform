@@ -1811,6 +1811,68 @@ BEGIN
  THEN RAISE EXCEPTION 'CB_A_DEPOSIT_COMPENSATION_RECONCILIATION'; END IF;
  RAISE NOTICE 'PR359_CBA_UNUSED_RECEIPT_COMPENSATION_PASS; maker/checker; atomic source and GL; exact replay; no outbound payment event; NOT_CERTIFIED';
 END $deposit_compensation$;
+-- A recovered payout is a new incoming receipt, backed by an independently
+-- attested reference. Test the existing wallet lifecycle without dispatch.
+DO $deposit_refund_recovery$
+DECLARE tenant bigint; site bigint; maker bigint; checker bigint; original_refund bigint;
+ op uuid:=gen_random_uuid(); reference text:='CBA-RECOVERY-'||gen_random_uuid()::text;
+ requested jsonb; approved jsonb; replay jsonb; receipt_id bigint; gl_id bigint; report jsonb;
+ before_rows jsonb; after_rows jsonb; rejected boolean;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'service_role' THEN RAISE EXCEPTION 'disposable recovery only'; END IF;
+ SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id WHERE t.slug='cba-a2-deposit-gl-fixture';
+ SELECT id INTO STRICT maker FROM public.users WHERE email='cba-a2-receipt@example.invalid';
+ SELECT id INTO STRICT checker FROM public.users WHERE email='cba-a2-gl-reviewer@example.invalid';
+ SELECT p.id INTO STRICT original_refund FROM public.payments p
+ WHERE p.tenant_id=tenant AND p.site_id=site AND p.payment_purpose='security_deposit_refund'
+   AND p.payment_method='jawwal_pay' AND p.amount=45;
+ requested:=public.powerhub_cba_deposit_refund_recovery_request(tenant,site,original_refund,maker,op,
+  'Synthetic confirmed return of erroneous payout',reference);
+ IF requested->>'status' IS DISTINCT FROM 'pending_review' OR (requested->>'replayed')::boolean IS DISTINCT FROM false
+ THEN RAISE EXCEPTION 'CB_A_REFUND_RECOVERY_REQUEST'; END IF;
+ rejected:=false;
+ BEGIN
+  PERFORM public.powerhub_cba_deposit_refund_recovery_approve(tenant,site,op,maker);
+ EXCEPTION WHEN SQLSTATE '22023' THEN
+  IF SQLERRM='CBA_REFUND_RECOVERY_SELF_APPROVAL' THEN rejected:=true; ELSE RAISE; END IF;
+ END;
+ IF NOT rejected THEN RAISE EXCEPTION 'CB_A_REFUND_RECOVERY_SELF_APPROVAL'; END IF;
+ approved:=public.powerhub_cba_deposit_refund_recovery_approve(tenant,site,op,checker);
+ receipt_id:=(approved->>'recoveryPaymentId')::bigint; gl_id:=(approved->>'recoveryGLEntryId')::bigint;
+ IF approved->>'status' IS DISTINCT FROM 'recovered' OR (approved->>'replayed')::boolean IS DISTINCT FROM false
+ OR approved->>'accountingCertification' IS DISTINCT FROM 'NOT_CERTIFIED'
+ OR receipt_id IS NULL OR receipt_id=original_refund OR gl_id IS NULL
+ OR (SELECT count(*) FROM public.financial_deposit_refund_recoveries_cba c WHERE c.operation_id=op
+    AND c.refund_payment_id=original_refund AND c.recovery_payment_id=receipt_id AND c.recovery_gl_id=gl_id
+    AND c.requested_by=maker AND c.approved_by=checker)<>1
+ OR EXISTS(SELECT 1 FROM public.powerhub_payment_completion_events_v2 e WHERE e.payment_id=original_refund)
+ OR (SELECT count(*) FROM public.powerhub_payment_completion_events_v2 e WHERE e.payment_id=receipt_id)<>1
+ THEN RAISE EXCEPTION 'CB_A_REFUND_RECOVERY_RESULT'; END IF;
+ SELECT jsonb_build_array(
+  (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id) FROM public.payments p WHERE p.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM public.account_transactions t WHERE t.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM public.subscriber_balance_ledger l WHERE l.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(e) ORDER BY e.id) FROM public.financial_gl_entries e WHERE e.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM public.financial_gl_lines l JOIN public.financial_gl_entries e ON e.id=l.entry_id WHERE e.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(c) ORDER BY c.operation_id) FROM public.financial_deposit_refund_recoveries_cba c WHERE c.tenant_id=tenant)) INTO before_rows;
+ replay:=public.powerhub_cba_deposit_refund_recovery_approve(tenant,site,op,checker);
+ SELECT jsonb_build_array(
+  (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id) FROM public.payments p WHERE p.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM public.account_transactions t WHERE t.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM public.subscriber_balance_ledger l WHERE l.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(e) ORDER BY e.id) FROM public.financial_gl_entries e WHERE e.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM public.financial_gl_lines l JOIN public.financial_gl_entries e ON e.id=l.entry_id WHERE e.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(c) ORDER BY c.operation_id) FROM public.financial_deposit_refund_recoveries_cba c WHERE c.tenant_id=tenant)) INTO after_rows;
+ IF (replay->>'replayed')::boolean IS DISTINCT FROM true OR (replay->>'recoveryPaymentId')::bigint IS DISTINCT FROM receipt_id
+ OR (replay->>'recoveryGLEntryId')::bigint IS DISTINCT FROM gl_id OR before_rows IS DISTINCT FROM after_rows
+ THEN RAISE EXCEPTION 'CB_A_REFUND_RECOVERY_REPLAY_MUTATED'; END IF;
+ report:=public.powerhub_financial_gl_subledger_reconciliation(tenant,site,to_char(now() AT TIME ZONE 'Asia/Gaza','YYYY-MM'));
+ IF (report->'securityDepositAccounting'->>'candidateNumericallyMatched')::boolean IS DISTINCT FROM true
+ OR (report->'securityDepositAccounting'->>'ledgerNet')::numeric IS DISTINCT FROM 45::numeric
+ OR (report->'securityDepositAccounting'->>'glLiabilityNet')::numeric IS DISTINCT FROM 45::numeric
+ THEN RAISE EXCEPTION 'CB_A_REFUND_RECOVERY_RECONCILIATION'; END IF;
+ RAISE NOTICE 'PR359_CBA_REFUND_RECOVERY_PASS; wallet=45; source and GL; exact replay; new actual incoming event; no dispatch; NOT_CERTIFIED';
+END $deposit_refund_recovery$;
 RESET ROLE;
 -- Verify the installed bodies as well as the pinned historical call sites.
 -- This is an observation on the composed schema, not global lock approval.
