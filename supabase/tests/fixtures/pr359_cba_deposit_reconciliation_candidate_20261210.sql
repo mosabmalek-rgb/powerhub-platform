@@ -563,4 +563,78 @@ REVOKE ALL ON FUNCTION public.powerhub_cba_deposit_refund_recovery_request(bigin
  public.powerhub_cba_deposit_refund_recovery_approve(bigint,bigint,uuid,bigint) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.powerhub_cba_deposit_refund_recovery_request(bigint,bigint,bigint,bigint,uuid,text,text),
  public.powerhub_cba_deposit_refund_recovery_approve(bigint,bigint,uuid,bigint) TO service_role;
+
+-- Noncash application corrections require an immutable, independently
+-- reviewable request before any new invoice, receipt-lot or GL movement.
+-- This candidate records intent only. No approval or execution is implied.
+CREATE TABLE public.financial_deposit_application_corrections_cba (
+ operation_id uuid PRIMARY KEY,
+ tenant_id bigint NOT NULL, site_id bigint NOT NULL,
+ adjustment_id bigint NOT NULL REFERENCES public.billing_adjustments(id),
+ invoice_id bigint NOT NULL REFERENCES public.invoices(id),
+ original_gl_id bigint NOT NULL,
+ original_fingerprint text NOT NULL,
+ amount numeric(14,2) NOT NULL CHECK(amount>0),
+ source_snapshot jsonb NOT NULL,
+ requested_by bigint NOT NULL REFERENCES public.users(id),
+ reason text NOT NULL CHECK(length(btrim(reason)) BETWEEN 10 AND 500),
+ requested_at timestamptz NOT NULL DEFAULT now(),
+ UNIQUE(tenant_id,site_id,adjustment_id),
+ FOREIGN KEY(original_gl_id,tenant_id,site_id) REFERENCES public.financial_gl_entries(id,tenant_id,site_id)
+);
+ALTER TABLE public.financial_deposit_application_corrections_cba ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.financial_deposit_application_corrections_cba FROM PUBLIC,anon,authenticated;
+GRANT SELECT,INSERT ON public.financial_deposit_application_corrections_cba TO service_role;
+
+CREATE FUNCTION public.powerhub_cba_deposit_application_correction_request(
+ p_tenant bigint,p_site bigint,p_adjustment bigint,p_maker bigint,p_operation uuid,p_reason text
+) RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog,public,pg_temp AS $request$
+DECLARE c public.financial_deposit_application_corrections_cba%ROWTYPE;
+ b public.billing_adjustments%ROWTYPE; i public.invoices%ROWTYPE; g public.financial_gl_entries%ROWTYPE;
+ plan jsonb; lots jsonb; snap jsonb; lot_amount numeric;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' THEN RAISE EXCEPTION 'CBA_DISPOSABLE_ONLY'; END IF;
+ IF p_operation IS NULL OR length(coalesce(btrim(p_reason),'')) NOT BETWEEN 10 AND 500
+   OR public.powerhub_financial_gl_authorized_actor(p_tenant,p_site,p_maker) IS DISTINCT FROM true
+ THEN RAISE EXCEPTION 'CBA_APPLICATION_CORRECTION_REQUEST_DENIED' USING ERRCODE='42501'; END IF;
+ PERFORM pg_advisory_xact_lock(hashtextextended('powerhub:cba-application-correction:'||p_tenant||':'||p_site||':'||p_adjustment,0));
+ SELECT * INTO c FROM public.financial_deposit_application_corrections_cba
+ WHERE tenant_id=p_tenant AND site_id=p_site AND adjustment_id=p_adjustment;
+ IF FOUND THEN
+  IF c.operation_id IS DISTINCT FROM p_operation OR c.requested_by IS DISTINCT FROM p_maker
+   OR c.reason IS DISTINCT FROM btrim(p_reason)
+  THEN RAISE EXCEPTION 'CBA_APPLICATION_CORRECTION_REQUEST_CONFLICT' USING ERRCODE='23505'; END IF;
+  RETURN jsonb_build_object('operationId',c.operation_id,'status','pending_review','replayed',true,'executionAuthorized',false);
+ END IF;
+ SELECT * INTO STRICT b FROM public.billing_adjustments x WHERE x.tenant_id=p_tenant AND x.site_id=p_site
+  AND x.id=p_adjustment AND x.adjustment_type='security_deposit_applied' AND x.state='applied';
+ SELECT * INTO STRICT i FROM public.invoices x WHERE x.tenant_id=p_tenant AND x.site_id=p_site
+  AND x.id=b.invoice_id AND x.subscriber_id=b.subscriber_id;
+ SELECT * INTO STRICT g FROM public.financial_gl_entries x WHERE x.tenant_id=p_tenant AND x.site_id=p_site
+  AND x.source_type='deposit_application' AND x.source_id=b.id::text AND x.source_revision=1
+  AND x.accounting_policy_version='subscriber-refundable-deposit-application-candidate-v1';
+ plan:=public.powerhub_financial_gl_source_plan(p_tenant,p_site,'deposit_application',p_adjustment);
+ SELECT coalesce(sum(l.amount),0),jsonb_agg(jsonb_build_object('allocation',to_jsonb(l),'receipt',to_jsonb(r)) ORDER BY l.id)
+ INTO lot_amount,lots
+ FROM public.subscriber_balance_ledger l JOIN public.subscriber_balance_ledger r ON r.id=l.source_ledger_id
+ WHERE l.tenant_id=p_tenant AND l.site_id=p_site AND l.subscriber_id=b.subscriber_id AND l.invoice_id=b.invoice_id
+  AND l.balance_type='security_deposit' AND l.entry_type='application' AND l.direction='debit'
+  AND l.metadata->>'settlementOperationId'=b.metadata->>'operationId'
+  AND r.tenant_id=l.tenant_id AND r.site_id=l.site_id AND r.subscriber_id=l.subscriber_id
+  AND r.balance_type='security_deposit' AND r.entry_type='receipt' AND r.direction='credit';
+ IF b.amount<=0 OR lot_amount IS DISTINCT FROM b.amount OR lots IS NULL
+  OR plan->>'sourceFingerprint' IS DISTINCT FROM g.source_fingerprint
+  OR g.reverses_entry_id IS NOT NULL OR EXISTS(SELECT 1 FROM public.financial_gl_entries x WHERE x.reverses_entry_id=g.id)
+  OR (SELECT count(*) FROM public.financial_gl_lines l WHERE l.entry_id=g.id)<>2
+  OR NOT EXISTS(SELECT 1 FROM public.financial_gl_lines l WHERE l.entry_id=g.id AND l.account_code='2260' AND l.side='debit' AND l.amount=b.amount)
+  OR NOT EXISTS(SELECT 1 FROM public.financial_gl_lines l WHERE l.entry_id=g.id AND l.account_code='1200' AND l.side='credit' AND l.amount=b.amount)
+ THEN RAISE EXCEPTION 'CBA_APPLICATION_CORRECTION_SOURCE_UNVERIFIED' USING ERRCODE='23514'; END IF;
+ snap:=jsonb_build_object('adjustment',to_jsonb(b),'invoice',to_jsonb(i),'originalGL',to_jsonb(g),'lots',lots);
+ INSERT INTO public.financial_deposit_application_corrections_cba(operation_id,tenant_id,site_id,adjustment_id,
+  invoice_id,original_gl_id,original_fingerprint,amount,source_snapshot,requested_by,reason)
+ VALUES(p_operation,p_tenant,p_site,b.id,i.id,g.id,g.source_fingerprint,b.amount,snap,p_maker,btrim(p_reason));
+ RETURN jsonb_build_object('operationId',p_operation,'status','pending_review','replayed',false,'executionAuthorized',false);
+END $request$;
+REVOKE ALL ON FUNCTION public.powerhub_cba_deposit_application_correction_request(bigint,bigint,bigint,bigint,uuid,text) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.powerhub_cba_deposit_application_correction_request(bigint,bigint,bigint,bigint,uuid,text) TO service_role;
 COMMIT;
