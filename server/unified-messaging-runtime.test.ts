@@ -171,9 +171,11 @@ describe("unified messaging runtime contract", () => {
   it("processes subscriber-created and payment-received automations in minute windows", () => {
     expect(automationPolicy).toContain('new Set(["subscriber_created", "payment_received", "invoice_overdue"])');
     expect(runtime).toContain("buildAutomaticOccurrenceKey(eventType, now)");
-    expect(runtime).toContain('.like("occurrence_key", `event:${eventType}:%`)');
-    expect(runtime).toContain('query = query.gte("created_at", eventScanSince)');
-    expect(runtime).toContain('if (incrementalAutomaticEvent && eventType !== "payment_received")');
+    expect(runtime).toContain("subscriberCreatedScanFloor(automation.created_at)");
+    expect(runtime).toContain('query = query.gte("created_at", subscriberScanFloor)');
+    expect(runtime).not.toContain("eventScanSince");
+    expect(runtime).not.toContain("previousRun.data?.started_at");
+    expect(runtime).toContain('`automation:${automation.id}:subscriber:${subscriber.id}`');
     const paymentStart = runtime.indexOf('if (eventType === "payment_received") {');
     const paymentEnd = runtime.indexOf("let lastSubscriberId = 0;", paymentStart);
     expect(paymentStart).toBeGreaterThan(-1);
@@ -191,7 +193,16 @@ describe("unified messaging runtime contract", () => {
     expect(runtime).toContain("accountForExistingOperation(candidate.operationKey");
     expect(runtime).toContain("const freshCandidates = candidates.filter((candidate) =>");
     expect(runtime.indexOf("const freshCandidates = candidates.filter((candidate) =>"))
-      .toBeLessThan(runtime.indexOf("for (const candidate of freshCandidates)"));
+      .toBeLessThan(runtime.indexOf("for (const candidate of preparedCandidates)"));
+    const fresh = runtime.indexOf("const freshCandidates = candidates.filter((candidate) =>");
+    const balances = runtime.indexOf("const totalBalanceBySubscriber = await loadSubscriberTotalBalances", fresh);
+    const prepared = runtime.indexOf("const preparedCandidates = freshCandidates.map", balances);
+    const render = runtime.indexOf("for (const candidate of preparedCandidates)", prepared);
+    expect(fresh).toBeGreaterThan(-1);
+    expect(balances).toBeGreaterThan(fresh);
+    expect(prepared).toBeGreaterThan(balances);
+    expect(render).toBeGreaterThan(prepared);
+    expect(runtime.slice(balances, prepared)).toContain("freshCandidates.map((candidate) => Number(candidate.subscriber.id))");
   });
 
   it("requires payment identity in both existing operation and queue read-back", () => {

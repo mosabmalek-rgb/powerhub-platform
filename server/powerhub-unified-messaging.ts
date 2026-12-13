@@ -621,8 +621,7 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
           }
         }
 
-        const totalBalanceBySubscriber = await loadSubscriberTotalBalances(admin, tenantId, siteId, subscribers.map((subscriber: any) => Number(subscriber.id)));
-        const candidates: Array<{ subscriber: any; invoice: any | null; operationKey: string; values: Record<string, string> }> = [];
+        const candidates: Array<{ subscriber: any; invoice: any | null; operationKey: string }> = [];
         for (const subscriber of subscribers) {
           const invoice = eventType === "invoice_overdue" ? invoiceMap.get(Number(subscriber.id)) : null;
           if (eventType === "invoice_overdue") {
@@ -634,6 +633,22 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
             : eventType === "service_alert"
               ? `automation:${automation.id}:subscriber:${subscriber.id}:occurrence:${occ.occurrence_key}`
               : `automation:${automation.id}:subscriber:${subscriber.id}`;
+          candidates.push({ subscriber, invoice, operationKey });
+        }
+
+        const persistedCandidates = await getPersistedOperationMap(candidates.map((candidate) => candidate.operationKey));
+        // Verify every persisted association before creating any new link for
+        // this page. A later inconsistent replay must not leave a fresh link
+        // from an earlier candidate without its queued message.
+        const freshCandidates = candidates.filter((candidate) =>
+          !accountForExistingOperation(candidate.operationKey, persistedCandidates.get(candidate.operationKey),
+            Number(candidate.subscriber.id), candidate.invoice?.id == null ? null : Number(candidate.invoice.id)));
+        // Historical replay rows need only identity reconciliation. Avoid
+        // re-reading and reformatting their balances on every activation-floor scan.
+        const totalBalanceBySubscriber = await loadSubscriberTotalBalances(admin, tenantId, siteId,
+          freshCandidates.map((candidate) => Number(candidate.subscriber.id)));
+        const preparedCandidates = freshCandidates.map((candidate) => {
+          const { subscriber, invoice } = candidate;
           const values = {
             subscriber_name: subscriber.full_name ?? "", subscriber_no: subscriber.subscriber_no ?? "",
             invoice_no: invoice?.invoice_no ?? "", billing_period: invoice?.billing_period ?? "",
@@ -645,18 +660,10 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
             total_balance: formatPolicyAwareMessageAmount(totalBalanceBySubscriber.get(Number(subscriber.id)) ?? "0", settlementDisplayEnabled),
             due_date: invoice?.due_date ? new Date(invoice.due_date).toLocaleDateString("ar-PS") : "",
           };
-          candidates.push({ subscriber, invoice, operationKey, values });
-        }
-
-        const persistedCandidates = await getPersistedOperationMap(candidates.map((candidate) => candidate.operationKey));
-        // Verify every persisted association before creating any new link for
-        // this page. A later inconsistent replay must not leave a fresh link
-        // from an earlier candidate without its queued message.
-        const freshCandidates = candidates.filter((candidate) =>
-          !accountForExistingOperation(candidate.operationKey, persistedCandidates.get(candidate.operationKey),
-            Number(candidate.subscriber.id), candidate.invoice?.id == null ? null : Number(candidate.invoice.id)));
+          return { ...candidate, values };
+        });
         const dependencies: AutomationPageLinkDependencies = {};
-        for (const candidate of freshCandidates) {
+        for (const candidate of preparedCandidates) {
           const { subscriber, invoice, operationKey, values } = candidate;
           const prepared = await prepareAutomationMessage(template.body, values, {
             tenantId, siteId, actorUserId, invoiceId: invoice?.id == null ? null : Number(invoice.id),

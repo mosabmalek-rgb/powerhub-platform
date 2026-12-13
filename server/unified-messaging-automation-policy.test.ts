@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { exactAutomationIdentityMap, isMatchingPaymentIdentity, buildAutomaticOccurrenceKey, buildInvoiceOverdueOperationKey, isIncrementalAutomaticEvent, isInvoiceOverdueEligible, isLaterOverdueInvoiceCandidate, subscriberCreatedScanFloor } from "./unified-messaging-automation-policy";
+import { validateAutomationIdPage, exactAutomationIdentityMap, isMatchingPaymentIdentity, buildAutomaticOccurrenceKey, buildInvoiceOverdueOperationKey, isIncrementalAutomaticEvent, isInvoiceOverdueEligible, isLaterOverdueInvoiceCandidate, subscriberCreatedScanFloor } from "./unified-messaging-automation-policy";
 
 describe("automatic messaging occurrence policy", () => {
   it("creates separate scan occurrences each minute for subscriber and payment events", () => {
@@ -194,5 +194,28 @@ describe("subscriber creation activation floor", () => {
   });
   it.each([null, undefined, 0, "", "invalid", "2026-12-13", "2026-12-13T12:00:00", "2026-12-13T99:00:00Z"])("rejects malformed activation %s", (value) => {
     expect(() => subscriberCreatedScanFloor(value)).toThrow();
+  });
+});
+
+
+describe("automation scan page boundaries", () => {
+  it("advances across 500 + 500 + 1 rows without losing an ID", () => {
+    const rows = Array.from({ length: 1001 }, (_, i) => ({ id: i + 1 }));
+    let cursor = 0;
+    for (let offset = 0; offset < rows.length; offset += 500) {
+      cursor = validateAutomationIdPage(rows.slice(offset, offset + 500), cursor);
+    }
+    expect(cursor).toBe(1001);
+  });
+  it("keeps the cursor on an empty page", () => {
+    expect(validateAutomationIdPage([], 1001)).toBe(1001);
+  });
+  it.each([{rows:[{ id: 3 }, { id: 3 }]}, {rows:[{ id: 2 }]}, {rows:[{ id: "03" }]}, {rows:[{ id: Number.MAX_SAFE_INTEGER + 1 }]}])(
+    "rejects non-advancing or ambiguous pages", ({rows}) => {
+      expect(() => validateAutomationIdPage(rows, 2)).toThrow();
+    },
+  );
+  it("rejects an oversized page", () => {
+    expect(() => validateAutomationIdPage(Array.from({length: 501}, (_, i) => ({id: i + 1})), 0)).toThrow();
   });
 });
