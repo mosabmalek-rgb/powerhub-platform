@@ -953,7 +953,7 @@ DECLARE tenant bigint; site bigint; actor bigint; reviewer bigint; account bigin
  noncash_before_replay jsonb; noncash_after_replay jsonb;
  noncash_gl_before_replay jsonb; noncash_gl_after_replay jsonb;
  integrity_report jsonb; invoice_replay jsonb;
- coverage_report jsonb;
+ coverage_report jsonb; correction_report jsonb; correction_count bigint;
  wallet_account bigint; wallet_sub record; wallet_receipt record; wallet_refund record; wallet_replay record;
  wallet_op uuid:=gen_random_uuid(); wallet_no text; wallet_entry bigint; wallet_before jsonb; wallet_after jsonb;
 BEGIN
@@ -1493,6 +1493,40 @@ BEGIN
  OR EXISTS(SELECT 1 FROM public.powerhub_payment_completion_page_v2(tenant,site,automation,'cba-wallet-direction',0) WHERE id=wallet_refund.payment_id)
  THEN RAISE EXCEPTION 'CB_A_WALLET_PAYMENT_COMPLETION_DIRECTION'; END IF;
  RAISE NOTICE 'PR359_CBA_WALLET_DEPOSIT_FULL_LIFECYCLE_PASS receipt=45 refund=45 wallet=0 liability=0 cash=110; exact replay; NOT_CERTIFIED';
+ -- A1/A2: source-specific correction is a distinct operation, not an ordinary
+ -- refund or a generic inverse journal. Verify the existing read-only contract
+ -- against every real deposit entry produced above.
+ SELECT count(*) INTO correction_count FROM public.financial_gl_entries e
+ WHERE e.tenant_id=tenant AND e.site_id=site AND e.period=period_key
+   AND e.accounting_policy_version IN (
+    'subscriber-refundable-deposit-receipt-candidate-v1',
+    'subscriber-refundable-deposit-refund-candidate-v1',
+    'subscriber-refundable-deposit-application-candidate-v1');
+ correction_report:=public.powerhub_financial_gl_correction_readiness(tenant,site,period_key,50,NULL);
+ IF correction_count<3 OR correction_report->>'accountingCertification' IS DISTINCT FROM 'NOT_CERTIFIED'
+ OR (correction_report->>'glOnlyReversalAllowed')::boolean IS DISTINCT FROM false
+ OR (correction_report->>'isFinalFinancialAcceptance')::boolean IS DISTINCT FROM false
+ OR (correction_report->>'hasMore')::boolean IS DISTINCT FROM false
+ OR (SELECT count(*) FROM jsonb_array_elements(correction_report->'items') item
+    JOIN public.financial_gl_entries e ON e.id=(item->>'entryId')::bigint
+    WHERE e.tenant_id=tenant AND e.site_id=site AND e.period=period_key
+    AND e.accounting_policy_version IN (
+     'subscriber-refundable-deposit-receipt-candidate-v1',
+     'subscriber-refundable-deposit-refund-candidate-v1',
+     'subscriber-refundable-deposit-application-candidate-v1')
+    AND item->>'status'='REQUIRES_SOURCE_SPECIFIC_CORRECTION'
+    AND (item->>'canReverseGLDirectly')::boolean=false
+    AND (item->>'canPrepareAccrualSourceReversal')::boolean=false
+    AND item->>'accountingCertification'='NOT_CERTIFIED')<>correction_count
+ THEN RAISE EXCEPTION 'CB_A_DEPOSIT_CORRECTION_READINESS_MISMATCH %',correction_report; END IF;
+ SELECT jsonb_build_array(
+  (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id) FROM public.payments p WHERE p.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM public.account_transactions t WHERE t.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM public.subscriber_balance_ledger l WHERE l.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(e) ORDER BY e.id) FROM public.financial_gl_entries e WHERE e.tenant_id=tenant),
+  (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM public.financial_gl_lines l JOIN public.financial_gl_entries e ON e.id=l.entry_id WHERE e.tenant_id=tenant)) INTO wallet_after;
+ IF wallet_before IS DISTINCT FROM wallet_after THEN RAISE EXCEPTION 'CB_A_DEPOSIT_CORRECTION_READINESS_MUTATED_SOURCE'; END IF;
+ RAISE NOTICE 'PR359_CBA_DEPOSIT_CORRECTION_READINESS_PASS entries=%; source-specific correction required; no generic GL reversal; NOT_CERTIFIED',correction_count;
 END $deposit_gl_acceptance$;
 RESET ROLE;
 ROLLBACK;

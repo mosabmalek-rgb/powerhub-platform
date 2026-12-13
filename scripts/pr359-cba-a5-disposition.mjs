@@ -18,10 +18,27 @@ for(const line of readFileSync(join(directory,"SHA256SUMS"),"utf8").trim().split
 assert.deepEqual([...hashes.keys()].sort(),required);
 for(const [name,digest] of hashes)assert.equal(createHash("sha256").update(readFileSync(join(directory,name))).digest("hex"),digest,"package hash mismatch: "+name);
 const load=name=>JSON.parse(readFileSync(join(directory,name),"utf8"));
-const catalog=load("candidate-catalog.json"),comparison=load("candidate-identity-comparison.json");
+const catalog=load("candidate-catalog.json"),comparison=load("candidate-identity-comparison.json"),inventory=load("source-inventory.json");
 assert.match(comparison.revision,/^[a-f0-9]{40}$/);
 assert.ok(readFileSync(join(directory,"manifest.txt"),"utf8").split(/\r?\n/).includes("commit="+comparison.revision));
 assert.equal(comparison.releaseAuthorized,false);assert.equal(comparison.ownershipApproved,false);
+// Bind the classifier and its package builder to the exact source inventory
+// shipped alongside the catalog. A matching artifact digest alone does not
+// establish that the executing classifier is the inventoried revision.
+assert.equal(inventory.format,"powerhub-cba-source-inventory-v2");
+assert.equal(inventory.revision,comparison.revision,"source inventory revision differs");
+assert.equal(inventory.candidateOnly,true);
+assert.equal(inventory.releaseAuthorized,false);
+assert.equal(inventory.counts.candidateInputs,inventory.candidateInputs.length);
+const inputPaths=new Set(inventory.candidateInputs.map(e=>e.path));
+assert.equal(inputPaths.size,inventory.candidateInputs.length,"duplicate candidate input");
+for(const path of ["scripts/pr359-cba-source-package.mjs","scripts/pr359-cba-a5-disposition.mjs"]){
+ const entry=inventory.candidateInputs.find(e=>e.path===path);
+ assert.ok(entry,"missing inventoried classifier input: "+path);
+ const bytes=readFileSync(path);
+ assert.equal(entry.bytes,bytes.length,"classifier input size differs: "+path);
+ assert.equal(entry.sha256,createHash("sha256").update(bytes).digest("hex"),"classifier input digest differs: "+path);
+}
 const key=o=>JSON.stringify([o.schema,o.kind,o.id]);
 function index(rows){const m=new Map();for(const row of rows){const k=key(row);assert.ok(!m.has(k),"duplicate identity");m.set(k,row);}return m;}
 const roots=index(catalog.objects),frontier=index(comparison.combinedFrontier.review);
