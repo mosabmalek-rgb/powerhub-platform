@@ -543,3 +543,14 @@ describe("whole dispatch plan admission", () => {
     expect(body).toContain("requireCompleteDispatchBatch(batch, result.results)");
   });
 });
+
+
+describe("bounded automation transport lookups", () => {
+  it("uses batched reads for exact identities and persisted operation readback while retaining one queue RPC", () => {
+    expect(runtime).toContain("loadExactAutomationIdentityMap<any>(subscriberIds");
+    expect(runtime).toContain("loadExactAutomationIdentityMap<any>(invoiceIds");
+    expect(runtime).toContain("readPersistedOperations(operationKeys)");
+    expect(runtime).toContain("readAutomationLookupBatches<string, any>(keys");
+    expect(runtime.split('admin.rpc("powerhub_queue_automation_page_v2"').length-1).toBe(1);
+  });
+});

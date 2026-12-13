@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { validateAutomationIdPage, exactAutomationIdentityMap, isMatchingPaymentIdentity, buildAutomaticOccurrenceKey, buildInvoiceOverdueOperationKey, isIncrementalAutomaticEvent, isInvoiceOverdueEligible, isLaterOverdueInvoiceCandidate, subscriberCreatedScanFloor } from "./unified-messaging-automation-policy";
+import { readAutomationLookupBatches, loadExactAutomationIdentityMap, validateAutomationIdPage, exactAutomationIdentityMap, isMatchingPaymentIdentity, buildAutomaticOccurrenceKey, buildInvoiceOverdueOperationKey, isIncrementalAutomaticEvent, isInvoiceOverdueEligible, isLaterOverdueInvoiceCandidate, subscriberCreatedScanFloor } from "./unified-messaging-automation-policy";
 
 describe("automatic messaging occurrence policy", () => {
   it("creates separate scan occurrences each minute for subscriber and payment events", () => {
@@ -217,5 +217,33 @@ describe("automation scan page boundaries", () => {
   );
   it("rejects an oversized page", () => {
     expect(() => validateAutomationIdPage(Array.from({length: 501}, (_, i) => ({id: i + 1})), 0)).toThrow();
+  });
+});
+
+
+describe("bounded automation lookups", () => {
+  const ids = Array.from({length:500},(_,i)=>i+1);
+  it("loads a complete 500-identity page using ten bounded read requests", async () => {
+    const sizes:number[]=[];
+    const result=await loadExactAutomationIdentityMap(ids, async batch=>{
+      sizes.push(batch.length);
+      return batch.map(id=>({id})).reverse();
+    });
+    expect(sizes).toEqual(Array(10).fill(50));
+    expect([...result.keys()].sort((a,b)=>a-b)).toEqual(ids);
+  });
+  it("rejects a missing or out-of-batch identity even on the final request", async () => {
+    await expect(loadExactAutomationIdentityMap(ids,async batch=>batch.map(id=>({id:id===500?1:id})))).rejects.toThrow();
+    await expect(loadExactAutomationIdentityMap(ids,async batch=>batch.filter(id=>id!==500).map(id=>({id})))).rejects.toThrow();
+  });
+  it("rejects a late transport error rather than returning a partial page", async () => {
+    await expect(readAutomationLookupBatches(ids,async batch=>{
+      if(batch.includes(500)) throw new Error("synthetic read failure");
+      return batch;
+    })).rejects.toThrow("synthetic read failure");
+  });
+  it("does not query for empty identity lists and allows sparse persisted lookup", async () => {
+    expect((await loadExactAutomationIdentityMap([],async ()=>{throw new Error("unexpected lookup");})).size).toBe(0);
+    expect(await readAutomationLookupBatches(ids,async batch=>batch.filter(id=>id%100===0))).toEqual([100,200,300,400,500]);
   });
 });

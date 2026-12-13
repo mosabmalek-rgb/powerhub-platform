@@ -137,3 +137,33 @@ export function subscriberCreatedScanFloor(createdAt: unknown): string {
   }
   return createdAt;
 }
+
+/** Bound read-only lookup requests without splitting the atomic queue write.
+ * A failed batch rejects the entire lookup rather than returning partial data. */
+export async function readAutomationLookupBatches<K,T>(
+  keys: readonly K[], load: (batch: K[]) => Promise<readonly T[]>,
+): Promise<T[]> {
+  const rows: T[] = [];
+  for (let offset = 0; offset < keys.length; offset += 50) {
+    const batch = keys.slice(offset, offset + 50);
+    const page = await load(batch);
+    if (!Array.isArray(page) || page.length > batch.length) {
+      throw new Error("تعذر تأكيد صفحة استعلام الأتمتة.");
+    }
+    rows.push(...page);
+  }
+  return rows;
+}
+export async function loadExactAutomationIdentityMap<T extends {id: unknown}>(
+  ids: readonly number[], load: (batch: number[]) => Promise<readonly T[]>,
+): Promise<Map<number,T>> {
+  if (new Set(ids).size !== ids.length || ids.some(id => !Number.isSafeInteger(id) || id < 1)) {
+    throw new Error("تعذر تأكيد هويات سجلات الأتمتة.");
+  }
+  const rows = await readAutomationLookupBatches(ids, async batch => {
+    const loaded = await load(batch);
+    exactAutomationIdentityMap(loaded,batch);
+    return loaded;
+  });
+  return exactAutomationIdentityMap(rows,ids);
+}

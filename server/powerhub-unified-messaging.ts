@@ -7,7 +7,7 @@ import { requireSupabaseSiteRole, writeSupabaseAudit } from "./powerhub-supabase
 import { countUnconfirmedNeedsReviewPersistence, countUnpersistedNeedsReview, effectiveNeedsReviewCount, processNotificationById, processNotificationQueueForTenant } from "./notification-worker";
 import { renderAutomationTemplate } from "./unified-messaging-template";
 import { decimalAmountToMinorUnits, formatPolicyAwareMessageAmount, minorUnitsToAmountString } from "./decimal-money";
-import { exactAutomationIdentityMap, validateAutomationIdPage, isMatchingPaymentIdentity, buildAutomaticOccurrenceKey, buildInvoiceOverdueOperationKey, isInvoiceOverdueEligible, isLaterOverdueInvoiceCandidate, subscriberCreatedScanFloor } from "./unified-messaging-automation-policy";
+import { readAutomationLookupBatches, loadExactAutomationIdentityMap, validateAutomationIdPage, isMatchingPaymentIdentity, buildAutomaticOccurrenceKey, buildInvoiceOverdueOperationKey, isInvoiceOverdueEligible, isLaterOverdueInvoiceCandidate, subscriberCreatedScanFloor } from "./unified-messaging-automation-policy";
 import { normalizeInternationalPhone } from "../shared/phone";
 import { logSafeSupabaseWorkerQueryFailure } from "./safe-supabase-worker-error";
 import { loadCompleteCampaignStatuses, parseCompleteCampaignRecipientIds, selectCampaignStatusIds, parseCampaignRequestedCount, requireCompleteDispatchBatch, parsePreparedCampaign, planNotificationDispatchBatches } from "./unified-messaging-campaign-status";
@@ -367,17 +367,28 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
     }
   }
 
+  async function readPersistedOperations(keys: string[]) {
+    return readAutomationLookupBatches<string, any>(keys, async operationKeys => {
+      const { data, error } = await admin.from("notification_messages")
+        .select(persistedOperationColumns)
+        .eq("tenant_id", tenantId)
+        .in("operation_key", operationKeys);
+      if (error || !Array.isArray(data)) throw new Error("تعذر التحقق من رسائل الأتمتة المثبتة في الطابور.");
+      const expected = new Set(operationKeys);
+      if (data.some(row => typeof row.operation_key !== "string" || !expected.has(row.operation_key))) {
+        throw new Error("تعذر تأكيد هوية رسالة الأتمتة المحفوظة.");
+      }
+      return data;
+    });
+  }
+
   async function getPersistedOperationMap(operationKeys: string[]) {
     const keys = Array.from(new Set(operationKeys));
     if (keys.length !== operationKeys.length || keys.some((key) => !key || key !== key.trim())) {
       throw new Error("مفاتيح عمليات رسائل الأتمتة غير صالحة.");
     }
     if (!keys.length) return new Map<string, any>();
-    const { data, error } = await admin.from("notification_messages")
-      .select(persistedOperationColumns)
-      .eq("tenant_id", tenantId)
-      .in("operation_key", keys);
-    if (error || !Array.isArray(data)) throw new Error("تعذر التحقق من مفاتيح عمليات الأتمتة السابقة.");
+    const data = await readPersistedOperations(keys);
     const persisted = new Map<string, any>();
     const ids = new Set<number>();
     const expectedKeys = new Set(keys);
@@ -419,12 +430,7 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
     } catch {
       // The read-back below must independently confirm every operation.
     }
-    const { data: persistedRows, error: persistedError } = await admin
-      .from("notification_messages")
-      .select(persistedOperationColumns)
-      .eq("tenant_id", tenantId)
-      .in("operation_key", operationKeys);
-    if (persistedError || !Array.isArray(persistedRows)) throw new Error("تعذر التحقق من رسائل الأتمتة المثبتة في الطابور.");
+    const persistedRows = await readPersistedOperations(operationKeys);
     const persistedByKey = new Map((persistedRows ?? []).map((row: any) => [String(row.operation_key), row]));
     const persistedIds = (persistedRows ?? []).map((row: any) => Number(row.id));
     if (persistedByKey.size !== operationKeys.length ||
@@ -505,18 +511,20 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
       }
 
       const subscriberIds = Array.from(new Set<number>(freshPayments.map((p: any) => Number(p.subscriber_id))));
-      const { data: subscribers, error: subscribersError } = await admin.from("subscribers")
-        .select("id,full_name,subscriber_no,phone")
-        .eq("tenant_id", tenantId).eq("site_id", siteId).in("id", subscriberIds);
-      if (subscribersError || !Array.isArray(subscribers)) throw new Error("تعذر تحميل مشتركي الأتمتة.");
-      const subscriberMap = exactAutomationIdentityMap<any>(subscribers, subscriberIds);
+      const subscriberMap = await loadExactAutomationIdentityMap<any>(subscriberIds, async ids => {
+        const { data, error } = await admin.from("subscribers")
+          .select("id,full_name,subscriber_no,phone")
+          .eq("tenant_id", tenantId).eq("site_id", siteId).in("id", ids);
+        if (error || !Array.isArray(data)) throw new Error("تعذر تحميل مشتركي الأتمتة.");
+        return data;
+      });
 
       const invoiceIds = Array.from(new Set<number>(freshPayments.filter((p: any) => p.invoice_id !== null).map((p: any) => Number(p.invoice_id))));
-      const { data: invoices, error: invoicesError } = invoiceIds.length
-        ? await admin.from("invoices").select("id,subscriber_id,invoice_no,billing_period,total_amount,balance_due,due_date,previous_reading,current_reading,consumption_kwh").eq("tenant_id",tenantId).eq("site_id",siteId).in("id",invoiceIds)
-        : { data: [], error: null };
-      if (invoicesError || !Array.isArray(invoices)) throw new Error("تعذر تحميل فواتير الأتمتة.");
-      const invoiceMap = exactAutomationIdentityMap<any>(invoices, invoiceIds);
+      const invoiceMap = await loadExactAutomationIdentityMap<any>(invoiceIds, async ids => {
+        const { data, error } = await admin.from("invoices").select("id,subscriber_id,invoice_no,billing_period,total_amount,balance_due,due_date,previous_reading,current_reading,consumption_kwh").eq("tenant_id",tenantId).eq("site_id",siteId).in("id",ids);
+        if (error || !Array.isArray(data)) throw new Error("تعذر تحميل فواتير الأتمتة.");
+        return data;
+      });
       // Validate the entire fresh page before rendering any persistent links.
       // A genuinely unallocated payment is valid; a missing referenced invoice
       // or subscriber is not evidence that the payment can be silently skipped.
