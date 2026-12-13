@@ -138,6 +138,27 @@ BEGIN
  IF public.powerhub_touch_unified_automation_run_v2(tenant,site,automation,occurrence,attempt) IS DISTINCT FROM true
  THEN RAISE EXCEPTION 'CB_A_LEGACY_FENCE_V2_TOUCH_FAILED'; END IF;
  PERFORM public.powerhub_finish_unified_automation_run_v2(tenant,site,automation,occurrence,attempt,'completed',0,0,0,0,NULL);
+ -- Simulate unresolved historical processing state inside a rollback-only
+ -- subtransaction. Even an expired legacy lease cannot be adopted by v2.
+ BEGIN
+  INSERT INTO public.powerhub_message_automation_runs
+   (tenant_id,site_id,automation_id,occurrence_key,status,lease_until,producer_attempt_id)
+   VALUES(tenant,site,automation,'cba-historical-unresolved','processing',clock_timestamp()-interval '1 hour',NULL);
+  SELECT to_jsonb(r) INTO STRICT before_row FROM public.powerhub_message_automation_runs r
+    WHERE r.automation_id=automation AND r.occurrence_key='cba-historical-unresolved';
+  IF public.powerhub_claim_unified_automation_run_v2(tenant,site,automation,'cba-historical-unresolved',gen_random_uuid())
+   IS DISTINCT FROM false OR public.powerhub_claim_unified_automation_run_v2(tenant,site,automation,'cba-historical-next',gen_random_uuid())
+   IS DISTINCT FROM false THEN RAISE EXCEPTION 'CB_A_LEGACY_UNRESOLVED_ADOPTED'; END IF;
+  SELECT to_jsonb(r) INTO STRICT after_row FROM public.powerhub_message_automation_runs r
+    WHERE r.automation_id=automation AND r.occurrence_key='cba-historical-unresolved';
+  IF before_row IS DISTINCT FROM after_row OR EXISTS(SELECT 1 FROM public.powerhub_message_automation_runs r
+    WHERE r.automation_id=automation AND r.occurrence_key='cba-historical-next')
+   THEN RAISE EXCEPTION 'CB_A_LEGACY_UNRESOLVED_MUTATED'; END IF;
+  RAISE EXCEPTION 'CB_A_LEGACY_FIXTURE_ROLLBACK' USING ERRCODE='P0002';
+ EXCEPTION WHEN SQLSTATE 'P0002' THEN
+  IF SQLERRM IS DISTINCT FROM 'CB_A_LEGACY_FIXTURE_ROLLBACK' THEN RAISE; END IF;
+ END;
+ RAISE NOTICE 'PR359_CBA_LEGACY_UNRESOLVED_RUN_FENCE_PASS; expired legacy state preserved; no v2 adoption';
  RAISE NOTICE 'PR359_CBA_LEGACY_AUTOMATION_RPC_FENCE_PASS; 3 retired entrypoints; v2 claim/touch/finish preserved';
 END $legacy_fence$;
 RESET ROLE;
