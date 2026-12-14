@@ -713,4 +713,75 @@ BEGIN
 END $preview$;
 REVOKE ALL ON FUNCTION public.powerhub_cba_deposit_application_correction_preview(bigint,bigint,uuid,bigint) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.powerhub_cba_deposit_application_correction_preview(bigint,bigint,uuid,bigint) TO service_role;
+
+-- A restored allocation must point to both the consumed debit and its
+-- original receipt. A separate credit ledger row restores the balance,
+-- without pretending that a cash receipt took place. Execution remains
+-- disabled until the allocator and all historical GL reports use this proof.
+CREATE TABLE public.financial_deposit_application_lot_restorations_cba (
+ allocation_id bigint PRIMARY KEY REFERENCES public.subscriber_balance_ledger(id),
+ receipt_id bigint NOT NULL REFERENCES public.subscriber_balance_ledger(id),
+ correction_operation_id uuid NOT NULL REFERENCES public.financial_deposit_application_corrections_cba(operation_id),
+ tenant_id bigint NOT NULL, site_id bigint NOT NULL, subscriber_id bigint NOT NULL,
+ amount numeric(14,2) NOT NULL CHECK(amount>0),
+ restoration_ledger_id bigint NOT NULL UNIQUE REFERENCES public.subscriber_balance_ledger(id),
+ created_at timestamptz NOT NULL DEFAULT now(),
+ CHECK(allocation_id<>receipt_id AND restoration_ledger_id<>allocation_id AND restoration_ledger_id<>receipt_id)
+);
+ALTER TABLE public.financial_deposit_application_lot_restorations_cba ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.financial_deposit_application_lot_restorations_cba FROM PUBLIC,anon,authenticated;
+-- Read-only until a complete atomic execution contract is installed.
+GRANT SELECT ON public.financial_deposit_application_lot_restorations_cba TO service_role;
+
+CREATE FUNCTION public.powerhub_cba_deposit_receipt_lot_balance(
+ p_tenant bigint,p_site bigint,p_subscriber bigint,p_receipt bigint,p_cutoff timestamptz
+) RETURNS numeric LANGUAGE plpgsql STABLE SECURITY INVOKER
+SET search_path=pg_catalog,public,pg_temp AS $lot$
+DECLARE receipt public.subscriber_balance_ledger%ROWTYPE; debits numeric; restored numeric;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' THEN RAISE EXCEPTION 'CBA_DISPOSABLE_ONLY'; END IF;
+ IF p_cutoff IS NULL THEN RAISE EXCEPTION 'CBA_LOT_CUTOFF_REQUIRED' USING ERRCODE='22023'; END IF;
+ SELECT * INTO STRICT receipt FROM public.subscriber_balance_ledger l
+ WHERE l.id=p_receipt AND l.tenant_id=p_tenant AND l.site_id=p_site AND l.subscriber_id=p_subscriber
+  AND l.balance_type='security_deposit' AND l.entry_type='receipt' AND l.direction='credit'
+  AND l.created_at<p_cutoff;
+ SELECT coalesce(sum(l.amount),0) INTO debits FROM public.subscriber_balance_ledger l
+ WHERE l.source_ledger_id=receipt.id AND l.tenant_id=p_tenant AND l.site_id=p_site
+  AND l.subscriber_id=p_subscriber AND l.balance_type='security_deposit'
+  AND l.entry_type IN ('refund','application') AND l.direction='debit' AND l.created_at<p_cutoff;
+ IF EXISTS(SELECT 1 FROM public.subscriber_balance_ledger l WHERE l.source_ledger_id=receipt.id
+   AND l.created_at<p_cutoff AND (l.tenant_id IS DISTINCT FROM p_tenant OR l.site_id IS DISTINCT FROM p_site
+    OR l.subscriber_id IS DISTINCT FROM p_subscriber OR l.balance_type IS DISTINCT FROM 'security_deposit'
+    OR l.entry_type NOT IN ('refund','application') OR l.direction IS DISTINCT FROM 'debit' OR l.created_at<receipt.created_at))
+ THEN RAISE EXCEPTION 'CBA_LOT_ALLOCATION_INVALID' USING ERRCODE='23514'; END IF;
+ IF EXISTS(SELECT 1 FROM public.financial_deposit_application_lot_restorations_cba x
+   JOIN public.subscriber_balance_ledger a ON a.id=x.allocation_id
+   JOIN public.subscriber_balance_ledger l ON l.id=x.restoration_ledger_id
+   JOIN public.financial_deposit_application_corrections_cba c ON c.operation_id=x.correction_operation_id
+   WHERE x.receipt_id=receipt.id AND x.created_at<p_cutoff AND
+    (x.tenant_id IS DISTINCT FROM p_tenant OR x.site_id IS DISTINCT FROM p_site OR x.subscriber_id IS DISTINCT FROM p_subscriber
+     OR a.tenant_id IS DISTINCT FROM p_tenant OR a.site_id IS DISTINCT FROM p_site OR a.subscriber_id IS DISTINCT FROM p_subscriber
+     OR a.balance_type IS DISTINCT FROM 'security_deposit' OR a.entry_type IS DISTINCT FROM 'application'
+     OR a.direction IS DISTINCT FROM 'debit' OR a.source_ledger_id IS DISTINCT FROM receipt.id OR a.amount IS DISTINCT FROM x.amount
+     OR c.tenant_id IS DISTINCT FROM p_tenant OR c.site_id IS DISTINCT FROM p_site OR c.invoice_id IS DISTINCT FROM a.invoice_id
+     OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements(c.source_snapshot->'lots') j
+       WHERE (j->'allocation'->>'id')::bigint=a.id AND (j->'receipt'->>'id')::bigint=receipt.id
+         AND (j->'allocation'->>'amount')::numeric=x.amount)
+     OR l.tenant_id IS DISTINCT FROM p_tenant OR l.site_id IS DISTINCT FROM p_site OR l.subscriber_id IS DISTINCT FROM p_subscriber
+     OR l.balance_type IS DISTINCT FROM 'security_deposit' OR l.entry_type IS DISTINCT FROM 'reversal'
+     OR l.direction IS DISTINCT FROM 'credit' OR l.amount IS DISTINCT FROM x.amount OR l.payment_id IS NOT NULL
+     OR l.source_ledger_id IS NOT NULL OR l.invoice_id IS NOT NULL
+     OR l.metadata->>'correctionOperationId' IS DISTINCT FROM x.correction_operation_id::text
+     OR l.metadata->>'allocationId' IS DISTINCT FROM x.allocation_id::text
+     OR l.metadata->>'receiptId' IS DISTINCT FROM receipt.id::text
+     OR a.created_at>l.created_at OR l.created_at IS DISTINCT FROM x.created_at))
+ THEN RAISE EXCEPTION 'CBA_LOT_RESTORATION_INVALID' USING ERRCODE='23514'; END IF;
+ SELECT coalesce(sum(x.amount),0) INTO restored FROM public.financial_deposit_application_lot_restorations_cba x
+ WHERE x.receipt_id=receipt.id AND x.created_at<p_cutoff;
+ IF restored>debits OR receipt.amount-debits+restored<0 OR receipt.amount-debits+restored>receipt.amount
+ THEN RAISE EXCEPTION 'CBA_LOT_BALANCE_INVALID' USING ERRCODE='23514'; END IF;
+ RETURN receipt.amount-debits+restored;
+END $lot$;
+REVOKE ALL ON FUNCTION public.powerhub_cba_deposit_receipt_lot_balance(bigint,bigint,bigint,bigint,timestamptz) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.powerhub_cba_deposit_receipt_lot_balance(bigint,bigint,bigint,bigint,timestamptz) TO service_role;
 COMMIT;

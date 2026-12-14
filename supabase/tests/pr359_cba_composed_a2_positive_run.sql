@@ -2039,6 +2039,53 @@ BEGIN
  RAISE NOTICE 'PR359_CBA_APPLICATION_CORRECTION_INTENT_PASS; source verified; immutable request replay; no financial mutation; execution pending';
 END $deposit_application_correction_intent$;
 RESET ROLE;
+-- Exercise the restored-lot proof only in a rolled-back synthetic
+-- subtransaction. No operational approval or financial mutation is retained.
+DO $restored_lot_proof$
+DECLARE c public.financial_deposit_application_corrections_cba%ROWTYPE;
+ a public.subscriber_balance_ledger%ROWTYPE; r public.subscriber_balance_ledger%ROWTYPE;
+ restored_at timestamptz:=clock_timestamp(); credit_id bigint; rejected boolean:=false; maker bigint;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'postgres'
+ THEN RAISE EXCEPTION 'disposable restoration proof only'; END IF;
+ SELECT x.* INTO STRICT c FROM public.financial_deposit_application_corrections_cba x
+ JOIN public.tenants t ON t.id=x.tenant_id WHERE t.slug='cba-a2-deposit-gl-fixture' AND x.amount=50;
+ SELECT l.* INTO STRICT a FROM public.subscriber_balance_ledger l
+ WHERE l.id=(c.source_snapshot->'lots'->0->'allocation'->>'id')::bigint;
+ SELECT l.* INTO STRICT r FROM public.subscriber_balance_ledger l WHERE l.id=a.source_ledger_id;
+ IF public.powerhub_cba_deposit_receipt_lot_balance(r.tenant_id,r.site_id,r.subscriber_id,r.id,'infinity'::timestamptz) IS DISTINCT FROM 0::numeric
+ OR has_table_privilege('service_role','public.financial_deposit_application_lot_restorations_cba','INSERT,UPDATE,DELETE')
+ THEN RAISE EXCEPTION 'CB_A_RESTORED_LOT_INITIAL_STATE'; END IF;
+ BEGIN
+  INSERT INTO public.subscriber_balance_ledger(tenant_id,site_id,subscriber_id,balance_type,entry_type,direction,amount,
+   idempotency_key,created_by_user_id,metadata,created_at)
+  VALUES(r.tenant_id,r.site_id,r.subscriber_id,'security_deposit','reversal','credit',a.amount,
+   'cba-lot-restoration-proof:'||c.operation_id::text,c.requested_by,
+   jsonb_build_object('correctionOperationId',c.operation_id,'allocationId',a.id,'receiptId',r.id),restored_at)
+  RETURNING id INTO credit_id;
+  INSERT INTO public.financial_deposit_application_lot_restorations_cba(allocation_id,receipt_id,correction_operation_id,tenant_id,site_id,
+   subscriber_id,amount,restoration_ledger_id,created_at)
+  VALUES(a.id,r.id,c.operation_id,r.tenant_id,r.site_id,r.subscriber_id,a.amount,credit_id,restored_at);
+  IF public.powerhub_cba_deposit_receipt_lot_balance(r.tenant_id,r.site_id,r.subscriber_id,r.id,restored_at) IS DISTINCT FROM 0::numeric
+   OR public.powerhub_cba_deposit_receipt_lot_balance(r.tenant_id,r.site_id,r.subscriber_id,r.id,restored_at+interval '1 second') IS DISTINCT FROM a.amount
+  THEN RAISE EXCEPTION 'CB_A_RESTORED_LOT_CUTOFF_MISMATCH'; END IF;
+  BEGIN
+   UPDATE public.financial_deposit_application_lot_restorations_cba SET amount=amount+1 WHERE allocation_id=a.id;
+   PERFORM public.powerhub_cba_deposit_receipt_lot_balance(r.tenant_id,r.site_id,r.subscriber_id,r.id,'infinity'::timestamptz);
+  EXCEPTION WHEN SQLSTATE '23514' THEN
+   IF SQLERRM='CBA_LOT_RESTORATION_INVALID' THEN rejected:=true; ELSE RAISE; END IF;
+  END;
+  IF NOT rejected THEN RAISE EXCEPTION 'CB_A_RESTORED_LOT_INVALID_AMOUNT_ACCEPTED'; END IF;
+  RAISE EXCEPTION 'CB_A_RESTORATION_FIXTURE_ROLLBACK' USING ERRCODE='P0002';
+ EXCEPTION WHEN SQLSTATE 'P0002' THEN
+  IF SQLERRM IS DISTINCT FROM 'CB_A_RESTORATION_FIXTURE_ROLLBACK' THEN RAISE; END IF;
+ END;
+ IF EXISTS(SELECT 1 FROM public.financial_deposit_application_lot_restorations_cba)
+ OR EXISTS(SELECT 1 FROM public.subscriber_balance_ledger l WHERE l.idempotency_key='cba-lot-restoration-proof:'||c.operation_id::text)
+ OR public.powerhub_cba_deposit_receipt_lot_balance(r.tenant_id,r.site_id,r.subscriber_id,r.id,'infinity'::timestamptz) IS DISTINCT FROM 0::numeric
+ THEN RAISE EXCEPTION 'CB_A_RESTORED_LOT_ROLLBACK_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_RESTORED_LOT_CUTOFF_PROOF_PASS; no financial mutation retained; execution pending';
+END $restored_lot_proof$;
 -- A3: installed candidate correction functions are distinct from HTTP closure.
 -- Check source call order in the installed catalog, not just the source fixture.
 DO $correction_contracts$
@@ -2051,7 +2098,8 @@ BEGIN
  'public.powerhub_cba_deposit_refund_recovery_request(bigint,bigint,bigint,bigint,uuid,text,text)',
  'public.powerhub_cba_deposit_refund_recovery_approve(bigint,bigint,uuid,bigint)',
  'public.powerhub_cba_deposit_application_correction_request(bigint,bigint,bigint,bigint,uuid,text)',
- 'public.powerhub_cba_deposit_application_correction_preview(bigint,bigint,uuid,bigint)'
+ 'public.powerhub_cba_deposit_application_correction_preview(bigint,bigint,uuid,bigint)',
+ 'public.powerhub_cba_deposit_receipt_lot_balance(bigint,bigint,bigint,bigint,timestamptz)'
  ] LOOP
   fn:=to_regprocedure(sig);
   IF fn IS NULL THEN RAISE EXCEPTION 'CB_A_LOCAL_CORRECTION_MISSING: %',sig; END IF;
@@ -2076,7 +2124,7 @@ BEGIN
     OR (sig LIKE '%refund_recovery%' AND strpos(b,'public.powerhub_record_security_deposit_receipt(')=0)
   THEN RAISE EXCEPTION 'CB_A_LOCAL_CORRECTION_WRITER_DRIFT: %',sig; END IF;
  END LOOP;
- RAISE NOTICE 'PR359_CBA_LOCAL_CORRECTION_CATALOG_ORDER_PASS; contracts=7; approval paths=2; lexical order only; HTTP and global locks pending';
+ RAISE NOTICE 'PR359_CBA_LOCAL_CORRECTION_CATALOG_ORDER_PASS; contracts=8; approval paths=2; lexical order only; HTTP and global locks pending';
 END $correction_contracts$;
 
 -- Verify the installed bodies as well as the pinned historical call sites.

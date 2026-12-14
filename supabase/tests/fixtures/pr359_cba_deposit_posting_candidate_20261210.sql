@@ -452,4 +452,29 @@ BEGIN
  THEN RAISE EXCEPTION 'CB_A_DEPOSIT_COVERAGE_METADATA_DRIFT'; END IF;
  RAISE NOTICE 'PR359_CBA_DEPOSIT_SOURCE_COVERAGE_CANDIDATE_INSTALL_PASS';
 END $deposit_coverage$;
+
+-- Use the same restored-lot proof for both FIFO application and refund.
+-- The restoration relation is read-only to service_role until an atomic
+-- correction writer, invoice and GL acceptance are installed.
+DO $restored_lot_allocator$
+DECLARE fn oid:=to_regprocedure('public.powerhub_refund_subscriber_security_deposit(bigint,bigint,bigint,bigint,numeric,text,bigint,text,text,uuid,boolean)');
+ original text; expected text; before_metadata jsonb; after_metadata jsonb; old_anchor text; new_anchor text;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'postgres'
+ THEN RAISE EXCEPTION 'disposable restored lot allocator only'; END IF;
+ SELECT to_jsonb(p)-'prosrc',pg_get_functiondef(p.oid) INTO STRICT before_metadata,original FROM pg_proc p WHERE p.oid=fn;
+ old_anchor:=$a$      select coalesce(sum(r.amount),0)::numeric(14,2) into v_receipt_used
+      from public.subscriber_balance_ledger r
+      where r.source_ledger_id=v_receipt.id and r.entry_type in ('application','refund');$a$;
+ new_anchor:=$a$      v_receipt_used:=v_receipt.amount-public.powerhub_cba_deposit_receipt_lot_balance(
+       p_tenant_id,p_site_id,p_subscriber_id,v_receipt.id,'infinity'::timestamptz);$a$;
+ IF (length(original)-length(replace(original,old_anchor,'')))/length(old_anchor)<>2
+ THEN RAISE EXCEPTION 'CB_A_RESTORED_LOT_ALLOCATOR_ANCHOR_DRIFT'; END IF;
+ expected:=replace(original,old_anchor,new_anchor);
+ EXECUTE expected;
+ SELECT to_jsonb(p)-'prosrc' INTO STRICT after_metadata FROM pg_proc p WHERE p.oid=fn;
+ IF before_metadata IS DISTINCT FROM after_metadata OR pg_get_functiondef(fn) IS DISTINCT FROM expected
+ THEN RAISE EXCEPTION 'CB_A_RESTORED_LOT_ALLOCATOR_METADATA_DRIFT'; END IF;
+ RAISE NOTICE 'PR359_CBA_RESTORED_LOT_ALLOCATOR_INSTALL_PASS; two FIFO paths; no execution approval';
+END $restored_lot_allocator$;
 COMMIT;
