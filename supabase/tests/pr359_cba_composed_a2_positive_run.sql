@@ -1972,12 +1972,13 @@ BEGIN
  RAISE NOTICE 'PR359_CBA_REFUND_RECOVERY_PASS; wallet=45; source and GL; exact replay; new actual incoming event; no dispatch; NOT_CERTIFIED';
 END $deposit_refund_recovery$;
 DO $deposit_application_correction_intent$
-DECLARE tenant bigint; site bigint; maker bigint; adjustment bigint; op uuid:=gen_random_uuid();
- requested jsonb; replay jsonb; before_rows jsonb; after_rows jsonb; rejected boolean:=false;
+DECLARE tenant bigint; site bigint; maker bigint; reviewer bigint; adjustment bigint; op uuid:=gen_random_uuid();
+ requested jsonb; replay jsonb; preview jsonb; before_rows jsonb; after_rows jsonb; rejected boolean:=false;
 BEGIN
  IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'service_role' THEN RAISE EXCEPTION 'disposable correction intent only'; END IF;
  SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id WHERE t.slug='cba-a2-deposit-gl-fixture';
  SELECT id INTO STRICT maker FROM public.users WHERE email='cba-a2-receipt@example.invalid';
+ SELECT id INTO STRICT reviewer FROM public.users WHERE email='cba-a2-gl-reviewer@example.invalid';
  SELECT b.id INTO STRICT adjustment FROM public.billing_adjustments b
  WHERE b.tenant_id=tenant AND b.site_id=site AND b.adjustment_type='security_deposit_applied' AND b.state='applied' AND b.amount=50;
  SELECT jsonb_build_array(
@@ -2004,6 +2005,29 @@ BEGIN
   IF SQLERRM='CBA_APPLICATION_CORRECTION_REQUEST_CONFLICT' THEN rejected:=true; ELSE RAISE; END IF;
  END;
  IF NOT rejected THEN RAISE EXCEPTION 'CB_A_APPLICATION_CORRECTION_CHANGED_INTENT'; END IF;
+ preview:=public.powerhub_cba_deposit_application_correction_preview(tenant,site,op,reviewer);
+ IF preview->>'status' IS DISTINCT FROM 'preview_only' OR (preview->>'executionAuthorized')::boolean IS DISTINCT FROM false
+ OR (preview->>'invoiceCreditBefore')::numeric IS DISTINCT FROM 50::numeric
+ OR (preview->>'invoiceCreditAfter')::numeric IS DISTINCT FROM 0::numeric
+ OR (preview->>'receivableBefore')::numeric IS DISTINCT FROM 30::numeric
+ OR (preview->>'receivableAfter')::numeric IS DISTINCT FROM 80::numeric
+ OR (preview->>'depositBefore')::numeric IS DISTINCT FROM 0::numeric
+ OR (preview->>'depositAfter')::numeric IS DISTINCT FROM 50::numeric
+ OR (preview->>'cashDelta')::numeric IS DISTINCT FROM 0::numeric
+ OR (preview->>'paymentDelta')::numeric IS DISTINCT FROM 0::numeric
+ OR (preview->>'paymentCompletionEventDelta')::numeric IS DISTINCT FROM 0::numeric
+ OR preview->'proposedLines' IS DISTINCT FROM '[{"code":"1200","side":"debit","amount":50},{"code":"2260","side":"credit","amount":50}]'::jsonb
+ OR (SELECT sum((j->>'amount')::numeric) FROM jsonb_array_elements(preview->'lotRestorations') j) IS DISTINCT FROM 50::numeric
+ THEN RAISE EXCEPTION 'CB_A_APPLICATION_CORRECTION_PREVIEW_MISMATCH'; END IF;
+ rejected:=false;
+ BEGIN
+  PERFORM public.powerhub_cba_deposit_application_correction_preview(tenant,site,op,maker);
+ EXCEPTION WHEN SQLSTATE '22023' THEN
+  IF SQLERRM='CBA_APPLICATION_PREVIEW_SELF_REVIEW' THEN rejected:=true; ELSE RAISE; END IF;
+ END;
+ IF NOT rejected THEN RAISE EXCEPTION 'CB_A_APPLICATION_PREVIEW_SELF_REVIEW_ACCEPTED'; END IF;
+ RAISE NOTICE 'PR359_CBA_APPLICATION_CORRECTION_PREVIEW_PASS; AR 30 to 80; deposit 0 to 50; cash and payments unchanged; execution pending';
+
  SELECT jsonb_build_array(
   (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id) FROM public.payments p WHERE p.tenant_id=tenant),
   (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM public.account_transactions t WHERE t.tenant_id=tenant),
@@ -2026,7 +2050,8 @@ BEGIN
  'public.powerhub_cba_deposit_receipt_correction_approve(bigint,bigint,uuid,bigint)',
  'public.powerhub_cba_deposit_refund_recovery_request(bigint,bigint,bigint,bigint,uuid,text,text)',
  'public.powerhub_cba_deposit_refund_recovery_approve(bigint,bigint,uuid,bigint)',
- 'public.powerhub_cba_deposit_application_correction_request(bigint,bigint,bigint,bigint,uuid,text)'
+ 'public.powerhub_cba_deposit_application_correction_request(bigint,bigint,bigint,bigint,uuid,text)',
+ 'public.powerhub_cba_deposit_application_correction_preview(bigint,bigint,uuid,bigint)'
  ] LOOP
   fn:=to_regprocedure(sig);
   IF fn IS NULL THEN RAISE EXCEPTION 'CB_A_LOCAL_CORRECTION_MISSING: %',sig; END IF;
@@ -2051,7 +2076,7 @@ BEGIN
     OR (sig LIKE '%refund_recovery%' AND strpos(b,'public.powerhub_record_security_deposit_receipt(')=0)
   THEN RAISE EXCEPTION 'CB_A_LOCAL_CORRECTION_WRITER_DRIFT: %',sig; END IF;
  END LOOP;
- RAISE NOTICE 'PR359_CBA_LOCAL_CORRECTION_CATALOG_ORDER_PASS; contracts=6; approval paths=2; lexical order only; HTTP and global locks pending';
+ RAISE NOTICE 'PR359_CBA_LOCAL_CORRECTION_CATALOG_ORDER_PASS; contracts=7; approval paths=2; lexical order only; HTTP and global locks pending';
 END $correction_contracts$;
 
 -- Verify the installed bodies as well as the pinned historical call sites.

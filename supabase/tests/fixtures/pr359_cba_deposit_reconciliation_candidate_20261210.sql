@@ -658,4 +658,59 @@ BEGIN
 END $request$;
 REVOKE ALL ON FUNCTION public.powerhub_cba_deposit_application_correction_request(bigint,bigint,bigint,bigint,uuid,text) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.powerhub_cba_deposit_application_correction_request(bigint,bigint,bigint,bigint,uuid,text) TO service_role;
+
+-- Calculate a current, source-backed noncash correction plan for a separate
+-- reviewer. This is not a posting function and does not authorize execution.
+CREATE FUNCTION public.powerhub_cba_deposit_application_correction_preview(
+ p_tenant bigint,p_site bigint,p_operation uuid,p_reviewer bigint
+) RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY INVOKER
+SET search_path=pg_catalog,public,pg_temp AS $preview$
+DECLARE c public.financial_deposit_application_corrections_cba%ROWTYPE;
+ b public.billing_adjustments%ROWTYPE; i public.invoices%ROWTYPE; g public.financial_gl_entries%ROWTYPE;
+ lots jsonb; plan jsonb; amount_sum numeric; current_deposit numeric; period_key text;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' THEN RAISE EXCEPTION 'CBA_DISPOSABLE_ONLY'; END IF;
+ IF public.powerhub_financial_gl_authorized_actor(p_tenant,p_site,p_reviewer) IS DISTINCT FROM true
+ THEN RAISE EXCEPTION 'CBA_APPLICATION_PREVIEW_DENIED' USING ERRCODE='42501'; END IF;
+ SELECT * INTO STRICT c FROM public.financial_deposit_application_corrections_cba
+ WHERE tenant_id=p_tenant AND site_id=p_site AND operation_id=p_operation;
+ IF c.requested_by=p_reviewer THEN RAISE EXCEPTION 'CBA_APPLICATION_PREVIEW_SELF_REVIEW' USING ERRCODE='22023'; END IF;
+ SELECT * INTO STRICT b FROM public.billing_adjustments x WHERE x.id=c.adjustment_id AND x.tenant_id=p_tenant AND x.site_id=p_site;
+ SELECT * INTO STRICT i FROM public.invoices x WHERE x.id=c.invoice_id AND x.tenant_id=p_tenant AND x.site_id=p_site AND x.subscriber_id=b.subscriber_id;
+ SELECT * INTO STRICT g FROM public.financial_gl_entries x WHERE x.id=c.original_gl_id AND x.tenant_id=p_tenant AND x.site_id=p_site;
+ SELECT coalesce(sum(l.amount),0),jsonb_agg(jsonb_build_object('allocation',to_jsonb(l),'receipt',to_jsonb(r)) ORDER BY l.id)
+ INTO amount_sum,lots FROM public.subscriber_balance_ledger l JOIN public.subscriber_balance_ledger r ON r.id=l.source_ledger_id
+ WHERE l.tenant_id=p_tenant AND l.site_id=p_site AND l.subscriber_id=b.subscriber_id AND l.invoice_id=b.invoice_id
+  AND l.balance_type='security_deposit' AND l.entry_type='application' AND l.direction='debit'
+  AND l.metadata->>'settlementOperationId'=b.metadata->>'operationId';
+ IF c.source_snapshot IS DISTINCT FROM jsonb_build_object('adjustment',to_jsonb(b),'invoice',to_jsonb(i),'originalGL',to_jsonb(g),'lots',lots)
+ OR c.amount IS DISTINCT FROM amount_sum OR b.amount IS DISTINCT FROM c.amount
+ OR g.source_fingerprint IS DISTINCT FROM c.original_fingerprint
+ OR EXISTS(SELECT 1 FROM public.financial_gl_entries x WHERE x.reverses_entry_id=g.id)
+ THEN RAISE EXCEPTION 'CBA_APPLICATION_PREVIEW_STALE' USING ERRCODE='40001'; END IF;
+ plan:=public.powerhub_financial_gl_source_plan(p_tenant,p_site,'deposit_application',c.adjustment_id);
+ IF plan->>'sourceFingerprint' IS DISTINCT FROM c.original_fingerprint
+ OR i.credit_applied_amount<c.amount OR i.balance_due+c.amount>i.total_amount
+ OR i.status NOT IN ('issued','overdue','partially_paid','paid')
+ THEN RAISE EXCEPTION 'CBA_APPLICATION_PREVIEW_UNVERIFIED' USING ERRCODE='22023'; END IF;
+ SELECT s.security_deposit INTO STRICT current_deposit FROM public.powerhub_subscriber_balance_snapshot(p_tenant,p_site,b.subscriber_id) s;
+ period_key:=to_char(now() AT TIME ZONE 'Asia/Gaza','YYYY-MM');
+ IF current_deposit<0 OR EXISTS(SELECT 1 FROM public.financial_accrual_period_reviews x
+   WHERE x.tenant_id=p_tenant AND x.site_id=p_site AND x.period=period_key AND x.status='locked')
+ THEN RAISE EXCEPTION 'CBA_APPLICATION_PREVIEW_PERIOD_OR_BALANCE' USING ERRCODE='22023'; END IF;
+ RETURN jsonb_build_object('operationId',p_operation,'status','preview_only','executionAuthorized',false,
+  'accountingCertification','NOT_CERTIFIED','amount',c.amount,'period',period_key,
+  'invoiceId',i.id,'subscriberId',b.subscriber_id,'originalGLId',g.id,
+  'invoiceCreditBefore',i.credit_applied_amount,'invoiceCreditAfter',i.credit_applied_amount-c.amount,
+  'receivableBefore',i.balance_due,'receivableAfter',i.balance_due+c.amount,
+  'depositBefore',current_deposit,'depositAfter',current_deposit+c.amount,
+  'cashDelta',0,'paymentDelta',0,'paymentCompletionEventDelta',0,
+  'lotRestorations',(SELECT jsonb_agg(jsonb_build_object('allocationId',(j->'allocation'->>'id')::bigint,
+     'receiptId',(j->'receipt'->>'id')::bigint,'amount',(j->'allocation'->>'amount')::numeric)
+     ORDER BY (j->'allocation'->>'id')::bigint) FROM jsonb_array_elements(lots) j),
+  'proposedLines',jsonb_build_array(jsonb_build_object('code','1200','side','debit','amount',c.amount),
+    jsonb_build_object('code','2260','side','credit','amount',c.amount)));
+END $preview$;
+REVOKE ALL ON FUNCTION public.powerhub_cba_deposit_application_correction_preview(bigint,bigint,uuid,bigint) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.powerhub_cba_deposit_application_correction_preview(bigint,bigint,uuid,bigint) TO service_role;
 COMMIT;

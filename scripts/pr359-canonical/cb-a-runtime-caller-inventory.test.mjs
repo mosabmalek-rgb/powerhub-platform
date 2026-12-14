@@ -84,7 +84,7 @@ test('local correction contracts remain separate from application closure and de
  const source=localCorrectionContracts.map(([name,targets])=>'CREATE FUNCTION public.'+name+'() RETURNS void AS $$ BEGIN '+targets.map(t=>'PERFORM public.'+t+'();').join(' ')+' END; $$ LANGUAGE plpgsql;').join('\n');
  const read=()=>({blob,source});
  const rows=localCorrectionCoverage(read,[],blob);
- assert.equal(rows.length,6);
+ assert.equal(rows.length,7);
  assert.ok(rows.every(r=>r.application_binding==='PENDING'&&r.installed_body_verification_required));
  const withGrants=source.replace('END; $ LANGUAGE plpgsql;','END; $ LANGUAGE plpgsql;\nGRANT EXECUTE ON FUNCTION public.powerhub_cba_deposit_unused_receipt_source() TO service_role;');
  assert.deepEqual(localCorrectionCoverage(()=>({blob,source:withGrants}),[],blob),rows);
