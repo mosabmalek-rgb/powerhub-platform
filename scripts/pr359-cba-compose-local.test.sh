@@ -108,6 +108,13 @@ case "$1" in
         *CBA_VISIBILITY_OBSERVE:before_ROLLBACK*|*CBA_VISIBILITY_OBSERVE:after_ROLLBACK*) echo '1|1|1|1';;
         *) exit 98;;
       esac
+    elif [[ "$*" == *"application_name='cba_correction_first'"* ]]; then
+      echo t
+    elif [[ "$*" == *"SELECT count(*) FROM public.financial_deposit_receipt_corrections_cba WHERE operation_id="* ]]; then
+      echo 0
+    elif [[ "$input" == *CB_A_CORRECTION_RACE_* || "$input" == *PR359_CBA_CORRECTION_RACE_FIXTURE_READY* ]]; then
+      if [[ "$CASE" == correction_race_failure && "$input" == *CB_A_CORRECTION_RACE_FINAL_RECONCILIATION* ]]; then exit 1; fi
+      :
     elif [[ "$*" == *CBA_QUEUE_RACE_READY* || "$*" == *CBA_QUEUE_RACE_BLOCKED* ]]; then
       echo t
     elif [[ "$*" == *CBA_QUEUE_RACE_OBSERVE:* ]]; then
@@ -171,6 +178,7 @@ bash -n scripts/pr359-cba-compose-local.sh
 bash -n scripts/pr359-cba-composed-payment-visibility.sh
 bash -n scripts/pr359-cba-composed-quota-race.sh
 bash -n scripts/pr359-cba-composed-queue-race.sh
+bash -n scripts/pr359-cba-composed-correction-race.sh
 run_case() {
   export CASE="$1"; local expected="$2"; shift 2
   : > "$CBA_TEST_LOG"
@@ -252,6 +260,10 @@ run_case() {
       grep -q PR359_CBA_A2_POSITIVE_RUN_GROUP_PASS "$work/out"
       grep -q PR359_CBA_A2_PAYMENT_VISIBILITY_GROUP_FAIL "$work/out"
       [[ $(grep -c '^dropdb$' "$CBA_TEST_LOG") == 1 ]];;
+    correction_race_failure)
+      grep -q PR359_CBA_CORRECTION_RACE_GROUP_FAIL "$work/out"
+      grep -q PR359_CBA_A2_LATE_PAYMENT_DISCOVERY_GROUP_PASS "$work/out"
+      grep -q PR359_CBA_A2_CONCURRENT_QUEUE_GROUP_PASS "$work/out";;
     queue_race_failure|claim_race_failure)
       grep -q PR359_CBA_A2_LATE_PAYMENT_DISCOVERY_GROUP_PASS "$work/out"
       grep -q PR359_CBA_A2_CONCURRENT_QUEUE_GROUP_FAIL "$work/out"
@@ -292,6 +304,7 @@ grep -q PR359_CBA_NONAUTHORITATIVE_HISTORICAL_CANDIDATE_DRAFT_INSTALL_PASS "$wor
 grep -q PR359_CBA_RUNTIME_ROLE_GROUP_PASS "$work/out"
 grep -q PR359_CBA_A2_POSITIVE_RUN_GROUP_PASS "$work/out"
 grep -q PR359_CBA_A2_PAYMENT_VISIBILITY_GROUP_PASS "$work/out"
+grep -q PR359_CBA_CORRECTION_RACE_GROUP_PASS "$work/out"
 grep -q PR359_CBA_COMPOSED_A2_SITE_SETTLEMENT_SERIALIZATION_PASS "$work/out"
 grep -q 'PR359_CBA_COMPOSED_A1_SUPPLEMENTAL_MATRIX_PASS count=24' "$work/out"
 [[ $(grep -c '^PR359_CBA_COMPOSED_A1_MATRIX_DIRECTION_PASS ' "$work/out") == 24 ]]
@@ -304,6 +317,7 @@ run_case visibility_failure fail historical-candidate supabase_db_pr359-cba-loca
 run_case ordering_failure fail historical-candidate supabase_db_pr359-cba-local-schema
 run_case matrix_case_failure fail historical-candidate supabase_db_pr359-cba-local-schema
 run_case late_payment_failure fail historical-candidate supabase_db_pr359-cba-local-schema
+run_case correction_race_failure fail historical-candidate supabase_db_pr359-cba-local-schema
 run_case queue_race_failure fail historical-candidate supabase_db_pr359-cba-local-schema
 run_case claim_race_failure fail historical-candidate supabase_db_pr359-cba-local-schema
 run_case template_exit_race pass historical-candidate supabase_db_pr359-cba-local-schema
