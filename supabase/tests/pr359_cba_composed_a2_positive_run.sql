@@ -2054,8 +2054,10 @@ BEGIN
  WHERE l.id=(c.source_snapshot->'lots'->0->'allocation'->>'id')::bigint;
  SELECT l.* INTO STRICT r FROM public.subscriber_balance_ledger l WHERE l.id=a.source_ledger_id;
  IF public.powerhub_cba_deposit_receipt_lot_balance(r.tenant_id,r.site_id,r.subscriber_id,r.id,'infinity'::timestamptz) IS DISTINCT FROM 0::numeric
- OR has_table_privilege('service_role','public.financial_deposit_application_lot_restorations_cba','INSERT,UPDATE,DELETE')
- THEN RAISE EXCEPTION 'CB_A_RESTORED_LOT_INITIAL_STATE'; END IF;
+ THEN RAISE EXCEPTION 'CB_A_RESTORED_LOT_INITIAL_BALANCE'; END IF;
+ IF NOT has_table_privilege('service_role','public.financial_deposit_application_lot_restorations_cba','SELECT')
+ OR has_table_privilege('service_role','public.financial_deposit_application_lot_restorations_cba','INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+ THEN RAISE EXCEPTION 'CB_A_RESTORED_LOT_INITIAL_ACL'; END IF;
  BEGIN
   INSERT INTO public.subscriber_balance_ledger(tenant_id,site_id,subscriber_id,balance_type,entry_type,direction,amount,
    idempotency_key,created_by_user_id,metadata,created_at)
@@ -2124,6 +2126,27 @@ BEGIN
     OR (sig LIKE '%refund_recovery%' AND strpos(b,'public.powerhub_record_security_deposit_receipt(')=0)
   THEN RAISE EXCEPTION 'CB_A_LOCAL_CORRECTION_WRITER_DRIFT: %',sig; END IF;
  END LOOP;
+ -- Default privileges may grant service_role more than the explicit GRANT.
+ -- Check effective permissions, including inheritance, on every new table.
+ FOR sig IN SELECT unnest(ARRAY['financial_deposit_receipt_corrections_cba','financial_deposit_refund_recoveries_cba',
+ 'financial_deposit_application_corrections_cba','financial_deposit_application_lot_restorations_cba']) LOOP
+  IF NOT has_table_privilege('service_role','public.'||sig,'SELECT')
+    OR has_table_privilege('service_role','public.'||sig,'DELETE,TRUNCATE,REFERENCES,TRIGGER')
+    OR has_table_privilege('anon','public.'||sig,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+    OR has_table_privilege('authenticated','public.'||sig,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+    OR NOT EXISTS(SELECT 1 FROM pg_class q WHERE q.oid=to_regclass('public.'||sig) AND q.relrowsecurity)
+  THEN RAISE EXCEPTION 'CB_A_CORRECTION_EFFECTIVE_ACL: %',sig; END IF;
+  IF sig='financial_deposit_application_lot_restorations_cba' THEN
+   IF has_table_privilege('service_role','public.'||sig,'INSERT,UPDATE') THEN RAISE EXCEPTION 'CB_A_CORRECTION_LOT_WRITE_ACL'; END IF;
+  ELSIF sig='financial_deposit_application_corrections_cba' THEN
+   IF NOT has_table_privilege('service_role','public.'||sig,'INSERT') OR has_table_privilege('service_role','public.'||sig,'UPDATE')
+   THEN RAISE EXCEPTION 'CB_A_CORRECTION_INTENT_ACL'; END IF;
+  ELSE
+   IF NOT has_table_privilege('service_role','public.'||sig,'INSERT') OR NOT has_table_privilege('service_role','public.'||sig,'UPDATE')
+   THEN RAISE EXCEPTION 'CB_A_CORRECTION_WRITER_ACL'; END IF;
+  END IF;
+ END LOOP;
+ RAISE NOTICE 'PR359_CBA_CORRECTION_EFFECTIVE_ACL_PASS; four tables; least privilege';
  RAISE NOTICE 'PR359_CBA_LOCAL_CORRECTION_CATALOG_ORDER_PASS; contracts=8; approval paths=2; lexical order only; HTTP and global locks pending';
 END $correction_contracts$;
 

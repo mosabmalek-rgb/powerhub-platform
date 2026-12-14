@@ -260,7 +260,7 @@ CREATE TABLE public.financial_deposit_receipt_corrections_cba (
      AND refund_payment_id IS NOT NULL AND refund_gl_id IS NOT NULL))
 );
 ALTER TABLE public.financial_deposit_receipt_corrections_cba ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON public.financial_deposit_receipt_corrections_cba FROM PUBLIC,anon,authenticated;
+REVOKE ALL ON public.financial_deposit_receipt_corrections_cba FROM PUBLIC,anon,authenticated,service_role;
 GRANT SELECT,INSERT,UPDATE ON public.financial_deposit_receipt_corrections_cba TO service_role;
 
 CREATE FUNCTION public.powerhub_cba_deposit_unused_receipt_source(
@@ -459,7 +459,7 @@ CREATE TABLE public.financial_deposit_refund_recoveries_cba (
      AND recovery_payment_id IS NOT NULL AND recovery_gl_id IS NOT NULL))
 );
 ALTER TABLE public.financial_deposit_refund_recoveries_cba ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON public.financial_deposit_refund_recoveries_cba FROM PUBLIC,anon,authenticated;
+REVOKE ALL ON public.financial_deposit_refund_recoveries_cba FROM PUBLIC,anon,authenticated,service_role;
 GRANT SELECT,INSERT,UPDATE ON public.financial_deposit_refund_recoveries_cba TO service_role;
 
 CREATE FUNCTION public.powerhub_cba_deposit_refund_recovery_request(
@@ -604,7 +604,7 @@ CREATE TABLE public.financial_deposit_application_corrections_cba (
  FOREIGN KEY(original_gl_id,tenant_id,site_id) REFERENCES public.financial_gl_entries(id,tenant_id,site_id)
 );
 ALTER TABLE public.financial_deposit_application_corrections_cba ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON public.financial_deposit_application_corrections_cba FROM PUBLIC,anon,authenticated;
+REVOKE ALL ON public.financial_deposit_application_corrections_cba FROM PUBLIC,anon,authenticated,service_role;
 GRANT SELECT,INSERT ON public.financial_deposit_application_corrections_cba TO service_role;
 
 CREATE FUNCTION public.powerhub_cba_deposit_application_correction_request(
@@ -729,7 +729,7 @@ CREATE TABLE public.financial_deposit_application_lot_restorations_cba (
  CHECK(allocation_id<>receipt_id AND restoration_ledger_id<>allocation_id AND restoration_ledger_id<>receipt_id)
 );
 ALTER TABLE public.financial_deposit_application_lot_restorations_cba ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON public.financial_deposit_application_lot_restorations_cba FROM PUBLIC,anon,authenticated;
+REVOKE ALL ON public.financial_deposit_application_lot_restorations_cba FROM PUBLIC,anon,authenticated,service_role;
 -- Read-only until a complete atomic execution contract is installed.
 GRANT SELECT ON public.financial_deposit_application_lot_restorations_cba TO service_role;
 

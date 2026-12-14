@@ -123,7 +123,7 @@ export function bindSqlInternalEdges(coverage,read,edges=sqlInternalEdges){
 // Keep them separate from the application closure denominator and require a
 // fresh source review when their exact fixture changes.
 export const localCorrectionSource='supabase/tests/fixtures/pr359_cba_deposit_reconciliation_candidate_20261210.sql';
-export const localCorrectionBlob='089e04587d6c51de968bbf36adfaf1366a7acc8f';
+export const localCorrectionBlob='3399f0cf50b4afc8d05188bfec41a1be1481b766';
 export const localCorrectionContracts=Object.freeze([
  ['powerhub_cba_deposit_unused_receipt_source',[]],
  ['powerhub_cba_deposit_receipt_correction_request',['powerhub_financial_gl_authorized_actor','powerhub_cba_deposit_unused_receipt_source']],
