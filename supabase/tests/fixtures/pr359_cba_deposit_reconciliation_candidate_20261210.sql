@@ -853,12 +853,20 @@ BEGIN
   IF NOT FOUND THEN RAISE EXCEPTION 'CBA_APPLICATION_SUBSCRIBER_MISSING'; END IF;
   SELECT * INTO STRICT i FROM public.invoices iv WHERE iv.id=c.invoice_id AND iv.tenant_id=p_tenant AND iv.site_id=p_site AND iv.subscriber_id=subscriber FOR UPDATE;
   preview:=public.powerhub_cba_deposit_application_correction_preview(p_tenant,p_site,p_operation,p_checker);
-  -- First executable cohort: a single verified application, no other credit
-  -- sources on this invoice and no prior reversal. Never infer money received.
+  -- A single currently effective application may follow any number of
+  -- independently proven historical reversals. Never erase historical rows.
   IF (preview->>'period') IS DISTINCT FROM period_key
    OR i.credit_applied_amount IS DISTINCT FROM c.amount
    OR (SELECT count(*) FROM public.billing_adjustments b WHERE b.tenant_id=p_tenant AND b.site_id=p_site
-       AND b.invoice_id=i.id AND b.adjustment_type='security_deposit_applied' AND b.state='applied')<>1
+       AND b.invoice_id=i.id AND b.adjustment_type='security_deposit_applied' AND b.state='applied'
+       AND NOT EXISTS(SELECT 1 FROM public.financial_deposit_application_corrections_cba h
+         JOIN public.financial_deposit_application_executions_cba ex ON ex.operation_id=h.operation_id
+         JOIN public.financial_gl_entries e ON e.tenant_id=h.tenant_id AND e.site_id=h.site_id
+           AND e.source_type='deposit_application_reversal' AND e.source_id=h.adjustment_id::text
+           AND e.reverses_entry_id=h.original_gl_id
+         WHERE h.tenant_id=b.tenant_id AND h.site_id=b.site_id AND h.adjustment_id=b.id
+           AND h.invoice_id=b.invoice_id AND h.amount=b.amount
+           AND public.powerhub_financial_gl_reversal_source_proof(h.tenant_id,h.site_id,h.original_gl_id,e.id)='SOURCE_BACKED_REVERSAL_VALID'))<>1
    OR EXISTS(SELECT 1 FROM public.financial_deposit_application_lot_restorations_cba l WHERE l.correction_operation_id=p_operation)
   THEN RAISE EXCEPTION 'CBA_APPLICATION_APPROVAL_SCOPE_UNSUPPORTED' USING ERRCODE='22023'; END IF;
   new_due:=(preview->>'receivableAfter')::numeric; new_credit:=(preview->>'invoiceCreditAfter')::numeric;

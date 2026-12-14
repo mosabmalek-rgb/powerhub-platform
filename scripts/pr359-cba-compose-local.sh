@@ -350,7 +350,7 @@ if [[ "$kind" == historical-candidate ]]; then
   done
   [[ "$candidate_ready" == true ]] || { echo 'PR359_CBA_LOCAL_READINESS_RECOVERY_TIMEOUT' >&2; exit 1; }
   # Establish the clean-start boundary before any business fixtures.
-  if sql < supabase/tests/pr359_cba_clean_start_boundary.sql; then
+  if sql -v cba_expected_correction_tables=0 < supabase/tests/pr359_cba_clean_start_boundary.sql; then
     echo 'PR359_CBA_CLEAN_START_GROUP_PASS'
   else
     echo 'PR359_CBA_CLEAN_START_GROUP_FAIL' >&2
@@ -450,7 +450,7 @@ if [[ "$kind" == historical-candidate ]]; then
   fi
   # The preceding positive and runtime-role fixtures must roll back every
   # business/queue row. Check this before the intentionally committed races.
-  if sql < supabase/tests/pr359_cba_clean_start_boundary.sql; then
+  if sql -v cba_expected_correction_tables=5 < supabase/tests/pr359_cba_clean_start_boundary.sql; then
     echo 'PR359_CBA_POST_TRANSACTION_CLEAN_BOUNDARY_PASS'
   else
     echo 'PR359_CBA_POST_TRANSACTION_CLEAN_BOUNDARY_FAIL' >&2

@@ -58,8 +58,15 @@ SET search_path=pg_catalog,public,pg_temp AS $guard$
 DECLARE a public.powerhub_message_automations%ROWTYPE; occurrence text;
 BEGIN
  IF current_database()<>'pr359_runtime_integration_test' THEN RAISE EXCEPTION 'CBA_DISPOSABLE_ONLY'; END IF;
+ IF TG_OP='UPDATE' THEN
+  IF NEW.producer_attempt_id IS DISTINCT FROM OLD.producer_attempt_id
+  THEN RAISE EXCEPTION 'AUTOMATION_PRODUCER_PROVENANCE_IMMUTABLE' USING ERRCODE='55000'; END IF;
+  RETURN NEW;
+ END IF;
  IF NEW.event_type='invoice_issued' THEN
-  IF NEW.producer_attempt_id IS NOT NULL THEN
+  IF NEW.producer_attempt_id IS NOT NULL OR (NEW.automation_id IS NOT NULL AND NOT EXISTS(
+    SELECT 1 FROM public.powerhub_message_automations x WHERE x.id=NEW.automation_id
+     AND x.tenant_id=NEW.tenant_id AND x.event_type='invoice_issued')) THEN
    RAISE EXCEPTION 'AUTOMATION_INVOICE_PRODUCER_SCOPE_MISMATCH' USING ERRCODE='55000';
   END IF;
   RETURN NEW;
@@ -79,7 +86,7 @@ BEGIN
  SELECT * INTO a FROM public.powerhub_message_automations x
  WHERE x.id=NEW.automation_id AND x.tenant_id=NEW.tenant_id;
  IF NOT FOUND OR a.event_type='invoice_issued'
-    OR NEW.event_type IS DISTINCT FROM CASE WHEN a.event_type='subscriber_created' THEN 'subscriber_reference' ELSE a.event_type END
+    OR NEW.event_type IS DISTINCT FROM (CASE WHEN a.event_type='subscriber_created' THEN 'subscriber_reference' ELSE a.event_type END)
     OR NEW.template_id IS DISTINCT FROM a.template_id
     OR NEW.channel IS DISTINCT FROM 'sms' OR NEW.status IS DISTINCT FROM 'pending'
     OR NOT EXISTS(SELECT 1 FROM public.subscribers s WHERE s.id=NEW.subscriber_id
@@ -92,7 +99,7 @@ END $guard$;
 REVOKE ALL ON FUNCTION public.powerhub_guard_unified_automation_insert_cba() FROM PUBLIC,anon,authenticated,service_role;
 -- Trigger runs as the existing writer; no SECURITY DEFINER or privilege elevation.
 CREATE TRIGGER powerhub_guard_unified_automation_insert_cba
-BEFORE INSERT ON public.notification_messages FOR EACH ROW
+BEFORE INSERT OR UPDATE OF producer_attempt_id ON public.notification_messages FOR EACH ROW
 EXECUTE FUNCTION public.powerhub_guard_unified_automation_insert_cba();
 
 DO $queue_provenance$

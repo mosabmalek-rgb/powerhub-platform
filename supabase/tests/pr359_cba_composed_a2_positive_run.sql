@@ -354,7 +354,24 @@ BEGIN
  IF (SELECT count(*) FROM public.notification_messages m WHERE m.tenant_id=tenant AND m.operation_key=op)<>1
  OR NOT EXISTS(SELECT 1 FROM public.notification_messages m WHERE m.id=msg.id AND m.producer_attempt_id=attempt AND m.payload=msg.payload)
  THEN RAISE EXCEPTION 'CB_A_DIRECT_INSERT_FENCE_CHANGED_REPLAY'; END IF;
- RAISE NOTICE 'PR359_CBA_DIRECT_AUTOMATION_INSERT_FENCE_PASS; legacy/stale/finished attempts rejected; v2 provenance retained';
+ BEGIN
+  UPDATE public.notification_messages SET producer_attempt_id=NULL WHERE id=msg.id;
+  RAISE EXCEPTION 'CB_A_PROVENANCE_MUTATION_ACCEPTED';
+ EXCEPTION WHEN SQLSTATE '55000' THEN
+  IF SQLERRM IS DISTINCT FROM 'AUTOMATION_PRODUCER_PROVENANCE_IMMUTABLE' THEN RAISE; END IF;
+ END;
+ BEGIN
+  INSERT INTO public.notification_messages(tenant_id,subscriber_id,channel,event_type,recipient,status,scheduled_at,
+    send_type,schedule_type,template_id,automation_id,operation_key,payload)
+  SELECT tenant,subscriber,'sms','invoice_issued',phone,'pending',now(),a.send_type,a.schedule_type,template,automation,
+   op||':wrong-event',page->0->'payload' FROM public.powerhub_message_automations a WHERE a.id=automation;
+  RAISE EXCEPTION 'CB_A_INVOICE_SCOPE_BYPASS_ACCEPTED';
+ EXCEPTION WHEN SQLSTATE '55000' THEN
+  IF SQLERRM IS DISTINCT FROM 'AUTOMATION_INVOICE_PRODUCER_SCOPE_MISMATCH' THEN RAISE; END IF;
+ END;
+ IF NOT EXISTS(SELECT 1 FROM public.notification_messages m WHERE m.id=msg.id AND m.producer_attempt_id=attempt)
+ THEN RAISE EXCEPTION 'CB_A_PROVENANCE_MUTATION_SURVIVED'; END IF;
+ RAISE NOTICE 'PR359_CBA_DIRECT_AUTOMATION_INSERT_FENCE_PASS; legacy/stale/finished attempts rejected; v2 provenance immutable; invoice scope verified';
 
  IF EXISTS(SELECT 1 FROM public.powerhub_payment_completion_page_v2(tenant,site,automation,'cba-receipt-queue-2',0))
  THEN RAISE EXCEPTION 'CB_A_QUEUED_PAYMENT_REDISCOVERED'; END IF;
@@ -2140,6 +2157,7 @@ DECLARE c public.financial_deposit_application_corrections_cba%ROWTYPE;
  event_count bigint; queue_count bigint; old_gl bigint; before_rows jsonb; after_rows jsonb;
  result jsonb; replay jsonb; posted jsonb; report jsonb; integrity jsonb; coverage jsonb;
  v_entry bigint; applied record; adjustment bigint; op uuid:=gen_random_uuid(); rejected boolean:=false;
+ second_op uuid:=gen_random_uuid(); second_result jsonb; second_gl bigint; second_original_gl bigint;
  period_key text:=to_char(now() AT TIME ZONE 'Asia/Gaza','YYYY-MM');
 BEGIN
  IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'service_role'
@@ -2227,6 +2245,33 @@ BEGIN
  OR (SELECT count(*) FROM public.notification_messages p WHERE p.tenant_id=c.tenant_id)<>queue_count
  THEN RAISE EXCEPTION 'CB_A_APPLICATION_REVERSAL_REUSE_RECONCILIATION'; END IF;
  RAISE NOTICE 'PR359_CBA_APPLICATION_REVERSAL_EXECUTION_PASS; atomic rollback; AR 30 to 80; deposit 0 to 50; original GL preserved; restored lot reused; zero cash/payment/event/queue delta; NOT_CERTIFIED';
+ -- Reverse the reapplication itself; earlier posted corrections must not
+ -- artificially inflate the number of effective applications on this invoice.
+ second_original_gl:=(posted->>'entryId')::bigint;
+ second_result:=public.powerhub_cba_deposit_application_correction_request(c.tenant_id,c.site_id,adjustment,c.requested_by,second_op,'Synthetic correction of reapplied deposit');
+ IF second_result->>'status' IS DISTINCT FROM 'pending_review' THEN RAISE EXCEPTION 'CB_A_SECOND_APPLICATION_REQUEST'; END IF;
+ second_result:=public.powerhub_cba_deposit_application_correction_approve(c.tenant_id,c.site_id,second_op,checker);
+ second_gl:=(second_result->>'glEntryId')::bigint;
+ replay:=public.powerhub_cba_deposit_application_correction_approve(c.tenant_id,c.site_id,second_op,checker);
+ report:=public.powerhub_financial_gl_subledger_reconciliation(c.tenant_id,c.site_id,period_key);
+ integrity:=public.powerhub_financial_gl_source_integrity(c.tenant_id,c.site_id,period_key);
+ coverage:=public.powerhub_financial_gl_source_coverage_raw(c.tenant_id,c.site_id,period_key);
+ IF second_result->>'status' IS DISTINCT FROM 'corrected' OR second_gl IS NULL OR second_gl=v_entry
+ OR (replay->>'glEntryId')::bigint IS DISTINCT FROM second_gl OR (replay->>'replayed')::boolean IS DISTINCT FROM true
+ OR public.powerhub_financial_gl_reversal_source_proof(c.tenant_id,c.site_id,second_original_gl,second_gl) IS DISTINCT FROM 'SOURCE_BACKED_REVERSAL_VALID'
+ OR public.powerhub_financial_gl_reversal_source_proof(c.tenant_id,c.site_id,c.original_gl_id,v_entry) IS DISTINCT FROM 'SOURCE_BACKED_REVERSAL_VALID'
+ OR NOT EXISTS(SELECT 1 FROM public.invoices i WHERE i.id=c.invoice_id AND i.credit_applied_amount=0 AND i.balance_due=80 AND i.paid_amount=0)
+ OR (SELECT q.security_deposit FROM public.powerhub_subscriber_balance_snapshot(c.tenant_id,c.site_id,subscriber) q) IS DISTINCT FROM 50::numeric
+ OR (report->'securityDepositAccounting'->>'candidateNumericallyMatched')::boolean IS DISTINCT FROM true
+ OR (integrity->>'isClean')::boolean IS DISTINCT FROM true
+ OR (coverage->'sources'->'depositApplicationReversals'->>'throughPeriod')::bigint IS DISTINCT FROM 2::bigint
+ OR (coverage->'sources'->'depositApplicationReversals'->>'missingGL')::bigint IS DISTINCT FROM 0::bigint
+ OR (SELECT count(*) FROM public.payments p WHERE p.tenant_id=c.tenant_id AND p.site_id=c.site_id)<>payment_count
+ OR (SELECT count(*) FROM public.account_transactions p WHERE p.tenant_id=c.tenant_id AND p.site_id=c.site_id)<>cash_count
+ OR (SELECT count(*) FROM public.powerhub_payment_completion_events_v2 p WHERE p.tenant_id=c.tenant_id AND p.site_id=c.site_id)<>event_count
+ OR (SELECT count(*) FROM public.notification_messages p WHERE p.tenant_id=c.tenant_id)<>queue_count
+ THEN RAISE EXCEPTION 'CB_A_SECOND_APPLICATION_REVERSAL_RECONCILIATION'; END IF;
+ RAISE NOTICE 'PR359_CBA_SECOND_APPLICATION_REVERSAL_PASS; two distinct corrections; both original journals preserved; no cash or event delta';
 END $application_reversal_execution$;
 RESET ROLE;
 

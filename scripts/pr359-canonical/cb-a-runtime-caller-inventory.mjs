@@ -123,7 +123,7 @@ export function bindSqlInternalEdges(coverage,read,edges=sqlInternalEdges){
 // Keep them separate from the application closure denominator and require a
 // fresh source review when their exact fixture changes.
 export const localCorrectionSource='supabase/tests/fixtures/pr359_cba_deposit_reconciliation_candidate_20261210.sql';
-export const localCorrectionBlob='5c3060f2455024f02a898877ac53b00cc98f7375';
+export const localCorrectionBlob='062cdf920b310efd75c196781277952061d06ec5';
 export const localCorrectionContracts=Object.freeze([
  ['powerhub_cba_deposit_unused_receipt_source',[]],
  ['powerhub_cba_deposit_receipt_correction_request',['powerhub_financial_gl_authorized_actor','powerhub_cba_deposit_unused_receipt_source']],
@@ -133,7 +133,7 @@ export const localCorrectionContracts=Object.freeze([
  ['powerhub_cba_deposit_application_correction_request',['powerhub_financial_gl_authorized_actor','powerhub_financial_gl_source_plan']],
  ['powerhub_cba_deposit_application_correction_preview',['powerhub_financial_gl_authorized_actor','powerhub_financial_gl_source_plan','powerhub_subscriber_balance_snapshot']],
  ['powerhub_cba_deposit_receipt_lot_balance',[]],
- ['powerhub_cba_deposit_application_correction_approve',['powerhub_financial_gl_authorized_actor','powerhub_cba_deposit_application_correction_preview','powerhub_cba_deposit_receipt_lot_balance','powerhub_subscriber_balance_snapshot','powerhub_financial_gl_post_source','powerhub_financial_gl_subledger_reconciliation']],
+ ['powerhub_cba_deposit_application_correction_approve',['powerhub_financial_gl_authorized_actor','powerhub_cba_deposit_application_correction_preview','powerhub_cba_deposit_receipt_lot_balance','powerhub_subscriber_balance_snapshot','powerhub_financial_gl_post_source','powerhub_financial_gl_subledger_reconciliation','powerhub_financial_gl_reversal_source_proof']],
  ['powerhub_cba_deposit_application_reversal_payload',['powerhub_cba_deposit_receipt_lot_balance']],
  ['powerhub_cba_deposit_receipt_lot_valid',['powerhub_cba_deposit_receipt_lot_balance']]
 ]);

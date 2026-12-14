@@ -1,6 +1,7 @@
 -- Read-only clean-start boundary for the disposable historical candidate.
 -- No deletion, historical backfill, deployment or authorization.
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SELECT set_config('powerhub.cba_expected_correction_tables', :'cba_expected_correction_tables', true);
 DO $clean_start$
 DECLARE relation_name text; installed_count integer:=0; populated boolean;
 BEGIN
@@ -70,7 +71,9 @@ BEGIN
    IF populated THEN RAISE EXCEPTION 'CB_A_CLEAN_START_CORRECTION_ROWS_PRESENT: %',relation_name; END IF;
   END IF;
  END LOOP;
- IF installed_count NOT IN (0,5) THEN RAISE EXCEPTION 'CB_A_CLEAN_START_PARTIAL_CORRECTION_SCHEMA'; END IF;
+ IF installed_count IS DISTINCT FROM current_setting('powerhub.cba_expected_correction_tables')::integer THEN
+  RAISE EXCEPTION 'CB_A_CLEAN_START_CORRECTION_SCHEMA_COUNT_MISMATCH: %',installed_count;
+ END IF;
  RAISE NOTICE 'PR359_CBA_CLEAN_START_CORRECTION_BOUNDARY_PASS; installed and empty=%',installed_count;
  RAISE NOTICE 'PR359_CBA_CLEAN_START_BOUNDARY_PASS; 49 empty business and queue relations; disposable only';
 END $clean_start$;
