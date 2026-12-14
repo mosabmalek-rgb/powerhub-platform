@@ -2056,9 +2056,13 @@ BEGIN
  IF public.powerhub_cba_deposit_receipt_lot_balance(r.tenant_id,r.site_id,r.subscriber_id,r.id,'infinity'::timestamptz) IS DISTINCT FROM 0::numeric
  THEN RAISE EXCEPTION 'CB_A_RESTORED_LOT_INITIAL_BALANCE'; END IF;
  IF NOT has_table_privilege('service_role','public.financial_deposit_application_lot_restorations_cba','SELECT')
- OR has_table_privilege('service_role','public.financial_deposit_application_lot_restorations_cba','INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+ OR NOT has_table_privilege('service_role','public.financial_deposit_application_lot_restorations_cba','INSERT')
+ OR has_table_privilege('service_role','public.financial_deposit_application_lot_restorations_cba','UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
  THEN RAISE EXCEPTION 'CB_A_RESTORED_LOT_INITIAL_ACL'; END IF;
  BEGIN
+  INSERT INTO public.financial_deposit_application_executions_cba(operation_id,approved_by,approved_at,period)
+  SELECT c.operation_id,u.id,restored_at,to_char(restored_at AT TIME ZONE 'Asia/Gaza','YYYY-MM')
+  FROM public.users u WHERE u.email='cba-a2-gl-reviewer@example.invalid';
   INSERT INTO public.subscriber_balance_ledger(tenant_id,site_id,subscriber_id,balance_type,entry_type,direction,amount,
    idempotency_key,created_by_user_id,metadata,created_at)
   VALUES(r.tenant_id,r.site_id,r.subscriber_id,'security_deposit','reversal','credit',a.amount,
@@ -2083,11 +2087,112 @@ BEGIN
   IF SQLERRM IS DISTINCT FROM 'CB_A_RESTORATION_FIXTURE_ROLLBACK' THEN RAISE; END IF;
  END;
  IF EXISTS(SELECT 1 FROM public.financial_deposit_application_lot_restorations_cba)
+ OR EXISTS(SELECT 1 FROM public.financial_deposit_application_executions_cba)
  OR EXISTS(SELECT 1 FROM public.subscriber_balance_ledger l WHERE l.idempotency_key='cba-lot-restoration-proof:'||c.operation_id::text)
  OR public.powerhub_cba_deposit_receipt_lot_balance(r.tenant_id,r.site_id,r.subscriber_id,r.id,'infinity'::timestamptz) IS DISTINCT FROM 0::numeric
  THEN RAISE EXCEPTION 'CB_A_RESTORED_LOT_ROLLBACK_MISMATCH'; END IF;
  RAISE NOTICE 'PR359_CBA_RESTORED_LOT_CUTOFF_PROOF_PASS; no financial mutation retained; execution pending';
 END $restored_lot_proof$;
+
+-- Actual noncash correction using the service role, including a rolled-back
+-- attempt, exact replay and reuse of the restored original receipt.
+SET LOCAL ROLE service_role;
+DO $application_reversal_execution$
+DECLARE c public.financial_deposit_application_corrections_cba%ROWTYPE;
+ checker bigint; subscriber bigint; account bigint; payment_count bigint; cash_count bigint;
+ event_count bigint; queue_count bigint; old_gl bigint; before_rows jsonb; after_rows jsonb;
+ result jsonb; replay jsonb; posted jsonb; report jsonb; integrity jsonb; coverage jsonb;
+ v_entry bigint; applied record; adjustment bigint; op uuid:=gen_random_uuid(); rejected boolean:=false;
+ period_key text:=to_char(now() AT TIME ZONE 'Asia/Gaza','YYYY-MM');
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'service_role'
+ THEN RAISE EXCEPTION 'disposable reversal only'; END IF;
+ SELECT x.* INTO STRICT c FROM public.financial_deposit_application_corrections_cba x
+ JOIN public.tenants t ON t.id=x.tenant_id WHERE t.slug='cba-a2-deposit-gl-fixture' AND x.amount=50;
+ SELECT id INTO STRICT checker FROM public.users WHERE email='cba-a2-gl-reviewer@example.invalid';
+ subscriber:=(c.source_snapshot->'invoice'->>'subscriber_id')::bigint;
+ SELECT id INTO STRICT account FROM public.company_accounts WHERE tenant_id=c.tenant_id AND name='CB-A deposit GL cash';
+ SELECT count(*) INTO payment_count FROM public.payments p WHERE p.tenant_id=c.tenant_id AND p.site_id=c.site_id;
+ SELECT count(*) INTO cash_count FROM public.account_transactions p WHERE p.tenant_id=c.tenant_id AND p.site_id=c.site_id;
+ SELECT count(*) INTO event_count FROM public.powerhub_payment_completion_events_v2 p WHERE p.tenant_id=c.tenant_id AND p.site_id=c.site_id;
+ SELECT count(*) INTO queue_count FROM public.notification_messages p WHERE p.tenant_id=c.tenant_id;
+ SELECT count(*) INTO old_gl FROM public.financial_gl_entries p WHERE p.tenant_id=c.tenant_id AND p.site_id=c.site_id;
+ SELECT jsonb_build_array((SELECT to_jsonb(i) FROM public.invoices i WHERE i.id=c.invoice_id),
+   (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM public.subscriber_balance_ledger l WHERE l.tenant_id=c.tenant_id AND l.subscriber_id=subscriber),
+   (SELECT jsonb_agg(to_jsonb(e) ORDER BY e.id) FROM public.financial_gl_entries e WHERE e.tenant_id=c.tenant_id AND e.site_id=c.site_id)) INTO before_rows;
+ BEGIN
+  PERFORM public.powerhub_cba_deposit_application_correction_approve(c.tenant_id,c.site_id,c.operation_id,c.requested_by);
+ EXCEPTION WHEN SQLSTATE '22023' THEN
+  IF SQLERRM='CBA_APPLICATION_PREVIEW_SELF_REVIEW' THEN rejected:=true; ELSE RAISE; END IF;
+ END;
+ IF NOT rejected THEN RAISE EXCEPTION 'CB_A_APPLICATION_REVERSAL_SELF_APPROVAL'; END IF;
+ BEGIN
+  result:=public.powerhub_cba_deposit_application_correction_approve(c.tenant_id,c.site_id,c.operation_id,checker);
+  IF result->>'status' IS DISTINCT FROM 'corrected' THEN RAISE EXCEPTION 'CB_A_APPLICATION_REVERSAL_FIRST_ATTEMPT'; END IF;
+  RAISE EXCEPTION 'CB_A_APPLICATION_EXECUTION_ROLLBACK' USING ERRCODE='P0002';
+ EXCEPTION WHEN SQLSTATE 'P0002' THEN
+  IF SQLERRM IS DISTINCT FROM 'CB_A_APPLICATION_EXECUTION_ROLLBACK' THEN RAISE; END IF;
+ END;
+ SELECT jsonb_build_array((SELECT to_jsonb(i) FROM public.invoices i WHERE i.id=c.invoice_id),
+   (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM public.subscriber_balance_ledger l WHERE l.tenant_id=c.tenant_id AND l.subscriber_id=subscriber),
+   (SELECT jsonb_agg(to_jsonb(e) ORDER BY e.id) FROM public.financial_gl_entries e WHERE e.tenant_id=c.tenant_id AND e.site_id=c.site_id)) INTO after_rows;
+ IF before_rows IS DISTINCT FROM after_rows
+ OR EXISTS(SELECT 1 FROM public.financial_deposit_application_executions_cba x WHERE x.operation_id=c.operation_id)
+ OR EXISTS(SELECT 1 FROM public.financial_deposit_application_lot_restorations_cba x WHERE x.correction_operation_id=c.operation_id)
+ THEN RAISE EXCEPTION 'CB_A_APPLICATION_REVERSAL_ATOMIC_ROLLBACK'; END IF;
+ result:=public.powerhub_cba_deposit_application_correction_approve(c.tenant_id,c.site_id,c.operation_id,checker);
+ replay:=public.powerhub_cba_deposit_application_correction_approve(c.tenant_id,c.site_id,c.operation_id,checker);
+ v_entry:=(result->>'glEntryId')::bigint;
+ IF result->>'status' IS DISTINCT FROM 'corrected'
+ OR (result->>'replayed')::boolean IS DISTINCT FROM false
+ OR (replay->>'replayed')::boolean IS DISTINCT FROM true
+ OR (replay->>'glEntryId')::bigint IS DISTINCT FROM v_entry
+ OR NOT EXISTS(SELECT 1 FROM public.invoices i WHERE i.id=c.invoice_id AND i.credit_applied_amount=0 AND i.balance_due=80 AND i.paid_amount=0 AND i.status='issued')
+ OR (SELECT q.security_deposit FROM public.powerhub_subscriber_balance_snapshot(c.tenant_id,c.site_id,subscriber) q) IS DISTINCT FROM 50::numeric
+ OR (SELECT count(*) FROM public.financial_gl_entries e WHERE e.tenant_id=c.tenant_id AND e.site_id=c.site_id)<>old_gl+1
+ OR public.powerhub_financial_gl_reversal_source_proof(c.tenant_id,c.site_id,c.original_gl_id,v_entry) IS DISTINCT FROM 'SOURCE_BACKED_REVERSAL_VALID'
+ OR (SELECT count(*) FROM public.financial_gl_lines l WHERE l.entry_id=v_entry AND l.amount=50
+   AND ((l.account_code='1200' AND l.side='debit') OR (l.account_code='2260' AND l.side='credit')))<>2
+ OR (SELECT count(*) FROM public.financial_gl_lines l WHERE l.entry_id=v_entry)<>2
+ THEN RAISE EXCEPTION 'CB_A_APPLICATION_REVERSAL_EXECUTION_MISMATCH'; END IF;
+ posted:=public.powerhub_financial_gl_post_source(c.tenant_id,c.site_id,'deposit_application',c.adjustment_id,checker);
+ IF (posted->>'alreadyPosted')::boolean IS DISTINCT FROM true OR (posted->>'entryId')::bigint IS DISTINCT FROM c.original_gl_id
+ THEN RAISE EXCEPTION 'CB_A_APPLICATION_REVERSAL_ORIGINAL_REPLAY'; END IF;
+ posted:=public.powerhub_financial_gl_post_source(c.tenant_id,c.site_id,'invoice',c.invoice_id,checker);
+ IF (posted->>'alreadyPosted')::boolean IS DISTINCT FROM true THEN RAISE EXCEPTION 'CB_A_APPLICATION_REVERSAL_INVOICE_REPLAY'; END IF;
+ report:=public.powerhub_financial_gl_subledger_reconciliation(c.tenant_id,c.site_id,period_key);
+ integrity:=public.powerhub_financial_gl_source_integrity(c.tenant_id,c.site_id,period_key);
+ coverage:=public.powerhub_financial_gl_source_coverage_raw(c.tenant_id,c.site_id,period_key);
+ IF (report->'securityDepositAccounting'->>'candidateNumericallyMatched')::boolean IS DISTINCT FROM true
+ OR (integrity->>'isClean')::boolean IS DISTINCT FROM true
+ OR (coverage->'sources'->'depositApplicationReversals'->>'throughPeriod')::bigint IS DISTINCT FROM 1::bigint
+ OR (coverage->'sources'->'depositApplicationReversals'->>'missingGL')::bigint IS DISTINCT FROM 0::bigint
+ THEN RAISE EXCEPTION 'CB_A_APPLICATION_REVERSAL_REPORT_MISMATCH'; END IF;
+ SELECT * INTO STRICT applied FROM public.powerhub_refund_subscriber_security_deposit(c.tenant_id,c.site_id,checker,subscriber,50,
+   'CBA-REAPPLY-'||op::text,account,'cash',NULL,op,false);
+ IF applied.replayed IS DISTINCT FROM false OR applied.payment_id IS NOT NULL
+ OR applied.applied_to_invoices IS DISTINCT FROM 50::numeric OR applied.refunded_amount IS DISTINCT FROM 0::numeric
+ OR applied.security_deposit_balance IS DISTINCT FROM 0::numeric OR applied.remaining_outstanding IS DISTINCT FROM 30::numeric
+ THEN RAISE EXCEPTION 'CB_A_APPLICATION_REVERSAL_REUSE'; END IF;
+ SELECT b.id INTO STRICT adjustment FROM public.billing_adjustments b WHERE b.tenant_id=c.tenant_id AND b.site_id=c.site_id AND b.invoice_id=c.invoice_id
+  AND b.adjustment_type='security_deposit_applied' AND b.metadata->>'operationId'=op::text;
+ posted:=public.powerhub_financial_gl_post_source(c.tenant_id,c.site_id,'deposit_application',adjustment,checker);
+ replay:=public.powerhub_cba_deposit_application_correction_approve(c.tenant_id,c.site_id,c.operation_id,checker);
+ report:=public.powerhub_financial_gl_subledger_reconciliation(c.tenant_id,c.site_id,period_key);
+ integrity:=public.powerhub_financial_gl_source_integrity(c.tenant_id,c.site_id,period_key);
+ IF posted->>'status' IS DISTINCT FROM 'posted' OR (replay->>'replayed')::boolean IS DISTINCT FROM true
+ OR (replay->>'glEntryId')::bigint IS DISTINCT FROM v_entry
+ OR (report->'securityDepositAccounting'->>'candidateNumericallyMatched')::boolean IS DISTINCT FROM true
+ OR (integrity->>'isClean')::boolean IS DISTINCT FROM true
+ OR (SELECT count(*) FROM public.payments p WHERE p.tenant_id=c.tenant_id AND p.site_id=c.site_id)<>payment_count
+ OR (SELECT count(*) FROM public.account_transactions p WHERE p.tenant_id=c.tenant_id AND p.site_id=c.site_id)<>cash_count
+ OR (SELECT count(*) FROM public.powerhub_payment_completion_events_v2 p WHERE p.tenant_id=c.tenant_id AND p.site_id=c.site_id)<>event_count
+ OR (SELECT count(*) FROM public.notification_messages p WHERE p.tenant_id=c.tenant_id)<>queue_count
+ THEN RAISE EXCEPTION 'CB_A_APPLICATION_REVERSAL_REUSE_RECONCILIATION'; END IF;
+ RAISE NOTICE 'PR359_CBA_APPLICATION_REVERSAL_EXECUTION_PASS; atomic rollback; AR 30 to 80; deposit 0 to 50; original GL preserved; restored lot reused; zero cash/payment/event/queue delta; NOT_CERTIFIED';
+END $application_reversal_execution$;
+RESET ROLE;
+
 -- A3: installed candidate correction functions are distinct from HTTP closure.
 -- Check source call order in the installed catalog, not just the source fixture.
 DO $correction_contracts$
@@ -2101,7 +2206,10 @@ BEGIN
  'public.powerhub_cba_deposit_refund_recovery_approve(bigint,bigint,uuid,bigint)',
  'public.powerhub_cba_deposit_application_correction_request(bigint,bigint,bigint,bigint,uuid,text)',
  'public.powerhub_cba_deposit_application_correction_preview(bigint,bigint,uuid,bigint)',
- 'public.powerhub_cba_deposit_receipt_lot_balance(bigint,bigint,bigint,bigint,timestamptz)'
+ 'public.powerhub_cba_deposit_receipt_lot_balance(bigint,bigint,bigint,bigint,timestamptz)',
+ 'public.powerhub_cba_deposit_application_correction_approve(bigint,bigint,uuid,bigint)',
+ 'public.powerhub_cba_deposit_application_reversal_payload(bigint,bigint,bigint)',
+ 'public.powerhub_cba_deposit_receipt_lot_valid(bigint,bigint,bigint,bigint,timestamptz)'
  ] LOOP
   fn:=to_regprocedure(sig);
   IF fn IS NULL THEN RAISE EXCEPTION 'CB_A_LOCAL_CORRECTION_MISSING: %',sig; END IF;
@@ -2129,16 +2237,14 @@ BEGIN
  -- Default privileges may grant service_role more than the explicit GRANT.
  -- Check effective permissions, including inheritance, on every new table.
  FOR sig IN SELECT unnest(ARRAY['financial_deposit_receipt_corrections_cba','financial_deposit_refund_recoveries_cba',
- 'financial_deposit_application_corrections_cba','financial_deposit_application_lot_restorations_cba']) LOOP
+ 'financial_deposit_application_corrections_cba','financial_deposit_application_lot_restorations_cba','financial_deposit_application_executions_cba']) LOOP
   IF NOT has_table_privilege('service_role','public.'||sig,'SELECT')
     OR has_table_privilege('service_role','public.'||sig,'DELETE,TRUNCATE,REFERENCES,TRIGGER')
     OR has_table_privilege('anon','public.'||sig,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
     OR has_table_privilege('authenticated','public.'||sig,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
     OR NOT EXISTS(SELECT 1 FROM pg_class q WHERE q.oid=to_regclass('public.'||sig) AND q.relrowsecurity)
   THEN RAISE EXCEPTION 'CB_A_CORRECTION_EFFECTIVE_ACL: %',sig; END IF;
-  IF sig='financial_deposit_application_lot_restorations_cba' THEN
-   IF has_table_privilege('service_role','public.'||sig,'INSERT,UPDATE') THEN RAISE EXCEPTION 'CB_A_CORRECTION_LOT_WRITE_ACL'; END IF;
-  ELSIF sig='financial_deposit_application_corrections_cba' THEN
+  IF sig IN ('financial_deposit_application_lot_restorations_cba','financial_deposit_application_executions_cba','financial_deposit_application_corrections_cba') THEN
    IF NOT has_table_privilege('service_role','public.'||sig,'INSERT') OR has_table_privilege('service_role','public.'||sig,'UPDATE')
    THEN RAISE EXCEPTION 'CB_A_CORRECTION_INTENT_ACL'; END IF;
   ELSE
@@ -2146,8 +2252,8 @@ BEGIN
    THEN RAISE EXCEPTION 'CB_A_CORRECTION_WRITER_ACL'; END IF;
   END IF;
  END LOOP;
- RAISE NOTICE 'PR359_CBA_CORRECTION_EFFECTIVE_ACL_PASS; four tables; least privilege';
- RAISE NOTICE 'PR359_CBA_LOCAL_CORRECTION_CATALOG_ORDER_PASS; contracts=8; approval paths=2; lexical order only; HTTP and global locks pending';
+ RAISE NOTICE 'PR359_CBA_CORRECTION_EFFECTIVE_ACL_PASS; five tables; least privilege';
+ RAISE NOTICE 'PR359_CBA_LOCAL_CORRECTION_CATALOG_ORDER_PASS; contracts=11; approval paths=2; lexical order only; HTTP and global locks pending';
 END $correction_contracts$;
 
 -- Verify the installed bodies as well as the pinned historical call sites.

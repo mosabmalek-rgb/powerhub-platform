@@ -517,4 +517,144 @@ BEGIN
  THEN RAISE EXCEPTION 'CB_A_RESTORED_LOT_GL_METADATA_DRIFT'; END IF;
  RAISE NOTICE 'PR359_CBA_RESTORED_LOT_GL_VALIDATION_INSTALL_PASS; refund and application; source fingerprints unchanged';
 END $restored_lot_gl_validation$;
+
+-- Install source-backed noncash reversal as a distinct immutable GL source.
+DO $application_reversal$
+DECLARE fn oid; original text; expected text; before_metadata jsonb; after_metadata jsonb;
+ old_anchor text; new_anchor text; n integer;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'postgres'
+ THEN RAISE EXCEPTION 'disposable application reversal only'; END IF;
+ SELECT pg_get_constraintdef(c.oid) INTO STRICT original FROM pg_constraint c
+ WHERE c.conrelid='public.financial_gl_entries'::regclass
+ AND c.conname='financial_gl_entries_source_type_check' AND c.convalidated;
+ old_anchor:='''deposit_application''::text]';
+ new_anchor:='''deposit_application''::text, ''deposit_application_reversal''::text]';
+ IF (length(original)-length(replace(original,old_anchor,'')))/length(old_anchor)<>1
+ THEN RAISE EXCEPTION 'CB_A_APPLICATION_REVERSAL_CHECK_DRIFT'; END IF;
+ EXECUTE 'ALTER TABLE public.financial_gl_entries DROP CONSTRAINT financial_gl_entries_source_type_check';
+ EXECUTE 'ALTER TABLE public.financial_gl_entries ADD CONSTRAINT financial_gl_entries_source_type_check '||replace(original,old_anchor,new_anchor);
+ fn:=to_regprocedure('public.powerhub_financial_gl_source_plan(bigint,bigint,text,bigint)');
+ SELECT to_jsonb(p)-'prosrc',pg_get_functiondef(p.oid) INTO STRICT before_metadata,original FROM pg_proc p WHERE p.oid=fn;
+ expected:=original;
+ old_anchor:='''account_movement'',''deposit_application'')';
+ new_anchor:='''account_movement'',''deposit_application'',''deposit_application_reversal'')';
+ IF (length(expected)-length(replace(expected,old_anchor,'')))/length(old_anchor)<>1 THEN RAISE EXCEPTION 'CB_A_APPLICATION_REVERSAL_SCOPE_DRIFT'; END IF;
+ expected:=replace(expected,old_anchor,new_anchor);
+ old_anchor:=$a$ IF p_source_type='deposit_application' THEN$a$;
+ new_anchor:=$a$ IF p_source_type='deposit_application_reversal' THEN
+  v_payload:=public.powerhub_cba_deposit_application_reversal_payload(p_tenant_id,p_site_id,p_source_id);
+  v_amount:=(v_payload->'request'->>'amount')::numeric;
+  v_period:=v_payload->'execution'->>'period';
+  v_reversal_id:=(v_payload->'request'->>'original_gl_id')::bigint;
+  v_lines:=jsonb_build_array(jsonb_build_object('code','1200','side','debit','amount',v_amount),
+    jsonb_build_object('code','2260','side','credit','amount',v_amount));
+  v_policy:='subscriber-refundable-deposit-application-reversal-candidate-v1';
+ ELSIF p_source_type='deposit_application' THEN$a$;
+ IF (length(expected)-length(replace(expected,old_anchor,'')))/length(old_anchor)<>1 THEN RAISE EXCEPTION 'CB_A_APPLICATION_REVERSAL_BRANCH_DRIFT'; END IF;
+ expected:=replace(expected,old_anchor,new_anchor);
+ old_anchor:=$a$AND inv.credit_applied_amount>=b.amount$a$;
+ new_anchor:=$a$AND (inv.credit_applied_amount>=b.amount OR EXISTS(
+    SELECT 1 FROM public.financial_deposit_application_corrections_cba c
+    JOIN public.financial_deposit_application_executions_cba x ON x.operation_id=c.operation_id
+    JOIN public.financial_gl_entries e ON e.tenant_id=c.tenant_id AND e.site_id=c.site_id
+       AND e.reverses_entry_id=c.original_gl_id AND e.source_type='deposit_application_reversal'
+       AND e.source_id=c.adjustment_id::text
+    WHERE c.tenant_id=b.tenant_id AND c.site_id=b.site_id AND c.adjustment_id=b.id
+      AND c.invoice_id=b.invoice_id AND c.amount=b.amount
+      AND e.source_fingerprint=encode(sha256(convert_to(public.powerhub_cba_deposit_application_reversal_payload(c.tenant_id,c.site_id,c.adjustment_id)::text,'UTF8')),'hex')))$a$;
+ IF (length(expected)-length(replace(expected,old_anchor,'')))/length(old_anchor)<>1 THEN RAISE EXCEPTION 'CB_A_APPLICATION_REVERSAL_ORIGINAL_REPLAY_DRIFT'; END IF;
+ expected:=replace(expected,old_anchor,new_anchor);
+ old_anchor:=$a$OR (i.credit_applied_amount<>0 AND ($a$;
+ new_anchor:=$a$OR ((i.credit_applied_amount<>0 OR EXISTS(SELECT 1 FROM public.billing_adjustments b
+      WHERE b.tenant_id=i.tenant_id AND b.site_id=i.site_id AND b.invoice_id=i.id
+        AND b.adjustment_type='security_deposit_applied' AND b.state='applied')) AND ($a$;
+ IF (length(expected)-length(replace(expected,old_anchor,'')))/length(old_anchor)<>1 THEN RAISE EXCEPTION 'CB_A_APPLICATION_REVERSAL_INVOICE_GUARD_DRIFT'; END IF;
+ expected:=replace(expected,old_anchor,new_anchor);
+ old_anchor:=$a$AND b.invoice_id=i.id AND b.adjustment_type='security_deposit_applied' AND b.state='applied')
+       OR EXISTS$a$;
+ new_anchor:=$a$AND b.invoice_id=i.id AND b.adjustment_type='security_deposit_applied' AND b.state='applied')
+       -(SELECT coalesce(sum(c.amount),0) FROM public.financial_deposit_application_corrections_cba c
+        JOIN public.financial_deposit_application_executions_cba x ON x.operation_id=c.operation_id
+        JOIN public.financial_gl_entries e ON e.tenant_id=c.tenant_id AND e.site_id=c.site_id
+          AND e.reverses_entry_id=c.original_gl_id AND e.source_type='deposit_application_reversal'
+          AND e.source_id=c.adjustment_id::text
+        WHERE c.tenant_id=i.tenant_id AND c.site_id=i.site_id AND c.invoice_id=i.id
+          AND e.source_fingerprint=encode(sha256(convert_to(public.powerhub_cba_deposit_application_reversal_payload(c.tenant_id,c.site_id,c.adjustment_id)::text,'UTF8')),'hex'))
+       OR EXISTS$a$;
+ IF (length(expected)-length(replace(expected,old_anchor,'')))/length(old_anchor)<>1 THEN RAISE EXCEPTION 'CB_A_APPLICATION_REVERSAL_INVOICE_NET_DRIFT'; END IF;
+ expected:=replace(expected,old_anchor,new_anchor);
+ EXECUTE expected;
+ SELECT to_jsonb(p)-'prosrc' INTO STRICT after_metadata FROM pg_proc p WHERE p.oid=fn;
+ IF before_metadata IS DISTINCT FROM after_metadata OR pg_get_functiondef(fn) IS DISTINCT FROM expected THEN RAISE EXCEPTION 'CB_A_APPLICATION_REVERSAL_PLAN_METADATA_DRIFT'; END IF;
+ fn:=to_regprocedure('public.powerhub_financial_gl_source_integrity(bigint,bigint,text)');
+ SELECT to_jsonb(p)-'prosrc',pg_get_functiondef(p.oid) INTO STRICT before_metadata,original FROM pg_proc p WHERE p.oid=fn;
+ old_anchor:='''payroll_payment'',''deposit_application'') THEN';
+ new_anchor:='''payroll_payment'',''deposit_application'',''deposit_application_reversal'') THEN';
+ IF (length(original)-length(replace(original,old_anchor,'')))/length(old_anchor)<>1 THEN RAISE EXCEPTION 'CB_A_APPLICATION_REVERSAL_INTEGRITY_DRIFT'; END IF;
+ expected:=replace(original,old_anchor,new_anchor); EXECUTE expected;
+ SELECT to_jsonb(p)-'prosrc' INTO STRICT after_metadata FROM pg_proc p WHERE p.oid=fn;
+ IF before_metadata IS DISTINCT FROM after_metadata OR pg_get_functiondef(fn) IS DISTINCT FROM expected THEN RAISE EXCEPTION 'CB_A_APPLICATION_REVERSAL_INTEGRITY_METADATA_DRIFT'; END IF;
+ fn:=to_regprocedure('public.powerhub_financial_gl_reversal_source_proof(bigint,bigint,bigint,bigint)');
+ SELECT to_jsonb(p)-'prosrc',pg_get_functiondef(p.oid) INTO STRICT before_metadata,original FROM pg_proc p WHERE p.oid=fn;
+ old_anchor:=$a$ IF o.source_type='supplier_ledger' OR r.source_type='supplier_ledger' THEN$a$;
+ new_anchor:=$a$ IF o.source_type='deposit_application' OR r.source_type='deposit_application_reversal' THEN
+   IF o.source_type<>'deposit_application' OR r.source_type<>'deposit_application_reversal'
+     OR o.source_id IS DISTINCT FROM r.source_id OR r.source_id !~ '^[0-9]{1,18}$'
+     OR r.accounting_policy_version<>'subscriber-refundable-deposit-application-reversal-candidate-v1'
+   THEN RETURN 'BLOCKED_INTEGRITY'; END IF;
+   BEGIN
+    IF r.source_fingerprint IS DISTINCT FROM encode(sha256(convert_to(
+       public.powerhub_cba_deposit_application_reversal_payload(p_tenant_id,p_site_id,r.source_id::bigint)::text,'UTF8')),'hex')
+    THEN RETURN 'BLOCKED_INTEGRITY'; END IF;
+   EXCEPTION WHEN SQLSTATE '22023' OR SQLSTATE '23514' OR SQLSTATE 'P0002' THEN RETURN 'BLOCKED_INTEGRITY'; END;
+   RETURN 'SOURCE_BACKED_REVERSAL_VALID';
+ END IF;
+ IF o.source_type='supplier_ledger' OR r.source_type='supplier_ledger' THEN$a$;
+ IF (length(original)-length(replace(original,old_anchor,'')))/length(old_anchor)<>1 THEN RAISE EXCEPTION 'CB_A_APPLICATION_REVERSAL_PROOF_DRIFT'; END IF;
+ expected:=replace(original,old_anchor,new_anchor); EXECUTE expected;
+ SELECT to_jsonb(p)-'prosrc' INTO STRICT after_metadata FROM pg_proc p WHERE p.oid=fn;
+ IF before_metadata IS DISTINCT FROM after_metadata OR pg_get_functiondef(fn) IS DISTINCT FROM expected THEN RAISE EXCEPTION 'CB_A_APPLICATION_REVERSAL_PROOF_METADATA_DRIFT'; END IF;
+ RAISE NOTICE 'PR359_CBA_APPLICATION_REVERSAL_SOURCE_INSTALL_PASS; disposable only';
+END $application_reversal$;
+
+-- Include approved reversal sources in coverage; an execution without its
+-- exact journal remains missing evidence rather than disappearing from totals.
+DO $application_reversal_coverage$
+DECLARE fn oid:=to_regprocedure('public.powerhub_financial_gl_source_coverage_raw(bigint,bigint,text)');
+ original text; expected text; before_metadata jsonb; after_metadata jsonb; old_anchor text; new_anchor text;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'postgres'
+ THEN RAISE EXCEPTION 'disposable reversal coverage only'; END IF;
+ SELECT to_jsonb(p)-'prosrc',pg_get_functiondef(p.oid) INTO STRICT before_metadata,original FROM pg_proc p WHERE p.oid=fn;
+ old_anchor:=$a$v_deposit_applications bigint;v_deposit_applications_missing bigint;$a$;
+ new_anchor:=$a$v_deposit_applications bigint;v_deposit_applications_missing bigint;
+ v_deposit_reversals bigint;v_deposit_reversals_missing bigint;$a$;
+ IF (length(original)-length(replace(original,old_anchor,'')))/length(old_anchor)<>1 THEN RAISE EXCEPTION 'CB_A_REVERSAL_COVERAGE_DECLARATION_DRIFT'; END IF;
+ expected:=replace(original,old_anchor,new_anchor);
+ old_anchor:=$a$ v_missing:=v_deposit_applications_missing+v_invoice_unposted+$a$;
+ new_anchor:=$a$ SELECT count(*),count(*) FILTER(WHERE NOT EXISTS(
+   SELECT 1 FROM public.financial_gl_entries e
+   WHERE e.tenant_id=c.tenant_id AND e.site_id=c.site_id
+     AND e.source_type='deposit_application_reversal' AND e.source_id=c.adjustment_id::text
+     AND e.source_revision=1 AND e.period<=p_period AND e.reverses_entry_id=c.original_gl_id
+     AND public.powerhub_financial_gl_reversal_source_proof(c.tenant_id,c.site_id,c.original_gl_id,e.id)='SOURCE_BACKED_REVERSAL_VALID'))
+ INTO v_deposit_reversals,v_deposit_reversals_missing
+ FROM public.financial_deposit_application_corrections_cba c
+ JOIN public.financial_deposit_application_executions_cba x ON x.operation_id=c.operation_id
+ WHERE c.tenant_id=p_tenant_id AND c.site_id=p_site_id AND x.approved_at<v_end;
+ v_missing:=v_deposit_reversals_missing+v_deposit_applications_missing+v_invoice_unposted+$a$;
+ IF (length(expected)-length(replace(expected,old_anchor,'')))/length(old_anchor)<>1 THEN RAISE EXCEPTION 'CB_A_REVERSAL_COVERAGE_COUNT_DRIFT'; END IF;
+ expected:=replace(expected,old_anchor,new_anchor);
+ old_anchor:=$a$    'depositApplications',jsonb_build_object('throughPeriod',v_deposit_applications,$a$;
+ new_anchor:=$a$    'depositApplicationReversals',jsonb_build_object('throughPeriod',v_deposit_reversals,
+      'missingGL',v_deposit_reversals_missing),
+    'depositApplications',jsonb_build_object('throughPeriod',v_deposit_applications,$a$;
+ IF (length(expected)-length(replace(expected,old_anchor,'')))/length(old_anchor)<>1 THEN RAISE EXCEPTION 'CB_A_REVERSAL_COVERAGE_REPORT_DRIFT'; END IF;
+ expected:=replace(expected,old_anchor,new_anchor);
+ EXECUTE expected;
+ SELECT to_jsonb(p)-'prosrc' INTO STRICT after_metadata FROM pg_proc p WHERE p.oid=fn;
+ IF before_metadata IS DISTINCT FROM after_metadata OR pg_get_functiondef(fn) IS DISTINCT FROM expected THEN RAISE EXCEPTION 'CB_A_REVERSAL_COVERAGE_METADATA_DRIFT'; END IF;
+ RAISE NOTICE 'PR359_CBA_APPLICATION_REVERSAL_COVERAGE_INSTALL_PASS';
+END $application_reversal_coverage$;
 COMMIT;
