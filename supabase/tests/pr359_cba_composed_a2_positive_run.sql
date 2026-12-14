@@ -306,10 +306,33 @@ BEGIN
  'operation_key',op,'event_type','payment_received','template_id',template,'recipient',phone,
  'scheduled_at',now(),'payload',jsonb_build_object('operationKey',op,'automationId',automation,
  'occurrenceKey',occurrence,'renderedText','Disposable receipt')));
+
+ -- Direct legacy writes must fail even while a valid V2 run is processing.
+ BEGIN
+  INSERT INTO public.notification_messages(tenant_id,subscriber_id,channel,event_type,recipient,status,scheduled_at,
+    send_type,schedule_type,template_id,automation_id,operation_key,payload,payment_id)
+  SELECT tenant,subscriber,'sms','payment_received',phone,'pending',now(),a.send_type,a.schedule_type,template,automation,op,page->0->'payload',payment
+  FROM public.powerhub_message_automations a WHERE a.id=automation;
+  RAISE EXCEPTION 'CB_A_LEGACY_DIRECT_INSERT_ACCEPTED';
+ EXCEPTION WHEN SQLSTATE '55000' THEN
+  IF SQLERRM IS DISTINCT FROM 'AUTOMATION_LEGACY_DIRECT_INSERT_RETIRED' THEN RAISE; END IF;
+ END;
+ BEGIN
+  INSERT INTO public.notification_messages(tenant_id,subscriber_id,channel,event_type,recipient,status,scheduled_at,
+    send_type,schedule_type,template_id,automation_id,operation_key,payload,payment_id,producer_attempt_id)
+  SELECT tenant,subscriber,'sms','payment_received',phone,'pending',now(),a.send_type,a.schedule_type,template,automation,op,page->0->'payload',payment,gen_random_uuid()
+  FROM public.powerhub_message_automations a WHERE a.id=automation;
+  RAISE EXCEPTION 'CB_A_STALE_DIRECT_INSERT_ACCEPTED';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN
+  IF SQLERRM IS DISTINCT FROM 'AUTOMATION_RUN_LEASE_LOST' THEN RAISE; END IF;
+ END;
+ IF EXISTS(SELECT 1 FROM public.notification_messages m WHERE m.tenant_id=tenant AND m.operation_key=op)
+ THEN RAISE EXCEPTION 'CB_A_DIRECT_INSERT_LEFT_MESSAGE'; END IF;
  PERFORM public.powerhub_queue_automation_page_v2(tenant,site,automation,occurrence,attempt,actor,page);
  SELECT * INTO STRICT msg FROM public.notification_messages m WHERE m.tenant_id=tenant AND m.operation_key=op;
  IF msg.subscriber_id IS DISTINCT FROM subscriber OR msg.invoice_id IS NOT NULL
  OR msg.payment_id IS DISTINCT FROM payment
+ OR msg.producer_attempt_id IS DISTINCT FROM attempt
  OR msg.automation_id IS DISTINCT FROM automation OR msg.template_id IS DISTINCT FROM template
  OR msg.status IS DISTINCT FROM 'pending' OR msg.channel IS DISTINCT FROM 'sms' OR msg.recipient IS DISTINCT FROM phone
  THEN RAISE EXCEPTION 'CB_A_QUEUE_MESSAGE_MISMATCH'; END IF;
@@ -319,6 +342,20 @@ BEGIN
  OR NOT EXISTS(SELECT 1 FROM public.powerhub_payment_completion_page_v2(tenant,site,automation,occurrence,0) p WHERE p.id=payment)
  THEN RAISE EXCEPTION 'CB_A_QUEUE_REPLAY_OR_SAME_OCCURRENCE_MISMATCH'; END IF;
  PERFORM public.powerhub_finish_unified_automation_run_v2(tenant,site,automation,occurrence,attempt,'completed',1,1,0,0,NULL);
+ BEGIN
+  INSERT INTO public.notification_messages(tenant_id,subscriber_id,channel,event_type,recipient,status,scheduled_at,
+    send_type,schedule_type,template_id,automation_id,operation_key,payload,payment_id,producer_attempt_id)
+  SELECT tenant,subscriber,'sms','payment_received',phone,'pending',now(),a.send_type,a.schedule_type,template,automation,op,page->0->'payload',payment,attempt
+  FROM public.powerhub_message_automations a WHERE a.id=automation;
+  RAISE EXCEPTION 'CB_A_FINISHED_DIRECT_INSERT_ACCEPTED';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN
+  IF SQLERRM IS DISTINCT FROM 'AUTOMATION_RUN_LEASE_LOST' THEN RAISE; END IF;
+ END;
+ IF (SELECT count(*) FROM public.notification_messages m WHERE m.tenant_id=tenant AND m.operation_key=op)<>1
+ OR NOT EXISTS(SELECT 1 FROM public.notification_messages m WHERE m.id=msg.id AND m.producer_attempt_id=attempt AND m.payload=msg.payload)
+ THEN RAISE EXCEPTION 'CB_A_DIRECT_INSERT_FENCE_CHANGED_REPLAY'; END IF;
+ RAISE NOTICE 'PR359_CBA_DIRECT_AUTOMATION_INSERT_FENCE_PASS; legacy/stale/finished attempts rejected; v2 provenance retained';
+
  IF EXISTS(SELECT 1 FROM public.powerhub_payment_completion_page_v2(tenant,site,automation,'cba-receipt-queue-2',0))
  THEN RAISE EXCEPTION 'CB_A_QUEUED_PAYMENT_REDISCOVERED'; END IF;
  -- A queued payment must be suppressed only when the durable identity agrees.
@@ -2253,7 +2290,13 @@ BEGIN
   END IF;
  END LOOP;
  RAISE NOTICE 'PR359_CBA_CORRECTION_EFFECTIVE_ACL_PASS; five tables; least privilege';
- RAISE NOTICE 'PR359_CBA_LOCAL_CORRECTION_CATALOG_ORDER_PASS; contracts=11; approval paths=2; lexical order only; HTTP and global locks pending';
+ SELECT prosrc INTO STRICT b FROM pg_proc WHERE oid=to_regprocedure('public.powerhub_cba_deposit_application_correction_approve(bigint,bigint,uuid,bigint)');
+ a:=strpos(b,'powerhub:accrual-period:'); z:=strpos(b,'powerhub:gl-site:'); x:=strpos(b,'powerhub:cba-application-correction:'); y:=strpos(b,'FOR UPDATE;');
+ IF a=0 OR z<=a OR x<=z OR y<=x OR strpos(b,'public.powerhub_cba_deposit_application_correction_preview(')<=y
+    OR strpos(b,'public.powerhub_financial_gl_post_source(')<=y
+    OR strpos(b,'public.powerhub_financial_gl_subledger_reconciliation(')<=strpos(b,'public.powerhub_financial_gl_post_source(')
+ THEN RAISE EXCEPTION 'CB_A_NONCASH_APPROVAL_LOCK_ORDER_DRIFT'; END IF;
+ RAISE NOTICE 'PR359_CBA_LOCAL_CORRECTION_CATALOG_ORDER_PASS; contracts=11; approval paths=3; lexical order only; HTTP and global locks pending';
 END $correction_contracts$;
 
 -- Verify the installed bodies as well as the pinned historical call sites.

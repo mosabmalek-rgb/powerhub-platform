@@ -45,4 +45,77 @@ BEGIN
  END LOOP;
  RAISE NOTICE 'PR359_CBA_LEGACY_AUTOMATION_RPC_FENCE_INSTALLED contracts=3; disposable clean baseline only';
 END $cutover$;
+
+-- Fence direct automatic-message inserts as well as the retired run RPCs.
+-- This is a clean-baseline compatibility gate, not an authorization boundary
+-- against a compromised service-role credential. Manual and invoice-issued
+-- producers keep their existing independent contracts.
+ALTER TABLE public.notification_messages ADD COLUMN producer_attempt_id uuid;
+
+CREATE FUNCTION public.powerhub_guard_unified_automation_insert_cba()
+RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER
+SET search_path=pg_catalog,public,pg_temp AS $guard$
+DECLARE a public.powerhub_message_automations%ROWTYPE; occurrence text;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' THEN RAISE EXCEPTION 'CBA_DISPOSABLE_ONLY'; END IF;
+ IF NEW.event_type='invoice_issued' THEN
+  IF NEW.producer_attempt_id IS NOT NULL THEN
+   RAISE EXCEPTION 'AUTOMATION_INVOICE_PRODUCER_SCOPE_MISMATCH' USING ERRCODE='55000';
+  END IF;
+  RETURN NEW;
+ END IF;
+ IF NEW.automation_id IS NULL AND coalesce(NEW.operation_key,'') NOT LIKE 'automation:%' THEN
+  IF NEW.producer_attempt_id IS NOT NULL THEN
+   RAISE EXCEPTION 'AUTOMATION_ATTEMPT_WITHOUT_AUTOMATION' USING ERRCODE='55000';
+  END IF;
+  RETURN NEW;
+ END IF;
+ IF NEW.automation_id IS NULL OR NEW.producer_attempt_id IS NULL
+    OR jsonb_typeof(NEW.payload->'occurrenceKey') IS DISTINCT FROM 'string'
+    OR coalesce(btrim(NEW.payload->>'occurrenceKey'),'')=''
+    OR NEW.payload->>'automationId' IS DISTINCT FROM NEW.automation_id::text
+    OR NEW.payload->>'operationKey' IS DISTINCT FROM NEW.operation_key
+ THEN RAISE EXCEPTION 'AUTOMATION_LEGACY_DIRECT_INSERT_RETIRED' USING ERRCODE='55000'; END IF;
+ SELECT * INTO a FROM public.powerhub_message_automations x
+ WHERE x.id=NEW.automation_id AND x.tenant_id=NEW.tenant_id;
+ IF NOT FOUND OR a.event_type='invoice_issued'
+    OR NEW.event_type IS DISTINCT FROM CASE WHEN a.event_type='subscriber_created' THEN 'subscriber_reference' ELSE a.event_type END
+    OR NEW.template_id IS DISTINCT FROM a.template_id
+    OR NEW.channel IS DISTINCT FROM 'sms' OR NEW.status IS DISTINCT FROM 'pending'
+    OR NOT EXISTS(SELECT 1 FROM public.subscribers s WHERE s.id=NEW.subscriber_id
+       AND s.tenant_id=NEW.tenant_id AND s.site_id=a.site_id)
+ THEN RAISE EXCEPTION 'AUTOMATION_DIRECT_INSERT_SCOPE_MISMATCH' USING ERRCODE='55000'; END IF;
+ occurrence:=NEW.payload->>'occurrenceKey';
+ PERFORM public.powerhub_require_automation_attempt_v2(NEW.tenant_id,a.site_id,a.id,occurrence,NEW.producer_attempt_id);
+ RETURN NEW;
+END $guard$;
+REVOKE ALL ON FUNCTION public.powerhub_guard_unified_automation_insert_cba() FROM PUBLIC,anon,authenticated,service_role;
+-- Trigger runs as the existing writer; no SECURITY DEFINER or privilege elevation.
+CREATE TRIGGER powerhub_guard_unified_automation_insert_cba
+BEFORE INSERT ON public.notification_messages FOR EACH ROW
+EXECUTE FUNCTION public.powerhub_guard_unified_automation_insert_cba();
+
+DO $queue_provenance$
+DECLARE fn oid:=to_regprocedure('public.powerhub_queue_automation_page_v2(bigint,bigint,bigint,text,uuid,bigint,jsonb)');
+ original text; expected text; prior_meta jsonb; next_meta jsonb;
+ old_anchor text:=$a$scheduled_at,send_type,schedule_type,template_id,automation_id,operation_key,payload,payment_id)
+  VALUES(p_tenant_id,v_sub,v_invoice,'sms',v_event,coalesce(v_phone,''),'pending',
+   (r->>'scheduled_at')::timestamptz,a.send_type,a.schedule_type,a.template_id,a.id,v_key,v_payload,
+   CASE WHEN a.event_type='payment_received' THEN v_payment ELSE NULL END);$a$;
+ new_anchor text:=$a$scheduled_at,send_type,schedule_type,template_id,automation_id,operation_key,payload,payment_id,producer_attempt_id)
+  VALUES(p_tenant_id,v_sub,v_invoice,'sms',v_event,coalesce(v_phone,''),'pending',
+   (r->>'scheduled_at')::timestamptz,a.send_type,a.schedule_type,a.template_id,a.id,v_key,v_payload,
+   CASE WHEN a.event_type='payment_received' THEN v_payment ELSE NULL END,p_attempt_id);$a$;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'postgres'
+ THEN RAISE EXCEPTION 'disposable queue provenance only'; END IF;
+ SELECT to_jsonb(p)-'prosrc',pg_get_functiondef(p.oid) INTO STRICT prior_meta,original FROM pg_proc p WHERE p.oid=fn;
+ IF (length(original)-length(replace(original,old_anchor,'')))/length(old_anchor)<>1
+ THEN RAISE EXCEPTION 'CB_A_QUEUE_PRODUCER_PROVENANCE_ANCHOR_DRIFT'; END IF;
+ expected:=replace(original,old_anchor,new_anchor); EXECUTE expected;
+ SELECT to_jsonb(p)-'prosrc' INTO STRICT next_meta FROM pg_proc p WHERE p.oid=fn;
+ IF prior_meta IS DISTINCT FROM next_meta OR pg_get_functiondef(fn) IS DISTINCT FROM expected
+ THEN RAISE EXCEPTION 'CB_A_QUEUE_PRODUCER_PROVENANCE_METADATA_DRIFT'; END IF;
+ RAISE NOTICE 'PR359_CBA_DIRECT_AUTOMATION_INSERT_FENCE_INSTALL_PASS; original queue ACL and identity retained; no live cutover';
+END $queue_provenance$;
 COMMIT;

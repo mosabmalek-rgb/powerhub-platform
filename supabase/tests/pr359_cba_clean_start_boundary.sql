@@ -2,6 +2,7 @@
 -- No deletion, historical backfill, deployment or authorization.
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 DO $clean_start$
+DECLARE relation_name text; installed_count integer:=0; populated boolean;
 BEGIN
  IF current_database()<>'pr359_runtime_integration_test' THEN
   RAISE EXCEPTION 'disposable clean-start boundary only';
@@ -56,6 +57,21 @@ BEGIN
  OR EXISTS(SELECT 1 FROM public.powerhub_offline_number_grants)
  OR EXISTS(SELECT 1 FROM public.powerhub_quota_alerts)
  THEN RAISE EXCEPTION 'CB_A_CLEAN_START_BUSINESS_OR_QUEUE_ROWS_PRESENT'; END IF;
+ -- Before candidate installation none of the correction tables exist.
+ -- After the rollback-only positive suite all five must exist and be empty.
+ FOREACH relation_name IN ARRAY ARRAY[
+  'financial_deposit_receipt_corrections_cba','financial_deposit_refund_recoveries_cba',
+  'financial_deposit_application_corrections_cba','financial_deposit_application_lot_restorations_cba',
+  'financial_deposit_application_executions_cba'
+ ] LOOP
+  IF to_regclass('public.'||relation_name) IS NOT NULL THEN
+   installed_count:=installed_count+1;
+   EXECUTE format('SELECT EXISTS(SELECT 1 FROM public.%I)',relation_name) INTO populated;
+   IF populated THEN RAISE EXCEPTION 'CB_A_CLEAN_START_CORRECTION_ROWS_PRESENT: %',relation_name; END IF;
+  END IF;
+ END LOOP;
+ IF installed_count NOT IN (0,5) THEN RAISE EXCEPTION 'CB_A_CLEAN_START_PARTIAL_CORRECTION_SCHEMA'; END IF;
+ RAISE NOTICE 'PR359_CBA_CLEAN_START_CORRECTION_BOUNDARY_PASS; installed and empty=%',installed_count;
  RAISE NOTICE 'PR359_CBA_CLEAN_START_BOUNDARY_PASS; 49 empty business and queue relations; disposable only';
 END $clean_start$;
 ROLLBACK;
