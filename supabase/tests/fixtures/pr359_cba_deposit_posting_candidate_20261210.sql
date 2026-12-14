@@ -477,4 +477,44 @@ BEGIN
  THEN RAISE EXCEPTION 'CB_A_RESTORED_LOT_ALLOCATOR_METADATA_DRIFT'; END IF;
  RAISE NOTICE 'PR359_CBA_RESTORED_LOT_ALLOCATOR_INSTALL_PASS; two FIFO paths; no execution approval';
 END $restored_lot_allocator$;
+
+-- Reuse the same scoped restoration proof when validating GL source lots.
+-- Otherwise a valid second allocation after restoration would appear to
+-- exceed the original receipt. Do not change source fingerprints or lines.
+DO $restored_lot_gl_validation$
+DECLARE fn oid:=to_regprocedure('public.powerhub_financial_gl_source_plan(bigint,bigint,text,bigint)');
+ original text; expected text; before_metadata jsonb; after_metadata jsonb;
+ old_anchor text; new_anchor text;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'postgres'
+ THEN RAISE EXCEPTION 'disposable restored lot GL only'; END IF;
+ SELECT to_jsonb(p)-'prosrc',pg_get_functiondef(p.oid) INTO STRICT before_metadata,original FROM pg_proc p WHERE p.oid=fn;
+ old_anchor:=$a$(SELECT coalesce(sum(used.amount),0) FROM public.subscriber_balance_ledger used
+           WHERE used.source_ledger_id=r.id AND used.balance_type='security_deposit'
+             AND used.entry_type IN ('application','refund') AND used.direction='debit')>r.amount$a$;
+ new_anchor:=$a$CASE WHEN r.id IS NULL OR r.tenant_id IS DISTINCT FROM p_tenant_id
+       OR r.site_id IS DISTINCT FROM p_site_id OR r.subscriber_id IS DISTINCT FROM pay.subscriber_id
+       OR r.balance_type IS DISTINCT FROM 'security_deposit' OR r.entry_type IS DISTINCT FROM 'receipt'
+       OR r.direction IS DISTINCT FROM 'credit' THEN true
+       ELSE public.powerhub_cba_deposit_receipt_lot_balance(p_tenant_id,p_site_id,pay.subscriber_id,r.id,'infinity'::timestamptz)<0 END$a$;
+ IF (length(original)-length(replace(original,old_anchor,'')))/length(old_anchor)<>1
+ THEN RAISE EXCEPTION 'CB_A_RESTORED_LOT_REFUND_GL_ANCHOR_DRIFT'; END IF;
+ expected:=replace(original,old_anchor,new_anchor);
+ old_anchor:=$a$(SELECT coalesce(sum(u.amount),0)
+          FROM public.subscriber_balance_ledger u WHERE u.source_ledger_id=r.id
+            AND u.entry_type IN ('application','refund') AND u.direction='debit')>r.amount$a$;
+ new_anchor:=$a$CASE WHEN r.id IS NULL OR r.tenant_id IS DISTINCT FROM b.tenant_id
+        OR r.site_id IS DISTINCT FROM b.site_id OR r.subscriber_id IS DISTINCT FROM b.subscriber_id
+        OR r.balance_type IS DISTINCT FROM 'security_deposit' OR r.entry_type IS DISTINCT FROM 'receipt'
+        OR r.direction IS DISTINCT FROM 'credit' THEN true
+        ELSE public.powerhub_cba_deposit_receipt_lot_balance(b.tenant_id,b.site_id,b.subscriber_id,r.id,'infinity'::timestamptz)<0 END$a$;
+ IF (length(expected)-length(replace(expected,old_anchor,'')))/length(old_anchor)<>1
+ THEN RAISE EXCEPTION 'CB_A_RESTORED_LOT_APPLICATION_GL_ANCHOR_DRIFT'; END IF;
+ expected:=replace(expected,old_anchor,new_anchor);
+ EXECUTE expected;
+ SELECT to_jsonb(p)-'prosrc' INTO STRICT after_metadata FROM pg_proc p WHERE p.oid=fn;
+ IF before_metadata IS DISTINCT FROM after_metadata OR pg_get_functiondef(fn) IS DISTINCT FROM expected
+ THEN RAISE EXCEPTION 'CB_A_RESTORED_LOT_GL_METADATA_DRIFT'; END IF;
+ RAISE NOTICE 'PR359_CBA_RESTORED_LOT_GL_VALIDATION_INSTALL_PASS; refund and application; source fingerprints unchanged';
+END $restored_lot_gl_validation$;
 COMMIT;
