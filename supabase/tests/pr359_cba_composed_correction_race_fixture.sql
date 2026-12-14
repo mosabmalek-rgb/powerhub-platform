@@ -53,7 +53,7 @@ BEGIN
 END $receipt_fixture$;
 SET LOCAL ROLE service_role;
 DO $subscriber$
-DECLARE tenant bigint; site bigint; actor bigint; sub record;
+DECLARE tenant bigint; site bigint; actor bigint; sub record; n integer;
 BEGIN
  SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id WHERE t.slug='cba-correction-race-fixture';
  SELECT id INTO STRICT actor FROM public.users WHERE email='cba-correction-race-maker@example.invalid';
@@ -61,6 +61,11 @@ BEGIN
  IF sub.subscriber_id IS NULL OR sub.replayed IS DISTINCT FROM false THEN RAISE EXCEPTION 'CB_A_VIS_FIXTURE_SUBSCRIBER'; END IF;
  SELECT * INTO STRICT sub FROM public.powerhub_create_subscriber(tenant,site,actor,'CB-A second visibility subscriber','0000000932',NULL,NULL,'residential',gen_random_uuid(),9999);
  IF sub.subscriber_id IS NULL OR sub.replayed IS DISTINCT FROM false THEN RAISE EXCEPTION 'CB_A_VIS_SECOND_SUBSCRIBER'; END IF;
+ FOR n IN 933..936 LOOP
+  SELECT * INTO STRICT sub FROM public.powerhub_create_subscriber(tenant,site,actor,'CB-A additional correction race subscriber '||n,
+   '0000000'||n,NULL,NULL,'residential',gen_random_uuid(),9999);
+  IF sub.subscriber_id IS NULL OR sub.replayed IS DISTINCT FROM false THEN RAISE EXCEPTION 'CB_A_CORRECTION_RACE_SUBSCRIBER'; END IF;
+ END LOOP;
 END $subscriber$;
 RESET ROLE;
 DO $reviewer$
@@ -78,6 +83,7 @@ DO $opening_and_requests$
 DECLARE tenant bigint; site bigint; maker bigint; checker bigint; account bigint; subscriber bigint;
  cutoff date:=(date_trunc('month',now() AT TIME ZONE 'Asia/Gaza')::date-1);
  opening jsonb; opened jsonb; posted jsonb; requested jsonb; rec record; op uuid; amount numeric;
+ invoice bigint; adjustment bigint; applied record; refund record; apply_op uuid; n integer;
 BEGIN
  SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id WHERE t.slug='cba-correction-race-fixture';
  SELECT id INTO STRICT maker FROM public.users WHERE email='cba-correction-race-maker@example.invalid';
@@ -96,6 +102,45 @@ BEGIN
   requested:=public.powerhub_cba_deposit_receipt_correction_request(tenant,site,rec.payment_id,maker,op,'Synthetic concurrent duplicate receipt correction');
   IF posted->>'status' IS DISTINCT FROM 'posted' OR requested->>'status' IS DISTINCT FROM 'pending_review'
   THEN RAISE EXCEPTION 'CB_A_CORRECTION_RACE_REQUEST'; END IF;
+ END LOOP;
+ -- Distinct subscribers for the two recovery and two noncash approval races.
+ FOR n IN 933..936 LOOP
+  SELECT id INTO STRICT subscriber FROM public.subscribers WHERE tenant_id=tenant AND site_id=site AND phone='0000000'||n;
+  op:=('cba00000-0000-4000-8000-000000000'||n)::uuid;
+  amount:=n-900;
+  SELECT * INTO STRICT rec FROM public.powerhub_record_security_deposit_receipt(tenant,site,maker,subscriber,
+   'CBA-CR-RECEIPT-'||n,amount,account,'cash',NULL,gen_random_uuid());
+  posted:=public.powerhub_financial_gl_post_source(tenant,site,'payment',rec.payment_id,checker);
+  IF posted->>'status' IS DISTINCT FROM 'posted' THEN RAISE EXCEPTION 'CB_A_CORRECTION_RACE_RECEIPT_POST'; END IF;
+  IF n<=934 THEN
+   SELECT * INTO STRICT refund FROM public.powerhub_refund_subscriber_security_deposit(tenant,site,maker,subscriber,amount,
+    'CBA-CR-REFUND-'||n,account,'cash',NULL,gen_random_uuid(),false);
+   IF refund.payment_id IS NULL OR refund.refunded_amount IS DISTINCT FROM amount OR refund.applied_to_invoices IS DISTINCT FROM 0::numeric
+   THEN RAISE EXCEPTION 'CB_A_CORRECTION_RACE_REFUND'; END IF;
+   posted:=public.powerhub_financial_gl_post_source(tenant,site,'payment',refund.payment_id,checker);
+   requested:=public.powerhub_cba_deposit_refund_recovery_request(tenant,site,refund.payment_id,maker,op,
+    'Synthetic concurrent confirmed returned funds','CBA-CR-RETURN-'||n);
+  ELSE
+   INSERT INTO public.invoices(tenant_id,site_id,subscriber_id,invoice_no,billing_period,due_date,
+    previous_reading,current_reading,consumption_kwh,price_per_kwh,total_amount,paid_amount,balance_due,
+    status,created_by_user_id,cycle_start_at,cycle_end_at,tax_amount,credit_applied_amount)
+   VALUES(tenant,site,subscriber,'CBA-CR-INVOICE-'||n,to_char(now(),'YYYY-MM'),now()+interval '10 days',
+    10,20,10,8,80,0,80,'issued',maker,now()-interval '1 hour',now(),0,0) RETURNING id INTO invoice;
+   posted:=public.powerhub_financial_gl_post_source(tenant,site,'invoice',invoice,checker);
+   IF posted->>'status' IS DISTINCT FROM 'posted' THEN RAISE EXCEPTION 'CB_A_CORRECTION_RACE_INVOICE_POST'; END IF;
+   apply_op:=gen_random_uuid();
+   SELECT * INTO STRICT applied FROM public.powerhub_refund_subscriber_security_deposit(tenant,site,maker,subscriber,amount,
+    'CBA-CR-APPLICATION-'||n,account,'cash',NULL,apply_op,false);
+   IF applied.payment_id IS NOT NULL OR applied.applied_to_invoices IS DISTINCT FROM amount OR applied.refunded_amount IS DISTINCT FROM 0::numeric
+   THEN RAISE EXCEPTION 'CB_A_CORRECTION_RACE_APPLICATION'; END IF;
+   SELECT b.id INTO STRICT adjustment FROM public.billing_adjustments b
+   WHERE b.tenant_id=tenant AND b.site_id=site AND b.invoice_id=invoice AND b.adjustment_type='security_deposit_applied'
+    AND b.metadata->>'operationId'=apply_op::text;
+   posted:=public.powerhub_financial_gl_post_source(tenant,site,'deposit_application',adjustment,checker);
+   requested:=public.powerhub_cba_deposit_application_correction_request(tenant,site,adjustment,maker,op,'Synthetic concurrent application reversal');
+  END IF;
+  IF posted->>'status' IS DISTINCT FROM 'posted' OR requested->>'status' IS DISTINCT FROM 'pending_review'
+  THEN RAISE EXCEPTION 'CB_A_CORRECTION_RACE_ADDITIONAL_REQUEST'; END IF;
  END LOOP;
 END $opening_and_requests$;
 RESET ROLE;

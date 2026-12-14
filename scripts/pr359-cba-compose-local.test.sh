@@ -110,7 +110,9 @@ case "$1" in
       esac
     elif [[ "$*" == *"application_name='cba_correction_first'"* ]]; then
       echo t
-    elif [[ "$*" == *"SELECT count(*) FROM public.financial_deposit_receipt_corrections_cba WHERE operation_id="* ]]; then
+    elif [[ "$*" == *"SELECT count(*) FROM public.financial_deposit_receipt_corrections_cba WHERE operation_id="* ||
+             "$*" == *"SELECT count(*) FROM public.financial_deposit_refund_recoveries_cba WHERE operation_id="* ||
+             "$*" == *"SELECT count(*) FROM public.financial_deposit_application_executions_cba WHERE operation_id="* ]]; then
       echo 0
     elif [[ "$input" == *CB_A_CORRECTION_RACE_* || "$input" == *PR359_CBA_CORRECTION_RACE_FIXTURE_READY* ]]; then
       if [[ "$CASE" == correction_race_failure && "$input" == *CB_A_CORRECTION_RACE_FINAL_RECONCILIATION* ]]; then exit 1; fi
@@ -305,6 +307,11 @@ grep -q PR359_CBA_RUNTIME_ROLE_GROUP_PASS "$work/out"
 grep -q PR359_CBA_A2_POSITIVE_RUN_GROUP_PASS "$work/out"
 grep -q PR359_CBA_A2_PAYMENT_VISIBILITY_GROUP_PASS "$work/out"
 grep -q PR359_CBA_CORRECTION_RACE_GROUP_PASS "$work/out"
+for family in RECEIPT RECOVERY APPLICATION; do
+  for mode in COMMIT ROLLBACK; do
+    grep -q "PR359_CBA_CORRECTION_RACE_${family}_${mode}_PASS" "$work/out"
+  done
+done
 grep -q PR359_CBA_COMPOSED_A2_SITE_SETTLEMENT_SERIALIZATION_PASS "$work/out"
 grep -q 'PR359_CBA_COMPOSED_A1_SUPPLEMENTAL_MATRIX_PASS count=24' "$work/out"
 [[ $(grep -c '^PR359_CBA_COMPOSED_A1_MATRIX_DIRECTION_PASS ' "$work/out") == 24 ]]
