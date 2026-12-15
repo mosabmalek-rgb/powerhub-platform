@@ -326,8 +326,29 @@ BEGIN
  EXCEPTION WHEN SQLSTATE 'P0001' THEN
   IF SQLERRM IS DISTINCT FROM 'AUTOMATION_RUN_LEASE_LOST' THEN RAISE; END IF;
  END;
+ -- A valid attempt must not allow a legacy writer to forge source identity.
+ BEGIN
+  INSERT INTO public.notification_messages(tenant_id,subscriber_id,channel,event_type,recipient,status,scheduled_at,
+    send_type,schedule_type,template_id,automation_id,operation_key,payload,payment_id,producer_attempt_id)
+  SELECT tenant,subscriber,'sms','payment_received',phone,'pending',now(),a.send_type,a.schedule_type,template,automation,
+    op||':forged',jsonb_set(page->0->'payload','{operationKey}',to_jsonb(op||':forged')),payment,attempt
+  FROM public.powerhub_message_automations a WHERE a.id=automation;
+  RAISE EXCEPTION 'CB_A_DIRECT_FORGED_KEY_ACCEPTED';
+ EXCEPTION WHEN SQLSTATE '55000' THEN
+  IF SQLERRM IS DISTINCT FROM 'AUTOMATION_DIRECT_OPERATION_MISMATCH' THEN RAISE; END IF;
+ END;
+ BEGIN
+  INSERT INTO public.notification_messages(tenant_id,subscriber_id,channel,event_type,recipient,status,scheduled_at,
+    send_type,schedule_type,template_id,automation_id,operation_key,payload,payment_id,producer_attempt_id)
+  SELECT tenant,subscriber,'sms','payment_received',phone,'pending',now(),a.send_type,a.schedule_type,template,automation,op,page->0->'payload',NULL,attempt
+  FROM public.powerhub_message_automations a WHERE a.id=automation;
+  RAISE EXCEPTION 'CB_A_DIRECT_MISSING_PAYMENT_ACCEPTED';
+ EXCEPTION WHEN SQLSTATE '55000' THEN
+  IF SQLERRM IS DISTINCT FROM 'AUTOMATION_DIRECT_PAYMENT_SOURCE_MISMATCH' THEN RAISE; END IF;
+ END;
  IF EXISTS(SELECT 1 FROM public.notification_messages m WHERE m.tenant_id=tenant AND m.operation_key=op)
  THEN RAISE EXCEPTION 'CB_A_DIRECT_INSERT_LEFT_MESSAGE'; END IF;
+ RAISE NOTICE 'PR359_CBA_DIRECT_AUTOMATION_SOURCE_FENCE_PASS; valid lease does not authorize forged source';
  PERFORM public.powerhub_queue_automation_page_v2(tenant,site,automation,occurrence,attempt,actor,page);
  SELECT * INTO STRICT msg FROM public.notification_messages m WHERE m.tenant_id=tenant AND m.operation_key=op;
  IF msg.subscriber_id IS DISTINCT FROM subscriber OR msg.invoice_id IS NOT NULL

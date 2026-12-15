@@ -55,7 +55,7 @@ ALTER TABLE public.notification_messages ADD COLUMN producer_attempt_id uuid;
 CREATE FUNCTION public.powerhub_guard_unified_automation_insert_cba()
 RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER
 SET search_path=pg_catalog,public,pg_temp AS $guard$
-DECLARE a public.powerhub_message_automations%ROWTYPE; occurrence text;
+DECLARE a public.powerhub_message_automations%ROWTYPE; occurrence text; expected_key text;
  old_protected boolean; new_protected boolean;
 BEGIN
  IF current_database()<>'pr359_runtime_integration_test' THEN RAISE EXCEPTION 'CBA_DISPOSABLE_ONLY'; END IF;
@@ -110,6 +110,50 @@ BEGIN
  THEN RAISE EXCEPTION 'AUTOMATION_DIRECT_INSERT_SCOPE_MISMATCH' USING ERRCODE='55000'; END IF;
  occurrence:=NEW.payload->>'occurrenceKey';
  PERFORM public.powerhub_require_automation_attempt_v2(NEW.tenant_id,a.site_id,a.id,occurrence,NEW.producer_attempt_id);
+ -- An active attempt alone is not evidence of a valid source or operation.
+ -- Mirror the queue's canonical key and source constraints for direct inserts.
+ IF a.event_type='payment_received' THEN
+  IF NEW.payment_id IS NULL THEN
+   RAISE EXCEPTION 'AUTOMATION_DIRECT_PAYMENT_SOURCE_MISMATCH' USING ERRCODE='55000';
+  END IF;
+  expected_key:=format('automation:%s:payment:%s',a.id,NEW.payment_id);
+ ELSIF a.event_type='invoice_overdue' THEN
+  IF NEW.invoice_id IS NULL THEN
+   RAISE EXCEPTION 'AUTOMATION_DIRECT_INVOICE_SOURCE_MISMATCH' USING ERRCODE='55000';
+  END IF;
+  expected_key:=format('automation:%s:invoice:%s:%s',a.id,NEW.invoice_id,
+   CASE WHEN a.send_type='automatic' AND a.schedule_type='none' THEN 'eligible' ELSE occurrence END);
+ ELSIF a.event_type='service_alert' THEN
+  expected_key:=format('automation:%s:subscriber:%s:occurrence:%s',a.id,NEW.subscriber_id,occurrence);
+ ELSIF a.event_type='subscriber_created' THEN
+  expected_key:=format('automation:%s:subscriber:%s',a.id,NEW.subscriber_id);
+ ELSE
+  RAISE EXCEPTION 'AUTOMATION_DIRECT_EVENT_UNSUPPORTED' USING ERRCODE='55000';
+ END IF;
+ IF NEW.operation_key IS DISTINCT FROM expected_key
+    OR jsonb_typeof(NEW.payload->'renderedText') IS DISTINCT FROM 'string'
+    OR NEW.send_type IS DISTINCT FROM a.send_type OR NEW.schedule_type IS DISTINCT FROM a.schedule_type
+    OR a.send_type NOT IN ('automatic','scheduled')
+    OR (a.event_type<>'payment_received' AND NEW.payment_id IS NOT NULL)
+    OR (a.event_type IN ('subscriber_created','service_alert') AND NEW.invoice_id IS NOT NULL)
+    OR NOT EXISTS(SELECT 1 FROM public.powerhub_message_templates t WHERE t.id=a.template_id
+     AND t.tenant_id=NEW.tenant_id AND t.is_active AND t.channel='sms')
+    OR NOT EXISTS(SELECT 1 FROM public.subscribers s WHERE s.id=NEW.subscriber_id
+     AND s.tenant_id=NEW.tenant_id AND s.site_id=a.site_id
+     AND coalesce(s.phone,'') IS NOT DISTINCT FROM NEW.recipient)
+ THEN RAISE EXCEPTION 'AUTOMATION_DIRECT_OPERATION_MISMATCH' USING ERRCODE='55000'; END IF;
+ IF NEW.invoice_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM public.invoices i
+  WHERE i.id=NEW.invoice_id AND i.tenant_id=NEW.tenant_id AND i.site_id=a.site_id
+   AND i.subscriber_id=NEW.subscriber_id)
+ THEN RAISE EXCEPTION 'AUTOMATION_DIRECT_INVOICE_SOURCE_MISMATCH' USING ERRCODE='55000'; END IF;
+ IF a.event_type='payment_received' THEN
+  PERFORM 1 FROM public.payments p JOIN public.powerhub_payment_completion_targets_v2 t
+   ON t.payment_id=p.id AND t.tenant_id=p.tenant_id AND t.site_id=p.site_id AND t.automation_id=a.id
+   WHERE p.id=NEW.payment_id AND p.tenant_id=NEW.tenant_id AND p.site_id=a.site_id
+    AND p.subscriber_id=NEW.subscriber_id AND p.invoice_id IS NOT DISTINCT FROM NEW.invoice_id
+    AND p.status='completed' AND p.payment_purpose IS DISTINCT FROM 'security_deposit_refund' FOR SHARE OF p;
+  IF NOT FOUND THEN RAISE EXCEPTION 'AUTOMATION_DIRECT_PAYMENT_SOURCE_MISMATCH' USING ERRCODE='55000'; END IF;
+ END IF;
  RETURN NEW;
 END $guard$;
 REVOKE ALL ON FUNCTION public.powerhub_guard_unified_automation_insert_cba() FROM PUBLIC,anon,authenticated,service_role;
