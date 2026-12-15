@@ -180,7 +180,7 @@ function setup(partialReadback = false, finalization: "ok" | "committed-error" |
         }
         if (table === "invoices" && linkMode !== "none" && paymentScope !== "missing-invoice") {
           data = [{ id: 41, subscriber_id: paymentScope === "wrong-owner" ? 2 : 1, balance_due: 10, total_amount: 20 }];
-          if (paymentScope === "two-valid") {
+          if (paymentScope === "two-valid" || paymentScope === "short-pages") {
             data.push({ id: 42, subscriber_id: 2, balance_due: 10, total_amount: 20 });
           }
         }
