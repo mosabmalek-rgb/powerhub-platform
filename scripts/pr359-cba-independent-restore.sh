@@ -399,14 +399,21 @@ SQL
  # synthetic page. Check the durable result from a separate connection.
  runtime_sql <<'SQL'
 BEGIN;
+-- Check privileged provider settings before dropping to the application role.
+DO $guard$
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'postgres'
+ OR current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'off'
+ OR pg_is_in_recovery()
+ THEN RAISE EXCEPTION 'CB_A_INDEPENDENT_QUEUE_DISPOSABLE_ONLY'; END IF;
+END $guard$;
 SET LOCAL ROLE service_role;
 DO $queue$
 DECLARE v_tenant bigint; v_site bigint; v_automation bigint; v_template bigint; v_actor bigint;
  v_page jsonb; v_attempt uuid:=gen_random_uuid(); v_occ text:='cba-independent-committed-queue';
 BEGIN
  IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'service_role'
- OR current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'off'
- THEN RAISE EXCEPTION 'CB_A_INDEPENDENT_QUEUE_DISPOSABLE_ONLY'; END IF;
+ THEN RAISE EXCEPTION 'CB_A_INDEPENDENT_QUEUE_SERVICE_ROLE_REQUIRED'; END IF;
  SELECT t.id,s.id,a.id,a.template_id INTO STRICT v_tenant,v_site,v_automation,v_template
  FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id
  JOIN public.powerhub_message_automations a ON a.tenant_id=t.id AND a.site_id=s.id
@@ -463,6 +470,16 @@ BEGIN
  RAISE NOTICE 'PR359_CBA_INDEPENDENT_COMMITTED_PAYMENT_QUEUE_PASS payments=3 total=75 pending=3 replay=0; no delivery';
 END $observed$;
 SQL
+ # Exercise all three financial correction families on this independently
+ # restored baseline, with real concurrent commits and exact retries.
+ (
+  kind=historical-candidate
+  clone="$runtime_clone"
+  sql(){ runtime_sql "$@"; }
+  source scripts/pr359-cba-composed-correction-race.sh
+  cba_correction_race
+ )
+ echo 'PR359_CBA_INDEPENDENT_CORRECTION_RACE_PASS; six commit/replay and rollback/retry pairs; no hosted authorization'
 )
 
 # Preserve the exact independently exercised import and its evidence, not a
@@ -498,7 +515,7 @@ chmod 600 "$verified/reference-seed-install-local.sql"
 install -m 600 supabase/tests/pr359_cba_public_url_bootstrap_local.sql "$verified/public-url-bootstrap-local.sql"
 install -m 600 supabase/tests/pr359_cba_identity_knowledge_bootstrap_local.sql "$verified/identity-knowledge-bootstrap-local.sql"
 printf '%s\n' "commit=$(git rev-parse HEAD)" "empty_application_tables=$actual_tables" \
-  'independent_restore_passed=true' 'independent_initialized_runtime_passed=true' 'local_public_url_bootstrap_passed=true' 'local_identity_knowledge_bootstrap_passed=true' 'independent_payment_visibility_passed=true' 'independent_committed_payment_queue_passed=true' 'candidate_only=true' 'release_authorized=false' \
+  'independent_restore_passed=true' 'independent_initialized_runtime_passed=true' 'local_public_url_bootstrap_passed=true' 'local_identity_knowledge_bootstrap_passed=true' 'independent_payment_visibility_passed=true' 'independent_committed_payment_queue_passed=true' 'independent_correction_race_passed=true' 'candidate_only=true' 'release_authorized=false' \
   'ownership_approved=false' 'historical_replay_accepted=false' \
   'seed_data_accepted=false' 'identity_transfer_accepted=false' \
   'reference_seed_candidate=package catalog, feature policies, public support/SMS rows, exact disabled-AI/support-role and payment documentation/plan visibility defaults; independent rollback and committed disposable proof; public URL environment-specific and excluded' \
