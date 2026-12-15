@@ -27,7 +27,7 @@ sql() { docker_local exec -i "$container" psql -X -w -h /var/run/postgresql -U p
 preflight="$(sql -qAt -c "SELECT current_database()='postgres' AND NOT pg_is_in_recovery() AND EXISTS(SELECT 1 FROM pg_namespace WHERE nspname='public' AND pg_get_userbyid(nspowner)='pg_database_owner') AND NOT EXISTS(SELECT 1 FROM pg_namespace WHERE nspname IN ('private','powerhub_private')) AND to_regclass('public.subscribers') IS NULL AND to_regclass('public.payments') IS NULL AND to_regclass('auth.users') IS NOT NULL;" </dev/null)"
 [[ "$preflight" == t ]] || { echo PR359_CBA_INDEPENDENT_RESTORE_BASELINE_BLOCKED >&2; exit 1; }
 work="$(mktemp -d "$RUNNER_TEMP/cba-import.XXXXXX")"
-trap 'rm -f -- "$work/import.sql" "$work/catalog.json" "$work/restored.sql" "$work/baseline-public.sql" "${work}/baseline-catalog.json" "$work/reference-seed-committed-local.sql" "$work/reference-seed-committed-observed.json" "$work/reference-seed-committed-counts.json"; rmdir -- "$work"' EXIT
+trap 'rm -f -- "$work/import.sql" "$work/catalog.json" "$work/restored.sql" "$work/baseline-public.sql" "${work}/baseline-catalog.json" "$work/reference-seed-committed-local.sql" "$work/reference-seed-committed-observed.json" "${work}/reference-seed-committed-counts.json" "$work/runtime-clone-catalog.json" "$work/runtime-clone-seed.json"; rmdir -- "$work"' EXIT
 # Capture fresh provider defaults without modifying them. The temporary
 # import adapter refuses any difference, and final dump parity includes them.
 docker_local exec "$container" pg_dump -w -h /var/run/postgresql -U postgres -d postgres \
@@ -285,6 +285,71 @@ node --input-type=module -e '
 ' "$package/reference-seed-candidate.json" "$work/reference-seed-committed-observed.json" "$work/reference-seed-committed-counts.json"
 
 
+
+# Exercise existing A1/A2/financial/knowledge contracts on the exact independently
+# restored and initialized baseline. The SQL guards intentionally require the
+# disposable clone name; preserve the guards, never rewrite the fixture bodies.
+(
+ runtime_clone=pr359_runtime_integration_test
+ fenced=false
+ created=false
+ admin_local() { docker_local exec -i "$container" psql -X -w -h /var/run/postgresql -U supabase_admin -d template1 -v ON_ERROR_STOP=1 -qAt "$@"; }
+ runtime_sql() { docker_local exec -i "$container" psql -X -w -h /var/run/postgresql -U postgres -d "$runtime_clone" -v ON_ERROR_STOP=1 "$@"; }
+ runtime_cleanup() {
+  local status=$?
+  trap - EXIT
+  if [[ "$fenced" == true ]]; then
+   admin_local -c 'ALTER DATABASE postgres ALLOW_CONNECTIONS true;' </dev/null || status=1
+  fi
+  if [[ "$created" == true ]]; then
+   docker_local exec "$container" dropdb -w -h /var/run/postgresql -U postgres "$runtime_clone" || status=1
+  fi
+  exit "$status"
+ }
+ trap runtime_cleanup EXIT
+ [[ "$(admin_local -c "SELECT current_user='supabase_admin' AND EXISTS(SELECT 1 FROM pg_roles WHERE rolname=current_user AND rolsuper) AND EXISTS(SELECT 1 FROM pg_database WHERE datname='postgres' AND datallowconn) AND NOT EXISTS(SELECT 1 FROM pg_database WHERE datname='pr359_runtime_integration_test') AND current_setting('cron.launch_active_jobs',true)='off';" </dev/null)" == t ]]
+ admin_local -c 'ALTER DATABASE postgres ALLOW_CONNECTIONS false;' </dev/null
+ fenced=true
+ drained="$(admin_local -c "SELECT coalesce(bool_and(pg_terminate_backend(pid,5000)),true) FROM pg_stat_activity WHERE datname='postgres';" </dev/null)"
+ [[ "$drained" == t || "$drained" == f ]]
+ [[ "$(admin_local -c "SELECT count(*) FROM pg_stat_activity WHERE datname='postgres';" </dev/null)" == 0 ]]
+ admin_local -c 'CREATE DATABASE pr359_runtime_integration_test WITH TEMPLATE postgres OWNER postgres;' </dev/null
+ created=true
+ admin_local -c 'ALTER DATABASE postgres ALLOW_CONNECTIONS true;' </dev/null
+ fenced=false
+ [[ "$(runtime_sql -qAt -c "SELECT current_database()='pr359_runtime_integration_test' AND NOT pg_is_in_recovery();" </dev/null)" == t ]]
+ # Confirm the cloned application's catalog and seed projection before use.
+ runtime_sql -qAt < scripts/pr359-cba-candidate-catalog.sql > "$work/runtime-clone-catalog.json"
+ node --input-type=module -e '
+  import assert from "node:assert/strict";import fs from "node:fs";
+  const read=p=>JSON.parse(fs.readFileSync(p,"utf8"));
+  const normalize=c=>c.objects.map(o=>JSON.stringify(o)).sort();
+  assert.deepEqual(normalize(read(process.argv[1])),normalize(read(process.argv[2])),"runtime clone catalog differs");
+ ' "$work/catalog.json" "$work/runtime-clone-catalog.json"
+ runtime_sql -qAt < scripts/pr359-cba-reference-seed-payload.sql > "$work/runtime-clone-seed.json"
+ cmp -s "$work/reference-seed-committed-observed.json" "$work/runtime-clone-seed.json"
+ runtime_sql -v cba_expected_correction_tables=5 < supabase/tests/pr359_cba_clean_start_boundary.sql
+ runtime_sql < supabase/tests/pr359_cba_composed_runtime_role.sql
+ {
+  sed '$d' supabase/tests/pr359_cba_composed_a2_positive_run.sql
+  cat docs/security/pr359-cb-a-knowledge-seed-candidate-20261209.sql
+  cat supabase/tests/fixtures/pr359_cba_knowledge_seed_candidate_20261209.sql
+  printf '\nROLLBACK;\n'
+ } | runtime_sql
+ runtime_sql -v cba_expected_correction_tables=5 < supabase/tests/pr359_cba_clean_start_boundary.sql
+ runtime_sql -qAt <<'SQL'
+DO $guard$
+BEGIN
+ IF EXISTS(SELECT 1 FROM auth.users) OR EXISTS(SELECT 1 FROM auth.identities)
+ OR EXISTS(SELECT 1 FROM public.users) OR EXISTS(SELECT 1 FROM public.tenants)
+ THEN RAISE EXCEPTION 'CB_A_INDEPENDENT_RUNTIME_IDENTITY_ROLLBACK_MISMATCH'; END IF;
+END $guard$;
+SQL
+ runtime_sql -qAt < scripts/pr359-cba-reference-seed-payload.sql > "$work/runtime-clone-seed.json"
+ cmp -s "$work/reference-seed-committed-observed.json" "$work/runtime-clone-seed.json"
+ echo 'PR359_CBA_INDEPENDENT_INITIALIZED_RUNTIME_PASS; A1/A2/financial/knowledge rollback fixtures; no hosted acceptance'
+)
+
 # Preserve the exact independently exercised import and its evidence, not a
 # newly generated approximation. Publish only after strict parity and the
 # full empty-table boundary both succeed. No hosted credentials or data.
@@ -309,7 +374,7 @@ install -m 600 "$work/reference-seed-committed-counts.json" "$verified/reference
 install -m 600 scripts/pr359-cba-reference-seed-payload.sql "$verified/reference-seed-projection.sql"
 install -m 600 supabase/tests/pr359_cba_reference_seed_restore.sql "$verified/reference-seed-rollback-proof.sql"
 printf '%s\n' "commit=$(git rev-parse HEAD)" "empty_application_tables=$actual_tables" \
-  'independent_restore_passed=true' 'candidate_only=true' 'release_authorized=false' \
+  'independent_restore_passed=true' 'independent_initialized_runtime_passed=true' 'candidate_only=true' 'release_authorized=false' \
   'ownership_approved=false' 'historical_replay_accepted=false' \
   'seed_data_accepted=false' 'identity_transfer_accepted=false' \
   'reference_seed_candidate=package catalog, feature policies, public support/SMS rows, exact disabled-AI/support-role and payment documentation/plan visibility defaults; independent rollback and committed disposable proof; public URL environment-specific and excluded' \
