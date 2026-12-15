@@ -99,7 +99,7 @@ BEGIN
   amount:=CASE n WHEN 1 THEN 31 ELSE 32 END;
   SELECT * INTO STRICT rec FROM public.powerhub_record_security_deposit_receipt(tenant,site,maker,subscriber,'CBA-CR-RECEIPT-'||n,amount,account,'cash',NULL,gen_random_uuid());
   posted:=public.powerhub_financial_gl_post_source(tenant,site,'payment',rec.payment_id,checker);
-  requested:=public.powerhub_cba_deposit_receipt_correction_request(tenant,site,rec.payment_id,maker,op,'Synthetic concurrent duplicate receipt correction');
+  requested:=public.powerhub_cba_deposit_receipt_correction_request(tenant,site,rec.payment_id,maker,op,'Synthetic concurrent duplicate receipt correction','CB-A-RACE-REFUND-'||op::text);
   IF posted->>'status' IS DISTINCT FROM 'posted' OR requested->>'status' IS DISTINCT FROM 'pending_review'
   THEN RAISE EXCEPTION 'CB_A_CORRECTION_RACE_REQUEST'; END IF;
  END LOOP;

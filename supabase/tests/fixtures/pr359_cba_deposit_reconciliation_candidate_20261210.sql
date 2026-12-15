@@ -262,12 +262,14 @@ CREATE TABLE public.financial_deposit_receipt_corrections_cba (
  amount numeric(14,2) NOT NULL CHECK(amount>0),
  requested_by bigint NOT NULL REFERENCES public.users(id),
  reason text NOT NULL CHECK(length(btrim(reason)) BETWEEN 10 AND 500),
+ refund_document_reference text NOT NULL CHECK(length(btrim(refund_document_reference)) BETWEEN 8 AND 160),
  requested_at timestamptz NOT NULL DEFAULT now(),
  approved_by bigint REFERENCES public.users(id),
  approved_at timestamptz,
  refund_payment_id bigint UNIQUE REFERENCES public.payments(id),
  refund_gl_id bigint UNIQUE,
  UNIQUE(tenant_id,site_id,original_payment_id),
+ UNIQUE(tenant_id,refund_document_reference),
  FOREIGN KEY(original_gl_id,tenant_id,site_id) REFERENCES public.financial_gl_entries(id,tenant_id,site_id),
  FOREIGN KEY(refund_gl_id,tenant_id,site_id) REFERENCES public.financial_gl_entries(id,tenant_id,site_id),
  CHECK((approved_by IS NULL AND approved_at IS NULL AND refund_payment_id IS NULL AND refund_gl_id IS NULL)
@@ -331,12 +333,13 @@ BEGIN
 END $source$;
 
 CREATE FUNCTION public.powerhub_cba_deposit_receipt_correction_request(
- p_tenant bigint,p_site bigint,p_payment bigint,p_maker bigint,p_operation uuid,p_reason text
+ p_tenant bigint,p_site bigint,p_payment bigint,p_maker bigint,p_operation uuid,p_reason text,p_reference text
 ) RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog,public,pg_temp AS $request$
 DECLARE c public.financial_deposit_receipt_corrections_cba%ROWTYPE; v jsonb;
 BEGIN
  IF current_database()<>'pr359_runtime_integration_test' THEN RAISE EXCEPTION 'CBA_DISPOSABLE_ONLY'; END IF;
  IF p_operation IS NULL OR length(coalesce(btrim(p_reason),'')) NOT BETWEEN 10 AND 500
+  OR length(coalesce(btrim(p_reference),'')) NOT BETWEEN 8 AND 160
   OR public.powerhub_financial_gl_authorized_actor(p_tenant,p_site,p_maker) IS DISTINCT FROM true
  THEN RAISE EXCEPTION 'CBA_DEPOSIT_CORRECTION_REQUEST_DENIED' USING ERRCODE='42501'; END IF;
  PERFORM pg_advisory_xact_lock(hashtextextended('powerhub:cba-deposit-correction:'||p_tenant||':'||p_site||':'||p_payment,0));
@@ -345,13 +348,14 @@ BEGIN
  IF FOUND THEN
   IF c.operation_id IS DISTINCT FROM p_operation OR c.requested_by IS DISTINCT FROM p_maker
     OR c.reason IS DISTINCT FROM btrim(p_reason)
+    OR c.refund_document_reference IS DISTINCT FROM btrim(p_reference)
   THEN RAISE EXCEPTION 'CBA_DEPOSIT_CORRECTION_REQUEST_CONFLICT' USING ERRCODE='23505'; END IF;
   RETURN jsonb_build_object('operationId',c.operation_id,'status',CASE WHEN c.approved_by IS NULL THEN 'pending_review' ELSE 'compensated' END,'replayed',true);
  END IF;
  v:=public.powerhub_cba_deposit_unused_receipt_source(p_tenant,p_site,p_payment);
  INSERT INTO public.financial_deposit_receipt_corrections_cba(operation_id,tenant_id,site_id,original_payment_id,
-  original_gl_id,original_fingerprint,amount,requested_by,reason)
- VALUES(p_operation,p_tenant,p_site,p_payment,(v->>'glId')::bigint,v->>'fingerprint',(v->>'amount')::numeric,p_maker,btrim(p_reason));
+  original_gl_id,original_fingerprint,amount,requested_by,reason,refund_document_reference)
+ VALUES(p_operation,p_tenant,p_site,p_payment,(v->>'glId')::bigint,v->>'fingerprint',(v->>'amount')::numeric,p_maker,btrim(p_reason),btrim(p_reference));
  RETURN jsonb_build_object('operationId',p_operation,'status','pending_review','replayed',false);
 END $request$;
 
@@ -436,16 +440,17 @@ BEGIN
   INSERT INTO public.audit_logs(tenant_id,site_id,user_id,entity_type,entity_id,action,after_data)
   VALUES(p_tenant,p_site,p_checker,'subscriber_balance',c.original_payment_id::text,'deposit_receipt_compensated',
    jsonb_build_object('operationId',p_operation,'makerId',c.requested_by,'checkerId',p_checker,'reason',c.reason,
-    'originalGLId',c.original_gl_id,'refundPaymentId',refund_id,'refundGLId',v_refund_entry_id));
+    'originalGLId',c.original_gl_id,'refundPaymentId',refund_id,'refundGLId',v_refund_entry_id,
+    'refundDocumentReference',c.refund_document_reference));
  END IF;
  RETURN jsonb_build_object('operationId',p_operation,'status','compensated','refundPaymentId',refund_id,
   'refundGLEntryId',v_refund_entry_id,'replayed',was_replay,'accountingCertification','NOT_CERTIFIED');
 END $approve$;
 REVOKE ALL ON FUNCTION public.powerhub_cba_deposit_unused_receipt_source(bigint,bigint,bigint),
- public.powerhub_cba_deposit_receipt_correction_request(bigint,bigint,bigint,bigint,uuid,text),
+ public.powerhub_cba_deposit_receipt_correction_request(bigint,bigint,bigint,bigint,uuid,text,text),
  public.powerhub_cba_deposit_receipt_correction_approve(bigint,bigint,uuid,bigint) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.powerhub_cba_deposit_unused_receipt_source(bigint,bigint,bigint),
- public.powerhub_cba_deposit_receipt_correction_request(bigint,bigint,bigint,bigint,uuid,text),
+ public.powerhub_cba_deposit_receipt_correction_request(bigint,bigint,bigint,bigint,uuid,text,text),
  public.powerhub_cba_deposit_receipt_correction_approve(bigint,bigint,uuid,bigint) TO service_role;
 
 -- Refund recovery is a NEW confirmed receipt, never an assertion that cash

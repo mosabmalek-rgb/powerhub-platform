@@ -4,6 +4,7 @@ BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SELECT set_config('powerhub.cba_expected_correction_tables', :'cba_expected_correction_tables', true);
 DO $clean_start$
 DECLARE relation_name text; installed_count integer:=0; populated boolean;
+ seed_relation record; seed_count bigint; seed_inventory jsonb:='[]'::jsonb;
 BEGIN
  IF current_database()<>'pr359_runtime_integration_test' THEN
   RAISE EXCEPTION 'disposable clean-start boundary only';
@@ -76,5 +77,23 @@ BEGIN
  END IF;
  RAISE NOTICE 'PR359_CBA_CLEAN_START_CORRECTION_BOUNDARY_PASS; installed and empty=%',installed_count;
  RAISE NOTICE 'PR359_CBA_CLEAN_START_BOUNDARY_PASS; 49 empty business and queue relations; disposable only';
+ -- Before any candidate fixture, enumerate all actual populated application
+ -- relations, not just the known package and feature seed projection.
+ -- Only relation identities and counts are emitted. No data or identity copy.
+ IF current_setting('powerhub.cba_expected_correction_tables')::integer=0 THEN
+  FOR seed_relation IN
+   SELECT n.nspname,c.relname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+   WHERE n.nspname IN ('public','private','powerhub_private') AND c.relkind IN ('r','p')
+     AND NOT c.relispartition
+   ORDER BY n.nspname,c.relname
+  LOOP
+   EXECUTE format('SELECT count(*) FROM %I.%I',seed_relation.nspname,seed_relation.relname) INTO seed_count;
+   IF seed_count>0 THEN
+    seed_inventory:=seed_inventory||jsonb_build_array(jsonb_build_object('schema',seed_relation.nspname,
+      'table',seed_relation.relname,'rows',seed_count));
+   END IF;
+  END LOOP;
+  RAISE NOTICE 'PR359_CBA_MIGRATION_SEED_POPULATED_RELATIONS %',seed_inventory;
+ END IF;
 END $clean_start$;
 ROLLBACK;

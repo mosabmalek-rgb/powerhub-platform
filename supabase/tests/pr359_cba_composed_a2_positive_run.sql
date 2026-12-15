@@ -1874,11 +1874,24 @@ BEGIN
   'CBA-DC-ORIG-'||op::text,35,cash_account,'cash',NULL,gen_random_uuid());
  posted:=public.powerhub_financial_gl_post_source(tenant,site,'payment',rec.payment_id,checker);
  original_entry:=(posted->>'entryId')::bigint;
- requested:=public.powerhub_cba_deposit_receipt_correction_request(tenant,site,rec.payment_id,maker,op,'Synthetic duplicate receipt compensation');
+ BEGIN
+  PERFORM public.powerhub_cba_deposit_receipt_correction_request(tenant,site,rec.payment_id,maker,op,'Synthetic duplicate receipt compensation',NULL);
+  RAISE EXCEPTION 'CB_A_UNDOCUMENTED_RECEIPT_COMPENSATION_ACCEPTED';
+ EXCEPTION WHEN SQLSTATE '42501' THEN
+  IF SQLERRM IS DISTINCT FROM 'CBA_DEPOSIT_CORRECTION_REQUEST_DENIED' THEN RAISE; END IF;
+ END;
+ requested:=public.powerhub_cba_deposit_receipt_correction_request(tenant,site,rec.payment_id,maker,op,'Synthetic duplicate receipt compensation','CB-A-REFUND-DOC-001');
  IF requested->>'status' IS DISTINCT FROM 'pending_review' OR (requested->>'replayed')::boolean IS DISTINCT FROM false
  THEN RAISE EXCEPTION 'CB_A_DEPOSIT_COMPENSATION_REQUEST'; END IF;
- replay:=public.powerhub_cba_deposit_receipt_correction_request(tenant,site,rec.payment_id,maker,op,'Synthetic duplicate receipt compensation');
+ replay:=public.powerhub_cba_deposit_receipt_correction_request(tenant,site,rec.payment_id,maker,op,'Synthetic duplicate receipt compensation','CB-A-REFUND-DOC-001');
  IF (replay->>'replayed')::boolean IS DISTINCT FROM true THEN RAISE EXCEPTION 'CB_A_DEPOSIT_COMPENSATION_REQUEST_REPLAY'; END IF;
+ BEGIN
+  PERFORM public.powerhub_cba_deposit_receipt_correction_request(tenant,site,rec.payment_id,maker,op,'Synthetic duplicate receipt compensation','CB-A-REFUND-DOC-CHANGED');
+  RAISE EXCEPTION 'CB_A_DEPOSIT_COMPENSATION_DOCUMENT_REWRITE_ACCEPTED';
+ EXCEPTION WHEN SQLSTATE '23505' THEN
+  IF SQLERRM IS DISTINCT FROM 'CBA_DEPOSIT_CORRECTION_REQUEST_CONFLICT' THEN RAISE; END IF;
+ END;
+ RAISE NOTICE 'PR359_CBA_RECEIPT_COMPENSATION_DOCUMENT_REFERENCE_PASS';
  rejected:=false;
  BEGIN
   PERFORM public.powerhub_cba_deposit_receipt_correction_approve(tenant,site,op,maker);
@@ -1921,7 +1934,7 @@ BEGIN
  -- A compensated source cannot be reused under a different correction intent.
  rejected:=false;
  BEGIN
-  PERFORM public.powerhub_cba_deposit_receipt_correction_request(tenant,site,rec.payment_id,maker,gen_random_uuid(),'Second correction of same receipt');
+  PERFORM public.powerhub_cba_deposit_receipt_correction_request(tenant,site,rec.payment_id,maker,gen_random_uuid(),'Second correction of same receipt','CB-A-REFUND-DOC-002');
  EXCEPTION WHEN SQLSTATE '23505' THEN
   IF SQLERRM='CBA_DEPOSIT_CORRECTION_REQUEST_CONFLICT' THEN rejected:=true; ELSE RAISE; END IF;
  END;
@@ -1943,7 +1956,7 @@ BEGIN
  SELECT * INTO STRICT rec FROM public.powerhub_record_security_deposit_receipt(
   tenant,site,maker,subscriber,'CBA-HISTORY-'||op::text,20,account,'cash',NULL,gen_random_uuid());
  post:=public.powerhub_financial_gl_post_source(tenant,site,'payment',rec.payment_id,checker);
- PERFORM public.powerhub_cba_deposit_receipt_correction_request(tenant,site,rec.payment_id,maker,op,'New duplicate receipt after settled history');
+ PERFORM public.powerhub_cba_deposit_receipt_correction_request(tenant,site,rec.payment_id,maker,op,'New duplicate receipt after settled history','CB-A-REFUND-DOC-003');
  SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) INTO before_rows FROM public.subscriber_balance_ledger l
  WHERE l.tenant_id=tenant AND l.site_id=site AND l.subscriber_id=subscriber;
  BEGIN
@@ -2337,7 +2350,7 @@ DECLARE sig text; fn regprocedure; b text; a integer; z integer; x integer; y in
 BEGIN
  FOREACH sig IN ARRAY ARRAY[
  'public.powerhub_cba_deposit_unused_receipt_source(bigint,bigint,bigint)',
- 'public.powerhub_cba_deposit_receipt_correction_request(bigint,bigint,bigint,bigint,uuid,text)',
+ 'public.powerhub_cba_deposit_receipt_correction_request(bigint,bigint,bigint,bigint,uuid,text,text)',
  'public.powerhub_cba_deposit_receipt_correction_approve(bigint,bigint,uuid,bigint)',
  'public.powerhub_cba_deposit_refund_recovery_request(bigint,bigint,bigint,bigint,uuid,text,text)',
  'public.powerhub_cba_deposit_refund_recovery_approve(bigint,bigint,uuid,bigint)',
