@@ -1,6 +1,6 @@
 {
   "format": "PR359_CB_A_NONLITERAL_CANDIDATE_SOURCE_REVIEW_V1",
-  "reviewed_commit": "aec25a13c774ab6679bc1c5916e0692e023fd7c6",
+  "reviewed_commit": "c4605e2128b8e7763b9577a75866e27200e7f016",
   "historical_reference_blob": "47476cee7da4e4ab78cf6f43f215b5aa49c1beec",
   "scope": "Exact lexical sites and bounded targets; financial rollback retry. Non-authorizing.",
   "review": [
@@ -111,6 +111,18 @@
       "classification": "type_declaration_not_invocation",
       "targets": [],
       "observation": "Type member declaration, not an invocation."
+    },
+    {
+      "file": "scripts/pr359-cba-composed-correction-race.sh",
+      "blob": "5e69758fd8c3c5af3aeb2d7138d89e4e4423c70b",
+      "line": 34,
+      "classification": "disposable_shell_literal_union",
+      "targets": [
+        "powerhub_cba_deposit_receipt_correction_approve",
+        "powerhub_cba_deposit_refund_recovery_approve",
+        "powerhub_cba_deposit_application_correction_approve"
+      ],
+      "observation": "The heredoc calls public.$rpc, bound only by the three literal case arms over receipt/recovery/application in the preceding loop. Disposable CI database and service_role only; six real concurrent pairs passed. Not an HTTP application entrypoint or global lock closure."
     }
   ],
   "full_caller_closure_approved": false,
