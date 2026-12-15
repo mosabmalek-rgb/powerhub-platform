@@ -140,7 +140,7 @@ export const localCorrectionContracts=Object.freeze([
 ]);
 export const localCorrectionApplicationBinding=Object.freeze({
  file:'server/financial-deposit-correction-candidate-router.ts',
- blob:'2d990a5229e3ae916a1075ecac25749e449e9e7c',
+ blob:'cfdba7c7e1f583efc3aa6f8813bf41cb1dd0f2e5',
  targets:Object.freeze([
   'powerhub_cba_deposit_receipt_correction_request','powerhub_cba_deposit_receipt_correction_approve',
   'powerhub_cba_deposit_refund_recovery_request','powerhub_cba_deposit_refund_recovery_approve',

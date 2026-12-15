@@ -2,6 +2,7 @@ import { useState } from "react";
 import { trpc } from "@/lib/trpc";
 import { Button } from "@/components/ui/button";
 import { hasAuthoritativeServerRead } from "@/lib/authoritative-server-read";
+import FinancialDepositCorrectionCandidateWorkspace from "./FinancialDepositCorrectionCandidateWorkspace";
 
 const STATUS_AR: Record<string,string> = {
   ALREADY_REVERSED: "تم تسجيل عكس مستقل لهذا القيد",
@@ -21,6 +22,7 @@ export default function FinancialGLCorrectionReadinessWorkspace({
   siteId,period,active,
 }: {siteId:number;period:string;active:boolean}) {
   const [open,setOpen]=useState(false);
+  const [localEntry,setLocalEntry]=useState<number|null>(null);
   const [cursor,setCursor]=useState<number|undefined>();
   const [history,setHistory]=useState<Array<number|undefined>>([]);
   const report=trpc.powerhub.reports.financialGLCorrectionReadiness.useQuery({
@@ -47,7 +49,7 @@ export default function FinancialGLCorrectionReadinessWorkspace({
         </p>
       </div>
       <Button size="sm" variant="outline" onClick={()=>{
-        setOpen(v=>!v);setCursor(undefined);setHistory([]);
+        setOpen(v=>!v);setCursor(undefined);setHistory([]);setLocalEntry(null);
       }}>{open?"إخفاء فحص التصحيحات":"عرض فحص التصحيحات"}</Button>
     </div>
     {open ? <div className="mt-3 space-y-2">
@@ -72,6 +74,13 @@ export default function FinancialGLCorrectionReadinessWorkspace({
               {row.depositCorrection.kind==="APPLICATION"&&row.depositCorrection.invoiceId!==null ? <p>الفاتورة المرتبطة: #{row.depositCorrection.invoiceId}</p> : null}
               <p>{row.depositCorrection.kind==="RECEIPT"?"الرد التعويضي يتطلب رد الأموال فعليًا؛ لا يُستخدم لإلغاء قيد خاطئ دون رد.":row.depositCorrection.kind==="REFUND"?"الاستعادة تتطلب مستندًا يثبت عودة الأموال فعليًا.":"العكس غير النقدي لا يُنشئ قبضًا أو ردًا نقديًا أو إلكترونيًا."}</p>
               <p>أدلة رقابية فقط؛ التنفيذ غير مصرح به والاعتماد المحاسبي غير مكتمل.</p>
+              {import.meta.env.DEV&&row.status==="REQUIRES_SOURCE_SPECIFIC_CORRECTION"&&row.depositCorrection.sourceAmount!==null
+                &&/^[1-9][0-9]*$/.test(row.sourceId)&&Number.isSafeInteger(Number(row.sourceId))?<div>
+                <Button type="button" size="sm" variant="outline" onClick={()=>setLocalEntry(v=>v===row.entryId?null:row.entryId)}>مساحة الاختبار المحلية</Button>
+                {localEntry===row.entryId?<FinancialDepositCorrectionCandidateWorkspace key={siteId+":"+period+":"+row.entryId}
+                  siteId={siteId} sourceId={Number(row.sourceId)} glEntryId={row.entryId}
+                  kind={row.depositCorrection.kind==="RECEIPT"?"receipt":row.depositCorrection.kind==="REFUND"?"refund":"application"}/>:null}
+              </div>:null}
             </div>:null}
             {row.canPrepareAccrualSourceReversal ? <p className="text-xs text-amber-200">
               استخدم مسار عكس الاستحقاقات الأصلي، ثم موافقة مستخدم مستقل.

@@ -1,5 +1,5 @@
 import {describe,expect,it} from "vitest";
-import {candidateDepositRuntimeAllowed,confirmCandidateRequest,confirmCandidateApproval,confirmCandidatePreview} from "./financial-deposit-correction-candidate-router";
+import {candidateDepositRuntimeAllowed,confirmCandidateRequest,confirmCandidateApproval,confirmCandidatePreview,confirmCandidateReview} from "./financial-deposit-correction-candidate-router";
 const op="aabbccdd-1111-4111-8111-aabbccddeeff";
 const local={NODE_ENV:"test",POWERHUB_CBA_LOCAL_DEPOSIT_CORRECTIONS:"1",SUPABASE_URL:"http://127.0.0.1:54321"};
 describe("deposit correction candidate application boundary",()=>{
@@ -17,6 +17,16 @@ describe("deposit correction candidate application boundary",()=>{
   expect(()=>confirmCandidateApproval(approved,"refund",op)).toThrow();
   expect(()=>confirmCandidateApproval({...approved,refundGLEntryId:0},"receipt",op)).toThrow();
   expect(()=>confirmCandidateApproval({...approved,accountingCertification:"CERTIFIED"},"receipt",op)).toThrow();
+ });
+ it("requires exact scoped persisted evidence and a different reviewer",()=>{
+  const row={operation_id:op,tenant_id:4,site_id:5,original_gl_id:6,requested_by:7,original_payment_id:8,reason:"documented source correction",refund_document_reference:"refund-ref-123",amount:50};
+  expect(confirmCandidateReview(row,"receipt",4,5,op,7,null).canApprove).toBe(false);
+  expect(confirmCandidateReview(row,"receipt",4,5,op,9,null).canApprove).toBe(true);
+  expect(confirmCandidateReview(row,"receipt",4,5,op,9,9).canApprove).toBe(false);
+  expect(()=>confirmCandidateReview(row,"receipt",4,3,op,9,null)).toThrow();
+  expect(()=>confirmCandidateReview(row,"receipt",4,5,op,9,7)).toThrow();
+  expect(()=>confirmCandidateReview(row,"refund",4,5,op,9,null)).toThrow();
+  expect(()=>confirmCandidateReview(row,"receipt",4,5,op,9,undefined)).toThrow();
  });
  it("rejects incomplete or cash-moving noncash previews",()=>{
   const preview={operationId:op,status:"preview_only",executionAuthorized:false,accountingCertification:"NOT_CERTIFIED",amount:50,period:"2026-12",invoiceId:1,subscriberId:2,originalGLId:3,invoiceCreditBefore:50,invoiceCreditAfter:0,receivableBefore:0,receivableAfter:50,depositBefore:0,depositAfter:50,cashDelta:0,paymentDelta:0,paymentCompletionEventDelta:0,lotRestorations:[{allocationId:1,receiptId:2,amount:50}],proposedLines:[{code:"1200",side:"debit",amount:50},{code:"2260",side:"credit",amount:50}]};

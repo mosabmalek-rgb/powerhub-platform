@@ -36,7 +36,8 @@ export function candidateDepositRuntimeAllowed(env:NodeJS.ProcessEnv=process.env
 async function authorized(userId:number,siteId:number){
  if(!candidateDepositRuntimeAllowed())throw new TRPCError({code:"PRECONDITION_FAILED",message:"تصحيح التأمين التجريبي غير متاح في هذه البيئة."});
  const access=await requireSupabaseSiteRole(userId,siteId,["owner","manager","accountant"],"collectPayments");
- await requireSupabaseSiteRole(userId,siteId,["owner","manager","accountant"],"viewFinancialReports");
+ const financial=await requireSupabaseSiteRole(userId,siteId,["owner","manager","accountant"],"viewFinancialReports");
+ if(financial.tenantId!==access.tenantId)throw new TRPCError({code:"FORBIDDEN",message:"تغير نطاق صلاحيات الفرع."});
  return access;
 }
 function unconfirmed():never{
@@ -78,7 +79,60 @@ export function confirmCandidatePreview(raw:unknown,operationId:string){
     v.proposedLines.some(l=>l.amount!==v.amount))return unconfirmed();
  return {...v,candidateOnly:true as const};
 }
+const reviewInput=scope.extend({kind}).strict();
+const reviewTables={
+ receipt:{table:"financial_deposit_receipt_corrections_cba",source:"original_payment_id",reference:"refund_document_reference"},
+ refund:{table:"financial_deposit_refund_recoveries_cba",source:"refund_payment_id",reference:"recovery_reference"},
+ application:{table:"financial_deposit_application_corrections_cba",source:"adjustment_id",reference:null},
+} as const;
+const positiveId=z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
+const reviewRow=z.object({
+ operation_id:operation,tenant_id:positiveId,site_id:positiveId,original_gl_id:positiveId,
+ requested_by:positiveId,reason:z.string().trim().min(10).max(500),amount:z.number().positive().finite(),
+}).passthrough();
+export function confirmCandidateReview(raw:unknown,kind:Kind,tenantId:number,siteId:number,operationId:string,userId:number,approvedBy:unknown){
+ const parsed=reviewRow.safeParse(raw);
+ if(!parsed.success||parsed.data.operation_id!==operationId||parsed.data.tenant_id!==tenantId||parsed.data.site_id!==siteId)return unconfirmed();
+ const v=parsed.data;
+ const source=positiveId.safeParse(v[reviewTables[kind].source]);
+ const referenceKey=reviewTables[kind].reference;
+ const reference=referenceKey?z.string().trim().min(8).max(160).safeParse(v[referenceKey]):null;
+ const approved=approvedBy===null?null:positiveId.safeParse(approvedBy);
+ if(!source.success||(reference&&!reference.success)||(approved&&!approved.success))return unconfirmed();
+ const checker=approved?.success?approved.data:null;
+ if(checker!==null&&checker===v.requested_by)return unconfirmed();
+ return {siteId,kind,operationId,sourceId:source.data,originalGLId:v.original_gl_id,amount:v.amount,
+  reason:v.reason,reference:reference?.success?reference.data:null,requestedBy:v.requested_by,approvedBy:checker,
+  status:checker===null?"pending_review" as const:terminal[kind],
+  canApprove:checker===null&&v.requested_by!==userId,
+  candidateOnly:true as const,accountingCertification:"NOT_CERTIFIED" as const,executionAuthorized:false as const};
+}
 export const financialDepositCorrectionCandidateRouter=router({
+ availability:protectedProcedure.input(z.object({siteId:id}).strict()).query(async({ctx,input})=>{
+  if(!candidateDepositRuntimeAllowed())return {siteId:input.siteId,available:false as const};
+  await authorized(ctx.user.id,input.siteId);
+  return {siteId:input.siteId,available:true as const};
+ }),
+ review:protectedProcedure.input(reviewInput).query(async({ctx,input})=>{
+  const access=await authorized(ctx.user.id,input.siteId);
+  const definition=reviewTables[input.kind];
+  const fields=["operation_id","tenant_id","site_id","original_gl_id","requested_by","reason","amount",definition.source,
+    ...(definition.reference?[definition.reference,"approved_by"]:[])].join(",");
+  const admin=supabaseAdmin();
+  const {data,error}=await admin.from(definition.table).select(fields)
+   .eq("tenant_id",access.tenantId).eq("site_id",input.siteId).eq("operation_id",input.operationId).maybeSingle();
+  if(error)return unconfirmed();
+  if(!data)throw new TRPCError({code:"NOT_FOUND",message:"لا يوجد طلب تصحيح مطابق في هذا الفرع."});
+  const row=data as unknown as Record<string,unknown>;
+  let approvedBy:unknown=row.approved_by;
+  if(input.kind==="application"){
+   const execution=await admin.from("financial_deposit_application_executions_cba").select("operation_id,approved_by")
+    .eq("operation_id",input.operationId).maybeSingle();
+   if(execution.error||(execution.data&&execution.data.operation_id!==input.operationId))return unconfirmed();
+   approvedBy=execution.data?execution.data.approved_by:null;
+  }
+  return confirmCandidateReview(row,input.kind,access.tenantId,input.siteId,input.operationId,ctx.user.id,approvedBy);
+ }),
  request:protectedProcedure.input(requestInput).mutation(async({ctx,input})=>{
   const access=await authorized(ctx.user.id,input.siteId);
   const args={p_tenant:access.tenantId,p_site:input.siteId,p_maker:ctx.user.id,p_operation:input.operationId,p_reason:input.reason};
