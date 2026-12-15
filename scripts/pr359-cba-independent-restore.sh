@@ -26,6 +26,21 @@ sql() { docker_local exec -i "$container" psql -X -w -h /var/run/postgresql -U p
 # starting namespace, absence of private app namespaces, and no business tables.
 preflight="$(sql -qAt -c "SELECT current_database()='postgres' AND NOT pg_is_in_recovery() AND EXISTS(SELECT 1 FROM pg_namespace WHERE nspname='public' AND pg_get_userbyid(nspowner)='pg_database_owner') AND NOT EXISTS(SELECT 1 FROM pg_namespace WHERE nspname IN ('private','powerhub_private')) AND to_regclass('public.subscribers') IS NULL AND to_regclass('public.payments') IS NULL AND to_regclass('auth.users') IS NOT NULL;" </dev/null)"
 [[ "$preflight" == t ]] || { echo PR359_CBA_INDEPENDENT_RESTORE_BASELINE_BLOCKED >&2; exit 1; }
+# The independent stack has not run the historical probe's cron-disable step.
+# Apply the same local-only worker safety boundary before importing application DDL.
+# No job metadata is installed or executed here.
+local_admin() { docker_local exec -i "$container" psql -X -w -h /var/run/postgresql -U supabase_admin -d postgres -v ON_ERROR_STOP=1 -qAt "$@"; }
+[[ "$(local_admin -c "SELECT current_user='supabase_admin' AND EXISTS(SELECT 1 FROM pg_roles WHERE rolname=current_user AND rolsuper) AND EXISTS(SELECT 1 FROM pg_settings WHERE name='cron.launch_active_jobs' AND context='sighup');" </dev/null)" == t ]] ||
+ { echo 'PR359_CBA_INDEPENDENT_CRON_PREREQUISITES_BLOCKED' >&2; exit 1; }
+local_admin -c "ALTER SYSTEM SET cron.launch_active_jobs = 'off';" </dev/null
+[[ "$(local_admin -c 'SELECT pg_reload_conf();' </dev/null)" == t ]]
+for ((attempt=0; attempt<50; attempt++)); do
+ if [[ "$(sql -qAt -c "SELECT current_setting('cron.launch_active_jobs',true)='off';" </dev/null)" == t ]]; then break; fi
+ sleep 0.2
+done
+[[ "$(sql -qAt -c "SELECT current_setting('cron.launch_active_jobs',true)='off';" </dev/null)" == t ]] ||
+ { echo 'PR359_CBA_INDEPENDENT_CRON_WORKER_NOT_DISABLED' >&2; exit 1; }
+echo 'PR359_CBA_INDEPENDENT_CRON_WORKER_DISABLED; disposable only'
 work="$(mktemp -d "$RUNNER_TEMP/cba-import.XXXXXX")"
 trap 'rm -f -- "$work/import.sql" "$work/catalog.json" "$work/restored.sql" "$work/baseline-public.sql" "${work}/baseline-catalog.json" "$work/reference-seed-committed-local.sql" "$work/reference-seed-committed-observed.json" "${work}/reference-seed-committed-counts.json" "$work/runtime-clone-catalog.json" "$work/runtime-clone-seed.json"; rmdir -- "$work"' EXIT
 # Capture fresh provider defaults without modifying them. The temporary
@@ -307,7 +322,9 @@ node --input-type=module -e '
   exit "$status"
  }
  trap runtime_cleanup EXIT
- [[ "$(admin_local -c "SELECT current_user='supabase_admin' AND EXISTS(SELECT 1 FROM pg_roles WHERE rolname=current_user AND rolsuper) AND EXISTS(SELECT 1 FROM pg_database WHERE datname='postgres' AND datallowconn) AND NOT EXISTS(SELECT 1 FROM pg_database WHERE datname='pr359_runtime_integration_test') AND current_setting('cron.launch_active_jobs',true)='off';" </dev/null)" == t ]]
+ [[ "$(admin_local -c "SELECT current_user='supabase_admin' AND EXISTS(SELECT 1 FROM pg_roles WHERE rolname=current_user AND rolsuper) AND EXISTS(SELECT 1 FROM pg_database WHERE datname='postgres' AND datallowconn) AND NOT EXISTS(SELECT 1 FROM pg_database WHERE datname='pr359_runtime_integration_test') AND current_setting('cron.launch_active_jobs',true)='off';" </dev/null)" == t ]] ||
+  { echo 'PR359_CBA_INDEPENDENT_RUNTIME_CLONE_PREREQUISITES_BLOCKED' >&2; exit 1; }
+ echo 'PR359_CBA_INDEPENDENT_RUNTIME_CLONE_PREREQUISITES_PASS'
  admin_local -c 'ALTER DATABASE postgres ALLOW_CONNECTIONS false;' </dev/null
  fenced=true
  drained="$(admin_local -c "SELECT coalesce(bool_and(pg_terminate_backend(pid,5000)),true) FROM pg_stat_activity WHERE datname='postgres';" </dev/null)"
