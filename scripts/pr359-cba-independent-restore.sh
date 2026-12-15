@@ -215,6 +215,75 @@ echo "PR359_CBA_INDEPENDENT_RESTORE_FULL_EMPTY_BOUNDARY_PASS tables=$actual_tabl
 } | sql -qAt -v cba_reference_seed_json="$(cat "$package/reference-seed-candidate.json")"
 echo 'PR359_CBA_REFERENCE_SEED_INDEPENDENT_PROOF_PASS; limited reference data only; no seed authorization'
 
+# Initialize the already independently restored disposable database for real.
+# Reuse the exact tested body, changing only the terminal transaction outcome.
+# This is not a hosted installer; the unlinked container guard above applies.
+node --input-type=module -e '
+ import assert from "node:assert/strict";
+ import fs from "node:fs";
+ const source=fs.readFileSync("supabase/tests/pr359_cba_reference_seed_restore.sql","utf8");
+ const boundary="RESET ROLE;\nROLLBACK;\nBEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;";
+ const sections=source.split(boundary);
+ assert.equal(sections.length,2,"reference bootstrap transaction boundary drift");
+ assert.ok(sections[0].includes("CB_A_REFERENCE_SEED_EXACT_REPLAY_MISMATCH"));
+ assert.ok(sections[1].includes("CB_A_REFERENCE_SEED_ROLLBACK_MISMATCH"));
+ fs.writeFileSync(process.argv[1],sections[0]+"RESET ROLE;\nCOMMIT;\n",{flag:"wx"});
+' "$work/reference-seed-committed-local.sql"
+{
+ printf 'BEGIN;\nCREATE TEMP VIEW cba_reference_seed_observed AS\n'
+ cat scripts/pr359-cba-reference-seed-payload.sql
+ cat "$work/reference-seed-committed-local.sql"
+} | sql -qAt -v cba_reference_seed_json="$(cat "$package/reference-seed-candidate.json")"
+
+# A fresh read-only connection must see exactly the approved reference rows.
+# No user, tenant, auth identity, or unexpected application data is transferred.
+{
+ printf 'CREATE TEMP VIEW cba_reference_seed_observed AS\n'
+ cat scripts/pr359-cba-reference-seed-payload.sql
+ printf 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;\nSELECT payload FROM pg_temp.cba_reference_seed_observed;\nCOMMIT;\n'
+} | sql -qAt > "$work/reference-seed-committed-observed.json"
+sql -qAt <<'SQL' > "$work/reference-seed-committed-counts.json"
+BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+DO $identity$
+BEGIN
+ IF EXISTS(SELECT 1 FROM auth.users) OR EXISTS(SELECT 1 FROM auth.identities)
+ OR EXISTS(SELECT 1 FROM public.users) OR EXISTS(SELECT 1 FROM public.tenants)
+ THEN RAISE EXCEPTION 'CB_A_COMMITTED_SEED_IDENTITY_BOUNDARY'; END IF;
+END $identity$;
+SELECT 'SELECT coalesce(jsonb_object_agg(relation,rows),''{}''::jsonb) FROM ('||
+ string_agg(format('SELECT %L AS relation,count(*)::bigint AS rows FROM %I.%I HAVING count(*)>0',
+ n.nspname||'.'||c.relname,n.nspname,c.relname),' UNION ALL ' ORDER BY n.nspname,c.relname)||') q'
+FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+WHERE n.nspname IN ('public','private','powerhub_private')
+ AND c.relkind IN ('r','p') AND NOT c.relispartition
+\gexec
+ROLLBACK;
+SQL
+node --input-type=module -e '
+ import assert from "node:assert/strict";
+ import fs from "node:fs";
+ const read=p=>JSON.parse(fs.readFileSync(p,"utf8"));
+ const payload=read(process.argv[1]);
+ assert.deepEqual(read(process.argv[2]),payload,"committed reference payload mismatch");
+ const counts=read(process.argv[3]);
+ const expected={
+  "private.chat_ai_settings":1,
+  "private.platform_capability_policies":payload.supportCapability.length,
+  "public.chat_support_categories":payload.supportCategories.length,
+  "public.chat_support_quick_replies":payload.supportQuickReplies.length,
+  "public.chat_support_settings":payload.supportSettings.length,
+  "public.chat_support_sla_policies":payload.supportSla.length,
+  "public.chat_support_tags":payload.supportTags.length,
+  "public.feature_catalog":payload.features.length,
+  "public.package_feature_policies":payload.policies.length,
+  "public.platform_settings":1+payload.globalSettings.length,
+  "public.platform_sms_plans":payload.smsPlans.length
+ };
+ assert.deepEqual(counts,expected,"unexpected committed application rows");
+ console.log("PR359_CBA_COMMITTED_REFERENCE_BOOTSTRAP_PASS relations="+Object.keys(counts).length+
+  " rows="+Object.values(counts).reduce((a,b)=>a+b,0)+"; no auth identities; disposable only");
+' "$package/reference-seed-candidate.json" "$work/reference-seed-committed-observed.json" "$work/reference-seed-committed-counts.json"
+
 
 # Preserve the exact independently exercised import and its evidence, not a
 # newly generated approximation. Publish only after strict parity and the
@@ -236,13 +305,16 @@ install -m 600 "$work/baseline-public.sql" "$verified/fresh-provider-public.sql"
 install -m 600 "$work/baseline-catalog.json" "$verified/fresh-provider-catalog.json"
 install -m 600 "$RUNNER_TEMP/cba-independent-parity-report.json" "$verified/independent-parity-report.json"
 install -m 600 "$RUNNER_TEMP/cba-a5-disposition.json" "$verified/a5-disposition.json"
+install -m 600 "$work/reference-seed-committed-counts.json" "$verified/reference-seed-committed-counts.json"
+install -m 600 scripts/pr359-cba-reference-seed-payload.sql "$verified/reference-seed-projection.sql"
+install -m 600 supabase/tests/pr359_cba_reference_seed_restore.sql "$verified/reference-seed-rollback-proof.sql"
 printf '%s\n' "commit=$(git rev-parse HEAD)" "empty_application_tables=$actual_tables" \
   'independent_restore_passed=true' 'candidate_only=true' 'release_authorized=false' \
   'ownership_approved=false' 'historical_replay_accepted=false' \
   'seed_data_accepted=false' 'identity_transfer_accepted=false' \
-  'reference_seed_candidate=package catalog, feature policies, public support/SMS rows, exact disabled-AI/support-role and payment documentation/plan visibility defaults; independent rollback-only proof; public URL environment-specific and excluded' \
+  'reference_seed_candidate=package catalog, feature policies, public support/SMS rows, exact disabled-AI/support-role and payment documentation/plan visibility defaults; independent rollback and committed disposable proof; public URL environment-specific and excluded' \
   'knowledge_candidate_payload=source_verified_disposable_only; authorized production author required' \
   'provider_prerequisite=pg_trgm_in_extensions; exact fresh provider defaults required' \
   > "$verified/verified-candidate-manifest.txt"
-(cd "$verified" && sha256sum application-schema.sql public-schema.sql candidate-catalog.json candidate-identity-comparison.json manifest.txt source-inventory.json reference-seed-candidate.json source-SHA256SUMS verified-import.sql fresh-provider-public.sql fresh-provider-catalog.json independent-parity-report.json a5-disposition.json knowledge-seed-candidate.sql knowledge-seed-local-verification.sql verified-candidate-manifest.txt > SHA256SUMS && sha256sum --strict -c SHA256SUMS)
+(cd "$verified" && sha256sum application-schema.sql public-schema.sql candidate-catalog.json candidate-identity-comparison.json manifest.txt source-inventory.json reference-seed-candidate.json source-SHA256SUMS verified-import.sql fresh-provider-public.sql fresh-provider-catalog.json independent-parity-report.json a5-disposition.json knowledge-seed-candidate.sql knowledge-seed-local-verification.sql reference-seed-committed-counts.json reference-seed-projection.sql reference-seed-rollback-proof.sql verified-candidate-manifest.txt > SHA256SUMS && sha256sum --strict -c SHA256SUMS)
 echo 'PR359_CBA_VERIFIED_BASELINE_CANDIDATE_PACKAGE_PASS; no release authorization'
