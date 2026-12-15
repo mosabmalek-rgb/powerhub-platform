@@ -507,8 +507,9 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
           payment.invoice_id == null ? null : Number(payment.invoice_id), Number(payment.id));
       });
       if (!freshPayments.length) {
-        if (payments.length === 500) { await heartbeat(); continue; }
-        break;
+        // A short RPC page is not proof of exhaustion (API row caps can be lower).
+        await heartbeat();
+        continue;
       }
 
       const subscriberIds = Array.from(new Set<number>(freshPayments.map((p: any) => Number(p.subscriber_id))));
@@ -578,8 +579,8 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
         });
       }
       await queueRows(rows);
-      if (payments.length === 500) await heartbeat();
-      else break;
+      // Only an explicit empty keyset page establishes exhaustion.
+      await heartbeat();
     }
   } else {
     let lastSubscriberId = 0;
