@@ -395,6 +395,74 @@ SQL
   cba_payment_visibility
  )
  echo 'PR359_CBA_INDEPENDENT_PAYMENT_VISIBILITY_PASS; disposable committed payment and rollback'
+ # Consume the real committed payments through the canonical queue, not a
+ # synthetic page. Check the durable result from a separate connection.
+ runtime_sql <<'SQL'
+BEGIN;
+SET LOCAL ROLE service_role;
+DO $queue$
+DECLARE v_tenant bigint; v_site bigint; v_automation bigint; v_template bigint; v_actor bigint;
+ v_page jsonb; v_attempt uuid:=gen_random_uuid(); v_occ text:='cba-independent-committed-queue';
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'service_role'
+ OR current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'off'
+ THEN RAISE EXCEPTION 'CB_A_INDEPENDENT_QUEUE_DISPOSABLE_ONLY'; END IF;
+ SELECT t.id,s.id,a.id,a.template_id INTO STRICT v_tenant,v_site,v_automation,v_template
+ FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id
+ JOIN public.powerhub_message_automations a ON a.tenant_id=t.id AND a.site_id=s.id
+ WHERE t.slug='cba-a2-vis-fixture' AND a.name='CB-A automatic payment';
+ SELECT id INTO STRICT v_actor FROM public.users WHERE email='cba-baseline-author@example.invalid'
+ AND role='admin' AND platform_role='platform_admin' AND account_status='active';
+ IF EXISTS(SELECT 1 FROM public.notification_messages m WHERE m.tenant_id=v_tenant)
+ THEN RAISE EXCEPTION 'CB_A_INDEPENDENT_QUEUE_NOT_EMPTY'; END IF;
+ IF public.powerhub_claim_unified_automation_run_v2(v_tenant,v_site,v_automation,v_occ,v_attempt) IS DISTINCT FROM true
+ THEN RAISE EXCEPTION 'CB_A_INDEPENDENT_QUEUE_CLAIM'; END IF;
+ SELECT jsonb_agg(jsonb_build_object('subscriber_id',p.subscriber_id,'payment_id',p.id,
+ 'operation_key',format('automation:%s:payment:%s',v_automation,p.id),
+ 'event_type','payment_received','template_id',v_template,'recipient',s.phone,
+ 'scheduled_at',now(),'payload',jsonb_build_object('operationKey',format('automation:%s:payment:%s',v_automation,p.id),
+ 'automationId',v_automation,'occurrenceKey',v_occ,'renderedText','Disposable receipt')) ORDER BY p.id)
+ INTO v_page FROM public.powerhub_payment_completion_page_v2(v_tenant,v_site,v_automation,v_occ,0) q
+ JOIN public.payments p ON p.id=q.id AND p.tenant_id=v_tenant AND p.site_id=v_site
+ JOIN public.subscribers s ON s.id=p.subscriber_id AND s.tenant_id=v_tenant AND s.site_id=v_site;
+ IF jsonb_array_length(v_page) IS DISTINCT FROM 3 THEN RAISE EXCEPTION 'CB_A_INDEPENDENT_QUEUE_PAGE_COUNT'; END IF;
+ PERFORM public.powerhub_queue_automation_page_v2(v_tenant,v_site,v_automation,v_occ,v_attempt,v_actor,v_page);
+ PERFORM public.powerhub_queue_automation_page_v2(v_tenant,v_site,v_automation,v_occ,v_attempt,v_actor,v_page);
+ IF (SELECT count(*) FROM public.notification_messages m WHERE m.tenant_id=v_tenant)<>3
+ THEN RAISE EXCEPTION 'CB_A_INDEPENDENT_QUEUE_REPLAY_COUNT'; END IF;
+ PERFORM public.powerhub_finish_unified_automation_run_v2(v_tenant,v_site,v_automation,v_occ,v_attempt,'completed',3,3,0,0,NULL);
+END $queue$;
+COMMIT;
+SQL
+ runtime_sql <<'SQL'
+DO $observed$
+DECLARE v_tenant bigint; v_site bigint; v_automation bigint; v_template bigint;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'postgres'
+ OR current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'off'
+ THEN RAISE EXCEPTION 'CB_A_INDEPENDENT_QUEUE_OBSERVATION_DISPOSABLE_ONLY'; END IF;
+ SELECT t.id,s.id,a.id,a.template_id INTO STRICT v_tenant,v_site,v_automation,v_template
+ FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id
+ JOIN public.powerhub_message_automations a ON a.tenant_id=t.id AND a.site_id=s.id
+ WHERE t.slug='cba-a2-vis-fixture' AND a.name='CB-A automatic payment';
+ IF (SELECT count(*) FROM public.payments p WHERE p.tenant_id=v_tenant AND p.site_id=v_site)<>3
+ OR (SELECT sum(p.amount) FROM public.payments p WHERE p.tenant_id=v_tenant AND p.site_id=v_site) IS DISTINCT FROM 75::numeric
+ OR (SELECT count(*) FROM public.notification_messages m WHERE m.tenant_id=v_tenant)<>3
+ OR (SELECT count(DISTINCT m.payment_id) FROM public.notification_messages m WHERE m.tenant_id=v_tenant)<>3
+ OR (SELECT count(*) FROM public.notification_messages m JOIN public.payments p ON p.id=m.payment_id
+  JOIN public.subscribers s ON s.id=p.subscriber_id
+  WHERE m.tenant_id=v_tenant AND p.tenant_id=v_tenant AND p.site_id=v_site
+  AND s.tenant_id=v_tenant AND s.site_id=v_site AND m.subscriber_id=s.id AND m.recipient=s.phone
+  AND m.automation_id=v_automation AND m.template_id=v_template AND m.channel='sms'
+  AND m.event_type='payment_received' AND m.status='pending' AND m.invoice_id IS NULL
+  AND m.operation_key=format('automation:%s:payment:%s',v_automation,p.id))<>3
+ OR NOT EXISTS(SELECT 1 FROM public.powerhub_message_automation_runs r WHERE r.automation_id=v_automation
+  AND r.status='completed' AND r.requested=3 AND r.queued=3 AND r.skipped=0 AND r.failed=0)
+ OR EXISTS(SELECT 1 FROM public.powerhub_payment_completion_page_v2(v_tenant,v_site,v_automation,'cba-independent-next-occurrence',0))
+ THEN RAISE EXCEPTION 'CB_A_INDEPENDENT_COMMITTED_QUEUE_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_INDEPENDENT_COMMITTED_PAYMENT_QUEUE_PASS payments=3 total=75 pending=3 replay=0; no delivery';
+END $observed$;
+SQL
 )
 
 # Preserve the exact independently exercised import and its evidence, not a
@@ -430,7 +498,7 @@ chmod 600 "$verified/reference-seed-install-local.sql"
 install -m 600 supabase/tests/pr359_cba_public_url_bootstrap_local.sql "$verified/public-url-bootstrap-local.sql"
 install -m 600 supabase/tests/pr359_cba_identity_knowledge_bootstrap_local.sql "$verified/identity-knowledge-bootstrap-local.sql"
 printf '%s\n' "commit=$(git rev-parse HEAD)" "empty_application_tables=$actual_tables" \
-  'independent_restore_passed=true' 'independent_initialized_runtime_passed=true' 'local_public_url_bootstrap_passed=true' 'local_identity_knowledge_bootstrap_passed=true' 'independent_payment_visibility_passed=true' 'candidate_only=true' 'release_authorized=false' \
+  'independent_restore_passed=true' 'independent_initialized_runtime_passed=true' 'local_public_url_bootstrap_passed=true' 'local_identity_knowledge_bootstrap_passed=true' 'independent_payment_visibility_passed=true' 'independent_committed_payment_queue_passed=true' 'candidate_only=true' 'release_authorized=false' \
   'ownership_approved=false' 'historical_replay_accepted=false' \
   'seed_data_accepted=false' 'identity_transfer_accepted=false' \
   'reference_seed_candidate=package catalog, feature policies, public support/SMS rows, exact disabled-AI/support-role and payment documentation/plan visibility defaults; independent rollback and committed disposable proof; public URL environment-specific and excluded' \
