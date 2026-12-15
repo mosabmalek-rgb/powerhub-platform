@@ -414,6 +414,22 @@ BEGIN
  EXCEPTION WHEN SQLSTATE '55000' THEN
   IF SQLERRM IS DISTINCT FROM 'AUTOMATION_PRODUCER_IDENTITY_IMMUTABLE' THEN RAISE; END IF;
  END;
+ -- A V2 message may not be redirected after the canonical queue has bound it.
+ BEGIN
+  UPDATE public.notification_messages SET recipient='0590000000' WHERE id=msg.id;
+  RAISE EXCEPTION 'CB_A_PRODUCER_RECIPIENT_REWRITE_ACCEPTED';
+ EXCEPTION WHEN SQLSTATE '55000' THEN
+  IF SQLERRM IS DISTINCT FROM 'AUTOMATION_PRODUCER_SOURCE_IMMUTABLE' THEN RAISE; END IF;
+ END;
+ BEGIN
+  -- Trigger executes before FK validation, so even an unassigned ID is rejected
+  -- by the identity contract itself.
+  UPDATE public.notification_messages SET payment_id=payment+100000000 WHERE id=msg.id;
+  RAISE EXCEPTION 'CB_A_PRODUCER_PAYMENT_REWRITE_ACCEPTED';
+ EXCEPTION WHEN SQLSTATE '55000' THEN
+  IF SQLERRM IS DISTINCT FROM 'AUTOMATION_PRODUCER_SOURCE_IMMUTABLE' THEN RAISE; END IF;
+ END;
+ RAISE NOTICE 'PR359_CBA_AUTOMATION_PRODUCER_SOURCE_UPDATE_FENCE_PASS';
  -- An ordinary payload update is not a producer identity rewrite.
  BEGIN
   UPDATE public.notification_messages SET payload=payload||'{"cbaDeliveryProbe":true}'::jsonb WHERE id=msg.id;

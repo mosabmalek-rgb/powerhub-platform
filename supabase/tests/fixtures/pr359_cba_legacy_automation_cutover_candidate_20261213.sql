@@ -77,6 +77,17 @@ BEGIN
     OR (NEW.payload->'automationId') IS DISTINCT FROM (OLD.payload->'automationId')
     OR (NEW.payload->'operationKey') IS DISTINCT FROM (OLD.payload->'operationKey'))
   THEN RAISE EXCEPTION 'AUTOMATION_PRODUCER_IDENTITY_IMMUTABLE' USING ERRCODE='55000'; END IF;
+  -- V2 provenance also binds the destination and source. Preserve existing
+  -- nullable FK/unconfirmed-payment behavior, but never permit reassignment
+  -- to a different non-null source (including reattachment after detachment).
+  IF OLD.producer_attempt_id IS NOT NULL AND (
+     NEW.recipient IS DISTINCT FROM OLD.recipient
+     OR (NEW.subscriber_id IS NOT NULL AND NEW.subscriber_id IS DISTINCT FROM OLD.subscriber_id)
+     OR (NEW.invoice_id IS NOT NULL AND NEW.invoice_id IS DISTINCT FROM OLD.invoice_id)
+     OR (NEW.payment_id IS NOT NULL AND NEW.payment_id IS DISTINCT FROM OLD.payment_id)
+     OR NEW.send_type IS DISTINCT FROM OLD.send_type
+     OR NEW.schedule_type IS DISTINCT FROM OLD.schedule_type)
+  THEN RAISE EXCEPTION 'AUTOMATION_PRODUCER_SOURCE_IMMUTABLE' USING ERRCODE='55000'; END IF;
   RETURN NEW;
  END IF;
  IF NEW.event_type='invoice_issued' THEN
@@ -159,7 +170,7 @@ END $guard$;
 REVOKE ALL ON FUNCTION public.powerhub_guard_unified_automation_insert_cba() FROM PUBLIC,anon,authenticated,service_role;
 -- Trigger runs as the existing writer; no SECURITY DEFINER or privilege elevation.
 CREATE TRIGGER powerhub_guard_unified_automation_insert_cba
-BEFORE INSERT OR UPDATE OF producer_attempt_id,tenant_id,automation_id,event_type,operation_key,channel,template_id,payload ON public.notification_messages FOR EACH ROW
+BEFORE INSERT OR UPDATE OF producer_attempt_id,tenant_id,automation_id,event_type,operation_key,channel,template_id,payload,recipient,subscriber_id,invoice_id,payment_id,send_type,schedule_type ON public.notification_messages FOR EACH ROW
 EXECUTE FUNCTION public.powerhub_guard_unified_automation_insert_cba();
 
 DO $queue_provenance$
