@@ -480,6 +480,130 @@ SQL
   cba_correction_race
  )
  echo 'PR359_CBA_INDEPENDENT_CORRECTION_RACE_PASS; six commit/replay and rollback/retry pairs; no hosted authorization'
+ # Use the exact locally running PostgREST image with a separate ephemeral
+ # gateway bound only to loopback and the disposable clone. No hosted keys,
+ # no new grants, no exposed service port, no application identity transfer.
+ http_scope="$(runtime_sql -qAt -c "SELECT t.id,s.id,(SELECT id FROM public.users WHERE email='cba-correction-race-maker@example.invalid'),(SELECT id FROM public.users WHERE email='cba-correction-race-checker@example.invalid'),(SELECT s2.id FROM public.sites s2 JOIN public.tenants t2 ON t2.id=s2.tenant_id WHERE t2.slug='cba-a2-vis-fixture') FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id WHERE t.slug='cba-correction-race-fixture';" </dev/null)"
+ [[ "$http_scope" =~ ^[0-9]+\|[0-9]+\|[0-9]+\|[0-9]+\|[0-9]+$ ]]
+ python3 - "$container" "$http_scope" <<'PY'
+import base64, hashlib, hmac, json, os, pathlib, secrets, subprocess, sys, tempfile, time
+import urllib.error, urllib.parse, urllib.request
+
+db_id, scope = sys.argv[1:]
+tenant, site, maker, checker, other_site = map(int, scope.split("|"))
+assert len({maker, checker}) == 2 and site != other_site
+docker = ["docker", "--host", "unix:///var/run/docker.sock"]
+def run(*args):
+    return subprocess.check_output(docker + list(args), stderr=subprocess.DEVNULL, text=True).strip()
+def inspect(name):
+    return json.loads(run("inspect", name))[0]
+
+db = inspect(db_id)
+rest = inspect("supabase_rest_pr359-cba-independent-restore")
+assert db["Name"] == "/supabase_db_pr359-cba-independent-restore"
+assert rest["Name"] == "/supabase_rest_pr359-cba-independent-restore"
+assert db["State"]["Running"] and rest["State"]["Running"]
+nets = set(db["NetworkSettings"]["Networks"]) & set(rest["NetworkSettings"]["Networks"])
+assert len(nets) == 1, "CB_A_HTTP_LOCAL_NETWORK_MISMATCH"
+network = next(iter(nets))
+env = dict(item.split("=", 1) for item in rest["Config"]["Env"] if "=" in item)
+uri = urllib.parse.urlsplit(env["PGRST_DB_URI"])
+aliases = set(db["NetworkSettings"]["Networks"][network].get("Aliases") or [])
+aliases.add(db["Name"].lstrip("/"))
+assert uri.scheme in ("postgres", "postgresql") and uri.username == "authenticator"
+assert uri.hostname in aliases and uri.port in (None, 5432) and uri.path == "/postgres"
+assert uri.password and not uri.fragment
+clone_uri = urllib.parse.urlunsplit(uri._replace(path="/pr359_runtime_integration_test"))
+secret = secrets.token_hex(32)
+name = "cba-independent-rpc-" + secrets.token_hex(6)
+gateway = None
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+def b64(value):
+    return base64.urlsafe_b64encode(value).decode().rstrip("=")
+def token(role):
+    parts = ".".join([b64(b'{"alg":"HS256","typ":"JWT"}'),
+        b64(json.dumps({"role": role, "exp": int(time.time()) + 300}, separators=(",", ":")).encode())])
+    return parts + "." + b64(hmac.new(secret.encode(), parts.encode(), hashlib.sha256).digest())
+def rpc(base, function, args, role):
+    headers = {"Content-Type": "application/json"}
+    if role is not None:
+        headers["Authorization"] = "Bearer " + token(role)
+    req = urllib.request.Request(base + "/rpc/" + function, data=json.dumps(args).encode(), headers=headers)
+    try:
+        with opener.open(req, timeout=15) as response:
+            return response.status, json.load(response)
+    except urllib.error.HTTPError as exc:
+        return exc.code, json.load(exc)
+
+try:
+    with tempfile.TemporaryDirectory(prefix="cba-http-") as tmp:
+        path = pathlib.Path(tmp) / "gateway.env"
+        config = {
+            "PGRST_DB_URI": clone_uri,
+            "PGRST_DB_SCHEMAS": "public",
+            "PGRST_DB_ANON_ROLE": "anon",
+            "PGRST_DB_EXTRA_SEARCH_PATH": "public,extensions",
+            "PGRST_JWT_SECRET": secret,
+            "PGRST_SERVER_HOST": "0.0.0.0",
+            "PGRST_SERVER_PORT": "3000",
+        }
+        assert all("\n" not in v and "\r" not in v for v in config.values())
+        path.write_text("".join(k + "=" + v + "\n" for k,v in config.items()))
+        path.chmod(0o600)
+        gateway = run("run", "--detach", "--rm", "--pull", "never", "--name", name,
+                      "--network", network, "--publish", "127.0.0.1::3000",
+                      "--env-file", str(path), rest["Image"])
+    assert inspect(gateway)["Name"] == "/" + name
+    binding = run("port", gateway, "3000/tcp")
+    assert binding.startswith("127.0.0.1:") and binding[10:].isdigit()
+    base = "http://" + binding
+    for _ in range(60):
+        try:
+            with opener.open(base + "/", timeout=2) as response:
+                if response.status == 200:
+                    break
+        except (OSError, urllib.error.HTTPError):
+            pass
+        time.sleep(0.5)
+    else:
+        raise AssertionError("CB_A_HTTP_GATEWAY_NOT_READY")
+    for family, suffix, expected in (
+        ("receipt_correction", 931, "compensated"),
+        ("refund_recovery", 933, "recovered"),
+        ("application_correction", 935, "corrected"),
+    ):
+        fn = "powerhub_cba_deposit_" + family + "_approve"
+        op = f"cba00000-0000-4000-8000-000000000{suffix}"
+        args = dict(p_tenant=tenant, p_site=site, p_operation=op, p_checker=checker)
+        for role in (None, "authenticated"):
+            code, body = rpc(base, fn, args, role)
+            assert code in (401, 403, 404) and body.get("code") in ("42501", "PGRST202"), (family, "ACL", code, body.get("code"))
+        code, body = rpc(base, fn, {**args, "p_site": other_site}, "service_role")
+        assert code == 403 and body.get("code") == "42501", (family, "scope", code, body.get("code"))
+        code, body = rpc(base, fn, {**args, "p_checker": maker}, "service_role")
+        assert code == 400 and body.get("code") == "22023", (family, "maker", code, body.get("code"))
+        code, body = rpc(base, fn, args, "service_role")
+        assert code == 200 and body.get("operationId") == op and body.get("status") == expected and body.get("replayed") is True and body.get("accountingCertification") == "NOT_CERTIFIED", (family, "replay", code)
+        print("PR359_CBA_RESTORED_HTTP_CORRECTION_REPLAY_PASS family=" + family + " anonymous/authenticated denied; cross-site and self-approval rejected")
+finally:
+    if gateway is not None:
+        subprocess.run(docker + ["rm", "-f", gateway], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+PY
+ # The HTTP attempts must not add any financial rows or messages.
+ runtime_sql -qAt <<'SQL'
+DO $http_reconcile$
+DECLARE t bigint; s bigint;
+BEGIN
+ SELECT x.id,y.id INTO STRICT t,s FROM public.tenants x JOIN public.sites y ON y.tenant_id=x.id WHERE x.slug='cba-correction-race-fixture';
+ IF (SELECT count(*) FROM public.payments p WHERE p.tenant_id=t AND p.site_id=s)<>12
+ OR (SELECT count(*) FROM public.account_transactions a WHERE a.tenant_id=t AND a.site_id=s)<>12
+ OR (SELECT count(*) FROM public.financial_gl_entries g WHERE g.tenant_id=t AND g.site_id=s AND g.source_type='payment')<>12
+ OR (SELECT count(*) FROM public.financial_gl_entries g WHERE g.tenant_id=t AND g.site_id=s AND g.source_type='deposit_application_reversal')<>2
+ OR EXISTS(SELECT 1 FROM public.notification_messages m WHERE m.tenant_id=t)
+ THEN RAISE EXCEPTION 'CB_A_RESTORED_HTTP_REPLAY_MUTATED_FINANCIAL_STATE'; END IF;
+END $http_reconcile$;
+SQL
+ echo 'PR359_CBA_INDEPENDENT_CORRECTION_HTTP_REPLAY_PASS; real loopback PostgREST; no hosted or tRPC acceptance'
 )
 
 # Preserve the exact independently exercised import and its evidence, not a
@@ -515,7 +639,7 @@ chmod 600 "$verified/reference-seed-install-local.sql"
 install -m 600 supabase/tests/pr359_cba_public_url_bootstrap_local.sql "$verified/public-url-bootstrap-local.sql"
 install -m 600 supabase/tests/pr359_cba_identity_knowledge_bootstrap_local.sql "$verified/identity-knowledge-bootstrap-local.sql"
 printf '%s\n' "commit=$(git rev-parse HEAD)" "empty_application_tables=$actual_tables" \
-  'independent_restore_passed=true' 'independent_initialized_runtime_passed=true' 'local_public_url_bootstrap_passed=true' 'local_identity_knowledge_bootstrap_passed=true' 'independent_payment_visibility_passed=true' 'independent_committed_payment_queue_passed=true' 'independent_correction_race_passed=true' 'candidate_only=true' 'release_authorized=false' \
+  'independent_restore_passed=true' 'independent_initialized_runtime_passed=true' 'local_public_url_bootstrap_passed=true' 'local_identity_knowledge_bootstrap_passed=true' 'independent_payment_visibility_passed=true' 'independent_committed_payment_queue_passed=true' 'independent_correction_race_passed=true' 'independent_correction_http_replay_passed=true' 'candidate_only=true' 'release_authorized=false' \
   'ownership_approved=false' 'historical_replay_accepted=false' \
   'seed_data_accepted=false' 'identity_transfer_accepted=false' \
   'reference_seed_candidate=package catalog, feature policies, public support/SMS rows, exact disabled-AI/support-role and payment documentation/plan visibility defaults; independent rollback and committed disposable proof; public URL environment-specific and excluded' \
