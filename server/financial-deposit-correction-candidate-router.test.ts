@@ -32,6 +32,17 @@ describe("deposit correction candidate application boundary",()=>{
   const preview={operationId:op,status:"preview_only",executionAuthorized:false,accountingCertification:"NOT_CERTIFIED",amount:50,period:"2026-12",invoiceId:1,subscriberId:2,originalGLId:3,invoiceCreditBefore:50,invoiceCreditAfter:0,receivableBefore:0,receivableAfter:50,depositBefore:0,depositAfter:50,cashDelta:0,paymentDelta:0,paymentCompletionEventDelta:0,lotRestorations:[{allocationId:1,receiptId:2,amount:50}],proposedLines:[{code:"1200",side:"debit",amount:50},{code:"2260",side:"credit",amount:50}]};
   expect(confirmCandidatePreview(preview,op).candidateOnly).toBe(true);
   expect(()=>confirmCandidatePreview({...preview,cashDelta:1},op)).toThrow();
+  for(const patch of [
+   {invoiceCreditAfter:1},{receivableAfter:49},{depositAfter:51},
+   {lotRestorations:[{allocationId:1,receiptId:2,amount:49}]},
+   {lotRestorations:[{allocationId:1,receiptId:2,amount:25},{allocationId:1,receiptId:2,amount:25}]},
+   {invoiceCreditBefore:50.001},
+  ])expect(()=>confirmCandidatePreview({...preview,...patch},op)).toThrow();
+  const decimal={...preview,amount:0.29,invoiceCreditBefore:0.3,invoiceCreditAfter:0.01,
+   receivableBefore:0.02,receivableAfter:0.31,depositBefore:0.01,depositAfter:0.3,
+   lotRestorations:[{allocationId:1,receiptId:2,amount:0.1},{allocationId:2,receiptId:2,amount:0.19}],
+   proposedLines:preview.proposedLines.map(l=>({...l,amount:0.29}))};
+  expect(confirmCandidatePreview(decimal,op).amount).toBe(0.29);
   expect(()=>confirmCandidatePreview({...preview,proposedLines:[...preview.proposedLines].reverse()},op)).toThrow();
  });
 });
