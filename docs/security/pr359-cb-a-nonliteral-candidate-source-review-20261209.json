@@ -1,6 +1,6 @@
 {
   "format": "PR359_CB_A_NONLITERAL_CANDIDATE_SOURCE_REVIEW_V1",
-  "reviewed_commit": "c4605e2128b8e7763b9577a75866e27200e7f016",
+  "reviewed_commit": "36e1d2e6c8b51909e52d5181f562216af5fdd053",
   "historical_reference_blob": "47476cee7da4e4ab78cf6f43f215b5aa49c1beec",
   "scope": "Exact lexical sites and bounded targets; financial rollback retry. Non-authorizing.",
   "review": [
@@ -45,8 +45,8 @@
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "477dea22c4a17cb1e02d57a761a778139c7293c9",
-      "line": 886,
+      "blob": "d3631c4ddaa807eca327f6621cb6f12ee2d5c8a9",
+      "line": 887,
       "classification": "inline_literal_union",
       "targets": [
         "powerhub_pull_hr_sync_delta",
@@ -55,12 +55,12 @@
         "powerhub_pull_inventory_sync_delta",
         "powerhub_pull_sync_delta"
       ],
-      "observation": "Existing dynamic selection and arguments unchanged; this revision changes only the refund acknowledgement validation. No lock-order or full caller approval."
+      "observation": "Exact reviewed dynamic call unchanged; added validation and typed projection for read-only correction evidence after these sites. No full caller closure or global lock approval."
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "477dea22c4a17cb1e02d57a761a778139c7293c9",
-      "line": 987,
+      "blob": "d3631c4ddaa807eca327f6621cb6f12ee2d5c8a9",
+      "line": 988,
       "classification": "inline_literal_union",
       "targets": [
         "powerhub_get_hr_sync_snapshot",
@@ -69,29 +69,29 @@
         "powerhub_get_inventory_sync_snapshot",
         "powerhub_get_sync_snapshot"
       ],
-      "observation": "Existing dynamic selection and arguments unchanged; this revision changes only the refund acknowledgement validation. No lock-order or full caller approval."
+      "observation": "Exact reviewed dynamic call unchanged; added validation and typed projection for read-only correction evidence after these sites. No full caller closure or global lock approval."
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "477dea22c4a17cb1e02d57a761a778139c7293c9",
-      "line": 1972,
+      "blob": "d3631c4ddaa807eca327f6621cb6f12ee2d5c8a9",
+      "line": 1973,
       "classification": "inline_literal_union",
       "targets": [
         "powerhub_assign_existing_staff",
         "powerhub_assign_existing_staff_with_permissions"
       ],
-      "observation": "Existing dynamic selection and arguments unchanged; this revision changes only the refund acknowledgement validation. No lock-order or full caller approval."
+      "observation": "Exact reviewed dynamic call unchanged; added validation and typed projection for read-only correction evidence after these sites. No full caller closure or global lock approval."
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "477dea22c4a17cb1e02d57a761a778139c7293c9",
-      "line": 2901,
+      "blob": "d3631c4ddaa807eca327f6621cb6f12ee2d5c8a9",
+      "line": 2902,
       "classification": "local_literal_union",
       "targets": [
         "powerhub_create_subscriber_with_opening_reading",
         "powerhub_create_subscriber"
       ],
-      "observation": "Existing dynamic selection and arguments unchanged; this revision changes only the refund acknowledgement validation. No lock-order or full caller approval."
+      "observation": "Exact reviewed dynamic call unchanged; added validation and typed projection for read-only correction evidence after these sites. No full caller closure or global lock approval."
     },
     {
       "file": "server/staff-auth-provisioning.ts",

@@ -22,6 +22,7 @@ import { buildFinancialCloseReadiness } from "./financial-close-readiness";
 import { financialCloseReadinessScope } from "./financial-d9-scope";
 import { validateGLMonthlyComparison } from "./financial-gl-comparison";
 import { validateGLTrend } from "./financial-gl-trend";
+import { validDepositCorrectionEvidence, type DepositCorrectionEvidence } from "./financial-deposit-correction-evidence";
 import { buildDashboardKpiRevisions, DASHBOARD_KPI_REVISION_ENTITIES } from "./dashboard-kpi-revisions";
 import { invoiceDeliveryPolicyFromSetting, isInvoiceDeliveryChannelEnabled, resolveInvoiceNotificationChannels } from "./notification-channels";
 import { defaultInvoiceMessageTemplates, renderInvoiceMessageTemplate } from "./invoice-message-template";
@@ -5329,6 +5330,7 @@ export const powerhubRouter = router({
             ||Number(v.entryId)<=0||v.period!==input.period
             ||v.canReverseGLDirectly!==false
             ||v.accountingCertification!=="NOT_CERTIFIED"
+            ||!validDepositCorrectionEvidence(v)
             ||typeof v.status!=="string";
         }))
         throw new TRPCError({code:"INTERNAL_SERVER_ERROR",
@@ -5343,6 +5345,7 @@ export const powerhubRouter = router({
           reversesEntryId:number|null;existingReversalEntryId:number|null;
           status:string;reasonCode:string;canReverseGLDirectly:false;
           canPrepareAccrualSourceReversal:boolean;
+          depositCorrection?:DepositCorrectionEvidence|null;
           accountingCertification:"NOT_CERTIFIED";
         }>;
       };
