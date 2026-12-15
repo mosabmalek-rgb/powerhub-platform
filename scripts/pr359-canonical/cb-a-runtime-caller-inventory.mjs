@@ -119,9 +119,9 @@ export function bindSqlInternalEdges(coverage,read,edges=sqlInternalEdges){
  assert.equal(new Set(bound.map(e=>e.target)).size,bound.length,'duplicate internal target');
  return bound;
 }
-// Local correction contracts are not yet exposed through the application.
-// Keep them separate from the application closure denominator and require a
-// fresh source review when their exact fixture changes.
+// Local correction contracts now have a candidate-only application router.
+// Keep them separate from release closure and require exact reviewed source
+// identity; no permission expansion or hosted execution is approved.
 export const localCorrectionSource='supabase/tests/fixtures/pr359_cba_deposit_reconciliation_candidate_20261210.sql';
 // Reviewed receipt request adds mandatory documentary reference and preserves actor/leaf call graph.
 export const localCorrectionBlob='a67990a03272eb811a7e1a5e1657f57f572657e4';
@@ -138,7 +138,17 @@ export const localCorrectionContracts=Object.freeze([
  ['powerhub_cba_deposit_application_reversal_payload',['powerhub_cba_deposit_receipt_lot_balance']],
  ['powerhub_cba_deposit_receipt_lot_valid',['powerhub_cba_deposit_receipt_lot_balance']]
 ]);
-export function localCorrectionCoverage(read,files,expectedBlob=localCorrectionBlob){
+export const localCorrectionApplicationBinding=Object.freeze({
+ file:'server/financial-deposit-correction-candidate-router.ts',
+ blob:'2d990a5229e3ae916a1075ecac25749e449e9e7c',
+ targets:Object.freeze([
+  'powerhub_cba_deposit_receipt_correction_request','powerhub_cba_deposit_receipt_correction_approve',
+  'powerhub_cba_deposit_refund_recovery_request','powerhub_cba_deposit_refund_recovery_approve',
+  'powerhub_cba_deposit_application_correction_request','powerhub_cba_deposit_application_correction_approve',
+  'powerhub_cba_deposit_application_correction_preview'
+ ])
+});
+export function localCorrectionCoverage(read,files,expectedBlob=localCorrectionBlob,binding=null){
  const {blob,source}=read(localCorrectionSource);
  assert.equal(blob,expectedBlob,'local correction source drift');
  const definitions=[...source.matchAll(/^CREATE FUNCTION public\.(powerhub_cba_deposit_[a-z0-9_]+)\(/gm)];
@@ -160,8 +170,13 @@ export function localCorrectionCoverage(read,files,expectedBlob=localCorrectionB
    return {target,count:matches.length};
   });
   const literal_rpc_calls=files.flatMap(f=>f.rpc.filter(r=>r.kind==='literal'&&r.name===name).map(r=>({file:f.file,line:r.line})));
-  assert.deepEqual(literal_rpc_calls,[],'local correction contract now has a runtime caller; review required');
-  return {name,source:localCorrectionSource,blob,calls,literal_rpc_calls,application_binding:'PENDING',installed_body_verification_required:true};
+  const expected=binding?.targets.includes(name)===true;
+  if(expected){
+   assert.equal(literal_rpc_calls.length,1,'local correction application call count drift: '+name);
+   assert.equal(literal_rpc_calls[0].file,binding.file,'local correction caller path drift: '+name);
+   assert.equal(files.find(f=>f.file===binding.file)?.blob,binding.blob,'local correction caller source drift');
+  }else assert.deepEqual(literal_rpc_calls,[],'local correction contract now has a runtime caller; review required');
+  return {name,source:localCorrectionSource,blob,calls,literal_rpc_calls,application_binding:expected?'LOCAL_ONLY_SOURCE_BOUND':'PENDING',installed_body_verification_required:true};
  });
 }
 export function candidateCoverage(files,sourceBoundSites=[]){
@@ -324,7 +339,7 @@ export function inventory(ref='HEAD',cwd=process.cwd()){
  const nonliteral_source_review=reconcileNonliteral(files,review);
  const candidate_coverage=candidateCoverage(files,nonliteral_source_review.sites);
  const internal_sql_edges=bindSqlInternalEdges(candidate_coverage,file=>({blob:git(['rev-parse',sha+':'+file]).trim(),source:git(['cat-file','blob',sha+':'+file])}));
- const local_correction_coverage=localCorrectionCoverage(file=>({blob:git(['rev-parse',sha+':'+file]).trim(),source:git(['cat-file','blob',sha+':'+file])}),files);
+ const local_correction_coverage=localCorrectionCoverage(file=>({blob:git(['rev-parse',sha+':'+file]).trim(),source:git(['cat-file','blob',sha+':'+file])}),files,localCorrectionBlob,localCorrectionApplicationBinding);
  const unbound=candidate_coverage.filter(c=>!c.literal_rpc_calls.length&&!c.source_bound_rpc_calls.length&&!internal_sql_edges.some(e=>e.target===c.name));
  assert.deepEqual(unbound.map(c=>c.name),[],'missing current contract call-site evidence; textual mention alone is insufficient');
  return {format:'PR359_CB_A_RUNTIME_CALLER_INVENTORY_V1',commit:sha,candidate_coverage,local_correction_coverage,internal_sql_edges,nonliteral_source_review,evidence_blobs:evidencePins.map(x=>x[1]),reviewed_function_identities:ids.length,target_names:names,tracked_runtime_candidate_blobs:blobs.size,excluded_tree_entries:excluded,matching_files:files.length,files,

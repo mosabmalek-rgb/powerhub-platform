@@ -1,0 +1,114 @@
+// Candidate application binding. Never authorize hosted financial execution.
+import { TRPCError } from "@trpc/server";
+import { z } from "zod";
+import { protectedProcedure, router } from "./_core/trpc";
+import { resolveSupabaseAdminProjectUrl, supabaseAdmin } from "./supabase-admin";
+import { requireSupabaseSiteRole } from "./powerhub-supabase";
+
+const id=z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
+const operation=z.string().uuid().transform(v=>v.toLowerCase());
+const kind=z.enum(["receipt","refund","application"]);
+const scope=z.object({siteId:id,operationId:operation});
+const sourceRequest=scope.extend({sourceId:id,reason:z.string().trim().min(10).max(500)});
+const documentRequest=sourceRequest.extend({reference:z.string().trim().min(8).max(160)});
+const requestInput=z.discriminatedUnion("kind",[
+ documentRequest.extend({kind:z.literal("receipt")}).strict(),
+ documentRequest.extend({kind:z.literal("refund")}).strict(),
+ sourceRequest.extend({kind:z.literal("application")}).strict(),
+]);
+const approvalInput=scope.extend({kind,confirmIndependentReview:z.literal(true)}).strict();
+const previewInput=scope.strict();
+type Kind=z.infer<typeof kind>;
+const terminal={receipt:"compensated",refund:"recovered",application:"corrected"} as const;
+
+// Two independent server-side restrictions: explicit local opt-in and the
+// existing SQL database-name guard. Neither trusts request data or browser env.
+export function candidateDepositRuntimeAllowed(env:NodeJS.ProcessEnv=process.env):boolean {
+ if(env.POWERHUB_CBA_LOCAL_DEPOSIT_CORRECTIONS!=="1"||
+    !["test","development"].includes(env.NODE_ENV??"")||
+    env.VERCEL||env.VERCEL_ENV||!env.SUPABASE_URL)return false;
+ try{
+  const url=new URL(resolveSupabaseAdminProjectUrl(env));
+  return url.protocol==="http:"&&["127.0.0.1","[::1]","localhost"].includes(url.hostname)&&
+   !url.username&&!url.password&&url.pathname==="/"&&!url.search&&!url.hash;
+ }catch{return false;}
+}
+async function authorized(userId:number,siteId:number){
+ if(!candidateDepositRuntimeAllowed())throw new TRPCError({code:"PRECONDITION_FAILED",message:"تصحيح التأمين التجريبي غير متاح في هذه البيئة."});
+ const access=await requireSupabaseSiteRole(userId,siteId,["owner","manager","accountant"],"collectPayments");
+ await requireSupabaseSiteRole(userId,siteId,["owner","manager","accountant"],"viewFinancialReports");
+ return access;
+}
+function unconfirmed():never{
+ throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"لم يتأكد التصحيح. راجع العملية أو أعدها بنفس معرف العملية؛ لا تنشئ معرفًا جديدًا."});
+}
+const responseBase=z.object({operationId:operation,replayed:z.boolean()});
+const requestResponse=responseBase.extend({status:z.enum(["pending_review","compensated","recovered","corrected"]),executionAuthorized:z.literal(false).optional()}).strict();
+const receiptApproval=responseBase.extend({status:z.literal("compensated"),refundPaymentId:id,refundGLEntryId:id,accountingCertification:z.literal("NOT_CERTIFIED")}).strict();
+const refundApproval=responseBase.extend({status:z.literal("recovered"),recoveryPaymentId:id,recoveryGLEntryId:id,accountingCertification:z.literal("NOT_CERTIFIED")}).strict();
+const applicationApproval=responseBase.extend({status:z.literal("corrected"),glEntryId:id,amount:z.number().positive().finite(),accountingCertification:z.literal("NOT_CERTIFIED")}).strict();
+export function confirmCandidateRequest(raw:unknown,kind:Kind,operationId:string){
+ const parsed=requestResponse.safeParse(raw);
+ if(!parsed.success||parsed.data.operationId!==operationId||
+   (parsed.data.status!=="pending_review"&&(parsed.data.status!==terminal[kind]||!parsed.data.replayed))||
+   (kind==="application"&&parsed.data.executionAuthorized!==false))return unconfirmed();
+ return {...parsed.data,kind,candidateOnly:true as const,accountingCertification:"NOT_CERTIFIED" as const,executionAuthorized:false as const};
+}
+export function confirmCandidateApproval(raw:unknown,kind:Kind,operationId:string){
+ const parsed=(kind==="receipt"?receiptApproval:kind==="refund"?refundApproval:applicationApproval).safeParse(raw);
+ if(!parsed.success||parsed.data.operationId!==operationId)return unconfirmed();
+ return {...parsed.data,kind,candidateOnly:true as const,executionAuthorized:false as const};
+}
+const previewResponse=z.object({
+ operationId:operation,status:z.literal("preview_only"),executionAuthorized:z.literal(false),
+ accountingCertification:z.literal("NOT_CERTIFIED"),amount:z.number().positive().finite(),
+ period:z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),invoiceId:id,subscriberId:id,originalGLId:id,
+ invoiceCreditBefore:z.number(),invoiceCreditAfter:z.number(),receivableBefore:z.number(),receivableAfter:z.number(),
+ depositBefore:z.number(),depositAfter:z.number(),cashDelta:z.literal(0),paymentDelta:z.literal(0),
+ paymentCompletionEventDelta:z.literal(0),
+ lotRestorations:z.array(z.object({allocationId:id,receiptId:id,amount:z.number().positive().finite()}).strict()).min(1),
+ proposedLines:z.array(z.object({code:z.enum(["1200","2260"]),side:z.enum(["debit","credit"]),amount:z.number().positive().finite()}).strict()).length(2),
+}).strict();
+export function confirmCandidatePreview(raw:unknown,operationId:string){
+ const parsed=previewResponse.safeParse(raw);
+ if(!parsed.success||parsed.data.operationId!==operationId)return unconfirmed();
+ const v=parsed.data;
+ if(v.proposedLines[0].code!=="1200"||v.proposedLines[0].side!=="debit"||
+    v.proposedLines[1].code!=="2260"||v.proposedLines[1].side!=="credit"||
+    v.proposedLines.some(l=>l.amount!==v.amount))return unconfirmed();
+ return {...v,candidateOnly:true as const};
+}
+export const financialDepositCorrectionCandidateRouter=router({
+ request:protectedProcedure.input(requestInput).mutation(async({ctx,input})=>{
+  const access=await authorized(ctx.user.id,input.siteId);
+  const args={p_tenant:access.tenantId,p_site:input.siteId,p_maker:ctx.user.id,p_operation:input.operationId,p_reason:input.reason};
+  const admin=supabaseAdmin();
+  const result=input.kind==="receipt"
+   ?await admin.rpc("powerhub_cba_deposit_receipt_correction_request",{...args,p_payment:input.sourceId,p_reference:input.reference})
+   :input.kind==="refund"
+    ?await admin.rpc("powerhub_cba_deposit_refund_recovery_request",{...args,p_refund:input.sourceId,p_reference:input.reference})
+    :await admin.rpc("powerhub_cba_deposit_application_correction_request",{...args,p_adjustment:input.sourceId});
+  if(result.error)return unconfirmed();
+  return confirmCandidateRequest(result.data,input.kind,input.operationId);
+ }),
+ approve:protectedProcedure.input(approvalInput).mutation(async({ctx,input})=>{
+  const access=await authorized(ctx.user.id,input.siteId);
+  const args={p_tenant:access.tenantId,p_site:input.siteId,p_checker:ctx.user.id,p_operation:input.operationId};
+  const admin=supabaseAdmin();
+  const result=input.kind==="receipt"
+   ?await admin.rpc("powerhub_cba_deposit_receipt_correction_approve",args)
+   :input.kind==="refund"
+    ?await admin.rpc("powerhub_cba_deposit_refund_recovery_approve",args)
+    :await admin.rpc("powerhub_cba_deposit_application_correction_approve",args);
+  if(result.error)return unconfirmed();
+  return confirmCandidateApproval(result.data,input.kind,input.operationId);
+ }),
+ previewApplication:protectedProcedure.input(previewInput).query(async({ctx,input})=>{
+  const access=await authorized(ctx.user.id,input.siteId);
+  const result=await supabaseAdmin().rpc("powerhub_cba_deposit_application_correction_preview",{
+   p_tenant:access.tenantId,p_site:input.siteId,p_operation:input.operationId,p_reviewer:ctx.user.id,
+  });
+  if(result.error)return unconfirmed();
+  return confirmCandidatePreview(result.data,input.operationId);
+ }),
+});

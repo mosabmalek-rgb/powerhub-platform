@@ -94,4 +94,9 @@ test('local correction contracts remain separate from application closure and de
  assert.throws(()=>localCorrectionCoverage(()=>({blob,source:source.replace('PERFORM public.powerhub_refund_subscriber_security_deposit();','NULL;')}),[],blob),/missing local correction dependency/);
  const runtime=scanRuntimeFile('server/a.ts',blob,'db.rpc("powerhub_cba_deposit_receipt_correction_approve", args);',localCorrectionContracts.map(x=>x[0]));
  assert.throws(()=>localCorrectionCoverage(read,[runtime],blob),/runtime caller/);
+ const binding={file:'server/a.ts',blob,targets:['powerhub_cba_deposit_receipt_correction_approve']};
+ const bound=localCorrectionCoverage(read,[runtime],blob,binding);
+ assert.equal(bound.find(x=>x.name===binding.targets[0]).application_binding,'LOCAL_ONLY_SOURCE_BOUND');
+ assert.throws(()=>localCorrectionCoverage(read,[],blob,binding),/call count drift/);
+ assert.throws(()=>localCorrectionCoverage(read,[runtime],blob,{...binding,blob:'c'.repeat(40)}),/source drift/);
 });
