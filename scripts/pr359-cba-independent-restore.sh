@@ -345,6 +345,13 @@ node --input-type=module -e '
  ' "$work/catalog.json" "$work/runtime-clone-catalog.json"
  runtime_sql -qAt < scripts/pr359-cba-reference-seed-payload.sql > "$work/runtime-clone-seed.json"
  cmp -s "$work/reference-seed-committed-observed.json" "$work/runtime-clone-seed.json"
+ # Exercise the required environment setting separately, never copy a legacy URL.
+ runtime_sql -v cba_public_base_url=https://powerhub-cba.invalid < supabase/tests/pr359_cba_public_url_bootstrap_local.sql
+ url_before="$(runtime_sql -qAt -c "SELECT to_jsonb(p)::text FROM public.platform_settings p WHERE p.setting_key='powerhub_public_url';" </dev/null)"
+ [[ -n "$url_before" ]]
+ runtime_sql -v cba_public_base_url=https://powerhub-cba.invalid < supabase/tests/pr359_cba_public_url_bootstrap_local.sql
+ [[ "$(runtime_sql -qAt -c "SELECT to_jsonb(p)::text FROM public.platform_settings p WHERE p.setting_key='powerhub_public_url';" </dev/null)" == "$url_before" ]]
+ echo 'PR359_CBA_LOCAL_PUBLIC_URL_BOOTSTRAP_PASS; all three runtime resolvers; exact replay; no delivery'
  runtime_sql -v cba_expected_correction_tables=5 < supabase/tests/pr359_cba_clean_start_boundary.sql
  runtime_sql < supabase/tests/pr359_cba_composed_runtime_role.sql
  {
@@ -390,13 +397,21 @@ install -m 600 "$RUNNER_TEMP/cba-a5-disposition.json" "$verified/a5-disposition.
 install -m 600 "$work/reference-seed-committed-counts.json" "$verified/reference-seed-committed-counts.json"
 install -m 600 scripts/pr359-cba-reference-seed-payload.sql "$verified/reference-seed-projection.sql"
 install -m 600 supabase/tests/pr359_cba_reference_seed_restore.sql "$verified/reference-seed-rollback-proof.sql"
+# Ship the same committed local installer used above, including its projection.
+{
+ printf 'BEGIN;\nCREATE TEMP VIEW cba_reference_seed_observed AS\n'
+ cat scripts/pr359-cba-reference-seed-payload.sql
+ cat "$work/reference-seed-committed-local.sql"
+} > "$verified/reference-seed-install-local.sql"
+chmod 600 "$verified/reference-seed-install-local.sql"
+install -m 600 supabase/tests/pr359_cba_public_url_bootstrap_local.sql "$verified/public-url-bootstrap-local.sql"
 printf '%s\n' "commit=$(git rev-parse HEAD)" "empty_application_tables=$actual_tables" \
-  'independent_restore_passed=true' 'independent_initialized_runtime_passed=true' 'candidate_only=true' 'release_authorized=false' \
+  'independent_restore_passed=true' 'independent_initialized_runtime_passed=true' 'local_public_url_bootstrap_passed=true' 'candidate_only=true' 'release_authorized=false' \
   'ownership_approved=false' 'historical_replay_accepted=false' \
   'seed_data_accepted=false' 'identity_transfer_accepted=false' \
   'reference_seed_candidate=package catalog, feature policies, public support/SMS rows, exact disabled-AI/support-role and payment documentation/plan visibility defaults; independent rollback and committed disposable proof; public URL environment-specific and excluded' \
   'knowledge_candidate_payload=source_verified_disposable_only; authorized production author required' \
   'provider_prerequisite=pg_trgm_in_extensions; exact fresh provider defaults required' \
   > "$verified/verified-candidate-manifest.txt"
-(cd "$verified" && sha256sum application-schema.sql public-schema.sql candidate-catalog.json candidate-identity-comparison.json manifest.txt source-inventory.json reference-seed-candidate.json source-SHA256SUMS verified-import.sql fresh-provider-public.sql fresh-provider-catalog.json independent-parity-report.json a5-disposition.json knowledge-seed-candidate.sql knowledge-seed-local-verification.sql reference-seed-committed-counts.json reference-seed-projection.sql reference-seed-rollback-proof.sql verified-candidate-manifest.txt > SHA256SUMS && sha256sum --strict -c SHA256SUMS)
+(cd "$verified" && sha256sum application-schema.sql public-schema.sql candidate-catalog.json candidate-identity-comparison.json manifest.txt source-inventory.json reference-seed-candidate.json source-SHA256SUMS verified-import.sql fresh-provider-public.sql fresh-provider-catalog.json independent-parity-report.json a5-disposition.json knowledge-seed-candidate.sql knowledge-seed-local-verification.sql reference-seed-committed-counts.json reference-seed-projection.sql reference-seed-rollback-proof.sql reference-seed-install-local.sql public-url-bootstrap-local.sql verified-candidate-manifest.txt > SHA256SUMS && sha256sum --strict -c SHA256SUMS)
 echo 'PR359_CBA_VERIFIED_BASELINE_CANDIDATE_PACKAGE_PASS; no release authorization'

@@ -92,6 +92,7 @@ const candidatePaths=new Set([...candidateRoots, ...[
   "supabase/tests/pr359_cba_composed_catalog_assert.sql",
   "supabase/tests/pr359_cba_composed_runtime_role.sql",
   "supabase/tests/pr359_cba_composed_a2_positive_run.sql",
+  "supabase/tests/pr359_cba_public_url_bootstrap_local.sql",
   "supabase/tests/financial_d11_supplier_refund_subledger_cash.sql",
   "supabase/tests/financial_d12_supplier_correction_subledger.sql",
   "supabase/tests/financial_d28_source_cash_gl_chain.sql",
