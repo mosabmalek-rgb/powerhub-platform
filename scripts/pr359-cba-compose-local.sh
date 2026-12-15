@@ -425,10 +425,12 @@ if [[ "$kind" == historical-candidate ]]; then
          const x=JSON.parse(raw);if(x.format!=="powerhub-cba-reference-seed-v1"||x.catalog?.setting_key!=="subscription_package_catalog"||x.catalog?.is_enabled!==true||
           !Array.isArray(x.catalog?.value?.packages)||!x.catalog.value.packages.length||!Array.isArray(x.features)||!x.features.length||
           !Array.isArray(x.policies)||!x.policies.length)throw Error("incomplete reference seed");
-         for(const k of ["supportCategories","supportSla","supportSettings","supportTags","supportQuickReplies","smsPlans","supportCapability"]){
+         for(const k of ["supportCategories","supportSla","supportSettings","supportTags","supportQuickReplies","smsPlans","supportCapability","globalSettings"]){
           if(!Array.isArray(x[k])||!x[k].length)throw Error("missing reference section "+k);
          }
-         if(x.aiDefaults?.enabled!==false||x.supportCapability.length!==1||
+         if(x.aiDefaults?.enabled!==false||x.aiDefaults.model!=="gemini-2.5-flash"||
+           x.globalSettings.length!==2||x.globalSettings[0].setting_key!=="payment_documentation"||
+           x.globalSettings[1].setting_key!=="public_plan_visibility"||x.supportCapability.length!==1||
            x.supportCapability[0].platform_role!=="platform_support"||
            x.supportCapability[0].capability!=="manageSupportChat"||
            x.supportCapability[0].is_allowed!==true)throw Error("private bootstrap source drift");

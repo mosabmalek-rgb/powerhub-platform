@@ -30,8 +30,13 @@ BEGIN
  OR expected->'supportCapability' IS DISTINCT FROM
    '[{"platform_role":"platform_support","capability":"manageSupportChat","is_allowed":true}]'::jsonb
  OR expected->'aiDefaults' IS DISTINCT FROM
-   '{"id":true,"enabled":false,"model":"openai/gpt-5.5","min_retrieval_score":0.05,"max_articles":5,"max_history_messages":12,"handoff_on_unknown":true}'::jsonb
+   '{"id":true,"enabled":false,"model":"gemini-2.5-flash","min_retrieval_score":0.05,"max_articles":5,"max_history_messages":12,"handoff_on_unknown":true}'::jsonb
  THEN RAISE EXCEPTION 'CB_A_REFERENCE_SEED_INVALID_PAYLOAD'; END IF;
+ -- Source migrations 20260920213000 and 20261019130000. Never import the
+ -- historic public base URL or arbitrary global settings into a new environment.
+ IF expected->'globalSettings' IS DISTINCT FROM
+  '[{"setting_key":"payment_documentation","is_enabled":true,"value":{"feature":"payment_documentation","defaultPolicy":"addon"},"message":"إتاحة توثيق الدفع الإلكتروني لأصحاب المولدات بحسب سياسة الباقة وتفعيل الحساب."},{"setting_key":"public_plan_visibility","is_enabled":true,"value":{"showPlans":true},"message":"التحكم الإداري في عرض باقات الاشتراك على الصفحة الرئيسية."}]'::jsonb
+ THEN RAISE EXCEPTION 'CB_A_GLOBAL_REFERENCE_SETTINGS_SOURCE_DRIFT'; END IF;
  feature_count:=jsonb_array_length(expected->'features');
  policy_count:=jsonb_array_length(expected->'policies');
  package_count:=jsonb_array_length(catalog->'value'->'packages');
@@ -63,6 +68,15 @@ BEGIN
   FROM jsonb_to_record(catalog) AS p(setting_key text,is_enabled boolean,value jsonb,message text)
   ON CONFLICT(setting_key) DO NOTHING;
   GET DIAGNOSTICS n_catalog=ROW_COUNT;
+  INSERT INTO public.platform_settings(setting_key,is_enabled,value,message)
+  SELECT x.setting_key,x.is_enabled,x.value,x.message
+  FROM jsonb_to_recordset(expected->'globalSettings') AS x(setting_key text,is_enabled boolean,value jsonb,message text)
+  ON CONFLICT(setting_key) DO NOTHING;
+  GET DIAGNOSTICS affected=ROW_COUNT;
+  IF (attempt=1 AND affected<>2) OR (attempt=2 AND affected<>0)
+  THEN RAISE EXCEPTION 'CB_A_GLOBAL_REFERENCE_SETTINGS_REPLAY_MISMATCH'; END IF;
+  IF EXISTS(SELECT 1 FROM public.platform_settings WHERE setting_key='powerhub_public_url')
+  THEN RAISE EXCEPTION 'CB_A_ENVIRONMENT_URL_TRANSFERRED'; END IF;
   SELECT count(*) INTO generated_count FROM public.package_feature_policies;
   IF generated_count>policy_count OR EXISTS(
     SELECT 1 FROM public.package_feature_policies p WHERE NOT EXISTS(
@@ -114,7 +128,7 @@ BEGIN
   extra_rows:=extra_rows+affected;
   -- Recreate the two exact migration defaults, never copy user/actor identity.
   INSERT INTO private.chat_ai_settings(id,enabled,model,min_retrieval_score,max_articles,max_history_messages,handoff_on_unknown)
-  VALUES(true,false,'openai/gpt-5.5',0.05,5,12,true) ON CONFLICT(id) DO NOTHING;
+  VALUES(true,false,'gemini-2.5-flash',0.05,5,12,true) ON CONFLICT(id) DO NOTHING;
   GET DIAGNOSTICS affected=ROW_COUNT;
   IF (attempt=1 AND affected<>1) OR (attempt=2 AND affected<>0)
   THEN RAISE EXCEPTION 'CB_A_AI_DEFAULT_REPLAY_MISMATCH'; END IF;
@@ -164,6 +178,7 @@ BEGIN
  OR EXISTS(SELECT 1 FROM private.platform_capability_policies WHERE updated_by_user_id IS NOT NULL)
  THEN RAISE EXCEPTION 'CB_A_PRIVATE_BOOTSTRAP_BOUNDARY'; END IF;
  RAISE NOTICE 'PR359_CBA_PRIVATE_DEFAULTS_SEED_PASS; disabled AI; exact platform_support migration policy; no actor identity';
+ RAISE NOTICE 'PR359_CBA_GLOBAL_REFERENCE_SETTINGS_SEED_PASS; payment documentation and plan visibility; URL environment-specific';
 END $reference_seed$;
 SET LOCAL ROLE service_role;
 DO $runtime$

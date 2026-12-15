@@ -33,4 +33,9 @@ SELECT jsonb_build_object(
  'supportCapability',coalesce((SELECT jsonb_agg(jsonb_build_object('platform_role',p.platform_role,
    'capability',p.capability,'is_allowed',p.is_allowed) ORDER BY p.platform_role,p.capability)
    FROM private.platform_capability_policies p),'[]'::jsonb)
+,
+ -- Only reviewed global reference settings, not the deployment-specific public URL.
+ 'globalSettings',coalesce((SELECT jsonb_agg(jsonb_build_object('setting_key',p.setting_key,
+   'is_enabled',p.is_enabled,'value',p.value,'message',p.message) ORDER BY p.setting_key)
+   FROM public.platform_settings p WHERE p.setting_key IN ('payment_documentation','public_plan_visibility')),'[]'::jsonb)
 ) AS payload;

@@ -72,7 +72,7 @@ case "$1" in
       esac
     elif [[ "$input" == *'Explicit reference-data projection, never a general data dump.'* ]]; then
       [[ "$CASE" != reference_seed_failure ]] || exit 1
-      printf '%s\n' '{"format":"powerhub-cba-reference-seed-v1","catalog":{"setting_key":"subscription_package_catalog","is_enabled":true,"value":{"packages":[{"code":"fixture"}]},"message":"Synthetic mock"},"features":[{"feature_key":"subscriber_management"}],"policies":[{"package_code":"fixture","feature_key":"subscriber_management"}]}'
+      printf '%s\n' '{"format":"powerhub-cba-reference-seed-v1","catalog":{"setting_key":"subscription_package_catalog","is_enabled":true,"value":{"packages":[{"code":"fixture"}]},"message":"Synthetic mock"},"features":[{"feature_key":"subscriber_management"}],"policies":[{"package_code":"fixture","feature_key":"subscriber_management"}],"supportCategories":[{"code":"fixture"}],"supportSla":[{"priority":"normal"}],"supportSettings":[{"id":true}],"supportTags":[{"code":"fixture"}],"supportQuickReplies":[{"shortcut":"fixture"}],"smsPlans":[{"code":"fixture"}],"supportCapability":[{"platform_role":"platform_support","capability":"manageSupportChat","is_allowed":true}],"aiDefaults":{"id":true,"enabled":false,"model":"gemini-2.5-flash","min_retrieval_score":0.05,"max_articles":5,"max_history_messages":12,"handoff_on_unknown":true},"globalSettings":[{"setting_key":"payment_documentation","is_enabled":true,"value":{"feature":"payment_documentation","defaultPolicy":"addon"}},{"setting_key":"public_plan_visibility","is_enabled":true,"value":{"showPlans":true}}]}'
     elif [[ "$input" == *'Candidate-only catalog identities.'* ]]; then
       if [[ "$CASE" == catalog_failure ]]; then
         printf '%s\n' '{"schemas":["public"],"objects":[]}'
