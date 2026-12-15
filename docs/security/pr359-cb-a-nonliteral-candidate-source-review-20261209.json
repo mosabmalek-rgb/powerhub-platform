@@ -1,8 +1,8 @@
 {
   "format": "PR359_CB_A_NONLITERAL_CANDIDATE_SOURCE_REVIEW_V1",
-  "reviewed_commit": "36e1d2e6c8b51909e52d5181f562216af5fdd053",
+  "reviewed_commit": "ac3711e249165a386a2dad9adf71f48ae3e35c60",
   "historical_reference_blob": "47476cee7da4e4ab78cf6f43f215b5aa49c1beec",
-  "scope": "Exact lexical sites and bounded targets; financial rollback retry. Non-authorizing.",
+  "scope": "Exact lexical sites and bounded targets; financial rollback retry and disposable HTTP replay. Non-authorizing.",
   "review": [
     {
       "file": "client/src/pages/SupportCenterPage.tsx",
@@ -123,6 +123,62 @@
         "powerhub_cba_deposit_application_correction_approve"
       ],
       "observation": "The heredoc calls public.$rpc, bound only by the three literal case arms over receipt/recovery/application in the preceding loop. Disposable CI database and service_role only; six real concurrent pairs passed. Not an HTTP application entrypoint or global lock closure."
+    },
+    {
+      "file": "scripts/pr359-cba-independent-restore.sh",
+      "blob": "99566afa752d2ff82e11aeb037e18144f9232379",
+      "line": 527,
+      "classification": "disposable_python_http_helper_declaration",
+      "targets": [],
+      "observation": "Python helper declaration, not a call. Constructs loopback RPC URL; only called in the three-family finite loop."
+    },
+    {
+      "file": "scripts/pr359-cba-independent-restore.sh",
+      "blob": "99566afa752d2ff82e11aeb037e18144f9232379",
+      "line": 579,
+      "classification": "disposable_http_literal_union",
+      "targets": [
+        "powerhub_cba_deposit_receipt_correction_approve",
+        "powerhub_cba_deposit_refund_recovery_approve",
+        "powerhub_cba_deposit_application_correction_approve"
+      ],
+      "observation": "Finite correction approval family loop, fixed RPC suffix, disposable restored clone only. Anonymous and authenticated ACL rejection. No hosted or global caller approval."
+    },
+    {
+      "file": "scripts/pr359-cba-independent-restore.sh",
+      "blob": "99566afa752d2ff82e11aeb037e18144f9232379",
+      "line": 581,
+      "classification": "disposable_http_literal_union",
+      "targets": [
+        "powerhub_cba_deposit_receipt_correction_approve",
+        "powerhub_cba_deposit_refund_recovery_approve",
+        "powerhub_cba_deposit_application_correction_approve"
+      ],
+      "observation": "Finite correction approval family loop, fixed RPC suffix, disposable restored clone only. Cross-site denial. No hosted or global caller approval."
+    },
+    {
+      "file": "scripts/pr359-cba-independent-restore.sh",
+      "blob": "99566afa752d2ff82e11aeb037e18144f9232379",
+      "line": 583,
+      "classification": "disposable_http_literal_union",
+      "targets": [
+        "powerhub_cba_deposit_receipt_correction_approve",
+        "powerhub_cba_deposit_refund_recovery_approve",
+        "powerhub_cba_deposit_application_correction_approve"
+      ],
+      "observation": "Finite correction approval family loop, fixed RPC suffix, disposable restored clone only. Self-approval denial. No hosted or global caller approval."
+    },
+    {
+      "file": "scripts/pr359-cba-independent-restore.sh",
+      "blob": "99566afa752d2ff82e11aeb037e18144f9232379",
+      "line": 585,
+      "classification": "disposable_http_literal_union",
+      "targets": [
+        "powerhub_cba_deposit_receipt_correction_approve",
+        "powerhub_cba_deposit_refund_recovery_approve",
+        "powerhub_cba_deposit_application_correction_approve"
+      ],
+      "observation": "Finite correction approval family loop, fixed RPC suffix, disposable restored clone only. Exact service-role replay. No hosted or global caller approval."
     }
   ],
   "full_caller_closure_approved": false,
