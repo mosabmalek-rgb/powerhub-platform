@@ -425,6 +425,13 @@ if [[ "$kind" == historical-candidate ]]; then
          const x=JSON.parse(raw);if(x.format!=="powerhub-cba-reference-seed-v1"||x.catalog?.setting_key!=="subscription_package_catalog"||x.catalog?.is_enabled!==true||
           !Array.isArray(x.catalog?.value?.packages)||!x.catalog.value.packages.length||!Array.isArray(x.features)||!x.features.length||
           !Array.isArray(x.policies)||!x.policies.length)throw Error("incomplete reference seed");
+         for(const k of ["supportCategories","supportSla","supportSettings","supportTags","supportQuickReplies","smsPlans","supportCapability"]){
+          if(!Array.isArray(x[k])||!x[k].length)throw Error("missing reference section "+k);
+         }
+         if(x.aiDefaults?.enabled!==false||x.supportCapability.length!==1||
+           x.supportCapability[0].platform_role!=="platform_support"||
+           x.supportCapability[0].capability!=="manageSupportChat"||
+           x.supportCapability[0].is_allowed!==true)throw Error("private bootstrap source drift");
          console.log("PR359_CBA_REFERENCE_SEED_CAPTURE_PASS features="+x.features.length+" policies="+x.policies.length+"; disposable migration data only");
        ' "$snapshot_stage/reference-seed-candidate.json"; then
       printf '%s\n' "commit=$(git rev-parse HEAD)" 'scope=public and selected application namespace candidates; no table data or cluster globals' \

@@ -25,6 +25,12 @@ BEGIN
  OR jsonb_typeof(expected->'supportTags') IS DISTINCT FROM 'array' OR jsonb_array_length(expected->'supportTags')=0
  OR jsonb_typeof(expected->'supportQuickReplies') IS DISTINCT FROM 'array' OR jsonb_array_length(expected->'supportQuickReplies')=0
  OR jsonb_typeof(expected->'smsPlans') IS DISTINCT FROM 'array' OR jsonb_array_length(expected->'smsPlans')=0
+ -- Only the explicitly migrated platform_support capability is allowed.
+ -- The AI agent must start disabled. Reject changed source, never copy arbitrary grants.
+ OR expected->'supportCapability' IS DISTINCT FROM
+   '[{"platform_role":"platform_support","capability":"manageSupportChat","is_allowed":true}]'::jsonb
+ OR expected->'aiDefaults' IS DISTINCT FROM
+   '{"id":true,"enabled":false,"model":"openai/gpt-5.5","min_retrieval_score":0.05,"max_articles":5,"max_history_messages":12,"handoff_on_unknown":true}'::jsonb
  THEN RAISE EXCEPTION 'CB_A_REFERENCE_SEED_INVALID_PAYLOAD'; END IF;
  feature_count:=jsonb_array_length(expected->'features');
  policy_count:=jsonb_array_length(expected->'policies');
@@ -39,6 +45,8 @@ BEGIN
  OR EXISTS(SELECT 1 FROM public.chat_support_tags)
  OR EXISTS(SELECT 1 FROM public.chat_support_quick_replies)
  OR EXISTS(SELECT 1 FROM public.platform_sms_plans)
+ OR EXISTS(SELECT 1 FROM private.chat_ai_settings)
+ OR EXISTS(SELECT 1 FROM private.platform_capability_policies)
  OR EXISTS(SELECT 1 FROM public.tenants) OR EXISTS(SELECT 1 FROM public.users)
  THEN RAISE EXCEPTION 'CB_A_REFERENCE_SEED_EMPTY_BOUNDARY'; END IF;
  FOR attempt IN 1..2 LOOP
@@ -104,8 +112,20 @@ BEGIN
   ON CONFLICT(code) DO NOTHING;
   GET DIAGNOSTICS affected=ROW_COUNT;
   extra_rows:=extra_rows+affected;
+  -- Recreate the two exact migration defaults, never copy user/actor identity.
+  INSERT INTO private.chat_ai_settings(id,enabled,model,min_retrieval_score,max_articles,max_history_messages,handoff_on_unknown)
+  VALUES(true,false,'openai/gpt-5.5',0.05,5,12,true) ON CONFLICT(id) DO NOTHING;
+  GET DIAGNOSTICS affected=ROW_COUNT;
+  IF (attempt=1 AND affected<>1) OR (attempt=2 AND affected<>0)
+  THEN RAISE EXCEPTION 'CB_A_AI_DEFAULT_REPLAY_MISMATCH'; END IF;
+  INSERT INTO private.platform_capability_policies(platform_role,capability,is_allowed)
+  VALUES('platform_support','manageSupportChat',true) ON CONFLICT(platform_role,capability) DO NOTHING;
+  GET DIAGNOSTICS affected=ROW_COUNT;
+  IF (attempt=1 AND affected<>1) OR (attempt=2 AND affected<>0)
+  THEN RAISE EXCEPTION 'CB_A_SUPPORT_CAPABILITY_REPLAY_MISMATCH'; END IF;
   expected_extra:=jsonb_array_length(expected->'supportCategories')+jsonb_array_length(expected->'supportSla')+jsonb_array_length(expected->'supportSettings')+jsonb_array_length(expected->'supportTags')+jsonb_array_length(expected->'supportQuickReplies')+jsonb_array_length(expected->'smsPlans');
-  IF extra_rows IS DISTINCT FROM CASE WHEN attempt=1 THEN expected_extra ELSE 0 END
+  IF (attempt=1 AND extra_rows IS DISTINCT FROM expected_extra)
+     OR (attempt=2 AND extra_rows IS DISTINCT FROM 0)
   THEN RAISE EXCEPTION 'CB_A_PUBLIC_REFERENCE_EXTRA_REPLAY_MISMATCH'; END IF;
   SELECT payload INTO STRICT observed FROM pg_temp.cba_reference_seed_observed;
   IF observed IS DISTINCT FROM expected
@@ -122,7 +142,9 @@ BEGIN
     (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id) FROM public.chat_support_settings p),
     (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.code) FROM public.chat_support_tags p),
     (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.shortcut) FROM public.chat_support_quick_replies p),
-    (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.code) FROM public.platform_sms_plans p))
+    (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.code) FROM public.platform_sms_plans p),
+    (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id) FROM private.chat_ai_settings p),
+    (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.platform_role,p.capability) FROM private.platform_capability_policies p))
   INTO policy_after_replay;
   IF attempt=1 THEN
    policy_before_replay:=policy_after_replay;
@@ -132,7 +154,16 @@ BEGIN
   END IF;
  END LOOP;
  RAISE NOTICE 'PR359_CBA_REFERENCE_SEED_EXACT_REPLAY_PASS; packages=% features=% policies=% replay=0',package_count,feature_count,policy_count;
- RAISE NOTICE 'PR359_CBA_PUBLIC_SUPPORT_SMS_SEED_PASS; rows=% replay=0; no identities or private settings',expected_extra;
+ RAISE NOTICE 'PR359_CBA_PUBLIC_SUPPORT_SMS_SEED_PASS; rows=% replay=0; no identities',expected_extra;
+ -- ACLs must remain unchanged: the known default policy is not a browser write grant.
+ IF has_table_privilege('anon','private.platform_capability_policies','INSERT')
+ OR has_table_privilege('anon','private.platform_capability_policies','UPDATE')
+ OR has_table_privilege('authenticated','private.platform_capability_policies','INSERT')
+ OR has_table_privilege('authenticated','private.platform_capability_policies','UPDATE')
+ OR EXISTS(SELECT 1 FROM private.chat_ai_settings WHERE enabled OR updated_by_user_id IS NOT NULL)
+ OR EXISTS(SELECT 1 FROM private.platform_capability_policies WHERE updated_by_user_id IS NOT NULL)
+ THEN RAISE EXCEPTION 'CB_A_PRIVATE_BOOTSTRAP_BOUNDARY'; END IF;
+ RAISE NOTICE 'PR359_CBA_PRIVATE_DEFAULTS_SEED_PASS; disabled AI; exact platform_support migration policy; no actor identity';
 END $reference_seed$;
 SET LOCAL ROLE service_role;
 DO $runtime$
@@ -167,6 +198,8 @@ BEGIN
  OR EXISTS(SELECT 1 FROM public.chat_support_tags)
  OR EXISTS(SELECT 1 FROM public.chat_support_quick_replies)
  OR EXISTS(SELECT 1 FROM public.platform_sms_plans)
+ OR EXISTS(SELECT 1 FROM private.chat_ai_settings)
+ OR EXISTS(SELECT 1 FROM private.platform_capability_policies)
  OR EXISTS(SELECT 1 FROM public.tenants)
  OR EXISTS(SELECT 1 FROM public.users)
  THEN RAISE EXCEPTION 'CB_A_REFERENCE_SEED_ROLLBACK_MISMATCH'; END IF;

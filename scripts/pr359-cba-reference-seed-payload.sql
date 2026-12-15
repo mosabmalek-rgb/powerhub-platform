@@ -23,4 +23,14 @@ SELECT jsonb_build_object(
  'supportTags',coalesce((SELECT jsonb_agg(jsonb_build_object('code',p.code,'name',p.name,'color',p.color,'is_active',p.is_active) ORDER BY p.code) FROM public.chat_support_tags p),'[]'::jsonb),
  'supportQuickReplies',coalesce((SELECT jsonb_agg(jsonb_build_object('category_code',p.category_code,'shortcut',p.shortcut,'title',p.title,'body',p.body,'is_active',p.is_active) ORDER BY p.shortcut) FROM public.chat_support_quick_replies p),'[]'::jsonb),
  'smsPlans',coalesce((SELECT jsonb_agg(jsonb_build_object('code',p.code,'name',p.name,'description',p.description,'included_messages',p.included_messages,'is_active',p.is_active) ORDER BY p.code) FROM public.platform_sms_plans p),'[]'::jsonb)
+,
+ -- Restricted, source-reviewed private bootstrap projections. No arbitrary JSON,
+ -- actor IDs, tokens, credentials, or environment-specific configuration.
+ 'aiDefaults',(SELECT jsonb_build_object('id',a.id,'enabled',a.enabled,'model',a.model,
+   'min_retrieval_score',a.min_retrieval_score,'max_articles',a.max_articles,
+   'max_history_messages',a.max_history_messages,'handoff_on_unknown',a.handoff_on_unknown)
+   FROM private.chat_ai_settings a WHERE a.id=true),
+ 'supportCapability',coalesce((SELECT jsonb_agg(jsonb_build_object('platform_role',p.platform_role,
+   'capability',p.capability,'is_allowed',p.is_allowed) ORDER BY p.platform_role,p.capability)
+   FROM private.platform_capability_policies p),'[]'::jsonb)
 ) AS payload;

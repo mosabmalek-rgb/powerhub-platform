@@ -94,6 +94,11 @@ BEGIN
    END IF;
   END LOOP;
   RAISE NOTICE 'PR359_CBA_MIGRATION_SEED_POPULATED_RELATIONS %',seed_inventory;
+  -- Expose only names/types of remaining global settings, never their values,
+  -- message contents or actor IDs. This binds the next disposition to actual keys.
+  RAISE NOTICE 'PR359_CBA_PLATFORM_SETTING_KEY_INVENTORY %',
+   (SELECT jsonb_agg(jsonb_build_object('key',setting_key,'valueType',jsonb_typeof(value))
+    ORDER BY setting_key) FROM public.platform_settings);
  END IF;
 END $clean_start$;
 ROLLBACK;

@@ -240,7 +240,7 @@ printf '%s\n' "commit=$(git rev-parse HEAD)" "empty_application_tables=$actual_t
   'independent_restore_passed=true' 'candidate_only=true' 'release_authorized=false' \
   'ownership_approved=false' 'historical_replay_accepted=false' \
   'seed_data_accepted=false' 'identity_transfer_accepted=false' \
-  'reference_seed_candidate=package catalog, feature policies, public support and SMS reference rows; independent rollback-only proof; private settings and other platform settings excluded' \
+  'reference_seed_candidate=package catalog, feature policies, public support/SMS rows and exact disabled-AI/support-role defaults; independent rollback-only proof; other platform settings excluded' \
   'knowledge_candidate_payload=source_verified_disposable_only; authorized production author required' \
   'provider_prerequisite=pg_trgm_in_extensions; exact fresh provider defaults required' \
   > "$verified/verified-candidate-manifest.txt"
