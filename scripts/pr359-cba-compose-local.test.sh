@@ -70,6 +70,9 @@ case "$1" in
           else echo '0|0|0|0'; fi;;
         *) exit 98;;
       esac
+    elif [[ "$input" == *'Explicit reference-data projection, never a general data dump.'* ]]; then
+      [[ "$CASE" != reference_seed_failure ]] || exit 1
+      printf '%s\n' '{"format":"powerhub-cba-reference-seed-v1","catalog":{"setting_key":"subscription_package_catalog","is_enabled":true,"value":{"packages":[{"code":"fixture"}]},"message":"Synthetic mock"},"features":[{"feature_key":"subscriber_management"}],"policies":[{"package_code":"fixture","feature_key":"subscriber_management"}]}'
     elif [[ "$input" == *'Candidate-only catalog identities.'* ]]; then
       if [[ "$CASE" == catalog_failure ]]; then
         printf '%s\n' '{"schemas":["public"],"objects":[]}'
@@ -356,9 +359,11 @@ grep -q PR359_CBA_OWNERSHIP_OBSERVATIONS_PASS "$work/out"
 grep -q PR359_CBA_COMPARABLE_ROOT_ADJACENCY_PASS "$work/out"
 grep -q PR359_CBA_MANAGED_DEPENDENCY_EDGE_COVERAGE_PASS "$work/out"
 test -s "$CBA_SCHEMA_SNAPSHOT/application-schema.sql"
-rm -f "$CBA_SCHEMA_SNAPSHOT/"{public-schema.sql,application-schema.sql,candidate-catalog.json,candidate-identity-comparison.json,manifest.txt,SHA256SUMS,source-inventory.json}
+test -s "$CBA_SCHEMA_SNAPSHOT/reference-seed-candidate.json"
+grep -q PR359_CBA_REFERENCE_SEED_CAPTURE_PASS "$work/out"
+rm -f "$CBA_SCHEMA_SNAPSHOT/"{public-schema.sql,application-schema.sql,candidate-catalog.json,candidate-identity-comparison.json,manifest.txt,SHA256SUMS,source-inventory.json,reference-seed-candidate.json}
 rmdir "$CBA_SCHEMA_SNAPSHOT"
-for CASE in snapshot_failure catalog_failure positive_run_failure; do
+for CASE in snapshot_failure catalog_failure reference_seed_failure positive_run_failure; do
   export CASE
   : > "$CBA_TEST_LOG"; : > "$CBA_TEST_STATE"
   if bash scripts/pr359-cba-compose-local.sh historical-candidate supabase_db_pr359-cba-local-schema > "$work/out" 2>&1; then cat "$work/out"; exit 1; fi

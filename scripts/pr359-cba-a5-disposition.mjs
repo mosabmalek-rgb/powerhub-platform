@@ -8,7 +8,7 @@ import {createHash} from "node:crypto";
 
 const [directory,output]=process.argv.slice(2);
 assert.ok(directory&&output&&process.argv.length===4,"usage: node pr359-cba-a5-disposition.mjs <package-directory> <new-json>");
-const required=["application-schema.sql","candidate-catalog.json","candidate-identity-comparison.json","manifest.txt","public-schema.sql","source-inventory.json"].sort();
+const required=["application-schema.sql","candidate-catalog.json","candidate-identity-comparison.json","manifest.txt","public-schema.sql","source-inventory.json","reference-seed-candidate.json"].sort();
 const hashes=new Map();
 for(const line of readFileSync(join(directory,"SHA256SUMS"),"utf8").trim().split(/\r?\n/)){
  const m=/^([a-f0-9]{64}) [ *]([a-z-]+\.(?:sql|json|txt))$/.exec(line);

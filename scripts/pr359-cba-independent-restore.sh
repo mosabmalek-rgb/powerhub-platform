@@ -203,6 +203,18 @@ SQL
 [[ "$expected_tables" =~ ^[1-9][0-9]*$ && "$actual_tables" == "$expected_tables" ]] || { echo PR359_CBA_FULL_EMPTY_BOUNDARY_COUNT_MISMATCH >&2; exit 1; }
 echo "PR359_CBA_INDEPENDENT_RESTORE_FULL_EMPTY_BOUNDARY_PASS tables=$actual_tables; schema-only; seed acceptance separate"
 
+# Prove the minimal catalog/feature bootstrap on this independent schema
+# without persisting rows, modifying ACLs, or introducing a synthetic identity.
+# The payload is checked by the source package hash and parsed by psql's
+# quoted-variable syntax, never interpolated into raw SQL.
+[[ -s "$package/reference-seed-candidate.json" && "$(wc -c < "$package/reference-seed-candidate.json")" -le 100000 ]] || exit 1
+{
+  printf 'BEGIN;\nCREATE TEMP VIEW cba_reference_seed_observed AS\n'
+  cat scripts/pr359-cba-reference-seed-payload.sql
+  cat supabase/tests/pr359_cba_reference_seed_restore.sql
+} | sql -qAt -v cba_reference_seed_json="$(cat "$package/reference-seed-candidate.json")"
+echo 'PR359_CBA_REFERENCE_SEED_INDEPENDENT_PROOF_PASS; limited reference data only; no seed authorization'
+
 
 # Preserve the exact independently exercised import and its evidence, not a
 # newly generated approximation. Publish only after strict parity and the
@@ -215,7 +227,7 @@ mkdir -m 700 "$verified"
 node scripts/pr359-cba-knowledge-source-check.mjs
 install -m 600 docs/security/pr359-cb-a-knowledge-seed-candidate-20261209.sql "$verified/knowledge-seed-candidate.sql"
 install -m 600 supabase/tests/fixtures/pr359_cba_knowledge_seed_candidate_20261209.sql "$verified/knowledge-seed-local-verification.sql"
-for name in application-schema.sql public-schema.sql candidate-catalog.json candidate-identity-comparison.json manifest.txt source-inventory.json; do
+for name in application-schema.sql public-schema.sql candidate-catalog.json candidate-identity-comparison.json manifest.txt source-inventory.json reference-seed-candidate.json; do
   install -m 600 "$package/$name" "$verified/$name"
 done
 install -m 600 "$package/SHA256SUMS" "$verified/source-SHA256SUMS"
@@ -228,8 +240,9 @@ printf '%s\n' "commit=$(git rev-parse HEAD)" "empty_application_tables=$actual_t
   'independent_restore_passed=true' 'candidate_only=true' 'release_authorized=false' \
   'ownership_approved=false' 'historical_replay_accepted=false' \
   'seed_data_accepted=false' 'identity_transfer_accepted=false' \
+  'reference_seed_candidate=package catalog and feature policies; independent rollback-only proof' \
   'knowledge_candidate_payload=source_verified_disposable_only; authorized production author required' \
   'provider_prerequisite=pg_trgm_in_extensions; exact fresh provider defaults required' \
   > "$verified/verified-candidate-manifest.txt"
-(cd "$verified" && sha256sum application-schema.sql public-schema.sql candidate-catalog.json candidate-identity-comparison.json manifest.txt source-inventory.json source-SHA256SUMS verified-import.sql fresh-provider-public.sql fresh-provider-catalog.json independent-parity-report.json a5-disposition.json knowledge-seed-candidate.sql knowledge-seed-local-verification.sql verified-candidate-manifest.txt > SHA256SUMS && sha256sum --strict -c SHA256SUMS)
+(cd "$verified" && sha256sum application-schema.sql public-schema.sql candidate-catalog.json candidate-identity-comparison.json manifest.txt source-inventory.json reference-seed-candidate.json source-SHA256SUMS verified-import.sql fresh-provider-public.sql fresh-provider-catalog.json independent-parity-report.json a5-disposition.json knowledge-seed-candidate.sql knowledge-seed-local-verification.sql verified-candidate-manifest.txt > SHA256SUMS && sha256sum --strict -c SHA256SUMS)
 echo 'PR359_CBA_VERIFIED_BASELINE_CANDIDATE_PACKAGE_PASS; no release authorization'

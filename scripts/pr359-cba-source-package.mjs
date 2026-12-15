@@ -53,6 +53,8 @@ const candidateRoots=[
   "supabase/tests/pr359_cba_clean_start_boundary.sql",
   "scripts/pr359-cba-knowledge-source-check.mjs",
   "scripts/pr359-cba-source-package.mjs",
+  "scripts/pr359-cba-reference-seed-payload.sql",
+  "supabase/tests/pr359_cba_reference_seed_restore.sql",
   "scripts/pr359-cba-a5-disposition.mjs",
   "scripts/pr359-cba-candidate-catalog.sql",
   "scripts/pr359-cba-candidate-catalog.mjs",

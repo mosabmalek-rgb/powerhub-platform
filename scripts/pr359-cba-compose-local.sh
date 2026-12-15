@@ -46,7 +46,7 @@ restore_source_connections() {
 }
 cleanup() {
   if [[ -n "$snapshot_stage" ]]; then
-    rm -f -- "$snapshot_stage/public-schema.sql" "$snapshot_stage/manifest.txt" "$snapshot_stage/SHA256SUMS" "$snapshot_stage/source-inventory.json" "$snapshot_stage/application-schema.sql" "$snapshot_stage/candidate-catalog.json" "$snapshot_stage/candidate-identity-comparison.json"
+    rm -f -- "$snapshot_stage/public-schema.sql" "$snapshot_stage/manifest.txt" "$snapshot_stage/SHA256SUMS" "$snapshot_stage/source-inventory.json" "$snapshot_stage/application-schema.sql" "$snapshot_stage/candidate-catalog.json" "$snapshot_stage/candidate-identity-comparison.json" "$snapshot_stage/reference-seed-candidate.json"
     rmdir -- "$snapshot_stage" || return 1
     snapshot_stage=''
   fi
@@ -417,12 +417,22 @@ if [[ "$kind" == historical-candidate ]]; then
          --schema-only --schema=public --schema=private --schema=powerhub_private --strict-names --format=plain --no-comments --no-security-labels \
          > "$snapshot_stage/application-schema.sql" && [[ -s "$snapshot_stage/application-schema.sql" ]] &&
        sql -qAt < scripts/pr359-cba-candidate-catalog.sql > "$snapshot_stage/candidate-catalog.json" &&
-       node scripts/pr359-cba-candidate-catalog.mjs "$snapshot_stage/candidate-catalog.json" "$snapshot_stage/candidate-identity-comparison.json"; then
+       node scripts/pr359-cba-candidate-catalog.mjs "$snapshot_stage/candidate-catalog.json" "$snapshot_stage/candidate-identity-comparison.json" &&
+       { printf 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;\n'; cat scripts/pr359-cba-reference-seed-payload.sql; printf 'ROLLBACK;\n'; } |
+         sql -qAt > "$snapshot_stage/reference-seed-candidate.json" &&
+       node -e 'const fs=require("fs");const p=process.argv[1];const raw=fs.readFileSync(p,"utf8");
+         if(Buffer.byteLength(raw)>100000)throw Error("reference seed size boundary");
+         const x=JSON.parse(raw);if(x.format!=="powerhub-cba-reference-seed-v1"||x.catalog?.setting_key!=="subscription_package_catalog"||x.catalog?.is_enabled!==true||
+          !Array.isArray(x.catalog?.value?.packages)||!x.catalog.value.packages.length||!Array.isArray(x.features)||!x.features.length||
+          !Array.isArray(x.policies)||!x.policies.length)throw Error("incomplete reference seed");
+         console.log("PR359_CBA_REFERENCE_SEED_CAPTURE_PASS features="+x.features.length+" policies="+x.policies.length+"; disposable migration data only");
+       ' "$snapshot_stage/reference-seed-candidate.json"; then
       printf '%s\n' "commit=$(git rev-parse HEAD)" 'scope=public and selected application namespace candidates; no table data or cluster globals' \
          'application_schema_candidates=public,private,powerhub_private; ownership not approved' \
         'ownership and ACL statements retained; managed dependencies not included' \
+        'reference_seed=separate allowlisted local migration data; not accepted or installed' \
         'release_authorized=false' 'historical_replay_accepted=false' > "$snapshot_stage/manifest.txt"
-      (cd "$snapshot_stage" && sha256sum public-schema.sql application-schema.sql candidate-catalog.json candidate-identity-comparison.json manifest.txt source-inventory.json > SHA256SUMS)
+      (cd "$snapshot_stage" && sha256sum public-schema.sql application-schema.sql candidate-catalog.json candidate-identity-comparison.json manifest.txt source-inventory.json reference-seed-candidate.json > SHA256SUMS)
       echo 'PR359_CBA_PUBLIC_SCHEMA_SNAPSHOT_CAPTURED; candidate only'
     else
       echo 'PR359_CBA_PUBLIC_SCHEMA_SNAPSHOT_FAIL' >&2
