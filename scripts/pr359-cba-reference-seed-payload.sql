@@ -16,4 +16,11 @@ SELECT jsonb_build_object(
    'default_limit',p.default_limit,'limit_mode',p.limit_mode,'source',p.source)
    ORDER BY p.package_code,p.feature_key)
    FROM public.package_feature_policies p),'[]'::jsonb)
+,
+ 'supportCategories',coalesce((SELECT jsonb_agg(jsonb_build_object('code',p.code,'name',p.name,'description',p.description,'default_first_response_minutes',p.default_first_response_minutes,'default_resolution_minutes',p.default_resolution_minutes,'is_active',p.is_active,'sort_order',p.sort_order) ORDER BY p.code) FROM public.chat_support_categories p),'[]'::jsonb),
+ 'supportSla',coalesce((SELECT jsonb_agg(jsonb_build_object('priority',p.priority,'multiplier',p.multiplier) ORDER BY p.priority) FROM public.chat_support_sla_policies p),'[]'::jsonb),
+ 'supportSettings',coalesce((SELECT jsonb_agg(jsonb_build_object('id',p.id,'auto_close_after_minutes',p.auto_close_after_minutes,'reopen_window_minutes',p.reopen_window_minutes) ORDER BY p.id) FROM public.chat_support_settings p),'[]'::jsonb),
+ 'supportTags',coalesce((SELECT jsonb_agg(jsonb_build_object('code',p.code,'name',p.name,'color',p.color,'is_active',p.is_active) ORDER BY p.code) FROM public.chat_support_tags p),'[]'::jsonb),
+ 'supportQuickReplies',coalesce((SELECT jsonb_agg(jsonb_build_object('category_code',p.category_code,'shortcut',p.shortcut,'title',p.title,'body',p.body,'is_active',p.is_active) ORDER BY p.shortcut) FROM public.chat_support_quick_replies p),'[]'::jsonb),
+ 'smsPlans',coalesce((SELECT jsonb_agg(jsonb_build_object('code',p.code,'name',p.name,'description',p.description,'included_messages',p.included_messages,'is_active',p.is_active) ORDER BY p.code) FROM public.platform_sms_plans p),'[]'::jsonb)
 ) AS payload;

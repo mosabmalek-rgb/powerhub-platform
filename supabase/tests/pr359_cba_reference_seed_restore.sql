@@ -7,6 +7,7 @@ DO $reference_seed$
 DECLARE expected jsonb; observed jsonb; attempt integer; n_catalog integer; n_features integer; n_policies integer;
  feature_count integer; policy_count integer; package_count integer; catalog jsonb;
  generated_count integer; policy_before_replay jsonb; policy_after_replay jsonb;
+ extra_rows integer; affected integer; expected_extra integer;
 BEGIN
  IF current_database()<>'postgres' OR current_user<>'postgres' OR pg_is_in_recovery()
  THEN RAISE EXCEPTION 'CB_A_REFERENCE_SEED_DISPOSABLE_ONLY'; END IF;
@@ -18,6 +19,12 @@ BEGIN
  OR jsonb_typeof(catalog->'value'->'packages') IS DISTINCT FROM 'array'
  OR jsonb_typeof(expected->'features') IS DISTINCT FROM 'array'
  OR jsonb_typeof(expected->'policies') IS DISTINCT FROM 'array'
+ OR jsonb_typeof(expected->'supportCategories') IS DISTINCT FROM 'array' OR jsonb_array_length(expected->'supportCategories')=0
+ OR jsonb_typeof(expected->'supportSla') IS DISTINCT FROM 'array' OR jsonb_array_length(expected->'supportSla')=0
+ OR jsonb_typeof(expected->'supportSettings') IS DISTINCT FROM 'array' OR jsonb_array_length(expected->'supportSettings')=0
+ OR jsonb_typeof(expected->'supportTags') IS DISTINCT FROM 'array' OR jsonb_array_length(expected->'supportTags')=0
+ OR jsonb_typeof(expected->'supportQuickReplies') IS DISTINCT FROM 'array' OR jsonb_array_length(expected->'supportQuickReplies')=0
+ OR jsonb_typeof(expected->'smsPlans') IS DISTINCT FROM 'array' OR jsonb_array_length(expected->'smsPlans')=0
  THEN RAISE EXCEPTION 'CB_A_REFERENCE_SEED_INVALID_PAYLOAD'; END IF;
  feature_count:=jsonb_array_length(expected->'features');
  policy_count:=jsonb_array_length(expected->'policies');
@@ -26,6 +33,12 @@ BEGIN
  OR EXISTS(SELECT 1 FROM public.feature_catalog)
  OR EXISTS(SELECT 1 FROM public.package_feature_policies)
  OR EXISTS(SELECT 1 FROM public.platform_settings)
+ OR EXISTS(SELECT 1 FROM public.chat_support_categories)
+ OR EXISTS(SELECT 1 FROM public.chat_support_sla_policies)
+ OR EXISTS(SELECT 1 FROM public.chat_support_settings)
+ OR EXISTS(SELECT 1 FROM public.chat_support_tags)
+ OR EXISTS(SELECT 1 FROM public.chat_support_quick_replies)
+ OR EXISTS(SELECT 1 FROM public.platform_sms_plans)
  OR EXISTS(SELECT 1 FROM public.tenants) OR EXISTS(SELECT 1 FROM public.users)
  THEN RAISE EXCEPTION 'CB_A_REFERENCE_SEED_EMPTY_BOUNDARY'; END IF;
  FOR attempt IN 1..2 LOOP
@@ -59,6 +72,41 @@ BEGIN
     package_feature_policies.limit_mode,package_feature_policies.source)
    IS DISTINCT FROM ROW(excluded.policy,excluded.default_limit,excluded.limit_mode,excluded.source);
   GET DIAGNOSTICS n_policies=ROW_COUNT;
+  -- Natural keys only. Identity values, actor IDs and original timestamps are not transferred.
+  extra_rows:=0;
+  INSERT INTO public.chat_support_categories(code,name,description,default_first_response_minutes,default_resolution_minutes,is_active,sort_order)
+  SELECT x.code,x.name,x.description,x.default_first_response_minutes,x.default_resolution_minutes,x.is_active,x.sort_order FROM jsonb_to_recordset(expected->'supportCategories') AS x(code text,name text,description text,default_first_response_minutes integer,default_resolution_minutes integer,is_active boolean,sort_order integer)
+  ON CONFLICT(code) DO NOTHING;
+  GET DIAGNOSTICS affected=ROW_COUNT;
+  extra_rows:=extra_rows+affected;
+  INSERT INTO public.chat_support_sla_policies(priority,multiplier)
+  SELECT x.priority,x.multiplier FROM jsonb_to_recordset(expected->'supportSla') AS x(priority text,multiplier numeric)
+  ON CONFLICT(priority) DO NOTHING;
+  GET DIAGNOSTICS affected=ROW_COUNT;
+  extra_rows:=extra_rows+affected;
+  INSERT INTO public.chat_support_settings(id,auto_close_after_minutes,reopen_window_minutes)
+  SELECT x.id,x.auto_close_after_minutes,x.reopen_window_minutes FROM jsonb_to_recordset(expected->'supportSettings') AS x(id boolean,auto_close_after_minutes integer,reopen_window_minutes integer)
+  ON CONFLICT(id) DO NOTHING;
+  GET DIAGNOSTICS affected=ROW_COUNT;
+  extra_rows:=extra_rows+affected;
+  INSERT INTO public.chat_support_tags(code,name,color,is_active)
+  SELECT x.code,x.name,x.color,x.is_active FROM jsonb_to_recordset(expected->'supportTags') AS x(code text,name text,color text,is_active boolean)
+  ON CONFLICT(code) DO NOTHING;
+  GET DIAGNOSTICS affected=ROW_COUNT;
+  extra_rows:=extra_rows+affected;
+  INSERT INTO public.chat_support_quick_replies(category_code,shortcut,title,body,is_active)
+  SELECT x.category_code,x.shortcut,x.title,x.body,x.is_active FROM jsonb_to_recordset(expected->'supportQuickReplies') AS x(category_code text,shortcut text,title text,body text,is_active boolean)
+  ON CONFLICT(shortcut) DO NOTHING;
+  GET DIAGNOSTICS affected=ROW_COUNT;
+  extra_rows:=extra_rows+affected;
+  INSERT INTO public.platform_sms_plans(code,name,description,included_messages,is_active)
+  SELECT x.code,x.name,x.description,x.included_messages,x.is_active FROM jsonb_to_recordset(expected->'smsPlans') AS x(code text,name text,description text,included_messages integer,is_active boolean)
+  ON CONFLICT(code) DO NOTHING;
+  GET DIAGNOSTICS affected=ROW_COUNT;
+  extra_rows:=extra_rows+affected;
+  expected_extra:=jsonb_array_length(expected->'supportCategories')+jsonb_array_length(expected->'supportSla')+jsonb_array_length(expected->'supportSettings')+jsonb_array_length(expected->'supportTags')+jsonb_array_length(expected->'supportQuickReplies')+jsonb_array_length(expected->'smsPlans');
+  IF extra_rows IS DISTINCT FROM CASE WHEN attempt=1 THEN expected_extra ELSE 0 END
+  THEN RAISE EXCEPTION 'CB_A_PUBLIC_REFERENCE_EXTRA_REPLAY_MISMATCH'; END IF;
   SELECT payload INTO STRICT observed FROM pg_temp.cba_reference_seed_observed;
   IF observed IS DISTINCT FROM expected
     OR (attempt=1 AND (n_catalog<>1 OR n_features<>feature_count OR n_policies<policy_count-generated_count
@@ -68,7 +116,13 @@ BEGIN
   SELECT jsonb_build_array(
     (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.setting_key) FROM public.platform_settings p),
     (SELECT jsonb_agg(to_jsonb(f) ORDER BY f.feature_key) FROM public.feature_catalog f),
-    (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.package_code,p.feature_key) FROM public.package_feature_policies p))
+    (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.package_code,p.feature_key) FROM public.package_feature_policies p),
+    (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.code) FROM public.chat_support_categories p),
+    (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.priority) FROM public.chat_support_sla_policies p),
+    (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id) FROM public.chat_support_settings p),
+    (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.code) FROM public.chat_support_tags p),
+    (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.shortcut) FROM public.chat_support_quick_replies p),
+    (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.code) FROM public.platform_sms_plans p))
   INTO policy_after_replay;
   IF attempt=1 THEN
    policy_before_replay:=policy_after_replay;
@@ -78,6 +132,7 @@ BEGIN
   END IF;
  END LOOP;
  RAISE NOTICE 'PR359_CBA_REFERENCE_SEED_EXACT_REPLAY_PASS; packages=% features=% policies=% replay=0',package_count,feature_count,policy_count;
+ RAISE NOTICE 'PR359_CBA_PUBLIC_SUPPORT_SMS_SEED_PASS; rows=% replay=0; no identities or private settings',expected_extra;
 END $reference_seed$;
 SET LOCAL ROLE service_role;
 DO $runtime$
@@ -105,7 +160,14 @@ BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 DO $empty$
 BEGIN
  IF EXISTS(SELECT 1 FROM public.platform_settings) OR EXISTS(SELECT 1 FROM public.feature_catalog)
- OR EXISTS(SELECT 1 FROM public.package_feature_policies) OR EXISTS(SELECT 1 FROM public.tenants)
+ OR EXISTS(SELECT 1 FROM public.package_feature_policies)
+ OR EXISTS(SELECT 1 FROM public.chat_support_categories)
+ OR EXISTS(SELECT 1 FROM public.chat_support_sla_policies)
+ OR EXISTS(SELECT 1 FROM public.chat_support_settings)
+ OR EXISTS(SELECT 1 FROM public.chat_support_tags)
+ OR EXISTS(SELECT 1 FROM public.chat_support_quick_replies)
+ OR EXISTS(SELECT 1 FROM public.platform_sms_plans)
+ OR EXISTS(SELECT 1 FROM public.tenants)
  OR EXISTS(SELECT 1 FROM public.users)
  THEN RAISE EXCEPTION 'CB_A_REFERENCE_SEED_ROLLBACK_MISMATCH'; END IF;
  RAISE NOTICE 'PR359_CBA_REFERENCE_SEED_ROLLBACK_PASS; schema-only baseline remains empty; seed acceptance pending';
