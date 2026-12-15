@@ -1,7 +1,7 @@
 -- Sourced after the transaction-local, source-verified knowledge payload.
 -- No real account, credential, auth token or historical identity is copied.
 DO $bootstrap$
-DECLARE auth_id uuid:='cba00000-0000-4000-8000-000000000099'; actor bigint; expected integer;
+DECLARE auth_id uuid:='cba00000-0000-4000-8000-000000000099'; actor bigint; expected integer; inserted integer; replayed integer; observed bigint;
 BEGIN
  IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'postgres'
  OR current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'off'
@@ -30,15 +30,21 @@ BEGIN
  IF (SELECT count(*) FROM auth.users)<>1 OR (SELECT count(*) FROM public.users)<>1
  OR EXISTS(SELECT 1 FROM auth.identities)
  THEN RAISE EXCEPTION 'CB_A_IDENTITY_BOOTSTRAP_SCOPE'; END IF;
- IF pg_temp.cba_install_knowledge_seed(actor)<>expected
- OR pg_temp.cba_install_knowledge_seed(actor)<>0
- OR (SELECT count(*) FROM public.chat_knowledge_articles)<>27
- OR EXISTS(SELECT 1 FROM pg_temp.cba_knowledge_seed_effective p
+ -- Execute volatile writes in separate statements before checking table state.
+ inserted:=pg_temp.cba_install_knowledge_seed(actor);
+ IF inserted<>expected THEN
+  RAISE EXCEPTION 'CB_A_IDENTITY_KNOWLEDGE_INSERT_COUNT expected=% actual=%',expected,inserted;
+ END IF;
+ replayed:=pg_temp.cba_install_knowledge_seed(actor);
+ IF replayed<>0 THEN RAISE EXCEPTION 'CB_A_IDENTITY_KNOWLEDGE_REPLAY_COUNT actual=%',replayed; END IF;
+ SELECT count(*) INTO observed FROM public.chat_knowledge_articles;
+ IF observed<>27 THEN RAISE EXCEPTION 'CB_A_IDENTITY_KNOWLEDGE_TOTAL_COUNT actual=%',observed; END IF;
+ IF EXISTS(SELECT 1 FROM pg_temp.cba_knowledge_seed_effective p
   WHERE NOT EXISTS(SELECT 1 FROM public.chat_knowledge_articles a
    WHERE a.primary_question=p.primary_question AND a.created_by_user_id=actor AND a.updated_by_user_id=actor
    AND ROW(a.title,a.alternative_questions,a.answer,a.category,a.linked_route,a.related_operation,a.status,a.search_aliases,a.audience,a.source,a.version)
    IS NOT DISTINCT FROM ROW(p.title,p.alternative_questions,p.answer,p.category,p.linked_route,p.related_operation,p.status,p.search_aliases,p.audience,p.source,p.version)))
  THEN RAISE EXCEPTION 'CB_A_IDENTITY_KNOWLEDGE_BOOTSTRAP_MISMATCH'; END IF;
- RAISE NOTICE 'PR359_CBA_LOCAL_IDENTITY_KNOWLEDGE_BOOTSTRAP_PASS inserted=%; no real credentials or identity transfer',expected;
+ RAISE NOTICE 'PR359_CBA_LOCAL_IDENTITY_KNOWLEDGE_BOOTSTRAP_PASS inserted=%; no real credentials or identity transfer',inserted;
 END $bootstrap$;
 DROP FUNCTION pg_temp.cba_install_knowledge_seed(bigint);
