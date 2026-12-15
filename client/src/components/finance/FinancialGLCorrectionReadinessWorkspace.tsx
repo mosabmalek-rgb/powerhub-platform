@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { trpc } from "@/lib/trpc";
 import { Button } from "@/components/ui/button";
+import { hasAuthoritativeServerRead } from "@/lib/authoritative-server-read";
 
 const STATUS_AR: Record<string,string> = {
   ALREADY_REVERSED: "تم تسجيل عكس مستقل لهذا القيد",
@@ -26,7 +27,9 @@ export default function FinancialGLCorrectionReadinessWorkspace({
     siteId,period,limit:25,...(cursor ? {beforeEntryId:cursor}:{}),
   },{enabled:active&&open&&siteId>0,staleTime:0,refetchOnWindowFocus:false});
   const rows=report.data?.items??[];
-  const safe=report.data?.glOnlyReversalAllowed===false
+  const safe=active&&siteId>0&&hasAuthoritativeServerRead(report)
+    &&report.data?.siteId===siteId&&report.data?.period===period
+    &&report.data?.glOnlyReversalAllowed===false
     &&report.data?.accountingCertification==="NOT_CERTIFIED"
     &&report.data?.isFinalFinancialAcceptance===false;
   const goBack=()=>{
@@ -61,6 +64,15 @@ export default function FinancialGLCorrectionReadinessWorkspace({
             {row.existingReversalEntryId ? <p className="text-xs">
               القيد العكسي الموجود: #{row.existingReversalEntryId}
             </p>:null}
+            {row.depositCorrection ? <div className="mt-2 space-y-1 text-xs text-amber-200" aria-label="أدلة تصحيح التأمين">
+              <p>{row.depositCorrection.kind==="RECEIPT"?"رد تعويضي لإيصال تأمين":row.depositCorrection.kind==="REFUND"?"استعادة مبلغ رد التأمين":"عكس تطبيق التأمين غير النقدي"}</p>
+              {row.depositCorrection.sourceAmount===null ? <p>لم يُثبت مبلغ المصدر؛ يلزم التحقق قبل أي تصحيح.</p> : <p>مبلغ المصدر: {row.depositCorrection.sourceAmount}</p>}
+              {row.depositCorrection.kind==="RECEIPT" ? <p>التخصيصات التابعة: {row.depositCorrection.dependentAllocationCount} — مبلغها: {row.depositCorrection.dependentAllocationAmount}</p> : null}
+              {row.depositCorrection.kind==="REFUND" ? <p>التخصيصات المرتبطة: {row.depositCorrection.allocationCount}</p> : null}
+              {row.depositCorrection.kind==="APPLICATION"&&row.depositCorrection.invoiceId!==null ? <p>الفاتورة المرتبطة: #{row.depositCorrection.invoiceId}</p> : null}
+              <p>{row.depositCorrection.kind==="RECEIPT"?"الرد التعويضي يتطلب رد الأموال فعليًا؛ لا يُستخدم لإلغاء قيد خاطئ دون رد.":row.depositCorrection.kind==="REFUND"?"الاستعادة تتطلب مستندًا يثبت عودة الأموال فعليًا.":"العكس غير النقدي لا يُنشئ قبضًا أو ردًا نقديًا أو إلكترونيًا."}</p>
+              <p>أدلة رقابية فقط؛ التنفيذ غير مصرح به والاعتماد المحاسبي غير مكتمل.</p>
+            </div>:null}
             {row.canPrepareAccrualSourceReversal ? <p className="text-xs text-amber-200">
               استخدم مسار عكس الاستحقاقات الأصلي، ثم موافقة مستخدم مستقل.
             </p>:null}

@@ -56,11 +56,27 @@ CREATE FUNCTION public.powerhub_guard_unified_automation_insert_cba()
 RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER
 SET search_path=pg_catalog,public,pg_temp AS $guard$
 DECLARE a public.powerhub_message_automations%ROWTYPE; occurrence text;
+ old_protected boolean; new_protected boolean;
 BEGIN
  IF current_database()<>'pr359_runtime_integration_test' THEN RAISE EXCEPTION 'CBA_DISPOSABLE_ONLY'; END IF;
  IF TG_OP='UPDATE' THEN
   IF NEW.producer_attempt_id IS DISTINCT FROM OLD.producer_attempt_id
   THEN RAISE EXCEPTION 'AUTOMATION_PRODUCER_PROVENANCE_IMMUTABLE' USING ERRCODE='55000'; END IF;
+  -- Updating a manual or invoice row must not introduce, remove, or rewrite
+  -- the producer identity that the INSERT fence established. Delivery-only
+  -- updates and ordinary payload fields remain available to existing workers.
+  old_protected:=OLD.automation_id IS NOT NULL OR OLD.producer_attempt_id IS NOT NULL
+    OR coalesce(OLD.operation_key,'') LIKE 'automation:%';
+  new_protected:=NEW.automation_id IS NOT NULL OR NEW.producer_attempt_id IS NOT NULL
+    OR coalesce(NEW.operation_key,'') LIKE 'automation:%';
+  IF (old_protected OR new_protected) AND (
+    NEW.tenant_id IS DISTINCT FROM OLD.tenant_id OR NEW.automation_id IS DISTINCT FROM OLD.automation_id
+    OR NEW.event_type IS DISTINCT FROM OLD.event_type OR NEW.operation_key IS DISTINCT FROM OLD.operation_key
+    OR NEW.channel IS DISTINCT FROM OLD.channel OR NEW.template_id IS DISTINCT FROM OLD.template_id
+    OR (NEW.payload->'occurrenceKey') IS DISTINCT FROM (OLD.payload->'occurrenceKey')
+    OR (NEW.payload->'automationId') IS DISTINCT FROM (OLD.payload->'automationId')
+    OR (NEW.payload->'operationKey') IS DISTINCT FROM (OLD.payload->'operationKey'))
+  THEN RAISE EXCEPTION 'AUTOMATION_PRODUCER_IDENTITY_IMMUTABLE' USING ERRCODE='55000'; END IF;
   RETURN NEW;
  END IF;
  IF NEW.event_type='invoice_issued' THEN
@@ -99,7 +115,7 @@ END $guard$;
 REVOKE ALL ON FUNCTION public.powerhub_guard_unified_automation_insert_cba() FROM PUBLIC,anon,authenticated,service_role;
 -- Trigger runs as the existing writer; no SECURITY DEFINER or privilege elevation.
 CREATE TRIGGER powerhub_guard_unified_automation_insert_cba
-BEFORE INSERT OR UPDATE OF producer_attempt_id ON public.notification_messages FOR EACH ROW
+BEFORE INSERT OR UPDATE OF producer_attempt_id,tenant_id,automation_id,event_type,operation_key,channel,template_id,payload ON public.notification_messages FOR EACH ROW
 EXECUTE FUNCTION public.powerhub_guard_unified_automation_insert_cba();
 
 DO $queue_provenance$
