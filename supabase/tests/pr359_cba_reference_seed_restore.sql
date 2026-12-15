@@ -6,6 +6,7 @@ INSERT INTO pg_temp.cba_reference_seed_expected VALUES (:'cba_reference_seed_jso
 DO $reference_seed$
 DECLARE expected jsonb; observed jsonb; attempt integer; n_catalog integer; n_features integer; n_policies integer;
  feature_count integer; policy_count integer; package_count integer; catalog jsonb;
+ generated_count integer; policy_before_replay jsonb; policy_after_replay jsonb;
 BEGIN
  IF current_database()<>'postgres' OR current_user<>'postgres' OR pg_is_in_recovery()
  THEN RAISE EXCEPTION 'CB_A_REFERENCE_SEED_DISPOSABLE_ONLY'; END IF;
@@ -28,27 +29,53 @@ BEGIN
  OR EXISTS(SELECT 1 FROM public.tenants) OR EXISTS(SELECT 1 FROM public.users)
  THEN RAISE EXCEPTION 'CB_A_REFERENCE_SEED_EMPTY_BOUNDARY'; END IF;
  FOR attempt IN 1..2 LOOP
-  INSERT INTO public.platform_settings(setting_key,is_enabled,value,message)
-  SELECT p.setting_key,p.is_enabled,p.value,p.message
-  FROM jsonb_to_record(catalog) AS p(setting_key text,is_enabled boolean,value jsonb,message text)
-  ON CONFLICT(setting_key) DO NOTHING;
-  GET DIAGNOSTICS n_catalog=ROW_COUNT;
+  -- The installed platform-settings trigger derives policy rows immediately.
+  -- Install its feature foreign-key parents first; never disable the trigger.
   INSERT INTO public.feature_catalog(feature_key,name,description,category,feature_type,limit_type,enforcement_mode,is_active,sort_order)
   SELECT f.feature_key,f.name,f.description,f.category,f.feature_type,f.limit_type,f.enforcement_mode,f.is_active,f.sort_order
   FROM jsonb_to_recordset(expected->'features') AS f(feature_key text,name text,description text,category text,
     feature_type text,limit_type text,enforcement_mode text,is_active boolean,sort_order integer)
   ON CONFLICT(feature_key) DO NOTHING;
   GET DIAGNOSTICS n_features=ROW_COUNT;
+  INSERT INTO public.platform_settings(setting_key,is_enabled,value,message)
+  SELECT p.setting_key,p.is_enabled,p.value,p.message
+  FROM jsonb_to_record(catalog) AS p(setting_key text,is_enabled boolean,value jsonb,message text)
+  ON CONFLICT(setting_key) DO NOTHING;
+  GET DIAGNOSTICS n_catalog=ROW_COUNT;
+  SELECT count(*) INTO generated_count FROM public.package_feature_policies;
+  IF generated_count>policy_count OR EXISTS(
+    SELECT 1 FROM public.package_feature_policies p WHERE NOT EXISTS(
+      SELECT 1 FROM jsonb_to_recordset(expected->'policies') AS x(package_code text,feature_key text)
+      WHERE x.package_code=p.package_code AND x.feature_key=p.feature_key))
+  THEN RAISE EXCEPTION 'CB_A_REFERENCE_SEED_UNEXPECTED_TRIGGER_POLICY'; END IF;
+  -- The replayed migration snapshot may include later policy refinements.
+  -- Reconcile only the explicit source keys, not any arbitrary settings.
   INSERT INTO public.package_feature_policies(package_code,feature_key,policy,default_limit,limit_mode,source)
   SELECT p.package_code,p.feature_key,p.policy,p.default_limit,p.limit_mode,p.source
   FROM jsonb_to_recordset(expected->'policies') AS p(package_code text,feature_key text,policy text,default_limit integer,limit_mode text,source text)
-  ON CONFLICT(package_code,feature_key) DO NOTHING;
+  ON CONFLICT(package_code,feature_key) DO UPDATE SET
+   policy=excluded.policy,default_limit=excluded.default_limit,limit_mode=excluded.limit_mode,source=excluded.source
+  WHERE ROW(package_feature_policies.policy,package_feature_policies.default_limit,
+    package_feature_policies.limit_mode,package_feature_policies.source)
+   IS DISTINCT FROM ROW(excluded.policy,excluded.default_limit,excluded.limit_mode,excluded.source);
   GET DIAGNOSTICS n_policies=ROW_COUNT;
   SELECT payload INTO STRICT observed FROM pg_temp.cba_reference_seed_observed;
   IF observed IS DISTINCT FROM expected
-    OR (attempt=1 AND ROW(n_catalog,n_features,n_policies) IS DISTINCT FROM ROW(1,feature_count,policy_count))
+    OR (attempt=1 AND (n_catalog<>1 OR n_features<>feature_count OR n_policies<policy_count-generated_count
+      OR n_policies>policy_count))
     OR (attempt=2 AND ROW(n_catalog,n_features,n_policies) IS DISTINCT FROM ROW(0,0,0))
   THEN RAISE EXCEPTION 'CB_A_REFERENCE_SEED_EXACT_REPLAY_MISMATCH'; END IF;
+  SELECT jsonb_build_array(
+    (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.setting_key) FROM public.platform_settings p),
+    (SELECT jsonb_agg(to_jsonb(f) ORDER BY f.feature_key) FROM public.feature_catalog f),
+    (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.package_code,p.feature_key) FROM public.package_feature_policies p))
+  INTO policy_after_replay;
+  IF attempt=1 THEN
+   policy_before_replay:=policy_after_replay;
+   RAISE NOTICE 'PR359_CBA_REFERENCE_SEED_TRIGGER_ORDER_PASS; generated=% explicit_insert_or_reconcile=%',generated_count,n_policies;
+  ELSIF policy_before_replay IS DISTINCT FROM policy_after_replay THEN
+   RAISE EXCEPTION 'CB_A_REFERENCE_SEED_REPLAY_MUTATED_ROWS';
+  END IF;
  END LOOP;
  RAISE NOTICE 'PR359_CBA_REFERENCE_SEED_EXACT_REPLAY_PASS; packages=% features=% policies=% replay=0',package_count,feature_count,policy_count;
 END $reference_seed$;
