@@ -372,6 +372,29 @@ SQL
  runtime_sql -qAt < scripts/pr359-cba-reference-seed-payload.sql > "$work/runtime-clone-seed.json"
  cmp -s "$work/reference-seed-committed-observed.json" "$work/runtime-clone-seed.json"
  echo 'PR359_CBA_INDEPENDENT_INITIALIZED_RUNTIME_PASS; A1/A2/financial/knowledge rollback fixtures; no hosted acceptance'
+ # Initialize identity/knowledge on the same restored clone AFTER the clean
+ # rollback proof. The committed clone is destroyed by the existing trap.
+ for attempt in 1 2; do
+  {
+   printf 'BEGIN;\n'
+   cat docs/security/pr359-cb-a-knowledge-seed-candidate-20261209.sql
+   cat supabase/tests/pr359_cba_identity_knowledge_bootstrap_local.sql
+   printf '\nCOMMIT;\n'
+  } | runtime_sql
+  observed="$(runtime_sql -qAt -c "SELECT (SELECT count(*) FROM auth.users),(SELECT count(*) FROM public.users),(SELECT count(*) FROM public.chat_knowledge_articles),(SELECT count(*) FROM auth.identities),(SELECT count(*) FROM public.tenants),(SELECT count(*) FROM public.tenant_members),(SELECT count(*) FROM public.chat_knowledge_articles k JOIN public.users u ON u.id=k.created_by_user_id AND u.id=k.updated_by_user_id JOIN auth.users a ON a.id=u.auth_user_id WHERE a.email='cba-baseline-author@example.invalid' AND u.platform_role='platform_admin');" </dev/null)"
+  [[ "$observed" == '1|1|27|0|0|0|27' ]] || { echo 'PR359_CBA_COMMITTED_IDENTITY_KNOWLEDGE_BOUNDARY_MISMATCH' >&2; exit 1; }
+ done
+ echo 'PR359_CBA_COMMITTED_IDENTITY_KNOWLEDGE_PASS; one synthetic author; 27 articles; replay=0; no tenant or historical identity transfer'
+ # Reuse the proven multi-session visibility protocol on this independently
+ # restored database. The protocol retains its own branch/role/name guards.
+ (
+  kind=historical-candidate
+  clone="$runtime_clone"
+  sql(){ runtime_sql "$@"; }
+  source scripts/pr359-cba-composed-payment-visibility.sh
+  cba_payment_visibility
+ )
+ echo 'PR359_CBA_INDEPENDENT_PAYMENT_VISIBILITY_PASS; disposable committed payment and rollback'
 )
 
 # Preserve the exact independently exercised import and its evidence, not a
@@ -405,13 +428,14 @@ install -m 600 supabase/tests/pr359_cba_reference_seed_restore.sql "$verified/re
 } > "$verified/reference-seed-install-local.sql"
 chmod 600 "$verified/reference-seed-install-local.sql"
 install -m 600 supabase/tests/pr359_cba_public_url_bootstrap_local.sql "$verified/public-url-bootstrap-local.sql"
+install -m 600 supabase/tests/pr359_cba_identity_knowledge_bootstrap_local.sql "$verified/identity-knowledge-bootstrap-local.sql"
 printf '%s\n' "commit=$(git rev-parse HEAD)" "empty_application_tables=$actual_tables" \
-  'independent_restore_passed=true' 'independent_initialized_runtime_passed=true' 'local_public_url_bootstrap_passed=true' 'candidate_only=true' 'release_authorized=false' \
+  'independent_restore_passed=true' 'independent_initialized_runtime_passed=true' 'local_public_url_bootstrap_passed=true' 'local_identity_knowledge_bootstrap_passed=true' 'independent_payment_visibility_passed=true' 'candidate_only=true' 'release_authorized=false' \
   'ownership_approved=false' 'historical_replay_accepted=false' \
   'seed_data_accepted=false' 'identity_transfer_accepted=false' \
   'reference_seed_candidate=package catalog, feature policies, public support/SMS rows, exact disabled-AI/support-role and payment documentation/plan visibility defaults; independent rollback and committed disposable proof; public URL environment-specific and excluded' \
   'knowledge_candidate_payload=source_verified_disposable_only; authorized production author required' \
   'provider_prerequisite=pg_trgm_in_extensions; exact fresh provider defaults required' \
   > "$verified/verified-candidate-manifest.txt"
-(cd "$verified" && sha256sum application-schema.sql public-schema.sql candidate-catalog.json candidate-identity-comparison.json manifest.txt source-inventory.json reference-seed-candidate.json source-SHA256SUMS verified-import.sql fresh-provider-public.sql fresh-provider-catalog.json independent-parity-report.json a5-disposition.json knowledge-seed-candidate.sql knowledge-seed-local-verification.sql reference-seed-committed-counts.json reference-seed-projection.sql reference-seed-rollback-proof.sql reference-seed-install-local.sql public-url-bootstrap-local.sql verified-candidate-manifest.txt > SHA256SUMS && sha256sum --strict -c SHA256SUMS)
+(cd "$verified" && sha256sum application-schema.sql public-schema.sql candidate-catalog.json candidate-identity-comparison.json manifest.txt source-inventory.json reference-seed-candidate.json source-SHA256SUMS verified-import.sql fresh-provider-public.sql fresh-provider-catalog.json independent-parity-report.json a5-disposition.json knowledge-seed-candidate.sql knowledge-seed-local-verification.sql reference-seed-committed-counts.json reference-seed-projection.sql reference-seed-rollback-proof.sql reference-seed-install-local.sql public-url-bootstrap-local.sql identity-knowledge-bootstrap-local.sql verified-candidate-manifest.txt > SHA256SUMS && sha256sum --strict -c SHA256SUMS)
 echo 'PR359_CBA_VERIFIED_BASELINE_CANDIDATE_PACKAGE_PASS; no release authorization'
