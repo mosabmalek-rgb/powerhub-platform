@@ -74,6 +74,20 @@ export function confirmCandidatePreview(raw:unknown,operationId:string){
  const parsed=previewResponse.safeParse(raw);
  if(!parsed.success||parsed.data.operationId!==operationId)return unconfirmed();
  const v=parsed.data;
+ // Reconcile amounts in integer minor units; avoid binary floating-point
+ // subtraction and reject malformed or unrepresentable financial evidence.
+ const cents=(n:number)=>{
+  const c=Math.round(n*100);
+  return Number.isSafeInteger(c)&&Math.abs(n-c/100)<1e-7?c:null;
+ };
+ const values=[v.amount,v.invoiceCreditBefore,v.invoiceCreditAfter,v.receivableBefore,v.receivableAfter,v.depositBefore,v.depositAfter,...v.lotRestorations.map(l=>l.amount)].map(cents);
+ if(values.some(n=>n===null))return unconfirmed();
+ const [amount,creditBefore,creditAfter,dueBefore,dueAfter,depositBefore,depositAfter,...lots]=values as number[];
+ const lotTotal=lots.reduce((a,b)=>a+b,0);
+ if(amount<=0||creditAfter<0||dueBefore<0||dueAfter<0||creditBefore-creditAfter!==amount||
+    dueAfter-dueBefore!==amount||depositAfter-depositBefore!==amount||
+    lots.some(n=>n<=0)||!Number.isSafeInteger(lotTotal)||lotTotal!==amount||
+    new Set(v.lotRestorations.map(l=>l.allocationId)).size!==v.lotRestorations.length)return unconfirmed();
  if(v.proposedLines[0].code!=="1200"||v.proposedLines[0].side!=="debit"||
     v.proposedLines[1].code!=="2260"||v.proposedLines[1].side!=="credit"||
     v.proposedLines.some(l=>l.amount!==v.amount))return unconfirmed();
