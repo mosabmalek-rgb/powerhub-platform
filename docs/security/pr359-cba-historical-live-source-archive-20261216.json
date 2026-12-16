@@ -490,7 +490,7 @@
   "destructiveAllowlist": [],
   "dependency_observation": {
     "date": "2026-12-16",
-    "scope": "Staging read-only pg_depend root edges and lexical routine references; not transitive or external closure",
+    "scope": "Staging read-only pg_depend root edges and lexical routine references; not transitive or external closure; all non-system routine bodies except historical group, views/materialized views, cron job commands; named lexical references only",
     "direct_root_edges": [
       {
         "identity": "emergency_requests",
@@ -943,6 +943,72 @@
         "routine_body_mentions": []
       }
     ],
-    "dependencyClosureApproved": false
+    "dependencyClosureApproved": false,
+    "nonhistorical_database_references": [
+      {
+        "name": "emergency_requests",
+        "references": []
+      },
+      {
+        "name": "p6_assert_subscription_guard",
+        "references": []
+      },
+      {
+        "name": "p6_subscription_access_status",
+        "references": []
+      },
+      {
+        "name": "powerhub_create_invoice_share_link",
+        "references": [
+          {
+            "kind": "routine",
+            "schema": "public",
+            "identity": "powerhub_enqueue_invoice_sms(bigint, bigint, bigint)"
+          },
+          {
+            "kind": "routine",
+            "schema": "public",
+            "identity": "powerhub_queue_payment_sms(bigint, bigint, bigint, text, bigint, bigint, text, text)"
+          },
+          {
+            "kind": "routine",
+            "schema": "public",
+            "identity": "powerhub_queue_selected_invoice_sms(bigint, bigint, bigint, bigint[])"
+          }
+        ]
+      },
+      {
+        "name": "powerhub_mobile_touch_session",
+        "references": []
+      },
+      {
+        "name": "sms_dispatch_queue",
+        "references": []
+      },
+      {
+        "name": "tweet_sms_report_snapshots",
+        "references": []
+      }
+    ],
+    "invoice_share_caller_source": [
+      {
+        "name": "powerhub_enqueue_invoice_sms",
+        "args": "bigint, bigint, bigint",
+        "digest": "4c1de074821ba642b37e4ecbf8d9ac622456508a47801287f03df008f6f6520e",
+        "call": "public.powerhub_create_invoice_share_link(\n      p_tenant_id, p_site_id, v_actor_user_id, v_invoice.id,\n      encode(digest(v_share_token, 'sha256'), 'hex'), left(v_share_token, 8), null\n    );"
+      },
+      {
+        "name": "powerhub_queue_payment_sms",
+        "args": "bigint, bigint, bigint, text, bigint, bigint, text, text",
+        "digest": "08c3aae09140f570361bd26979c8b214dbaaf551738ee7ac65601c36c625e43b",
+        "call": "public.powerhub_create_invoice_share_link(\n        p_tenant_id,\n        p_site_id,\n        p_user_id,\n        p_invoice_id,\n        encode(digest(v_share_token, 'sha256'), 'hex'),\n        left(v_share_token, 8),\n        null\n      );"
+      },
+      {
+        "name": "powerhub_queue_selected_invoice_sms",
+        "args": "bigint, bigint, bigint, bigint[]",
+        "digest": "0c5fe4722578a8c682573068e0c5dd7c4fb083be5b02a42d3fee13c2b6d3f929",
+        "call": "public.powerhub_create_invoice_share_link(\n        p_tenant_id,p_site_id,v_actor_user_id,v_invoice.id,encode(digest(v_share_token,'sha256'),'hex'),left(v_share_token,8),null\n      );"
+      }
+    ]
   }
 }
