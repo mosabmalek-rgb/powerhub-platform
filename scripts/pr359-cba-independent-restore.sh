@@ -486,7 +486,7 @@ SQL
  http_scope="$(runtime_sql -qAt -c "SELECT t.id,s.id,(SELECT id FROM public.users WHERE email='cba-correction-race-maker@example.invalid'),(SELECT id FROM public.users WHERE email='cba-correction-race-checker@example.invalid'),(SELECT s2.id FROM public.sites s2 JOIN public.tenants t2 ON t2.id=s2.tenant_id WHERE t2.slug='cba-a2-vis-fixture') FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id WHERE t.slug='cba-correction-race-fixture';" </dev/null)"
  [[ "$http_scope" =~ ^[0-9]+\|[0-9]+\|[0-9]+\|[0-9]+\|[0-9]+$ ]]
  runtime_sql < supabase/tests/pr359_cba_trpc_fresh_correction_sources.sql
- fresh_sources="$(runtime_sql -qAt -c "SELECT (SELECT p.id FROM public.payments p JOIN public.subscribers s ON s.id=p.subscriber_id AND s.tenant_id=p.tenant_id WHERE s.phone='0000000941' AND p.payment_purpose='security_deposit_receipt' AND s.tenant_id=t.id),(SELECT p.id FROM public.payments p JOIN public.subscribers s ON s.id=p.subscriber_id AND s.tenant_id=p.tenant_id WHERE s.phone='0000000942' AND p.payment_purpose='security_deposit_refund' AND s.tenant_id=t.id),(SELECT b.id FROM public.billing_adjustments b JOIN public.invoices i ON i.id=b.invoice_id AND i.tenant_id=b.tenant_id WHERE i.invoice_no='CBA-HTTP-FRESH-INVOICE-943' AND b.tenant_id=t.id AND b.adjustment_type='security_deposit_applied') FROM public.tenants t WHERE t.slug='cba-correction-race-fixture';" </dev/null)"
+ fresh_sources="$(runtime_sql -qAt -c "SELECT (SELECT p.id FROM public.payments p JOIN public.subscribers s ON s.id=p.subscriber_id AND s.tenant_id=p.tenant_id WHERE s.phone='0000000941' AND p.payment_purpose='security_deposit' AND s.tenant_id=t.id),(SELECT p.id FROM public.payments p JOIN public.subscribers s ON s.id=p.subscriber_id AND s.tenant_id=p.tenant_id WHERE s.phone='0000000942' AND p.payment_purpose='security_deposit_refund' AND s.tenant_id=t.id),(SELECT b.id FROM public.billing_adjustments b JOIN public.invoices i ON i.id=b.invoice_id AND i.tenant_id=b.tenant_id WHERE i.invoice_no='CBA-HTTP-FRESH-INVOICE-943' AND b.tenant_id=t.id AND b.adjustment_type='security_deposit_applied') FROM public.tenants t WHERE t.slug='cba-correction-race-fixture';" </dev/null)"
  [[ "$fresh_sources" =~ ^[0-9]+\|[0-9]+\|[0-9]+$ ]]
  python3 - "$container" "$http_scope" "$fresh_sources" <<'PY'
 import base64, hashlib, hmac, json, os, pathlib, secrets, subprocess, sys, tempfile, time
@@ -599,6 +599,8 @@ finally:
 PY
  # Reconcile all committed fresh HTTP writes and exact retries from a new SQL session.
  runtime_sql -qAt <<'SQL'
+BEGIN;
+SET LOCAL ROLE service_role;
 DO $http_reconcile$
 DECLARE t bigint; s bigint; report jsonb;
 BEGIN
@@ -620,6 +622,7 @@ BEGIN
  THEN RAISE EXCEPTION 'CB_A_RESTORED_HTTP_FRESH_LIFECYCLE_RECONCILIATION'; END IF;
  RAISE NOTICE 'PR359_CBA_RESTORED_TRPC_FRESH_RECONCILIATION_PASS payments=18 liability=223 three approvals per family; no delivery';
 END $http_reconcile$;
+ROLLBACK;
 SQL
  echo 'PR359_CBA_INDEPENDENT_CORRECTION_HTTP_REPLAY_PASS; real loopback PostgREST; no hosted or tRPC acceptance'
 )
