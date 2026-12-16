@@ -21,6 +21,39 @@ cba_correction_race() (
     suffix="$first_suffix"
     if [[ "$mode" == ROLLBACK ]]; then suffix="$((first_suffix+1))"; fi
     op="cba00000-0000-4000-8000-000000000$suffix"
+    wait_condition=true
+    if [[ "$mode" == COMMIT && "$family" != application ]]; then
+      case "$family" in
+        receipt) request_table=financial_deposit_receipt_corrections_cba;;
+        recovery) request_table=financial_deposit_refund_recoveries_cba;;
+      esac
+      # Match the actual advisory keys from the installed older source. The
+      # first approval owns all three; the replay waits on the older key
+      # without holding today's period or the site lock.
+      wait_condition="$(cat <<SQL
+EXISTS (
+ WITH keys AS (
+  SELECT e.period AS source_period,to_char(now() AT TIME ZONE 'Asia/Gaza','YYYY-MM') AS current_period,
+   hashtextextended('powerhub:accrual-period:'||c.tenant_id||':'||c.site_id||':'||e.period,0) AS prior_key,
+   hashtextextended('powerhub:accrual-period:'||c.tenant_id||':'||c.site_id||':'||to_char(now() AT TIME ZONE 'Asia/Gaza','YYYY-MM'),0) AS current_key,
+   hashtextextended('powerhub:gl-site:'||c.tenant_id||':'||c.site_id,0) AS site_key
+  FROM public.$request_table c JOIN public.financial_gl_entries e ON e.id=c.original_gl_id
+  WHERE c.operation_id='$op'::uuid
+ ), scoped_locks AS (
+  SELECT l.pid,l.granted,((l.classid::bigint<<32)|l.objid::bigint) AS key
+  FROM pg_locks l
+  WHERE l.locktype='advisory' AND l.objsubid=1 AND l.database=(SELECT oid FROM pg_database WHERE datname=current_database())
+    AND l.pid IN (a.pid,b.pid)
+ )
+ SELECT 1 FROM keys k WHERE k.source_period<k.current_period
+ AND (SELECT count(DISTINCT l.key) FROM scoped_locks l WHERE l.pid=b.pid AND l.granted
+      AND l.key IN (k.prior_key,k.current_key,k.site_key))=3
+ AND EXISTS(SELECT 1 FROM scoped_locks l WHERE l.pid=a.pid AND NOT l.granted AND l.key=k.prior_key)
+ AND NOT EXISTS(SELECT 1 FROM scoped_locks l WHERE l.pid=a.pid AND l.granted AND l.key IN (k.current_key,k.site_key))
+)
+SQL
+)"
+    fi
     approve() {
       local role="$1" expect="$2"
       cat <<SQL
@@ -63,7 +96,7 @@ SQL
     second_pid=$!
     blocked=false
     for i in $(seq 1 100); do
-      if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity a JOIN pg_stat_activity b ON b.pid=ANY(pg_blocking_pids(a.pid)) WHERE a.datname=current_database() AND b.datname=current_database() AND a.application_name='cba_correction_second' AND b.application_name='cba_correction_first' AND a.wait_event_type='Lock' AND a.wait_event='advisory');" </dev/null)" == t ]]; then blocked=true; break; fi
+      if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity a JOIN pg_stat_activity b ON b.pid=ANY(pg_blocking_pids(a.pid)) WHERE a.datname=current_database() AND b.datname=current_database() AND a.application_name='cba_correction_second' AND b.application_name='cba_correction_first' AND a.wait_event_type='Lock' AND a.wait_event='advisory' AND ${wait_condition});" </dev/null)" == t ]]; then blocked=true; break; fi
       if ! kill -0 "$second_pid" 2>/dev/null; then cat "$work/second" >&2; exit 1; fi
       sleep 0.1
     done
@@ -72,6 +105,9 @@ SQL
     first_pid=
     if ! wait "$second_pid"; then second_pid=; cat "$work/second" >&2; exit 1; fi
     second_pid=
+    if [[ "$wait_condition" != true ]]; then
+      echo "PR359_CBA_CORRECTION_CROSS_PERIOD_${family^^}_PASS; live replay waited on source period before acquiring current period and GL site"
+    fi
     echo "PR359_CBA_CORRECTION_RACE_${family^^}_${mode}_PASS"
     if [[ "$family" == receipt ]]; then echo "PR359_CBA_CORRECTION_RACE_${mode}_PASS"; fi
   done

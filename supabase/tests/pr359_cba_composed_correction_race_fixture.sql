@@ -105,7 +105,10 @@ END $reviewer$;
 SET LOCAL ROLE service_role;
 DO $opening_and_requests$
 DECLARE tenant bigint; site bigint; maker bigint; checker bigint; account bigint; subscriber bigint;
- cutoff date:=(date_trunc('month',now() AT TIME ZONE 'Asia/Gaza')::date-1);
+ -- Give the two synthetic previous-month sources an earlier zero opening.
+ cutoff date:=((date_trunc('month',now() AT TIME ZONE 'Asia/Gaza')-interval '1 month')::date-1);
+ older_at timestamptz:=((date_trunc('month',now() AT TIME ZONE 'Asia/Gaza')-interval '15 days') AT TIME ZONE 'Asia/Gaza');
+ dated_payment bigint; dated_at timestamptz;
  opening jsonb; opened jsonb; posted jsonb; requested jsonb; rec record; op uuid; amount numeric;
  invoice bigint; adjustment bigint; applied record; refund record; apply_op uuid; n integer;
 BEGIN
@@ -122,6 +125,28 @@ BEGIN
   op:=CASE n WHEN 1 THEN 'cba00000-0000-4000-8000-000000000931'::uuid ELSE 'cba00000-0000-4000-8000-000000000932'::uuid END;
   amount:=CASE n WHEN 1 THEN 31 ELSE 32 END;
   SELECT * INTO STRICT rec FROM public.powerhub_record_security_deposit_receipt(tenant,site,maker,subscriber,'CBA-CR-RECEIPT-'||n,amount,account,'cash',NULL,gen_random_uuid());
+  IF n=1 THEN
+   EXECUTE 'RESET ROLE';
+   dated_payment:=rec.payment_id; dated_at:=older_at;
+   UPDATE public.payments p SET paid_at=dated_at WHERE p.tenant_id=tenant AND p.site_id=site AND p.id=dated_payment;
+   IF NOT FOUND THEN RAISE EXCEPTION 'CB_A_CROSS_PERIOD_PAYMENT_NOT_FOUND'; END IF;
+   UPDATE public.account_transactions a SET occurred_at=dated_at WHERE a.tenant_id=tenant AND a.site_id=site AND a.related_payment_id=dated_payment;
+   IF NOT FOUND THEN RAISE EXCEPTION 'CB_A_CROSS_PERIOD_CASH_NOT_FOUND'; END IF;
+   UPDATE public.subscriber_balance_ledger l SET created_at=dated_at WHERE l.tenant_id=tenant AND l.site_id=site AND l.payment_id=dated_payment AND l.balance_type='security_deposit';
+   IF NOT FOUND THEN RAISE EXCEPTION 'CB_A_CROSS_PERIOD_LEDGER_NOT_FOUND'; END IF;
+   EXECUTE 'SET LOCAL ROLE service_role';
+  END IF;
+  IF n=933 THEN
+   EXECUTE 'RESET ROLE';
+   dated_payment:=rec.payment_id; dated_at:=older_at;
+   UPDATE public.payments p SET paid_at=dated_at WHERE p.tenant_id=tenant AND p.site_id=site AND p.id=dated_payment;
+   IF NOT FOUND THEN RAISE EXCEPTION 'CB_A_CROSS_PERIOD_PAYMENT_NOT_FOUND'; END IF;
+   UPDATE public.account_transactions a SET occurred_at=dated_at WHERE a.tenant_id=tenant AND a.site_id=site AND a.related_payment_id=dated_payment;
+   IF NOT FOUND THEN RAISE EXCEPTION 'CB_A_CROSS_PERIOD_CASH_NOT_FOUND'; END IF;
+   UPDATE public.subscriber_balance_ledger l SET created_at=dated_at WHERE l.tenant_id=tenant AND l.site_id=site AND l.payment_id=dated_payment AND l.balance_type='security_deposit';
+   IF NOT FOUND THEN RAISE EXCEPTION 'CB_A_CROSS_PERIOD_LEDGER_NOT_FOUND'; END IF;
+   EXECUTE 'SET LOCAL ROLE service_role';
+  END IF;
   posted:=public.powerhub_financial_gl_post_source(tenant,site,'payment',rec.payment_id,checker);
   requested:=public.powerhub_cba_deposit_receipt_correction_request(tenant,site,rec.payment_id,maker,op,'Synthetic concurrent duplicate receipt correction','CB-A-RACE-REFUND-'||op::text);
   IF posted->>'status' IS DISTINCT FROM 'posted' OR requested->>'status' IS DISTINCT FROM 'pending_review'
@@ -141,6 +166,17 @@ BEGIN
     'CBA-CR-REFUND-'||n,account,'cash',NULL,gen_random_uuid(),false);
    IF refund.payment_id IS NULL OR refund.refunded_amount IS DISTINCT FROM amount OR refund.applied_to_invoices IS DISTINCT FROM 0::numeric
    THEN RAISE EXCEPTION 'CB_A_CORRECTION_RACE_REFUND'; END IF;
+   IF n=933 THEN
+   EXECUTE 'RESET ROLE';
+   dated_payment:=refund.payment_id; dated_at:=older_at+interval '1 hour';
+   UPDATE public.payments p SET paid_at=dated_at WHERE p.tenant_id=tenant AND p.site_id=site AND p.id=dated_payment;
+   IF NOT FOUND THEN RAISE EXCEPTION 'CB_A_CROSS_PERIOD_PAYMENT_NOT_FOUND'; END IF;
+   UPDATE public.account_transactions a SET occurred_at=dated_at WHERE a.tenant_id=tenant AND a.site_id=site AND a.related_payment_id=dated_payment;
+   IF NOT FOUND THEN RAISE EXCEPTION 'CB_A_CROSS_PERIOD_CASH_NOT_FOUND'; END IF;
+   UPDATE public.subscriber_balance_ledger l SET created_at=dated_at WHERE l.tenant_id=tenant AND l.site_id=site AND l.payment_id=dated_payment AND l.balance_type='security_deposit';
+   IF NOT FOUND THEN RAISE EXCEPTION 'CB_A_CROSS_PERIOD_LEDGER_NOT_FOUND'; END IF;
+   EXECUTE 'SET LOCAL ROLE service_role';
+   END IF;
    posted:=public.powerhub_financial_gl_post_source(tenant,site,'payment',refund.payment_id,checker);
    requested:=public.powerhub_cba_deposit_refund_recovery_request(tenant,site,refund.payment_id,maker,op,
     'Synthetic concurrent confirmed returned funds','CBA-CR-RETURN-'||n);
