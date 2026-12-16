@@ -71,6 +71,7 @@ const candidateRoots=[
   "scripts/pr359-cba-prepare-local-project.sh",
   "scripts/pr359-cba-independent-restore.sh",
   "scripts/pr359-cba-correction-trpc-http.ts",
+  "supabase/tests/pr359_cba_trpc_fresh_correction_sources.sql",
   "scripts/pr359-cba-prepare-independent-restore.mjs",
   "scripts/pr359-cba-prepare-independent-restore.test.mjs",
   "docs/security/pr359-r4-staging-object-register-20261120.json",
