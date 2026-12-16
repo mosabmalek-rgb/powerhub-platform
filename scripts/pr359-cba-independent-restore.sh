@@ -488,9 +488,8 @@ SQL
  runtime_sql < supabase/tests/pr359_cba_trpc_fresh_correction_sources.sql
  fresh_sources="$(runtime_sql -qAt -c "SELECT (SELECT p.id FROM public.payments p JOIN public.subscribers s ON s.id=p.subscriber_id AND s.tenant_id=p.tenant_id WHERE s.phone='0000000941' AND p.payment_purpose='security_deposit' AND s.tenant_id=t.id),(SELECT p.id FROM public.payments p JOIN public.subscribers s ON s.id=p.subscriber_id AND s.tenant_id=p.tenant_id WHERE s.phone='0000000942' AND p.payment_purpose='security_deposit_refund' AND s.tenant_id=t.id),(SELECT b.id FROM public.billing_adjustments b JOIN public.invoices i ON i.id=b.invoice_id AND i.tenant_id=b.tenant_id WHERE i.invoice_no='CBA-HTTP-FRESH-INVOICE-943' AND b.tenant_id=t.id AND b.adjustment_type='security_deposit_applied') FROM public.tenants t WHERE t.slug='cba-correction-race-fixture';" </dev/null)"
  [[ "$fresh_sources" =~ ^[0-9]+\|[0-9]+\|[0-9]+$ ]]
- runtime_sql < supabase/tests/pr359_cba_mobile_http_fixture.sql
  python3 - "$container" "$http_scope" "$fresh_sources" <<'PY'
-import base64, hashlib, hmac, json, os, pathlib, secrets, subprocess, sys, tempfile, time
+import base64, hashlib, hmac, json, os, pathlib, secrets, subprocess, sys, tempfile, time, tomllib, uuid
 import urllib.error, urllib.parse, urllib.request
 
 db_id, scope, fresh_sources = sys.argv[1:]
@@ -540,6 +539,35 @@ def rpc(base, function, args, role):
         return exc.code, json.load(exc)
 
 try:
+    # Real GoTrue on this exact fresh unlinked stack. Only its generated
+    # subject is mirrored into the application clone for FK integrity.
+    project = pathlib.Path(os.environ["LOCAL_PROJECT"])
+    assert not (project / "supabase/.temp/project-ref").exists()
+    local_cfg = tomllib.loads((project / "supabase/config.toml").read_text())
+    assert local_cfg["project_id"] == "pr359-cba-independent-restore"
+    local_status = json.loads(subprocess.check_output(["supabase","status","-o","json"], cwd=project, stderr=subprocess.DEVNULL, text=True))
+    auth_url = urllib.parse.urlsplit(local_status["API_URL"])
+    assert auth_url.scheme == "http" and auth_url.hostname in ("localhost","127.0.0.1") and auth_url.port == local_cfg["api"]["port"]
+    assert not auth_url.username and not auth_url.password and auth_url.path in ("","/") and not auth_url.query and not auth_url.fragment
+    auth_base = "http://127.0.0.1:" + str(auth_url.port)
+    auth_public = local_status["ANON_KEY"]
+    auth_admin = local_status["SERVICE_ROLE_KEY"]
+    assert auth_public and auth_admin and auth_public != auth_admin
+    password = secrets.token_urlsafe(48)
+    email = "cba-mobile-http-reader@example.invalid"
+    request_auth = urllib.request.Request(auth_base + "/auth/v1/admin/users",
+        data=json.dumps({"email":email,"password":password,"email_confirm":True}).encode(),
+        headers={"Content-Type":"application/json","apikey":auth_admin,"Authorization":"Bearer "+auth_admin})
+    try:
+        with opener.open(request_auth, timeout=15) as response:
+            assert response.status in (200,201)
+            identity = json.load(response)
+    except urllib.error.HTTPError as exc:
+        raise AssertionError("CB_A_REAL_AUTH_CREATE_FAILED status="+str(exc.code)) from None
+    assert identity["email"] == email
+    auth_id = str(uuid.UUID(identity["id"]))
+    subprocess.run(docker + ["exec","-i",db_id,"psql","-X","-w","-h","/var/run/postgresql","-U","postgres","-d","pr359_runtime_integration_test","-v","ON_ERROR_STOP=1","-v","cba_auth_user_id="+auth_id],
+        input=pathlib.Path("supabase/tests/pr359_cba_mobile_http_fixture.sql").read_bytes(), check=True)
     with tempfile.TemporaryDirectory(prefix="cba-http-") as tmp:
         path = pathlib.Path(tmp) / "gateway.env"
         config = {
@@ -591,7 +619,8 @@ try:
         print("PR359_CBA_RESTORED_HTTP_CORRECTION_REPLAY_PASS family=" + family + " anonymous/authenticated denied; cross-site and self-approval rejected")
     # Retain the same verified gateway while exercising the real application adapter.
     child_env = {**os.environ, "CBA_TRPC_GATEWAY": base, "CBA_TRPC_SCOPE": scope,
-                 "CBA_TRPC_LOCAL_JWT": token("service_role"), "CBA_TRPC_FRESH_SOURCES": fresh_sources}
+                 "CBA_TRPC_LOCAL_JWT": token("service_role"), "CBA_TRPC_FRESH_SOURCES": fresh_sources,
+                 "CBA_LOCAL_AUTH_URL": auth_base, "CBA_LOCAL_AUTH_PUBLIC_KEY": auth_public, "CBA_MOBILE_AUTH_PASSWORD": password}
     subprocess.run(["pnpm", "exec", "tsx", "scripts/pr359-cba-correction-trpc-http.ts"],
                    env=child_env, check=True, timeout=180)
 finally:
@@ -684,7 +713,7 @@ chmod 600 "$verified/reference-seed-install-local.sql"
 install -m 600 supabase/tests/pr359_cba_public_url_bootstrap_local.sql "$verified/public-url-bootstrap-local.sql"
 install -m 600 supabase/tests/pr359_cba_identity_knowledge_bootstrap_local.sql "$verified/identity-knowledge-bootstrap-local.sql"
 printf '%s\n' "commit=$(git rev-parse HEAD)" "empty_application_tables=$actual_tables" \
-  'independent_restore_passed=true' 'independent_initialized_runtime_passed=true' 'local_public_url_bootstrap_passed=true' 'local_identity_knowledge_bootstrap_passed=true' 'independent_payment_visibility_passed=true' 'independent_committed_payment_queue_passed=true' 'independent_correction_race_passed=true' 'independent_correction_http_replay_passed=true' 'independent_correction_trpc_replay_passed=true' 'independent_correction_trpc_fresh_lifecycle_passed=true' 'local_mixed_correction_concurrency_passed=true' 'local_invoice_share_8arg_trial_passed=true' 'local_mobile_session_sql_concurrency_passed=true' 'local_mobile_http_refresh_reading_delta_passed=true' 'local_cash_wallet_report_passed=true' 'local_sms_receipt_claim_boundary_passed=true' 'candidate_only=true' 'release_authorized=false' \
+  'independent_restore_passed=true' 'independent_initialized_runtime_passed=true' 'local_public_url_bootstrap_passed=true' 'local_identity_knowledge_bootstrap_passed=true' 'independent_payment_visibility_passed=true' 'independent_committed_payment_queue_passed=true' 'independent_correction_race_passed=true' 'independent_correction_http_replay_passed=true' 'independent_correction_trpc_replay_passed=true' 'independent_correction_trpc_fresh_lifecycle_passed=true' 'local_mixed_correction_concurrency_passed=true' 'local_invoice_share_8arg_trial_passed=true' 'local_mobile_session_sql_concurrency_passed=true' 'local_mobile_http_refresh_reading_delta_passed=true' 'local_mobile_password_login_single_device_passed=true' 'local_cash_wallet_report_passed=true' 'local_sms_receipt_claim_boundary_passed=true' 'candidate_only=true' 'release_authorized=false' \
   'ownership_approved=false' 'historical_replay_accepted=false' \
   'seed_data_accepted=false' 'identity_transfer_accepted=false' \
   'reference_seed_candidate=package catalog, feature policies, public support/SMS rows, exact disabled-AI/support-role and payment documentation/plan visibility defaults; independent rollback and committed disposable proof; public URL environment-specific and excluded' \
