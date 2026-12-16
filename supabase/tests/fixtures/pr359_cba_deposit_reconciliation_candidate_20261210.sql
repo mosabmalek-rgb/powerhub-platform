@@ -363,7 +363,7 @@ CREATE FUNCTION public.powerhub_cba_deposit_receipt_correction_approve(
  p_tenant bigint,p_site bigint,p_operation uuid,p_checker bigint
 ) RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog,public,pg_temp AS $approve$
 DECLARE c public.financial_deposit_receipt_corrections_cba%ROWTYPE; v jsonb; x record;
- original_post jsonb; refund_post jsonb; period_key text; original_receipt_id bigint;
+ original_post jsonb; refund_post jsonb; period_key text; original_period text; original_receipt_id bigint;
  refund_id bigint; v_refund_entry_id bigint; was_replay boolean;
 BEGIN
  IF current_database()<>'pr359_runtime_integration_test' THEN RAISE EXCEPTION 'CBA_DISPOSABLE_ONLY'; END IF;
@@ -371,8 +371,20 @@ BEGIN
  THEN RAISE EXCEPTION 'CBA_DEPOSIT_CORRECTION_APPROVER_DENIED' USING ERRCODE='42501'; END IF;
  SELECT * INTO STRICT c FROM public.financial_deposit_receipt_corrections_cba
   WHERE tenant_id=p_tenant AND site_id=p_site AND operation_id=p_operation;
- period_key:=to_char(clock_timestamp() AT TIME ZONE 'Asia/Gaza','YYYY-MM');
- PERFORM pg_advisory_xact_lock(hashtextextended('powerhub:accrual-period:'||p_tenant||':'||p_site||':'||period_key,0));
+ -- The original posted payment may belong to a closed/older period.
+ -- post_source re-acquires that period even on exact replay. Acquire both
+ -- periods chronologically BEFORE the site lock; never nest an older
+ -- period acquisition behind the site gate. Match writer transaction time.
+ period_key:=to_char(now() AT TIME ZONE 'Asia/Gaza','YYYY-MM');
+ SELECT e.period INTO STRICT original_period FROM public.financial_gl_entries e
+ WHERE e.id=c.original_gl_id AND e.tenant_id=p_tenant AND e.site_id=p_site;
+ IF original_period IS NULL OR original_period>period_key
+ OR to_char(clock_timestamp() AT TIME ZONE 'Asia/Gaza','YYYY-MM')<>period_key
+ THEN RAISE EXCEPTION 'CBA_CORRECTION_PERIOD_SCOPE_CHANGED' USING ERRCODE='40001'; END IF;
+ PERFORM pg_advisory_xact_lock(hashtextextended('powerhub:accrual-period:'||p_tenant||':'||p_site||':'||original_period,0));
+ IF original_period<>period_key THEN
+  PERFORM pg_advisory_xact_lock(hashtextextended('powerhub:accrual-period:'||p_tenant||':'||p_site||':'||period_key,0));
+ END IF;
  PERFORM pg_advisory_xact_lock(hashtextextended('powerhub:gl-site:'||p_tenant||':'||p_site,0));
  PERFORM pg_advisory_xact_lock(hashtextextended('powerhub:cba-deposit-correction:'||p_tenant||':'||p_site||':'||c.original_payment_id,0));
  SELECT * INTO STRICT c FROM public.financial_deposit_receipt_corrections_cba
@@ -521,15 +533,27 @@ CREATE FUNCTION public.powerhub_cba_deposit_refund_recovery_approve(
 ) RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog,public,pg_temp AS $approve$
 DECLARE c public.financial_deposit_refund_recoveries_cba%ROWTYPE;
  p public.payments%ROWTYPE; m public.account_transactions%ROWTYPE; x record;
- original_post jsonb; recovery_post jsonb; period_key text; v_payment bigint; v_entry bigint; was_replay boolean;
+ original_post jsonb; recovery_post jsonb; period_key text; original_period text; v_payment bigint; v_entry bigint; was_replay boolean;
 BEGIN
  IF current_database()<>'pr359_runtime_integration_test' THEN RAISE EXCEPTION 'CBA_DISPOSABLE_ONLY'; END IF;
  IF public.powerhub_financial_gl_authorized_actor(p_tenant,p_site,p_checker) IS DISTINCT FROM true
  THEN RAISE EXCEPTION 'CBA_REFUND_RECOVERY_APPROVER_DENIED' USING ERRCODE='42501'; END IF;
  SELECT * INTO STRICT c FROM public.financial_deposit_refund_recoveries_cba
  WHERE tenant_id=p_tenant AND site_id=p_site AND operation_id=p_operation;
- period_key:=to_char(clock_timestamp() AT TIME ZONE 'Asia/Gaza','YYYY-MM');
- PERFORM pg_advisory_xact_lock(hashtextextended('powerhub:accrual-period:'||p_tenant||':'||p_site||':'||period_key,0));
+ -- The original posted payment may belong to a closed/older period.
+ -- post_source re-acquires that period even on exact replay. Acquire both
+ -- periods chronologically BEFORE the site lock; never nest an older
+ -- period acquisition behind the site gate. Match writer transaction time.
+ period_key:=to_char(now() AT TIME ZONE 'Asia/Gaza','YYYY-MM');
+ SELECT e.period INTO STRICT original_period FROM public.financial_gl_entries e
+ WHERE e.id=c.original_gl_id AND e.tenant_id=p_tenant AND e.site_id=p_site;
+ IF original_period IS NULL OR original_period>period_key
+ OR to_char(clock_timestamp() AT TIME ZONE 'Asia/Gaza','YYYY-MM')<>period_key
+ THEN RAISE EXCEPTION 'CBA_CORRECTION_PERIOD_SCOPE_CHANGED' USING ERRCODE='40001'; END IF;
+ PERFORM pg_advisory_xact_lock(hashtextextended('powerhub:accrual-period:'||p_tenant||':'||p_site||':'||original_period,0));
+ IF original_period<>period_key THEN
+  PERFORM pg_advisory_xact_lock(hashtextextended('powerhub:accrual-period:'||p_tenant||':'||p_site||':'||period_key,0));
+ END IF;
  PERFORM pg_advisory_xact_lock(hashtextextended('powerhub:gl-site:'||p_tenant||':'||p_site,0));
  PERFORM pg_advisory_xact_lock(hashtextextended('powerhub:cba-deposit-recovery:'||p_tenant||':'||p_site||':'||c.refund_payment_id,0));
  SELECT * INTO STRICT c FROM public.financial_deposit_refund_recoveries_cba
