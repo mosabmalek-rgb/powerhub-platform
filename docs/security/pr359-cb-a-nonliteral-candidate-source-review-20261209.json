@@ -1,6 +1,6 @@
 {
   "format": "PR359_CB_A_NONLITERAL_CANDIDATE_SOURCE_REVIEW_V1",
-  "reviewed_commit": "78210dd25ede51119223c2293af3c77d029f4b40",
+  "reviewed_commit": "bb4eef03f16c060865066edb921c7428512b8beb",
   "historical_reference_blob": "47476cee7da4e4ab78cf6f43f215b5aa49c1beec",
   "scope": "Exact lexical sites and bounded targets; financial rollback retry and disposable HTTP replay. Non-authorizing.",
   "review": [
@@ -45,7 +45,7 @@
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "d3631c4ddaa807eca327f6621cb6f12ee2d5c8a9",
+      "blob": "22f6d1bd2a328b4b366eec24ff4b56191fe3fd57",
       "line": 887,
       "classification": "inline_literal_union",
       "targets": [
@@ -55,11 +55,11 @@
         "powerhub_pull_inventory_sync_delta",
         "powerhub_pull_sync_delta"
       ],
-      "observation": "Exact reviewed dynamic call unchanged; added validation and typed projection for read-only correction evidence after these sites. No full caller closure or global lock approval."
+      "observation": "Exact source prefix through line 3000 unchanged; subsequent manual receipt route rejects outgoing deposit refunds. Dynamic call and bounded targets unchanged; no full closure approval."
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "d3631c4ddaa807eca327f6621cb6f12ee2d5c8a9",
+      "blob": "22f6d1bd2a328b4b366eec24ff4b56191fe3fd57",
       "line": 988,
       "classification": "inline_literal_union",
       "targets": [
@@ -69,29 +69,29 @@
         "powerhub_get_inventory_sync_snapshot",
         "powerhub_get_sync_snapshot"
       ],
-      "observation": "Exact reviewed dynamic call unchanged; added validation and typed projection for read-only correction evidence after these sites. No full caller closure or global lock approval."
+      "observation": "Exact source prefix through line 3000 unchanged; subsequent manual receipt route rejects outgoing deposit refunds. Dynamic call and bounded targets unchanged; no full closure approval."
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "d3631c4ddaa807eca327f6621cb6f12ee2d5c8a9",
+      "blob": "22f6d1bd2a328b4b366eec24ff4b56191fe3fd57",
       "line": 1973,
       "classification": "inline_literal_union",
       "targets": [
         "powerhub_assign_existing_staff",
         "powerhub_assign_existing_staff_with_permissions"
       ],
-      "observation": "Exact reviewed dynamic call unchanged; added validation and typed projection for read-only correction evidence after these sites. No full caller closure or global lock approval."
+      "observation": "Exact source prefix through line 3000 unchanged; subsequent manual receipt route rejects outgoing deposit refunds. Dynamic call and bounded targets unchanged; no full closure approval."
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "d3631c4ddaa807eca327f6621cb6f12ee2d5c8a9",
+      "blob": "22f6d1bd2a328b4b366eec24ff4b56191fe3fd57",
       "line": 2902,
       "classification": "local_literal_union",
       "targets": [
         "powerhub_create_subscriber_with_opening_reading",
         "powerhub_create_subscriber"
       ],
-      "observation": "Exact reviewed dynamic call unchanged; added validation and typed projection for read-only correction evidence after these sites. No full caller closure or global lock approval."
+      "observation": "Exact source prefix through line 3000 unchanged; subsequent manual receipt route rejects outgoing deposit refunds. Dynamic call and bounded targets unchanged; no full closure approval."
     },
     {
       "file": "server/staff-auth-provisioning.ts",
