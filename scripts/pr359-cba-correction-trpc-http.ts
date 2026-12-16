@@ -99,6 +99,40 @@ async function main(){
    assert.equal(replay.data?.accountingCertification,"NOT_CERTIFIED");assert.equal(replay.data?.executionAuthorized,false);
    console.log("PR359_CBA_RESTORED_TRPC_CORRECTION_REPLAY_PASS family="+kind);
   }
+  // Fresh writes through the protected router, not pre-created SQL requests.
+  const sourceIds=(process.env.CBA_TRPC_FRESH_SOURCES??"").split("|").map(Number);
+  assert.equal(sourceIds.length,3);assert.ok(sourceIds.every(n=>Number.isSafeInteger(n)&&n>0));
+  for(const [index,kind,expected,amount] of [[0,"receipt","compensated",41],[1,"refund","recovered",42],[2,"application","corrected",43]] as const){
+   const operationId=randomUUID(),sourceId=sourceIds[index];
+   const identity={siteId:site,kind,operationId};
+   const input={...identity,sourceId,reason:"Independent fresh HTTP correction acceptance",...(kind==="application"?{}:{reference:"CB-A-HTTP-FRESH-"+kind+"-"+operationId})};
+   const pending=await invoke("request",input,"POST",maker);
+   assert.equal(pending.status,200,kind+" fresh request");assert.equal(pending.data?.status,"pending_review");
+   assert.equal(pending.data?.replayed,false);assert.equal(pending.data?.operationId,operationId);
+   const repeat=await invoke("request",input,"POST",maker);
+   assert.equal(repeat.data?.status,"pending_review");assert.equal(repeat.data?.replayed,true);
+   const own=await invoke("review",identity,"GET",maker);
+   const independent=await invoke("review",identity,"GET",checker);
+   assert.equal(own.data?.canApprove,false);assert.equal(independent.data?.canApprove,true);
+   assert.equal(independent.data?.amount,amount);assert.equal(independent.data?.sourceId,sourceId);
+   if(kind==="application"){
+    const preview=await invoke("previewApplication",{siteId:site,operationId},"GET",checker);
+    assert.equal(preview.status,200,"fresh application preview");
+    assert.equal(preview.data?.amount,43);assert.equal(preview.data?.receivableBefore,37);
+    assert.equal(preview.data?.receivableAfter,80);assert.equal(preview.data?.cashDelta,0);
+   }
+   const approval={...identity,confirmIndependentReview:true};
+   assert.equal((await invoke("approve",approval,"POST",maker)).error,"INTERNAL_SERVER_ERROR");
+   const applied=await invoke("approve",approval,"POST",checker);
+   assert.equal(applied.status,200,kind+" fresh approval");assert.equal(applied.data?.status,expected);
+   assert.equal(applied.data?.replayed,false);assert.equal(applied.data?.accountingCertification,"NOT_CERTIFIED");
+   const again=await invoke("approve",approval,"POST",checker);
+   assert.equal(again.data?.status,expected);assert.equal(again.data?.replayed,true);
+   const final=await invoke("review",identity,"GET",checker);
+   assert.equal(final.data?.status,expected);assert.equal(final.data?.approvedBy,checker);
+   assert.equal(final.data?.canApprove,false);
+   console.log("PR359_CBA_RESTORED_TRPC_FRESH_LIFECYCLE_PASS family="+kind);
+  }
   console.log("PR359_CBA_RESTORED_TRPC_DEVICE_SCOPE_PASS; real adapter and database; synthetic authentication context");
  }finally{
   if(appServer?.listening)await close(appServer);
