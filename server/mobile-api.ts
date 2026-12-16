@@ -322,7 +322,7 @@ async function authenticateMobile(req: Request, allowPasswordChange = false): Pr
     const { payload } = await jwtVerify(token, jwtSecret(), { algorithms: ["HS256"] });
     if (payload.tokenUse !== "mobile_access" || !payload.sub || typeof payload.sessionId !== "number" || typeof payload.tenantId !== "number") return null;
     const userId = Number(payload.sub);
-    if (!Number.isInteger(userId)) return null;
+    if (![userId, payload.tenantId, payload.sessionId].every(id => Number.isSafeInteger(id) && id > 0)) return null;
     const scope = await resolveMobileScope(userId, payload.tenantId, allowPasswordChange);
     if (!scope) return null;
 
@@ -342,7 +342,7 @@ async function authenticateMobile(req: Request, allowPasswordChange = false): Pr
       .gt("expires_at", touchedAt)
       .select("id")
       .maybeSingle();
-    if (touchError || !activeSession) return null;
+    if (touchError || !activeSession || String(activeSession.id) !== String(payload.sessionId)) return null;
     return { scope, sessionId: payload.sessionId };
   } catch {
     return null;
@@ -494,7 +494,8 @@ export function registerMobileApi(app: Express) {
     if (authError) return sendError(res, 400, "PASSWORD_CHANGE_FAILED", "تعذر تغيير كلمة المرور.");
     const { error: profileError } = await admin.from("users").update({ must_change_password: false, temporary_password_issued_at: null, updated_at: isoNow() }).eq("id", context.scope.userId);
     if (profileError) return sendSupabaseError(res, profileError, "تم تغيير كلمة المرور لكن تعذر تحديث حالة الحساب.");
-    await admin.from("mobile_api_sessions").update({ last_used_at: isoNow() }).eq("id", context.sessionId);
+    // authenticateMobile already performed the scoped active-session touch.
+    // Do not refresh a possibly revoked session after the external Auth call.
     return res.json({ success: true });
   });
 
@@ -551,7 +552,13 @@ export function registerMobileApi(app: Express) {
       res.setHeader("Retry-After", "60");
       return sendError(res, 429, "RATE_LIMITED", "تم تجاوز محاولات تسجيل الخروج. حاول لاحقاً.", true);
     }
-    const { error } = await supabaseAdmin().from("mobile_api_sessions").update({ revoked_at: isoNow(), last_used_at: isoNow() }).eq("id", context.sessionId);
+    const revokedAt = isoNow();
+    const { error } = await supabaseAdmin().from("mobile_api_sessions")
+      .update({ revoked_at: revokedAt })
+      .eq("id", context.sessionId)
+      .eq("user_id", context.scope.userId)
+      .eq("tenant_id", context.scope.tenantId)
+      .is("revoked_at", null);
     if (error) return sendSupabaseError(res, error);
     return res.status(204).send();
   });
