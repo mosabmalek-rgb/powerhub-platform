@@ -136,17 +136,6 @@ BEGIN
    IF NOT FOUND THEN RAISE EXCEPTION 'CB_A_CROSS_PERIOD_LEDGER_NOT_FOUND'; END IF;
    EXECUTE 'SET LOCAL ROLE service_role';
   END IF;
-  IF n=933 THEN
-   EXECUTE 'RESET ROLE';
-   dated_payment:=rec.payment_id; dated_at:=older_at;
-   UPDATE public.payments p SET paid_at=dated_at WHERE p.tenant_id=tenant AND p.site_id=site AND p.id=dated_payment;
-   IF NOT FOUND THEN RAISE EXCEPTION 'CB_A_CROSS_PERIOD_PAYMENT_NOT_FOUND'; END IF;
-   UPDATE public.account_transactions a SET occurred_at=dated_at WHERE a.tenant_id=tenant AND a.site_id=site AND a.related_payment_id=dated_payment;
-   IF NOT FOUND THEN RAISE EXCEPTION 'CB_A_CROSS_PERIOD_CASH_NOT_FOUND'; END IF;
-   UPDATE public.subscriber_balance_ledger l SET created_at=dated_at WHERE l.tenant_id=tenant AND l.site_id=site AND l.payment_id=dated_payment AND l.balance_type='security_deposit';
-   IF NOT FOUND THEN RAISE EXCEPTION 'CB_A_CROSS_PERIOD_LEDGER_NOT_FOUND'; END IF;
-   EXECUTE 'SET LOCAL ROLE service_role';
-  END IF;
   posted:=public.powerhub_financial_gl_post_source(tenant,site,'payment',rec.payment_id,checker);
   requested:=public.powerhub_cba_deposit_receipt_correction_request(tenant,site,rec.payment_id,maker,op,'Synthetic concurrent duplicate receipt correction','CB-A-RACE-REFUND-'||op::text);
   IF posted->>'status' IS DISTINCT FROM 'posted' OR requested->>'status' IS DISTINCT FROM 'pending_review'
@@ -159,6 +148,17 @@ BEGIN
   amount:=n-900;
   SELECT * INTO STRICT rec FROM public.powerhub_record_security_deposit_receipt(tenant,site,maker,subscriber,
    'CBA-CR-RECEIPT-'||n,amount,account,'cash',NULL,gen_random_uuid());
+  IF n=933 THEN
+   EXECUTE 'RESET ROLE';
+   dated_payment:=rec.payment_id; dated_at:=older_at;
+   UPDATE public.payments p SET paid_at=dated_at WHERE p.tenant_id=tenant AND p.site_id=site AND p.id=dated_payment;
+   IF NOT FOUND THEN RAISE EXCEPTION 'CB_A_CROSS_PERIOD_PAYMENT_NOT_FOUND'; END IF;
+   UPDATE public.account_transactions a SET occurred_at=dated_at WHERE a.tenant_id=tenant AND a.site_id=site AND a.related_payment_id=dated_payment;
+   IF NOT FOUND THEN RAISE EXCEPTION 'CB_A_CROSS_PERIOD_CASH_NOT_FOUND'; END IF;
+   UPDATE public.subscriber_balance_ledger l SET created_at=dated_at WHERE l.tenant_id=tenant AND l.site_id=site AND l.payment_id=dated_payment AND l.balance_type='security_deposit';
+   IF NOT FOUND THEN RAISE EXCEPTION 'CB_A_CROSS_PERIOD_LEDGER_NOT_FOUND'; END IF;
+   EXECUTE 'SET LOCAL ROLE service_role';
+  END IF;
   posted:=public.powerhub_financial_gl_post_source(tenant,site,'payment',rec.payment_id,checker);
   IF posted->>'status' IS DISTINCT FROM 'posted' THEN RAISE EXCEPTION 'CB_A_CORRECTION_RACE_RECEIPT_POST'; END IF;
   IF n<=934 THEN
@@ -177,6 +177,18 @@ BEGIN
    IF NOT FOUND THEN RAISE EXCEPTION 'CB_A_CROSS_PERIOD_LEDGER_NOT_FOUND'; END IF;
    EXECUTE 'SET LOCAL ROLE service_role';
    END IF;
+   IF n=933 AND NOT EXISTS (
+    SELECT 1 FROM public.subscriber_balance_ledger debit
+    JOIN public.subscriber_balance_ledger credit ON credit.id=debit.source_ledger_id
+    JOIN public.financial_gl_entries e ON e.tenant_id=credit.tenant_id AND e.site_id=credit.site_id
+      AND e.source_type='payment' AND e.source_id=credit.payment_id::text AND e.source_revision=1
+    WHERE debit.tenant_id=tenant AND debit.site_id=site AND debit.subscriber_id=subscriber
+      AND debit.payment_id=refund.payment_id AND debit.direction='debit'
+      AND credit.tenant_id=tenant AND credit.site_id=site AND credit.subscriber_id=subscriber
+      AND credit.payment_id=rec.payment_id AND credit.direction='credit'
+      AND debit.created_at=older_at+interval '1 hour' AND credit.created_at=older_at
+      AND e.period=to_char(older_at AT TIME ZONE 'Asia/Gaza','YYYY-MM')
+   ) THEN RAISE EXCEPTION 'CB_A_CROSS_PERIOD_REFUND_FIXTURE_CHRONOLOGY'; END IF;
    posted:=public.powerhub_financial_gl_post_source(tenant,site,'payment',refund.payment_id,checker);
    requested:=public.powerhub_cba_deposit_refund_recovery_request(tenant,site,refund.payment_id,maker,op,
     'Synthetic concurrent confirmed returned funds','CBA-CR-RETURN-'||n);
