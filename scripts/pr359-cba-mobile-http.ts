@@ -1,9 +1,9 @@
 // Real Express mobile endpoints and real PostgREST on the restored clone.
-// Only initial session creation uses the service-role RPC fixture, not Auth sign-in.
+// Password authentication uses real GoTrue on the unlinked provider stack;
+// application RPC and durable sessions/reading writes use its restored clone.
 import assert from "node:assert/strict";
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { supabaseAdmin } from "../server/supabase-admin";
-import { hashMobileToken } from "../server/mobile-api";
 
 export async function proveMobileHttp(origin:string,tenant:number,site:number,otherSite:number){
  assert.equal(process.env.GITHUB_ACTIONS,"true");
@@ -29,15 +29,22 @@ export async function proveMobileHttp(origin:string,tenant:number,site:number,ot
  const expectStatus=(r:{status:number;data:any},status:number,label:string)=>{
   assert.equal(r.status,status,label+" code="+String(r.data?.error?.code??"none"));
  };
- const refreshToken=randomBytes(48).toString("base64url");
- const created=await admin.rpc("powerhub_mobile_create_single_device_session",{
-  p_user_id:actor,p_tenant_id:tenant,p_refresh_token_hash:hashMobileToken(refreshToken),
-  p_device_label:"CB-A disposable HTTP reader",p_expires_at:new Date(Date.now()+86400000).toISOString(),p_now:new Date().toISOString(),
- });
- assert.ok(!created.error);
- assert.equal(created.data?.[0]?.session_status,"created");
- const initialId=Number(created.data?.[0]?.session_id);
+ const password=process.env.CBA_MOBILE_AUTH_PASSWORD;
+ assert.ok(password&&password.length>=32);
+ const credentials={email:"cba-mobile-http-reader@example.invalid",password,tenantId:tenant,deviceLabel:"CB-A disposable HTTP reader"};
+ expectStatus(await invoke("/auth/login","POST",undefined,{...credentials,password:password+"-invalid"}),401,"real Auth rejects wrong password");
+ const login=await invoke("/auth/login","POST",undefined,credentials);
+ expectStatus(login,200,"real password login");
+ assert.equal(login.data.user.id,actor);assert.equal(login.data.user.tenantId,tenant);
+ assert.deepEqual(login.data.user.branchIds,[site]);
+ const initialId=Number(login.data.sessionId);
  assert.ok(Number.isSafeInteger(initialId)&&initialId>0);
+ const refreshToken=login.data.refreshToken;
+ assert.equal(typeof refreshToken,"string");
+ const duplicate=await invoke("/auth/login","POST",undefined,{...credentials,deviceLabel:"CB-A second device"});
+ expectStatus(duplicate,409,"single active device enforced through login");
+ assert.equal(duplicate.data.error.code,"MOBILE_SESSION_ALREADY_ACTIVE");
+ console.log("PR359_CBA_MOBILE_PASSWORD_LOGIN_SINGLE_DEVICE_PASS; real GoTrue credentials; restored application session");
  const rotated=await invoke("/auth/refresh","POST",undefined,{refreshToken});
  expectStatus(rotated,200,"real refresh");
  const access=rotated.data.accessToken;
@@ -96,5 +103,9 @@ export async function proveMobileHttp(origin:string,tenant:number,site:number,ot
  expectStatus(await invoke("/auth/refresh","POST",undefined,{refreshToken:rotated.data.refreshToken}),401,"revoked refresh denied");
  const session=await admin.from("mobile_api_sessions").select("revoked_at").eq("id",initialId).eq("user_id",actor).eq("tenant_id",tenant).single();
  assert.ok(!session.error&&session.data?.revoked_at);
- console.log("PR359_CBA_MOBILE_REAL_HTTP_REFRESH_BOOTSTRAP_READING_DELTA_LOGOUT_PASS; real issued JWT, one committed reading, exact retry, wrong branch and revoked credentials denied; initial session seeded, no Auth password sign-in or Android device claim");
+ const relogin=await invoke("/auth/login","POST",undefined,{...credentials,deviceLabel:"CB-A replacement device"});
+ expectStatus(relogin,200,"relogin after logout");assert.notEqual(relogin.data.sessionId,initialId);
+ expectStatus(await invoke("/auth/me","GET",access),401,"old token remains revoked after relogin");
+ expectStatus(await invoke("/auth/logout","POST",relogin.data.accessToken),204,"replacement logout");
+ console.log("PR359_CBA_MOBILE_REAL_HTTP_REFRESH_BOOTSTRAP_READING_DELTA_LOGOUT_PASS; real password login, one committed reading, exact retry, wrong branch, duplicate device and revoked credentials denied; no Android physical device claim");
 }
