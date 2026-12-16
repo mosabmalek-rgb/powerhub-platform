@@ -6,6 +6,8 @@ import { hydrateOfflineQueryCache, offlineQueryCacheKey, persistOfflineQueryForD
 import { openOfflineWorkspaceDatabase } from "../../client/src/lib/offline-workspace-db";
 import { commitDeltaPage, replaceDeltaSnapshot, getDeltaRepairCheckpoint, listDeltaEntities, pullDeltaPages, withDeltaSyncLock, saveDeltaSyncStatus, getDeltaSyncStatus, type DeltaCursorScope, type DeltaPage } from "../../client/src/lib/offline-delta-sync";
 
+import { getPowerHubDeviceId, getValidOfflineAuthLease, renewOfflineAuthLease, revokeOfflineAuthLease } from "../../client/src/lib/offline-auth";
+
 const scope: DeltaCursorScope = { userId: 1, tenantId: 2, siteId: 3, entityType: "maintenance_work_order_parts:42" };
 const other = { ...scope, userId: 9 };
 const row = { id: 6, tenantId: 2, siteId: 3, workOrderId: 42, itemName: "before" };
@@ -523,9 +525,59 @@ async function nativeSnapshotCheckpointQueryFence() {
   sessionStorage.setItem("checkpoint-query-fence-verified", "yes");
 }
 
+const leaseUser = "cba-native-lease-fixture";
+const simulatedLeaseWindow = 48 * 60 * 60 * 1000;
+
+async function seedLeaseBeforeReload() {
+  check(navigator.onLine, "lease fixture must start online");
+  const lease = await renewOfflineAuthLease(leaseUser);
+  check(lease, "could not persist a signed lease in native IndexedDB");
+  equal(lease.expiresAt - lease.issuedAt, simulatedLeaseWindow, "local lease is not 48 hours");
+  const device = await getPowerHubDeviceId();
+  check(device, "no native browser device ID");
+  sessionStorage.setItem("offline-auth-lease-seed", JSON.stringify({ lease, device }));
+}
+
+async function verifyLeaseAfterReload() {
+  const seed = sessionStorage.getItem("offline-auth-lease-seed");
+  check(seed, "missing pre-reload native auth lease fixture");
+  const { lease, device } = JSON.parse(seed) as {
+    lease: NonNullable<Awaited<ReturnType<typeof renewOfflineAuthLease>>>;
+    device: string;
+  };
+  equal(await getPowerHubDeviceId(), device, "browser device ID changed on reload");
+  const savedNow = Date.now;
+  const onlineDescriptor = Object.getOwnPropertyDescriptor(navigator, "onLine");
+  let simulatedTime = lease.issuedAt;
+  try {
+    // Advance only the lease's clock; simulate the browser's connectivity
+    // signal without disconnecting the local test runner or claiming UI acceptance.
+    Date.now = () => simulatedTime;
+    Object.defineProperty(navigator, "onLine", { configurable: true, get: () => false });
+    equal(navigator.onLine, false, "offline simulation did not take effect");
+    equal(await getValidOfflineAuthLease("cba-other-account"), null, "different account reused the signed lease");
+    simulatedTime = lease.expiresAt - 1;
+    equal(await getValidOfflineAuthLease(leaseUser), lease, "valid pre-boundary lease did not survive reload");
+    equal(await renewOfflineAuthLease(leaseUser), null, "offline renewal unexpectedly allowed");
+    equal(await getValidOfflineAuthLease(leaseUser), lease, "offline renewal silently changed the signed lease");
+    simulatedTime = lease.expiresAt;
+    equal(await getValidOfflineAuthLease(leaseUser), null, "lease accepted at the 48-hour boundary");
+    simulatedTime = lease.expiresAt - 1;
+    equal(await getValidOfflineAuthLease(leaseUser), null, "expired lease resurrected after moving the test clock back");
+  } finally {
+    Date.now = savedNow;
+    if (onlineDescriptor) Object.defineProperty(navigator, "onLine", onlineDescriptor);
+    else Reflect.deleteProperty(navigator, "onLine");
+  }
+  check(await renewOfflineAuthLease(leaseUser), "online renewal after expiry failed in local fixture");
+  await revokeOfflineAuthLease();
+  equal(await getValidOfflineAuthLease(leaseUser), null, "revoked local lease still readable");
+}
+
 async function run() {
   check(location.hostname === "127.0.0.1", "local fixture only");
   if (sessionStorage.getItem("repair-phase") === "reload") {
+    await verifyLeaseAfterReload();
     const baseline = sessionStorage.getItem("protected-state");
     check(baseline, "missing persisted expectation");
     await assertScope("4", 2, "repaired");
@@ -604,9 +656,10 @@ async function run() {
     check(sessionStorage.getItem("prune-race-verified") === "yes", "missing prune race proof");
     await assertHydratedCache("103", "fresh");
     check(sessionStorage.getItem("hydration-races-verified") === "yes", "missing hydration race proof");
-    await report({ ok: true, markers: ["PR359_NATIVE_IDB_ATOMIC_ABORT_PASS", "PR359_NATIVE_IDB_RELOAD_REPAIR_PASS", "PR359_NATIVE_IDB_OUTBOX_ISOLATION_PASS", "PR359_NATIVE_WEB_LOCK_CROSS_CONTEXT_PASS", "PR359_NATIVE_OBSOLETE_RUN_REJECTED_PASS", "PR359_NATIVE_CACHE_FAILURE_RETRY_PASS", "PR359_NATIVE_REAL_QUERY_CACHE_ABORT_RETRY_RELOAD_PASS", "PR359_NATIVE_HYDRATION_LIVE_AND_IDENTITY_RACE_PASS", "PR359_NATIVE_TOP_LEVEL_WINDOW_LOCK_PASS", "PR359_NATIVE_PRUNE_REFRESH_RACE_PASS", "PR359_NATIVE_CACHE_AHEAD_CHECKPOINT_ABORT_REPLAY_PASS", "PR359_NATIVE_RETENTION_REPAIR_VERSION_PASS", "PR359_NATIVE_SNAPSHOT_LIVE_QUERY_BOUNDARY_PASS", "PR359_NATIVE_STATUS_CACHE_FENCE_PASS", "PR359_NATIVE_FINAL_WRITE_FENCE_PASS", "PR359_NATIVE_SNAPSHOT_CHECKPOINT_QUERY_FENCE_PASS"] });
+    await report({ ok: true, markers: ["PR359_NATIVE_IDB_ATOMIC_ABORT_PASS", "PR359_NATIVE_IDB_RELOAD_REPAIR_PASS", "PR359_NATIVE_IDB_OUTBOX_ISOLATION_PASS", "PR359_NATIVE_WEB_LOCK_CROSS_CONTEXT_PASS", "PR359_NATIVE_OBSOLETE_RUN_REJECTED_PASS", "PR359_NATIVE_CACHE_FAILURE_RETRY_PASS", "PR359_NATIVE_REAL_QUERY_CACHE_ABORT_RETRY_RELOAD_PASS", "PR359_NATIVE_HYDRATION_LIVE_AND_IDENTITY_RACE_PASS", "PR359_NATIVE_TOP_LEVEL_WINDOW_LOCK_PASS", "PR359_NATIVE_PRUNE_REFRESH_RACE_PASS", "PR359_NATIVE_CACHE_AHEAD_CHECKPOINT_ABORT_REPLAY_PASS", "PR359_NATIVE_RETENTION_REPAIR_VERSION_PASS", "PR359_NATIVE_SNAPSHOT_LIVE_QUERY_BOUNDARY_PASS", "PR359_NATIVE_STATUS_CACHE_FENCE_PASS", "PR359_NATIVE_FINAL_WRITE_FENCE_PASS", "PR359_NATIVE_SNAPSHOT_CHECKPOINT_QUERY_FENCE_PASS", "PR359_NATIVE_OFFLINE_AUTH_LEASE_48H_RELOAD_PASS"] });
     return;
   }
+  await seedLeaseBeforeReload();
   await seedProtected();
   const before = await readProtected();
   check(before.length === protectedStores.length && before.every(x => Array.isArray(x) && x[1].length === 6), "incomplete seed");
