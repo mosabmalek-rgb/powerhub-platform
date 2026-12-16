@@ -1,6 +1,30 @@
 -- Independent multi-session fixture. Only the disposable candidate clone.
 -- Committed because other sessions must observe it; the entire clone is dropped.
 BEGIN;
+-- Inspect the installed bodies, not the source file alone.
+DO $correction_period_order$
+DECLARE fn regprocedure; body text; original_lock integer; current_lock integer;
+ site_lock integer; period_check integer; nested_post integer;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' THEN RAISE EXCEPTION 'disposable correction period proof only'; END IF;
+ FOREACH fn IN ARRAY ARRAY[
+  'public.powerhub_cba_deposit_receipt_correction_approve(bigint,bigint,uuid,bigint)'::regprocedure,
+  'public.powerhub_cba_deposit_refund_recovery_approve(bigint,bigint,uuid,bigint)'::regprocedure
+ ] LOOP
+  SELECT p.prosrc INTO STRICT body FROM pg_proc p WHERE p.oid=fn::oid;
+  original_lock:=strpos(body,$anchor$pg_advisory_xact_lock(hashtextextended('powerhub:accrual-period:'||p_tenant||':'||p_site||':'||original_period,0))$anchor$);
+  current_lock:=strpos(body,$anchor$pg_advisory_xact_lock(hashtextextended('powerhub:accrual-period:'||p_tenant||':'||p_site||':'||period_key,0))$anchor$);
+  site_lock:=strpos(body,$anchor$pg_advisory_xact_lock(hashtextextended('powerhub:gl-site:'||p_tenant||':'||p_site,0))$anchor$);
+  period_check:=strpos(body,'CBA_CORRECTION_ORIGINAL_PERIOD_CHANGED');
+  nested_post:=strpos(body,'original_post:=public.powerhub_financial_gl_post_source(');
+  IF NOT (original_lock>0 AND original_lock<current_lock AND current_lock<site_lock AND site_lock<period_check AND period_check<nested_post)
+   OR strpos(body,'original_period>period_key')=0
+   OR strpos(body,$anchor$to_char(source_payment.paid_at AT TIME ZONE 'Asia/Gaza','YYYY-MM')=original_period$anchor$)=0
+   OR strpos(body,'FOR SHARE;')=0
+  THEN RAISE EXCEPTION 'CB_A_CORRECTION_SOURCE_PERIOD_ORDER_DRIFT: %',fn; END IF;
+ END LOOP;
+ RAISE NOTICE 'PR359_CBA_CORRECTION_SOURCE_PERIOD_CATALOG_ORDER_PASS contracts=2; installed-source proof; cross-period live contention separately required';
+END $correction_period_order$;
 DO $fixture$
 DECLARE package text; tenant bigint; site bigint; template bigint;
 BEGIN
