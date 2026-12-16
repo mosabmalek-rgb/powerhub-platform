@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {compareRestoreMetadata,classifyObjectParity,summarizeGrantDifferences,summarizeReviewedColumnLayouts,summarizeDumpSections} from "./pr359-cba-restore-parity.mjs";
+import {compareRestoreMetadata,classifyObjectParity,summarizeGrantDifferences,summarizeReviewedColumnLayouts,summarizeDumpSections,compareManagedRootEdges} from "./pr359-cba-restore-parity.mjs";
 const fn={schema:"public",kind:"function",id:"sample()",anon_execute:false,acl_sha256:"a"};
 const relation={schema:"private",kind:"relation",id:"private.t#r",rls:true};
 const defaults={role:"postgres",scope:"<global>",objectType:"f",grants:[]};
@@ -95,4 +95,17 @@ test("missing reviewed physical-layout evidence cannot classify an unresolved re
  assert.equal(r.objectParityClassification.normalizedOnly,0);
  assert.equal(r.objectParityClassification.substantiveOrUnresolved,1);
  assert.equal(r.metadataEqual,false);
+});
+
+test("managed root dependency parity rejects missing, substituted and duplicate edges",()=>{
+ const edge={identity:fn.id,direction:"outgoing",peerSchema:"auth",peer:{peer_schema:"auth",peer_identity:"auth.users",peer_catalog:"pg_class",peer_type:"table",peer_subid:0,root_subid:0,dependency:"n"},multiplicity:1};
+ const cat=(edges)=>({...source,archivedAlgorithmRootDependencies:[{identity:fn.id,managed_incoming:0,managed_outgoing:edges.reduce((s,e)=>s+e.multiplicity,0)},{identity:relation.id,managed_incoming:0,managed_outgoing:0}],managedRootDependencyEdges:edges});
+ const a=cat([edge]),b=cat([{...edge,peer:{...edge.peer,peer_identity:"auth.sessions"}}]);
+ assert.equal(compareManagedRootEdges(a,a).equal,true);
+ assert.equal(compareManagedRootEdges(a,cat([])).equal,false);
+ assert.deepEqual([compareManagedRootEdges(a,b).missing.length,compareManagedRootEdges(a,b).extra.length],[1,1]);
+ assert.equal(compareManagedRootEdges(a,cat([{...edge,multiplicity:2}])).equal,false);
+ assert.throws(()=>compareManagedRootEdges(a,cat([edge,edge])),/duplicate managed edge/);
+ assert.throws(()=>compareManagedRootEdges(a,{...a,managedRootDependencyEdges:[]}),/adjacency count mismatch/);
+ assert.equal(compareManagedRootEdges(a,a).providerSchemaOwnershipApproved,false);
 });
