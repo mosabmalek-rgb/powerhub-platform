@@ -625,6 +625,9 @@ END $http_reconcile$;
 ROLLBACK;
 SQL
  echo 'PR359_CBA_INDEPENDENT_CORRECTION_HTTP_REPLAY_PASS; real loopback PostgREST; no hosted or tRPC acceptance'
+ runtime_sql < supabase/tests/fixtures/pr359_cba_invoice_share_idempotency_candidate_20261216.sql
+ [[ "$(runtime_sql -qAt -c "SELECT to_regprocedure('public.powerhub_create_invoice_share_link(bigint,bigint,bigint,bigint,text,text,timestamptz,text)') IS NULL;" </dev/null)" == t ]]
+ echo 'PR359_CBA_SHARE_8ARG_ROLLBACK_BOUNDARY_PASS; no historical overload installed in baseline'
 )
 
 # Preserve the exact independently exercised import and its evidence, not a
@@ -660,7 +663,7 @@ chmod 600 "$verified/reference-seed-install-local.sql"
 install -m 600 supabase/tests/pr359_cba_public_url_bootstrap_local.sql "$verified/public-url-bootstrap-local.sql"
 install -m 600 supabase/tests/pr359_cba_identity_knowledge_bootstrap_local.sql "$verified/identity-knowledge-bootstrap-local.sql"
 printf '%s\n' "commit=$(git rev-parse HEAD)" "empty_application_tables=$actual_tables" \
-  'independent_restore_passed=true' 'independent_initialized_runtime_passed=true' 'local_public_url_bootstrap_passed=true' 'local_identity_knowledge_bootstrap_passed=true' 'independent_payment_visibility_passed=true' 'independent_committed_payment_queue_passed=true' 'independent_correction_race_passed=true' 'independent_correction_http_replay_passed=true' 'independent_correction_trpc_replay_passed=true' 'independent_correction_trpc_fresh_lifecycle_passed=true' 'candidate_only=true' 'release_authorized=false' \
+  'independent_restore_passed=true' 'independent_initialized_runtime_passed=true' 'local_public_url_bootstrap_passed=true' 'local_identity_knowledge_bootstrap_passed=true' 'independent_payment_visibility_passed=true' 'independent_committed_payment_queue_passed=true' 'independent_correction_race_passed=true' 'independent_correction_http_replay_passed=true' 'independent_correction_trpc_replay_passed=true' 'independent_correction_trpc_fresh_lifecycle_passed=true' 'local_invoice_share_8arg_trial_passed=true' 'candidate_only=true' 'release_authorized=false' \
   'ownership_approved=false' 'historical_replay_accepted=false' \
   'seed_data_accepted=false' 'identity_transfer_accepted=false' \
   'reference_seed_candidate=package catalog, feature policies, public support/SMS rows, exact disabled-AI/support-role and payment documentation/plan visibility defaults; independent rollback and committed disposable proof; public URL environment-specific and excluded' \
