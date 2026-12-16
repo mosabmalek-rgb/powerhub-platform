@@ -650,6 +650,7 @@ install -m 600 "$work/baseline-public.sql" "$verified/fresh-provider-public.sql"
 install -m 600 "$work/baseline-catalog.json" "$verified/fresh-provider-catalog.json"
 install -m 600 "$RUNNER_TEMP/cba-independent-parity-report.json" "$verified/independent-parity-report.json"
 install -m 600 "$RUNNER_TEMP/cba-a5-disposition.json" "$verified/a5-disposition.json"
+install -m 600 docs/security/pr359-cba-historical-live-source-archive-20261216.json "$verified/historical-live-source-archive.json"
 install -m 600 "$work/reference-seed-committed-counts.json" "$verified/reference-seed-committed-counts.json"
 install -m 600 scripts/pr359-cba-reference-seed-payload.sql "$verified/reference-seed-projection.sql"
 install -m 600 supabase/tests/pr359_cba_reference_seed_restore.sql "$verified/reference-seed-rollback-proof.sql"
@@ -670,5 +671,5 @@ printf '%s\n' "commit=$(git rev-parse HEAD)" "empty_application_tables=$actual_t
   'knowledge_candidate_payload=source_verified_disposable_only; authorized production author required' \
   'provider_prerequisite=pg_trgm_in_extensions; exact fresh provider defaults required' \
   > "$verified/verified-candidate-manifest.txt"
-(cd "$verified" && sha256sum application-schema.sql public-schema.sql candidate-catalog.json candidate-identity-comparison.json manifest.txt source-inventory.json reference-seed-candidate.json source-SHA256SUMS verified-import.sql fresh-provider-public.sql fresh-provider-catalog.json independent-parity-report.json a5-disposition.json knowledge-seed-candidate.sql knowledge-seed-local-verification.sql reference-seed-committed-counts.json reference-seed-projection.sql reference-seed-rollback-proof.sql reference-seed-install-local.sql public-url-bootstrap-local.sql identity-knowledge-bootstrap-local.sql verified-candidate-manifest.txt > SHA256SUMS && sha256sum --strict -c SHA256SUMS)
+(cd "$verified" && sha256sum application-schema.sql public-schema.sql candidate-catalog.json candidate-identity-comparison.json manifest.txt source-inventory.json reference-seed-candidate.json source-SHA256SUMS verified-import.sql fresh-provider-public.sql fresh-provider-catalog.json independent-parity-report.json a5-disposition.json historical-live-source-archive.json knowledge-seed-candidate.sql knowledge-seed-local-verification.sql reference-seed-committed-counts.json reference-seed-projection.sql reference-seed-rollback-proof.sql reference-seed-install-local.sql public-url-bootstrap-local.sql identity-knowledge-bootstrap-local.sql verified-candidate-manifest.txt > SHA256SUMS && sha256sum --strict -c SHA256SUMS)
 echo 'PR359_CBA_VERIFIED_BASELINE_CANDIDATE_PACKAGE_PASS; no release authorization'
