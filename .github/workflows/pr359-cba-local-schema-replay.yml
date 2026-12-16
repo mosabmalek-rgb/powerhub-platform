@@ -192,6 +192,8 @@ jobs:
           path: ${{ runner.temp }}/cba-a5-disposition.json
           if-no-files-found: error
           retention-days: 14
+      - run: npm install --global pnpm@10.34.5
+      - run: pnpm install --frozen-lockfile
       - name: Prepare second fresh unlinked project on independent runner
         run: bash scripts/pr359-cba-prepare-local-project.sh pr359-cba-independent-restore
       - name: Start second disposable local stack without application migrations
