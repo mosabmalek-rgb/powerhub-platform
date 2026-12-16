@@ -44,6 +44,7 @@ const candidateRoots=[
   "supabase/tests/fixtures/pr359_cba_deposit_posting_candidate_20261210.sql",
   "supabase/tests/fixtures/pr359_cba_legacy_automation_cutover_candidate_20261213.sql",
   "supabase/tests/fixtures/pr359_cba_field_reader_order_candidate_20261210.sql",
+  "supabase/tests/fixtures/pr359_cba_mobile_reading_intent_candidate_20261216.sql",
   "supabase/tests/field_reading_distribution.sql",
   "supabase/migrations/20261102150000_powerhub_membership_expiry_mobile_atomicity.sql",
   "supabase/tests/fixtures/pr359_cba_owner_main_site_attachment_candidate_20261210.sql",
