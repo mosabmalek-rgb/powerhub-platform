@@ -377,7 +377,8 @@ BEGIN
  -- period acquisition behind the site gate. Match writer transaction time.
  period_key:=to_char(now() AT TIME ZONE 'Asia/Gaza','YYYY-MM');
  SELECT e.period INTO STRICT original_period FROM public.financial_gl_entries e
- WHERE e.id=c.original_gl_id AND e.tenant_id=p_tenant AND e.site_id=p_site;
+ WHERE e.id=c.original_gl_id AND e.tenant_id=p_tenant AND e.site_id=p_site
+ AND e.source_type='payment' AND e.source_id=c.original_payment_id::text AND e.source_revision=1;
  IF original_period IS NULL OR original_period>period_key
  OR to_char(clock_timestamp() AT TIME ZONE 'Asia/Gaza','YYYY-MM')<>period_key
  THEN RAISE EXCEPTION 'CBA_CORRECTION_PERIOD_SCOPE_CHANGED' USING ERRCODE='40001'; END IF;
@@ -406,6 +407,13 @@ BEGIN
    OR (v->>'amount')::numeric IS DISTINCT FROM c.amount
    OR to_char(clock_timestamp() AT TIME ZONE 'Asia/Gaza','YYYY-MM')<>period_key
   THEN RAISE EXCEPTION 'CBA_DEPOSIT_CORRECTION_SOURCE_CHANGED' USING ERRCODE='40001'; END IF;
+  -- Freeze the source date before the nested plan takes its own period
+  -- lock. A stale or drifted source must not acquire an unreviewed period.
+  PERFORM 1 FROM public.payments source_payment
+   WHERE source_payment.id=c.original_payment_id AND source_payment.tenant_id=p_tenant AND source_payment.site_id=p_site
+    AND to_char(source_payment.paid_at AT TIME ZONE 'Asia/Gaza','YYYY-MM')=original_period
+   FOR SHARE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'CBA_CORRECTION_ORIGINAL_PERIOD_CHANGED' USING ERRCODE='40001'; END IF;
   original_post:=public.powerhub_financial_gl_post_source(p_tenant,p_site,'payment',c.original_payment_id,p_checker);
   IF (original_post->>'alreadyPosted')::boolean IS DISTINCT FROM true
    OR (original_post->>'entryId')::bigint IS DISTINCT FROM c.original_gl_id
@@ -546,7 +554,8 @@ BEGIN
  -- period acquisition behind the site gate. Match writer transaction time.
  period_key:=to_char(now() AT TIME ZONE 'Asia/Gaza','YYYY-MM');
  SELECT e.period INTO STRICT original_period FROM public.financial_gl_entries e
- WHERE e.id=c.original_gl_id AND e.tenant_id=p_tenant AND e.site_id=p_site;
+ WHERE e.id=c.original_gl_id AND e.tenant_id=p_tenant AND e.site_id=p_site
+ AND e.source_type='payment' AND e.source_id=c.refund_payment_id::text AND e.source_revision=1;
  IF original_period IS NULL OR original_period>period_key
  OR to_char(clock_timestamp() AT TIME ZONE 'Asia/Gaza','YYYY-MM')<>period_key
  THEN RAISE EXCEPTION 'CBA_CORRECTION_PERIOD_SCOPE_CHANGED' USING ERRCODE='40001'; END IF;
@@ -580,6 +589,13 @@ BEGIN
    OR EXISTS(SELECT 1 FROM public.financial_gl_entries g WHERE g.reverses_entry_id=c.original_gl_id)
    OR EXISTS(SELECT 1 FROM public.financial_deposit_receipt_corrections_cba y WHERE y.refund_payment_id=p.id)
   THEN RAISE EXCEPTION 'CBA_REFUND_RECOVERY_SOURCE_CHANGED' USING ERRCODE='40001'; END IF;
+  -- Freeze the source date before the nested plan takes its own period
+  -- lock. A stale or drifted source must not acquire an unreviewed period.
+  PERFORM 1 FROM public.payments source_payment
+   WHERE source_payment.id=c.refund_payment_id AND source_payment.tenant_id=p_tenant AND source_payment.site_id=p_site
+    AND to_char(source_payment.paid_at AT TIME ZONE 'Asia/Gaza','YYYY-MM')=original_period
+   FOR SHARE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'CBA_CORRECTION_ORIGINAL_PERIOD_CHANGED' USING ERRCODE='40001'; END IF;
   original_post:=public.powerhub_financial_gl_post_source(p_tenant,p_site,'payment',p.id,p_checker);
   IF (original_post->>'alreadyPosted')::boolean IS DISTINCT FROM true
     OR (original_post->>'entryId')::bigint IS DISTINCT FROM c.original_gl_id
