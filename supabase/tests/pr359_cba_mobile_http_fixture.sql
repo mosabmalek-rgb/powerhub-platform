@@ -1,7 +1,9 @@
 -- Disposable clone only; real mobile HTTP uses a dedicated technician and subscriber.
 BEGIN;
+CREATE TEMP TABLE cba_mobile_auth_identity(id uuid NOT NULL) ON COMMIT DROP;
+INSERT INTO pg_temp.cba_mobile_auth_identity VALUES (:'cba_auth_user_id'::uuid);
 DO $fixture$
-DECLARE t bigint; s bigint; u bigint; auth_id uuid:=gen_random_uuid();
+DECLARE t bigint; s bigint; u bigint; auth_id uuid;
 BEGIN
  IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'postgres'
  OR current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'off' OR pg_is_in_recovery()
@@ -9,6 +11,8 @@ BEGIN
  SELECT x.id,y.id INTO STRICT t,s FROM public.tenants x JOIN public.sites y ON y.tenant_id=x.id WHERE x.slug='cba-correction-race-fixture';
  IF EXISTS(SELECT 1 FROM public.users WHERE email='cba-mobile-http-reader@example.invalid')
  THEN RAISE EXCEPTION 'CB_A_MOBILE_HTTP_FIXTURE_COLLISION'; END IF;
+ SELECT id INTO STRICT auth_id FROM pg_temp.cba_mobile_auth_identity;
+ -- Same subject issued by the isolated real Auth service; clone contains no password.
  INSERT INTO auth.users(id,email,aud,role) VALUES(auth_id,'cba-mobile-http-reader@example.invalid','authenticated','authenticated');
  INSERT INTO public.users(auth_user_id,name,email,role,account_status,must_change_password)
  VALUES(auth_id,'CB-A mobile reader','cba-mobile-http-reader@example.invalid','user','active',false)
