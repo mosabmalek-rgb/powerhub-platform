@@ -17,7 +17,7 @@ for(const line of read("verified-candidate-manifest.txt").toString("utf8").trimE
 }
 const revision=execFileSync("git",["rev-parse","HEAD"],{encoding:"utf8"}).trim();
 assert.equal(manifest.get("commit"),revision);
-for(const key of ["independent_restore_passed","independent_initialized_runtime_passed","independent_payment_visibility_passed","independent_committed_payment_queue_passed","independent_correction_trpc_fresh_lifecycle_passed","local_invoice_share_8arg_trial_passed","local_mobile_session_sql_concurrency_passed","local_mobile_http_refresh_reading_delta_passed","local_cash_wallet_report_passed","local_identity_knowledge_bootstrap_passed","candidate_only"])
+for(const key of ["independent_restore_passed","independent_initialized_runtime_passed","independent_payment_visibility_passed","independent_committed_payment_queue_passed","independent_correction_trpc_fresh_lifecycle_passed","local_invoice_share_8arg_trial_passed","local_mobile_session_sql_concurrency_passed","local_mobile_http_refresh_reading_delta_passed","local_cash_wallet_report_passed","local_sms_receipt_claim_boundary_passed","local_identity_knowledge_bootstrap_passed","candidate_only"])
  assert.equal(manifest.get(key),"true",key);
 for(const key of ["release_authorized","ownership_approved","historical_replay_accepted","seed_data_accepted","identity_transfer_accepted"])
  assert.equal(manifest.get(key),"false",key);
@@ -55,6 +55,7 @@ const required=[
  "scripts/pr359-cba-mobile-session-race.sh","scripts/pr359-cba-mobile-http.ts",
  "supabase/tests/pr359_cba_mobile_http_fixture.sql","scripts/pr359-cba-correction-trpc-http.ts",
  "supabase/tests/fixtures/pr359_cba_mobile_reading_intent_candidate_20261216.sql",
+ "supabase/tests/fixtures/pr359_cba_sms_receipt_claim_candidate_20261216.sql","supabase/tests/pr359_cba_sms_receipt_claim_boundary.sql",
  "scripts/pr359-cba-independent-restore.sh","scripts/pr359-cba-finalize-clean-build.mjs",
  "scripts/pr359-cba-a5-disposition.mjs"
 ];
