@@ -1,0 +1,86 @@
+// Finalize the *new empty candidate composition* only after independent restore.
+// This is not historical replay acceptance, global caller closure, or release authorization.
+import assert from "node:assert/strict";
+import {readFileSync,writeFileSync} from "node:fs";
+import {join} from "node:path";
+import {createHash} from "node:crypto";
+import {execFileSync} from "node:child_process";
+const [dir]=process.argv.slice(2);
+assert.ok(dir&&process.argv.length===3);
+const read=name=>readFileSync(join(dir,name));
+const json=name=>JSON.parse(read(name));
+const digest=bytes=>createHash("sha256").update(bytes).digest("hex");
+const manifest=new Map();
+for(const line of read("verified-candidate-manifest.txt").toString("utf8").trimEnd().split("\n")){
+ const i=line.indexOf("=");assert.ok(i>0);
+ const key=line.slice(0,i);assert.ok(!manifest.has(key));manifest.set(key,line.slice(i+1));
+}
+const revision=execFileSync("git",["rev-parse","HEAD"],{encoding:"utf8"}).trim();
+assert.equal(manifest.get("commit"),revision);
+for(const key of ["independent_restore_passed","independent_initialized_runtime_passed","independent_payment_visibility_passed","independent_committed_payment_queue_passed","independent_correction_trpc_fresh_lifecycle_passed","local_invoice_share_8arg_trial_passed","local_mobile_session_sql_concurrency_passed","local_mobile_http_refresh_reading_delta_passed","local_cash_wallet_report_passed","local_identity_knowledge_bootstrap_passed","candidate_only"])
+ assert.equal(manifest.get(key),"true",key);
+for(const key of ["release_authorized","ownership_approved","historical_replay_accepted","seed_data_accepted","identity_transfer_accepted"])
+ assert.equal(manifest.get(key),"false",key);
+const disposition=json("a5-disposition.json"),inventory=json("source-inventory.json"),parity=json("independent-parity-report.json");
+assert.equal(disposition.revision,revision);
+assert.equal(inventory.revision,revision);
+assert.equal(disposition.releaseAuthorized,false);
+assert.equal(disposition.ownershipApproved,false);
+assert.deepEqual(disposition.destructiveAllowlist,[]);
+assert.equal(parity.metadataEqual,true);
+assert.equal(parity.dumpEqual,true);
+assert.equal(parity.releaseAuthorized,false);
+const build=disposition.cleanCandidateBuildDecision;
+assert.equal(build.scope,"new empty candidate composition only");
+assert.equal(build.hostedDeletionAuthorized,false);
+assert.equal(build.invoiceShare.compatibilityTrialInstalled,false);
+assert.equal(build.invoiceShare.externalCallerClosureApproved,false);
+const normalize=id=>id.replace(/,\s+/g,",").replace(/\btimestamptz\b/g,"timestamp with time zone");
+const archived=[...build.excludedIdentities,build.invoiceShare.archivedCompatibilityContract,build.mobileSession.historicalContract].map(normalize).sort();
+assert.equal(archived.length,10);
+assert.equal(new Set(archived).size,10);
+const rows=disposition.rows.filter(r=>r.classification==="HISTORICAL_PROTECTED");
+assert.deepEqual(rows.map(r=>normalize(r.id)).sort(),archived);
+assert.ok(rows.every(r=>r.stagingSourceArchived===true&&r.retirementApproved===false));
+const catalog=json("candidate-catalog.json");
+const currentIds=new Set(catalog.objects.map(r=>normalize(r.id)));
+for(const id of archived)assert.ok(!currentIds.has(id),"archived identity present: "+id);
+assert.ok(currentIds.has(normalize(build.invoiceShare.selectedContract)));
+for(const id of [
+ "powerhub_mobile_create_single_device_session(bigint,bigint,text,text,timestamp with time zone,timestamp with time zone)",
+ "powerhub_mobile_rotate_refresh_session(text,text,timestamp with time zone)"
+])assert.ok(currentIds.has(id),"mobile replacement missing: "+id);
+const required=[
+ "server/mobile-api.ts","server/mobile-delta-service.ts","server/mobile-delta-protocol.ts",
+ "scripts/pr359-cba-mobile-session-race.sh","scripts/pr359-cba-mobile-http.ts",
+ "supabase/tests/pr359_cba_mobile_http_fixture.sql","scripts/pr359-cba-correction-trpc-http.ts",
+ "scripts/pr359-cba-independent-restore.sh","scripts/pr359-cba-finalize-clean-build.mjs",
+ "scripts/pr359-cba-a5-disposition.mjs"
+];
+const bindings=required.map(path=>{
+ const row=inventory.candidateInputs.find(r=>r.path===path);
+ assert.ok(row,"missing source binding: "+path);
+ const bytes=readFileSync(path);
+ assert.equal(row.bytes,bytes.length,path);
+ assert.equal(row.sha256,digest(bytes),path);
+ return {path,sha256:row.sha256};
+});
+const seeds=json("reference-seed-committed-counts.json");
+assert.equal(Object.keys(seeds).length,11);
+assert.equal(Object.values(seeds).reduce((a,b)=>a+b,0),150);
+const result={
+ format:"powerhub-cba-clean-build-acceptance-v1",revision,
+ scope:"independently restored new empty candidate only",
+ cleanCandidateCompositionAccepted:true,
+ archivedIdentities:archived,archivedIdentitiesCount:10,
+ invoiceShare:{selected:build.invoiceShare.selectedContract,legacy:"ARCHIVE_ONLY_NEW_CANDIDATE",externalClosureApproved:false},
+ mobileSession:{legacy:"ARCHIVE_ONLY_NEW_CANDIDATE",sqlConcurrencyPassed:true,refreshReadingDeltaLogoutPassed:true,fullAuthBrowserAndroidApproved:false},
+ referenceSeed:{localRestorePassed:true,rows:150,relations:11,releaseSeedAccepted:false},
+ knowledgeSeed:{localBootstrapPassed:true,articles:27,realAuthorApproved:false,identityTransferApproved:false},
+ sourceBindings:bindings,
+ evidenceHashes:Object.fromEntries(["a5-disposition.json","candidate-catalog.json","independent-parity-report.json","historical-live-source-archive.json","verified-candidate-manifest.txt","reference-seed-committed-counts.json"].map(name=>[name,digest(read(name))])),
+ historicalReplayAccepted:false,ownershipApproved:false,globalCallerClosureApproved:false,globalLockOrderApproved:false,
+ hostedDeletionAuthorized:false,destructiveAllowlist:[],releaseAuthorized:false,cbAFinalAccepted:false
+};
+writeFileSync(join(dir,"clean-build-acceptance.json"),JSON.stringify(result,null,2)+"\n",{flag:"wx"});
+console.log("PR359_CBA_CLEAN_BUILD_COMPOSITION_ACCEPTED identities=10; independent SQL and mobile HTTP proofs; no hosted retirement or release");
