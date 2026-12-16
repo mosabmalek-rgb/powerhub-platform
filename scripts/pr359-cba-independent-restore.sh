@@ -620,6 +620,17 @@ BEGIN
  OR (public.powerhub_financial_gl_source_integrity(t,s,to_char(now() AT TIME ZONE 'Asia/Gaza','YYYY-MM'))->>'isClean')::boolean IS DISTINCT FROM true
  OR EXISTS(SELECT 1 FROM public.notification_messages m WHERE m.tenant_id=t)
  THEN RAISE EXCEPTION 'CB_A_RESTORED_HTTP_FRESH_LIFECYCLE_RECONCILIATION'; END IF;
+ -- Match the independently recorded cash/electronic account movements to
+ -- the GL; the wallet case is a genuine fresh refund/recovery via HTTP.
+ IF (SELECT count(*) FROM public.account_transactions a JOIN public.company_accounts ca ON ca.id=a.account_id AND ca.tenant_id=a.tenant_id WHERE a.tenant_id=t AND a.site_id=s AND ca.name='CB-A fresh correction wallet')<>3
+ OR (SELECT coalesce(sum(CASE WHEN a.transaction_type='deposit' THEN a.amount WHEN a.transaction_type='withdrawal' THEN -a.amount ELSE NULL END),0) FROM public.account_transactions a JOIN public.company_accounts ca ON ca.id=a.account_id AND ca.tenant_id=a.tenant_id WHERE a.tenant_id=t AND a.site_id=s AND ca.name='CB-A fresh correction wallet') IS DISTINCT FROM 42::numeric
+ OR (SELECT coalesce(sum(CASE WHEN l.side='debit' THEN l.amount ELSE -l.amount END),0) FROM public.financial_gl_lines l JOIN public.financial_gl_entries e ON e.id=l.entry_id AND e.tenant_id=l.tenant_id AND e.site_id=l.site_id WHERE e.tenant_id=t AND e.site_id=s AND e.source_type='payment' AND l.account_code='1020') IS DISTINCT FROM 42::numeric
+ OR (SELECT coalesce(sum(CASE WHEN a.transaction_type='deposit' THEN a.amount WHEN a.transaction_type='withdrawal' THEN -a.amount ELSE NULL END),0) FROM public.account_transactions a JOIN public.company_accounts ca ON ca.id=a.account_id AND ca.tenant_id=a.tenant_id WHERE a.tenant_id=t AND a.site_id=s AND ca.account_type='cash') IS DISTINCT FROM 181::numeric
+ OR (SELECT coalesce(sum(CASE WHEN l.side='debit' THEN l.amount ELSE -l.amount END),0) FROM public.financial_gl_lines l JOIN public.financial_gl_entries e ON e.id=l.entry_id AND e.tenant_id=l.tenant_id AND e.site_id=l.site_id WHERE e.tenant_id=t AND e.site_id=s AND e.source_type='payment' AND l.account_code='1010') IS DISTINCT FROM 181::numeric
+ OR EXISTS(SELECT 1 FROM public.payments p WHERE p.tenant_id=t AND p.site_id=s AND p.payment_purpose IN ('invoice_collection','invoice_collection_with_credit','subscriber_credit'))
+ OR EXISTS(SELECT 1 FROM public.powerhub_payment_completion_events_v2 ev JOIN public.payments p ON p.id=ev.payment_id AND p.tenant_id=ev.tenant_id AND p.site_id=ev.site_id WHERE ev.tenant_id=t AND ev.site_id=s AND p.payment_purpose='security_deposit_refund')
+ THEN RAISE EXCEPTION 'CB_A_RESTORED_HTTP_CASH_WALLET_REPORT_BOUNDARY'; END IF;
+ RAISE NOTICE 'PR359_CBA_RESTORED_HTTP_CASH_WALLET_REPORT_PASS cash=181 wallet=42 liability=223 operating_collections=0 refund_events=0';
  RAISE NOTICE 'PR359_CBA_RESTORED_TRPC_FRESH_RECONCILIATION_PASS payments=18 liability=223 three approvals per family; no delivery';
 END $http_reconcile$;
 ROLLBACK;
