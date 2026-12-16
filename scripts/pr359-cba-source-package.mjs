@@ -74,6 +74,8 @@ const candidateRoots=[
   "scripts/pr359-cba-compare-schema-packages.test.mjs",
   "scripts/pr359-cba-prepare-local-project.sh",
   "scripts/pr359-cba-independent-restore.sh",
+  "scripts/pr359-cba-park-cron-launcher.sh",
+  "scripts/pr359-cba-park-cron-launcher.test.sh",
   "scripts/pr359-cba-mobile-session-race.sh",
   "scripts/pr359-cba-mobile-http.ts",
   "supabase/tests/pr359_cba_mobile_http_fixture.sql",

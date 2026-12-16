@@ -22,6 +22,7 @@ jobs:
       - name: Validate replay and larger batch diagnostics before starting Docker
         run: |
           bash -n scripts/pr359-cba-rls-history-probe.sh
+          bash scripts/pr359-cba-park-cron-launcher.test.sh
           node --check scripts/pr359-cba-dated-lookahead.mjs
           node scripts/pr359-cba-dated-lookahead.mjs --self-test
           node --test scripts/pr359-cba-compare-raw-replays.test.mjs

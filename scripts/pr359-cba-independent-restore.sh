@@ -301,6 +301,8 @@ node --input-type=module -e '
 
 
 
+bash scripts/pr359-cba-park-cron-launcher.sh pr359-cba-independent-restore
+
 # Exercise existing A1/A2/financial/knowledge contracts on the exact independently
 # restored and initialized baseline. The SQL guards intentionally require the
 # disposable clone name; preserve the guards, never rewrite the fixture bodies.

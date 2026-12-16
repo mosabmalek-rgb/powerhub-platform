@@ -3026,6 +3026,7 @@ SELECT 'CB_A_LEGACY_HELPER_TRIGGER_PARITY='||
        AND tgname='trg_powerhub_owner_subscription_main_site' AND tgfoid=to_regprocedure('public.powerhub_ensure_owner_main_site()') AND tgenabled='O')
  THEN 'PRESENT_NOT_APPROVED' ELSE 'UNRESOLVED' END;
 SQL
+bash scripts/pr359-cba-park-cron-launcher.sh pr359-cba-local-schema
 bash scripts/pr359-cba-compose-local.sh historical-candidate "$source"
 
 echo 'HISTORICAL_REPLAY_ACCEPTANCE=FALSE; FULL_SCHEMA_ACCEPTANCE=FALSE; CB_A_FINAL_APPROVED=FALSE'
