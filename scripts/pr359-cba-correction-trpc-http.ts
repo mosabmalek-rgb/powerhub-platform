@@ -10,7 +10,9 @@ import { createExpressMiddleware } from "@trpc/server/adapters/express";
 import { financialDepositCorrectionCandidateRouter } from "../server/financial-deposit-correction-candidate-router";
 import { supabaseAdmin } from "../server/supabase-admin";
 import type { SupabaseProfileUser } from "../server/supabase-profile";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
+import { registerMobileApi } from "../server/mobile-api";
+import { proveMobileHttp } from "./pr359-cba-mobile-http";
 
 async function main(){
  assert.equal(process.env.GITHUB_ACTIONS,"true");
@@ -63,6 +65,11 @@ async function main(){
    profiles.set(Number(row.id),{id:Number(row.id),openId:row.auth_user_id,name:null,email:row.email,loginMethod:null,role:"user",platformRole:null,accountStatus:"active",mustChangePassword:false,temporaryPasswordIssuedAt:null,createdAt:now,updatedAt:now,lastSignedIn:now});
   }
   const app=express();
+  // Dedicated ephemeral signing secret; never reuse the hosted JWT secret.
+  process.env.JWT_SECRET=randomBytes(48).toString("hex");
+  app.use("/api/mobile/v1",express.json({limit:"1mb"}));
+  registerMobileApi(app);
+
   app.use("/trpc",createExpressMiddleware({
    router:financialDepositCorrectionCandidateRouter,
    createContext:({req,res})=>({req,res,user:profiles.get(Number(req.headers["x-cba-fixture-user"]))??null}),
@@ -134,6 +141,7 @@ async function main(){
    console.log("PR359_CBA_RESTORED_TRPC_FRESH_LIFECYCLE_PASS family="+kind);
   }
   console.log("PR359_CBA_RESTORED_TRPC_DEVICE_SCOPE_PASS; real adapter and database; synthetic authentication context");
+  await proveMobileHttp(origin,tenant,site,otherSite);
  }finally{
   if(appServer?.listening)await close(appServer);
   if(proxy.listening)await close(proxy);
