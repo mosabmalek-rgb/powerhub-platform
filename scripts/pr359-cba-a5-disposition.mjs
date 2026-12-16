@@ -32,7 +32,7 @@ assert.equal(inventory.releaseAuthorized,false);
 assert.equal(inventory.counts.candidateInputs,inventory.candidateInputs.length);
 const inputPaths=new Set(inventory.candidateInputs.map(e=>e.path));
 assert.equal(inputPaths.size,inventory.candidateInputs.length,"duplicate candidate input");
-for(const path of ["scripts/pr359-cba-source-package.mjs","scripts/pr359-cba-a5-disposition.mjs"]){
+for(const path of ["scripts/pr359-cba-source-package.mjs","scripts/pr359-cba-a5-disposition.mjs","docs/security/pr359-cba-historical-live-source-archive-20261216.json"]){
  const entry=inventory.candidateInputs.find(e=>e.path===path);
  assert.ok(entry,"missing inventoried classifier input: "+path);
  const bytes=readFileSync(path);
@@ -127,6 +127,37 @@ for(const row of childEdges){
  const list=childrenByRoot.get(row.identity)??[];
  list.push(row);childrenByRoot.set(row.identity,list);
 }
+// Staging metadata is an inert, exact-source archive, not installable DDL.
+const historicalArchive=JSON.parse(readFileSync("docs/security/pr359-cba-historical-live-source-archive-20261216.json","utf8"));
+assert.equal(historicalArchive.format,"powerhub-cba-historical-live-source-archive-v1");
+assert.equal(historicalArchive.mode,"READ_ONLY_METADATA_ARCHIVE_NOT_EXECUTABLE_MIGRATION");
+assert.equal(historicalArchive.environment,"powerhub-staging-dr");
+assert.equal(historicalArchive.retirementApproved,false);
+assert.equal(historicalArchive.releaseAuthorized,false);
+assert.equal(historicalArchive.ownershipApproved,false);
+assert.deepEqual(historicalArchive.destructiveAllowlist,[]);
+const archiveIdentities=new Set();
+for(const fn of historicalArchive.functions){
+ assert.equal(fn.owner,"postgres");
+ assert.equal(createHash("sha256").update(fn.definition,"utf8").digest("hex"),fn.digest,"archived function body digest mismatch");
+ assert.match(fn.definition,/^CREATE OR REPLACE FUNCTION public\./);
+ archiveIdentities.add(fn.proname+"("+fn.args.replace(/,\s+/g,",")+")");
+}
+for(const t of historicalArchive.tables){
+ assert.equal(t.relrowsecurity,true);assert.equal(t.owner,"postgres");
+ assert.ok(t.columns.some(c=>c.name==="id"&&c.identity==="d"));
+ assert.equal(t.indexes.length,1);
+ const count=historicalArchive.row_counts.filter(r=>r.relation===t.relname);
+ assert.equal(count.length,1);assert.equal(Number(count[0].rows),0);
+ archiveIdentities.add("public."+t.relname+"#r");
+}
+for(const seq of historicalArchive.sequences){
+ assert.equal(seq.owner,"postgres");assert.equal(seq.seqmax,"9223372036854775807");
+ assert.equal(seq.owned_by,"column id of table "+seq.relname.replace(/_id_seq$/,""));
+ archiveIdentities.add("public."+seq.relname+"#S");
+}
+const historicalIds=[...absent.values()].map(o=>o.id.replace(/,\s+/g,",")).sort();
+assert.deepEqual([...archiveIdentities].sort(),historicalIds,"archive does not cover current historical frontier");
 const rows=[];
 for(const [k,o] of roots){
  const delta=frontier.get(k),refs=rootHits.get(k)??[];
@@ -147,7 +178,7 @@ for(const [k,o] of absent){
  assert.ok(!roots.has(k));assert.ok(frontier.has(k));
  rows.push({schema:o.schema,kind:o.kind,id:o.id,classification:"HISTORICAL_PROTECTED",
   disposition:"PRESERVE_HISTORICAL_UNTIL_CANONICAL_DECISION",frontier:"historical_only",
-  historicalGroup:historicalGroups.get(o.id)??null,ownershipApproved:false,dependencyClosureApproved:false,retirementApproved:false});
+  historicalGroup:historicalGroups.get(o.id)??null,stagingSourceArchived:true,ownershipApproved:false,dependencyClosureApproved:false,retirementApproved:false});
 }
 assert.equal(index(rows).size,roots.size+absent.size);
 assert.equal(rows.filter(r=>r.frontier!==null).length,frontier.size);
@@ -160,6 +191,7 @@ const result={format:"powerhub-cba-a5-disposition-v1",revision:comparison.revisi
  managedRootDependencyEdges:[...directTotals.values()].reduce((a,b)=>a+b,0),
  managedChildDependencyGroups:childEdges.length,managedChildDependencyRoots:childrenByRoot.size,
  historicalWithoutGroup:rows.filter(r=>r.classification==="HISTORICAL_PROTECTED"&&!r.historicalGroup).length},
+ historicalSourceArchive:{environment:historicalArchive.environment,observedDate:historicalArchive.observed_date,identities:archiveIdentities.size,emptyObservedTables:historicalArchive.row_counts.length,sourceArchiveOnly:true},
  managedSections:sections,unboundManagedSections:unbound,rows,destructiveAllowlist:[],
  ownershipApproved:false,appOwnedApproved:false,dependencyClosureApproved:false,releaseAuthorized:false,
  limitations:["lexical source references are not resolved execution dependencies","unqualified/dynamic calls and external managed jobs are not covered","historical absence is not retirement authorization","retention does not approve changed executable definitions or privileges"]};
