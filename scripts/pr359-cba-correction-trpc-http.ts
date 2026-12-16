@@ -109,7 +109,7 @@ async function main(){
   // Fresh writes through the protected router, not pre-created SQL requests.
   const sourceIds=(process.env.CBA_TRPC_FRESH_SOURCES??"").split("|").map(Number);
   assert.equal(sourceIds.length,3);assert.ok(sourceIds.every(n=>Number.isSafeInteger(n)&&n>0));
-  for(const [index,kind,expected,amount] of [[0,"receipt","compensated",41],[1,"refund","recovered",42],[2,"application","corrected",43]] as const){
+  const fresh=await Promise.all(([[0,"receipt","compensated",41],[1,"refund","recovered",42],[2,"application","corrected",43]] as const).map(async ([index,kind,expected,amount])=>{
    const operationId=randomUUID(),sourceId=sourceIds[index];
    const identity={siteId:site,kind,operationId};
    const input={...identity,sourceId,reason:"Independent fresh HTTP correction acceptance",...(kind==="application"?{}:{reference:"CB-A-HTTP-FRESH-"+kind+"-"+operationId})};
@@ -118,6 +118,8 @@ async function main(){
    assert.equal(pending.data?.replayed,false);assert.equal(pending.data?.operationId,operationId);
    const repeat=await invoke("request",input,"POST",maker);
    assert.equal(repeat.data?.status,"pending_review");assert.equal(repeat.data?.replayed,true);
+   const changed=await invoke("request",{...input,reason:"Changed original correction intent"}, "POST",maker);
+   assert.equal(changed.error,"INTERNAL_SERVER_ERROR",kind+" rejects changed request");
    const own=await invoke("review",identity,"GET",maker);
    const independent=await invoke("review",identity,"GET",checker);
    assert.equal(own.data?.canApprove,false);assert.equal(independent.data?.canApprove,true);
@@ -130,7 +132,21 @@ async function main(){
    }
    const approval={...identity,confirmIndependentReview:true};
    assert.equal((await invoke("approve",approval,"POST",maker)).error,"INTERNAL_SERVER_ERROR");
-   const applied=await invoke("approve",approval,"POST",checker);
+   return {kind,expected,identity,approval,operationId};
+  }));
+  // Different correction families contend on the same period and GL-site
+  // gates. Launch all first approvals and exact retries together; the
+  // restored database must serialize them without deadlock or double posting.
+  await Promise.all(fresh.map(async ({kind,expected,identity,approval,operationId})=>{
+   const results=await Promise.all([invoke("approve",approval,"POST",checker),invoke("approve",approval,"POST",checker)]);
+   for(const result of results){
+    assert.equal(result.status,200,kind+" concurrent approval");
+    assert.equal(result.data?.operationId,operationId);
+    assert.equal(result.data?.status,expected);
+    assert.equal(result.data?.accountingCertification,"NOT_CERTIFIED");
+   }
+   assert.deepEqual(results.map(result=>result.data?.replayed).sort(),[false,true],kind+" exactly one original approval");
+   const applied=results.find(result=>result.data?.replayed===false)!;
    assert.equal(applied.status,200,kind+" fresh approval");assert.equal(applied.data?.status,expected);
    assert.equal(applied.data?.replayed,false);assert.equal(applied.data?.accountingCertification,"NOT_CERTIFIED");
    const again=await invoke("approve",approval,"POST",checker);
@@ -139,7 +155,8 @@ async function main(){
    assert.equal(final.data?.status,expected);assert.equal(final.data?.approvedBy,checker);
    assert.equal(final.data?.canApprove,false);
    console.log("PR359_CBA_RESTORED_TRPC_FRESH_LIFECYCLE_PASS family="+kind);
-  }
+  }));
+  console.log("PR359_CBA_RESTORED_TRPC_MIXED_CORRECTION_CONCURRENCY_PASS families=3 requests=6; one original and one replay per family; no deadlock");
   console.log("PR359_CBA_RESTORED_TRPC_DEVICE_SCOPE_PASS; real adapter and database; synthetic authentication context");
   await proveMobileHttp(origin,tenant,site,otherSite);
  }finally{
