@@ -288,7 +288,7 @@ describe("Mobile API subscribers route", () => {
     if (changed) expect(res.body).toMatchObject({ error: { code: "IDEMPOTENCY_KEY_REUSED" } });
     else expect(res.body).toMatchObject({ id: 601, replayed: true });
     expect(state.rpc).toHaveBeenCalledWith("powerhub_mobile_create_field_reading", expect.objectContaining({
-      p_reading_value: changed ? "999.00" : "1250.50", p_image_key: null, p_image_hash: expect.stringMatching(/^[a-f0-9]{64}$/),
+      p_reading_value: changed ? "999" : "1250.5", p_image_key: null, p_image_hash: expect.stringMatching(/^[a-f0-9]{64}$/),
     }));
     expect(state.upload).not.toHaveBeenCalled();
     expect(state.remove).not.toHaveBeenCalled();
