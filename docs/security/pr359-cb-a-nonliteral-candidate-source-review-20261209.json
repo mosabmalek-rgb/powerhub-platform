@@ -1,6 +1,6 @@
 {
   "format": "PR359_CB_A_NONLITERAL_CANDIDATE_SOURCE_REVIEW_V1",
-  "reviewed_commit": "e1a4478a378ae7051f47fe364cd3fb3ca700859e",
+  "reviewed_commit": "5b28ff06e83bb9e4daeaaaa8d405bde1473cd9bf",
   "historical_reference_blob": "47476cee7da4e4ab78cf6f43f215b5aa49c1beec",
   "scope": "Exact lexical sites and bounded targets; financial rollback retry and disposable HTTP replay. Non-authorizing.",
   "review": [
@@ -126,7 +126,7 @@
     },
     {
       "file": "scripts/pr359-cba-independent-restore.sh",
-      "blob": "017c7e39067b031ca4abb856e785200e5ef18d0b",
+      "blob": "23defe34cf3744bbc460341ce783e37288c05914",
       "line": 547,
       "classification": "disposable_python_http_helper_declaration",
       "targets": [],
@@ -134,8 +134,8 @@
     },
     {
       "file": "scripts/pr359-cba-independent-restore.sh",
-      "blob": "017c7e39067b031ca4abb856e785200e5ef18d0b",
-      "line": 628,
+      "blob": "23defe34cf3744bbc460341ce783e37288c05914",
+      "line": 650,
       "classification": "disposable_http_literal_union",
       "targets": [
         "powerhub_cba_deposit_receipt_correction_approve",
@@ -146,8 +146,8 @@
     },
     {
       "file": "scripts/pr359-cba-independent-restore.sh",
-      "blob": "017c7e39067b031ca4abb856e785200e5ef18d0b",
-      "line": 630,
+      "blob": "23defe34cf3744bbc460341ce783e37288c05914",
+      "line": 652,
       "classification": "disposable_http_literal_union",
       "targets": [
         "powerhub_cba_deposit_receipt_correction_approve",
@@ -158,8 +158,8 @@
     },
     {
       "file": "scripts/pr359-cba-independent-restore.sh",
-      "blob": "017c7e39067b031ca4abb856e785200e5ef18d0b",
-      "line": 632,
+      "blob": "23defe34cf3744bbc460341ce783e37288c05914",
+      "line": 654,
       "classification": "disposable_http_literal_union",
       "targets": [
         "powerhub_cba_deposit_receipt_correction_approve",
@@ -170,8 +170,8 @@
     },
     {
       "file": "scripts/pr359-cba-independent-restore.sh",
-      "blob": "017c7e39067b031ca4abb856e785200e5ef18d0b",
-      "line": 634,
+      "blob": "23defe34cf3744bbc460341ce783e37288c05914",
+      "line": 656,
       "classification": "disposable_http_literal_union",
       "targets": [
         "powerhub_cba_deposit_receipt_correction_approve",

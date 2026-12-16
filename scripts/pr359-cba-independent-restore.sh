@@ -570,6 +570,28 @@ try:
     auth_public = local_status["ANON_KEY"]
     auth_admin = local_status["SERVICE_ROLE_KEY"]
     assert auth_public and auth_admin and auth_public != auth_admin
+    # The clone fence deliberately killed the source DB's client sessions.
+    # Refresh the exact disposable GoTrue pool once before the first write;
+    # a dead pooled connection previously returned SQLSTATE 57P01.
+    auth_name = "supabase_auth_pr359-cba-independent-restore"
+    auth = inspect(auth_name)
+    auth_container = auth["Id"]
+    assert auth["Name"] == "/" + auth_name and auth["State"]["Running"]
+    assert len(auth_container) == 64 and all(c in "0123456789abcdef" for c in auth_container)
+    assert network in auth["NetworkSettings"]["Networks"]
+    run("restart", "--timeout", "15", auth_container)
+    health = urllib.request.Request(auth_base + "/auth/v1/health", headers={"apikey": auth_public})
+    for attempt in range(40):
+        try:
+            with opener.open(health, timeout=2) as response:
+                if response.status == 200:
+                    break
+        except (OSError, urllib.error.HTTPError):
+            pass
+        time.sleep(0.5)
+    else:
+        raise AssertionError("CB_A_REAL_AUTH_FRESH_POOL_NOT_READY")
+    print("PR359_CBA_REAL_AUTH_FRESH_POOL_READY")
     password = secrets.token_urlsafe(48)
     email = "cba-mobile-http-reader@example.invalid"
     request_auth = urllib.request.Request(auth_base + "/auth/v1/admin/users",
