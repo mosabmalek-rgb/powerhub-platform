@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Park the launcher outside the template after replay. Only for disposable CI.
+# Park both background workers outside the template after replay. Disposable CI only.
 set -euo pipefail
 [[ $# -eq 1 && "${GITHUB_ACTIONS:-}" == true &&
    "${GITHUB_REF:-}" == refs/heads/test/cba-runtime-integration-20261207 &&
@@ -29,6 +29,8 @@ ready_sql="SELECT NOT pg_is_in_recovery()
  AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname=current_user AND rolsuper)
  AND current_setting('cron.launch_active_jobs',true)='off'
  AND current_setting('cron.database_name',true)='postgres'
+ AND current_setting('pg_net.database_name',true)='postgres'
+ AND EXISTS (SELECT 1 FROM pg_settings WHERE name='pg_net.database_name' AND NOT pending_restart)
  AND EXISTS (SELECT 1 FROM pg_settings WHERE name='cron.database_name' AND context='postmaster' AND NOT pending_restart)
  AND NOT EXISTS (SELECT 1 FROM pg_database WHERE datname IN ('pr359_cba_cron_idle','pr359_runtime_integration_test'));"
 [[ "$(admin template1 -c "$ready_sql")" == t ]] || { echo PR359_CBA_CRON_PARK_PREFLIGHT_BLOCKED >&2; exit 1; }
@@ -36,18 +38,25 @@ before="$(admin template1 -c "$identity_sql")"
 [[ "$before" =~ ^[0-9]+[|][0-9]+$ ]] || exit 1
 admin template1 -c 'CREATE DATABASE pr359_cba_cron_idle WITH TEMPLATE template0;'
 idle_sql="SELECT current_database()='pr359_cba_cron_idle' AND to_regnamespace('cron') IS NULL
- AND NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname='pg_cron');"
+ AND to_regnamespace('net') IS NULL
+ AND NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname IN ('pg_cron','pg_net'));"
 [[ "$(admin pr359_cba_cron_idle -c "$idle_sql")" == t ]] || exit 1
 
-# This postmaster setting requires a restart. Leave job launching disabled
-# and leave the installed pg_cron extension/schedules in postgres untouched.
+# One restart applies the cron target and starts pg_net in a separate database.
+# pg_net v0.20.4 skips processing without its queue schema/tables (worker.c).
+# Leave job launching disabled and leave both extensions in postgres untouched.
 admin template1 -c "ALTER SYSTEM SET cron.database_name = 'pr359_cba_cron_idle';"
+admin template1 -c "ALTER SYSTEM SET pg_net.database_name = 'pr359_cba_cron_idle';"
 docker_local restart --timeout 45 "$id" >/dev/null
 after_sql="SELECT NOT pg_is_in_recovery()
  AND current_setting('cron.database_name',true)='pr359_cba_cron_idle'
+ AND current_setting('pg_net.database_name',true)='pr359_cba_cron_idle'
  AND current_setting('cron.launch_active_jobs',true)='off'
- AND EXISTS (SELECT 1 FROM pg_settings WHERE name='cron.database_name' AND NOT pending_restart)
- AND NOT EXISTS (SELECT 1 FROM pg_stat_activity WHERE backend_type='pg_cron launcher' AND datname='postgres');"
+ AND NOT EXISTS (SELECT 1 FROM pg_settings WHERE name IN ('cron.database_name','pg_net.database_name') AND pending_restart)
+ AND NOT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname='postgres'
+   AND (backend_type='pg_cron launcher' OR backend_type LIKE 'pg_net %' OR application_name LIKE 'pg_net %'))
+ AND EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname='pr359_cba_cron_idle'
+   AND (backend_type LIKE 'pg_net %' OR application_name LIKE 'pg_net %'));"
 ok=false
 for ((i=0; i<60; i++)); do
   if result="$(admin template1 -c "$after_sql" 2>/dev/null)" && [[ "$result" == t ]]; then
@@ -59,4 +68,4 @@ done
 [[ "$ok" == true && "$(admin template1 -c "$identity_sql")" == "$before" &&
    "$(admin pr359_cba_cron_idle -c "$idle_sql")" == t ]] ||
   { echo PR359_CBA_CRON_PARK_VERIFY_FAILED >&2; exit 1; }
-echo 'PR359_CBA_CRON_PARK_PASS; original database preserved; jobs remain disabled'
+echo 'PR359_CBA_CRON_PARK_PASS; original database preserved; cron jobs disabled and pg_net isolated from source queues'
