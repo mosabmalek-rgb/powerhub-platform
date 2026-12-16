@@ -84,7 +84,7 @@ export function confirmCandidatePreview(raw:unknown,operationId:string){
  if(values.some(n=>n===null))return unconfirmed();
  const [amount,creditBefore,creditAfter,dueBefore,dueAfter,depositBefore,depositAfter,...lots]=values as number[];
  const lotTotal=lots.reduce((a,b)=>a+b,0);
- if(amount<=0||creditAfter<0||dueBefore<0||dueAfter<0||creditBefore-creditAfter!==amount||
+ if(amount<=0||creditBefore<0||creditAfter<0||dueBefore<0||dueAfter<0||depositBefore<0||depositAfter<0||creditBefore-creditAfter!==amount||
     dueAfter-dueBefore!==amount||depositAfter-depositBefore!==amount||
     lots.some(n=>n<=0)||!Number.isSafeInteger(lotTotal)||lotTotal!==amount||
     new Set(v.lotRestorations.map(l=>l.allocationId)).size!==v.lotRestorations.length)return unconfirmed();
