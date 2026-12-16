@@ -224,6 +224,37 @@ console.log("PR359_CBA_HISTORICAL_LIVE_DEPENDENCY_EVIDENCE_PASS roots="+observed
   proposedCleanExclusions.set(id,"ARCHIVE_ONLY_TEST_HELPER_NEW_CANDIDATE");
  }
  assert.equal(proposedCleanExclusions.size,8);
+ // Engineering decision for composition of the NEW empty baseline, not
+ // retirement of live objects or approval of global dependency closure.
+ // Pin the exact reviewed set so a change in classification cannot silently
+ // admit a ninth object or exchange one historical identity for another.
+ const cleanBuildExcluded=[
+  "p6_assert_subscription_guard()",
+  "p6_subscription_access_status(bigint,timestamp with time zone)",
+  "public.emergency_requests#r","public.emergency_requests_id_seq#S",
+  "public.sms_dispatch_queue#r","public.sms_dispatch_queue_id_seq#S",
+  "public.tweet_sms_report_snapshots#r","public.tweet_sms_report_snapshots_id_seq#S",
+ ].sort();
+ assert.deepEqual([...proposedCleanExclusions.keys()].sort(),cleanBuildExcluded);
+ const share7="powerhub_create_invoice_share_link(bigint,bigint,bigint,bigint,text,text,timestamp with time zone)";
+ const share8=share7.slice(0,-1)+",text)";
+ const normalizeId=id=>id.replace(/,\s+/g,",").replace(/\btimestamptz\b/g,"timestamp with time zone");
+ assert.ok([...roots.values()].some(o=>o.kind==="function"&&normalizeId(o.id)===share7),
+  "current seven-argument share contract is missing");
+ assert.ok(![...roots.values()].some(o=>o.kind==="function"&&normalizeId(o.id)===share8),
+  "historical share overload was unexpectedly installed");
+ assert.ok(historicalIds.some(id=>normalizeId(id)===share8),
+  "historical share overload is not archived");
+ const cleanCandidateBuildDecision={
+  scope:"new empty candidate composition only",
+  excludedIdentities:cleanBuildExcluded,
+  invoiceShare:{selectedContract:share7,archivedCompatibilityContract:share8,
+   compatibilityTrialInstalled:false,externalCallerClosureApproved:false},
+  mobileSession:{historicalContract:"powerhub_mobile_touch_session(bigint,bigint,bigint,timestamp with time zone)",decision:"HOLD_PENDING_RUNTIME_CONCURRENCY_PROOF"},
+  hostedDeletionAuthorized:false,ownershipApproved:false,releaseAuthorized:false
+ };
+ console.log("PR359_CBA_CLEAN_BUILD_DECISION_BOUNDARY_PASS; eight archive-only identities; seven-argument share contract retained; mobile proof pending");
+
  console.log("PR359_CBA_CLEAN_CANDIDATE_EXCLUSION_PROPOSAL identities=8; three seven-argument callers; no hosted deletion or release authorization");
 
 
@@ -261,6 +292,7 @@ const result={format:"powerhub-cba-a5-disposition-v1",revision:comparison.revisi
  managedChildDependencyGroups:childEdges.length,managedChildDependencyRoots:childrenByRoot.size,
  historicalWithoutGroup:rows.filter(r=>r.classification==="HISTORICAL_PROTECTED"&&!r.historicalGroup).length},
  cleanCandidateExclusionProposal:{identities:[...proposedCleanExclusions.keys()].sort(),count:proposedCleanExclusions.size,scope:"new empty candidate only; retain hosted objects and archive; production/external callers unresolved",approved:false},
+ cleanCandidateBuildDecision,
  historicalSourceArchive:{environment:historicalArchive.environment,observedDate:historicalArchive.observed_date,identities:archiveIdentities.size,emptyObservedTables:historicalArchive.row_counts.length,sourceArchiveOnly:true},
  managedSections:sections,unboundManagedSections:unbound,rows,destructiveAllowlist:[],
  ownershipApproved:false,appOwnedApproved:false,dependencyClosureApproved:false,releaseAuthorized:false,
