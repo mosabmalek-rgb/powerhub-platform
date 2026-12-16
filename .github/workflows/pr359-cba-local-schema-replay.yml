@@ -243,6 +243,68 @@ jobs:
                       counts[key] += 1
           print("PR359_CBA_INDEPENDENT_POSTGRES_DIAGNOSTIC_COUNTS " + " ".join(f"{k}={v}" for k,v in counts.items()))
           ' || echo 'PR359_CBA_INDEPENDENT_POSTGRES_DIAGNOSTIC_UNAVAILABLE'
+      - name: Classify local GoTrue failure without exposing credentials or log payloads
+        if: failure()
+        run: |
+          set -euo pipefail
+          project=pr359-cba-independent-restore
+          test "${LOCAL_PROJECT:-}" = "$RUNNER_TEMP/$project"
+          test ! -e "$LOCAL_PROJECT/supabase/.temp/project-ref"
+          test ! -L "$LOCAL_PROJECT/supabase/.temp/project-ref"
+          docker_local() { docker --host unix:///var/run/docker.sock "$@"; }
+          auth_name="supabase_auth_$project"
+          auth_id="$(docker_local inspect -f '{{.Id}}' "$auth_name" 2>/dev/null)" || {
+            echo PR359_CBA_GOTRUE_DIAGNOSTIC_UNAVAILABLE; exit 0;
+          }
+          [[ "$auth_id" =~ ^[a-f0-9]{64}$ ]]
+          [[ "$(docker_local inspect -f '{{.Name}}' "$auth_id")" == "/$auth_name" ]]
+          docker_local logs --since 25m --tail 500 "$auth_id" 2>&1 | python3 -c '
+          import json, re, sys
+          groups = {
+              "connection": ("failed to connect", "connection refused", "broken pipe", "connection reset"),
+              "privilege": ("permission denied", "insufficient privilege"),
+              "relation": ("does not exist", "undefined table", "undefined column"),
+              "constraint": ("violates", "duplicate key"),
+              "transaction": ("errors occurred during transaction", "transaction is aborted"),
+              "create_user": ("database error creating new user", "error creating user"),
+          }
+          allowed = set("08000 08001 08003 08004 08006 08P01 22023 23502 23503 23505 23514 25P02 28000 28P01 3D000 3F000 42501 42601 42703 42883 42P01 53300 55000 57P01 57P03 XX000 P0001".split())
+          counts = dict.fromkeys(groups, 0)
+          codes = set()
+          relevant = 0
+          for line in sys.stdin:
+              try:
+                  record = json.loads(line)
+              except ValueError:
+                  continue
+              if not isinstance(record, dict):
+                  continue
+              if record.get("level") not in ("error", "fatal", "panic") and record.get("status") != 500:
+                  continue
+              relevant += 1
+              error = " ".join(str(record.get(k, "")) for k in ("error", "msg", "message"))
+              codes.update(set(re.findall(r"SQLSTATE\s+([0-9A-Z]{5})\b", error)) & allowed)
+              for key, terms in groups.items():
+                  counts[key] += any(term in error.lower() for term in terms)
+          print("PR359_CBA_GOTRUE_FAILURE_CLASSES rows=" + str(relevant)
+                + " sqlstates=" + (",".join(sorted(codes)) or "none")
+                + " " + " ".join(f"{key}={value}" for key, value in counts.items()))
+          ' || echo PR359_CBA_GOTRUE_DIAGNOSTIC_UNAVAILABLE
+          db_name="supabase_db_$project"
+          db_id="$(docker_local inspect -f '{{.Id}}' "$db_name" 2>/dev/null)" || exit 0
+          [[ "$db_id" =~ ^[a-f0-9]{64}$ ]]
+          [[ "$(docker_local inspect -f '{{.Name}}' "$db_id")" == "/$db_name" ]]
+          docker_local exec -i "$db_id" psql -X -w -h /var/run/postgresql -U postgres -d postgres -v ON_ERROR_STOP=1 -qAt 2>/dev/null <<'SQL' || echo PR359_CBA_GOTRUE_CATALOG_DIAGNOSTIC_UNAVAILABLE
+          BEGIN READ ONLY;
+          SELECT 'PR359_CBA_GOTRUE_CATALOG users_insert='
+              || has_table_privilege('supabase_auth_admin','auth.users','INSERT')
+              || ' identities_insert='
+              || has_table_privilege('supabase_auth_admin','auth.identities','INSERT')
+              || ' auth_schema=' || has_schema_privilege('supabase_auth_admin','auth','USAGE')
+              || ' enabled_user_triggers='
+              || (SELECT count(*) FROM pg_trigger WHERE tgrelid='auth.users'::regclass AND NOT tgisinternal AND tgenabled<>'D');
+          ROLLBACK;
+          SQL
       - name: Cleanup independent local stack
         if: always()
         run: |
