@@ -221,6 +221,27 @@ jobs:
           path: ${{ runner.temp }}/cba-independent-parity-report.json
           if-no-files-found: ignore
           retention-days: 14
+      - name: Classify independent local PostgreSQL failure without exposing logs
+        if: failure()
+        run: |
+          set -euo pipefail
+          docker --host unix:///var/run/docker.sock logs --since 25m supabase_db_pr359-cba-independent-restore 2>&1 | python3 -c '
+          import sys
+          groups = {
+              "non_backend_signal": ("is not a postgresql backend process",),
+              "backend_exit": ("terminated by signal", "server process was terminated", "terminating any other active server processes"),
+              "recovery": ("database system is in recovery mode", "redo starts at", "automatic recovery"),
+              "panic": ("panic:",),
+              "resource": ("no space left on device", "out of memory", "cannot allocate memory"),
+          }
+          counts = dict.fromkeys(groups, 0)
+          for line in sys.stdin:
+              line = line.lower()
+              for key, terms in groups.items():
+                  if any(term in line for term in terms):
+                      counts[key] += 1
+          print("PR359_CBA_INDEPENDENT_POSTGRES_DIAGNOSTIC_COUNTS " + " ".join(f"{k}={v}" for k,v in counts.items()))
+          ' || echo 'PR359_CBA_INDEPENDENT_POSTGRES_DIAGNOSTIC_UNAVAILABLE'
       - name: Cleanup independent local stack
         if: always()
         run: |
