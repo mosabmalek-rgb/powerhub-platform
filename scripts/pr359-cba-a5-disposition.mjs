@@ -175,6 +175,57 @@ for(const e of historicalEdges){
 const bodyNames=new Set(liveDependencies.routine_body_mentions.map(r=>r.name));
 assert.deepEqual([...bodyNames].sort(),[...new Set([...historicalArchive.functions.map(f=>f.proname),...historicalArchive.tables.map(t=>t.relname)])].sort());
 console.log("PR359_CBA_HISTORICAL_LIVE_DEPENDENCY_EVIDENCE_PASS roots="+observedIds.length+" edgeGroups="+historicalEdges.length+"; no external closure or retirement approval");
+ // Explicitly distinguish exclusion from a NEW clean candidate from deleting
+ // an object on a hosted database. The latter remains prohibited.
+ const nonhistoricalRefs=new Map(liveDependencies.nonhistorical_database_references.map(r=>[r.name,r.references]));
+ assert.deepEqual([...nonhistoricalRefs.keys()].sort(),[...bodyNames].sort());
+ const shareName="powerhub_create_invoice_share_link";
+ const callSites=liveDependencies.invoice_share_caller_source;
+ assert.equal(callSites.length,3);
+ assert.deepEqual(callSites.map(c=>c.name).sort(),["powerhub_enqueue_invoice_sms","powerhub_queue_payment_sms","powerhub_queue_selected_invoice_sms"]);
+ // Count only commas at the top argument level; nested digest/encode/left
+ // calls and SQL string literals are not additional arguments.
+ function shareArity(call){
+  const prefix="public.powerhub_create_invoice_share_link(";
+  assert.ok(call.startsWith(prefix));
+  let depth=1,quoted=false,arity=1,closed=false;
+  for(let i=prefix.length;i<call.length;i++){
+   const c=call[i];
+   if(c==="'"){if(quoted&&call[i+1]==="'"){i++;continue;}quoted=!quoted;continue;}
+   if(quoted)continue;
+   if(c==="(")depth++;
+   if(c===")"&&--depth===0){assert.match(call.slice(i+1),/^\s*;\s*$/);closed=true;break;}
+   if(c===","&&depth===1)arity++;
+  }
+  assert.ok(closed&&!quoted);return arity;
+ }
+ for(const c of callSites){
+  assert.match(c.digest,/^[a-f0-9]{64}$/);
+  assert.equal(shareArity(c.call),7,"historical caller requires overload review");
+ }
+ assert.deepEqual(nonhistoricalRefs.get(shareName).map(r=>r.identity.split("(")[0]).sort(),callSites.map(c=>c.name).sort());
+ const proposedCleanExclusions=new Map();
+ for(const t of historicalArchive.tables){
+  assert.equal(t.policies,0);assert.equal(t.triggers,0);
+  assert.deepEqual(nonhistoricalRefs.get(t.relname),[]);
+  assert.deepEqual(liveDependencies.routine_body_mentions.find(r=>r.name===t.relname).routine_body_mentions,[]);
+  for(const id of ["public."+t.relname+"#r","public."+t.relname+"_id_seq#S"]){
+   const observation=[...sources.values()].find(r=>r.id===id);
+   assert.ok(observation);
+   assert.ok(!observation.references.some(r=>r.category==="runtime_source"),"tracked runtime reference to legacy table or sequence");
+   proposedCleanExclusions.set(id,"ARCHIVE_ONLY_EMPTY_LEGACY_RELATION_NEW_CANDIDATE");
+  }
+ }
+ for(const fn of historicalArchive.functions.filter(f=>f.proname.startsWith("p6_"))){
+  const id=fn.proname+"("+fn.args.replace(/,\s+/g,",")+")";
+  assert.deepEqual(nonhistoricalRefs.get(fn.proname),[]);
+  const observation=[...sources.values()].find(r=>r.id.replace(/,\s+/g,",")===id);
+  assert.ok(observation&&!observation.references.some(r=>r.category==="runtime_source"));
+  proposedCleanExclusions.set(id,"ARCHIVE_ONLY_TEST_HELPER_NEW_CANDIDATE");
+ }
+ assert.equal(proposedCleanExclusions.size,8);
+ console.log("PR359_CBA_CLEAN_CANDIDATE_EXCLUSION_PROPOSAL identities=8; three seven-argument callers; no hosted deletion or release authorization");
+
 
 const rows=[];
 for(const [k,o] of roots){
@@ -195,7 +246,7 @@ for(const [k,o] of roots){
 for(const [k,o] of absent){
  assert.ok(!roots.has(k));assert.ok(frontier.has(k));
  rows.push({schema:o.schema,kind:o.kind,id:o.id,classification:"HISTORICAL_PROTECTED",
-  disposition:"PRESERVE_HISTORICAL_UNTIL_CANONICAL_DECISION",frontier:"historical_only",
+  disposition:proposedCleanExclusions.get(o.id.replace(/,\s+/g,","))??"PRESERVE_HISTORICAL_UNTIL_CANONICAL_DECISION",frontier:"historical_only",
   historicalGroup:historicalGroups.get(o.id)??null,stagingSourceArchived:true,ownershipApproved:false,dependencyClosureApproved:false,retirementApproved:false});
 }
 assert.equal(index(rows).size,roots.size+absent.size);
@@ -209,6 +260,7 @@ const result={format:"powerhub-cba-a5-disposition-v1",revision:comparison.revisi
  managedRootDependencyEdges:[...directTotals.values()].reduce((a,b)=>a+b,0),
  managedChildDependencyGroups:childEdges.length,managedChildDependencyRoots:childrenByRoot.size,
  historicalWithoutGroup:rows.filter(r=>r.classification==="HISTORICAL_PROTECTED"&&!r.historicalGroup).length},
+ cleanCandidateExclusionProposal:{identities:[...proposedCleanExclusions.keys()].sort(),count:proposedCleanExclusions.size,scope:"new empty candidate only; retain hosted objects and archive; production/external callers unresolved",approved:false},
  historicalSourceArchive:{environment:historicalArchive.environment,observedDate:historicalArchive.observed_date,identities:archiveIdentities.size,emptyObservedTables:historicalArchive.row_counts.length,sourceArchiveOnly:true},
  managedSections:sections,unboundManagedSections:unbound,rows,destructiveAllowlist:[],
  ownershipApproved:false,appOwnedApproved:false,dependencyClosureApproved:false,releaseAuthorized:false,
