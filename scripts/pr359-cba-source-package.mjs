@@ -71,6 +71,7 @@ const candidateRoots=[
   "scripts/pr359-cba-compare-schema-packages.test.mjs",
   "scripts/pr359-cba-prepare-local-project.sh",
   "scripts/pr359-cba-independent-restore.sh",
+  "scripts/pr359-cba-mobile-session-race.sh",
   "scripts/pr359-cba-correction-trpc-http.ts",
   "supabase/tests/pr359_cba_trpc_fresh_correction_sources.sql",
   "supabase/tests/fixtures/pr359_cba_invoice_share_idempotency_candidate_20261216.sql",
