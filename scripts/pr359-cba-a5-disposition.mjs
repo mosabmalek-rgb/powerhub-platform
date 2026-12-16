@@ -158,6 +158,24 @@ for(const seq of historicalArchive.sequences){
 }
 const historicalIds=[...absent.values()].map(o=>o.id.replace(/,\s+/g,",")).sort();
 assert.deepEqual([...archiveIdentities].sort(),historicalIds,"archive does not cover current historical frontier");
+const liveDependencies=historicalArchive.dependency_observation;
+assert.equal(liveDependencies.dependencyClosureApproved,false);
+const observedIds=liveDependencies.direct_root_edges.map(r=>{
+ const id=r.identity.replace(/,\s+/g,",");
+ return id.includes("(")?id:"public."+id+(id.endsWith("_id_seq")?"#S":"#r");
+});
+assert.deepEqual(observedIds.sort(),historicalIds,"missing live dependency root");
+const historicalEdges=liveDependencies.direct_root_edges.flatMap(r=>r.direct_edges);
+assert.ok(historicalEdges.length>0);
+for(const e of historicalEdges){
+ assert.ok(["incoming","outgoing"].includes(e.direction));
+ assert.ok(typeof e.peer==="string"&&e.peer.length>0);
+ assert.ok(Number.isSafeInteger(e.multiplicity)&&e.multiplicity>0);
+}
+const bodyNames=new Set(liveDependencies.routine_body_mentions.map(r=>r.name));
+assert.deepEqual([...bodyNames].sort(),[...new Set([...historicalArchive.functions.map(f=>f.proname),...historicalArchive.tables.map(t=>t.relname)])].sort());
+console.log("PR359_CBA_HISTORICAL_LIVE_DEPENDENCY_EVIDENCE_PASS roots="+observedIds.length+" edgeGroups="+historicalEdges.length+"; no external closure or retirement approval");
+
 const rows=[];
 for(const [k,o] of roots){
  const delta=frontier.get(k),refs=rootHits.get(k)??[];
