@@ -10,7 +10,8 @@ const candidates=[
  "supabase/tests/fixtures/pr359_cba_field_reader_order_candidate_20261210.sql",
  "supabase/tests/fixtures/pr359_cba_mobile_reading_intent_candidate_20261216.sql",
  "supabase/tests/fixtures/pr359_cba_owner_main_site_attachment_candidate_20261210.sql",
- "supabase/tests/fixtures/pr359_cba_legacy_automation_cutover_candidate_20261213.sql"
+ "supabase/tests/fixtures/pr359_cba_legacy_automation_cutover_candidate_20261213.sql",
+ "supabase/tests/fixtures/pr359_cba_sms_receipt_claim_candidate_20261216.sql"
 ];
 export function reviewEntries(historicalOnly,candidateOnly,entries){
  const all=[
