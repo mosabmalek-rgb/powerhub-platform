@@ -198,6 +198,36 @@ export function compareRestoreMetadata(source,baseline,restored){
  }
  return {objects,objectParityClassification:classification,grantDifferenceSummary:summarizeGrantDifferences(source.objects,restored.objects),reviewedColumnLayouts,baselineDefaults,restoredDefaults,schemasEqual,metadataEqual:objects.equal&&restoredDefaults.equal&&schemasEqual,releaseAuthorized:false};
 }
+// Exact catalog-recorded root edges to provider schemas, independently checked
+// against each side's raw adjacency counts. Child edges remain a separate gate.
+export function compareManagedRootEdges(source,restored){
+ const managed=new Set(["auth","storage","realtime","vault","extensions","cron","net","supabase_migrations","supabase_functions"]);
+ const validate=catalog=>{
+  const roots=index(catalog.objects,o=>o.id);
+  const summary=index(catalog.archivedAlgorithmRootDependencies,o=>o.identity);
+  assert.deepEqual([...roots.keys()].sort(),[...summary.keys()].sort(),"managed root coverage mismatch");
+  assert.ok(Array.isArray(catalog.managedRootDependencyEdges),"managed root edges missing");
+  const totals=new Map(),groups=new Set();
+  for(const row of catalog.managedRootDependencyEdges){
+   assert.ok(roots.has(row.identity)&&["incoming","outgoing"].includes(row.direction)&&managed.has(row.peerSchema),"invalid managed root edge");
+   assert.ok(row.peer&&row.peer.peer_schema===row.peerSchema&&typeof row.peer.peer_identity==="string"&&row.peer.peer_identity.length>0,"invalid managed peer");
+   assert.ok(Number.isSafeInteger(row.multiplicity)&&row.multiplicity>0,"invalid managed edge multiplicity");
+   const id=JSON.stringify([row.identity,row.direction,row.peerSchema,row.peer]);
+   assert.ok(!groups.has(id),"duplicate managed edge");groups.add(id);
+   const k=JSON.stringify([row.identity,row.direction]);totals.set(k,(totals.get(k)??0)+row.multiplicity);
+  }
+  for(const [id,row] of summary)for(const dir of ["incoming","outgoing"])
+   assert.equal(totals.get(JSON.stringify([id,dir]))??0,row["managed_"+dir],"managed adjacency count mismatch: "+id);
+  return catalog.managedRootDependencyEdges;
+ };
+ const before=validate(source),after=validate(restored);
+ const changes=diff(before,after,r=>JSON.stringify([r.identity,r.direction,r.peerSchema,r.peer]));
+ return {...changes,sourceRoots:new Set(before.map(r=>r.identity)).size,
+  restoredRoots:new Set(after.map(r=>r.identity)).size,
+  sourceEdges:before.reduce((sum,r)=>sum+r.multiplicity,0),
+  restoredEdges:after.reduce((sum,r)=>sum+r.multiplicity,0),
+  providerSchemaOwnershipApproved:false,releaseAuthorized:false};
+}
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
  assert.equal(process.argv.length,5);
  const [source,restored,reportFile]=process.argv.slice(2);
@@ -223,7 +253,9 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
    sourceGroups:managedChildren.length,restoredGroups:restoredCatalog.managedChildDependencyEdges?.length??0,
    sourceRoots:new Set(managedChildren.map(row=>row.identity)).size,
    sourceEdges:managedChildren.reduce((sum,row)=>sum+row.multiplicity,0)};
- report.metadataEqual=report.metadataEqual&&managedChildDependencyParity;
+ report.managedRootDependencyParity=compareManagedRootEdges(sourceCatalog,restoredCatalog);
+ report.metadataEqual=report.metadataEqual&&managedChildDependencyParity&&report.managedRootDependencyParity.equal;
+ console.log("PR359_CBA_MANAGED_ROOT_DEPENDENCY_PARITY "+JSON.stringify(report.managedRootDependencyParity));
  console.log("PR359_CBA_MANAGED_CHILD_DEPENDENCY_PARITY "+JSON.stringify(report.managedChildDependencyParity));
  const sourceDump=read(source,"application-schema.sql"),restoredDump=read(restored,"restored.sql");
  const expected=schemaComparisonDigest(sourceDump),actual=schemaComparisonDigest(restoredDump);
