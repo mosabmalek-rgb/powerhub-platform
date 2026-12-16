@@ -10,6 +10,9 @@ BEGIN
  IF to_regprocedure('public.powerhub_create_invoice_share_link(bigint,bigint,bigint,bigint,text,text,timestamptz)') IS NULL
  OR to_regprocedure('public.powerhub_create_invoice_share_link(bigint,bigint,bigint,bigint,text,text,timestamptz,text)') IS NOT NULL
  THEN RAISE EXCEPTION 'CB_A_INVOICE_SHARE_UNEXPECTED_BASELINE'; END IF;
+ -- The dated advisory signature repair defines the exact interoperable lock.
+ IF position('pg_advisory_xact_lock(hashtext(''invoice-share:'' || p_tenant_id::text || '':'' || p_invoice_id::text)::bigint)' IN pg_get_functiondef('public.powerhub_create_invoice_share_link(bigint,bigint,bigint,bigint,text,text,timestamptz)'::regprocedure))=0
+ THEN RAISE EXCEPTION 'CB_A_SHARE_CURRENT_LOCK_CONTRACT_DRIFT'; END IF;
 END $guard$;
 ALTER TABLE public.invoice_share_links ADD COLUMN IF NOT EXISTS client_operation_id text;
 ALTER TABLE public.invoice_share_links ADD COLUMN IF NOT EXISTS created_by_user_id bigint REFERENCES public.users(id);
@@ -33,7 +36,7 @@ BEGIN
  OR v_operation IS NULL OR length(v_operation)>160
  THEN RAISE EXCEPTION 'INVALID_SHARE_INTENT' USING ERRCODE='22023'; END IF;
  PERFORM pg_advisory_xact_lock(hashtextextended('powerhub:invoice-share-operation:'||v_operation,0));
- PERFORM pg_advisory_xact_lock(p_tenant_id,p_invoice_id);
+ PERFORM pg_advisory_xact_lock(hashtext('invoice-share:' || p_tenant_id::text || ':' || p_invoice_id::text)::bigint);
  PERFORM 1 FROM public.invoices i WHERE i.id=p_invoice_id AND i.tenant_id=p_tenant_id
   AND i.site_id=p_site_id AND i.status NOT IN ('draft','cancelled') FOR SHARE;
  IF NOT FOUND THEN RAISE EXCEPTION 'INVOICE_NOT_SHAREABLE' USING ERRCODE='P0001'; END IF;
