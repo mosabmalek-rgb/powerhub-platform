@@ -327,9 +327,24 @@ node --input-type=module -e '
  echo 'PR359_CBA_INDEPENDENT_RUNTIME_CLONE_PREREQUISITES_PASS'
  admin_local -c 'ALTER DATABASE postgres ALLOW_CONNECTIONS false;' </dev/null
  fenced=true
- drained="$(admin_local -c "SELECT coalesce(bool_and(pg_terminate_backend(pid,5000)),true) FROM pg_stat_activity WHERE datname='postgres';" </dev/null)"
+ # pg_stat_activity includes extension/background workers, not merely
+ # SQL sessions. Never signal a non-client backend: doing so can crash the
+ # local postmaster. Fencing stops reconnects; internal workers must exit
+ # cooperatively (cron is already disabled). Never clone a busy template.
+ drained="$(admin_local -c "SELECT coalesce(bool_and(pg_terminate_backend(pid,5000)),true) FROM pg_stat_activity WHERE datname='postgres' AND backend_type='client backend';" </dev/null)"
  [[ "$drained" == t || "$drained" == f ]]
- [[ "$(admin_local -c "SELECT count(*) FROM pg_stat_activity WHERE datname='postgres';" </dev/null)" == 0 ]]
+ for ((attempt=0; attempt<100; attempt++)); do
+  remaining="$(admin_local -c "SELECT count(*) FROM pg_stat_activity WHERE datname='postgres';" </dev/null)"
+  [[ "$remaining" =~ ^[0-9]+$ ]] || exit 1
+  if [[ "$remaining" == 0 ]]; then break; fi
+  sleep 0.2
+ done
+ if [[ "$remaining" != 0 ]]; then
+  admin_local -c "SELECT backend_type,count(*) FROM pg_stat_activity WHERE datname='postgres' GROUP BY backend_type ORDER BY backend_type;" </dev/null
+  echo 'PR359_CBA_INDEPENDENT_TEMPLATE_NOT_QUIESCENT; non-client workers were not terminated' >&2
+  exit 1
+ fi
+ echo 'PR359_CBA_INDEPENDENT_CLIENT_ONLY_DRAIN_PASS; no background worker signals'
  admin_local -c 'CREATE DATABASE pr359_runtime_integration_test WITH TEMPLATE postgres OWNER postgres;' </dev/null
  created=true
  admin_local -c 'ALTER DATABASE postgres ALLOW_CONNECTIONS true;' </dev/null
