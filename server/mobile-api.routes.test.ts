@@ -264,7 +264,7 @@ describe("Mobile API subscribers route", () => {
     return res;
   }
 
-  it("characterizes mobile replay shortcut accepting changed reading content before the RPC", async () => {
+  it.each([false,true])("uses the atomic RPC to verify existing reading intent without redundant upload: %s", async (changed) => {
     const previous = state.resolve.getMockImplementation();
     state.resolve.mockImplementation(async (table: string, query: any, terminal: string) => {
       if (table === "meter_readings" && query.selected === "id,status,consumption_kwh,subscriber_id,entered_by_user_id") {
@@ -272,18 +272,26 @@ describe("Mobile API subscribers route", () => {
       }
       return previous ? previous(table, query, terminal) : { data: null, error: null };
     });
+    state.rpc.mockResolvedValue(changed
+      ? { data: null, error: { code: "23505", message: "MOBILE_READING_IDEMPOTENCY_KEY_REUSED" } }
+      : { data: [{ reading_id: 601, status: "pending_review", consumption_kwh: "5", replayed: true }], error: null });
     const req = {
       ip: "127.0.0.1", socket: { remoteAddress: "127.0.0.1" },
       headers: { authorization: `Bearer ${await accessToken()}` },
       body: { clientOperationId: "550e8400-e29b-41d4-a716-446655440000", branchId: 12,
-        subscriberId: 201, readingValue: "999.00", readingAt: "2026-11-02T08:30:00.000Z",
-        captureMethod: "manual", isReadingReset: false, fieldVerified: false, notes: "changed retry" },
+        subscriberId: 201, readingValue: changed ? "999.00" : "1250.50", readingAt: "2026-11-02T08:30:00.000Z",
+        captureMethod: "photo", imageData: "/9j/", imageMime: "image/jpeg", notes: changed ? "changed retry" : "" },
     } as unknown as Request;
     const res = responseRecorder();
     await readingHandler(req, res as unknown as Response);
-    expect(res.statusCode).toBe(200);
-    expect(res.body).toMatchObject({ id: 601, replayed: true });
-    expect(state.rpc).not.toHaveBeenCalledWith("powerhub_mobile_create_field_reading", expect.anything());
+    expect(res.statusCode).toBe(changed ? 409 : 200);
+    if (changed) expect(res.body).toMatchObject({ error: { code: "IDEMPOTENCY_KEY_REUSED" } });
+    else expect(res.body).toMatchObject({ id: 601, replayed: true });
+    expect(state.rpc).toHaveBeenCalledWith("powerhub_mobile_create_field_reading", expect.objectContaining({
+      p_reading_value: changed ? "999.00" : "1250.50", p_image_key: null, p_image_hash: expect.stringMatching(/^[a-f0-9]{64}$/),
+    }));
+    expect(state.upload).not.toHaveBeenCalled();
+    expect(state.remove).not.toHaveBeenCalled();
   });
 
   it.each([["PGRST000", false], ["08006", false], ["40003", false], ["22023", true], [undefined, false]] as const)(
