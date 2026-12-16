@@ -51,6 +51,7 @@ $function$;
 \ir ../migrations/20261102150000_powerhub_membership_expiry_mobile_atomicity.sql
 \if :{?cba_order_candidate}
 \ir fixtures/pr359_cba_field_reader_order_candidate_20261210.sql
+\ir fixtures/pr359_cba_mobile_reading_intent_candidate_20261216.sql
 \endif
 
 insert into public.tenants values (1),(2);
@@ -270,6 +271,36 @@ begin
   if not v_denied then raise exception 'stale reader write was not denied'; end if;
 end
 $mobile_atomic_test$;
+
+\if :{?cba_order_candidate}
+DO $intent$
+DECLARE v_read record; variant text; denied boolean;
+BEGIN
+ SELECT * INTO STRICT v_read FROM public.meter_readings WHERE client_operation_id='550e8400-e29b-41d4-a716-446655440001';
+ FOREACH variant IN ARRAY ARRAY['value','timestamp','site','capture','notes','image','reset','verified','latitude','longitude'] LOOP
+  denied:=false;
+  BEGIN
+   PERFORM * FROM public.powerhub_mobile_create_field_reading(
+    1,CASE WHEN variant='site' THEN 22 ELSE 11 END,11,110,'550e8400-e29b-41d4-a716-446655440001',
+    CASE WHEN variant='timestamp' THEN v_read.reading_at+interval '1 second' ELSE v_read.reading_at END,
+    CASE WHEN variant='value' THEN 121 ELSE 120.500 END,
+    CASE WHEN variant='capture' THEN 'photo' ELSE 'manual' END,NULL,
+    CASE WHEN variant='image' THEN repeat('a',64) ELSE NULL END,
+    CASE WHEN variant='notes' THEN 'changed' ELSE '' END,
+    variant='reset',variant='verified','technician',
+    CASE WHEN variant='latitude' THEN 1 ELSE NULL END,CASE WHEN variant='longitude' THEN 1 ELSE NULL END);
+  EXCEPTION WHEN unique_violation THEN
+   IF SQLERRM<>'MOBILE_READING_IDEMPOTENCY_KEY_REUSED' THEN RAISE; END IF;
+   denied:=true;
+  END;
+  IF NOT denied THEN RAISE EXCEPTION 'mobile changed intent accepted: %',variant; END IF;
+ END LOOP;
+ IF (SELECT count(*) FROM public.meter_readings WHERE client_operation_id='550e8400-e29b-41d4-a716-446655440001')<>1 THEN
+  RAISE EXCEPTION 'mobile intent duplicated reading';
+ END IF;
+ RAISE NOTICE 'PR359_CBA_MOBILE_READING_CHANGED_INTENT_DENIAL_PASS variants=10';
+END $intent$;
+\endif
 
 do $acl$
 begin
