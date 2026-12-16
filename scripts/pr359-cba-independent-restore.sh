@@ -485,11 +485,14 @@ SQL
  # no new grants, no exposed service port, no application identity transfer.
  http_scope="$(runtime_sql -qAt -c "SELECT t.id,s.id,(SELECT id FROM public.users WHERE email='cba-correction-race-maker@example.invalid'),(SELECT id FROM public.users WHERE email='cba-correction-race-checker@example.invalid'),(SELECT s2.id FROM public.sites s2 JOIN public.tenants t2 ON t2.id=s2.tenant_id WHERE t2.slug='cba-a2-vis-fixture') FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id WHERE t.slug='cba-correction-race-fixture';" </dev/null)"
  [[ "$http_scope" =~ ^[0-9]+\|[0-9]+\|[0-9]+\|[0-9]+\|[0-9]+$ ]]
- python3 - "$container" "$http_scope" <<'PY'
+ runtime_sql < supabase/tests/pr359_cba_trpc_fresh_correction_sources.sql
+ fresh_sources="$(runtime_sql -qAt -c "SELECT (SELECT p.id FROM public.payments p JOIN public.subscribers s ON s.id=p.subscriber_id AND s.tenant_id=p.tenant_id WHERE s.phone='0000000941' AND p.payment_purpose='security_deposit_receipt' AND s.tenant_id=t.id),(SELECT p.id FROM public.payments p JOIN public.subscribers s ON s.id=p.subscriber_id AND s.tenant_id=p.tenant_id WHERE s.phone='0000000942' AND p.payment_purpose='security_deposit_refund' AND s.tenant_id=t.id),(SELECT b.id FROM public.billing_adjustments b JOIN public.invoices i ON i.id=b.invoice_id AND i.tenant_id=b.tenant_id WHERE i.invoice_no='CBA-HTTP-FRESH-INVOICE-943' AND b.tenant_id=t.id AND b.adjustment_type='security_deposit_applied') FROM public.tenants t WHERE t.slug='cba-correction-race-fixture';" </dev/null)"
+ [[ "$fresh_sources" =~ ^[0-9]+\|[0-9]+\|[0-9]+$ ]]
+ python3 - "$container" "$http_scope" "$fresh_sources" <<'PY'
 import base64, hashlib, hmac, json, os, pathlib, secrets, subprocess, sys, tempfile, time
 import urllib.error, urllib.parse, urllib.request
 
-db_id, scope = sys.argv[1:]
+db_id, scope, fresh_sources = sys.argv[1:]
 tenant, site, maker, checker, other_site = map(int, scope.split("|"))
 assert len({maker, checker}) == 2 and site != other_site
 docker = ["docker", "--host", "unix:///var/run/docker.sock"]
@@ -587,25 +590,35 @@ try:
         print("PR359_CBA_RESTORED_HTTP_CORRECTION_REPLAY_PASS family=" + family + " anonymous/authenticated denied; cross-site and self-approval rejected")
     # Retain the same verified gateway while exercising the real application adapter.
     child_env = {**os.environ, "CBA_TRPC_GATEWAY": base, "CBA_TRPC_SCOPE": scope,
-                 "CBA_TRPC_LOCAL_JWT": token("service_role")}
+                 "CBA_TRPC_LOCAL_JWT": token("service_role"), "CBA_TRPC_FRESH_SOURCES": fresh_sources}
     subprocess.run(["pnpm", "exec", "tsx", "scripts/pr359-cba-correction-trpc-http.ts"],
                    env=child_env, check=True, timeout=180)
 finally:
     if gateway is not None:
         subprocess.run(docker + ["rm", "-f", gateway], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
 PY
- # The HTTP attempts must not add any financial rows or messages.
+ # Reconcile all committed fresh HTTP writes and exact retries from a new SQL session.
  runtime_sql -qAt <<'SQL'
 DO $http_reconcile$
-DECLARE t bigint; s bigint;
+DECLARE t bigint; s bigint; report jsonb;
 BEGIN
  SELECT x.id,y.id INTO STRICT t,s FROM public.tenants x JOIN public.sites y ON y.tenant_id=x.id WHERE x.slug='cba-correction-race-fixture';
- IF (SELECT count(*) FROM public.payments p WHERE p.tenant_id=t AND p.site_id=s)<>12
- OR (SELECT count(*) FROM public.account_transactions a WHERE a.tenant_id=t AND a.site_id=s)<>12
- OR (SELECT count(*) FROM public.financial_gl_entries g WHERE g.tenant_id=t AND g.site_id=s AND g.source_type='payment')<>12
- OR (SELECT count(*) FROM public.financial_gl_entries g WHERE g.tenant_id=t AND g.site_id=s AND g.source_type='deposit_application_reversal')<>2
+ report:=public.powerhub_financial_gl_subledger_reconciliation(t,s,to_char(now() AT TIME ZONE 'Asia/Gaza','YYYY-MM'));
+ IF (SELECT count(*) FROM public.payments p WHERE p.tenant_id=t AND p.site_id=s)<>18
+ OR (SELECT count(*) FROM public.account_transactions a WHERE a.tenant_id=t AND a.site_id=s)<>18
+ OR (SELECT count(*) FROM public.financial_gl_entries g WHERE g.tenant_id=t AND g.site_id=s AND g.source_type='payment')<>18
+ OR (SELECT count(*) FROM public.financial_gl_entries g WHERE g.tenant_id=t AND g.site_id=s AND g.source_type='deposit_application_reversal')<>3
+ OR (SELECT count(*) FROM public.financial_deposit_receipt_corrections_cba c WHERE c.tenant_id=t AND c.site_id=s AND c.approved_by IS NOT NULL)<>3
+ OR (SELECT count(*) FROM public.financial_deposit_refund_recoveries_cba c WHERE c.tenant_id=t AND c.site_id=s AND c.approved_by IS NOT NULL)<>3
+ OR (SELECT count(*) FROM public.financial_deposit_application_executions_cba x JOIN public.financial_deposit_application_corrections_cba c ON c.operation_id=x.operation_id WHERE c.tenant_id=t AND c.site_id=s)<>3
+ OR (SELECT count(*) FROM public.invoices i WHERE i.tenant_id=t AND i.site_id=s AND i.balance_due=80 AND i.credit_applied_amount=0 AND i.paid_amount=0)<>3
+ OR (report->'securityDepositAccounting'->>'candidateNumericallyMatched')::boolean IS DISTINCT FROM true
+ OR (report->'securityDepositAccounting'->>'ledgerNet')::numeric IS DISTINCT FROM 223::numeric
+ OR (report->'securityDepositAccounting'->>'glLiabilityNet')::numeric IS DISTINCT FROM 223::numeric
+ OR (public.powerhub_financial_gl_source_integrity(t,s,to_char(now() AT TIME ZONE 'Asia/Gaza','YYYY-MM'))->>'isClean')::boolean IS DISTINCT FROM true
  OR EXISTS(SELECT 1 FROM public.notification_messages m WHERE m.tenant_id=t)
- THEN RAISE EXCEPTION 'CB_A_RESTORED_HTTP_REPLAY_MUTATED_FINANCIAL_STATE'; END IF;
+ THEN RAISE EXCEPTION 'CB_A_RESTORED_HTTP_FRESH_LIFECYCLE_RECONCILIATION'; END IF;
+ RAISE NOTICE 'PR359_CBA_RESTORED_TRPC_FRESH_RECONCILIATION_PASS payments=18 liability=223 three approvals per family; no delivery';
 END $http_reconcile$;
 SQL
  echo 'PR359_CBA_INDEPENDENT_CORRECTION_HTTP_REPLAY_PASS; real loopback PostgREST; no hosted or tRPC acceptance'
@@ -644,7 +657,7 @@ chmod 600 "$verified/reference-seed-install-local.sql"
 install -m 600 supabase/tests/pr359_cba_public_url_bootstrap_local.sql "$verified/public-url-bootstrap-local.sql"
 install -m 600 supabase/tests/pr359_cba_identity_knowledge_bootstrap_local.sql "$verified/identity-knowledge-bootstrap-local.sql"
 printf '%s\n' "commit=$(git rev-parse HEAD)" "empty_application_tables=$actual_tables" \
-  'independent_restore_passed=true' 'independent_initialized_runtime_passed=true' 'local_public_url_bootstrap_passed=true' 'local_identity_knowledge_bootstrap_passed=true' 'independent_payment_visibility_passed=true' 'independent_committed_payment_queue_passed=true' 'independent_correction_race_passed=true' 'independent_correction_http_replay_passed=true' 'independent_correction_trpc_replay_passed=true' 'candidate_only=true' 'release_authorized=false' \
+  'independent_restore_passed=true' 'independent_initialized_runtime_passed=true' 'local_public_url_bootstrap_passed=true' 'local_identity_knowledge_bootstrap_passed=true' 'independent_payment_visibility_passed=true' 'independent_committed_payment_queue_passed=true' 'independent_correction_race_passed=true' 'independent_correction_http_replay_passed=true' 'independent_correction_trpc_replay_passed=true' 'independent_correction_trpc_fresh_lifecycle_passed=true' 'candidate_only=true' 'release_authorized=false' \
   'ownership_approved=false' 'historical_replay_accepted=false' \
   'seed_data_accepted=false' 'identity_transfer_accepted=false' \
   'reference_seed_candidate=package catalog, feature policies, public support/SMS rows, exact disabled-AI/support-role and payment documentation/plan visibility defaults; independent rollback and committed disposable proof; public URL environment-specific and excluded' \
