@@ -137,8 +137,23 @@ SQL
   fi
   [[ "$drain_result" == t || "$drain_result" == f ]] ||
     { echo 'PR359_CBA_LOCAL_TEMPLATE_SESSION_DRAIN_FAILED' >&2; exit 1; }
-  [[ "$(admin_local -c "SELECT count(*) FROM pg_stat_activity WHERE datname='postgres';")" == 0 ]] ||
-    { echo 'PR359_CBA_LOCAL_TEMPLATE_SESSIONS_REMAIN' >&2; exit 1; }
+  # A departing worker may briefly remain visible after fencing. Keep the
+  # all-backend guard; do not signal workers or retry the clone itself.
+  for census_attempt in 1 2 3 4 5; do
+    if ! remaining="$(admin_local -c "SELECT count(*) FROM pg_stat_activity WHERE datname='postgres';")" ||
+       [[ ! "$remaining" =~ ^[0-9]+$ ]]; then
+      echo 'PR359_CBA_LOCAL_TEMPLATE_SESSION_CENSUS_FAILED' >&2; exit 1
+    fi
+    [[ "$remaining" == 0 ]] && break
+    if [[ "$census_attempt" != 5 ]]; then sleep 0.2; fi
+  done
+  if [[ "$remaining" != 0 ]]; then
+    echo 'PR359_CBA_LOCAL_TEMPLATE_SESSIONS_REMAIN' >&2
+    if backend_counts="$(admin_local -c "SELECT backend_type || '=' || count(*) FROM pg_stat_activity WHERE datname='postgres' GROUP BY backend_type ORDER BY backend_type;")"; then
+      printf 'PR359_CBA_LOCAL_TEMPLATE_BACKEND_COUNTS\n%s\n' "$backend_counts" >&2
+    fi
+    exit 1
+  fi
   if [[ "$drain_result" == f ]]; then
     echo 'PR359_CBA_LOCAL_TEMPLATE_SESSION_EXIT_RACE_RESOLVED'
   fi
