@@ -412,6 +412,13 @@ if [[ "$kind" == historical-candidate ]]; then
     echo 'PR359_CBA_LEGACY_AUTOMATION_RPC_FENCE_GROUP_FAIL' >&2
     runtime_failed=1
   fi
+  # A2: the shared dispatch claim must reject stale/invalid receipt sources.
+  if sql < supabase/tests/fixtures/pr359_cba_sms_receipt_claim_candidate_20261216.sql; then
+    echo 'PR359_CBA_SMS_RECEIPT_CLAIM_GROUP_PASS'
+  else
+    echo 'PR359_CBA_SMS_RECEIPT_CLAIM_GROUP_FAIL' >&2
+    runtime_failed=1
+  fi
   # Capture only the application schema after candidate installation and
   # before any business fixture. Managed schemas, data and globals are excluded.
   if [[ "$snapshot_requested" == true && "$runtime_failed" == 0 ]]; then
