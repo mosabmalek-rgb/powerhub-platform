@@ -487,5 +487,462 @@
   "retirementApproved": false,
   "ownershipApproved": false,
   "releaseAuthorized": false,
-  "destructiveAllowlist": []
+  "destructiveAllowlist": [],
+  "dependency_observation": {
+    "date": "2026-12-16",
+    "scope": "Staging read-only pg_depend root edges and lexical routine references; not transitive or external closure",
+    "direct_root_edges": [
+      {
+        "identity": "emergency_requests",
+        "direct_edges": [
+          {
+            "peer": "constraint emergency_requests_approved_by_user_id_fkey on table emergency_requests",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "constraint emergency_requests_pkey on table emergency_requests",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "constraint emergency_requests_priority_check on table emergency_requests",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "constraint emergency_requests_requested_by_user_id_fkey on table emergency_requests",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "constraint emergency_requests_site_id_fkey on table emergency_requests",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "constraint emergency_requests_status_check on table emergency_requests",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "constraint emergency_requests_tenant_id_fkey on table emergency_requests",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "default value for column created_at of table emergency_requests",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "default value for column priority of table emergency_requests",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "default value for column status of table emergency_requests",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "default value for column updated_at of table emergency_requests",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "internal TOAST relation",
+            "type": "i",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "sequence emergency_requests_id_seq",
+            "type": "i",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "type emergency_requests",
+            "type": "i",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "constraint emergency_requests_priority_check on table emergency_requests",
+            "type": "n",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "constraint emergency_requests_status_check on table emergency_requests",
+            "type": "n",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "schema public",
+            "type": "n",
+            "direction": "outgoing",
+            "multiplicity": 1
+          }
+        ]
+      },
+      {
+        "identity": "emergency_requests_id_seq",
+        "direct_edges": [
+          {
+            "peer": "column id of table emergency_requests",
+            "type": "i",
+            "direction": "outgoing",
+            "multiplicity": 1
+          },
+          {
+            "peer": "schema public",
+            "type": "n",
+            "direction": "outgoing",
+            "multiplicity": 1
+          }
+        ]
+      },
+      {
+        "identity": "p6_assert_subscription_guard()",
+        "direct_edges": [
+          {
+            "peer": "schema public",
+            "type": "n",
+            "direction": "outgoing",
+            "multiplicity": 1
+          }
+        ]
+      },
+      {
+        "identity": "p6_subscription_access_status(bigint, timestamp with time zone)",
+        "direct_edges": [
+          {
+            "peer": "schema public",
+            "type": "n",
+            "direction": "outgoing",
+            "multiplicity": 1
+          }
+        ]
+      },
+      {
+        "identity": "powerhub_create_invoice_share_link(bigint, bigint, bigint, bigint, text, text, timestamp with time zone, text)",
+        "direct_edges": [
+          {
+            "peer": "language plpgsql",
+            "type": "n",
+            "direction": "outgoing",
+            "multiplicity": 1
+          },
+          {
+            "peer": "schema public",
+            "type": "n",
+            "direction": "outgoing",
+            "multiplicity": 1
+          }
+        ]
+      },
+      {
+        "identity": "powerhub_mobile_touch_session(bigint, bigint, bigint, timestamp with time zone)",
+        "direct_edges": [
+          {
+            "peer": "language plpgsql",
+            "type": "n",
+            "direction": "outgoing",
+            "multiplicity": 1
+          },
+          {
+            "peer": "schema public",
+            "type": "n",
+            "direction": "outgoing",
+            "multiplicity": 1
+          }
+        ]
+      },
+      {
+        "identity": "sms_dispatch_queue",
+        "direct_edges": [
+          {
+            "peer": "constraint sms_dispatch_queue_channel_check on table sms_dispatch_queue",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "constraint sms_dispatch_queue_invoice_id_fkey on table sms_dispatch_queue",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "constraint sms_dispatch_queue_payment_id_fkey on table sms_dispatch_queue",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "constraint sms_dispatch_queue_pkey on table sms_dispatch_queue",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "constraint sms_dispatch_queue_status_check on table sms_dispatch_queue",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "constraint sms_dispatch_queue_subscriber_id_fkey on table sms_dispatch_queue",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "constraint sms_dispatch_queue_tenant_id_fkey on table sms_dispatch_queue",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "default value for column attempts of table sms_dispatch_queue",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "default value for column created_at of table sms_dispatch_queue",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "default value for column scheduled_for of table sms_dispatch_queue",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "default value for column status of table sms_dispatch_queue",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "default value for column updated_at of table sms_dispatch_queue",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "internal TOAST relation",
+            "type": "i",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "sequence sms_dispatch_queue_id_seq",
+            "type": "i",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "type sms_dispatch_queue",
+            "type": "i",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "constraint sms_dispatch_queue_channel_check on table sms_dispatch_queue",
+            "type": "n",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "constraint sms_dispatch_queue_status_check on table sms_dispatch_queue",
+            "type": "n",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "schema public",
+            "type": "n",
+            "direction": "outgoing",
+            "multiplicity": 1
+          }
+        ]
+      },
+      {
+        "identity": "sms_dispatch_queue_id_seq",
+        "direct_edges": [
+          {
+            "peer": "column id of table sms_dispatch_queue",
+            "type": "i",
+            "direction": "outgoing",
+            "multiplicity": 1
+          },
+          {
+            "peer": "schema public",
+            "type": "n",
+            "direction": "outgoing",
+            "multiplicity": 1
+          }
+        ]
+      },
+      {
+        "identity": "tweet_sms_report_snapshots",
+        "direct_edges": [
+          {
+            "peer": "constraint tweet_sms_report_snapshots_pkey on table tweet_sms_report_snapshots",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "constraint tweet_sms_report_snapshots_tenant_id_fkey on table tweet_sms_report_snapshots",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "default value for column created_at of table tweet_sms_report_snapshots",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "default value for column delivered_count of table tweet_sms_report_snapshots",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "default value for column failed_count of table tweet_sms_report_snapshots",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "default value for column sent_count of table tweet_sms_report_snapshots",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "default value for column total_cost of table tweet_sms_report_snapshots",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "internal TOAST relation",
+            "type": "i",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "sequence tweet_sms_report_snapshots_id_seq",
+            "type": "i",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "type tweet_sms_report_snapshots",
+            "type": "i",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "schema public",
+            "type": "n",
+            "direction": "outgoing",
+            "multiplicity": 1
+          }
+        ]
+      },
+      {
+        "identity": "tweet_sms_report_snapshots_id_seq",
+        "direct_edges": [
+          {
+            "peer": "column id of table tweet_sms_report_snapshots",
+            "type": "i",
+            "direction": "outgoing",
+            "multiplicity": 1
+          },
+          {
+            "peer": "schema public",
+            "type": "n",
+            "direction": "outgoing",
+            "multiplicity": 1
+          }
+        ]
+      }
+    ],
+    "routine_body_mentions": [
+      {
+        "name": "emergency_requests",
+        "routine_body_mentions": []
+      },
+      {
+        "name": "p6_assert_subscription_guard",
+        "routine_body_mentions": []
+      },
+      {
+        "name": "p6_subscription_access_status",
+        "routine_body_mentions": [
+          {
+            "args": "",
+            "name": "p6_assert_subscription_guard",
+            "schema": "public"
+          }
+        ]
+      },
+      {
+        "name": "powerhub_create_invoice_share_link",
+        "routine_body_mentions": [
+          {
+            "args": "bigint, bigint, bigint",
+            "name": "powerhub_enqueue_invoice_sms",
+            "schema": "public"
+          },
+          {
+            "args": "bigint, bigint, bigint, text, bigint, bigint, text, text",
+            "name": "powerhub_queue_payment_sms",
+            "schema": "public"
+          },
+          {
+            "args": "bigint, bigint, bigint, bigint[]",
+            "name": "powerhub_queue_selected_invoice_sms",
+            "schema": "public"
+          }
+        ]
+      },
+      {
+        "name": "powerhub_mobile_touch_session",
+        "routine_body_mentions": []
+      },
+      {
+        "name": "sms_dispatch_queue",
+        "routine_body_mentions": []
+      },
+      {
+        "name": "tweet_sms_report_snapshots",
+        "routine_body_mentions": []
+      }
+    ],
+    "dependencyClosureApproved": false
+  }
 }
