@@ -383,6 +383,13 @@ if [[ "$kind" == historical-candidate ]]; then
     echo PR359_CBA_FIELD_RECONCILIATION_ORDER_GROUP_FAIL >&2
     runtime_failed=1
   fi
+  # Protect field-reading replay intent before extracting the clean schema.
+  if sql < supabase/tests/fixtures/pr359_cba_mobile_reading_intent_candidate_20261216.sql; then
+    echo 'PR359_CBA_MOBILE_READING_INTENT_GROUP_PASS'
+  else
+    echo 'PR359_CBA_MOBILE_READING_INTENT_GROUP_FAIL' >&2
+    runtime_failed=1
+  fi
   # Make unmapped refundable-deposit liability explicit in financial reconciliation.
   if sql < supabase/tests/fixtures/pr359_cba_deposit_reconciliation_candidate_20261210.sql; then
     echo PR359_CBA_DEPOSIT_REPORT_GATE_GROUP_PASS
