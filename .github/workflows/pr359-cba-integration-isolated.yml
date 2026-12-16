@@ -74,7 +74,9 @@ jobs:
     timeout-minutes: 10
     services:
       postgres:
-        image: postgres:17
+        # Official PostgreSQL 17 image, identical linux/amd64 manifest to Docker Hub.
+        # Use the public ECR copy so SQL checks do not depend on Docker Hub pulls.
+        image: public.ecr.aws/docker/library/postgres:17@sha256:453e9d90d9d4b57b9d83871a4dcbf0e1f54e1e5b86d7fbe88164610933e64d66
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -164,7 +166,9 @@ jobs:
         domain: [account-delta, account-movement, inventory-receipt, maintenance-fuel, hr-delta, invoice-delta, payment-delta, expense-delta, supplier-refund, supplier-correction, source-cash-gl]
     services:
       postgres:
-        image: postgres:17
+        # Official PostgreSQL 17 image, identical linux/amd64 manifest to Docker Hub.
+        # Use the public ECR copy so SQL checks do not depend on Docker Hub pulls.
+        image: public.ecr.aws/docker/library/postgres:17@sha256:453e9d90d9d4b57b9d83871a4dcbf0e1f54e1e5b86d7fbe88164610933e64d66
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
