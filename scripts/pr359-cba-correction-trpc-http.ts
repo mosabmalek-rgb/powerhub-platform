@@ -29,6 +29,11 @@ async function main(){
  assert.ok(values.every(n=>Number.isSafeInteger(n)&&n>0));
  const [tenant,site,maker,checker,otherSite]=values;
  assert.notEqual(site,otherSite);assert.notEqual(maker,checker);
+ const authUpstream=new URL(process.env.CBA_LOCAL_AUTH_URL??"");
+ assert.equal(authUpstream.protocol,"http:");assert.equal(authUpstream.hostname,"127.0.0.1");
+ assert.equal(authUpstream.pathname,"/");assert.ok(authUpstream.port&&!authUpstream.username&&!authUpstream.password&&!authUpstream.search&&!authUpstream.hash);
+ const publicAuthKey=process.env.CBA_LOCAL_AUTH_PUBLIC_KEY;
+ assert.ok(publicAuthKey&&publicAuthKey.length>20);
  const key=process.env.CBA_TRPC_LOCAL_JWT;
  assert.ok(key&&key.split(".").length===3);
  const listen=async(server:Server)=>{
@@ -38,11 +43,13 @@ async function main(){
  const close=async(server:Server)=>{server.closeAllConnections();await new Promise<void>((resolve,reject)=>server.close(e=>e?reject(e):resolve()));};
  // Supabase JS adds /rest/v1; the standalone PostgREST gateway uses /.
  const proxy=createServer((req,res)=>{
-  if(!req.url?.startsWith("/rest/v1/")){res.writeHead(404).end();return;}
-  const target=new URL(upstream);
-  const parsed=new URL(req.url,"http://127.0.0.1");
-  target.pathname=parsed.pathname.slice("/rest/v1".length);target.search=parsed.search;
-  const call=request(target,{method:req.method,headers:{...req.headers,host:upstream.host}},r=>{
+  const parsed=new URL(req.url??"/","http://127.0.0.1");
+  const restPath=parsed.pathname.startsWith("/rest/v1/");
+  const passwordAuth=req.method==="POST"&&parsed.pathname==="/auth/v1/token"&&parsed.searchParams.get("grant_type")==="password";
+  if(!restPath&&!passwordAuth){res.writeHead(404).end();return;}
+  const target=new URL(passwordAuth?authUpstream:upstream);
+  target.pathname=passwordAuth?parsed.pathname:parsed.pathname.slice("/rest/v1".length);target.search=parsed.search;
+  const call=request(target,{method:req.method,headers:{...req.headers,host:target.host}},r=>{
    res.writeHead(r.statusCode??502,r.headers);r.pipe(res);
   });
   call.on("error",()=>{if(!res.headersSent)res.writeHead(502);res.end();});
@@ -52,6 +59,7 @@ async function main(){
  try{
   process.env.SUPABASE_URL=await listen(proxy);
   process.env.VITE_SUPABASE_URL=process.env.SUPABASE_URL;
+  process.env.VITE_SUPABASE_PUBLISHABLE_KEY=publicAuthKey;
   process.env.SUPABASE_SERVICE_ROLE_KEY=key;
   process.env.NODE_ENV="test";
   process.env.POWERHUB_CBA_LOCAL_DEPOSIT_CORRECTIONS="1";
