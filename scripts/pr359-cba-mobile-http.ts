@@ -65,10 +65,18 @@ export async function proveMobileHttp(origin:string,tenant:number,site:number,ot
  assert.equal(hasMore,false);assert.ok(found,"fixture subscriber missing from bootstrap");
  expectStatus(await invoke(branchPath+"&cursor="+encodeURIComponent(next+"x"),"GET",access),400,"tampered cursor");
  const input={clientOperationId:randomUUID(),branchId:site,subscriberId:subscriber,readingValue:"25.50",readingAt:new Date().toISOString(),captureMethod:"manual"};
- const first=await invoke("/readings","POST",access,input);expectStatus(first,201,"real field reading");
- assert.equal(first.data.replayed,false);
- const replay=await invoke("/readings","POST",access,input);expectStatus(replay,200,"exact field retry");
- assert.equal(replay.data.replayed,true);assert.equal(replay.data.id,first.data.id);
+ const concurrent=await Promise.all([invoke("/readings","POST",access,input),invoke("/readings","POST",access,input)]);
+ assert.deepEqual(concurrent.map(r=>r.status).sort((a,b)=>a-b),[200,201],"two exact concurrent requests");
+ const first=concurrent.find(r=>r.status===201)!;
+ const replay=concurrent.find(r=>r.status===200)!;
+ assert.equal(first.data.replayed,false);assert.equal(replay.data.replayed,true);assert.equal(replay.data.id,first.data.id);
+ const exact=await invoke("/readings","POST",access,{...input,readingValue:"25.5"});expectStatus(exact,200,"equivalent decimal retry");
+ assert.equal(exact.data.id,first.data.id);
+ for(const change of [{readingValue:"26.00"},{notes:"changed retry"},{fieldVerified:true},{isReadingReset:true},{readingAt:new Date(Date.parse(input.readingAt)+1000).toISOString()}]){
+  const denied=await invoke("/readings","POST",access,{...input,...change});expectStatus(denied,409,"changed reading intent");
+  assert.equal(denied.data.error.code,"IDEMPOTENCY_KEY_REUSED");
+ }
+ console.log("PR359_CBA_MOBILE_HTTP_EXACT_INTENT_PASS; two concurrent exact requests, five changed intents denied");
  const changedBranch=await invoke("/readings","POST",access,{...input,branchId:otherSite});expectStatus(changedBranch,403,"foreign branch write");
  const rows=await admin.from("meter_readings").select("id,subscriber_id,entered_by_user_id,reading_value").eq("tenant_id",tenant).eq("client_operation_id",input.clientOperationId);
  assert.ok(!rows.error);assert.equal(rows.data?.length,1);
