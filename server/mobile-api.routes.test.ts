@@ -472,6 +472,27 @@ describe("Mobile API subscribers route", () => {
     expect(state.queries.some((query) => query.table === "subscribers")).toBe(false);
   });
 
+  it("touches only the active, unexpired session bound to the signed user and tenant", async () => {
+    const res = await callRoute({ branchId: "12" }, await accessToken());
+    expect(res.statusCode).toBe(200);
+    const touch = state.queries.find((q: {table: string; operation: string; filters: unknown[][]; selected: string | null}) => q.table === "mobile_api_sessions");
+    expect(touch?.operation).toBe("update");
+    expect(touch?.filters).toEqual(expect.arrayContaining([
+      ["eq", "id", 101], ["eq", "user_id", 7], ["eq", "tenant_id", 20],
+      ["is", "revoked_at", null], ["gt", "expires_at", expect.any(String)],
+    ]));
+    expect(touch?.selected).toBe("id");
+  });
+
+  it.each([null, { id: 102 }])("rejects a missing or mismatched session touch result (%j)", async (row) => {
+    const resolve = state.resolve.getMockImplementation();
+    state.resolve.mockImplementation((table: string, query: any, terminal: string) =>
+      table === "mobile_api_sessions" ? Promise.resolve({ data: row, error: null }) : resolve(table, query, terminal));
+    const res = await callRoute({ branchId: "12" }, await accessToken());
+    expect(res.statusCode).toBe(401);
+    expect(state.queries.some((q: {table: string}) => q.table === "subscribers")).toBe(false);
+  });
+
   it("denies a branch outside the authenticated technician scope before reading subscribers", async () => {
     const res = await callRoute({ branchId: "13" }, await accessToken());
     expect(res.statusCode).toBe(403);
