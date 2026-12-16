@@ -129,9 +129,10 @@ SQL
   source_fenced=true
   # A session may exit between pg_stat_activity and pg_terminate_backend.
   # Run 48152343570 observed a non-backend PID warning in that window.
-  # Do not ignore SQL failures or remaining sessions: the fresh census
+  # Never signal extension/background workers; only client backends may be
+  # terminated. Do not ignore SQL failures or remaining sessions: the fresh census
   # after fencing is authoritative, and CREATE DATABASE checks again.
-  if ! drain_result="$(admin_local -c "SELECT coalesce(bool_and(pg_terminate_backend(pid,5000)),true) FROM pg_stat_activity WHERE datname='postgres';")"; then
+  if ! drain_result="$(admin_local -c "SELECT coalesce(bool_and(pg_terminate_backend(pid,5000)),true) FROM pg_stat_activity WHERE datname='postgres' AND backend_type='client backend';")"; then
     echo 'PR359_CBA_LOCAL_TEMPLATE_SESSION_DRAIN_FAILED' >&2; exit 1
   fi
   [[ "$drain_result" == t || "$drain_result" == f ]] ||
