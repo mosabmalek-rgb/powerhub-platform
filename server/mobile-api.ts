@@ -1009,8 +1009,8 @@ export function registerMobileApi(app: Express) {
     if (!context.scope.branchIds.includes(input.branchId)) return sendError(res, 403, "BRANCH_ACCESS_DENIED", "لا تملك صلاحية تسجيل قراءة لهذا الفرع.");
 
     const admin = supabaseAdmin();
-    // Fast-path an already committed operation before uploading its image again.
-    // The database RPC repeats this check under an operation-key lock to cover races.
+    // Avoid duplicate uploads for committed operations. The RPC proves exact
+    // original intent under the operation-key lock, including concurrent retries.
     const { data: prior, error: priorError } = await admin.from("meter_readings")
       .select("id,status,consumption_kwh,subscriber_id,entered_by_user_id")
       .eq("tenant_id", context.scope.tenantId)
@@ -1021,7 +1021,8 @@ export function registerMobileApi(app: Express) {
       if (Number(prior.subscriber_id) !== input.subscriberId || Number(prior.entered_by_user_id) !== context.scope.userId) {
         return sendError(res, 409, "IDEMPOTENCY_KEY_REUSED", "معرف العملية مستخدم لعملية أخرى.");
       }
-      return res.status(200).json({ id: toNumber(prior.id), status: prior.status, consumptionKwh: prior.consumption_kwh, replayed: true });
+      // Existing row is only an upload optimization, never proof of equivalent
+      // intent. The atomic RPC checks the original request fingerprint.
     }
 
     let imageKey: string | undefined;
@@ -1032,10 +1033,12 @@ export function registerMobileApi(app: Express) {
       if (!imageBytes.byteLength || imageBytes.byteLength > 7 * 1024 * 1024) return sendError(res, 413, "IMAGE_TOO_LARGE", "يجب ألا يتجاوز حجم صورة القراءة 7 ميغابايت.");
       imageHash = crypto.createHash("sha256").update(imageBytes).digest("hex");
       const extension = input.imageMime === "image/png" ? "png" : input.imageMime === "image/webp" ? "webp" : "jpg";
-      try {
-        imageKey = (await storagePutPrivate(`subscriber-readings/mobile/${context.scope.userId}/${input.subscriberId}-${input.clientOperationId}.${extension}`, imageBytes, input.imageMime)).key;
-      } catch (storageError) {
-        return sendSupabaseError(res, storageError instanceof Error ? storageError : null, "تعذر حفظ صورة القراءة.");
+      if (!prior) {
+        try {
+          imageKey = (await storagePutPrivate(`subscriber-readings/mobile/${context.scope.userId}/${input.subscriberId}-${input.clientOperationId}.${extension}`, imageBytes, input.imageMime)).key;
+        } catch (storageError) {
+          return sendSupabaseError(res, storageError instanceof Error ? storageError : null, "تعذر حفظ صورة القراءة.");
+        }
       }
     }
 
