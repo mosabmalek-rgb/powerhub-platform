@@ -49,7 +49,7 @@ case "$1" in
           echo fence >> "$CBA_TEST_STATE";;
         'ALTER DATABASE postgres ALLOW_CONNECTIONS true;')
           echo unfence >> "$CBA_TEST_STATE";;
-        'SELECT coalesce(bool_and(pg_terminate_backend(pid,5000)),true) FROM pg_stat_activity WHERE datname='\''postgres'\'';')
+        'SELECT coalesce(bool_and(pg_terminate_backend(pid,5000)),true) FROM pg_stat_activity WHERE datname='\''postgres'\'' AND backend_type='\''client backend'\'';')
           echo drain >> "$CBA_TEST_STATE"
           if [[ "$CASE" == template_sql_error ]]; then exit 1; fi
           if [[ "$CASE" == template_drain || "$CASE" == template_exit_race ]]; then echo f; else echo t; fi;;
