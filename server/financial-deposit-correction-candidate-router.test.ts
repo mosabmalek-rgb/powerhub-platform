@@ -37,6 +37,7 @@ describe("deposit correction candidate application boundary",()=>{
    {lotRestorations:[{allocationId:1,receiptId:2,amount:49}]},
    {lotRestorations:[{allocationId:1,receiptId:2,amount:25},{allocationId:1,receiptId:2,amount:25}]},
    {invoiceCreditBefore:50.001},
+   {depositBefore:-1,depositAfter:49},{depositBefore:-100,depositAfter:-50},
   ])expect(()=>confirmCandidatePreview({...preview,...patch},op)).toThrow();
   const decimal={...preview,amount:0.29,invoiceCreditBefore:0.3,invoiceCreditAfter:0.01,
    receivableBefore:0.02,receivableAfter:0.31,depositBefore:0.01,depositAfter:0.3,
