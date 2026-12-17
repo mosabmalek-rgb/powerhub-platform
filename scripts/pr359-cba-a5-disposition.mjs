@@ -35,7 +35,7 @@ assert.equal(inventory.counts.candidateInputs,inventory.candidateInputs.length);
 const inputPaths=new Set(inventory.candidateInputs.map(e=>e.path));
 assert.equal(inputPaths.size,inventory.candidateInputs.length,"duplicate candidate input");
 const archivedAdjacencyPath="docs/security/pr359-r4-staging-root-dependency-digests-20261123.json";
-for(const path of [archivedAdjacencyPath,"docs/security/pr359-cba-staging-incoming-symbolic-20261217.json","scripts/pr359-cba-delta-source-review.mjs","scripts/pr359-cba-candidate-catalog.sql","scripts/pr359-cba-source-package.mjs","scripts/pr359-cba-a5-disposition.mjs","docs/security/pr359-cba-historical-live-source-archive-20261216.json"]){
+for(const path of [archivedAdjacencyPath,"docs/security/pr359-cba-staging-incoming-symbolic-20261217.json","docs/security/pr359-cba-staging-toast-identities-20261217.json","scripts/pr359-cba-delta-source-review.mjs","scripts/pr359-cba-candidate-catalog.sql","scripts/pr359-cba-source-package.mjs","scripts/pr359-cba-a5-disposition.mjs","docs/security/pr359-cba-historical-live-source-archive-20261216.json"]){
  const entry=inventory.candidateInputs.find(e=>e.path===path);
  assert.ok(entry,"missing inventoried classifier input: "+path);
  const bytes=readFileSync(path);
@@ -313,6 +313,39 @@ const symbolicFields=["peer_catalog","peer_type","peer_schema","peer_identity","
 const encodeSymbol=v=>{assert.ok(v===null||typeof v==="string");return v===null?"-":Buffer.from(v,"utf8").toString("hex");};
 const symbolicDigest=members=>createHash("sha256").update(members.map(m=>symbolicFields.map(k=>encodeSymbol(m[k])).join("|")).sort().join("\n")).digest("hex");
 const incomingSymbolicCounts={symbolicMultisetEqual:0,symbolicMultisetDifferent:0};
+const toastArchive=JSON.parse(readFileSync("docs/security/pr359-cba-staging-toast-identities-20261217.json","utf8"));
+assert.equal(toastArchive.format,"powerhub-cba-historical-toast-identities-v1");
+assert.equal(toastArchive.environment,"powerhub-staging-dr");
+assert.equal(toastArchive.archived_root_digest_git_blob,symbolicArchive.archived_root_digest_git_blob);
+for(const flag of ["ownershipApproved","dependencyClosureApproved","releaseAuthorized"])assert.equal(toastArchive[flag],false);
+const toastById=new Map();
+for(const entry of toastArchive.rows){
+ const original=archivedAdjacencyById.get(entry.identity);
+ assert.ok(original?.kind==="relation"&&!toastById.has(entry.identity),"invalid archived TOAST relation");
+ assert.equal(entry.incoming_edges,original.incoming_edges,entry.identity);
+ assert.equal(entry.incoming_sha256,original.incoming_sha256,entry.identity);
+ assert.match(entry.toast_identity,/^pg_toast\.pg_toast_\d+$/);
+ toastById.set(entry.identity,entry);
+}
+const incomingRawById=new Map(catalog.incomingRelationEdgePayloads.map(e=>[e.identity,e.payload]));
+const incomingToastCounts={exactHistoricalDigestReconstructed:0,unresolved:0,edgesReconstructed:0};
+function reviewToastIdentity(id,members,historicalDigest){
+ const historical=toastById.get(id),raw=incomingRawById.get(id);
+ const toast=members.filter(m=>m.peer_type==="toast table");
+ if(!historical||!raw||toast.length!==1)return {exactHistoricalDigestReconstructed:false};
+ const member=toast[0];
+ if(member.peer_catalog!=="pg_class"||member.peer_schema!=="pg_toast"||member.dependency!=="i"||member.peer_subid!==0||member.root_subid!==0||!/^pg_toast\.pg_toast_\d+$/.test(member.peer_identity))return {exactHistoricalDigestReconstructed:false};
+ const lines=raw.split("\n");
+ const matching=lines.map((line,index)=>({line,index})).filter(({line})=>JSON.parse(line).peer_type==="toast table");
+ assert.equal(matching.length,1,id);
+ const sourceToken='"peer_identity": '+JSON.stringify(member.peer_identity);
+ const historicalToken='"peer_identity": '+JSON.stringify(historical.toast_identity);
+ const {line,index}=matching[0];
+ assert.equal(line.split(sourceToken).length,2,id);
+ lines[index]=line.replace(sourceToken,historicalToken);
+ const reconstructedDigest=createHash("sha256").update(lines.join("\n")).digest("hex");
+ return {candidateToastIdentity:member.peer_identity,historicalToastIdentity:historical.toast_identity,reconstructedDigest,exactHistoricalDigestReconstructed:reconstructedDigest===historicalDigest};
+}
 
 const reviewLanes={};
 for(const row of rows.filter(r=>r.frontier!==null)){
@@ -345,6 +378,13 @@ for(const row of rows.filter(r=>r.frontier!==null)){
    symbolicMultisetEqual:symbolicById.get(row.id).symbolic_sha256===symbolicDigest(candidateIncomingMembers.get(row.id)),
    nextEvidence:"COMPARE_EXACT_COLUMN_AND_SUBOBJECT_IDENTITIES; SYMBOLIC_EQUALITY_IS_NOT_CLOSURE"};
   incomingSymbolicCounts[row.incomingDependencyReview.symbolicMultisetEqual?"symbolicMultisetEqual":"symbolicMultisetDifferent"]++;
+   const toastReview=reviewToastIdentity(row.id,candidateIncomingMembers.get(row.id),old.incoming_sha256);
+   row.incomingDependencyReview.toastIdentityReview=toastReview;
+   if(toastReview.exactHistoricalDigestReconstructed){
+    incomingToastCounts.exactHistoricalDigestReconstructed++;
+    incomingToastCounts.edgesReconstructed+=current.incoming_edges;
+    row.incomingDependencyReview.nextEvidence="TOAST_IDENTITY_ONLY_EXACT_DIGEST_RECONSTRUCTED; OWNERSHIP_AND_EXECUTION_CLOSURE_SEPARATE";
+   }else incomingToastCounts.unresolved++;
   lane="incoming_digest_only";
  }else{
   assert.ok(row.dependencyFields.length);lane="other_dependency_change";
@@ -365,7 +405,7 @@ console.log("PR359_CBA_A5_REVIEW_LANES "+JSON.stringify(reviewLanes)+"; no owner
 const tally=items=>items.reduce((a,r)=>(a[r.classification]=(a[r.classification]??0)+1,a),{});
 const result={format:"powerhub-cba-a5-disposition-v1",revision:comparison.revision,
  packageHashes:Object.fromEntries(hashes),counts:{total:rows.length,candidate:roots.size,historicalProtected:absent.size,
- frontier:frontier.size,reviewLanes,incomingSymbolicCounts,classification:tally(rows),frontierClassification:tally(rows.filter(r=>r.frontier!==null)),
+ frontier:frontier.size,reviewLanes,incomingSymbolicCounts,incomingToastCounts,classification:tally(rows),frontierClassification:tally(rows.filter(r=>r.frontier!==null)),
  managedLexicalSections:sections.length,managedLexicalRoots:rootHits.size,unboundManagedSections:unbound.length,
  managedRootDependencyGroups:directKeys.size,managedRootDependencyRoots:directByRoot.size,
  managedRootDependencyEdges:[...directTotals.values()].reduce((a,b)=>a+b,0),
