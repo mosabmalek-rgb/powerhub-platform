@@ -35,7 +35,7 @@ assert.equal(inventory.counts.candidateInputs,inventory.candidateInputs.length);
 const inputPaths=new Set(inventory.candidateInputs.map(e=>e.path));
 assert.equal(inputPaths.size,inventory.candidateInputs.length,"duplicate candidate input");
 const archivedAdjacencyPath="docs/security/pr359-r4-staging-root-dependency-digests-20261123.json";
-for(const path of [archivedAdjacencyPath,"scripts/pr359-cba-delta-source-review.mjs","scripts/pr359-cba-candidate-catalog.sql","scripts/pr359-cba-source-package.mjs","scripts/pr359-cba-a5-disposition.mjs","docs/security/pr359-cba-historical-live-source-archive-20261216.json"]){
+for(const path of [archivedAdjacencyPath,"docs/security/pr359-cba-staging-incoming-symbolic-20261217.json","scripts/pr359-cba-delta-source-review.mjs","scripts/pr359-cba-candidate-catalog.sql","scripts/pr359-cba-source-package.mjs","scripts/pr359-cba-a5-disposition.mjs","docs/security/pr359-cba-historical-live-source-archive-20261216.json"]){
  const entry=inventory.candidateInputs.find(e=>e.path===path);
  assert.ok(entry,"missing inventoried classifier input: "+path);
  const bytes=readFileSync(path);
@@ -293,6 +293,27 @@ assert.deepEqual(archivedAdjacency.destructive_allowlist,[]);
 const archivedAdjacencyById=new Map(archivedAdjacency.entries.map(row=>[row.identity,row]));
 assert.equal(archivedAdjacencyById.size,archivedAdjacency.entries.length);
 const candidateIncomingMembers=verifyIncomingRelationEdgePayloads(catalog.archivedAlgorithmRootDependencies,catalog.incomingRelationEdgePayloads);
+const symbolicArchive=JSON.parse(readFileSync("docs/security/pr359-cba-staging-incoming-symbolic-20261217.json","utf8"));
+assert.equal(symbolicArchive.format,"powerhub-cba-historical-incoming-symbolic-v1");
+assert.equal(symbolicArchive.environment,"powerhub-staging-dr");
+for(const flag of ["ownershipApproved","dependencyClosureApproved","releaseAuthorized"])assert.equal(symbolicArchive[flag],false);
+const priorBytes=readFileSync(archivedAdjacencyPath);
+assert.equal(createHash("sha1").update("blob "+priorBytes.length+"\0").update(priorBytes).digest("hex"),symbolicArchive.archived_root_digest_git_blob,"symbolic archive is not bound to historical git blob");
+const symbolicById=new Map();
+for(const entry of symbolicArchive.rows){
+ const original=archivedAdjacencyById.get(entry.identity);
+ assert.ok(original?.kind==="relation"&&!symbolicById.has(entry.identity),"invalid symbolic historical relation");
+ assert.equal(entry.incoming_edges,original.incoming_edges,entry.identity);
+ assert.equal(entry.incoming_sha256,original.incoming_sha256,entry.identity);
+ assert.match(entry.symbolic_sha256,/^[a-f0-9]{64}$/);
+ symbolicById.set(entry.identity,entry);
+}
+assert.equal(symbolicById.size,archivedAdjacency.entries.filter(r=>r.kind==="relation").length);
+const symbolicFields=["peer_catalog","peer_type","peer_schema","peer_identity","dependency"];
+const encodeSymbol=v=>{assert.ok(v===null||typeof v==="string");return v===null?"-":Buffer.from(v,"utf8").toString("hex");};
+const symbolicDigest=members=>createHash("sha256").update(members.map(m=>symbolicFields.map(k=>encodeSymbol(m[k])).join("|")).sort().join("\n")).digest("hex");
+const incomingSymbolicCounts={symbolicMultisetEqual:0,symbolicMultisetDifferent:0};
+
 const reviewLanes={};
 for(const row of rows.filter(r=>r.frontier!==null)){
  const source=sources.get(key(row));
@@ -318,7 +339,12 @@ for(const row of rows.filter(r=>r.frontier!==null)){
   for(const edge of [old,current])assert.match(edge.incoming_sha256,/^[a-f0-9]{64}$/);
   row.incomingDependencyReview={historicalDigest:old.incoming_sha256,candidateDigest:current.incoming_sha256,
    edgeCount:current.incoming_edges,candidateMembers:candidateIncomingMembers.get(row.id),
-   historicalMembersAvailable:false,nextEvidence:"IDENTIFY_CHANGED_INCOMING_EDGE_MEMBERS; COUNTS_DO_NOT_ESTABLISH_CLOSURE"};
+   historicalMembersAvailable:false,
+   historicalSymbolicDigest:symbolicById.get(row.id).symbolic_sha256,
+   candidateSymbolicDigest:symbolicDigest(candidateIncomingMembers.get(row.id)),
+   symbolicMultisetEqual:symbolicById.get(row.id).symbolic_sha256===symbolicDigest(candidateIncomingMembers.get(row.id)),
+   nextEvidence:"COMPARE_EXACT_COLUMN_AND_SUBOBJECT_IDENTITIES; SYMBOLIC_EQUALITY_IS_NOT_CLOSURE"};
+  incomingSymbolicCounts[row.incomingDependencyReview.symbolicMultisetEqual?"symbolicMultisetEqual":"symbolicMultisetDifferent"]++;
   lane="incoming_digest_only";
  }else{
   assert.ok(row.dependencyFields.length);lane="other_dependency_change";
@@ -339,7 +365,7 @@ console.log("PR359_CBA_A5_REVIEW_LANES "+JSON.stringify(reviewLanes)+"; no owner
 const tally=items=>items.reduce((a,r)=>(a[r.classification]=(a[r.classification]??0)+1,a),{});
 const result={format:"powerhub-cba-a5-disposition-v1",revision:comparison.revision,
  packageHashes:Object.fromEntries(hashes),counts:{total:rows.length,candidate:roots.size,historicalProtected:absent.size,
- frontier:frontier.size,reviewLanes,classification:tally(rows),frontierClassification:tally(rows.filter(r=>r.frontier!==null)),
+ frontier:frontier.size,reviewLanes,incomingSymbolicCounts,classification:tally(rows),frontierClassification:tally(rows.filter(r=>r.frontier!==null)),
  managedLexicalSections:sections.length,managedLexicalRoots:rootHits.size,unboundManagedSections:unbound.length,
  managedRootDependencyGroups:directKeys.size,managedRootDependencyRoots:directByRoot.size,
  managedRootDependencyEdges:[...directTotals.values()].reduce((a,b)=>a+b,0),
