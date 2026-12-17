@@ -15,6 +15,9 @@ export function verifyLocalBrowserEvidence(evidence, revision) {
     androidHttpReadingStatus: "pending_review",
     collectionsRouteDenied: true,
     paymentListRequested: false,
+    offlineLogoutRemovedToken: true,
+    offlineLogoutRevokedLease: true,
+    offlineLogoutSurvivedReconnect: true,
   }, "missing, stale, or nonconforming independent browser evidence");
   return evidence;
 }

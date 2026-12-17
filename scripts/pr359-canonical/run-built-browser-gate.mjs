@@ -264,6 +264,38 @@ try {
       procedure => procedure.endsWith("powerhub.payments.page"))),
       "rejected route must not mount the protected payment list");
     console.log("PR359_NATIVE_BUILT_ANDROID_READING_AFTER_RECONNECT_PASS reading_rows=1 pending_review=true collections_denied=true no_payment_list_request=true");
+    // Log out through the mounted UI while the PowerHub origin is lost.
+    // Neither the SDK's persistent token nor the signed lease may restore it
+    // on a service-worker reload or after the origin returns.
+    await go("/readings?offline-logout");
+    await until("Readings and logout control must be mounted first",()=>evaluate(
+      `(${committedReading}) === 1 && [...document.querySelectorAll('button[aria-label="تسجيل الخروج"]')]
+       .some(button=>!button.disabled&&button.getClientRects().length>0)`));
+    const hasStoredToken='Object.keys(localStorage).some(key=>/^sb-.+-auth-token$/.test(key))';
+    assert.equal(await evaluate(hasStoredToken),true,"real sign-in must have a persistent SDK token before logout");
+    assert.equal((await evaluate(readLease))?.userId,subject);
+    unavailable=true;
+    const signedInReadsBeforeLogout=successfulMe;
+    await evaluate(`[...document.querySelectorAll('button[aria-label="تسجيل الخروج"]')]
+       .find(button=>!button.disabled&&button.getClientRects().length>0)?.click()`);
+    await until("Offline logout must clear both live and durable browser authorization",async()=>{
+      return await evaluate(loginReady) && await evaluate(readLease)===null && await evaluate(hasStoredToken)===false;
+    });
+    const countAfterLogout=applicationCalls.length;
+    await navigate("offline-logout-reload");
+    assert.ok(offlineNavigations.has("/workspace?offline-logout-reload"),"origin-loss reload was exercised");
+    assert.equal(await evaluate(readLease),null);
+    assert.equal(await evaluate(hasStoredToken),false);
+    assert.equal(await evaluate(committedReading),0);
+    unavailable=false;
+    await navigate("after-offline-logout-reconnect");
+    assert.equal(await evaluate(readLease),null);
+    assert.equal(await evaluate(hasStoredToken),false);
+    assert.equal(await evaluate(committedReading),0);
+    assert.equal(successfulMe,signedInReadsBeforeLogout,"the logged-out browser did not revalidate old credentials");
+    assert.equal(successfulPassword,1);
+    assert.deepEqual(applicationCalls.slice(countAfterLogout),[],"an explicitly logged-out browser cannot request protected procedures");
+    console.log("PR359_NATIVE_BUILT_EXPLICIT_OFFLINE_LOGOUT_PASS token_removed=true lease_revoked=true origin_loss_reload_signed_out=true reconnect_requires_sign_in=true");
     // Only fixed scope and successful assertions are exported, never data
     // from the browser profile, credentials, or transient fixture paths.
     await writeFile(evidencePath,JSON.stringify({
@@ -274,6 +306,7 @@ try {
       originLossLeaseUnchanged:true,permissionsFailClosed:true,
       androidHttpReadingRowsAfterReconnect:1,androidHttpReadingStatus:"pending_review",
       collectionsRouteDenied:true,paymentListRequested:false,
+      offlineLogoutRemovedToken:true,offlineLogoutRevokedLease:true,offlineLogoutSurvivedReconnect:true,
     },null,2)+"\n",{flag:"wx",mode:0o600});
   }else{
   // Revisit once after control so the browser loads and stores real build chunks.

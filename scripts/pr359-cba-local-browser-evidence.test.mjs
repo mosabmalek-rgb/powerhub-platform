@@ -16,6 +16,9 @@ const evidence = {
   androidHttpReadingStatus: "pending_review",
   collectionsRouteDenied: true,
   paymentListRequested: false,
+    offlineLogoutRemovedToken: true,
+    offlineLogoutRevokedLease: true,
+    offlineLogoutSurvivedReconnect: true,
 };
 
 test("accepts the exact disposable browser evidence at its own revision", () => {
@@ -28,6 +31,8 @@ test("rejects stale, incomplete or broader claims rather than finalizing them", 
     {...evidence, offlineLeaseHours: 49}, {...evidence, originLossLeaseUnchanged: false},
     {...evidence, androidHttpReadingRowsAfterReconnect: 2},
     {...evidence, androidHttpReadingStatus: "approved"}, {...evidence, paymentListRequested: true},
+    {...evidence, offlineLogoutRemovedToken: undefined}, {...evidence, offlineLogoutRevokedLease: false},
+    {...evidence, offlineLogoutSurvivedReconnect: false},
     {...evidence, hostedAcceptance: true}, {...evidence, scope: "production"},
   ]) assert.throws(() => verifyLocalBrowserEvidence(value, revision), /independent browser evidence/);
 });
