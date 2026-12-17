@@ -86,6 +86,7 @@ const candidateRoots=[
   "scripts/pr359-cba-local-browser-evidence.mjs",
   "scripts/pr359-cba-local-browser-evidence.test.mjs",
   "scripts/pr359-canonical/run-built-browser-gate.mjs",
+  "client/src/lib/offline-auth.expiry.test.ts",
   "server/mobile-api.ts",
   "server/mobile-delta-service.ts",
   "server/mobile-delta-protocol.ts",
