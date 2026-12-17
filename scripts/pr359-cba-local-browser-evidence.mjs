@@ -55,6 +55,11 @@ export function verifyLocalFinancialEvidence(evidence, revision) {
     currentSettlementAuditRows: 4,
     concurrentTransitionStages: 3,
     lockedSourceWritesDenied: 2,
+    correctionFamilyPostings:{
+      receipt:{amount:41,debit:"2260",credit:"1010"},
+      refund:{amount:42,debit:"1020",credit:"2260"},
+      application:{amount:43,debit:"1200",credit:"2260"},
+    },
     releaseAuthorized: false,
   }, "missing, stale, or nonconforming independent financial evidence");
   return evidence;

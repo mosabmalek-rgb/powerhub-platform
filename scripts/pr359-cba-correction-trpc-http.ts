@@ -183,7 +183,7 @@ async function main(){
   // Different correction families contend on the same period and GL-site
   // gates. Launch all first approvals and exact retries together; the
   // restored database must serialize them without deadlock or double posting.
-  await Promise.all(fresh.map(async ({kind,expected,identity,approval,operationId})=>{
+  const postingResults=await Promise.all(fresh.map(async ({kind,expected,identity,approval,operationId})=>{
    const results=await Promise.all([invoke("approve",approval,"POST",checker),invoke("approve",approval,"POST",checker)]);
    for(const result of results){
     assert.equal(result.status,200,kind+" concurrent approval");
@@ -201,7 +201,43 @@ async function main(){
    assert.equal(final.data?.status,expected);assert.equal(final.data?.approvedBy,checker);
    assert.equal(final.data?.canApprove,false);
    console.log("PR359_CBA_RESTORED_TRPC_FRESH_LIFECYCLE_PASS family="+kind);
+   const entryId=applied.data?.[kind==="receipt"?"refundGLEntryId":kind==="refund"?"recoveryGLEntryId":"glEntryId"];
+   const sourceId=kind==="receipt"?applied.data?.refundPaymentId:kind==="refund"?applied.data?.recoveryPaymentId:sourceIds[2];
+   assert.ok(Number.isSafeInteger(entryId)&&entryId>0&&Number.isSafeInteger(sourceId)&&sourceId>0);
+   assert.equal(again.data?.[kind==="receipt"?"refundGLEntryId":kind==="refund"?"recoveryGLEntryId":"glEntryId"],entryId);
+   return {kind,entryId,sourceId};
   }));
+  // Tie the immutable entries returned by real HTTP approvals to their exact
+  // committed debit and credit, not just the site-level numeric reconciliation.
+  const familySpec={
+   receipt:{amount:41,debit:"2260",credit:"1010",type:"payment",policy:"subscriber-refundable-deposit-refund-candidate-v1"},
+   refund:{amount:42,debit:"1020",credit:"2260",type:"payment",policy:"subscriber-refundable-deposit-receipt-candidate-v1"},
+   application:{amount:43,debit:"1200",credit:"2260",type:"deposit_application_reversal",policy:"subscriber-refundable-deposit-application-reversal-candidate-v1"},
+  } as const;
+  assert.equal(new Set(postingResults.map(row=>row.entryId)).size,3);
+  const correctionFamilyPostings=Object.fromEntries(await Promise.all(postingResults.map(async ({kind,entryId,sourceId})=>{
+   const spec=familySpec[kind];
+   const [entry,lines]=await Promise.all([
+    supabaseAdmin().from("financial_gl_entries").select("source_type,source_id,source_revision,accounting_policy_version,reverses_entry_id")
+     .eq("id",entryId).eq("tenant_id",tenant).eq("site_id",site).single(),
+    supabaseAdmin().from("financial_gl_lines").select("account_code,side,amount")
+     .eq("entry_id",entryId).eq("tenant_id",tenant).eq("site_id",site).order("side",{ascending:true}),
+   ]);
+   assert.ok(!entry.error&&entry.data,kind+" committed GL entry missing");
+   assert.ok(!lines.error&&lines.data,kind+" committed GL lines missing");
+   assert.deepEqual([entry.data.source_type,String(entry.data.source_id),entry.data.source_revision,entry.data.accounting_policy_version],
+    [spec.type,String(sourceId),1,spec.policy]);
+   assert.deepEqual(lines.data.map(line=>[line.account_code,line.side,Number(line.amount)]).sort((a,b)=>String(b[1]).localeCompare(String(a[1]))),
+    [[spec.debit,"debit",spec.amount],[spec.credit,"credit",spec.amount]]);
+   if(kind==="application"){
+    const original=await supabaseAdmin().from("financial_gl_entries").select("id,source_type,source_id")
+     .eq("id",entry.data.reverses_entry_id).eq("tenant_id",tenant).eq("site_id",site).single();
+    assert.ok(!original.error&&original.data);
+    assert.deepEqual([original.data.source_type,String(original.data.source_id)],["deposit_application",String(sourceId)]);
+   }
+   return [kind,{amount:spec.amount,debit:spec.debit,credit:spec.credit}];
+  })));
+  console.log("PR359_CBA_RESTORED_TRPC_CORRECTION_GL_POSTINGS_PASS receipt=41:2260/1010 refund=42:1020/2260 application=43:1200/2260 no_certification=true");
   console.log("PR359_CBA_RESTORED_TRPC_MIXED_CORRECTION_CONCURRENCY_PASS families=3 requests=6; one original and one replay per family; no deadlock");
   const staleApproval=await invoke("settlements.setStatus",{...priorScope,status:"approved"},"POST",checker);
   assert.equal(staleApproval.error,"BAD_REQUEST");
@@ -431,7 +467,7 @@ async function main(){
    staleSettlementApprovalDenied:staleApproval.error==="BAD_REQUEST",staleSettlementAuditRows:staleAudits.length,
    currentSettlementStatus:"locked",currentSettlementVariance:Number(audits[0].after_data.difference),
    currentSettlementAuditRows:audits.length,concurrentTransitionStages:3,
-   lockedSourceWritesDenied:lockedWriteResults.length,
+   lockedSourceWritesDenied:lockedWriteResults.length,correctionFamilyPostings,
    releaseAuthorized:false,
   },null,2)+"\n",{flag:"wx",mode:0o600});
   console.log("PR359_CBA_RESTORED_TRPC_SETTLEMENT_CONCURRENT_TRANSITIONS_PASS stages=3 duplicate_requests=3 audit=4");
