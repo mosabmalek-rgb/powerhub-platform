@@ -60,9 +60,9 @@ const finance = {
   staleSettlementApprovalDenied:true,staleSettlementAuditRows:2,currentSettlementStatus:"locked",
   currentSettlementVariance:-1,currentSettlementAuditRows:4,concurrentTransitionStages:3,lockedSourceWritesDenied:2,
     correctionFamilyPostings:{
-      receipt:{amount:41,debit:"2260",credit:"1010"},
-      refund:{amount:42,debit:"1020",credit:"2260"},
-      application:{amount:43,debit:"1200",credit:"2260"},
+      receipt:{amount:41,debit:"2260",credit:"1010",fundsAccount:"cash",fundsEffect:-41},
+      refund:{amount:42,debit:"1020",credit:"2260",fundsAccount:"jawwal_pay",fundsEffect:42},
+      application:{amount:43,debit:"1200",credit:"2260",fundsEffect:0,restoredDepositLot:43},
     },
   releaseAuthorized:false,
 };
@@ -70,7 +70,9 @@ test("requires same-revision finance proof without certifying the candidate", ()
   assert.deepEqual(verifyLocalFinancialEvidence(finance,revision),finance);
   for(const value of [null,{...finance,revision:"b".repeat(40)},{...finance,currentSettlementAuditRows:5},
     {...finance,accountingMappingApproved:true},{...finance,staleSettlementApprovalDenied:false},
-    {...finance,correctionFamilyPostings:{...finance.correctionFamilyPostings,receipt:{amount:41,debit:"1010",credit:"2260"}}},
+    {...finance,correctionFamilyPostings:{...finance.correctionFamilyPostings,receipt:{...finance.correctionFamilyPostings.receipt,debit:"1010",credit:"2260"}}},
+    {...finance,correctionFamilyPostings:{...finance.correctionFamilyPostings,refund:{...finance.correctionFamilyPostings.refund,fundsAccount:"cash"}}},
+    {...finance,correctionFamilyPostings:{...finance.correctionFamilyPostings,application:{...finance.correctionFamilyPostings.application,restoredDepositLot:42}}},
     {...finance,currentSettlementVariance:0},{...finance,lockedSourceWritesDenied:1},{...finance,releaseAuthorized:true}])
     assert.throws(()=>verifyLocalFinancialEvidence(value,revision),/independent financial evidence/);
 });

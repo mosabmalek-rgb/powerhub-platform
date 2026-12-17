@@ -205,7 +205,7 @@ async function main(){
    const sourceId=kind==="receipt"?applied.data?.refundPaymentId:kind==="refund"?applied.data?.recoveryPaymentId:sourceIds[2];
    assert.ok(Number.isSafeInteger(entryId)&&entryId>0&&Number.isSafeInteger(sourceId)&&sourceId>0);
    assert.equal(again.data?.[kind==="receipt"?"refundGLEntryId":kind==="refund"?"recoveryGLEntryId":"glEntryId"],entryId);
-   return {kind,entryId,sourceId};
+   return {kind,entryId,sourceId,operationId};
   }));
   // Tie the immutable entries returned by real HTTP approvals to their exact
   // committed debit and credit, not just the site-level numeric reconciliation.
@@ -215,7 +215,7 @@ async function main(){
    application:{amount:43,debit:"1200",credit:"2260",type:"deposit_application_reversal",policy:"subscriber-refundable-deposit-application-reversal-candidate-v1"},
   } as const;
   assert.equal(new Set(postingResults.map(row=>row.entryId)).size,3);
-  const correctionFamilyPostings=Object.fromEntries(await Promise.all(postingResults.map(async ({kind,entryId,sourceId})=>{
+  const correctionFamilyPostings=Object.fromEntries(await Promise.all(postingResults.map(async ({kind,entryId,sourceId,operationId})=>{
    const spec=familySpec[kind];
    const [entry,lines]=await Promise.all([
     supabaseAdmin().from("financial_gl_entries").select("source_type,source_id,source_revision,accounting_policy_version,reverses_entry_id")
@@ -234,10 +234,31 @@ async function main(){
      .eq("id",entry.data.reverses_entry_id).eq("tenant_id",tenant).eq("site_id",site).single();
     assert.ok(!original.error&&original.data);
     assert.deepEqual([original.data.source_type,String(original.data.source_id)],["deposit_application",String(sourceId)]);
+    const {data:lots,error:lotError}=await supabaseAdmin().from("financial_deposit_application_lot_restorations_cba")
+     .select("amount,restoration_ledger_id").eq("tenant_id",tenant).eq("site_id",site).eq("correction_operation_id",operationId);
+    assert.ok(!lotError&&lots?.length===1,"restored fixture lot must be unique after replay");
+    const {data:restoration,error:restorationError}=await supabaseAdmin().from("subscriber_balance_ledger")
+     .select("balance_type,entry_type,direction,amount,payment_id").eq("tenant_id",tenant).eq("site_id",site)
+     .eq("id",lots[0].restoration_ledger_id).single();
+    assert.ok(!restorationError&&restoration,"restored lot missing ledger linkage");
+    assert.deepEqual([Number(lots[0].amount),restoration.balance_type,restoration.entry_type,
+     restoration.direction,Number(restoration.amount),restoration.payment_id],[43,"security_deposit","reversal","credit",43,null]);
+    return [kind,{amount:spec.amount,debit:spec.debit,credit:spec.credit,fundsEffect:0,restoredDepositLot:43}];
    }
-   return [kind,{amount:spec.amount,debit:spec.debit,credit:spec.credit}];
+   const {data:movement,error:movementError}=await supabaseAdmin().from("account_transactions")
+    .select("account_id,transaction_type,amount").eq("tenant_id",tenant).eq("site_id",site).eq("related_payment_id",sourceId).single();
+   assert.ok(!movementError&&movement,kind+" needs exactly one committed cash/wallet movement");
+   const {data:account,error:accountError}=await supabaseAdmin().from("company_accounts")
+    .select("account_type").eq("tenant_id",tenant).eq("id",movement.account_id).single();
+   assert.ok(!accountError&&account,kind+" movement account not found");
+   const receiptCorrection=kind==="receipt";
+   assert.deepEqual([account.account_type,movement.transaction_type,Number(movement.amount)],
+    [receiptCorrection?"cash":"jawwal_pay",receiptCorrection?"withdrawal":"deposit",spec.amount]);
+   return [kind,{amount:spec.amount,debit:spec.debit,credit:spec.credit,
+    fundsAccount:account.account_type,fundsEffect:receiptCorrection?-41:42}];
   })));
   console.log("PR359_CBA_RESTORED_TRPC_CORRECTION_GL_POSTINGS_PASS receipt=41:2260/1010 refund=42:1020/2260 application=43:1200/2260 no_certification=true");
+  console.log("PR359_CBA_RESTORED_TRPC_CORRECTION_SUBLEDGER_LINK_PASS cash=-41 wallet=42 noncash_lot=43 unique_after_replay=true");
   console.log("PR359_CBA_RESTORED_TRPC_MIXED_CORRECTION_CONCURRENCY_PASS families=3 requests=6; one original and one replay per family; no deadlock");
   const staleApproval=await invoke("settlements.setStatus",{...priorScope,status:"approved"},"POST",checker);
   assert.equal(staleApproval.error,"BAD_REQUEST");
