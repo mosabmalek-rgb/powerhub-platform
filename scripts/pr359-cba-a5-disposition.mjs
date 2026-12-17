@@ -6,6 +6,8 @@ import {readFileSync,writeFileSync} from "node:fs";
 import {join} from "node:path";
 import {createHash} from "node:crypto";
 
+import {verifyIncomingRelationEdgePayloads} from "./pr359-cba-delta-source-review.mjs";
+
 const [directory,output]=process.argv.slice(2);
 assert.ok(directory&&output&&process.argv.length===4,"usage: node pr359-cba-a5-disposition.mjs <package-directory> <new-json>");
 const required=["application-schema.sql","candidate-catalog.json","candidate-identity-comparison.json","manifest.txt","public-schema.sql","source-inventory.json","reference-seed-candidate.json"].sort();
@@ -33,7 +35,7 @@ assert.equal(inventory.counts.candidateInputs,inventory.candidateInputs.length);
 const inputPaths=new Set(inventory.candidateInputs.map(e=>e.path));
 assert.equal(inputPaths.size,inventory.candidateInputs.length,"duplicate candidate input");
 const archivedAdjacencyPath="docs/security/pr359-r4-staging-root-dependency-digests-20261123.json";
-for(const path of [archivedAdjacencyPath,"scripts/pr359-cba-source-package.mjs","scripts/pr359-cba-a5-disposition.mjs","docs/security/pr359-cba-historical-live-source-archive-20261216.json"]){
+for(const path of [archivedAdjacencyPath,"scripts/pr359-cba-delta-source-review.mjs","scripts/pr359-cba-candidate-catalog.sql","scripts/pr359-cba-source-package.mjs","scripts/pr359-cba-a5-disposition.mjs","docs/security/pr359-cba-historical-live-source-archive-20261216.json"]){
  const entry=inventory.candidateInputs.find(e=>e.path===path);
  assert.ok(entry,"missing inventoried classifier input: "+path);
  const bytes=readFileSync(path);
@@ -290,6 +292,7 @@ assert.equal(archivedAdjacency.application_ownership_approved,false);
 assert.deepEqual(archivedAdjacency.destructive_allowlist,[]);
 const archivedAdjacencyById=new Map(archivedAdjacency.entries.map(row=>[row.identity,row]));
 assert.equal(archivedAdjacencyById.size,archivedAdjacency.entries.length);
+const candidateIncomingMembers=verifyIncomingRelationEdgePayloads(catalog.archivedAlgorithmRootDependencies,catalog.incomingRelationEdgePayloads);
 const reviewLanes={};
 for(const row of rows.filter(r=>r.frontier!==null)){
  const source=sources.get(key(row));
@@ -314,7 +317,8 @@ for(const row of rows.filter(r=>r.frontier!==null)){
   assert.notEqual(old.incoming_sha256,current.incoming_sha256,row.id);
   for(const edge of [old,current])assert.match(edge.incoming_sha256,/^[a-f0-9]{64}$/);
   row.incomingDependencyReview={historicalDigest:old.incoming_sha256,candidateDigest:current.incoming_sha256,
-   edgeCount:current.incoming_edges,nextEvidence:"IDENTIFY_CHANGED_INCOMING_EDGE_MEMBERS; COUNTS_DO_NOT_ESTABLISH_CLOSURE"};
+   edgeCount:current.incoming_edges,candidateMembers:candidateIncomingMembers.get(row.id),
+   historicalMembersAvailable:false,nextEvidence:"IDENTIFY_CHANGED_INCOMING_EDGE_MEMBERS; COUNTS_DO_NOT_ESTABLISH_CLOSURE"};
   lane="incoming_digest_only";
  }else{
   assert.ok(row.dependencyFields.length);lane="other_dependency_change";
@@ -330,6 +334,7 @@ for(const row of rows.filter(r=>r.frontier!==null)){
  reviewLanes[lane]=(reviewLanes[lane]??0)+1;
 }
 assert.equal(Object.values(reviewLanes).reduce((a,b)=>a+b,0),frontier.size);
+console.log("PR359_CBA_A5_INCOMING_MEMBER_CAPTURE_PASS candidateRelations="+candidateIncomingMembers.size+" targetedRelations="+(reviewLanes.incoming_digest_only??0)+" historicalMembersAvailable=false");
 console.log("PR359_CBA_A5_REVIEW_LANES "+JSON.stringify(reviewLanes)+"; no ownership or dependency closure");
 const tally=items=>items.reduce((a,r)=>(a[r.classification]=(a[r.classification]??0)+1,a),{});
 const result={format:"powerhub-cba-a5-disposition-v1",revision:comparison.revision,

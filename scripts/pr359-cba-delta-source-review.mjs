@@ -1,6 +1,7 @@
 // Bind every observed catalog difference to tracked source mentions.
 // This is a review frontier, not a proof of call reachability or safe removal.
 import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
 import {execFileSync} from "node:child_process";
 const candidates=[
  "docs/security/pr359-cb-a-runtime-integration-draft-20261207.sql",
@@ -347,4 +348,32 @@ export function combinedHistoricalFrontier(metadataEntries,adjacency,objects){
  assert.equal(counts.total,counts.dependencyCountChanged+counts.dependencyDigestOnlyChanged+counts.metadataOnly+counts.historicalOnly+counts.candidateOnly);
  assert.equal(counts.additionalDependencyOnly,adjacency.counts.additionalChanged);
  return {format:"powerhub-cba-combined-historical-frontier-v1",counts,review,ownershipApproved:false,releaseAuthorized:false};
+}
+
+// Bind exact catalog member payloads to the matching historical-algorithm
+// count and digest. This captures one side; it does not reconstruct old
+// members from historical fingerprints or establish runtime dependencies.
+export function verifyIncomingRelationEdgePayloads(summaries,payloads){
+ assert.ok(Array.isArray(payloads),"incoming relation edge payloads missing");
+ const roots=new Map(summaries.filter(r=>r.kind==="relation").map(r=>[r.identity,r]));
+ const verified=new Map();
+ for(const {identity,payload} of payloads){
+  assert.ok(roots.has(identity)&&!verified.has(identity),"unknown or duplicate incoming relation identity");
+  assert.ok(typeof payload==="string"&&payload.length>0,"catalog payload absent");
+  const row=roots.get(identity), members=payload.split("\n").map(line=>JSON.parse(line));
+  for(const member of members){
+   assert.ok(member&&typeof member==="object"&&!Array.isArray(member),"invalid catalog edge: "+identity);
+   assert.deepEqual(Object.keys(member).sort(),["dependency","peer_catalog","peer_identity","peer_schema","peer_subid","peer_type","root_subid"]);
+  }
+  assert.equal(members.length,row.incoming_edges,"incoming member count mismatch: "+identity);
+  assert.equal(createHash("sha256").update(payload).digest("hex"),row.incoming_sha256,"incoming member digest mismatch: "+identity);
+  verified.set(identity,members);
+ }
+ const emptyDigest=createHash("sha256").update("").digest("hex");
+ for(const [identity,row] of roots)if(!verified.has(identity)){
+  assert.equal(row.incoming_edges,0,"missing incoming members: "+identity);
+  assert.equal(row.incoming_sha256,emptyDigest,"empty incoming digest mismatch: "+identity);
+  verified.set(identity,[]);
+ }
+ return verified;
 }

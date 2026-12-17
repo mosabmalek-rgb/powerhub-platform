@@ -263,6 +263,19 @@ SELECT jsonb_build_object(
  'archivedAlgorithmRootDependencies',(
    SELECT coalesce(jsonb_agg(to_jsonb(entries) ORDER BY identity),'[]'::jsonb) FROM entries
  ),
+ -- Preserve the literal members feeding historical incoming digests. Keep
+ -- PostgreSQL's text ordering/serialization so external consumers can hash
+ -- the actual byte sequence without emulating the database collation.
+ 'incomingRelationEdgePayloads',(
+   SELECT coalesce(jsonb_agg(jsonb_build_object('identity',x.identity,'payload',x.payload)
+     ORDER BY x.identity),'[]'::jsonb)
+   FROM (
+     SELECT a.identity,string_agg(a.edge::text,E'\n' ORDER BY a.edge::text) AS payload
+     FROM adjacency a JOIN roots r ON r.identity=a.identity
+     WHERE r.kind='relation' AND a.direction='incoming'
+     GROUP BY a.identity
+   ) x
+ ),
  -- Enumerate actual managed-schema peers, not just root-level digests.
  -- Group duplicate edges explicitly so the report accounts for every edge.
  'managedRootDependencyEdges',(

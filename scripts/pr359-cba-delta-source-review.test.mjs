@@ -1,6 +1,7 @@
+import {createHash} from "node:crypto";
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {reviewEntries,referenceCategory,scanReferences,reconcileOwnershipObservations,bindArchivedDependencies,bindHistoricalDisposition,compareHistoricalRootAdjacency,combinedHistoricalFrontier} from "./pr359-cba-delta-source-review.mjs";
+import {reviewEntries,referenceCategory,scanReferences,reconcileOwnershipObservations,bindArchivedDependencies,bindHistoricalDisposition,compareHistoricalRootAdjacency,combinedHistoricalFrontier,verifyIncomingRelationEdgePayloads} from "./pr359-cba-delta-source-review.mjs";
 const f={schema:"public",kind:"function",id:"sample(bigint)"};
 const g={schema:"private",kind:"function",id:"private.sample(text)"};
 const r={schema:"public",kind:"relation",id:"public.sample_table#r"};
@@ -103,4 +104,18 @@ test("combines metadata and additional dependency-only changes without losing id
  assert.ok(result.review.every(x=>!x.dependencyClosureApproved&&!x.ownershipApproved));
  assert.throws(()=>combinedHistoricalFrontier(metadata,{...adjacency,entries:adjacency.entries.slice(1)},[f,g,other]),/missing dependency/);
  assert.throws(()=>combinedHistoricalFrontier(metadata,adjacency,[f,g]),/missing current/);
+});
+
+test("catalog payload retains duplicate edges and rejects same-count peer substitution",()=>{
+ const edge={dependency:"a",peer_catalog:"pg_class",peer_type:"index",peer_schema:"public",peer_identity:"public.expected",root_subid:0,peer_subid:0};
+ const payload=[edge,edge].map(e=>JSON.stringify(e)).join("\n");
+ const hash=s=>createHash("sha256").update(s).digest("hex");
+ const rows=[{identity:r.id,kind:r.kind,incoming_edges:2,incoming_sha256:hash(payload)},
+  {identity:"public.empty#r",kind:"relation",incoming_edges:0,incoming_sha256:hash("")}];
+ const input=[{identity:r.id,payload}];
+ assert.deepEqual(verifyIncomingRelationEdgePayloads(rows,input).get(r.id),[edge,edge]);
+ assert.deepEqual(verifyIncomingRelationEdgePayloads(rows,input).get("public.empty#r"),[]);
+ assert.throws(()=>verifyIncomingRelationEdgePayloads(rows,[{identity:r.id,payload:payload.replace("expected","changed")}]),/digest mismatch/);
+ assert.throws(()=>verifyIncomingRelationEdgePayloads(rows,[]),/missing incoming members/);
+ assert.throws(()=>verifyIncomingRelationEdgePayloads(rows,[...input,...input]),/duplicate/);
 });

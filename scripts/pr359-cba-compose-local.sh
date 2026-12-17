@@ -222,7 +222,7 @@ sql() { docker_local exec -i "$source" psql -X -w -h /var/run/postgresql -U post
 # Snapshot the raw candidate before installing any draft contracts. The
 # local template fingerprint above establishes source/clone metadata parity.
 if [[ "$snapshot_requested" == true ]]; then
-  test "$(git hash-object scripts/pr359-cba-candidate-catalog.sql)" = 7c92ec59125fb84f7b18de7833391e2726585ddb
+  test "$(git hash-object scripts/pr359-cba-candidate-catalog.sql)" = 4525aa4bfd5c5a8293dc4f76086ed1f677210053
   test ! -e "$RUNNER_TEMP/cba-raw-probe-catalog.json"
   sql -qAt < scripts/pr359-cba-candidate-catalog.sql > "$RUNNER_TEMP/cba-raw-probe-catalog.json"
   node -e 'const a=require("assert/strict"),fs=require("fs");const c=JSON.parse(fs.readFileSync(process.argv[1]));a.deepEqual(c.schemas,["powerhub_private","private","public"]);a.ok(c.objects.length>0);console.log("PR359_CBA_RAW_PROBE_CATALOG_CAPTURED objects="+c.objects.length)' "$RUNNER_TEMP/cba-raw-probe-catalog.json"
