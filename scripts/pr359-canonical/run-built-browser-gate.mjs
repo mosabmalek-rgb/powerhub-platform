@@ -311,7 +311,8 @@ try {
     // without a reload or a network round trip to clear its UI.
     const peerResult=await fetch("http://127.0.0.1:"+port+"/json/new?about:blank",{method:"PUT"});
     assert.equal(peerResult.status,200,"open second same-profile tab");
-    const peer=await connectTarget(await peerResult.json());
+    const peerTarget=await peerResult.json();
+    const peer=await connectTarget(peerTarget);
     peerSocket=peer.socket;
     const peerUrl=origin+"/readings?offline-logout-peer";
     const peerNavigation=await peer.send("Page.navigate",{url:peerUrl});
@@ -350,6 +351,46 @@ try {
     assert.deepEqual(applicationCalls.slice(countAfterLogout),[],"an explicitly logged-out browser cannot request protected procedures");
     console.log("PR359_NATIVE_BUILT_EXPLICIT_OFFLINE_LOGOUT_PASS token_removed=true lease_revoked=true origin_loss_reload_signed_out=true reconnect_requires_sign_in=true");
     console.log("PR359_NATIVE_BUILT_OFFLINE_LOGOUT_PEER_TAB_PASS authorized_before=true private_view_unmounted=true no_peer_reload=true reconnect_signed_out=true");
+    // A fresh real sign-in supplies a new signed lease. Time in this tab
+    // is pinned for two offline reloads; the service worker and servers run
+    // at normal time. This is a boundary test, not a 48-hour soak.
+    const closedPeer=await fetch("http://127.0.0.1:"+port+"/json/close/"+encodeURIComponent(peerTarget.id));
+    assert.equal(closedPeer.status,200);
+    peerSocket.close();
+    peerSocket=null;
+    const meBeforeBoundary=successfulMe;
+    await submitFixturePassword(evaluate);
+    const boundaryLease=await until("Fresh sign-in did not supply the expiry-test lease",async()=>{
+      if(successfulPassword!==3||successfulMe<=meBeforeBoundary||await evaluate(loginReady))return false;
+      return await evaluate(readLease);
+    });
+    assert.equal(boundaryLease.userId,subject);
+    assert.equal(boundaryLease.expiresAt-boundaryLease.issuedAt,48*3_600_000);
+    unavailable=true;
+    const outageMe=successfulMe;
+    const clockAt=async ms=>{
+      const {identifier}=await cdp("Page.addScriptToEvaluateOnNewDocument",{
+        source:`Object.defineProperty(Date,"now",{value:()=>${ms},configurable:true});`,
+      });
+      return ()=>cdp("Page.removeScriptToEvaluateOnNewDocument",{identifier});
+    };
+    const unpinBefore=await clockAt(boundaryLease.expiresAt-1);
+    await go("/workspace?lease-last-millisecond");
+    await until("Lease was not usable one millisecond before expiry",async()=>
+      offlineNavigations.has("/workspace?lease-last-millisecond") && await evaluate(
+        `Date.now()===${boundaryLease.expiresAt-1} && location.pathname==="/workspace" &&
+         !(${loginReady}) && document.querySelector('[role="alert"] h1')?.textContent==="تعذر التحقق من الصلاحيات"`));
+    assert.deepEqual(await evaluate(readLease),boundaryLease);
+    await unpinBefore();
+    const unpinAt=await clockAt(boundaryLease.expiresAt);
+    await navigate("lease-at-expiry");
+    assert.ok(offlineNavigations.has("/workspace?lease-at-expiry"));
+    assert.equal(await evaluate("Date.now()"),boundaryLease.expiresAt);
+    await until("Expired signed lease was not removed",async()=>await evaluate(readLease)===null);
+    assert.equal(await evaluate(committedReading),0);
+    assert.equal(successfulMe,outageMe);
+    await unpinAt();
+    console.log("PR359_NATIVE_BUILT_OFFLINE_LEASE_EXACT_EXPIRY_PASS before_ms=1 exact_boundary_denied=true expired_lease_removed=true no_origin_validation=true");
     // Only fixed scope and successful assertions are exported, never data
     // from the browser profile, credentials, or transient fixture paths.
     await writeFile(evidencePath,JSON.stringify({
@@ -362,6 +403,7 @@ try {
       originLossLeaseUnchanged:true,permissionsFailClosed:true,
       androidHttpReadingRowsAfterReconnect:1,androidHttpReadingStatus:"pending_review",
       collectionsRouteDenied:true,paymentListRequested:false,
+      expiryReauthenticationExchanges:1,leaseValidOneMsBeforeExpiry:true,leaseRejectedAtExpiry:true,expiredOfflineLeaseRemoved:true,
       offlineLogoutRemovedToken:true,offlineLogoutRevokedLease:true,offlineLogoutSurvivedReconnect:true,offlineLogoutClearedMountedPeerTab:true,
     },null,2)+"\n",{flag:"wx",mode:0o600});
   }else{
