@@ -7,6 +7,7 @@ import {createHash} from "node:crypto";
 import {execFileSync} from "node:child_process";
 import {verifyLocalBrowserEvidence,verifyLocalFinancialEvidence} from "./pr359-cba-local-browser-evidence.mjs";
 import {verifyLocalProviderRestore} from "./pr359-cba-provider-fingerprint.mjs";
+import {verifyOwnershipBoundary} from "./pr359-cba-a5-ownership-boundary.mjs";
 const [dir]=process.argv.slice(2);
 assert.ok(dir&&process.argv.length===3);
 const read=name=>readFileSync(join(dir,name));
@@ -51,6 +52,7 @@ const rows=disposition.rows.filter(r=>r.classification==="HISTORICAL_PROTECTED")
 assert.deepEqual(rows.map(r=>normalize(r.id)).sort(),archived);
 assert.ok(rows.every(r=>r.stagingSourceArchived===true&&r.retirementApproved===false));
 const catalog=json("candidate-catalog.json");
+const ownershipBoundary=verifyOwnershipBoundary(catalog,json("candidate-identity-comparison.json"),disposition,revision);
 const currentIds=new Set(catalog.objects.map(r=>normalize(r.id)));
 for(const id of archived)assert.ok(!currentIds.has(id),"archived identity present: "+id);
 assert.ok(currentIds.has(normalize(build.invoiceShare.selectedContract)));
@@ -67,7 +69,7 @@ const required=[
  "scripts/pr359-cba-independent-restore.sh","scripts/pr359-cba-finalize-clean-build.mjs",
  "scripts/pr359-cba-composed-correction-race.sh","supabase/tests/pr359_cba_composed_correction_race_fixture.sql",
  "scripts/pr359-cba-settlement-source-race.sh","supabase/tests/pr359_cba_committed_queue_dispatch_boundary.sql",
- "scripts/pr359-cba-a5-disposition.mjs","scripts/pr359-canonical/run-built-browser-gate.mjs",
+ "scripts/pr359-cba-a5-disposition.mjs","scripts/pr359-cba-a5-ownership-boundary.mjs","scripts/pr359-canonical/run-built-browser-gate.mjs",
  "scripts/pr359-cba-local-browser-evidence.mjs","scripts/pr359-cba-provider-fingerprint.sql",
  "scripts/pr359-cba-provider-fingerprint.mjs"
 ];
@@ -96,8 +98,9 @@ const result={
   postgresMajor:provider.before.postgresMajor,hostedCompatibilityApproved:false},
  referenceSeed:{localRestorePassed:true,rows:150,relations:11,releaseSeedAccepted:false},
  knowledgeSeed:{localBootstrapPassed:true,articles:27,realAuthorApproved:false,identityTransferApproved:false},
+ ownershipBoundary,
  sourceBindings:bindings,
- evidenceHashes:Object.fromEntries(["a5-disposition.json","candidate-catalog.json","independent-parity-report.json","historical-live-source-archive.json","verified-candidate-manifest.txt","reference-seed-committed-counts.json","local-browser-evidence.json","local-financial-evidence.json","provider-restore-evidence.json","provider-fingerprint.sql"].map(name=>[name,digest(read(name))])),
+ evidenceHashes:Object.fromEntries(["a5-disposition.json","candidate-catalog.json","candidate-identity-comparison.json","independent-parity-report.json","historical-live-source-archive.json","verified-candidate-manifest.txt","reference-seed-committed-counts.json","local-browser-evidence.json","local-financial-evidence.json","provider-restore-evidence.json","provider-fingerprint.sql"].map(name=>[name,digest(read(name))])),
  historicalReplayAccepted:false,ownershipApproved:false,globalCallerClosureApproved:false,globalLockOrderApproved:false,
  hostedDeletionAuthorized:false,destructiveAllowlist:[],releaseAuthorized:false,cbAFinalAccepted:false
 };

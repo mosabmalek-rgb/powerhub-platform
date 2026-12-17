@@ -59,6 +59,8 @@ const candidateRoots=[
   "scripts/pr359-cba-reference-seed-payload.sql",
   "supabase/tests/pr359_cba_reference_seed_restore.sql",
   "scripts/pr359-cba-a5-disposition.mjs",
+  "scripts/pr359-cba-a5-ownership-boundary.mjs",
+  "scripts/pr359-cba-a5-ownership-boundary.test.mjs",
   "docs/security/pr359-cba-historical-live-source-archive-20261216.json",
   "scripts/pr359-cba-candidate-catalog.sql",
   "scripts/pr359-cba-candidate-catalog.mjs",
