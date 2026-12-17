@@ -95,7 +95,7 @@ async function main(){
   app.use("/api/trpc",createExpressMiddleware({router:appRouter,createContext}));
 
   app.use("/trpc",createExpressMiddleware({
-   router:router({...financialDepositCorrectionCandidateRouter._def.record,reports:powerhubRouter._def.record.reports}),
+   router:router({...financialDepositCorrectionCandidateRouter._def.record,reports:powerhubRouter._def.record.reports,settlements:powerhubRouter._def.record.settlements}),
    createContext:({req,res})=>({req,res,user:profiles.get(Number(req.headers["x-cba-fixture-user"]))??null}),
   }));
   appServer=createServer(app);
@@ -244,6 +244,48 @@ async function main(){
     [expected,expected,0,"MATCHED"],"GL versus subledger "+code);
   }
   console.log("PR359_CBA_RESTORED_TRPC_GL_REPORT_SCOPE_PASS cash=181 wallet=42 receivables=240 liability=223; approval_blocked cross_tenant_denied");
+  // Settlement preview is a different application boundary from GL and
+  // operating reports. Include the prior-month sources corrected this month.
+  const settlementProcedure="settlements.preview";
+  const settlementDates={
+   periodStart:new Date(now-62*day).toISOString(),
+   periodEnd:new Date(now+day).toISOString(),
+  };
+  const settlementScope={siteId:site,...settlementDates};
+  const visibilityActor=Number(a2Actor.id);
+  assert.equal((await invoke(settlementProcedure,settlementScope,"GET")).error,"UNAUTHORIZED");
+  assert.equal((await invoke(settlementProcedure,{...settlementScope,siteId:otherSite},"GET",checker)).error,"FORBIDDEN");
+  assert.equal((await invoke(settlementProcedure,settlementScope,"GET",visibilityActor)).error,"FORBIDDEN");
+  assert.equal((await invoke(settlementProcedure,{...settlementScope,periodEnd:settlementDates.periodStart},"GET",checker)).error,"BAD_REQUEST");
+  const [correctionPreview,creditPreview]=await Promise.all([
+   invoke(settlementProcedure,settlementScope,"GET",checker),
+   invoke(settlementProcedure,{...settlementScope,siteId:otherSite},"GET",visibilityActor),
+  ]);
+  assert.equal(correctionPreview.status,200,"correction settlement preview: "+correctionPreview.error);
+  assert.equal(creditPreview.status,200,"unapplied-credit settlement preview: "+creditPreview.error);
+  const correctionCash=correctionPreview.data;
+  const creditCash=creditPreview.data;
+  for(const [preview,expectedBalance] of [[correctionCash,223],[creditCash,75]] as const){
+   assert.deepEqual([preview.totalCollected,preview.totalExpenses,preview.bookProfit],[0,0,0]);
+   assert.deepEqual([preview.cashOpeningBalance,preview.bookCashBalance,preview.cashBalanceComplete,
+    preview.isReconciled,preview.reconciliation.issueCount],[0,expectedBalance,true,true,0]);
+  }
+  assert.equal(correctionCash.subscriberCreditCreated,0);
+  assert.deepEqual([correctionCash.cashBreakdown.inflows.subscriberCollections,
+   correctionCash.cashBreakdown.inflows.otherCollections,correctionCash.cashBreakdown.inflows.otherDeposits,
+   correctionCash.cashBreakdown.outflows.otherPaymentRefunds],[0,0,0,0]);
+  assert.ok(correctionCash.securityDepositReceived>223 && correctionCash.securityDepositRefunded>0);
+  assert.deepEqual([correctionCash.cashInflows,correctionCash.cashOutflows],
+   [correctionCash.securityDepositReceived,correctionCash.securityDepositRefunded]);
+  assert.deepEqual([correctionCash.cashBreakdown.inflows.securityDepositReceipts,
+   correctionCash.cashBreakdown.outflows.securityDepositRefunds],
+   [correctionCash.cashInflows,correctionCash.cashOutflows]);
+  assert.deepEqual([creditCash.subscriberCreditCreated,creditCash.cashBreakdown.inflows.subscriberCollections,
+   creditCash.securityDepositReceived,creditCash.securityDepositRefunded,creditCash.cashOutflows],[75,75,0,0,0]);
+  const settlementRows=await invoke("settlements.list",{siteId:site},"GET",checker);
+  assert.equal(settlementRows.status,200,"settlement list: "+settlementRows.error);
+  assert.deepEqual(settlementRows.data,[],"read-only preview did not write a settlement");
+  console.log("PR359_CBA_RESTORED_TRPC_SETTLEMENT_PREVIEW_PASS corrections_fund_balance=223 credit_control=75 operating_collections=0 preview_read_only=true");
   console.log("PR359_CBA_RESTORED_TRPC_DEVICE_SCOPE_PASS; real adapter and database; synthetic authentication context");
   await proveMobileHttp(origin,tenant,site,otherSite);
   const fixtureEmail="cba-mobile-http-reader@example.invalid";
