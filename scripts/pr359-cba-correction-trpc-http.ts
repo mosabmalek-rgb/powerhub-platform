@@ -107,7 +107,7 @@ async function main(){
    const payload=JSON.stringify({json:input});
    const response=await fetch(origin+"/trpc/"+procedure+(mode==="GET"?"?input="+encodeURIComponent(payload):""),{method:mode,headers,body:mode==="POST"?payload:undefined,signal:AbortSignal.timeout(15000)});
    const body=await response.json();
-   return {status:response.status,data:body.result?.data?.json,error:body.error?.json?.data?.code};
+   return {status:response.status,data:body.result?.data?.json,error:body.error?.json?.data?.code,errorMessage:body.error?.json?.message};
   }
   assert.equal((await invoke("availability",{siteId:site},"GET")).error,"UNAUTHORIZED");
   assert.equal((await invoke("availability",{siteId:site},"GET",checker)).data?.available,true);
@@ -158,6 +158,26 @@ async function main(){
    assert.equal((await invoke("approve",approval,"POST",maker)).error,"INTERNAL_SERVER_ERROR");
    return {kind,expected,identity,approval,operationId};
   }));
+  const now=Date.now();
+  const day=86_400_000;
+  // Capture a valid submitted settlement, then commit the correction batch
+  // against its sources. The existing submission must never be approved.
+  const settlementDates={
+   periodStart:new Date(now-62*day).toISOString(),
+   periodEnd:new Date(now+day).toISOString(),
+  };
+  const settlementScope={siteId:site,...settlementDates};
+  const priorDraft=await invoke("settlements.create",{...settlementScope,notes:"Disposable pre-correction snapshot"},"POST",maker);
+  assert.equal(priorDraft.status,200,"pre-correction draft: "+priorDraft.errorMessage);
+  const priorSettlementId=priorDraft.data?.id;
+  assert.ok(Number.isSafeInteger(priorSettlementId)&&priorSettlementId>0);
+  const priorScope={siteId:site,settlementId:priorSettlementId};
+  assert.equal((await invoke("settlements.setStatus",{...priorScope,status:"submitted"},"POST",maker)).status,200);
+  const beforeCorrections=await invoke("settlements.list",{siteId:site},"GET",checker);
+  assert.equal(beforeCorrections.status,200);
+  assert.equal(beforeCorrections.data?.length,1);
+  const [priorSnapshot]=beforeCorrections.data;
+  assert.deepEqual([priorSnapshot.id,priorSnapshot.status,priorSnapshot.approvedByUserId],[priorSettlementId,"submitted",null]);
   // Different correction families contend on the same period and GL-site
   // gates. Launch all first approvals and exact retries together; the
   // restored database must serialize them without deadlock or double posting.
@@ -181,11 +201,21 @@ async function main(){
    console.log("PR359_CBA_RESTORED_TRPC_FRESH_LIFECYCLE_PASS family="+kind);
   }));
   console.log("PR359_CBA_RESTORED_TRPC_MIXED_CORRECTION_CONCURRENCY_PASS families=3 requests=6; one original and one replay per family; no deadlock");
+  const staleApproval=await invoke("settlements.setStatus",{...priorScope,status:"approved"},"POST",checker);
+  assert.equal(staleApproval.error,"BAD_REQUEST");
+  assert.match(staleApproval.errorMessage??"",/تغيرت القيود المالية منذ إعداد التسوية/);
+  const afterCorrections=await invoke("settlements.list",{siteId:site},"GET",checker);
+  assert.equal(afterCorrections.status,200);
+  assert.deepEqual(afterCorrections.data,[priorSnapshot],"stale approval cannot touch the submission");
+  const {data:staleAudits,error:staleAuditError}=await supabaseAdmin().from("audit_logs")
+   .select("action,after_data").eq("tenant_id",tenant).eq("site_id",site)
+   .eq("entity_type","financial_settlement").eq("entity_id",String(priorSettlementId)).order("id",{ascending:true});
+  assert.ok(!staleAuditError&&staleAudits,"pre-correction audit not resolved");
+  assert.deepEqual(staleAudits.map(x=>[x.action,x.after_data?.status]),[["create",undefined],["status_change","submitted"]]);
+  console.log("PR359_CBA_RESTORED_TRPC_STALE_SETTLEMENT_AFTER_CORRECTIONS_PASS families=3 audit=2 approval_denied=true snapshot_unchanged=true");
   // Use the same protected report routes as the platform, after the writes
   // commit. The separate A2 tenant is a nonzero control: a broken query that
   // returned no rows for every tenant would otherwise appear to pass.
-  const now=Date.now();
-  const day=86_400_000;
   const reportDates={
    startDate:new Date(now-62*day).toISOString().slice(0,10),
    endDate:new Date(now+day).toISOString().slice(0,10),
@@ -247,11 +277,6 @@ async function main(){
   // Settlement preview is a different application boundary from GL and
   // operating reports. Include the prior-month sources corrected this month.
   const settlementProcedure="settlements.preview";
-  const settlementDates={
-   periodStart:new Date(now-62*day).toISOString(),
-   periodEnd:new Date(now+day).toISOString(),
-  };
-  const settlementScope={siteId:site,...settlementDates};
   const visibilityActor=Number(a2Actor.id);
   assert.equal((await invoke(settlementProcedure,settlementScope,"GET")).error,"UNAUTHORIZED");
   assert.equal((await invoke(settlementProcedure,{...settlementScope,siteId:otherSite},"GET",checker)).error,"FORBIDDEN");
@@ -284,7 +309,7 @@ async function main(){
    creditCash.securityDepositReceived,creditCash.securityDepositRefunded,creditCash.cashOutflows],[75,75,0,0,0]);
   const settlementRows=await invoke("settlements.list",{siteId:site},"GET",checker);
   assert.equal(settlementRows.status,200,"settlement list: "+settlementRows.error);
-  assert.deepEqual(settlementRows.data,[],"read-only preview did not write a settlement");
+  assert.deepEqual(settlementRows.data,[priorSnapshot],"read-only preview did not write or alter any settlement");
   console.log("PR359_CBA_RESTORED_TRPC_SETTLEMENT_PREVIEW_PASS corrections_fund_balance=223 credit_control=75 operating_collections=0 preview_read_only=true");
   console.log("PR359_CBA_RESTORED_TRPC_DEVICE_SCOPE_PASS; real adapter and database; synthetic authentication context");
   await proveMobileHttp(origin,tenant,site,otherSite);
@@ -315,8 +340,10 @@ async function main(){
   const listSettlement=async()=>{
    const rows=await invoke("settlements.list",{siteId:site},"GET",checker);
    assert.equal(rows.status,200,"persisted settlement list: "+rows.error);
-   assert.equal(rows.data?.length,1,"one settlement for the fixture site");
-   const row=rows.data[0];
+   assert.equal(rows.data?.length,2,"only stale and current settlement for the fixture site");
+   assert.deepEqual(rows.data.find((row:{id:number})=>row.id===priorSettlementId),priorSnapshot);
+   const row=rows.data.find((candidate:{id:number})=>candidate.id===settlementId);
+   assert.ok(row,"current settlement not found");
    assert.deepEqual([row.id,row.tenantId,row.siteId,row.createdByUserId],[settlementId,tenant,site,maker]);
    assert.deepEqual([Number(row.totalCollected),Number(row.bookProfit),Number(row.bookCashBalance),
     Number(row.actualCash),Number(row.difference),row.ledgerReconciliationStatus],[0,0,223,222,-1,"reconciled"]);
@@ -334,8 +361,8 @@ async function main(){
   assert.equal((await setStatus("submitted",visibilityActor,otherSite)).error,"NOT_FOUND");
   for(const [status,actor] of [["submitted",maker],["approved",checker],["locked",checker]] as const){
    if(status==="approved") assert.equal((await setStatus(status,maker)).error,"FORBIDDEN","no self-approval");
-   const changed=await setStatus(status,actor);
-   assert.equal(changed.status,200,status+": "+changed.error);
+   const competing=await Promise.all([setStatus(status,actor),setStatus(status,actor)]);
+   for(const changed of competing) assert.equal(changed.status,200,status+": "+changed.error);
    const persisted=await listSettlement();
    assert.deepEqual([persisted.status,persisted.approvedByUserId,Boolean(persisted.lockedAt)],
     [status,status==="submitted"?null:checker,status==="locked"]);
@@ -354,6 +381,7 @@ async function main(){
   assert.deepEqual([Number(audits[0].after_data.bookCashBalance),Number(audits[0].after_data.actualCash),Number(audits[0].after_data.difference)],[223,222,-1]);
   assert.deepEqual((await invoke(settlementProcedure,settlementScope,"GET",checker)).data,correctionCash);
   assert.deepEqual((await invoke(glProcedure,glScope,"GET",checker)).data,gl);
+  console.log("PR359_CBA_RESTORED_TRPC_SETTLEMENT_CONCURRENT_TRANSITIONS_PASS stages=3 duplicate_requests=3 audit=4");
   console.log("PR359_CBA_RESTORED_TRPC_SETTLEMENT_LIFECYCLE_PASS variance=-1 audit=4 replays=3; separate reviewer; unchanged GL; disposable clone only");
  }finally{
   if(appServer?.listening)await close(appServer);
