@@ -1,6 +1,6 @@
 {
   "format": "PR359_CB_A_NONLITERAL_CANDIDATE_SOURCE_REVIEW_V1",
-  "reviewed_commit": "5b28ff06e83bb9e4daeaaaa8d405bde1473cd9bf",
+  "reviewed_commit": "6e881cf5976017afadc51fcfc56de88f212eeebd",
   "historical_reference_blob": "47476cee7da4e4ab78cf6f43f215b5aa49c1beec",
   "scope": "Exact lexical sites and bounded targets; financial rollback retry and disposable HTTP replay. Non-authorizing.",
   "review": [
@@ -126,7 +126,7 @@
     },
     {
       "file": "scripts/pr359-cba-independent-restore.sh",
-      "blob": "e11ed70a7af8b3e42cc637b8471ef3739f5d7b86",
+      "blob": "bd6d6cdee9dd9fcd4a33044791b4c556aa22af8f",
       "line": 513,
       "classification": "disposable_python_http_helper_declaration",
       "targets": [],
@@ -134,7 +134,7 @@
     },
     {
       "file": "scripts/pr359-cba-independent-restore.sh",
-      "blob": "e11ed70a7af8b3e42cc637b8471ef3739f5d7b86",
+      "blob": "bd6d6cdee9dd9fcd4a33044791b4c556aa22af8f",
       "line": 616,
       "classification": "disposable_http_literal_union",
       "targets": [
@@ -146,7 +146,7 @@
     },
     {
       "file": "scripts/pr359-cba-independent-restore.sh",
-      "blob": "e11ed70a7af8b3e42cc637b8471ef3739f5d7b86",
+      "blob": "bd6d6cdee9dd9fcd4a33044791b4c556aa22af8f",
       "line": 618,
       "classification": "disposable_http_literal_union",
       "targets": [
@@ -158,7 +158,7 @@
     },
     {
       "file": "scripts/pr359-cba-independent-restore.sh",
-      "blob": "e11ed70a7af8b3e42cc637b8471ef3739f5d7b86",
+      "blob": "bd6d6cdee9dd9fcd4a33044791b4c556aa22af8f",
       "line": 620,
       "classification": "disposable_http_literal_union",
       "targets": [
@@ -170,7 +170,7 @@
     },
     {
       "file": "scripts/pr359-cba-independent-restore.sh",
-      "blob": "e11ed70a7af8b3e42cc637b8471ef3739f5d7b86",
+      "blob": "bd6d6cdee9dd9fcd4a33044791b4c556aa22af8f",
       "line": 622,
       "classification": "disposable_http_literal_union",
       "targets": [
