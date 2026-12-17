@@ -62,11 +62,11 @@ END $test$;
 -- roll back the synthetic blocker before verifying the clean-start path.
 DO $transition$
 DECLARE
- tenant_key bigint; site_key bigint; automation_key bigint; blocker_id bigint;
+ tenant_key bigint; site_key bigint; automation_key bigint; blocker_id bigint; independent_key bigint;
  requested_key constant text := 'cba-restored-v2-transition';
  legacy_key constant text := 'cba-restored-legacy-processing';
  attempt_key uuid := gen_random_uuid();
- blocker_before jsonb; blocker_after jsonb; messages_before jsonb; messages_after jsonb;
+ blocker_before jsonb; blocker_after jsonb; terminal_snapshot jsonb; messages_before jsonb; messages_after jsonb;
  retired integer := 0;
 BEGIN
  SELECT t.id,s.id,a.id INTO STRICT tenant_key,site_key,automation_key
@@ -111,6 +111,35 @@ BEGIN
  SELECT to_jsonb(r) INTO STRICT blocker_after
  FROM public.powerhub_message_automation_runs r WHERE r.id=blocker_id;
  IF blocker_before IS DISTINCT FROM blocker_after THEN RAISE EXCEPTION 'CB_A_RESTORED_TRANSITION_CHANGED_LEGACY'; END IF;
+ -- Active work on a different automation in the same tenant/site keeps
+ -- moving. Do not run any queue producer or contact a provider.
+ INSERT INTO public.powerhub_message_automations(tenant_id,site_id,template_id,name,event_type,send_type)
+ SELECT tenant_id,site_id,template_id,'CB-A independent automation fixture',event_type,send_type
+ FROM public.powerhub_message_automations WHERE id=automation_key
+ RETURNING id INTO STRICT independent_key;
+ IF public.powerhub_claim_unified_automation_run_v2(tenant_key,site_key,independent_key,requested_key,attempt_key) IS DISTINCT FROM true
+ THEN RAISE EXCEPTION 'CB_A_RESTORED_TRANSITION_UNRELATED_AUTOMATION_BLOCKED'; END IF;
+ PERFORM public.powerhub_finish_unified_automation_run_v2(tenant_key,site_key,independent_key,requested_key,attempt_key,'completed',0,0,0,0,NULL);
+
+ -- Synthetic evidence of an already resolved historical run. This direct
+ -- fixture write is not an operator workflow or permission to drain real work.
+ UPDATE public.powerhub_message_automation_runs r
+ SET status='skipped',finished_at=clock_timestamp()
+ WHERE r.id=blocker_id AND r.status='processing' AND r.producer_attempt_id IS NULL
+ RETURNING to_jsonb(r) INTO STRICT terminal_snapshot;
+ IF public.powerhub_claim_unified_automation_run_v2(tenant_key,site_key,automation_key,legacy_key,attempt_key) IS DISTINCT FROM false
+ THEN RAISE EXCEPTION 'CB_A_RESTORED_TRANSITION_ADOPTED_TERMINAL_HISTORY'; END IF;
+ IF public.powerhub_claim_unified_automation_run_v2(tenant_key,site_key,automation_key,requested_key,attempt_key) IS DISTINCT FROM true
+ THEN RAISE EXCEPTION 'CB_A_RESTORED_TRANSITION_TERMINAL_HISTORY_BLOCKED'; END IF;
+ PERFORM public.powerhub_finish_unified_automation_run_v2(tenant_key,site_key,automation_key,requested_key,attempt_key,'completed',0,0,0,0,NULL);
+ SELECT to_jsonb(r) INTO STRICT blocker_after
+ FROM public.powerhub_message_automation_runs r WHERE r.id=blocker_id;
+ IF terminal_snapshot IS DISTINCT FROM blocker_after OR NOT EXISTS(
+  SELECT 1 FROM public.powerhub_message_automation_runs r
+  WHERE r.automation_id=independent_key AND r.occurrence_key=requested_key
+  AND r.producer_attempt_id=attempt_key AND r.status='completed'
+ ) THEN RAISE EXCEPTION 'CB_A_RESTORED_TRANSITION_SCOPE_OR_HISTORY_CHANGED'; END IF;
+
 
  RAISE EXCEPTION 'CB_A_RESTORED_TRANSITION_FIXTURE_ROLLBACK' USING ERRCODE='P0002';
  EXCEPTION WHEN SQLSTATE 'P0002' THEN
@@ -130,6 +159,7 @@ BEGIN
    AND r.occurrence_key=requested_key AND r.producer_attempt_id=attempt_key AND r.status='completed'
  )
  THEN RAISE EXCEPTION 'CB_A_RESTORED_TRANSITION_FINAL_STATE'; END IF;
+ RAISE NOTICE 'PR359_CBA_RESTORED_A2_TERMINAL_LEGACY_SCOPE_PASS unresolved_blocks_affected_automation=true unrelated_automation_completes=true terminal_history_retained=true queue_unchanged=true; synthetic fixture, no live cutover';
  RAISE NOTICE 'PR359_CBA_RESTORED_A2_CLEAN_TRANSITION_BOUNDARY_PASS retired_rpc=3 expired_legacy_blocked=true clean_v2_lifecycle=true queue_unchanged=true; no live cutover';
 END $transition$;
 ROLLBACK;
