@@ -12,3 +12,20 @@ Local candidate now rejects absent lifecycle or offline-numbered writer early. T
 
 FULL_SCHEMA_ACCEPTANCE=FALSE
 CB_A_FINAL_APPROVED=FALSE
+
+## Portable provider fingerprint (candidate only)
+
+The verified package contains `provider-fingerprint.sql` (a read-only
+catalog probe) and `provider-restore-evidence.json` (matching pre- and
+post-import measurements on the disposable stack, bound to the source
+revision). The probe emits six managed symbols' digests/overload counts,
+the Postgres major and two extension schemas/versions. It neither reads
+application records nor prints provider function bodies or ACL contents.
+
+For a separately authorized read-only comparison, run the packaged SQL
+against the designated target and save just its one JSON result. Extract
+`before` from the evidence JSON, then pass that snapshot and the observed
+snapshot to `node scripts/pr359-cba-provider-fingerprint.mjs baseline.json
+observed.json`. Differences fail closed and name the changed prerequisites.
+Exact equality is diagnostic only: it does not approve hosted compatibility,
+provider ownership, historical replay, or any import.
