@@ -7,6 +7,10 @@ BEGIN
  OR current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'off' OR pg_is_in_recovery()
  THEN RAISE EXCEPTION 'CB_A_COMMITTED_QUEUE_DISPATCH_DISPOSABLE_ONLY'; END IF;
 END $guard$;
+SELECT id AS cba_preflight_tenant_id FROM public.tenants WHERE slug='cba-a2-vis-fixture' \gset
+CREATE TEMP VIEW cba_a2_cutover_preflight AS
+-- @CBA_PREFLIGHT_QUERY@
+GRANT SELECT ON cba_a2_cutover_preflight TO service_role;
 SET LOCAL ROLE service_role;
 DO $test$
 DECLARE
@@ -81,6 +85,12 @@ BEGIN
   (tenant_id,site_id,automation_id,occurrence_key,status,lease_until,producer_attempt_id)
  VALUES(tenant_key,site_key,automation_key,legacy_key,'processing',clock_timestamp()-interval '1 hour',NULL)
  RETURNING id INTO STRICT blocker_id;
+ IF NOT EXISTS (
+  SELECT 1 FROM cba_a2_cutover_preflight q WHERE q.automation_id=automation_key
+   AND q.legacy_processing=1 AND q.legacy_processing_expired=1 AND q.fenced_messages=3
+   AND q.unfenced_messages=0 AND q.disposition='LEGACY_RUN_REQUIRES_RECONCILIATION'
+   AND NOT q.cutover_authorized
+ ) THEN RAISE EXCEPTION 'CB_A_RESTORED_PREFLIGHT_MISSED_LEGACY_BLOCKER'; END IF;
  SELECT to_jsonb(r) INTO STRICT blocker_before
  FROM public.powerhub_message_automation_runs r WHERE r.id=blocker_id;
 
@@ -127,6 +137,11 @@ BEGIN
  SET status='skipped',finished_at=clock_timestamp()
  WHERE r.id=blocker_id AND r.status='processing' AND r.producer_attempt_id IS NULL
  RETURNING to_jsonb(r) INTO STRICT terminal_snapshot;
+ IF NOT EXISTS (
+  SELECT 1 FROM cba_a2_cutover_preflight q WHERE q.automation_id=automation_key
+   AND q.legacy_processing=0 AND q.legacy_terminal=1 AND q.fenced_messages=3
+   AND q.disposition='NO_BLOCKER_OBSERVED_IN_SNAPSHOT' AND NOT q.cutover_authorized
+ ) THEN RAISE EXCEPTION 'CB_A_RESTORED_PREFLIGHT_LOST_TERMINAL_HISTORY'; END IF;
  IF public.powerhub_claim_unified_automation_run_v2(tenant_key,site_key,automation_key,legacy_key,attempt_key) IS DISTINCT FROM false
  THEN RAISE EXCEPTION 'CB_A_RESTORED_TRANSITION_ADOPTED_TERMINAL_HISTORY'; END IF;
  IF public.powerhub_claim_unified_automation_run_v2(tenant_key,site_key,automation_key,requested_key,attempt_key) IS DISTINCT FROM true
@@ -160,6 +175,7 @@ BEGIN
  )
  THEN RAISE EXCEPTION 'CB_A_RESTORED_TRANSITION_FINAL_STATE'; END IF;
  RAISE NOTICE 'PR359_CBA_RESTORED_A2_TERMINAL_LEGACY_SCOPE_PASS unresolved_blocks_affected_automation=true unrelated_automation_completes=true terminal_history_retained=true queue_unchanged=true; synthetic fixture, no live cutover';
+ RAISE NOTICE 'PR359_CBA_RESTORED_A2_PREFLIGHT_PASS expired_blocker_visible=true terminal_history_visible=true fenced_messages=3 cutover_authorized=false';
  RAISE NOTICE 'PR359_CBA_RESTORED_A2_CLEAN_TRANSITION_BOUNDARY_PASS retired_rpc=3 expired_legacy_blocked=true clean_v2_lifecycle=true queue_unchanged=true; no live cutover';
 END $transition$;
 ROLLBACK;

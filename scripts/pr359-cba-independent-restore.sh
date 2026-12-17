@@ -672,7 +672,7 @@ ROLLBACK;
 SQL
  echo 'PR359_CBA_INDEPENDENT_CORRECTION_HTTP_REPLAY_PASS; real loopback PostgREST; no hosted or tRPC acceptance'
  runtime_sql < supabase/tests/pr359_cba_sms_receipt_claim_boundary.sql
- runtime_sql < supabase/tests/pr359_cba_committed_queue_dispatch_boundary.sql
+ sed '/^-- @CBA_PREFLIGHT_QUERY@$/r scripts/pr359-cba-a2-cutover-preflight.sql'   supabase/tests/pr359_cba_committed_queue_dispatch_boundary.sql | runtime_sql
  runtime_sql < supabase/tests/fixtures/pr359_cba_invoice_share_idempotency_candidate_20261216.sql
  [[ "$(runtime_sql -qAt -c "SELECT to_regprocedure('public.powerhub_create_invoice_share_link(bigint,bigint,bigint,bigint,text,text,timestamptz,text)') IS NULL;" </dev/null)" == t ]]
  echo 'PR359_CBA_SHARE_8ARG_ROLLBACK_BOUNDARY_PASS; no historical overload installed in baseline'

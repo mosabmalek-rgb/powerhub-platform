@@ -134,6 +134,7 @@ const candidatePaths=new Set([...candidateRoots, ...[
   "scripts/pr359-cba-composed-queue-race.sh",
   "supabase/tests/pr359_cba_composed_payment_visibility_fixture.sql",
   "supabase/tests/pr359_cba_committed_queue_dispatch_boundary.sql",
+  "scripts/pr359-cba-a2-cutover-preflight.sql",
   "supabase/tests/pr359_cba_composed_quota_race_fixture.sql",
   "supabase/tests/pr359_cba_composed_queue_race_fixture.sql",
   "supabase/tests/unified_invoice_issued_automation.sql",

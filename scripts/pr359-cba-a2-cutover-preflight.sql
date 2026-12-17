@@ -1,0 +1,47 @@
+-- Read-only diagnostic. Run only on an authorized snapshot with the V2
+-- schema, with psql -v cba_preflight_tenant_id=<id>. This does not retire,
+-- drain, acknowledge, retry, or send anything and is not a cutover decision.
+-- No message bodies, recipients, operation keys or provider identifiers.
+WITH scope AS (
+ SELECT :'cba_preflight_tenant_id'::bigint AS tenant_id
+), runs AS (
+ SELECT r.automation_id,
+   count(*) FILTER (WHERE r.status='processing' AND r.producer_attempt_id IS NULL) AS legacy_processing,
+   count(*) FILTER (WHERE r.status='processing' AND r.producer_attempt_id IS NULL
+     AND r.lease_until<=statement_timestamp()) AS legacy_processing_expired,
+   count(*) FILTER (WHERE r.status<>'processing' AND r.producer_attempt_id IS NULL) AS legacy_terminal,
+   count(*) FILTER (WHERE r.status='processing' AND r.producer_attempt_id IS NOT NULL) AS v2_processing
+ FROM public.powerhub_message_automation_runs r JOIN scope s ON r.tenant_id=s.tenant_id
+ GROUP BY r.automation_id
+), messages AS (
+ SELECT m.automation_id,
+   count(*) FILTER (WHERE m.producer_attempt_id IS NULL) AS unfenced_messages,
+   count(*) FILTER (WHERE m.producer_attempt_id IS NULL AND m.provider_request_started_at IS NOT NULL) AS unfenced_provider_started,
+   count(*) FILTER (WHERE m.producer_attempt_id IS NOT NULL) AS fenced_messages
+ FROM public.notification_messages m JOIN scope s ON m.tenant_id=s.tenant_id
+ WHERE m.event_type IS DISTINCT FROM 'invoice_issued'
+   AND (m.automation_id IS NOT NULL OR m.producer_attempt_id IS NOT NULL OR m.operation_key LIKE 'automation:%')
+ GROUP BY m.automation_id
+), automation_keys AS (
+ SELECT a.id AS automation_id FROM public.powerhub_message_automations a JOIN scope s ON a.tenant_id=s.tenant_id
+ UNION SELECT automation_id FROM runs
+ UNION SELECT automation_id FROM messages
+)
+SELECT s.tenant_id,k.automation_id,
+ coalesce(r.legacy_processing,0) AS legacy_processing,
+ coalesce(r.legacy_processing_expired,0) AS legacy_processing_expired,
+ coalesce(r.legacy_terminal,0) AS legacy_terminal,
+ coalesce(r.v2_processing,0) AS v2_processing,
+ coalesce(m.unfenced_messages,0) AS unfenced_messages,
+ coalesce(m.unfenced_provider_started,0) AS unfenced_provider_started,
+ coalesce(m.fenced_messages,0) AS fenced_messages,
+ CASE WHEN r.legacy_processing>0 THEN 'LEGACY_RUN_REQUIRES_RECONCILIATION'
+      WHEN m.unfenced_provider_started>0 THEN 'UNFENCED_PROVIDER_ATTEMPT_REQUIRES_RECONCILIATION'
+      WHEN m.unfenced_messages>0 THEN 'UNFENCED_MESSAGE_REQUIRES_DISPOSITION'
+      WHEN r.v2_processing>0 THEN 'V2_RUN_IN_PROGRESS'
+      ELSE 'NO_BLOCKER_OBSERVED_IN_SNAPSHOT' END AS disposition,
+ false AS cutover_authorized
+FROM scope s CROSS JOIN automation_keys k
+LEFT JOIN runs r ON r.automation_id=k.automation_id
+LEFT JOIN messages m ON m.automation_id IS NOT DISTINCT FROM k.automation_id
+ORDER BY k.automation_id NULLS LAST;

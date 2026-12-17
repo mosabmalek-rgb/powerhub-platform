@@ -69,6 +69,7 @@ const required=[
  "scripts/pr359-cba-independent-restore.sh","scripts/pr359-cba-finalize-clean-build.mjs",
  "scripts/pr359-cba-composed-correction-race.sh","supabase/tests/pr359_cba_composed_correction_race_fixture.sql",
  "scripts/pr359-cba-settlement-source-race.sh","supabase/tests/pr359_cba_committed_queue_dispatch_boundary.sql",
+ "scripts/pr359-cba-a2-cutover-preflight.sql",
  "scripts/pr359-cba-a5-disposition.mjs","scripts/pr359-cba-a5-ownership-boundary.mjs","scripts/pr359-canonical/run-built-browser-gate.mjs",
  "scripts/pr359-cba-local-browser-evidence.mjs","scripts/pr359-cba-provider-fingerprint.sql",
  "scripts/pr359-cba-provider-fingerprint.mjs"
