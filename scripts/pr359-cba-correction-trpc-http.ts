@@ -97,7 +97,7 @@ async function main(){
   app.use("/api/trpc",createExpressMiddleware({router:appRouter,createContext}));
 
   app.use("/trpc",createExpressMiddleware({
-   router:router({...financialDepositCorrectionCandidateRouter._def.record,reports:powerhubRouter._def.record.reports,settlements:powerhubRouter._def.record.settlements,invoices:powerhubRouter._def.record.invoices}),
+   router:router({...financialDepositCorrectionCandidateRouter._def.record,reports:powerhubRouter._def.record.reports,settlements:powerhubRouter._def.record.settlements,invoices:powerhubRouter._def.record.invoices,staff:powerhubRouter._def.record.staff}),
    createContext:({req,res})=>({req,res,user:profiles.get(Number(req.headers["x-cba-fixture-user"]))??null}),
   }));
   appServer=createServer(app);
@@ -449,7 +449,13 @@ async function main(){
   const {data:viewed,error:viewError}=await observeShares();
   assert.ok(!viewError&&viewed?.length===1&&Number(viewed[0].view_count)===1,"only valid token may register a view");
   console.log("PR359_CBA_RESTORED_INVOICE_SHARE_HTTP_PASS adopted_writer=true denied_callers=3 creation_audits=1 valid_views=1; disposable and no delivery");
-  await proveMobileHttp(origin,tenant,site,otherSite);
+  await proveMobileHttp(origin,tenant,site,otherSite,async(profileId,window)=>{
+   const result=window
+    ?await invoke("staff.suspend",{siteId:site,profileId,...window},"POST",maker)
+    :await invoke("staff.clearSuspension",{siteId:site,profileId},"POST",maker);
+   assert.equal(result.status,200,"owner staff lifecycle via adopted application router: "+result.error);
+   assert.equal(result.data?.success,true);
+  });
   const fixtureEmail="cba-mobile-http-reader@example.invalid";
   const {data:browserFixture,error:fixtureError}=await supabaseAdmin().from("users")
    .select("auth_user_id").eq("email",fixtureEmail).single();

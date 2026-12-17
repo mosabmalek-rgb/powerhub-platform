@@ -5,7 +5,9 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { supabaseAdmin } from "../server/supabase-admin";
 
-export async function proveMobileHttp(origin:string,tenant:number,site:number,otherSite:number){
+type StaffSuspensionAction=(profileId:number,window:{startsAt:string;endsAt:string}|null)=>Promise<void>;
+
+export async function proveMobileHttp(origin:string,tenant:number,site:number,otherSite:number,setStaffSuspension:StaffSuspensionAction){
  assert.equal(process.env.GITHUB_ACTIONS,"true");
  assert.equal(process.env.GITHUB_REF,"refs/heads/test/cba-runtime-integration-20261207");
  assert.equal(new URL(origin).hostname,"127.0.0.1");
@@ -98,6 +100,45 @@ export async function proveMobileHttp(origin:string,tenant:number,site:number,ot
   next=delta.data.nextCursor;hasMore=delta.data.hasMore;
  }
  assert.equal(hasMore,false);assert.ok(seen,"committed reading not projected by delta");
+ // A previously authenticated field device may have queued work. The
+ // adopted owner/staff lifecycle must stop reads and both types of upload
+ // until authorization is restored, not merely reject new sign-ins.
+ const {data:profile,error:profileError}=await admin.from("staff_profiles").select("id,suspension_started_at,suspension_ends_at")
+  .eq("tenant_id",tenant).eq("site_id",site).eq("user_id",actor).eq("role","technician").eq("is_active",true).single();
+ assert.ok(!profileError&&profile&&profile.suspension_started_at===null&&profile.suspension_ends_at===null);
+ const profileId=Number(profile.id);
+ assert.ok(Number.isSafeInteger(profileId)&&profileId>0);
+ const queued={...input,clientOperationId:randomUUID(),readingValue:"26.00"};
+ const readOperationRows=()=>admin.from("meter_readings").select("id,reading_value")
+  .eq("tenant_id",tenant).eq("site_id",site).in("client_operation_id",[input.clientOperationId,queued.clientOperationId]);
+ const beforeSuspension=await readOperationRows();
+ assert.ok(!beforeSuspension.error);
+ assert.deepEqual(beforeSuspension.data,[{id:rows.data![0].id,reading_value:rows.data![0].reading_value}]);
+ const suspensionNow=Date.now();
+ await setStaffSuspension(profileId,{startsAt:new Date(suspensionNow-1000).toISOString(),endsAt:new Date(suspensionNow+3_600_000).toISOString()});
+ try{
+  expectStatus(await invoke("/auth/me","GET",access),401,"suspended reader cannot access profile");
+  expectStatus(await invoke(branchPath+"&cursor="+encodeURIComponent(next),"GET",access),401,"suspended reader cannot consume its old delta");
+  expectStatus(await invoke("/readings","POST",access,input),401,"suspended reader cannot replay an already committed reading");
+  expectStatus(await invoke("/readings","POST",access,queued),401,"suspended reader cannot flush uncommitted outbox entry");
+  const deniedLogin=await invoke("/auth/login","POST",undefined,credentials);
+  expectStatus(deniedLogin,403,"valid password cannot bypass staff suspension");
+  assert.equal(deniedLogin.data.error.code,"MOBILE_ACCESS_DENIED");
+  assert.equal(deniedLogin.data.accessToken,undefined);
+  const suspendedRows=await readOperationRows();
+  assert.ok(!suspendedRows.error);
+  assert.deepEqual(suspendedRows.data,beforeSuspension.data,"suspension denial must create no reading or replay change");
+ }finally{
+  await setStaffSuspension(profileId,null);
+ }
+ expectStatus(await invoke("/auth/me","GET",access),200,"owner clearance restores live field scope");
+ const recoveredReplay=await invoke("/readings","POST",access,input);
+ expectStatus(recoveredReplay,200,"same committed outbox entry after owner clearance");
+ assert.equal(recoveredReplay.data.replayed,true);
+ assert.equal(recoveredReplay.data.id,first.data.id);
+ const afterClear=await readOperationRows();
+ assert.ok(!afterClear.error);assert.deepEqual(afterClear.data,beforeSuspension.data);
+ console.log("PR359_CBA_MOBILE_STAFF_SUSPENSION_OUTBOX_BOUNDARY_PASS active_device_denied=true stored_cursor_denied=true new_and_replayed_writes_denied=true clear_restores_exact_replay=true; disposable only");
  expectStatus(await invoke("/auth/logout","POST",access),204,"logout");
  expectStatus(await invoke("/auth/me","GET",access),401,"revoked signed token denied");
  expectStatus(await invoke("/auth/refresh","POST",undefined,{refreshToken:rotated.data.refreshToken}),401,"revoked refresh denied");
