@@ -105,7 +105,7 @@ async function until(label, fn) {
 }
 
 const profile = await mkdtemp(join(tmpdir(), "pr359-built-browser-"));
-let child, ws, peerSocket;
+let child, ws, peerSocket, browserSocket;
 let stderr = "";
 try {
   server.listen(0, "127.0.0.1");
@@ -148,17 +148,17 @@ try {
       const response=JSON.parse(event.data);
       pending.get(response.id)?.(response);
     });
-    const send=(method,params)=>new Promise((done,fail)=>{
+    const send=(method,params,sessionId)=>new Promise((done,fail)=>{
       const id=++nextId;
       const timer=setTimeout(()=>{pending.delete(id);fail(new Error("Chromium timed out: "+method));},8000);
       pending.set(id,response=>{
         clearTimeout(timer);pending.delete(id);
         response.error?fail(new Error(response.error.message)):done(response.result);
       });
-      socket.send(JSON.stringify({id,method,params}));
+      socket.send(JSON.stringify({id,method,params,...(sessionId ? {sessionId} : {})}));
     });
-    const evalInTab=async expression=>{
-      const response=await send("Runtime.evaluate",{expression,returnByValue:true,awaitPromise:true});
+    const evalInTab=async (expression,sessionId)=>{
+      const response=await send("Runtime.evaluate",{expression,returnByValue:true,awaitPromise:true},sessionId);
       return response.result?.value;
     };
     return {socket,send,evalInTab};
@@ -197,17 +197,20 @@ try {
       });
     })()`;
     assert.equal(await evaluate(readLease),null,"new browser cannot start with a lease");
-    assert.equal(await evaluate(`(()=>{
-      const set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set;
-      for(const [id,value] of [["email",${JSON.stringify(email)}],["password",${JSON.stringify(password)}]]){
-        const el=document.getElementById(id); if(!el)return false;
-        set.call(el,value);el.dispatchEvent(new Event("input",{bubbles:true}));
-      }
-      return true;
-    })()`),true);
-    await until("Login form remained disabled after entering fixture credentials",()=>evaluate(
-      'document.querySelector("#email")?.form?.querySelector("button[type=submit]")?.disabled === false'));
-    await evaluate('document.querySelector("#email").form.requestSubmit()');
+    const submitFixturePassword=async evaluateInProfile=>{
+      assert.equal(await evaluateInProfile(`(()=>{
+        const set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set;
+        for(const [id,value] of [["email",${JSON.stringify(email)}],["password",${JSON.stringify(password)}]]){
+          const el=document.getElementById(id); if(!el)return false;
+          set.call(el,value);el.dispatchEvent(new Event("input",{bubbles:true}));
+        }
+        return true;
+      })()`),true);
+      await until("Login form remained disabled after entering fixture credentials",()=>evaluateInProfile(
+        'document.querySelector("#email")?.form?.querySelector("button[type=submit]")?.disabled === false'));
+      await evaluateInProfile('document.querySelector("#email").form.requestSubmit()');
+    };
+    await submitFixturePassword(evaluate);
     const lease=await until("Real sign-in did not persist a validated browser lease",async()=>{
       if(successfulPassword!==1||successfulMe===0||await evaluate(loginReady))return false;
       return await evaluate(readLease);
@@ -268,6 +271,35 @@ try {
       procedure => procedure.endsWith("powerhub.payments.page"))),
       "rejected route must not mount the protected payment list");
     console.log("PR359_NATIVE_BUILT_ANDROID_READING_AFTER_RECONNECT_PASS reading_rows=1 pending_review=true collections_denied=true no_payment_list_request=true");
+    // A separate browser context is a distinct device, not a peer tab.
+    // Use only the ordinary sign-in form and a disposable local identity.
+    await go("/readings?active-device");
+    await until("First device did not load authorized readings",()=>evaluate(`(${committedReading})===1`));
+    const browser=await connectTarget(await (await fetch("http://127.0.0.1:"+port+"/json/version")).json());
+    browserSocket=browser.socket;
+    const {browserContextId}=await browser.send("Target.createBrowserContext",{});
+    try {
+      const {targetId}=await browser.send("Target.createTarget",{url:"about:blank",browserContextId});
+      const {sessionId}=await browser.send("Target.attachToTarget",{targetId,flatten:true});
+      const evaluateOther=expression=>browser.evalInTab(expression,sessionId);
+      const otherNavigation=await browser.send("Page.navigate",{url:origin+"/login"},sessionId);
+      assert.ok(!otherNavigation.errorText,otherNavigation.errorText);
+      await until("Isolated device did not load the login form",()=>evaluateOther(loginReady));
+      assert.equal(await evaluateOther(readLease),null);
+      const beforeOtherPassword=successfulPassword;
+      await submitFixturePassword(evaluateOther);
+      await until("Second device did not show the server device restriction after valid sign-in",async()=>
+        successfulPassword===beforeOtherPassword+1 && await evaluateOther(
+          `location.pathname==="/login" && document.body.textContent.includes("الحساب مقيد بجهاز آخر")`));
+      assert.equal(await evaluateOther(readLease),null,"device conflict must not create an offline lease");
+      assert.equal(await evaluateOther(committedReading),0,"denied device cannot render the reading");
+      assert.equal(await evaluate(committedReading),1,"existing device keeps its authorized view");
+    } finally {
+      await browser.send("Target.disposeBrowserContext",{browserContextId});
+      browserSocket.close();
+    }
+    console.log("PR359_NATIVE_BUILT_SINGLE_DEVICE_PASS valid_second_password=true second_device_denied=true no_second_lease=true first_device_retained=true");
+
     // Log out through the mounted UI while the PowerHub origin is lost.
     // Neither the SDK's persistent token nor the signed lease may restore it
     // on a service-worker reload or after the origin returns.
@@ -314,7 +346,7 @@ try {
     assert.equal(await peer.evalInTab(loginReady),true,"peer stayed signed out after reconnect");
     assert.equal(await peer.evalInTab(committedReading),0);
     assert.equal(successfulMe,signedInReadsBeforeLogout,"the logged-out browser did not revalidate old credentials");
-    assert.equal(successfulPassword,1);
+    assert.equal(successfulPassword,2,"one ordinary sign-in per distinct profile");
     assert.deepEqual(applicationCalls.slice(countAfterLogout),[],"an explicitly logged-out browser cannot request protected procedures");
     console.log("PR359_NATIVE_BUILT_EXPLICIT_OFFLINE_LOGOUT_PASS token_removed=true lease_revoked=true origin_loss_reload_signed_out=true reconnect_requires_sign_in=true");
     console.log("PR359_NATIVE_BUILT_OFFLINE_LOGOUT_PEER_TAB_PASS authorized_before=true private_view_unmounted=true no_peer_reload=true reconnect_signed_out=true");
@@ -323,7 +355,9 @@ try {
     await writeFile(evidencePath,JSON.stringify({
       format:"powerhub-cba-local-browser-evidence-v1",revision,
       scope:"independent disposable restore only",
-      realPasswordExchanges:successfulPassword,authenticatedReload:true,
+      realPasswordExchanges:1,authenticatedReload:true,
+      secondDevicePasswordAccepted:true,secondDeviceOfflineLeaseDenied:true,
+      secondDeviceReadingHidden:true,firstDeviceReadingRetained:true,
       offlineLeaseHours:(refreshedLease.expiresAt-refreshedLease.issuedAt)/3_600_000,
       originLossLeaseUnchanged:true,permissionsFailClosed:true,
       androidHttpReadingRowsAfterReconnect:1,androidHttpReadingStatus:"pending_review",
@@ -340,6 +374,7 @@ try {
   console.log("PR359_NATIVE_BUILT_WORKSPACE_NO_SESSION_ORIGIN_LOSS_GATE_PASS");
   }
 } finally {
+  browserSocket?.close();
   peerSocket?.close();
   ws?.close();
   if (child?.pid && child.exitCode === null && child.signalCode === null) {
