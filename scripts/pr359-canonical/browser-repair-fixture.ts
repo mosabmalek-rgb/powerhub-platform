@@ -574,6 +574,55 @@ async function verifyLeaseAfterReload() {
   equal(await getValidOfflineAuthLease(leaseUser), null, "revoked local lease still readable");
 }
 
+async function verifyProductionWorkerOriginLoss() {
+  check("serviceWorker" in navigator, "Chromium service worker unavailable");
+  const controlled = new Promise<void>(resolve => {
+    navigator.serviceWorker.addEventListener("controllerchange", () => resolve(), { once: true });
+  });
+  const registration = await navigator.serviceWorker.register("/sw.js?v=8");
+  await navigator.serviceWorker.ready;
+  if (!navigator.serviceWorker.controller) await controlled;
+  check(navigator.serviceWorker.controller?.scriptURL === registration.active?.scriptURL,
+    "fixture not controlled by installed production worker");
+
+  const navigate = async (path: string) => {
+    const frame = document.createElement("iframe");
+    try {
+      await new Promise<void>((resolve, reject) => {
+        frame.addEventListener("load", () => resolve(), { once: true });
+        frame.addEventListener("error", () => reject(new Error("iframe probe did not load: " + path)), { once: true });
+        frame.src = path;
+        document.body.append(frame);
+      });
+      return frame.contentDocument?.querySelector("#fixture-shell")?.textContent ?? null;
+    } finally { frame.remove(); }
+  };
+
+  equal(await navigate("/workspace?fixture=online"), "generic-app-shell", "online shell probe failed");
+  equal(await (await fetch("/assets/fixture-shell.js?v=online")).text(), "/* fixture immutable asset */",
+    "online immutable asset probe failed");
+  equal(await (await fetch("/api/fixture-private")).json(), { private: "probe" }, "online API probe failed");
+  equal(await navigate("/invoice/fixture-token"), "public-invoice-probe", "online public invoice probe failed");
+  const cachedPaths = (await Promise.all((await caches.keys()).map(async key =>
+    (await (await caches.open(key)).keys()).map(request => {
+      const url = new URL(request.url);
+      return url.pathname + url.search;
+    })))).flat();
+  check(cachedPaths.includes("/workspace") && cachedPaths.includes("/assets/fixture-shell.js"),
+    "expected shell and immutable asset absent");
+  check(!cachedPaths.some(path => path.includes("fixture=") || path.startsWith("/api/") || path.startsWith("/invoice/")),
+    "API, token-bearing route, or query string persisted by worker");
+
+  check((await fetch("/fixture-origin-down", { method: "POST" })).ok, "could not simulate origin loss");
+  equal(await navigate("/workspace?fixture=offline"), "generic-app-shell", "worker failed offline shell navigation");
+  check(Number(await (await fetch("/fixture-origin-loss-count")).text()) > 0,
+    "offline shell navigation never hit the unavailable origin");
+  equal(await (await fetch("/assets/fixture-shell.js?v=offline")).text(), "/* fixture immutable asset */",
+    "worker failed offline immutable asset");
+  await rejectAction(fetch("/api/fixture-private"), "worker replayed a cached private API response");
+  equal(await navigate("/invoice/fixture-token"), null, "worker served shell or cached invoice for a public token offline");
+}
+
 async function run() {
   check(location.hostname === "127.0.0.1", "local fixture only");
   if (sessionStorage.getItem("repair-phase") === "reload") {
@@ -656,7 +705,8 @@ async function run() {
     check(sessionStorage.getItem("prune-race-verified") === "yes", "missing prune race proof");
     await assertHydratedCache("103", "fresh");
     check(sessionStorage.getItem("hydration-races-verified") === "yes", "missing hydration race proof");
-    await report({ ok: true, markers: ["PR359_NATIVE_IDB_ATOMIC_ABORT_PASS", "PR359_NATIVE_IDB_RELOAD_REPAIR_PASS", "PR359_NATIVE_IDB_OUTBOX_ISOLATION_PASS", "PR359_NATIVE_WEB_LOCK_CROSS_CONTEXT_PASS", "PR359_NATIVE_OBSOLETE_RUN_REJECTED_PASS", "PR359_NATIVE_CACHE_FAILURE_RETRY_PASS", "PR359_NATIVE_REAL_QUERY_CACHE_ABORT_RETRY_RELOAD_PASS", "PR359_NATIVE_HYDRATION_LIVE_AND_IDENTITY_RACE_PASS", "PR359_NATIVE_TOP_LEVEL_WINDOW_LOCK_PASS", "PR359_NATIVE_PRUNE_REFRESH_RACE_PASS", "PR359_NATIVE_CACHE_AHEAD_CHECKPOINT_ABORT_REPLAY_PASS", "PR359_NATIVE_RETENTION_REPAIR_VERSION_PASS", "PR359_NATIVE_SNAPSHOT_LIVE_QUERY_BOUNDARY_PASS", "PR359_NATIVE_STATUS_CACHE_FENCE_PASS", "PR359_NATIVE_FINAL_WRITE_FENCE_PASS", "PR359_NATIVE_SNAPSHOT_CHECKPOINT_QUERY_FENCE_PASS", "PR359_NATIVE_OFFLINE_AUTH_LEASE_48H_RELOAD_PASS"] });
+    await verifyProductionWorkerOriginLoss();
+    await report({ ok: true, markers: ["PR359_NATIVE_IDB_ATOMIC_ABORT_PASS", "PR359_NATIVE_IDB_RELOAD_REPAIR_PASS", "PR359_NATIVE_IDB_OUTBOX_ISOLATION_PASS", "PR359_NATIVE_WEB_LOCK_CROSS_CONTEXT_PASS", "PR359_NATIVE_OBSOLETE_RUN_REJECTED_PASS", "PR359_NATIVE_CACHE_FAILURE_RETRY_PASS", "PR359_NATIVE_REAL_QUERY_CACHE_ABORT_RETRY_RELOAD_PASS", "PR359_NATIVE_HYDRATION_LIVE_AND_IDENTITY_RACE_PASS", "PR359_NATIVE_TOP_LEVEL_WINDOW_LOCK_PASS", "PR359_NATIVE_PRUNE_REFRESH_RACE_PASS", "PR359_NATIVE_CACHE_AHEAD_CHECKPOINT_ABORT_REPLAY_PASS", "PR359_NATIVE_RETENTION_REPAIR_VERSION_PASS", "PR359_NATIVE_SNAPSHOT_LIVE_QUERY_BOUNDARY_PASS", "PR359_NATIVE_STATUS_CACHE_FENCE_PASS", "PR359_NATIVE_FINAL_WRITE_FENCE_PASS", "PR359_NATIVE_SNAPSHOT_CHECKPOINT_QUERY_FENCE_PASS", "PR359_NATIVE_OFFLINE_AUTH_LEASE_48H_RELOAD_PASS", "PR359_NATIVE_WORKER_ORIGIN_LOSS_SHELL_ONLY_PASS"] });
     return;
   }
   await seedLeaseBeforeReload();
