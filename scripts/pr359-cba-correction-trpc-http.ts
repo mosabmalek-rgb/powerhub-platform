@@ -158,7 +158,10 @@ async function main(){
    }
    const approval={...identity,confirmIndependentReview:true};
    assert.equal((await invoke("approve",approval,"POST",maker)).error,"INTERNAL_SERVER_ERROR");
-   return {kind,expected,identity,approval,operationId};
+   assert.ok(Number.isSafeInteger(independent.data?.originalGLId)&&independent.data.originalGLId>0);
+   return {kind,expected,identity,approval,operationId,originalSourceId:sourceId,
+    originalGLId:Number(independent.data.originalGLId),reason:input.reason,
+    reference:kind==="application"?null:"CB-A-HTTP-FRESH-"+kind+"-"+operationId};
   }));
   const now=Date.now();
   const day=86_400_000;
@@ -183,7 +186,7 @@ async function main(){
   // Different correction families contend on the same period and GL-site
   // gates. Launch all first approvals and exact retries together; the
   // restored database must serialize them without deadlock or double posting.
-  const postingResults=await Promise.all(fresh.map(async ({kind,expected,identity,approval,operationId})=>{
+  const postingResults=await Promise.all(fresh.map(async ({kind,expected,identity,approval,operationId,originalSourceId,originalGLId,reason,reference})=>{
    const results=await Promise.all([invoke("approve",approval,"POST",checker),invoke("approve",approval,"POST",checker)]);
    for(const result of results){
     assert.equal(result.status,200,kind+" concurrent approval");
@@ -205,7 +208,7 @@ async function main(){
    const sourceId=kind==="receipt"?applied.data?.refundPaymentId:kind==="refund"?applied.data?.recoveryPaymentId:sourceIds[2];
    assert.ok(Number.isSafeInteger(entryId)&&entryId>0&&Number.isSafeInteger(sourceId)&&sourceId>0);
    assert.equal(again.data?.[kind==="receipt"?"refundGLEntryId":kind==="refund"?"recoveryGLEntryId":"glEntryId"],entryId);
-   return {kind,entryId,sourceId,operationId};
+   return {kind,entryId,sourceId,operationId,originalSourceId,originalGLId,reason,reference};
   }));
   // Tie the immutable entries returned by real HTTP approvals to their exact
   // committed debit and credit, not just the site-level numeric reconciliation.
@@ -257,6 +260,42 @@ async function main(){
    return [kind,{amount:spec.amount,debit:spec.debit,credit:spec.credit,
     fundsAccount:account.account_type,fundsEffect:receiptCorrection?-41:42}];
   })));
+  // Verify the committed audit chain needed to review an individual
+  // correction, not just final balances. Query each action on its original
+  // entity, then require exactly one write across repeat/concurrent approvals.
+  await Promise.all(postingResults.map(async ({kind,entryId,sourceId,operationId,originalSourceId,originalGLId,reason,reference})=>{
+   const application=kind==="application";
+   const action=kind==="receipt"?"deposit_receipt_compensated":kind==="refund"?"deposit_refund_recovered":"deposit_application_corrected";
+   // The application contract audits the invoice (not the adjustment); bind
+   // it to the committed lot and adjustment that produced the reversal.
+   let entityId=originalSourceId;
+   if(application){
+    const {data:adjustment,error:adjustmentError}=await supabaseAdmin().from("financial_deposit_application_corrections_cba")
+     .select("invoice_id,adjustment_id,original_gl_id").eq("tenant_id",tenant).eq("site_id",site).eq("operation_id",operationId).single();
+    assert.ok(!adjustmentError&&adjustment,"application correction audit scope unavailable");
+    assert.deepEqual([Number(adjustment.adjustment_id),Number(adjustment.original_gl_id)],[originalSourceId,originalGLId]);
+    entityId=Number(adjustment.invoice_id);
+    assert.ok(Number.isSafeInteger(entityId)&&entityId>0);
+   }
+   const {data:audits,error:auditError}=await supabaseAdmin().from("audit_logs")
+    .select("user_id,before_data,after_data,metadata").eq("tenant_id",tenant).eq("site_id",site)
+    .eq("entity_type",application?"invoice":"subscriber_balance").eq("entity_id",String(entityId)).eq("action",action);
+   assert.ok(!auditError&&audits?.length===1,kind+" one scoped correction audit must survive replays");
+   const [audit]=audits;
+   assert.equal(Number(audit.user_id),checker);
+   if(application){
+    assert.deepEqual([audit.metadata?.operationId,Number(audit.metadata?.makerId),Number(audit.metadata?.originalAdjustmentId),audit.metadata?.reason],
+     [operationId,maker,originalSourceId,reason]);
+    assert.deepEqual([Number(audit.before_data?.balanceDue),Number(audit.after_data?.balanceDue),
+     Number(audit.before_data?.creditAppliedAmount),Number(audit.after_data?.creditAppliedAmount)],[37,80,43,0]);
+   }else{
+    const cash=kind==="receipt", row=audit.after_data;
+    assert.deepEqual([row?.operationId,Number(row?.makerId),Number(row?.checkerId),row?.reason,Number(row?.originalGLId),
+     row?.[cash?"refundDocumentReference":"recoveryReference"],Number(row?.[cash?"refundPaymentId":"recoveryPaymentId"]),
+     Number(row?.[cash?"refundGLId":"recoveryGLId"])],[operationId,maker,checker,reason,originalGLId,reference,sourceId,entryId]);
+   }
+  }));
+  console.log("PR359_CBA_RESTORED_TRPC_CORRECTION_AUDIT_CHAIN_PASS families=3 unique_after_replay=true maker_checker_bound=true original_source_bound=true no_certification=true");
   console.log("PR359_CBA_RESTORED_TRPC_CORRECTION_GL_POSTINGS_PASS receipt=41:2260/1010 refund=42:1020/2260 application=43:1200/2260 no_certification=true");
   console.log("PR359_CBA_RESTORED_TRPC_CORRECTION_SUBLEDGER_LINK_PASS cash=-41 wallet=42 noncash_lot=43 unique_after_replay=true");
   console.log("PR359_CBA_RESTORED_TRPC_MIXED_CORRECTION_CONCURRENCY_PASS families=3 requests=6; one original and one replay per family; no deadlock");
