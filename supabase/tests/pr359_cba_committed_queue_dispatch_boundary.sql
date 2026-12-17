@@ -1,0 +1,61 @@
+-- End-to-end local acceptance: previously committed payment -> canonical
+-- automation queue -> shared SMS claim. No provider is configured or contacted.
+BEGIN;
+DO $guard$
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'postgres'
+ OR current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'off' OR pg_is_in_recovery()
+ THEN RAISE EXCEPTION 'CB_A_COMMITTED_QUEUE_DISPATCH_DISPOSABLE_ONLY'; END IF;
+END $guard$;
+SET LOCAL ROLE service_role;
+DO $test$
+DECLARE
+ tenant_key bigint; site_key bigint; automation_key bigint; actor bigint;
+ message record; current_message jsonb; expected_blocker text; blocked boolean;
+ before_wallet jsonb; after_wallet jsonb; checked integer:=0;
+BEGIN
+ SELECT t.id,s.id,a.id INTO STRICT tenant_key,site_key,automation_key
+ FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id
+ JOIN public.powerhub_message_automations a ON a.tenant_id=t.id AND a.site_id=s.id
+ WHERE t.slug='cba-a2-vis-fixture' AND a.name='CB-A automatic payment';
+ SELECT id INTO STRICT actor FROM public.users WHERE email='cba-baseline-author@example.invalid'
+ AND platform_role='platform_admin' AND account_status='active';
+ IF EXISTS(SELECT 1 FROM public.tenant_tweetsms_accounts a WHERE a.tenant_id=tenant_key)
+ THEN RAISE EXCEPTION 'CB_A_COMMITTED_QUEUE_DISPATCH_PROVIDER_PRESENT'; END IF;
+ SELECT to_jsonb(w) INTO before_wallet FROM public.tenant_sms_wallets w WHERE w.tenant_id=tenant_key;
+ SELECT CASE WHEN coalesce(p.eligible,false) AND coalesce(p.enabled,false)
+        THEN 'TWEETSMS_ACCOUNT_NOT_ACTIVE' ELSE 'SMS_FEATURE_DISABLED' END
+ INTO STRICT expected_blocker FROM public.powerhub_resolve_tenant_feature_policy(tenant_key,'sms') p;
+
+ FOR message IN
+  SELECT m.id,to_jsonb(m) AS stored_message
+  FROM public.notification_messages m JOIN public.payments p ON p.id=m.payment_id
+  WHERE m.tenant_id=tenant_key AND m.automation_id=automation_key
+  AND m.channel='sms' AND m.event_type='payment_received' AND m.status='pending'
+  AND m.provider_request_started_at IS NULL
+  AND m.operation_key=format('automation:%s:payment:%s',automation_key,p.id)
+  AND p.tenant_id=tenant_key AND p.site_id=site_key AND p.status='completed'
+  ORDER BY m.id
+ LOOP
+  blocked:=false;
+  BEGIN
+   PERFORM * FROM public.powerhub_claim_sms_notification(actor,message.id);
+  EXCEPTION WHEN SQLSTATE 'P0001' THEN
+   IF SQLERRM IS DISTINCT FROM expected_blocker THEN RAISE; END IF;
+   blocked:=true;
+  END;
+  IF NOT blocked THEN RAISE EXCEPTION 'CB_A_COMMITTED_QUEUE_DISPATCH_UNEXPECTED_CLAIM'; END IF;
+  SELECT to_jsonb(m) INTO STRICT current_message FROM public.notification_messages m WHERE m.id=message.id;
+  IF current_message IS DISTINCT FROM message.stored_message
+  OR EXISTS(SELECT 1 FROM public.audit_logs a WHERE a.tenant_id=tenant_key
+    AND a.entity_type='notification_message' AND a.entity_id=message.id::text AND a.action='sms_dispatch_claimed')
+  THEN RAISE EXCEPTION 'CB_A_COMMITTED_QUEUE_DISPATCH_UNEXPECTED_CUSTODY'; END IF;
+  checked:=checked+1;
+ END LOOP;
+
+ SELECT to_jsonb(w) INTO after_wallet FROM public.tenant_sms_wallets w WHERE w.tenant_id=tenant_key;
+ IF checked<>3 OR before_wallet IS DISTINCT FROM after_wallet
+ THEN RAISE EXCEPTION 'CB_A_COMMITTED_QUEUE_DISPATCH_MISMATCH checked=%',checked; END IF;
+ RAISE NOTICE 'PR359_CBA_COMMITTED_QUEUE_DISPATCH_BOUNDARY_PASS messages=% blocker=% rows_unchanged=true wallet_unchanged=true no_provider_custody=true',checked,expected_blocker;
+END $test$;
+ROLLBACK;
