@@ -23,7 +23,7 @@ const browser=verifyLocalBrowserEvidence(json("local-browser-evidence.json"),rev
 const provider=verifyLocalProviderRestore(json("provider-restore-evidence.json"),revision);
 assert.deepEqual(read("provider-fingerprint.sql"),readFileSync("scripts/pr359-cba-provider-fingerprint.sql"));
 const finance=verifyLocalFinancialEvidence(json("local-financial-evidence.json"),revision);
-for(const key of ["independent_restore_passed","independent_initialized_runtime_passed","independent_payment_visibility_passed","independent_committed_payment_queue_passed","independent_correction_trpc_fresh_lifecycle_passed","local_mixed_correction_concurrency_passed","local_invoice_share_8arg_trial_passed","local_mobile_session_sql_concurrency_passed","local_mobile_http_refresh_reading_delta_passed","local_mobile_password_login_single_device_passed","local_cash_wallet_report_passed","local_sms_receipt_claim_boundary_passed","local_identity_knowledge_bootstrap_passed","candidate_only"])
+for(const key of ["independent_restore_passed","independent_initialized_runtime_passed","independent_payment_visibility_passed","independent_committed_payment_queue_passed","independent_correction_race_passed","independent_correction_trpc_fresh_lifecycle_passed","local_mixed_correction_concurrency_passed","local_invoice_share_8arg_trial_passed","local_mobile_session_sql_concurrency_passed","local_mobile_http_refresh_reading_delta_passed","local_mobile_password_login_single_device_passed","local_cash_wallet_report_passed","local_sms_receipt_claim_boundary_passed","independent_committed_queue_dispatch_boundary_passed","local_identity_knowledge_bootstrap_passed","candidate_only"])
  assert.equal(manifest.get(key),"true",key);
 for(const key of ["release_authorized","ownership_approved","historical_replay_accepted","seed_data_accepted","identity_transfer_accepted"])
  assert.equal(manifest.get(key),"false",key);
@@ -65,6 +65,8 @@ const required=[
  "supabase/tests/fixtures/pr359_cba_mobile_reading_intent_candidate_20261216.sql",
  "supabase/tests/fixtures/pr359_cba_sms_receipt_claim_candidate_20261216.sql","supabase/tests/pr359_cba_sms_receipt_claim_boundary.sql",
  "scripts/pr359-cba-independent-restore.sh","scripts/pr359-cba-finalize-clean-build.mjs",
+ "scripts/pr359-cba-composed-correction-race.sh","supabase/tests/pr359_cba_composed_correction_race_fixture.sql",
+ "scripts/pr359-cba-settlement-source-race.sh","supabase/tests/pr359_cba_committed_queue_dispatch_boundary.sql",
  "scripts/pr359-cba-a5-disposition.mjs","scripts/pr359-canonical/run-built-browser-gate.mjs",
  "scripts/pr359-cba-local-browser-evidence.mjs","scripts/pr359-cba-provider-fingerprint.sql",
  "scripts/pr359-cba-provider-fingerprint.mjs"
@@ -88,7 +90,8 @@ const result={
  invoiceShare:{selected:build.invoiceShare.selectedContract,legacy:"ARCHIVE_ONLY_NEW_CANDIDATE",externalClosureApproved:false},
  mobileSession:{legacy:"ARCHIVE_ONLY_NEW_CANDIDATE",sqlConcurrencyPassed:true,refreshReadingDeltaLogoutPassed:true,realLocalPasswordLoginSingleDevicePassed:true,authProviderDatabaseSeparateFromRuntimeClone:true,fullAuthBrowserAndroidApproved:false},
  browser:{...browser,offlineBusinessWorkflowApproved:false,hostedBrowserApproved:false},
- financialCorrections:{...finance,mixedFamilyHttpConcurrencyPassed:true,globalLockOrderApproved:false,operationalCutoverApproved:false},
+ financialCorrections:{...finance,mixedFamilyHttpConcurrencyPassed:true,crossPeriodCashCorrectionRacePassed:true,settlementSourceRacePassed:true,globalLockOrderApproved:false,operationalCutoverApproved:false},
+ messaging:{committedPaymentQueuePassed:true,validAndInvalidReceiptBoundaryPassed:true,legacyProducerCleanStartBoundaryPassed:true,providerDeliveryTested:false,hostedCutoverApproved:false},
  managedDependencies:{localRootParityPassed:true,localChildParityPassed:true,providerOwnershipApproved:false,providerSymbolsUnchanged:Object.keys(provider.before.symbols).length,
   postgresMajor:provider.before.postgresMajor,hostedCompatibilityApproved:false},
  referenceSeed:{localRestorePassed:true,rows:150,relations:11,releaseSeedAccepted:false},
