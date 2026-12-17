@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# Run against the restored disposable candidate only. Never use hosted SQL.
+cba_settlement_source_race() (
+  set -euo pipefail
+  [[ "$kind" == historical-candidate && "$clone" == pr359_runtime_integration_test ]]
+  [[ "$GITHUB_ACTIONS" == true && "$GITHUB_REF" == refs/heads/test/cba-runtime-integration-20261207 ]]
+  work="$(mktemp -d)"
+  holder= writer=
+  trap 'for pid in "$holder" "$writer"; do if [[ -n "$pid" ]]; then wait "$pid" || :; fi; done; rm -rf "$work"' EXIT
+  scope="$(sql -qAt <<'SQL'
+BEGIN;
+DO $guard$
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'postgres'
+ OR current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'off'
+ OR pg_is_in_recovery() THEN RAISE EXCEPTION 'CB_A_SETTLEMENT_RACE_DISPOSABLE_ONLY'; END IF;
+END $guard$;
+WITH u AS (
+ INSERT INTO auth.users(id,email,aud,role)
+ VALUES(gen_random_uuid(),'cba-settlement-race-reviewer@example.invalid','authenticated','authenticated')
+ RETURNING id,email
+)
+INSERT INTO public.users(auth_user_id,email,name,role,account_status)
+SELECT id,email,'CB-A settlement reviewer','user','active' FROM u ON CONFLICT(auth_user_id) DO NOTHING;
+INSERT INTO public.tenant_members(tenant_id,user_id,role,is_active,membership_status)
+SELECT t.id,u.id,'accountant',true,'active' FROM public.tenants t CROSS JOIN public.users u
+WHERE t.slug='cba-a2-vis-fixture' AND u.email='cba-settlement-race-reviewer@example.invalid';
+INSERT INTO public.staff_profiles(tenant_id,site_id,user_id,role,is_active)
+SELECT t.id,s.id,u.id,'accountant',true FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id
+CROSS JOIN public.users u WHERE t.slug='cba-a2-vis-fixture' AND u.email='cba-settlement-race-reviewer@example.invalid';
+SET LOCAL ROLE service_role;
+SELECT t.id AS tenant,s.id AS site,p.id AS payment,
+ (SELECT id FROM public.users WHERE email='cba-a2-vis@example.invalid') AS maker,
+ (SELECT id FROM public.users WHERE email='cba-settlement-race-reviewer@example.invalid') AS reviewer
+FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id
+JOIN public.payments p ON p.tenant_id=t.id AND p.site_id=s.id
+WHERE t.slug='cba-a2-vis-fixture' AND p.payment_no='CBA-VIS-FIRST' AND p.status='completed'
+\gset
+SELECT settlement_id FROM public.powerhub_create_financial_settlement(
+ :tenant,:site,:maker,now()-interval '1 day',now()+interval '1 day',75,'Disposable source settlement race')
+\gset
+SELECT settlement_id FROM public.powerhub_set_financial_settlement_status(:tenant,:site,:maker,:settlement_id,'submitted')
+\gset
+SELECT settlement_id FROM public.powerhub_set_financial_settlement_status(:tenant,:site,:reviewer,:settlement_id,'approved')
+\gset
+SELECT :tenant,:site,:settlement_id,:reviewer,:payment;
+COMMIT;
+SQL
+)"
+  [[ "$scope" =~ ^[0-9]+\|[0-9]+\|[0-9]+\|[0-9]+\|[0-9]+$ ]]
+  IFS='|' read -r tenant site settlement reviewer payment <<<"$scope"
+  snapshot() {
+    sql -qAt -c "SELECT s.status,(SELECT count(*) FROM public.audit_logs a WHERE a.tenant_id=$tenant
+     AND a.site_id=$site AND a.entity_type='financial_settlement' AND a.entity_id=s.id::text),
+     extract(epoch FROM p.paid_at),s.locked_at IS NOT NULL
+     FROM public.financial_settlements s JOIN public.payments p USING(tenant_id,site_id)
+     WHERE s.id=$settlement AND p.id=$payment AND s.tenant_id=$tenant AND s.site_id=$site;" </dev/null
+  }
+  before="$(snapshot)"
+  [[ "$before" =~ ^approved\|3\|([0-9.]+)\|f$ ]]
+  paid_at="${BASH_REMATCH[1]}"
+  for outcome in ROLLBACK COMMIT; do
+    sql -qAt >"$work/holder" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL statement_timeout='30s';
+SET LOCAL ROLE service_role;
+SET LOCAL application_name='cba_settlement_race_holder';
+SELECT settlement_id FROM public.powerhub_set_financial_settlement_status($tenant,$site,$reviewer,$settlement,'locked');
+SELECT pg_sleep(12);
+$outcome;
+SQL
+    holder=$!
+    ready=false
+    for i in $(seq 1 60); do
+      if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+       AND application_name='cba_settlement_race_holder' AND wait_event='PgSleep');" </dev/null)" == t ]]; then
+        ready=true; break
+      fi
+      kill -0 "$holder" 2>/dev/null || break
+      sleep 0.1
+    done
+    [[ "$ready" == true ]] || { cat "$work/holder" >&2; exit 1; }
+    sql -qAt -v VERBOSITY=verbose >"$work/writer" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL statement_timeout='30s';
+SET LOCAL ROLE service_role;
+SET LOCAL application_name='cba_settlement_race_writer';
+UPDATE public.payments SET paid_at=paid_at+interval '1 second'
+ WHERE id=$payment AND tenant_id=$tenant AND site_id=$site RETURNING id;
+ROLLBACK;
+SQL
+    writer=$!
+    blocked=false
+    for i in $(seq 1 60); do
+      if [[ "$(sql -qAt -c "WITH k AS (
+       SELECT hashtextextended('powerhub-financial-settlement-site:$tenant:$site',0) AS key
+      ) SELECT EXISTS(SELECT 1 FROM pg_stat_activity w
+       JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(w.pid))
+       JOIN pg_locks l ON l.pid=w.pid AND NOT l.granted AND l.locktype='advisory'
+       CROSS JOIN k
+       WHERE w.datname=current_database() AND h.datname=current_database()
+         AND w.application_name='cba_settlement_race_writer' AND h.application_name='cba_settlement_race_holder'
+         AND l.objsubid=1 AND l.classid::bigint=(k.key>>32 & 4294967295)
+         AND l.objid::bigint=(k.key & 4294967295));" </dev/null)" == t ]]; then
+        blocked=true; break
+      fi
+      kill -0 "$writer" 2>/dev/null || break
+      sleep 0.1
+    done
+    [[ "$blocked" == true ]] || { cat "$work/writer" >&2; echo CB_A_SETTLEMENT_SITE_LOCK_WAIT_NOT_OBSERVED >&2; exit 1; }
+    [[ "$(snapshot)" == "$before" ]]
+    if ! wait "$holder"; then holder=; cat "$work/holder" >&2; exit 1; fi
+    holder=
+    [[ "$(head -n1 "$work/holder")" == "$settlement" ]]
+    if [[ "$outcome" == ROLLBACK ]]; then
+      if ! wait "$writer"; then writer=; cat "$work/writer" >&2; exit 1; fi
+      [[ "$(cat "$work/writer")" == "$payment" ]]
+      [[ "$(snapshot)" == "$before" ]]
+    else
+      if wait "$writer"; then writer=; echo CB_A_SETTLEMENT_LOCKED_WRITER_COMMITTED >&2; exit 1; fi
+      grep -Eq 'ERROR: +P0001: FINANCIAL_PERIOD_LOCKED$' "$work/writer" || { cat "$work/writer" >&2; exit 1; }
+      [[ "$(snapshot)" == "locked|4|$paid_at|t" ]]
+    fi
+    writer=
+  done
+  echo 'PR359_CBA_RESTORED_SETTLEMENT_SOURCE_RACE_PASS exact_site_key=true lock_commit_denies_writer=true lock_rollback_releases_writer=true payment_unchanged=true'
+)

@@ -683,6 +683,13 @@ SQL
   source scripts/pr359-cba-mobile-session-race.sh
   cba_mobile_session_race
  )
+ (
+  kind=historical-candidate
+  clone="$runtime_clone"
+  sql(){ runtime_sql "$@"; }
+  source scripts/pr359-cba-settlement-source-race.sh
+  cba_settlement_source_race
+ )
 )
 
 # Preserve the exact independently exercised import and its evidence, not a
