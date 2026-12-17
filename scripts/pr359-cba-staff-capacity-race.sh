@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Exercise real competing staff lifecycle writers in the disposable restore.
+# Exercise real restore and assignment writers in the disposable restore.
 cba_staff_capacity_race() (
  set -euo pipefail
  [[ "$kind" == historical-candidate && "$clone" == pr359_runtime_integration_test ]]
@@ -35,21 +35,33 @@ BEGIN
   SELECT id INTO STRICT u FROM public.users WHERE auth_user_id=uid;
   INSERT INTO public.tenant_members(tenant_id,user_id,role,is_active,membership_status)
    VALUES(t,u,CASE WHEN i=0 THEN 'owner' ELSE 'member' END,i=0,CASE WHEN i=0 THEN 'active' ELSE 'suspended' END);
-  INSERT INTO public.staff_profiles(tenant_id,site_id,user_id,role,is_active,archived_at)
-   VALUES(t,CASE WHEN i=2 THEN s2 ELSE s END,u,CASE WHEN i=0 THEN 'owner' ELSE 'manager' END,i=0,CASE WHEN i=0 THEN NULL ELSE now() END);
+  IF i<2 THEN
+   INSERT INTO public.staff_profiles(tenant_id,site_id,user_id,role,is_active,archived_at)
+    VALUES(t,s,u,CASE WHEN i=0 THEN 'owner' ELSE 'manager' END,i=0,CASE WHEN i=0 THEN NULL ELSE now() END);
+  END IF;
  END LOOP;
 END $fixture$;
 SELECT t.id,s.id,s2.id,(SELECT id FROM public.users WHERE email='cba-staff-capacity-0@example.invalid'),
  (SELECT p.id FROM public.staff_profiles p JOIN public.users u ON u.id=p.user_id WHERE p.tenant_id=t.id AND u.email='cba-staff-capacity-1@example.invalid'),
- (SELECT p.id FROM public.staff_profiles p JOIN public.users u ON u.id=p.user_id WHERE p.tenant_id=t.id AND u.email='cba-staff-capacity-2@example.invalid')
+ (SELECT id FROM public.users WHERE email='cba-staff-capacity-2@example.invalid')
  FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id AND s.code='CBA-ST-'||t.id::text
  JOIN public.sites s2 ON s2.tenant_id=t.id AND s2.code='CBA-ST2-'||t.id::text WHERE t.slug='cba-staff-capacity-race';
 COMMIT;
 SQL
  )"
  [[ "$scope" =~ ^[0-9]+\|[0-9]+\|[0-9]+\|[0-9]+\|[0-9]+\|[0-9]+$ ]]
- IFS='|' read -r tenant site other_site actor first second <<<"$scope"
+ IFS='|' read -r tenant site other_site actor first target <<<"$scope"
  [[ "$site" != "$other_site" ]]
+ # Prove the second operation is otherwise valid with the last seat free.
+ # Leave the same starting state for the committed race.
+ probe="$(sql -qAt <<SQL
+BEGIN;
+SET LOCAL ROLE service_role;
+SELECT profile_id,target_user_id FROM public.powerhub_assign_existing_staff($tenant,$other_site,$actor,$target,'manager',false);
+ROLLBACK;
+SQL
+ )"
+ [[ "$probe" =~ ^[0-9]+\|"$target"$ ]]
  sql -qAt >"$work/holder" 2>&1 <<SQL &
 BEGIN;
 SET LOCAL statement_timeout='30s';
@@ -72,7 +84,7 @@ BEGIN;
 SET LOCAL statement_timeout='30s';
 SET LOCAL ROLE service_role;
 SET LOCAL application_name='cba_staff_capacity_waiter';
-SELECT profile_id,is_active,replayed FROM public.powerhub_update_staff_profile_status($tenant,$other_site,$actor,$second,'restore',NULL,NULL,true);
+SELECT profile_id,target_user_id FROM public.powerhub_assign_existing_staff($tenant,$other_site,$actor,$target,'manager',false);
 COMMIT;
 SQL
  waiter=$!
@@ -97,6 +109,6 @@ COMMIT;
 SQL
  )"
  [[ "$result" == "$first|t|t" ]]
- [[ "$(sql -qAt -c "SELECT (SELECT count(*) FROM public.staff_profiles WHERE tenant_id=$tenant AND role='manager' AND is_active AND archived_at IS NULL)=1 AND (SELECT count(*) FROM public.tenant_members WHERE tenant_id=$tenant AND role='member' AND is_active AND membership_status='active')=1 AND (SELECT count(*) FROM public.audit_logs WHERE tenant_id=$tenant AND entity_type='staff_profile' AND action='restore')=1 AND EXISTS(SELECT 1 FROM public.audit_logs WHERE tenant_id=$tenant AND site_id=$site AND user_id=$actor AND entity_type='staff_profile' AND entity_id=$first::text AND action='restore') AND EXISTS(SELECT 1 FROM public.staff_profiles WHERE id=$second AND tenant_id=$tenant AND site_id=$other_site AND NOT is_active AND archived_at IS NOT NULL);" </dev/null)" == t ]]
- printf '%s\n' '{"format":"powerhub-cba-local-staff-capacity-race-v2","distinctSites":true,"sharedAssignmentLockObserved":true,"successfulRestorations":1,"capacityDenied":1,"exactReplay":true,"activeSubaccounts":1,"restoreAudits":1,"globalLockOrderApproved":false}'
+ [[ "$(sql -qAt -c "SELECT (SELECT count(*) FROM public.staff_profiles WHERE tenant_id=$tenant AND role='manager' AND is_active AND archived_at IS NULL)=1 AND (SELECT count(*) FROM public.tenant_members WHERE tenant_id=$tenant AND role='member' AND is_active AND membership_status='active')=1 AND (SELECT count(*) FROM public.audit_logs WHERE tenant_id=$tenant AND entity_type='staff_profile' AND action='restore')=1 AND EXISTS(SELECT 1 FROM public.audit_logs WHERE tenant_id=$tenant AND site_id=$site AND user_id=$actor AND entity_type='staff_profile' AND entity_id=$first::text AND action='restore') AND NOT EXISTS(SELECT 1 FROM public.audit_logs WHERE tenant_id=$tenant AND entity_type='staff_profile' AND action='assign_role') AND NOT EXISTS(SELECT 1 FROM public.staff_profiles WHERE tenant_id=$tenant AND user_id=$target) AND EXISTS(SELECT 1 FROM public.tenant_members WHERE tenant_id=$tenant AND user_id=$target AND NOT is_active AND membership_status='suspended');" </dev/null)" == t ]]
+ printf '%s\n' '{"format":"powerhub-cba-local-staff-capacity-race-v3","distinctSites":true,"assignmentProbeRolledBack":true,"competingAssignmentDenied":true,"sharedAssignmentLockObserved":true,"successfulRestorations":1,"capacityDenied":1,"exactReplay":true,"activeSubaccounts":1,"restoreAudits":1,"globalLockOrderApproved":false}'
 )
