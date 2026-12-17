@@ -85,6 +85,7 @@ const candidateRoots=[
   "scripts/pr359-cba-park-cron-launcher.test.sh",
   "scripts/pr359-cba-mobile-session-race.sh",
   "scripts/pr359-cba-settlement-source-race.sh",
+  "scripts/pr359-cba-staff-capacity-race.sh",
   "scripts/pr359-cba-mobile-http.ts",
   "supabase/tests/pr359_cba_mobile_http_fixture.sql",
   "scripts/pr359-cba-finalize-clean-build.mjs",

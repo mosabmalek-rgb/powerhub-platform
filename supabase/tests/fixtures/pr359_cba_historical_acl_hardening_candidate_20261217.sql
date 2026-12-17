@@ -30,6 +30,25 @@ BEGIN
  THEN RAISE EXCEPTION 'CB-A staff status source changed; review required'; END IF;
 END $staff_guard$;
 ALTER FUNCTION public.powerhub_update_staff_profile_status(bigint,bigint,bigint,bigint,text,timestamp with time zone,timestamp with time zone,boolean) SECURITY INVOKER;
+
+-- Staff assignment and restore share one tenant capacity boundary. Acquire
+-- the same advisory lock before profile row locks; no change to return
+-- contracts, roles or quota policy. The prior guarded definition was just
+-- converted to INVOKER above.
+DO $staff_capacity$
+DECLARE p oid:=to_regprocedure('public.powerhub_update_staff_profile_status(bigint,bigint,bigint,bigint,text,timestamp with time zone,timestamp with time zone,boolean)');
+ assignment oid:=to_regprocedure('public.powerhub_assign_existing_staff(bigint,bigint,bigint,bigint,text,boolean)');
+ old_def text; anchor constant text:='perform pg_advisory_xact_lock(hashtextextended(''staff-account-status:''||p_tenant_id||'':''||p_profile_id,0));';
+BEGIN
+ IF p IS NULL OR assignment IS NULL OR (SELECT prosecdef FROM pg_proc WHERE oid=p)
+ OR position('pg_advisory_xact_lock(hashtextextended(''staff-assignment:''||p_tenant_id::text,0))' in pg_get_functiondef(assignment))=0
+ THEN RAISE EXCEPTION 'CB_A_STAFF_ASSIGNMENT_LOCK_SOURCE_DRIFT'; END IF;
+ old_def:=pg_get_functiondef(p);
+ IF (length(old_def)-length(replace(old_def,anchor,'')))<>length(anchor)
+ THEN RAISE EXCEPTION 'CB_A_STAFF_STATUS_LOCK_SOURCE_DRIFT'; END IF;
+ EXECUTE replace(old_def,anchor,'perform pg_advisory_xact_lock(hashtextextended(''staff-assignment:''||p_tenant_id::text,0));'||E'\n '||anchor);
+ IF (SELECT prosecdef FROM pg_proc WHERE oid=p) THEN RAISE EXCEPTION 'CB_A_STAFF_STATUS_INVOKER_DRIFT'; END IF;
+END $staff_capacity$;
 -- New-candidate privilege review: old generator-owner creator accepts a caller
 -- supplied actor and has no internal role check; scheduler must not be browser
 -- callable. Preserve existing service/owner rights, do not add grants.
