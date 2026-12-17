@@ -23,7 +23,8 @@ WITH u AS (
 INSERT INTO public.users(auth_user_id,email,name,role,account_status)
 SELECT id,email,'CB-A settlement reviewer','user','active' FROM u ON CONFLICT(auth_user_id) DO NOTHING;
 INSERT INTO public.tenant_members(tenant_id,user_id,role,is_active,membership_status)
-SELECT t.id,u.id,'accountant',true,'active' FROM public.tenants t CROSS JOIN public.users u
+-- Tenant membership and site staff roles use different enums.
+SELECT t.id,u.id,'member',true,'active' FROM public.tenants t CROSS JOIN public.users u
 WHERE t.slug='cba-a2-vis-fixture' AND u.email='cba-settlement-race-reviewer@example.invalid';
 INSERT INTO public.staff_profiles(tenant_id,site_id,user_id,role,is_active)
 SELECT t.id,s.id,u.id,'accountant',true FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id
@@ -60,6 +61,7 @@ SQL
   [[ "$before" =~ ^approved\|3\|([0-9.]+)\|f$ ]]
   paid_at="${BASH_REMATCH[1]}"
   for outcome in ROLLBACK COMMIT; do
+    echo "PR359_CBA_SETTLEMENT_RACE_BEGIN holder_outcome=$outcome"
     sql -qAt >"$work/holder" 2>&1 <<SQL &
 BEGIN;
 SET LOCAL statement_timeout='30s';
@@ -100,7 +102,7 @@ SQL
        CROSS JOIN k
        WHERE w.datname=current_database() AND h.datname=current_database()
          AND w.application_name='cba_settlement_race_writer' AND h.application_name='cba_settlement_race_holder'
-         AND l.objsubid=1 AND l.classid::bigint=(k.key>>32 & 4294967295)
+         AND l.objsubid=1 AND l.classid::bigint=((k.key >> 32) & 4294967295)
          AND l.objid::bigint=(k.key & 4294967295));" </dev/null)" == t ]]; then
         blocked=true; break
       fi
@@ -108,20 +110,21 @@ SQL
       sleep 0.1
     done
     [[ "$blocked" == true ]] || { cat "$work/writer" >&2; echo CB_A_SETTLEMENT_SITE_LOCK_WAIT_NOT_OBSERVED >&2; exit 1; }
-    [[ "$(snapshot)" == "$before" ]]
+    [[ "$(snapshot)" == "$before" ]] || { echo CB_A_SETTLEMENT_RACE_PRECOMMIT_SNAPSHOT >&2; exit 1; }
     if ! wait "$holder"; then holder=; cat "$work/holder" >&2; exit 1; fi
     holder=
     [[ "$(head -n1 "$work/holder")" == "$settlement" ]]
     if [[ "$outcome" == ROLLBACK ]]; then
       if ! wait "$writer"; then writer=; cat "$work/writer" >&2; exit 1; fi
       [[ "$(cat "$work/writer")" == "$payment" ]]
-      [[ "$(snapshot)" == "$before" ]]
+      [[ "$(snapshot)" == "$before" ]] || { echo CB_A_SETTLEMENT_RACE_ROLLBACK_SNAPSHOT >&2; exit 1; }
     else
       if wait "$writer"; then writer=; echo CB_A_SETTLEMENT_LOCKED_WRITER_COMMITTED >&2; exit 1; fi
       grep -Eq 'ERROR: +P0001: FINANCIAL_PERIOD_LOCKED$' "$work/writer" || { cat "$work/writer" >&2; exit 1; }
-      [[ "$(snapshot)" == "locked|4|$paid_at|t" ]]
+      [[ "$(snapshot)" == "locked|4|$paid_at|t" ]] || { echo CB_A_SETTLEMENT_RACE_COMMIT_SNAPSHOT >&2; exit 1; }
     fi
     writer=
+    echo "PR359_CBA_SETTLEMENT_RACE_CASE_PASS holder_outcome=$outcome"
   done
   echo 'PR359_CBA_RESTORED_SETTLEMENT_SOURCE_RACE_PASS exact_site_key=true lock_commit_denies_writer=true lock_rollback_releases_writer=true payment_unchanged=true'
 )
