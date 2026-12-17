@@ -399,6 +399,7 @@ function reviewIncomingFk(id,old,current){
  return {exactHistoricalDigestReconstructed,reconstructedDigest,addedForeignKeys:plan.added,removedHistoricalForeignKeys:plan.removed,historicalEdges:adjusted.length,retirementApproved:false};
 }
 const reviewLanes={};
+const newCandidateSecurity={functions:0,relations:0,unprivilegedFunctionExecute:0,unprivilegedRelationGrants:0,relationsWithoutRls:0};
 for(const row of rows.filter(r=>r.frontier!==null)){
  const source=sources.get(key(row));
  const old=archivedAdjacencyById.get(row.id), current=summaryById.get(row.id);
@@ -409,6 +410,21 @@ for(const row of rows.filter(r=>r.frontier!==null)){
   lane="managed_dependencies";
  }else if(row.frontier==="candidate_only"){
   assert.ok(current&&!old);lane="new_candidate";
+  const root=roots.get(key(row));
+  assert.ok(root&&Array.isArray(root.acl_grants),"missing new candidate ACL: "+row.id);
+  const unprivileged=root.acl_grants.filter(g=>["PUBLIC","anon","authenticated"].includes(g[1]));
+  if(root.kind==="function"){
+   newCandidateSecurity.functions++;
+   assert.equal(typeof root.anon_execute,"boolean");assert.equal(typeof root.authenticated_execute,"boolean");
+   if(root.anon_execute||root.authenticated_execute||unprivileged.some(g=>g[2]==="EXECUTE"))newCandidateSecurity.unprivilegedFunctionExecute++;
+   assert.ok(!root.anon_execute&&!root.authenticated_execute&&!unprivileged.some(g=>g[2]==="EXECUTE"),"unexpected browser EXECUTE on new candidate: "+row.id);
+  }else{
+   assert.equal(root.kind,"relation");newCandidateSecurity.relations++;
+   if(unprivileged.length)newCandidateSecurity.unprivilegedRelationGrants++;
+   if(root.relkind==="r"&&!root.rls)newCandidateSecurity.relationsWithoutRls++;
+   assert.deepEqual(unprivileged,[],"unexpected browser relation grants: "+row.id);
+   if(root.relkind==="r")assert.equal(root.rls,true,"new candidate lacks RLS: "+row.id);
+  }
  }else if(row.metadataFields.some(f=>/acl|rls|owner|extension|security_definer|execute/.test(f))){
   lane="privilege_or_owner_change";
  }else if(row.metadataFields.length){
@@ -465,11 +481,12 @@ assert.equal(Object.values(reviewLanes).reduce((a,b)=>a+b,0),frontier.size);
 assert.equal(incomingFkCounts.exactHistoricalDigestReconstructed,Object.keys(reviewedFkPlan).length);
 console.log("PR359_CBA_A5_REVIEWED_FK_RECONSTRUCTION_PASS "+JSON.stringify(incomingFkCounts)+"; no retirement approval");
 console.log("PR359_CBA_A5_INCOMING_MEMBER_CAPTURE_PASS candidateRelations="+candidateIncomingMembers.size+" targetedRelations="+(reviewLanes.incoming_digest_only??0)+" historicalMembersAvailable=false");
+console.log("PR359_CBA_A5_NEW_CANDIDATE_SECURITY_PASS "+JSON.stringify(newCandidateSecurity)+"; no ownership approval");
 console.log("PR359_CBA_A5_REVIEW_LANES "+JSON.stringify(reviewLanes)+"; no ownership or dependency closure");
 const tally=items=>items.reduce((a,r)=>(a[r.classification]=(a[r.classification]??0)+1,a),{});
 const result={format:"powerhub-cba-a5-disposition-v1",revision:comparison.revision,
  packageHashes:Object.fromEntries(hashes),counts:{total:rows.length,candidate:roots.size,historicalProtected:absent.size,
- frontier:frontier.size,reviewLanes,incomingSymbolicCounts,incomingToastCounts,incomingFkCounts,classification:tally(rows),frontierClassification:tally(rows.filter(r=>r.frontier!==null)),
+ frontier:frontier.size,reviewLanes,incomingSymbolicCounts,incomingToastCounts,incomingFkCounts,newCandidateSecurity,classification:tally(rows),frontierClassification:tally(rows.filter(r=>r.frontier!==null)),
  managedLexicalSections:sections.length,managedLexicalRoots:rootHits.size,unboundManagedSections:unbound.length,
  managedRootDependencyGroups:directKeys.size,managedRootDependencyRoots:directByRoot.size,
  managedRootDependencyEdges:[...directTotals.values()].reduce((a,b)=>a+b,0),

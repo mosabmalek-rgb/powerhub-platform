@@ -30,4 +30,12 @@ BEGIN
  THEN RAISE EXCEPTION 'CB-A staff status source changed; review required'; END IF;
 END $staff_guard$;
 ALTER FUNCTION public.powerhub_update_staff_profile_status(bigint,bigint,bigint,bigint,text,timestamp with time zone,timestamp with time zone,boolean) SECURITY INVOKER;
+-- New-candidate privilege review: old generator-owner creator accepts a caller
+-- supplied actor and has no internal role check; scheduler must not be browser
+-- callable. Preserve existing service/owner rights, do not add grants.
+REVOKE ALL PRIVILEGES ON FUNCTION public.powerhub_create_generator_owner(integer,character varying,character varying,character varying,character varying,text,character varying,character varying,character varying,character varying,character varying,integer,character varying,character varying,character varying,character varying,character varying,numeric,character varying,character varying,character varying,character varying,timestamp without time zone,boolean,text) FROM PUBLIC, anon, authenticated;
+REVOKE ALL PRIVILEGES ON FUNCTION public.powerhub_publish_due_platform_announcements() FROM PUBLIC, anon, authenticated;
+-- Trigger-only function. Existing auth trigger runs under its configured
+-- owner context; direct role execution is unnecessary.
+REVOKE ALL PRIVILEGES ON FUNCTION private.powerhub_create_profile_for_auth_user() FROM PUBLIC, anon, authenticated;
 COMMIT;
