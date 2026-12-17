@@ -19,6 +19,7 @@ const evidence = {
     offlineLogoutRemovedToken: true,
     offlineLogoutRevokedLease: true,
     offlineLogoutSurvivedReconnect: true,
+    offlineLogoutClearedMountedPeerTab: true,
 };
 
 test("accepts the exact disposable browser evidence at its own revision", () => {
@@ -33,6 +34,7 @@ test("rejects stale, incomplete or broader claims rather than finalizing them", 
     {...evidence, androidHttpReadingStatus: "approved"}, {...evidence, paymentListRequested: true},
     {...evidence, offlineLogoutRemovedToken: undefined}, {...evidence, offlineLogoutRevokedLease: false},
     {...evidence, offlineLogoutSurvivedReconnect: false},
+    {...evidence, offlineLogoutClearedMountedPeerTab: false},
     {...evidence, hostedAcceptance: true}, {...evidence, scope: "production"},
   ]) assert.throws(() => verifyLocalBrowserEvidence(value, revision), /independent browser evidence/);
 });

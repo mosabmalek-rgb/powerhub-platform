@@ -18,6 +18,7 @@ export function verifyLocalBrowserEvidence(evidence, revision) {
     offlineLogoutRemovedToken: true,
     offlineLogoutRevokedLease: true,
     offlineLogoutSurvivedReconnect: true,
+    offlineLogoutClearedMountedPeerTab: true,
   }, "missing, stale, or nonconforming independent browser evidence");
   return evidence;
 }

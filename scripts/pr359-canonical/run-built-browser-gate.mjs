@@ -105,7 +105,7 @@ async function until(label, fn) {
 }
 
 const profile = await mkdtemp(join(tmpdir(), "pr359-built-browser-"));
-let child, ws;
+let child, ws, peerSocket;
 let stderr = "";
 try {
   server.listen(0, "127.0.0.1");
@@ -138,30 +138,34 @@ try {
     const targets = await (await fetch("http://127.0.0.1:" + port + "/json/list")).json();
     return targets.find(entry => entry.type === "page");
   });
-  assert.ok(target.webSocketDebuggerUrl.startsWith("ws://127.0.0.1:" + port + "/"));
-  ws = new WebSocket(target.webSocketDebuggerUrl);
-  await once(ws, "open");
-  let nextId = 0;
-  const pending = new Map();
-  ws.addEventListener("message", event => {
-    const response = JSON.parse(event.data);
-    pending.get(response.id)?.(response);
-  });
-  const cdp = async (method, params) => {
-    const id = ++nextId;
-    return await new Promise((done, fail) => {
-      const timer = setTimeout(() => { pending.delete(id); fail(new Error("Chromium timed out: " + method)); }, 8000);
-      pending.set(id, response => {
-        clearTimeout(timer); pending.delete(id);
-        response.error ? fail(new Error(response.error.message)) : done(response.result);
-      });
-      ws.send(JSON.stringify({ id, method, params }));
+  const connectTarget=async description=>{
+    assert.ok(description.webSocketDebuggerUrl.startsWith("ws://127.0.0.1:" + port + "/"));
+    const socket=new WebSocket(description.webSocketDebuggerUrl);
+    await once(socket,"open");
+    let nextId=0;
+    const pending=new Map();
+    socket.addEventListener("message",event=>{
+      const response=JSON.parse(event.data);
+      pending.get(response.id)?.(response);
     });
+    const send=(method,params)=>new Promise((done,fail)=>{
+      const id=++nextId;
+      const timer=setTimeout(()=>{pending.delete(id);fail(new Error("Chromium timed out: "+method));},8000);
+      pending.set(id,response=>{
+        clearTimeout(timer);pending.delete(id);
+        response.error?fail(new Error(response.error.message)):done(response.result);
+      });
+      socket.send(JSON.stringify({id,method,params}));
+    });
+    const evalInTab=async expression=>{
+      const response=await send("Runtime.evaluate",{expression,returnByValue:true,awaitPromise:true});
+      return response.result?.value;
+    };
+    return {socket,send,evalInTab};
   };
-  const evaluate = async expression => {
-    const response = await cdp("Runtime.evaluate", { expression, returnByValue: true, awaitPromise:true });
-    return response.result?.value;
-  };
+  const primary=await connectTarget(target);
+  ws=primary.socket;
+  const {send:cdp,evalInTab:evaluate}=primary;
   const loginReady = `location.pathname === "/login" &&
     [...document.querySelectorAll("form button[type=submit]")].some(button => button.textContent.trim() === "تسجيل الدخول")`;
   const navigate = async suffix => {
@@ -271,6 +275,17 @@ try {
     await until("Readings and logout control must be mounted first",()=>evaluate(
       `(${committedReading}) === 1 && [...document.querySelectorAll('button[aria-label="تسجيل الخروج"]')]
        .some(button=>!button.disabled&&button.getClientRects().length>0)`));
+    // The second already-mounted tab must also hide its private content,
+    // without a reload or a network round trip to clear its UI.
+    const peerResult=await fetch("http://127.0.0.1:"+port+"/json/new?about:blank",{method:"PUT"});
+    assert.equal(peerResult.status,200,"open second same-profile tab");
+    const peer=await connectTarget(await peerResult.json());
+    peerSocket=peer.socket;
+    const peerUrl=origin+"/readings?offline-logout-peer";
+    const peerNavigation=await peer.send("Page.navigate",{url:peerUrl});
+    assert.ok(!peerNavigation.errorText,peerNavigation.errorText);
+    await until("Second tab did not render authorized readings before logout",()=>peer.evalInTab(
+      `location.href===${JSON.stringify(peerUrl)} && (${committedReading})===1`));
     const hasStoredToken='Object.keys(localStorage).some(key=>/^sb-.+-auth-token$/.test(key))';
     assert.equal(await evaluate(hasStoredToken),true,"real sign-in must have a persistent SDK token before logout");
     assert.equal((await evaluate(readLease))?.userId,subject);
@@ -280,6 +295,10 @@ try {
        .find(button=>!button.disabled&&button.getClientRects().length>0)?.click()`);
     await until("Offline logout must clear both live and durable browser authorization",async()=>{
       return await evaluate(loginReady) && await evaluate(readLease)===null && await evaluate(hasStoredToken)===false;
+    });
+    await until("Other mounted tab retained authorization after explicit offline logout",async()=>{
+      return await peer.evalInTab(`(${loginReady}) && (${committedReading})===0
+        && performance.getEntriesByType("navigation")[0]?.name===${JSON.stringify(peerUrl)}`);
     });
     const countAfterLogout=applicationCalls.length;
     await navigate("offline-logout-reload");
@@ -292,10 +311,13 @@ try {
     assert.equal(await evaluate(readLease),null);
     assert.equal(await evaluate(hasStoredToken),false);
     assert.equal(await evaluate(committedReading),0);
+    assert.equal(await peer.evalInTab(loginReady),true,"peer stayed signed out after reconnect");
+    assert.equal(await peer.evalInTab(committedReading),0);
     assert.equal(successfulMe,signedInReadsBeforeLogout,"the logged-out browser did not revalidate old credentials");
     assert.equal(successfulPassword,1);
     assert.deepEqual(applicationCalls.slice(countAfterLogout),[],"an explicitly logged-out browser cannot request protected procedures");
     console.log("PR359_NATIVE_BUILT_EXPLICIT_OFFLINE_LOGOUT_PASS token_removed=true lease_revoked=true origin_loss_reload_signed_out=true reconnect_requires_sign_in=true");
+    console.log("PR359_NATIVE_BUILT_OFFLINE_LOGOUT_PEER_TAB_PASS authorized_before=true private_view_unmounted=true no_peer_reload=true reconnect_signed_out=true");
     // Only fixed scope and successful assertions are exported, never data
     // from the browser profile, credentials, or transient fixture paths.
     await writeFile(evidencePath,JSON.stringify({
@@ -306,7 +328,7 @@ try {
       originLossLeaseUnchanged:true,permissionsFailClosed:true,
       androidHttpReadingRowsAfterReconnect:1,androidHttpReadingStatus:"pending_review",
       collectionsRouteDenied:true,paymentListRequested:false,
-      offlineLogoutRemovedToken:true,offlineLogoutRevokedLease:true,offlineLogoutSurvivedReconnect:true,
+      offlineLogoutRemovedToken:true,offlineLogoutRevokedLease:true,offlineLogoutSurvivedReconnect:true,offlineLogoutClearedMountedPeerTab:true,
     },null,2)+"\n",{flag:"wx",mode:0o600});
   }else{
   // Revisit once after control so the browser loads and stores real build chunks.
@@ -318,6 +340,7 @@ try {
   console.log("PR359_NATIVE_BUILT_WORKSPACE_NO_SESSION_ORIGIN_LOSS_GATE_PASS");
   }
 } finally {
+  peerSocket?.close();
   ws?.close();
   if (child?.pid && child.exitCode === null && child.signalCode === null) {
     const stopped = once(child, "exit");
