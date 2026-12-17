@@ -90,6 +90,7 @@ echo PR359_CBA_INDEPENDENT_RESTORE_SQL_PASS
 sql -qAt < scripts/pr359-cba-provider-fingerprint.sql > "$work/provider-after.json"
 node scripts/pr359-cba-provider-fingerprint.mjs "$work/provider-before.json" "$work/provider-after.json" "$work/provider-restore-evidence.json"
 echo PR359_CBA_MANAGED_PREREQUISITES_PRESERVED count=6
+sql < supabase/tests/pr359_cba_historical_acl_boundary.sql
 sql -qAt < scripts/pr359-cba-candidate-catalog.sql > "$work/catalog.json"
 docker_local exec "$container" pg_dump -w -h /var/run/postgresql -U postgres -d postgres \
  --schema-only --schema=public --schema=private --schema=powerhub_private --strict-names --format=plain --no-comments --no-security-labels \

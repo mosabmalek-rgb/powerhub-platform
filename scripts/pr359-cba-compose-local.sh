@@ -435,6 +435,14 @@ if [[ "$kind" == historical-candidate ]]; then
     echo 'PR359_CBA_SMS_RECEIPT_CLAIM_GROUP_FAIL' >&2
     runtime_failed=1
   fi
+  # Restore source-observed restrictive application ACL before extraction.
+  if sql < supabase/tests/fixtures/pr359_cba_historical_acl_hardening_candidate_20261217.sql &&
+     sql < supabase/tests/pr359_cba_historical_acl_boundary.sql; then
+    echo PR359_CBA_HISTORICAL_RESTRICTIVE_ACL_GROUP_PASS
+  else
+    echo PR359_CBA_HISTORICAL_RESTRICTIVE_ACL_GROUP_FAIL >&2
+    runtime_failed=1
+  fi
   # Capture only the application schema after candidate installation and
   # before any business fixture. Managed schemas, data and globals are excluded.
   if [[ "$snapshot_requested" == true && "$runtime_failed" == 0 ]]; then
