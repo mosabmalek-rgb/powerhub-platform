@@ -1,6 +1,6 @@
 {
   "format": "PR359_CB_A_NONLITERAL_CANDIDATE_SOURCE_REVIEW_V1",
-  "reviewed_commit": "c0d584489f31dc2b415772867192ab27933be53b",
+  "reviewed_commit": "03dd267f8a6822bcd90546b0218a1fcbfaefbc20",
   "historical_reference_blob": "47476cee7da4e4ab78cf6f43f215b5aa49c1beec",
   "scope": "Exact lexical sites and bounded targets; financial rollback retry and disposable HTTP replay. Non-authorizing.",
   "review": [
@@ -126,59 +126,59 @@
     },
     {
       "file": "scripts/pr359-cba-independent-restore.sh",
-      "blob": "fc03c8b5e68398fa65e6c0f72086a4623c531acc",
-      "line": 514,
+      "blob": "47b93a264ba911e29c743c43cae7368820aae6e2",
+      "line": 515,
       "classification": "disposable_python_http_helper_declaration",
       "targets": [],
-      "observation": "Python helper declaration, not a call. Constructs loopback RPC URL; only called in the three-family finite loop. Re-reviewed after insertion of the read-only historical restrictive ACL check; finite call targets and loopback guards unchanged."
+      "observation": "Python helper declaration, not a call. Constructs loopback RPC URL; only called in the three-family finite loop. Re-reviewed after insertion of the read-only historical restrictive ACL check; finite call targets and loopback guards unchanged. Re-reviewed after provider-component and committed V2 preflight checks; bounded RPC targets unchanged."
     },
     {
       "file": "scripts/pr359-cba-independent-restore.sh",
-      "blob": "fc03c8b5e68398fa65e6c0f72086a4623c531acc",
-      "line": 617,
+      "blob": "47b93a264ba911e29c743c43cae7368820aae6e2",
+      "line": 618,
       "classification": "disposable_http_literal_union",
       "targets": [
         "powerhub_cba_deposit_receipt_correction_approve",
         "powerhub_cba_deposit_refund_recovery_approve",
         "powerhub_cba_deposit_application_correction_approve"
       ],
-      "observation": "Finite correction approval family loop, fixed RPC suffix, disposable restored clone only. Anonymous and authenticated ACL rejection. No hosted or global caller approval. Re-reviewed after insertion of the read-only historical restrictive ACL check; finite call targets and loopback guards unchanged."
+      "observation": "Finite correction approval family loop, fixed RPC suffix, disposable restored clone only. Anonymous and authenticated ACL rejection. No hosted or global caller approval. Re-reviewed after insertion of the read-only historical restrictive ACL check; finite call targets and loopback guards unchanged. Re-reviewed after provider-component and committed V2 preflight checks; bounded RPC targets unchanged."
     },
     {
       "file": "scripts/pr359-cba-independent-restore.sh",
-      "blob": "fc03c8b5e68398fa65e6c0f72086a4623c531acc",
-      "line": 619,
+      "blob": "47b93a264ba911e29c743c43cae7368820aae6e2",
+      "line": 620,
       "classification": "disposable_http_literal_union",
       "targets": [
         "powerhub_cba_deposit_receipt_correction_approve",
         "powerhub_cba_deposit_refund_recovery_approve",
         "powerhub_cba_deposit_application_correction_approve"
       ],
-      "observation": "Finite correction approval family loop, fixed RPC suffix, disposable restored clone only. Cross-site denial. No hosted or global caller approval. Re-reviewed after insertion of the read-only historical restrictive ACL check; finite call targets and loopback guards unchanged."
+      "observation": "Finite correction approval family loop, fixed RPC suffix, disposable restored clone only. Cross-site denial. No hosted or global caller approval. Re-reviewed after insertion of the read-only historical restrictive ACL check; finite call targets and loopback guards unchanged. Re-reviewed after provider-component and committed V2 preflight checks; bounded RPC targets unchanged."
     },
     {
       "file": "scripts/pr359-cba-independent-restore.sh",
-      "blob": "fc03c8b5e68398fa65e6c0f72086a4623c531acc",
-      "line": 621,
+      "blob": "47b93a264ba911e29c743c43cae7368820aae6e2",
+      "line": 622,
       "classification": "disposable_http_literal_union",
       "targets": [
         "powerhub_cba_deposit_receipt_correction_approve",
         "powerhub_cba_deposit_refund_recovery_approve",
         "powerhub_cba_deposit_application_correction_approve"
       ],
-      "observation": "Finite correction approval family loop, fixed RPC suffix, disposable restored clone only. Self-approval denial. No hosted or global caller approval. Re-reviewed after insertion of the read-only historical restrictive ACL check; finite call targets and loopback guards unchanged."
+      "observation": "Finite correction approval family loop, fixed RPC suffix, disposable restored clone only. Self-approval denial. No hosted or global caller approval. Re-reviewed after insertion of the read-only historical restrictive ACL check; finite call targets and loopback guards unchanged. Re-reviewed after provider-component and committed V2 preflight checks; bounded RPC targets unchanged."
     },
     {
       "file": "scripts/pr359-cba-independent-restore.sh",
-      "blob": "fc03c8b5e68398fa65e6c0f72086a4623c531acc",
-      "line": 623,
+      "blob": "47b93a264ba911e29c743c43cae7368820aae6e2",
+      "line": 624,
       "classification": "disposable_http_literal_union",
       "targets": [
         "powerhub_cba_deposit_receipt_correction_approve",
         "powerhub_cba_deposit_refund_recovery_approve",
         "powerhub_cba_deposit_application_correction_approve"
       ],
-      "observation": "Finite correction approval family loop, fixed RPC suffix, disposable restored clone only. Exact service-role replay. No hosted or global caller approval. Re-reviewed after insertion of the read-only historical restrictive ACL check; finite call targets and loopback guards unchanged."
+      "observation": "Finite correction approval family loop, fixed RPC suffix, disposable restored clone only. Exact service-role replay. No hosted or global caller approval. Re-reviewed after insertion of the read-only historical restrictive ACL check; finite call targets and loopback guards unchanged. Re-reviewed after provider-component and committed V2 preflight checks; bounded RPC targets unchanged."
     }
   ],
   "full_caller_closure_approved": false,

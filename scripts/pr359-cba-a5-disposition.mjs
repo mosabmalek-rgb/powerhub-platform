@@ -347,6 +347,57 @@ function reviewToastIdentity(id,members,historicalDigest){
  return {candidateToastIdentity:member.peer_identity,historicalToastIdentity:historical.toast_identity,reconstructedDigest,exactHistoricalDigestReconstructed:reconstructedDigest===historicalDigest};
 }
 
+// Exact reviewed FK changes, independently rechecked against the archived historical
+// incoming digests. Never normalize arbitrary differences or approve retirement.
+const reviewedFkPlan={
+ "public.billing_adjustments#r": {
+  "added": [
+   "financial_deposit_application_corrections_cb_adjustment_id_fkey on public.financial_deposit_application_corrections_cba"
+  ],
+  "removed": []
+ },
+ "public.sites#r": {
+  "added": [],
+  "removed": [
+   "emergency_requests_site_id_fkey on public.emergency_requests"
+  ]
+ },
+ "public.subscriber_balance_ledger#r": {
+  "added": [
+   "financial_deposit_application_lot_re_restoration_ledger_id_fkey on public.financial_deposit_application_lot_restorations_cba",
+   "financial_deposit_application_lot_restoratio_allocation_id_fkey on public.financial_deposit_application_lot_restorations_cba",
+   "financial_deposit_application_lot_restorations__receipt_id_fkey on public.financial_deposit_application_lot_restorations_cba"
+  ],
+  "removed": []
+ }
+};
+const incomingFkCounts={exactHistoricalDigestReconstructed:0,unresolved:0,addedForeignKeys:0,removedHistoricalForeignKeys:0,historicalEdgesReconstructed:0};
+function reviewIncomingFk(id,old,current){
+ const plan=reviewedFkPlan[id],historical=toastById.get(id),raw=incomingRawById.get(id);
+ if(!plan||!historical||!raw)return {exactHistoricalDigestReconstructed:false};
+ const lines=raw.split("\n");
+ assert.equal(lines.length,current.incoming_edges,id);
+ assert.equal(createHash("sha256").update(raw).digest("hex"),current.incoming_sha256,id);
+ const toast=lines.filter(l=>JSON.parse(l).peer_type==="toast table");
+ assert.equal(toast.length,1,id);
+ const m=JSON.parse(toast[0]);
+ assert.deepEqual({...m,peer_identity:"<toast>"},{peer_type:"toast table",dependency:"i",peer_subid:0,root_subid:0,peer_schema:"pg_toast",peer_catalog:"pg_class",peer_identity:"<toast>"});
+ assert.match(m.peer_identity,/^pg_toast\.pg_toast_\d+$/);
+ const fkLine=peer_identity=>'{"peer_type": "table constraint", "dependency": "n", "peer_subid": 0, "root_subid": 1, "peer_schema": "public", "peer_catalog": "pg_constraint", "peer_identity": '+JSON.stringify(peer_identity)+'}';
+ let adjusted=lines.map(l=>l===toast[0]?l.replace(JSON.stringify(m.peer_identity),JSON.stringify(historical.toast_identity)):l);
+ for(const name of plan.added){
+  const matches=adjusted.filter(l=>JSON.parse(l).peer_identity===name);
+  assert.equal(matches.length,1,id+" "+name);assert.deepEqual(JSON.parse(matches[0]),JSON.parse(fkLine(name)));
+  adjusted=adjusted.filter(l=>l!==matches[0]);
+ }
+ for(const name of plan.removed){
+  assert.ok(!adjusted.some(l=>JSON.parse(l).peer_identity===name));
+  adjusted.push(fkLine(name));
+ }
+ const reconstructedDigest=createHash("sha256").update(adjusted.sort().join("\n")).digest("hex");
+ const exactHistoricalDigestReconstructed=adjusted.length===old.incoming_edges&&reconstructedDigest===old.incoming_sha256;
+ return {exactHistoricalDigestReconstructed,reconstructedDigest,addedForeignKeys:plan.added,removedHistoricalForeignKeys:plan.removed,historicalEdges:adjusted.length,retirementApproved:false};
+}
 const reviewLanes={};
 for(const row of rows.filter(r=>r.frontier!==null)){
  const source=sources.get(key(row));
@@ -388,6 +439,17 @@ for(const row of rows.filter(r=>r.frontier!==null)){
   lane="incoming_digest_only";
  }else{
   assert.ok(row.dependencyFields.length);lane="other_dependency_change";
+  if(reviewedFkPlan[row.id]){
+   assert.equal(row.kind,"relation");assert.ok(old&&current);
+   assert.deepEqual([...row.dependencyFields].sort(),["incoming_edges","incoming_sha256"]);
+   const evidence=reviewIncomingFk(row.id,old,current);
+   row.reviewedIncomingForeignKeys=evidence;
+   assert.equal(evidence.exactHistoricalDigestReconstructed,true,"reviewed FK reconstruction drift: "+row.id);
+   incomingFkCounts.exactHistoricalDigestReconstructed++;
+   incomingFkCounts.addedForeignKeys+=evidence.addedForeignKeys.length;
+   incomingFkCounts.removedHistoricalForeignKeys+=evidence.removedHistoricalForeignKeys.length;
+   incomingFkCounts.historicalEdgesReconstructed+=evidence.historicalEdges;
+  }else incomingFkCounts.unresolved++;
  }
  const anchors=source.references.filter(r=>["migration","candidate_sql"].includes(r.category));
  if(row.frontier!=="historical_only")assert.equal(anchors.length>0,row.provenanceObserved,row.id);
@@ -400,12 +462,14 @@ for(const row of rows.filter(r=>r.frontier!==null)){
  reviewLanes[lane]=(reviewLanes[lane]??0)+1;
 }
 assert.equal(Object.values(reviewLanes).reduce((a,b)=>a+b,0),frontier.size);
+assert.equal(incomingFkCounts.exactHistoricalDigestReconstructed,Object.keys(reviewedFkPlan).length);
+console.log("PR359_CBA_A5_REVIEWED_FK_RECONSTRUCTION_PASS "+JSON.stringify(incomingFkCounts)+"; no retirement approval");
 console.log("PR359_CBA_A5_INCOMING_MEMBER_CAPTURE_PASS candidateRelations="+candidateIncomingMembers.size+" targetedRelations="+(reviewLanes.incoming_digest_only??0)+" historicalMembersAvailable=false");
 console.log("PR359_CBA_A5_REVIEW_LANES "+JSON.stringify(reviewLanes)+"; no ownership or dependency closure");
 const tally=items=>items.reduce((a,r)=>(a[r.classification]=(a[r.classification]??0)+1,a),{});
 const result={format:"powerhub-cba-a5-disposition-v1",revision:comparison.revision,
  packageHashes:Object.fromEntries(hashes),counts:{total:rows.length,candidate:roots.size,historicalProtected:absent.size,
- frontier:frontier.size,reviewLanes,incomingSymbolicCounts,incomingToastCounts,classification:tally(rows),frontierClassification:tally(rows.filter(r=>r.frontier!==null)),
+ frontier:frontier.size,reviewLanes,incomingSymbolicCounts,incomingToastCounts,incomingFkCounts,classification:tally(rows),frontierClassification:tally(rows.filter(r=>r.frontier!==null)),
  managedLexicalSections:sections.length,managedLexicalRoots:rootHits.size,unboundManagedSections:unbound.length,
  managedRootDependencyGroups:directKeys.size,managedRootDependencyRoots:directByRoot.size,
  managedRootDependencyEdges:[...directTotals.values()].reduce((a,b)=>a+b,0),

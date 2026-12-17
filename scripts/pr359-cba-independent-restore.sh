@@ -42,7 +42,7 @@ done
  { echo 'PR359_CBA_INDEPENDENT_CRON_WORKER_NOT_DISABLED' >&2; exit 1; }
 echo 'PR359_CBA_INDEPENDENT_CRON_WORKER_DISABLED; disposable only'
 work="$(mktemp -d "$RUNNER_TEMP/cba-import.XXXXXX")"
-trap 'rm -f -- "$work/import.sql" "$work/catalog.json" "$work/restored.sql" "$work/baseline-public.sql" "${work}/baseline-catalog.json" "$work/reference-seed-committed-local.sql" "$work/reference-seed-committed-observed.json" "${work}/reference-seed-committed-counts.json" "$work/runtime-clone-catalog.json" "$work/runtime-clone-seed.json" "$work/provider-before.json" "$work/provider-after.json" "$work/provider-restore-evidence.json"; rmdir -- "$work"' EXIT
+trap 'rm -f -- "$work/import.sql" "$work/catalog.json" "$work/restored.sql" "$work/baseline-public.sql" "${work}/baseline-catalog.json" "$work/reference-seed-committed-local.sql" "$work/reference-seed-committed-observed.json" "${work}/reference-seed-committed-counts.json" "$work/runtime-clone-catalog.json" "$work/runtime-clone-seed.json" "$work/provider-before.json" "$work/provider-after.json" "$work/provider-restore-evidence.json" "$work/provider-components-before.json" "$work/provider-components-after.json"; rmdir -- "$work"' EXIT
 # Capture fresh provider defaults without modifying them. The temporary
 # import adapter refuses any difference, and final dump parity includes them.
 docker_local exec "$container" pg_dump -w -h /var/run/postgresql -U postgres -d postgres \
@@ -80,14 +80,14 @@ echo PR359_CBA_INDEPENDENT_RESTORE_PG_TRGM_PREREQUISITE_PASS
 # extensions.digest and extensions.gin_trgm_ops. Record only a digest,
 # never provider definitions or data. Verify their metadata is unchanged
 # across the disposable application import.
-sql -qAt < scripts/pr359-cba-provider-fingerprint.sql > "$work/provider-before.json"
+sql -qAt < scripts/pr359-cba-provider-fingerprint.sql > "$work/provider-before.json"; sql -qAt < scripts/pr359-cba-provider-components.sql > "$work/provider-components-before.json"
 node scripts/pr359-cba-provider-fingerprint.mjs "$work/provider-before.json" "$work/provider-before.json" >/dev/null
 echo PR359_CBA_INDEPENDENT_RESTORE_BEGIN
 # Use the existing owner context, no escalation or error suppression. If any
 # dependency, owner, ACL, or schema definition fails, rollback the entire import.
 sql --single-transaction -q -f - < "$work/import.sql"
 echo PR359_CBA_INDEPENDENT_RESTORE_SQL_PASS
-sql -qAt < scripts/pr359-cba-provider-fingerprint.sql > "$work/provider-after.json"
+sql -qAt < scripts/pr359-cba-provider-fingerprint.sql > "$work/provider-after.json"; sql -qAt < scripts/pr359-cba-provider-components.sql > "$work/provider-components-after.json"; cmp -s "$work/provider-components-before.json" "$work/provider-components-after.json"
 node scripts/pr359-cba-provider-fingerprint.mjs "$work/provider-before.json" "$work/provider-after.json" "$work/provider-restore-evidence.json"
 echo PR359_CBA_MANAGED_PREREQUISITES_PRESERVED count=6
 sql < supabase/tests/pr359_cba_historical_acl_boundary.sql
@@ -454,6 +454,7 @@ BEGIN
  RAISE NOTICE 'PR359_CBA_INDEPENDENT_COMMITTED_PAYMENT_QUEUE_PASS payments=3 total=75 pending=3 replay=0; no delivery';
 END $observed$;
 SQL
+ preflight_tenant="$(runtime_sql -qAt -c "SELECT id FROM public.tenants WHERE slug='cba-a2-vis-fixture'")"; [[ "$preflight_tenant" =~ ^[0-9]+$ ]]; runtime_sql -qAt -v cba_preflight_tenant_id="$preflight_tenant" < scripts/pr359-cba-a2-cutover-preflight.sql | awk -F'|' 'NF!=11 || $3!=0 || $4!=0 || $5!=0 || $6!=0 || $7!=0 || $8!=0 || $10!="NO_BLOCKER_OBSERVED_IN_SNAPSHOT" || $11!="f" {bad=1} {fenced+=$9; rows++} END {exit (bad || !rows || fenced!=3)}'; echo PR359_CBA_COMMITTED_V2_PREFLIGHT_PASS
  # Exercise all three financial correction families on this independently
  # restored baseline, with real concurrent commits and exact retries.
  (
@@ -712,7 +713,7 @@ install -m 600 "$work/import.sql" "$verified/verified-import.sql"
 install -m 600 "$work/baseline-public.sql" "$verified/fresh-provider-public.sql"
 install -m 600 "$work/baseline-catalog.json" "$verified/fresh-provider-catalog.json"
 install -m 600 scripts/pr359-cba-provider-fingerprint.sql "$verified/provider-fingerprint.sql"
-install -m 600 "$work/provider-restore-evidence.json" "$verified/provider-restore-evidence.json"
+install -m 600 "$work/provider-restore-evidence.json" "$verified/provider-restore-evidence.json"; install -m 600 "$work/provider-components-after.json" "$verified/provider-components.json"
 install -m 600 "$RUNNER_TEMP/cba-independent-parity-report.json" "$verified/independent-parity-report.json"
 install -m 600 "$RUNNER_TEMP/cba-a5-disposition.json" "$verified/a5-disposition.json"
 install -m 600 "$RUNNER_TEMP/cba-local-browser-evidence.json" "$verified/local-browser-evidence.json"
@@ -739,5 +740,5 @@ printf '%s\n' "commit=$(git rev-parse HEAD)" "empty_application_tables=$actual_t
   'provider_prerequisite=pg_trgm_in_extensions; exact fresh provider defaults required' \
   > "$verified/verified-candidate-manifest.txt"
 node scripts/pr359-cba-finalize-clean-build.mjs "$verified"
-(cd "$verified" && sha256sum application-schema.sql public-schema.sql candidate-catalog.json candidate-identity-comparison.json manifest.txt source-inventory.json reference-seed-candidate.json source-SHA256SUMS verified-import.sql fresh-provider-public.sql fresh-provider-catalog.json provider-fingerprint.sql provider-restore-evidence.json independent-parity-report.json a5-disposition.json historical-live-source-archive.json knowledge-seed-candidate.sql knowledge-seed-local-verification.sql reference-seed-committed-counts.json reference-seed-projection.sql reference-seed-rollback-proof.sql reference-seed-install-local.sql public-url-bootstrap-local.sql identity-knowledge-bootstrap-local.sql verified-candidate-manifest.txt local-browser-evidence.json local-financial-evidence.json clean-build-acceptance.json > SHA256SUMS && sha256sum --strict -c SHA256SUMS)
+(cd "$verified" && sha256sum application-schema.sql public-schema.sql candidate-catalog.json candidate-identity-comparison.json manifest.txt source-inventory.json reference-seed-candidate.json source-SHA256SUMS verified-import.sql fresh-provider-public.sql fresh-provider-catalog.json provider-fingerprint.sql provider-restore-evidence.json provider-components.json independent-parity-report.json a5-disposition.json historical-live-source-archive.json knowledge-seed-candidate.sql knowledge-seed-local-verification.sql reference-seed-committed-counts.json reference-seed-projection.sql reference-seed-rollback-proof.sql reference-seed-install-local.sql public-url-bootstrap-local.sql identity-knowledge-bootstrap-local.sql verified-candidate-manifest.txt local-browser-evidence.json local-financial-evidence.json clean-build-acceptance.json > SHA256SUMS && sha256sum --strict -c SHA256SUMS)
 echo 'PR359_CBA_VERIFIED_BASELINE_CANDIDATE_PACKAGE_PASS; no release authorization'

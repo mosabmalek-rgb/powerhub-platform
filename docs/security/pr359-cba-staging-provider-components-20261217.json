@@ -1,0 +1,60 @@
+{
+  "environment": "powerhub-staging-dr",
+  "observedDate": "2026-12-17",
+  "snapshot": {
+    "format": "powerhub-cba-provider-components-v1",
+    "components": [
+      {
+        "owner": "postgres",
+        "strict": true,
+        "symbol": "extensions.digest",
+        "signature": "bytea, text",
+        "acl_sha256": "73418b2708f28d82514f85dce790aa45ce37ef5dedb3a69233a0787098f892ae",
+        "volatility": "i",
+        "result_type": "bytea",
+        "anon_execute": true,
+        "service_execute": true,
+        "security_definer": false,
+        "definition_sha256": "53b6c34c27c86e4466e4b562104d9cac51febbc1bbadafa2c5d1a7ac81d015b3",
+        "authenticated_execute": true
+      },
+      {
+        "owner": "postgres",
+        "strict": true,
+        "symbol": "extensions.digest",
+        "signature": "text, text",
+        "acl_sha256": "73418b2708f28d82514f85dce790aa45ce37ef5dedb3a69233a0787098f892ae",
+        "volatility": "i",
+        "result_type": "bytea",
+        "anon_execute": true,
+        "service_execute": true,
+        "security_definer": false,
+        "definition_sha256": "ab7a61f8768189dc1783433785f02808cfb17a200faa4ce270284f76e0156226",
+        "authenticated_execute": true
+      },
+      {
+        "owner": "supabase_realtime_admin",
+        "strict": false,
+        "symbol": "realtime.send",
+        "signature": "payload jsonb, event text, topic text, private boolean",
+        "acl_sha256": "a0557e1f12bdafcf6e310852383fd30f63b20bd1e336ae41663f0dbb9d7f55a5",
+        "volatility": "v",
+        "result_type": "void",
+        "anon_execute": true,
+        "service_execute": true,
+        "security_definer": false,
+        "definition_sha256": "a59ff7fd7608eb6b987fbeb20e49aacb0b29f7ee75dbf5046e10bc5f1d058f33",
+        "authenticated_execute": true
+      }
+    ],
+    "digestVectors": {
+      "text_sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+      "bytea_sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+      "empty_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "text_null_strict": true,
+      "bytea_null_strict": true
+    },
+    "realtimeSendInvoked": false
+  },
+  "hostedCompatibilityApproved": false
+}

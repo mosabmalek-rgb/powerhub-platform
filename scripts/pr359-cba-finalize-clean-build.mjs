@@ -7,6 +7,7 @@ import {createHash} from "node:crypto";
 import {execFileSync} from "node:child_process";
 import {verifyLocalBrowserEvidence,verifyLocalFinancialEvidence} from "./pr359-cba-local-browser-evidence.mjs";
 import {verifyLocalProviderRestore,compareHostedProviderObservation} from "./pr359-cba-provider-fingerprint.mjs";
+import {compareProviderComponents} from "./pr359-cba-provider-components.mjs";
 import {verifyOwnershipBoundary} from "./pr359-cba-a5-ownership-boundary.mjs";
 const [dir]=process.argv.slice(2);
 assert.ok(dir&&process.argv.length===3);
@@ -74,7 +75,7 @@ const required=[
  "docs/security/pr359-cba-staging-legacy-preflight-20261217.json","docs/security/pr359-cba-staging-provider-fingerprint-20261217.json",
  "scripts/pr359-cba-a5-disposition.mjs","scripts/pr359-cba-a5-ownership-boundary.mjs","scripts/pr359-canonical/run-built-browser-gate.mjs",
  "scripts/pr359-cba-local-browser-evidence.mjs","scripts/pr359-cba-provider-fingerprint.sql",
- "scripts/pr359-cba-provider-fingerprint.mjs"
+ "scripts/pr359-cba-provider-fingerprint.mjs","scripts/pr359-cba-provider-components.sql","scripts/pr359-cba-provider-components.mjs","docs/security/pr359-cba-staging-provider-components-20261217.json"
 ];
 const bindings=required.map(path=>{
  const row=inventory.candidateInputs.find(r=>r.path===path);
@@ -85,6 +86,8 @@ const bindings=required.map(path=>{
  return {path,sha256:row.sha256};
 });
 const hostedProviderComparison=compareHostedProviderObservation(provider,revision,JSON.parse(readFileSync("docs/security/pr359-cba-staging-provider-fingerprint-20261217.json","utf8")));
+const providerComponentComparison=compareProviderComponents(json("provider-components.json"),JSON.parse(readFileSync("docs/security/pr359-cba-staging-provider-components-20261217.json","utf8")));
+assert.equal(disposition.counts.incomingFkCounts.exactHistoricalDigestReconstructed,3);
 const legacyObservation=JSON.parse(readFileSync("docs/security/pr359-cba-staging-legacy-preflight-20261217.json","utf8"));
 assert.equal(legacyObservation.environment,"powerhub-staging-dr");
 assert.match(legacyObservation.observedDate,/^\d{4}-\d{2}-\d{2}$/);
@@ -108,12 +111,12 @@ const result={
  financialCorrections:{...finance,mixedFamilyHttpConcurrencyPassed:true,crossPeriodCashCorrectionRacePassed:true,settlementSourceRacePassed:true,globalLockOrderApproved:false,operationalCutoverApproved:false},
  messaging:{committedPaymentQueuePassed:true,validAndInvalidReceiptBoundaryPassed:true,legacyProducerCleanStartBoundaryPassed:true,providerDeliveryTested:false,hostedCutoverApproved:false,legacyObservation,postInstallV2PreflightRequired:true},
  managedDependencies:{localRootParityPassed:true,localChildParityPassed:true,providerOwnershipApproved:false,providerSymbolsUnchanged:Object.keys(provider.before.symbols).length,
-  postgresMajor:provider.before.postgresMajor,hostedCompatibilityApproved:false,hostedProviderComparison},
+  postgresMajor:provider.before.postgresMajor,hostedCompatibilityApproved:false,hostedProviderComparison,providerComponentComparison,reviewedIncomingForeignKeys:disposition.counts.incomingFkCounts},
  referenceSeed:{localRestorePassed:true,rows:150,relations:11,releaseSeedAccepted:false},
  knowledgeSeed:{localBootstrapPassed:true,articles:27,realAuthorApproved:false,identityTransferApproved:false},
  ownershipBoundary,
  sourceBindings:bindings,
- evidenceHashes:Object.fromEntries(["a5-disposition.json","candidate-catalog.json","candidate-identity-comparison.json","independent-parity-report.json","historical-live-source-archive.json","verified-candidate-manifest.txt","reference-seed-committed-counts.json","local-browser-evidence.json","local-financial-evidence.json","provider-restore-evidence.json","provider-fingerprint.sql"].map(name=>[name,digest(read(name))])),
+ evidenceHashes:Object.fromEntries(["a5-disposition.json","candidate-catalog.json","candidate-identity-comparison.json","independent-parity-report.json","historical-live-source-archive.json","verified-candidate-manifest.txt","reference-seed-committed-counts.json","local-browser-evidence.json","local-financial-evidence.json","provider-restore-evidence.json","provider-fingerprint.sql","provider-components.json"].map(name=>[name,digest(read(name))])),
  historicalReplayAccepted:false,ownershipApproved:false,globalCallerClosureApproved:false,globalLockOrderApproved:false,
  hostedDeletionAuthorized:false,destructiveAllowlist:[],releaseAuthorized:false,cbAFinalAccepted:false
 };
