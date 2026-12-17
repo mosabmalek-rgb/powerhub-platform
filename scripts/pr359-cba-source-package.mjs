@@ -90,6 +90,7 @@ const candidateRoots=[
   "scripts/pr359-cba-finalize-clean-build.mjs",
   "scripts/pr359-cba-provider-fingerprint.sql",
   "scripts/pr359-cba-provider-components.sql",
+  "supabase/tests/pr359_cba_provider_realtime_rollback.sql",
   "scripts/pr359-cba-provider-components.mjs",
   "docs/security/pr359-cba-staging-provider-components-20261217.json",
   "scripts/pr359-cba-provider-fingerprint.mjs",

@@ -264,7 +264,7 @@ async function main(){
   // Verify the committed audit chain needed to review an individual
   // correction, not just final balances. Query each action on its original
   // entity, then require exactly one write across repeat/concurrent approvals.
-  await Promise.all(postingResults.map(async ({kind,entryId,sourceId,operationId,originalSourceId,originalGLId,reason,reference})=>{
+  const correctionAuditFamilies=await Promise.all(postingResults.map(async ({kind,entryId,sourceId,operationId,originalSourceId,originalGLId,reason,reference})=>{
    const application=kind==="application";
    const action=kind==="receipt"?"deposit_receipt_compensated":kind==="refund"?"deposit_refund_recovered":"deposit_application_corrected";
    // The application contract audits the invoice (not the adjustment); bind
@@ -295,7 +295,9 @@ async function main(){
      row?.[cash?"refundDocumentReference":"recoveryReference"],Number(row?.[cash?"refundPaymentId":"recoveryPaymentId"]),
      Number(row?.[cash?"refundGLId":"recoveryGLId"])],[operationId,maker,checker,reason,originalGLId,reference,sourceId,entryId]);
    }
+   return kind;
   }));
+  assert.deepEqual(correctionAuditFamilies.slice().sort(),["application","receipt","refund"]);
   console.log("PR359_CBA_RESTORED_TRPC_CORRECTION_AUDIT_CHAIN_PASS families=3 unique_after_replay=true maker_checker_bound=true original_source_bound=true no_certification=true");
   console.log("PR359_CBA_RESTORED_TRPC_CORRECTION_GL_POSTINGS_PASS receipt=41:2260/1010 refund=42:1020/2260 application=43:1200/2260 no_certification=true");
   console.log("PR359_CBA_RESTORED_TRPC_CORRECTION_SUBLEDGER_LINK_PASS cash=-41 wallet=42 noncash_lot=43 unique_after_replay=true");
@@ -574,6 +576,7 @@ async function main(){
    currentSettlementStatus:"locked",currentSettlementVariance:Number(audits[0].after_data.difference),
    currentSettlementAuditRows:audits.length,concurrentTransitionStages:3,
    lockedSourceWritesDenied:lockedWriteResults.length,correctionFamilyPostings,
+   correctionAuditFamilies:correctionAuditFamilies.slice().sort(),
    releaseAuthorized:false,
   },null,2)+"\n",{flag:"wx",mode:0o600});
   console.log("PR359_CBA_RESTORED_TRPC_SETTLEMENT_CONCURRENT_TRANSITIONS_PASS stages=3 duplicate_requests=3 audit=4");

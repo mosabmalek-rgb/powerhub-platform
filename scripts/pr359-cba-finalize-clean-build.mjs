@@ -5,7 +5,7 @@ import {readFileSync,writeFileSync} from "node:fs";
 import {join} from "node:path";
 import {createHash} from "node:crypto";
 import {execFileSync} from "node:child_process";
-import {verifyLocalBrowserEvidence,verifyLocalFinancialEvidence} from "./pr359-cba-local-browser-evidence.mjs";
+import {verifyLocalBrowserEvidence,verifyLocalFinancialEvidence,verifyLocalMobileSuspensionEvidence} from "./pr359-cba-local-browser-evidence.mjs";
 import {verifyLocalProviderRestore,compareHostedProviderObservation} from "./pr359-cba-provider-fingerprint.mjs";
 import {compareProviderComponents} from "./pr359-cba-provider-components.mjs";
 import {verifyOwnershipBoundary} from "./pr359-cba-a5-ownership-boundary.mjs";
@@ -25,6 +25,12 @@ const browser=verifyLocalBrowserEvidence(json("local-browser-evidence.json"),rev
 const provider=verifyLocalProviderRestore(json("provider-restore-evidence.json"),revision);
 assert.deepEqual(read("provider-fingerprint.sql"),readFileSync("scripts/pr359-cba-provider-fingerprint.sql"));
 const finance=verifyLocalFinancialEvidence(json("local-financial-evidence.json"),revision);
+const mobileSuspension=verifyLocalMobileSuspensionEvidence(json("local-mobile-suspension-evidence.json"),revision);
+const localV2Preflight=json("local-v2-preflight.json");
+assert.ok(Number.isSafeInteger(localV2Preflight.observedAutomationRows)&&localV2Preflight.observedAutomationRows>0);
+assert.deepEqual(localV2Preflight,{format:"powerhub-cba-local-v2-preflight-v1",observedAutomationRows:localV2Preflight.observedAutomationRows,fencedMessages:3,legacyOrActiveRunBlockers:0,unfencedMessages:0,cutoverAuthorized:false});
+const localRealtimeRollback=json("local-realtime-rollback.json");
+assert.deepEqual(localRealtimeRollback,{format:"powerhub-cba-local-realtime-rollback-v1",generatedPayloadIdMatched:true,suppliedPayloadIdPreserved:true,privateBroadcastRowsObserved:2,committedProbeRows:0,hostedInvoked:false});
 for(const key of ["independent_restore_passed","independent_initialized_runtime_passed","independent_payment_visibility_passed","independent_committed_payment_queue_passed","independent_correction_race_passed","independent_correction_trpc_fresh_lifecycle_passed","local_mixed_correction_concurrency_passed","local_invoice_share_8arg_trial_passed","local_mobile_session_sql_concurrency_passed","local_mobile_http_refresh_reading_delta_passed","local_mobile_password_login_single_device_passed","local_cash_wallet_report_passed","local_sms_receipt_claim_boundary_passed","independent_committed_queue_dispatch_boundary_passed","independent_settlement_source_race_passed","local_identity_knowledge_bootstrap_passed","candidate_only"])
  assert.equal(manifest.get(key),"true",key);
 for(const key of ["release_authorized","ownership_approved","historical_replay_accepted","seed_data_accepted","identity_transfer_accepted"])
@@ -75,7 +81,7 @@ const required=[
  "docs/security/pr359-cba-staging-legacy-preflight-20261217.json","docs/security/pr359-cba-staging-provider-fingerprint-20261217.json",
  "scripts/pr359-cba-a5-disposition.mjs","scripts/pr359-cba-a5-ownership-boundary.mjs","scripts/pr359-canonical/run-built-browser-gate.mjs",
  "scripts/pr359-cba-local-browser-evidence.mjs","scripts/pr359-cba-provider-fingerprint.sql",
- "scripts/pr359-cba-provider-fingerprint.mjs","scripts/pr359-cba-provider-components.sql","scripts/pr359-cba-provider-components.mjs","docs/security/pr359-cba-staging-provider-components-20261217.json"
+ "scripts/pr359-cba-provider-fingerprint.mjs","scripts/pr359-cba-provider-components.sql","scripts/pr359-cba-provider-components.mjs","docs/security/pr359-cba-staging-provider-components-20261217.json","supabase/tests/pr359_cba_provider_realtime_rollback.sql"
 ];
 const bindings=required.map(path=>{
  const row=inventory.candidateInputs.find(r=>r.path===path);
@@ -88,6 +94,7 @@ const bindings=required.map(path=>{
 const hostedProviderComparison=compareHostedProviderObservation(provider,revision,JSON.parse(readFileSync("docs/security/pr359-cba-staging-provider-fingerprint-20261217.json","utf8")));
 const providerComponentComparison=compareProviderComponents(json("provider-components.json"),JSON.parse(readFileSync("docs/security/pr359-cba-staging-provider-components-20261217.json","utf8")));
 assert.equal(disposition.counts.incomingFkCounts.exactHistoricalDigestReconstructed,3);
+assert.deepEqual(disposition.counts.newCandidateSecurity,{functions:76,relations:7,unprivilegedFunctionExecute:0,unprivilegedRelationGrants:0,relationsWithoutRls:0});
 const legacyObservation=JSON.parse(readFileSync("docs/security/pr359-cba-staging-legacy-preflight-20261217.json","utf8"));
 assert.equal(legacyObservation.environment,"powerhub-staging-dr");
 assert.match(legacyObservation.observedDate,/^\d{4}-\d{2}-\d{2}$/);
@@ -106,17 +113,17 @@ const result={
  cleanCandidateCompositionAccepted:true,
  archivedIdentities:archived,archivedIdentitiesCount:10,
  invoiceShare:{selected:build.invoiceShare.selectedContract,legacy:"ARCHIVE_ONLY_NEW_CANDIDATE",externalClosureApproved:false},
- mobileSession:{legacy:"ARCHIVE_ONLY_NEW_CANDIDATE",sqlConcurrencyPassed:true,refreshReadingDeltaLogoutPassed:true,realLocalPasswordLoginSingleDevicePassed:true,authProviderDatabaseSeparateFromRuntimeClone:true,fullAuthBrowserAndroidApproved:false},
+ mobileSession:{legacy:"ARCHIVE_ONLY_NEW_CANDIDATE",sqlConcurrencyPassed:true,refreshReadingDeltaLogoutPassed:true,realLocalPasswordLoginSingleDevicePassed:true,authProviderDatabaseSeparateFromRuntimeClone:true,fullAuthBrowserAndroidApproved:false,mobileSuspension},
  browser:{...browser,offlineBusinessWorkflowApproved:false,hostedBrowserApproved:false},
  financialCorrections:{...finance,mixedFamilyHttpConcurrencyPassed:true,crossPeriodCashCorrectionRacePassed:true,settlementSourceRacePassed:true,globalLockOrderApproved:false,operationalCutoverApproved:false},
- messaging:{committedPaymentQueuePassed:true,validAndInvalidReceiptBoundaryPassed:true,legacyProducerCleanStartBoundaryPassed:true,providerDeliveryTested:false,hostedCutoverApproved:false,legacyObservation,postInstallV2PreflightRequired:true},
+ messaging:{committedPaymentQueuePassed:true,validAndInvalidReceiptBoundaryPassed:true,legacyProducerCleanStartBoundaryPassed:true,providerDeliveryTested:false,hostedCutoverApproved:false,legacyObservation,localV2Preflight,postInstallV2PreflightRequired:true},
  managedDependencies:{localRootParityPassed:true,localChildParityPassed:true,providerOwnershipApproved:false,providerSymbolsUnchanged:Object.keys(provider.before.symbols).length,
-  postgresMajor:provider.before.postgresMajor,hostedCompatibilityApproved:false,hostedProviderComparison,providerComponentComparison,reviewedIncomingForeignKeys:disposition.counts.incomingFkCounts},
+  postgresMajor:provider.before.postgresMajor,hostedCompatibilityApproved:false,hostedProviderComparison,providerComponentComparison,localRealtimeRollback,newCandidateSecurity:disposition.counts.newCandidateSecurity,reviewedIncomingForeignKeys:disposition.counts.incomingFkCounts},
  referenceSeed:{localRestorePassed:true,rows:150,relations:11,releaseSeedAccepted:false},
  knowledgeSeed:{localBootstrapPassed:true,articles:27,realAuthorApproved:false,identityTransferApproved:false},
  ownershipBoundary,
  sourceBindings:bindings,
- evidenceHashes:Object.fromEntries(["a5-disposition.json","candidate-catalog.json","candidate-identity-comparison.json","independent-parity-report.json","historical-live-source-archive.json","verified-candidate-manifest.txt","reference-seed-committed-counts.json","local-browser-evidence.json","local-financial-evidence.json","provider-restore-evidence.json","provider-fingerprint.sql","provider-components.json"].map(name=>[name,digest(read(name))])),
+ evidenceHashes:Object.fromEntries(["a5-disposition.json","candidate-catalog.json","candidate-identity-comparison.json","independent-parity-report.json","historical-live-source-archive.json","verified-candidate-manifest.txt","reference-seed-committed-counts.json","local-browser-evidence.json","local-financial-evidence.json","provider-restore-evidence.json","provider-fingerprint.sql","provider-components.json","local-mobile-suspension-evidence.json","local-v2-preflight.json","local-realtime-rollback.json"].map(name=>[name,digest(read(name))])),
  historicalReplayAccepted:false,ownershipApproved:false,globalCallerClosureApproved:false,globalLockOrderApproved:false,
  hostedDeletionAuthorized:false,destructiveAllowlist:[],releaseAuthorized:false,cbAFinalAccepted:false
 };

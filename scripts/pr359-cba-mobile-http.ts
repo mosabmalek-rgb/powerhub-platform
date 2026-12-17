@@ -3,6 +3,8 @@
 // application RPC and durable sessions/reading writes use its restored clone.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import { supabaseAdmin } from "../server/supabase-admin";
 
 type StaffSuspensionAction=(profileId:number,window:{startsAt:string;endsAt:string}|null)=>Promise<void>;
@@ -149,5 +151,8 @@ export async function proveMobileHttp(origin:string,tenant:number,site:number,ot
  expectStatus(relogin,200,"relogin after logout");assert.notEqual(relogin.data.sessionId,initialId);
  expectStatus(await invoke("/auth/me","GET",access),401,"old token remains revoked after relogin");
  expectStatus(await invoke("/auth/logout","POST",relogin.data.accessToken),204,"replacement logout");
+ const runnerTemp=process.env.RUNNER_TEMP,revision=process.env.GITHUB_SHA;
+ assert.ok(runnerTemp&&resolve(runnerTemp)===runnerTemp);assert.match(revision??"",/^[a-f0-9]{40}$/);
+ await writeFile(join(runnerTemp,"cba-local-mobile-suspension-evidence.json"),JSON.stringify({format:"powerhub-cba-local-mobile-suspension-v1",revision,scope:"independent disposable restore only",activeDeviceDenied:true,storedCursorDenied:true,newAndReplayedWritesDenied:true,validPasswordDeniedDuringSuspension:true,storedRowsBefore:beforeSuspension.data?.length,storedRowsAfterClear:afterClear.data?.length,exactReplayRestored:recoveredReplay.data.replayed,logoutRevokedOldCredentials:true,physicalDeviceTested:false},null,2)+"\n",{flag:"wx",mode:0o600});
  console.log("PR359_CBA_MOBILE_REAL_HTTP_REFRESH_BOOTSTRAP_READING_DELTA_LOGOUT_PASS; real password login, one committed reading, exact retry, wrong branch, duplicate device and revoked credentials denied; no Android physical device claim");
 }

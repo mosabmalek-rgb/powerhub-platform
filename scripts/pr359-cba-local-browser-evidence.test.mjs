@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {verifyLocalBrowserEvidence,verifyLocalFinancialEvidence} from "./pr359-cba-local-browser-evidence.mjs";
+import {verifyLocalBrowserEvidence,verifyLocalFinancialEvidence,verifyLocalMobileSuspensionEvidence} from "./pr359-cba-local-browser-evidence.mjs";
 
 const revision = "a".repeat(40);
 const evidence = {
@@ -62,6 +62,7 @@ const finance = {
   unappliedCreditControl:75,accountingCertification:"NOT_CERTIFIED",accountingMappingApproved:false,
   staleSettlementApprovalDenied:true,staleSettlementAuditRows:2,currentSettlementStatus:"locked",
   currentSettlementVariance:-1,currentSettlementAuditRows:4,concurrentTransitionStages:3,lockedSourceWritesDenied:2,
+    correctionAuditFamilies:["application","receipt","refund"],
     correctionFamilyPostings:{
       receipt:{amount:41,debit:"2260",credit:"1010",fundsAccount:"cash",fundsEffect:-41},
       refund:{amount:42,debit:"1020",credit:"2260",fundsAccount:"jawwal_pay",fundsEffect:42},
@@ -72,10 +73,16 @@ const finance = {
 test("requires same-revision finance proof without certifying the candidate", () => {
   assert.deepEqual(verifyLocalFinancialEvidence(finance,revision),finance);
   for(const value of [null,{...finance,revision:"b".repeat(40)},{...finance,currentSettlementAuditRows:5},
-    {...finance,accountingMappingApproved:true},{...finance,staleSettlementApprovalDenied:false},
+    {...finance,correctionAuditFamilies:["receipt","refund"]},{...finance,accountingMappingApproved:true},{...finance,staleSettlementApprovalDenied:false},
     {...finance,correctionFamilyPostings:{...finance.correctionFamilyPostings,receipt:{...finance.correctionFamilyPostings.receipt,debit:"1010",credit:"2260"}}},
     {...finance,correctionFamilyPostings:{...finance.correctionFamilyPostings,refund:{...finance.correctionFamilyPostings.refund,fundsAccount:"cash"}}},
     {...finance,correctionFamilyPostings:{...finance.correctionFamilyPostings,application:{...finance.correctionFamilyPostings.application,restoredDepositLot:42}}},
     {...finance,currentSettlementVariance:0},{...finance,lockedSourceWritesDenied:1},{...finance,releaseAuthorized:true}])
     assert.throws(()=>verifyLocalFinancialEvidence(value,revision),/independent financial evidence/);
+});
+
+test("mobile suspension proof rejects stale or overbroad evidence",()=>{
+ const mobile={format:"powerhub-cba-local-mobile-suspension-v1",revision,scope:"independent disposable restore only",activeDeviceDenied:true,storedCursorDenied:true,newAndReplayedWritesDenied:true,validPasswordDeniedDuringSuspension:true,storedRowsBefore:1,storedRowsAfterClear:1,exactReplayRestored:true,logoutRevokedOldCredentials:true,physicalDeviceTested:false};
+ assert.deepEqual(verifyLocalMobileSuspensionEvidence(mobile,revision),mobile);
+ for(const x of [{...mobile,storedRowsAfterClear:2},{...mobile,physicalDeviceTested:true},{...mobile,newAndReplayedWritesDenied:false},{...mobile,revision:"b".repeat(40)}])assert.throws(()=>verifyLocalMobileSuspensionEvidence(x,revision));
 });

@@ -57,6 +57,7 @@ export function verifyLocalFinancialEvidence(evidence, revision) {
     currentSettlementAuditRows: 4,
     concurrentTransitionStages: 3,
     lockedSourceWritesDenied: 2,
+    correctionAuditFamilies:["application","receipt","refund"],
     correctionFamilyPostings:{
       receipt:{amount:41,debit:"2260",credit:"1010",fundsAccount:"cash",fundsEffect:-41},
       refund:{amount:42,debit:"1020",credit:"2260",fundsAccount:"jawwal_pay",fundsEffect:42},
@@ -65,4 +66,9 @@ export function verifyLocalFinancialEvidence(evidence, revision) {
     releaseAuthorized: false,
   }, "missing, stale, or nonconforming independent financial evidence");
   return evidence;
+}
+
+export function verifyLocalMobileSuspensionEvidence(evidence,revision){
+ assert.match(revision,/^[a-f0-9]{40}$/);
+ assert.deepEqual(evidence,{format:"powerhub-cba-local-mobile-suspension-v1",revision,scope:"independent disposable restore only",activeDeviceDenied:true,storedCursorDenied:true,newAndReplayedWritesDenied:true,validPasswordDeniedDuringSuspension:true,storedRowsBefore:1,storedRowsAfterClear:1,exactReplayRestored:true,logoutRevokedOldCredentials:true,physicalDeviceTested:false},"invalid or stale mobile suspension evidence");return evidence;
 }
