@@ -6,7 +6,7 @@ import {join} from "node:path";
 import {createHash} from "node:crypto";
 import {execFileSync} from "node:child_process";
 import {verifyLocalBrowserEvidence,verifyLocalFinancialEvidence} from "./pr359-cba-local-browser-evidence.mjs";
-import {verifyLocalProviderRestore} from "./pr359-cba-provider-fingerprint.mjs";
+import {verifyLocalProviderRestore,compareHostedProviderObservation} from "./pr359-cba-provider-fingerprint.mjs";
 import {verifyOwnershipBoundary} from "./pr359-cba-a5-ownership-boundary.mjs";
 const [dir]=process.argv.slice(2);
 assert.ok(dir&&process.argv.length===3);
@@ -69,7 +69,8 @@ const required=[
  "scripts/pr359-cba-independent-restore.sh","scripts/pr359-cba-finalize-clean-build.mjs",
  "scripts/pr359-cba-composed-correction-race.sh","supabase/tests/pr359_cba_composed_correction_race_fixture.sql",
  "scripts/pr359-cba-settlement-source-race.sh","supabase/tests/pr359_cba_committed_queue_dispatch_boundary.sql",
- "scripts/pr359-cba-a2-cutover-preflight.sql",
+ "scripts/pr359-cba-a2-cutover-preflight.sql","scripts/pr359-cba-a2-hosted-legacy-preflight.sql",
+ "docs/security/pr359-cba-staging-legacy-preflight-20261217.json","docs/security/pr359-cba-staging-provider-fingerprint-20261217.json",
  "scripts/pr359-cba-a5-disposition.mjs","scripts/pr359-cba-a5-ownership-boundary.mjs","scripts/pr359-canonical/run-built-browser-gate.mjs",
  "scripts/pr359-cba-local-browser-evidence.mjs","scripts/pr359-cba-provider-fingerprint.sql",
  "scripts/pr359-cba-provider-fingerprint.mjs"
@@ -82,6 +83,16 @@ const bindings=required.map(path=>{
  assert.equal(row.sha256,digest(bytes),path);
  return {path,sha256:row.sha256};
 });
+const hostedProviderComparison=compareHostedProviderObservation(provider,revision,JSON.parse(readFileSync("docs/security/pr359-cba-staging-provider-fingerprint-20261217.json","utf8")));
+const legacyObservation=JSON.parse(readFileSync("docs/security/pr359-cba-staging-legacy-preflight-20261217.json","utf8"));
+assert.equal(legacyObservation.environment,"powerhub-staging-dr");
+assert.match(legacyObservation.observedDate,/^\d{4}-\d{2}-\d{2}$/);
+assert.equal(legacyObservation.scope,"read-only point-in-time staging inventory; not a post-install V2 check");
+assert.equal(legacyObservation.snapshot.format,"powerhub-cba-hosted-legacy-preflight-v1");
+assert.equal(legacyObservation.snapshot.cutoverAuthorized,false);
+for(const key of ["fencingColumnsPresent","automationRuns","processingRuns","expiredProcessingRuns","processingRunsMissingLease","notificationMessages","automationMessages","providerStartedMessages","legacySmsRows","scheduleRunRows","automations","enabledAutomations"]){
+ assert.ok(Number.isSafeInteger(legacyObservation.snapshot[key])&&legacyObservation.snapshot[key]>=0,"invalid legacy observation: "+key);
+}
 const seeds=json("reference-seed-committed-counts.json");
 assert.equal(Object.keys(seeds).length,11);
 assert.equal(Object.values(seeds).reduce((a,b)=>a+b,0),150);
@@ -94,9 +105,9 @@ const result={
  mobileSession:{legacy:"ARCHIVE_ONLY_NEW_CANDIDATE",sqlConcurrencyPassed:true,refreshReadingDeltaLogoutPassed:true,realLocalPasswordLoginSingleDevicePassed:true,authProviderDatabaseSeparateFromRuntimeClone:true,fullAuthBrowserAndroidApproved:false},
  browser:{...browser,offlineBusinessWorkflowApproved:false,hostedBrowserApproved:false},
  financialCorrections:{...finance,mixedFamilyHttpConcurrencyPassed:true,crossPeriodCashCorrectionRacePassed:true,settlementSourceRacePassed:true,globalLockOrderApproved:false,operationalCutoverApproved:false},
- messaging:{committedPaymentQueuePassed:true,validAndInvalidReceiptBoundaryPassed:true,legacyProducerCleanStartBoundaryPassed:true,providerDeliveryTested:false,hostedCutoverApproved:false},
+ messaging:{committedPaymentQueuePassed:true,validAndInvalidReceiptBoundaryPassed:true,legacyProducerCleanStartBoundaryPassed:true,providerDeliveryTested:false,hostedCutoverApproved:false,legacyObservation,postInstallV2PreflightRequired:true},
  managedDependencies:{localRootParityPassed:true,localChildParityPassed:true,providerOwnershipApproved:false,providerSymbolsUnchanged:Object.keys(provider.before.symbols).length,
-  postgresMajor:provider.before.postgresMajor,hostedCompatibilityApproved:false},
+  postgresMajor:provider.before.postgresMajor,hostedCompatibilityApproved:false,hostedProviderComparison},
  referenceSeed:{localRestorePassed:true,rows:150,relations:11,releaseSeedAccepted:false},
  knowledgeSeed:{localBootstrapPassed:true,articles:27,realAuthorApproved:false,identityTransferApproved:false},
  ownershipBoundary,

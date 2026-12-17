@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {compareProviderFingerprints,verifyLocalProviderRestore} from "./pr359-cba-provider-fingerprint.mjs";
+import {compareProviderFingerprints,verifyLocalProviderRestore,compareHostedProviderObservation} from "./pr359-cba-provider-fingerprint.mjs";
 
 const revision="a".repeat(40), keys=["auth.uid","auth.users","realtime.broadcast_changes",
  "realtime.send","extensions.digest","extensions.gin_trgm_ops"];
@@ -35,4 +35,14 @@ test("rejects absent symbols, unexpected fields and extension schema drift",()=>
  b.symbols["auth.users"]=a.symbols["auth.users"];
  b.extensions.pg_trgm.schema="public";
  assert.throws(()=>compareProviderFingerprints(a,b),/extension schema/);
+});
+
+test("compares archived hosted observation without granting compatibility even on exact match",()=>{
+ const observation={format:"powerhub-cba-hosted-provider-observation-v1",environment:"powerhub-staging-dr",observedDate:"2026-12-17",scope:"read-only catalog observation; not a compatibility decision",fingerprint:snapshot(),hostedCompatibilityApproved:false};
+ assert.deepEqual(compareHostedProviderObservation(proof(),revision,observation).changedSymbols,[]);
+ assert.equal(compareHostedProviderObservation(proof(),revision,observation).hostedCompatibilityApproved,false);
+ observation.fingerprint.symbols["realtime.send"].sha256="1".repeat(64);
+ assert.deepEqual(compareHostedProviderObservation(proof(),revision,observation).changedSymbols,["realtime.send"]);
+ assert.throws(()=>compareHostedProviderObservation(proof(),"b".repeat(40),observation),/stale/);
+ assert.throws(()=>compareHostedProviderObservation(proof(),revision,{...observation,hostedCompatibilityApproved:true}));
 });

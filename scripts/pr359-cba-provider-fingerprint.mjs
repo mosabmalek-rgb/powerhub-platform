@@ -37,6 +37,18 @@ export function compareProviderFingerprints(before,after){
  };
 }
 
+export function compareHostedProviderObservation(localRestore,revision,observation){
+ verifyLocalProviderRestore(localRestore,revision);
+ ownKeys(observation,["format","environment","observedDate","scope","fingerprint","hostedCompatibilityApproved"]);
+ assert.equal(observation.format,"powerhub-cba-hosted-provider-observation-v1");
+ assert.equal(observation.environment,"powerhub-staging-dr");
+ assert.match(observation.observedDate,/^\d{4}-\d{2}-\d{2}$/);
+ assert.equal(observation.scope,"read-only catalog observation; not a compatibility decision");
+ assert.equal(observation.hostedCompatibilityApproved,false);
+ return {environment:observation.environment,observedDate:observation.observedDate,
+  ...compareProviderFingerprints(localRestore.after,observation.fingerprint),
+  hostedCompatibilityApproved:false};
+}
 const unchanged={postgresMajorChanged:false,changedExtensions:[],changedSymbols:[]};
 export function verifyLocalProviderRestore(evidence,revision){
  ownKeys(evidence,["format","revision","scope","before","after","hostedCompatibilityApproved"]);
