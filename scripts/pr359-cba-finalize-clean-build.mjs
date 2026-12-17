@@ -60,6 +60,13 @@ assert.deepEqual(rows.map(r=>normalize(r.id)).sort(),archived);
 assert.ok(rows.every(r=>r.stagingSourceArchived===true&&r.retirementApproved===false));
 const catalog=json("candidate-catalog.json");
 const ownershipBoundary=verifyOwnershipBoundary(catalog,json("candidate-identity-comparison.json"),disposition,revision);
+const exposedRelations=catalog.objects.filter(r=>r.schema==="public"&&r.kind==="relation"&&["r","p"].includes(r.relkind));
+assert.ok(exposedRelations.length>0);
+for(const root of exposedRelations){
+ assert.equal(root.rls,true,"public table lacks RLS: "+root.id);
+ assert.ok(!root.acl_grants.some(g=>["PUBLIC","anon","authenticated"].includes(g[1])&&["TRUNCATE","TRIGGER","REFERENCES","MAINTAIN"].includes(g[2])),"dangerous public table ACL: "+root.id);
+}
+const exposedRelationBoundary={tables:exposedRelations.length,rlsEnabled:exposedRelations.length,dangerousBrowserGrants:0,releaseAuthorized:false};
 const currentIds=new Set(catalog.objects.map(r=>normalize(r.id)));
 for(const id of archived)assert.ok(!currentIds.has(id),"archived identity present: "+id);
 assert.ok(currentIds.has(normalize(build.invoiceShare.selectedContract)));
@@ -77,6 +84,7 @@ const required=[
  "scripts/pr359-cba-composed-correction-race.sh","supabase/tests/pr359_cba_composed_correction_race_fixture.sql",
  "scripts/pr359-cba-settlement-source-race.sh","supabase/tests/pr359_cba_committed_queue_dispatch_boundary.sql",
  "supabase/tests/fixtures/pr359_cba_historical_acl_hardening_candidate_20261217.sql","supabase/tests/pr359_cba_historical_acl_boundary.sql",
+ "supabase/tests/fixtures/pr359_cba_field_reader_order_candidate_20261210.sql","supabase/tests/field_reading_distribution.sql",
  "scripts/pr359-cba-a2-cutover-preflight.sql","scripts/pr359-cba-a2-hosted-legacy-preflight.sql",
  "docs/security/pr359-cba-staging-legacy-preflight-20261217.json","docs/security/pr359-cba-staging-provider-fingerprint-20261217.json",
  "scripts/pr359-cba-a5-disposition.mjs","scripts/pr359-cba-a5-ownership-boundary.mjs","scripts/pr359-canonical/run-built-browser-gate.mjs",
@@ -122,6 +130,7 @@ const result={
  referenceSeed:{localRestorePassed:true,rows:150,relations:11,releaseSeedAccepted:false},
  knowledgeSeed:{localBootstrapPassed:true,articles:27,realAuthorApproved:false,identityTransferApproved:false},
  ownershipBoundary,
+ exposedRelationBoundary,
  sourceBindings:bindings,
  evidenceHashes:Object.fromEntries(["a5-disposition.json","candidate-catalog.json","candidate-identity-comparison.json","independent-parity-report.json","historical-live-source-archive.json","verified-candidate-manifest.txt","reference-seed-committed-counts.json","local-browser-evidence.json","local-financial-evidence.json","provider-restore-evidence.json","provider-fingerprint.sql","provider-components.json","local-mobile-suspension-evidence.json","local-v2-preflight.json","local-realtime-rollback.json"].map(name=>[name,digest(read(name))])),
  historicalReplayAccepted:false,ownershipApproved:false,globalCallerClosureApproved:false,globalLockOrderApproved:false,

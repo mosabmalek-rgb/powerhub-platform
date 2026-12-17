@@ -384,11 +384,18 @@ INSERT INTO public.staff_profiles(tenant_id,site_id,user_id,role,permissions) VA
 INSERT INTO public.subscribers(id,tenant_id,site_id,address) VALUES (120,1,12,'Second branch');
 SELECT * FROM public.powerhub_configure_field_reading_distribution(1,12,1,true,ARRAY[11,12]::bigint[]);
 DO $multi_site$
-DECLARE baseline bigint; touched bigint[]; other_before jsonb;
+DECLARE baseline bigint; touched bigint[]; other_before jsonb; sig text; def text;
 BEGIN
  IF (SELECT count(*) FROM public.field_reading_distribution_settings s
  WHERE s.tenant_id=1 AND s.site_id IN(11,12) AND s.is_enabled AND s.reader_user_ids @> ARRAY[11,12]::bigint[])<>2
  THEN RAISE EXCEPTION 'CB_A_FIELD_ORDER_MULTI_SITE_PRECONDITION'; END IF;
+ -- Fail even if a small fixture happens to scan the unordered index in order.
+ FOREACH sig IN ARRAY ARRAY['public.powerhub_reconcile_field_reader_selection_at(bigint,bigint,bigint,timestamp with time zone)','public.powerhub_reconcile_field_reader_selection(bigint,bigint,bigint)'] LOOP
+  SELECT pg_get_functiondef(to_regprocedure(sig)) INTO STRICT def;
+  IF def IS NULL OR position(E'order by settings.tenant_id, settings.site_id\n     for update' IN def)=0 THEN
+   RAISE EXCEPTION 'CB_A_FIELD_ORDER_UNSORTED_ENTRYPOINT: %',sig;
+  END IF;
+ END LOOP;
  SELECT coalesce(max(id),0) INTO baseline FROM public.audit_logs;
  SELECT jsonb_agg(to_jsonb(s) ORDER BY s.id) INTO other_before FROM public.subscribers s WHERE s.tenant_id=2;
  UPDATE public.tenant_members SET is_active=false WHERE tenant_id=1 AND user_id=11;

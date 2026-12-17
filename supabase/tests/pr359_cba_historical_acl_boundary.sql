@@ -78,6 +78,40 @@ BEGIN
  IF NOT EXISTS (SELECT 1 FROM pg_proc WHERE oid=to_regprocedure('private.powerhub_create_profile_for_auth_user()') AND prorettype='pg_catalog.trigger'::regtype) THEN
   RAISE EXCEPTION 'CB-A auth profile trigger contract changed';
  END IF;
+ -- Verify the whole exposed application-table boundary; RLS cannot constrain TRUNCATE/TRIGGER.
+ FOR rel IN SELECT format('%I.%I',n.nspname,c.relname) FROM pg_class c
+  JOIN pg_namespace n ON n.oid=c.relnamespace
+  WHERE n.nspname='public' AND c.relkind IN ('r','p') ORDER BY c.relname
+ LOOP
+  oid_value:=to_regclass(rel);
+  IF NOT EXISTS (SELECT 1 FROM pg_class WHERE oid=oid_value AND relrowsecurity) THEN
+   RAISE EXCEPTION 'CB_A_PUBLIC_TABLE_RLS_MISSING: %',rel;
+  END IF;
+  FOREACH role_name IN ARRAY ARRAY['anon','authenticated'] LOOP
+   FOREACH privilege_name IN ARRAY ARRAY['TRUNCATE','TRIGGER','REFERENCES','MAINTAIN'] LOOP
+    IF has_table_privilege(role_name,oid_value,privilege_name) THEN
+     RAISE EXCEPTION 'CB_A_PUBLIC_TABLE_DANGEROUS_PRIVILEGE: % % %',rel,role_name,privilege_name;
+    END IF;
+   END LOOP;
+  END LOOP;
+ END LOOP;
+ FOREACH sig IN ARRAY ARRAY['public.powerhub_reconcile_field_reader_selection_at(bigint,bigint,bigint,timestamp with time zone)','public.powerhub_reconcile_field_reader_selection(bigint,bigint,bigint)'] LOOP
+  oid_value:=to_regprocedure(sig);
+  IF oid_value IS NULL OR position(E'order by settings.tenant_id, settings.site_id\n     for update' IN pg_get_functiondef(oid_value))=0 THEN
+   RAISE EXCEPTION 'CB_A_RESTORED_FIELD_ORDER_MISSING: %',sig;
+  END IF;
+  IF has_function_privilege('anon',oid_value,'EXECUTE') OR has_function_privilege('authenticated',oid_value,'EXECUTE') THEN
+   RAISE EXCEPTION 'CB_A_RESTORED_FIELD_ORDER_ACL: %',sig;
+  END IF;
+ END LOOP;
+ FOREACH sig IN ARRAY ARRAY['public.powerhub_reconcile_field_reader_after_membership_change()','public.powerhub_reconcile_field_reader_after_profile_change()','public.powerhub_reconcile_field_reader_after_user_change()'] LOOP
+  oid_value:=to_regprocedure(sig);
+  IF oid_value IS NULL OR position('public.powerhub_reconcile_field_reader_selection(' IN pg_get_functiondef(oid_value))=0 THEN
+   RAISE EXCEPTION 'CB_A_FIELD_ORDER_TRIGGER_CALLER_CHANGED: %',sig;
+  END IF;
+ END LOOP;
+ RAISE NOTICE 'PR359_CBA_PUBLIC_RELATION_RLS_AND_DANGEROUS_ACL_BOUNDARY_PASS';
+ RAISE NOTICE 'PR359_CBA_RESTORED_FIELD_ORDER_BOTH_SIGNATURES_THREE_CALLERS_PASS';
  RAISE NOTICE 'PR359_CBA_NEW_CANDIDATE_FUNCTION_ACL_BOUNDARY_PASS functions=3';
  RAISE NOTICE 'PR359_CBA_STAFF_STATUS_INVOKER_AND_RECHARGE_SEQUENCE_BOUNDARY_PASS';
  RAISE NOTICE 'PR359_CBA_HISTORICAL_RESTRICTIVE_ACL_BOUNDARY_PASS tables=10 writers=2; service privileges preserved';
