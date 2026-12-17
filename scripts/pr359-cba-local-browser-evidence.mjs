@@ -20,6 +20,8 @@ export function verifyLocalBrowserEvidence(evidence, revision) {
     simulatedExpiryLeasePresentBefore: true,
     simulatedExpiryLeasePurgedAtBoundary: true,
     simulatedExpiryClockRewindDidNotReviveLease: true,
+    simulatedExpiryProtectedReadingsRouteDenied: true,
+    simulatedExpiryProtectedReadingOriginCalls: 0,
     permissionsFailClosed: true,
     androidHttpReadingRowsAfterReconnect: 1,
     androidHttpReadingStatus: "pending_review",

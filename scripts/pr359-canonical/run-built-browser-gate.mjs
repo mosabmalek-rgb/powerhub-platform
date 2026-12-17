@@ -53,7 +53,7 @@ const server = createServer(async (req, res) => {
   const { pathname,search } = new URL(req.url, "http://127.0.0.1");
   if (pathname.startsWith("/api/trpc/")) applicationCalls.push(pathname);
   if (unavailable) {
-    if (req.method === "GET" && pathname === "/workspace") offlineNavigations.add(pathname + search);
+    if (req.method === "GET" && ["/workspace", "/readings"].includes(pathname)) offlineNavigations.add(pathname + search);
     req.socket.destroy();
     return;
   }
@@ -398,13 +398,27 @@ try {
     });
     assert.equal(expiryLease.userId,subject);
     assert.equal(expiryLease.expiresAt-expiryLease.issuedAt,48*3_600_000);
+    // Establish that this very route displayed fixture data and requested its
+    // protected reader before testing an origin-down navigation to the same route.
+    const callsBeforeExpiryBaseline=applicationCalls.length;
+    const isProtectedReadingCall=path=>path.split(",").some(p=>p.includes("powerhub.readings."));
+    await go("/readings?lease-expiry-online-baseline");
+    await until("Expiry baseline did not mount the protected readings page",async()=>
+      applicationCalls.slice(callsBeforeExpiryBaseline).some(isProtectedReadingCall)
+      && await evaluate(`location.pathname==="/readings" && (${committedReading})===1`));
+    const baselineLease=await until("Online readings navigation did not settle its renewed lease",async()=>{
+      const value=await evaluate(readLease);
+      return value?.issuedAt>expiryLease.issuedAt&&value;
+    });
+    assert.equal(baselineLease?.userId,subject);
+    assert.equal(baselineLease.expiresAt-baselineLease.issuedAt,48*3_600_000);
     const meDuringExpiry=successfulMe;
+    const callsBeforeExpiry=applicationCalls.length;
     unavailable=true;
     await cdp("Page.enable");
     const closedBoundary=`((${loginReady}) ||
       [...document.querySelectorAll("h1")].some(x=>
-        ["تعذر التحقق من الجلسة","لم يكتمل التحقق من الجلسة","تعذر التحقق من الصلاحيات"].includes(x.textContent?.trim())) ||
-      [...document.querySelectorAll('main[role="status"]')].some(x=>x.textContent?.trim()==="جارٍ التحقق من صلاحيات الصفحة…"))`;
+        ["تعذر التحقق من الجلسة","لم يكتمل التحقق من الجلسة","تعذر التحقق من الصلاحيات"].includes(x.textContent?.trim())))`;
     async function reloadAtOfflineExpiry(suffix, nowMs, leaseExpected){
       const {identifier}=await cdp("Page.addScriptToEvaluateOnNewDocument",{source:`(() => {
         Object.defineProperty(Date,"now",{value:()=>${nowMs},writable:false,configurable:false});
@@ -414,28 +428,31 @@ try {
         globalThis.__cbaPinnedLeaseBoundary=true;
       })();`});
       assert.ok(identifier);
-      const path="/workspace?"+suffix;
+      const path="/readings?"+suffix;
       try {
         await go(path);
         await until("Native expiry probe did not complete: "+suffix,async()=>{
           if(!offlineNavigations.has(path))return false;
           if(!await evaluate(`performance.getEntriesByType("navigation")[0]?.name===${JSON.stringify(origin+path)}
             && globalThis.__cbaPinnedLeaseBoundary===true && Date.now()===${nowMs}
-            && !(${hasStoredToken}) && (${committedReading})===0 && ${closedBoundary}`))return false;
+            && !(${hasStoredToken}) && (${committedReading})===0
+            && ![...document.querySelectorAll("h1")].some(x=>x.textContent?.trim()==="إضافة قراءة") && ${closedBoundary}`))return false;
           const observed=await evaluate(readLease);
           return leaseExpected ? observed!==null : observed===null;
         });
-        assert.deepEqual(await evaluate(readLease),leaseExpected?expiryLease:null);
+        assert.deepEqual(await evaluate(readLease),leaseExpected?baselineLease:null);
         assert.equal(await evaluate(cachedProfileState),"bound","expiry must not require deleting the profile to deny the trusted lease");
         assert.equal(successfulMe,meDuringExpiry);
       } finally {
         await cdp("Page.removeScriptToEvaluateOnNewDocument",{identifier});
       }
     }
-    await reloadAtOfflineExpiry("signed-lease-before-expiry",expiryLease.expiresAt-1,true);
-    await reloadAtOfflineExpiry("signed-lease-at-expiry",expiryLease.expiresAt,false);
-    await reloadAtOfflineExpiry("signed-lease-after-clock-rewind",expiryLease.expiresAt-1,false);
-    console.log("PR359_NATIVE_BUILT_SIGNED_LEASE_EXPIRY_DENIAL_PASS clock_simulated=true stored_before=true purged_at_expiry=true rewind_does_not_revive=true retained_profile=true no_successful_auth_refresh=true");
+    await reloadAtOfflineExpiry("signed-lease-before-expiry",baselineLease.expiresAt-1,true);
+    await reloadAtOfflineExpiry("signed-lease-at-expiry",baselineLease.expiresAt,false);
+    await reloadAtOfflineExpiry("signed-lease-after-clock-rewind",baselineLease.expiresAt-1,false);
+    assert.ok(!applicationCalls.slice(callsBeforeExpiry).some(isProtectedReadingCall),
+      "cold denied reading route must not request protected reading data or writes from the origin");
+    console.log("PR359_NATIVE_BUILT_SIGNED_LEASE_EXPIRY_DENIAL_PASS clock_simulated=true stored_before=true purged_at_expiry=true rewind_does_not_revive=true retained_profile=true no_successful_auth_refresh=true protected_readings_route_denied=true no_protected_reading_calls=true");
     // Only fixed scope and successful assertions are exported, never data
     // from the browser profile, credentials, or transient fixture paths.
     await writeFile(evidencePath,JSON.stringify({
@@ -448,6 +465,7 @@ try {
       originLossLeaseUnchanged:true,permissionsFailClosed:true,
       cachedProfileBoundToLease:true,cachedProfileRetainedOnOriginLoss:true,cachedProfileClearedOnLogout:true,
       simulatedExpiryLeasePresentBefore:true,simulatedExpiryLeasePurgedAtBoundary:true,simulatedExpiryClockRewindDidNotReviveLease:true,
+      simulatedExpiryProtectedReadingsRouteDenied:true,simulatedExpiryProtectedReadingOriginCalls:0,
       androidHttpReadingRowsAfterReconnect:1,androidHttpReadingStatus:"pending_review",
       collectionsRouteDenied:true,paymentListRequested:false,
       offlineLogoutRemovedToken:true,offlineLogoutRevokedLease:true,offlineLogoutSurvivedReconnect:true,offlineLogoutClearedMountedPeerTab:true,
