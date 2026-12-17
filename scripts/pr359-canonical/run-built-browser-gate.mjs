@@ -391,6 +391,14 @@ try {
       assert.ok(identifier,"Chromium did not register the new-document clock");
       return ()=>cdp("Page.removeScriptToEvaluateOnNewDocument",{identifier});
     };
+    // With no SDK token, the permission resolver may stay pending during
+    // origin loss instead of returning a network error. Both branches keep
+    // the protected workspace unmounted; neither is the auth loading screen.
+    const permissionStillClosed=`(
+      [...document.querySelectorAll('main[role="status"]')].some(node=>
+        node.textContent?.trim()==="جارٍ التحقق من صلاحيات الصفحة…") ||
+      document.querySelector('main[role="alert"] h1')?.textContent==="تعذر التحقق من الصلاحيات"
+    )`;
     const unpinBefore=await clockAt(boundaryLease.expiresAt-1);
     const expiryBeforeUrl=origin+"/workspace?lease-last-millisecond";
     await go("/workspace?lease-last-millisecond");
@@ -401,8 +409,7 @@ try {
       await until("Lease-only startup failed one millisecond before expiry",async()=>
         offlineNavigations.has("/workspace?lease-last-millisecond") && await evaluate(
           `Date.now()===${boundaryLease.expiresAt-1} && location.pathname==="/workspace" &&
-           !(${hasStoredToken}) && !(${loginReady}) &&
-           document.querySelector('[role="alert"] h1')?.textContent==="تعذر التحقق من الصلاحيات"`));
+           !(${hasStoredToken}) && !(${loginReady}) && ${permissionStillClosed}`));
     } catch (error) {
       const diagnostic=await evaluate(`({
         pinned:Date.now()===${boundaryLease.expiresAt-1},
@@ -411,7 +418,11 @@ try {
         workspace:location.pathname==="/workspace",
         login:${loginReady},
         tokenPresent:${hasStoredToken},
-        permissionGate:document.querySelector('[role="alert"] h1')?.textContent==="تعذر التحقق من الصلاحيات"
+        permissionGate:${permissionStillClosed},
+        authRedirectPending:[...document.querySelectorAll('main h1')].some(node=>
+          node.textContent?.trim()==="جارٍ توجيهك إلى المساحة المناسبة…"),
+        authRecovery:[...document.querySelectorAll('main h1')].some(node=>
+          ["تعذر التحقق من الجلسة","لم يكتمل التحقق من الجلسة"].includes(node.textContent?.trim()))
       })`);
       console.error("PR359_CBA_LEASE_STARTUP_DIAGNOSTIC",{
         ...diagnostic,
