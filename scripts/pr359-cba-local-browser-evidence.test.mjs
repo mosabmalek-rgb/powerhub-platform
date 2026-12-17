@@ -82,7 +82,7 @@ test("requires same-revision finance proof without certifying the candidate", ()
 });
 
 test("mobile suspension proof rejects stale or overbroad evidence",()=>{
- const mobile={format:"powerhub-cba-local-mobile-suspension-v1",revision,scope:"independent disposable restore only",activeDeviceDenied:true,storedCursorDenied:true,newAndReplayedWritesDenied:true,validPasswordDeniedDuringSuspension:true,storedRowsBefore:1,storedRowsAfterClear:1,exactReplayRestored:true,logoutRevokedOldCredentials:true,physicalDeviceTested:false};
+ const mobile={format:"powerhub-cba-local-mobile-suspension-v2",revision,scope:"independent disposable restore only",activeDeviceDenied:true,storedCursorDenied:true,newAndReplayedWritesDenied:true,validPasswordDeniedDuringSuspension:true,storedRowsBefore:1,storedRowsAfterClear:1,exactReplayRestored:true,staleCursorRejectedAfterClear:true,rebootstrapRestored:true,resumedOutboxCommits:1,resumedOutboxExactReplays:1,resumedReadingDeltaProjected:true,logoutRevokedOldCredentials:true,physicalDeviceTested:false};
  assert.deepEqual(verifyLocalMobileSuspensionEvidence(mobile,revision),mobile);
- for(const x of [{...mobile,storedRowsAfterClear:2},{...mobile,physicalDeviceTested:true},{...mobile,newAndReplayedWritesDenied:false},{...mobile,revision:"b".repeat(40)}])assert.throws(()=>verifyLocalMobileSuspensionEvidence(x,revision));
+ for(const x of [{...mobile,resumedOutboxCommits:2},{...mobile,staleCursorRejectedAfterClear:false},{...mobile,resumedReadingDeltaProjected:false},{...mobile,storedRowsAfterClear:2},{...mobile,physicalDeviceTested:true},{...mobile,newAndReplayedWritesDenied:false},{...mobile,revision:"b".repeat(40)}])assert.throws(()=>verifyLocalMobileSuspensionEvidence(x,revision));
 });

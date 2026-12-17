@@ -287,6 +287,14 @@ try {
     await go(readingURL);
     await until("Committed Android reading was not displayed exactly once after reconnect", () =>
       evaluate(`location.href === ${JSON.stringify(origin + readingURL)} && (${committedReading}) === 1`));
+    const recoveredOutboxReading = `[...document.querySelectorAll("tbody tr")].filter(row => {
+      const cells = [...row.cells].map(cell => cell.textContent?.trim());
+      return cells[0] === "CB-A mobile outbox subscriber" && cells[2] === "26.000"
+        && cells[4] === "بانتظار المراجعة";
+    }).length`;
+    await until("Recovered Android outbox reading was not displayed exactly once", () =>
+      evaluate(`(${recoveredOutboxReading}) === 1`));
+    console.log("PR359_NATIVE_BUILT_RECOVERED_ANDROID_OUTBOX_READING_PASS reading_rows=1 pending_review=true; disposable only");
     assert.equal(successfulPassword,1,"restoring server connectivity did not require a new password");
 
     const beforeForbidden = applicationCalls.length;

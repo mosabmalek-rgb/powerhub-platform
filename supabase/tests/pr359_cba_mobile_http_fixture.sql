@@ -31,5 +31,7 @@ BEGIN
  SELECT id INTO STRICT u FROM public.users WHERE email='cba-correction-race-maker@example.invalid';
  SELECT * INTO STRICT sub FROM public.powerhub_create_subscriber(t,s,u,'CB-A mobile HTTP subscriber','0000000991',NULL,NULL,'residential',gen_random_uuid(),9999);
  IF sub.subscriber_id IS NULL OR sub.replayed IS DISTINCT FROM false THEN RAISE EXCEPTION 'CB_A_MOBILE_HTTP_SUBSCRIBER'; END IF;
+ SELECT * INTO STRICT sub FROM public.powerhub_create_subscriber(t,s,u,'CB-A mobile outbox subscriber','0000000992',NULL,NULL,'residential',gen_random_uuid(),9999);
+ IF sub.subscriber_id IS NULL OR sub.replayed IS DISTINCT FROM false THEN RAISE EXCEPTION 'CB_A_MOBILE_HTTP_OUTBOX_SUBSCRIBER'; END IF;
 END $subscriber$;
 COMMIT;

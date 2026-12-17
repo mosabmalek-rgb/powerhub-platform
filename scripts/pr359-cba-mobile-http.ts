@@ -110,7 +110,11 @@ export async function proveMobileHttp(origin:string,tenant:number,site:number,ot
  assert.ok(!profileError&&profile&&profile.suspension_started_at===null&&profile.suspension_ends_at===null);
  const profileId=Number(profile.id);
  assert.ok(Number.isSafeInteger(profileId)&&profileId>0);
- const queued={...input,clientOperationId:randomUUID(),readingValue:"26.00"};
+ const outboxSub=await admin.from("subscribers").select("id").eq("tenant_id",tenant).eq("site_id",site).eq("phone","0000000992").single();
+ assert.ok(!outboxSub.error&&outboxSub.data,"disposable outbox subscriber missing");
+ const outboxSubscriber=Number(outboxSub.data.id);
+ assert.ok(Number.isSafeInteger(outboxSubscriber)&&outboxSubscriber>0&&outboxSubscriber!==subscriber);
+ const queued={...input,subscriberId:outboxSubscriber,clientOperationId:randomUUID(),readingValue:"26.00"};
  // Reading rows inherit branch scope from their subscriber, not a site_id column.
  const readOperationRows=()=>admin.from("meter_readings").select("id,subscriber_id,reading_value")
   .eq("tenant_id",tenant).in("client_operation_id",[input.clientOperationId,queued.clientOperationId]);
@@ -142,6 +146,45 @@ export async function proveMobileHttp(origin:string,tenant:number,site:number,ot
  const afterClear=await readOperationRows();
  assert.ok(!afterClear.error);assert.deepEqual(afterClear.data,beforeSuspension.data);
  console.log("PR359_CBA_MOBILE_STAFF_SUSPENSION_OUTBOX_BOUNDARY_PASS active_device_denied=true stored_cursor_denied=true new_and_replayed_writes_denied=true clear_restores_exact_replay=true; disposable only");
+ // Clearance must not revive the pre-suspension scope cursor. Re-bootstrap
+ // this same active device before sending previously queued work.
+ const staleAfterClear=await invoke(branchPath+"&cursor="+encodeURIComponent(next),"GET",access);
+ expectStatus(staleAfterClear,409,"prior delta scope remains invalid after clearance");
+ assert.deepEqual([staleAfterClear.data.error.code,staleAfterClear.data.requiresBootstrap],["CURSOR_SCOPE_CHANGED",true]);
+ let fresh="",rebootstrapMore=true,foundOutboxSubscriber=false;
+ for(let page=0;rebootstrapMore&&page<20;page++){
+  const response=await invoke(branchPath+(fresh?"&cursor="+encodeURIComponent(fresh):"&bootstrap=true")+"&limit=2","GET",access);
+  expectStatus(response,200,"rebootstrap after staff clearance");
+  assert.deepEqual([response.data.tenantId,response.data.userId,response.data.branchId],[tenant,actor,site]);
+  assert.ok(response.data.upserts.every((x:any)=>x.branchId===site));
+  const outboxProjection=response.data.upserts.find((x:any)=>x.id===outboxSubscriber);
+  if(outboxProjection){assert.equal(outboxProjection.currentCycleReading,null);foundOutboxSubscriber=true;}
+  assert.equal(typeof response.data.nextCursor,"string");
+  fresh=response.data.nextCursor;rebootstrapMore=response.data.hasMore;
+ }
+ assert.equal(rebootstrapMore,false);assert.ok(foundOutboxSubscriber);
+ const resumed=await Promise.all([invoke("/readings","POST",access,queued),invoke("/readings","POST",access,queued)]);
+ assert.deepEqual(resumed.map(r=>r.status).sort((a,b)=>a-b),[200,201],"resumed outbox converges to one committed reading");
+ const committed=resumed.find(r=>r.status===201)!;
+ const retry=resumed.find(r=>r.status===200)!;
+ assert.deepEqual([committed.data.replayed,retry.data.replayed,retry.data.id],[false,true,committed.data.id]);
+ const persisted=await admin.from("meter_readings").select("id,subscriber_id,entered_by_user_id,reading_value,status")
+  .eq("tenant_id",tenant).eq("client_operation_id",queued.clientOperationId);
+ assert.ok(!persisted.error);assert.equal(persisted.data?.length,1);
+ const row=persisted.data![0];
+ assert.deepEqual([Number(row.id),Number(row.subscriber_id),Number(row.entered_by_user_id),Number(row.reading_value),row.status],
+  [committed.data.id,outboxSubscriber,actor,26,"pending_review"]);
+ let projected=false,deltaMore=true;
+ for(let page=0;deltaMore&&page<20;page++){
+  const delta=await invoke(branchPath+"&cursor="+encodeURIComponent(fresh)+"&limit=2","GET",access);
+  expectStatus(delta,200,"delta projects resumed outbox commit");
+  assert.equal(delta.data.mode,"delta");
+  assert.ok(delta.data.upserts.every((x:any)=>x.branchId===site));
+  projected||=delta.data.upserts.some((x:any)=>x.id===outboxSubscriber&&x.currentCycleReading?.readingId===committed.data.id);
+  fresh=delta.data.nextCursor;deltaMore=delta.data.hasMore;
+ }
+ assert.equal(deltaMore,false);assert.ok(projected);
+ console.log("PR359_CBA_MOBILE_OUTBOX_RECOVERY_AFTER_CLEAR_PASS stale_cursor_rejected=true bootstrap_rebound=true new_commits=1 exact_replays=1 delta_projected=true; disposable only");
  expectStatus(await invoke("/auth/logout","POST",access),204,"logout");
  expectStatus(await invoke("/auth/me","GET",access),401,"revoked signed token denied");
  expectStatus(await invoke("/auth/refresh","POST",undefined,{refreshToken:rotated.data.refreshToken}),401,"revoked refresh denied");
@@ -153,6 +196,6 @@ export async function proveMobileHttp(origin:string,tenant:number,site:number,ot
  expectStatus(await invoke("/auth/logout","POST",relogin.data.accessToken),204,"replacement logout");
  const runnerTemp=process.env.RUNNER_TEMP,revision=process.env.GITHUB_SHA;
  assert.ok(runnerTemp&&resolve(runnerTemp)===runnerTemp);assert.match(revision??"",/^[a-f0-9]{40}$/);
- await writeFile(join(runnerTemp,"cba-local-mobile-suspension-evidence.json"),JSON.stringify({format:"powerhub-cba-local-mobile-suspension-v1",revision,scope:"independent disposable restore only",activeDeviceDenied:true,storedCursorDenied:true,newAndReplayedWritesDenied:true,validPasswordDeniedDuringSuspension:true,storedRowsBefore:beforeSuspension.data?.length,storedRowsAfterClear:afterClear.data?.length,exactReplayRestored:recoveredReplay.data.replayed,logoutRevokedOldCredentials:true,physicalDeviceTested:false},null,2)+"\n",{flag:"wx",mode:0o600});
- console.log("PR359_CBA_MOBILE_REAL_HTTP_REFRESH_BOOTSTRAP_READING_DELTA_LOGOUT_PASS; real password login, one committed reading, exact retry, wrong branch, duplicate device and revoked credentials denied; no Android physical device claim");
+ await writeFile(join(runnerTemp,"cba-local-mobile-suspension-evidence.json"),JSON.stringify({format:"powerhub-cba-local-mobile-suspension-v2",revision,scope:"independent disposable restore only",activeDeviceDenied:true,storedCursorDenied:true,newAndReplayedWritesDenied:true,validPasswordDeniedDuringSuspension:true,storedRowsBefore:beforeSuspension.data?.length,storedRowsAfterClear:afterClear.data?.length,exactReplayRestored:recoveredReplay.data.replayed,staleCursorRejectedAfterClear:true,rebootstrapRestored:true,resumedOutboxCommits:persisted.data?.length,resumedOutboxExactReplays:resumed.filter(r=>r.data?.replayed===true).length,resumedReadingDeltaProjected:projected,logoutRevokedOldCredentials:true,physicalDeviceTested:false},null,2)+"\n",{flag:"wx",mode:0o600});
+ console.log("PR359_CBA_MOBILE_REAL_HTTP_REFRESH_BOOTSTRAP_READING_DELTA_LOGOUT_PASS; real password login, committed readings, exact retry, wrong branch, duplicate device and revoked credentials denied; no Android physical device claim");
 }
