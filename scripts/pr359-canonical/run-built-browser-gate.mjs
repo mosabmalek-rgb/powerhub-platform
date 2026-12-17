@@ -368,23 +368,36 @@ try {
     assert.equal(boundaryLease.expiresAt-boundaryLease.issuedAt,48*3_600_000);
     unavailable=true;
     const outageMe=successfulMe;
+    await cdp("Page.enable");
     const clockAt=async ms=>{
       const {identifier}=await cdp("Page.addScriptToEvaluateOnNewDocument",{
         // A 48-hour-old online JWT cannot be refreshed during an outage.
         // Isolate startup without that SDK token; do not edit the signed
         // IndexedDB lease, cached identity, or application authorization.
-        source:`if (location.origin === ${JSON.stringify(origin)}) {
-          for (const key of Object.keys(localStorage)) {
-            if (/^sb-.+-auth-token$/.test(key)) localStorage.removeItem(key);
-          }
-          Object.defineProperty(Date,"now",{value:()=>${ms},configurable:true});
-        }`,
+        source:`(() => {
+          const nativeNow=Date.now;
+          const offset=${ms}-nativeNow();
+          Object.defineProperty(Date,"now",{
+            value:()=>${ms},writable:false,configurable:false,
+          });
+          globalThis.__cbaLeaseClockPinned=Number.isFinite(offset);
+          try {
+            for(const key of Object.keys(localStorage)){
+              if(/^sb-.+-auth-token$/.test(key)) localStorage.removeItem(key);
+            }
+          } catch { globalThis.__cbaLeaseTokenStorageUnavailable=true; }
+        })();`,
       });
+      assert.ok(identifier,"Chromium did not register the new-document clock");
       return ()=>cdp("Page.removeScriptToEvaluateOnNewDocument",{identifier});
     };
     const unpinBefore=await clockAt(boundaryLease.expiresAt-1);
+    const expiryBeforeUrl=origin+"/workspace?lease-last-millisecond";
     await go("/workspace?lease-last-millisecond");
     try {
+      await until("Chromium did not apply the pinned clock to the reloaded document",()=>evaluate(
+        `performance.getEntriesByType("navigation")[0]?.name===${JSON.stringify(expiryBeforeUrl)} &&
+         globalThis.__cbaLeaseClockPinned===true && Date.now()===${boundaryLease.expiresAt-1}`));
       await until("Lease-only startup failed one millisecond before expiry",async()=>
         offlineNavigations.has("/workspace?lease-last-millisecond") && await evaluate(
           `Date.now()===${boundaryLease.expiresAt-1} && location.pathname==="/workspace" &&
@@ -393,6 +406,8 @@ try {
     } catch (error) {
       const diagnostic=await evaluate(`({
         pinned:Date.now()===${boundaryLease.expiresAt-1},
+        initializer:globalThis.__cbaLeaseClockPinned===true,
+        storageUnavailable:globalThis.__cbaLeaseTokenStorageUnavailable===true,
         workspace:location.pathname==="/workspace",
         login:${loginReady},
         tokenPresent:${hasStoredToken},
