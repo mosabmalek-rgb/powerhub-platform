@@ -370,22 +370,48 @@ try {
     const outageMe=successfulMe;
     const clockAt=async ms=>{
       const {identifier}=await cdp("Page.addScriptToEvaluateOnNewDocument",{
-        source:`Object.defineProperty(Date,"now",{value:()=>${ms},configurable:true});`,
+        // A 48-hour-old online JWT cannot be refreshed during an outage.
+        // Isolate startup without that SDK token; do not edit the signed
+        // IndexedDB lease, cached identity, or application authorization.
+        source:`if (location.origin === ${JSON.stringify(origin)}) {
+          for (const key of Object.keys(localStorage)) {
+            if (/^sb-.+-auth-token$/.test(key)) localStorage.removeItem(key);
+          }
+          Object.defineProperty(Date,"now",{value:()=>${ms},configurable:true});
+        }`,
       });
       return ()=>cdp("Page.removeScriptToEvaluateOnNewDocument",{identifier});
     };
     const unpinBefore=await clockAt(boundaryLease.expiresAt-1);
     await go("/workspace?lease-last-millisecond");
-    await until("Lease was not usable one millisecond before expiry",async()=>
-      offlineNavigations.has("/workspace?lease-last-millisecond") && await evaluate(
-        `Date.now()===${boundaryLease.expiresAt-1} && location.pathname==="/workspace" &&
-         !(${loginReady}) && document.querySelector('[role="alert"] h1')?.textContent==="تعذر التحقق من الصلاحيات"`));
+    try {
+      await until("Lease-only startup failed one millisecond before expiry",async()=>
+        offlineNavigations.has("/workspace?lease-last-millisecond") && await evaluate(
+          `Date.now()===${boundaryLease.expiresAt-1} && location.pathname==="/workspace" &&
+           !(${hasStoredToken}) && !(${loginReady}) &&
+           document.querySelector('[role="alert"] h1')?.textContent==="تعذر التحقق من الصلاحيات"`));
+    } catch (error) {
+      const diagnostic=await evaluate(`({
+        pinned:Date.now()===${boundaryLease.expiresAt-1},
+        workspace:location.pathname==="/workspace",
+        login:${loginReady},
+        tokenPresent:${hasStoredToken},
+        permissionGate:document.querySelector('[role="alert"] h1')?.textContent==="تعذر التحقق من الصلاحيات"
+      })`);
+      console.error("PR359_CBA_LEASE_STARTUP_DIAGNOSTIC",{
+        ...diagnostic,
+        outageNavigation:offlineNavigations.has("/workspace?lease-last-millisecond"),
+        leasePresent:(await evaluate(readLease))!==null,
+      });
+      throw error;
+    }
     assert.deepEqual(await evaluate(readLease),boundaryLease);
     await unpinBefore();
     const unpinAt=await clockAt(boundaryLease.expiresAt);
     await navigate("lease-at-expiry");
     assert.ok(offlineNavigations.has("/workspace?lease-at-expiry"));
     assert.equal(await evaluate("Date.now()"),boundaryLease.expiresAt);
+    assert.equal(await evaluate(hasStoredToken),false);
     await until("Expired signed lease was not removed",async()=>await evaluate(readLease)===null);
     assert.equal(await evaluate(committedReading),0);
     assert.equal(successfulMe,outageMe);
