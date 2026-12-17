@@ -58,4 +58,78 @@ BEGIN
  THEN RAISE EXCEPTION 'CB_A_COMMITTED_QUEUE_DISPATCH_MISMATCH checked=%',checked; END IF;
  RAISE NOTICE 'PR359_CBA_COMMITTED_QUEUE_DISPATCH_BOUNDARY_PASS messages=% blocker=% rows_unchanged=true wallet_unchanged=true no_provider_custody=true',checked,expected_blocker;
 END $test$;
+-- Rehearse the clean-start boundary after independent restore. Insert and
+-- roll back the synthetic blocker before verifying the clean-start path.
+DO $transition$
+DECLARE
+ tenant_key bigint; site_key bigint; automation_key bigint; blocker_id bigint;
+ requested_key constant text := 'cba-restored-v2-transition';
+ legacy_key constant text := 'cba-restored-legacy-processing';
+ attempt_key uuid := gen_random_uuid();
+ blocker_before jsonb; blocker_after jsonb; messages_before jsonb; messages_after jsonb;
+ retired integer := 0;
+BEGIN
+ SELECT t.id,s.id,a.id INTO STRICT tenant_key,site_key,automation_key
+ FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id
+ JOIN public.powerhub_message_automations a ON a.tenant_id=t.id AND a.site_id=s.id
+ WHERE t.slug='cba-a2-vis-fixture' AND a.name='CB-A automatic payment';
+ SELECT jsonb_agg(to_jsonb(m) ORDER BY m.id) INTO STRICT messages_before
+ FROM public.notification_messages m WHERE m.tenant_id=tenant_key;
+
+ BEGIN
+ INSERT INTO public.powerhub_message_automation_runs
+  (tenant_id,site_id,automation_id,occurrence_key,status,lease_until,producer_attempt_id)
+ VALUES(tenant_key,site_key,automation_key,legacy_key,'processing',clock_timestamp()-interval '1 hour',NULL)
+ RETURNING id INTO STRICT blocker_id;
+ SELECT to_jsonb(r) INTO STRICT blocker_before
+ FROM public.powerhub_message_automation_runs r WHERE r.id=blocker_id;
+
+ BEGIN
+  PERFORM public.powerhub_claim_unified_automation_run(tenant_key,site_key,automation_key,requested_key);
+ EXCEPTION WHEN SQLSTATE '55000' THEN
+  IF SQLERRM IS DISTINCT FROM 'AUTOMATION_LEGACY_PRODUCER_RETIRED' THEN RAISE; END IF;
+  retired:=retired+1;
+ END;
+ BEGIN
+  PERFORM public.powerhub_touch_unified_automation_run(tenant_key,automation_key,legacy_key);
+ EXCEPTION WHEN SQLSTATE '55000' THEN
+  IF SQLERRM IS DISTINCT FROM 'AUTOMATION_LEGACY_PRODUCER_RETIRED' THEN RAISE; END IF;
+  retired:=retired+1;
+ END;
+ BEGIN
+  PERFORM public.powerhub_finish_unified_automation_run(tenant_key,automation_key,legacy_key,'completed',0,0,0,0,NULL);
+ EXCEPTION WHEN SQLSTATE '55000' THEN
+  IF SQLERRM IS DISTINCT FROM 'AUTOMATION_LEGACY_PRODUCER_RETIRED' THEN RAISE; END IF;
+  retired:=retired+1;
+ END;
+ IF retired<>3 THEN RAISE EXCEPTION 'CB_A_RESTORED_TRANSITION_LEGACY_RPC_ACTIVE'; END IF;
+ IF public.powerhub_claim_unified_automation_run_v2(tenant_key,site_key,automation_key,legacy_key,attempt_key) IS DISTINCT FROM false
+ THEN RAISE EXCEPTION 'CB_A_RESTORED_TRANSITION_ACCEPTED_UNRESOLVED_LEGACY'; END IF;
+ IF public.powerhub_claim_unified_automation_run_v2(tenant_key,site_key,automation_key,requested_key,attempt_key) IS DISTINCT FROM false
+ OR EXISTS(SELECT 1 FROM public.powerhub_message_automation_runs r WHERE r.automation_id=automation_key AND r.occurrence_key=requested_key)
+ THEN RAISE EXCEPTION 'CB_A_RESTORED_TRANSITION_ALLOWED_WORK_BEFORE_DRAIN'; END IF;
+ SELECT to_jsonb(r) INTO STRICT blocker_after
+ FROM public.powerhub_message_automation_runs r WHERE r.id=blocker_id;
+ IF blocker_before IS DISTINCT FROM blocker_after THEN RAISE EXCEPTION 'CB_A_RESTORED_TRANSITION_CHANGED_LEGACY'; END IF;
+
+ RAISE EXCEPTION 'CB_A_RESTORED_TRANSITION_FIXTURE_ROLLBACK' USING ERRCODE='P0002';
+ EXCEPTION WHEN SQLSTATE 'P0002' THEN
+  IF SQLERRM IS DISTINCT FROM 'CB_A_RESTORED_TRANSITION_FIXTURE_ROLLBACK' THEN RAISE; END IF;
+ END;
+ IF EXISTS(SELECT 1 FROM public.powerhub_message_automation_runs r WHERE r.automation_id=automation_key AND r.occurrence_key=legacy_key)
+ THEN RAISE EXCEPTION 'CB_A_RESTORED_TRANSITION_ROLLBACK_FAILED'; END IF;
+ IF public.powerhub_claim_unified_automation_run_v2(tenant_key,site_key,automation_key,requested_key,attempt_key) IS DISTINCT FROM true
+ THEN RAISE EXCEPTION 'CB_A_RESTORED_TRANSITION_CLEAN_START_FAILED'; END IF;
+ IF public.powerhub_touch_unified_automation_run_v2(tenant_key,site_key,automation_key,requested_key,attempt_key) IS DISTINCT FROM true
+ THEN RAISE EXCEPTION 'CB_A_RESTORED_TRANSITION_CLEAN_TOUCH_FAILED'; END IF;
+ PERFORM public.powerhub_finish_unified_automation_run_v2(tenant_key,site_key,automation_key,requested_key,attempt_key,'completed',0,0,0,0,NULL);
+ SELECT jsonb_agg(to_jsonb(m) ORDER BY m.id) INTO STRICT messages_after
+ FROM public.notification_messages m WHERE m.tenant_id=tenant_key;
+ IF messages_before IS DISTINCT FROM messages_after OR NOT EXISTS (
+  SELECT 1 FROM public.powerhub_message_automation_runs r WHERE r.automation_id=automation_key
+   AND r.occurrence_key=requested_key AND r.producer_attempt_id=attempt_key AND r.status='completed'
+ )
+ THEN RAISE EXCEPTION 'CB_A_RESTORED_TRANSITION_FINAL_STATE'; END IF;
+ RAISE NOTICE 'PR359_CBA_RESTORED_A2_CLEAN_TRANSITION_BOUNDARY_PASS retired_rpc=3 expired_legacy_blocked=true clean_v2_lifecycle=true queue_unchanged=true; no live cutover';
+END $transition$;
 ROLLBACK;
