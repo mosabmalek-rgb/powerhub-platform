@@ -44,5 +44,24 @@ BEGIN
    RAISE EXCEPTION 'CB-A ACL generator writer boundary changed: %',sig;
   END IF;
  END LOOP;
+ -- Preserve the deliberately more restrictive sequence from the October hardening.
+ oid_value:=to_regclass('public.tenant_sms_recharge_ledger_id_seq');
+ IF oid_value IS NULL OR NOT EXISTS(SELECT 1 FROM pg_class WHERE oid=oid_value AND relkind='S' AND pg_get_userbyid(relowner)='postgres') THEN
+  RAISE EXCEPTION 'CB-A recharge sequence missing or changed owner';
+ END IF;
+ FOREACH privilege_name IN ARRAY ARRAY['SELECT','UPDATE','USAGE'] LOOP
+  IF has_sequence_privilege('anon',oid_value,privilege_name) OR has_sequence_privilege('authenticated',oid_value,privilege_name)
+     OR NOT has_sequence_privilege('service_role',oid_value,privilege_name) THEN
+   RAISE EXCEPTION 'CB-A recharge sequence privilege boundary changed: %',privilege_name;
+  END IF;
+ END LOOP;
+ oid_value:=to_regprocedure('public.powerhub_update_staff_profile_status(bigint,bigint,bigint,bigint,text,timestamp with time zone,timestamp with time zone,boolean)');
+ IF oid_value IS NULL OR NOT EXISTS(SELECT 1 FROM pg_proc WHERE oid=oid_value AND NOT prosecdef AND pg_get_userbyid(proowner)='postgres'
+  AND proallargtypes IS NOT NULL AND proargnames @> ARRAY['archived_at','replayed']::text[]) OR
+  has_function_privilege('anon',oid_value,'EXECUTE') OR has_function_privilege('authenticated',oid_value,'EXECUTE') OR
+  NOT has_function_privilege('service_role',oid_value,'EXECUTE') THEN
+  RAISE EXCEPTION 'CB-A staff status invoker or adopted contract boundary changed';
+ END IF;
+ RAISE NOTICE 'PR359_CBA_STAFF_STATUS_INVOKER_AND_RECHARGE_SEQUENCE_BOUNDARY_PASS';
  RAISE NOTICE 'PR359_CBA_HISTORICAL_RESTRICTIVE_ACL_BOUNDARY_PASS tables=10 writers=2; service privileges preserved';
 END $boundary$;

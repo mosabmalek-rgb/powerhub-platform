@@ -18,4 +18,16 @@ REVOKE ALL PRIVILEGES ON TABLE public.invoice_share_links,
  public.tenant_tweetsms_accounts FROM PUBLIC, anon, authenticated;
 REVOKE ALL PRIVILEGES ON FUNCTION public.powerhub_create_generator(bigint,bigint,bigint,text,text,text,numeric,text,text) FROM PUBLIC, anon, authenticated;
 REVOKE ALL PRIVILEGES ON FUNCTION public.powerhub_update_generator(bigint,bigint,bigint,bigint,text,numeric,numeric,numeric,text,timestamp with time zone,text) FROM PUBLIC, anon, authenticated;
+-- The adopted five-field staff lifecycle remains intact; only remove
+-- unnecessary owner execution. The historical three-field body is not restored.
+SET LOCAL search_path TO pg_catalog, public;
+DO $staff_guard$
+DECLARE p oid:=to_regprocedure('public.powerhub_update_staff_profile_status(bigint,bigint,bigint,bigint,text,timestamp with time zone,timestamp with time zone,boolean)');
+BEGIN
+ IF p IS NULL OR NOT EXISTS (SELECT 1 FROM pg_proc WHERE oid=p AND prosecdef
+  AND pg_get_userbyid(proowner)='postgres'
+  AND encode(extensions.digest(pg_get_functiondef(oid),'sha256'),'hex')='262e639512c987fb458c4f9a02bbd99400098c50cec05857c97d12533160852d')
+ THEN RAISE EXCEPTION 'CB-A staff status source changed; review required'; END IF;
+END $staff_guard$;
+ALTER FUNCTION public.powerhub_update_staff_profile_status(bigint,bigint,bigint,bigint,text,timestamp with time zone,timestamp with time zone,boolean) SECURITY INVOKER;
 COMMIT;

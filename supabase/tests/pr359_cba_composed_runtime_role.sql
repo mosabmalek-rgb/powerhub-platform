@@ -137,6 +137,51 @@ BEGIN
   VALUES(t.id,site,actor,'owner',true);
  END LOOP;
 END $writer_fixture$;
+-- Prove that the adopted staff status contract works under the actual
+-- service_role after removal of SECURITY DEFINER. All rows roll back with
+-- this existing disposable transaction; historical three-field contracts
+-- are not treated as equivalent to the adopted lifecycle.
+DO $staff_invoker_fixture$
+DECLARE auth_id uuid:=gen_random_uuid(); staff_user bigint; tenant bigint; site bigint;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' THEN RAISE EXCEPTION 'disposable staff fixture only'; END IF;
+ IF NOT EXISTS(SELECT 1 FROM pg_proc WHERE oid=to_regprocedure('public.powerhub_update_staff_profile_status(bigint,bigint,bigint,bigint,text,timestamp with time zone,timestamp with time zone,boolean)') AND NOT prosecdef AND proargnames @> ARRAY['archived_at','replayed']::text[]) THEN
+  RETURN;
+ END IF;
+ SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id WHERE t.slug='cba-quota-fixture-manual-two';
+ INSERT INTO auth.users(id,email,aud,role) VALUES(auth_id,'cba-staff-invoker@example.invalid','authenticated','authenticated');
+ INSERT INTO public.users(auth_user_id,name,email,role,account_status) VALUES(auth_id,'CB-A staff invoker','cba-staff-invoker@example.invalid','user','active') ON CONFLICT(auth_user_id) DO NOTHING;
+ SELECT id INTO STRICT staff_user FROM public.users WHERE auth_user_id=auth_id;
+ INSERT INTO public.tenant_members(tenant_id,user_id,role,is_active,membership_status) VALUES(tenant,staff_user,'member',true,'active');
+ INSERT INTO public.staff_profiles(tenant_id,site_id,user_id,role,is_active) VALUES(tenant,site,staff_user,'manager',true);
+END $staff_invoker_fixture$;
+SET LOCAL ROLE service_role;
+DO $staff_invoker_lifecycle$
+DECLARE tenant bigint; site bigint; wrong_site bigint; actor bigint; profile bigint; owner_profile bigint; out_row record; starts timestamptz:=now(); ends timestamptz:=now()+interval '1 hour';
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_proc WHERE oid=to_regprocedure('public.powerhub_update_staff_profile_status(bigint,bigint,bigint,bigint,text,timestamp with time zone,timestamp with time zone,boolean)') AND NOT prosecdef AND proargnames @> ARRAY['archived_at','replayed']::text[]) THEN RETURN; END IF;
+ SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id WHERE t.slug='cba-quota-fixture-manual-two';
+ SELECT s.id INTO STRICT wrong_site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id WHERE t.slug='cba-quota-fixture-manual-zero';
+ SELECT id INTO STRICT actor FROM public.users WHERE email='cba-quota-writer@example.invalid';
+ SELECT sp.id INTO STRICT profile FROM public.staff_profiles sp JOIN public.users u ON u.id=sp.user_id WHERE sp.tenant_id=tenant AND u.email='cba-staff-invoker@example.invalid';
+ SELECT id INTO STRICT owner_profile FROM public.staff_profiles WHERE tenant_id=tenant AND user_id=actor AND role='owner';
+ BEGIN
+  PERFORM public.powerhub_update_staff_profile_status(tenant,wrong_site,actor,profile,'suspend',starts,ends,NULL);
+  RAISE EXCEPTION 'CB_A_WRONG_SITE_ACCEPTED';
+ EXCEPTION WHEN raise_exception THEN IF SQLERRM<>'SITE_OUT_OF_SCOPE' THEN RAISE; END IF; END;
+ BEGIN
+  PERFORM public.powerhub_update_staff_profile_status(tenant,site,actor,owner_profile,'archive',NULL,NULL,false);
+  RAISE EXCEPTION 'CB_A_OWNER_ARCHIVED';
+ EXCEPTION WHEN raise_exception THEN IF SQLERRM<>'OWNER_PROFILE_PROTECTED' THEN RAISE; END IF; END;
+ SELECT * INTO STRICT out_row FROM public.powerhub_update_staff_profile_status(tenant,site,actor,profile,'suspend',starts,ends,NULL);
+ IF out_row.profile_id IS DISTINCT FROM profile OR out_row.suspension_ends_at IS DISTINCT FROM ends OR out_row.replayed IS DISTINCT FROM false THEN RAISE EXCEPTION 'CB_A_STAFF_INVOKER_SUSPEND'; END IF;
+ SELECT * INTO STRICT out_row FROM public.powerhub_update_staff_profile_status(tenant,site,actor,profile,'suspend',starts,ends,NULL);
+ IF out_row.replayed IS DISTINCT FROM true THEN RAISE EXCEPTION 'CB_A_STAFF_INVOKER_REPLAY'; END IF;
+ SELECT * INTO STRICT out_row FROM public.powerhub_update_staff_profile_status(tenant,site,actor,profile,'clear_suspension',NULL,NULL,NULL);
+ IF out_row.suspension_ends_at IS NOT NULL OR out_row.replayed IS DISTINCT FROM false THEN RAISE EXCEPTION 'CB_A_STAFF_INVOKER_CLEAR'; END IF;
+ RAISE NOTICE 'PR359_CBA_STAFF_STATUS_INVOKER_LIFECYCLE_PASS; service_role suspend/replay/clear, wrong site and owner archive denied';
+END $staff_invoker_lifecycle$;
+RESET ROLE;
 DO $addon_actor$
 DECLARE auth_id uuid:=gen_random_uuid();
 BEGIN
