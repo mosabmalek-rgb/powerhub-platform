@@ -37,7 +37,7 @@ const chrome = ["google-chrome", "chromium", "chromium-browser"].find(name =>
 assert.ok(chrome, "Chrome/Chromium unavailable");
 
 let unavailable = false;
-let offlineWorkspaceRequests = 0;
+const offlineNavigations = new Set();
 const applicationCalls = [];
 let successfulMe=0,successfulPassword=0;
 const mime = {
@@ -48,7 +48,7 @@ const server = createServer(async (req, res) => {
   const { pathname,search } = new URL(req.url, "http://127.0.0.1");
   if (pathname.startsWith("/api/trpc/")) applicationCalls.push(pathname);
   if (unavailable) {
-    if (pathname === "/workspace") offlineWorkspaceRequests++;
+    if (req.method === "GET" && pathname === "/workspace") offlineNavigations.add(pathname + search);
     req.socket.destroy();
     return;
   }
@@ -73,7 +73,7 @@ const server = createServer(async (req, res) => {
     req.pipe(incoming);
     return;
   }
-  if (req.method === "GET" && ["/", "/workspace", "/login", "/readings", "/profile"].includes(pathname)) {
+  if (req.method === "GET" && (["/", "/workspace", "/login", "/readings", "/profile"].includes(pathname) || (realAuth && pathname === "/collections"))) {
     res.setHeader("Content-Type", "text/html; charset=utf-8");
     return res.end(index);
   }
@@ -221,20 +221,50 @@ try {
     const offline=await cdp("Page.navigate",{url:offlineUrl});
     assert.ok(!offline.errorText,offline.errorText);
     await until("Origin-loss reload did not restore the local lease and preserve the permission gate",async()=>{
-      if(!offlineWorkspaceRequests)return false;
+      if(!offlineNavigations.has("/workspace?authenticated-origin-down"))return false;
       return await evaluate(`performance.getEntriesByType("navigation")[0]?.name===${JSON.stringify(offlineUrl)}
         && location.pathname==="/workspace" && !(${loginReady})
-        && document.body?.innerText.includes("الصلاحيات")`);
+        && document.querySelector('[role="alert"] h1')?.textContent==="تعذر التحقق من الصلاحيات"`);
     });
     assert.deepEqual(await evaluate(readLease),refreshedLease,"offline reload must not renew the lease");
     assert.equal(successfulMe,beforeOfflineMe,"no successful profile reads while origin is down");
     console.log("PR359_NATIVE_BUILT_REAL_AUTH_ONLINE_RELOAD_LEASE_PASS real_password=1 authenticated_reload=true lease_hours=48 origin_loss=true offline_lease_unchanged=true permissions_fail_closed=true");
+
+    // The preceding Android HTTP fixture submitted this exact synthetic reading.
+    // Exercise the production browser UI over the real server and cloned DB,
+    // not a mocked API or just the persisted auth lease.
+    const committedReading = `[...document.querySelectorAll("tbody tr")].filter(row => {
+      const cells = [...row.cells].map(cell => cell.textContent?.trim());
+      return cells[0] === "CB-A mobile HTTP subscriber" && cells[2] === "25.500"
+        && cells[4] === "بانتظار المراجعة";
+    }).length`;
+    const go = async path => {
+      const result = await cdp("Page.navigate", { url: origin + path });
+      assert.ok(!result.errorText, result.errorText);
+    };
+    const readingURL = "/readings?android-reading-after-reconnect";
+    unavailable = false;
+    await go(readingURL);
+    await until("Committed Android reading was not displayed exactly once after reconnect", () =>
+      evaluate(`location.href === ${JSON.stringify(origin + readingURL)} && (${committedReading}) === 1`));
+    assert.equal(successfulPassword,1,"restoring server connectivity did not require a new password");
+
+    const beforeForbidden = applicationCalls.length;
+    const collectionsURL = "/collections?reader-denied";
+    await go(collectionsURL);
+    await until("Reading-only identity did not see a fresh permission denial for collections", () =>
+      evaluate(`location.href === ${JSON.stringify(origin + collectionsURL)}
+        && document.querySelector('[role="alert"] h1')?.textContent === "هذه الصفحة ليست ضمن صلاحيات حسابك"`));
+    assert.ok(!applicationCalls.slice(beforeForbidden).some(path => path.split(",").some(
+      procedure => procedure.endsWith("powerhub.payments.page"))),
+      "rejected route must not mount the protected payment list");
+    console.log("PR359_NATIVE_BUILT_ANDROID_READING_AFTER_RECONNECT_PASS reading_rows=1 pending_review=true collections_denied=true no_payment_list_request=true");
   }else{
   // Revisit once after control so the browser loads and stores real build chunks.
   await navigate("warm");
   unavailable = true;
   await navigate("origin-down");
-  assert.ok(offlineWorkspaceRequests > 0, "offline navigation did not encounter the disabled origin");
+  assert.ok(offlineNavigations.has("/workspace?origin-down"), "offline navigation did not encounter the disabled origin");
   assert.deepEqual(applicationCalls, [], "unauthenticated route attempted tRPC requests");
   console.log("PR359_NATIVE_BUILT_WORKSPACE_NO_SESSION_ORIGIN_LOSS_GATE_PASS");
   }
