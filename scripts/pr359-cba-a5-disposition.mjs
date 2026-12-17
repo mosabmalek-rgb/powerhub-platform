@@ -32,7 +32,8 @@ assert.equal(inventory.releaseAuthorized,false);
 assert.equal(inventory.counts.candidateInputs,inventory.candidateInputs.length);
 const inputPaths=new Set(inventory.candidateInputs.map(e=>e.path));
 assert.equal(inputPaths.size,inventory.candidateInputs.length,"duplicate candidate input");
-for(const path of ["scripts/pr359-cba-source-package.mjs","scripts/pr359-cba-a5-disposition.mjs","docs/security/pr359-cba-historical-live-source-archive-20261216.json"]){
+const archivedAdjacencyPath="docs/security/pr359-r4-staging-root-dependency-digests-20261123.json";
+for(const path of [archivedAdjacencyPath,"scripts/pr359-cba-source-package.mjs","scripts/pr359-cba-a5-disposition.mjs","docs/security/pr359-cba-historical-live-source-archive-20261216.json"]){
  const entry=inventory.candidateInputs.find(e=>e.path===path);
  assert.ok(entry,"missing inventoried classifier input: "+path);
  const bytes=readFileSync(path);
@@ -282,10 +283,58 @@ for(const [k,o] of absent){
 }
 assert.equal(index(rows).size,roots.size+absent.size);
 assert.equal(rows.filter(r=>r.frontier!==null).length,frontier.size);
+// Prioritize the review without treating equal edge counts as equivalence.
+const archivedAdjacency=JSON.parse(readFileSync(archivedAdjacencyPath,"utf8"));
+assert.equal(archivedAdjacency.format,"PR359_R4_STAGING_ROOT_DEPENDENCY_DIGESTS_V1");
+assert.equal(archivedAdjacency.application_ownership_approved,false);
+assert.deepEqual(archivedAdjacency.destructive_allowlist,[]);
+const archivedAdjacencyById=new Map(archivedAdjacency.entries.map(row=>[row.identity,row]));
+assert.equal(archivedAdjacencyById.size,archivedAdjacency.entries.length);
+const reviewLanes={};
+for(const row of rows.filter(r=>r.frontier!==null)){
+ const source=sources.get(key(row));
+ const old=archivedAdjacencyById.get(row.id), current=summaryById.get(row.id);
+ let lane;
+ if(row.frontier==="historical_only"){
+  assert.ok(old&&!current);lane="historical_contract";
+ }else if(row.classification!=="APP_OWNED_CANDIDATE"){
+  lane="managed_dependencies";
+ }else if(row.frontier==="candidate_only"){
+  assert.ok(current&&!old);lane="new_candidate";
+ }else if(row.metadataFields.some(f=>/acl|rls|owner|extension|security_definer|execute/.test(f))){
+  lane="privilege_or_owner_change";
+ }else if(row.metadataFields.length){
+  lane="definition_or_structure_change";
+ }else if(row.kind==="relation"&&row.dependencyFields.join(",")==="incoming_sha256"){
+  assert.ok(old&&current,"missing archived/current incoming dependency evidence");
+  assert.equal(old.kind,current.kind);assert.equal(old.kind,"relation");
+  const adjacencyCounts=["incoming_edges","outgoing_edges","managed_incoming","managed_outgoing","unidentified_incoming","unidentified_outgoing"];
+  for(const count of adjacencyCounts)assert.equal(old[count],current[count],row.id+": "+count);
+  assert.equal(old.outgoing_sha256,current.outgoing_sha256,row.id);
+  assert.notEqual(old.incoming_sha256,current.incoming_sha256,row.id);
+  for(const edge of [old,current])assert.match(edge.incoming_sha256,/^[a-f0-9]{64}$/);
+  row.incomingDependencyReview={historicalDigest:old.incoming_sha256,candidateDigest:current.incoming_sha256,
+   edgeCount:current.incoming_edges,nextEvidence:"IDENTIFY_CHANGED_INCOMING_EDGE_MEMBERS; COUNTS_DO_NOT_ESTABLISH_CLOSURE"};
+  lane="incoming_digest_only";
+ }else{
+  assert.ok(row.dependencyFields.length);lane="other_dependency_change";
+ }
+ const anchors=source.references.filter(r=>["migration","candidate_sql"].includes(r.category));
+ if(row.frontier!=="historical_only")assert.equal(anchors.length>0,row.provenanceObserved,row.id);
+ for(const anchor of anchors){
+  assert.match(anchor.blob,/^[a-f0-9]{40}$/);
+  assert.ok(Number.isSafeInteger(anchor.firstLine)&&anchor.firstLine>0);
+ }
+ row.reviewerLane=lane;
+ row.lexicalSourceAnchors=anchors.map(({file,blob,firstLine})=>({file,blob,firstLine}));
+ reviewLanes[lane]=(reviewLanes[lane]??0)+1;
+}
+assert.equal(Object.values(reviewLanes).reduce((a,b)=>a+b,0),frontier.size);
+console.log("PR359_CBA_A5_REVIEW_LANES "+JSON.stringify(reviewLanes)+"; no ownership or dependency closure");
 const tally=items=>items.reduce((a,r)=>(a[r.classification]=(a[r.classification]??0)+1,a),{});
 const result={format:"powerhub-cba-a5-disposition-v1",revision:comparison.revision,
  packageHashes:Object.fromEntries(hashes),counts:{total:rows.length,candidate:roots.size,historicalProtected:absent.size,
- frontier:frontier.size,classification:tally(rows),frontierClassification:tally(rows.filter(r=>r.frontier!==null)),
+ frontier:frontier.size,reviewLanes,classification:tally(rows),frontierClassification:tally(rows.filter(r=>r.frontier!==null)),
  managedLexicalSections:sections.length,managedLexicalRoots:rootHits.size,unboundManagedSections:unbound.length,
  managedRootDependencyGroups:directKeys.size,managedRootDependencyRoots:directByRoot.size,
  managedRootDependencyEdges:[...directTotals.values()].reduce((a,b)=>a+b,0),
