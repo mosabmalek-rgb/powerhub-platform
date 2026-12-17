@@ -8,6 +8,8 @@ import type { AddressInfo } from "node:net";
 import express from "express";
 import { createExpressMiddleware } from "@trpc/server/adapters/express";
 import { financialDepositCorrectionCandidateRouter } from "../server/financial-deposit-correction-candidate-router";
+import { powerhubRouter } from "../server/powerhub";
+import { router } from "../server/_core/trpc";
 import { supabaseAdmin } from "../server/supabase-admin";
 import type { SupabaseProfileUser } from "../server/supabase-profile";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -65,10 +67,15 @@ async function main(){
   process.env.POWERHUB_CBA_LOCAL_DEPOSIT_CORRECTIONS="1";
   const {data,error}=await supabaseAdmin().from("users").select("id,auth_user_id,email,role,account_status,platform_role").in("id",[maker,checker]);
   assert.ok(!error&&data?.length===2,"fixture users not resolved");
+  const a2Email="cba-a2-vis@example.invalid";
+  const {data:a2Actor,error:a2Error}=await supabaseAdmin().from("users")
+   .select("id,auth_user_id,email,role,account_status,platform_role").eq("email",a2Email).single();
+  assert.ok(!a2Error&&a2Actor,"positive report fixture user not resolved");
+  assert.ok(![maker,checker].includes(Number(a2Actor.id)));
   const profiles=new Map<number,SupabaseProfileUser>();
-  for(const row of data!){
+  for(const row of [...data!,a2Actor]){
    assert.equal(row.role,"user");assert.equal(row.account_status,"active");assert.equal(row.platform_role,null);
-   assert.equal(row.email,Number(row.id)===maker?"cba-correction-race-maker@example.invalid":"cba-correction-race-checker@example.invalid");
+   assert.equal(row.email,Number(row.id)===maker?"cba-correction-race-maker@example.invalid":Number(row.id)===checker?"cba-correction-race-checker@example.invalid":a2Email);
    const now=new Date();
    profiles.set(Number(row.id),{id:Number(row.id),openId:row.auth_user_id,name:null,email:row.email,loginMethod:null,role:"user",platformRole:null,accountStatus:"active",mustChangePassword:false,temporaryPasswordIssuedAt:null,createdAt:now,updatedAt:now,lastSignedIn:now});
   }
@@ -79,7 +86,7 @@ async function main(){
   registerMobileApi(app);
 
   app.use("/trpc",createExpressMiddleware({
-   router:financialDepositCorrectionCandidateRouter,
+   router:router({...financialDepositCorrectionCandidateRouter._def.record,reports:powerhubRouter._def.record.reports}),
    createContext:({req,res})=>({req,res,user:profiles.get(Number(req.headers["x-cba-fixture-user"]))??null}),
   }));
   appServer=createServer(app);
@@ -165,6 +172,41 @@ async function main(){
    console.log("PR359_CBA_RESTORED_TRPC_FRESH_LIFECYCLE_PASS family="+kind);
   }));
   console.log("PR359_CBA_RESTORED_TRPC_MIXED_CORRECTION_CONCURRENCY_PASS families=3 requests=6; one original and one replay per family; no deadlock");
+  // Use the same protected report routes as the platform, after the writes
+  // commit. The separate A2 tenant is a nonzero control: a broken query that
+  // returned no rows for every tenant would otherwise appear to pass.
+  const now=Date.now();
+  const day=86_400_000;
+  const reportDates={
+   startDate:new Date(now-62*day).toISOString().slice(0,10),
+   endDate:new Date(now+day).toISOString().slice(0,10),
+  };
+  const amounts=(s:{collected:number;grossCollected:number;subscriberCreditCreated:number})=>[s.collected,s.grossCollected,s.subscriberCreditCreated];
+  assert.equal((await invoke("reports.range",{siteId:site,...reportDates},"GET")).error,"UNAUTHORIZED");
+  assert.equal((await invoke("reports.range",{siteId:otherSite,...reportDates},"GET",checker)).error,"FORBIDDEN");
+  const [corrected,control]=await Promise.all([
+   invoke("reports.range",{siteId:site,...reportDates},"GET",checker),
+   invoke("reports.range",{siteId:otherSite,...reportDates},"GET",Number(a2Actor.id)),
+  ]);
+  assert.equal(corrected.status,200,"correction report: "+corrected.error);
+  assert.deepEqual(amounts(corrected.data.summary),[0,0,0],"deposit corrections are not operating collections");
+  assert.deepEqual(corrected.data.paymentDetails,[]);
+  assert.deepEqual(corrected.data.collectors,[]);
+  assert.equal(control.status,200,"positive report: "+control.error);
+  assert.deepEqual(amounts(control.data.summary),[0,75,75],"unapplied receipts remain subscriber credit");
+  assert.equal(control.data.paymentDetails.length,3);
+  const receipts=control.data.paymentDetails.map((p:{paymentNo:string;grossAmount:number;invoiceAppliedAmount:number;subscriberCreditAmount:number})=>{
+   assert.deepEqual([p.grossAmount,p.invoiceAppliedAmount,p.subscriberCreditAmount],[25,0,25]);
+   return p.paymentNo;
+  });
+  assert.equal(new Set(receipts).size,3);
+  assert.ok(receipts.includes("CBA-VIS-FIRST")&&receipts.includes("CBA-VIS-SECOND"));
+  const month=new Date(now).toISOString().slice(0,7);
+  const monthly=await invoke("reports.monthly",{siteId:site,billingPeriod:month},"GET",checker);
+  assert.equal(monthly.status,200,"monthly correction report: "+monthly.error);
+  assert.deepEqual(amounts(monthly.data.summary),[0,0,0]);
+  assert.deepEqual(monthly.data.collectors,[]);
+  console.log("PR359_CBA_RESTORED_TRPC_OPERATING_REPORT_PASS corrected_collections=0 control_gross=75 control_credit=75 control_receipts=3; range and monthly; cross-tenant denied");
   console.log("PR359_CBA_RESTORED_TRPC_DEVICE_SCOPE_PASS; real adapter and database; synthetic authentication context");
   await proveMobileHttp(origin,tenant,site,otherSite);
  }finally{
