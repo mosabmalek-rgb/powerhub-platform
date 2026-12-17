@@ -305,6 +305,56 @@ async function main(){
   });
   const [browserExit]=await once(browser,"exit");
   assert.equal(browserExit,0,"real local browser auth proof");
+  // After all reading/application checks, exercise the real settlement
+  // lifecycle on the disposable clone only, through the same protected API.
+  const createSettlement={...settlementScope,actualCash:222,notes:"Disposable CB-A reconciliation lifecycle"};
+  const draftResult=await invoke("settlements.create",createSettlement,"POST",maker);
+  assert.equal(draftResult.status,200,"settlement draft: "+draftResult.error);
+  const settlementId=draftResult.data?.id;
+  assert.ok(Number.isSafeInteger(settlementId)&&settlementId>0);
+  const listSettlement=async()=>{
+   const rows=await invoke("settlements.list",{siteId:site},"GET",checker);
+   assert.equal(rows.status,200,"persisted settlement list: "+rows.error);
+   assert.equal(rows.data?.length,1,"one settlement for the fixture site");
+   const row=rows.data[0];
+   assert.deepEqual([row.id,row.tenantId,row.siteId,row.createdByUserId],[settlementId,tenant,site,maker]);
+   assert.deepEqual([Number(row.totalCollected),Number(row.bookProfit),Number(row.bookCashBalance),
+    Number(row.actualCash),Number(row.difference),row.ledgerReconciliationStatus],[0,0,223,222,-1,"reconciled"]);
+   assert.deepEqual(row.ledgerBreakdown.cashBreakdown,correctionCash.cashBreakdown);
+   assert.equal(row.ledgerBreakdown.reconciliation.issueCount,0);
+   assert.equal(Object.hasOwn(row.ledgerBreakdown,"sourceFingerprint"),false);
+   return row;
+  };
+  const draft=await listSettlement();
+  assert.deepEqual([draft.status,draft.approvedByUserId,draft.lockedAt],["draft",null,null]);
+  const setStatus=(status:"submitted"|"approved"|"locked",actor:number,targetSite=site)=>
+   invoke("settlements.setStatus",{siteId:targetSite,settlementId,status},"POST",actor);
+  assert.equal((await setStatus("approved",checker)).error,"BAD_REQUEST","no approval before submission");
+  assert.equal((await setStatus("submitted",visibilityActor)).error,"FORBIDDEN");
+  assert.equal((await setStatus("submitted",visibilityActor,otherSite)).error,"NOT_FOUND");
+  for(const [status,actor] of [["submitted",maker],["approved",checker],["locked",checker]] as const){
+   if(status==="approved") assert.equal((await setStatus(status,maker)).error,"FORBIDDEN","no self-approval");
+   const changed=await setStatus(status,actor);
+   assert.equal(changed.status,200,status+": "+changed.error);
+   const persisted=await listSettlement();
+   assert.deepEqual([persisted.status,persisted.approvedByUserId,Boolean(persisted.lockedAt)],
+    [status,status==="submitted"?null:checker,status==="locked"]);
+   assert.deepEqual(persisted.ledgerBreakdown,draft.ledgerBreakdown,"immutable original snapshot");
+   assert.equal((await setStatus(status,actor)).status,200,"immediate exact replay "+status);
+   assert.deepEqual(await listSettlement(),persisted,"replay must not update persisted row");
+  }
+  assert.equal((await setStatus("submitted",maker)).error,"BAD_REQUEST","locked row is immutable");
+  assert.equal((await invoke("settlements.create",createSettlement,"POST",maker)).error,"BAD_REQUEST","locked period cannot overlap");
+  const {data:audits,error:auditError}=await supabaseAdmin().from("audit_logs").select("user_id,action,after_data")
+   .eq("tenant_id",tenant).eq("site_id",site).eq("entity_type","financial_settlement").eq("entity_id",String(settlementId))
+   .order("id",{ascending:true});
+  assert.ok(!auditError&&audits,"settlement audit not resolved");
+  assert.deepEqual(audits.map(a=>[Number(a.user_id),a.action,a.after_data?.status]),
+   [[maker,"create",undefined],[maker,"status_change","submitted"],[checker,"status_change","approved"],[checker,"status_change","locked"]]);
+  assert.deepEqual([Number(audits[0].after_data.bookCashBalance),Number(audits[0].after_data.actualCash),Number(audits[0].after_data.difference)],[223,222,-1]);
+  assert.deepEqual((await invoke(settlementProcedure,settlementScope,"GET",checker)).data,correctionCash);
+  assert.deepEqual((await invoke(glProcedure,glScope,"GET",checker)).data,gl);
+  console.log("PR359_CBA_RESTORED_TRPC_SETTLEMENT_LIFECYCLE_PASS variance=-1 audit=4 replays=3; separate reviewer; unchanged GL; disposable clone only");
  }finally{
   if(appServer?.listening)await close(appServer);
   if(proxy.listening)await close(proxy);
