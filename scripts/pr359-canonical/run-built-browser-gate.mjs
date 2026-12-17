@@ -2,15 +2,36 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { createServer } from "node:http";
+import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 assert.equal(process.env.GITHUB_ACTIONS, "true", "disposable CI only");
-assert.equal(process.argv.length, 2, "no external target accepted");
+const realAuth=process.argv.length===3&&process.argv[2]==="--real-local-auth";
+assert.ok(realAuth||process.argv.length===2,"no external target accepted");
+const localOrigin=value=>{
+  const url=new URL(value);
+  assert.equal(url.protocol,"http:");
+  assert.equal(url.hostname,"127.0.0.1");
+  assert.ok(url.port&&!url.username&&!url.password&&url.pathname==="/"&&!url.search&&!url.hash);
+  return url.origin;
+};
+let appOrigin,authOrigin,email,password,subject;
+if(realAuth){
+  assert.equal(process.env.GITHUB_REF,"refs/heads/test/cba-runtime-integration-20261207");
+  appOrigin=localOrigin(process.env.CBA_BROWSER_APP_ORIGIN);
+  authOrigin=localOrigin(process.env.CBA_BROWSER_AUTH_PROXY);
+  email=process.env.CBA_BROWSER_EMAIL;
+  password=process.env.CBA_BROWSER_PASSWORD;
+  subject=process.env.CBA_BROWSER_SUBJECT;
+  assert.equal(email,"cba-mobile-http-reader@example.invalid");
+  assert.ok(typeof password==="string"&&password.length>=48);
+  assert.ok(typeof subject==="string"&&/^[a-f0-9-]{36}$/.test(subject));
+  assert.ok(process.env.CBA_BROWSER_AUTH_KEY?.length>20);
+}
 const root = resolve("dist/public");
-const index = await readFile(join(root, "index.html"));
+let index;
 const chrome = ["google-chrome", "chromium", "chromium-browser"].find(name =>
   spawnSync("which", [name], { stdio: "ignore" }).status === 0);
 assert.ok(chrome, "Chrome/Chromium unavailable");
@@ -18,12 +39,13 @@ assert.ok(chrome, "Chrome/Chromium unavailable");
 let unavailable = false;
 let offlineWorkspaceRequests = 0;
 const applicationCalls = [];
+let successfulMe=0,successfulPassword=0;
 const mime = {
   ".js": "text/javascript", ".css": "text/css", ".json": "application/json",
   ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2",
 };
 const server = createServer(async (req, res) => {
-  const { pathname } = new URL(req.url, "http://127.0.0.1");
+  const { pathname,search } = new URL(req.url, "http://127.0.0.1");
   if (pathname.startsWith("/api/trpc/")) applicationCalls.push(pathname);
   if (unavailable) {
     if (pathname === "/workspace") offlineWorkspaceRequests++;
@@ -32,7 +54,26 @@ const server = createServer(async (req, res) => {
   }
   res.setHeader("Cache-Control", "no-store");
   res.setHeader("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'");
-  if (req.method === "GET" && ["/", "/workspace", "/login"].includes(pathname)) {
+  const isPassword=req.method==="POST"&&pathname==="/auth/v1/token"&&search==="?grant_type=password";
+  const isRefresh=req.method==="POST"&&pathname==="/auth/v1/token"&&search==="?grant_type=refresh_token";
+  const isApp=pathname==="/api/health"||pathname.startsWith("/api/trpc/");
+  if(realAuth&&(isPassword||isRefresh||isApp)){
+    // Only the harness's loopback services are reachable and no credentials
+    // or response bodies are written to the diagnostic log.
+    const target=new URL(isApp?appOrigin:authOrigin);
+    target.pathname=pathname;
+    target.search=search;
+    const incoming=request(target,{method:req.method,headers:{...req.headers,host:target.host}},upstream=>{
+      if(upstream.statusCode===200&&isPassword)successfulPassword++;
+      if(upstream.statusCode===200&&pathname==="/api/trpc/auth.me"&&req.headers.authorization?.startsWith("Bearer "))successfulMe++;
+      res.writeHead(upstream.statusCode??502,upstream.headers);
+      upstream.pipe(res);
+    });
+    incoming.on("error",()=>{if(!res.headersSent)res.writeHead(502);res.end();});
+    req.pipe(incoming);
+    return;
+  }
+  if (req.method === "GET" && ["/", "/workspace", "/login", "/readings", "/profile"].includes(pathname)) {
     res.setHeader("Content-Type", "text/html; charset=utf-8");
     return res.end(index);
   }
@@ -65,6 +106,16 @@ try {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const origin = "http://127.0.0.1:" + server.address().port;
+  if(realAuth){
+    // Only public build configuration is inherited by the build subprocess.
+    const env={PATH:process.env.PATH,HOME:process.env.HOME,TMPDIR:process.env.TMPDIR,
+      GITHUB_ACTIONS:"true",VITE_SUPABASE_URL:origin,
+      VITE_SUPABASE_PUBLISHABLE_KEY:process.env.CBA_BROWSER_AUTH_KEY};
+    const build=spawn("pnpm",["build"],{env,stdio:"inherit"});
+    const [status]=await once(build,"exit");
+    assert.equal(status,0,"production browser build");
+  }
+  index=await readFile(join(root,"index.html"));
   child = spawn(chrome, ["--headless=new", "--no-sandbox", "--disable-dev-shm-usage",
     "--disable-background-networking", "--disable-component-update", "--no-first-run",
     "--remote-debugging-port=0", "--user-data-dir=" + profile, "about:blank"], {
@@ -103,7 +154,7 @@ try {
     });
   };
   const evaluate = async expression => {
-    const response = await cdp("Runtime.evaluate", { expression, returnByValue: true });
+    const response = await cdp("Runtime.evaluate", { expression, returnByValue: true, awaitPromise:true });
     return response.result?.value;
   };
   const loginReady = `location.pathname === "/login" &&
@@ -117,6 +168,68 @@ try {
   await navigate("cold");
   await until("Production service worker did not claim the document", () =>
     evaluate('navigator.serviceWorker.controller?.scriptURL.endsWith("/sw.js?v=8")'));
+  if(realAuth){
+    const readLease=`(async()=>{
+      if(!(await indexedDB.databases()).some(d=>d.name==="powerhub-offline-auth")) return null;
+      return await new Promise(resolve=>{
+        const opening=indexedDB.open("powerhub-offline-auth");
+        opening.onerror=()=>resolve(null);
+        opening.onsuccess=()=>{
+          const db=opening.result;
+          if(!db.objectStoreNames.contains("lease")){db.close();resolve(null);return;}
+          const read=db.transaction("lease").objectStore("lease").get("active");
+          read.onerror=()=>{db.close();resolve(null);};
+          read.onsuccess=()=>{
+            const row=read.result; db.close();
+            resolve(row&&typeof row.signature==="string"&&row.signature.length>30?
+              {userId:row.userId,issuedAt:row.issuedAt,expiresAt:row.expiresAt}:null);
+          };
+        };
+      });
+    })()`;
+    assert.equal(await evaluate(readLease),null,"new browser cannot start with a lease");
+    assert.equal(await evaluate(`(()=>{
+      const set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set;
+      for(const [id,value] of [["email",${JSON.stringify(email)}],["password",${JSON.stringify(password)}]]){
+        const el=document.getElementById(id); if(!el)return false;
+        set.call(el,value);el.dispatchEvent(new Event("input",{bubbles:true}));
+      }
+      return true;
+    })()`),true);
+    await until("Login form remained disabled after entering fixture credentials",()=>evaluate(
+      'document.querySelector("#email")?.form?.querySelector("button[type=submit]")?.disabled === false'));
+    await evaluate('document.querySelector("#email").form.requestSubmit()');
+    const lease=await until("Real sign-in did not persist a validated browser lease",async()=>{
+      if(successfulPassword!==1||successfulMe===0||await evaluate(loginReady))return false;
+      return await evaluate(readLease);
+    });
+    assert.equal(lease.userId,subject,"lease belongs to the real GoTrue identity");
+    assert.equal(lease.expiresAt-lease.issuedAt,48*60*60*1000);
+    const firstMe=successfulMe;
+    const reload=await cdp("Page.navigate",{url:origin+"/workspace?authenticated-reload"});
+    assert.ok(!reload.errorText);
+    const refreshedLease=await until("Authenticated reload did not validate online again",async()=>{
+      if(successfulMe<=firstMe||await evaluate(loginReady))return false;
+      const value=await evaluate(readLease);
+      return value?.issuedAt>lease.issuedAt&&value;
+    });
+    assert.equal(refreshedLease.userId,subject);
+    assert.equal(successfulPassword,1,"reload did not request a second password");
+    unavailable=true;
+    const beforeOfflineMe=successfulMe;
+    const offlineUrl=origin+"/workspace?authenticated-origin-down";
+    const offline=await cdp("Page.navigate",{url:offlineUrl});
+    assert.ok(!offline.errorText,offline.errorText);
+    await until("Origin-loss reload did not restore the local lease and preserve the permission gate",async()=>{
+      if(!offlineWorkspaceRequests)return false;
+      return await evaluate(`performance.getEntriesByType("navigation")[0]?.name===${JSON.stringify(offlineUrl)}
+        && location.pathname==="/workspace" && !(${loginReady})
+        && document.body?.innerText.includes("الصلاحيات")`);
+    });
+    assert.deepEqual(await evaluate(readLease),refreshedLease,"offline reload must not renew the lease");
+    assert.equal(successfulMe,beforeOfflineMe,"no successful profile reads while origin is down");
+    console.log("PR359_NATIVE_BUILT_REAL_AUTH_ONLINE_RELOAD_LEASE_PASS real_password=1 authenticated_reload=true lease_hours=48 origin_loss=true offline_lease_unchanged=true permissions_fail_closed=true");
+  }else{
   // Revisit once after control so the browser loads and stores real build chunks.
   await navigate("warm");
   unavailable = true;
@@ -124,6 +237,7 @@ try {
   assert.ok(offlineWorkspaceRequests > 0, "offline navigation did not encounter the disabled origin");
   assert.deepEqual(applicationCalls, [], "unauthenticated route attempted tRPC requests");
   console.log("PR359_NATIVE_BUILT_WORKSPACE_NO_SESSION_ORIGIN_LOSS_GATE_PASS");
+  }
 } finally {
   ws?.close();
   if (child?.pid && child.exitCode === null && child.signalCode === null) {

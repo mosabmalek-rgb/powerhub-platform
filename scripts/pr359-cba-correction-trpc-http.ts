@@ -13,8 +13,13 @@ import { router } from "../server/_core/trpc";
 import { supabaseAdmin } from "../server/supabase-admin";
 import type { SupabaseProfileUser } from "../server/supabase-profile";
 import { randomBytes, randomUUID } from "node:crypto";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { registerMobileApi } from "../server/mobile-api";
 import { proveMobileHttp } from "./pr359-cba-mobile-http";
+import { createContext } from "../server/_core/context";
+import { appRouter } from "../server/routers";
+import { healthHandler } from "../server/_core/health";
 
 async function main(){
  assert.equal(process.env.GITHUB_ACTIONS,"true");
@@ -47,10 +52,12 @@ async function main(){
  const proxy=createServer((req,res)=>{
   const parsed=new URL(req.url??"/","http://127.0.0.1");
   const restPath=parsed.pathname.startsWith("/rest/v1/");
-  const passwordAuth=req.method==="POST"&&parsed.pathname==="/auth/v1/token"&&parsed.searchParams.get("grant_type")==="password";
-  if(!restPath&&!passwordAuth){res.writeHead(404).end();return;}
-  const target=new URL(passwordAuth?authUpstream:upstream);
-  target.pathname=passwordAuth?parsed.pathname:parsed.pathname.slice("/rest/v1".length);target.search=parsed.search;
+  const authPath=(req.method==="POST"&&parsed.pathname==="/auth/v1/token"&&
+   ["password","refresh_token"].includes(parsed.searchParams.get("grant_type")??""))
+   ||(req.method==="GET"&&["/auth/v1/user","/auth/v1/.well-known/jwks.json"].includes(parsed.pathname));
+  if(!restPath&&!authPath){res.writeHead(404).end();return;}
+  const target=new URL(authPath?authUpstream:upstream);
+  target.pathname=authPath?parsed.pathname:parsed.pathname.slice("/rest/v1".length);target.search=parsed.search;
   const call=request(target,{method:req.method,headers:{...req.headers,host:target.host}},r=>{
    res.writeHead(r.statusCode??502,r.headers);r.pipe(res);
   });
@@ -84,6 +91,8 @@ async function main(){
   process.env.JWT_SECRET=randomBytes(48).toString("hex");
   app.use("/api/mobile/v1",express.json({limit:"1mb"}));
   registerMobileApi(app);
+  app.get("/api/health",healthHandler);
+  app.use("/api/trpc",createExpressMiddleware({router:appRouter,createContext}));
 
   app.use("/trpc",createExpressMiddleware({
    router:router({...financialDepositCorrectionCandidateRouter._def.record,reports:powerhubRouter._def.record.reports}),
@@ -209,6 +218,22 @@ async function main(){
   console.log("PR359_CBA_RESTORED_TRPC_OPERATING_REPORT_PASS corrected_collections=0 control_gross=75 control_credit=75 control_receipts=3; range and monthly; cross-tenant denied");
   console.log("PR359_CBA_RESTORED_TRPC_DEVICE_SCOPE_PASS; real adapter and database; synthetic authentication context");
   await proveMobileHttp(origin,tenant,site,otherSite);
+  const fixtureEmail="cba-mobile-http-reader@example.invalid";
+  const {data:browserFixture,error:fixtureError}=await supabaseAdmin().from("users")
+   .select("auth_user_id").eq("email",fixtureEmail).single();
+  assert.ok(!fixtureError&&browserFixture?.auth_user_id,"browser fixture identity missing");
+  const browser=spawn(process.execPath,["scripts/pr359-canonical/run-built-browser-gate.mjs","--real-local-auth"],{
+   stdio:"inherit",
+   env:{
+    PATH:process.env.PATH,HOME:process.env.HOME,TMPDIR:process.env.TMPDIR,
+    GITHUB_ACTIONS:process.env.GITHUB_ACTIONS,GITHUB_REF:process.env.GITHUB_REF,
+    CBA_BROWSER_APP_ORIGIN:origin,CBA_BROWSER_AUTH_PROXY:process.env.SUPABASE_URL,
+    CBA_BROWSER_AUTH_KEY:publicAuthKey,CBA_BROWSER_EMAIL:fixtureEmail,
+    CBA_BROWSER_PASSWORD:process.env.CBA_MOBILE_AUTH_PASSWORD,CBA_BROWSER_SUBJECT:browserFixture.auth_user_id,
+   },
+  });
+  const [browserExit]=await once(browser,"exit");
+  assert.equal(browserExit,0,"real local browser auth proof");
  }finally{
   if(appServer?.listening)await close(appServer);
   if(proxy.listening)await close(proxy);
