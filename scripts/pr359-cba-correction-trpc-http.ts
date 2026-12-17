@@ -227,6 +227,7 @@ async function main(){
    env:{
     PATH:process.env.PATH,HOME:process.env.HOME,TMPDIR:process.env.TMPDIR,
     GITHUB_ACTIONS:process.env.GITHUB_ACTIONS,GITHUB_REF:process.env.GITHUB_REF,
+    GITHUB_SHA:process.env.GITHUB_SHA,RUNNER_TEMP:process.env.RUNNER_TEMP,
     CBA_BROWSER_APP_ORIGIN:origin,CBA_BROWSER_AUTH_PROXY:process.env.SUPABASE_URL,
     CBA_BROWSER_AUTH_KEY:publicAuthKey,CBA_BROWSER_EMAIL:fixtureEmail,
     CBA_BROWSER_PASSWORD:process.env.CBA_MOBILE_AUTH_PASSWORD,CBA_BROWSER_SUBJECT:browserFixture.auth_user_id,

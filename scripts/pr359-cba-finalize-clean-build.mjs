@@ -5,6 +5,7 @@ import {readFileSync,writeFileSync} from "node:fs";
 import {join} from "node:path";
 import {createHash} from "node:crypto";
 import {execFileSync} from "node:child_process";
+import {verifyLocalBrowserEvidence} from "./pr359-cba-local-browser-evidence.mjs";
 const [dir]=process.argv.slice(2);
 assert.ok(dir&&process.argv.length===3);
 const read=name=>readFileSync(join(dir,name));
@@ -17,6 +18,7 @@ for(const line of read("verified-candidate-manifest.txt").toString("utf8").trimE
 }
 const revision=execFileSync("git",["rev-parse","HEAD"],{encoding:"utf8"}).trim();
 assert.equal(manifest.get("commit"),revision);
+const browser=verifyLocalBrowserEvidence(json("local-browser-evidence.json"),revision);
 for(const key of ["independent_restore_passed","independent_initialized_runtime_passed","independent_payment_visibility_passed","independent_committed_payment_queue_passed","independent_correction_trpc_fresh_lifecycle_passed","local_mixed_correction_concurrency_passed","local_invoice_share_8arg_trial_passed","local_mobile_session_sql_concurrency_passed","local_mobile_http_refresh_reading_delta_passed","local_mobile_password_login_single_device_passed","local_cash_wallet_report_passed","local_sms_receipt_claim_boundary_passed","local_identity_knowledge_bootstrap_passed","candidate_only"])
  assert.equal(manifest.get(key),"true",key);
 for(const key of ["release_authorized","ownership_approved","historical_replay_accepted","seed_data_accepted","identity_transfer_accepted"])
@@ -59,7 +61,8 @@ const required=[
  "supabase/tests/fixtures/pr359_cba_mobile_reading_intent_candidate_20261216.sql",
  "supabase/tests/fixtures/pr359_cba_sms_receipt_claim_candidate_20261216.sql","supabase/tests/pr359_cba_sms_receipt_claim_boundary.sql",
  "scripts/pr359-cba-independent-restore.sh","scripts/pr359-cba-finalize-clean-build.mjs",
- "scripts/pr359-cba-a5-disposition.mjs"
+ "scripts/pr359-cba-a5-disposition.mjs","scripts/pr359-canonical/run-built-browser-gate.mjs",
+ "scripts/pr359-cba-local-browser-evidence.mjs"
 ];
 const bindings=required.map(path=>{
  const row=inventory.candidateInputs.find(r=>r.path===path);
@@ -79,12 +82,13 @@ const result={
  archivedIdentities:archived,archivedIdentitiesCount:10,
  invoiceShare:{selected:build.invoiceShare.selectedContract,legacy:"ARCHIVE_ONLY_NEW_CANDIDATE",externalClosureApproved:false},
  mobileSession:{legacy:"ARCHIVE_ONLY_NEW_CANDIDATE",sqlConcurrencyPassed:true,refreshReadingDeltaLogoutPassed:true,realLocalPasswordLoginSingleDevicePassed:true,authProviderDatabaseSeparateFromRuntimeClone:true,fullAuthBrowserAndroidApproved:false},
+ browser:{...browser,offlineBusinessWorkflowApproved:false,hostedBrowserApproved:false},
  financialCorrections:{mixedFamilyHttpConcurrencyPassed:true,accountingCertification:"NOT_CERTIFIED",globalLockOrderApproved:false},
  managedDependencies:{localRootParityPassed:true,localChildParityPassed:true,providerOwnershipApproved:false},
  referenceSeed:{localRestorePassed:true,rows:150,relations:11,releaseSeedAccepted:false},
  knowledgeSeed:{localBootstrapPassed:true,articles:27,realAuthorApproved:false,identityTransferApproved:false},
  sourceBindings:bindings,
- evidenceHashes:Object.fromEntries(["a5-disposition.json","candidate-catalog.json","independent-parity-report.json","historical-live-source-archive.json","verified-candidate-manifest.txt","reference-seed-committed-counts.json"].map(name=>[name,digest(read(name))])),
+ evidenceHashes:Object.fromEntries(["a5-disposition.json","candidate-catalog.json","independent-parity-report.json","historical-live-source-archive.json","verified-candidate-manifest.txt","reference-seed-committed-counts.json","local-browser-evidence.json"].map(name=>[name,digest(read(name))])),
  historicalReplayAccepted:false,ownershipApproved:false,globalCallerClosureApproved:false,globalLockOrderApproved:false,
  hostedDeletionAuthorized:false,destructiveAllowlist:[],releaseAuthorized:false,cbAFinalAccepted:false
 };

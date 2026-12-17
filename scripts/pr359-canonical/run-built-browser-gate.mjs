@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join, resolve } from "node:path";
@@ -17,7 +17,7 @@ const localOrigin=value=>{
   assert.ok(url.port&&!url.username&&!url.password&&url.pathname==="/"&&!url.search&&!url.hash);
   return url.origin;
 };
-let appOrigin,authOrigin,email,password,subject;
+let appOrigin,authOrigin,email,password,subject,revision,evidencePath;
 if(realAuth){
   assert.equal(process.env.GITHUB_REF,"refs/heads/test/cba-runtime-integration-20261207");
   appOrigin=localOrigin(process.env.CBA_BROWSER_APP_ORIGIN);
@@ -29,6 +29,11 @@ if(realAuth){
   assert.ok(typeof password==="string"&&password.length>=48);
   assert.ok(typeof subject==="string"&&/^[a-f0-9-]{36}$/.test(subject));
   assert.ok(process.env.CBA_BROWSER_AUTH_KEY?.length>20);
+  revision=process.env.GITHUB_SHA;
+  assert.match(revision??"",/^[0-9a-f]{40}$/);
+  const runnerTemp=process.env.RUNNER_TEMP;
+  assert.ok(runnerTemp&&resolve(runnerTemp)===runnerTemp);
+  evidencePath=join(runnerTemp,"cba-local-browser-evidence.json");
 }
 const root = resolve("dist/public");
 let index;
@@ -259,6 +264,17 @@ try {
       procedure => procedure.endsWith("powerhub.payments.page"))),
       "rejected route must not mount the protected payment list");
     console.log("PR359_NATIVE_BUILT_ANDROID_READING_AFTER_RECONNECT_PASS reading_rows=1 pending_review=true collections_denied=true no_payment_list_request=true");
+    // Only fixed scope and successful assertions are exported, never data
+    // from the browser profile, credentials, or transient fixture paths.
+    await writeFile(evidencePath,JSON.stringify({
+      format:"powerhub-cba-local-browser-evidence-v1",revision,
+      scope:"independent disposable restore only",
+      realPasswordExchanges:successfulPassword,authenticatedReload:true,
+      offlineLeaseHours:(refreshedLease.expiresAt-refreshedLease.issuedAt)/3_600_000,
+      originLossLeaseUnchanged:true,permissionsFailClosed:true,
+      androidHttpReadingRowsAfterReconnect:1,androidHttpReadingStatus:"pending_review",
+      collectionsRouteDenied:true,paymentListRequested:false,
+    },null,2)+"\n",{flag:"wx",mode:0o600});
   }else{
   // Revisit once after control so the browser loads and stores real build chunks.
   await navigate("warm");
