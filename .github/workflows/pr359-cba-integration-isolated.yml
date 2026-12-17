@@ -146,6 +146,13 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Run original native Chromium fixture against integration revision
         run: node scripts/pr359-canonical/run-browser-repair.mjs
+      - name: Build the production bundle with a non-routable fixture credential
+        env:
+          VITE_SUPABASE_URL: http://127.0.0.1:1
+          VITE_SUPABASE_PUBLISHABLE_KEY: fixture-not-a-credential
+        run: pnpm build
+      - name: Verify the built workspace requires sign-in during origin loss
+        run: node scripts/pr359-canonical/run-built-browser-gate.mjs
       - name: Preserve runtime acceptance boundary
         if: always()
         run: echo 'FULL_RUNTIME_BROWSER_ACCEPTANCE=FALSE; CB_A_FINAL_APPROVED=FALSE'
