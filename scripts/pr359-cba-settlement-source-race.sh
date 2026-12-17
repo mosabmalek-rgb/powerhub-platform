@@ -60,18 +60,7 @@ SQL
   before="$(snapshot)"
   [[ "$before" =~ ^approved\|3\|([0-9.]+)\|f$ ]]
   paid_at="${BASH_REMATCH[1]}"
-  for outcome in ROLLBACK COMMIT; do
-    echo "PR359_CBA_SETTLEMENT_RACE_BEGIN holder_outcome=$outcome"
-    sql -qAt >"$work/holder" 2>&1 <<SQL &
-BEGIN;
-SET LOCAL statement_timeout='30s';
-SET LOCAL ROLE service_role;
-SET LOCAL application_name='cba_settlement_race_holder';
-SELECT settlement_id FROM public.powerhub_set_financial_settlement_status($tenant,$site,$reviewer,$settlement,'locked');
-SELECT pg_sleep(12);
-$outcome;
-SQL
-    holder=$!
+  await_holder_sleep() {
     ready=false
     for i in $(seq 1 60); do
       if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
@@ -82,16 +71,8 @@ SQL
       sleep 0.1
     done
     [[ "$ready" == true ]] || { cat "$work/holder" >&2; exit 1; }
-    sql -qAt -v VERBOSITY=verbose >"$work/writer" 2>&1 <<SQL &
-BEGIN;
-SET LOCAL statement_timeout='30s';
-SET LOCAL ROLE service_role;
-SET LOCAL application_name='cba_settlement_race_writer';
-UPDATE public.payments SET paid_at=paid_at+interval '1 second'
- WHERE id=$payment AND tenant_id=$tenant AND site_id=$site RETURNING id;
-ROLLBACK;
-SQL
-    writer=$!
+  }
+  await_exact_site_block() {
     blocked=false
     for i in $(seq 1 60); do
       if [[ "$(sql -qAt -c "WITH k AS (
@@ -110,6 +91,77 @@ SQL
       sleep 0.1
     done
     [[ "$blocked" == true ]] || { cat "$work/writer" >&2; echo CB_A_SETTLEMENT_SITE_LOCK_WAIT_NOT_OBSERVED >&2; exit 1; }
+  }
+  # Reverse acquisition: a payment edit commits first without changing its
+  # amount. A competing close must recompute the row-level fingerprint
+  # after the same wait, reject a stale snapshot, and emit no lock audit.
+  sql -qAt >"$work/holder" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL statement_timeout='30s';
+SET LOCAL ROLE service_role;
+SET LOCAL application_name='cba_settlement_race_holder';
+UPDATE public.payments SET paid_at=paid_at+interval '1 second'
+ WHERE id=$payment AND tenant_id=$tenant AND site_id=$site RETURNING id;
+SELECT pg_sleep(12);
+COMMIT;
+SQL
+  holder=$!
+  await_holder_sleep
+  sql -qAt -v VERBOSITY=verbose >"$work/writer" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL statement_timeout='30s';
+SET LOCAL ROLE service_role;
+SET LOCAL application_name='cba_settlement_race_writer';
+SELECT settlement_id FROM public.powerhub_set_financial_settlement_status($tenant,$site,$reviewer,$settlement,'locked');
+COMMIT;
+SQL
+  writer=$!
+  await_exact_site_block
+  [[ "$(snapshot)" == "$before" ]] || { echo CB_A_SETTLEMENT_SOURCE_FIRST_PRECOMMIT_SNAPSHOT >&2; exit 1; }
+  if ! wait "$holder"; then holder=; cat "$work/holder" >&2; exit 1; fi
+  holder=
+  [[ "$(head -n1 "$work/holder")" == "$payment" ]]
+  if wait "$writer"; then writer=; echo CB_A_SETTLEMENT_STALE_LOCK_COMMITTED >&2; exit 1; fi
+  writer=
+  grep -Eq 'ERROR: +P0001: SETTLEMENT_SOURCE_LEDGER_CHANGED$' "$work/writer" || { cat "$work/writer" >&2; exit 1; }
+  source_changed="$(sql -qAt -c "SELECT extract(epoch FROM paid_at)=$paid_at::numeric+1
+   FROM public.payments WHERE id=$payment AND tenant_id=$tenant AND site_id=$site;" </dev/null)"
+  [[ "$source_changed" == t && "$(snapshot)" =~ ^approved\|3\|[0-9.]+\|f$ ]]
+  reset_payment="$(sql -qAt <<SQL
+BEGIN;
+SET LOCAL ROLE service_role;
+UPDATE public.payments SET paid_at=paid_at-interval '1 second'
+ WHERE id=$payment AND tenant_id=$tenant AND site_id=$site
+ AND extract(epoch FROM paid_at)=$paid_at::numeric+1 RETURNING id;
+COMMIT;
+SQL
+)"
+  [[ "$reset_payment" == "$payment" && "$(snapshot)" == "$before" ]]
+  echo 'PR359_CBA_RESTORED_SETTLEMENT_SOURCE_FIRST_RACE_PASS exact_site_key=true committed_same_total_edit_invalidates_lock=true no_lock_audit=true source_reset=true'
+  for outcome in ROLLBACK COMMIT; do
+    echo "PR359_CBA_SETTLEMENT_RACE_BEGIN holder_outcome=$outcome"
+    sql -qAt >"$work/holder" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL statement_timeout='30s';
+SET LOCAL ROLE service_role;
+SET LOCAL application_name='cba_settlement_race_holder';
+SELECT settlement_id FROM public.powerhub_set_financial_settlement_status($tenant,$site,$reviewer,$settlement,'locked');
+SELECT pg_sleep(12);
+$outcome;
+SQL
+    holder=$!
+    await_holder_sleep
+    sql -qAt -v VERBOSITY=verbose >"$work/writer" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL statement_timeout='30s';
+SET LOCAL ROLE service_role;
+SET LOCAL application_name='cba_settlement_race_writer';
+UPDATE public.payments SET paid_at=paid_at+interval '1 second'
+ WHERE id=$payment AND tenant_id=$tenant AND site_id=$site RETURNING id;
+ROLLBACK;
+SQL
+    writer=$!
+    await_exact_site_block
     [[ "$(snapshot)" == "$before" ]] || { echo CB_A_SETTLEMENT_RACE_PRECOMMIT_SNAPSHOT >&2; exit 1; }
     if ! wait "$holder"; then holder=; cat "$work/holder" >&2; exit 1; fi
     holder=
