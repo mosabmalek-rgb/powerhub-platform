@@ -374,6 +374,38 @@ async function main(){
   }
   assert.equal((await setStatus("submitted",maker)).error,"BAD_REQUEST","locked row is immutable");
   assert.equal((await invoke("settlements.create",createSettlement,"POST",maker)).error,"BAD_REQUEST","locked period cannot overlap");
+  // Exercise the actual BEFORE UPDATE guards, not just the settlement API.
+  // Moving a completed receipt out of the locked window still changes the
+  // old snapshot; moving its cash transaction before the start also changes
+  // the opening balance. Use reads by exact fixture key on both sides.
+  const receiptId=sourceIds[0];
+  const receipt=()=>supabaseAdmin().from("payments").select("id,amount,status,paid_at")
+   .eq("tenant_id",tenant).eq("site_id",site).eq("id",receiptId).single();
+  const cashEntry=()=>supabaseAdmin().from("account_transactions").select("id,amount,occurred_at")
+   .eq("tenant_id",tenant).eq("site_id",site).eq("related_payment_id",receiptId).single();
+  const [receiptBefore,cashBefore]=await Promise.all([receipt(),cashEntry()]);
+  assert.ok(!receiptBefore.error&&receiptBefore.data?.status==="completed","completed receipt fixture missing");
+  assert.ok(!cashBefore.error&&cashBefore.data,"cash movement fixture missing");
+  for(const timestamp of [receiptBefore.data.paid_at,cashBefore.data.occurred_at]){
+   const time=Date.parse(timestamp);
+   assert.ok(time>=Date.parse(settlementDates.periodStart)&&time<=Date.parse(settlementDates.periodEnd));
+  }
+  const lockedWriteResults=await Promise.all([
+   supabaseAdmin().from("payments").update({paid_at:new Date(now+2*day).toISOString()})
+    .eq("tenant_id",tenant).eq("site_id",site).eq("id",receiptId).select("id").single(),
+   supabaseAdmin().from("account_transactions").update({occurred_at:new Date(now-63*day).toISOString()})
+    .eq("tenant_id",tenant).eq("site_id",site).eq("id",cashBefore.data.id).select("id").single(),
+  ]);
+  for(const result of lockedWriteResults){
+   assert.equal(result.error?.code,"P0001",result.error?.message??"source update unexpectedly committed");
+   assert.equal(result.error?.message,"FINANCIAL_PERIOD_LOCKED");
+   assert.equal(result.data,null);
+  }
+  const [receiptAfter,cashAfter]=await Promise.all([receipt(),cashEntry()]);
+  assert.ok(!receiptAfter.error&&!cashAfter.error);
+  assert.deepEqual(receiptAfter.data,receiptBefore.data);
+  assert.deepEqual(cashAfter.data,cashBefore.data);
+  console.log("PR359_CBA_RESTORED_SETTLEMENT_LOCKED_SOURCE_BOUNDARY_PASS completed_receipt_reschedule_denied=true opening_cash_rewrite_denied=true unchanged=true");
   const {data:audits,error:auditError}=await supabaseAdmin().from("audit_logs").select("user_id,action,after_data")
    .eq("tenant_id",tenant).eq("site_id",site).eq("entity_type","financial_settlement").eq("entity_id",String(settlementId))
    .order("id",{ascending:true});
@@ -399,6 +431,7 @@ async function main(){
    staleSettlementApprovalDenied:staleApproval.error==="BAD_REQUEST",staleSettlementAuditRows:staleAudits.length,
    currentSettlementStatus:"locked",currentSettlementVariance:Number(audits[0].after_data.difference),
    currentSettlementAuditRows:audits.length,concurrentTransitionStages:3,
+   lockedSourceWritesDenied:lockedWriteResults.length,
    releaseAuthorized:false,
   },null,2)+"\n",{flag:"wx",mode:0o600});
   console.log("PR359_CBA_RESTORED_TRPC_SETTLEMENT_CONCURRENT_TRANSITIONS_PASS stages=3 duplicate_requests=3 audit=4");

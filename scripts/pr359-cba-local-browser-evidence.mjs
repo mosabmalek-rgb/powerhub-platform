@@ -48,6 +48,7 @@ export function verifyLocalFinancialEvidence(evidence, revision) {
     currentSettlementVariance: -1,
     currentSettlementAuditRows: 4,
     concurrentTransitionStages: 3,
+    lockedSourceWritesDenied: 2,
     releaseAuthorized: false,
   }, "missing, stale, or nonconforming independent financial evidence");
   return evidence;

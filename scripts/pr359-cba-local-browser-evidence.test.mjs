@@ -50,13 +50,13 @@ const finance = {
   cash:181,electronic:42,receivables:240,refundableDepositLiability:223,operatingCollections:0,
   unappliedCreditControl:75,accountingCertification:"NOT_CERTIFIED",accountingMappingApproved:false,
   staleSettlementApprovalDenied:true,staleSettlementAuditRows:2,currentSettlementStatus:"locked",
-  currentSettlementVariance:-1,currentSettlementAuditRows:4,concurrentTransitionStages:3,
+  currentSettlementVariance:-1,currentSettlementAuditRows:4,concurrentTransitionStages:3,lockedSourceWritesDenied:2,
   releaseAuthorized:false,
 };
 test("requires same-revision finance proof without certifying the candidate", () => {
   assert.deepEqual(verifyLocalFinancialEvidence(finance,revision),finance);
   for(const value of [null,{...finance,revision:"b".repeat(40)},{...finance,currentSettlementAuditRows:5},
     {...finance,accountingMappingApproved:true},{...finance,staleSettlementApprovalDenied:false},
-    {...finance,currentSettlementVariance:0},{...finance,releaseAuthorized:true}])
+    {...finance,currentSettlementVariance:0},{...finance,lockedSourceWritesDenied:1},{...finance,releaseAuthorized:true}])
     assert.throws(()=>verifyLocalFinancialEvidence(value,revision),/independent financial evidence/);
 });
