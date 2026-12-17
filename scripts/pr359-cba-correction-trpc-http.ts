@@ -12,7 +12,7 @@ import { powerhubRouter } from "../server/powerhub";
 import { router } from "../server/_core/trpc";
 import { supabaseAdmin } from "../server/supabase-admin";
 import type { SupabaseProfileUser } from "../server/supabase-profile";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import {writeFile} from "node:fs/promises";
@@ -97,7 +97,7 @@ async function main(){
   app.use("/api/trpc",createExpressMiddleware({router:appRouter,createContext}));
 
   app.use("/trpc",createExpressMiddleware({
-   router:router({...financialDepositCorrectionCandidateRouter._def.record,reports:powerhubRouter._def.record.reports,settlements:powerhubRouter._def.record.settlements}),
+   router:router({...financialDepositCorrectionCandidateRouter._def.record,reports:powerhubRouter._def.record.reports,settlements:powerhubRouter._def.record.settlements,invoices:powerhubRouter._def.record.invoices}),
    createContext:({req,res})=>({req,res,user:profiles.get(Number(req.headers["x-cba-fixture-user"]))??null}),
   }));
   appServer=createServer(app);
@@ -371,6 +371,45 @@ async function main(){
   assert.deepEqual(settlementRows.data,[priorSnapshot],"read-only preview did not write or alter any settlement");
   console.log("PR359_CBA_RESTORED_TRPC_SETTLEMENT_PREVIEW_PASS corrections_fund_balance=223 credit_control=75 operating_collections=0 preview_read_only=true");
   console.log("PR359_CBA_RESTORED_TRPC_DEVICE_SCOPE_PASS; real adapter and database; synthetic authentication context");
+  // A3: prove the actually adopted seven-argument writer via the app's
+  // HTTP router, independently of the rollback-only eight-argument SQL trial.
+  const {data:shareInvoice,error:shareInvoiceError}=await supabaseAdmin().from("invoices")
+   .select("id,invoice_no").eq("tenant_id",tenant).eq("site_id",site).eq("invoice_no","CBA-HTTP-FRESH-INVOICE-943").single();
+  assert.ok(!shareInvoiceError&&shareInvoice,"invoice share fixture missing");
+  const invoiceId=Number(shareInvoice.id);
+  const shareInput={siteId:site,invoiceId};
+  const observeShares=()=>supabaseAdmin().from("invoice_share_links").select("id,token_hash,token_preview,view_count")
+   .eq("tenant_id",tenant).eq("invoice_id",invoiceId).order("id",{ascending:true});
+  const {data:beforeShares,error:beforeShareError}=await observeShares();
+  assert.ok(!beforeShareError&&beforeShares?.length===0,"unexpected prior shares on fixture invoice");
+  assert.equal((await invoke("invoices.createShareLink",shareInput,"POST")).error,"UNAUTHORIZED");
+  assert.equal((await invoke("invoices.createShareLink",{...shareInput,siteId:otherSite},"POST",maker)).error,"FORBIDDEN");
+  assert.equal((await invoke("invoices.createShareLink",shareInput,"POST",visibilityActor)).error,"FORBIDDEN");
+  const {data:afterDeniedShares,error:deniedShareError}=await observeShares();
+  assert.ok(!deniedShareError&&afterDeniedShares?.length===0,"denied caller wrote a share link");
+
+  const share=await invoke("invoices.createShareLink",shareInput,"POST",maker);
+  assert.equal(share.status,200,"share link via adopted procedure: "+share.error);
+  const token=share.data?.token;
+  assert.ok(typeof token==="string"&&/^[A-Za-z0-9_-]{32}$/.test(token),"fixture share token shape");
+  assert.ok(share.data?.path==="/invoice/"+token,"fixture share path disagrees with issued token");
+  const {data:issued,error:issueError}=await observeShares();
+  assert.ok(!issueError&&issued?.length===1,"one adopted share row must commit");
+  assert.ok(issued[0].token_hash===createHash("sha256").update(token).digest("hex")
+   &&issued[0].token_preview===token.slice(0,8)&&Number(issued[0].view_count)===0,"stored share binding mismatch");
+  const {data:shareAudits,error:shareAuditError}=await supabaseAdmin().from("audit_logs")
+   .select("user_id,metadata").eq("tenant_id",tenant).eq("site_id",site)
+   .eq("entity_type","invoice_share_link").eq("entity_id",String(issued[0].id)).eq("action","create");
+  assert.ok(!shareAuditError&&shareAudits?.length===1,"one scoped share creation audit expected");
+  assert.deepEqual([Number(shareAudits[0].user_id),Number(shareAudits[0].metadata?.invoiceId)],[maker,invoiceId]);
+  const unauthorizedToken=randomBytes(24).toString("base64url");
+  assert.equal((await invoke("invoices.publicByToken",{token:unauthorizedToken},"GET")).error,"NOT_FOUND");
+  const publicInvoice=await invoke("invoices.publicByToken",{token},"GET");
+  assert.equal(publicInvoice.status,200,"valid share resolves invoice: "+publicInvoice.error);
+  assert.deepEqual([Number(publicInvoice.data?.invoice?.id),publicInvoice.data?.invoice?.invoiceNo],[invoiceId,shareInvoice.invoice_no]);
+  const {data:viewed,error:viewError}=await observeShares();
+  assert.ok(!viewError&&viewed?.length===1&&Number(viewed[0].view_count)===1,"only valid token may register a view");
+  console.log("PR359_CBA_RESTORED_INVOICE_SHARE_HTTP_PASS adopted_writer=true denied_callers=3 creation_audits=1 valid_views=1; disposable and no delivery");
   await proveMobileHttp(origin,tenant,site,otherSite);
   const fixtureEmail="cba-mobile-http-reader@example.invalid";
   const {data:browserFixture,error:fixtureError}=await supabaseAdmin().from("users")
