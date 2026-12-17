@@ -22,3 +22,29 @@ export function verifyLocalBrowserEvidence(evidence, revision) {
   }, "missing, stale, or nonconforming independent browser evidence");
   return evidence;
 }
+
+// Finance is separately scoped and validated even when browser proof passed.
+export function verifyLocalFinancialEvidence(evidence, revision) {
+  assert.match(revision, /^[a-f0-9]{40}$/);
+  assert.deepEqual(evidence, {
+    format: "powerhub-cba-local-financial-evidence-v1",
+    revision,
+    scope: "independent disposable restore only",
+    cash: 181,
+    electronic: 42,
+    receivables: 240,
+    refundableDepositLiability: 223,
+    operatingCollections: 0,
+    unappliedCreditControl: 75,
+    accountingCertification: "NOT_CERTIFIED",
+    accountingMappingApproved: false,
+    staleSettlementApprovalDenied: true,
+    staleSettlementAuditRows: 2,
+    currentSettlementStatus: "locked",
+    currentSettlementVariance: -1,
+    currentSettlementAuditRows: 4,
+    concurrentTransitionStages: 3,
+    releaseAuthorized: false,
+  }, "missing, stale, or nonconforming independent financial evidence");
+  return evidence;
+}

@@ -15,6 +15,8 @@ import type { SupabaseProfileUser } from "../server/supabase-profile";
 import { randomBytes, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import {writeFile} from "node:fs/promises";
+import {join,resolve} from "node:path";
 import { registerMobileApi } from "../server/mobile-api";
 import { proveMobileHttp } from "./pr359-cba-mobile-http";
 import { createContext } from "../server/_core/context";
@@ -381,6 +383,24 @@ async function main(){
   assert.deepEqual([Number(audits[0].after_data.bookCashBalance),Number(audits[0].after_data.actualCash),Number(audits[0].after_data.difference)],[223,222,-1]);
   assert.deepEqual((await invoke(settlementProcedure,settlementScope,"GET",checker)).data,correctionCash);
   assert.deepEqual((await invoke(glProcedure,glScope,"GET",checker)).data,gl);
+  const runnerTemp=process.env.RUNNER_TEMP;
+  assert.ok(runnerTemp&&resolve(runnerTemp)===runnerTemp);
+  const revision=process.env.GITHUB_SHA;
+  assert.match(revision??"",/^[a-f0-9]{40}$/);
+  const balance=(code:string)=>gl.checks.find((line:{code:string})=>line.code===code).glBalance;
+  // Export only scoped proof outcomes and synthetic aggregate fixture values.
+  // No identities, credentials, settlement records, or release approvals.
+  await writeFile(join(runnerTemp,"cba-local-financial-evidence.json"),JSON.stringify({
+   format:"powerhub-cba-local-financial-evidence-v1",revision,scope:"independent disposable restore only",
+   cash:balance("1010"),electronic:balance("1020"),receivables:balance("1200"),
+   refundableDepositLiability:deposit.glLiabilityNet,operatingCollections:correctionCash.totalCollected,
+   unappliedCreditControl:creditCash.subscriberCreditCreated,
+   accountingCertification:gl.accountingCertification,accountingMappingApproved:deposit.accountingMappingApproved,
+   staleSettlementApprovalDenied:staleApproval.error==="BAD_REQUEST",staleSettlementAuditRows:staleAudits.length,
+   currentSettlementStatus:"locked",currentSettlementVariance:Number(audits[0].after_data.difference),
+   currentSettlementAuditRows:audits.length,concurrentTransitionStages:3,
+   releaseAuthorized:false,
+  },null,2)+"\n",{flag:"wx",mode:0o600});
   console.log("PR359_CBA_RESTORED_TRPC_SETTLEMENT_CONCURRENT_TRANSITIONS_PASS stages=3 duplicate_requests=3 audit=4");
   console.log("PR359_CBA_RESTORED_TRPC_SETTLEMENT_LIFECYCLE_PASS variance=-1 audit=4 replays=3; separate reviewer; unchanged GL; disposable clone only");
  }finally{

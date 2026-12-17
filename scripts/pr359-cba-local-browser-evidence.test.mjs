@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {verifyLocalBrowserEvidence} from "./pr359-cba-local-browser-evidence.mjs";
+import {verifyLocalBrowserEvidence,verifyLocalFinancialEvidence} from "./pr359-cba-local-browser-evidence.mjs";
 
 const revision = "a".repeat(40);
 const evidence = {
@@ -37,4 +37,20 @@ test("rejects stale, incomplete or broader claims rather than finalizing them", 
     {...evidence, offlineLogoutClearedMountedPeerTab: false},
     {...evidence, hostedAcceptance: true}, {...evidence, scope: "production"},
   ]) assert.throws(() => verifyLocalBrowserEvidence(value, revision), /independent browser evidence/);
+});
+
+const finance = {
+  format:"powerhub-cba-local-financial-evidence-v1",revision,scope:"independent disposable restore only",
+  cash:181,electronic:42,receivables:240,refundableDepositLiability:223,operatingCollections:0,
+  unappliedCreditControl:75,accountingCertification:"NOT_CERTIFIED",accountingMappingApproved:false,
+  staleSettlementApprovalDenied:true,staleSettlementAuditRows:2,currentSettlementStatus:"locked",
+  currentSettlementVariance:-1,currentSettlementAuditRows:4,concurrentTransitionStages:3,
+  releaseAuthorized:false,
+};
+test("requires same-revision finance proof without certifying the candidate", () => {
+  assert.deepEqual(verifyLocalFinancialEvidence(finance,revision),finance);
+  for(const value of [null,{...finance,revision:"b".repeat(40)},{...finance,currentSettlementAuditRows:5},
+    {...finance,accountingMappingApproved:true},{...finance,staleSettlementApprovalDenied:false},
+    {...finance,currentSettlementVariance:0},{...finance,releaseAuthorized:true}])
+    assert.throws(()=>verifyLocalFinancialEvidence(value,revision),/independent financial evidence/);
 });
