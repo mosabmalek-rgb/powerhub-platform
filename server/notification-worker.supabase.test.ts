@@ -145,6 +145,21 @@ describe("عامل TweetSMS عبر Supabase", () => {
     expect(provider.send).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["SMS_PAYMENT_RECEIPT_SOURCE_INVALID", "لم يُرسل الإيصال لأن مصدر الدفعة غير صالح. راجع سجل الدفعة قبل المحاولة مجدداً."],
+    ["SMS_FEATURE_DISABLED", "قناة SMS غير مفعّلة لهذا المولد؛ لم تُرسل الرسالة."],
+    ["TWEETSMS_ACCOUNT_NOT_ACTIVE", "حساب TweetSMS لهذا المولد غير مفعل أو لم يجتز فحص الجاهزية."],
+    ["unexpected database details", "تعذر حجز رسالة SMS للإرسال."],
+  ])("keeps denied receipts out of provider custody (%s)", async (message, expected) => {
+    // A contradictory partial claim must never override the authoritative error.
+    state.rpc.mockResolvedValueOnce({ data: [{ notification_id: 11 }], error: { code: "P0001", message } });
+    await expect(processNotificationById(11, 7)).resolves.toEqual({ status: "skipped", error: expected });
+    expect(state.rpc.mock.calls).toEqual([["powerhub_claim_sms_notification", { p_user_id: 7, p_notification_id: 11 }]]);
+    expect(state.from).not.toHaveBeenCalled();
+    expect(provider.balance).not.toHaveBeenCalled();
+    expect(provider.send).not.toHaveBeenCalled();
+  });
+
   it("يحجز الرسالة ذريا ثم يرسلها ويثبت النتيجة دون MySQL", async () => {
     const encrypted = encryptTenantCredential(JSON.stringify({ apiKey: "tenant-key-123" }));
     state.rpc
