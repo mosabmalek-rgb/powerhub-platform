@@ -196,7 +196,32 @@ try {
         };
       });
     })()`;
+    const cachedProfileState=`(async()=>{
+      const subject=${JSON.stringify(subject)};
+      const name="powerhub-offline-cache";
+      if(!(await indexedDB.databases()).some(d=>d.name===name)) return "missing";
+      return new Promise(resolve=>{
+        const opening=indexedDB.open(name);
+        opening.onerror=()=>resolve("unavailable");
+        opening.onsuccess=()=>{
+          const db=opening.result;
+          if(!db.objectStoreNames.contains("auth-users")){db.close();resolve("unavailable");return;}
+          const read=db.transaction("auth-users").objectStore("auth-users").get(subject);
+          read.onerror=()=>{db.close();resolve("unavailable");};
+          read.onsuccess=()=>{
+            const row=read.result; db.close();
+            if(!row){resolve("missing");return;}
+            try {
+              const user=JSON.parse(row.serializedUser)?.json;
+              resolve(row.userId===subject&&user?.openId===subject&&Number.isSafeInteger(user.id)&&user.id>0
+                ?"bound":"invalid");
+            } catch {resolve("invalid");}
+          };
+        };
+      });
+    })()`;
     assert.equal(await evaluate(readLease),null,"new browser cannot start with a lease");
+    assert.equal(await evaluate(cachedProfileState),"missing","new browser cannot start with a cached profile");
     const submitFixturePassword=async evaluateInProfile=>{
       assert.equal(await evaluateInProfile(`(()=>{
         const set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set;
@@ -216,6 +241,8 @@ try {
       return await evaluate(readLease);
     });
     assert.equal(lease.userId,subject,"lease belongs to the real GoTrue identity");
+    await until("Online validation did not durably cache the matching GoTrue profile",async()=>
+      await evaluate(cachedProfileState)==="bound");
     assert.equal(lease.expiresAt-lease.issuedAt,48*60*60*1000);
     const firstMe=successfulMe;
     const reload=await cdp("Page.navigate",{url:origin+"/workspace?authenticated-reload"});
@@ -240,6 +267,7 @@ try {
     });
     assert.deepEqual(await evaluate(readLease),refreshedLease,"offline reload must not renew the lease");
     assert.equal(successfulMe,beforeOfflineMe,"no successful profile reads while origin is down");
+    assert.equal(await evaluate(cachedProfileState),"bound","origin-loss reload retained the same cached identity");
     console.log("PR359_NATIVE_BUILT_REAL_AUTH_ONLINE_RELOAD_LEASE_PASS real_password=1 authenticated_reload=true lease_hours=48 origin_loss=true offline_lease_unchanged=true permissions_fail_closed=true");
 
     // The preceding Android HTTP fixture submitted this exact synthetic reading.
@@ -326,7 +354,8 @@ try {
     await evaluate(`[...document.querySelectorAll('button[aria-label="تسجيل الخروج"]')]
        .find(button=>!button.disabled&&button.getClientRects().length>0)?.click()`);
     await until("Offline logout must clear both live and durable browser authorization",async()=>{
-      return await evaluate(loginReady) && await evaluate(readLease)===null && await evaluate(hasStoredToken)===false;
+      return await evaluate(loginReady) && await evaluate(readLease)===null && await evaluate(hasStoredToken)===false
+        && await evaluate(cachedProfileState)==="missing";
     });
     await until("Other mounted tab retained authorization after explicit offline logout",async()=>{
       return await peer.evalInTab(`(${loginReady}) && (${committedReading})===0
@@ -343,12 +372,14 @@ try {
     assert.equal(await evaluate(readLease),null);
     assert.equal(await evaluate(hasStoredToken),false);
     assert.equal(await evaluate(committedReading),0);
+    assert.equal(await evaluate(cachedProfileState),"missing","reconnect cannot revive the cached profile");
     assert.equal(await peer.evalInTab(loginReady),true,"peer stayed signed out after reconnect");
     assert.equal(await peer.evalInTab(committedReading),0);
     assert.equal(successfulMe,signedInReadsBeforeLogout,"the logged-out browser did not revalidate old credentials");
     assert.equal(successfulPassword,2,"one ordinary sign-in per distinct profile");
     assert.deepEqual(applicationCalls.slice(countAfterLogout),[],"an explicitly logged-out browser cannot request protected procedures");
     console.log("PR359_NATIVE_BUILT_EXPLICIT_OFFLINE_LOGOUT_PASS token_removed=true lease_revoked=true origin_loss_reload_signed_out=true reconnect_requires_sign_in=true");
+    console.log("PR359_NATIVE_BUILT_CACHED_PROFILE_LIFECYCLE_PASS identity_bound=true origin_loss_retained=true logout_removed=true reconnect_did_not_revive=true");
     console.log("PR359_NATIVE_BUILT_OFFLINE_LOGOUT_PEER_TAB_PASS authorized_before=true private_view_unmounted=true no_peer_reload=true reconnect_signed_out=true");
     // Only fixed scope and successful assertions are exported, never data
     // from the browser profile, credentials, or transient fixture paths.
@@ -360,6 +391,7 @@ try {
       secondDeviceReadingHidden:true,firstDeviceReadingRetained:true,
       offlineLeaseHours:(refreshedLease.expiresAt-refreshedLease.issuedAt)/3_600_000,
       originLossLeaseUnchanged:true,permissionsFailClosed:true,
+      cachedProfileBoundToLease:true,cachedProfileRetainedOnOriginLoss:true,cachedProfileClearedOnLogout:true,
       androidHttpReadingRowsAfterReconnect:1,androidHttpReadingStatus:"pending_review",
       collectionsRouteDenied:true,paymentListRequested:false,
       offlineLogoutRemovedToken:true,offlineLogoutRevokedLease:true,offlineLogoutSurvivedReconnect:true,offlineLogoutClearedMountedPeerTab:true,
