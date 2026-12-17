@@ -339,7 +339,8 @@ try {
     // without a reload or a network round trip to clear its UI.
     const peerResult=await fetch("http://127.0.0.1:"+port+"/json/new?about:blank",{method:"PUT"});
     assert.equal(peerResult.status,200,"open second same-profile tab");
-    const peer=await connectTarget(await peerResult.json());
+    const peerTarget=await peerResult.json();
+    const peer=await connectTarget(peerTarget);
     peerSocket=peer.socket;
     const peerUrl=origin+"/readings?offline-logout-peer";
     const peerNavigation=await peer.send("Page.navigate",{url:peerUrl});
@@ -381,6 +382,60 @@ try {
     console.log("PR359_NATIVE_BUILT_EXPLICIT_OFFLINE_LOGOUT_PASS token_removed=true lease_revoked=true origin_loss_reload_signed_out=true reconnect_requires_sign_in=true");
     console.log("PR359_NATIVE_BUILT_CACHED_PROFILE_LIFECYCLE_PASS identity_bound=true origin_loss_retained=true logout_removed=true reconnect_did_not_revive=true");
     console.log("PR359_NATIVE_BUILT_OFFLINE_LOGOUT_PEER_TAB_PASS authorized_before=true private_view_unmounted=true no_peer_reload=true reconnect_signed_out=true");
+    // Use a fresh real profile after proving explicit logout. Chromium pins
+    // time only for this tab and removes the SDK token at document start.
+    // The original signed IndexedDB lease and profile are left untouched.
+    const removedPeer=await fetch("http://127.0.0.1:"+port+"/json/close/"+encodeURIComponent(peerTarget.id));
+    assert.equal(removedPeer.status,200);
+    peerSocket.close(); peerSocket=null;
+    await go("/login");
+    await until("Fresh expiry fixture must show login",()=>evaluate(loginReady));
+    const meBeforeExpiry=successfulMe;
+    await submitFixturePassword(evaluate);
+    const expiryLease=await until("Fresh sign-in did not persist both signed lease and bound profile",async()=>{
+      if(successfulPassword!==3||successfulMe<=meBeforeExpiry||await evaluate(loginReady))return false;
+      return await evaluate(cachedProfileState)==="bound" && await evaluate(readLease);
+    });
+    assert.equal(expiryLease.userId,subject);
+    assert.equal(expiryLease.expiresAt-expiryLease.issuedAt,48*3_600_000);
+    const meDuringExpiry=successfulMe;
+    unavailable=true;
+    await cdp("Page.enable");
+    const closedBoundary=`((${loginReady}) ||
+      [...document.querySelectorAll("h1")].some(x=>
+        ["تعذر التحقق من الجلسة","لم يكتمل التحقق من الجلسة","تعذر التحقق من الصلاحيات"].includes(x.textContent?.trim())) ||
+      [...document.querySelectorAll('main[role="status"]')].some(x=>x.textContent?.trim()==="جارٍ التحقق من صلاحيات الصفحة…"))`;
+    async function reloadAtOfflineExpiry(suffix, nowMs, leaseExpected){
+      const {identifier}=await cdp("Page.addScriptToEvaluateOnNewDocument",{source:`(() => {
+        Object.defineProperty(Date,"now",{value:()=>${nowMs},writable:false,configurable:false});
+        for(const key of Object.keys(localStorage)){
+          if(/^sb-.+-auth-token$/.test(key))localStorage.removeItem(key);
+        }
+        globalThis.__cbaPinnedLeaseBoundary=true;
+      })();`});
+      assert.ok(identifier);
+      const path="/workspace?"+suffix;
+      try {
+        await go(path);
+        await until("Native expiry probe did not complete: "+suffix,async()=>{
+          if(!offlineNavigations.has(path))return false;
+          if(!await evaluate(`performance.getEntriesByType("navigation")[0]?.name===${JSON.stringify(origin+path)}
+            && globalThis.__cbaPinnedLeaseBoundary===true && Date.now()===${nowMs}
+            && !(${hasStoredToken}) && (${committedReading})===0 && ${closedBoundary}`))return false;
+          const observed=await evaluate(readLease);
+          return leaseExpected ? observed!==null : observed===null;
+        });
+        assert.deepEqual(await evaluate(readLease),leaseExpected?expiryLease:null);
+        assert.equal(await evaluate(cachedProfileState),"bound","expiry must not require deleting the profile to deny the trusted lease");
+        assert.equal(successfulMe,meDuringExpiry);
+      } finally {
+        await cdp("Page.removeScriptToEvaluateOnNewDocument",{identifier});
+      }
+    }
+    await reloadAtOfflineExpiry("signed-lease-before-expiry",expiryLease.expiresAt-1,true);
+    await reloadAtOfflineExpiry("signed-lease-at-expiry",expiryLease.expiresAt,false);
+    await reloadAtOfflineExpiry("signed-lease-after-clock-rewind",expiryLease.expiresAt-1,false);
+    console.log("PR359_NATIVE_BUILT_SIGNED_LEASE_EXPIRY_DENIAL_PASS clock_simulated=true stored_before=true purged_at_expiry=true rewind_does_not_revive=true retained_profile=true no_successful_auth_refresh=true");
     // Only fixed scope and successful assertions are exported, never data
     // from the browser profile, credentials, or transient fixture paths.
     await writeFile(evidencePath,JSON.stringify({
@@ -392,6 +447,7 @@ try {
       offlineLeaseHours:(refreshedLease.expiresAt-refreshedLease.issuedAt)/3_600_000,
       originLossLeaseUnchanged:true,permissionsFailClosed:true,
       cachedProfileBoundToLease:true,cachedProfileRetainedOnOriginLoss:true,cachedProfileClearedOnLogout:true,
+      simulatedExpiryLeasePresentBefore:true,simulatedExpiryLeasePurgedAtBoundary:true,simulatedExpiryClockRewindDidNotReviveLease:true,
       androidHttpReadingRowsAfterReconnect:1,androidHttpReadingStatus:"pending_review",
       collectionsRouteDenied:true,paymentListRequested:false,
       offlineLogoutRemovedToken:true,offlineLogoutRevokedLease:true,offlineLogoutSurvivedReconnect:true,offlineLogoutClearedMountedPeerTab:true,
