@@ -216,6 +216,34 @@ async function main(){
   assert.deepEqual(amounts(monthly.data.summary),[0,0,0]);
   assert.deepEqual(monthly.data.collectors,[]);
   console.log("PR359_CBA_RESTORED_TRPC_OPERATING_REPORT_PASS corrected_collections=0 control_gross=75 control_credit=75 control_receipts=3; range and monthly; cross-tenant denied");
+  // Independently exercise the protected GL report that the finance UI uses,
+  // not merely the direct SQL reconciliation or operating-collections view.
+  // The candidate must surface numeric matches without approving the policy.
+  const periodParts=new Intl.DateTimeFormat("en",{year:"numeric",month:"2-digit",timeZone:"Asia/Gaza"}).formatToParts(now);
+  const businessPeriod=periodParts.find(p=>p.type==="year")!.value+"-"+periodParts.find(p=>p.type==="month")!.value;
+  const glProcedure="reports.financialGLSubledgerReconciliation";
+  const glScope={siteId:site,period:businessPeriod};
+  assert.equal((await invoke(glProcedure,glScope,"GET")).error,"UNAUTHORIZED");
+  assert.equal((await invoke(glProcedure,{...glScope,siteId:otherSite},"GET",checker)).error,"FORBIDDEN");
+  assert.equal((await invoke(glProcedure,glScope,"GET",Number(a2Actor.id))).error,"FORBIDDEN");
+  const glResult=await invoke(glProcedure,glScope,"GET",checker);
+  assert.equal(glResult.status,200,"GL report: "+glResult.error);
+  const gl=glResult.data;
+  assert.deepEqual([gl.tenantId,gl.siteId,gl.period],[tenant,site,businessPeriod]);
+  assert.deepEqual([gl.status,gl.accountingCertification,gl.isApproved,gl.isFinalBalanceSheet],
+   ["BLOCKED_RECONCILIATION","NOT_CERTIFIED",false,false]);
+  const deposit=gl.securityDepositAccounting;
+  assert.deepEqual([deposit.status,deposit.policyApprovalStatus,deposit.accountingMappingApproved,deposit.candidateNumericallyMatched],
+   ["MATCHED_NUMERICALLY_NOT_CERTIFIED","PENDING_ACCOUNTING_MAPPING_APPROVAL",false,true]);
+  assert.deepEqual([deposit.ledgerNet,deposit.glLiabilityNet,deposit.liabilityDifference],[223,223,0]);
+  for(const [code,expected] of [["1010",181],["1020",42],["1200",240]] as const){
+   const matches=gl.checks.filter((row:{code:string})=>row.code===code);
+   assert.equal(matches.length,1,"unique GL report line "+code);
+   const [line]=matches;
+   assert.deepEqual([line.glBalance,line.subledgerBalance,line.difference,line.status],
+    [expected,expected,0,"MATCHED"],"GL versus subledger "+code);
+  }
+  console.log("PR359_CBA_RESTORED_TRPC_GL_REPORT_SCOPE_PASS cash=181 wallet=42 receivables=240 liability=223; approval_blocked cross_tenant_denied");
   console.log("PR359_CBA_RESTORED_TRPC_DEVICE_SCOPE_PASS; real adapter and database; synthetic authentication context");
   await proveMobileHttp(origin,tenant,site,otherSite);
   const fixtureEmail="cba-mobile-http-reader@example.invalid";
