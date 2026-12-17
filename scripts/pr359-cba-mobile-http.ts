@@ -109,11 +109,12 @@ export async function proveMobileHttp(origin:string,tenant:number,site:number,ot
  const profileId=Number(profile.id);
  assert.ok(Number.isSafeInteger(profileId)&&profileId>0);
  const queued={...input,clientOperationId:randomUUID(),readingValue:"26.00"};
- const readOperationRows=()=>admin.from("meter_readings").select("id,reading_value")
-  .eq("tenant_id",tenant).eq("site_id",site).in("client_operation_id",[input.clientOperationId,queued.clientOperationId]);
+ // Reading rows inherit branch scope from their subscriber, not a site_id column.
+ const readOperationRows=()=>admin.from("meter_readings").select("id,subscriber_id,reading_value")
+  .eq("tenant_id",tenant).in("client_operation_id",[input.clientOperationId,queued.clientOperationId]);
  const beforeSuspension=await readOperationRows();
- assert.ok(!beforeSuspension.error);
- assert.deepEqual(beforeSuspension.data,[{id:rows.data![0].id,reading_value:rows.data![0].reading_value}]);
+ assert.equal(beforeSuspension.error?.code,undefined,"pre-suspension operation lookup");
+ assert.deepEqual(beforeSuspension.data,[{id:rows.data![0].id,subscriber_id:rows.data![0].subscriber_id,reading_value:rows.data![0].reading_value}]);
  const suspensionNow=Date.now();
  await setStaffSuspension(profileId,{startsAt:new Date(suspensionNow-1000).toISOString(),endsAt:new Date(suspensionNow+3_600_000).toISOString()});
  try{
