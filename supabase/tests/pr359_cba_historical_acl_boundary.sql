@@ -80,6 +80,11 @@ BEGIN
   NOT has_function_privilege('service_role',oid_value,'EXECUTE') THEN
   RAISE EXCEPTION 'CB-A staff status invoker or adopted contract boundary changed';
  END IF;
+ IF position('if p_operation is null or p_operation not in' in pg_get_functiondef(oid_value))=0
+ OR position('if p_is_active is null then raise exception' in pg_get_functiondef(oid_value))=0
+ OR position('u.account_status=''active''' in pg_get_functiondef(oid_value))=0 THEN
+  RAISE EXCEPTION 'CB_A_STAFF_INPUT_GUARD_MISSING';
+ END IF;
  -- New-candidate functions: assert no browser EXECUTE, including inherited rights.
  FOREACH sig IN ARRAY ARRAY['public.powerhub_create_generator_owner(integer,character varying,character varying,character varying,character varying,text,character varying,character varying,character varying,character varying,character varying,integer,character varying,character varying,character varying,character varying,character varying,numeric,character varying,character varying,character varying,character varying,timestamp without time zone,boolean,text)',
  'public.powerhub_publish_due_platform_announcements()',

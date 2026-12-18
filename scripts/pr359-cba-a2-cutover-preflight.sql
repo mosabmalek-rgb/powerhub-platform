@@ -3,7 +3,8 @@
 -- drain, acknowledge, retry, or send anything and is not a cutover decision.
 -- No message bodies, recipients, operation keys or provider identifiers.
 WITH scope AS (
- SELECT :'cba_preflight_tenant_id'::bigint AS tenant_id
+ SELECT requested.tenant_id,EXISTS(SELECT 1 FROM public.tenants t WHERE t.id=requested.tenant_id) AS tenant_exists
+ FROM (SELECT :'cba_preflight_tenant_id'::bigint AS tenant_id) requested
 ), runs AS (
  SELECT r.automation_id,
    count(*) FILTER (WHERE r.status='processing' AND r.producer_attempt_id IS NULL) AS legacy_processing,
@@ -30,6 +31,9 @@ WITH scope AS (
  SELECT a.id AS automation_id FROM public.powerhub_message_automations a JOIN scope s ON a.tenant_id=s.tenant_id
  UNION SELECT automation_id FROM runs
  UNION SELECT automation_id FROM messages
+), observed_keys AS (
+ SELECT automation_id FROM automation_keys
+ UNION ALL SELECT NULL::bigint WHERE NOT EXISTS(SELECT 1 FROM automation_keys)
 )
 SELECT s.tenant_id,k.automation_id,
  coalesce(r.legacy_processing,0) AS legacy_processing,
@@ -41,7 +45,8 @@ SELECT s.tenant_id,k.automation_id,
  coalesce(m.unfenced_messages,0) AS unfenced_messages,
  coalesce(m.unfenced_provider_started,0) AS unfenced_provider_started,
  coalesce(m.fenced_messages,0) AS fenced_messages,
- CASE WHEN r.legacy_processing>0 THEN 'LEGACY_RUN_REQUIRES_RECONCILIATION'
+ CASE WHEN NOT s.tenant_exists THEN 'TENANT_NOT_FOUND'
+      WHEN r.legacy_processing>0 THEN 'LEGACY_RUN_REQUIRES_RECONCILIATION'
       WHEN m.unfenced_provider_started>0 THEN 'UNFENCED_PROVIDER_ATTEMPT_REQUIRES_RECONCILIATION'
       WHEN m.unfenced_messages>0 THEN 'UNFENCED_MESSAGE_REQUIRES_DISPOSITION'
       WHEN r.v2_processing_missing_lease>0 THEN 'V2_RUN_LEASE_MISSING_REQUIRES_REVIEW'
@@ -49,7 +54,7 @@ SELECT s.tenant_id,k.automation_id,
       WHEN r.v2_processing>0 THEN 'V2_RUN_IN_PROGRESS'
       ELSE 'NO_BLOCKER_OBSERVED_IN_SNAPSHOT' END AS disposition,
  false AS cutover_authorized
-FROM scope s CROSS JOIN automation_keys k
+FROM scope s CROSS JOIN observed_keys k
 LEFT JOIN runs r ON r.automation_id=k.automation_id
 LEFT JOIN messages m ON m.automation_id IS NOT DISTINCT FROM k.automation_id
 ORDER BY k.automation_id NULLS LAST;
