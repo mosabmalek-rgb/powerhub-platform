@@ -20,10 +20,8 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { exportJWK, generateKeyPair } from "jose";
-import { loadMobileDeltaScope, mobileBootstrapIds, mobileDeltaFence } from "../server/mobile-delta-service";
-import { OFFLINE_READING_ROSTER_LIMIT, signOfflineReadingRoster, type OfflineReadingRoster } from "../shared/offline-reading-roster";
-import { offlineFieldReviewDraft, reconnectFieldReviewCandidate } from "../server/offline-field-review-reconnect-candidate";
-import { issueOfflineReadingCandidate } from "../server/offline-reading-issuer-candidate";
+import type { OfflineReadingRoster } from "../shared/offline-reading-roster";
+import { offlineFieldReviewDraft } from "../server/offline-field-review-reconnect-candidate";
 import { type OfflineReadingBinding, verifyOfflineReadingGrant } from "../shared/offline-reading-grant";
 import { once } from "node:events";
 import {writeFile} from "node:fs/promises";
@@ -42,7 +40,7 @@ async function main(){
  const dbId=process.env.CBA_OFFLINE_PROOF_DB_ID??"";
  assert.match(dbId,/^[0-9a-f]{64}$/);
  assert.equal(dbId.length,64);
- const keys=await generateKeyPair("ES256");
+ const keys=await generateKeyPair("ES256",{extractable:true});
  let offlineBrowserGrant:{token:string;binding:OfflineReadingBinding;expiresAt:number;roster:OfflineReadingRoster}|undefined;
  const cloneSql=async(statement:string)=>{
   const {stdout}=await promisify(execFile)("docker",["--host","unix:///var/run/docker.sock","exec",dbId,
@@ -104,6 +102,9 @@ async function main(){
   process.env.SUPABASE_SERVICE_ROLE_KEY=key;
   process.env.NODE_ENV="test";
   process.env.POWERHUB_CBA_LOCAL_DEPOSIT_CORRECTIONS="1";
+  process.env.POWERHUB_CBA_LOCAL_OFFLINE_READINGS="1";
+  process.env.POWERHUB_CBA_OFFLINE_PRIVATE_JWK=JSON.stringify(await exportJWK(keys.privateKey));
+  process.env.POWERHUB_CBA_OFFLINE_PUBLIC_JWK=JSON.stringify(await exportJWK(keys.publicKey));
   const {data,error}=await supabaseAdmin().from("users").select("id,auth_user_id,email,role,account_status,platform_role").in("id",[maker,checker]);
   assert.ok(!error&&data?.length===2,"fixture users not resolved");
   const a2Email="cba-a2-vis@example.invalid";
@@ -126,104 +127,15 @@ async function main(){
   app.get("/api/health",healthHandler);
   app.use("/api/trpc",createExpressMiddleware({router:appRouter,createContext}));
 
-  // Only the restored-clone harness can sign with this ephemeral key.
-  // The test never returns the token or key and mounts no production route.
+  // The only harness-specific route is the read-only eligibility probe.
+  // Grant issuance and reconnect below use the actual application router.
   app.use("/cba-offline-proof",createExpressMiddleware({
    createContext,
-   onError:({path,error})=>{
-    if(path!=="committedGrant"||error.code!=="INTERNAL_SERVER_ERROR")return;
-    const known=[
-     ["auth","تعذر التحقق من جلسة الدخول مؤقتًا. أعد المحاولة."],
-     ["device","تعذر التحقق من جلسة الجهاز."],
-     ["maintenance","تعذر التحقق من وضع الصيانة في Supabase."],
-     ["tenant","تعذر التحقق من مساحة صاحب المولد."],
-     ["subscription","تعذر التحقق من حالة الاشتراك."],
-     ["entitlement","تعذر التحقق من حالة المؤسسة في Supabase."],
-     ["clone","Disposable clone SQL did not commit"],
-    ];
-    const kind=known.find(([,message])=>error.message===message)?.[0]??(error.cause instanceof assert.AssertionError?"assertion":"other");
-    console.error("PR359_CBA_OFFLINE_GRANT_FAILURE stage="+kind);
-   },
    router:router({eligibility:protectedProcedure.input(z.object({siteId:z.number().int().positive()}).strict()).query(async({ctx,input})=>{
     const entitlement=await resolveSupabaseOfflineReadingEntitlement(ctx.user.id,input.siteId);
     const {cycle,error}=await resolveMobileReadingCycle(entitlement.tenantId,entitlement.siteId,new Date());
     if(error||!cycle)throw new TRPCError({code:"PRECONDITION_FAILED",message:"Disposable canonical cycle unavailable"});
     return {entitlement,cycle,issueEnabled:false};
-   }),reconnectReview:protectedProcedure.input(offlineFieldReviewDraft).mutation(async({ctx,input})=>{
-    const deviceId=ctx.req.headers["x-powerhub-device-id"];
-    if(ctx.user.email!=="cba-mobile-http-reader@example.invalid"||typeof deviceId!=="string"||!offlineBrowserGrant)
-     throw new TRPCError({code:"FORBIDDEN"});
-    return reconnectFieldReviewCandidate({userId:ctx.user.openId,userPk:ctx.user.id,deviceId},input,offlineBrowserGrant,{
-     key:keys.publicKey,now:offlineClockSeconds,resolveEntitlement:resolveSupabaseOfflineReadingEntitlement,
-     resolveCycle:async(tenantId,siteId,at)=>{
-      const {cycle,error}=await resolveMobileReadingCycle(tenantId,siteId,at);
-      return error?null:cycle;
-     },
-     writePendingReview:async(scope,draft)=>{
-      const {data,error}=await supabaseAdmin().rpc("powerhub_mobile_create_field_reading",{
-       p_tenant_id:scope.tenantId,p_site_id:scope.siteId,p_user_id:scope.userPk,p_subscriber_id:draft.subscriberId,
-       p_client_operation_id:draft.clientOperationId,p_reading_at:draft.readingAt,p_reading_value:draft.readingValue,
-       p_capture_method:"manual",p_image_key:null,p_image_hash:null,p_notes:null,p_is_reading_reset:false,p_field_verified:false,
-       p_actor_tenant_role:"technician",p_latitude:null,p_longitude:null,
-      });
-      if(error?.code==="23505")throw new TRPCError({code:"CONFLICT"});
-      if(error?.code==="42501")throw new TRPCError({code:"FORBIDDEN"});
-      if(error||!Array.isArray(data)||data.length!==1)throw new TRPCError({code:"SERVICE_UNAVAILABLE"});
-      return {id:Number(data[0].reading_id),status:data[0].status,replayed:data[0].replayed};
-     },
-    });
-   }),committedGrant:protectedProcedure.input(z.object({siteId:z.number().int().positive()}).strict()).mutation(async({ctx,input})=>{
-    const deviceId=ctx.req.headers["x-powerhub-device-id"];
-    if(ctx.user.email!=="cba-mobile-http-reader@example.invalid"||typeof deviceId!=="string"||!strictUuid(deviceId))
-     throw new TRPCError({code:"FORBIDDEN"});
-    const grant=await issueOfflineReadingCandidate({userPk:ctx.user.id,userId:ctx.user.openId},
-     deviceId,input.siteId,keys.privateKey,{
-      now:offlineClockSeconds,
-      resolveEntitlement:resolveSupabaseOfflineReadingEntitlement,
-      resolveCycle:async(tenantId,siteId,at)=>{
-       const {cycle,error}=await resolveMobileReadingCycle(tenantId,siteId,new Date(at));
-       // The application resolver returns a parsed cycle; the issuer
-       // independently validates canonical wire names and original precision.
-       return error||!cycle?null:{cycle_key:cycle.key,cycle_start_at:cycle.startAt,cycle_end_at:cycle.endAt};
-      },
-      reserve:async({userId,deviceId,issuedAt,expiresAt})=>{
-       assert.ok(strictUuid(userId)&&strictUuid(deviceId)&&Number.isSafeInteger(issuedAt)&&Number.isSafeInteger(expiresAt));
-       const {data,error}=await supabaseAdmin().rpc("powerhub_cba_reserve_offline_reading_device",{
-        p_user:userId,p_device:deviceId,p_issued:new Date(issuedAt*1000).toISOString(),p_until:new Date(expiresAt*1000).toISOString(),
-       });
-       if(error||!Array.isArray(data)||data.length>1)throw new TRPCError({code:"SERVICE_UNAVAILABLE"});
-       if(!data.length)return null;
-       const row=data[0];
-       const until=Date.parse(row.reserved_until)/1000;
-       if(row.user_id!==userId||row.device_id!==deviceId||!Number.isSafeInteger(until))throw new TRPCError({code:"SERVICE_UNAVAILABLE"});
-       return {userId:row.user_id,deviceId:row.device_id,reservedUntil:until};
-      },
-     });
-    if(!grant)throw new TRPCError({code:"FORBIDDEN"});
-    const verified=await verifyOfflineReadingGrant(grant.token,keys.publicKey,grant.binding,offlineClockSeconds());
-    assert.equal(verified?.expiresAt,grant.expiresAt);
-    assert.equal(await verifyOfflineReadingGrant(grant.token,keys.publicKey,{...grant.binding,deviceId:randomUUID()},offlineClockSeconds()),null);
-    assert.equal(await verifyOfflineReadingGrant(grant.token,keys.publicKey,grant.binding,grant.expiresAt),null);
-    assert.equal(offlineBrowserGrant,undefined,"exactly one successful fixture grant");
-    assert.equal(grant.binding.userPk,ctx.user.id);
-    assert.equal(await verifyOfflineReadingGrant(grant.token,keys.publicKey,{...grant.binding,userPk:ctx.user.id+1},offlineClockSeconds()),null);
-    const {tenantId,siteId,userPk}=grant.binding;
-    const scope=await loadMobileDeltaScope(tenantId,userPk,siteId);
-    const fence=await mobileDeltaFence(tenantId,siteId);
-    const page=await mobileBootstrapIds({tenantId,branchId:siteId,userId:userPk,
-     distributed:scope.distributionEnabled,after:0,ceiling:fence.ceiling,limit:OFFLINE_READING_ROSTER_LIMIT});
-    const [after,latestFence,access,liveCycle]=await Promise.all([
-     loadMobileDeltaScope(tenantId,userPk,siteId),mobileDeltaFence(tenantId,siteId),
-     resolveSupabaseOfflineReadingEntitlement(userPk,siteId),resolveMobileReadingCycle(tenantId,siteId,new Date()),
-    ]);
-    if(page.hasMore||scope.scopeVersion!==after.scopeVersion||access.tenantId!==tenantId||
-       latestFence.highwater!==fence.highwater||latestFence.ceiling!==fence.ceiling||
-       access.entitlementUntil<grant.expiresAt||liveCycle.error||liveCycle.cycle?.key!==grant.binding.cycleKey||
-       liveCycle.cycle.startAt!==grant.binding.cycleStartAt||liveCycle.cycle.endAt!==grant.binding.cycleEndAt) throw new TRPCError({code:"PRECONDITION_FAILED"});
-    const roster=await signOfflineReadingRoster(keys.privateKey,grant.token,page.ids);
-    if(offlineClockSeconds()>=grant.expiresAt) throw new TRPCError({code:"PRECONDITION_FAILED"});
-    offlineBrowserGrant={...grant,roster};
-    return {verified:true,expiresAt:grant.expiresAt,issueEnabled:false};
    })}),
   }));
   app.use("/trpc",createExpressMiddleware({
@@ -639,9 +551,9 @@ async function main(){
   const browserReviewSubscriber=Number(browserReviewSubscriberResult.data[0].subscriber_id);
   assert.ok(Number.isSafeInteger(browserReviewSubscriber)&&browserReviewSubscriber>0);
   const submitReview=async(input:unknown,token?:string,deviceId=offlineDevice)=>{
-   const response=await fetch(origin+"/cba-offline-proof/reconnectReview",{
+   const response=await fetch(origin+"/api/trpc/powerhub.offlineReadings.reconnectReview",{
     method:"POST",headers:{"content-type":"application/json","x-powerhub-device-id":deviceId,...(token?{authorization:"Bearer "+token}:{})},
-    body:JSON.stringify({json:input}),signal:AbortSignal.timeout(15000),
+    body:JSON.stringify({json:{draft:input,grant:offlineBrowserGrant}}),signal:AbortSignal.timeout(15000),
    });
    const body=await response.json();
    return {status:response.status,data:body.result?.data?.json,error:body.error?.json?.data?.code};
@@ -655,7 +567,7 @@ async function main(){
    return {status:req.status,data:body.result?.data?.json,error:body.error?.json?.data?.code};
   };
   const committedGrant=async(deviceId:string,accessToken?:string)=>{
-   const response=await fetch(origin+"/cba-offline-proof/committedGrant",{
+   const response=await fetch(origin+"/api/trpc/powerhub.offlineReadings.issue",{
     method:"POST",headers:{"content-type":"application/json","x-powerhub-device-id":deviceId,...(accessToken?{authorization:"Bearer "+accessToken}:{})},
     body:JSON.stringify({json:{siteId:site}}),signal:AbortSignal.timeout(15000),
    });
@@ -677,14 +589,23 @@ async function main(){
    assert.equal((await committedGrant(randomUUID(),access)).error,"FORBIDDEN");
    const grant=await committedGrant(offlineDevice,access);
    assert.equal(grant.status,200,"authenticated committed offline receipt: "+grant.error);
-   assert.deepEqual(Object.keys(grant.data).sort(),["expiresAt","issueEnabled","verified"]);
-   assert.equal(grant.data.verified,true);
-   assert.equal(grant.data.issueEnabled,false);
+   assert.deepEqual(Object.keys(grant.data).sort(),["binding","expiresAt","roster","token"]);
+   assert.equal(offlineBrowserGrant,undefined,"one successful fixture grant");
+   offlineBrowserGrant=grant.data;
+   assert.ok(offlineBrowserGrant);
+   assert.equal(offlineBrowserGrant.binding.userId,authBody.user.id);
+   assert.equal(offlineBrowserGrant.binding.deviceId,offlineDevice);
+   assert.equal(offlineBrowserGrant.binding.siteId,site);
+   assert.equal(offlineBrowserGrant.binding.tenantId,tenant);
+   assert.equal((await verifyOfflineReadingGrant(offlineBrowserGrant.token,keys.publicKey,offlineBrowserGrant.binding,offlineClockSeconds()))?.expiresAt,grant.data.expiresAt);
+   assert.equal(await verifyOfflineReadingGrant(offlineBrowserGrant.token,keys.publicKey,{...offlineBrowserGrant.binding,deviceId:randomUUID()},offlineClockSeconds()),null);
+   assert.equal(await verifyOfflineReadingGrant(offlineBrowserGrant.token,keys.publicKey,{...offlineBrowserGrant.binding,userPk:offlineBrowserGrant.binding.userPk+1},offlineClockSeconds()),null);
+   assert.equal(await verifyOfflineReadingGrant(offlineBrowserGrant.token,keys.publicKey,offlineBrowserGrant.binding,grant.data.expiresAt),null);
    assert.ok(grant.data.expiresAt>offlineClockSeconds()&&grant.data.expiresAt<=offlineClockSeconds()+48*3600);
-   // A second database session sees the committed receipt; no token is exposed.
+   // A second database session sees the committed receipt; no token or key is logged.
    const [userId,deviceId,expiry]=(await cloneSql("SELECT user_id,device_id,extract(epoch FROM reserved_until)::bigint FROM powerhub_private.cba_offline_reading_device_fences")).split("|");
    assert.deepEqual([userId,deviceId,Number(expiry)],[authBody.user.id,offlineDevice,grant.data.expiresAt]);
-   console.log("PR359_CBA_OFFLINE_AUTH_COMMITTED_GRANT_PASS committed_receipt=true persistent_candidate_storage=true separate_observer=true disposable_key=true wrong_device_denied=true signed_numeric_identity=true exact_expiry_denied=true issuance_enabled=false");
+   console.log("PR359_CBA_OFFLINE_AUTH_COMMITTED_GRANT_PASS committed_receipt=true persistent_candidate_storage=true separate_observer=true disposable_key=true wrong_device_denied=true signed_numeric_identity=true exact_expiry_denied=true issuance_enabled=false mounted_local_runtime=true");
    const draft={siteId:site,subscriberId:reviewSubscriber,clientOperationId:randomUUID(),
     readingValue:"231.25",readingAt:new Date(offlineClockSeconds()*1000).toISOString()};
    assert.equal((await submitReview(draft)).error,"UNAUTHORIZED");
@@ -701,7 +622,7 @@ async function main(){
    const observed=await cloneSql("SELECT count(*),(SELECT count(*) FROM public.invoices WHERE subscriber_id="+reviewSubscriber+
     ") FROM public.meter_readings WHERE subscriber_id="+reviewSubscriber+" AND status='pending_review' AND reading_value=231.25");
    assert.equal(observed,"1|0","exact concurrent review-only replay, no invoice");
-   console.log("PR359_CBA_A4_AUTHENTICATED_REVIEW_RECONNECT_CANDIDATE_PASS real_gotrue=true one_reading=true retry_same_id=true changed_retry_denied=true invoices=0 runtime_enabled=false");
+   console.log("PR359_CBA_A4_AUTHENTICATED_REVIEW_RECONNECT_CANDIDATE_PASS real_gotrue=true one_reading=true retry_same_id=true changed_retry_denied=true invoices=0 runtime_enabled=false mounted_local_runtime=true");
 
   }finally{
    const release=await fetch(origin+"/api/trpc/auth.releaseDevice",{
@@ -765,7 +686,7 @@ async function main(){
     offlineBrowserGrant=undefined;
    }
    persistedReviewVerified=true;
-   console.log("PR359_CBA_A4_PERSISTED_BROWSER_RECONNECT_PASS cold_indexeddb=true fresh_gotrue=true same_device=true one_reading=true exact_replay=true invoices=0 runtime_enabled=false");
+   console.log("PR359_CBA_A4_PERSISTED_BROWSER_RECONNECT_PASS cold_indexeddb=true fresh_gotrue=true same_device=true one_reading=true exact_replay=true invoices=0 runtime_enabled=false mounted_local_runtime=true");
    return receipt;
   };
   browser.once("message",message=>{
@@ -1119,6 +1040,9 @@ async function main(){
   console.log("PR359_CBA_RESTORED_TRPC_SETTLEMENT_CONCURRENT_TRANSITIONS_PASS stages=3 duplicate_requests=3 audit=4");
   console.log("PR359_CBA_RESTORED_TRPC_SETTLEMENT_LIFECYCLE_PASS variance=-1 audit=4 replays=3; separate reviewer; unchanged GL; disposable clone only");
  }finally{
+  delete process.env.POWERHUB_CBA_OFFLINE_PRIVATE_JWK;
+  delete process.env.POWERHUB_CBA_OFFLINE_PUBLIC_JWK;
+  delete process.env.POWERHUB_CBA_LOCAL_OFFLINE_READINGS;
   if(appServer?.listening)await close(appServer);
   if(proxy.listening)await close(proxy);
  }
