@@ -513,11 +513,19 @@ try {
       return lease?.userId===subject && lease.issuedAt>baselineLease.issuedAt && lease;
     });
     assert.equal(recoveredLease.expiresAt-recoveredLease.issuedAt,48*3_600_000);
+    // LoginPage redirects only after AuthProvider confirms the new session.
+    // Do not race that redirect with a separate full-page navigation.
+    await until("Fresh sign-in after expiry did not finish the workspace redirect",()=>
+      evaluate(`location.pathname==="/workspace" && (${hasStoredToken}) && !(${loginReady})`));
     const callsAfterExpirySignIn=applicationCalls.length;
-    await go("/readings?fresh-password-after-expiry");
-    await until("Fresh password after expiry did not restore authorized readings",async()=>
-      applicationCalls.slice(callsAfterExpirySignIn).some(isProtectedReadingCall)
-      && await evaluate(`location.pathname==="/readings" && (${committedReading})===1`));
+    const recoveryPath="/readings?fresh-password-after-expiry";
+    await go(recoveryPath);
+    await until("New authenticated document did not stay on the readings route",()=>
+      evaluate(`location.href===${JSON.stringify(origin+recoveryPath)} && !(${loginReady})`));
+    await until("Readings permission did not result in a scoped reading request after reauth",()=>
+      applicationCalls.slice(callsAfterExpirySignIn).some(isProtectedReadingCall));
+    await until("Fresh password after expiry did not render the committed reading",()=>
+      evaluate(`location.href===${JSON.stringify(origin+recoveryPath)} && (${committedReading})===1`));
     console.log("PR359_NATIVE_BUILT_EXPIRED_LEASE_REAUTH_PASS reconnect_did_not_revive=true renewed_after_password=true protected_reading_restored=true");
     // Only fixed scope and successful assertions are exported, never data
     // from the browser profile, credentials, or transient fixture paths.
