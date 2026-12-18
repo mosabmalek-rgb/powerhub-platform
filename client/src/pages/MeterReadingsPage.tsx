@@ -70,10 +70,7 @@ export default function MeterReadingsPage() {
   const enabled = Boolean(isAuthenticated && siteId);
   const subscribersQuery = trpc.powerhub.subscribers.list.useQuery({ siteId: siteId ?? 0 }, { enabled });
   const readingsQuery = trpc.powerhub.readings.page.useQuery({ siteId: siteId ?? 0, limit: 200 }, { enabled });
-  const invoicesQuery = trpc.powerhub.invoices.page.useQuery({ siteId: siteId ?? 0, limit: 200 }, { enabled });
   const readings = readingsQuery.data?.items ?? [];
-  const invoices = invoicesQuery.data?.items ?? [];
-  const invoiceNotificationsQuery = trpc.powerhub.notifications.list.useQuery({ siteId: siteId ?? 0, eventType: "invoice_issued" }, { enabled });
   const accessQuery = trpc.powerhub.staff.myAccess.useQuery({ siteId: siteId ?? 0 }, { enabled });
   const anomalyQuery = trpc.powerhub.sites.anomalyAlert.useQuery({ siteId: siteId ?? 0 }, { enabled });
   const role = accessQuery.data?.role;
@@ -82,7 +79,15 @@ export default function MeterReadingsPage() {
   const canApproveReading = can(role, "approveReadings", permissions);
   const canIssueInvoice = can(role, "issueInvoices", permissions);
   const canCreateAndInvoiceReading = canRecordReading && canApproveReading && canIssueInvoice;
-  const canSendInvoiceSms = can(role, "manageMessaging", permissions);
+  const canSendInvoiceSms = enabled && accessQuery.isFetchedAfterMount &&
+    !accessQuery.isError && can(role, "manageMessaging", permissions);
+  // Only the SMS panel uses these lists; a readings-only account should
+  // never request them merely because it opened the readings page.
+  const invoicesQuery = trpc.powerhub.invoices.page.useQuery(
+    { siteId: siteId ?? 0, limit: 200 }, { enabled: canSendInvoiceSms });
+  const invoiceNotificationsQuery = trpc.powerhub.notifications.list.useQuery(
+    { siteId: siteId ?? 0, eventType: "invoice_issued" }, { enabled: canSendInvoiceSms });
+  const invoices = invoicesQuery.data?.items ?? [];
   const canSettleLegacyReading = canApproveReading && canIssueInvoice;
   const currentSite = useMemo(() => sitesQuery.data?.find((site) => site.id === siteId), [siteId, sitesQuery.data]);
   useEffect(() => {

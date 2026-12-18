@@ -316,6 +316,9 @@ try {
     };
     const readingURL = "/readings?android-reading-after-reconnect";
     unavailable = false;
+    const beforeReadingReconnect = applicationCalls.length;
+    const isInvoiceMessagingList=path=>path.split(",").some(procedure=>
+      procedure.endsWith("powerhub.invoices.page") || procedure.endsWith("powerhub.notifications.list"));
     await go(readingURL);
     await until("Committed Android reading was not displayed exactly once after reconnect", () =>
       evaluate(`location.href === ${JSON.stringify(origin + readingURL)} && (${committedReading}) === 1`));
@@ -326,6 +329,9 @@ try {
     }).length`;
     await until("Recovered Android outbox reading was not displayed exactly once", () =>
       evaluate(`(${recoveredOutboxReading}) === 1`));
+    assert.ok(!applicationCalls.slice(beforeReadingReconnect).some(isInvoiceMessagingList),
+      "readings-only identity must not query invoice or delivery lists on the readings page");
+    console.log("PR359_NATIVE_BUILT_READINGS_ONLY_MESSAGING_LISTS_NOT_REQUESTED_PASS");
     console.log("PR359_NATIVE_BUILT_RECOVERED_ANDROID_OUTBOX_READING_PASS reading_rows=1 pending_review=true; disposable only");
     assert.equal(successfulPassword,1,"restoring server connectivity did not require a new password");
 
@@ -521,10 +527,26 @@ try {
     // The fixture has an explicit technician override (recordReadings and
     // accessFieldApp only). The permission gate redirects the workspace to
     // the first permitted operation: /readings, not a settled /workspace.
-    await until("Fresh sign-in after expiry did not land on permitted readings",async()=>
-      applicationCalls.slice(callsBeforeExpiryReconnect).some(isProtectedReadingCall)
-      && await evaluate(`location.pathname==="/readings" && (${hasStoredToken})
-        && (${committedReading})===1`));
+    try {
+      await until("Fresh sign-in after expiry did not land on permitted readings",async()=>
+        applicationCalls.slice(callsBeforeExpiryReconnect).some(isProtectedReadingCall)
+        && await evaluate(`location.pathname==="/readings" && (${hasStoredToken})
+          && (${committedReading})===1`));
+    } catch (error) {
+      const observed=await evaluate(`({
+        destination:["/","/login","/workspace","/readings","/subscribers","/mobile-sync"].includes(location.pathname)
+          ? location.pathname : "other",
+        token:${hasStoredToken},
+        readingPresent:(${committedReading})===1,
+        pendingPermission:[...document.querySelectorAll('[role="status"]')].some(e=>e.textContent?.includes("جارٍ التحقق من صلاحيات الصفحة")),
+        denied:!!document.querySelector('[role="alert"] h1'),
+        bodyReady:document.readyState==="complete"
+      })`).catch(()=>({unavailable:true}));
+      console.log("PR359_NATIVE_BUILT_EXPIRED_LEASE_REAUTH_SCOPE_STATE "+JSON.stringify({
+        ...observed, readingRequested:applicationCalls.slice(callsBeforeExpiryReconnect).some(isProtectedReadingCall),
+      }));
+      throw error;
+    }
     const callsAfterExpirySignIn=applicationCalls.length;
     const recoveryPath="/readings?fresh-password-after-expiry";
     await go(recoveryPath);
