@@ -1,3 +1,4 @@
+import { acknowledgePendingFieldReading, readPendingFieldReadings, type ManualReadingDraft } from "../../client/src/lib/offline-field-review-store-candidate";
 // Bundled exclusively by the disposable browser harness, never by the app.
 // The runner pins the public key and the authenticated fixture scope independently
 // of the grant. No application routes, access tokens or sync workers are loaded.
@@ -105,4 +106,26 @@ export async function inspectColdOutbox({
     neverAttempted: rows[0]?.attempts === 0,
     financialOutboxUntouched: await financialOutboxUntouched(),
   };
+}
+
+
+export async function confirmColdReconnect(binding: OfflineReadingBinding, draft: ManualReadingDraft, response: unknown) {
+  const before = await readPendingFieldReadings(binding);
+  const malformed = !await acknowledgePendingFieldReading(binding, draft, undefined);
+  const wrongOperation = !await acknowledgePendingFieldReading(binding, draft, {
+    ...(response as object), clientOperationId: crypto.randomUUID(),
+  });
+  const wrongDevice = !await acknowledgePendingFieldReading({ ...binding, deviceId: crypto.randomUUID() }, draft, response);
+  const kept = JSON.stringify(await readPendingFieldReadings(binding)) === JSON.stringify(before);
+  const [committed, retry] = await Promise.all([
+    acknowledgePendingFieldReading(binding, draft, response),
+    acknowledgePendingFieldReading(binding, draft, response),
+  ]);
+  return { wasPending: before.length === 1 && before[0].clientOperationId === draft.clientOperationId,
+    malformed, wrongOperation, wrongDevice, kept, committed, retry,
+    pending: (await readPendingFieldReadings(binding)).length, financialOutboxUntouched: await financialOutboxUntouched() };
+}
+
+export async function countColdPending(binding: OfflineReadingBinding) {
+  return (await readPendingFieldReadings(binding)).length;
 }

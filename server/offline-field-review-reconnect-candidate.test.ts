@@ -31,7 +31,7 @@ describe("disposable field-review reconnect contract", () => {
   it("routes only the authorized draft through the review writer", async () => {
     const { grant, deps } = await setup();
     await expect(reconnectFieldReviewCandidate(binding, draft, grant, deps))
-      .resolves.toEqual({ readingId: 31, status: "pending_review", replayed: false });
+      .resolves.toEqual({ ...draft, readingId: 31, status: "pending_review", replayed: false });
     expect(deps.writePendingReview).toHaveBeenCalledExactlyOnceWith({ tenantId: 9, siteId: 11, userPk: 42 }, draft);
     expect(offlineFieldReviewDraft.safeParse({ ...draft, offlineInvoiceNumberClaim: {} }).success).toBe(false);
   });
@@ -57,6 +57,6 @@ describe("disposable field-review reconnect contract", () => {
     deps.writePendingReview.mockResolvedValueOnce({ id: 31, status: "approved", replayed: false });
     await expect(reconnectFieldReviewCandidate(binding,draft,grant,deps)).rejects.toMatchObject({ code: "SERVICE_UNAVAILABLE" });
     deps.writePendingReview.mockResolvedValueOnce({ id: 31, status: "approved", replayed: true });
-    await expect(reconnectFieldReviewCandidate(binding,draft,grant,deps)).resolves.toEqual({ readingId: 31, status: "approved", replayed: true });
+    await expect(reconnectFieldReviewCandidate(binding,draft,grant,deps)).resolves.toEqual({ ...draft, readingId: 31, status: "approved", replayed: true });
   });
 });

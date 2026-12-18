@@ -66,5 +66,5 @@ export async function reconnectFieldReviewCandidate(
       (!saved.replayed && saved.status !== "pending_review") || typeof saved.replayed !== "boolean") {
     throw new TRPCError({ code: "SERVICE_UNAVAILABLE", message: "Reading result unconfirmed; keep the original operation identifier." });
   }
-  return { readingId: saved.id, status: saved.status, replayed: saved.replayed };
+  return { ...input, readingId: saved.id, status: saved.status, replayed: saved.replayed };
 }

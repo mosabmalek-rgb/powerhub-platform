@@ -737,6 +737,7 @@ async function main(){
    assert.equal(signedIn.user?.id,browserFixture.auth_user_id);
    const freshAccess=signedIn.access_token;
    assert.ok(typeof freshAccess==="string"&&freshAccess.length>20);
+   let receipt: unknown;
    try{
     // The original device is explicitly reacquired via the ordinary online auth
     // gate. Candidate proof cannot submit using only the stored grant.
@@ -745,6 +746,9 @@ async function main(){
     const replay=await submitReview(draft,freshAccess);
     assert.deepEqual([first.status,first.data?.status,first.data?.replayed],[200,"pending_review",false]);
     assert.deepEqual([replay.status,replay.data?.readingId,replay.data?.replayed],[200,first.data?.readingId,true]);
+    assert.deepEqual(replay.data,{...draft,readingId:first.data.readingId,status:"pending_review",replayed:true});
+    // Model a response lost after commit: only the exact authenticated replay is relayed.
+    receipt=replay.data;
     const observed=await cloneSql("SELECT count(*),(SELECT count(*) FROM public.invoices WHERE subscriber_id="+browserReviewSubscriber+
      ") FROM public.meter_readings WHERE subscriber_id="+browserReviewSubscriber+" AND status='pending_review' AND reading_value=123.45");
     assert.equal(observed,"1|0","actual cold IndexedDB draft produced one review reading and no invoice");
@@ -758,10 +762,11 @@ async function main(){
    }
    persistedReviewVerified=true;
    console.log("PR359_CBA_A4_PERSISTED_BROWSER_RECONNECT_PASS cold_indexeddb=true fresh_gotrue=true same_device=true one_reading=true exact_replay=true invoices=0 runtime_enabled=false");
+   return receipt;
   };
   browser.once("message",message=>{
    void completeBrowserReview(message).then(
-    ()=>{if(browser.connected)browser.send({type:"cba-cached-review-receipt",passed:true});},
+    receipt=>{if(browser.connected)browser.send({type:"cba-cached-review-receipt",passed:true,receipt});},
     error=>{
      console.error("Disposable persisted reconnect:",error instanceof Error&&!(error instanceof z.ZodError)?error.message:"invalid IPC payload");
      if(browser.connected)browser.send({type:"cba-cached-review-receipt",passed:false});

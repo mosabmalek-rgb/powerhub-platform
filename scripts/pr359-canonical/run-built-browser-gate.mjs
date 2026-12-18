@@ -93,10 +93,12 @@ const server = createServer(async (req, res) => {
     if(pathname===coldRoot+"bootstrap.js"){
       const {publicKey,binding,subscriberId,expiresAt}=offlineBrowserInput;
       const trusted={publicKey,binding,subscriberId,expiresAt};
-      return res.end(`import {inspectColdOutbox,inspectColdClock} from "./queue.js";
+      return res.end(`import {inspectColdOutbox,inspectColdClock,confirmColdReconnect,countColdPending} from "./queue.js";
         const pins=${JSON.stringify(trusted)};
         window.inspectColdOutbox=()=>inspectColdOutbox(pins);
         window.inspectColdClock=(now)=>inspectColdClock(pins,now);
+        window.confirmColdReconnect=(draft,receipt)=>confirmColdReconnect(pins.binding,draft,receipt);
+        window.countColdPending=()=>countColdPending(pins.binding);
       `);
     }
     if(pathname===coldRoot+"worker.js")return res.end(`
@@ -418,7 +420,19 @@ try {
       assert.ok(process.connected&&typeof process.send==="function","disposable reconnect harness unavailable");
       const receipt=once(process,"message",{signal:AbortSignal.timeout(60_000)});
       process.send({type:"cba-cached-review-draft",draft:cachedDraft});
-      assert.deepEqual((await receipt)[0],{type:"cba-cached-review-receipt",passed:true});
+      const [acknowledgement]=await receipt;
+      assert.equal(acknowledgement.type,"cba-cached-review-receipt");
+      assert.equal(acknowledgement.passed,true);
+      assert.deepEqual(await inTab(`window.confirmColdReconnect(${JSON.stringify(cachedDraft)},${JSON.stringify(acknowledgement.receipt)})`),
+        {wasPending:true,malformed:true,wrongOperation:true,wrongDevice:true,kept:true,committed:true,retry:true,pending:0,financialOutboxUntouched:true});
+      assert.equal(await inTab("window.cbaReceiptDocument=true"),true);
+      await setNetwork(true);
+      await isolatedFixture.send("Page.reload",{},sessionId);
+      await until("Receipt proof did not get a fresh offline document",()=>inTab(
+        'navigator.onLine===false && !window.cbaReceiptDocument && typeof window.countColdPending==="function"'));
+      assert.equal(await inTab("window.countColdPending()"),0,"a committed receipt survives Chromium reload");
+      assert.equal(coldNetworkRequests,0,"receipt proof used the server from the cold shell");
+      console.log("PR359_NATIVE_READING_REVIEW_DURABLE_ACK_PASS missing_response_preserves=true wrong_receipt_preserves=true wrong_device_preserves=true exact_replay_ack=true pending_after_reload=0");
       process.disconnect();
       assert.equal(applicationCalls.length,callsAtStart,"offline browser used a general application endpoint");
     }
