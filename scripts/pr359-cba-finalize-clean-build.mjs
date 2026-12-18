@@ -86,7 +86,8 @@ for(const root of exposedRelations){
 const exposedRelationBoundary={tables:exposedRelations.length,rlsEnabled:exposedRelations.length,dangerousBrowserGrants:0,releaseAuthorized:false};
 const currentIds=new Set(catalog.objects.map(r=>normalize(r.id)));
 const persistentFence=catalog.objects.find(r=>r.id==="powerhub_private.cba_offline_reading_device_fences#r");
-assert.ok(persistentFence&&persistentFence.rls===true);
+assert.ok(persistentFence&&persistentFence.rls===true&&persistentFence.acl_is_null===true,
+ "private fence must retain the canonical owner-only table ACL across restore");
 assert.ok(persistentFence.acl_grants.every(g=>g[1]==="postgres"),"offline fence must be inaccessible to application roles");
 const persistentFenceRpc=catalog.objects.find(r=>normalize(r.id)===normalize("powerhub_cba_reserve_offline_reading_device(uuid,uuid,timestamp with time zone,timestamp with time zone)"));
 assert.ok(persistentFenceRpc&&!persistentFenceRpc.anon_execute&&!persistentFenceRpc.authenticated_execute&&persistentFenceRpc.security_definer);

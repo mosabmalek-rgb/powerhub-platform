@@ -154,7 +154,23 @@ CREATE TABLE powerhub_private.cba_offline_reading_device_fences (
  reserved_until timestamptz NOT NULL CHECK(isfinite(reserved_until))
 );
 ALTER TABLE powerhub_private.cba_offline_reading_device_fences ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE powerhub_private.cba_offline_reading_device_fences FROM PUBLIC,anon,authenticated,service_role;
+-- pg_dump omits an explicit owner-only ACL when it equals the built-in
+-- default, causing NULL versus explicit raw ACL drift on a clean restore.
+-- Keep the canonical built-in representation only if it is actually private.
+-- Fail composition rather than inheriting a changed default or role grant.
+DO $fence_table_acl$
+DECLARE fence oid:='powerhub_private.cba_offline_reading_device_fences'::regclass;
+BEGIN
+ IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class c
+   WHERE c.oid=fence AND c.relacl IS NULL AND c.relrowsecurity
+     AND pg_catalog.pg_get_userbyid(c.relowner)='postgres')
+   OR EXISTS (
+    SELECT 1 FROM unnest(ARRAY['anon','authenticated','service_role']::name[]) AS r(role_name)
+    WHERE pg_catalog.has_table_privilege(r.role_name,fence,
+     'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER, MAINTAIN')
+   )
+ THEN RAISE EXCEPTION 'CBA_OFFLINE_FENCE_TABLE_ACL_NOT_CANONICAL'; END IF;
+END $fence_table_acl$;
 
 CREATE FUNCTION public.powerhub_cba_reserve_offline_reading_device(
  p_user uuid,p_device uuid,p_issued timestamptz,p_until timestamptz
