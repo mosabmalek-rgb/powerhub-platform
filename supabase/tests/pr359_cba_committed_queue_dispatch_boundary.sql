@@ -69,7 +69,9 @@ DECLARE
  tenant_key bigint; site_key bigint; automation_key bigint; blocker_id bigint; independent_key bigint;
  requested_key constant text := 'cba-restored-v2-transition';
  legacy_key constant text := 'cba-restored-legacy-processing';
+ expired_v2_key constant text := 'cba-restored-expired-fenced-attempt';
  attempt_key uuid := gen_random_uuid();
+ expired_v2_attempt uuid := gen_random_uuid(); replacement_attempt uuid := gen_random_uuid();
  blocker_before jsonb; blocker_after jsonb; terminal_snapshot jsonb; messages_before jsonb; messages_after jsonb;
  retired integer := 0;
 BEGIN
@@ -143,17 +145,39 @@ BEGIN
  -- Retain the snapshot and report it for review without taking over the run.
  INSERT INTO public.powerhub_message_automation_runs
   (tenant_id,site_id,automation_id,occurrence_key,status,lease_until,producer_attempt_id)
- VALUES(tenant_key,site_key,independent_key,'cba-restored-expired-fenced-attempt',
-   'processing',statement_timestamp()-interval '1 second',gen_random_uuid());
+ VALUES(tenant_key,site_key,independent_key,expired_v2_key,
+   'processing',statement_timestamp()-interval '1 second',expired_v2_attempt);
  IF NOT EXISTS (
   SELECT 1 FROM cba_a2_cutover_preflight q WHERE q.automation_id=independent_key
    AND q.legacy_processing=0 AND q.v2_processing=1 AND q.v2_processing_expired=1
    AND q.v2_processing_missing_lease=0 AND q.disposition='V2_RUN_LEASE_EXPIRED_REQUIRES_REVIEW'
    AND NOT q.cutover_authorized
  ) THEN RAISE EXCEPTION 'CB_A_RESTORED_PREFLIGHT_MISCLASSIFIED_EXPIRED_V2'; END IF;
- DELETE FROM public.powerhub_message_automation_runs
- WHERE tenant_id=tenant_key AND site_id=site_key AND automation_id=independent_key
-   AND occurrence_key='cba-restored-expired-fenced-attempt';
+ -- Reclaim through the installed producer protocol, not by deleting or
+ -- resetting the expired row. The old worker must not finish the new run.
+ IF public.powerhub_claim_unified_automation_run_v2(
+    tenant_key,site_key,independent_key,expired_v2_key,replacement_attempt) IS DISTINCT FROM true
+ THEN RAISE EXCEPTION 'CB_A_RESTORED_TRANSITION_V2_RECLAIM_FAILED'; END IF;
+ IF NOT EXISTS (
+  SELECT 1 FROM cba_a2_cutover_preflight q WHERE q.automation_id=independent_key
+   AND q.v2_processing=1 AND q.v2_processing_expired=0 AND q.v2_processing_missing_lease=0
+   AND q.disposition='V2_RUN_IN_PROGRESS' AND NOT q.cutover_authorized
+ ) THEN RAISE EXCEPTION 'CB_A_RESTORED_PREFLIGHT_MISSED_REPLACEMENT'; END IF;
+ BEGIN
+  PERFORM public.powerhub_finish_unified_automation_run_v2(
+   tenant_key,site_key,independent_key,expired_v2_key,expired_v2_attempt,'completed',0,0,0,0,NULL);
+  RAISE EXCEPTION 'CB_A_RESTORED_TRANSITION_STALE_V2_FINISH_ACCEPTED';
+ EXCEPTION WHEN OTHERS THEN
+  IF SQLERRM IS DISTINCT FROM 'AUTOMATION_RUN_LEASE_LOST' THEN RAISE; END IF;
+ END;
+ PERFORM public.powerhub_finish_unified_automation_run_v2(
+  tenant_key,site_key,independent_key,expired_v2_key,replacement_attempt,'completed',0,0,0,0,NULL);
+ IF NOT EXISTS (
+  SELECT 1 FROM public.powerhub_message_automation_runs r
+  WHERE r.tenant_id=tenant_key AND r.site_id=site_key AND r.automation_id=independent_key
+   AND r.occurrence_key=expired_v2_key AND r.producer_attempt_id=replacement_attempt
+   AND r.status='completed'
+ ) THEN RAISE EXCEPTION 'CB_A_RESTORED_TRANSITION_V2_REPLACEMENT_NOT_TERMINAL'; END IF;
 
  IF NOT EXISTS (
   SELECT 1 FROM cba_a2_cutover_preflight q WHERE q.automation_id=independent_key
@@ -205,7 +229,7 @@ BEGIN
  )
  THEN RAISE EXCEPTION 'CB_A_RESTORED_TRANSITION_FINAL_STATE'; END IF;
  RAISE NOTICE 'PR359_CBA_RESTORED_A2_TERMINAL_LEGACY_SCOPE_PASS unresolved_blocks_affected_automation=true unrelated_automation_completes=true terminal_history_retained=true queue_unchanged=true; synthetic fixture, no live cutover';
- RAISE NOTICE 'PR359_CBA_RESTORED_A2_PREFLIGHT_PASS expired_blocker_visible=true terminal_history_visible=true fenced_messages=3 cutover_authorized=false active_v2_scope_visible=true completed_v2_clears=true expired_v2_requires_review=true';
+ RAISE NOTICE 'PR359_CBA_RESTORED_A2_PREFLIGHT_PASS expired_blocker_visible=true terminal_history_visible=true fenced_messages=3 cutover_authorized=false active_v2_scope_visible=true completed_v2_clears=true expired_v2_requires_review=true replacement_v2_completed=true stale_attempt_fenced=true';
  RAISE NOTICE 'PR359_CBA_RESTORED_A2_CLEAN_TRANSITION_BOUNDARY_PASS retired_rpc=3 expired_legacy_blocked=true clean_v2_lifecycle=true queue_unchanged=true; no live cutover';
 END $transition$;
 ROLLBACK;
