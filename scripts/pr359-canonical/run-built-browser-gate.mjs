@@ -493,6 +493,32 @@ try {
     assert.ok(!applicationCalls.slice(callsBeforeExpiry).some(isProtectedReadingCall),
       "cold denied reading route must not request protected reading data or writes from the origin");
     console.log("PR359_NATIVE_BUILT_SIGNED_LEASE_EXPIRY_DENIAL_PASS clock_simulated=true stored_before=true purged_at_expiry=true rewind_does_not_revive=true retained_profile=true no_successful_auth_refresh=true protected_readings_route_denied=true no_protected_reading_calls=true");
+    // Reconnecting after expiry is not a sign-in. Recovery must use fresh
+    // GoTrue authentication, then the normal protected readings gate.
+    const callsBeforeExpiryReconnect=applicationCalls.length;
+    const passwordsBeforeExpiryReconnect=successfulPassword;
+    unavailable=false;
+    await go("/readings?expired-lease-reconnect");
+    await until("Expired lease reconnect did not require sign-in",()=>evaluate(loginReady));
+    assert.equal(await evaluate(readLease),null);
+    assert.equal(await evaluate(hasStoredToken),false);
+    assert.equal(await evaluate(committedReading),0);
+    assert.equal(successfulMe,meDuringExpiry);
+    assert.equal(successfulPassword,passwordsBeforeExpiryReconnect);
+    assert.ok(!applicationCalls.slice(callsBeforeExpiryReconnect).some(isProtectedReadingCall));
+    await submitFixturePassword(evaluate);
+    const recoveredLease=await until("Fresh password after expiry did not establish an authenticated lease",async()=>{
+      if(successfulPassword!==passwordsBeforeExpiryReconnect+1||successfulMe<=meDuringExpiry)return false;
+      const lease=await evaluate(readLease);
+      return lease?.userId===subject && lease.issuedAt>baselineLease.issuedAt && lease;
+    });
+    assert.equal(recoveredLease.expiresAt-recoveredLease.issuedAt,48*3_600_000);
+    const callsAfterExpirySignIn=applicationCalls.length;
+    await go("/readings?fresh-password-after-expiry");
+    await until("Fresh password after expiry did not restore authorized readings",async()=>
+      applicationCalls.slice(callsAfterExpirySignIn).some(isProtectedReadingCall)
+      && await evaluate(`location.pathname==="/readings" && (${committedReading})===1`));
+    console.log("PR359_NATIVE_BUILT_EXPIRED_LEASE_REAUTH_PASS reconnect_did_not_revive=true renewed_after_password=true protected_reading_restored=true");
     // Only fixed scope and successful assertions are exported, never data
     // from the browser profile, credentials, or transient fixture paths.
     await writeFile(evidencePath,JSON.stringify({
