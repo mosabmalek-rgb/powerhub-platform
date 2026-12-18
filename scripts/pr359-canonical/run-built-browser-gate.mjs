@@ -288,6 +288,7 @@ try {
   // Force concurrent first-time key generation in two real same-origin tabs.
   // The synthetic identity never enters the application, auth server or active profile.
   const isolatedFixture=await connectTarget(await (await fetch("http://127.0.0.1:"+port+"/json/version")).json());
+  let durableReviewAcknowledgement;
   const {browserContextId:fixtureContext}=await isolatedFixture.send("Target.createBrowserContext",{});
   try {
     const fixtureTabs=await Promise.all([0,1].map(async ()=>{
@@ -423,18 +424,26 @@ try {
       const [acknowledgement]=await receipt;
       assert.equal(acknowledgement.type,"cba-cached-review-receipt");
       assert.equal(acknowledgement.passed,true);
-      assert.deepEqual(await inTab(`window.confirmColdReconnect(${JSON.stringify(cachedDraft)},${JSON.stringify(acknowledgement.receipt)})`),
+      const appliedReceipt=await inTab(`window.confirmColdReconnect(${JSON.stringify(cachedDraft)},${JSON.stringify(acknowledgement.receipt)})`);
+      assert.deepEqual(appliedReceipt,
         {wasPending:true,malformed:true,wrongOperation:true,wrongDevice:true,kept:true,committed:true,retry:true,pending:0,financialOutboxUntouched:true});
       assert.equal(await inTab("window.cbaReceiptDocument=true"),true);
       await setNetwork(true);
       await isolatedFixture.send("Page.reload",{},sessionId);
       await until("Receipt proof did not get a fresh offline document",()=>inTab(
         'navigator.onLine===false && !window.cbaReceiptDocument && typeof window.countColdPending==="function"'));
-      assert.equal(await inTab("window.countColdPending()"),0,"a committed receipt survives Chromium reload");
+      const pendingAfterReload=await inTab("window.countColdPending()");
+      assert.equal(pendingAfterReload,0,"a committed receipt survives Chromium reload");
       assert.equal(coldNetworkRequests,0,"receipt proof used the server from the cold shell");
       console.log("PR359_NATIVE_READING_REVIEW_DURABLE_ACK_PASS missing_response_preserves=true wrong_receipt_preserves=true wrong_device_preserves=true exact_replay_ack=true pending_after_reload=0");
       process.disconnect();
       assert.equal(applicationCalls.length,callsAtStart,"offline browser used a general application endpoint");
+      durableReviewAcknowledgement={pendingBeforeAcknowledgement:appliedReceipt.wasPending?1:0,
+        missingAndMismatchedReceiptsRetainedDraft:appliedReceipt.malformed&&appliedReceipt.wrongOperation&&appliedReceipt.kept,
+        wrongDeviceRetainedDraft:appliedReceipt.wrongDevice&&appliedReceipt.kept,
+        exactAuthenticatedReplayAcknowledged:acknowledgement.receipt.replayed===true&&appliedReceipt.committed&&appliedReceipt.retry,
+        pendingAfterReload,financialOutboxUntouched:appliedReceipt.financialOutboxUntouched,
+        protectedCallsFromColdShell:applicationCalls.length-callsAtStart,runtimeEnabled:false};
     }
   } finally {
     await isolatedFixture.send("Target.disposeBrowserContext",{browserContextId:fixtureContext});
@@ -803,8 +812,9 @@ try {
     console.log("PR359_NATIVE_BUILT_EXPIRED_LEASE_REAUTH_PASS reconnect_did_not_revive=true renewed_after_password=true permitted_first_route=true protected_reading_restored=true authenticated_reload=true branch_revalidated=true no_invoice_messaging_lists=true");
     // Only fixed scope and successful assertions are exported, never data
     // from the browser profile, credentials, or transient fixture paths.
+    assert.ok(durableReviewAcknowledgement,"missing cold browser acknowledgement evidence");
     await writeFile(evidencePath,JSON.stringify({
-      format:"powerhub-cba-local-browser-evidence-v1",revision,
+      format:"powerhub-cba-local-browser-evidence-v2",revision,durableReviewAcknowledgement,
       scope:"independent disposable restore only",
       realPasswordExchanges:1,authenticatedReload:true,
       secondDevicePasswordAccepted:true,secondDeviceOfflineLeaseDenied:true,

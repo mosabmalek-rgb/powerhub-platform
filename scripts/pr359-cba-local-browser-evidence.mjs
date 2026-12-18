@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 export function verifyLocalBrowserEvidence(evidence, revision) {
   assert.match(revision, /^[0-9a-f]{40}$/);
   assert.deepEqual(evidence, {
-    format: "powerhub-cba-local-browser-evidence-v1",
+    format: "powerhub-cba-local-browser-evidence-v2",
     revision,
     scope: "independent disposable restore only",
     realPasswordExchanges: 1,
@@ -29,6 +29,12 @@ export function verifyLocalBrowserEvidence(evidence, revision) {
     expiredLeaseAuthenticatedReload: true,
     expiredLeaseBranchRevalidated: true,
     readingOnlyInvoiceMessagingListsRequested: false,
+    durableReviewAcknowledgement: {
+      pendingBeforeAcknowledgement: 1, missingAndMismatchedReceiptsRetainedDraft: true,
+      wrongDeviceRetainedDraft: true, exactAuthenticatedReplayAcknowledged: true,
+      pendingAfterReload: 0, financialOutboxUntouched: true, protectedCallsFromColdShell: 0,
+      runtimeEnabled: false,
+    },
     androidHttpReadingRowsAfterReconnect: 1,
     androidHttpReadingStatus: "pending_review",
     collectionsRouteDenied: true,

@@ -4,7 +4,7 @@ import {verifyLocalBrowserEvidence,verifyLocalFinancialEvidence,verifyLocalMobil
 
 const revision = "a".repeat(40);
 const evidence = {
-  format: "powerhub-cba-local-browser-evidence-v1",
+  format: "powerhub-cba-local-browser-evidence-v2",
   revision,
   scope: "independent disposable restore only",
   realPasswordExchanges: 1,
@@ -30,6 +30,12 @@ const evidence = {
   expiredLeaseAuthenticatedReload: true,
   expiredLeaseBranchRevalidated: true,
   readingOnlyInvoiceMessagingListsRequested: false,
+  durableReviewAcknowledgement: {
+    pendingBeforeAcknowledgement: 1, missingAndMismatchedReceiptsRetainedDraft: true,
+    wrongDeviceRetainedDraft: true, exactAuthenticatedReplayAcknowledged: true,
+    pendingAfterReload: 0, financialOutboxUntouched: true, protectedCallsFromColdShell: 0,
+    runtimeEnabled: false,
+  },
   androidHttpReadingRowsAfterReconnect: 1,
   androidHttpReadingStatus: "pending_review",
   collectionsRouteDenied: true,
@@ -60,6 +66,13 @@ test("rejects stale, incomplete or broader claims rather than finalizing them", 
     {...evidence, secondDeviceReadingHidden: undefined}, {...evidence, firstDeviceReadingRetained: false},
     ...["expiredLeaseReconnectDidNotRevive", "expiredLeaseFreshSignIn", "expiredLeasePermittedReadingsRestored", "expiredLeaseAuthenticatedReload"].map(key => ({...evidence, [key]: false})),
     {...evidence, expiredLeaseBranchRevalidated: false}, {...evidence, readingOnlyInvoiceMessagingListsRequested: true},
+    {...evidence, durableReviewAcknowledgement: undefined},
+    {...evidence, format: "powerhub-cba-local-browser-evidence-v1"},
+    ...Object.entries({pendingBeforeAcknowledgement:0,missingAndMismatchedReceiptsRetainedDraft:false,
+      wrongDeviceRetainedDraft:false,exactAuthenticatedReplayAcknowledged:false,pendingAfterReload:1,
+      financialOutboxUntouched:false,protectedCallsFromColdShell:1,runtimeEnabled:true}).map(([key,value])=>({
+      ...evidence,durableReviewAcknowledgement:{...evidence.durableReviewAcknowledgement,[key]:value},
+    })),
     {...evidence, hostedAcceptance: true}, {...evidence, scope: "production"},
   ]) assert.throws(() => verifyLocalBrowserEvidence(value, revision), /independent browser evidence/);
 });
