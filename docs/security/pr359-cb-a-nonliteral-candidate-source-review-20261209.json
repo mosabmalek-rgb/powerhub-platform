@@ -1,6 +1,6 @@
 {
   "format": "PR359_CB_A_NONLITERAL_CANDIDATE_SOURCE_REVIEW_V1",
-  "reviewed_commit": "e223dc294ae2778e1682dd29cf6e5f253573f4ba",
+  "reviewed_commit": "dddbdf57e3ebf007720c4b7d92d7141f1d2c13fc",
   "historical_reference_blob": "47476cee7da4e4ab78cf6f43f215b5aa49c1beec",
   "scope": "Exact lexical sites and bounded targets; financial rollback retry and disposable HTTP replay. Non-authorizing.",
   "review": [
@@ -45,8 +45,8 @@
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "f67c191f040ab76e9a5cb8c3099d854536eec6d0",
-      "line": 887,
+      "blob": "db64c4053fb56c33304d530700efa673c3ffb9d0",
+      "line": 889,
       "classification": "inline_literal_union",
       "targets": [
         "powerhub_pull_hr_sync_delta",
@@ -55,12 +55,12 @@
         "powerhub_pull_inventory_sync_delta",
         "powerhub_pull_sync_delta"
       ],
-      "observation": "Exact source prefix through line 3000 unchanged; subsequent manual receipt route rejects outgoing deposit refunds. Dynamic call and bounded targets unchanged; no full closure approval."
+      "observation": "Rebound after the quick-deposit router import and mount; surrounding source and bounded targets unchanged. Its receipt is a separate literal caller. No full closure approval."
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "f67c191f040ab76e9a5cb8c3099d854536eec6d0",
-      "line": 988,
+      "blob": "db64c4053fb56c33304d530700efa673c3ffb9d0",
+      "line": 990,
       "classification": "inline_literal_union",
       "targets": [
         "powerhub_get_hr_sync_snapshot",
@@ -69,29 +69,29 @@
         "powerhub_get_inventory_sync_snapshot",
         "powerhub_get_sync_snapshot"
       ],
-      "observation": "Exact source prefix through line 3000 unchanged; subsequent manual receipt route rejects outgoing deposit refunds. Dynamic call and bounded targets unchanged; no full closure approval."
+      "observation": "Rebound after the quick-deposit router import and mount; surrounding source and bounded targets unchanged. Its receipt is a separate literal caller. No full closure approval."
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "f67c191f040ab76e9a5cb8c3099d854536eec6d0",
-      "line": 1973,
+      "blob": "db64c4053fb56c33304d530700efa673c3ffb9d0",
+      "line": 1975,
       "classification": "inline_literal_union",
       "targets": [
         "powerhub_assign_existing_staff",
         "powerhub_assign_existing_staff_with_permissions"
       ],
-      "observation": "Exact source prefix through line 3000 unchanged; subsequent manual receipt route rejects outgoing deposit refunds. Dynamic call and bounded targets unchanged; no full closure approval."
+      "observation": "Rebound after the quick-deposit router import and mount; surrounding source and bounded targets unchanged. Its receipt is a separate literal caller. No full closure approval."
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "f67c191f040ab76e9a5cb8c3099d854536eec6d0",
-      "line": 2902,
+      "blob": "db64c4053fb56c33304d530700efa673c3ffb9d0",
+      "line": 2904,
       "classification": "local_literal_union",
       "targets": [
         "powerhub_create_subscriber_with_opening_reading",
         "powerhub_create_subscriber"
       ],
-      "observation": "Exact source prefix through line 3000 unchanged; subsequent manual receipt route rejects outgoing deposit refunds. Dynamic call and bounded targets unchanged; no full closure approval."
+      "observation": "Rebound after the quick-deposit router import and mount; surrounding source and bounded targets unchanged. Its receipt is a separate literal caller. No full closure approval."
     },
     {
       "file": "server/staff-auth-provisioning.ts",
