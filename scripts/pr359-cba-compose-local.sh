@@ -406,6 +406,12 @@ if [[ "$kind" == historical-candidate ]]; then
     echo 'PR359_CBA_SETTLEMENT_GUARD_NAMESPACE_GROUP_FAIL' >&2
     runtime_failed=1
   fi
+  if sql < supabase/tests/fixtures/pr359_cba_collector_lock_candidate_20261218.sql; then
+    echo 'PR359_CBA_COLLECTOR_LOCK_GROUP_PASS'
+  else
+    echo 'PR359_CBA_COLLECTOR_LOCK_GROUP_FAIL' >&2
+    runtime_failed=1
+  fi
   # Protect field-reading replay intent before extracting the clean schema.
   if sql < supabase/tests/fixtures/pr359_cba_mobile_reading_intent_candidate_20261216.sql; then
     echo 'PR359_CBA_MOBILE_READING_INTENT_GROUP_PASS'
