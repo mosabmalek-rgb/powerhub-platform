@@ -3,7 +3,8 @@
 cba_offline_issuer_race() (
   set -euo pipefail
   local work schema_exists allowed user_a user_b device_a device_b at due_a due_b
-  local holder= contender= created=false
+  local holder= contender= created=false seeded=false
+  local live_user=44444444-4444-4444-8444-444444444444
   allowed="$(sql -qAt -c "SELECT current_database()='pr359_runtime_integration_test' AND current_user='postgres' AND current_setting('cron.launch_active_jobs',true)='off' AND NOT pg_is_in_recovery();" </dev/null)"
   [[ "$allowed" == t ]]
   schema_exists="$(sql -qAt -c "SELECT to_regnamespace('cba_offline_issuer_race') IS NOT NULL;" </dev/null)"
@@ -15,6 +16,9 @@ cba_offline_issuer_race() (
     exec 9>&- || true
     if [[ -n "$holder" ]]; then kill "$holder" 2>/dev/null || true; wait "$holder" 2>/dev/null || true; fi
     if [[ -n "$contender" ]]; then kill "$contender" 2>/dev/null || true; wait "$contender" 2>/dev/null || true; fi
+    if [[ "$seeded" == true ]]; then
+      sql -qAt -c "SET lock_timeout='5s'; DELETE FROM auth.users WHERE id='$live_user' AND email='cba-device-race@example.invalid';" </dev/null >&2 || result=1
+    fi
     if [[ "$created" == true ]]; then
       sql -qAt -c "SET lock_timeout='5s'; DROP SCHEMA cba_offline_issuer_race CASCADE;" </dev/null >&2 || result=1
     fi
@@ -80,8 +84,46 @@ cba_offline_issuer_race() (
     printf 'ROLLBACK;\n'
   } | sql -qAt >/dev/null
   [[ "$(sql -qAt -c "SELECT NOT EXISTS(SELECT 1 FROM auth.users WHERE id='33333333-3333-4333-8333-333333333333') AND NOT EXISTS(SELECT 1 FROM cba_offline_issuer_race.cba_offline_issuer_fence WHERE user_id='33333333-3333-4333-8333-333333333333');" </dev/null)" == t ]]
+  # Exercise actual row-lock rechecks against a concurrently changing device.
+  # A separate fresh synthetic auth user lets us commit the device change, then
+  # removes all application data via the same auth-user FK used at runtime.
+  [[ "$(sql -qAt -c "SELECT NOT EXISTS(SELECT 1 FROM auth.users WHERE id='$live_user' OR email='cba-device-race@example.invalid');" </dev/null)" == t ]]
+  seeded=true
+  {
+    printf 'BEGIN;\n'
+    sed '/^DO \$checks\$/,$d' supabase/tests/pr359_cba_offline_issuer_live_device.sql
+    printf "INSERT INTO auth.users(id,email,aud,role) VALUES ('%s','cba-device-race@example.invalid','authenticated','authenticated');\n" "$live_user"
+    printf "INSERT INTO public.powerhub_user_device_locks(user_id,device_id,locked_until,last_seen_at) VALUES ('%s','%s',clock_timestamp()+interval '1 hour',clock_timestamp());\nCOMMIT;\n" "$live_user" "$device_a"
+  } | sql -qAt >/dev/null
+  run_live_pair() {
+    local resolution="$1" expected="$2"
+    mkfifo "$work/holder.in"
+    exec 9<>"$work/holder.in"
+    sql -qAt <"$work/holder.in" >"$work/holder.out" 9>&- & holder=$!
+    printf "SET application_name='cba_live_device_holder'; SET idle_in_transaction_session_timeout='30s'; BEGIN; UPDATE public.powerhub_user_device_locks SET device_id='%s',last_seen_at=clock_timestamp() WHERE user_id='%s';\n" "$device_b" "$live_user" >&9
+    wait_for "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE application_name='cba_live_device_holder' AND state='idle in transaction' AND query LIKE 'UPDATE public.powerhub_user_device_locks%');"
+    (
+      printf "SET application_name='cba_live_device_contender'; SET statement_timeout='25s'; SELECT count(*) FROM cba_offline_issuer_race.reserve_for_live_device('%s','%s',statement_timestamp(),statement_timestamp()+interval '1 hour');\n" "$live_user" "$device_a" |
+        sql -qAt >"$work/contender.out"
+    ) 9>&- & contender=$!
+    wait_for "SELECT EXISTS(SELECT 1 FROM pg_stat_activity b JOIN pg_stat_activity a ON a.pid=ANY(pg_blocking_pids(b.pid)) WHERE b.application_name='cba_live_device_contender' AND a.application_name='cba_live_device_holder');"
+    printf '%s;\n' "$resolution" >&9
+    exec 9>&-
+    wait "$holder"; holder=
+    wait "$contender"; contender=
+    [[ "$(<"$work/contender.out")" == "$expected" ]]
+    rm "$work/holder.in"
+  }
+  run_live_pair COMMIT 0
+  [[ "$(sql -qAt -c "SELECT NOT EXISTS(SELECT 1 FROM cba_offline_issuer_race.cba_offline_issuer_fence WHERE user_id='$live_user') AND EXISTS(SELECT 1 FROM public.powerhub_user_device_locks WHERE user_id='$live_user' AND device_id='$device_b');" </dev/null)" == t ]]
+  sql -qAt -c "UPDATE public.powerhub_user_device_locks SET device_id='$device_a',last_seen_at=clock_timestamp() WHERE user_id='$live_user';" </dev/null >/dev/null
+  run_live_pair ROLLBACK 1
+  [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM cba_offline_issuer_race.cba_offline_issuer_fence WHERE user_id='$live_user' AND device_id='$device_a') AND EXISTS(SELECT 1 FROM public.powerhub_user_device_locks WHERE user_id='$live_user' AND device_id='$device_a');" </dev/null)" == t ]]
+  sql -qAt -c "DELETE FROM auth.users WHERE id='$live_user' AND email='cba-device-race@example.invalid';" </dev/null >/dev/null
+  [[ "$(sql -qAt -c "SELECT NOT EXISTS(SELECT 1 FROM auth.users WHERE id='$live_user') AND NOT EXISTS(SELECT 1 FROM public.powerhub_user_device_locks WHERE user_id='$live_user');" </dev/null)" == t ]]
+  seeded=false
   sql -qAt -c 'DROP SCHEMA cba_offline_issuer_race CASCADE;' </dev/null >/dev/null
   created=false
   [[ "$(sql -qAt -c "SELECT to_regnamespace('cba_offline_issuer_race') IS NULL;" </dev/null)" == t ]]
-  printf '%s\n' '{"format":"powerhub-cba-local-offline-issuer-race-v2","matchedFreshDevice":true,"rejectedAbsentStaleExpiredAndWrongDevice":true,"onlineHandoverPreservedOfflineHold":true,"liveDeviceFixtureRolledBack":true,"blockedOnFirstHolder":true,"commitDeniedSecond":true,"rollbackAllowedSecond":true,"fixtureRemoved":true,"runtimeIssuanceEnabled":false}'
+  printf '%s\n' '{"format":"powerhub-cba-local-offline-issuer-race-v3","liveDeviceLockObserved":true,"committedDeviceChangeDeniedPriorDevice":true,"rolledBackDeviceChangeAllowedPriorDevice":true,"liveRaceUserRemoved":true,"matchedFreshDevice":true,"rejectedAbsentStaleExpiredAndWrongDevice":true,"onlineHandoverPreservedOfflineHold":true,"liveDeviceFixtureRolledBack":true,"blockedOnFirstHolder":true,"commitDeniedSecond":true,"rollbackAllowedSecond":true,"fixtureRemoved":true,"runtimeIssuanceEnabled":false}'
 )
