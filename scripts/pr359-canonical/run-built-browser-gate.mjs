@@ -107,6 +107,14 @@ async function until(label, fn) {
 const profile = await mkdtemp(join(tmpdir(), "pr359-built-browser-"));
 let child, ws, peerSocket, browserSocket;
 let stderr = "";
+async function stopBrowser(){
+  if (child?.pid && child.exitCode === null && child.signalCode === null) {
+    const stopped = once(child, "exit");
+    child.kill("SIGTERM");
+    const timer = setTimeout(() => child.kill("SIGKILL"), 3000);
+    try { await stopped; } finally { clearTimeout(timer); }
+  }
+}
 try {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -121,23 +129,47 @@ try {
     assert.equal(status,0,"production browser build");
   }
   index=await readFile(join(root,"index.html"));
-  child = spawn(chrome, ["--headless=new", "--no-sandbox", "--disable-dev-shm-usage",
-    "--disable-background-networking", "--disable-component-update", "--no-first-run",
-    "--remote-debugging-port=0", "--user-data-dir=" + profile, "about:blank"], {
-    stdio: ["ignore", "ignore", "pipe"],
-  });
-  child.stderr.on("data", data => { stderr = (stderr + data).slice(-4000); });
-  const port = await until("Chromium debugging port unavailable", async () => {
-    if (child.exitCode !== null || child.signalCode !== null) throw new Error("Chromium exited\n" + stderr);
-    try {
-      const value = (await readFile(join(profile, "DevToolsActivePort"), "utf8")).split("\n")[0];
-      return /^\d+$/.test(value) && value;
-    } catch (error) { if (error?.code !== "ENOENT") throw error; }
-  });
-  const target = await until("Chromium page target unavailable", async () => {
-    const targets = await (await fetch("http://127.0.0.1:" + port + "/json/list")).json();
-    return targets.find(entry => entry.type === "page");
-  });
+  // A flaky runner launch must not rerun an application or authorization test.
+  // Retry only the empty browser bootstrap, on a clean profile and ephemeral port.
+  const {port,target}=await (async()=>{
+    for(let attempt=1;attempt<=2;attempt++){
+      let startupError;
+      const attemptProfile=await mkdtemp(join(profile,"attempt-"));
+      stderr="";
+      child=spawn(chrome, ["--headless=new", "--no-sandbox", "--disable-dev-shm-usage",
+        "--disable-background-networking", "--disable-component-update", "--no-first-run",
+        "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0",
+        "--user-data-dir="+attemptProfile, "about:blank"],{stdio:["ignore","ignore","pipe"]});
+      child.once("error",error=>{startupError=error;});
+      child.stderr.on("data",data=>{stderr=(stderr+data).slice(-4000);});
+      const ensureRunning=()=>{
+        if(startupError)throw startupError;
+        if(child.exitCode!==null||child.signalCode!==null)throw new Error("Chromium exited before navigation");
+      };
+      try{
+        const port=await until("Chromium debugging port unavailable",async()=>{
+          ensureRunning();
+          try{
+            const [value]=(await readFile(join(attemptProfile,"DevToolsActivePort"),"utf8")).split("\n");
+            return /^\d+$/.test(value)&&Number(value)>0&&Number(value)<=65535&&value;
+          }catch(error){if(error?.code!=="ENOENT")throw error;}
+        });
+        const target=await until("Chromium page target unavailable",async()=>{
+          ensureRunning();
+          const response=await fetch("http://127.0.0.1:"+port+"/json/list",{signal:AbortSignal.timeout(1000)})
+            .catch(()=>null);
+          if(!response?.ok)return;
+          const entries=await response.json().catch(()=>null);
+          if(Array.isArray(entries))return entries.find(entry=>entry.type==="page"&&entry.url==="about:blank");
+        });
+        return {port,target};
+      }catch(error){
+        await stopBrowser();
+        if(attempt===2)throw new Error("Chromium bootstrap failed before navigation: "+error.message+"\n"+stderr,{cause:error});
+        console.warn("PR359_CBA_CHROMIUM_BOOTSTRAP_RETRY: "+error.message);
+      }
+    }
+  })();
   const connectTarget=async description=>{
     assert.ok(description.webSocketDebuggerUrl.startsWith("ws://127.0.0.1:" + port + "/"));
     const socket=new WebSocket(description.webSocketDebuggerUrl);
@@ -491,12 +523,7 @@ try {
   browserSocket?.close();
   peerSocket?.close();
   ws?.close();
-  if (child?.pid && child.exitCode === null && child.signalCode === null) {
-    const stopped = once(child, "exit");
-    child.kill("SIGTERM");
-    const timer = setTimeout(() => child.kill("SIGKILL"), 3000);
-    try { await stopped; } finally { clearTimeout(timer); }
-  }
+  await stopBrowser();
   server.closeAllConnections();
   await new Promise(resolveClose => server.close(resolveClose));
   await rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
