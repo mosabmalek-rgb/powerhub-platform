@@ -22,6 +22,7 @@ import { promisify } from "node:util";
 import { exportJWK, generateKeyPair } from "jose";
 import { loadMobileDeltaScope, mobileBootstrapIds, mobileDeltaFence } from "../server/mobile-delta-service";
 import { OFFLINE_READING_ROSTER_LIMIT, signOfflineReadingRoster, type OfflineReadingRoster } from "../shared/offline-reading-roster";
+import { offlineFieldReviewDraft, reconnectFieldReviewCandidate } from "../server/offline-field-review-reconnect-candidate";
 import { issueOfflineReadingCandidate } from "../server/offline-reading-issuer-candidate";
 import { type OfflineReadingBinding, verifyOfflineReadingGrant } from "../shared/offline-reading-grant";
 import { once } from "node:events";
@@ -148,6 +149,29 @@ async function main(){
     const {cycle,error}=await resolveMobileReadingCycle(entitlement.tenantId,entitlement.siteId,new Date());
     if(error||!cycle)throw new TRPCError({code:"PRECONDITION_FAILED",message:"Disposable canonical cycle unavailable"});
     return {entitlement,cycle,issueEnabled:false};
+   }),reconnectReview:protectedProcedure.input(offlineFieldReviewDraft).mutation(async({ctx,input})=>{
+    const deviceId=ctx.req.headers["x-powerhub-device-id"];
+    if(ctx.user.email!=="cba-mobile-http-reader@example.invalid"||typeof deviceId!=="string"||!offlineBrowserGrant)
+     throw new TRPCError({code:"FORBIDDEN"});
+    return reconnectFieldReviewCandidate({userId:ctx.user.openId,userPk:ctx.user.id,deviceId},input,offlineBrowserGrant,{
+     key:keys.publicKey,now:offlineClockSeconds,resolveEntitlement:resolveSupabaseOfflineReadingEntitlement,
+     resolveCycle:async(tenantId,siteId,at)=>{
+      const {cycle,error}=await resolveMobileReadingCycle(tenantId,siteId,at);
+      return error?null:cycle;
+     },
+     writePendingReview:async(scope,draft)=>{
+      const {data,error}=await supabaseAdmin().rpc("powerhub_mobile_create_field_reading",{
+       p_tenant_id:scope.tenantId,p_site_id:scope.siteId,p_user_id:scope.userPk,p_subscriber_id:draft.subscriberId,
+       p_client_operation_id:draft.clientOperationId,p_reading_at:draft.readingAt,p_reading_value:draft.readingValue,
+       p_capture_method:"manual",p_image_key:null,p_image_hash:null,p_notes:null,p_is_reading_reset:false,p_field_verified:false,
+       p_actor_tenant_role:"technician",p_latitude:null,p_longitude:null,
+      });
+      if(error?.code==="23505")throw new TRPCError({code:"CONFLICT"});
+      if(error?.code==="42501")throw new TRPCError({code:"FORBIDDEN"});
+      if(error||!Array.isArray(data)||data.length!==1)throw new TRPCError({code:"SERVICE_UNAVAILABLE"});
+      return {id:Number(data[0].reading_id),status:data[0].status,replayed:data[0].replayed};
+     },
+    });
    }),committedGrant:protectedProcedure.input(z.object({siteId:z.number().int().positive()}).strict()).mutation(async({ctx,input})=>{
     const deviceId=ctx.req.headers["x-powerhub-device-id"];
     if(ctx.user.email!=="cba-mobile-http-reader@example.invalid"||typeof deviceId!=="string"||!strictUuid(deviceId))
@@ -592,6 +616,23 @@ async function main(){
   const access=authBody.access_token;
   assert.ok(typeof access==="string"&&access.length>20,"disposable GoTrue access token missing");
   const offlineDevice=randomUUID();
+  const reviewSubscriberResult=await supabaseAdmin().rpc("powerhub_create_subscriber",{
+   p_tenant_id:tenant,p_site_id:site,p_user_id:maker,p_full_name:"CB-A browser review-only fixture",
+   p_phone:"0000000993",p_whatsapp_number:null,p_address:null,p_subscription_type:"residential",
+   p_client_operation_id:randomUUID(),p_quota_limit:9999,
+  });
+  assert.ok(!reviewSubscriberResult.error&&Array.isArray(reviewSubscriberResult.data)&&reviewSubscriberResult.data.length===1,
+   "disposable reconnect subscriber creation");
+  const reviewSubscriber=Number(reviewSubscriberResult.data[0].subscriber_id);
+  assert.ok(Number.isSafeInteger(reviewSubscriber)&&reviewSubscriber>0);
+  const submitReview=async(input:unknown,token?:string,deviceId=offlineDevice)=>{
+   const response=await fetch(origin+"/cba-offline-proof/reconnectReview",{
+    method:"POST",headers:{"content-type":"application/json","x-powerhub-device-id":deviceId,...(token?{authorization:"Bearer "+token}:{})},
+    body:JSON.stringify({json:input}),signal:AbortSignal.timeout(15000),
+   });
+   const body=await response.json();
+   return {status:response.status,data:body.result?.data?.json,error:body.error?.json?.data?.code};
+  };
   const eligibility=async(input:unknown,token?:string,deviceId=offlineDevice)=>{
    const req=await fetch(origin+"/cba-offline-proof/eligibility?input="+encodeURIComponent(JSON.stringify({json:input})),{
     headers:{"x-powerhub-device-id":deviceId,...(token?{authorization:"Bearer "+token}:{})},
@@ -631,6 +672,24 @@ async function main(){
    const [userId,deviceId,expiry]=(await cloneSql("SELECT user_id,device_id,extract(epoch FROM reserved_until)::bigint FROM cba_offline_issuer_race.cba_offline_issuer_fence")).split("|");
    assert.deepEqual([userId,deviceId,Number(expiry)],[authBody.user.id,offlineDevice,grant.data.expiresAt]);
    console.log("PR359_CBA_OFFLINE_AUTH_COMMITTED_GRANT_PASS committed_receipt=true separate_observer=true disposable_key=true wrong_device_denied=true signed_numeric_identity=true exact_expiry_denied=true issuance_enabled=false");
+   const draft={siteId:site,subscriberId:reviewSubscriber,clientOperationId:randomUUID(),
+    readingValue:"231.25",readingAt:new Date(offlineClockSeconds()*1000).toISOString()};
+   assert.equal((await submitReview(draft)).error,"UNAUTHORIZED");
+   assert.equal((await submitReview(draft,access,randomUUID())).error,"FORBIDDEN");
+   assert.equal((await submitReview({...draft,siteId:otherSite},access)).error,"FORBIDDEN");
+   assert.equal((await submitReview({...draft,subscriberId:Number.MAX_SAFE_INTEGER},access)).error,"FORBIDDEN");
+   assert.equal((await submitReview({...draft,offlineInvoiceNumberClaim:{}},access)).error,"BAD_REQUEST");
+   const attempts=await Promise.all([submitReview(draft,access),submitReview(draft,access)]);
+   assert.ok(attempts.every(r=>r.status===200),"review-only write and retry: "+attempts.map(r=>r.error).join(","));
+   assert.deepEqual(attempts.map(r=>r.data.replayed).sort(),[false,true]);
+   assert.equal(attempts[0].data.readingId,attempts[1].data.readingId);
+   assert.ok(attempts.every(r=>r.data.status==="pending_review"));
+   assert.equal((await submitReview({...draft,readingValue:"231.26"},access)).error,"CONFLICT");
+   const observed=await cloneSql("SELECT count(*),(SELECT count(*) FROM public.invoices WHERE subscriber_id="+reviewSubscriber+
+    ") FROM public.meter_readings WHERE subscriber_id="+reviewSubscriber+" AND status='pending_review' AND reading_value=231.25");
+   assert.equal(observed,"1|0","exact concurrent review-only replay, no invoice");
+   console.log("PR359_CBA_A4_AUTHENTICATED_REVIEW_RECONNECT_CANDIDATE_PASS real_gotrue=true one_reading=true retry_same_id=true changed_retry_denied=true invoices=0 runtime_enabled=false");
+
   }finally{
    const release=await fetch(origin+"/api/trpc/auth.releaseDevice",{
     method:"POST",headers:{"content-type":"application/json",authorization:"Bearer "+access,"x-powerhub-device-id":offlineDevice},

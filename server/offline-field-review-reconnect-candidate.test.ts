@@ -1,0 +1,62 @@
+import { describe, expect, it, vi } from "vitest";
+import { generateKeyPair } from "jose";
+import { signOfflineReadingGrant } from "./offline-reading-grant";
+import { signOfflineReadingRoster } from "../shared/offline-reading-roster";
+import { offlineFieldReviewDraft, reconnectFieldReviewCandidate } from "./offline-field-review-reconnect-candidate";
+
+const time = 1_800_000_000;
+const at = (s: number) => new Date(s * 1000).toISOString();
+const binding = {
+  userId: "16135613-d524-4dd0-a5b3-b88dea8739c0", deviceId: "ff38dc28-6714-4cde-b305-599048d68603",
+  userPk: 42, tenantId: 9, siteId: 11, cycleKey: "MONTHLY:2027-01-01",
+  cycleStartAt: at(time-100), cycleEndAt: at(time+120),
+};
+const draft = { siteId: 11, subscriberId: 123, readingValue: "8.52", readingAt: at(time-1),
+  clientOperationId: "3d5a9b8d-c675-4435-8263-3eae80c2d465" };
+
+async function setup() {
+  const keys = await generateKeyPair("ES256");
+  const expiresAt = time + 90;
+  const token = await signOfflineReadingGrant(keys.privateKey, binding, time-10, expiresAt);
+  const roster = await signOfflineReadingRoster(keys.privateKey, token, [123]);
+  const grant = { token, binding, expiresAt, roster };
+  const deps = { key: keys.publicKey, now: vi.fn(() => time),
+    resolveEntitlement: vi.fn(async () => ({ tenantId: 9, siteId: 11, entitlementUntil: time+100 })),
+    resolveCycle: vi.fn(async () => ({ key: binding.cycleKey, startAt: binding.cycleStartAt, endAt: binding.cycleEndAt })),
+    writePendingReview: vi.fn(async () => ({ id: 31, status: "pending_review", replayed: false })) };
+  return { grant, deps };
+}
+
+describe("disposable field-review reconnect contract", () => {
+  it("routes only the authorized draft through the review writer", async () => {
+    const { grant, deps } = await setup();
+    await expect(reconnectFieldReviewCandidate(binding, draft, grant, deps))
+      .resolves.toEqual({ readingId: 31, status: "pending_review", replayed: false });
+    expect(deps.writePendingReview).toHaveBeenCalledExactlyOnceWith({ tenantId: 9, siteId: 11, userPk: 42 }, draft);
+    expect(offlineFieldReviewDraft.safeParse({ ...draft, offlineInvoiceNumberClaim: {} }).success).toBe(false);
+  });
+
+  it("does not let an old grant replace current tenant, device, roster, expiry, or cycle checks", async () => {
+    const { grant, deps } = await setup();
+    for (const [actor, input] of [
+      [{ ...binding, userPk: 41 }, draft], [{ ...binding, deviceId: binding.userId }, draft],
+      [binding, { ...draft, subscriberId: 124 }], [binding, { ...draft, siteId: 12 }],
+      [binding, { ...draft, readingAt: at(time-11) }],
+    ] as const) await expect(reconnectFieldReviewCandidate(actor, input, grant, deps)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    deps.resolveEntitlement.mockResolvedValueOnce({ tenantId: 8, siteId: 11, entitlementUntil: time+100 });
+    await expect(reconnectFieldReviewCandidate(binding,draft,grant,deps)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    deps.resolveCycle.mockResolvedValueOnce({ key: "MONTHLY:2027-02-01", startAt: binding.cycleStartAt, endAt: binding.cycleEndAt });
+    await expect(reconnectFieldReviewCandidate(binding,draft,grant,deps)).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    deps.now.mockReturnValueOnce(time).mockReturnValueOnce(grant.expiresAt);
+    await expect(reconnectFieldReviewCandidate(binding,draft,grant,deps)).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    expect(deps.writePendingReview).not.toHaveBeenCalled();
+  });
+
+  it("does not acknowledge an unexpected approval; permits an exact replay of an already reviewed reading", async () => {
+    const { grant, deps } = await setup();
+    deps.writePendingReview.mockResolvedValueOnce({ id: 31, status: "approved", replayed: false });
+    await expect(reconnectFieldReviewCandidate(binding,draft,grant,deps)).rejects.toMatchObject({ code: "SERVICE_UNAVAILABLE" });
+    deps.writePendingReview.mockResolvedValueOnce({ id: 31, status: "approved", replayed: true });
+    await expect(reconnectFieldReviewCandidate(binding,draft,grant,deps)).resolves.toEqual({ readingId: 31, status: "approved", replayed: true });
+  });
+});

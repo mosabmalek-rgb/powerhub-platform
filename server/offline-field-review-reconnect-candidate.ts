@@ -1,0 +1,70 @@
+// Candidate adapter only. The host must authenticate the online request and
+// enforce its active device before invoking it. A queue grant is not a login.
+import { TRPCError } from "@trpc/server";
+import { z } from "zod";
+import { verifyOfflineReadingGrant, type OfflineReadingBinding } from "../shared/offline-reading-grant";
+import { verifyOfflineReadingRoster, type OfflineReadingRoster } from "../shared/offline-reading-roster";
+
+export const offlineFieldReviewDraft = z.object({
+  siteId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  subscriberId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  clientOperationId: z.string().uuid(),
+  readingValue: z.string().regex(/^\d{1,16}(?:\.\d{1,2})?(?![\s\S])/),
+  readingAt: z.string().datetime({ precision: 3 }),
+}).strict();
+
+type FieldGrant = {
+  token: string;
+  binding: OfflineReadingBinding;
+  expiresAt: number;
+  roster: OfflineReadingRoster;
+};
+type Draft = z.infer<typeof offlineFieldReviewDraft>;
+type WriterScope = Readonly<{ tenantId: number; siteId: number; userPk: number }>;
+
+export async function reconnectFieldReviewCandidate(
+  online: Readonly<{ userId: string; userPk: number; deviceId: string }>,
+  input: Draft,
+  grant: FieldGrant,
+  deps: {
+    now: () => number;
+    key: CryptoKey;
+    resolveEntitlement: (userPk: number, siteId: number) => Promise<{ tenantId: number; siteId: number; entitlementUntil: number }>;
+    resolveCycle: (tenantId: number, siteId: number, at: string) => Promise<{ key: string; startAt: string; endAt: string } | null>;
+    writePendingReview: (scope: WriterScope, draft: Draft) => Promise<{ id: number; status: string; replayed: boolean }>;
+  },
+) {
+  const { binding } = grant;
+  if (online.userId !== binding.userId || online.userPk !== binding.userPk ||
+      online.deviceId !== binding.deviceId || input.siteId !== binding.siteId) {
+    throw new TRPCError({ code: "FORBIDDEN" });
+  }
+  const now = deps.now();
+  const captured = Date.parse(input.readingAt);
+  if (!Number.isFinite(captured) || new Date(captured).toISOString() !== input.readingAt || Math.floor(captured / 1000) > now) {
+    throw new TRPCError({ code: "BAD_REQUEST" });
+  }
+  const [valid, atCapture, roster] = await Promise.all([
+    verifyOfflineReadingGrant(grant.token, deps.key, binding, now),
+    verifyOfflineReadingGrant(grant.token, deps.key, binding, Math.floor(captured / 1000)),
+    verifyOfflineReadingRoster(deps.key, grant.token, grant.roster),
+  ]);
+  if (valid?.expiresAt !== grant.expiresAt || atCapture?.expiresAt !== grant.expiresAt || !roster?.includes(input.subscriberId)) {
+    throw new TRPCError({ code: "FORBIDDEN" });
+  }
+  const fresh = await deps.resolveEntitlement(online.userPk, input.siteId);
+  if (fresh.tenantId !== binding.tenantId || fresh.siteId !== input.siteId) throw new TRPCError({ code: "FORBIDDEN" });
+  const cycle = await deps.resolveCycle(fresh.tenantId, input.siteId, new Date(now * 1000).toISOString());
+  const confirmedAt = deps.now();
+  if (!cycle || cycle.key !== binding.cycleKey || cycle.startAt !== binding.cycleStartAt ||
+      cycle.endAt !== binding.cycleEndAt || !Number.isSafeInteger(confirmedAt) || confirmedAt < now ||
+      confirmedAt >= grant.expiresAt || confirmedAt >= fresh.entitlementUntil) {
+    throw new TRPCError({ code: "PRECONDITION_FAILED" });
+  }
+  const saved = await deps.writePendingReview({ tenantId: fresh.tenantId, siteId: input.siteId, userPk: online.userPk }, input);
+  if (!Number.isSafeInteger(saved.id) || saved.id <= 0 || !["pending_review", "approved", "rejected"].includes(saved.status) ||
+      (!saved.replayed && saved.status !== "pending_review") || typeof saved.replayed !== "boolean") {
+    throw new TRPCError({ code: "SERVICE_UNAVAILABLE", message: "Reading result unconfirmed; keep the original operation identifier." });
+  }
+  return { readingId: saved.id, status: saved.status, replayed: saved.replayed };
+}
