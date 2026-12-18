@@ -88,7 +88,9 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
      if(!alive.current||!latestOnline.current||navigator.onLine!==true)break;
      const draft={subscriberId:row.subscriberId,clientOperationId:row.clientOperationId,
       readingValue:row.readingValue,readingAt:row.readingAt};
-     const response=await reconnect.mutateAsync({...draft,siteId:scope.siteId,grant:prior});
+     // Keep the verified local roster immutable; send a detached wire payload.
+     const grant={...prior,roster:{...prior.roster,ids:[...prior.roster.ids]}};
+     const response=await reconnect.mutateAsync({...draft,siteId:scope.siteId,grant});
      if(!await acknowledgePendingFieldReading(prior.binding,draft,response))throw new Error("لم يتأكد إيصال الحفظ؛ احتُفظ بالمسودة.");
      confirmed++;
     }
