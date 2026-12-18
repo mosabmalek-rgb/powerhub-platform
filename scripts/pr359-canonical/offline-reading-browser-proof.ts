@@ -6,6 +6,7 @@ import { verifyOfflineReadingGrant, type OfflineReadingBinding } from "../../sha
 import type { OfflineReadingRoster } from "../../shared/offline-reading-roster";
 import { authorizeCandidateReadingGrant, enqueueCandidateGrantReading, readCandidateGrantReadings } from "../../client/src/lib/offline-reading-grant-candidate";
 import { OFFLINE_WORKSPACE_DATABASE_NAME } from "../../client/src/lib/offline-workspace-db";
+import { importFieldReadingPublicPin, readStoredFieldGrant, saveStoredFieldGrant } from "../../client/src/lib/offline-reading-runtime-store";
 
 const financialOutboxUntouched = async () => !(await indexedDB.databases())
   .some(db => db.name === OFFLINE_WORKSPACE_DATABASE_NAME);
@@ -16,6 +17,17 @@ export async function proveOfflineOutbox(fixture: {
 }) {
   const { token, publicKey, binding, subscriberId, expiresAt, roster } = fixture;
   const pin = await crypto.subtle.importKey("jwk", publicKey, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+  const runtimePin=await importFieldReadingPublicPin(JSON.stringify(publicKey));
+  if(!runtimePin)throw new Error("Mounted runtime rejected the independent public pin");
+  const scope={userId:binding.userId,userPk:binding.userPk,deviceId:binding.deviceId,siteId:binding.siteId};
+  const stored={token,binding,expiresAt,roster};
+  if(await readStoredFieldGrant(scope)!==null||
+     await saveStoredFieldGrant({...scope,userPk:scope.userPk+1},stored,runtimePin,null)||
+     !await saveStoredFieldGrant(scope,stored,runtimePin,null)||
+     await saveStoredFieldGrant(scope,stored,runtimePin,null)||
+     await readStoredFieldGrant({...scope,deviceId:crypto.randomUUID()})!==null||
+     JSON.stringify(await readStoredFieldGrant(scope))!==JSON.stringify(stored))
+    throw new Error("Runtime grant storage scope or compare-and-set failure");
   const operation = crypto.randomUUID();
   const at = Math.floor(Date.now() / 1000);
   const pins = { publicKey: pin, binding, expiresAt, roster };
@@ -62,6 +74,9 @@ export async function inspectColdClock({
     { token: string; roster: OfflineReadingRoster } | undefined;
   if (!bundle) throw new Error("Missing disposable grant");
   const { token, roster } = bundle;
+  const stored=await readStoredFieldGrant({userId:binding.userId,userPk:binding.userPk,deviceId:binding.deviceId,siteId:binding.siteId});
+  if(stored?.token!==token||stored.expiresAt!==expiresAt||JSON.stringify(stored.roster)!==JSON.stringify(roster))
+   throw new Error("Runtime grant did not persist across cold browser navigation");
   const pin = await crypto.subtle.importKey("jwk", publicKey,
     { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
   const valid = await authorizeCandidateReadingGrant(token, {
@@ -81,6 +96,9 @@ export async function inspectColdOutbox({
     { token: string; roster: OfflineReadingRoster } | undefined;
   if (!bundle) throw new Error("Missing disposable grant");
   const { token, roster } = bundle;
+  const stored=await readStoredFieldGrant({userId:binding.userId,userPk:binding.userPk,deviceId:binding.deviceId,siteId:binding.siteId});
+  if(stored?.token!==token||stored.expiresAt!==expiresAt||JSON.stringify(stored.roster)!==JSON.stringify(roster))
+   throw new Error("Runtime grant did not persist across cold browser navigation");
   const pin = await crypto.subtle.importKey("jwk", publicKey,
     { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
   const now = Math.floor(Date.now() / 1000);
