@@ -15,6 +15,7 @@ DECLARE t bigint; s bigint; pp text:=to_char(now() AT TIME ZONE 'Asia/Gaza','YYY
  original_tx public.account_transactions%ROWTYPE; outcome_tx public.account_transactions%ROWTYPE;
  account_type text; debit_code text; credit_code text; result jsonb; report jsonb;
  receipts int:=0; refunds int:=0; applications int:=0;
+ cutoff timestamptz; period_key text; subscriber_mismatches bigint; subscriber_count bigint; liability_unbound bigint; scoped_net numeric; lot_net numeric; journal_net numeric; periods_verified integer:=0; integrity jsonb;
 BEGIN
  SELECT x.id,y.id INTO STRICT t,s FROM public.tenants x JOIN public.sites y ON y.tenant_id=x.id WHERE x.slug='cba-correction-race-fixture';
  -- Both asset and liability definitions must match the proposed chart.
@@ -109,10 +110,62 @@ BEGIN
  OR (report->'securityDepositAccounting'->>'unmappedEventCount')::int<>0
  OR (report->'securityDepositAccounting'->>'invalidReceiptLotEventCount')::int<>0
  THEN RAISE EXCEPTION 'CB_A_ACCOUNTING_DOCUMENT_CLOSURE source_count=% mismatches=% orphans=%',result->>'sourceCount',result->>'mismatchCount',result->>'orphanGLEntryCount'; END IF;
+ -- Independently reconcile every refundable-deposit customer against the
+ -- actual unspent receipt lots and GL liability lines, as of two consecutive
+ -- Gaza period ends. Equal totals cannot conceal cross-customer offsets.
+ FOREACH period_key IN ARRAY ARRAY[to_char((pp||'-01')::date-interval '1 month','YYYY-MM'),pp] LOOP
+  cutoff:=(((period_key||'-01')::date+interval '1 month')::timestamp AT TIME ZONE 'Asia/Gaza');
+  WITH liability_lines AS MATERIALIZED (
+   SELECT e.id,e.source_type,e.source_id,l.amount,l.side,
+    CASE WHEN e.source_type='payment' THEN p.subscriber_id
+         WHEN e.source_type IN ('deposit_application','deposit_application_reversal') THEN b.subscriber_id END subscriber_id
+   FROM public.financial_gl_entries e
+   JOIN public.financial_gl_lines l ON l.entry_id=e.id AND l.tenant_id=e.tenant_id AND l.site_id=e.site_id AND l.account_code='2260'
+   LEFT JOIN public.payments p ON e.source_type='payment' AND p.id::text=e.source_id AND p.tenant_id=e.tenant_id AND p.site_id=e.site_id
+   LEFT JOIN public.billing_adjustments b ON e.source_type IN ('deposit_application','deposit_application_reversal')
+      AND b.id::text=e.source_id AND b.tenant_id=e.tenant_id AND b.site_id=e.site_id
+   WHERE e.tenant_id=t AND e.site_id=s AND e.period<=period_key
+  ), ledger AS (
+   SELECT l.subscriber_id,sum(CASE WHEN l.direction='credit' THEN l.amount ELSE -l.amount END) AS net
+   FROM public.subscriber_balance_ledger l WHERE l.tenant_id=t AND l.site_id=s
+    AND l.balance_type='security_deposit' AND l.created_at<cutoff GROUP BY l.subscriber_id
+  ), lots AS (
+   SELECT l.subscriber_id,sum(public.powerhub_cba_deposit_receipt_lot_balance(t,s,l.subscriber_id,l.id,cutoff)) AS net
+   FROM public.subscriber_balance_ledger l WHERE l.tenant_id=t AND l.site_id=s
+    AND l.balance_type='security_deposit' AND l.entry_type='receipt' AND l.direction='credit' AND l.created_at<cutoff
+   GROUP BY l.subscriber_id
+  ), gl AS (
+   SELECT l.subscriber_id,sum(CASE WHEN l.side='credit' THEN l.amount ELSE -l.amount END) AS net
+   FROM liability_lines l WHERE l.subscriber_id IS NOT NULL GROUP BY l.subscriber_id
+  ), keys AS (
+   SELECT subscriber_id FROM ledger UNION SELECT subscriber_id FROM lots UNION SELECT subscriber_id FROM gl
+  ), checked AS (
+   SELECT k.subscriber_id,coalesce(l.net,0) ledger_net,coalesce(o.net,0) lot_net,coalesce(g.net,0) gl_net
+   FROM keys k LEFT JOIN ledger l USING(subscriber_id) LEFT JOIN lots o USING(subscriber_id) LEFT JOIN gl g USING(subscriber_id)
+  )
+  SELECT count(*),count(*) FILTER(WHERE c.subscriber_id IS NULL OR c.ledger_net<0 OR c.ledger_net<>c.lot_net OR c.ledger_net<>c.gl_net),
+   coalesce(sum(c.ledger_net),0),coalesce(sum(c.lot_net),0),coalesce(sum(c.gl_net),0),
+   (SELECT count(*) FROM liability_lines x WHERE x.subscriber_id IS NULL)
+  INTO subscriber_count,subscriber_mismatches,scoped_net,lot_net,journal_net,liability_unbound FROM checked c;
+  IF subscriber_count=0 OR subscriber_mismatches<>0 OR liability_unbound<>0 OR scoped_net IS DISTINCT FROM lot_net OR scoped_net IS DISTINCT FROM journal_net
+  THEN RAISE EXCEPTION 'CB_A_ACCOUNTING_SUBSCRIBER_CLOSURE period=% mismatches=% unbound=%',period_key,subscriber_mismatches,liability_unbound; END IF;
+  integrity:=public.powerhub_financial_gl_source_integrity(t,s,period_key);
+  IF (integrity->>'isClean')::boolean IS DISTINCT FROM true
+   OR (integrity->>'checkedEntries')::bigint IS DISTINCT FROM
+     (SELECT count(*) FROM public.financial_gl_entries e WHERE e.tenant_id=t AND e.site_id=s AND e.period<=period_key)
+   OR (integrity->>'driftedEntries')::bigint IS DISTINCT FROM 0::bigint
+   OR (integrity->>'invalidSources')::bigint IS DISTINCT FROM 0::bigint
+   OR (integrity->>'unauditedEntries')::bigint IS DISTINCT FROM 0::bigint
+  THEN RAISE EXCEPTION 'CB_A_ACCOUNTING_SOURCE_INTEGRITY period=%',period_key; END IF;
+  periods_verified:=periods_verified+1;
+ END LOOP;
+ IF periods_verified<>2 OR scoped_net IS DISTINCT FROM 223::numeric
+ THEN RAISE EXCEPTION 'CB_A_ACCOUNTING_PERIOD_CLOSURE'; END IF;
+ RAISE NOTICE 'PR359_CBA_ACCOUNTING_SUBSCRIBER_PERIOD_CLOSURE_PASS periods=2 unbound_liability_lines=0 subscriber_mismatches=0 receipt_lots=ledger=GL source_integrity=true current_liability=223';
  RAISE NOTICE 'PR359_CBA_ACCOUNTING_DOCUMENT_CLOSURE_PASS nine_corrections=9 paired_journals=18 unique_audits=9 documents=27 discrepancies=0; no accounting certification';
 END $accounting$;
 SELECT jsonb_build_object('format','powerhub-cba-accounting-document-closure-v1','scope','independent disposable restore only',
  'receiptCorrections',3,'refundRecoveries',3,'applicationReversals',3,'distinctOriginalJournals',9,'distinctOutcomeJournals',9,
  'makerCheckerAuditMatches',9,'matchedDocuments',27,'documentMismatches',0,'orphanJournalEntries',0,'liabilityDifference',0,
- 'chartClassAndNormalSideVerified',true,'accountingCertification','NOT_CERTIFIED','accountingMappingApproved',false,'releaseAuthorized',false)::text;
+ 'chartClassAndNormalSideVerified',true,'subscriberPeriodCutoffsVerified',2,'subscriberLiabilityMismatches',0,'unboundLiabilityLines',0,'receiptLotsMatchLedgerAndGL',true,'allPostedSourceFingerprintsVerified',true,'currentLiability',223,'accountingCertification','NOT_CERTIFIED','accountingMappingApproved',false,'releaseAuthorized',false)::text;
 COMMIT;
