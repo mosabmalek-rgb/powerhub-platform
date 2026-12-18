@@ -43,9 +43,13 @@ async function main(){
  const cloneSql=async(statement:string)=>{
   const {stdout}=await promisify(execFile)("docker",["--host","unix:///var/run/docker.sock","exec",dbId,
    "psql","-X","-w","-h","/var/run/postgresql","-U","postgres","-d","pr359_runtime_integration_test",
-   "-qAt","-v","ON_ERROR_STOP=1","-c",
+   "-qAt","-v","ON_ERROR_STOP=1","-v","VERBOSITY=verbose","-c",
    "BEGIN; SET LOCAL statement_timeout='5s'; DO $guard$ BEGIN IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'postgres' OR current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'off' OR pg_is_in_recovery() THEN RAISE EXCEPTION 'CB_A_OFFLINE_FENCE_DISPOSABLE_ONLY'; END IF; END $guard$; "+statement+"; COMMIT;"],
-   {timeout:10000,maxBuffer:4096});
+   {timeout:10000,maxBuffer:4096}).catch(error=>{
+    const state=typeof error?.stderr==="string"?/ERROR:\s+([0-9A-Z]{5}):/.exec(error.stderr)?.[1]:null;
+    console.error("PR359_CBA_OFFLINE_CLONE_SQL_FAILURE sqlstate="+(state??"unavailable"));
+    throw new Error("Disposable clone SQL did not commit");
+   });
   return stdout.trim();
  };
  const strictUuid=(value:string)=>value.length===36&&/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
@@ -122,6 +126,20 @@ async function main(){
   // The test never returns the token or key and mounts no production route.
   app.use("/cba-offline-proof",createExpressMiddleware({
    createContext,
+   onError:({path,error})=>{
+    if(path!=="committedGrant"||error.code!=="INTERNAL_SERVER_ERROR")return;
+    const known=[
+     ["auth","تعذر التحقق من جلسة الدخول مؤقتًا. أعد المحاولة."],
+     ["device","تعذر التحقق من جلسة الجهاز."],
+     ["maintenance","تعذر التحقق من وضع الصيانة في Supabase."],
+     ["tenant","تعذر التحقق من مساحة صاحب المولد."],
+     ["subscription","تعذر التحقق من حالة الاشتراك."],
+     ["entitlement","تعذر التحقق من حالة المؤسسة في Supabase."],
+     ["clone","Disposable clone SQL did not commit"],
+    ];
+    const kind=known.find(([,message])=>error.message===message)?.[0]??(error.cause instanceof assert.AssertionError?"assertion":"other");
+    console.error("PR359_CBA_OFFLINE_GRANT_FAILURE stage="+kind);
+   },
    router:router({eligibility:protectedProcedure.input(z.object({siteId:z.number().int().positive()}).strict()).query(async({ctx,input})=>{
     const entitlement=await resolveSupabaseOfflineReadingEntitlement(ctx.user.id,input.siteId);
     const {cycle,error}=await resolveMobileReadingCycle(entitlement.tenantId,entitlement.siteId,new Date());
@@ -137,7 +155,9 @@ async function main(){
       resolveEntitlement:resolveSupabaseOfflineReadingEntitlement,
       resolveCycle:async(tenantId,siteId,at)=>{
        const {cycle,error}=await resolveMobileReadingCycle(tenantId,siteId,new Date(at));
-       return error?null:cycle;
+       // The application resolver returns a parsed cycle; the issuer
+       // independently validates canonical wire names and original precision.
+       return error||!cycle?null:{cycle_key:cycle.key,cycle_start_at:cycle.startAt,cycle_end_at:cycle.endAt};
       },
       reserve:async({userId,deviceId,issuedAt,expiresAt})=>{
        assert.ok(strictUuid(userId)&&strictUuid(deviceId)&&Number.isSafeInteger(issuedAt)&&Number.isSafeInteger(expiresAt));
