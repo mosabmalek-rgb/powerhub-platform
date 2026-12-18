@@ -892,6 +892,8 @@ async function main(){
   const quickFixture=await cloneSql(`
    DO $quick_fixture$
    DECLARE t bigint; s bigint; other_s bigint; a bigint; pkg text;
+    maker_auth uuid:=gen_random_uuid(); checker_auth uuid:=gen_random_uuid();
+    quick_maker bigint; quick_checker bigint;
    BEGIN
     SELECT package_code INTO STRICT pkg FROM public.tenants WHERE id=${tenant};
     INSERT INTO public.tenants(name,slug,status,package_code)
@@ -905,8 +907,17 @@ async function main(){
     VALUES(t,pkg,'active','monthly',now()-interval '1 day',now()+interval '20 days',false,0,NULL,false,NULL);
     INSERT INTO public.tenant_feature_controls(tenant_id,feature_key,status,limit_mode,manual_limit)
     VALUES(t,'subscriber_management','enabled','unlimited',NULL);
+    INSERT INTO auth.users(id,email,aud,role) VALUES
+     (maker_auth,'cba-quick-maker@example.invalid','authenticated','authenticated'),
+     (checker_auth,'cba-quick-checker@example.invalid','authenticated','authenticated');
+    INSERT INTO public.users(auth_user_id,name,email,role,account_status) VALUES
+     (maker_auth,'CB-A Quick Maker','cba-quick-maker@example.invalid','user','active'),
+     (checker_auth,'CB-A Quick Reviewer','cba-quick-checker@example.invalid','user','active')
+    ON CONFLICT(auth_user_id) DO NOTHING;
+    SELECT id INTO STRICT quick_maker FROM public.users WHERE auth_user_id=maker_auth;
+    SELECT id INTO STRICT quick_checker FROM public.users WHERE auth_user_id=checker_auth;
     INSERT INTO public.tenant_members(tenant_id,user_id,role,is_active,membership_status)
-    VALUES(t,${maker},'owner',true,'active'),(t,${checker},'owner',true,'active');
+    VALUES(t,quick_maker,'owner',true,'active'),(t,quick_checker,'owner',true,'active');
     INSERT INTO public.company_accounts(tenant_id,name,account_type,opening_balance,color,is_active)
     VALUES(t,'CB-A Quick Branch Cash','cash',0,'#64748b',true) RETURNING id INTO a;
     INSERT INTO public.company_account_sites(tenant_id,account_id,site_id) VALUES(t,a,s);
@@ -919,11 +930,12 @@ async function main(){
    END $quick_fixture$;
    SET LOCAL ROLE service_role;
    DO $quick_subscriber$
-   DECLARE t bigint; s record; sub record;
+   DECLARE t bigint; quick_maker bigint; s record; sub record;
    BEGIN
     SELECT id INTO STRICT t FROM public.tenants WHERE slug='cba-quick-deposit-fixture';
+    SELECT id INTO STRICT quick_maker FROM public.users WHERE email='cba-quick-maker@example.invalid';
     FOR s IN SELECT id,code FROM public.sites WHERE tenant_id=t ORDER BY id LOOP
-     SELECT * INTO STRICT sub FROM public.powerhub_create_subscriber(t,s.id,${maker},'CB-A Quick Subscriber',
+     SELECT * INTO STRICT sub FROM public.powerhub_create_subscriber(t,s.id,quick_maker,'CB-A Quick Subscriber',
       CASE WHEN s.code='CBA-QD-LOCAL' THEN '0000000961' ELSE '0000000962' END,
       NULL,NULL,'residential',gen_random_uuid(),9999);
      IF sub.subscriber_id IS NULL OR sub.replayed IS DISTINCT FROM false THEN
@@ -939,18 +951,35 @@ async function main(){
     (SELECT id FROM public.company_accounts WHERE tenant_id=t.id AND name='CB-A Quick Branch Cash'),
     (SELECT id FROM public.company_accounts WHERE tenant_id=t.id AND name='CB-A Quick Other Cash'),
     (SELECT id FROM public.company_accounts WHERE tenant_id=t.id AND name='CB-A Quick Shared Wallet'),
-    (SELECT id FROM public.company_accounts WHERE tenant_id=t.id AND name='CB-A Quick Inactive Cash')
+    (SELECT id FROM public.company_accounts WHERE tenant_id=t.id AND name='CB-A Quick Inactive Cash'),
+    (SELECT id FROM public.users WHERE email='cba-quick-maker@example.invalid'),
+    (SELECT id FROM public.users WHERE email='cba-quick-checker@example.invalid')
    FROM public.tenants t WHERE t.slug='cba-quick-deposit-fixture';
   `);
   const quickIds=quickFixture.split("|").map(Number);
-  assert.equal(quickIds.length,8);
+  assert.equal(quickIds.length,10);
   assert.ok(quickIds.every(id=>Number.isSafeInteger(id)&&id>0));
-  const [quickTenant,quickSite,quickSubscriber,otherSubscriber,quickCash,otherCash,quickWallet,inactiveCash]=quickIds;
+  const [quickTenant,quickSite,quickSubscriber,otherSubscriber,quickCash,otherCash,quickWallet,inactiveCash,quickMaker,quickChecker]=quickIds;
+  // Use separate single-tenant actors: the mutation retention guard refuses
+  // ambiguous memberships before the procedure's typed input is available.
+  const quickActors=await supabaseAdmin().from("users").select("id,auth_user_id,email,role,account_status,platform_role")
+   .in("id",[quickMaker,quickChecker]);
+  assert.ok(!quickActors.error&&quickActors.data?.length===2,"quick receipt fixture actors not resolved");
+  for(const actor of quickActors.data){
+   const id=Number(actor.id);
+   assert.ok(!profiles.has(id)&&strictUuid(actor.auth_user_id));
+   assert.deepEqual([actor.email,actor.role,actor.account_status,actor.platform_role],[
+    id===quickMaker?"cba-quick-maker@example.invalid":"cba-quick-checker@example.invalid","user","active",null,
+   ]);
+   const at=new Date();
+   profiles.set(id,{id,openId:actor.auth_user_id,name:null,email:actor.email,loginMethod:null,role:"user",platformRole:null,
+    accountStatus:"active",mustChangePassword:false,temporaryPasswordIssuedAt:null,createdAt:at,updatedAt:at,lastSignedIn:at});
+  }
   const quickScope={siteId:quickSite};
   const quickAccounts="quickSecurityDeposits.accounts",quickReceive="quickSecurityDeposits.receive";
   assert.equal((await invoke(quickAccounts,quickScope,"GET")).error,"UNAUTHORIZED");
   assert.equal((await invoke(quickAccounts,quickScope,"GET",visibilityActor)).error,"FORBIDDEN");
-  const availableAccounts=await invoke(quickAccounts,quickScope,"GET",maker);
+  const availableAccounts=await invoke(quickAccounts,quickScope,"GET",quickMaker);
   assert.equal(availableAccounts.status,200,"quick receipt account choices");
   assert.deepEqual(availableAccounts.data,[
    {id:quickCash,name:"CB-A Quick Branch Cash",cash:true},
@@ -961,20 +990,21 @@ async function main(){
    amount:37.25,paymentMethod:"cash",referenceNo:"CB-A-QUICK-HTTP",clientOperationId:randomUUID()};
   assert.equal((await invoke(quickReceive,quickInput,"POST")).error,"UNAUTHORIZED");
   assert.equal((await invoke(quickReceive,quickInput,"POST",visibilityActor)).error,"FORBIDDEN");
-  assert.equal((await invoke(quickReceive,{...quickInput,subscriberId:otherSubscriber},"POST",maker)).error,"NOT_FOUND");
+  const crossBranchSubscriber=await invoke(quickReceive,{...quickInput,subscriberId:otherSubscriber},"POST",quickMaker);
+  assert.equal(crossBranchSubscriber.error,"NOT_FOUND","cross-branch subscriber should reach the receipt scope guard");
   for(const account of [otherCash,inactiveCash]){
-   assert.equal((await invoke(quickReceive,{...quickInput,companyAccountId:account},"POST",maker)).error,"NOT_FOUND");
+   assert.equal((await invoke(quickReceive,{...quickInput,companyAccountId:account},"POST",quickMaker)).error,"NOT_FOUND");
   }
-  assert.equal((await invoke(quickReceive,{...quickInput,paymentMethod:"jawwal_pay"},"POST",maker)).error,"BAD_REQUEST");
-  assert.equal((await invoke(quickReceive,{...quickInput,amount:37.251},"POST",maker)).error,"BAD_REQUEST");
-  const quickResponses=await Promise.all([invoke(quickReceive,quickInput,"POST",maker),invoke(quickReceive,quickInput,"POST",maker)]);
+  assert.equal((await invoke(quickReceive,{...quickInput,paymentMethod:"jawwal_pay"},"POST",quickMaker)).error,"BAD_REQUEST");
+  assert.equal((await invoke(quickReceive,{...quickInput,amount:37.251},"POST",quickMaker)).error,"BAD_REQUEST");
+  const quickResponses=await Promise.all([invoke(quickReceive,quickInput,"POST",quickMaker),invoke(quickReceive,quickInput,"POST",quickMaker)]);
   for(const response of quickResponses) assert.equal(response.status,200,"quick receipt commit/replay: "+response.error);
   const paymentId=quickResponses[0].data?.paymentId,paymentNo="DEP-"+quickInput.clientOperationId;
   assert.ok(Number.isSafeInteger(paymentId)&&paymentId>0);
   assert.deepEqual(quickResponses.map(row=>row.data).sort((a,b)=>Number(a.replayed)-Number(b.replayed)),[
    {paymentId,paymentNo,replayed:false},{paymentId,paymentNo,replayed:true},
   ]);
-  assert.equal((await invoke(quickReceive,{...quickInput,amount:37.26},"POST",maker)).error,"CONFLICT");
+  assert.equal((await invoke(quickReceive,{...quickInput,amount:37.26},"POST",quickMaker)).error,"CONFLICT");
   const quickJoined=await cloneSql(`
    SELECT p.site_id,p.subscriber_id,trim_scale(p.amount),p.payment_purpose,p.invoice_id,p.collected_by_user_id,
      a.account_id,a.site_id,a.transaction_type,trim_scale(a.amount),a.created_by_user_id,
@@ -988,7 +1018,7 @@ async function main(){
      AND l.subscriber_id=p.subscriber_id;
   `);
   assert.deepEqual(quickJoined.split("|"),[
-   quickSite,quickSubscriber,37.25,"security_deposit","",maker,quickCash,quickSite,"deposit",37.25,maker,
+   quickSite,quickSubscriber,37.25,"security_deposit","",quickMaker,quickCash,quickSite,"deposit",37.25,quickMaker,
    "security_deposit","receipt","credit",37.25,quickCash,
   ].map(String));
   const quickCounts=await cloneSql(`
@@ -1009,7 +1039,7 @@ async function main(){
   const postSourceInput={...quickScope,sourceType:"payment",sourceId:paymentId};
   assert.equal((await invoke(postSourceProcedure,postSourceInput,"POST")).error,"UNAUTHORIZED");
   assert.equal((await invoke(postSourceProcedure,postSourceInput,"POST",visibilityActor)).error,"FORBIDDEN");
-  assert.equal((await invoke(postSourceProcedure,postSourceInput,"POST",checker)).error,"BAD_REQUEST","a real receipt is not an approved opening");
+  assert.equal((await invoke(postSourceProcedure,postSourceInput,"POST",quickChecker)).error,"BAD_REQUEST","a real receipt is not an approved opening");
   const quickFinanceAnchor=await cloneSql(`
    SELECT to_char(paid_at AT TIME ZONE 'Asia/Gaza','YYYY-MM'),
     (date_trunc('month',paid_at AT TIME ZONE 'Asia/Gaza')::date-1)::text
@@ -1021,19 +1051,19 @@ async function main(){
   const draftOpening=await invoke("reports.financialGLOpeningCreate",{
    ...quickScope,asOfDate:quickAsOf,evidenceReference:"ZERO-OPENING:CB-A-QUICK-DEPOSIT",
    description:"Synthetic empty opening for a disposable receipt proof",operationKey:"cba-quick-deposit-opening",lines:[],
-  },"POST",maker);
+  },"POST",quickMaker);
   assert.equal(draftOpening.status,200,"synthetic zero opening: "+draftOpening.error);
   assert.equal(draftOpening.data?.status,"draft");
   const openingId=Number(draftOpening.data?.openingId);
   assert.ok(Number.isSafeInteger(openingId)&&openingId>0);
   const postOpeningInput={...quickScope,openingId};
-  assert.equal((await invoke("reports.financialGLOpeningPost",postOpeningInput,"POST",maker)).error,"BAD_REQUEST","opening maker cannot self-approve");
-  const postOpening=await invoke("reports.financialGLOpeningPost",postOpeningInput,"POST",checker);
+  assert.equal((await invoke("reports.financialGLOpeningPost",postOpeningInput,"POST",quickMaker)).error,"BAD_REQUEST","opening maker cannot self-approve");
+  const postOpening=await invoke("reports.financialGLOpeningPost",postOpeningInput,"POST",quickChecker);
   assert.equal(postOpening.status,200,"reviewer posts zero opening: "+postOpening.error);
   assert.equal(postOpening.data?.status,"posted");
   const postedQuick=await Promise.all([
-   invoke(postSourceProcedure,postSourceInput,"POST",checker),
-   invoke(postSourceProcedure,postSourceInput,"POST",checker),
+   invoke(postSourceProcedure,postSourceInput,"POST",quickChecker),
+   invoke(postSourceProcedure,postSourceInput,"POST",quickChecker),
   ]);
   for(const response of postedQuick) assert.equal(response.status,200,"quick source GL posting/replay: "+response.error);
   const quickEntryId=Number(postedQuick[0].data?.entryId);
@@ -1050,15 +1080,15 @@ async function main(){
    ORDER BY e.id,l.account_code;
   `);
   assert.deepEqual(quickGL.split("\n"),[
-   [quickEntryId,checker,1,"1010","debit",37.25].join("|"),
-   [quickEntryId,checker,1,"2260","credit",37.25].join("|"),
+   [quickEntryId,quickChecker,1,"1010","debit",37.25].join("|"),
+   [quickEntryId,quickChecker,1,"2260","credit",37.25].join("|"),
   ]);
-  const quickReport=await invoke(glProcedure,{...quickScope,period:quickPeriod},"GET",checker);
+  const quickReport=await invoke(glProcedure,{...quickScope,period:quickPeriod},"GET",quickChecker);
   assert.equal(quickReport.status,200,"quick receipt reconciliation: "+quickReport.error);
   const quickLiability=quickReport.data?.securityDepositAccounting;
   assert.deepEqual([quickLiability?.ledgerNet,quickLiability?.glLiabilityNet,quickLiability?.liabilityDifference,
    quickLiability?.candidateNumericallyMatched,quickReport.data?.accountingCertification],[37.25,37.25,0,true,"NOT_CERTIFIED"]);
-  const quickDocumentReport=await invoke(documentProcedure,{...quickScope,period:quickPeriod},"GET",checker);
+  const quickDocumentReport=await invoke(documentProcedure,{...quickScope,period:quickPeriod},"GET",quickChecker);
   assert.equal(quickDocumentReport.status,200,"quick receipt document audit: "+quickDocumentReport.error);
   assert.deepEqual([quickDocumentReport.data?.sourceCount,quickDocumentReport.data?.mismatchCount,
    quickDocumentReport.data?.orphanGLEntryCount],[1,0,0]);
