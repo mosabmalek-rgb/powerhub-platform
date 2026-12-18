@@ -34,6 +34,8 @@ assert.ok(Number.isSafeInteger(localV2Preflight.observedAutomationRows)&&localV2
 assert.deepEqual(localV2Preflight,{format:"powerhub-cba-local-v2-preflight-v1",observedAutomationRows:localV2Preflight.observedAutomationRows,fencedMessages:3,legacyOrActiveRunBlockers:0,unfencedMessages:0,cutoverAuthorized:false});
 const localStaffCapacityRace=json("local-staff-capacity-race.json");
 assert.deepEqual(localStaffCapacityRace,{format:"powerhub-cba-local-staff-capacity-race-v3",distinctSites:true,assignmentProbeRolledBack:true,competingAssignmentDenied:true,sharedAssignmentLockObserved:true,successfulRestorations:1,capacityDenied:1,exactReplay:true,activeSubaccounts:1,restoreAudits:1,globalLockOrderApproved:false});
+const localOfflineIssuerRace=json("local-offline-issuer-race.json");
+assert.deepEqual(localOfflineIssuerRace,{format:"powerhub-cba-local-offline-issuer-race-v1",blockedOnFirstHolder:true,commitDeniedSecond:true,rollbackAllowedSecond:true,fixtureRemoved:true,runtimeIssuanceEnabled:false});
 const localOfflineIssuerFence=json("local-offline-issuer-fence.json");
 assert.deepEqual(localOfflineIssuerFence,{format:"powerhub-cba-local-offline-issuer-fence-v1",sameDeviceNonShortening:true,secondDeviceDeniedBeforeExpiry:true,takeoverAtExactExpiry:true,independentUsers:true,invalidWindowsDenied:true,rolledBack:true,concurrentSessionsTested:false,runtimeIssuanceEnabled:false});
 const localRealtimeRollback=json("local-realtime-rollback.json");
@@ -96,7 +98,7 @@ const required=[
  "docs/security/pr359-cba-staging-legacy-preflight-20261217.json","docs/security/pr359-cba-staging-provider-fingerprint-20261217.json",
  "scripts/pr359-cba-a5-disposition.mjs","scripts/pr359-cba-a5-ownership-boundary.mjs","scripts/pr359-canonical/run-built-browser-gate.mjs",
  "scripts/pr359-cba-local-browser-evidence.mjs","scripts/pr359-cba-provider-fingerprint.sql",
- "scripts/pr359-cba-provider-fingerprint.mjs","scripts/pr359-cba-provider-components.sql","scripts/pr359-cba-provider-components.mjs","docs/security/pr359-cba-staging-provider-components-20261217.json","supabase/tests/pr359_cba_provider_realtime_rollback.sql","supabase/tests/pr359_cba_offline_issuer_fence.sql"
+ "scripts/pr359-cba-provider-fingerprint.mjs","scripts/pr359-cba-provider-components.sql","scripts/pr359-cba-provider-components.mjs","docs/security/pr359-cba-staging-provider-components-20261217.json","supabase/tests/pr359_cba_provider_realtime_rollback.sql","supabase/tests/pr359_cba_offline_issuer_fence.sql","scripts/pr359-cba-offline-issuer-race.sh"
 ];
 const bindings=required.map(path=>{
  const row=inventory.candidateInputs.find(r=>r.path===path);
@@ -141,7 +143,7 @@ const result={
  exposedRelationBoundary,
  localStaffCapacityRace,
  sourceBindings:bindings,
- evidenceHashes:Object.fromEntries(["a5-disposition.json","candidate-catalog.json","candidate-identity-comparison.json","independent-parity-report.json","historical-live-source-archive.json","verified-candidate-manifest.txt","reference-seed-committed-counts.json","reference-seed-candidate.json","local-browser-evidence.json","local-financial-evidence.json","local-accounting-document-closure.json","provider-restore-evidence.json","provider-fingerprint.sql","provider-components.json","local-mobile-suspension-evidence.json","local-v2-preflight.json","local-realtime-rollback.json","local-staff-capacity-race.json","local-offline-issuer-fence.json"].map(name=>[name,digest(read(name))])),
+ evidenceHashes:Object.fromEntries(["a5-disposition.json","candidate-catalog.json","candidate-identity-comparison.json","independent-parity-report.json","historical-live-source-archive.json","verified-candidate-manifest.txt","reference-seed-committed-counts.json","reference-seed-candidate.json","local-browser-evidence.json","local-financial-evidence.json","local-accounting-document-closure.json","provider-restore-evidence.json","provider-fingerprint.sql","provider-components.json","local-mobile-suspension-evidence.json","local-v2-preflight.json","local-realtime-rollback.json","local-staff-capacity-race.json","local-offline-issuer-fence.json","local-offline-issuer-race.json"].map(name=>[name,digest(read(name))])),
  historicalReplayAccepted:false,ownershipApproved:false,globalCallerClosureApproved:false,globalLockOrderApproved:false,
  hostedDeletionAuthorized:false,destructiveAllowlist:[],releaseAuthorized:false,cbAFinalAccepted:false
 };

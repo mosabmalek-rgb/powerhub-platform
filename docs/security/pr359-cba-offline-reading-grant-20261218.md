@@ -38,5 +38,9 @@ reservation expires. A failure after reservation must not transfer ownership
 or shorten a hold. Server uploads still recheck all active access and the
 current device. The rollback-only probe uses a temporary table and function to
 exercise these rules at exact expiry. It does not install a production
-reservation service, test simultaneous database sessions, issue tokens,
-or modify the existing online device policy.
+reservation service, issue tokens, or modify the existing online device policy.
+A separate two-session probe executes the same reservation statement in a
+private disposable schema. It waits for PostgreSQL to identify the first
+writer as the actual blocker; after commit the contender loses, while after
+rollback it acquires the reservation. The schema is removed and its absence
+is checked before reporting the result.

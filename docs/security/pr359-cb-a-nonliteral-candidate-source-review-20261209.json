@@ -126,16 +126,16 @@
     },
     {
       "file": "scripts/pr359-cba-independent-restore.sh",
-      "blob": "f2db708959937e16c215ce2e4cbddfe652a0c97a",
-      "line": 517,
+      "blob": "257b1f3e223359aec31c745820ce2bba07c62247",
+      "line": 518,
       "classification": "disposable_python_http_helper_declaration",
       "targets": [],
       "observation": "Python helper declaration, not a call. Constructs loopback RPC URL; only called in the three-family finite loop. Re-reviewed after insertion of the read-only historical restrictive ACL check; finite call targets and loopback guards unchanged. Re-reviewed after provider-component and committed V2 preflight checks; bounded RPC targets unchanged. Re-reviewed after binding local V2 and realtime rollback evidence; bounded RPC targets unchanged. Re-reviewed after scoped staff capacity race; bounded targets unchanged. Re-reviewed after explicit absent/empty V2 tenant scope checks; bounded targets unchanged. Re-reviewed after read-only document closure probe; bounded targets unchanged."
     },
     {
       "file": "scripts/pr359-cba-independent-restore.sh",
-      "blob": "f2db708959937e16c215ce2e4cbddfe652a0c97a",
-      "line": 620,
+      "blob": "257b1f3e223359aec31c745820ce2bba07c62247",
+      "line": 621,
       "classification": "disposable_http_literal_union",
       "targets": [
         "powerhub_cba_deposit_receipt_correction_approve",
@@ -146,8 +146,8 @@
     },
     {
       "file": "scripts/pr359-cba-independent-restore.sh",
-      "blob": "f2db708959937e16c215ce2e4cbddfe652a0c97a",
-      "line": 622,
+      "blob": "257b1f3e223359aec31c745820ce2bba07c62247",
+      "line": 623,
       "classification": "disposable_http_literal_union",
       "targets": [
         "powerhub_cba_deposit_receipt_correction_approve",
@@ -158,8 +158,8 @@
     },
     {
       "file": "scripts/pr359-cba-independent-restore.sh",
-      "blob": "f2db708959937e16c215ce2e4cbddfe652a0c97a",
-      "line": 624,
+      "blob": "257b1f3e223359aec31c745820ce2bba07c62247",
+      "line": 625,
       "classification": "disposable_http_literal_union",
       "targets": [
         "powerhub_cba_deposit_receipt_correction_approve",
@@ -170,8 +170,8 @@
     },
     {
       "file": "scripts/pr359-cba-independent-restore.sh",
-      "blob": "f2db708959937e16c215ce2e4cbddfe652a0c97a",
-      "line": 626,
+      "blob": "257b1f3e223359aec31c745820ce2bba07c62247",
+      "line": 627,
       "classification": "disposable_http_literal_union",
       "targets": [
         "powerhub_cba_deposit_receipt_correction_approve",
