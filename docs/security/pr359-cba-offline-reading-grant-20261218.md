@@ -55,3 +55,11 @@ subject to the platform's denials. The branch and tenant must be active,
 and any scheduled suspension or known membership/subscription end shortens
 the grant window. No API calls this resolver yet; it does not authenticate
 a user, select a device, reserve a grant or permit an offline upload.
+
+The unmounted issuer candidate composes freshly resolved branch entitlement,
+authoritative cycle bounds, and an exclusive committed device-fence receipt
+before returning a signature. An uncertain commit returns no grant. Its tests
+use an injected adapter and ephemeral signing keys; they do not prove production
+storage, an authenticated HTTP path or browser acceptance. The eventual storage
+adapter must verify the live device row in the same transaction as reservation,
+and return only after commit. No runtime entry point or rollout is enabled.

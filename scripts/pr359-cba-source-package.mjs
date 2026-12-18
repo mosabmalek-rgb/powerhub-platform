@@ -105,6 +105,8 @@ const candidateRoots=[
   "shared/offline-reading-grant.ts",
   "server/offline-reading-grant.ts",
   "server/offline-reading-grant.test.ts",
+  "server/offline-reading-issuer-candidate.ts",
+  "server/offline-reading-issuer-candidate.test.ts",
   "server/powerhub-supabase.ts",
   "server/powerhub-supabase-capability-access.test.ts",
   "server/b520-auth-site-snapshot.contract.test.ts",

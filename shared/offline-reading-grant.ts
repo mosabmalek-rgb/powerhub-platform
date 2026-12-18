@@ -17,7 +17,7 @@ export type OfflineReadingBinding = Readonly<{
   cycleEndAt: string;
 }>;
 
-const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![\s\S])/;
 const positiveInteger = (value: number) => Number.isSafeInteger(value) && value > 0;
 
 export function validOfflineReadingBinding(binding: OfflineReadingBinding) {
