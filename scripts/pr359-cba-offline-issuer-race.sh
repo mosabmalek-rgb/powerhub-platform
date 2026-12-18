@@ -74,8 +74,14 @@ cba_offline_issuer_race() (
   }
   run_pair "$user_a" COMMIT f "$device_a" "$due_a"
   run_pair "$user_b" ROLLBACK t "$device_b" "$due_b"
+  {
+    printf 'BEGIN;\n'
+    cat supabase/tests/pr359_cba_offline_issuer_live_device.sql
+    printf 'ROLLBACK;\n'
+  } | sql -qAt >/dev/null
+  [[ "$(sql -qAt -c "SELECT NOT EXISTS(SELECT 1 FROM auth.users WHERE id='33333333-3333-4333-8333-333333333333') AND NOT EXISTS(SELECT 1 FROM cba_offline_issuer_race.cba_offline_issuer_fence WHERE user_id='33333333-3333-4333-8333-333333333333');" </dev/null)" == t ]]
   sql -qAt -c 'DROP SCHEMA cba_offline_issuer_race CASCADE;' </dev/null >/dev/null
   created=false
   [[ "$(sql -qAt -c "SELECT to_regnamespace('cba_offline_issuer_race') IS NULL;" </dev/null)" == t ]]
-  printf '%s\n' '{"format":"powerhub-cba-local-offline-issuer-race-v1","blockedOnFirstHolder":true,"commitDeniedSecond":true,"rollbackAllowedSecond":true,"fixtureRemoved":true,"runtimeIssuanceEnabled":false}'
+  printf '%s\n' '{"format":"powerhub-cba-local-offline-issuer-race-v2","matchedFreshDevice":true,"rejectedAbsentStaleExpiredAndWrongDevice":true,"onlineHandoverPreservedOfflineHold":true,"liveDeviceFixtureRolledBack":true,"blockedOnFirstHolder":true,"commitDeniedSecond":true,"rollbackAllowedSecond":true,"fixtureRemoved":true,"runtimeIssuanceEnabled":false}'
 )

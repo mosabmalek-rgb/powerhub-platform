@@ -35,7 +35,7 @@ assert.deepEqual(localV2Preflight,{format:"powerhub-cba-local-v2-preflight-v1",o
 const localStaffCapacityRace=json("local-staff-capacity-race.json");
 assert.deepEqual(localStaffCapacityRace,{format:"powerhub-cba-local-staff-capacity-race-v3",distinctSites:true,assignmentProbeRolledBack:true,competingAssignmentDenied:true,sharedAssignmentLockObserved:true,successfulRestorations:1,capacityDenied:1,exactReplay:true,activeSubaccounts:1,restoreAudits:1,globalLockOrderApproved:false});
 const localOfflineIssuerRace=json("local-offline-issuer-race.json");
-assert.deepEqual(localOfflineIssuerRace,{format:"powerhub-cba-local-offline-issuer-race-v1",blockedOnFirstHolder:true,commitDeniedSecond:true,rollbackAllowedSecond:true,fixtureRemoved:true,runtimeIssuanceEnabled:false});
+assert.deepEqual(localOfflineIssuerRace,{format:"powerhub-cba-local-offline-issuer-race-v2",matchedFreshDevice:true,rejectedAbsentStaleExpiredAndWrongDevice:true,onlineHandoverPreservedOfflineHold:true,liveDeviceFixtureRolledBack:true,blockedOnFirstHolder:true,commitDeniedSecond:true,rollbackAllowedSecond:true,fixtureRemoved:true,runtimeIssuanceEnabled:false});
 const localOfflineIssuerFence=json("local-offline-issuer-fence.json");
 assert.deepEqual(localOfflineIssuerFence,{format:"powerhub-cba-local-offline-issuer-fence-v1",sameDeviceNonShortening:true,secondDeviceDeniedBeforeExpiry:true,takeoverAtExactExpiry:true,independentUsers:true,invalidWindowsDenied:true,rolledBack:true,concurrentSessionsTested:false,runtimeIssuanceEnabled:false});
 const localRealtimeRollback=json("local-realtime-rollback.json");
@@ -98,7 +98,7 @@ const required=[
  "docs/security/pr359-cba-staging-legacy-preflight-20261217.json","docs/security/pr359-cba-staging-provider-fingerprint-20261217.json",
  "scripts/pr359-cba-a5-disposition.mjs","scripts/pr359-cba-a5-ownership-boundary.mjs","scripts/pr359-canonical/run-built-browser-gate.mjs",
  "scripts/pr359-cba-local-browser-evidence.mjs","scripts/pr359-cba-provider-fingerprint.sql",
- "scripts/pr359-cba-provider-fingerprint.mjs","scripts/pr359-cba-provider-components.sql","scripts/pr359-cba-provider-components.mjs","docs/security/pr359-cba-staging-provider-components-20261217.json","supabase/tests/pr359_cba_provider_realtime_rollback.sql","supabase/tests/pr359_cba_offline_issuer_fence.sql","scripts/pr359-cba-offline-issuer-race.sh"
+ "scripts/pr359-cba-provider-fingerprint.mjs","scripts/pr359-cba-provider-components.sql","scripts/pr359-cba-provider-components.mjs","docs/security/pr359-cba-staging-provider-components-20261217.json","supabase/tests/pr359_cba_provider_realtime_rollback.sql","supabase/tests/pr359_cba_offline_issuer_fence.sql","scripts/pr359-cba-offline-issuer-race.sh","supabase/tests/pr359_cba_offline_issuer_live_device.sql"
 ];
 const bindings=required.map(path=>{
  const row=inventory.candidateInputs.find(r=>r.path===path);

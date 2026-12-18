@@ -112,6 +112,7 @@ const candidateRoots=[
   "server/b520-auth-site-snapshot.contract.test.ts",
   "supabase/tests/pr359_cba_offline_issuer_fence.sql",
   "scripts/pr359-cba-offline-issuer-race.sh",
+  "supabase/tests/pr359_cba_offline_issuer_live_device.sql",
   "docs/security/pr359-cba-offline-reading-grant-20261218.md",
   "server/mobile-api.ts",
   "server/mobile-delta-service.ts",
