@@ -7,8 +7,14 @@ accepted by this verifier. No general route is made accessible offline.
 
 The future issuer must obtain the authenticated user, authorized tenant and
 site, device session, open cycle and reading-entry permission from current
-server state, not grant authority based on client-supplied IDs. Expiry may be
-shorter than 48 hours and may not outlive the authorized cycle. Keys must be
+server state, not grant authority based on client-supplied IDs. Use the PostgreSQL text
+`cycle_key` and its exact UTC boundaries, not an invented numeric cycle ID or
+a client-local period. A policy change that shifts the cycle boundaries while
+leaving the key unchanged still invalidates the stored binding. Grant expiry
+is capped at the earliest of 48 hours, the verified entitlement deadline and
+the conservatively rounded cycle end; no positive interval means no grant.
+This only enforces the time window. The caller must also check the authoritative
+authorization and status for the current branch; a timestamp alone is not authority. Keys must be
 provisioned separately: only the pinned public key reaches the client. The
 verified grant permits a dedicated local draft queue, not a payment, message,
 server RPC or protected navigation. Bind the grant to the active stored

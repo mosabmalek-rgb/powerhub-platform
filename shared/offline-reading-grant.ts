@@ -1,4 +1,5 @@
 import { jwtVerify } from "jose";
+import { compareReadingCycleInstants, parseReadingCycleInstant } from "./reading-cycle-instant";
 
 export const OFFLINE_READING_GRANT_MAX_SECONDS = 48 * 60 * 60;
 export const OFFLINE_READING_GRANT_ISSUER = "powerhub";
@@ -11,7 +12,9 @@ export type OfflineReadingBinding = Readonly<{
   tenantId: number;
   siteId: number;
   deviceId: string;
-  cycleId: number;
+  cycleKey: string;
+  cycleStartAt: string;
+  cycleEndAt: string;
 }>;
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -21,11 +24,30 @@ export function validOfflineReadingBinding(binding: OfflineReadingBinding) {
   return typeof binding.userId === "string" && uuid.test(binding.userId) &&
     typeof binding.deviceId === "string" && uuid.test(binding.deviceId) &&
     positiveInteger(binding.tenantId) && positiveInteger(binding.siteId) &&
-    positiveInteger(binding.cycleId);
+    typeof binding.cycleKey === "string" &&
+    /^(MONTHLY|WEEKLY|EVERY_10_DAYS|EVERY_15_DAYS):\d{4}-\d{2}-\d{2}(?![\s\S])/.test(binding.cycleKey) &&
+    canonicalCycleBounds(binding) !== null;
 }
 
-export function validOfflineReadingWindow(issuedAt: number, expiresAt: number) {
-  return positiveInteger(issuedAt) && positiveInteger(expiresAt) &&
+function canonicalCycleBounds(binding: OfflineReadingBinding) {
+  const start = parseReadingCycleInstant(binding.cycleStartAt);
+  const end = parseReadingCycleInstant(binding.cycleEndAt);
+  return start && end && compareReadingCycleInstants(start, end) < 0 ? { start, end } : null;
+}
+
+export function offlineReadingCycleDeadline(binding: OfflineReadingBinding): number | null {
+  const bounds = canonicalCycleBounds(binding);
+  // The SQL upper bound is inclusive with microsecond precision; JWT exp is
+  // exclusive at whole seconds. Round inward rather than authorizing any
+  // part of the next cycle.
+  return bounds ? Math.floor(bounds.end.millis / 1000) : null;
+}
+
+export function validOfflineReadingWindow(binding: OfflineReadingBinding, issuedAt: number, expiresAt: number) {
+  const bounds = canonicalCycleBounds(binding);
+  return bounds !== null && positiveInteger(issuedAt) && positiveInteger(expiresAt) &&
+    compareReadingCycleInstants({ millis: issuedAt * 1000, subMillisNanos: 0 }, bounds.start) >= 0 &&
+    expiresAt <= Math.floor(bounds.end.millis / 1000) &&
     expiresAt > issuedAt && expiresAt - issuedAt <= OFFLINE_READING_GRANT_MAX_SECONDS;
 }
 
@@ -38,7 +60,7 @@ export async function verifyOfflineReadingGrant(
   nowSeconds: number,
 ): Promise<{ expiresAt: number } | null> {
   if (!positiveInteger(nowSeconds) || !validOfflineReadingBinding(expected) ||
-      publicKey.type !== "public" || token.length > 2048) return null;
+      publicKey.type !== "public" || typeof token !== "string" || token.length > 2048) return null;
   try {
     const { payload, protectedHeader } = await jwtVerify(token, publicKey, {
       algorithms: ["ES256"],
@@ -47,17 +69,18 @@ export async function verifyOfflineReadingGrant(
       audience: OFFLINE_READING_GRANT_AUDIENCE,
       subject: expected.userId,
       currentDate: new Date(nowSeconds * 1000),
-      requiredClaims: ["iat", "exp", "scope", "tenantId", "siteId", "deviceId", "cycleId"],
+      requiredClaims: ["iat", "exp", "scope", "tenantId", "siteId", "deviceId", "cycleKey", "cycleStartAt", "cycleEndAt"],
     });
     const { iat, exp } = payload;
     if (
       Object.keys(protectedHeader).sort().join(",") !== "alg,typ" ||
-      Object.keys(payload).sort().join(",") !== "aud,cycleId,deviceId,exp,iat,iss,scope,siteId,sub,tenantId" ||
+      Object.keys(payload).sort().join(",") !== "aud,cycleEndAt,cycleKey,cycleStartAt,deviceId,exp,iat,iss,scope,siteId,sub,tenantId" ||
       payload.aud !== OFFLINE_READING_GRANT_AUDIENCE || payload.scope !== OFFLINE_READING_GRANT_SCOPE ||
       payload.tenantId !== expected.tenantId || payload.siteId !== expected.siteId ||
-      payload.deviceId !== expected.deviceId || payload.cycleId !== expected.cycleId ||
+      payload.deviceId !== expected.deviceId || payload.cycleKey !== expected.cycleKey ||
+      payload.cycleStartAt !== expected.cycleStartAt || payload.cycleEndAt !== expected.cycleEndAt ||
       typeof iat !== "number" || typeof exp !== "number" ||
-      !validOfflineReadingWindow(iat, exp) || nowSeconds < iat || nowSeconds >= exp
+      !validOfflineReadingWindow(expected, iat, exp) || nowSeconds < iat || nowSeconds >= exp
     ) return null;
     return { expiresAt: exp };
   } catch {

@@ -6,15 +6,19 @@ import {
   OFFLINE_READING_GRANT_TYPE,
   verifyOfflineReadingGrant,
 } from "../shared/offline-reading-grant";
-import { signOfflineReadingGrant } from "./offline-reading-grant";
+import { issueOfflineReadingGrant, signOfflineReadingGrant } from "./offline-reading-grant";
 
+const start = 1_800_000_000;
+const end = start + OFFLINE_READING_GRANT_MAX_SECONDS;
+const at = (seconds: number) => new Date(seconds * 1000).toISOString();
 const scope = {
   userId: "16135613-d524-4dd0-a5b3-b88dea8739c0",
   deviceId: "ff38dc28-6714-4cde-b305-599048d68603",
-  tenantId: 1, siteId: 2, cycleId: 3,
+  tenantId: 1, siteId: 2,
+  cycleKey: "MONTHLY:2027-01-01",
+  cycleStartAt: at(start - 60),
+  cycleEndAt: at(end + 3600),
 };
-const start = 1_800_000_000;
-const end = start + OFFLINE_READING_GRANT_MAX_SECONDS;
 let keys: Awaited<ReturnType<typeof generateKeyPair>>;
 let token: string;
 
@@ -37,7 +41,8 @@ describe("server-signed offline reading queue grant", () => {
   it("does not transfer across identity, organization, branch, device or cycle", async () => {
     for (const change of [
       { userId: scope.deviceId }, { deviceId: scope.userId },
-      { tenantId: 10 }, { siteId: 20 }, { cycleId: 30 },
+      { tenantId: 10 }, { siteId: 20 }, { cycleKey: "MONTHLY:2027-02-01" },
+      { cycleStartAt: at(start - 30) }, { cycleEndAt: at(end + 1800) },
     ]) {
       expect(await verifyOfflineReadingGrant(token, keys.publicKey, {...scope, ...change}, start)).toBeNull();
     }
@@ -51,12 +56,45 @@ describe("server-signed offline reading queue grant", () => {
     for (const change of [
       { aud: [OFFLINE_READING_GRANT_AUDIENCE, "general-workspace"] },
       { exp: end + 1 },
+      { cycleKey: "MONTHLY:2027-02-01" },
       { scope: "manage-payments" },
       { permissions: ["manageMessaging"] },
     ]) {
       const signed = await new SignJWT({ ...claims, ...change })
         .setProtectedHeader({ alg: "ES256", typ: OFFLINE_READING_GRANT_TYPE }).sign(keys.privateKey);
       expect(await verifyOfflineReadingGrant(signed, keys.publicKey, scope, start)).toBeNull();
+    }
+  });
+
+  it("caps expiry by the exact cycle boundaries and the entitlement deadline", async () => {
+    const nearEnd = {
+      ...scope,
+      cycleEndAt: at(start + 60).replace(".000Z", ".999999Z"),
+    };
+    const narrowed = await issueOfflineReadingGrant(keys.privateKey, nearEnd, start, null);
+    expect(narrowed.expiresAt).toBe(start + 60);
+    expect(await verifyOfflineReadingGrant(narrowed.token, keys.publicKey, nearEnd, start + 59))
+      .toEqual({ expiresAt: start + 60 });
+    expect(await verifyOfflineReadingGrant(narrowed.token, keys.publicKey, nearEnd, start + 60)).toBeNull();
+    await expect(signOfflineReadingGrant(keys.privateKey, nearEnd, start, start + 61)).rejects.toThrow();
+    const signedButBeyondCycle = await new SignJWT({ ...decodeJwt(narrowed.token), exp: start + 61 })
+      .setProtectedHeader({ alg: "ES256", typ: OFFLINE_READING_GRANT_TYPE }).sign(keys.privateKey);
+    expect(await verifyOfflineReadingGrant(signedButBeyondCycle, keys.publicKey, nearEnd, start)).toBeNull();
+
+    const wider = await issueOfflineReadingGrant(keys.privateKey, scope, start, null);
+    expect(wider.expiresAt).toBe(end);
+    const entitlement = await issueOfflineReadingGrant(keys.privateKey, scope, start, start + 20);
+    expect(entitlement.expiresAt).toBe(start + 20);
+    for (const deadline of [start, start - 1, NaN, start + 0.5]) {
+      await expect(issueOfflineReadingGrant(keys.privateKey, scope, start, deadline)).rejects.toThrow();
+    }
+    for (const invalid of [
+      { cycleKey: "3" }, { cycleKey: scope.cycleKey + "\n" }, { cycleStartAt: at(start + 1) },
+      { cycleStartAt: at(start).replace(".000Z", ".000001Z") },
+      { cycleEndAt: "not-a-cycle" }, { cycleEndAt: at(start - 1) },
+    ]) {
+      await expect(issueOfflineReadingGrant(keys.privateKey, {...scope, ...invalid}, start, null))
+        .rejects.toThrow();
     }
   });
 
