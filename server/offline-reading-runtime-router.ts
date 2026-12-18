@@ -103,10 +103,13 @@ export const offlineReadingRuntimeRouter=router({
   // supplied by this endpoint. The signed grant cannot authenticate a request.
   return {...grant,roster};
  }),
- reconnectReview:protectedProcedure.input(z.object({draft:offlineFieldReviewDraft,grant:grantInput}).strict()).mutation(async({ctx,input})=>{
+ reconnectReview:protectedProcedure.input(offlineFieldReviewDraft.extend({grant:grantInput}).strict()).mutation(async({ctx,input})=>{
+  // Keep siteId at the ordinary protectedProcedure input boundary so the
+  // existing tenant-retention middleware sees the same site as the writer.
+  const {grant,...draft}=input;
   const deviceId=deviceHeader(ctx.req.headers["x-powerhub-device-id"]);
   const keys=await loadOfflineReadingRuntimeKeys();
-  return reconnectFieldReviewCandidate({userId:ctx.user.openId,userPk:ctx.user.id,deviceId},input.draft,input.grant,{
+  return reconnectFieldReviewCandidate({userId:ctx.user.openId,userPk:ctx.user.id,deviceId},draft,grant,{
    key:keys.publicKey,now,resolveEntitlement:resolveSupabaseOfflineReadingEntitlement,resolveCycle:cycleAt,
    writePendingReview:async(scope,draft)=>{
     const {data,error}=await supabaseAdmin().rpc("powerhub_mobile_create_field_reading",{
