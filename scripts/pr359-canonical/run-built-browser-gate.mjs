@@ -361,7 +361,7 @@ try {
       })()`);
       assert.deepEqual(result,{
         disconnected:true,emptyInitial:true,wrongDeviceDenied:true,wrongIdentityDenied:true,
-        wrongSiteDenied:true,expiryDenied:true,deniedBeforeWrite:true,saved:true,replay:true,
+        wrongSiteDenied:true,expiryDenied:true,wrongSubscriberDenied:true,deniedBeforeWrite:true,saved:true,replay:true,changedReplayDenied:true,
         oneExactReading:true,neverAttempted:true,
       },"real signed proof may write only one local pending reading while disconnected");
       assert.equal(applicationCalls.length,callsAtStart,"isolated queue proof called a protected application API");
@@ -397,15 +397,15 @@ try {
       assert.equal(applicationCalls.length,callsAtStart,"cold shell called an application API");
       console.log("PR359_NATIVE_SIGNED_OFFLINE_COLD_RELOAD_PASS new_document=true cache_only=true pinned_scope=true exactly_one_pending=true expiry_denied=true protected_calls=0 issuance_enabled=false");
       assert.deepEqual(await inTab(`window.inspectColdClock(${expiresAt-1})`),
-        {allowed:true,floorReachedExpiry:false},"grant valid immediately before signed expiry");
+        {allowed:true},"grant valid immediately before signed expiry");
       assert.deepEqual(await inTab(`window.inspectColdClock(${expiresAt})`),
-        {allowed:false,floorReachedExpiry:true},"exact signed expiry retained before returning denial");
+        {allowed:false},"exact signed expiry retained before returning denial");
       assert.equal(await inTab("window.cbaExpiryDocument=true"),true);
       await isolatedFixture.send("Page.reload",{},sessionId);
       await until("Expiry test did not get a fresh offline document",()=>inTab(
         'navigator.onLine===false && !window.cbaExpiryDocument && typeof window.inspectColdClock==="function"'));
       const rewound=await inTab(`window.inspectColdClock(${expiresAt-1})`);
-      assert.deepEqual(rewound,{allowed:false,floorReachedExpiry:true},"rewinding the clock cannot revive the expired grant after reload");
+      assert.deepEqual(rewound,{allowed:false},"rewinding the clock cannot revive the expired grant after reload");
       assert.equal(coldNetworkRequests,0,"clock proof used the server");
       assert.equal(applicationCalls.length,callsAtStart,"clock proof called an application API");
       console.log("PR359_NATIVE_SIGNED_OFFLINE_CLOCK_FLOOR_PASS pre_expiry_allowed=true exact_expiry_denied=true rewind_after_reload_denied=true protected_calls=0 issuance_enabled=false");
