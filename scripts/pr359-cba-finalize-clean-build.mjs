@@ -89,7 +89,9 @@ const persistentFence=catalog.objects.find(r=>r.id==="powerhub_private.cba_offli
 assert.ok(persistentFence&&persistentFence.rls===true);
 assert.ok(persistentFence.acl_grants.every(g=>g[1]==="postgres"),"offline fence must be inaccessible to application roles");
 const persistentFenceRpc=catalog.objects.find(r=>normalize(r.id)===normalize("powerhub_cba_reserve_offline_reading_device(uuid,uuid,timestamp with time zone,timestamp with time zone)"));
-assert.ok(persistentFenceRpc&&!persistentFenceRpc.anon_execute&&!persistentFenceRpc.authenticated_execute&&persistentFenceRpc.service_execute);
+assert.ok(persistentFenceRpc&&!persistentFenceRpc.anon_execute&&!persistentFenceRpc.authenticated_execute&&persistentFenceRpc.security_definer);
+assert.ok(persistentFenceRpc.acl_grants.some(g=>g[1]==="service_role"&&g[2]==="EXECUTE"&&g[3]===false));
+assert.ok(persistentFenceRpc.acl_grants.every(g=>["postgres","service_role"].includes(g[1])));
 for(const id of archived)assert.ok(!currentIds.has(id),"archived identity present: "+id);
 assert.ok(currentIds.has(normalize(build.invoiceShare.selectedContract)));
 for(const id of [

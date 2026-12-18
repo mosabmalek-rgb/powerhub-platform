@@ -23,7 +23,8 @@ const extraRoots=[
  'powerhub_inventory_reverse_supplier_payment_flexible','powerhub_inventory_return_to_supplier',
  'powerhub_inventory_post_stocktake','powerhub_inventory_record_fuel_reading',
  'powerhub_inventory_update_item_v2','powerhub_inventory_update_supplier_with_type',
- 'powerhub_inventory_update_warehouse_with_location','powerhub_broadcast_delta_scope_revision'
+ 'powerhub_inventory_update_warehouse_with_location','powerhub_broadcast_delta_scope_revision',
+ 'powerhub_cba_reserve_offline_reading_device'
 ];
 // Explicit current candidate contracts, separate from historical review pins.
 export const candidateContracts=Object.freeze([
@@ -284,6 +285,7 @@ export function inventory(ref='HEAD',cwd=process.cwd()){
  }
  files.sort((a,b)=>a.file.localeCompare(b.file,'en'));
  const expect=[
+  ['scripts/pr359-cba-correction-trpc-http.ts','powerhub_cba_reserve_offline_reading_device'],
   ['server/powerhub.ts','powerhub_refund_subscriber_security_deposit'],
   ['server/powerhub.ts','powerhub_financial_gl_post_source'],
   ['server/powerhub.ts','powerhub_financial_gl_source_coverage'],
