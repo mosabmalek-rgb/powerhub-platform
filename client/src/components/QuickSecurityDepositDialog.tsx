@@ -1,0 +1,91 @@
+import { useState } from "react";
+import type { FormEvent } from "react";
+import { toast } from "sonner";
+import { trpc } from "@/lib/trpc";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+
+const methods = [["cash","نقداً"],["jawwal_pay","جوال باي"],["palpay","بال باي"],["bank_of_palestine","بنك فلسطين"],["wallet","محفظة"],["bank_transfer","تحويل بنكي"],["card","بطاقة"]] as const;
+type Method = typeof methods[number][0];
+type Attempt = { siteId: number; subscriberId: number; companyAccountId: number; amount: number; paymentMethod: Method; referenceNo?: string; clientOperationId: string };
+
+export function QuickSecurityDepositDialog({ siteId, onClose, online }: { siteId: number; onClose: () => void; online: boolean }) {
+  const [search, setSearch] = useState("");
+  const [query, setQuery] = useState("");
+  const [page, setPage] = useState(1);
+  const [subscriber, setSubscriber] = useState("");
+  const [account, setAccount] = useState("");
+  const [method, setMethod] = useState<Method>("cash");
+  const [amount, setAmount] = useState("");
+  const [reference, setReference] = useState("");
+  const [attempt, setAttempt] = useState<Attempt | null>(null);
+  const [error, setError] = useState("");
+  const utils = trpc.useUtils();
+  const accounts = trpc.powerhub.quickSecurityDeposits.accounts.useQuery({ siteId }, { enabled: online });
+  const subscribers = trpc.powerhub.subscribers.directoryPage.useQuery({ siteId, search: query || undefined, page }, { enabled: online });
+  const mutation = trpc.powerhub.quickSecurityDeposits.receive.useMutation({
+    onSuccess: data => {
+      toast.success("تم تسجيل التأمين. رقم الإيصال: " + data.paymentNo);
+      void Promise.all([utils.powerhub.payments.invalidate(), utils.powerhub.subscribers.invalidate(), utils.powerhub.companyAccounts.invalidate()]);
+      onClose();
+    },
+    onError: err => {
+      setError(err.message);
+      if (["BAD_REQUEST","NOT_FOUND","FORBIDDEN"].includes(err.data?.code ?? "")) setAttempt(null);
+    },
+  });
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    if (!online || mutation.isPending) return;
+    if (attempt) { setError(""); mutation.mutate(attempt); return; }
+    const selected = accounts.data?.find(row => row.id === Number(account));
+    if (accounts.isError || subscribers.isError || !selected ||
+        !subscribers.data?.items.some(row => row.id === Number(subscriber)) ||
+        selected.cash !== (method === "cash") || !/^\d{1,9}(?:\.\d{1,2})?$/.test(amount) ||
+        Number(amount) <= 0 || Number(amount) > 100000000) {
+      setError("اختر المشترك والحساب وطريقة القبض المطابقة وأدخل مبلغاً صحيحاً."); return;
+    }
+    const next = { siteId, subscriberId: Number(subscriber), companyAccountId: Number(account),
+      amount: Number(amount), paymentMethod: method, referenceNo: reference.trim() || undefined, clientOperationId: crypto.randomUUID() };
+    setAttempt(next); setError(""); mutation.mutate(next);
+  };
+  const selectionStyle = "block w-full rounded-md border bg-background p-2 text-sm";
+  return <Dialog open onOpenChange={open => { if (!open && !attempt && !mutation.isPending) onClose(); }}>
+    <DialogContent dir="rtl">
+      <DialogHeader><DialogTitle>تسجيل تأمين لمشترك</DialogTitle>
+        <DialogDescription>هذه العملية تسجل تأميناً مقبوضاً فعلياً في الحساب المحدد، لا سداد فاتورة.</DialogDescription></DialogHeader>
+      <form className="space-y-3" onSubmit={submit}>
+        <fieldset className="space-y-3" disabled={Boolean(attempt) || mutation.isPending}>
+          <div className="flex gap-2"><Input aria-label="البحث عن المشترك" value={search} maxLength={160} onChange={e => setSearch(e.target.value)} />
+            <Button type="button" variant="outline" disabled={!online} onClick={() => { setSubscriber(""); setQuery(search.trim()); setPage(1); }}>بحث</Button></div>
+          <label className="block">المشترك<select aria-label="المشترك" className={selectionStyle} value={subscriber} onChange={e => setSubscriber(e.target.value)}>
+            <option value="">اختر مشتركاً</option>{subscribers.data?.items.map(row => <option key={row.id} value={row.id}>{row.fullName} · {row.subscriberNo}</option>)}
+          </select></label>
+          {(subscribers.data?.totalPages ?? 1) > 1 && <div className="flex gap-2">
+            <Button type="button" variant="outline" disabled={page === 1} onClick={() => { setSubscriber(""); setPage(page - 1); }}>السابق</Button>
+            <Button type="button" variant="outline" disabled={page >= (subscribers.data?.totalPages ?? 1)} onClick={() => { setSubscriber(""); setPage(page + 1); }}>التالي</Button>
+          </div>}
+          <label className="block">الحساب المستقبِل<select aria-label="الحساب المستقبِل" className={selectionStyle} value={account} onChange={e => {
+            setAccount(e.target.value);
+            const selected = accounts.data?.find(row => row.id === Number(e.target.value));
+            if (selected) setMethod(selected.cash ? "cash" : "bank_transfer");
+          }}>
+            <option value="">اختر حساباً</option>{accounts.data?.map(row => <option key={row.id} value={row.id}>{row.name}</option>)}
+          </select></label>
+          <label className="block">طريقة القبض<select aria-label="طريقة القبض" className={selectionStyle} value={method} onChange={e => setMethod(e.target.value as Method)}>
+            {methods.filter(([value]) => (value === "cash") === (accounts.data?.find(row => row.id === Number(account))?.cash ?? true)).map(([value,label]) => <option key={value} value={value}>{label}</option>)}
+          </select></label>
+          <label className="block">مبلغ التأمين<Input aria-label="مبلغ التأمين" inputMode="decimal" value={amount} maxLength={12} onChange={e => setAmount(e.target.value)} /></label>
+          <label className="block">مرجع القبض (اختياري)<Input aria-label="مرجع القبض" value={reference} maxLength={120} onChange={e => setReference(e.target.value)} /></label>
+        </fieldset>
+        {!online && <p role="status">يلزم الاتصال بالخادم لتسجيل التأمين.</p>}
+        {(accounts.isError || subscribers.isError) && !attempt && <p role="alert">تعذر تحميل المشتركين أو الحسابات لهذا الفرع.</p>}
+        {error && <p role="alert" className="text-rose-400">{error}</p>}
+        <Button type="submit" disabled={!online || mutation.isPending || (!attempt && (!subscriber || !account || !amount))}>
+          {mutation.isPending ? "جارٍ التسجيل…" : attempt ? "إعادة محاولة نفس العملية" : "حفظ التأمين"}
+        </Button>
+      </form>
+    </DialogContent>
+  </Dialog>;
+}

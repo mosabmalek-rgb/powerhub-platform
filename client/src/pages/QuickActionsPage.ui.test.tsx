@@ -41,6 +41,18 @@ vi.mock("@/lib/trpc", () => ({
 afterEach(() => { state.access = { role: "owner", permissions: [] }; state.preferences = []; state.sitesError = false; state.accessError = false; state.preferencesError = false; state.preservePreferencesOnError = false; state.accessDenied = false; state.isOnline = true; state.isChecking = false; state.setLocation.mockReset(); state.savePreferences.mockReset(); state.refetchPreferences.mockReset(); state.refetchSites.mockReset(); state.refetchAccess.mockReset(); document.body.innerHTML = ""; });
 
 describe("شاشة الإجراءات السريعة", () => {
+  it("shows deposit receipt only with the authorised role and live connection", () => {
+    const view = render(<QuickActionsPage />);
+    expect(screen.getByRole("button", { name: "تسجيل تأمين" })).toBeInTheDocument();
+    state.access = { role: "collector", permissions: ["collectPayments"] };
+    view.rerender(<QuickActionsPage />);
+    expect(screen.queryByRole("button", { name: "تسجيل تأمين" })).not.toBeInTheDocument();
+    state.access = { role: "owner", permissions: [] };
+    state.isOnline = false;
+    view.rerender(<QuickActionsPage />);
+    expect(screen.queryByRole("button", { name: "تسجيل تأمين" })).not.toBeInTheDocument();
+  });
+
   it("تجمع الإجراءات التشغيلية الرئيسية وتفتح التحصيل ضمن المسار الصحيح", () => {
     render(<QuickActionsPage />);
     expect(screen.getByRole("heading", { name: "الإجراءات السريعة" })).toBeInTheDocument();

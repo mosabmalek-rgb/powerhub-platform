@@ -1,3 +1,4 @@
+import { quickSecurityDepositsRouter } from "./quick-security-deposits";
 import crypto from "node:crypto";
 import { TRPCError } from "@trpc/server";
 import { retryRolledBackRpc } from "./rolled-back-rpc-retry";
@@ -748,6 +749,7 @@ async function financialReportInventoryConsumptionCosts(input: {
 }
 
 export const powerhubRouter = router({
+  quickSecurityDeposits: quickSecurityDepositsRouter,
   deltaSync: router({
     revisions: protectedProcedure.input(z.object({
       siteId: z.number().int().positive(),
