@@ -1,3 +1,4 @@
+import { quickSecurityDepositsRouter } from "./quick-security-deposits";
 import crypto from "node:crypto";
 import { TRPCError } from "@trpc/server";
 import { retryRolledBackRpc } from "./rolled-back-rpc-retry";
@@ -749,6 +750,7 @@ async function financialReportInventoryConsumptionCosts(input: {
 }
 
 export const powerhubRouter = router({
+  quickSecurityDeposits: quickSecurityDepositsRouter,
   deltaSync: router({
     revisions: protectedProcedure.input(z.object({
       siteId: z.number().int().positive(),
@@ -3022,7 +3024,7 @@ export const powerhubRouter = router({
       };
       const admin = supabaseAdmin();
       const { data, error } = hasOpeningDeposits
-        ? await admin.rpc("powerhub_bulk_subscribers_opening_deposit_drafts", importArgs)
+        ? await admin.rpc("powerhub_bulk_subscribers_opening_deposit_stats", importArgs)
         : await admin.rpc("powerhub_bulk_upsert_subscribers", importArgs);
       if (error) {
         const errorText = String(error?.code ?? "") + " " + String(error?.message ?? "");
@@ -3046,8 +3048,8 @@ export const powerhubRouter = router({
       }
       if (pendingRows.size !== 0 || (!input.updateExisting && row.updated.length !== 0)) throw unconfirmed();
       const requestedDeposits = new Map(accepted.map(item => [item.sourceRow, item.openingDepositAmount]));
-      if (row.created.some(item => item.openingDepositDraftAmount !== requestedDeposits.get(item.sourceRow)) ||
-          [...row.updated, ...row.failed].some(item => item.openingDepositDraftAmount !== undefined)) throw unconfirmed();
+      if (row.created.some(item => item.openingDepositReportedAmount !== requestedDeposits.get(item.sourceRow)) ||
+          [...row.updated, ...row.failed].some(item => item.openingDepositReportedAmount !== undefined)) throw unconfirmed();
       const created = row.created;
       const updated = row.updated;
       const failed = [...failureRows, ...row.failed].sort((a, b) => Number(a.sourceRow) - Number(b.sourceRow));

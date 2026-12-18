@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { BulkSubscriberImport } from "./BulkSubscriberImport";
 import { loadExcelJS } from "@/lib/lazy-report-deps";
 
-const state = vi.hoisted(() => ({ mutate: vi.fn(), onSaved: vi.fn().mockResolvedValue(undefined), toastError: vi.fn(), options: null as null | { onSuccess: (value: { created: Array<{ sourceRow: number; fullName: string; subscriberNo: string }>; updated: Array<{ sourceRow: number; fullName: string; subscriberNo: string }>; failed: Array<{ sourceRow: number; fullName: string; reason: string }>; message: string }) => Promise<void> } }));
+const state = vi.hoisted(() => ({ mutate: vi.fn(), onSaved: vi.fn().mockResolvedValue(undefined), toastError: vi.fn(), options: null as null | { onSuccess: (value: { created: Array<{ sourceRow: number; fullName: string; subscriberNo: string; openingDepositReportedAmount?: string }>; updated: Array<{ sourceRow: number; fullName: string; subscriberNo: string }>; failed: Array<{ sourceRow: number; fullName: string; reason: string }>; message: string }) => Promise<void> } }));
 
 
 vi.mock("@/lib/trpc", () => ({ trpc: { powerhub: { subscribers: { bulkImport: { useMutation: (options: typeof state.options) => { state.options = options; return { mutate: state.mutate, isPending: false }; } } } } } }));
@@ -75,5 +75,12 @@ describe("استيراد المشتركين من Excel", () => {
     expect(payload.rows[0]).toMatchObject({ sourceRow: 2, openingReading: "12", openingDepositAmount: "70.50" });
     expect(payload.rows[1]).not.toHaveProperty("openingDepositAmount");
     expect(payload.rows).toHaveLength(2);
+    await state.options?.onSuccess({
+      created: [
+        { sourceRow: 2, fullName: "مشترك أول", subscriberNo: "SUB-01", openingDepositReportedAmount: "70.50" },
+        { sourceRow: 3, fullName: "مشترك ثان", subscriberNo: "SUB-02" },
+      ], updated: [], failed: [], message: "تم",
+    });
+    expect(await screen.findByText(/الإجمالي 70.50 شيكل/)).toHaveTextContent("لم يُرحّل أي مبلغ إلى الحسابات المالية.");
   });
 });

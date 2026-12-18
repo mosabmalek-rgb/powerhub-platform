@@ -1621,6 +1621,12 @@ describe("قوائم التشغيل الأساسية عبر Supabase", () => {
         ...(kind === "deposit" ? { securityDepositPaymentId: 81 } : {}),
       });
       expect(state.rpcCalls.filter(call => call.name === writer)).toHaveLength(2);
+      if (kind === "deposit") {
+        expect(state.rpcCalls.filter(call => call.name === writer).map(call => call.args)).toEqual([
+          expect.objectContaining({ p_security_deposit_company_account_id: 90, p_security_deposit_payment_method: "cash" }),
+          expect.objectContaining({ p_security_deposit_company_account_id: 90, p_security_deposit_payment_method: "cash" }),
+        ]);
+      }
       expect(state.rpcCalls.some(call => call.name === "powerhub_create_subscriber")).toBe(false);
     } finally {
       state.client.rpc = originalRpc;
@@ -2734,12 +2740,12 @@ describe("قوائم التشغيل الأساسية عبر Supabase", () => {
     expect(state.updates).toEqual([]);
   });
 
-  it.each([true,false])("requires a confirmed opening deposit draft (confirmed=%s)", async (confirmed) => {
+  it.each([true,false])("requires a confirmed opening deposit statistic (confirmed=%s)", async (confirmed) => {
     const caller = powerhubRouter.createCaller({ user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never, req: {} as never, res: {} as never });
     state.client.rpc = vi.fn(async (name: string, args: unknown) => {
-      if (name === "powerhub_bulk_subscribers_opening_deposit_drafts") {
+      if (name === "powerhub_bulk_subscribers_opening_deposit_stats") {
         state.rpcCalls.push({name,args});
-        return {data:[{ created:[{id:31, sourceRow:2, ...(confirmed ? {openingDepositDraftAmount:"70.50"} : {})}, {id:32, sourceRow:3}], updated:[], failed:[], replayed:true }],error:null};
+        return {data:[{ created:[{id:31, sourceRow:2, ...(confirmed ? {openingDepositReportedAmount:"70.50"} : {})}, {id:32, sourceRow:3}], updated:[], failed:[], replayed:true }],error:null};
       }
       return state.defaultRpc(name,args);
     });
@@ -2748,11 +2754,11 @@ describe("قوائم التشغيل الأساسية عبر Supabase", () => {
       {sourceRow:3, fullName:"مشترك ثان", phone:"+970595000112", subscriptionType:"residential", openingDepositAmount:"0"},
     ]});
     if (confirmed) {
-      await expect(call).resolves.toMatchObject({created:[{sourceRow:2,openingDepositDraftAmount:"70.50"},{sourceRow:3}],notificationsQueued:0});
+      await expect(call).resolves.toMatchObject({created:[{sourceRow:2,openingDepositReportedAmount:"70.50"},{sourceRow:3}],notificationsQueued:0});
     } else {
       await expect(call).rejects.toMatchObject({code:"INTERNAL_SERVER_ERROR"});
     }
-    expect(state.rpcCalls.filter(call => call.name === "powerhub_bulk_subscribers_opening_deposit_drafts")).toEqual([
+    expect(state.rpcCalls.filter(call => call.name === "powerhub_bulk_subscribers_opening_deposit_stats")).toEqual([
       expect.objectContaining({args:expect.objectContaining({p_rows:[expect.objectContaining({sourceRow:2,openingDepositAmount:"70.50"}),expect.objectContaining({sourceRow:3})]})}),
     ]);
     expect(state.rpcCalls.some(call => call.name === "powerhub_bulk_upsert_subscribers")).toBe(false);

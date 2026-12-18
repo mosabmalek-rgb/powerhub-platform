@@ -988,7 +988,7 @@ function SubscriberEditor({ editing, pending, onCancel, onSubmit, companyAccount
     }
     if (depositEnabled && (
       securityDepositAmount === undefined || !Number.isFinite(securityDepositAmount) ||
-      securityDepositAmount <= 0 || Math.round(securityDepositAmount * 100) !== securityDepositAmount * 100 ||
+      securityDepositAmount <= 0 || securityDepositAmount > 100_000_000 || !/^(?:\d+(?:\.\d{1,2})?|\.\d{1,2})$/.test(securityDepositAmountText) ||
       !securityDepositAccount || !securityDepositPaymentMethod
     )) {
       window.alert("أدخل مبلغ التأمين الصحيح واختر حساب إيداع نشطاً ومتاحاً لهذا الفرع.");

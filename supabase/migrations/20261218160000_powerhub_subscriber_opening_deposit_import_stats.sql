@@ -1,6 +1,6 @@
--- Opening deposits imported with a new subscriber are evidence awaiting review.
+-- Opening deposits imported with a new subscriber are statistical observations only.
 -- Never create a payment, movement, receipt lot or GL entry from this RPC.
-CREATE TABLE public.subscriber_opening_deposit_import_drafts (
+CREATE TABLE public.subscriber_opening_deposit_import_stats (
   tenant_id bigint NOT NULL REFERENCES public.tenants(id),
   site_id bigint NOT NULL REFERENCES public.sites(id),
   subscriber_id bigint PRIMARY KEY REFERENCES public.subscribers(id),
@@ -11,12 +11,12 @@ CREATE TABLE public.subscriber_opening_deposit_import_drafts (
   prepared_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE (prepared_by_user_id, client_operation_id, source_row)
 );
-COMMENT ON TABLE public.subscriber_opening_deposit_import_drafts IS
-  'Unposted import evidence only; no cash movement, ledger entry or available deposit balance.';
-ALTER TABLE public.subscriber_opening_deposit_import_drafts ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON public.subscriber_opening_deposit_import_drafts FROM PUBLIC, anon, authenticated, service_role;
+COMMENT ON TABLE public.subscriber_opening_deposit_import_stats IS
+  'Statistical import only; no cash movement, ledger entry or available deposit balance.';
+ALTER TABLE public.subscriber_opening_deposit_import_stats ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.subscriber_opening_deposit_import_stats FROM PUBLIC, anon, authenticated, service_role;
 
-CREATE FUNCTION public.powerhub_bulk_subscribers_opening_deposit_drafts(
+CREATE FUNCTION public.powerhub_bulk_subscribers_opening_deposit_stats(
   p_tenant_id bigint, p_site_id bigint, p_user_id bigint, p_rows jsonb,
   p_update_existing boolean, p_quota_limit integer,
   p_client_operation_id text, p_request_fingerprint text
@@ -58,7 +58,7 @@ BEGIN
   END LOOP;
 
   -- The existing operation lock, scope, quota, and exact replay remain the
-  -- authority for creation; drafting is committed in the same transaction.
+  -- authority for creation; statistical capture is committed in the same transaction.
   SELECT * INTO STRICT result FROM public.powerhub_bulk_upsert_subscribers(
     p_tenant_id, p_site_id, p_user_id, p_rows, false, p_quota_limit,
     p_client_operation_id, p_request_fingerprint
@@ -76,7 +76,7 @@ BEGIN
       WHERE row_data->>'sourceRow' = source_line::text;
     IF item_amount IS NOT NULL THEN
       IF NOT result.replayed THEN
-        INSERT INTO public.subscriber_opening_deposit_import_drafts (
+        INSERT INTO public.subscriber_opening_deposit_import_stats (
           tenant_id, site_id, subscriber_id, prepared_by_user_id,
           client_operation_id, source_row, amount
         )
@@ -88,22 +88,22 @@ BEGIN
         IF inserted_rows <> 1 THEN RAISE EXCEPTION 'OPENING_DEPOSIT_IMPORT_UNCONFIRMED'; END IF;
       END IF;
       IF NOT EXISTS (
-        SELECT 1 FROM public.subscriber_opening_deposit_import_drafts draft
-        WHERE draft.subscriber_id = subscriber_key AND draft.tenant_id = p_tenant_id
-          AND draft.site_id = p_site_id AND draft.prepared_by_user_id = p_user_id
-          AND draft.client_operation_id = trim(p_client_operation_id)
-          AND draft.source_row = source_line AND draft.amount = item_amount::numeric
+        SELECT 1 FROM public.subscriber_opening_deposit_import_stats observation
+        WHERE observation.subscriber_id = subscriber_key AND observation.tenant_id = p_tenant_id
+          AND observation.site_id = p_site_id AND observation.prepared_by_user_id = p_user_id
+          AND observation.client_operation_id = trim(p_client_operation_id)
+          AND observation.source_row = source_line AND observation.amount = item_amount::numeric
       ) THEN RAISE EXCEPTION 'OPENING_DEPOSIT_IMPORT_UNCONFIRMED'; END IF;
-      item := item || jsonb_build_object('openingDepositDraftAmount', item_amount);
+      item := item || jsonb_build_object('openingDepositReportedAmount', item_amount);
     END IF;
     marked_created := marked_created || jsonb_build_array(item);
   END LOOP;
   RETURN QUERY SELECT marked_created, result.updated, result.failed, result.replayed;
 END;
 $function$;
-REVOKE ALL ON FUNCTION public.powerhub_bulk_subscribers_opening_deposit_drafts(
+REVOKE ALL ON FUNCTION public.powerhub_bulk_subscribers_opening_deposit_stats(
   bigint,bigint,bigint,jsonb,boolean,integer,text,text
 ) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.powerhub_bulk_subscribers_opening_deposit_drafts(
+GRANT EXECUTE ON FUNCTION public.powerhub_bulk_subscribers_opening_deposit_stats(
   bigint,bigint,bigint,jsonb,boolean,integer,text,text
 ) TO service_role;
