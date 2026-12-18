@@ -43,6 +43,51 @@ export async function proveOfflineOutbox(fixture: {
   };
 }
 
+// Test-only contract for ordinary clock rollback. A trusted browser storage
+// context is assumed; this does not claim resistance to storage tampering.
+async function observeColdGrantClock(token: string, now: number) {
+  if (!Number.isSafeInteger(now) || now <= 0) throw new Error("Invalid disposable clock");
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
+  const key = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
+  return new Promise<number>((resolve, reject) => {
+    const opening = indexedDB.open("cba-cold-fixture-clock", 1);
+    opening.onupgradeneeded = () => opening.result.createObjectStore("observed");
+    opening.onerror = () => reject(new Error("Disposable clock storage unavailable"));
+    opening.onsuccess = () => {
+      const db = opening.result;
+      const tx = db.transaction("observed", "readwrite");
+      const store = tx.objectStore("observed");
+      const read = store.get(key);
+      let floor: number;
+      read.onsuccess = () => {
+        const prior = read.result;
+        if (prior !== undefined && (!Number.isSafeInteger(prior) || prior <= 0)) {
+          tx.abort();
+          return;
+        }
+        floor = Math.max(prior ?? now, now);
+        store.put(floor, key);
+      };
+      tx.oncomplete = () => { db.close(); resolve(floor); };
+      tx.onabort = () => { db.close(); reject(new Error("Disposable clock transaction aborted")); };
+    };
+  });
+}
+
+export async function inspectColdClock({
+  publicKey, binding, expiresAt,
+}: Omit<Parameters<typeof proveOfflineOutbox>[0], "token">, now: number) {
+  if (navigator.onLine) throw new Error("Clock proof requires an offline document");
+  const cache = await caches.open("cba-cold-fixture-grant");
+  const token = await (await cache.match("./local-grant"))?.text();
+  if (!token) throw new Error("Missing disposable grant");
+  const pin = await crypto.subtle.importKey("jwk", publicKey,
+    { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+  const floor = await observeColdGrantClock(token, now);
+  const valid = await verifyOfflineReadingGrant(token, pin, binding, floor);
+  return { allowed: valid?.expiresAt === expiresAt, floorReachedExpiry: floor >= expiresAt };
+}
+
 // This disposable cold-shell evidence never reads an app auth session, and
 // restores only the prior pending reading, not general app access.
 export async function inspectColdOutbox({

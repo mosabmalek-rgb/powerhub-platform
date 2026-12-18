@@ -92,8 +92,10 @@ const server = createServer(async (req, res) => {
     if(pathname===coldRoot+"bootstrap.js"){
       const {publicKey,binding,userPk,subscriberId,expiresAt}=offlineBrowserInput;
       const trusted={publicKey,binding,userPk,subscriberId,expiresAt};
-      return res.end(`import {inspectColdOutbox} from "./queue.js";
-        window.inspectColdOutbox=()=>inspectColdOutbox(${JSON.stringify(trusted)});
+      return res.end(`import {inspectColdOutbox,inspectColdClock} from "./queue.js";
+        const pins=${JSON.stringify(trusted)};
+        window.inspectColdOutbox=()=>inspectColdOutbox(pins);
+        window.inspectColdClock=(now)=>inspectColdClock(pins,now);
       `);
     }
     if(pathname===coldRoot+"worker.js")return res.end(`
@@ -382,6 +384,8 @@ try {
       })()`),true);
       await until("Cold fixture service worker did not take control",()=>inTab('navigator.serviceWorker.controller?.scriptURL.endsWith("/__cba-offline-cold/worker.js")'));
       coldNetworkClosed=true;
+      const expiresAt=offlineBrowserInput.expiresAt;
+      assert.ok(Number.isSafeInteger(expiresAt));
       offlineBrowserInput=undefined;
       await setNetwork(true);
       await isolatedFixture.send("Page.reload",{},sessionId);
@@ -392,6 +396,19 @@ try {
       assert.equal(coldNetworkRequests,0,"cold shell used the server");
       assert.equal(applicationCalls.length,callsAtStart,"cold shell called an application API");
       console.log("PR359_NATIVE_SIGNED_OFFLINE_COLD_RELOAD_PASS new_document=true cache_only=true pinned_scope=true exactly_one_pending=true expiry_denied=true protected_calls=0 issuance_enabled=false");
+      assert.deepEqual(await inTab(`window.inspectColdClock(${expiresAt-1})`),
+        {allowed:true,floorReachedExpiry:false},"grant valid immediately before signed expiry");
+      assert.deepEqual(await inTab(`window.inspectColdClock(${expiresAt})`),
+        {allowed:false,floorReachedExpiry:true},"exact signed expiry retained before returning denial");
+      assert.equal(await inTab("window.cbaExpiryDocument=true"),true);
+      await isolatedFixture.send("Page.reload",{},sessionId);
+      await until("Expiry test did not get a fresh offline document",()=>inTab(
+        'navigator.onLine===false && !window.cbaExpiryDocument && typeof window.inspectColdClock==="function"'));
+      const rewound=await inTab(`window.inspectColdClock(${expiresAt-1})`);
+      assert.deepEqual(rewound,{allowed:false,floorReachedExpiry:true},"rewinding the clock cannot revive the expired grant after reload");
+      assert.equal(coldNetworkRequests,0,"clock proof used the server");
+      assert.equal(applicationCalls.length,callsAtStart,"clock proof called an application API");
+      console.log("PR359_NATIVE_SIGNED_OFFLINE_CLOCK_FLOOR_PASS pre_expiry_allowed=true exact_expiry_denied=true rewind_after_reload_denied=true protected_calls=0 issuance_enabled=false");
     }
   } finally {
     await isolatedFixture.send("Target.disposeBrowserContext",{browserContextId:fixtureContext});
