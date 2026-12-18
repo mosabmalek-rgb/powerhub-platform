@@ -20,7 +20,11 @@ function validate(v){
 export function compareProviderComponents(local,hosted){
  const a=validate(local),b=validate(hosted.snapshot);
  assert.equal(hosted.environment,"powerhub-staging-dr");assert.match(hosted.observedDate,/^\d{4}-\d{2}-\d{2}$/);assert.equal(hosted.hostedCompatibilityApproved,false);
- return {observedDate:hosted.observedDate,environment:hosted.environment,digestVectorsMatched:true,
-  components:[...a].map(([signature,row])=>({signature,changedFields:fields.filter(k=>row[k]!==b.get(signature)[k])})),
+ const comparisons=[...a].map(([signature,row])=>({signature,changedFields:fields.filter(k=>row[k]!==b.get(signature)[k])}));
+ const semanticFields=new Set(["strict","signature","result_type","volatility","security_definer","anon_execute","authenticated_execute","service_execute"]);
+ const interfaceDrift=comparisons.filter(row=>row.changedFields.some(k=>semanticFields.has(k)));
+ assert.deepEqual(interfaceDrift,[],"provider executable interface drift requires review");
+ return {observedDate:hosted.observedDate,environment:hosted.environment,digestVectorsMatched:true,executableInterfacesMatched:true,
+  components:comparisons,
   realtimeSendInvoked:false,hostedCompatibilityApproved:false};
 }

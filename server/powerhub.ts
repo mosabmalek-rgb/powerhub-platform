@@ -2966,6 +2966,7 @@ export const powerhubRouter = router({
         subscriptionType: z.enum(["residential", "commercial", "institution", "mosque"]),
         openingReading: z.string().regex(/^\d+(\.\d{1,2})?$/).optional(),
         openingReadingAt: z.string().datetime().optional(),
+        importedDepositStatistic: z.string().regex(/^[0-9]{1,12}(?:\.[0-9]{1,2})?(?![\s\S])/).optional(),
       })).min(1).max(300),
       approveOpeningReadings: z.boolean().default(false),
     })).mutation(async ({ ctx, input }) => {
@@ -2979,7 +2980,7 @@ export const powerhubRouter = router({
       const failureRows: Array<{ sourceRow: number; fullName: string; reason: string }> = [];
       const seenPhones = new Set<string>();
       const seenReferences = new Set<string>();
-      const accepted: Array<{ sourceRow: number; subscriberNo?: string; fullName: string; phone: string; whatsappNumber?: string; address?: string; subscriptionType: "residential" | "commercial" | "institution" | "mosque"; openingReading?: string; openingReadingAt?: string; openingReadingApproved?: boolean }> = [];
+      const accepted: Array<{ sourceRow: number; subscriberNo?: string; fullName: string; phone: string; whatsappNumber?: string; address?: string; subscriptionType: "residential" | "commercial" | "institution" | "mosque"; openingReading?: string; openingReadingAt?: string; openingReadingApproved?: boolean; importedDepositStatistic?: string }> = [];
       for (const row of input.rows) {
         if (!row.openingReading && row.openingReadingAt) { failureRows.push({ sourceRow: row.sourceRow, fullName: row.fullName, reason: "أدخل قيمة القراءة الافتتاحية قبل تحديد تاريخها." }); continue; }
         if (row.fullName.trim().length < 2) { failureRows.push({ sourceRow: row.sourceRow, fullName: row.fullName, reason: "الاسم الكامل قصير جداً." }); continue; }
@@ -2996,7 +2997,7 @@ export const powerhubRouter = router({
         }
         // Only accepted rows reserve a phone for in-file duplicate detection.
         seenPhones.add(phone);
-        accepted.push({ sourceRow: row.sourceRow, subscriberNo, fullName: row.fullName.trim(), phone, whatsappNumber, address: row.address?.trim() || undefined, subscriptionType: row.subscriptionType, openingReading: row.openingReading, openingReadingAt: row.openingReadingAt, openingReadingApproved: Boolean(row.openingReading) });
+        accepted.push({ sourceRow: row.sourceRow, subscriberNo, fullName: row.fullName.trim(), phone, whatsappNumber, address: row.address?.trim() || undefined, subscriptionType: row.subscriptionType, openingReading: row.openingReading, openingReadingAt: row.openingReadingAt, openingReadingApproved: Boolean(row.openingReading), ...(row.importedDepositStatistic!==undefined ? {importedDepositStatistic:row.importedDepositStatistic} : {}) });
       }
       if (!accepted.length) return { created: [], updated: [], failed: failureRows.sort((a, b) => a.sourceRow - b.sourceRow), notificationsQueued: 0, message: "لا توجد صفوف صالحة للحفظ." };
       const clientOperationId = input.clientOperationId ?? randomUUID();
@@ -3032,6 +3033,11 @@ export const powerhubRouter = router({
             !pendingRows.delete(item.sourceRow)) throw unconfirmed();
       }
       if (pendingRows.size !== 0 || (!input.updateExisting && row.updated.length !== 0)) throw unconfirmed();
+      const statisticByRow=new Map(accepted.filter(item=>item.importedDepositStatistic!==undefined).map(item=>[item.sourceRow,item.importedDepositStatistic]));
+      for(const item of [...row.created,...row.updated]) {
+        const expected=statisticByRow.get(item.sourceRow);
+        if(expected!==undefined && (item.importedDepositStatistic!==expected || item.depositTreatment!=="statistics_only")) throw unconfirmed();
+      }
       const created = row.created;
       const updated = row.updated;
       const failed = [...failureRows, ...row.failed].sort((a, b) => Number(a.sourceRow) - Number(b.sourceRow));

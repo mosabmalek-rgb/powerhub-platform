@@ -1,6 +1,6 @@
 {
   "format": "PR359_CB_A_NONLITERAL_CANDIDATE_SOURCE_REVIEW_V1",
-  "reviewed_commit": "ef83a0d77b41a0d61634b6c06455d598aed46f1f",
+  "reviewed_commit": "006b14f39aa8b2295cb36905e1cf9b8e175b55cf",
   "historical_reference_blob": "47476cee7da4e4ab78cf6f43f215b5aa49c1beec",
   "scope": "Exact lexical sites and bounded targets; financial rollback retry and disposable HTTP replay. Non-authorizing.",
   "review": [
@@ -45,7 +45,7 @@
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "0cf136003cab1de41535fe1b0d80dbec36ae56b1",
+      "blob": "f67c191f040ab76e9a5cb8c3099d854536eec6d0",
       "line": 887,
       "classification": "inline_literal_union",
       "targets": [
@@ -59,7 +59,7 @@
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "0cf136003cab1de41535fe1b0d80dbec36ae56b1",
+      "blob": "f67c191f040ab76e9a5cb8c3099d854536eec6d0",
       "line": 988,
       "classification": "inline_literal_union",
       "targets": [
@@ -73,7 +73,7 @@
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "0cf136003cab1de41535fe1b0d80dbec36ae56b1",
+      "blob": "f67c191f040ab76e9a5cb8c3099d854536eec6d0",
       "line": 1973,
       "classification": "inline_literal_union",
       "targets": [
@@ -84,7 +84,7 @@
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "0cf136003cab1de41535fe1b0d80dbec36ae56b1",
+      "blob": "f67c191f040ab76e9a5cb8c3099d854536eec6d0",
       "line": 2902,
       "classification": "local_literal_union",
       "targets": [

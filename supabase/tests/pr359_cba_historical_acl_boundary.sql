@@ -133,6 +133,11 @@ BEGIN
    RAISE EXCEPTION 'CB_A_FIELD_ORDER_TRIGGER_CALLER_CHANGED: %',sig;
   END IF;
  END LOOP;
+ oid_value:=to_regprocedure('public.powerhub_staging_bootstrap_first_platform_admin()');
+ IF oid_value IS NULL OR has_function_privilege('anon',oid_value,'EXECUTE')
+ OR has_function_privilege('authenticated',oid_value,'EXECUTE') OR has_function_privilege('service_role',oid_value,'EXECUTE')
+ THEN RAISE EXCEPTION 'CB_A_STAGING_BOOTSTRAP_RUNTIME_EXECUTE'; END IF;
+ RAISE NOTICE 'PR359_CBA_STAGING_BOOTSTRAP_SERVICE_EXECUTE_REVOKED; definition retained; no hosted change';
  RAISE NOTICE 'PR359_CBA_PUBLIC_RELATION_RLS_AND_DANGEROUS_ACL_BOUNDARY_PASS';
  RAISE NOTICE 'PR359_CBA_RESTORED_FIELD_ORDER_BOTH_SIGNATURES_THREE_CALLERS_PASS';
  RAISE NOTICE 'PR359_CBA_NEW_CANDIDATE_FUNCTION_ACL_BOUNDARY_PASS functions=3';

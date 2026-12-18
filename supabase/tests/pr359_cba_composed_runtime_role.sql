@@ -424,8 +424,8 @@ END $opening_archived_quota$;
 DO $verify_bulk$
 DECLARE actor bigint; tenant bigint; site bigint; archived_id bigint; imported_id bigint;
  first_result record; replay_result record; q record;
- op text:=gen_random_uuid()::text; fingerprint text:='cba-bulk-fixture-v1';
- batch jsonb:='[{"sourceRow":2,"fullName":"CB-A bulk first","phone":"0000000107","subscriptionType":"residential","openingReading":40,"openingReadingApproved":true},{"sourceRow":3,"fullName":"CB-A bulk overflow","phone":"0000000108","subscriptionType":"residential"}]'::jsonb;
+ op text:=gen_random_uuid()::text; fingerprint text:='cba-bulk-fixture-v1'; before_money jsonb; after_money jsonb;
+ batch jsonb:='[{"sourceRow":2,"fullName":"CB-A bulk first","phone":"0000000107","subscriptionType":"residential","openingReading":40,"openingReadingApproved":true,"importedDepositStatistic":"125.50"},{"sourceRow":3,"fullName":"CB-A bulk overflow","phone":"0000000108","subscriptionType":"residential"}]'::jsonb;
 BEGIN
  IF current_user<>'service_role' THEN RAISE EXCEPTION 'CB_A_SERVICE_ROLE_NOT_ACTIVE'; END IF;
  SELECT id INTO STRICT actor FROM public.users WHERE email='cba-quota-writer@example.invalid';
@@ -435,6 +435,13 @@ BEGIN
  PERFORM public.powerhub_change_subscriber_lifecycle(tenant,site,actor,archived_id,'archive',gen_random_uuid());
  SELECT * INTO STRICT q FROM public.powerhub_subscriber_quota_summary_v2(tenant);
  IF ROW(q.current_count,q.remaining) IS DISTINCT FROM ROW(1,1) THEN RAISE EXCEPTION 'CB_A_BULK_FIXTURE_QUOTA_MISMATCH'; END IF;
+ SELECT jsonb_build_array(
+  (SELECT count(*) FROM public.payments WHERE tenant_id=tenant),
+  (SELECT count(*) FROM public.account_transactions WHERE tenant_id=tenant),
+  (SELECT count(*) FROM public.subscriber_balance_ledger WHERE tenant_id=tenant),
+  (SELECT count(*) FROM public.financial_gl_entries WHERE tenant_id=tenant),
+  (SELECT count(*) FROM public.notification_messages WHERE tenant_id=tenant)
+ ) INTO before_money;
  SELECT * INTO STRICT first_result FROM public.powerhub_bulk_upsert_subscribers(tenant,site,actor,batch,false,9999,op,fingerprint);
  IF first_result.replayed IS DISTINCT FROM false
  OR jsonb_array_length(first_result.created) IS DISTINCT FROM 1
@@ -458,6 +465,27 @@ BEGIN
  OR (SELECT count(*) FROM public.offline_sync_operations o WHERE o.tenant_id=tenant AND o.site_id=site AND o.user_id=actor
  AND o.client_operation_id=op AND o.operation_type='subscriber_bulk_import')<>1
  THEN RAISE EXCEPTION 'CB_A_BULK_REPLAY_SIDE_EFFECT'; END IF;
+ IF position('importedDepositStatistic' in pg_get_functiondef(to_regprocedure('public.powerhub_bulk_upsert_subscribers(bigint,bigint,bigint,jsonb,boolean,integer,text,text)')))>0 THEN
+  IF first_result.created->0->>'importedDepositStatistic' IS DISTINCT FROM '125.50'
+  OR first_result.created->0->>'depositTreatment' IS DISTINCT FROM 'statistics_only'
+  OR (SELECT count(*) FROM public.audit_logs a WHERE a.tenant_id=tenant AND a.site_id=site AND a.entity_type='subscriber'
+    AND a.entity_id=imported_id::text AND a.action='bulk_import_create' AND a.after_data->>'importedDepositStatistic'='125.50'
+    AND a.after_data->>'depositTreatment'='statistics_only' AND a.after_data->>'operationId'=op)<>1
+  THEN RAISE EXCEPTION 'CB_A_BULK_STATISTICS_NOT_RETAINED'; END IF;
+  BEGIN
+   PERFORM public.powerhub_bulk_upsert_subscribers(tenant,site,actor,jsonb_build_array(batch->0,batch->0),true,9999,gen_random_uuid()::text,'duplicate-rows');
+   RAISE EXCEPTION 'CB_A_BULK_DUPLICATE_ROW_ACCEPTED';
+  EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'INVALID_BULK_ROWS' THEN RAISE; END IF; END;
+  RAISE NOTICE 'PR359_CBA_BULK_STATISTICS_AND_DUPLICATE_ROW_BOUNDARY_PASS';
+ END IF;
+ SELECT jsonb_build_array(
+  (SELECT count(*) FROM public.payments WHERE tenant_id=tenant),
+  (SELECT count(*) FROM public.account_transactions WHERE tenant_id=tenant),
+  (SELECT count(*) FROM public.subscriber_balance_ledger WHERE tenant_id=tenant),
+  (SELECT count(*) FROM public.financial_gl_entries WHERE tenant_id=tenant),
+  (SELECT count(*) FROM public.notification_messages WHERE tenant_id=tenant)
+ ) INTO after_money;
+ IF after_money IS DISTINCT FROM before_money THEN RAISE EXCEPTION 'CB_A_BULK_STATISTICS_FINANCIAL_SIDE_EFFECT'; END IF;
  RAISE NOTICE 'PR359_CBA_COMPOSED_A1_BULK_PARTIAL_QUOTA_BASELINE_REPLAY_PASS; sequential SQL only';
 END $verify_bulk$;
 

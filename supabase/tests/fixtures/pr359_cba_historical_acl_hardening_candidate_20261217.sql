@@ -83,4 +83,66 @@ REVOKE ALL PRIVILEGES ON FUNCTION public.powerhub_publish_due_platform_announcem
 -- Trigger-only function. Existing auth trigger runs under its configured
 -- owner context; direct role execution is unnecessary.
 REVOKE ALL PRIVILEGES ON FUNCTION private.powerhub_create_profile_for_auth_user() FROM PUBLIC, anon, authenticated;
+-- Owner-approved statistical import: retain the reported value only in
+-- import result and immutable audit history. Never create a payment, GL,
+-- receipt lot, balance, opening liability, collection, or message.
+DO $bulk_statistics$
+DECLARE p oid:=to_regprocedure('public.powerhub_bulk_upsert_subscribers(bigint,bigint,bigint,jsonb,boolean,integer,text,text)');
+ old_def text; new_def text; a text; b text; i integer;
+ anchors text[]:=ARRAY[
+  $a$  v_owner boolean := false;$a$,
+  $a$  perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('powerhub:company-account-delta-tenant:'||p_tenant_id::text,0));$a$,
+  $a$    n:=coalesce(nullif(r->>'sourceRow','')::int,idx+1);$a$,
+  $a$      out_updated:=out_updated||jsonb_build_array(jsonb_build_object('id',mid,'sourceRow',n,'fullName',f,'subscriberNo',mno));$a$,
+  $a$        'openingReadingApproved',v_opening_approved
+      )$a$,
+  $a$      'openingReadingStatus',case when v_opening_reading is null then null when v_opening_approved then 'approved' else 'pending_review' end
+    ));$a$
+ ];
+ replacements text[]:=ARRAY[
+  $a$  v_owner boolean := false;
+  v_stat text;$a$,
+  $a$  if exists(
+    select 1 from jsonb_array_elements(p_rows) with ordinality x(row_value,ord)
+    group by coalesce(nullif(row_value->>'sourceRow','')::int,(ord+1)::int)
+    having count(*)>1
+  ) then raise exception 'INVALID_BULK_ROWS'; end if;
+  perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('powerhub:company-account-delta-tenant:'||p_tenant_id::text,0));$a$,
+  $a$    n:=coalesce(nullif(r->>'sourceRow','')::int,idx+1);
+    v_stat:=nullif(trim(r->>'importedDepositStatistic'),'');
+    if v_stat is not null and v_stat !~ '^[0-9]{1,12}([.][0-9]{1,2})? then
+      out_failed:=out_failed||jsonb_build_array(jsonb_build_object('sourceRow',n,'fullName',coalesce(r->>'fullName',''),'reason','INVALID_IMPORTED_DEPOSIT_STATISTIC'));
+      continue;
+    end if;$a$,
+  $a$      if v_stat is not null then
+        insert into public.audit_logs(tenant_id,site_id,user_id,actor_platform_role,entity_type,entity_id,action,after_data)
+        values(p_tenant_id,p_site_id,p_user_id,role_name,'subscriber',mid::text,'bulk_import_deposit_statistic',
+          jsonb_build_object('sourceRow',n,'operationId',trim(p_client_operation_id),'importedDepositStatistic',v_stat,'depositTreatment','statistics_only'));
+      end if;
+      out_updated:=out_updated||jsonb_build_array(jsonb_build_object('id',mid,'sourceRow',n,'fullName',f,'subscriberNo',mno)
+       || case when v_stat is null then '{}'::jsonb else jsonb_build_object('importedDepositStatistic',v_stat,'depositTreatment','statistics_only') end);$a$,
+  $a$        'openingReadingApproved',v_opening_approved
+      ) || case when v_stat is null then '{}'::jsonb else jsonb_build_object('importedDepositStatistic',v_stat,'depositTreatment','statistics_only','operationId',trim(p_client_operation_id)) end$a$,
+  $a$      'openingReadingStatus',case when v_opening_reading is null then null when v_opening_approved then 'approved' else 'pending_review' end
+    ) || case when v_stat is null then '{}'::jsonb else jsonb_build_object('importedDepositStatistic',v_stat,'depositTreatment','statistics_only') end);$a$
+ ];
+BEGIN
+ IF p IS NULL THEN RAISE EXCEPTION 'CB_A_BULK_STATISTICS_CONTRACT_MISSING'; END IF;
+ old_def:=pg_get_functiondef(p); new_def:=old_def;
+ FOR i IN 1..array_length(anchors,1) LOOP
+  a:=anchors[i]; b:=replacements[i];
+  IF length(new_def)-length(replace(new_def,a,''))<>length(a) THEN RAISE EXCEPTION 'CB_A_BULK_STATISTICS_SOURCE_DRIFT %',i; END IF;
+  new_def:=replace(new_def,a,b);
+ END LOOP;
+ IF NOT (position('powerhub:company-account-delta-tenant:' in new_def)>0 AND
+  position('powerhub:company-account-delta-tenant:' in new_def)<position('pg_advisory_xact_lock(p_tenant_id)' in new_def) AND
+  position('pg_advisory_xact_lock(p_tenant_id)' in new_def)<position('subscriber-bulk-operation:' in new_def) AND
+  position('subscriber-bulk-operation:' in new_def)<position('for update;' in new_def))
+ THEN RAISE EXCEPTION 'CB_A_BULK_LOCK_ORDER_DRIFT'; END IF;
+ EXECUTE new_def;
+END $bulk_statistics$;
+-- The historical Staging identity-bound elevation routine is preserved for
+-- provenance, but no application service or browser can invoke it in the
+-- new empty composition. No Staging role, user, or provider object is touched.
+REVOKE ALL ON FUNCTION public.powerhub_staging_bootstrap_first_platform_admin() FROM PUBLIC, anon, authenticated, service_role;
 COMMIT;

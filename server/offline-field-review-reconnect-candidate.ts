@@ -34,6 +34,8 @@ export async function reconnectFieldReviewCandidate(
     writePendingReview: (scope: WriterScope, draft: Draft) => Promise<{ id: number; status: string; replayed: boolean }>;
   },
 ) {
+  const validated=offlineFieldReviewDraft.safeParse(input);
+  if(!validated.success)throw new TRPCError({code:"BAD_REQUEST"});
   const { binding } = grant;
   if (online.userId !== binding.userId || online.userPk !== binding.userPk ||
       online.deviceId !== binding.deviceId || input.siteId !== binding.siteId) {
@@ -41,7 +43,7 @@ export async function reconnectFieldReviewCandidate(
   }
   const now = deps.now();
   const captured = Date.parse(input.readingAt);
-  if (!Number.isFinite(captured) || new Date(captured).toISOString() !== input.readingAt || Math.floor(captured / 1000) > now) {
+  if (!Number.isSafeInteger(now) || now<=0 || now>8_640_000_000_000 || !Number.isFinite(captured) || new Date(captured).toISOString() !== input.readingAt || Math.floor(captured / 1000) > now) {
     throw new TRPCError({ code: "BAD_REQUEST" });
   }
   const [valid, atCapture, roster] = await Promise.all([
@@ -53,7 +55,7 @@ export async function reconnectFieldReviewCandidate(
     throw new TRPCError({ code: "FORBIDDEN" });
   }
   const fresh = await deps.resolveEntitlement(online.userPk, input.siteId);
-  if (fresh.tenantId !== binding.tenantId || fresh.siteId !== input.siteId) throw new TRPCError({ code: "FORBIDDEN" });
+  if (!fresh || fresh.tenantId !== binding.tenantId || fresh.siteId !== input.siteId || !Number.isSafeInteger(fresh.entitlementUntil) || fresh.entitlementUntil<=now) throw new TRPCError({ code: "FORBIDDEN" });
   const cycle = await deps.resolveCycle(fresh.tenantId, input.siteId, new Date(now * 1000).toISOString());
   const confirmedAt = deps.now();
   if (!cycle || cycle.key !== binding.cycleKey || cycle.startAt !== binding.cycleStartAt ||

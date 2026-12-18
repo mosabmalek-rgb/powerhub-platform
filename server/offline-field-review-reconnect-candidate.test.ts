@@ -60,3 +60,15 @@ describe("disposable field-review reconnect contract", () => {
     await expect(reconnectFieldReviewCandidate(binding,draft,grant,deps)).resolves.toEqual({ ...draft, readingId: 31, status: "approved", replayed: true });
   });
 });
+
+it("rejects unparsed or widened drafts and invalid clock or entitlement before any database write",async()=>{
+ const {grant,deps}=await setup();
+ for(const input of [{...draft,readingValue:"-1"},{...draft,readingValue:"1.234"},{...draft,offlineInvoiceNumberClaim:{}},{...draft,clientOperationId:"invalid"}]){
+  await expect(reconnectFieldReviewCandidate(binding,input,grant,deps)).rejects.toMatchObject({code:"BAD_REQUEST"});
+ }
+ deps.now.mockReturnValueOnce(NaN);
+ await expect(reconnectFieldReviewCandidate(binding,draft,grant,deps)).rejects.toMatchObject({code:"BAD_REQUEST"});
+ deps.resolveEntitlement.mockResolvedValueOnce({tenantId:9,siteId:11,entitlementUntil:NaN});
+ await expect(reconnectFieldReviewCandidate(binding,draft,grant,deps)).rejects.toMatchObject({code:"FORBIDDEN"});
+ expect(deps.writePendingReview).not.toHaveBeenCalled();
+});
