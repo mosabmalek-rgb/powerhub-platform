@@ -59,6 +59,8 @@ const candidateRoots=[
   "scripts/pr359-cba-knowledge-source-check.mjs",
   "scripts/pr359-cba-source-package.mjs",
   "scripts/pr359-cba-reference-seed-payload.sql",
+  "scripts/pr359-cba-reference-seed-contract.mjs",
+  "scripts/pr359-cba-reference-seed-contract.test.mjs",
   "supabase/tests/pr359_cba_reference_seed_restore.sql",
   "scripts/pr359-cba-a5-disposition.mjs",
   "docs/security/pr359-r4-staging-root-dependency-digests-20261123.json",

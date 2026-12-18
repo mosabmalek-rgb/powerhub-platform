@@ -157,7 +157,7 @@ BEGIN
 END $staff_invoker_fixture$;
 SET LOCAL ROLE service_role;
 DO $staff_invoker_lifecycle$
-DECLARE tenant bigint; site bigint; wrong_site bigint; actor bigint; profile bigint; owner_profile bigint; out_row record; starts timestamptz:=now(); ends timestamptz:=now()+interval '1 hour';
+DECLARE tenant bigint; site bigint; wrong_site bigint; actor bigint; profile bigint; owner_profile bigint; out_row record; starts timestamptz:=now(); ends timestamptz:=now()+interval '1 hour'; before_profile jsonb; before_audits bigint; test_op text; blocked integer:=0;
 BEGIN
  IF NOT EXISTS(SELECT 1 FROM pg_proc WHERE oid=to_regprocedure('public.powerhub_update_staff_profile_status(bigint,bigint,bigint,bigint,text,timestamp with time zone,timestamp with time zone,boolean)') AND NOT prosecdef AND proargnames @> ARRAY['archived_at','replayed']::text[]) THEN RETURN; END IF;
  SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id WHERE t.slug='cba-quota-fixture-manual-two';
@@ -177,6 +177,32 @@ BEGIN
  IF out_row.profile_id IS DISTINCT FROM profile OR out_row.suspension_ends_at IS DISTINCT FROM ends OR out_row.replayed IS DISTINCT FROM false THEN RAISE EXCEPTION 'CB_A_STAFF_INVOKER_SUSPEND'; END IF;
  SELECT * INTO STRICT out_row FROM public.powerhub_update_staff_profile_status(tenant,site,actor,profile,'suspend',starts,ends,NULL);
  IF out_row.replayed IS DISTINCT FROM true THEN RAISE EXCEPTION 'CB_A_STAFF_INVOKER_REPLAY'; END IF;
+ -- Exercise invalid operations on a suspended row: a silent clear would
+ -- change both the row and audit. The legacy runtime without this candidate
+ -- guard is intentionally not certified by this additional assertion.
+ IF position('if p_operation is null or p_operation not in' in pg_get_functiondef(to_regprocedure('public.powerhub_update_staff_profile_status(bigint,bigint,bigint,bigint,text,timestamp with time zone,timestamp with time zone,boolean)')))>0 THEN
+  SELECT to_jsonb(sp) INTO STRICT before_profile FROM public.staff_profiles sp WHERE sp.id=profile;
+  SELECT count(*) INTO before_audits FROM public.audit_logs a WHERE a.tenant_id=tenant AND a.entity_type='staff_profile' AND a.entity_id=profile::text;
+  FOREACH test_op IN ARRAY ARRAY[NULL::text,'set_active','unknown'] LOOP
+   BEGIN
+    PERFORM public.powerhub_update_staff_profile_status(tenant,site,actor,profile,test_op,NULL,NULL,NULL);
+   EXCEPTION WHEN SQLSTATE 'P0001' THEN
+    IF SQLERRM<>'INVALID_STAFF_STATUS_OPERATION' THEN RAISE; END IF;
+    blocked:=blocked+1;
+   END;
+  END LOOP;
+  IF blocked<>3 THEN RAISE EXCEPTION 'CB_A_STAFF_INVALID_OPERATION_ACCEPTED'; END IF;
+  BEGIN
+   UPDATE public.users SET account_status='locked' WHERE id=actor;
+   PERFORM public.powerhub_update_staff_profile_status(tenant,site,actor,profile,'clear_suspension',NULL,NULL,NULL);
+   RAISE EXCEPTION 'CB_A_LOCKED_ACTOR_ACCEPTED';
+  EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'ACTOR_NOT_FOUND' THEN RAISE; END IF; END;
+  IF (SELECT to_jsonb(sp) FROM public.staff_profiles sp WHERE sp.id=profile) IS DISTINCT FROM before_profile
+    OR (SELECT count(*) FROM public.audit_logs a WHERE a.tenant_id=tenant AND a.entity_type='staff_profile' AND a.entity_id=profile::text)<>before_audits
+    OR (SELECT account_status FROM public.users WHERE id=actor)<>'active'
+  THEN RAISE EXCEPTION 'CB_A_STAFF_INVALID_OPERATION_SIDE_EFFECT'; END IF;
+  RAISE NOTICE 'PR359_CBA_STAFF_INVALID_INPUT_AND_LOCKED_ACTOR_PASS invalid_operations=3 locked_actor=1 row_and_audit_unchanged=true';
+ END IF;
  SELECT * INTO STRICT out_row FROM public.powerhub_update_staff_profile_status(tenant,site,actor,profile,'clear_suspension',NULL,NULL,NULL);
  IF out_row.suspension_ends_at IS NOT NULL OR out_row.replayed IS DISTINCT FROM false THEN RAISE EXCEPTION 'CB_A_STAFF_INVOKER_CLEAR'; END IF;
  RAISE NOTICE 'PR359_CBA_STAFF_STATUS_INVOKER_LIFECYCLE_PASS; service_role suspend/replay/clear, wrong site and owner archive denied';

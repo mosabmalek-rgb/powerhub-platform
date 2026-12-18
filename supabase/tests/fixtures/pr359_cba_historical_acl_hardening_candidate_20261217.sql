@@ -49,6 +49,32 @@ BEGIN
  EXECUTE replace(old_def,anchor,'perform pg_advisory_xact_lock(hashtextextended(''staff-assignment:''||p_tenant_id::text,0));'||E'\n '||anchor);
  IF (SELECT prosecdef FROM pg_proc WHERE oid=p) THEN RAISE EXCEPTION 'CB_A_STAFF_STATUS_INVOKER_DRIFT'; END IF;
 END $staff_capacity$;
+-- Reject ambiguous status operations and inactive identities before taking
+-- locks or changing profiles. Exact single-match guards fail closed on drift.
+DO $staff_input$
+DECLARE p oid:=to_regprocedure('public.powerhub_update_staff_profile_status(bigint,bigint,bigint,bigint,text,timestamp with time zone,timestamp with time zone,boolean)');
+ old_def text; new_def text; a text; b text; i integer;
+ anchors text[]:=ARRAY[
+  'if p_operation not in (''suspend'',''clear_suspension'',''archive'',''restore'',''set_active'')',
+  'if p_operation=''set_active'' then p_operation:=case when p_is_active',
+  'from public.users u where u.id=p_actor_user_id;'
+ ];
+ replacements text[]:=ARRAY[
+  'if p_operation is null or p_operation not in (''suspend'',''clear_suspension'',''archive'',''restore'',''set_active'')',
+  'if p_operation=''set_active'' then if p_is_active is null then raise exception ''INVALID_STAFF_STATUS_OPERATION''; end if; p_operation:=case when p_is_active',
+  'from public.users u where u.id=p_actor_user_id and u.account_status=''active'';'
+ ];
+BEGIN
+ IF p IS NULL OR (SELECT prosecdef FROM pg_proc WHERE oid=p) THEN RAISE EXCEPTION 'CB_A_STAFF_INPUT_SOURCE_DRIFT'; END IF;
+ old_def:=pg_get_functiondef(p); new_def:=old_def;
+ FOR i IN 1..array_length(anchors,1) LOOP
+  a:=anchors[i]; b:=replacements[i];
+  IF length(new_def)-length(replace(new_def,a,''))<>length(a) THEN RAISE EXCEPTION 'CB_A_STAFF_INPUT_SOURCE_DRIFT %',i; END IF;
+  new_def:=replace(new_def,a,b);
+ END LOOP;
+ EXECUTE new_def;
+ IF (SELECT prosecdef FROM pg_proc WHERE oid=p) THEN RAISE EXCEPTION 'CB_A_STAFF_INPUT_INVOKER_DRIFT'; END IF;
+END $staff_input$;
 -- New-candidate privilege review: old generator-owner creator accepts a caller
 -- supplied actor and has no internal role check; scheduler must not be browser
 -- callable. Preserve existing service/owner rights, do not add grants.

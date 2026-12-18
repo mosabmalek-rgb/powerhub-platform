@@ -8,6 +8,7 @@ import {execFileSync} from "node:child_process";
 import {verifyLocalBrowserEvidence,verifyLocalFinancialEvidence,verifyLocalMobileSuspensionEvidence} from "./pr359-cba-local-browser-evidence.mjs";
 import {verifyLocalProviderRestore,compareHostedProviderObservation} from "./pr359-cba-provider-fingerprint.mjs";
 import {compareProviderComponents} from "./pr359-cba-provider-components.mjs";
+import {verifyReferenceSeedContract} from "./pr359-cba-reference-seed-contract.mjs";
 import {verifyOwnershipBoundary} from "./pr359-cba-a5-ownership-boundary.mjs";
 const [dir]=process.argv.slice(2);
 assert.ok(dir&&process.argv.length===3);
@@ -82,7 +83,7 @@ const required=[
  "supabase/tests/pr359_cba_mobile_http_fixture.sql","scripts/pr359-cba-correction-trpc-http.ts",
  "supabase/tests/fixtures/pr359_cba_mobile_reading_intent_candidate_20261216.sql",
  "supabase/tests/fixtures/pr359_cba_sms_receipt_claim_candidate_20261216.sql","supabase/tests/pr359_cba_sms_receipt_claim_boundary.sql",
- "scripts/pr359-cba-independent-restore.sh","scripts/pr359-cba-finalize-clean-build.mjs",
+ "scripts/pr359-cba-independent-restore.sh","scripts/pr359-cba-finalize-clean-build.mjs","scripts/pr359-cba-reference-seed-contract.mjs","scripts/pr359-cba-reference-seed-contract.test.mjs",
  "scripts/pr359-cba-composed-correction-race.sh","supabase/tests/pr359_cba_composed_correction_race_fixture.sql",
  "scripts/pr359-cba-settlement-source-race.sh","scripts/pr359-cba-staff-capacity-race.sh","supabase/tests/pr359_cba_committed_queue_dispatch_boundary.sql",
  "supabase/tests/fixtures/pr359_cba_historical_acl_hardening_candidate_20261217.sql","supabase/tests/pr359_cba_historical_acl_boundary.sql",
@@ -114,6 +115,7 @@ assert.equal(legacyObservation.snapshot.cutoverAuthorized,false);
 for(const key of ["fencingColumnsPresent","automationRuns","processingRuns","expiredProcessingRuns","processingRunsMissingLease","notificationMessages","automationMessages","providerStartedMessages","legacySmsRows","scheduleRunRows","automations","enabledAutomations"]){
  assert.ok(Number.isSafeInteger(legacyObservation.snapshot[key])&&legacyObservation.snapshot[key]>=0,"invalid legacy observation: "+key);
 }
+const referenceSeedContract=verifyReferenceSeedContract(json("reference-seed-candidate.json"));
 const seeds=json("reference-seed-committed-counts.json");
 assert.equal(Object.keys(seeds).length,11);
 assert.equal(Object.values(seeds).reduce((a,b)=>a+b,0),150);
@@ -129,13 +131,13 @@ const result={
  messaging:{committedPaymentQueuePassed:true,validAndInvalidReceiptBoundaryPassed:true,legacyProducerCleanStartBoundaryPassed:true,providerDeliveryTested:false,hostedCutoverApproved:false,legacyObservation,localV2Preflight,postInstallV2PreflightRequired:true},
  managedDependencies:{localRootParityPassed:true,localChildParityPassed:true,providerOwnershipApproved:false,providerSymbolsUnchanged:Object.keys(provider.before.symbols).length,
   postgresMajor:provider.before.postgresMajor,hostedCompatibilityApproved:false,hostedProviderComparison,providerComponentComparison,localRealtimeRollback,newCandidateSecurity:disposition.counts.newCandidateSecurity,reviewedIncomingForeignKeys:disposition.counts.incomingFkCounts},
- referenceSeed:{localRestorePassed:true,rows:150,relations:11,releaseSeedAccepted:false},
+ referenceSeed:{localRestorePassed:true,rows:150,relations:11,contract:referenceSeedContract,releaseSeedAccepted:false},
  knowledgeSeed:{localBootstrapPassed:true,articles:27,realAuthorApproved:false,identityTransferApproved:false},
  ownershipBoundary,
  exposedRelationBoundary,
  localStaffCapacityRace,
  sourceBindings:bindings,
- evidenceHashes:Object.fromEntries(["a5-disposition.json","candidate-catalog.json","candidate-identity-comparison.json","independent-parity-report.json","historical-live-source-archive.json","verified-candidate-manifest.txt","reference-seed-committed-counts.json","local-browser-evidence.json","local-financial-evidence.json","provider-restore-evidence.json","provider-fingerprint.sql","provider-components.json","local-mobile-suspension-evidence.json","local-v2-preflight.json","local-realtime-rollback.json","local-staff-capacity-race.json"].map(name=>[name,digest(read(name))])),
+ evidenceHashes:Object.fromEntries(["a5-disposition.json","candidate-catalog.json","candidate-identity-comparison.json","independent-parity-report.json","historical-live-source-archive.json","verified-candidate-manifest.txt","reference-seed-committed-counts.json","reference-seed-candidate.json","local-browser-evidence.json","local-financial-evidence.json","provider-restore-evidence.json","provider-fingerprint.sql","provider-components.json","local-mobile-suspension-evidence.json","local-v2-preflight.json","local-realtime-rollback.json","local-staff-capacity-race.json"].map(name=>[name,digest(read(name))])),
  historicalReplayAccepted:false,ownershipApproved:false,globalCallerClosureApproved:false,globalLockOrderApproved:false,
  hostedDeletionAuthorized:false,destructiveAllowlist:[],releaseAuthorized:false,cbAFinalAccepted:false
 };
