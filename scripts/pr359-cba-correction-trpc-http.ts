@@ -553,7 +553,7 @@ async function main(){
   const submitReview=async(input:unknown,token?:string,deviceId=offlineDevice)=>{
    const response=await fetch(origin+"/api/trpc/powerhub.offlineReadings.reconnectReview",{
     method:"POST",headers:{"content-type":"application/json","x-powerhub-device-id":deviceId,...(token?{authorization:"Bearer "+token}:{})},
-    body:JSON.stringify({json:{draft:input,grant:offlineBrowserGrant}}),signal:AbortSignal.timeout(15000),
+    body:JSON.stringify({json:{...(input as Record<string,unknown>),grant:offlineBrowserGrant}}),signal:AbortSignal.timeout(15000),
    });
    const body=await response.json();
    return {status:response.status,data:body.result?.data?.json,error:body.error?.json?.data?.code};
