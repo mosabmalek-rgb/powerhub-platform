@@ -1,3 +1,4 @@
+import { parseReadingCycleInstant } from "../shared/reading-cycle-instant";
 import { TRPCError } from "@trpc/server";
 import { applyStaffCapabilityOverrides, defaultCapabilitiesForRole, powerCapabilityLabels, type PowerCapability, type PowerRole } from "../shared/powerhub-rbac";
 import { supabaseAdmin } from "./supabase-admin";
@@ -109,6 +110,7 @@ type ResolvedSupabaseSiteAccess = {
   usesPermissionOverride: boolean;
   isPlatformAdmin: boolean;
   deniedCapabilities: PowerCapability[];
+  offlineReadingEntitlementUntil?: number;
 };
 
 // B5.20: one database-fresh snapshot per authorization decision. No permission
@@ -125,7 +127,11 @@ type SiteAccessSnapshot = {
   role_policies: { role: string; capability: string; is_allowed: boolean }[];
 };
 
-async function resolveSupabaseSiteAccessDetails(userId: number, siteId: number): Promise<ResolvedSupabaseSiteAccess> {
+function denyOfflineReadingEntitlement(): never {
+  throw new TRPCError({ code: "FORBIDDEN", message: "الفرع أو الصلاحية لا يسمحان بتسجيل القراءات دون اتصال." });
+}
+
+async function resolveSupabaseSiteAccessDetails(userId: number, siteId: number, offlineReadingOnly = false): Promise<ResolvedSupabaseSiteAccess> {
   const startedAt = performance.now();
   const { data, error } = await measureB5Stage("siteAccessRpc", () =>
     supabaseAdmin().rpc("powerhub_site_access_snapshot", {
@@ -156,6 +162,9 @@ async function resolveSupabaseSiteAccessDetails(userId: number, siteId: number):
       stage: "powerhub_site_access_snapshot", outcome, totalMs,
     });
   };
+  if (offlineReadingOnly && (user.role !== "user" || user.platform_role !== null || site.status !== "active")) {
+    denyOfflineReadingEntitlement();
+  }
   if (platformAdmin) {
     reportLatency("platform_admin");
     return {
@@ -186,6 +195,7 @@ async function resolveSupabaseSiteAccessDetails(userId: number, siteId: number):
     .filter((x) => x.role === role && x.is_allowed === false)
     .map((x) => x.capability)
     .filter((cap): cap is PowerCapability => allCapabilities.includes(cap as PowerCapability));
+  if (offlineReadingOnly && (!activeSubscription || member.role === "owner")) denyOfflineReadingEntitlement();
   if (member.role === "owner") {
     const ownerOverrides = asList(snapshot.member_overrides);
     const permissions = applyStaffCapabilityOverrides(allCapabilities, ownerOverrides);
@@ -197,8 +207,9 @@ async function resolveSupabaseSiteAccessDetails(userId: number, siteId: number):
     };
   }
   const profiles = asList(snapshot.staff_profiles);
-  const profile = profiles.find((p) => Number(p.site_id) === siteId) ??
-    profiles.find((p) => p.site_id === null);
+  const directProfiles = profiles.filter((p) => Number(p.site_id) === siteId);
+  if (offlineReadingOnly && directProfiles.length !== 1) denyOfflineReadingEntitlement();
+  const profile = directProfiles[0] ?? profiles.find((p) => p.site_id === null);
   if (!profile) throw new TRPCError({ code: "FORBIDDEN", message: "لا يوجد تعيين فعال لك في هذه المحطة." });
   if (isSuspended(now, dateOrNull(profile.suspension_started_at), dateOrNull(profile.suspension_ends_at))) {
     throw new TRPCError({ code: "FORBIDDEN", message: "هذا التعيين موقوف مؤقتًا." });
@@ -212,12 +223,55 @@ async function resolveSupabaseSiteAccessDetails(userId: number, siteId: number):
   }
   const overrides = asList(snapshot.staff_overrides).filter((o) => Number(o.profile_id) === Number(profile.id));
   permissions = applyStaffCapabilityOverrides(permissions, overrides);
+  const deniedCapabilities = policyDeny(role);
+  let offlineReadingEntitlementUntil: number | undefined;
+  if (offlineReadingOnly) {
+    if (role !== "technician" || !Array.isArray(snapshot.role_policies) ||
+        !Array.isArray(snapshot.staff_overrides) || !Array.isArray(snapshot.custom_roles) ||
+        (["recordReadings", "accessFieldApp"] as const).some((cap) =>
+          !permissions.includes(cap) || deniedCapabilities.includes(cap))) denyOfflineReadingEntitlement();
+
+    const expiry = (value: string | null): number | null => {
+      if (value === null) return null;
+      const parsed = parseReadingCycleInstant(value);
+      if (!parsed) denyOfflineReadingEntitlement();
+      return parsed.millis;
+    };
+    const subscriptionEnd = expiry(subscription?.ends_at ?? null);
+    const membershipEnd = expiry(member.expires_at);
+    const suspensionStart = expiry(profile.suspension_started_at);
+    const suspensionEnd = expiry(profile.suspension_ends_at);
+    if (subscriptionEnd === null ||
+        (suspensionStart === null) !== (suspensionEnd === null) ||
+        (suspensionStart !== null && suspensionEnd !== null && suspensionStart >= suspensionEnd)) {
+      denyOfflineReadingEntitlement();
+    }
+    const deadline = Math.min(subscriptionEnd, membershipEnd ?? Infinity,
+      suspensionStart !== null && suspensionStart > now.getTime() ? suspensionStart : Infinity);
+    offlineReadingEntitlementUntil = Math.floor(deadline / 1000);
+    if (offlineReadingEntitlementUntil <= Math.floor(now.getTime() / 1000)) denyOfflineReadingEntitlement();
+  }
   reportLatency("staff");
   return {
     role, permissions, tenantId, invoiceDueDays, invoiceDueHours,
     usesPermissionOverride: explicit || Boolean(profile.custom_role_id) || overrides.length > 0,
-    isPlatformAdmin: false, deniedCapabilities: policyDeny(role),
+    isPlatformAdmin: false, deniedCapabilities,
+    ...(offlineReadingEntitlementUntil === undefined ? {} : { offlineReadingEntitlementUntil }),
   };
+}
+
+/** Fresh branch entitlement only. The caller still needs current Supabase
+ * authentication, an authoritative device reservation, and the real cycle. */
+export async function resolveSupabaseOfflineReadingEntitlement(userId: number, siteId: number) {
+  if (![userId, siteId].every((id) => Number.isSafeInteger(id) && id > 0)) denyOfflineReadingEntitlement();
+  const access = await resolveSupabaseSiteAccessDetails(userId, siteId, true);
+  if (access.offlineReadingEntitlementUntil === undefined) denyOfflineReadingEntitlement();
+  const { data, error } = await supabaseAdmin().from("tenants").select("id,status")
+    .eq("id", access.tenantId).maybeSingle();
+  if (error) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر التحقق من حالة المؤسسة في Supabase." });
+  if (Number(data?.id) !== access.tenantId || data?.status !== "active" ||
+      access.offlineReadingEntitlementUntil <= Math.floor(Date.now() / 1000)) denyOfflineReadingEntitlement();
+  return { tenantId: access.tenantId, siteId, entitlementUntil: access.offlineReadingEntitlementUntil };
 }
 
 export async function resolveSupabaseSiteAccess(userId: number, siteId: number): Promise<{ role: PowerRole; permissions: PowerCapability[]; tenantId: number; usesPermissionOverride: boolean }> {

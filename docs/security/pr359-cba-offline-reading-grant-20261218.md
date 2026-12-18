@@ -44,3 +44,14 @@ private disposable schema. It waits for PostgreSQL to identify the first
 writer as the actual blocker; after commit the contender loses, while after
 rollback it acquires the reservation. The schema is removed and its absence
 is checked before reporting the result.
+
+### Fresh application entitlement
+
+The server-only branch resolver consumes a fresh snapshot under the existing
+service-only access check. It does not inherit the online administrator,
+owner, general-assignment or cancelled-subscription retention paths.
+A directly assigned technician needs both effective reading capabilities,
+subject to the platform's denials. The branch and tenant must be active,
+and any scheduled suspension or known membership/subscription end shortens
+the grant window. No API calls this resolver yet; it does not authenticate
+a user, select a device, reserve a grant or permit an offline upload.
