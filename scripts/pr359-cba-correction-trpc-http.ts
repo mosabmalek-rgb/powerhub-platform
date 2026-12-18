@@ -386,7 +386,9 @@ async function main(){
   assert.deepEqual([document.accountingCertification,document.isApproved,document.isFinalBalanceSheet],
    ["NOT_CERTIFIED",false,false]);
   assert.deepEqual([document.aggregateStatus,document.aggregateUnresolvedCount],[gl.status,gl.unresolvedCount]);
-  assert.ok(Number.isSafeInteger(document.sourceCount)&&document.sourceCount>0);
+  assert.equal(document.sourceCount,27,"all 18 payments, three invoices, three applications and three reversals");
+  assert.equal(document.mismatchCount,0,"document accounting classifications must match");
+  assert.equal(document.orphanGLEntryCount,0,"no orphan document journals");
   assert.equal(document.mismatchExamples.length,Math.min(document.mismatchCount,20));
   console.log("PR359_CBA_RESTORED_TRPC_DOCUMENT_AUDIT_SCOPE_PASS fresh_sources=true aggregate_matches=true cross_tenant_denied=true not_certified=true");
   // Settlement preview is a different application boundary from GL and
@@ -614,6 +616,7 @@ async function main(){
    currentSettlementAuditRows:audits.length,concurrentTransitionStages:3,
    lockedSourceWritesDenied:lockedWriteResults.length,correctionFamilyPostings,
    correctionAuditFamilies:correctionAuditFamilies.slice().sort(),
+   documentSourceCount:document.sourceCount,documentMismatchCount:document.mismatchCount,documentOrphanCount:document.orphanGLEntryCount,
    releaseAuthorized:false,
   },null,2)+"\n",{flag:"wx",mode:0o600});
   console.log("PR359_CBA_RESTORED_TRPC_SETTLEMENT_CONCURRENT_TRANSITIONS_PASS stages=3 duplicate_requests=3 audit=4");

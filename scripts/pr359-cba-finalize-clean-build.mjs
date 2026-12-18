@@ -26,6 +26,8 @@ const browser=verifyLocalBrowserEvidence(json("local-browser-evidence.json"),rev
 const provider=verifyLocalProviderRestore(json("provider-restore-evidence.json"),revision);
 assert.deepEqual(read("provider-fingerprint.sql"),readFileSync("scripts/pr359-cba-provider-fingerprint.sql"));
 const finance=verifyLocalFinancialEvidence(json("local-financial-evidence.json"),revision);
+const accountingDocumentClosure=json("local-accounting-document-closure.json");
+assert.deepEqual(accountingDocumentClosure,{format:"powerhub-cba-accounting-document-closure-v1",scope:"independent disposable restore only",receiptCorrections:3,refundRecoveries:3,applicationReversals:3,distinctOriginalJournals:9,distinctOutcomeJournals:9,makerCheckerAuditMatches:9,matchedDocuments:27,documentMismatches:0,orphanJournalEntries:0,liabilityDifference:0,chartClassAndNormalSideVerified:true,accountingCertification:"NOT_CERTIFIED",accountingMappingApproved:false,releaseAuthorized:false});
 const mobileSuspension=verifyLocalMobileSuspensionEvidence(json("local-mobile-suspension-evidence.json"),revision);
 const localV2Preflight=json("local-v2-preflight.json");
 assert.ok(Number.isSafeInteger(localV2Preflight.observedAutomationRows)&&localV2Preflight.observedAutomationRows>0);
@@ -80,7 +82,7 @@ for(const id of [
 const required=[
  "server/mobile-api.ts","server/mobile-delta-service.ts","server/mobile-delta-protocol.ts",
  "scripts/pr359-cba-mobile-session-race.sh","scripts/pr359-cba-mobile-http.ts",
- "supabase/tests/pr359_cba_mobile_http_fixture.sql","scripts/pr359-cba-correction-trpc-http.ts",
+ "supabase/tests/pr359_cba_mobile_http_fixture.sql","scripts/pr359-cba-correction-trpc-http.ts","supabase/tests/pr359_cba_accounting_document_closure.sql","docs/security/pr359-cba-refundable-deposit-accounting-mapping-20261218.md",
  "supabase/tests/fixtures/pr359_cba_mobile_reading_intent_candidate_20261216.sql",
  "supabase/tests/fixtures/pr359_cba_sms_receipt_claim_candidate_20261216.sql","supabase/tests/pr359_cba_sms_receipt_claim_boundary.sql",
  "scripts/pr359-cba-independent-restore.sh","scripts/pr359-cba-finalize-clean-build.mjs","scripts/pr359-cba-reference-seed-contract.mjs","scripts/pr359-cba-reference-seed-contract.test.mjs",
@@ -127,7 +129,7 @@ const result={
  invoiceShare:{selected:build.invoiceShare.selectedContract,legacy:"ARCHIVE_ONLY_NEW_CANDIDATE",externalClosureApproved:false},
  mobileSession:{legacy:"ARCHIVE_ONLY_NEW_CANDIDATE",sqlConcurrencyPassed:true,refreshReadingDeltaLogoutPassed:true,realLocalPasswordLoginSingleDevicePassed:true,authProviderDatabaseSeparateFromRuntimeClone:true,fullAuthBrowserAndroidApproved:false,mobileSuspension},
  browser:{...browser,offlineBusinessWorkflowApproved:false,hostedBrowserApproved:false},
- financialCorrections:{...finance,mixedFamilyHttpConcurrencyPassed:true,crossPeriodCashCorrectionRacePassed:true,settlementSourceRacePassed:true,globalLockOrderApproved:false,operationalCutoverApproved:false},
+ financialCorrections:{...finance,accountingDocumentClosure,mixedFamilyHttpConcurrencyPassed:true,crossPeriodCashCorrectionRacePassed:true,settlementSourceRacePassed:true,globalLockOrderApproved:false,operationalCutoverApproved:false},
  messaging:{committedPaymentQueuePassed:true,validAndInvalidReceiptBoundaryPassed:true,legacyProducerCleanStartBoundaryPassed:true,providerDeliveryTested:false,hostedCutoverApproved:false,legacyObservation,localV2Preflight,postInstallV2PreflightRequired:true},
  managedDependencies:{localRootParityPassed:true,localChildParityPassed:true,providerOwnershipApproved:false,providerSymbolsUnchanged:Object.keys(provider.before.symbols).length,
   postgresMajor:provider.before.postgresMajor,hostedCompatibilityApproved:false,hostedProviderComparison,providerComponentComparison,localRealtimeRollback,newCandidateSecurity:disposition.counts.newCandidateSecurity,reviewedIncomingForeignKeys:disposition.counts.incomingFkCounts},
@@ -137,7 +139,7 @@ const result={
  exposedRelationBoundary,
  localStaffCapacityRace,
  sourceBindings:bindings,
- evidenceHashes:Object.fromEntries(["a5-disposition.json","candidate-catalog.json","candidate-identity-comparison.json","independent-parity-report.json","historical-live-source-archive.json","verified-candidate-manifest.txt","reference-seed-committed-counts.json","reference-seed-candidate.json","local-browser-evidence.json","local-financial-evidence.json","provider-restore-evidence.json","provider-fingerprint.sql","provider-components.json","local-mobile-suspension-evidence.json","local-v2-preflight.json","local-realtime-rollback.json","local-staff-capacity-race.json"].map(name=>[name,digest(read(name))])),
+ evidenceHashes:Object.fromEntries(["a5-disposition.json","candidate-catalog.json","candidate-identity-comparison.json","independent-parity-report.json","historical-live-source-archive.json","verified-candidate-manifest.txt","reference-seed-committed-counts.json","reference-seed-candidate.json","local-browser-evidence.json","local-financial-evidence.json","local-accounting-document-closure.json","provider-restore-evidence.json","provider-fingerprint.sql","provider-components.json","local-mobile-suspension-evidence.json","local-v2-preflight.json","local-realtime-rollback.json","local-staff-capacity-race.json"].map(name=>[name,digest(read(name))])),
  historicalReplayAccepted:false,ownershipApproved:false,globalCallerClosureApproved:false,globalLockOrderApproved:false,
  hostedDeletionAuthorized:false,destructiveAllowlist:[],releaseAuthorized:false,cbAFinalAccepted:false
 };

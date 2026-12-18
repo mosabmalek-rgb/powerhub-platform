@@ -1022,4 +1022,128 @@ EXCEPTION WHEN SQLSTATE '23514' OR SQLSTATE '22023' OR SQLSTATE 'P0002' OR SQLST
 END $valid$;
 REVOKE ALL ON FUNCTION public.powerhub_cba_deposit_receipt_lot_valid(bigint,bigint,bigint,bigint,timestamptz) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.powerhub_cba_deposit_receipt_lot_valid(bigint,bigint,bigint,bigint,timestamptz) TO service_role;
+
+-- A1: document-level audit must not classify refundable deposits as invoice
+-- collections. Preserve original routine identity, ACL, scope, and certification.
+DO $document_gate$
+DECLARE fn oid:=to_regprocedure('public.powerhub_financial_gl_subledger_document_audit(bigint,bigint,text)');
+ original text; expected text; before_meta jsonb; after_meta jsonb; i integer;
+ anchors text[]:=ARRAY[
+  $a$    AND e.source_type IN ('invoice','payment','supplier_ledger','stock_movement')$a$,
+  $a$    coalesce(sum(l.amount) FILTER (WHERE l.account_code='5100' AND l.side='debit'),0) cost_debit$a$,
+  $a$    i.total_amount::numeric extra_1,0::numeric extra_2,$a$,
+  $a$    coalesce(p.subscriber_credit_amount,0),$a$,
+  $a$    l.debit_amount,l.credit_amount,$a$,
+  $a$    0::numeric,
+    CASE WHEN m.total_cost_amount$a$,
+  $a$   AND (m.operation_key IS NULL OR m.operation_key NOT LIKE 'trf:%')
+ ),
+ checked AS ($a$,
+  $a$    WHEN 'payment' THEN g.cash_debit$a$,
+  $a$    WHEN s.source_type='payment' AND
+      (g.cash_debit<>s.expected_amount$a$,
+  $a$  OR (e.source_type='supplier_ledger' AND NOT EXISTS$a$
+ ];
+ replacements text[]:=ARRAY[
+  $a$    AND e.source_type IN ('invoice','payment','supplier_ledger','stock_movement','deposit_application','deposit_application_reversal')$a$,
+  $a$    coalesce(sum(l.amount) FILTER (WHERE l.account_code='5100' AND l.side='debit'),0) cost_debit,
+   coalesce(sum(l.amount) FILTER (WHERE l.account_code='2260' AND l.side='debit'),0) deposit_debit,
+   coalesce(sum(l.amount) FILTER (WHERE l.account_code='2260' AND l.side='credit'),0) deposit_credit$a$,
+  $a$    i.total_amount::numeric extra_1,0::numeric extra_2,NULL::text payment_purpose,$a$,
+  $a$    coalesce(p.subscriber_credit_amount,0),p.payment_purpose,$a$,
+  $a$    l.debit_amount,l.credit_amount,NULL::text,$a$,
+  $a$    0::numeric,NULL::text,
+    CASE WHEN m.total_cost_amount$a$,
+  $a$   AND (m.operation_key IS NULL OR m.operation_key NOT LIKE 'trf:%')
+  UNION ALL
+  SELECT 'deposit_application',b.id::text,b.amount,0::numeric,0::numeric,NULL::text,
+   CASE WHEN b.state<>'applied' THEN 'DEPOSIT_APPLICATION_STATE_REVIEW' ELSE NULL END
+  FROM public.billing_adjustments b
+  WHERE b.tenant_id=p_tenant_id AND b.site_id=p_site_id AND b.adjustment_type='security_deposit_applied'
+   AND b.created_at<v_cutoff
+  UNION ALL
+  SELECT 'deposit_application_reversal',c.adjustment_id::text,c.amount,0::numeric,0::numeric,NULL::text,
+   CASE WHEN x.approved_by=c.requested_by THEN 'DEPOSIT_REVERSAL_REVIEW' ELSE NULL END
+  FROM public.financial_deposit_application_corrections_cba c
+  JOIN public.financial_deposit_application_executions_cba x ON x.operation_id=c.operation_id
+  WHERE c.tenant_id=p_tenant_id AND c.site_id=p_site_id AND x.approved_at<v_cutoff
+ ),
+ checked AS ($a$,
+  $a$    WHEN 'payment' THEN CASE WHEN s.payment_purpose='security_deposit_refund' THEN g.deposit_debit ELSE g.cash_debit END
+    WHEN 'deposit_application' THEN g.deposit_debit
+    WHEN 'deposit_application_reversal' THEN g.ar_debit$a$,
+  $a$    WHEN s.source_type='payment' AND s.payment_purpose IN ('security_deposit','security_deposit_refund') THEN
+      CASE WHEN g.line_count=2 AND s.extra_1=0 AND s.extra_2=0
+       AND EXISTS (
+        SELECT 1 FROM public.payments p
+        JOIN public.account_transactions t ON t.tenant_id=p.tenant_id AND t.site_id=p.site_id AND t.related_payment_id=p.id
+        JOIN public.company_accounts ca ON ca.tenant_id=t.tenant_id AND ca.id=t.account_id
+        JOIN public.financial_gl_entries e ON e.id=g.entry_id AND e.tenant_id=p.tenant_id AND e.site_id=p.site_id
+        WHERE p.tenant_id=p_tenant_id AND p.site_id=p_site_id AND p.id::text=s.source_id
+         AND p.status='completed' AND p.invoice_id IS NULL AND p.amount=t.amount
+         AND p.payment_purpose=s.payment_purpose AND t.occurred_at<v_cutoff
+         AND t.related_expense_id IS NULL AND t.related_supplier_payment_id IS NULL AND t.related_supplier_return_id IS NULL
+         AND ca.account_type IN ('cash','jawwal_pay','palpay','bank_of_palestine','other')
+         AND t.transaction_type=CASE WHEN s.payment_purpose='security_deposit' THEN 'deposit' ELSE 'withdrawal' END
+         AND e.source_revision=1
+         AND e.accounting_policy_version=CASE WHEN s.payment_purpose='security_deposit' THEN 'subscriber-refundable-deposit-receipt-candidate-v1' ELSE 'subscriber-refundable-deposit-refund-candidate-v1' END
+         AND (SELECT count(*) FROM public.account_transactions y WHERE y.tenant_id=p.tenant_id AND y.related_payment_id=p.id)=1
+         AND EXISTS (SELECT 1 FROM public.financial_gl_lines l WHERE l.entry_id=e.id AND l.tenant_id=p.tenant_id AND l.site_id=p.site_id
+           AND l.account_code=CASE WHEN ca.account_type='cash' THEN '1010' ELSE '1020' END
+           AND l.side=CASE WHEN s.payment_purpose='security_deposit' THEN 'debit' ELSE 'credit' END AND l.amount=p.amount)
+         AND EXISTS (SELECT 1 FROM public.financial_gl_lines l WHERE l.entry_id=e.id AND l.tenant_id=p.tenant_id AND l.site_id=p.site_id
+           AND l.account_code='2260' AND l.side=CASE WHEN s.payment_purpose='security_deposit' THEN 'credit' ELSE 'debit' END AND l.amount=p.amount)
+         AND p.amount=(SELECT sum(l.amount) FROM public.subscriber_balance_ledger l
+           WHERE l.tenant_id=p.tenant_id AND l.site_id=p.site_id AND l.subscriber_id=p.subscriber_id AND l.payment_id=p.id
+            AND l.balance_type='security_deposit' AND l.created_at<v_cutoff
+            AND l.entry_type=CASE WHEN s.payment_purpose='security_deposit' THEN 'receipt' ELSE 'refund' END
+            AND l.direction=CASE WHEN s.payment_purpose='security_deposit' THEN 'credit' ELSE 'debit' END)
+       ) THEN 'MATCHED' ELSE 'DEPOSIT_PAYMENT_DOCUMENT_MISMATCH' END
+    WHEN s.source_type='deposit_application' THEN
+      CASE WHEN g.line_count=2 AND g.deposit_debit=s.expected_amount AND g.ar_credit=s.expected_amount
+       AND EXISTS (SELECT 1 FROM public.billing_adjustments b JOIN public.financial_gl_entries e ON e.id=g.entry_id AND e.tenant_id=b.tenant_id AND e.site_id=b.site_id
+        WHERE b.tenant_id=p_tenant_id AND b.site_id=p_site_id AND b.id::text=s.source_id
+         AND e.source_revision=1 AND e.accounting_policy_version='subscriber-refundable-deposit-application-candidate-v1'
+         AND b.amount=(SELECT sum(l.amount) FROM public.subscriber_balance_ledger l
+          WHERE l.tenant_id=b.tenant_id AND l.site_id=b.site_id AND l.subscriber_id=b.subscriber_id AND l.invoice_id=b.invoice_id
+           AND l.balance_type='security_deposit' AND l.entry_type='application' AND l.direction='debit'
+           AND l.created_at<v_cutoff AND l.metadata->>'settlementOperationId'=b.metadata->>'operationId'))
+       THEN 'MATCHED' ELSE 'DEPOSIT_APPLICATION_DOCUMENT_MISMATCH' END
+    WHEN s.source_type='deposit_application_reversal' THEN
+      CASE WHEN g.line_count=2 AND g.ar_debit=s.expected_amount AND g.deposit_credit=s.expected_amount
+       AND EXISTS (SELECT 1 FROM public.financial_deposit_application_corrections_cba c
+        JOIN public.financial_deposit_application_executions_cba x ON x.operation_id=c.operation_id
+        JOIN public.financial_gl_entries e ON e.id=g.entry_id AND e.tenant_id=c.tenant_id AND e.site_id=c.site_id
+        WHERE c.tenant_id=p_tenant_id AND c.site_id=p_site_id AND c.adjustment_id::text=s.source_id
+         AND e.source_revision=1 AND e.period=x.period AND e.reverses_entry_id=c.original_gl_id
+         AND x.approved_at<v_cutoff AND x.approved_by<>c.requested_by
+         AND public.powerhub_financial_gl_reversal_source_proof(c.tenant_id,c.site_id,c.original_gl_id,e.id)='SOURCE_BACKED_REVERSAL_VALID')
+       THEN 'MATCHED' ELSE 'DEPOSIT_REVERSAL_DOCUMENT_MISMATCH' END
+    WHEN s.source_type='payment' AND
+      (g.cash_debit<>s.expected_amount$a$,
+  $a$  OR (e.source_type='deposit_application' AND NOT EXISTS
+    (SELECT 1 FROM public.billing_adjustments b WHERE b.tenant_id=e.tenant_id AND b.site_id=e.site_id
+      AND b.id::text=e.source_id AND b.adjustment_type='security_deposit_applied' AND b.created_at<v_cutoff))
+  OR (e.source_type='deposit_application_reversal' AND NOT EXISTS
+    (SELECT 1 FROM public.financial_deposit_application_corrections_cba c
+      JOIN public.financial_deposit_application_executions_cba x ON x.operation_id=c.operation_id
+      WHERE c.tenant_id=e.tenant_id AND c.site_id=e.site_id AND c.adjustment_id::text=e.source_id AND x.approved_at<v_cutoff))
+  OR (e.source_type='supplier_ledger' AND NOT EXISTS$a$
+ ];
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'postgres' OR fn IS NULL
+ THEN RAISE EXCEPTION 'CB_A_DOCUMENT_GATE_DISPOSABLE_ONLY'; END IF;
+ SELECT to_jsonb(p)-'prosrc',pg_get_functiondef(p.oid) INTO STRICT before_meta,original FROM pg_proc p WHERE p.oid=fn;
+ expected:=original;
+ FOR i IN 1..array_length(anchors,1) LOOP
+  IF length(expected)-length(replace(expected,anchors[i],''))<>length(anchors[i])
+  THEN RAISE EXCEPTION 'CB_A_DOCUMENT_AUDIT_ANCHOR_DRIFT %',i; END IF;
+  expected:=replace(expected,anchors[i],replacements[i]);
+ END LOOP;
+ EXECUTE expected;
+ SELECT to_jsonb(p)-'prosrc' INTO STRICT after_meta FROM pg_proc p WHERE p.oid=fn;
+ IF after_meta IS DISTINCT FROM before_meta OR pg_get_functiondef(fn) IS DISTINCT FROM expected
+ THEN RAISE EXCEPTION 'CB_A_DOCUMENT_AUDIT_METADATA_DRIFT'; END IF;
+ RAISE NOTICE 'PR359_CBA_DEPOSIT_DOCUMENT_AUDIT_INSTALL_PASS; distinct receipt/refund/application/reversal; certification unchanged';
+END $document_gate$;
 COMMIT;

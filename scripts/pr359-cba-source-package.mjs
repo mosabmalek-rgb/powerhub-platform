@@ -106,6 +106,8 @@ const candidateRoots=[
   "server/mobile-delta-service.ts",
   "server/mobile-delta-protocol.ts",
   "scripts/pr359-cba-correction-trpc-http.ts",
+  "supabase/tests/pr359_cba_accounting_document_closure.sql",
+  "docs/security/pr359-cba-refundable-deposit-accounting-mapping-20261218.md",
   "supabase/tests/pr359_cba_trpc_fresh_correction_sources.sql",
   "supabase/tests/fixtures/pr359_cba_invoice_share_idempotency_candidate_20261216.sql",
   "scripts/pr359-cba-prepare-independent-restore.mjs",

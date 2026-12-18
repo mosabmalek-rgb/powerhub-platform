@@ -64,6 +64,7 @@ export function verifyLocalFinancialEvidence(evidence, revision) {
     concurrentTransitionStages: 3,
     lockedSourceWritesDenied: 2,
     correctionAuditFamilies:["application","receipt","refund"],
+    documentSourceCount:27,documentMismatchCount:0,documentOrphanCount:0,
     correctionFamilyPostings:{
       receipt:{amount:41,debit:"2260",credit:"1010",fundsAccount:"cash",fundsEffect:-41},
       refund:{amount:42,debit:"1020",credit:"2260",fundsAccount:"jawwal_pay",fundsEffect:42},
