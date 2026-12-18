@@ -2734,6 +2734,30 @@ describe("قوائم التشغيل الأساسية عبر Supabase", () => {
     expect(state.updates).toEqual([]);
   });
 
+  it.each([true,false])("requires a confirmed opening deposit draft (confirmed=%s)", async (confirmed) => {
+    const caller = powerhubRouter.createCaller({ user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never, req: {} as never, res: {} as never });
+    state.client.rpc = vi.fn(async (name: string, args: unknown) => {
+      if (name === "powerhub_bulk_subscribers_opening_deposit_drafts") {
+        state.rpcCalls.push({name,args});
+        return {data:[{ created:[{id:31, sourceRow:2, ...(confirmed ? {openingDepositDraftAmount:"70.50"} : {})}, {id:32, sourceRow:3}], updated:[], failed:[], replayed:true }],error:null};
+      }
+      return state.defaultRpc(name,args);
+    });
+    const call = caller.subscribers.bulkImport({siteId:10, rows:[
+      {sourceRow:2, fullName:"مشترك أول", phone:"+970595000111", subscriptionType:"residential", openingDepositAmount:"٧٠٫٥"},
+      {sourceRow:3, fullName:"مشترك ثان", phone:"+970595000112", subscriptionType:"residential", openingDepositAmount:"0"},
+    ]});
+    if (confirmed) {
+      await expect(call).resolves.toMatchObject({created:[{sourceRow:2,openingDepositDraftAmount:"70.50"},{sourceRow:3}],notificationsQueued:0});
+    } else {
+      await expect(call).rejects.toMatchObject({code:"INTERNAL_SERVER_ERROR"});
+    }
+    expect(state.rpcCalls.filter(call => call.name === "powerhub_bulk_subscribers_opening_deposit_drafts")).toEqual([
+      expect.objectContaining({args:expect.objectContaining({p_rows:[expect.objectContaining({sourceRow:2,openingDepositAmount:"70.50"}),expect.objectContaining({sourceRow:3})]})}),
+    ]);
+    expect(state.rpcCalls.some(call => call.name === "powerhub_bulk_upsert_subscribers")).toBe(false);
+  });
+
   it("does not let a rejected reference reserve the phone of a later valid import row", async () => {
     const caller = powerhubRouter.createCaller({ user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never, req: {} as never, res: {} as never });
     const row = { fullName: "مشترك اختبار", phone: "+970595000111", subscriptionType: "residential" as const };

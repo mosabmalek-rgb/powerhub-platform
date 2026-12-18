@@ -1,4 +1,5 @@
 import { normalizeInternationalPhone } from "@shared/phone";
+import { invalidOpeningDepositAmount, normalizeSubscriberOpeningDeposit } from "@shared/subscriber-opening-deposit";
 
 export type SubscriberImportDraft = {
   sourceRow?: number;
@@ -10,10 +11,12 @@ export type SubscriberImportDraft = {
   subscriptionType: string;
   openingReading?: string;
   openingReadingAt?: string;
+  openingDepositAmount?: string;
 };
 
 export type PreparedSubscriberImportRow = SubscriberImportDraft & {
   rowNumber: number;
+  normalizedOpeningDepositAmount?: string;
   normalizedSubscriptionType: "residential" | "commercial" | "institution" | "mosque" | null;
   status: "ready" | "error";
   errors: string[];
@@ -41,7 +44,7 @@ function subscriberReferenceKey(value: string | undefined) {
   return (value ?? "").replace(/\s+/g, "").trim().toUpperCase();
 }
 
-export function prepareSubscriberImport(rows: SubscriberImportDraft[]): PreparedSubscriberImportRow[] {
+export function prepareSubscriberImport(rows: SubscriberImportDraft[], updateExisting = false): PreparedSubscriberImportRow[] {
   const phones = new Map<string, number>();
   const references = new Map<string, number>();
   rows.forEach((row, index) => {
@@ -75,6 +78,9 @@ export function prepareSubscriberImport(rows: SubscriberImportDraft[]): Prepared
       if (!Number.isFinite(reading) || reading < 0 || !/^\d+(\.\d{1,2})?$/.test(row.openingReading.trim())) errors.push("القراءة الافتتاحية يجب أن تكون صفراً أو رقماً موجباً حتى منزلتين عشريتين.");
       if (row.openingReadingAt && Number.isNaN(Date.parse(row.openingReadingAt))) errors.push("تاريخ القراءة الافتتاحية غير صالح.");
     }
-    return { ...row, phone, whatsappNumber: whatsappNumber || undefined, subscriberNo: subscriberNo || undefined, rowNumber: row.sourceRow ?? index + 2, normalizedSubscriptionType, status: errors.length ? "error" : "ready", errors };
+    const deposit = normalizeSubscriberOpeningDeposit(row.openingDepositAmount);
+    if (deposit === null) errors.push(invalidOpeningDepositAmount);
+    if (deposit && updateExisting) errors.push("مبلغ التأمين الافتتاحي مخصص لإضافة المشتركين الجدد، وليس وضع التحديث.");
+    return { ...row, normalizedOpeningDepositAmount: deposit ?? undefined, phone, whatsappNumber: whatsappNumber || undefined, subscriberNo: subscriberNo || undefined, rowNumber: row.sourceRow ?? index + 2, normalizedSubscriptionType, status: errors.length ? "error" : "ready", errors };
   });
 }

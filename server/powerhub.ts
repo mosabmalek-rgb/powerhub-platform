@@ -29,6 +29,7 @@ import { defaultInvoiceMessageTemplates, renderInvoiceMessageTemplate } from "./
 import { decimalAmountToMinorUnits, formatPolicyAwareMessageAmount, minorUnitsToAmountString } from "./decimal-money";
 import { probeMessagingConnection } from "./messaging-connection";
 import { defaultPaymentReceiptSmsTemplate, renderPaymentReceiptMessage, renderPaymentReceiptTemplate, paymentReceiptTemplateParameters } from "./payment-receipt-message";
+import { invalidOpeningDepositAmount, normalizeSubscriberOpeningDeposit } from "../shared/subscriber-opening-deposit";
 import { normalizeInternationalPhone, phoneSearchVariants } from "../shared/phone";
 import { countUnconfirmedNeedsReviewPersistence, processNotificationById, processNotificationQueueForTenant } from "./notification-worker";
 import { storageGet, storageGetSignedUrl, storagePut, storagePutPrivate, storageRemove } from "./storage";
@@ -2966,6 +2967,7 @@ export const powerhubRouter = router({
         subscriptionType: z.enum(["residential", "commercial", "institution", "mosque"]),
         openingReading: z.string().regex(/^\d+(\.\d{1,2})?$/).optional(),
         openingReadingAt: z.string().datetime().optional(),
+        openingDepositAmount: z.string().trim().max(24).optional(),
       })).min(1).max(300),
       approveOpeningReadings: z.boolean().default(false),
     })).mutation(async ({ ctx, input }) => {
@@ -2979,8 +2981,11 @@ export const powerhubRouter = router({
       const failureRows: Array<{ sourceRow: number; fullName: string; reason: string }> = [];
       const seenPhones = new Set<string>();
       const seenReferences = new Set<string>();
-      const accepted: Array<{ sourceRow: number; subscriberNo?: string; fullName: string; phone: string; whatsappNumber?: string; address?: string; subscriptionType: "residential" | "commercial" | "institution" | "mosque"; openingReading?: string; openingReadingAt?: string; openingReadingApproved?: boolean }> = [];
+      const accepted: Array<{ sourceRow: number; subscriberNo?: string; fullName: string; phone: string; whatsappNumber?: string; address?: string; subscriptionType: "residential" | "commercial" | "institution" | "mosque"; openingReading?: string; openingReadingAt?: string; openingReadingApproved?: boolean; openingDepositAmount?: string }> = [];
       for (const row of input.rows) {
+        const openingDeposit = normalizeSubscriberOpeningDeposit(row.openingDepositAmount);
+        if (openingDeposit === null) { failureRows.push({ sourceRow: row.sourceRow, fullName: row.fullName, reason: invalidOpeningDepositAmount }); continue; }
+        if (openingDeposit && input.updateExisting) { failureRows.push({ sourceRow: row.sourceRow, fullName: row.fullName, reason: "مبلغ التأمين الافتتاحي مخصص لإضافة المشتركين الجدد." }); continue; }
         if (!row.openingReading && row.openingReadingAt) { failureRows.push({ sourceRow: row.sourceRow, fullName: row.fullName, reason: "أدخل قيمة القراءة الافتتاحية قبل تحديد تاريخها." }); continue; }
         if (row.fullName.trim().length < 2) { failureRows.push({ sourceRow: row.sourceRow, fullName: row.fullName, reason: "الاسم الكامل قصير جداً." }); continue; }
         let phone: string;
@@ -2996,12 +3001,16 @@ export const powerhubRouter = router({
         }
         // Only accepted rows reserve a phone for in-file duplicate detection.
         seenPhones.add(phone);
-        accepted.push({ sourceRow: row.sourceRow, subscriberNo, fullName: row.fullName.trim(), phone, whatsappNumber, address: row.address?.trim() || undefined, subscriptionType: row.subscriptionType, openingReading: row.openingReading, openingReadingAt: row.openingReadingAt, openingReadingApproved: Boolean(row.openingReading) });
+        accepted.push({ sourceRow: row.sourceRow, subscriberNo, fullName: row.fullName.trim(), phone, whatsappNumber, address: row.address?.trim() || undefined, subscriptionType: row.subscriptionType, openingReading: row.openingReading, openingReadingAt: row.openingReadingAt, openingReadingApproved: Boolean(row.openingReading), ...(openingDeposit ? { openingDepositAmount: openingDeposit } : {}) });
       }
       if (!accepted.length) return { created: [], updated: [], failed: failureRows.sort((a, b) => a.sourceRow - b.sourceRow), notificationsQueued: 0, message: "لا توجد صفوف صالحة للحفظ." };
+      const hasOpeningDeposits = accepted.some(row => row.openingDepositAmount);
+      if (hasOpeningDeposits) {
+        await requireSupabaseSiteRole(ctx.user.id, input.siteId, ["owner", "manager", "accountant"], "collectPayments");
+      }
       const clientOperationId = input.clientOperationId ?? randomUUID();
       const requestFingerprint = createHash("sha256").update(JSON.stringify({ siteId: input.siteId, updateExisting: input.updateExisting, openingReadingsAutoApproved: true, rows: input.rows })).digest("hex");
-      const { data, error } = await supabaseAdmin().rpc("powerhub_bulk_upsert_subscribers", {
+      const importArgs = {
         p_tenant_id: access.tenantId,
         p_site_id: input.siteId,
         p_user_id: ctx.user.id,
@@ -3010,11 +3019,15 @@ export const powerhubRouter = router({
         p_quota_limit: quota.limit,
         p_client_operation_id: clientOperationId,
         p_request_fingerprint: requestFingerprint,
-      });
+      };
+      const admin = supabaseAdmin();
+      const { data, error } = hasOpeningDeposits
+        ? await admin.rpc("powerhub_bulk_subscribers_opening_deposit_drafts", importArgs)
+        : await admin.rpc("powerhub_bulk_upsert_subscribers", importArgs);
       if (error) {
         const errorText = String(error?.code ?? "") + " " + String(error?.message ?? "");
         if (errorText.includes("SITE_OUT_OF_SCOPE")) throw new TRPCError({ code: "FORBIDDEN", message: "المحطة لا تتبع لمساحة صاحب المولد الحالية." });
-        if (errorText.includes("INVALID_BULK_ROWS") || errorText.includes("INVALID_OPERATION_ID") || errorText.includes("INVALID_REQUEST_FINGERPRINT")) throw new TRPCError({ code: "BAD_REQUEST", message: "بيانات عملية الاستيراد الجماعي غير صالحة؛ أعد المحاولة." });
+        if (errorText.includes("OPENING_DEPOSIT_IMPORT_INVALID") || errorText.includes("INVALID_BULK_ROWS") || errorText.includes("INVALID_OPERATION_ID") || errorText.includes("INVALID_REQUEST_FINGERPRINT")) throw new TRPCError({ code: "BAD_REQUEST", message: "بيانات عملية الاستيراد الجماعي غير صالحة؛ أعد المحاولة." });
         if (errorText.includes("OPERATION_CONFLICT")) throw new TRPCError({ code: "CONFLICT", message: "مفتاح عملية الاستيراد مستخدم لطلب مختلف." });
         if (error?.code === "23505") throw new TRPCError({ code: "CONFLICT", message: "يوجد رقم مرجعي مكرر في الملف أو قاعدة البيانات. عدّل الملف وأعد المحاولة." });
         throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر حفظ الاستيراد الجماعي في Supabase." });
@@ -3032,6 +3045,9 @@ export const powerhubRouter = router({
             !pendingRows.delete(item.sourceRow)) throw unconfirmed();
       }
       if (pendingRows.size !== 0 || (!input.updateExisting && row.updated.length !== 0)) throw unconfirmed();
+      const requestedDeposits = new Map(accepted.map(item => [item.sourceRow, item.openingDepositAmount]));
+      if (row.created.some(item => item.openingDepositDraftAmount !== requestedDeposits.get(item.sourceRow)) ||
+          [...row.updated, ...row.failed].some(item => item.openingDepositDraftAmount !== undefined)) throw unconfirmed();
       const created = row.created;
       const updated = row.updated;
       const failed = [...failureRows, ...row.failed].sort((a, b) => Number(a.sourceRow) - Number(b.sourceRow));

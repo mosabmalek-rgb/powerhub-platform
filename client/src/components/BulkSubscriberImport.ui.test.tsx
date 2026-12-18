@@ -54,4 +54,26 @@ describe("استيراد المشتركين من Excel", () => {
       rows: [{ sourceRow: 2, subscriberNo: undefined, fullName: "أحمد العلي", phone: "+970599000001", whatsappNumber: undefined, address: "غزة", subscriptionType: "residential", openingReading: "12.52", openingReadingAt: expect.any(String) }],
     }));
   });
+
+  it("يحمل مبلغ التأمين الاختياري دون خلطه مع قراءة العداد", async () => {
+    const { default: ExcelJS } = await loadExcelJS();
+    const book = new ExcelJS.Workbook();
+    const sheet = book.addWorksheet("استيراد المشتركين");
+    sheet.addRow(["الاسم الكامل", "رقم الجوال الدولي", "رقم واتساب", "العنوان", "نوع الاشتراك", "الرقم المرجعي", "القراءة الافتتاحية", "تاريخ القراءة الافتتاحية", "مبلغ التأمين (اختياري)"]);
+    sheet.addRow(["مشترك أول", "+970599000001", "", "", "سكني", "", 12, "", "٧٠٫٥"]);
+    sheet.addRow(["مشترك ثان", "+970599000002", "", "", "سكني"]);
+    sheet.addRow(["مشترك ثالث", "+970599000003", "", "", "سكني", "", "", "", -1]);
+    const buffer = await book.xlsx.writeBuffer();
+    render(<BulkSubscriberImport siteId={7} onSaved={state.onSaved} />);
+    const input = screen.getByLabelText("رفع ملف Excel", { selector: "input" });
+    Object.defineProperty(input, "files", { configurable: true, value: [{ name: "subscribers.xlsx", arrayBuffer: async () => buffer }] });
+    fireEvent.change(input);
+    await screen.findByText("70.50");
+    expect(screen.getByText(/مبلغ التأمين يجب أن يكون صفراً/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /حفظ 2 مشتركاً سليماً/ }));
+    const payload = state.mutate.mock.calls[0][0];
+    expect(payload.rows[0]).toMatchObject({ sourceRow: 2, openingReading: "12", openingDepositAmount: "70.50" });
+    expect(payload.rows[1]).not.toHaveProperty("openingDepositAmount");
+    expect(payload.rows).toHaveLength(2);
+  });
 });
