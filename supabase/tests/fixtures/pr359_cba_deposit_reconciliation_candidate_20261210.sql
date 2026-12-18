@@ -1029,8 +1029,8 @@ DO $document_gate$
 DECLARE fn oid:=to_regprocedure('public.powerhub_financial_gl_subledger_document_audit(bigint,bigint,text)');
  original text; expected text; before_meta jsonb; after_meta jsonb; i integer;
  anchors text[]:=ARRAY[
-  $a$    AND e.source_type IN ('invoice','payment','supplier_ledger','stock_movement')$a$,
-  $a$    coalesce(sum(l.amount) FILTER (WHERE l.account_code='5100' AND l.side='debit'),0) cost_debit$a$,
+  $a$   AND e.source_type IN ('invoice','payment','supplier_ledger','stock_movement')$a$,
+  $a$   coalesce(sum(l.amount) FILTER (WHERE l.account_code='5100' AND l.side='debit'),0) cost_debit$a$,
   $a$    i.total_amount::numeric extra_1,0::numeric extra_2,$a$,
   $a$    coalesce(p.subscriber_credit_amount,0),$a$,
   $a$    l.debit_amount,l.credit_amount,$a$,
@@ -1045,8 +1045,8 @@ DECLARE fn oid:=to_regprocedure('public.powerhub_financial_gl_subledger_document
   $a$  OR (e.source_type='supplier_ledger' AND NOT EXISTS$a$
  ];
  replacements text[]:=ARRAY[
-  $a$    AND e.source_type IN ('invoice','payment','supplier_ledger','stock_movement','deposit_application','deposit_application_reversal')$a$,
-  $a$    coalesce(sum(l.amount) FILTER (WHERE l.account_code='5100' AND l.side='debit'),0) cost_debit,
+  $a$   AND e.source_type IN ('invoice','payment','supplier_ledger','stock_movement','deposit_application','deposit_application_reversal')$a$,
+  $a$   coalesce(sum(l.amount) FILTER (WHERE l.account_code='5100' AND l.side='debit'),0) cost_debit,
    coalesce(sum(l.amount) FILTER (WHERE l.account_code='2260' AND l.side='debit'),0) deposit_debit,
    coalesce(sum(l.amount) FILTER (WHERE l.account_code='2260' AND l.side='credit'),0) deposit_credit$a$,
   $a$    i.total_amount::numeric extra_1,0::numeric extra_2,NULL::text payment_purpose,$a$,

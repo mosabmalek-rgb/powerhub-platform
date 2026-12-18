@@ -124,7 +124,7 @@ export function bindSqlInternalEdges(coverage,read,edges=sqlInternalEdges){
 // identity; no permission expansion or hosted execution is approved.
 export const localCorrectionSource='supabase/tests/fixtures/pr359_cba_deposit_reconciliation_candidate_20261210.sql';
 // Reviewed receipt request adds mandatory documentary reference and preserves actor/leaf call graph.
-export const localCorrectionBlob='3dc2f8404033eb75f12ae2da44231f02988c6588';
+export const localCorrectionBlob='6c3a7e7e40de8195b6dabca99661028a8454ff9e';
 export const localCorrectionContracts=Object.freeze([
  ['powerhub_cba_deposit_unused_receipt_source',[]],
  ['powerhub_cba_deposit_receipt_correction_request',['powerhub_financial_gl_authorized_actor','powerhub_cba_deposit_unused_receipt_source']],
