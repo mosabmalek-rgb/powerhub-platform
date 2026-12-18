@@ -46,7 +46,7 @@ describe("disposable offline reading issuance composition", () => {
     expect(f.reserve).toHaveBeenCalledWith({ userId: identity.userId, deviceId: device, issuedAt: t, expiresAt: t + 50 });
     commit();
     const issued = await result;
-    expect(issued?.binding).toEqual({ userId: identity.userId, deviceId: device, tenantId: 5, siteId: site,
+    expect(issued?.binding).toEqual({ userId: identity.userId, userPk: identity.userPk, deviceId: device, tenantId: 5, siteId: site,
       cycleKey: cycle.cycle_key, cycleStartAt: cycle.cycle_start_at, cycleEndAt: cycle.cycle_end_at });
     expect(await verifyOfflineReadingGrant(issued!.token, keys.publicKey, issued!.binding, t + 49))
       .toEqual({ expiresAt: t + 50 });

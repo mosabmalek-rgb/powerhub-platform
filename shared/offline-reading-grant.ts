@@ -4,11 +4,12 @@ import { compareReadingCycleInstants, parseReadingCycleInstant } from "./reading
 export const OFFLINE_READING_GRANT_MAX_SECONDS = 48 * 60 * 60;
 export const OFFLINE_READING_GRANT_ISSUER = "powerhub";
 export const OFFLINE_READING_GRANT_AUDIENCE = "powerhub-browser-readings";
-export const OFFLINE_READING_GRANT_TYPE = "powerhub-offline-reading+jwt";
+export const OFFLINE_READING_GRANT_TYPE = "powerhub-offline-reading-v2+jwt";
 export const OFFLINE_READING_GRANT_SCOPE = "queue-meter-reading";
 
 export type OfflineReadingBinding = Readonly<{
   userId: string;
+  userPk: number;
   tenantId: number;
   siteId: number;
   deviceId: string;
@@ -23,6 +24,7 @@ const positiveInteger = (value: number) => Number.isSafeInteger(value) && value 
 export function validOfflineReadingBinding(binding: OfflineReadingBinding) {
   return typeof binding.userId === "string" && uuid.test(binding.userId) &&
     typeof binding.deviceId === "string" && uuid.test(binding.deviceId) &&
+    positiveInteger(binding.userPk) &&
     positiveInteger(binding.tenantId) && positiveInteger(binding.siteId) &&
     typeof binding.cycleKey === "string" &&
     /^(MONTHLY|WEEKLY|EVERY_10_DAYS|EVERY_15_DAYS):\d{4}-\d{2}-\d{2}(?![\s\S])/.test(binding.cycleKey) &&
@@ -69,13 +71,14 @@ export async function verifyOfflineReadingGrant(
       audience: OFFLINE_READING_GRANT_AUDIENCE,
       subject: expected.userId,
       currentDate: new Date(nowSeconds * 1000),
-      requiredClaims: ["iat", "exp", "scope", "tenantId", "siteId", "deviceId", "cycleKey", "cycleStartAt", "cycleEndAt"],
+      requiredClaims: ["iat", "exp", "scope", "userPk", "tenantId", "siteId", "deviceId", "cycleKey", "cycleStartAt", "cycleEndAt"],
     });
     const { iat, exp } = payload;
     if (
       Object.keys(protectedHeader).sort().join(",") !== "alg,typ" ||
-      Object.keys(payload).sort().join(",") !== "aud,cycleEndAt,cycleKey,cycleStartAt,deviceId,exp,iat,iss,scope,siteId,sub,tenantId" ||
+      Object.keys(payload).sort().join(",") !== "aud,cycleEndAt,cycleKey,cycleStartAt,deviceId,exp,iat,iss,scope,siteId,sub,tenantId,userPk" ||
       payload.aud !== OFFLINE_READING_GRANT_AUDIENCE || payload.scope !== OFFLINE_READING_GRANT_SCOPE ||
+      payload.userPk !== expected.userPk ||
       payload.tenantId !== expected.tenantId || payload.siteId !== expected.siteId ||
       payload.deviceId !== expected.deviceId || payload.cycleKey !== expected.cycleKey ||
       payload.cycleStartAt !== expected.cycleStartAt || payload.cycleEndAt !== expected.cycleEndAt ||

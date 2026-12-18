@@ -40,7 +40,7 @@ async function main(){
  assert.match(dbId,/^[0-9a-f]{64}$/);
  assert.equal(dbId.length,64);
  const keys=await generateKeyPair("ES256");
- let offlineBrowserGrant:{token:string;binding:OfflineReadingBinding;expiresAt:number;userPk:number}|undefined;
+ let offlineBrowserGrant:{token:string;binding:OfflineReadingBinding;expiresAt:number}|undefined;
  const cloneSql=async(statement:string)=>{
   const {stdout}=await promisify(execFile)("docker",["--host","unix:///var/run/docker.sock","exec",dbId,
    "psql","-X","-w","-h","/var/run/postgresql","-U","postgres","-d","pr359_runtime_integration_test",
@@ -175,7 +175,9 @@ async function main(){
     assert.equal(await verifyOfflineReadingGrant(grant.token,keys.publicKey,{...grant.binding,deviceId:randomUUID()},offlineClockSeconds()),null);
     assert.equal(await verifyOfflineReadingGrant(grant.token,keys.publicKey,grant.binding,grant.expiresAt),null);
     assert.equal(offlineBrowserGrant,undefined,"exactly one successful fixture grant");
-    offlineBrowserGrant={...grant,userPk:ctx.user.id};
+    assert.equal(grant.binding.userPk,ctx.user.id);
+    assert.equal(await verifyOfflineReadingGrant(grant.token,keys.publicKey,{...grant.binding,userPk:ctx.user.id+1},offlineClockSeconds()),null);
+    offlineBrowserGrant=grant;
     return {verified:true,expiresAt:grant.expiresAt,issueEnabled:false};
    })}),
   }));
@@ -611,7 +613,7 @@ async function main(){
    // A second database session sees the committed receipt; no token is exposed.
    const [userId,deviceId,expiry]=(await cloneSql("SELECT user_id,device_id,extract(epoch FROM reserved_until)::bigint FROM cba_offline_issuer_race.cba_offline_issuer_fence")).split("|");
    assert.deepEqual([userId,deviceId,Number(expiry)],[authBody.user.id,offlineDevice,grant.data.expiresAt]);
-   console.log("PR359_CBA_OFFLINE_AUTH_COMMITTED_GRANT_PASS committed_receipt=true separate_observer=true disposable_key=true wrong_device_denied=true exact_expiry_denied=true issuance_enabled=false");
+   console.log("PR359_CBA_OFFLINE_AUTH_COMMITTED_GRANT_PASS committed_receipt=true separate_observer=true disposable_key=true wrong_device_denied=true signed_numeric_identity=true exact_expiry_denied=true issuance_enabled=false");
   }finally{
    const release=await fetch(origin+"/api/trpc/auth.releaseDevice",{
     method:"POST",headers:{"content-type":"application/json",authorization:"Bearer "+access,"x-powerhub-device-id":offlineDevice},

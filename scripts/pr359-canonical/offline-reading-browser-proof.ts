@@ -8,16 +8,16 @@ import { getSyncMetadata } from "../../client/src/lib/offline-sync-metadata";
 
 export async function proveOfflineOutbox(fixture: {
   token: string; publicKey: JsonWebKey; binding: OfflineReadingBinding;
-  userPk: number; subscriberId: number; expiresAt: number;
+  subscriberId: number; expiresAt: number;
 }) {
-  const { token, publicKey, binding, userPk, subscriberId, expiresAt } = fixture;
+  const { token, publicKey, binding, subscriberId, expiresAt } = fixture;
   const pin = await crypto.subtle.importKey("jwk", publicKey, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
   const operation = crypto.randomUUID();
   const at = Math.floor(Date.now() / 1000);
-  const scope = { userId: userPk, siteId: binding.siteId };
+  const scope = { userId: binding.userPk, siteId: binding.siteId };
   const save = (candidate: OfflineReadingBinding, subscriber = subscriberId, value = "123.45") =>
     enqueueCandidateGrantReading(token, {
-      publicKey: pin, binding: candidate, userPk, expiresAt,
+      publicKey: pin, binding: candidate, expiresAt,
       isSubscriberInScope: id => id === subscriberId,
     }, {
       subscriberId: subscriber, clientOperationId: operation, readingValue: value,
@@ -26,6 +26,7 @@ export async function proveOfflineOutbox(fixture: {
   const emptyInitial = (await listQueuedReadings(scope)).length === 0;
   const wrongDeviceDenied = !await save({ ...binding, deviceId: crypto.randomUUID() });
   const wrongIdentityDenied = !await save({ ...binding, userId: crypto.randomUUID() });
+  const wrongNumericIdentityDenied = !await save({ ...binding, userPk: binding.userPk + 1 });
   const wrongSiteDenied = !await save({ ...binding, siteId: binding.siteId + 1 });
   const expiryDenied = !await verifyOfflineReadingGrant(token, pin, binding, expiresAt);
   const wrongSubscriberDenied = !await save(binding, subscriberId+1);
@@ -35,7 +36,7 @@ export async function proveOfflineOutbox(fixture: {
   const rows = await listQueuedReadings(scope);
   const metadata = await getSyncMetadata(operation, scope);
   return {
-    disconnected: !navigator.onLine, emptyInitial, wrongDeviceDenied, wrongIdentityDenied, wrongSiteDenied,
+    disconnected: !navigator.onLine, emptyInitial, wrongDeviceDenied, wrongIdentityDenied, wrongNumericIdentityDenied, wrongSiteDenied,
     expiryDenied, wrongSubscriberDenied, deniedBeforeWrite, saved, replay,
     changedReplayDenied: !await save(binding, subscriberId, "124.45"),
     oneExactReading: rows.length === 1 && rows[0].clientOperationId === operation &&
@@ -46,7 +47,7 @@ export async function proveOfflineOutbox(fixture: {
 }
 
 export async function inspectColdClock({
-  publicKey, binding, expiresAt, userPk, subscriberId,
+  publicKey, binding, expiresAt, subscriberId,
 }: Omit<Parameters<typeof proveOfflineOutbox>[0], "token">, now: number) {
   if (navigator.onLine) throw new Error("Clock proof requires an offline document");
   const cache = await caches.open("cba-cold-fixture-grant");
@@ -55,7 +56,7 @@ export async function inspectColdClock({
   const pin = await crypto.subtle.importKey("jwk", publicKey,
     { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
   const valid = await authorizeCandidateReadingGrant(token, {
-    publicKey: pin, binding, expiresAt, userPk, isSubscriberInScope: id => id === subscriberId,
+    publicKey: pin, binding, expiresAt, isSubscriberInScope: id => id === subscriberId,
   }, now);
   return { allowed: valid?.expiresAt === expiresAt };
 }
@@ -63,7 +64,7 @@ export async function inspectColdClock({
 // This disposable cold-shell evidence never reads an app auth session, and
 // restores only the prior pending reading, not general app access.
 export async function inspectColdOutbox({
-  publicKey, binding, userPk, subscriberId, expiresAt,
+  publicKey, binding, subscriberId, expiresAt,
 }: Omit<Parameters<typeof proveOfflineOutbox>[0], "token">) {
   const cache = await caches.open("cba-cold-fixture-grant");
   const token = await (await cache.match("./local-grant"))?.text();
@@ -72,10 +73,10 @@ export async function inspectColdOutbox({
     { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
   const now = Math.floor(Date.now() / 1000);
   const valid = await authorizeCandidateReadingGrant(token, {
-    publicKey: pin, binding, expiresAt, userPk, isSubscriberInScope: id => id === subscriberId,
+    publicKey: pin, binding, expiresAt, isSubscriberInScope: id => id === subscriberId,
   }, now);
   const expired = await verifyOfflineReadingGrant(token, pin, binding, expiresAt);
-  const scope = { userId: userPk, siteId: binding.siteId };
+  const scope = { userId: binding.userPk, siteId: binding.siteId };
   const rows = valid ? await listQueuedReadings(scope) : [];
   const [row] = rows;
   const metadata = row && await getSyncMetadata(row.clientOperationId, scope);

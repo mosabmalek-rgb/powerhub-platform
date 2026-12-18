@@ -28,6 +28,7 @@ export async function signOfflineReadingGrant(
   }
   return new SignJWT({
     scope: OFFLINE_READING_GRANT_SCOPE,
+    userPk: binding.userPk,
     tenantId: binding.tenantId,
     siteId: binding.siteId,
     cycleKey: binding.cycleKey,

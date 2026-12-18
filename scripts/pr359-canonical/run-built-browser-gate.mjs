@@ -41,7 +41,8 @@ if(realAuth){
     assert.ok(input.length<=8192,"bounded disposable browser evidence input");
   }
   offlineBrowserInput=JSON.parse(input);
-  assert.ok(offlineBrowserInput?.binding?.userId===subject&&typeof offlineBrowserInput?.token==="string"
+  assert.ok(offlineBrowserInput?.binding?.userId===subject
+    &&Number.isSafeInteger(offlineBrowserInput.binding.userPk)&&offlineBrowserInput.binding.userPk>0&&typeof offlineBrowserInput?.token==="string"
     &&offlineBrowserInput.token.length<2048&&offlineBrowserInput.publicKey?.kty==="EC"
     &&offlineBrowserInput.publicKey.crv==="P-256"&&!Object.hasOwn(offlineBrowserInput.publicKey,"d"),
     "disposable grant and public verification pin");
@@ -90,8 +91,8 @@ const server = createServer(async (req, res) => {
     }
     if(pathname===coldRoot+"queue.js")return res.end(offlineOutboxModule);
     if(pathname===coldRoot+"bootstrap.js"){
-      const {publicKey,binding,userPk,subscriberId,expiresAt}=offlineBrowserInput;
-      const trusted={publicKey,binding,userPk,subscriberId,expiresAt};
+      const {publicKey,binding,subscriberId,expiresAt}=offlineBrowserInput;
+      const trusted={publicKey,binding,subscriberId,expiresAt};
       return res.end(`import {inspectColdOutbox,inspectColdClock} from "./queue.js";
         const pins=${JSON.stringify(trusted)};
         window.inspectColdOutbox=()=>inspectColdOutbox(pins);
@@ -360,12 +361,12 @@ try {
         catch(error){return {failed:true,errorType:error instanceof DOMException?"dom":"javascript"};}
       })()`);
       assert.deepEqual(result,{
-        disconnected:true,emptyInitial:true,wrongDeviceDenied:true,wrongIdentityDenied:true,
+        disconnected:true,emptyInitial:true,wrongDeviceDenied:true,wrongIdentityDenied:true,wrongNumericIdentityDenied:true,
         wrongSiteDenied:true,expiryDenied:true,wrongSubscriberDenied:true,deniedBeforeWrite:true,saved:true,replay:true,changedReplayDenied:true,
         oneExactReading:true,neverAttempted:true,
       },"real signed proof may write only one local pending reading while disconnected");
       assert.equal(applicationCalls.length,callsAtStart,"isolated queue proof called a protected application API");
-      console.log("PR359_NATIVE_SIGNED_OFFLINE_OUTBOX_PASS real_committed_grant=true disconnected=true pending_only=true exact_replay_one=true identity_device_site_expiry_denied=true protected_calls=0 issuance_enabled=false");
+      console.log("PR359_NATIVE_SIGNED_OFFLINE_OUTBOX_PASS real_committed_grant=true disconnected=true pending_only=true exact_replay_one=true identity_device_site_expiry_denied=true numeric_identity_signed=true protected_calls=0 issuance_enabled=false");
       // Precache a pinned, test-only shell before disconnecting. Grant storage is
       // separate and supplies neither a key nor a scope nor an access token.
       const setNetwork=offline=>isolatedFixture.send("Network.emulateNetworkConditions",{

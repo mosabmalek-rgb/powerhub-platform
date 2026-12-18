@@ -6,7 +6,6 @@ import { enqueueReading } from "./offline-reading-queue";
 export type OfflineReadingPins = Readonly<{
   publicKey: CryptoKey;
   binding: OfflineReadingBinding;
-  userPk: number;
   expiresAt: number;
   isSubscriberInScope: (id: number) => boolean;
 }>;
@@ -14,8 +13,8 @@ export type OfflineReadingPins = Readonly<{
 // Ordinary rollback protection; browser storage integrity is assumed.
 async function observeGrantClock(pins: OfflineReadingPins, now: number) {
   if (!Number.isSafeInteger(now) || now <= 0) throw new Error("Invalid offline reading clock");
-  const { userId, deviceId, tenantId, siteId, cycleKey, cycleStartAt, cycleEndAt } = pins.binding;
-  const scope = JSON.stringify([userId, deviceId, tenantId, siteId, cycleKey, cycleStartAt, cycleEndAt, pins.expiresAt]);
+  const { userId, userPk, deviceId, tenantId, siteId, cycleKey, cycleStartAt, cycleEndAt } = pins.binding;
+  const scope = JSON.stringify([userId, userPk, deviceId, tenantId, siteId, cycleKey, cycleStartAt, cycleEndAt, pins.expiresAt]);
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(scope));
   const key = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
   return new Promise<number>((resolve, reject) => {
@@ -48,8 +47,7 @@ async function observeGrantClock(pins: OfflineReadingPins, now: number) {
 export async function authorizeCandidateReadingGrant(
   token: string, pins: OfflineReadingPins, now: number,
 ) {
-  if (!Number.isSafeInteger(pins.expiresAt) || pins.expiresAt <= 1 ||
-      !Number.isSafeInteger(pins.userPk) || pins.userPk <= 0) return null;
+  if (!Number.isSafeInteger(pins.expiresAt) || pins.expiresAt <= 1) return null;
   const matchesPin = await verifyOfflineReadingGrant(token, pins.publicKey, pins.binding, pins.expiresAt - 1);
   if (matchesPin?.expiresAt !== pins.expiresAt) return null;
   try {
@@ -87,7 +85,7 @@ export async function enqueueCandidateGrantReading(
       !await verifyOfflineReadingGrant(token, pins.publicKey, pins.binding, capture) ||
       navigator.onLine !== false || Math.floor(Date.now() / 1000) >= pins.expiresAt) return false;
   const row = await enqueueReading({
-    userId: pins.userPk, tenantId: pins.binding.tenantId, siteId: pins.binding.siteId,
+    userId: pins.binding.userPk, tenantId: pins.binding.tenantId, siteId: pins.binding.siteId,
     subscriberId, clientOperationId, readingValue, readingAt, captureMethod: "manual",
   });
   return row.status === "pending" && row.tenantId === pins.binding.tenantId &&

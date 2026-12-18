@@ -14,7 +14,7 @@ const at = (seconds: number) => new Date(seconds * 1000).toISOString();
 const scope = {
   userId: "16135613-d524-4dd0-a5b3-b88dea8739c0",
   deviceId: "ff38dc28-6714-4cde-b305-599048d68603",
-  tenantId: 1, siteId: 2,
+  userPk: 42, tenantId: 1, siteId: 2,
   cycleKey: "MONTHLY:2027-01-01",
   cycleStartAt: at(start - 60),
   cycleEndAt: at(end + 3600),
@@ -40,7 +40,7 @@ describe("server-signed offline reading queue grant", () => {
 
   it("does not transfer across identity, organization, branch, device or cycle", async () => {
     for (const change of [
-      { userId: scope.deviceId }, { deviceId: scope.userId },
+      { userId: scope.deviceId }, { userPk: scope.userPk + 1 }, { deviceId: scope.userId },
       { tenantId: 10 }, { siteId: 20 }, { cycleKey: "MONTHLY:2027-02-01" },
       { cycleStartAt: at(start - 30) }, { cycleEndAt: at(end + 1800) },
     ]) {
@@ -53,11 +53,20 @@ describe("server-signed offline reading queue grant", () => {
     expect(await verifyOfflineReadingGrant(token, other.publicKey, scope, start)).toBeNull();
     expect(await verifyOfflineReadingGrant("malformed", keys.publicKey, scope, start)).toBeNull();
     const claims = decodeJwt(token);
+    expect(claims.userPk).toBe(scope.userPk);
+    const { userPk: omitted, ...withoutNumericIdentity } = claims;
+    const priorVersion = await new SignJWT(withoutNumericIdentity)
+      .setProtectedHeader({ alg: "ES256", typ: "powerhub-offline-reading+jwt" }).sign(keys.privateKey);
+    expect(await verifyOfflineReadingGrant(priorVersion, keys.publicKey, scope, start)).toBeNull();
+    const missingCurrentClaim = await new SignJWT(withoutNumericIdentity)
+      .setProtectedHeader({ alg: "ES256", typ: OFFLINE_READING_GRANT_TYPE }).sign(keys.privateKey);
+    expect(await verifyOfflineReadingGrant(missingCurrentClaim, keys.publicKey, scope, start)).toBeNull();
     for (const change of [
       { aud: [OFFLINE_READING_GRANT_AUDIENCE, "general-workspace"] },
       { exp: end + 1 },
       { cycleKey: "MONTHLY:2027-02-01" },
       { scope: "manage-payments" },
+      { userPk: String(scope.userPk) },
       { permissions: ["manageMessaging"] },
     ]) {
       const signed = await new SignJWT({ ...claims, ...change })

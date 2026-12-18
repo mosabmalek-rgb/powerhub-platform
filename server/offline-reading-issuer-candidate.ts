@@ -56,7 +56,7 @@ export async function issueOfflineReadingCandidate(
   const at = new Date(issuedAt * 1000).toISOString();
   const cycle = parseCanonicalReadingCycle(await deps.resolveCycle(tenantId, siteId, at), at);
   if (!cycle) return null;
-  const binding = { userId, deviceId, tenantId, siteId, cycleKey: cycle.key,
+  const binding = { userId, userPk, deviceId, tenantId, siteId, cycleKey: cycle.key,
     cycleStartAt: cycle.startAt, cycleEndAt: cycle.endAt };
   const cycleDeadline = offlineReadingCycleDeadline(binding);
   if (!validOfflineReadingBinding(binding) || cycleDeadline === null) return null;
