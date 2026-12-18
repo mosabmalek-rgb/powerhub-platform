@@ -19,6 +19,7 @@ const localOrigin=value=>{
   return url.origin;
 };
 let appOrigin,authOrigin,email,password,subject,revision,evidencePath,offlineBrowserInput,offlineOutboxModule;
+let offlineUiSiteId;
 if(realAuth){
   assert.equal(process.env.GITHUB_REF,"refs/heads/test/cba-runtime-integration-20261207");
   appOrigin=localOrigin(process.env.CBA_BROWSER_APP_ORIGIN);
@@ -41,6 +42,7 @@ if(realAuth){
     assert.ok(input.length<=16384,"bounded disposable browser evidence input");
   }
   offlineBrowserInput=JSON.parse(input);
+  offlineUiSiteId=offlineBrowserInput?.binding?.siteId;
   assert.ok(offlineBrowserInput?.binding?.userId===subject
     &&Number.isSafeInteger(offlineBrowserInput.binding.userPk)&&offlineBrowserInput.binding.userPk>0&&typeof offlineBrowserInput?.token==="string"
     &&offlineBrowserInput.token.length<2048&&offlineBrowserInput.publicKey?.kty==="EC"
@@ -202,7 +204,8 @@ try {
     // Only public build configuration is inherited by the build subprocess.
     const env={PATH:process.env.PATH,HOME:process.env.HOME,TMPDIR:process.env.TMPDIR,
       GITHUB_ACTIONS:"true",VITE_SUPABASE_URL:origin,
-      VITE_SUPABASE_PUBLISHABLE_KEY:process.env.CBA_BROWSER_AUTH_KEY};
+      VITE_SUPABASE_PUBLISHABLE_KEY:process.env.CBA_BROWSER_AUTH_KEY,
+      VITE_POWERHUB_CBA_OFFLINE_PUBLIC_JWK:JSON.stringify(offlineBrowserInput.publicKey)};
     const build=spawn("pnpm",["build"],{env,stdio:"inherit"});
     const [status]=await once(build,"exit");
     assert.equal(status,0,"production browser build");
@@ -578,6 +581,19 @@ try {
     console.log("PR359_NATIVE_BUILT_READINGS_ONLY_MESSAGING_LISTS_NOT_REQUESTED_PASS");
     console.log("PR359_NATIVE_BUILT_RECOVERED_ANDROID_OUTBOX_READING_PASS reading_rows=1 pending_review=true; disposable only");
     assert.equal(successfulPassword,1,"restoring server connectivity did not require a new password");
+
+    // The real application has the independent public pin at build time.
+    // This browser is not the grant fixture's device: do not copy its grant
+    // into the live profile or weaken the persistent reservation.
+    assert.ok(Number.isSafeInteger(offlineUiSiteId)&&offlineUiSiteId>0);
+    const beforeFieldUi=applicationCalls.length;
+    await go("/field-offline/"+offlineUiSiteId);
+    await until("Mounted signed field queue did not render for the authenticated reader",()=>evaluate(
+      'document.querySelector("h1")?.textContent==="القراءات الميدانية دون اتصال" && document.body.textContent.includes("إصدار أو تجديد التصريح") && document.body.textContent.includes("لا يوجد تصريح محفوظ لهذا الفرع والجهاز")'));
+    assert.ok(!applicationCalls.slice(beforeFieldUi).some(path=>path.split(",").some(
+      procedure=>/powerhub\\.(payments|invoices|notifications|reports|settlements)\\./.test(procedure))),
+      "isolated field queue must not query financial or messaging endpoints");
+    console.log("PR359_NATIVE_BUILT_MOUNTED_FIELD_QUEUE_PASS real_auth=true independently_pinned=true no_other_device_grant=true no_financial_queries=true");
 
     const beforeForbidden = applicationCalls.length;
     const collectionsURL = "/collections?reader-denied";
