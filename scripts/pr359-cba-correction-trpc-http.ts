@@ -227,7 +227,7 @@ async function main(){
    })}),
   }));
   app.use("/trpc",createExpressMiddleware({
-   router:router({...financialDepositCorrectionCandidateRouter._def.record,reports:powerhubRouter._def.record.reports,settlements:powerhubRouter._def.record.settlements,invoices:powerhubRouter._def.record.invoices,staff:powerhubStaffSuspensionRuntimeRouter}),
+   router:router({...financialDepositCorrectionCandidateRouter._def.record,reports:powerhubRouter._def.record.reports,settlements:powerhubRouter._def.record.settlements,invoices:powerhubRouter._def.record.invoices,quickSecurityDeposits:powerhubRouter._def.record.quickSecurityDeposits,staff:powerhubStaffSuspensionRuntimeRouter}),
    createContext:({req,res})=>({req,res,user:profiles.get(Number(req.headers["x-cba-fixture-user"]))??null}),
   }));
   appServer=createServer(app);
@@ -887,6 +887,122 @@ async function main(){
   assert.deepEqual([Number(audits[0].after_data.bookCashBalance),Number(audits[0].after_data.actualCash),Number(audits[0].after_data.difference)],[223,222,-1]);
   assert.deepEqual((await invoke(settlementProcedure,settlementScope,"GET",checker)).data,correctionCash);
   assert.deepEqual((await invoke(glProcedure,glScope,"GET",checker)).data,gl);
+  // A separate synthetic tenant keeps the exact correction/reconciliation counts
+  // intact. The receipt below uses the mounted application procedure, not a direct RPC.
+  const quickFixture=await cloneSql(`
+   DO $quick_fixture$
+   DECLARE t bigint; s bigint; other_s bigint; a bigint; pkg text;
+   BEGIN
+    SELECT package_code INTO STRICT pkg FROM public.tenants WHERE id=${tenant};
+    INSERT INTO public.tenants(name,slug,status,package_code)
+    VALUES('CB-A Quick Deposit','cba-quick-deposit-fixture','active',pkg) RETURNING id INTO t;
+    INSERT INTO public.sites(tenant_id,name,code,status)
+    VALUES(t,'CB-A Quick Deposit Local','CBA-QD-LOCAL','active') RETURNING id INTO s;
+    INSERT INTO public.sites(tenant_id,name,code,status)
+    VALUES(t,'CB-A Quick Deposit Other','CBA-QD-OTHER','active') RETURNING id INTO other_s;
+    INSERT INTO public.tenant_subscriptions(tenant_id,package_code,status,billing_cycle,started_at,ends_at,
+     auto_renew,renewal_count,trial_duration_days,trial_enabled,trial_ends_at)
+    VALUES(t,pkg,'active','monthly',now()-interval '1 day',now()+interval '20 days',false,0,NULL,false,NULL);
+    INSERT INTO public.tenant_feature_controls(tenant_id,feature_key,status,limit_mode,manual_limit)
+    VALUES(t,'subscriber_management','enabled','unlimited',NULL);
+    INSERT INTO public.tenant_members(tenant_id,user_id,role,is_active,membership_status)
+    VALUES(t,${maker},'owner',true,'active');
+    INSERT INTO public.company_accounts(tenant_id,name,account_type,opening_balance,color,is_active)
+    VALUES(t,'CB-A Quick Branch Cash','cash',0,'#64748b',true) RETURNING id INTO a;
+    INSERT INTO public.company_account_sites(tenant_id,account_id,site_id) VALUES(t,a,s);
+    INSERT INTO public.company_accounts(tenant_id,name,account_type,opening_balance,color,is_active)
+    VALUES(t,'CB-A Quick Other Cash','cash',0,'#64748b',true) RETURNING id INTO a;
+    INSERT INTO public.company_account_sites(tenant_id,account_id,site_id) VALUES(t,a,other_s);
+    INSERT INTO public.company_accounts(tenant_id,name,account_type,opening_balance,color,is_active)
+    VALUES(t,'CB-A Quick Shared Wallet','jawwal_pay',0,'#64748b',true),
+          (t,'CB-A Quick Inactive Cash','cash',0,'#64748b',false);
+   END $quick_fixture$;
+   SET LOCAL ROLE service_role;
+   DO $quick_subscriber$
+   DECLARE t bigint; s record; sub record;
+   BEGIN
+    SELECT id INTO STRICT t FROM public.tenants WHERE slug='cba-quick-deposit-fixture';
+    FOR s IN SELECT id,code FROM public.sites WHERE tenant_id=t ORDER BY id LOOP
+     SELECT * INTO STRICT sub FROM public.powerhub_create_subscriber(t,s.id,${maker},'CB-A Quick Subscriber',
+      CASE WHEN s.code='CBA-QD-LOCAL' THEN '0000000961' ELSE '0000000962' END,
+      NULL,NULL,'residential',gen_random_uuid(),9999);
+     IF sub.subscriber_id IS NULL OR sub.replayed IS DISTINCT FROM false THEN
+      RAISE EXCEPTION 'CB_A_QUICK_DEPOSIT_SUBSCRIBER';
+     END IF;
+    END LOOP;
+   END $quick_subscriber$;
+   RESET ROLE;
+   SELECT t.id,
+    (SELECT id FROM public.sites WHERE tenant_id=t.id AND code='CBA-QD-LOCAL'),
+    (SELECT id FROM public.subscribers WHERE tenant_id=t.id AND phone='0000000961'),
+    (SELECT id FROM public.subscribers WHERE tenant_id=t.id AND phone='0000000962'),
+    (SELECT id FROM public.company_accounts WHERE tenant_id=t.id AND name='CB-A Quick Branch Cash'),
+    (SELECT id FROM public.company_accounts WHERE tenant_id=t.id AND name='CB-A Quick Other Cash'),
+    (SELECT id FROM public.company_accounts WHERE tenant_id=t.id AND name='CB-A Quick Shared Wallet'),
+    (SELECT id FROM public.company_accounts WHERE tenant_id=t.id AND name='CB-A Quick Inactive Cash')
+   FROM public.tenants t WHERE t.slug='cba-quick-deposit-fixture';
+  `);
+  const quickIds=quickFixture.split("|").map(Number);
+  assert.equal(quickIds.length,8);
+  assert.ok(quickIds.every(id=>Number.isSafeInteger(id)&&id>0));
+  const [quickTenant,quickSite,quickSubscriber,otherSubscriber,quickCash,otherCash,quickWallet,inactiveCash]=quickIds;
+  const quickScope={siteId:quickSite};
+  const quickAccounts="quickSecurityDeposits.accounts",quickReceive="quickSecurityDeposits.receive";
+  assert.equal((await invoke(quickAccounts,quickScope,"GET")).error,"UNAUTHORIZED");
+  assert.equal((await invoke(quickAccounts,quickScope,"GET",visibilityActor)).error,"FORBIDDEN");
+  const availableAccounts=await invoke(quickAccounts,quickScope,"GET",maker);
+  assert.equal(availableAccounts.status,200,"quick receipt account choices");
+  assert.deepEqual(availableAccounts.data,[
+   {id:quickCash,name:"CB-A Quick Branch Cash",cash:true},
+   {id:quickWallet,name:"CB-A Quick Shared Wallet",cash:false},
+  ]);
+
+  const quickInput={...quickScope,subscriberId:quickSubscriber,companyAccountId:quickCash,
+   amount:37.25,paymentMethod:"cash",referenceNo:"CB-A-QUICK-HTTP",clientOperationId:randomUUID()};
+  assert.equal((await invoke(quickReceive,quickInput,"POST")).error,"UNAUTHORIZED");
+  assert.equal((await invoke(quickReceive,quickInput,"POST",visibilityActor)).error,"FORBIDDEN");
+  assert.equal((await invoke(quickReceive,{...quickInput,subscriberId:otherSubscriber},"POST",maker)).error,"NOT_FOUND");
+  for(const account of [otherCash,inactiveCash]){
+   assert.equal((await invoke(quickReceive,{...quickInput,companyAccountId:account},"POST",maker)).error,"NOT_FOUND");
+  }
+  assert.equal((await invoke(quickReceive,{...quickInput,paymentMethod:"jawwal_pay"},"POST",maker)).error,"BAD_REQUEST");
+  assert.equal((await invoke(quickReceive,{...quickInput,amount:37.251},"POST",maker)).error,"BAD_REQUEST");
+  const quickResponses=await Promise.all([invoke(quickReceive,quickInput,"POST",maker),invoke(quickReceive,quickInput,"POST",maker)]);
+  for(const response of quickResponses) assert.equal(response.status,200,"quick receipt commit/replay: "+response.error);
+  const paymentId=quickResponses[0].data?.paymentId,paymentNo="DEP-"+quickInput.clientOperationId;
+  assert.ok(Number.isSafeInteger(paymentId)&&paymentId>0);
+  assert.deepEqual(quickResponses.map(row=>row.data).sort((a,b)=>Number(a.replayed)-Number(b.replayed)),[
+   {paymentId,paymentNo,replayed:false},{paymentId,paymentNo,replayed:true},
+  ]);
+  assert.equal((await invoke(quickReceive,{...quickInput,amount:37.26},"POST",maker)).error,"CONFLICT");
+  const quickJoined=await cloneSql(`
+   SELECT p.site_id,p.subscriber_id,trim_scale(p.amount),p.payment_purpose,p.invoice_id,p.collected_by_user_id,
+     a.account_id,a.site_id,a.transaction_type,trim_scale(a.amount),a.created_by_user_id,
+     l.balance_type,l.entry_type,l.direction,trim_scale(l.amount),l.metadata->>'companyAccountId'
+   FROM public.payments p
+   JOIN public.account_transactions a ON a.tenant_id=p.tenant_id AND a.related_payment_id=p.id
+   JOIN public.subscriber_balance_ledger l ON l.tenant_id=p.tenant_id AND l.site_id=p.site_id AND l.payment_id=p.id
+   WHERE p.tenant_id=${quickTenant} AND p.id=${paymentId}
+     AND p.payment_no='${paymentNo}' AND p.client_operation_id='${quickInput.clientOperationId}'
+     AND p.reference_no='CB-A-QUICK-HTTP' AND p.invoice_applied_amount=0 AND p.subscriber_credit_amount=0
+     AND l.subscriber_id=p.subscriber_id;
+  `);
+  assert.deepEqual(quickJoined.split("|"),[
+   quickSite,quickSubscriber,37.25,"security_deposit","",maker,quickCash,quickSite,"deposit",37.25,maker,
+   "security_deposit","receipt","credit",37.25,quickCash,
+  ].map(String));
+  const quickCounts=await cloneSql(`
+   SELECT (SELECT count(*) FROM public.payments WHERE tenant_id=${quickTenant}),
+    (SELECT count(*) FROM public.account_transactions WHERE tenant_id=${quickTenant}),
+    (SELECT count(*) FROM public.subscriber_balance_ledger WHERE tenant_id=${quickTenant}),
+    (SELECT count(*) FROM public.audit_logs WHERE tenant_id=${quickTenant} AND action='security_deposit_received'),
+    (SELECT count(*) FROM public.offline_sync_operations WHERE tenant_id=${quickTenant} AND operation_type='security_deposit_receipt'),
+    (SELECT count(*) FROM public.financial_gl_entries WHERE tenant_id=${quickTenant}),
+    (SELECT count(*) FROM public.invoices WHERE tenant_id=${quickTenant}),
+    (SELECT count(*) FROM public.notification_messages WHERE tenant_id=${quickTenant});
+  `);
+  assert.equal(quickCounts,"1|1|1|1|1|0|0|0");
+  console.log("PR359_CBA_RESTORED_TRPC_QUICK_DEPOSIT_PASS selected_account=true branch_scope=true one_payment_one_movement_one_liability=true concurrent_exact_replay=true changed_intent_denied=true automatic_gl=0 invoices=0 messages=0");
   const runnerTemp=process.env.RUNNER_TEMP;
   assert.ok(runnerTemp&&resolve(runnerTemp)===runnerTemp);
   const revision=process.env.GITHUB_SHA;
@@ -906,6 +1022,7 @@ async function main(){
    lockedSourceWritesDenied:lockedWriteResults.length,correctionFamilyPostings,
    correctionAuditFamilies:correctionAuditFamilies.slice().sort(),
    documentSourceCount:document.sourceCount,documentMismatchCount:document.mismatchCount,documentOrphanCount:document.orphanGLEntryCount,
+   quickDepositReceipt:{selectedAccount:true,concurrentExactReplay:true,automaticGL:false},
    releaseAuthorized:false,
   },null,2)+"\n",{flag:"wx",mode:0o600});
   console.log("PR359_CBA_RESTORED_TRPC_SETTLEMENT_CONCURRENT_TRANSITIONS_PASS stages=3 duplicate_requests=3 audit=4");
