@@ -1,4 +1,5 @@
 import { verifyOfflineReadingGrant, type OfflineReadingBinding } from "@shared/offline-reading-grant";
+import { verifyOfflineReadingRoster, type OfflineReadingRoster } from "@shared/offline-reading-roster";
 import { enqueueReading } from "./offline-reading-queue";
 
 /** Candidate only: no app route, session, or sync worker uses this helper.
@@ -7,7 +8,7 @@ export type OfflineReadingPins = Readonly<{
   publicKey: CryptoKey;
   binding: OfflineReadingBinding;
   expiresAt: number;
-  isSubscriberInScope: (id: number) => boolean;
+  roster: OfflineReadingRoster;
 }>;
 
 // Ordinary rollback protection; browser storage integrity is assumed.
@@ -48,11 +49,14 @@ export async function authorizeCandidateReadingGrant(
   token: string, pins: OfflineReadingPins, now: number,
 ) {
   if (!Number.isSafeInteger(pins.expiresAt) || pins.expiresAt <= 1) return null;
+  const roster = await verifyOfflineReadingRoster(pins.publicKey, token, pins.roster);
+  if (!roster) return null;
   const matchesPin = await verifyOfflineReadingGrant(token, pins.publicKey, pins.binding, pins.expiresAt - 1);
   if (matchesPin?.expiresAt !== pins.expiresAt) return null;
   try {
     const floor = await observeGrantClock(pins, now);
-    return await verifyOfflineReadingGrant(token, pins.publicKey, pins.binding, floor);
+    const grant = await verifyOfflineReadingGrant(token, pins.publicKey, pins.binding, floor);
+    return grant ? { ...grant, roster } : null;
   } catch {
     return null;
   }
@@ -72,7 +76,7 @@ export async function enqueueCandidateGrantReading(
 ) {
   if (typeof navigator === "undefined" || navigator.onLine !== false) return false;
   const { subscriberId, clientOperationId, readingValue, readingAt } = draft;
-  if (!Number.isSafeInteger(subscriberId) || subscriberId <= 0 || !pins.isSubscriberInScope(subscriberId) ||
+  if (!Number.isSafeInteger(subscriberId) || subscriberId <= 0 ||
       !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(clientOperationId) || clientOperationId.length !== 36 ||
       typeof readingValue !== "string" || !/^\d{1,16}(?:\.\d{1,2})?(?![\s\S])/.test(readingValue) ||
       typeof readingAt !== "string") return false;
@@ -80,8 +84,9 @@ export async function enqueueCandidateGrantReading(
   const capture = Math.floor(captureMs / 1000);
   const nowMs = Date.now();
   const now = Math.floor(nowMs / 1000);
-  if (!Number.isFinite(captureMs) || new Date(captureMs).toISOString() !== readingAt ||
-      captureMs > nowMs || !await authorizeCandidateReadingGrant(token, pins, now) ||
+  if (!Number.isFinite(captureMs) || new Date(captureMs).toISOString() !== readingAt || captureMs > nowMs) return false;
+  const grant = await authorizeCandidateReadingGrant(token, pins, now);
+  if (!grant?.roster.includes(subscriberId) ||
       !await verifyOfflineReadingGrant(token, pins.publicKey, pins.binding, capture) ||
       navigator.onLine !== false || Math.floor(Date.now() / 1000) >= pins.expiresAt) return false;
   const row = await enqueueReading({

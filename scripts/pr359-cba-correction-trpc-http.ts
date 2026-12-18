@@ -20,6 +20,8 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { exportJWK, generateKeyPair } from "jose";
+import { loadMobileDeltaScope, mobileBootstrapIds, mobileDeltaFence } from "../server/mobile-delta-service";
+import { OFFLINE_READING_ROSTER_LIMIT, signOfflineReadingRoster, type OfflineReadingRoster } from "../shared/offline-reading-roster";
 import { issueOfflineReadingCandidate } from "../server/offline-reading-issuer-candidate";
 import { type OfflineReadingBinding, verifyOfflineReadingGrant } from "../shared/offline-reading-grant";
 import { once } from "node:events";
@@ -40,7 +42,7 @@ async function main(){
  assert.match(dbId,/^[0-9a-f]{64}$/);
  assert.equal(dbId.length,64);
  const keys=await generateKeyPair("ES256");
- let offlineBrowserGrant:{token:string;binding:OfflineReadingBinding;expiresAt:number}|undefined;
+ let offlineBrowserGrant:{token:string;binding:OfflineReadingBinding;expiresAt:number;roster:OfflineReadingRoster}|undefined;
  const cloneSql=async(statement:string)=>{
   const {stdout}=await promisify(execFile)("docker",["--host","unix:///var/run/docker.sock","exec",dbId,
    "psql","-X","-w","-h","/var/run/postgresql","-U","postgres","-d","pr359_runtime_integration_test",
@@ -177,7 +179,22 @@ async function main(){
     assert.equal(offlineBrowserGrant,undefined,"exactly one successful fixture grant");
     assert.equal(grant.binding.userPk,ctx.user.id);
     assert.equal(await verifyOfflineReadingGrant(grant.token,keys.publicKey,{...grant.binding,userPk:ctx.user.id+1},offlineClockSeconds()),null);
-    offlineBrowserGrant=grant;
+    const {tenantId,siteId,userPk}=grant.binding;
+    const scope=await loadMobileDeltaScope(tenantId,userPk,siteId);
+    const fence=await mobileDeltaFence(tenantId,siteId);
+    const page=await mobileBootstrapIds({tenantId,branchId:siteId,userId:userPk,
+     distributed:scope.distributionEnabled,after:0,ceiling:fence.ceiling,limit:OFFLINE_READING_ROSTER_LIMIT});
+    const [after,latestFence,access,liveCycle]=await Promise.all([
+     loadMobileDeltaScope(tenantId,userPk,siteId),mobileDeltaFence(tenantId,siteId),
+     resolveSupabaseOfflineReadingEntitlement(userPk,siteId),resolveMobileReadingCycle(tenantId,siteId,new Date()),
+    ]);
+    if(page.hasMore||scope.scopeVersion!==after.scopeVersion||access.tenantId!==tenantId||
+       latestFence.highwater!==fence.highwater||latestFence.ceiling!==fence.ceiling||
+       access.entitlementUntil<grant.expiresAt||liveCycle.error||liveCycle.cycle?.key!==grant.binding.cycleKey||
+       liveCycle.cycle.startAt!==grant.binding.cycleStartAt||liveCycle.cycle.endAt!==grant.binding.cycleEndAt) throw new TRPCError({code:"PRECONDITION_FAILED"});
+    const roster=await signOfflineReadingRoster(keys.privateKey,grant.token,page.ids);
+    if(offlineClockSeconds()>=grant.expiresAt) throw new TRPCError({code:"PRECONDITION_FAILED"});
+    offlineBrowserGrant={...grant,roster};
     return {verified:true,expiresAt:grant.expiresAt,issueEnabled:false};
    })}),
   }));
@@ -626,6 +643,7 @@ async function main(){
   const {data:browserSubscriber,error:browserSubscriberError}=await supabaseAdmin().from("subscribers")
    .select("id").eq("tenant_id",tenant).eq("site_id",site).eq("phone","0000000992").single();
   assert.ok(!browserSubscriberError&&browserSubscriber&&Number.isSafeInteger(Number(browserSubscriber.id))&&Number(browserSubscriber.id)>0);
+  assert.ok(offlineBrowserGrant.roster.ids.includes(Number(browserSubscriber.id)), "active fixture subscriber must be in authenticated roster");
   const offlineBrowserInput=JSON.stringify({...offlineBrowserGrant,publicKey:await exportJWK(keys.publicKey),
    subscriberId:Number(browserSubscriber.id)});
   offlineBrowserGrant=undefined;

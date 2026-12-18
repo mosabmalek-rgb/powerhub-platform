@@ -38,7 +38,7 @@ if(realAuth){
   let input="";
   for await(const chunk of process.stdin){
     input+=chunk;
-    assert.ok(input.length<=8192,"bounded disposable browser evidence input");
+    assert.ok(input.length<=16384,"bounded disposable browser evidence input");
   }
   offlineBrowserInput=JSON.parse(input);
   assert.ok(offlineBrowserInput?.binding?.userId===subject
@@ -362,11 +362,11 @@ try {
       })()`);
       assert.deepEqual(result,{
         disconnected:true,emptyInitial:true,wrongDeviceDenied:true,wrongIdentityDenied:true,wrongNumericIdentityDenied:true,
-        wrongSiteDenied:true,expiryDenied:true,wrongSubscriberDenied:true,deniedBeforeWrite:true,saved:true,replay:true,changedReplayDenied:true,
+        wrongSiteDenied:true,expiryDenied:true,wrongSubscriberDenied:true,tamperedRosterDenied:true,deniedBeforeWrite:true,saved:true,replay:true,changedReplayDenied:true,
         oneExactReading:true,neverAttempted:true,
       },"real signed proof may write only one local pending reading while disconnected");
       assert.equal(applicationCalls.length,callsAtStart,"isolated queue proof called a protected application API");
-      console.log("PR359_NATIVE_SIGNED_OFFLINE_OUTBOX_PASS real_committed_grant=true disconnected=true pending_only=true exact_replay_one=true identity_device_site_expiry_denied=true numeric_identity_signed=true protected_calls=0 issuance_enabled=false");
+      console.log("PR359_NATIVE_SIGNED_OFFLINE_OUTBOX_PASS real_committed_grant=true disconnected=true pending_only=true exact_replay_one=true identity_device_site_expiry_denied=true numeric_identity_signed=true signed_roster=true tampered_roster_denied=true protected_calls=0 issuance_enabled=false");
       // Precache a pinned, test-only shell before disconnecting. Grant storage is
       // separate and supplies neither a key nor a scope nor an access token.
       const setNetwork=offline=>isolatedFixture.send("Network.emulateNetworkConditions",{
@@ -379,7 +379,7 @@ try {
       assert.equal(await inTab(`(async()=>{
         await navigator.serviceWorker.register("./worker.js");
         const grants=await caches.open("cba-cold-fixture-grant");
-        await grants.put("./local-grant",new Response(${JSON.stringify(offlineBrowserInput.token)}));
+        await grants.put("./local-grant",new Response(${JSON.stringify(JSON.stringify({token:offlineBrowserInput.token,roster:offlineBrowserInput.roster}))}));
         window.cbaPreviousDocument=true;
         return true;
       })()`),true);
