@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { transform } from "esbuild";
+import { build, transform } from "esbuild";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -18,7 +18,7 @@ const localOrigin=value=>{
   assert.ok(url.port&&!url.username&&!url.password&&url.pathname==="/"&&!url.search&&!url.hash);
   return url.origin;
 };
-let appOrigin,authOrigin,email,password,subject,revision,evidencePath;
+let appOrigin,authOrigin,email,password,subject,revision,evidencePath,offlineBrowserInput,offlineOutboxModule;
 if(realAuth){
   assert.equal(process.env.GITHUB_REF,"refs/heads/test/cba-runtime-integration-20261207");
   appOrigin=localOrigin(process.env.CBA_BROWSER_APP_ORIGIN);
@@ -35,6 +35,19 @@ if(realAuth){
   const runnerTemp=process.env.RUNNER_TEMP;
   assert.ok(runnerTemp&&resolve(runnerTemp)===runnerTemp);
   evidencePath=join(runnerTemp,"cba-local-browser-evidence.json");
+  let input="";
+  for await(const chunk of process.stdin){
+    input+=chunk;
+    assert.ok(input.length<=8192,"bounded disposable browser evidence input");
+  }
+  offlineBrowserInput=JSON.parse(input);
+  assert.ok(offlineBrowserInput?.binding?.userId===subject&&typeof offlineBrowserInput?.token==="string"
+    &&offlineBrowserInput.token.length<2048&&offlineBrowserInput.publicKey?.kty==="EC"
+    &&offlineBrowserInput.publicKey.crv==="P-256"&&!Object.hasOwn(offlineBrowserInput.publicKey,"d"),
+    "disposable grant and public verification pin");
+  const bundled=await build({entryPoints:["scripts/pr359-canonical/offline-reading-browser-proof.ts"],
+    bundle:true,platform:"browser",format:"esm",target:"es2022",write:false});
+  offlineOutboxModule=bundled.outputFiles[0].text;
 }
 const root = resolve("dist/public");
 let index;
@@ -86,6 +99,10 @@ const server = createServer(async (req, res) => {
   if(req.method==="GET"&&pathname==="/__cba-offline-key-fixture"){
     res.setHeader("Content-Type","text/html; charset=utf-8");
     return res.end("<!doctype html><title>Disposable offline key fixture</title>");
+  }
+  if(realAuth&&req.method==="GET"&&pathname==="/__cba-offline-outbox-proof.js"){
+    res.setHeader("Content-Type","text/javascript; charset=utf-8");
+    return res.end(offlineOutboxModule);
   }
   if(req.method==="GET"&&pathname==="/__cba-offline-key-module.js"){
     res.setHeader("Content-Type","text/javascript; charset=utf-8");
@@ -277,6 +294,34 @@ try {
     for(const evaluateFixture of fixtureTabs) assert.deepEqual(
       await evaluateFixture('window.fixtureLease.getValidOfflineAuthLease("disposable-browser-key-race")'),first.lease);
     console.log("PR359_NATIVE_BUILT_PEER_FIRST_OFFLINE_KEY_PASS shared_origin=true two_key_candidates=true winner_reused=true both_verify=true; disposable only");
+    if(realAuth){
+      const callsAtStart=applicationCalls.length;
+      const {targetId}=await isolatedFixture.send("Target.createTarget",{url:"about:blank",browserContextId:fixtureContext});
+      const {sessionId}=await isolatedFixture.send("Target.attachToTarget",{targetId,flatten:true});
+      const nav=await isolatedFixture.send("Page.navigate",{url:origin+"/__cba-offline-key-fixture"},sessionId);
+      assert.ok(!nav.errorText,"offline outbox isolated document");
+      const inTab=expression=>isolatedFixture.evalInTab(expression,sessionId);
+      await until("Offline outbox document did not load",()=>inTab('document.title==="Disposable offline key fixture"'));
+      assert.equal(await inTab('(async()=>{window.offlineOutboxProof=(await import("/__cba-offline-outbox-proof.js")).proveOfflineOutbox;return typeof window.offlineOutboxProof;})()'),"function");
+      await isolatedFixture.send("Network.enable",{},sessionId);
+      await isolatedFixture.send("Network.emulateNetworkConditions",{
+        offline:true,latency:0,downloadThroughput:0,uploadThroughput:0,connectionType:"none",
+      },sessionId);
+      await until("Chromium offline state unavailable",()=>inTab("navigator.onLine===false"));
+      const result=await inTab(`(async()=>{
+        const run=window.offlineOutboxProof; delete window.offlineOutboxProof;
+        try{return await run(${JSON.stringify(offlineBrowserInput)});}
+        catch(error){return {failed:true,errorType:error instanceof DOMException?"dom":"javascript"};}
+      })()`);
+      offlineBrowserInput=undefined;
+      assert.deepEqual(result,{
+        disconnected:true,emptyInitial:true,wrongDeviceDenied:true,wrongIdentityDenied:true,
+        wrongSiteDenied:true,expiryDenied:true,deniedBeforeWrite:true,saved:true,replay:true,
+        oneExactReading:true,neverAttempted:true,
+      },"real signed proof may write only one local pending reading while disconnected");
+      assert.equal(applicationCalls.length,callsAtStart,"isolated queue proof called a protected application API");
+      console.log("PR359_NATIVE_SIGNED_OFFLINE_OUTBOX_PASS real_committed_grant=true disconnected=true pending_only=true exact_replay_one=true identity_device_site_expiry_denied=true protected_calls=0 issuance_enabled=false");
+    }
   } finally {
     await isolatedFixture.send("Target.disposeBrowserContext",{browserContextId:fixtureContext});
     isolatedFixture.socket.close();

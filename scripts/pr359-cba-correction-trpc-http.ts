@@ -19,9 +19,9 @@ import type { SupabaseProfileUser } from "../server/supabase-profile";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { generateKeyPair } from "jose";
+import { exportJWK, generateKeyPair } from "jose";
 import { issueOfflineReadingCandidate } from "../server/offline-reading-issuer-candidate";
-import { verifyOfflineReadingGrant } from "../shared/offline-reading-grant";
+import { type OfflineReadingBinding, verifyOfflineReadingGrant } from "../shared/offline-reading-grant";
 import { once } from "node:events";
 import {writeFile} from "node:fs/promises";
 import {join,resolve} from "node:path";
@@ -40,6 +40,7 @@ async function main(){
  assert.match(dbId,/^[0-9a-f]{64}$/);
  assert.equal(dbId.length,64);
  const keys=await generateKeyPair("ES256");
+ let offlineBrowserGrant:{token:string;binding:OfflineReadingBinding;expiresAt:number;userPk:number}|undefined;
  const cloneSql=async(statement:string)=>{
   const {stdout}=await promisify(execFile)("docker",["--host","unix:///var/run/docker.sock","exec",dbId,
    "psql","-X","-w","-h","/var/run/postgresql","-U","postgres","-d","pr359_runtime_integration_test",
@@ -173,6 +174,8 @@ async function main(){
     assert.equal(verified?.expiresAt,grant.expiresAt);
     assert.equal(await verifyOfflineReadingGrant(grant.token,keys.publicKey,{...grant.binding,deviceId:randomUUID()},offlineClockSeconds()),null);
     assert.equal(await verifyOfflineReadingGrant(grant.token,keys.publicKey,grant.binding,grant.expiresAt),null);
+    assert.equal(offlineBrowserGrant,undefined,"exactly one successful fixture grant");
+    offlineBrowserGrant={...grant,userPk:ctx.user.id};
     return {verified:true,expiresAt:grant.expiresAt,issueEnabled:false};
    })}),
   }));
@@ -617,8 +620,15 @@ async function main(){
    assert.equal((await release.json()).result?.data?.json?.released,true,"disposable preflight device release");
   }
   console.log("PR359_CBA_OFFLINE_AUTH_ELIGIBILITY_HTTP_PASS real_gotrue=true actual_cycle=true unauthenticated_denied=true foreign_site_denied=true competing_device_denied=true issuance_enabled=false");
+  assert.ok(offlineBrowserGrant,"browser proof requires the real committed disposable grant");
+  const {data:browserSubscriber,error:browserSubscriberError}=await supabaseAdmin().from("subscribers")
+   .select("id").eq("tenant_id",tenant).eq("site_id",site).eq("phone","0000000992").single();
+  assert.ok(!browserSubscriberError&&browserSubscriber&&Number.isSafeInteger(Number(browserSubscriber.id))&&Number(browserSubscriber.id)>0);
+  const offlineBrowserInput=JSON.stringify({...offlineBrowserGrant,publicKey:await exportJWK(keys.publicKey),
+   subscriberId:Number(browserSubscriber.id)});
+  offlineBrowserGrant=undefined;
   const browser=spawn(process.execPath,["scripts/pr359-canonical/run-built-browser-gate.mjs","--real-local-auth"],{
-   stdio:"inherit",
+   stdio:["pipe","inherit","inherit"],
    env:{
     PATH:process.env.PATH,HOME:process.env.HOME,TMPDIR:process.env.TMPDIR,
     GITHUB_ACTIONS:process.env.GITHUB_ACTIONS,GITHUB_REF:process.env.GITHUB_REF,
@@ -628,6 +638,7 @@ async function main(){
     CBA_BROWSER_PASSWORD:process.env.CBA_MOBILE_AUTH_PASSWORD,CBA_BROWSER_SUBJECT:browserFixture.auth_user_id,
    },
   });
+  browser.stdin.end(offlineBrowserInput);
   const [browserExit]=await once(browser,"exit");
   assert.equal(browserExit,0,"real local browser auth proof");
   // After all reading/application checks, exercise the real settlement
