@@ -476,6 +476,15 @@ BEGIN
    PERFORM public.powerhub_bulk_upsert_subscribers(tenant,site,actor,jsonb_build_array(batch->0,batch->0),true,9999,gen_random_uuid()::text,'duplicate-rows');
    RAISE EXCEPTION 'CB_A_BULK_DUPLICATE_ROW_ACCEPTED';
   EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'INVALID_BULK_ROWS' THEN RAISE; END IF; END;
+  SELECT * INTO STRICT replay_result FROM public.powerhub_bulk_upsert_subscribers(tenant,site,actor,
+   '[{"sourceRow":4,"fullName":"CB-A invalid statistic","phone":"0000000109","subscriptionType":"residential","importedDepositStatistic":"125.500"}]'::jsonb,
+   false,9999,gen_random_uuid()::text,'invalid-statistics-precision');
+  IF jsonb_array_length(replay_result.created)<>0 OR jsonb_array_length(replay_result.updated)<>0
+   OR jsonb_array_length(replay_result.failed)<>1
+   OR replay_result.failed->0->>'reason' IS DISTINCT FROM 'INVALID_IMPORTED_DEPOSIT_STATISTIC'
+   OR EXISTS(SELECT 1 FROM public.subscribers s WHERE s.tenant_id=tenant AND s.phone='0000000109')
+  THEN RAISE EXCEPTION 'CB_A_BULK_INVALID_STATISTIC_ACCEPTED'; END IF;
+  RAISE NOTICE 'PR359_CBA_BULK_STATISTICS_BAD_PRECISION_DENIED';
   RAISE NOTICE 'PR359_CBA_BULK_STATISTICS_AND_DUPLICATE_ROW_BOUNDARY_PASS';
  END IF;
  SELECT jsonb_build_array(

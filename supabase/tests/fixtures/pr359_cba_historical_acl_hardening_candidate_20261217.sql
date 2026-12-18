@@ -110,7 +110,7 @@ DECLARE p oid:=to_regprocedure('public.powerhub_bulk_upsert_subscribers(bigint,b
   perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('powerhub:company-account-delta-tenant:'||p_tenant_id::text,0));$a$,
   $a$    n:=coalesce(nullif(r->>'sourceRow','')::int,idx+1);
     v_stat:=nullif(trim(r->>'importedDepositStatistic'),'');
-    if v_stat is not null and v_stat !~ '^[0-9]{1,12}([.][0-9]{1,2})? then
+    if v_stat is not null and v_stat !~ '^[0-9]{1,12}([.][0-9]{1,2})?$' then
       out_failed:=out_failed||jsonb_build_array(jsonb_build_object('sourceRow',n,'fullName',coalesce(r->>'fullName',''),'reason','INVALID_IMPORTED_DEPOSIT_STATISTIC'));
       continue;
     end if;$a$,
