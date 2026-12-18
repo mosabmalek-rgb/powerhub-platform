@@ -62,6 +62,42 @@ BEGIN
  THEN RAISE EXCEPTION 'CB_A_COMMITTED_QUEUE_DISPATCH_MISMATCH checked=%',checked; END IF;
  RAISE NOTICE 'PR359_CBA_COMMITTED_QUEUE_DISPATCH_BOUNDARY_PASS messages=% blocker=% rows_unchanged=true wallet_unchanged=true no_provider_custody=true',checked,expected_blocker;
 END $test$;
+-- A producer attempt can be fenced while the delivery outcome remains
+-- ambiguous. Rehearse that exact cutover blocker without a provider call,
+-- then roll back the synthetic state before other transition proofs.
+DO $provider_uncertain$
+DECLARE tenant_key bigint; automation_key bigint; message_key bigint; original jsonb; restored jsonb;
+BEGIN
+ SELECT t.id,a.id INTO STRICT tenant_key,automation_key
+ FROM public.tenants t JOIN public.powerhub_message_automations a ON a.tenant_id=t.id
+ WHERE t.slug='cba-a2-vis-fixture' AND a.name='CB-A automatic payment';
+ SELECT m.id,to_jsonb(m) INTO STRICT message_key,original
+ FROM public.notification_messages m
+ WHERE m.tenant_id=tenant_key AND m.automation_id=automation_key
+   AND m.status='pending' AND m.producer_attempt_id IS NOT NULL
+   AND m.provider_request_started_at IS NULL
+ ORDER BY m.id LIMIT 1;
+ BEGIN
+  UPDATE public.notification_messages SET status='needs_review',
+    provider_request_started_at=clock_timestamp()
+  WHERE id=message_key AND tenant_id=tenant_key;
+  IF NOT EXISTS (
+   SELECT 1 FROM cba_a2_cutover_preflight q WHERE q.automation_id=automation_key
+     AND q.fenced_messages=3 AND q.unfenced_messages=0
+     AND q.disposition='FENCED_PROVIDER_ATTEMPT_REQUIRES_RECONCILIATION'
+     AND NOT q.cutover_authorized
+  ) THEN RAISE EXCEPTION 'CB_A_RESTORED_PREFLIGHT_MISSED_FENCED_PROVIDER_UNCERTAINTY'; END IF;
+  RAISE EXCEPTION 'CB_A_FENCED_PROVIDER_FIXTURE_ROLLBACK' USING ERRCODE='P0002';
+ EXCEPTION WHEN SQLSTATE 'P0002' THEN
+  IF SQLERRM IS DISTINCT FROM 'CB_A_FENCED_PROVIDER_FIXTURE_ROLLBACK' THEN RAISE; END IF;
+ END;
+ SELECT to_jsonb(m) INTO STRICT restored FROM public.notification_messages m WHERE m.id=message_key;
+ IF restored IS DISTINCT FROM original OR NOT EXISTS (
+  SELECT 1 FROM cba_a2_cutover_preflight q WHERE q.automation_id=automation_key
+    AND q.disposition='NO_BLOCKER_OBSERVED_IN_SNAPSHOT' AND NOT q.cutover_authorized
+ ) THEN RAISE EXCEPTION 'CB_A_FENCED_PROVIDER_FIXTURE_ROLLBACK_FAILED'; END IF;
+ RAISE NOTICE 'PR359_CBA_RESTORED_FENCED_PROVIDER_UNCERTAINTY_PASS synthetic_only=true rollback=true no_provider_call=true';
+END $provider_uncertain$;
 -- Rehearse the clean-start boundary after independent restore. Insert and
 -- roll back the synthetic blocker before verifying the clean-start path.
 DO $transition$
