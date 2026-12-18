@@ -125,11 +125,18 @@ cba_offline_issuer_race() (
   sql -qAt -c "UPDATE public.powerhub_user_device_locks SET device_id='$device_b',last_seen_at=clock_timestamp() WHERE user_id='$live_user';" </dev/null >/dev/null
   [[ "$(sql -qAt -c "SET ROLE service_role; SELECT count(*) FROM public.powerhub_cba_reserve_offline_reading_device('$live_user','$device_b',statement_timestamp(),statement_timestamp()+interval '1 hour');" </dev/null)" == 0 ]]
   [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM powerhub_private.cba_offline_reading_device_fences WHERE user_id='$live_user' AND device_id='$device_a');" </dev/null)" == t ]]
+  # Force only the synthetic holder's expiry, then exercise the installed
+  # takeover path using the current online device. Verify no hold survives
+  # beyond expiry and a former holder cannot take it back.
+  sql -qAt -c "UPDATE powerhub_private.cba_offline_reading_device_fences SET reserved_until=clock_timestamp()-interval '1 second' WHERE user_id='$live_user';" </dev/null >/dev/null
+  [[ "$(sql -qAt -c "SET ROLE service_role; SELECT count(*) FROM public.powerhub_cba_reserve_offline_reading_device('$live_user','$device_b',statement_timestamp(),statement_timestamp()+interval '1 hour');" </dev/null)" == 1 ]]
+  [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM powerhub_private.cba_offline_reading_device_fences WHERE user_id='$live_user' AND device_id='$device_b' AND reserved_until>clock_timestamp());" </dev/null)" == t ]]
+  [[ "$(sql -qAt -c "SET ROLE service_role; SELECT count(*) FROM public.powerhub_cba_reserve_offline_reading_device('$live_user','$device_a',statement_timestamp(),statement_timestamp()+interval '1 hour');" </dev/null)" == 0 ]]
   sql -qAt -c "DELETE FROM powerhub_private.cba_offline_reading_device_fences WHERE user_id='$live_user'; DELETE FROM auth.users WHERE id='$live_user' AND email='cba-device-race@example.invalid';" </dev/null >/dev/null
   [[ "$(sql -qAt -c "SELECT NOT EXISTS(SELECT 1 FROM auth.users WHERE id='$live_user') AND NOT EXISTS(SELECT 1 FROM public.powerhub_user_device_locks WHERE user_id='$live_user') AND NOT EXISTS(SELECT 1 FROM powerhub_private.cba_offline_reading_device_fences WHERE user_id='$live_user');" </dev/null)" == t ]]
   seeded=false
   sql -qAt -c 'DROP SCHEMA cba_offline_issuer_race CASCADE;' </dev/null >/dev/null
   created=false
   [[ "$(sql -qAt -c "SELECT to_regnamespace('cba_offline_issuer_race') IS NULL;" </dev/null)" == t ]]
-  printf '%s\n' '{"format":"powerhub-cba-local-offline-issuer-race-v4","persistentCandidateStorage":true,"persistentSameDeviceNonShortening":true,"persistentHandoverDenied":true,"liveDeviceLockObserved":true,"committedDeviceChangeDeniedPriorDevice":true,"rolledBackDeviceChangeAllowedPriorDevice":true,"liveRaceUserRemoved":true,"matchedFreshDevice":true,"rejectedAbsentStaleExpiredAndWrongDevice":true,"onlineHandoverPreservedOfflineHold":true,"liveDeviceFixtureRolledBack":true,"blockedOnFirstHolder":true,"commitDeniedSecond":true,"rollbackAllowedSecond":true,"fixtureRemoved":true,"runtimeIssuanceEnabled":false}'
+  printf '%s\n' '{"format":"powerhub-cba-local-offline-issuer-race-v4","persistentCandidateStorage":true,"persistentSameDeviceNonShortening":true,"persistentHandoverDenied":true,"expiredPersistentHolderTakeoverPassed":true,"formerDeviceDenied":true,"liveDeviceLockObserved":true,"committedDeviceChangeDeniedPriorDevice":true,"rolledBackDeviceChangeAllowedPriorDevice":true,"liveRaceUserRemoved":true,"matchedFreshDevice":true,"rejectedAbsentStaleExpiredAndWrongDevice":true,"onlineHandoverPreservedOfflineHold":true,"liveDeviceFixtureRolledBack":true,"blockedOnFirstHolder":true,"commitDeniedSecond":true,"rollbackAllowedSecond":true,"fixtureRemoved":true,"runtimeIssuanceEnabled":false}'
 )

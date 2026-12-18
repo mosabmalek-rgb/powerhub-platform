@@ -424,7 +424,7 @@ END $opening_archived_quota$;
 DO $verify_bulk$
 DECLARE actor bigint; tenant bigint; site bigint; archived_id bigint; imported_id bigint;
  first_result record; replay_result record; q record;
- op text:=gen_random_uuid()::text; fingerprint text:='cba-bulk-fixture-v1'; before_money jsonb; after_money jsonb;
+ op text:=gen_random_uuid()::text; fingerprint text:='cba-bulk-fixture-v1'; before_money jsonb; after_money jsonb; update_op text:=gen_random_uuid()::text; update_batch jsonb; update_result record;
  batch jsonb:='[{"sourceRow":2,"fullName":"CB-A bulk first","phone":"0000000107","subscriptionType":"residential","openingReading":40,"openingReadingApproved":true,"importedDepositStatistic":"125.50"},{"sourceRow":3,"fullName":"CB-A bulk overflow","phone":"0000000108","subscriptionType":"residential"}]'::jsonb;
 BEGIN
  IF current_user<>'service_role' THEN RAISE EXCEPTION 'CB_A_SERVICE_ROLE_NOT_ACTIVE'; END IF;
@@ -484,6 +484,29 @@ BEGIN
    OR replay_result.failed->0->>'reason' IS DISTINCT FROM 'INVALID_IMPORTED_DEPOSIT_STATISTIC'
    OR EXISTS(SELECT 1 FROM public.subscribers s WHERE s.tenant_id=tenant AND s.phone='0000000109')
   THEN RAISE EXCEPTION 'CB_A_BULK_INVALID_STATISTIC_ACCEPTED'; END IF;
+  -- Updating a previously imported subscriber records a second statistical
+  -- observation without overwriting the original opening reading or posting.
+  update_batch:=jsonb_build_array(jsonb_build_object('sourceRow',5,'fullName','CB-A bulk first','phone','0000000107',
+   'subscriptionType','residential','subscriberNo',first_result.created->0->>'subscriberNo','importedDepositStatistic','150.75'));
+  SELECT * INTO STRICT update_result FROM public.powerhub_bulk_upsert_subscribers(tenant,site,actor,update_batch,true,9999,update_op,'stat-update-v1');
+  IF update_result.replayed OR jsonb_array_length(update_result.created)<>0 OR jsonb_array_length(update_result.failed)<>0
+   OR jsonb_array_length(update_result.updated)<>1 OR (update_result.updated->0->>'id')::bigint IS DISTINCT FROM imported_id
+   OR update_result.updated->0->>'importedDepositStatistic' IS DISTINCT FROM '150.75'
+   OR update_result.updated->0->>'depositTreatment' IS DISTINCT FROM 'statistics_only'
+  THEN RAISE EXCEPTION 'CB_A_BULK_STATISTIC_UPDATE_MISMATCH'; END IF;
+  SELECT * INTO STRICT replay_result FROM public.powerhub_bulk_upsert_subscribers(tenant,site,actor,update_batch,true,9999,update_op,'stat-update-v1');
+  IF ROW(replay_result.created,replay_result.updated,replay_result.failed,replay_result.replayed)
+     IS DISTINCT FROM ROW(update_result.created,update_result.updated,update_result.failed,true)
+  THEN RAISE EXCEPTION 'CB_A_BULK_STATISTIC_UPDATE_REPLAY_MISMATCH'; END IF;
+  BEGIN
+   PERFORM public.powerhub_bulk_upsert_subscribers(tenant,site,actor,jsonb_set(update_batch,'{0,importedDepositStatistic}','"151.75"'),true,9999,update_op,'stat-update-v2');
+   RAISE EXCEPTION 'CB_A_BULK_STATISTIC_CHANGED_REPLAY_ACCEPTED';
+  EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'OPERATION_CONFLICT' THEN RAISE; END IF; END;
+  IF (SELECT count(*) FROM public.audit_logs a WHERE a.tenant_id=tenant AND a.site_id=site AND a.entity_id=imported_id::text
+   AND a.action='bulk_import_deposit_statistic' AND a.after_data->>'operationId'=update_op AND a.after_data->>'importedDepositStatistic'='150.75')<>1
+   OR (SELECT count(*) FROM public.meter_readings mr WHERE mr.tenant_id=tenant AND mr.subscriber_id=imported_id AND mr.is_opening_baseline AND mr.reading_value=40)<>1
+  THEN RAISE EXCEPTION 'CB_A_BULK_STATISTIC_UPDATE_SIDE_EFFECT'; END IF;
+  RAISE NOTICE 'PR359_CBA_BULK_STATISTICS_UPDATE_REPLAY_CONFLICT_PASS';
   RAISE NOTICE 'PR359_CBA_BULK_STATISTICS_BAD_PRECISION_DENIED';
   RAISE NOTICE 'PR359_CBA_BULK_STATISTICS_AND_DUPLICATE_ROW_BOUNDARY_PASS';
  END IF;

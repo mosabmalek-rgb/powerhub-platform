@@ -46,3 +46,15 @@ test("compares archived hosted observation without granting compatibility even o
  assert.throws(()=>compareHostedProviderObservation(proof(),"b".repeat(40),observation),/stale/);
  assert.throws(()=>compareHostedProviderObservation(proof(),revision,{...observation,hostedCompatibilityApproved:true}));
 });
+
+import {readFileSync} from "node:fs";
+import {compareProviderComponents} from "./pr359-cba-provider-components.mjs";
+test("provider comparison accepts only the observed definition and ACL differences without authorizing hosted compatibility",()=>{
+ const hosted=JSON.parse(readFileSync(new URL("../docs/security/pr359-cba-staging-provider-components-20261217.json",import.meta.url),"utf8"));
+ const local=structuredClone(hosted.snapshot);
+ for(const row of local.components){if(row.symbol==="extensions.digest"){row.owner="supabase_admin";row.acl_sha256="c1c4a67525acb2f6c3af37492ce997513fbaca25e0442627e07ff6c40d5369e4";}else row.definition_sha256="1bf1f10c0845cb9611224dd8268f2088f70115ee2ced0a3e9b9700437f3c10ed";}
+ assert.equal(compareProviderComponents(local,hosted).hostedCompatibilityApproved,false);
+ for(const mutate of [s=>s.components[0].definition_sha256="f".repeat(64),s=>s.components[0].acl_sha256="f".repeat(64),s=>s.components[2].definition_sha256="f".repeat(64),s=>s.components[2].anon_execute=false]){
+  const changed=structuredClone(local);mutate(changed);assert.throws(()=>compareProviderComponents(changed,hosted));
+ }
+});

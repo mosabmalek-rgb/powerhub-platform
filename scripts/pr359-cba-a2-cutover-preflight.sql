@@ -46,6 +46,7 @@ SELECT s.tenant_id,k.automation_id,
  coalesce(m.unfenced_provider_started,0) AS unfenced_provider_started,
  coalesce(m.fenced_messages,0) AS fenced_messages,
  CASE WHEN NOT s.tenant_exists THEN 'TENANT_NOT_FOUND'
+      WHEN k.automation_id IS NULL AND (coalesce(r.legacy_processing,0)+coalesce(r.legacy_terminal,0)+coalesce(r.v2_processing,0)+coalesce(m.unfenced_messages,0)+coalesce(m.fenced_messages,0))>0 THEN 'AUTOMATION_SCOPE_REQUIRES_RECONCILIATION'
       WHEN k.automation_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM public.powerhub_message_automations a WHERE a.id=k.automation_id AND a.tenant_id=s.tenant_id) THEN 'AUTOMATION_SCOPE_REQUIRES_RECONCILIATION'
       WHEN r.legacy_processing>0 THEN 'LEGACY_RUN_REQUIRES_RECONCILIATION'
       WHEN m.unfenced_provider_started>0 THEN 'UNFENCED_PROVIDER_ATTEMPT_REQUIRES_RECONCILIATION'
