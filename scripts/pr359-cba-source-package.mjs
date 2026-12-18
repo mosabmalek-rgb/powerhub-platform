@@ -105,6 +105,7 @@ const candidateRoots=[
   "shared/offline-reading-grant.ts",
   "server/offline-reading-grant.ts",
   "server/offline-reading-grant.test.ts",
+  "supabase/tests/pr359_cba_offline_issuer_fence.sql",
   "docs/security/pr359-cba-offline-reading-grant-20261218.md",
   "server/mobile-api.ts",
   "server/mobile-delta-service.ts",

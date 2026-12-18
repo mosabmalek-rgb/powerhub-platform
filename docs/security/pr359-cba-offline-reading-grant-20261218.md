@@ -26,3 +26,17 @@ authorization and existing idempotency checks.
 Unit fixtures exercise actual signatures, wrong key, wrong scope, exact
 expiry and attempts to widen claims. Real cold startup, durable expiry across
 clock rewind, local draft lifecycle and reconnect acceptance are not claimed.
+
+### Single offline holder: disposable PostgreSQL probe
+
+The normal online device lock can hand over after 15 minutes of inactivity.
+That handover cannot revoke a previously signed grant on a disconnected
+device. Reserve the offline holder separately, by authenticated user across
+all branches, before signing. A same-device reissue can never shorten the
+reservation covering an older token; a different device must wait until the
+reservation expires. A failure after reservation must not transfer ownership
+or shorten a hold. Server uploads still recheck all active access and the
+current device. The rollback-only probe uses a temporary table and function to
+exercise these rules at exact expiry. It does not install a production
+reservation service, test simultaneous database sessions, issue tokens,
+or modify the existing online device policy.
