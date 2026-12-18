@@ -10,7 +10,11 @@ WITH scope AS (
    count(*) FILTER (WHERE r.status='processing' AND r.producer_attempt_id IS NULL
      AND r.lease_until<=statement_timestamp()) AS legacy_processing_expired,
    count(*) FILTER (WHERE r.status<>'processing' AND r.producer_attempt_id IS NULL) AS legacy_terminal,
-   count(*) FILTER (WHERE r.status='processing' AND r.producer_attempt_id IS NOT NULL) AS v2_processing
+   count(*) FILTER (WHERE r.status='processing' AND r.producer_attempt_id IS NOT NULL) AS v2_processing,
+   count(*) FILTER (WHERE r.status='processing' AND r.producer_attempt_id IS NOT NULL
+     AND r.lease_until<=statement_timestamp()) AS v2_processing_expired,
+   count(*) FILTER (WHERE r.status='processing' AND r.producer_attempt_id IS NOT NULL
+     AND r.lease_until IS NULL) AS v2_processing_missing_lease
  FROM public.powerhub_message_automation_runs r JOIN scope s ON r.tenant_id=s.tenant_id
  GROUP BY r.automation_id
 ), messages AS (
@@ -32,12 +36,16 @@ SELECT s.tenant_id,k.automation_id,
  coalesce(r.legacy_processing_expired,0) AS legacy_processing_expired,
  coalesce(r.legacy_terminal,0) AS legacy_terminal,
  coalesce(r.v2_processing,0) AS v2_processing,
+ coalesce(r.v2_processing_expired,0) AS v2_processing_expired,
+ coalesce(r.v2_processing_missing_lease,0) AS v2_processing_missing_lease,
  coalesce(m.unfenced_messages,0) AS unfenced_messages,
  coalesce(m.unfenced_provider_started,0) AS unfenced_provider_started,
  coalesce(m.fenced_messages,0) AS fenced_messages,
  CASE WHEN r.legacy_processing>0 THEN 'LEGACY_RUN_REQUIRES_RECONCILIATION'
       WHEN m.unfenced_provider_started>0 THEN 'UNFENCED_PROVIDER_ATTEMPT_REQUIRES_RECONCILIATION'
       WHEN m.unfenced_messages>0 THEN 'UNFENCED_MESSAGE_REQUIRES_DISPOSITION'
+      WHEN r.v2_processing_missing_lease>0 THEN 'V2_RUN_LEASE_MISSING_REQUIRES_REVIEW'
+      WHEN r.v2_processing_expired>0 THEN 'V2_RUN_LEASE_EXPIRED_REQUIRES_REVIEW'
       WHEN r.v2_processing>0 THEN 'V2_RUN_IN_PROGRESS'
       ELSE 'NO_BLOCKER_OBSERVED_IN_SNAPSHOT' END AS disposition,
  false AS cutover_authorized
