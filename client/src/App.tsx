@@ -2,6 +2,7 @@ import { preloadRoute } from "./lib/route-preload";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import NotFound from "@/pages/NotFound";
+import OfflineFieldReadingsPage from "./pages/OfflineFieldReadingsPage";
 import { Route, Switch } from "wouter";
 import { lazy, Suspense } from "react";
 const OfflineStatusBanner = lazy(() => import("@/components/OfflineStatusBanner").then((module) => ({ default: module.OfflineStatusBanner })));
@@ -76,6 +77,8 @@ function Router() {
       <Route path={"/subscribers"}>{() => <RouteAccessGate><NetworkDirectoryPage kind="subscribers" /></RouteAccessGate>}</Route>
       <Route path={"/generators"}>{() => <RouteAccessGate><NetworkDirectoryPage kind="generators" /></RouteAccessGate>}</Route>
       <Route path={"/readings"}>{() => <RouteAccessGate><MeterReadingsPage /></RouteAccessGate>}</Route>
+      {/* Local signed reading queue only; no protected workspace navigation. */}
+      <Route path={"/field-offline/:siteId"}>{params => <OfflineFieldReadingsPage siteId={Number(params.siteId)} />}</Route>
       <Route path={"/invoices"}>{() => <RouteAccessGate><BillingPage /></RouteAccessGate>}</Route>
       <Route path={"/collections"}>{() => <RouteAccessGate><OperationsPage section="collections" /></RouteAccessGate>}</Route>
       <Route path={"/expenses"}>{() => <RouteAccessGate><OperationsPage section="expenses" /></RouteAccessGate>}</Route>
