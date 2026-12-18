@@ -22,7 +22,11 @@ WITH scope AS (
  SELECT m.automation_id,
    count(*) FILTER (WHERE m.producer_attempt_id IS NULL) AS unfenced_messages,
    count(*) FILTER (WHERE m.producer_attempt_id IS NULL AND m.provider_request_started_at IS NOT NULL) AS unfenced_provider_started,
-   count(*) FILTER (WHERE m.producer_attempt_id IS NOT NULL) AS fenced_messages
+   count(*) FILTER (WHERE m.producer_attempt_id IS NOT NULL) AS fenced_messages,
+   -- A producer fence proves queue ownership, not a resolved provider outcome.
+   count(*) FILTER (WHERE m.producer_attempt_id IS NOT NULL AND
+     (m.status='needs_review' OR (m.provider_request_started_at IS NOT NULL
+       AND m.status IN ('pending','processing')))) AS fenced_provider_unresolved
  FROM public.notification_messages m JOIN scope s ON m.tenant_id=s.tenant_id
  WHERE m.event_type IS DISTINCT FROM 'invoice_issued'
    AND (m.automation_id IS NOT NULL OR m.producer_attempt_id IS NOT NULL OR m.operation_key LIKE 'automation:%')
@@ -51,6 +55,7 @@ SELECT s.tenant_id,k.automation_id,
       WHEN r.legacy_processing>0 THEN 'LEGACY_RUN_REQUIRES_RECONCILIATION'
       WHEN m.unfenced_provider_started>0 THEN 'UNFENCED_PROVIDER_ATTEMPT_REQUIRES_RECONCILIATION'
       WHEN m.unfenced_messages>0 THEN 'UNFENCED_MESSAGE_REQUIRES_DISPOSITION'
+      WHEN m.fenced_provider_unresolved>0 THEN 'FENCED_PROVIDER_ATTEMPT_REQUIRES_RECONCILIATION'
       WHEN r.v2_processing_missing_lease>0 THEN 'V2_RUN_LEASE_MISSING_REQUIRES_REVIEW'
       WHEN r.v2_processing_expired>0 THEN 'V2_RUN_LEASE_EXPIRED_REQUIRES_REVIEW'
       WHEN r.v2_processing>0 THEN 'V2_RUN_IN_PROGRESS'
