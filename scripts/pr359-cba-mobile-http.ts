@@ -193,9 +193,56 @@ export async function proveMobileHttp(origin:string,tenant:number,site:number,ot
  const relogin=await invoke("/auth/login","POST",undefined,{...credentials,deviceLabel:"CB-A replacement device"});
  expectStatus(relogin,200,"relogin after logout");assert.notEqual(relogin.data.sessionId,initialId);
  expectStatus(await invoke("/auth/me","GET",access),401,"old token remains revoked after relogin");
- expectStatus(await invoke("/auth/logout","POST",relogin.data.accessToken),204,"replacement logout");
+ // Cover both live ordering outcomes of the replacement for the archived
+ // touch RPC. Age only this disposable session; no app or server clock stubs.
+ const prior=Number(relogin.data.sessionId);
+ assert.ok(Number.isSafeInteger(prior)&&prior>0);
+ const reloginAccess=relogin.data.accessToken as string;
+ const ageSession=async()=>{
+  const lastUsedAt=new Date(Date.now()-20*60_000).toISOString();
+  const {data,error}=await admin.from("mobile_api_sessions").update({last_used_at:lastUsedAt})
+   .eq("id",prior).eq("user_id",actor).eq("tenant_id",tenant).is("revoked_at",null)
+   .select("id,last_used_at").single();
+  assert.ok(!error&&data&&Number(data.id)===prior,"age only the active disposable session");
+  assert.equal(Date.parse(data.last_used_at),Date.parse(lastUsedAt));
+  return lastUsedAt;
+ };
+ const currentSession=()=>admin.from("mobile_api_sessions").select("last_used_at,revoked_at")
+  .eq("id",prior).eq("user_id",actor).eq("tenant_id",tenant).single();
+ const touchFirstLastUsed=await ageSession();
+ expectStatus(await invoke("/auth/me","GET",reloginAccess),200,"active-device authentication refreshes activity");
+ const touchFirst=await currentSession();
+ assert.ok(!touchFirst.error&&touchFirst.data?.revoked_at===null&&
+  Date.parse(touchFirst.data.last_used_at)>Date.parse(touchFirstLastUsed),"production HTTP touch refreshed the exact session");
+ const refused=await invoke("/auth/login","POST",undefined,{...credentials,deviceLabel:"CB-A recently touched competitor"});
+ expectStatus(refused,409,"fresh touch prevents replacement");
+ assert.equal(refused.data.error.code,"MOBILE_SESSION_ALREADY_ACTIVE");
+
+ const recoveryFirstLastUsed=await ageSession();
+ const competitors=await Promise.all(["A","B"].map(label=>
+  invoke("/auth/login","POST",undefined,{...credentials,deviceLabel:"CB-A stale recovery "+label})));
+ assert.deepEqual(competitors.map(r=>r.status).sort((a,b)=>a-b),[200,409],"one concurrent replacement wins");
+ const winner=competitors.find(r=>r.status===200)!;
+ const loser=competitors.find(r=>r.status===409)!;
+ assert.equal(loser.data.error.code,"MOBILE_SESSION_ALREADY_ACTIVE");
+ const winnerId=Number(winner.data.sessionId);
+ assert.ok(Number.isSafeInteger(winnerId)&&winnerId>0&&winnerId!==prior);
+ expectStatus(await invoke("/auth/me","GET",reloginAccess),401,"revoked device cannot refresh activity");
+ expectStatus(await invoke("/auth/refresh","POST",undefined,{refreshToken:relogin.data.refreshToken}),401,"revoked device cannot rotate credentials");
+ const recoveryFirst=await currentSession();
+ assert.ok(!recoveryFirst.error&&recoveryFirst.data?.revoked_at,"stale device is durably revoked");
+ assert.equal(Date.parse(recoveryFirst.data.last_used_at),Date.parse(recoveryFirstLastUsed),"denied old credential rewrote activity");
+ const {data:activeRows,error:activeError}=await admin.from("mobile_api_sessions").select("id,tenant_id")
+  .eq("user_id",actor).is("revoked_at",null).gt("expires_at",new Date().toISOString());
+ assert.ok(!activeError);
+ assert.deepEqual(activeRows?.map(row=>[Number(row.id),Number(row.tenant_id)]),[[winnerId,tenant]]);
+ expectStatus(await invoke("/auth/me","GET",winner.data.accessToken),200,"winning device remains usable");
+ expectStatus(await invoke("/auth/logout","POST",winner.data.accessToken),204,"replacement logout");
+ const sessionReplacement={touchBeforeRecoveryKeptCurrent:true,concurrentRecoveryWinners:1,concurrentRecoveryRefusals:1,
+  recoveryBeforeTouchDeniedOldDevice:true,revokedActivityUnchanged:true,revokedRefreshDenied:true,winningDeviceUsable:true};
+ console.log("PR359_CBA_MOBILE_SESSION_TOUCH_REPLACEMENT_PASS touch_first_keeps_device=true concurrent_recovery_one_winner=true recovery_first_denies_touch_and_refresh=true historical_retirement_authorized=false");
  const runnerTemp=process.env.RUNNER_TEMP,revision=process.env.GITHUB_SHA;
  assert.ok(runnerTemp&&resolve(runnerTemp)===runnerTemp);assert.match(revision??"",/^[a-f0-9]{40}$/);
- await writeFile(join(runnerTemp,"cba-local-mobile-suspension-evidence.json"),JSON.stringify({format:"powerhub-cba-local-mobile-suspension-v2",revision,scope:"independent disposable restore only",activeDeviceDenied:true,storedCursorDenied:true,newAndReplayedWritesDenied:true,validPasswordDeniedDuringSuspension:true,storedRowsBefore:beforeSuspension.data?.length,storedRowsAfterClear:afterClear.data?.length,exactReplayRestored:recoveredReplay.data.replayed,staleCursorRejectedAfterClear:true,rebootstrapRestored:true,resumedOutboxCommits:persisted.data?.length,resumedOutboxExactReplays:resumed.filter(r=>r.data?.replayed===true).length,resumedReadingDeltaProjected:projected,logoutRevokedOldCredentials:true,physicalDeviceTested:false},null,2)+"\n",{flag:"wx",mode:0o600});
+ await writeFile(join(runnerTemp,"cba-local-mobile-suspension-evidence.json"),JSON.stringify({format:"powerhub-cba-local-mobile-suspension-v3",revision,scope:"independent disposable restore only",activeDeviceDenied:true,storedCursorDenied:true,newAndReplayedWritesDenied:true,validPasswordDeniedDuringSuspension:true,storedRowsBefore:beforeSuspension.data?.length,storedRowsAfterClear:afterClear.data?.length,exactReplayRestored:recoveredReplay.data.replayed,staleCursorRejectedAfterClear:true,rebootstrapRestored:true,resumedOutboxCommits:persisted.data?.length,resumedOutboxExactReplays:resumed.filter(r=>r.data?.replayed===true).length,resumedReadingDeltaProjected:projected,logoutRevokedOldCredentials:true,sessionReplacement,physicalDeviceTested:false},null,2)+"\n",{flag:"wx",mode:0o600});
  console.log("PR359_CBA_MOBILE_REAL_HTTP_REFRESH_BOOTSTRAP_READING_DELTA_LOGOUT_PASS; real password login, committed readings, exact retry, wrong branch, duplicate device and revoked credentials denied; no Android physical device claim");
 }
