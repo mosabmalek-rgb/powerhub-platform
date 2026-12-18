@@ -27,6 +27,8 @@ export function verifyLocalBrowserEvidence(evidence, revision) {
     expiredLeaseFreshSignIn: true,
     expiredLeasePermittedReadingsRestored: true,
     expiredLeaseAuthenticatedReload: true,
+    expiredLeaseBranchRevalidated: true,
+    readingOnlyInvoiceMessagingListsRequested: false,
     androidHttpReadingRowsAfterReconnect: 1,
     androidHttpReadingStatus: "pending_review",
     collectionsRouteDenied: true,

@@ -448,6 +448,7 @@ try {
     // protected reader before testing an origin-down navigation to the same route.
     const callsBeforeExpiryBaseline=applicationCalls.length;
     const isProtectedReadingCall=path=>path.split(",").some(p=>p.includes("powerhub.readings."));
+    const isFreshBranchAccessCall=path=>path.split(",").some(p=>p.endsWith("powerhub.staff.myAccess"));
     await go("/readings?lease-expiry-online-baseline");
     await until("Expiry baseline did not mount the protected readings page",async()=>
       applicationCalls.slice(callsBeforeExpiryBaseline).some(isProtectedReadingCall)
@@ -527,9 +528,13 @@ try {
     // The fixture has an explicit technician override (recordReadings and
     // accessFieldApp only). The permission gate redirects the workspace to
     // the first permitted operation: /readings, not a settled /workspace.
+    // The exact stored reading can be hydrated for the same identity. Require
+    // a new branch access request before rendering it, not a forced refetch
+    // of the already warm readings list. The earlier online baseline proves
+    // that the list is obtained through the real protected reader.
     try {
-      await until("Fresh sign-in after expiry did not land on permitted readings",async()=>
-        applicationCalls.slice(callsBeforeExpiryReconnect).some(isProtectedReadingCall)
+      await until("Fresh sign-in after expiry did not land on branch-verified readings",async()=>
+        applicationCalls.slice(callsBeforeExpiryReconnect).some(isFreshBranchAccessCall)
         && await evaluate(`location.pathname==="/readings" && (${hasStoredToken})
           && (${committedReading})===1`));
     } catch (error) {
@@ -543,7 +548,8 @@ try {
         bodyReady:document.readyState==="complete"
       })`).catch(()=>({unavailable:true}));
       console.log("PR359_NATIVE_BUILT_EXPIRED_LEASE_REAUTH_SCOPE_STATE "+JSON.stringify({
-        ...observed, readingRequested:applicationCalls.slice(callsBeforeExpiryReconnect).some(isProtectedReadingCall),
+        ...observed, branchAccessRequested:applicationCalls.slice(callsBeforeExpiryReconnect).some(isFreshBranchAccessCall),
+        readingRequested:applicationCalls.slice(callsBeforeExpiryReconnect).some(isProtectedReadingCall),
       }));
       throw error;
     }
@@ -553,11 +559,13 @@ try {
     await until("New authenticated document did not stay on the readings route",()=>
       evaluate(`location.href===${JSON.stringify(origin+recoveryPath)} && !(${loginReady})
         && performance.getEntriesByType("navigation")[0]?.name===${JSON.stringify(origin+recoveryPath)}`));
-    await until("Readings permission did not result in a scoped reading request after reauth",()=>
-      applicationCalls.slice(callsAfterExpirySignIn).some(isProtectedReadingCall));
+    await until("Authenticated readings reload did not revalidate the branch",()=>
+      applicationCalls.slice(callsAfterExpirySignIn).some(isFreshBranchAccessCall));
     await until("Fresh password after expiry did not render the committed reading",()=>
       evaluate(`location.href===${JSON.stringify(origin+recoveryPath)} && (${committedReading})===1`));
-    console.log("PR359_NATIVE_BUILT_EXPIRED_LEASE_REAUTH_PASS reconnect_did_not_revive=true renewed_after_password=true permitted_first_route=true protected_reading_restored=true authenticated_reload=true");
+    assert.ok(!applicationCalls.slice(callsBeforeExpiryReconnect).some(isInvoiceMessagingList),
+      "reauthentication and reload must not request invoice or delivery lists for the readings-only identity");
+    console.log("PR359_NATIVE_BUILT_EXPIRED_LEASE_REAUTH_PASS reconnect_did_not_revive=true renewed_after_password=true permitted_first_route=true protected_reading_restored=true authenticated_reload=true branch_revalidated=true no_invoice_messaging_lists=true");
     // Only fixed scope and successful assertions are exported, never data
     // from the browser profile, credentials, or transient fixture paths.
     await writeFile(evidencePath,JSON.stringify({
@@ -573,6 +581,7 @@ try {
       simulatedExpiryProtectedReadingsRouteDenied:true,simulatedExpiryProtectedReadingOriginCalls:0,
       expiredLeaseReconnectDidNotRevive:true,expiredLeaseFreshSignIn:true,
       expiredLeasePermittedReadingsRestored:true,expiredLeaseAuthenticatedReload:true,
+      expiredLeaseBranchRevalidated:true,readingOnlyInvoiceMessagingListsRequested:false,
       androidHttpReadingRowsAfterReconnect:1,androidHttpReadingStatus:"pending_review",
       collectionsRouteDenied:true,paymentListRequested:false,
       offlineLogoutRemovedToken:true,offlineLogoutRevokedLease:true,offlineLogoutSurvivedReconnect:true,offlineLogoutClearedMountedPeerTab:true,
