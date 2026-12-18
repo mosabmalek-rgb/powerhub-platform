@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Normal cashier workflow on the disposable restored schema. The current
-# fixture lives only in this clone, which the caller drops. Test both outcomes
-# of a receipt that already holds the session row lock.
+# fixture lives only in this clone, which the caller drops. Test standard
+# receipt commit/rollback and a discounted collection before close.
 cba_collector_lock_race() (
   set -euo pipefail
   [[ "$kind" == historical-candidate && "$clone" == pr359_runtime_integration_test ]]
@@ -15,32 +15,49 @@ cba_collector_lock_race() (
   sed -e 's/cba-a2-vis-fixture/cba-collector-race-fixture/g' \
       -e 's/cba-a2-vis@example.invalid/cba-collector-race@example.invalid/g' \
       supabase/tests/pr359_cba_composed_payment_visibility_fixture.sql | sql >"$work/seed" 2>&1 || { cat "$work/seed" >&2; exit 1; }
-  for outcome in COMMIT ROLLBACK; do
-    case "$outcome" in
-      COMMIT) expected_cash=17; expected_payments=1 ;;
-      ROLLBACK) expected_cash=5; expected_payments=0 ;;
+  for scenario in COMMIT ROLLBACK DISCOUNT; do
+    discounted=false
+    phone=0000000122
+    case "$scenario" in
+      COMMIT) outcome=COMMIT; expected_cash=17; expected_payments=1 ;;
+      ROLLBACK) outcome=ROLLBACK; expected_cash=5; expected_payments=0 ;;
+      DISCOUNT) outcome=COMMIT; expected_cash=17; expected_payments=1; discounted=true; phone=0000000123 ;;
     esac
-    scope="$(sql -qAt <<'SQL'
+    scope="$(sql -qAt -v phone="$phone" -v discounted="$discounted" <<'SQL'
 SET ROLE service_role;
 SELECT t.id AS tenant,s.id AS site,u.id AS actor,a.id AS account,b.id AS subscriber
 FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id
 JOIN public.company_accounts a ON a.tenant_id=t.id AND a.name='CB-A receipt cash'
-JOIN public.subscribers b ON b.tenant_id=t.id AND b.site_id=s.id AND b.phone='0000000122'
+JOIN public.subscribers b ON b.tenant_id=t.id AND b.site_id=s.id AND b.phone=:'phone'
 JOIN public.users u ON u.email='cba-collector-race@example.invalid'
 WHERE t.slug='cba-collector-race-fixture' \gset
 SELECT session_id FROM public.powerhub_open_collector_session(:tenant,:site,:actor,5,'Disposable collector concurrency') \gset
-SELECT :tenant,:site,:actor,:account,:subscriber,:session_id;
+\if :discounted
+INSERT INTO public.invoices(tenant_id,site_id,subscriber_id,invoice_no,billing_period,due_date,
+  previous_reading,current_reading,consumption_kwh,price_per_kwh,total_amount,paid_amount,balance_due,status,created_by_user_id)
+VALUES(:tenant,:site,:subscriber,'CBA-COLLECTOR-RACE-INVOICE',to_char(now(),'YYYY-MM'),
+  now()+interval '10 days',0,14,14,1,14,0,14,'issued',:actor)
+RETURNING id AS invoice_id \gset
+\else
+\set invoice_id 0
+\endif
+SELECT :tenant,:site,:actor,:account,:subscriber,:session_id,:invoice_id;
 SQL
     )"
-    [[ "$scope" =~ ^[0-9]+\|[0-9]+\|[0-9]+\|[0-9]+\|[0-9]+\|[0-9]+$ ]]
-    IFS='|' read -r tenant site actor account subscriber session_id <<<"$scope"
-    sql -qAt >"$work/writer" 2>&1 <<SQL &
+    [[ "$scope" =~ ^[0-9]+\|[0-9]+\|[0-9]+\|[0-9]+\|[0-9]+\|[0-9]+\|[0-9]+$ ]]
+    IFS='|' read -r tenant site actor account subscriber session_id invoice_id <<<"$scope"
+    sql -qAt -v discounted="$discounted" >"$work/writer" 2>&1 <<SQL &
 BEGIN;
 SET LOCAL statement_timeout='28s';
 SET LOCAL ROLE service_role;
 SET LOCAL application_name='cba_collector_receipt';
+\if :discounted
+SELECT payment_id FROM public.powerhub_create_payment_with_discount($tenant,$site,$actor,$subscriber,$invoice_id,
+ 'CBA-COLLECTOR-RACE-DISCOUNT',12,'cash',$account,NULL,NULL,NULL,NULL,NULL,$session_id,gen_random_uuid(),2,'Disposable collector discount');
+\else
 SELECT payment_id FROM public.powerhub_create_payment($tenant,$site,$actor,$subscriber,NULL,
- 'CBA-COLLECTOR-RACE-$outcome',12,'cash',$account,NULL,NULL,NULL,NULL,NULL,$session_id,gen_random_uuid());
+ 'CBA-COLLECTOR-RACE-$scenario',12,'cash',$account,NULL,NULL,NULL,NULL,NULL,$session_id,gen_random_uuid());
+\endif
 SELECT pg_sleep(10);
 $outcome;
 SQL
@@ -86,7 +103,14 @@ SQL
        AND (SELECT count(*) FROM public.payments WHERE tenant_id=$tenant AND site_id=$site
          AND collector_session_id=$session_id AND status='completed' AND amount=12)=$expected_payments
        AND NOT EXISTS(SELECT 1 FROM public.notification_messages WHERE tenant_id=$tenant)" </dev/null)" == t ]]
-    if [[ "$outcome" == COMMIT ]]; then
+    if [[ "$discounted" == true ]]; then
+      [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM public.invoices WHERE id=$invoice_id
+         AND tenant_id=$tenant AND site_id=$site AND subscriber_id=$subscriber AND status='paid'
+         AND total_amount=12 AND paid_amount=12 AND discount_amount=2 AND balance_due=0)
+         AND (SELECT count(*) FROM public.billing_adjustments WHERE tenant_id=$tenant AND site_id=$site
+           AND invoice_id=$invoice_id AND adjustment_type='manual_collection_discount' AND amount=2 AND state='applied')=1" </dev/null)" == t ]]
+      echo 'PR359_CBA_RESTORED_COLLECTOR_DISCOUNT_ORDER_PASS; one cash receipt; one discount; zero invoice balance; close includes cash only'
+    elif [[ "$outcome" == COMMIT ]]; then
       echo 'PR359_CBA_RESTORED_COLLECTOR_COMMIT_ORDER_PASS; normal receipt committed first; one payment; close includes receipt; no messages'
     else
       echo 'PR359_CBA_RESTORED_COLLECTOR_ROLLBACK_ORDER_PASS; close waited for receipt rollback; zero persisted payments; opening cash only; no messages'
