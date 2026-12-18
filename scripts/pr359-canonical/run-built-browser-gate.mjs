@@ -363,10 +363,10 @@ try {
       assert.deepEqual(result,{
         disconnected:true,emptyInitial:true,wrongDeviceDenied:true,wrongIdentityDenied:true,wrongNumericIdentityDenied:true,
         wrongSiteDenied:true,expiryDenied:true,wrongSubscriberDenied:true,tamperedRosterDenied:true,deniedBeforeWrite:true,saved:true,replay:true,changedReplayDenied:true,
-        oneExactReading:true,neverAttempted:true,
+        oneExactReading:true,neverAttempted:true,financialOutboxUntouched:true,
       },"real signed proof may write only one local pending reading while disconnected");
       assert.equal(applicationCalls.length,callsAtStart,"isolated queue proof called a protected application API");
-      console.log("PR359_NATIVE_SIGNED_OFFLINE_OUTBOX_PASS real_committed_grant=true disconnected=true pending_only=true exact_replay_one=true identity_device_site_expiry_denied=true numeric_identity_signed=true signed_roster=true tampered_roster_denied=true protected_calls=0 issuance_enabled=false");
+      console.log("PR359_NATIVE_SIGNED_OFFLINE_OUTBOX_PASS real_committed_grant=true disconnected=true pending_only=true exact_replay_one=true identity_device_site_expiry_denied=true numeric_identity_signed=true signed_roster=true tampered_roster_denied=true financial_outbox_untouched=true protected_calls=0 issuance_enabled=false");
       // Precache a pinned, test-only shell before disconnecting. Grant storage is
       // separate and supplies neither a key nor a scope nor an access token.
       const setNetwork=offline=>isolatedFixture.send("Network.emulateNetworkConditions",{
@@ -393,7 +393,7 @@ try {
       await until("Cold fixture did not reload from cache",()=>inTab(
         'navigator.onLine===false && !window.cbaPreviousDocument && typeof window.inspectColdOutbox==="function"'));
       const coldResult=await inTab("window.inspectColdOutbox()");
-      assert.deepEqual(coldResult,{disconnected:true,controlled:true,valid:true,expiryDenied:true,pendingSurvives:true,neverAttempted:true});
+      assert.deepEqual(coldResult,{disconnected:true,controlled:true,valid:true,expiryDenied:true,pendingSurvives:true,neverAttempted:true,financialOutboxUntouched:true});
       assert.equal(coldNetworkRequests,0,"cold shell used the server");
       assert.equal(applicationCalls.length,callsAtStart,"cold shell called an application API");
       console.log("PR359_NATIVE_SIGNED_OFFLINE_COLD_RELOAD_PASS new_document=true cache_only=true pinned_scope=true exactly_one_pending=true expiry_denied=true protected_calls=0 issuance_enabled=false");

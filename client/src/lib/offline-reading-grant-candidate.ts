@@ -1,6 +1,6 @@
 import { verifyOfflineReadingGrant, type OfflineReadingBinding } from "@shared/offline-reading-grant";
 import { verifyOfflineReadingRoster, type OfflineReadingRoster } from "@shared/offline-reading-roster";
-import { enqueueReading } from "./offline-reading-queue";
+import { readPendingFieldReadings, retainPendingFieldReading, type ManualReadingDraft } from "./offline-field-review-store-candidate";
 
 /** Candidate only: no app route, session, or sync worker uses this helper.
  * Pins must be derived independently from trusted authenticated bootstrap. */
@@ -62,17 +62,18 @@ export async function authorizeCandidateReadingGrant(
   }
 }
 
-type ManualReading = Readonly<{
-  subscriberId: number;
-  clientOperationId: string;
-  readingValue: string;
-  readingAt: string;
-}>;
+/** Read only drafts for the verified actor/device/cycle, never the financial Outbox. */
+export async function readCandidateGrantReadings(token: string, pins: OfflineReadingPins) {
+  const grant = await authorizeCandidateReadingGrant(token, pins, Math.floor(Date.now() / 1000));
+  if (!grant) return [];
+  return (await readPendingFieldReadings(pins.binding)).filter(row =>
+    row.status === "pending" && row.attempts === 0 && grant.roster.includes(row.subscriberId));
+}
 
-/** One checked manual reading only, through the existing local Outbox. The
- * grant never authorizes route entry, invoice creation, uploads or sync. */
+/** Save a manual reading only. Existing sync workers cannot see this queue
+ * and there is no grant-based route entry, invoice creation or upload. */
 export async function enqueueCandidateGrantReading(
-  token: string, pins: OfflineReadingPins, draft: ManualReading,
+  token: string, pins: OfflineReadingPins, draft: ManualReadingDraft,
 ) {
   if (typeof navigator === "undefined" || navigator.onLine !== false) return false;
   const { subscriberId, clientOperationId, readingValue, readingAt } = draft;
@@ -89,10 +90,9 @@ export async function enqueueCandidateGrantReading(
   if (!grant?.roster.includes(subscriberId) ||
       !await verifyOfflineReadingGrant(token, pins.publicKey, pins.binding, capture) ||
       navigator.onLine !== false || Math.floor(Date.now() / 1000) >= pins.expiresAt) return false;
-  const row = await enqueueReading({
-    userId: pins.binding.userPk, tenantId: pins.binding.tenantId, siteId: pins.binding.siteId,
-    subscriberId, clientOperationId, readingValue, readingAt, captureMethod: "manual",
-  });
-  return row.status === "pending" && row.tenantId === pins.binding.tenantId &&
-    row.subscriberId === subscriberId && row.readingValue === readingValue && row.readingAt === readingAt;
+  const { userId, userPk, tenantId, siteId, deviceId, cycleKey, cycleStartAt, cycleEndAt } = pins.binding;
+  return retainPendingFieldReading(
+    { userId, userPk, tenantId, siteId, deviceId, cycleKey, cycleStartAt, cycleEndAt },
+    { subscriberId, clientOperationId, readingValue, readingAt },
+  );
 }

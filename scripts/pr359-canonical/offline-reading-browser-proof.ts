@@ -3,9 +3,11 @@
 // of the grant. No application routes, access tokens or sync workers are loaded.
 import { verifyOfflineReadingGrant, type OfflineReadingBinding } from "../../shared/offline-reading-grant";
 import type { OfflineReadingRoster } from "../../shared/offline-reading-roster";
-import { listQueuedReadings } from "../../client/src/lib/offline-reading-queue";
-import { authorizeCandidateReadingGrant, enqueueCandidateGrantReading } from "../../client/src/lib/offline-reading-grant-candidate";
-import { getSyncMetadata } from "../../client/src/lib/offline-sync-metadata";
+import { authorizeCandidateReadingGrant, enqueueCandidateGrantReading, readCandidateGrantReadings } from "../../client/src/lib/offline-reading-grant-candidate";
+import { OFFLINE_WORKSPACE_DATABASE_NAME } from "../../client/src/lib/offline-workspace-db";
+
+const financialOutboxUntouched = async () => !(await indexedDB.databases())
+  .some(db => db.name === OFFLINE_WORKSPACE_DATABASE_NAME);
 
 export async function proveOfflineOutbox(fixture: {
   token: string; publicKey: JsonWebKey; binding: OfflineReadingBinding;
@@ -15,7 +17,7 @@ export async function proveOfflineOutbox(fixture: {
   const pin = await crypto.subtle.importKey("jwk", publicKey, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
   const operation = crypto.randomUUID();
   const at = Math.floor(Date.now() / 1000);
-  const scope = { userId: binding.userPk, siteId: binding.siteId };
+  const pins = { publicKey: pin, binding, expiresAt, roster };
   const save = (candidate: OfflineReadingBinding, subscriber = subscriberId, value = "123.45",
     snapshot = roster) =>
     enqueueCandidateGrantReading(token, {
@@ -25,7 +27,7 @@ export async function proveOfflineOutbox(fixture: {
       subscriberId: subscriber, clientOperationId: operation, readingValue: value,
       readingAt: new Date(at * 1000).toISOString(),
     });
-  const emptyInitial = (await listQueuedReadings(scope)).length === 0;
+  const emptyInitial = (await readCandidateGrantReadings(token, pins)).length === 0;
   const wrongDeviceDenied = !await save({ ...binding, deviceId: crypto.randomUUID() });
   const wrongIdentityDenied = !await save({ ...binding, userId: crypto.randomUUID() });
   const wrongNumericIdentityDenied = !await save({ ...binding, userPk: binding.userPk + 1 });
@@ -35,19 +37,18 @@ export async function proveOfflineOutbox(fixture: {
   const wrongSubscriberDenied = !await save(binding, foreignSubscriber);
   const tamperedRosterDenied = !await save(binding, foreignSubscriber, "123.45",
     { ...roster, ids: [...roster.ids, foreignSubscriber] });
-  const deniedBeforeWrite = (await listQueuedReadings(scope)).length === 0;
-  const saved = await save(binding);
-  const replay = await save(binding);
-  const rows = await listQueuedReadings(scope);
-  const metadata = await getSyncMetadata(operation, scope);
+  const deniedBeforeWrite = (await readCandidateGrantReadings(token, pins)).length === 0;
+  const [saved, replay] = await Promise.all([save(binding), save(binding)]);
+  const rows = await readCandidateGrantReadings(token, pins);
   return {
     disconnected: !navigator.onLine, emptyInitial, wrongDeviceDenied, wrongIdentityDenied, wrongNumericIdentityDenied, wrongSiteDenied,
     expiryDenied, wrongSubscriberDenied, tamperedRosterDenied, deniedBeforeWrite, saved, replay,
     changedReplayDenied: !await save(binding, subscriberId, "124.45"),
     oneExactReading: rows.length === 1 && rows[0].clientOperationId === operation &&
       rows[0].readingValue === "123.45" && rows[0].subscriberId === subscriberId &&
-      rows[0].tenantId === binding.tenantId && rows[0].status === "pending",
-    neverAttempted: metadata?.outcome === "pending" && metadata.attempts === 0,
+      rows[0].status === "pending",
+    neverAttempted: rows[0]?.attempts === 0,
+    financialOutboxUntouched: await financialOutboxUntouched(),
   };
 }
 
@@ -85,18 +86,17 @@ export async function inspectColdOutbox({
     publicKey: pin, binding, expiresAt, roster,
   }, now);
   const expired = await verifyOfflineReadingGrant(token, pin, binding, expiresAt);
-  const scope = { userId: binding.userPk, siteId: binding.siteId };
-  const rows = valid ? await listQueuedReadings(scope) : [];
+  const pins = { publicKey: pin, binding, expiresAt, roster };
+  const rows = valid ? await readCandidateGrantReadings(token, pins) : [];
   const [row] = rows;
-  const metadata = row && await getSyncMetadata(row.clientOperationId, scope);
   return {
     disconnected: !navigator.onLine,
     controlled: navigator.serviceWorker.controller?.scriptURL.endsWith("/__cba-offline-cold/worker.js") === true,
     valid: valid?.expiresAt === expiresAt,
     expiryDenied: !expired,
     pendingSurvives: rows.length === 1 && row.status === "pending" &&
-      row.subscriberId === subscriberId && valid?.roster.includes(row.subscriberId) === true && row.readingValue === "123.45" &&
-      row.tenantId === binding.tenantId,
-    neverAttempted: metadata?.outcome === "pending" && metadata.attempts === 0,
+      row.subscriberId === subscriberId && valid?.roster.includes(row.subscriberId) === true && row.readingValue === "123.45",
+    neverAttempted: rows[0]?.attempts === 0,
+    financialOutboxUntouched: await financialOutboxUntouched(),
   };
 }

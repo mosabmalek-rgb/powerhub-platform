@@ -66,3 +66,43 @@ jobs:
       - name: Non-authorizing boundary
         if: always()
         run: echo 'FULL_CALLER_CLOSURE_APPROVED=FALSE; GLOBAL_LOCK_ORDER_APPROVED=FALSE'
+
+  accrual-lock-boundary:
+    if: github.ref == 'refs/heads/test/cba-runtime-integration-20261207'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: financial_d6_fingerprint_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d financial_d6_fingerprint_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PGDATABASE: financial_d6_fingerprint_test
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Observe exact lock owners and both ordering directions
+        run: |
+          psql -X -v ON_ERROR_STOP=1 -f supabase/tests/financial_d6_versioned_fingerprint.sql
+          bash supabase/tests/financial_d8_versioned_close_payroll_race.sh
+          psql -X -v ON_ERROR_STOP=1 -f supabase/tests/financial_d21_close_three_writers_setup.sql
+          bash supabase/tests/financial_d21_close_three_writers_race.sh
+          psql -X -v ON_ERROR_STOP=1 -f supabase/tests/financial_d22_close_first_setup.sql
+          bash supabase/tests/financial_d22_close_first_three_writers_race.sh
+      - name: Non-authorizing boundary
+        if: always()
+        run: echo 'DISPOSABLE_D2_AGGREGATOR_ONLY; GLOBAL_LOCK_ORDER_APPROVED=FALSE'
