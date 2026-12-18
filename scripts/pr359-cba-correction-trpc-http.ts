@@ -17,7 +17,11 @@ import { z } from "zod";
 import { supabaseAdmin } from "../server/supabase-admin";
 import type { SupabaseProfileUser } from "../server/supabase-profile";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { spawn } from "node:child_process";
+import { spawn, execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { generateKeyPair } from "jose";
+import { issueOfflineReadingCandidate } from "../server/offline-reading-issuer-candidate";
+import { verifyOfflineReadingGrant } from "../shared/offline-reading-grant";
 import { once } from "node:events";
 import {writeFile} from "node:fs/promises";
 import {join,resolve} from "node:path";
@@ -32,6 +36,20 @@ async function main(){
  assert.equal(process.env.GITHUB_REF,"refs/heads/test/cba-runtime-integration-20261207");
  assert.equal(process.env.LOCAL_PROJECT,process.env.RUNNER_TEMP+"/pr359-cba-independent-restore");
  assert.ok(!process.env.VERCEL&&!process.env.VERCEL_ENV);
+ const dbId=process.env.CBA_OFFLINE_PROOF_DB_ID??"";
+ assert.match(dbId,/^[0-9a-f]{64}$/);
+ assert.equal(dbId.length,64);
+ const keys=await generateKeyPair("ES256");
+ const cloneSql=async(statement:string)=>{
+  const {stdout}=await promisify(execFile)("docker",["--host","unix:///var/run/docker.sock","exec",dbId,
+   "psql","-X","-w","-h","/var/run/postgresql","-U","postgres","-d","pr359_runtime_integration_test",
+   "-qAt","-v","ON_ERROR_STOP=1","-c",
+   "BEGIN; SET LOCAL statement_timeout='5s'; DO $guard$ BEGIN IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'postgres' OR current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'off' OR pg_is_in_recovery() THEN RAISE EXCEPTION 'CB_A_OFFLINE_FENCE_DISPOSABLE_ONLY'; END IF; END $guard$; "+statement+"; COMMIT;"],
+   {timeout:10000,maxBuffer:4096});
+  return stdout.trim();
+ };
+ const strictUuid=(value:string)=>value.length===36&&/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
+ const now=()=>Math.floor(Date.now()/1000);
  const upstream=new URL(process.env.CBA_TRPC_GATEWAY??"");
  assert.equal(upstream.protocol,"http:");
  assert.equal(upstream.hostname,"127.0.0.1");
@@ -100,8 +118,8 @@ async function main(){
   app.get("/api/health",healthHandler);
   app.use("/api/trpc",createExpressMiddleware({router:appRouter,createContext}));
 
-  // This router exists only in the guarded loopback harness. It cannot
-  // reserve a grant or return a signing key/token.
+  // Only the restored-clone harness can sign with this ephemeral key.
+  // The test never returns the token or key and mounts no production route.
   app.use("/cba-offline-proof",createExpressMiddleware({
    createContext,
    router:router({eligibility:protectedProcedure.input(z.object({siteId:z.number().int().positive()}).strict()).query(async({ctx,input})=>{
@@ -109,6 +127,33 @@ async function main(){
     const {cycle,error}=await resolveMobileReadingCycle(entitlement.tenantId,entitlement.siteId,new Date());
     if(error||!cycle)throw new TRPCError({code:"PRECONDITION_FAILED",message:"Disposable canonical cycle unavailable"});
     return {entitlement,cycle,issueEnabled:false};
+   }),committedGrant:protectedProcedure.input(z.object({siteId:z.number().int().positive()}).strict()).mutation(async({ctx,input})=>{
+    const deviceId=ctx.req.headers["x-powerhub-device-id"];
+    if(ctx.user.email!=="cba-mobile-http-reader@example.invalid"||typeof deviceId!=="string"||!strictUuid(deviceId))
+     throw new TRPCError({code:"FORBIDDEN"});
+    const grant=await issueOfflineReadingCandidate({userPk:ctx.user.id,userId:ctx.user.openId},
+     deviceId,input.siteId,keys.privateKey,{
+      now,
+      resolveEntitlement:resolveSupabaseOfflineReadingEntitlement,
+      resolveCycle:async(tenantId,siteId,at)=>{
+       const {cycle,error}=await resolveMobileReadingCycle(tenantId,siteId,new Date(at));
+       return error?null:cycle;
+      },
+      reserve:async({userId,deviceId,issuedAt,expiresAt})=>{
+       assert.ok(strictUuid(userId)&&strictUuid(deviceId)&&Number.isSafeInteger(issuedAt)&&Number.isSafeInteger(expiresAt));
+       const row=await cloneSql("SELECT user_id,device_id,extract(epoch FROM reserved_until)::bigint FROM cba_offline_issuer_race.reserve_for_live_device('"+userId+"'::uuid,'"+deviceId+"'::uuid,to_timestamp("+issuedAt+"),to_timestamp("+expiresAt+"))");
+       if(!row)return null;
+       const [receiptUser,receiptDevice,until]=row.split("|");
+       assert.equal(row.split("|").length,3);
+       return {userId:receiptUser,deviceId:receiptDevice,reservedUntil:Number(until)};
+      },
+     });
+    if(!grant)throw new TRPCError({code:"FORBIDDEN"});
+    const verified=await verifyOfflineReadingGrant(grant.token,keys.publicKey,grant.binding,now());
+    assert.equal(verified?.expiresAt,grant.expiresAt);
+    assert.equal(await verifyOfflineReadingGrant(grant.token,keys.publicKey,{...grant.binding,deviceId:randomUUID()},now()),null);
+    assert.equal(await verifyOfflineReadingGrant(grant.token,keys.publicKey,grant.binding,grant.expiresAt),null);
+    return {verified:true,expiresAt:grant.expiresAt,issueEnabled:false};
    })}),
   }));
   app.use("/trpc",createExpressMiddleware({
@@ -513,6 +558,14 @@ async function main(){
    const body=await req.json();
    return {status:req.status,data:body.result?.data?.json,error:body.error?.json?.data?.code};
   };
+  const committedGrant=async(deviceId:string,accessToken?:string)=>{
+   const response=await fetch(origin+"/cba-offline-proof/committedGrant",{
+    method:"POST",headers:{"content-type":"application/json","x-powerhub-device-id":deviceId,...(accessToken?{authorization:"Bearer "+accessToken}:{})},
+    body:JSON.stringify({json:{siteId:site}}),signal:AbortSignal.timeout(15000),
+   });
+   const body=await response.json();
+   return {status:response.status,data:body.result?.data?.json,error:body.error?.json?.data?.code};
+  };
   try{
    assert.equal((await eligibility({siteId:site})).error,"UNAUTHORIZED");
    assert.equal((await eligibility({siteId:site,userId:maker},access)).error,"BAD_REQUEST");
@@ -524,6 +577,18 @@ async function main(){
    assert.deepEqual(Object.keys(valid.data).sort(),["cycle","entitlement","issueEnabled"]);
    assert.equal((await eligibility({siteId:otherSite},access)).error,"FORBIDDEN");
    assert.equal((await eligibility({siteId:site},access,randomUUID())).error,"FORBIDDEN");
+   assert.equal((await committedGrant(offlineDevice)).error,"UNAUTHORIZED");
+   assert.equal((await committedGrant(randomUUID(),access)).error,"FORBIDDEN");
+   const grant=await committedGrant(offlineDevice,access);
+   assert.equal(grant.status,200,"authenticated committed offline receipt: "+grant.error);
+   assert.deepEqual(Object.keys(grant.data).sort(),["expiresAt","issueEnabled","verified"]);
+   assert.equal(grant.data.verified,true);
+   assert.equal(grant.data.issueEnabled,false);
+   assert.ok(grant.data.expiresAt>now()&&grant.data.expiresAt<=now()+48*3600);
+   // A second database session sees the committed receipt; no token is exposed.
+   const [userId,deviceId,expiry]=(await cloneSql("SELECT user_id,device_id,extract(epoch FROM reserved_until)::bigint FROM cba_offline_issuer_race.cba_offline_issuer_fence")).split("|");
+   assert.deepEqual([userId,deviceId,Number(expiry)],[authBody.user.id,offlineDevice,grant.data.expiresAt]);
+   console.log("PR359_CBA_OFFLINE_AUTH_COMMITTED_GRANT_PASS committed_receipt=true separate_observer=true disposable_key=true wrong_device_denied=true exact_expiry_denied=true issuance_enabled=false");
   }finally{
    const release=await fetch(origin+"/api/trpc/auth.releaseDevice",{
     method:"POST",headers:{"content-type":"application/json",authorization:"Bearer "+access,"x-powerhub-device-id":offlineDevice},
