@@ -518,6 +518,29 @@ async function main(){
   }
   assert.equal((await setStatus("submitted",maker)).error,"BAD_REQUEST","locked row is immutable");
   assert.equal((await invoke("settlements.create",createSettlement,"POST",maker)).error,"BAD_REQUEST","locked period cannot overlap");
+  // A response lost before settlement closed may be retried afterwards.
+  // Verify the exact committed result without allowing any new posting or audit.
+  const correctionWriteCounts=async()=>Promise.all(
+   (["payments","account_transactions","financial_gl_entries","audit_logs"] as const).map(async table=>{
+    const result=await supabaseAdmin().from(table).select("id",{count:"exact",head:true})
+     .eq("tenant_id",tenant).eq("site_id",site);
+    assert.ok(!result.error&&Number.isSafeInteger(result.count),"locked replay count for "+table);
+    return result.count;
+   })
+  );
+  const countsBeforeLockedReplay=await correctionWriteCounts();
+  for(const {kind,approval,expected,operationId} of fresh){
+   const original=postingResults.find(row=>row.operationId===operationId);
+   assert.ok(original,"missing original committed correction");
+   const replay=await invoke("approve",approval,"POST",checker);
+   assert.equal(replay.status,200,kind+" exact approval retry after settlement lock");
+   assert.deepEqual([replay.data?.operationId,replay.data?.status,replay.data?.replayed,
+    replay.data?.accountingCertification],[operationId,expected,true,"NOT_CERTIFIED"]);
+   assert.equal(replay.data?.[kind==="receipt"?"refundGLEntryId":kind==="refund"?"recoveryGLEntryId":"glEntryId"],original.entryId);
+  }
+  assert.deepEqual(await correctionWriteCounts(),countsBeforeLockedReplay,"locked correction replays cannot post or audit again");
+  assert.deepEqual((await listSettlement()).ledgerBreakdown,draft.ledgerBreakdown);
+  console.log("PR359_CBA_RESTORED_TRPC_CORRECTION_REPLAY_AFTER_SETTLEMENT_LOCK_PASS families=3 original_entries=true counts_unchanged=true");
   // Exercise the actual BEFORE UPDATE guards, not just the settlement API.
   // Moving a completed receipt out of the locked window still changes the
   // old snapshot; moving its cash transaction before the start also changes
