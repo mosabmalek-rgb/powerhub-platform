@@ -93,6 +93,13 @@ const persistentFenceRpc=catalog.objects.find(r=>normalize(r.id)===normalize("po
 assert.ok(persistentFenceRpc&&!persistentFenceRpc.anon_execute&&!persistentFenceRpc.authenticated_execute&&persistentFenceRpc.security_definer);
 assert.ok(persistentFenceRpc.acl_grants.some(g=>g[1]==="service_role"&&g[2]==="EXECUTE"&&g[3]===false));
 assert.ok(persistentFenceRpc.acl_grants.every(g=>["postgres","service_role"].includes(g[1])));
+const fenceProviderBoundary=disposition.rows.find(row=>row.schema==="public"&&row.kind==="function"&&row.id===persistentFenceRpc.id);
+assert.ok(fenceProviderBoundary,"offline reservation RPC missing from the A5 disposition");
+assert.equal(fenceProviderBoundary.classification,"SHARED_DEPENDENCY_CANDIDATE");
+assert.equal(fenceProviderBoundary.frontier,"candidate_only");
+assert.equal(fenceProviderBoundary.reviewerLane,"managed_dependencies");
+assert.deepEqual(fenceProviderBoundary.managedSourceSections.flatMap(section=>section.managedSchemas),["cron"]);
+assert.equal(fenceProviderBoundary.dependencyClosureApproved,false);
 for(const id of archived)assert.ok(!currentIds.has(id),"archived identity present: "+id);
 assert.ok(currentIds.has(normalize(build.invoiceShare.selectedContract)));
 for(const id of [
@@ -128,7 +135,8 @@ const bindings=required.map(path=>{
 const hostedProviderComparison=compareHostedProviderObservation(provider,revision,JSON.parse(readFileSync("docs/security/pr359-cba-staging-provider-fingerprint-20261217.json","utf8")));
 const providerComponentComparison=compareProviderComponents(json("provider-components.json"),JSON.parse(readFileSync("docs/security/pr359-cba-staging-provider-components-20261217.json","utf8")));
 assert.equal(disposition.counts.incomingFkCounts.exactHistoricalDigestReconstructed,3);
-assert.deepEqual(disposition.counts.newCandidateSecurity,{functions:77,relations:8,unprivilegedFunctionExecute:0,unprivilegedRelationGrants:0,relationsWithoutRls:0});
+// The offline reservation RPC reads cron.launch_active_jobs; it is checked above, not counted as app-only.
+assert.deepEqual(disposition.counts.newCandidateSecurity,{functions:76,relations:8,unprivilegedFunctionExecute:0,unprivilegedRelationGrants:0,relationsWithoutRls:0});
 const legacyObservation=JSON.parse(readFileSync("docs/security/pr359-cba-staging-legacy-preflight-20261217.json","utf8"));
 assert.equal(legacyObservation.environment,"powerhub-staging-dr");
 assert.match(legacyObservation.observedDate,/^\d{4}-\d{2}-\d{2}$/);
@@ -155,7 +163,7 @@ const result={
  financialCorrections:{...finance,accountingDocumentClosure,ownerPolicyDecision,technicalMappingAcceptance:{scope:"refundable subscriber deposits and source-backed corrections on independent disposable restore",chartVerified:true,documentCoverageVerified:true,subscriberPeriodReconciliationVerified:true,sourceFingerprintsVerified:true,zeroApplicationDmlVerified:true,sourceLockTransactionRolledBack:true,technicalTestsPassed:true,policySource:"docs/security/pr359-cba-refundable-deposit-accounting-mapping-20261218.md",policySourceSha256:bindings.find(b=>b.path==="docs/security/pr359-cba-refundable-deposit-accounting-mapping-20261218.md").sha256,professionalCertification:false,operationalCutoverApproved:false},mixedFamilyHttpConcurrencyPassed:true,crossPeriodCashCorrectionRacePassed:true,settlementSourceRacePassed:true,globalLockOrderApproved:false,operationalCutoverApproved:false},
  messaging:{committedPaymentQueuePassed:true,committedSourceCrosswalkPassed:true,independentLateDiscoveryAndBacklogPassed:true,validAndInvalidReceiptBoundaryPassed:true,legacyProducerCleanStartBoundaryPassed:true,providerDeliveryTested:false,hostedCutoverApproved:false,legacyObservation,localV2Preflight,postInstallV2PreflightRequired:true},
  managedDependencies:{localRootParityPassed:true,localChildParityPassed:true,providerOwnershipApproved:false,providerSymbolsUnchanged:Object.keys(provider.before.symbols).length,
-  postgresMajor:provider.before.postgresMajor,hostedCompatibilityApproved:false,hostedProviderComparison,providerComponentComparison,localRealtimeRollback,newCandidateSecurity:disposition.counts.newCandidateSecurity,reviewedIncomingForeignKeys:disposition.counts.incomingFkCounts},
+  postgresMajor:provider.before.postgresMajor,hostedCompatibilityApproved:false,offlineFence:{identity:fenceProviderBoundary.id,lexicalManagedSchemas:["cron"],dependencyClosureApproved:false},hostedProviderComparison,providerComponentComparison,localRealtimeRollback,newCandidateSecurity:disposition.counts.newCandidateSecurity,reviewedIncomingForeignKeys:disposition.counts.incomingFkCounts},
  referenceSeed:{localRestorePassed:true,rows:150,relations:11,contract:referenceSeedContract,releaseSeedAccepted:false},
  knowledgeSeed:{localBootstrapPassed:true,articles:27,realAuthorApproved:false,identityTransferApproved:false},
  ownershipBoundary,
