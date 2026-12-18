@@ -14,6 +14,47 @@ BEGIN
  IF position('pg_advisory_xact_lock(hashtext(''invoice-share:'' || p_tenant_id::text || '':'' || p_invoice_id::text)::bigint)' IN pg_get_functiondef('public.powerhub_create_invoice_share_link(bigint,bigint,bigint,bigint,text,text,timestamptz)'::regprocedure))=0
  THEN RAISE EXCEPTION 'CB_A_SHARE_CURRENT_LOCK_CONTRACT_DRIFT'; END IF;
 END $guard$;
+-- Check installed definitions before adding the trial overload. This proves
+-- the named SQL producer set, not external deployments or dynamic SQL.
+DO $installed_callers$
+DECLARE
+ supported regprocedure := 'public.powerhub_create_invoice_share_link(bigint,bigint,bigint,bigint,text,text,timestamptz)'::regprocedure;
+ actual oid[];
+ expected oid[] := ARRAY[
+  'public.powerhub_enqueue_invoice_sms(bigint,bigint,bigint)'::regprocedure::oid,
+  'public.powerhub_queue_payment_sms(bigint,bigint,bigint,text,bigint,bigint,text,text)'::regprocedure::oid,
+  'public.powerhub_queue_selected_invoice_sms(bigint,bigint,bigint,bigint[])'::regprocedure::oid
+ ];
+ invoice_args text := $invoice$(p_tenant_id,p_site_id,v_actor_user_id,v_invoice.id,encode(digest(v_share_token,'sha256'),'hex'),left(v_share_token,8),null);$invoice$;
+ payment_args text := $payment$(p_tenant_id,p_site_id,p_user_id,p_invoice_id,encode(digest(v_share_token,'sha256'),'hex'),left(v_share_token,8),null);$payment$;
+BEGIN
+ IF (SELECT count(*) FROM pg_catalog.pg_proc p
+     WHERE p.pronamespace='public'::regnamespace AND p.proname='powerhub_create_invoice_share_link')<>1
+  OR (SELECT p.pronargdefaults FROM pg_catalog.pg_proc p WHERE p.oid=supported)<>0
+ THEN RAISE EXCEPTION 'CB_A_SHARE_INSTALLED_OVERLOAD_DRIFT'; END IF;
+ SELECT array_agg(p.oid ORDER BY p.oid) INTO actual
+ FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+ WHERE n.nspname IN ('public','powerhub_private')
+   AND p.prosrc ~* '\mpowerhub_create_invoice_share_link\M';
+ IF cardinality(actual) IS DISTINCT FROM 3 OR NOT (actual @> expected AND expected @> actual)
+ THEN RAISE EXCEPTION 'CB_A_SHARE_INSTALLED_CALLER_SET_DRIFT: %',actual::regprocedure[]; END IF;
+ IF EXISTS (
+  SELECT 1 FROM pg_catalog.pg_proc p WHERE p.oid=ANY(expected)
+  AND (regexp_count(p.prosrc,'\mpowerhub_create_invoice_share_link\M',1,'i')<>1
+   OR strpos(regexp_replace(lower(p.prosrc),'[[:space:]]','','g'),
+    'public.powerhub_create_invoice_share_link' ||
+    CASE WHEN p.proname='powerhub_queue_payment_sms' THEN payment_args ELSE invoice_args END)=0)
+ ) THEN RAISE EXCEPTION 'CB_A_SHARE_INSTALLED_CALLER_ARGUMENT_DRIFT'; END IF;
+ IF EXISTS (
+  SELECT 1 FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+  WHERE n.nspname IN ('public','powerhub_private')
+    AND (p.proname='powerhub_mobile_touch_session' OR p.prosrc ~* '\mpowerhub_mobile_touch_session\M')
+ ) THEN RAISE EXCEPTION 'CB_A_MOBILE_LEGACY_CATALOG_CALLER_DRIFT'; END IF;
+ IF NOT has_function_privilege('service_role',supported,'EXECUTE')
+  OR has_function_privilege('anon',supported,'EXECUTE') OR has_function_privilege('authenticated',supported,'EXECUTE')
+ THEN RAISE EXCEPTION 'CB_A_SHARE_SEVEN_ARG_EXECUTE_PRIVILEGE_DRIFT'; END IF;
+ RAISE NOTICE 'PR359_CBA_INSTALLED_CALLER_BOUNDARY_PASS share=3 named SQL producers seven_args=true mobile_legacy_literal_references=0 external_callers_certified=false';
+END $installed_callers$;
 ALTER TABLE public.invoice_share_links ADD COLUMN IF NOT EXISTS client_operation_id text;
 ALTER TABLE public.invoice_share_links ADD COLUMN IF NOT EXISTS created_by_user_id bigint REFERENCES public.users(id);
 CREATE UNIQUE INDEX IF NOT EXISTS invoice_share_links_client_operation_id_key

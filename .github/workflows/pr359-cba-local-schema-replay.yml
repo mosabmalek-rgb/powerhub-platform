@@ -37,33 +37,43 @@ jobs:
           test ! -e supabase/.temp/project-ref
           supabase start
           test "$(docker --host unix:///var/run/docker.sock inspect -f '{{.State.Running}}' supabase_db_pr359-cba-local-schema)" = true
-      - name: Replay unmodified historical migrations on local stack
+      - name: Verify immutable raw history negative control (0005 / 42883)
         id: historical_replay
         run: |
           set -euo pipefail
           cd "$LOCAL_PROJECT"
           test ! -e supabase/.temp/project-ref
+          test "$(git hash-object "$GITHUB_WORKSPACE/supabase/migrations/0005_restrict_rls_event_trigger.sql")" = df8b565d89f58827780fa720df850cdd81765d51
           cp "$GITHUB_WORKSPACE"/supabase/migrations/*.sql supabase/migrations/
-          printf 'Repository SQL files: '
-          find supabase/migrations -maxdepth 1 -name '*.sql' | wc -l
-          # v3 defaults to the unlinked local stack; retain an explicit local
-          # option if this installed CLI still exposes it.
-          test ! -e supabase/.temp/project-ref
+          raw_log="$RUNNER_TEMP/cba-raw-history-control.log"
           reset_help="$(supabase db reset --help)"
+          reset_args=(db reset --no-seed)
           if grep -q -- '--local' <<< "$reset_help"; then
-            supabase db reset --local --no-seed
-          else
-            supabase db reset --no-seed
+            reset_args+=(--local)
           fi
-          echo PR359_HISTORICAL_LOCAL_REPLAY_PASS
-      - name: Compose and check exact candidate in disposable database
-        run: bash scripts/pr359-cba-compose-local.sh historical supabase_db_pr359-cba-local-schema
-      - name: Characterize missing 0005 prerequisite with pinned upstream template (non-authorizing)
+          if supabase "${reset_args[@]}" > "$raw_log" 2>&1; then
+            cat "$raw_log"
+            echo 'CB_A_RAW_HISTORY_UNEXPECTED_SUCCESS: investigate provenance before using a different baseline' >&2
+            exit 1
+          fi
+          cat "$raw_log"
+          test "$(grep '^Applying migration ' "$raw_log" | tail -n 1)" = 'Applying migration 0005_restrict_rls_event_trigger.sql...'
+          test "$(grep -m 1 '^ERROR:' "$raw_log")" = 'ERROR: function public.rls_auto_enable() does not exist (SQLSTATE 42883)'
+          echo 'PR359_CBA_IMMUTABLE_RAW_HISTORY_EXPECTED_FAILURE; historical acceptance remains false'
+      - name: Execute pinned historical repairs and all 624 dated files on disposable stack
         id: candidate_compose
         env:
           CBA_SCHEMA_SNAPSHOT: ${{ runner.temp }}/cba-public-schema-candidate
-        if: failure() && steps.local_start.outcome == 'success' && steps.historical_replay.outcome == 'failure'
         run: bash scripts/pr359-cba-rls-history-probe.sh
+      - name: Publish exact repaired replay ledger
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-repaired-historical-execution-ledger
+          path: |
+            ${{ runner.temp }}/cba-repaired-historical-execution.json
+            ${{ runner.temp }}/cba-repaired-dated-execution.tsv
+          if-no-files-found: error
+          retention-days: 14
       - name: Verify candidate package identity and checksums
         if: always() && steps.candidate_compose.outcome == 'success'
         id: candidate_package_verify
@@ -148,7 +158,7 @@ jobs:
           fi
       - name: Preserve non-authorizing boundary
         if: always()
-        run: echo 'FULL_SCHEMA_ACCEPTANCE=FALSE; FULL_CALLER_CLOSURE_APPROVED=FALSE; CB_A_FINAL_APPROVED=FALSE'
+        run: echo 'HISTORICAL_REPLAY_ACCEPTANCE=FALSE; FULL_SCHEMA_ACCEPTANCE=FALSE; FULL_CALLER_CLOSURE_APPROVED=FALSE; CB_A_FINAL_APPROVED=FALSE'
 
   independent-schema-restore:
     needs: historical-schema

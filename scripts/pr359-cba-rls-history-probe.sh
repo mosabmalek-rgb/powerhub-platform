@@ -2970,6 +2970,8 @@ SQL
   esac
 }
 
+execution_ledger="$work/repaired-dated-execution.tsv"
+: > "$execution_ledger"
 applied=0
 deferred_seed_files=0
 deferred_identity_transfers=0
@@ -2984,8 +2986,12 @@ for filename in "${dated[@]}"; do
   fi
   # A fresh session for each migration prevents leaked session settings from
   # influencing later files. ON_ERROR_STOP is retained; no skip-on-error.
-  if ! emit_dated_file "$file" |
-    sql -qAt -f - > "$work/dated-current.log" 2>&1; then
+  # Hash exactly the emitted SQL bytes that PostgreSQL will read.
+  emit_dated_file "$file" > "$work/dated-current.sql"
+  [[ -s "$work/dated-current.sql" ]] || { echo "CB_A_EMPTY_DATED_EMISSION $filename" >&2; exit 1; }
+  read -r source_bytes_sha _ < <(sha256sum "$file")
+  read -r emitted_bytes_sha _ < <(sha256sum "$work/dated-current.sql")
+  if ! sql -qAt -f - < "$work/dated-current.sql" > "$work/dated-current.log" 2>&1; then
     cat "$work/dated-current.log" >&2
     echo "CB_A_DATED_CANDIDATE_BLOCKED applied=$applied next=$filename" >&2
     # Strict acceptance remains stopped. A separate read/rollback diagnostic
@@ -3009,8 +3015,10 @@ for filename in "${dated[@]}"; do
     cron_jobs_disabled || { echo 'CB_A_CRON_WORKER_NOT_DISABLED_AFTER_MIGRATION' >&2; exit 1; }
   fi
   applied=$((applied+1))
+  printf '%s\t%s\t%s\t%s\n' "$applied" "$filename" "$source_bytes_sha" "$emitted_bytes_sha" >> "$execution_ledger"
 done
 [[ "$applied" == "${#dated[@]}" ]]
+cut -f2 "$execution_ledger" | cmp "$work/dated-expected.txt" -
 echo PR359_CBA_DATED_LEXICAL_CANDIDATE_EXECUTION_PASS
 echo "CB_A_DATED_CANDIDATE_DEFERRED_SEED_FILES=$deferred_seed_files; SEED_DATA_ACCEPTANCE=FALSE"
 echo "CB_A_DATED_CANDIDATE_DEFERRED_IDENTITY_TRANSFERS=$deferred_identity_transfers; IDENTITY_TRANSFER_ACCEPTANCE=FALSE"
@@ -3029,4 +3037,38 @@ SQL
 bash scripts/pr359-cba-park-cron-launcher.sh pr359-cba-local-schema
 bash scripts/pr359-cba-compose-local.sh historical-candidate "$source"
 
+# This proof is emitted only after all repaired SQL actually executes and the
+# candidate composition completes, not merely after producing an overlay.
+node --input-type=module - "$execution_ledger" "$deferred_seed_files" "$deferred_identity_transfers" <<'NODE'
+import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
+import {readFileSync, writeFileSync} from "node:fs";
+import {join} from "node:path";
+const [ledgerPath, seedFiles, identityFiles] = process.argv.slice(2);
+const bytes = readFileSync(ledgerPath);
+const rows = bytes.toString("utf8").trimEnd().split("\n");
+assert.equal(rows.length,624);
+for (const [i,row] of rows.entries()) {
+ const [ordinal,file,source,executed,...extra] = row.split("\t");
+ assert.equal(Number(ordinal),i+1);
+ assert.match(file,/^[0-9]{8,}_[A-Za-z0-9_.-]+\.sql$/);
+ assert.match(source,/^[a-f0-9]{64}$/);
+ assert.match(executed,/^[a-f0-9]{64}$/);
+ assert.equal(extra.length,0);
+}
+assert.match(process.env.GITHUB_SHA??"",/^[a-f0-9]{40}$/);
+const flags={flag:"wx",mode:0o600};
+writeFileSync(join(process.env.RUNNER_TEMP,"cba-repaired-dated-execution.tsv"),bytes,flags);
+writeFileSync(join(process.env.RUNNER_TEMP,"cba-repaired-historical-execution.json"),JSON.stringify({
+ format:"powerhub-cba-repaired-history-execution-v1",
+ revision:process.env.GITHUB_SHA,scope:"disposable repaired candidate only",
+ rawFailure:{migration:"0005_restrict_rls_event_trigger.sql",sqlstate:"42883"},
+ datedFilesExecuted:rows.length,localPrefixVerifiedThrough:"0089",
+ datedExecutionOrder:"manifest lexical order, not original historical provenance",
+ datedLedgerSha256:createHash("sha256").update(bytes).digest("hex"),
+ deferredSeedFiles:Number(seedFiles),deferredIdentityFiles:Number(identityFiles),
+ repairedCandidateExecuted:true,originalHistoryAccepted:false,releaseAuthorized:false,
+},null,2)+"\n",flags);
+NODE
+echo 'PR359_CBA_REPAIRED_HISTORY_EXECUTION_LEDGER_PASS'
 echo 'HISTORICAL_REPLAY_ACCEPTANCE=FALSE; FULL_SCHEMA_ACCEPTANCE=FALSE; CB_A_FINAL_APPROVED=FALSE'

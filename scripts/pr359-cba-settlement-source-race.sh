@@ -92,6 +92,33 @@ SQL
     done
     [[ "$blocked" == true ]] || { cat "$work/writer" >&2; echo CB_A_SETTLEMENT_SITE_LOCK_WAIT_NOT_OBSERVED >&2; exit 1; }
   }
+  # Observe the actual lock granted by the restored BEFORE trigger, not
+  # merely success of the close RPC or an identical key in test SQL.
+  await_guard_namespace_held() {
+    sql -qAt <<SQL
+BEGIN;
+SET LOCAL lock_timeout='1s';
+WITH k AS (SELECT (($site::bigint >> 32)-2147483648)::integer AS hi,
+                  (($site::bigint & 4294967295)-2147483648)::integer AS lo)
+SELECT EXISTS(
+  SELECT 1 FROM pg_stat_activity a JOIN pg_locks l ON l.pid=a.pid CROSS JOIN k
+   WHERE a.datname=current_database() AND a.application_name='cba_settlement_race_holder'
+     AND l.locktype='advisory' AND l.mode='ExclusiveLock' AND l.granted AND l.objsubid=2
+     AND l.classid::bigint=(k.hi::bigint & 4294967295)
+     AND l.objid::bigint=(k.lo::bigint & 4294967295)
+);
+SELECT pg_try_advisory_xact_lock((($site::bigint >> 32)-2147483648)::integer,
+                                 (($site::bigint & 4294967295)-2147483648)::integer);
+SELECT pg_try_advisory_xact_lock($site::bigint);
+ROLLBACK;
+SQL
+  }
+  assert_guard_namespace_released() {
+    local acquired
+    acquired="$(sql -qAt -c "SELECT pg_try_advisory_xact_lock(
+      (($site::bigint >> 32)-2147483648)::integer,(($site::bigint & 4294967295)-2147483648)::integer);" </dev/null)"
+    [[ "$acquired" == t ]] || { echo CB_A_SETTLEMENT_TRIGGER_LOCK_NOT_RELEASED >&2; exit 1; }
+  }
   # Reverse acquisition: a payment edit commits first without changing its
   # amount. A competing close must recompute the row-level fingerprint
   # after the same wait, reject a stale snapshot, and emit no lock audit.
@@ -151,6 +178,11 @@ $outcome;
 SQL
     holder=$!
     await_holder_sleep
+    namespace_held="$(await_guard_namespace_held)"
+    [[ "$namespace_held" == $'t\nf\nt' ]] || {
+      printf 'CB_A_SETTLEMENT_TRIGGER_NAMESPACE_COLLISION evidence=%q\n' "$namespace_held" >&2
+      exit 1
+    }
     sql -qAt -v VERBOSITY=verbose >"$work/writer" 2>&1 <<SQL &
 BEGIN;
 SET LOCAL statement_timeout='30s';
@@ -176,7 +208,9 @@ SQL
       [[ "$(snapshot)" == "locked|4|$paid_at|t" ]] || { echo CB_A_SETTLEMENT_RACE_COMMIT_SNAPSHOT >&2; exit 1; }
     fi
     writer=
+    assert_guard_namespace_released
     echo "PR359_CBA_SETTLEMENT_RACE_CASE_PASS holder_outcome=$outcome"
   done
+  echo 'PR359_CBA_RESTORED_SETTLEMENT_GUARD_NAMESPACE_PASS trigger_key_held=true same_key_denied=true same_value_bigint_allowed=true releases_after_commit_and_rollback=true'
   echo 'PR359_CBA_RESTORED_SETTLEMENT_SOURCE_RACE_PASS exact_site_key=true lock_commit_denies_writer=true lock_rollback_releases_writer=true payment_unchanged=true'
 )

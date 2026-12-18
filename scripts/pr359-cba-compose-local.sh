@@ -399,6 +399,13 @@ if [[ "$kind" == historical-candidate ]]; then
     echo PR359_CBA_FIELD_RECONCILIATION_ORDER_GROUP_FAIL >&2
     runtime_failed=1
   fi
+  # Separate the locked-settlement trigger from single-bigint application keys.
+  if sql < supabase/tests/fixtures/pr359_cba_settlement_guard_lock_candidate_20261218.sql; then
+    echo 'PR359_CBA_SETTLEMENT_GUARD_NAMESPACE_GROUP_PASS'
+  else
+    echo 'PR359_CBA_SETTLEMENT_GUARD_NAMESPACE_GROUP_FAIL' >&2
+    runtime_failed=1
+  fi
   # Protect field-reading replay intent before extracting the clean schema.
   if sql < supabase/tests/fixtures/pr359_cba_mobile_reading_intent_candidate_20261216.sql; then
     echo 'PR359_CBA_MOBILE_READING_INTENT_GROUP_PASS'
