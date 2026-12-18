@@ -458,6 +458,18 @@ BEGIN
 END $observed$;
 SQL
  preflight_tenant="$(runtime_sql -qAt -c "SELECT id FROM public.tenants WHERE slug='cba-a2-vis-fixture'")"; [[ "$preflight_tenant" =~ ^[0-9]+$ ]]; runtime_sql -qAt -v cba_preflight_tenant_id="$preflight_tenant" < scripts/pr359-cba-a2-cutover-preflight.sql | awk -F'|' 'NF!=13 || $3!="0" || $4!="0" || $5!="0" || $6!="0" || $7!="0" || $8!="0" || $9!="0" || $10!="0" || $11 !~ /^[0-9]+$/ || $12!="NO_BLOCKER_OBSERVED_IN_SNAPSHOT" || $13!="f" {bad=1} {fenced+=$11; rows++} END {if(bad || !rows || fenced!=3) exit 1; printf "{\"format\":\"powerhub-cba-local-v2-preflight-v1\",\"observedAutomationRows\":%d,\"fencedMessages\":%d,\"legacyOrActiveRunBlockers\":0,\"unfencedMessages\":0,\"cutoverAuthorized\":false}\n",rows,fenced}' > "$work/local-v2-preflight.json"; echo PR359_CBA_COMMITTED_V2_PREFLIGHT_PASS; [[ "$(runtime_sql -qAt -v cba_preflight_tenant_id=-1 < scripts/pr359-cba-a2-cutover-preflight.sql)" == '-1||0|0|0|0|0|0|0|0|0|TENANT_NOT_FOUND|f' ]]; { printf 'BEGIN;\nINSERT INTO public.tenants(name,slug,status,package_code) VALUES (\x27CB-A empty preflight\x27,\x27cba-empty-preflight-scope\x27,\x27active\x27,\x27basic\x27) RETURNING id AS cba_preflight_tenant_id \\gset\n'; cat scripts/pr359-cba-a2-cutover-preflight.sql; printf 'ROLLBACK;\n'; } | runtime_sql -qAt | awk -F'|' 'NF!=13 || $1 !~ /^[0-9]+$/ || $2!="" || $3!="0" || $4!="0" || $5!="0" || $6!="0" || $7!="0" || $8!="0" || $9!="0" || $10!="0" || $11!="0" || $12!="NO_BLOCKER_OBSERVED_IN_SNAPSHOT" || $13!="f" {bad=1} END {exit (bad || NR!=1)}'; echo PR359_CBA_V2_PREFLIGHT_SCOPE_BOUNDARY_PASS
+ # Bind each committed payment to its own cash movement, discovery event,
+ # target, and fenced pending receipt rather than accepting aggregate equality.
+ runtime_sql -qAt < supabase/tests/pr359_cba_a2_committed_source_crosswalk.sql
+ # Repeat the composed late-discovery and real documentation backlog
+ # checks in this independent restore. The backlog itself rolls back.
+ runtime_sql < supabase/tests/pr359_cba_composed_late_payment_fixture.sql
+ late_evidence="$(runtime_sql < supabase/tests/pr359_cba_composed_late_payment.sql 2>&1)"
+ printf '%s\n' "$late_evidence"
+ for marker in PR359_CBA_COMPOSED_A2_LATE_ONLY_NEXT_OCCURRENCE_PASS PR359_CBA_COMPOSED_A2_DELAYED_DOCUMENTATION_BATCH_PASS; do
+  grep -Fq "$marker" <<<"$late_evidence"
+ done
+ echo PR359_CBA_INDEPENDENT_A2_LATE_AND_BACKLOG_PASS
  # Exercise all three financial correction families on this independently
  # restored baseline, with real concurrent commits and exact retries.
  (
@@ -762,7 +774,7 @@ chmod 600 "$verified/reference-seed-install-local.sql"
 install -m 600 supabase/tests/pr359_cba_public_url_bootstrap_local.sql "$verified/public-url-bootstrap-local.sql"
 install -m 600 supabase/tests/pr359_cba_identity_knowledge_bootstrap_local.sql "$verified/identity-knowledge-bootstrap-local.sql"
 printf '%s\n' "commit=$(git rev-parse HEAD)" "empty_application_tables=$actual_tables" \
-  'independent_restore_passed=true' 'independent_initialized_runtime_passed=true' 'local_public_url_bootstrap_passed=true' 'local_identity_knowledge_bootstrap_passed=true' 'independent_payment_visibility_passed=true' 'independent_committed_payment_queue_passed=true' 'independent_correction_race_passed=true' 'independent_correction_http_replay_passed=true' 'independent_correction_trpc_replay_passed=true' 'independent_correction_trpc_fresh_lifecycle_passed=true' 'local_mixed_correction_concurrency_passed=true' 'local_invoice_share_8arg_trial_passed=true' 'local_mobile_session_sql_concurrency_passed=true' 'local_mobile_http_refresh_reading_delta_passed=true' 'local_mobile_password_login_single_device_passed=true' 'local_cash_wallet_report_passed=true' 'local_sms_receipt_claim_boundary_passed=true' 'independent_committed_queue_dispatch_boundary_passed=true' 'independent_settlement_source_race_passed=true' 'candidate_only=true' 'release_authorized=false' \
+  'independent_restore_passed=true' 'independent_initialized_runtime_passed=true' 'local_public_url_bootstrap_passed=true' 'local_identity_knowledge_bootstrap_passed=true' 'independent_payment_visibility_passed=true' 'independent_committed_payment_queue_passed=true' 'independent_a2_committed_source_crosswalk_passed=true' 'independent_a2_late_and_backlog_passed=true' 'independent_correction_race_passed=true' 'independent_correction_http_replay_passed=true' 'independent_correction_trpc_replay_passed=true' 'independent_correction_trpc_fresh_lifecycle_passed=true' 'local_mixed_correction_concurrency_passed=true' 'local_invoice_share_8arg_trial_passed=true' 'local_mobile_session_sql_concurrency_passed=true' 'local_mobile_http_refresh_reading_delta_passed=true' 'local_mobile_password_login_single_device_passed=true' 'local_cash_wallet_report_passed=true' 'local_sms_receipt_claim_boundary_passed=true' 'independent_committed_queue_dispatch_boundary_passed=true' 'independent_settlement_source_race_passed=true' 'candidate_only=true' 'release_authorized=false' \
   'ownership_approved=false' 'historical_replay_accepted=false' \
   'seed_data_accepted=false' 'identity_transfer_accepted=false' \
   'reference_seed_candidate=package catalog, feature policies, public support/SMS rows, exact disabled-AI/support-role and payment documentation/plan visibility defaults; independent rollback and committed disposable proof; public URL environment-specific and excluded' \
