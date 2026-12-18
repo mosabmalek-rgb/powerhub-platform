@@ -53,7 +53,7 @@ async function main(){
   return stdout.trim();
  };
  const strictUuid=(value:string)=>value.length===36&&/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
- const now=()=>Math.floor(Date.now()/1000);
+ const offlineClockSeconds=()=>Math.floor(Date.now()/1000);
  const upstream=new URL(process.env.CBA_TRPC_GATEWAY??"");
  assert.equal(upstream.protocol,"http:");
  assert.equal(upstream.hostname,"127.0.0.1");
@@ -151,7 +151,7 @@ async function main(){
      throw new TRPCError({code:"FORBIDDEN"});
     const grant=await issueOfflineReadingCandidate({userPk:ctx.user.id,userId:ctx.user.openId},
      deviceId,input.siteId,keys.privateKey,{
-      now,
+      now:offlineClockSeconds,
       resolveEntitlement:resolveSupabaseOfflineReadingEntitlement,
       resolveCycle:async(tenantId,siteId,at)=>{
        const {cycle,error}=await resolveMobileReadingCycle(tenantId,siteId,new Date(at));
@@ -169,9 +169,9 @@ async function main(){
       },
      });
     if(!grant)throw new TRPCError({code:"FORBIDDEN"});
-    const verified=await verifyOfflineReadingGrant(grant.token,keys.publicKey,grant.binding,now());
+    const verified=await verifyOfflineReadingGrant(grant.token,keys.publicKey,grant.binding,offlineClockSeconds());
     assert.equal(verified?.expiresAt,grant.expiresAt);
-    assert.equal(await verifyOfflineReadingGrant(grant.token,keys.publicKey,{...grant.binding,deviceId:randomUUID()},now()),null);
+    assert.equal(await verifyOfflineReadingGrant(grant.token,keys.publicKey,{...grant.binding,deviceId:randomUUID()},offlineClockSeconds()),null);
     assert.equal(await verifyOfflineReadingGrant(grant.token,keys.publicKey,grant.binding,grant.expiresAt),null);
     return {verified:true,expiresAt:grant.expiresAt,issueEnabled:false};
    })}),
@@ -604,7 +604,7 @@ async function main(){
    assert.deepEqual(Object.keys(grant.data).sort(),["expiresAt","issueEnabled","verified"]);
    assert.equal(grant.data.verified,true);
    assert.equal(grant.data.issueEnabled,false);
-   assert.ok(grant.data.expiresAt>now()&&grant.data.expiresAt<=now()+48*3600);
+   assert.ok(grant.data.expiresAt>offlineClockSeconds()&&grant.data.expiresAt<=offlineClockSeconds()+48*3600);
    // A second database session sees the committed receipt; no token is exposed.
    const [userId,deviceId,expiry]=(await cloneSql("SELECT user_id,device_id,extract(epoch FROM reserved_until)::bigint FROM cba_offline_issuer_race.cba_offline_issuer_fence")).split("|");
    assert.deepEqual([userId,deviceId,Number(expiry)],[authBody.user.id,offlineDevice,grant.data.expiresAt]);
