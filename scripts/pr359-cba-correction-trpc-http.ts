@@ -10,7 +10,10 @@ import { createExpressMiddleware } from "@trpc/server/adapters/express";
 import { financialDepositCorrectionCandidateRouter } from "../server/financial-deposit-correction-candidate-router";
 import { powerhubRouter } from "../server/powerhub";
 import { powerhubStaffSuspensionRuntimeRouter } from "../server/powerhub-staff-suspension-runtime";
-import { router } from "../server/_core/trpc";
+import { protectedProcedure, router } from "../server/_core/trpc";
+import { resolveSupabaseOfflineReadingEntitlement } from "../server/powerhub-supabase";
+import { TRPCError } from "@trpc/server";
+import { z } from "zod";
 import { supabaseAdmin } from "../server/supabase-admin";
 import type { SupabaseProfileUser } from "../server/supabase-profile";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -18,7 +21,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import {writeFile} from "node:fs/promises";
 import {join,resolve} from "node:path";
-import { registerMobileApi } from "../server/mobile-api";
+import { registerMobileApi, resolveMobileReadingCycle } from "../server/mobile-api";
 import { proveMobileHttp } from "./pr359-cba-mobile-http";
 import { createContext } from "../server/_core/context";
 import { appRouter } from "../server/routers";
@@ -97,6 +100,17 @@ async function main(){
   app.get("/api/health",healthHandler);
   app.use("/api/trpc",createExpressMiddleware({router:appRouter,createContext}));
 
+  // This router exists only in the guarded loopback harness. It cannot
+  // reserve a grant or return a signing key/token.
+  app.use("/cba-offline-proof",createExpressMiddleware({
+   createContext,
+   router:router({eligibility:protectedProcedure.input(z.object({siteId:z.number().int().positive()}).strict()).query(async({ctx,input})=>{
+    const entitlement=await resolveSupabaseOfflineReadingEntitlement(ctx.user.id,input.siteId);
+    const {cycle,error}=await resolveMobileReadingCycle(entitlement.tenantId,entitlement.siteId,new Date());
+    if(error||!cycle)throw new TRPCError({code:"PRECONDITION_FAILED",message:"Disposable canonical cycle unavailable"});
+    return {entitlement,cycle,issueEnabled:false};
+   })}),
+  }));
   app.use("/trpc",createExpressMiddleware({
    router:router({...financialDepositCorrectionCandidateRouter._def.record,reports:powerhubRouter._def.record.reports,settlements:powerhubRouter._def.record.settlements,invoices:powerhubRouter._def.record.invoices,staff:powerhubStaffSuspensionRuntimeRouter}),
    createContext:({req,res})=>({req,res,user:profiles.get(Number(req.headers["x-cba-fixture-user"]))??null}),
@@ -479,6 +493,45 @@ async function main(){
   const {data:browserFixture,error:fixtureError}=await supabaseAdmin().from("users")
    .select("auth_user_id").eq("email",fixtureEmail).single();
   assert.ok(!fixtureError&&browserFixture?.auth_user_id,"browser fixture identity missing");
+  const offlinePassword=process.env.CBA_MOBILE_AUTH_PASSWORD;
+  assert.ok(offlinePassword,"disposable auth password missing");
+  const signIn=await fetch(new URL("/auth/v1/token?grant_type=password",authUpstream),{
+   method:"POST",headers:{"content-type":"application/json",apikey:publicAuthKey},
+   body:JSON.stringify({email:fixtureEmail,password:offlinePassword}),signal:AbortSignal.timeout(15000),
+  });
+  assert.equal(signIn.status,200,"disposable offline preflight password authentication");
+  const authBody=await signIn.json();
+  assert.equal(authBody.user?.id,browserFixture.auth_user_id,"real authenticated technician subject");
+  const access=authBody.access_token;
+  assert.ok(typeof access==="string"&&access.length>20,"disposable GoTrue access token missing");
+  const offlineDevice=randomUUID();
+  const eligibility=async(input:unknown,token?:string,deviceId=offlineDevice)=>{
+   const req=await fetch(origin+"/cba-offline-proof/eligibility?input="+encodeURIComponent(JSON.stringify({json:input})),{
+    headers:{"x-powerhub-device-id":deviceId,...(token?{authorization:"Bearer "+token}:{})},
+    signal:AbortSignal.timeout(15000),
+   });
+   const body=await req.json();
+   return {status:req.status,data:body.result?.data?.json,error:body.error?.json?.data?.code};
+  };
+  try{
+   assert.equal((await eligibility({siteId:site})).error,"UNAUTHORIZED");
+   assert.equal((await eligibility({siteId:site,userId:maker},access)).error,"BAD_REQUEST");
+   const valid=await eligibility({siteId:site},access);
+   assert.equal(valid.status,200,"disposable offline entitlement and cycle: "+valid.error);
+   assert.deepEqual([valid.data?.entitlement?.tenantId,valid.data?.entitlement?.siteId,valid.data?.issueEnabled],[tenant,site,false]);
+   assert.ok(valid.data?.entitlement?.entitlementUntil>Math.floor(Date.now()/1000));
+   assert.ok(valid.data?.cycle?.key&&Date.parse(valid.data.cycle.startAt)<=Date.parse(valid.data.cycle.asOf)&&Date.parse(valid.data.cycle.endAt)>=Date.parse(valid.data.cycle.asOf));
+   assert.deepEqual(Object.keys(valid.data).sort(),["cycle","entitlement","issueEnabled"]);
+   assert.equal((await eligibility({siteId:otherSite},access)).error,"FORBIDDEN");
+   assert.equal((await eligibility({siteId:site},access,randomUUID())).error,"FORBIDDEN");
+  }finally{
+   const release=await fetch(origin+"/api/trpc/auth.releaseDevice",{
+    method:"POST",headers:{"content-type":"application/json",authorization:"Bearer "+access,"x-powerhub-device-id":offlineDevice},
+    body:JSON.stringify({json:null}),signal:AbortSignal.timeout(15000),
+   });
+   assert.equal((await release.json()).result?.data?.json?.released,true,"disposable preflight device release");
+  }
+  console.log("PR359_CBA_OFFLINE_AUTH_ELIGIBILITY_HTTP_PASS real_gotrue=true actual_cycle=true unauthenticated_denied=true foreign_site_denied=true competing_device_denied=true issuance_enabled=false");
   const browser=spawn(process.execPath,["scripts/pr359-canonical/run-built-browser-gate.mjs","--real-local-auth"],{
    stdio:"inherit",
    env:{

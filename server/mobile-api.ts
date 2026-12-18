@@ -170,7 +170,7 @@ async function resolveMobileFieldReadingDistributionEnabled(tenantId: number, si
   return { enabled: data?.is_enabled === true, error };
 }
 
-async function resolveMobileReadingCycle(tenantId: number, siteId: number, readingAt: Date | string) {
+export async function resolveMobileReadingCycle(tenantId: number, siteId: number, readingAt: Date | string) {
   const at = readingAt instanceof Date ? readingAt.toISOString() : readingAt;
   const { data, error } = await supabaseAdmin().rpc("powerhub_cycle_for_reading", {
     p_tenant_id: tenantId,
