@@ -159,7 +159,11 @@ const server = createServer(async (req, res) => {
     res.setHeader("Content-Type","text/javascript; charset=utf-8");
     return res.end(offlineAuthFixtureModule);
   }
-  if (req.method === "GET" && (["/", "/workspace", "/login", "/readings", "/profile"].includes(pathname) || (realAuth && pathname === "/collections"))) {
+  // Serve only the fixture's exact mounted field route, and only in real-auth mode.
+  const isMountedFieldFixture = realAuth && Number.isSafeInteger(offlineUiSiteId) &&
+    offlineUiSiteId > 0 && pathname === `/field-offline/${offlineUiSiteId}`;
+  if (req.method === "GET" && (["/", "/workspace", "/login", "/readings", "/profile"].includes(pathname) ||
+    (realAuth && pathname === "/collections") || isMountedFieldFixture)) {
     res.setHeader("Content-Type", "text/html; charset=utf-8");
     return res.end(index);
   }
@@ -591,7 +595,7 @@ try {
     await until("Mounted signed field queue did not render for the authenticated reader",()=>evaluate(
       'document.querySelector("h1")?.textContent==="القراءات الميدانية دون اتصال" && document.body.textContent.includes("إصدار أو تجديد التصريح") && document.body.textContent.includes("لا يوجد تصريح محفوظ لهذا الفرع والجهاز")'));
     assert.ok(!applicationCalls.slice(beforeFieldUi).some(path=>path.split(",").some(
-      procedure=>/powerhub\\.(payments|invoices|notifications|reports|settlements)\\./.test(procedure))),
+      procedure=>/powerhub\.(payments|invoices|notifications|reports|settlements)\./.test(procedure))),
       "isolated field queue must not query financial or messaging endpoints");
     console.log("PR359_NATIVE_BUILT_MOUNTED_FIELD_QUEUE_PASS real_auth=true independently_pinned=true no_other_device_grant=true no_financial_queries=true");
 

@@ -126,15 +126,15 @@
     },
     {
       "file": "scripts/pr359-cba-independent-restore.sh",
-      "blob": "e7f8cf38776ca6955efaa89daf6c0a2eccafbc71",
+      "blob": "2966b5ed163c5cc1fdf03b433d40fcb46ba89520",
       "line": 532,
       "classification": "disposable_python_http_helper_declaration",
       "targets": [],
-      "observation": "Python helper declaration, not a call. Constructs loopback RPC URL; only called in the three-family finite loop. Re-reviewed after insertion of the read-only historical restrictive ACL check; finite call targets and loopback guards unchanged. Re-reviewed after provider-component and committed V2 preflight checks; bounded RPC targets unchanged. Re-reviewed after binding local V2 and realtime rollback evidence; bounded RPC targets unchanged. Re-reviewed after scoped staff capacity race; bounded targets unchanged. Re-reviewed after explicit absent/empty V2 tenant scope checks; bounded targets unchanged. Re-reviewed after read-only document closure probe; bounded targets unchanged. Re-reviewed after collector boundary invocation; unchanged loopback helper, three finite approval targets and original source lines."
+      "observation": "Python helper declaration, not a call. Constructs loopback RPC URL; only called in the three-family finite loop. Re-reviewed after insertion of the read-only historical restrictive ACL check; finite call targets and loopback guards unchanged. Re-reviewed after provider-component and committed V2 preflight checks; bounded RPC targets unchanged. Re-reviewed after binding local V2 and realtime rollback evidence; bounded RPC targets unchanged. Re-reviewed after scoped staff capacity race; bounded targets unchanged. Re-reviewed after explicit absent/empty V2 tenant scope checks; bounded targets unchanged. Re-reviewed after read-only document closure probe; bounded targets unchanged. Re-reviewed after collector boundary invocation; unchanged loopback helper, three finite approval targets and original source lines. The separate collector race invocation adds no HTTP calls and leaves these five reviewed sites unchanged."
     },
     {
       "file": "scripts/pr359-cba-independent-restore.sh",
-      "blob": "e7f8cf38776ca6955efaa89daf6c0a2eccafbc71",
+      "blob": "2966b5ed163c5cc1fdf03b433d40fcb46ba89520",
       "line": 635,
       "classification": "disposable_http_literal_union",
       "targets": [
@@ -142,11 +142,11 @@
         "powerhub_cba_deposit_refund_recovery_approve",
         "powerhub_cba_deposit_application_correction_approve"
       ],
-      "observation": "Finite correction approval family loop, fixed RPC suffix, disposable restored clone only. Anonymous and authenticated ACL rejection. No hosted or global caller approval. Re-reviewed after insertion of the read-only historical restrictive ACL check; finite call targets and loopback guards unchanged. Re-reviewed after provider-component and committed V2 preflight checks; bounded RPC targets unchanged. Re-reviewed after binding local V2 and realtime rollback evidence; bounded RPC targets unchanged. Re-reviewed after scoped staff capacity race; bounded targets unchanged. Re-reviewed after explicit absent/empty V2 tenant scope checks; bounded targets unchanged. Re-reviewed after read-only document closure probe; bounded targets unchanged. Re-reviewed after collector boundary invocation; unchanged loopback helper, three finite approval targets and original source lines."
+      "observation": "Finite correction approval family loop, fixed RPC suffix, disposable restored clone only. Anonymous and authenticated ACL rejection. No hosted or global caller approval. Re-reviewed after insertion of the read-only historical restrictive ACL check; finite call targets and loopback guards unchanged. Re-reviewed after provider-component and committed V2 preflight checks; bounded RPC targets unchanged. Re-reviewed after binding local V2 and realtime rollback evidence; bounded RPC targets unchanged. Re-reviewed after scoped staff capacity race; bounded targets unchanged. Re-reviewed after explicit absent/empty V2 tenant scope checks; bounded targets unchanged. Re-reviewed after read-only document closure probe; bounded targets unchanged. Re-reviewed after collector boundary invocation; unchanged loopback helper, three finite approval targets and original source lines. The separate collector race invocation adds no HTTP calls and leaves these five reviewed sites unchanged."
     },
     {
       "file": "scripts/pr359-cba-independent-restore.sh",
-      "blob": "e7f8cf38776ca6955efaa89daf6c0a2eccafbc71",
+      "blob": "2966b5ed163c5cc1fdf03b433d40fcb46ba89520",
       "line": 637,
       "classification": "disposable_http_literal_union",
       "targets": [
@@ -154,11 +154,11 @@
         "powerhub_cba_deposit_refund_recovery_approve",
         "powerhub_cba_deposit_application_correction_approve"
       ],
-      "observation": "Finite correction approval family loop, fixed RPC suffix, disposable restored clone only. Cross-site denial. No hosted or global caller approval. Re-reviewed after insertion of the read-only historical restrictive ACL check; finite call targets and loopback guards unchanged. Re-reviewed after provider-component and committed V2 preflight checks; bounded RPC targets unchanged. Re-reviewed after binding local V2 and realtime rollback evidence; bounded RPC targets unchanged. Re-reviewed after scoped staff capacity race; bounded targets unchanged. Re-reviewed after explicit absent/empty V2 tenant scope checks; bounded targets unchanged. Re-reviewed after read-only document closure probe; bounded targets unchanged. Re-reviewed after collector boundary invocation; unchanged loopback helper, three finite approval targets and original source lines."
+      "observation": "Finite correction approval family loop, fixed RPC suffix, disposable restored clone only. Cross-site denial. No hosted or global caller approval. Re-reviewed after insertion of the read-only historical restrictive ACL check; finite call targets and loopback guards unchanged. Re-reviewed after provider-component and committed V2 preflight checks; bounded RPC targets unchanged. Re-reviewed after binding local V2 and realtime rollback evidence; bounded RPC targets unchanged. Re-reviewed after scoped staff capacity race; bounded targets unchanged. Re-reviewed after explicit absent/empty V2 tenant scope checks; bounded targets unchanged. Re-reviewed after read-only document closure probe; bounded targets unchanged. Re-reviewed after collector boundary invocation; unchanged loopback helper, three finite approval targets and original source lines. The separate collector race invocation adds no HTTP calls and leaves these five reviewed sites unchanged."
     },
     {
       "file": "scripts/pr359-cba-independent-restore.sh",
-      "blob": "e7f8cf38776ca6955efaa89daf6c0a2eccafbc71",
+      "blob": "2966b5ed163c5cc1fdf03b433d40fcb46ba89520",
       "line": 639,
       "classification": "disposable_http_literal_union",
       "targets": [
@@ -166,11 +166,11 @@
         "powerhub_cba_deposit_refund_recovery_approve",
         "powerhub_cba_deposit_application_correction_approve"
       ],
-      "observation": "Finite correction approval family loop, fixed RPC suffix, disposable restored clone only. Self-approval denial. No hosted or global caller approval. Re-reviewed after insertion of the read-only historical restrictive ACL check; finite call targets and loopback guards unchanged. Re-reviewed after provider-component and committed V2 preflight checks; bounded RPC targets unchanged. Re-reviewed after binding local V2 and realtime rollback evidence; bounded RPC targets unchanged. Re-reviewed after scoped staff capacity race; bounded targets unchanged. Re-reviewed after explicit absent/empty V2 tenant scope checks; bounded targets unchanged. Re-reviewed after read-only document closure probe; bounded targets unchanged. Re-reviewed after collector boundary invocation; unchanged loopback helper, three finite approval targets and original source lines."
+      "observation": "Finite correction approval family loop, fixed RPC suffix, disposable restored clone only. Self-approval denial. No hosted or global caller approval. Re-reviewed after insertion of the read-only historical restrictive ACL check; finite call targets and loopback guards unchanged. Re-reviewed after provider-component and committed V2 preflight checks; bounded RPC targets unchanged. Re-reviewed after binding local V2 and realtime rollback evidence; bounded RPC targets unchanged. Re-reviewed after scoped staff capacity race; bounded targets unchanged. Re-reviewed after explicit absent/empty V2 tenant scope checks; bounded targets unchanged. Re-reviewed after read-only document closure probe; bounded targets unchanged. Re-reviewed after collector boundary invocation; unchanged loopback helper, three finite approval targets and original source lines. The separate collector race invocation adds no HTTP calls and leaves these five reviewed sites unchanged."
     },
     {
       "file": "scripts/pr359-cba-independent-restore.sh",
-      "blob": "e7f8cf38776ca6955efaa89daf6c0a2eccafbc71",
+      "blob": "2966b5ed163c5cc1fdf03b433d40fcb46ba89520",
       "line": 641,
       "classification": "disposable_http_literal_union",
       "targets": [
@@ -178,7 +178,7 @@
         "powerhub_cba_deposit_refund_recovery_approve",
         "powerhub_cba_deposit_application_correction_approve"
       ],
-      "observation": "Finite correction approval family loop, fixed RPC suffix, disposable restored clone only. Exact service-role replay. No hosted or global caller approval. Re-reviewed after insertion of the read-only historical restrictive ACL check; finite call targets and loopback guards unchanged. Re-reviewed after provider-component and committed V2 preflight checks; bounded RPC targets unchanged. Re-reviewed after binding local V2 and realtime rollback evidence; bounded RPC targets unchanged. Re-reviewed after scoped staff capacity race; bounded targets unchanged. Re-reviewed after explicit absent/empty V2 tenant scope checks; bounded targets unchanged. Re-reviewed after read-only document closure probe; bounded targets unchanged. Re-reviewed after collector boundary invocation; unchanged loopback helper, three finite approval targets and original source lines."
+      "observation": "Finite correction approval family loop, fixed RPC suffix, disposable restored clone only. Exact service-role replay. No hosted or global caller approval. Re-reviewed after insertion of the read-only historical restrictive ACL check; finite call targets and loopback guards unchanged. Re-reviewed after provider-component and committed V2 preflight checks; bounded RPC targets unchanged. Re-reviewed after binding local V2 and realtime rollback evidence; bounded RPC targets unchanged. Re-reviewed after scoped staff capacity race; bounded targets unchanged. Re-reviewed after explicit absent/empty V2 tenant scope checks; bounded targets unchanged. Re-reviewed after read-only document closure probe; bounded targets unchanged. Re-reviewed after collector boundary invocation; unchanged loopback helper, three finite approval targets and original source lines. The separate collector race invocation adds no HTTP calls and leaves these five reviewed sites unchanged."
     }
   ],
   "full_caller_closure_approved": false,
