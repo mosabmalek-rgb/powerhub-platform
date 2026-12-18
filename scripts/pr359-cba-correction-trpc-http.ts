@@ -625,6 +625,15 @@ async function main(){
    "disposable reconnect subscriber creation");
   const reviewSubscriber=Number(reviewSubscriberResult.data[0].subscriber_id);
   assert.ok(Number.isSafeInteger(reviewSubscriber)&&reviewSubscriber>0);
+  const browserReviewSubscriberResult=await supabaseAdmin().rpc("powerhub_create_subscriber",{
+   p_tenant_id:tenant,p_site_id:site,p_user_id:maker,p_full_name:"CB-A Chromium persisted review fixture",
+   p_phone:"0000000994",p_whatsapp_number:null,p_address:null,p_subscription_type:"residential",
+   p_client_operation_id:randomUUID(),p_quota_limit:9999,
+  });
+  assert.ok(!browserReviewSubscriberResult.error&&Array.isArray(browserReviewSubscriberResult.data)
+   &&browserReviewSubscriberResult.data.length===1,"disposable Chromium subscriber creation");
+  const browserReviewSubscriber=Number(browserReviewSubscriberResult.data[0].subscriber_id);
+  assert.ok(Number.isSafeInteger(browserReviewSubscriber)&&browserReviewSubscriber>0);
   const submitReview=async(input:unknown,token?:string,deviceId=offlineDevice)=>{
    const response=await fetch(origin+"/cba-offline-proof/reconnectReview",{
     method:"POST",headers:{"content-type":"application/json","x-powerhub-device-id":deviceId,...(token?{authorization:"Bearer "+token}:{})},
@@ -699,15 +708,12 @@ async function main(){
   }
   console.log("PR359_CBA_OFFLINE_AUTH_ELIGIBILITY_HTTP_PASS real_gotrue=true actual_cycle=true unauthenticated_denied=true foreign_site_denied=true competing_device_denied=true issuance_enabled=false");
   assert.ok(offlineBrowserGrant,"browser proof requires the real committed disposable grant");
-  const {data:browserSubscriber,error:browserSubscriberError}=await supabaseAdmin().from("subscribers")
-   .select("id").eq("tenant_id",tenant).eq("site_id",site).eq("phone","0000000992").single();
-  assert.ok(!browserSubscriberError&&browserSubscriber&&Number.isSafeInteger(Number(browserSubscriber.id))&&Number(browserSubscriber.id)>0);
-  assert.ok(offlineBrowserGrant.roster.ids.includes(Number(browserSubscriber.id)), "active fixture subscriber must be in authenticated roster");
+  assert.ok(offlineBrowserGrant.roster.ids.includes(browserReviewSubscriber),
+   "Chromium subscriber must be in authenticated roster");
   const offlineBrowserInput=JSON.stringify({...offlineBrowserGrant,publicKey:await exportJWK(keys.publicKey),
-   subscriberId:Number(browserSubscriber.id)});
-  offlineBrowserGrant=undefined;
+   subscriberId:browserReviewSubscriber});
   const browser=spawn(process.execPath,["scripts/pr359-canonical/run-built-browser-gate.mjs","--real-local-auth"],{
-   stdio:["pipe","inherit","inherit"],
+   stdio:["pipe","inherit","inherit","ipc"],
    env:{
     PATH:process.env.PATH,HOME:process.env.HOME,TMPDIR:process.env.TMPDIR,
     GITHUB_ACTIONS:process.env.GITHUB_ACTIONS,GITHUB_REF:process.env.GITHUB_REF,
@@ -717,9 +723,55 @@ async function main(){
     CBA_BROWSER_PASSWORD:process.env.CBA_MOBILE_AUTH_PASSWORD,CBA_BROWSER_SUBJECT:browserFixture.auth_user_id,
    },
   });
+  let persistedReviewVerified=false;
+  const completeBrowserReview=async(message:unknown)=>{
+   const {draft}=z.object({type:z.literal("cba-cached-review-draft"),draft:offlineFieldReviewDraft}).strict().parse(message);
+   assert.deepEqual([draft.siteId,draft.subscriberId,draft.readingValue],[site,browserReviewSubscriber,"123.45"]);
+   assert.equal((await submitReview(draft)).error,"UNAUTHORIZED");
+   const fresh=await fetch(new URL("/auth/v1/token?grant_type=password",authUpstream),{
+    method:"POST",headers:{"content-type":"application/json",apikey:publicAuthKey},
+    body:JSON.stringify({email:fixtureEmail,password:offlinePassword}),signal:AbortSignal.timeout(15000),
+   });
+   assert.equal(fresh.status,200,"fresh GoTrue authentication after cold browser reconnect");
+   const signedIn=await fresh.json();
+   assert.equal(signedIn.user?.id,browserFixture.auth_user_id);
+   const freshAccess=signedIn.access_token;
+   assert.ok(typeof freshAccess==="string"&&freshAccess.length>20);
+   try{
+    // The original device is explicitly reacquired via the ordinary online auth
+    // gate. Candidate proof cannot submit using only the stored grant.
+    assert.equal((await eligibility({siteId:site},freshAccess)).status,200,"reacquire the signed device");
+    const first=await submitReview(draft,freshAccess);
+    const replay=await submitReview(draft,freshAccess);
+    assert.deepEqual([first.status,first.data?.status,first.data?.replayed],[200,"pending_review",false]);
+    assert.deepEqual([replay.status,replay.data?.readingId,replay.data?.replayed],[200,first.data?.readingId,true]);
+    const observed=await cloneSql("SELECT count(*),(SELECT count(*) FROM public.invoices WHERE subscriber_id="+browserReviewSubscriber+
+     ") FROM public.meter_readings WHERE subscriber_id="+browserReviewSubscriber+" AND status='pending_review' AND reading_value=123.45");
+    assert.equal(observed,"1|0","actual cold IndexedDB draft produced one review reading and no invoice");
+   }finally{
+    const release=await fetch(origin+"/api/trpc/auth.releaseDevice",{
+     method:"POST",headers:{"content-type":"application/json",authorization:"Bearer "+freshAccess,"x-powerhub-device-id":offlineDevice},
+     body:JSON.stringify({json:null}),signal:AbortSignal.timeout(15000),
+    });
+    assert.equal((await release.json()).result?.data?.json?.released,true,"browser reconnect device release");
+    offlineBrowserGrant=undefined;
+   }
+   persistedReviewVerified=true;
+   console.log("PR359_CBA_A4_PERSISTED_BROWSER_RECONNECT_PASS cold_indexeddb=true fresh_gotrue=true same_device=true one_reading=true exact_replay=true invoices=0 runtime_enabled=false");
+  };
+  browser.once("message",message=>{
+   void completeBrowserReview(message).then(
+    ()=>{if(browser.connected)browser.send({type:"cba-cached-review-receipt",passed:true});},
+    error=>{
+     console.error("Disposable persisted reconnect:",error instanceof Error&&!(error instanceof z.ZodError)?error.message:"invalid IPC payload");
+     if(browser.connected)browser.send({type:"cba-cached-review-receipt",passed:false});
+    },
+   );
+  });
   browser.stdin.end(offlineBrowserInput);
   const [browserExit]=await once(browser,"exit");
   assert.equal(browserExit,0,"real local browser auth proof");
+  assert.equal(persistedReviewVerified,true,"persisted Chromium draft reconnect was not verified");
   // After all reading/application checks, exercise the real settlement
   // lifecycle on the disposable clone only, through the same protected API.
   const createSettlement={...settlementScope,actualCash:222,notes:"Disposable CB-A reconciliation lifecycle"};

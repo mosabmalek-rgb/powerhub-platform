@@ -74,6 +74,7 @@ export async function inspectColdClock({
 export async function inspectColdOutbox({
   publicKey, binding, subscriberId, expiresAt,
 }: Omit<Parameters<typeof proveOfflineOutbox>[0], "token" | "roster">) {
+  if (navigator.onLine) throw new Error("Cold proof requires an offline document");
   const cache = await caches.open("cba-cold-fixture-grant");
   const bundle = await (await cache.match("./local-grant"))?.json() as
     { token: string; roster: OfflineReadingRoster } | undefined;
@@ -90,6 +91,11 @@ export async function inspectColdOutbox({
   const rows = valid ? await readCandidateGrantReadings(token, pins) : [];
   const [row] = rows;
   return {
+    draft: rows.length === 1 && row.status === "pending" && row.attempts === 0 &&
+      row.subscriberId === subscriberId && valid?.roster.includes(row.subscriberId) === true ? {
+        siteId: binding.siteId, subscriberId: row.subscriberId, clientOperationId: row.clientOperationId,
+        readingValue: row.readingValue, readingAt: row.readingAt,
+      } : null,
     disconnected: !navigator.onLine,
     controlled: navigator.serviceWorker.controller?.scriptURL.endsWith("/__cba-offline-cold/worker.js") === true,
     valid: valid?.expiresAt === expiresAt,

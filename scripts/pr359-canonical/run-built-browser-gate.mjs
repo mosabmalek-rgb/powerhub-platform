@@ -392,7 +392,8 @@ try {
       await isolatedFixture.send("Page.reload",{},sessionId);
       await until("Cold fixture did not reload from cache",()=>inTab(
         'navigator.onLine===false && !window.cbaPreviousDocument && typeof window.inspectColdOutbox==="function"'));
-      const coldResult=await inTab("window.inspectColdOutbox()");
+      const {draft:cachedDraft,...coldResult}=await inTab("window.inspectColdOutbox()");
+      assert.ok(cachedDraft&&cachedDraft.readingValue==="123.45","missing pending draft from cold IndexedDB");
       assert.deepEqual(coldResult,{disconnected:true,controlled:true,valid:true,expiryDenied:true,pendingSurvives:true,neverAttempted:true,financialOutboxUntouched:true});
       assert.equal(coldNetworkRequests,0,"cold shell used the server");
       assert.equal(applicationCalls.length,callsAtStart,"cold shell called an application API");
@@ -410,6 +411,16 @@ try {
       assert.equal(coldNetworkRequests,0,"clock proof used the server");
       assert.equal(applicationCalls.length,callsAtStart,"clock proof called an application API");
       console.log("PR359_NATIVE_SIGNED_OFFLINE_CLOCK_FLOOR_PASS pre_expiry_allowed=true exact_expiry_denied=true rewind_after_reload_denied=true protected_calls=0 issuance_enabled=false");
+      // Same real clock and persisted draft, independent of the synthetic expiry
+      // phase. No grant, roster, credential or session material crosses IPC.
+      await setNetwork(false);
+      await until("Cold browser connectivity did not recover",()=>inTab("navigator.onLine===true"));
+      assert.ok(process.connected&&typeof process.send==="function","disposable reconnect harness unavailable");
+      const receipt=once(process,"message",{signal:AbortSignal.timeout(60_000)});
+      process.send({type:"cba-cached-review-draft",draft:cachedDraft});
+      assert.deepEqual((await receipt)[0],{type:"cba-cached-review-receipt",passed:true});
+      process.disconnect();
+      assert.equal(applicationCalls.length,callsAtStart,"offline browser used a general application endpoint");
     }
   } finally {
     await isolatedFixture.send("Target.disposeBrowserContext",{browserContextId:fixtureContext});
