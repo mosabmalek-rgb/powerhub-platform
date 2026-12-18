@@ -285,7 +285,8 @@ export function inventory(ref='HEAD',cwd=process.cwd()){
  }
  files.sort((a,b)=>a.file.localeCompare(b.file,'en'));
  const expect=[
-  ['scripts/pr359-cba-correction-trpc-http.ts','powerhub_cba_reserve_offline_reading_device'],
+  ['server/offline-reading-runtime-router.ts','powerhub_cba_reserve_offline_reading_device'],
+   ['server/offline-reading-runtime-router.ts','powerhub_mobile_create_field_reading'],
   ['server/powerhub.ts','powerhub_refund_subscriber_security_deposit'],
   ['server/powerhub.ts','powerhub_financial_gl_post_source'],
   ['server/powerhub.ts','powerhub_financial_gl_source_coverage'],
