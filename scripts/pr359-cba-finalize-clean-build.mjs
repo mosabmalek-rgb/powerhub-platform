@@ -118,6 +118,7 @@ const required=[
  "supabase/tests/fixtures/pr359_cba_settlement_guard_lock_candidate_20261218.sql",
  "supabase/tests/fixtures/pr359_cba_collector_lock_candidate_20261218.sql",
  "supabase/tests/pr359_cba_collector_lock_boundary.sql",
+ "scripts/pr359-cba-collector-lock-race.sh",
  "scripts/pr359-cba-settlement-source-race.sh","scripts/pr359-cba-staff-capacity-race.sh","supabase/tests/pr359_cba_committed_queue_dispatch_boundary.sql",
  "supabase/tests/fixtures/pr359_cba_historical_acl_hardening_candidate_20261217.sql","supabase/tests/pr359_cba_historical_acl_boundary.sql",
  "supabase/tests/fixtures/pr359_cba_field_reader_order_candidate_20261210.sql","supabase/tests/field_reading_distribution.sql",

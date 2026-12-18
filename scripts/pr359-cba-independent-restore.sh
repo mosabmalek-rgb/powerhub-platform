@@ -712,6 +712,13 @@ SQL
   source scripts/pr359-cba-settlement-source-race.sh
   cba_settlement_source_race
  )
+ (
+  kind=historical-candidate
+  clone="$runtime_clone"
+  sql(){ runtime_sql "$@"; }
+  source scripts/pr359-cba-collector-lock-race.sh
+  cba_collector_lock_race
+ )
  # This race commits synthetic identities. Run it last, before dropping the
  # disposable clone, so earlier empty and rollback assertions stay strict.
  (kind=historical-candidate; clone="$runtime_clone"; sql(){ runtime_sql "$@"; }; source scripts/pr359-cba-staff-capacity-race.sh; cba_staff_capacity_race) > "$work/local-staff-capacity-race.json"

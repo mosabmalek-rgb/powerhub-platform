@@ -98,6 +98,7 @@ const candidateRoots=[
   "supabase/tests/fixtures/pr359_cba_settlement_guard_lock_candidate_20261218.sql",
   "supabase/tests/fixtures/pr359_cba_collector_lock_candidate_20261218.sql",
   "supabase/tests/pr359_cba_collector_lock_boundary.sql",
+  "scripts/pr359-cba-collector-lock-race.sh",
   "scripts/pr359-cba-staff-capacity-race.sh",
   "scripts/pr359-cba-mobile-http.ts",
   "supabase/tests/pr359_cba_mobile_http_fixture.sql",
