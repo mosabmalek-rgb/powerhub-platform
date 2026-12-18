@@ -375,6 +375,20 @@ async function main(){
     [expected,expected,0,"MATCHED"],"GL versus subledger "+code);
   }
   console.log("PR359_CBA_RESTORED_TRPC_GL_REPORT_SCOPE_PASS cash=181 wallet=42 receivables=240 liability=223; approval_blocked cross_tenant_denied");
+  const documentProcedure="reports.financialGLSubledgerDocumentAudit";
+  assert.equal((await invoke(documentProcedure,glScope,"GET")).error,"UNAUTHORIZED");
+  assert.equal((await invoke(documentProcedure,{...glScope,siteId:otherSite},"GET",checker)).error,"FORBIDDEN");
+  assert.equal((await invoke(documentProcedure,glScope,"GET",Number(a2Actor.id))).error,"FORBIDDEN");
+  const documentAudit=await invoke(documentProcedure,glScope,"GET",checker);
+  assert.equal(documentAudit.status,200,"document-source audit over the restored scope: "+documentAudit.error);
+  const document=documentAudit.data;
+  assert.deepEqual([document.tenantId,document.siteId,document.period],[tenant,site,businessPeriod]);
+  assert.deepEqual([document.accountingCertification,document.isApproved,document.isFinalBalanceSheet],
+   ["NOT_CERTIFIED",false,false]);
+  assert.deepEqual([document.aggregateStatus,document.aggregateUnresolvedCount],[gl.status,gl.unresolvedCount]);
+  assert.ok(Number.isSafeInteger(document.sourceCount)&&document.sourceCount>0);
+  assert.equal(document.mismatchExamples.length,Math.min(document.mismatchCount,20));
+  console.log("PR359_CBA_RESTORED_TRPC_DOCUMENT_AUDIT_SCOPE_PASS fresh_sources=true aggregate_matches=true cross_tenant_denied=true not_certified=true");
   // Settlement preview is a different application boundary from GL and
   // operating reports. Include the prior-month sources corrected this month.
   const settlementProcedure="settlements.preview";

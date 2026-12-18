@@ -20,7 +20,7 @@ import { summarizeAccrualComponents, summarizeInvoiceServiceCycleCoverage, isIss
 import { buildDashboardFinancialKpi, type DashboardFinancialKpiMetric } from "./dashboard-financial-kpi";
 import { buildFinancialCloseReadiness } from "./financial-close-readiness";
 import { financialCloseReadinessScope } from "./financial-d9-scope";
-import { validateGLMonthlyComparison } from "./financial-gl-comparison";
+import { isBoundGLDocumentAudit, validateGLMonthlyComparison } from "./financial-gl-comparison";
 import { validateGLTrend } from "./financial-gl-trend";
 import { validDepositCorrectionEvidence, type DepositCorrectionEvidence } from "./financial-deposit-correction-evidence";
 import { buildDashboardKpiRevisions, DASHBOARD_KPI_REVISION_ENTITIES } from "./dashboard-kpi-revisions";
@@ -6578,24 +6578,10 @@ export const powerhubRouter = router({
       if(error || !data || typeof data!=="object" || Array.isArray(data))
         throw new TRPCError({code:"INTERNAL_SERVER_ERROR",
           message:"تعذر تدقيق مصادر المستندات المالية؛ لا توجد نتيجة معتمدة."});
-      const v=data as Record<string,unknown>;
-      const sample=v.mismatchExamples;
-      if(v.tenantId!==access.tenantId || v.siteId!==input.siteId ||
-        v.period!==input.period || v.accountingCertification!=="NOT_CERTIFIED" ||
-        v.isFinalBalanceSheet!==false || v.isApproved!==false ||
-        !["DOCUMENT_SOURCES_MATCHED_NOT_CERTIFIED","BLOCKED_DOCUMENT_RECONCILIATION"].includes(String(v.status)) ||
-        !Number.isSafeInteger(Number(v.sourceCount)) ||
-        !Number.isSafeInteger(Number(v.mismatchCount)) ||
-        !Number.isSafeInteger(Number(v.orphanGLEntryCount)) ||
-        !Number.isSafeInteger(Number(v.aggregateUnresolvedCount)) ||
-        !Array.isArray(sample) || sample.length>20 ||
-        !Array.isArray(v.limitations) ||
-        (v.status==="DOCUMENT_SOURCES_MATCHED_NOT_CERTIFIED" &&
-          (Number(v.mismatchCount)!==0 || Number(v.orphanGLEntryCount)!==0 ||
-           Number(v.aggregateUnresolvedCount)!==0)))
+      if(!isBoundGLDocumentAudit(data,{tenantId:access.tenantId,siteId:input.siteId,period:input.period}))
         throw new TRPCError({code:"INTERNAL_SERVER_ERROR",
           message:"نتيجة تدقيق المستندات ناقصة أو غير متسقة مع نطاق الفرع."});
-      return v;
+      return data;
     }),
     // B4: bounded, on-demand, read-only comparison. No automated certification.
     financialGLSubledgerReconciliation: protectedProcedure.input(z.object({
