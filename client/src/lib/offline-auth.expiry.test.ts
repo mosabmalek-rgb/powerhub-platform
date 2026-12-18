@@ -9,7 +9,9 @@ function leaseStorage() {
   const stores = new Map<string, Map<string, unknown>>([
     ["keys", new Map()], ["lease", new Map()],
   ]);
+  const keyInstalls: string[] = [];
   return {
+    keyInstalls,
     lease: stores.get("lease")!,
     indexedDB: {
       open() {
@@ -23,9 +25,14 @@ function leaseStorage() {
                 oncomplete: () => {},
                 objectStore: () => ({
                   get(key: string) {
-                    const read = { onsuccess: () => {}, result: store.get(key) };
-                    queueMicrotask(() => { read.onsuccess(); tx.oncomplete(); });
+                    const read = { onsuccess: () => {}, result: undefined as unknown };
+                    queueMicrotask(() => { read.result = store.get(key); read.onsuccess(); tx.oncomplete(); });
                     return read;
+                  },
+                  add(row: { id: string }) {
+                    if (store.has(row.id)) throw new Error("duplicate key");
+                    keyInstalls.push(row.id);
+                    store.set(row.id, structuredClone(row));
                   },
                   put(row: { id: string }) {
                     store.set(row.id, structuredClone(row));
@@ -52,6 +59,30 @@ describe("signed offline lease boundary", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it("keeps one authoritative signing key when two first renewals overlap", async () => {
+    const storage = leaseStorage();
+    vi.stubGlobal("indexedDB", storage.indexedDB);
+    vi.stubGlobal("crypto", webcrypto);
+    vi.stubGlobal("navigator", { onLine: true });
+    const generate = webcrypto.subtle.generateKey.bind(webcrypto.subtle);
+    let pending = 0;
+    let unblock!: () => void;
+    const bothGenerating = new Promise<void>((resolve) => { unblock = resolve; });
+    const generateSpy = vi.spyOn(webcrypto.subtle, "generateKey").mockImplementation(async () => {
+      if (++pending === 2) unblock();
+      await bothGenerating;
+      return generate({ name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
+    });
+    const leases = await Promise.all([
+      renewOfflineAuthLease("disposable-user"),
+      renewOfflineAuthLease("disposable-user"),
+    ]);
+    expect(generateSpy).toHaveBeenCalledTimes(2);
+    expect(storage.keyInstalls).toEqual(["device-hmac"]);
+    expect(leases.every(Boolean)).toBe(true);
+    expect(leases).toContainEqual(await getValidOfflineAuthLease("disposable-user"));
   });
 
   it("accepts the signed lease one millisecond before expiry and removes it at the exact boundary", async () => {
