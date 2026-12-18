@@ -78,13 +78,17 @@ test("rejects stale, incomplete or broader claims rather than finalizing them", 
 });
 
 const finance = {
-  format:"powerhub-cba-local-financial-evidence-v1",revision,scope:"independent disposable restore only",
+  format:"powerhub-cba-local-financial-evidence-v2",revision,scope:"independent disposable restore only",
   cash:181,electronic:42,receivables:240,refundableDepositLiability:223,operatingCollections:0,
   unappliedCreditControl:75,accountingCertification:"NOT_CERTIFIED",accountingMappingApproved:false,
   staleSettlementApprovalDenied:true,staleSettlementAuditRows:2,currentSettlementStatus:"locked",
   currentSettlementVariance:-1,currentSettlementAuditRows:4,concurrentTransitionStages:3,lockedSourceWritesDenied:2,
     correctionAuditFamilies:["application","receipt","refund"],
     documentSourceCount:27,documentMismatchCount:0,documentOrphanCount:0,
+    quickDepositReceipt:{
+      selectedAccount:true,concurrentExactReplay:true,automaticGL:false,
+      separatePostingVerified:true,numericalLiabilityDifference:0,
+    },
     correctionFamilyPostings:{
       receipt:{amount:41,debit:"2260",credit:"1010",fundsAccount:"cash",fundsEffect:-41},
       refund:{amount:42,debit:"1020",credit:"2260",fundsAccount:"jawwal_pay",fundsEffect:42},
@@ -99,6 +103,12 @@ test("requires same-revision finance proof without certifying the candidate", ()
     {...finance,correctionFamilyPostings:{...finance.correctionFamilyPostings,receipt:{...finance.correctionFamilyPostings.receipt,debit:"1010",credit:"2260"}}},
     {...finance,correctionFamilyPostings:{...finance.correctionFamilyPostings,refund:{...finance.correctionFamilyPostings.refund,fundsAccount:"cash"}}},
     {...finance,correctionFamilyPostings:{...finance.correctionFamilyPostings,application:{...finance.correctionFamilyPostings.application,restoredDepositLot:42}}},
+    {...finance,format:"powerhub-cba-local-financial-evidence-v1"},
+    {...finance,quickDepositReceipt:undefined},
+    ...Object.entries({selectedAccount:false,concurrentExactReplay:false,automaticGL:true,
+      separatePostingVerified:false,numericalLiabilityDifference:0.01,releaseAuthorized:true}).map(([key,value])=>({
+      ...finance,quickDepositReceipt:{...finance.quickDepositReceipt,[key]:value},
+    })),
     {...finance,currentSettlementVariance:0},{...finance,lockedSourceWritesDenied:1},{...finance,releaseAuthorized:true}])
     assert.throws(()=>verifyLocalFinancialEvidence(value,revision),/independent financial evidence/);
 });

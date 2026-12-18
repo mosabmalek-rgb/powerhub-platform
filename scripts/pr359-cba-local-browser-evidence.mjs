@@ -51,7 +51,7 @@ export function verifyLocalBrowserEvidence(evidence, revision) {
 export function verifyLocalFinancialEvidence(evidence, revision) {
   assert.match(revision, /^[a-f0-9]{40}$/);
   assert.deepEqual(evidence, {
-    format: "powerhub-cba-local-financial-evidence-v1",
+    format: "powerhub-cba-local-financial-evidence-v2",
     revision,
     scope: "independent disposable restore only",
     cash: 181,
@@ -71,6 +71,10 @@ export function verifyLocalFinancialEvidence(evidence, revision) {
     lockedSourceWritesDenied: 2,
     correctionAuditFamilies:["application","receipt","refund"],
     documentSourceCount:27,documentMismatchCount:0,documentOrphanCount:0,
+    quickDepositReceipt:{
+      selectedAccount:true,concurrentExactReplay:true,automaticGL:false,
+      separatePostingVerified:true,numericalLiabilityDifference:0,
+    },
     correctionFamilyPostings:{
       receipt:{amount:41,debit:"2260",credit:"1010",fundsAccount:"cash",fundsEffect:-41},
       refund:{amount:42,debit:"1020",credit:"2260",fundsAccount:"jawwal_pay",fundsEffect:42},

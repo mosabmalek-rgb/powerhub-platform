@@ -1101,7 +1101,7 @@ async function main(){
   // Export only scoped proof outcomes and synthetic aggregate fixture values.
   // No identities, credentials, settlement records, or release approvals.
   await writeFile(join(runnerTemp,"cba-local-financial-evidence.json"),JSON.stringify({
-   format:"powerhub-cba-local-financial-evidence-v1",revision,scope:"independent disposable restore only",
+   format:"powerhub-cba-local-financial-evidence-v2",revision,scope:"independent disposable restore only",
    cash:balance("1010"),electronic:balance("1020"),receivables:balance("1200"),
    refundableDepositLiability:deposit.glLiabilityNet,operatingCollections:correctionCash.totalCollected,
    unappliedCreditControl:creditCash.subscriberCreditCreated,
