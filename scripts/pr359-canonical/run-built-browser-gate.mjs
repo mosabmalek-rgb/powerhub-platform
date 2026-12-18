@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { transform } from "esbuild";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -37,6 +38,10 @@ if(realAuth){
 }
 const root = resolve("dist/public");
 let index;
+const offlineAuthFixtureModule = (await transform(
+  await readFile("client/src/lib/offline-auth.ts","utf8"),
+  {loader:"ts",format:"esm",target:"es2022"},
+)).code;
 const chrome = ["google-chrome", "chromium", "chromium-browser"].find(name =>
   spawnSync("which", [name], { stdio: "ignore" }).status === 0);
 assert.ok(chrome, "Chrome/Chromium unavailable");
@@ -77,6 +82,14 @@ const server = createServer(async (req, res) => {
     incoming.on("error",()=>{if(!res.headersSent)res.writeHead(502);res.end();});
     req.pipe(incoming);
     return;
+  }
+  if(req.method==="GET"&&pathname==="/__cba-offline-key-fixture"){
+    res.setHeader("Content-Type","text/html; charset=utf-8");
+    return res.end("<!doctype html><title>Disposable offline key fixture</title>");
+  }
+  if(req.method==="GET"&&pathname==="/__cba-offline-key-module.js"){
+    res.setHeader("Content-Type","text/javascript; charset=utf-8");
+    return res.end(offlineAuthFixtureModule);
   }
   if (req.method === "GET" && (["/", "/workspace", "/login", "/readings", "/profile"].includes(pathname) || (realAuth && pathname === "/collections"))) {
     res.setHeader("Content-Type", "text/html; charset=utf-8");
@@ -205,6 +218,69 @@ try {
     assert.ok(!result.errorText, result.errorText);
     await until("Built workspace did not render the login form: " + suffix, () => evaluate(`(${loginReady}) && performance.getEntriesByType("navigation")[0]?.name === ${JSON.stringify(origin + "/workspace?" + suffix)}`));
   };
+
+  // Force concurrent first-time key generation in two real same-origin tabs.
+  // The synthetic identity never enters the application, auth server or active profile.
+  const isolatedFixture=await connectTarget(await (await fetch("http://127.0.0.1:"+port+"/json/version")).json());
+  const {browserContextId:fixtureContext}=await isolatedFixture.send("Target.createBrowserContext",{});
+  try {
+    const fixtureTabs=await Promise.all([0,1].map(async ()=>{
+      const {targetId}=await isolatedFixture.send("Target.createTarget",{url:"about:blank",browserContextId:fixtureContext});
+      const {sessionId}=await isolatedFixture.send("Target.attachToTarget",{targetId,flatten:true});
+      const nav=await isolatedFixture.send("Page.navigate",{url:origin+"/__cba-offline-key-fixture"},sessionId);
+      assert.ok(!nav.errorText,nav.errorText);
+      const evaluateFixture=expression=>isolatedFixture.evalInTab(expression,sessionId);
+      await until("Offline key fixture did not load",()=>evaluateFixture(
+        'document.title==="Disposable offline key fixture"'));
+      return evaluateFixture;
+    }));
+    const issueTime=Date.now();
+    await Promise.all(fixtureTabs.map(async evaluateFixture=>{
+      assert.equal(await evaluateFixture(`(async()=>{
+        const lease=await import("/__cba-offline-key-module.js");
+        window.fixtureLease=lease;
+        const generate=crypto.subtle.generateKey.bind(crypto.subtle);
+        crypto.subtle.generateKey=async (...args)=>{
+          const key=await generate(...args);
+          return await new Promise(resolve=>{window.releaseFixtureKey=()=>resolve(key);});
+        };
+        const now=Date.now;
+        Date.now=()=>${issueTime};
+        window.fixtureRenewal=lease.renewOfflineAuthLease("disposable-browser-key-race")
+          .finally(()=>{Date.now=now;delete crypto.subtle.generateKey;});
+        return true;
+      })()`),true);
+    }));
+    await Promise.all(fixtureTabs.map(evaluateFixture=>until("Tab did not generate its candidate key",
+      ()=>evaluateFixture('typeof window.releaseFixtureKey==="function"'))));
+    const settleKey=`(async()=>{
+      window.releaseFixtureKey();
+      const lease=await window.fixtureRenewal;
+      const stored=await new Promise((resolve,reject)=>{
+        const opening=indexedDB.open("powerhub-offline-auth");
+        opening.onerror=()=>reject(opening.error);
+        opening.onsuccess=()=>{
+          const db=opening.result;
+          const read=db.transaction("lease").objectStore("lease").get("active");
+          read.onerror=()=>{db.close();reject(read.error);};
+          read.onsuccess=()=>{db.close();resolve(read.result);};
+        };
+      });
+      return {lease,signature:stored?.signature};
+    })()`;
+    const first=await fixtureTabs[0](settleKey);
+    const second=await fixtureTabs[1](settleKey);
+    assert.equal(first?.lease?.issuedAt,issueTime);
+    assert.deepEqual(second?.lease,first.lease);
+    assert.ok(typeof first.signature==="string"&&first.signature.length>30);
+    assert.ok(first.signature===second.signature,"a late same-scope renewal must reuse the first signing key");
+    for(const evaluateFixture of fixtureTabs) assert.deepEqual(
+      await evaluateFixture('window.fixtureLease.getValidOfflineAuthLease("disposable-browser-key-race")'),first.lease);
+    console.log("PR359_NATIVE_BUILT_PEER_FIRST_OFFLINE_KEY_PASS shared_origin=true two_key_candidates=true winner_reused=true both_verify=true; disposable only");
+  } finally {
+    await isolatedFixture.send("Target.disposeBrowserContext",{browserContextId:fixtureContext});
+    isolatedFixture.socket.close();
+  }
 
   await navigate("cold");
   await until("Production service worker did not claim the document", () =>
