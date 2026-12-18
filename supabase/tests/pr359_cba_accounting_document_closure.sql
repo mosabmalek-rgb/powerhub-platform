@@ -1,6 +1,10 @@
--- A1: independent read-only accounting acceptance at the committed fixture.
+-- A1: independent non-mutating accounting acceptance at the committed fixture.
 -- The policy proposal is not a human accounting certificate or rollout permission.
-BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+-- Source-plan fingerprints acquire FOR SHARE on their sources. PostgreSQL
+-- forbids that in READ ONLY even though no application rows are changed.
+-- Use one repeatable-read snapshot, verify zero application DML and ROLLBACK.
+BEGIN ISOLATION LEVEL REPEATABLE READ READ WRITE;
+SET LOCAL statement_timeout='60s';
 DO $guard$
 BEGIN
  IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'postgres'
@@ -164,8 +168,17 @@ BEGIN
  RAISE NOTICE 'PR359_CBA_ACCOUNTING_SUBSCRIBER_PERIOD_CLOSURE_PASS periods=2 unbound_liability_lines=0 subscriber_mismatches=0 receipt_lots=ledger=GL source_integrity=true current_liability=223';
  RAISE NOTICE 'PR359_CBA_ACCOUNTING_DOCUMENT_CLOSURE_PASS nine_corrections=9 paired_journals=18 unique_audits=9 documents=27 discrepancies=0; no accounting certification';
 END $accounting$;
+RESET ROLE;
+DO $no_writes$
+BEGIN
+ IF EXISTS(SELECT 1 FROM pg_stat_xact_user_tables WHERE schemaname IN ('public','private','powerhub_private')
+  AND (n_tup_ins<>0 OR n_tup_upd<>0 OR n_tup_del<>0))
+ THEN RAISE EXCEPTION 'CB_A_ACCOUNTING_AUDIT_MUTATED_APPLICATION_DATA'; END IF;
+ RAISE NOTICE 'PR359_CBA_ACCOUNTING_AUDIT_ZERO_APPLICATION_DML_PASS; source row locks only';
+END $no_writes$;
+ROLLBACK;
+-- Emit evidence only after successful rollback; psql ON_ERROR_STOP is required.
 SELECT jsonb_build_object('format','powerhub-cba-accounting-document-closure-v1','scope','independent disposable restore only',
  'receiptCorrections',3,'refundRecoveries',3,'applicationReversals',3,'distinctOriginalJournals',9,'distinctOutcomeJournals',9,
  'makerCheckerAuditMatches',9,'matchedDocuments',27,'documentMismatches',0,'orphanJournalEntries',0,'liabilityDifference',0,
- 'chartClassAndNormalSideVerified',true,'subscriberPeriodCutoffsVerified',2,'subscriberLiabilityMismatches',0,'unboundLiabilityLines',0,'receiptLotsMatchLedgerAndGL',true,'allPostedSourceFingerprintsVerified',true,'currentLiability',223,'accountingCertification','NOT_CERTIFIED','accountingMappingApproved',false,'releaseAuthorized',false)::text;
-COMMIT;
+ 'chartClassAndNormalSideVerified',true,'subscriberPeriodCutoffsVerified',2,'subscriberLiabilityMismatches',0,'unboundLiabilityLines',0,'receiptLotsMatchLedgerAndGL',true,'allPostedSourceFingerprintsVerified',true,'currentLiability',223,'applicationTableWrites',0,'sourceLockTransactionRolledBack',true,'accountingCertification','NOT_CERTIFIED','accountingMappingApproved',false,'releaseAuthorized',false)::text;
