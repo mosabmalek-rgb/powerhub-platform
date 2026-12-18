@@ -906,7 +906,7 @@ async function main(){
     INSERT INTO public.tenant_feature_controls(tenant_id,feature_key,status,limit_mode,manual_limit)
     VALUES(t,'subscriber_management','enabled','unlimited',NULL);
     INSERT INTO public.tenant_members(tenant_id,user_id,role,is_active,membership_status)
-    VALUES(t,${maker},'owner',true,'active');
+    VALUES(t,${maker},'owner',true,'active'),(t,${checker},'owner',true,'active');
     INSERT INTO public.company_accounts(tenant_id,name,account_type,opening_balance,color,is_active)
     VALUES(t,'CB-A Quick Branch Cash','cash',0,'#64748b',true) RETURNING id INTO a;
     INSERT INTO public.company_account_sites(tenant_id,account_id,site_id) VALUES(t,a,s);
@@ -1003,6 +1003,66 @@ async function main(){
   `);
   assert.equal(quickCounts,"1|1|1|1|1|0|0|0");
   console.log("PR359_CBA_RESTORED_TRPC_QUICK_DEPOSIT_PASS selected_account=true branch_scope=true one_payment_one_movement_one_liability=true concurrent_exact_replay=true changed_intent_denied=true automatic_gl=0 invoices=0 messages=0");
+  // The counter receipt does not post to GL or create an opening. Posting is
+  // a separate authorized action using the approved, synthetic zero opening.
+  const postSourceProcedure="reports.financialGLPostSource";
+  const postSourceInput={...quickScope,sourceType:"payment",sourceId:paymentId};
+  assert.equal((await invoke(postSourceProcedure,postSourceInput,"POST")).error,"UNAUTHORIZED");
+  assert.equal((await invoke(postSourceProcedure,postSourceInput,"POST",visibilityActor)).error,"FORBIDDEN");
+  assert.equal((await invoke(postSourceProcedure,postSourceInput,"POST",checker)).error,"BAD_REQUEST","a real receipt is not an approved opening");
+  const quickFinanceAnchor=await cloneSql(`
+   SELECT to_char(paid_at AT TIME ZONE 'Asia/Gaza','YYYY-MM'),
+    (date_trunc('month',paid_at AT TIME ZONE 'Asia/Gaza')::date-1)::text
+   FROM public.payments WHERE tenant_id=${quickTenant} AND site_id=${quickSite} AND id=${paymentId};
+  `);
+  const [quickPeriod,quickAsOf]=quickFinanceAnchor.split("|");
+  assert.match(quickPeriod,/^[0-9]{4}-[0-9]{2}$/);
+  assert.match(quickAsOf,/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/);
+  const draftOpening=await invoke("reports.financialGLOpeningCreate",{
+   ...quickScope,asOfDate:quickAsOf,evidenceReference:"ZERO-OPENING:CB-A-QUICK-DEPOSIT",
+   description:"Synthetic empty opening for a disposable receipt proof",operationKey:"cba-quick-deposit-opening",lines:[],
+  },"POST",maker);
+  assert.equal(draftOpening.status,200,"synthetic zero opening: "+draftOpening.error);
+  assert.equal(draftOpening.data?.status,"draft");
+  const openingId=Number(draftOpening.data?.openingId);
+  assert.ok(Number.isSafeInteger(openingId)&&openingId>0);
+  const postOpeningInput={...quickScope,openingId};
+  assert.equal((await invoke("reports.financialGLOpeningPost",postOpeningInput,"POST",maker)).error,"BAD_REQUEST","opening maker cannot self-approve");
+  const postOpening=await invoke("reports.financialGLOpeningPost",postOpeningInput,"POST",checker);
+  assert.equal(postOpening.status,200,"reviewer posts zero opening: "+postOpening.error);
+  assert.equal(postOpening.data?.status,"posted");
+  const postedQuick=await Promise.all([
+   invoke(postSourceProcedure,postSourceInput,"POST",checker),
+   invoke(postSourceProcedure,postSourceInput,"POST",checker),
+  ]);
+  for(const response of postedQuick) assert.equal(response.status,200,"quick source GL posting/replay: "+response.error);
+  const quickEntryId=Number(postedQuick[0].data?.entryId);
+  assert.ok(Number.isSafeInteger(quickEntryId)&&quickEntryId>0);
+  assert.deepEqual(postedQuick.map(({data})=>[Number(data.entryId),data.status,data.sourceType,Number(data.sourceId)]),
+   [[quickEntryId,"posted","payment",paymentId],[quickEntryId,"posted","payment",paymentId]]);
+  assert.deepEqual(postedQuick.map(({data})=>data.alreadyPosted).sort(),[false,true]);
+  const quickGL=await cloneSql(`
+   SELECT e.id,e.posted_by_user_id,e.source_revision,l.account_code,l.side,trim_scale(l.amount)
+   FROM public.financial_gl_entries e JOIN public.financial_gl_lines l
+     ON l.tenant_id=e.tenant_id AND l.site_id=e.site_id AND l.entry_id=e.id
+   WHERE e.tenant_id=${quickTenant} AND e.site_id=${quickSite}
+     AND e.source_type='payment' AND e.source_id='${paymentId}'
+   ORDER BY e.id,l.account_code;
+  `);
+  assert.deepEqual(quickGL.split("\n"),[
+   [quickEntryId,checker,1,"1010","debit",37.25].join("|"),
+   [quickEntryId,checker,1,"2260","credit",37.25].join("|"),
+  ]);
+  const quickReport=await invoke(glProcedure,{...quickScope,period:quickPeriod},"GET",checker);
+  assert.equal(quickReport.status,200,"quick receipt reconciliation: "+quickReport.error);
+  const quickLiability=quickReport.data?.securityDepositAccounting;
+  assert.deepEqual([quickLiability?.ledgerNet,quickLiability?.glLiabilityNet,quickLiability?.liabilityDifference,
+   quickLiability?.candidateNumericallyMatched,quickReport.data?.accountingCertification],[37.25,37.25,0,true,"NOT_CERTIFIED"]);
+  const quickDocumentReport=await invoke(documentProcedure,{...quickScope,period:quickPeriod},"GET",checker);
+  assert.equal(quickDocumentReport.status,200,"quick receipt document audit: "+quickDocumentReport.error);
+  assert.deepEqual([quickDocumentReport.data?.sourceCount,quickDocumentReport.data?.mismatchCount,
+   quickDocumentReport.data?.orphanGLEntryCount],[1,0,0]);
+  console.log("PR359_CBA_RESTORED_TRPC_QUICK_DEPOSIT_GL_PASS separately_approved_zero_opening=true debit=1010 credit=2260 liability_difference=0 payment_journals=1 exact_replay=true not_certified=true");
   const runnerTemp=process.env.RUNNER_TEMP;
   assert.ok(runnerTemp&&resolve(runnerTemp)===runnerTemp);
   const revision=process.env.GITHUB_SHA;
@@ -1022,7 +1082,8 @@ async function main(){
    lockedSourceWritesDenied:lockedWriteResults.length,correctionFamilyPostings,
    correctionAuditFamilies:correctionAuditFamilies.slice().sort(),
    documentSourceCount:document.sourceCount,documentMismatchCount:document.mismatchCount,documentOrphanCount:document.orphanGLEntryCount,
-   quickDepositReceipt:{selectedAccount:true,concurrentExactReplay:true,automaticGL:false},
+   quickDepositReceipt:{selectedAccount:true,concurrentExactReplay:true,automaticGL:false,
+    separatePostingVerified:true,numericalLiabilityDifference:quickLiability.liabilityDifference},
    releaseAuthorized:false,
   },null,2)+"\n",{flag:"wx",mode:0o600});
   console.log("PR359_CBA_RESTORED_TRPC_SETTLEMENT_CONCURRENT_TRANSITIONS_PASS stages=3 duplicate_requests=3 audit=4");
