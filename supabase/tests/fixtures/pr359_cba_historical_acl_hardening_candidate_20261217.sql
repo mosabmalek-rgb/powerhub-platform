@@ -145,4 +145,49 @@ END $bulk_statistics$;
 -- provenance, but no application service or browser can invoke it in the
 -- new empty composition. No Staging role, user, or provider object is touched.
 REVOKE ALL ON FUNCTION public.powerhub_staging_bootstrap_first_platform_admin() FROM PUBLIC, anon, authenticated, service_role;
+-- Persistent candidate storage. Keep the offline holder independent of
+-- the mutable/deletable online lease, including across logout and handover.
+-- No historical identities are seeded and no production migration is added.
+CREATE TABLE powerhub_private.cba_offline_reading_device_fences (
+ user_id uuid PRIMARY KEY,
+ device_id uuid NOT NULL,
+ reserved_until timestamptz NOT NULL CHECK(isfinite(reserved_until))
+);
+ALTER TABLE powerhub_private.cba_offline_reading_device_fences ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE powerhub_private.cba_offline_reading_device_fences FROM PUBLIC,anon,authenticated,service_role;
+
+CREATE FUNCTION public.powerhub_cba_reserve_offline_reading_device(
+ p_user uuid,p_device uuid,p_issued timestamptz,p_until timestamptz
+) RETURNS TABLE(user_id uuid,device_id uuid,reserved_until timestamptz)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path TO pg_catalog,powerhub_private,pg_temp
+AS $reserve$
+DECLARE live public.powerhub_user_device_locks%ROWTYPE; observed_at timestamptz;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test'
+ OR current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'off' OR pg_is_in_recovery()
+ THEN RAISE EXCEPTION 'CBA_OFFLINE_FENCE_DISPOSABLE_ONLY' USING ERRCODE='42501'; END IF;
+ IF p_user IS NULL OR p_device IS NULL OR p_issued IS NULL OR p_until IS NULL
+ OR NOT isfinite(p_issued) OR NOT isfinite(p_until) OR p_until<=p_issued
+ OR p_until-p_issued>interval '48 hours' THEN RETURN; END IF;
+ -- Match the online claim's existing row-first lock order. No online lease
+ -- refresh or replacement is permitted as a side effect of this RPC.
+ SELECT d.* INTO live FROM public.powerhub_user_device_locks d WHERE d.user_id=p_user FOR UPDATE;
+ IF NOT FOUND THEN RETURN; END IF;
+ observed_at:=clock_timestamp();
+ IF p_issued>observed_at OR p_until<=observed_at OR live.device_id IS DISTINCT FROM p_device
+ OR NOT isfinite(live.locked_until) OR live.locked_until<=observed_at
+ OR NOT isfinite(live.last_seen_at) OR live.last_seen_at>observed_at
+ OR live.last_seen_at<=observed_at-interval '15 minutes' THEN RETURN; END IF;
+ RETURN QUERY
+ INSERT INTO powerhub_private.cba_offline_reading_device_fences AS f(user_id,device_id,reserved_until)
+ VALUES(p_user,p_device,p_until)
+ ON CONFLICT ON CONSTRAINT cba_offline_reading_device_fences_pkey DO UPDATE
+ SET device_id=EXCLUDED.device_id,
+ reserved_until=CASE WHEN f.device_id=EXCLUDED.device_id THEN greatest(f.reserved_until,EXCLUDED.reserved_until)
+ ELSE EXCLUDED.reserved_until END
+ WHERE f.device_id=EXCLUDED.device_id OR f.reserved_until<=clock_timestamp()
+ RETURNING f.user_id,f.device_id,f.reserved_until;
+END $reserve$;
+REVOKE ALL ON FUNCTION public.powerhub_cba_reserve_offline_reading_device(uuid,uuid,timestamptz,timestamptz) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.powerhub_cba_reserve_offline_reading_device(uuid,uuid,timestamptz,timestamptz) TO service_role;
 COMMIT;

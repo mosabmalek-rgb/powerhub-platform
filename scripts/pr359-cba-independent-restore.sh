@@ -521,7 +521,6 @@ clone_uri = urllib.parse.urlunsplit(uri._replace(path="/pr359_runtime_integratio
 secret = secrets.token_hex(32)
 name = "cba-independent-rpc-" + secrets.token_hex(6)
 gateway = None
-fence_installed = False
 clone_psql = docker + ["exec","-i",db_id,"psql","-X","-w","-h","/var/run/postgresql","-U","postgres","-d","pr359_runtime_integration_test","-v","ON_ERROR_STOP=1","-qAt"]
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 def b64(value):
@@ -642,22 +641,8 @@ try:
         code, body = rpc(base, fn, args, "service_role")
         assert code == 200 and body.get("operationId") == op and body.get("status") == expected and body.get("replayed") is True and body.get("accountingCertification") == "NOT_CERTIFIED", (family, "replay", code)
         print("PR359_CBA_RESTORED_HTTP_CORRECTION_REPLAY_PASS family=" + family + " anonymous/authenticated denied; cross-site and self-approval rejected")
-    # Reuse the exact previously exercised reservation definitions. They are
-    # installed exclusively in a revoked private schema in this clone.
-    fence = pathlib.Path("supabase/tests/pr359_cba_offline_issuer_fence.sql").read_text()
-    fence = fence.split("CREATE TEMP TABLE ", 1)[1].split("$reserve$;", 1)[0]+"$reserve$;"
-    fence = ("CREATE TABLE cba_offline_issuer_race."+fence).replace(") ON COMMIT DROP;", ");").replace("pg_temp", "cba_offline_issuer_race")
-    live = pathlib.Path("supabase/tests/pr359_cba_offline_issuer_live_device.sql").read_text().split("DO $checks$", 1)[0]
-    guard = """DO $guard$ BEGIN
-      IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'postgres'
-      OR current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'off' OR pg_is_in_recovery()
-      THEN RAISE EXCEPTION 'CB_A_OFFLINE_FENCE_DISPOSABLE_ONLY'; END IF;
-    END $guard$;"""
-    subprocess.run(clone_psql, input="BEGIN;"+guard+
-        "CREATE SCHEMA cba_offline_issuer_race; REVOKE ALL ON SCHEMA cba_offline_issuer_race FROM PUBLIC, anon, authenticated, service_role;\n"+
-        fence+"\n"+live+"\nREVOKE ALL ON FUNCTION cba_offline_issuer_race.cba_offline_reserve(uuid,uuid,timestamptz,timestamptz) FROM PUBLIC; COMMIT;\n",
-        text=True, check=True, timeout=15)
-    fence_installed = True
+    # The persistent candidate fence RPC is already in the restored schema.
+    # Browser and SQL callers cannot access the underlying private table directly.
     # Retain the same verified gateway while exercising the real application adapter.
     child_env = {**os.environ, "CBA_TRPC_GATEWAY": base, "CBA_TRPC_SCOPE": scope,
                  "CBA_TRPC_LOCAL_JWT": token("service_role"), "CBA_TRPC_FRESH_SOURCES": fresh_sources, "CBA_OFFLINE_PROOF_DB_ID": db_id,
@@ -665,13 +650,8 @@ try:
     subprocess.run(["pnpm", "exec", "tsx", "scripts/pr359-cba-correction-trpc-http.ts"],
                    env=child_env, check=True, timeout=180)
 finally:
-    try:
-        if fence_installed:
-            subprocess.run(clone_psql, input="BEGIN;"+guard+"DROP SCHEMA cba_offline_issuer_race CASCADE; COMMIT;",
-                text=True, check=True, timeout=15)
-    finally:
-        if gateway is not None:
-            subprocess.run(docker + ["rm", "-f", gateway], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    if gateway is not None:
+        subprocess.run(docker + ["rm", "-f", gateway], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
 PY
  # Reconcile all committed fresh HTTP writes and exact retries from a new SQL session.
  runtime_sql -qAt <<'SQL'

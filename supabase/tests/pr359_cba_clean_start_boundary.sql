@@ -59,6 +59,10 @@ BEGIN
  OR EXISTS(SELECT 1 FROM public.powerhub_offline_number_grants)
  OR EXISTS(SELECT 1 FROM public.powerhub_quota_alerts)
  THEN RAISE EXCEPTION 'CB_A_CLEAN_START_BUSINESS_OR_QUEUE_ROWS_PRESENT'; END IF;
+ IF to_regclass('powerhub_private.cba_offline_reading_device_fences') IS NOT NULL THEN
+  EXECUTE 'SELECT EXISTS(SELECT 1 FROM powerhub_private.cba_offline_reading_device_fences)' INTO populated;
+  IF populated THEN RAISE EXCEPTION 'CB_A_CLEAN_START_OFFLINE_FENCE_ROWS_PRESENT'; END IF;
+ END IF;
  -- Before candidate installation none of the correction tables exist.
  -- After the rollback-only positive suite all five must exist and be empty.
  FOREACH relation_name IN ARRAY ARRAY[

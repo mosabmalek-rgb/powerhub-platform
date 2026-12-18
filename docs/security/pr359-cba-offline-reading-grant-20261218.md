@@ -63,3 +63,6 @@ use an injected adapter and ephemeral signing keys; they do not prove production
 storage, an authenticated HTTP path or browser acceptance. The eventual storage
 adapter must verify the live device row in the same transaction as reservation,
 and return only after commit. No runtime entry point or rollout is enabled.
+
+### Installed persistent candidate reservation (not production activation)
+The independently restored candidate now carries a private RLS-enabled device-fence table and a service-only RPC. The RPC validates the fresh online device row under its existing row-first lock and atomically reserves at most 48 hours; it cannot refresh the online lease. Same-device renewal never shortens an outstanding grant and a new online device cannot take over an unexpired offline hold. Application roles cannot read or write the underlying table directly. The authenticated disposable tRPC proof calls this RPC via the real local PostgREST adapter and observes the committed row from a separate connection. The multi-session race runs the installed routine under service_role and separately proves non-shortening and handover denial. The database-name guard still prevents hosted execution; application router mounting, persistent key provisioning, expired-fence retention policy and operational acceptance remain explicit release gates.

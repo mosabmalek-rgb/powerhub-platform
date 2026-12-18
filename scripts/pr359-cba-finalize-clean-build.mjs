@@ -43,7 +43,7 @@ assert.deepEqual(localV2Preflight,{format:"powerhub-cba-local-v2-preflight-v1",o
 const localStaffCapacityRace=json("local-staff-capacity-race.json");
 assert.deepEqual(localStaffCapacityRace,{format:"powerhub-cba-local-staff-capacity-race-v3",distinctSites:true,assignmentProbeRolledBack:true,competingAssignmentDenied:true,sharedAssignmentLockObserved:true,successfulRestorations:1,capacityDenied:1,exactReplay:true,activeSubaccounts:1,restoreAudits:1,globalLockOrderApproved:false});
 const localOfflineIssuerRace=json("local-offline-issuer-race.json");
-assert.deepEqual(localOfflineIssuerRace,{format:"powerhub-cba-local-offline-issuer-race-v3",liveDeviceLockObserved:true,committedDeviceChangeDeniedPriorDevice:true,rolledBackDeviceChangeAllowedPriorDevice:true,liveRaceUserRemoved:true,matchedFreshDevice:true,rejectedAbsentStaleExpiredAndWrongDevice:true,onlineHandoverPreservedOfflineHold:true,liveDeviceFixtureRolledBack:true,blockedOnFirstHolder:true,commitDeniedSecond:true,rollbackAllowedSecond:true,fixtureRemoved:true,runtimeIssuanceEnabled:false});
+assert.deepEqual(localOfflineIssuerRace,{format:"powerhub-cba-local-offline-issuer-race-v4",persistentCandidateStorage:true,persistentSameDeviceNonShortening:true,persistentHandoverDenied:true,liveDeviceLockObserved:true,committedDeviceChangeDeniedPriorDevice:true,rolledBackDeviceChangeAllowedPriorDevice:true,liveRaceUserRemoved:true,matchedFreshDevice:true,rejectedAbsentStaleExpiredAndWrongDevice:true,onlineHandoverPreservedOfflineHold:true,liveDeviceFixtureRolledBack:true,blockedOnFirstHolder:true,commitDeniedSecond:true,rollbackAllowedSecond:true,fixtureRemoved:true,runtimeIssuanceEnabled:false});
 const localOfflineIssuerFence=json("local-offline-issuer-fence.json");
 assert.deepEqual(localOfflineIssuerFence,{format:"powerhub-cba-local-offline-issuer-fence-v1",sameDeviceNonShortening:true,secondDeviceDeniedBeforeExpiry:true,takeoverAtExactExpiry:true,independentUsers:true,invalidWindowsDenied:true,rolledBack:true,concurrentSessionsTested:false,runtimeIssuanceEnabled:false});
 const localRealtimeRollback=json("local-realtime-rollback.json");
@@ -85,6 +85,11 @@ for(const root of exposedRelations){
 }
 const exposedRelationBoundary={tables:exposedRelations.length,rlsEnabled:exposedRelations.length,dangerousBrowserGrants:0,releaseAuthorized:false};
 const currentIds=new Set(catalog.objects.map(r=>normalize(r.id)));
+const persistentFence=catalog.objects.find(r=>r.id==="powerhub_private.cba_offline_reading_device_fences#r");
+assert.ok(persistentFence&&persistentFence.rls===true);
+assert.ok(persistentFence.acl_grants.every(g=>g[1]==="postgres"),"offline fence must be inaccessible to application roles");
+const persistentFenceRpc=catalog.objects.find(r=>normalize(r.id)===normalize("powerhub_cba_reserve_offline_reading_device(uuid,uuid,timestamp with time zone,timestamp with time zone)"));
+assert.ok(persistentFenceRpc&&!persistentFenceRpc.anon_execute&&!persistentFenceRpc.authenticated_execute&&persistentFenceRpc.service_execute);
 for(const id of archived)assert.ok(!currentIds.has(id),"archived identity present: "+id);
 assert.ok(currentIds.has(normalize(build.invoiceShare.selectedContract)));
 for(const id of [
@@ -120,7 +125,7 @@ const bindings=required.map(path=>{
 const hostedProviderComparison=compareHostedProviderObservation(provider,revision,JSON.parse(readFileSync("docs/security/pr359-cba-staging-provider-fingerprint-20261217.json","utf8")));
 const providerComponentComparison=compareProviderComponents(json("provider-components.json"),JSON.parse(readFileSync("docs/security/pr359-cba-staging-provider-components-20261217.json","utf8")));
 assert.equal(disposition.counts.incomingFkCounts.exactHistoricalDigestReconstructed,3);
-assert.deepEqual(disposition.counts.newCandidateSecurity,{functions:76,relations:7,unprivilegedFunctionExecute:0,unprivilegedRelationGrants:0,relationsWithoutRls:0});
+assert.deepEqual(disposition.counts.newCandidateSecurity,{functions:77,relations:8,unprivilegedFunctionExecute:0,unprivilegedRelationGrants:0,relationsWithoutRls:0});
 const legacyObservation=JSON.parse(readFileSync("docs/security/pr359-cba-staging-legacy-preflight-20261217.json","utf8"));
 assert.equal(legacyObservation.environment,"powerhub-staging-dr");
 assert.match(legacyObservation.observedDate,/^\d{4}-\d{2}-\d{2}$/);

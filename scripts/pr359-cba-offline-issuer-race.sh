@@ -17,7 +17,7 @@ cba_offline_issuer_race() (
     if [[ -n "$holder" ]]; then kill "$holder" 2>/dev/null || true; wait "$holder" 2>/dev/null || true; fi
     if [[ -n "$contender" ]]; then kill "$contender" 2>/dev/null || true; wait "$contender" 2>/dev/null || true; fi
     if [[ "$seeded" == true ]]; then
-      sql -qAt -c "SET lock_timeout='5s'; DELETE FROM auth.users WHERE id='$live_user' AND email='cba-device-race@example.invalid';" </dev/null >&2 || result=1
+      sql -qAt -c "SET lock_timeout='5s'; DELETE FROM powerhub_private.cba_offline_reading_device_fences WHERE user_id='$live_user'; DELETE FROM auth.users WHERE id='$live_user' AND email='cba-device-race@example.invalid';" </dev/null >&2 || result=1
     fi
     if [[ "$created" == true ]]; then
       sql -qAt -c "SET lock_timeout='5s'; DROP SCHEMA cba_offline_issuer_race CASCADE;" </dev/null >&2 || result=1
@@ -103,7 +103,7 @@ cba_offline_issuer_race() (
     printf "SET application_name='cba_live_device_holder'; SET idle_in_transaction_session_timeout='30s'; BEGIN; UPDATE public.powerhub_user_device_locks SET device_id='%s',last_seen_at=clock_timestamp() WHERE user_id='%s';\n" "$device_b" "$live_user" >&9
     wait_for "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE application_name='cba_live_device_holder' AND state='idle in transaction' AND query LIKE 'UPDATE public.powerhub_user_device_locks%');"
     (
-      printf "SET application_name='cba_live_device_contender'; SET statement_timeout='25s'; SELECT count(*) FROM cba_offline_issuer_race.reserve_for_live_device('%s','%s',statement_timestamp(),statement_timestamp()+interval '1 hour');\n" "$live_user" "$device_a" |
+      printf "SET application_name='cba_live_device_contender'; SET statement_timeout='25s'; SET ROLE service_role; SELECT count(*) FROM public.powerhub_cba_reserve_offline_reading_device('%s','%s',statement_timestamp(),statement_timestamp()+interval '1 hour');\n" "$live_user" "$device_a" |
         sql -qAt >"$work/contender.out"
     ) 9>&- & contender=$!
     wait_for "SELECT EXISTS(SELECT 1 FROM pg_stat_activity b JOIN pg_stat_activity a ON a.pid=ANY(pg_blocking_pids(b.pid)) WHERE b.application_name='cba_live_device_contender' AND a.application_name='cba_live_device_holder');"
@@ -115,15 +115,21 @@ cba_offline_issuer_race() (
     rm "$work/holder.in"
   }
   run_live_pair COMMIT 0
-  [[ "$(sql -qAt -c "SELECT NOT EXISTS(SELECT 1 FROM cba_offline_issuer_race.cba_offline_issuer_fence WHERE user_id='$live_user') AND EXISTS(SELECT 1 FROM public.powerhub_user_device_locks WHERE user_id='$live_user' AND device_id='$device_b');" </dev/null)" == t ]]
+  [[ "$(sql -qAt -c "SELECT NOT EXISTS(SELECT 1 FROM powerhub_private.cba_offline_reading_device_fences WHERE user_id='$live_user') AND EXISTS(SELECT 1 FROM public.powerhub_user_device_locks WHERE user_id='$live_user' AND device_id='$device_b');" </dev/null)" == t ]]
   sql -qAt -c "UPDATE public.powerhub_user_device_locks SET device_id='$device_a',last_seen_at=clock_timestamp() WHERE user_id='$live_user';" </dev/null >/dev/null
   run_live_pair ROLLBACK 1
-  [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM cba_offline_issuer_race.cba_offline_issuer_fence WHERE user_id='$live_user' AND device_id='$device_a') AND EXISTS(SELECT 1 FROM public.powerhub_user_device_locks WHERE user_id='$live_user' AND device_id='$device_a');" </dev/null)" == t ]]
-  sql -qAt -c "DELETE FROM auth.users WHERE id='$live_user' AND email='cba-device-race@example.invalid';" </dev/null >/dev/null
-  [[ "$(sql -qAt -c "SELECT NOT EXISTS(SELECT 1 FROM auth.users WHERE id='$live_user') AND NOT EXISTS(SELECT 1 FROM public.powerhub_user_device_locks WHERE user_id='$live_user');" </dev/null)" == t ]]
+  [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM powerhub_private.cba_offline_reading_device_fences WHERE user_id='$live_user' AND device_id='$device_a') AND EXISTS(SELECT 1 FROM public.powerhub_user_device_locks WHERE user_id='$live_user' AND device_id='$device_a');" </dev/null)" == t ]]
+  # Same-device renewal cannot shorten the committed hold; a later online
+  # lease on another device cannot acquire a second offline grant.
+  [[ "$(sql -qAt -c "SET ROLE service_role; SELECT count(*) FROM public.powerhub_cba_reserve_offline_reading_device('$live_user','$device_a',statement_timestamp(),statement_timestamp()+interval '15 minutes') WHERE reserved_until>statement_timestamp()+interval '30 minutes';" </dev/null)" == 1 ]]
+  sql -qAt -c "UPDATE public.powerhub_user_device_locks SET device_id='$device_b',last_seen_at=clock_timestamp() WHERE user_id='$live_user';" </dev/null >/dev/null
+  [[ "$(sql -qAt -c "SET ROLE service_role; SELECT count(*) FROM public.powerhub_cba_reserve_offline_reading_device('$live_user','$device_b',statement_timestamp(),statement_timestamp()+interval '1 hour');" </dev/null)" == 0 ]]
+  [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM powerhub_private.cba_offline_reading_device_fences WHERE user_id='$live_user' AND device_id='$device_a');" </dev/null)" == t ]]
+  sql -qAt -c "DELETE FROM powerhub_private.cba_offline_reading_device_fences WHERE user_id='$live_user'; DELETE FROM auth.users WHERE id='$live_user' AND email='cba-device-race@example.invalid';" </dev/null >/dev/null
+  [[ "$(sql -qAt -c "SELECT NOT EXISTS(SELECT 1 FROM auth.users WHERE id='$live_user') AND NOT EXISTS(SELECT 1 FROM public.powerhub_user_device_locks WHERE user_id='$live_user') AND NOT EXISTS(SELECT 1 FROM powerhub_private.cba_offline_reading_device_fences WHERE user_id='$live_user');" </dev/null)" == t ]]
   seeded=false
   sql -qAt -c 'DROP SCHEMA cba_offline_issuer_race CASCADE;' </dev/null >/dev/null
   created=false
   [[ "$(sql -qAt -c "SELECT to_regnamespace('cba_offline_issuer_race') IS NULL;" </dev/null)" == t ]]
-  printf '%s\n' '{"format":"powerhub-cba-local-offline-issuer-race-v3","liveDeviceLockObserved":true,"committedDeviceChangeDeniedPriorDevice":true,"rolledBackDeviceChangeAllowedPriorDevice":true,"liveRaceUserRemoved":true,"matchedFreshDevice":true,"rejectedAbsentStaleExpiredAndWrongDevice":true,"onlineHandoverPreservedOfflineHold":true,"liveDeviceFixtureRolledBack":true,"blockedOnFirstHolder":true,"commitDeniedSecond":true,"rollbackAllowedSecond":true,"fixtureRemoved":true,"runtimeIssuanceEnabled":false}'
+  printf '%s\n' '{"format":"powerhub-cba-local-offline-issuer-race-v4","persistentCandidateStorage":true,"persistentSameDeviceNonShortening":true,"persistentHandoverDenied":true,"liveDeviceLockObserved":true,"committedDeviceChangeDeniedPriorDevice":true,"rolledBackDeviceChangeAllowedPriorDevice":true,"liveRaceUserRemoved":true,"matchedFreshDevice":true,"rejectedAbsentStaleExpiredAndWrongDevice":true,"onlineHandoverPreservedOfflineHold":true,"liveDeviceFixtureRolledBack":true,"blockedOnFirstHolder":true,"commitDeniedSecond":true,"rollbackAllowedSecond":true,"fixtureRemoved":true,"runtimeIssuanceEnabled":false}'
 )

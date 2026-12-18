@@ -138,6 +138,20 @@ BEGIN
  OR has_function_privilege('authenticated',oid_value,'EXECUTE') OR has_function_privilege('service_role',oid_value,'EXECUTE')
  THEN RAISE EXCEPTION 'CB_A_STAGING_BOOTSTRAP_RUNTIME_EXECUTE'; END IF;
  RAISE NOTICE 'PR359_CBA_STAGING_BOOTSTRAP_SERVICE_EXECUTE_REVOKED; definition retained; no hosted change';
+ oid_value:=to_regprocedure('public.powerhub_cba_reserve_offline_reading_device(uuid,uuid,timestamp with time zone,timestamp with time zone)');
+ IF oid_value IS NULL OR NOT EXISTS(SELECT 1 FROM pg_proc WHERE oid=oid_value AND prosecdef AND pg_get_userbyid(proowner)='postgres')
+ OR has_function_privilege('anon',oid_value,'EXECUTE') OR has_function_privilege('authenticated',oid_value,'EXECUTE')
+ OR NOT has_function_privilege('service_role',oid_value,'EXECUTE')
+ THEN RAISE EXCEPTION 'CB_A_PERSISTENT_OFFLINE_FENCE_RPC_ACL'; END IF;
+ oid_value:=to_regclass('powerhub_private.cba_offline_reading_device_fences');
+ IF oid_value IS NULL OR NOT EXISTS(SELECT 1 FROM pg_class WHERE oid=oid_value AND relrowsecurity AND pg_get_userbyid(relowner)='postgres')
+ THEN RAISE EXCEPTION 'CB_A_PERSISTENT_OFFLINE_FENCE_RLS'; END IF;
+ FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
+  FOREACH privilege_name IN ARRAY ARRAY['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','TRIGGER','REFERENCES','MAINTAIN'] LOOP
+   IF has_table_privilege(role_name,oid_value,privilege_name) THEN RAISE EXCEPTION 'CB_A_PERSISTENT_OFFLINE_FENCE_DIRECT_ACL % %',role_name,privilege_name; END IF;
+  END LOOP;
+ END LOOP;
+ RAISE NOTICE 'PR359_CBA_PERSISTENT_OFFLINE_FENCE_RLS_AND_RPC_ACL_PASS';
  RAISE NOTICE 'PR359_CBA_PUBLIC_RELATION_RLS_AND_DANGEROUS_ACL_BOUNDARY_PASS';
  RAISE NOTICE 'PR359_CBA_RESTORED_FIELD_ORDER_BOTH_SIGNATURES_THREE_CALLERS_PASS';
  RAISE NOTICE 'PR359_CBA_NEW_CANDIDATE_FUNCTION_ACL_BOUNDARY_PASS functions=3';

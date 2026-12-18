@@ -188,11 +188,15 @@ async function main(){
       },
       reserve:async({userId,deviceId,issuedAt,expiresAt})=>{
        assert.ok(strictUuid(userId)&&strictUuid(deviceId)&&Number.isSafeInteger(issuedAt)&&Number.isSafeInteger(expiresAt));
-       const row=await cloneSql("SELECT user_id,device_id,extract(epoch FROM reserved_until)::bigint FROM cba_offline_issuer_race.reserve_for_live_device('"+userId+"'::uuid,'"+deviceId+"'::uuid,to_timestamp("+issuedAt+"),to_timestamp("+expiresAt+"))");
-       if(!row)return null;
-       const [receiptUser,receiptDevice,until]=row.split("|");
-       assert.equal(row.split("|").length,3);
-       return {userId:receiptUser,deviceId:receiptDevice,reservedUntil:Number(until)};
+       const {data,error}=await supabaseAdmin().rpc("powerhub_cba_reserve_offline_reading_device",{
+        p_user:userId,p_device:deviceId,p_issued:new Date(issuedAt*1000).toISOString(),p_until:new Date(expiresAt*1000).toISOString(),
+       });
+       if(error||!Array.isArray(data)||data.length>1)throw new TRPCError({code:"SERVICE_UNAVAILABLE"});
+       if(!data.length)return null;
+       const row=data[0];
+       const until=Date.parse(row.reserved_until)/1000;
+       if(row.user_id!==userId||row.device_id!==deviceId||!Number.isSafeInteger(until))throw new TRPCError({code:"SERVICE_UNAVAILABLE"});
+       return {userId:row.user_id,deviceId:row.device_id,reservedUntil:until};
       },
      });
     if(!grant)throw new TRPCError({code:"FORBIDDEN"});
@@ -678,9 +682,9 @@ async function main(){
    assert.equal(grant.data.issueEnabled,false);
    assert.ok(grant.data.expiresAt>offlineClockSeconds()&&grant.data.expiresAt<=offlineClockSeconds()+48*3600);
    // A second database session sees the committed receipt; no token is exposed.
-   const [userId,deviceId,expiry]=(await cloneSql("SELECT user_id,device_id,extract(epoch FROM reserved_until)::bigint FROM cba_offline_issuer_race.cba_offline_issuer_fence")).split("|");
+   const [userId,deviceId,expiry]=(await cloneSql("SELECT user_id,device_id,extract(epoch FROM reserved_until)::bigint FROM powerhub_private.cba_offline_reading_device_fences")).split("|");
    assert.deepEqual([userId,deviceId,Number(expiry)],[authBody.user.id,offlineDevice,grant.data.expiresAt]);
-   console.log("PR359_CBA_OFFLINE_AUTH_COMMITTED_GRANT_PASS committed_receipt=true separate_observer=true disposable_key=true wrong_device_denied=true signed_numeric_identity=true exact_expiry_denied=true issuance_enabled=false");
+   console.log("PR359_CBA_OFFLINE_AUTH_COMMITTED_GRANT_PASS committed_receipt=true persistent_candidate_storage=true separate_observer=true disposable_key=true wrong_device_denied=true signed_numeric_identity=true exact_expiry_denied=true issuance_enabled=false");
    const draft={siteId:site,subscriberId:reviewSubscriber,clientOperationId:randomUUID(),
     readingValue:"231.25",readingAt:new Date(offlineClockSeconds()*1000).toISOString()};
    assert.equal((await submitReview(draft)).error,"UNAUTHORIZED");
