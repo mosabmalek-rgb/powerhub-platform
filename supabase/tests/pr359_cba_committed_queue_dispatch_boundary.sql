@@ -129,7 +129,21 @@ BEGIN
  RETURNING id INTO STRICT independent_key;
  IF public.powerhub_claim_unified_automation_run_v2(tenant_key,site_key,independent_key,requested_key,attempt_key) IS DISTINCT FROM true
  THEN RAISE EXCEPTION 'CB_A_RESTORED_TRANSITION_UNRELATED_AUTOMATION_BLOCKED'; END IF;
+ IF NOT EXISTS (
+  SELECT 1 FROM cba_a2_cutover_preflight q WHERE q.automation_id=independent_key
+   AND q.legacy_processing=0 AND q.v2_processing=1 AND q.fenced_messages=0
+   AND q.disposition='V2_RUN_IN_PROGRESS' AND NOT q.cutover_authorized
+ ) OR NOT EXISTS (
+  SELECT 1 FROM cba_a2_cutover_preflight q WHERE q.automation_id=automation_key
+   AND q.legacy_processing=1 AND q.v2_processing=0 AND q.fenced_messages=3
+   AND q.disposition='LEGACY_RUN_REQUIRES_RECONCILIATION' AND NOT q.cutover_authorized
+ ) THEN RAISE EXCEPTION 'CB_A_RESTORED_PREFLIGHT_ACTIVE_V2_SCOPE_MISMATCH'; END IF;
  PERFORM public.powerhub_finish_unified_automation_run_v2(tenant_key,site_key,independent_key,requested_key,attempt_key,'completed',0,0,0,0,NULL);
+ IF NOT EXISTS (
+  SELECT 1 FROM cba_a2_cutover_preflight q WHERE q.automation_id=independent_key
+   AND q.legacy_terminal=0 AND q.v2_processing=0 AND q.unfenced_messages=0
+   AND q.disposition='NO_BLOCKER_OBSERVED_IN_SNAPSHOT' AND NOT q.cutover_authorized
+ ) THEN RAISE EXCEPTION 'CB_A_RESTORED_PREFLIGHT_STALE_ACTIVE_V2'; END IF;
 
  -- Synthetic evidence of an already resolved historical run. This direct
  -- fixture write is not an operator workflow or permission to drain real work.
@@ -175,7 +189,7 @@ BEGIN
  )
  THEN RAISE EXCEPTION 'CB_A_RESTORED_TRANSITION_FINAL_STATE'; END IF;
  RAISE NOTICE 'PR359_CBA_RESTORED_A2_TERMINAL_LEGACY_SCOPE_PASS unresolved_blocks_affected_automation=true unrelated_automation_completes=true terminal_history_retained=true queue_unchanged=true; synthetic fixture, no live cutover';
- RAISE NOTICE 'PR359_CBA_RESTORED_A2_PREFLIGHT_PASS expired_blocker_visible=true terminal_history_visible=true fenced_messages=3 cutover_authorized=false';
+ RAISE NOTICE 'PR359_CBA_RESTORED_A2_PREFLIGHT_PASS expired_blocker_visible=true terminal_history_visible=true fenced_messages=3 cutover_authorized=false active_v2_scope_visible=true completed_v2_clears=true';
  RAISE NOTICE 'PR359_CBA_RESTORED_A2_CLEAN_TRANSITION_BOUNDARY_PASS retired_rpc=3 expired_legacy_blocked=true clean_v2_lifecycle=true queue_unchanged=true; no live cutover';
 END $transition$;
 ROLLBACK;
