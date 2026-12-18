@@ -1,0 +1,125 @@
+// Mounted local candidate runtime. Hosted activation requires a separate
+// schema/release decision; no credentials or keys are accepted from a client.
+import { TRPCError } from "@trpc/server";
+import { z } from "zod";
+import { protectedProcedure, router } from "./_core/trpc";
+import { resolveSupabaseAdminProjectUrl, supabaseAdmin } from "./supabase-admin";
+import { resolveSupabaseOfflineReadingEntitlement } from "./powerhub-supabase";
+import { resolveMobileReadingCycle } from "./mobile-api";
+import { loadMobileDeltaScope, mobileBootstrapIds, mobileDeltaFence } from "./mobile-delta-service";
+import { issueOfflineReadingCandidate } from "./offline-reading-issuer-candidate";
+import { offlineFieldReviewDraft, reconnectFieldReviewCandidate } from "./offline-field-review-reconnect-candidate";
+import { verifyOfflineReadingGrant } from "../shared/offline-reading-grant";
+import { OFFLINE_READING_ROSTER_LIMIT, signOfflineReadingRoster } from "../shared/offline-reading-roster";
+
+const id=z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
+const uuid=z.string().regex(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/).length(36);
+const binding=z.object({userId:uuid,userPk:id,tenantId:id,siteId:id,deviceId:uuid,
+ cycleKey:z.string().max(80),cycleStartAt:z.string().max(64),cycleEndAt:z.string().max(64)}).strict();
+const grantInput=z.object({token:z.string().min(1).max(2048),binding,expiresAt:id,
+ roster:z.object({ids:z.array(id).max(OFFLINE_READING_ROSTER_LIMIT),
+ signature:z.string().regex(/^[0-9a-f]{128}$/)}).strict()}).strict();
+const now=()=>Math.floor(Date.now()/1000);
+const unavailable=()=>new TRPCError({code:"PRECONDITION_FAILED",message:"تصريح القراءات دون اتصال غير مهيأ في هذه البيئة."});
+const serviceUnavailable=()=>new TRPCError({code:"SERVICE_UNAVAILABLE"});
+const denied=()=>new TRPCError({code:"FORBIDDEN"});
+
+export function offlineReadingRuntimeAllowed(env:NodeJS.ProcessEnv=process.env):boolean{
+ if(env.POWERHUB_CBA_LOCAL_OFFLINE_READINGS!=="1"||
+    !["test","development"].includes(env.NODE_ENV??"")||env.VERCEL||env.VERCEL_ENV||!env.SUPABASE_URL)return false;
+ try{
+  const url=new URL(resolveSupabaseAdminProjectUrl(env));
+  return url.protocol==="http:"&&["127.0.0.1","[::1]","localhost"].includes(url.hostname)&&
+   !url.username&&!url.password&&url.pathname==="/"&&!url.search&&!url.hash;
+ }catch{return false;}
+}
+
+// The public pin is independently configured; a malformed or mismatched key
+// pair cannot reserve a device or issue a token. Never log JWK parsing errors.
+export async function loadOfflineReadingRuntimeKeys(env:NodeJS.ProcessEnv=process.env){
+ if(!offlineReadingRuntimeAllowed(env))throw unavailable();
+ try{
+  const priv=JSON.parse(env.POWERHUB_CBA_OFFLINE_PRIVATE_JWK??"");
+  const pub=JSON.parse(env.POWERHUB_CBA_OFFLINE_PUBLIC_JWK??"");
+  const coordinate=(value:unknown)=>typeof value==="string"&&/^[A-Za-z0-9_-]{43}$/.test(value);
+  if(priv?.kty!=="EC"||pub?.kty!=="EC"||priv.crv!=="P-256"||pub.crv!=="P-256"||
+    !coordinate(priv.d)||!coordinate(pub.x)||!coordinate(pub.y)||priv.x!==pub.x||priv.y!==pub.y||"d" in pub)throw unavailable();
+  const algorithm={name:"ECDSA",namedCurve:"P-256"};
+  const privateKey=await crypto.subtle.importKey("jwk",{kty:"EC",crv:"P-256",x:priv.x,y:priv.y,d:priv.d},algorithm,false,["sign"]);
+  const publicKey=await crypto.subtle.importKey("jwk",{kty:"EC",crv:"P-256",x:pub.x,y:pub.y},algorithm,false,["verify"]);
+  const challenge=crypto.getRandomValues(new Uint8Array(32));
+  const signature=await crypto.subtle.sign({name:"ECDSA",hash:"SHA-256"},privateKey,challenge);
+  if(!await crypto.subtle.verify({name:"ECDSA",hash:"SHA-256"},publicKey,signature,challenge))throw unavailable();
+  return {privateKey,publicKey};
+ }catch{throw unavailable();}
+}
+function deviceHeader(value:unknown){
+ const result=uuid.safeParse(value);
+ if(!result.success)throw denied();
+ return result.data;
+}
+async function cycleAt(tenantId:number,siteId:number,at:string){
+ const {cycle,error}=await resolveMobileReadingCycle(tenantId,siteId,at);
+ return error?null:cycle;
+}
+export const offlineReadingRuntimeRouter=router({
+ issue:protectedProcedure.input(z.object({siteId:id}).strict()).mutation(async({ctx,input})=>{
+  const deviceId=deviceHeader(ctx.req.headers["x-powerhub-device-id"]);
+  const keys=await loadOfflineReadingRuntimeKeys();
+  const grant=await issueOfflineReadingCandidate({userPk:ctx.user.id,userId:ctx.user.openId},deviceId,input.siteId,keys.privateKey,{
+   now,resolveEntitlement:resolveSupabaseOfflineReadingEntitlement,
+   resolveCycle:async(tenantId,siteId,at)=>{
+    const cycle=await cycleAt(tenantId,siteId,at);
+    return cycle?{cycle_key:cycle.key,cycle_start_at:cycle.startAt,cycle_end_at:cycle.endAt}:null;
+   },
+   reserve:async({userId,deviceId,issuedAt,expiresAt})=>{
+    const {data,error}=await supabaseAdmin().rpc("powerhub_cba_reserve_offline_reading_device",{
+     p_user:userId,p_device:deviceId,p_issued:new Date(issuedAt*1000).toISOString(),p_until:new Date(expiresAt*1000).toISOString(),
+    });
+    if(error||!Array.isArray(data)||data.length>1)throw serviceUnavailable();
+    if(!data.length)return null;
+    const row=data[0],until=Date.parse(row.reserved_until)/1000;
+    if(row.user_id!==userId||row.device_id!==deviceId||!Number.isSafeInteger(until))throw serviceUnavailable();
+    return {userId:row.user_id,deviceId:row.device_id,reservedUntil:until};
+   },
+  });
+  if(!grant)throw denied();
+  const {tenantId,siteId,userPk}=grant.binding;
+  const [scope,fence]=await Promise.all([loadMobileDeltaScope(tenantId,userPk,siteId),mobileDeltaFence(tenantId,siteId)]);
+  const page=await mobileBootstrapIds({tenantId,branchId:siteId,userId:userPk,
+   distributed:scope.distributionEnabled,after:0,ceiling:fence.ceiling,limit:OFFLINE_READING_ROSTER_LIMIT});
+  const [after,latestFence,access,liveCycle]=await Promise.all([
+   loadMobileDeltaScope(tenantId,userPk,siteId),mobileDeltaFence(tenantId,siteId),
+   resolveSupabaseOfflineReadingEntitlement(userPk,siteId),cycleAt(tenantId,siteId,new Date().toISOString()),
+  ]);
+  if(page.hasMore||scope.scopeVersion!==after.scopeVersion||access.tenantId!==tenantId||access.siteId!==siteId||
+     latestFence.highwater!==fence.highwater||latestFence.ceiling!==fence.ceiling||
+     access.entitlementUntil<grant.expiresAt||!liveCycle||liveCycle.key!==grant.binding.cycleKey||
+     liveCycle.startAt!==grant.binding.cycleStartAt||liveCycle.endAt!==grant.binding.cycleEndAt)throw unavailable();
+  const roster=await signOfflineReadingRoster(keys.privateKey,grant.token,page.ids);
+  const verified=await verifyOfflineReadingGrant(grant.token,keys.publicKey,grant.binding,now());
+  if(verified?.expiresAt!==grant.expiresAt)throw unavailable();
+  // The client must use its independently provisioned public pin, not a key
+  // supplied by this endpoint. The signed grant cannot authenticate a request.
+  return {...grant,roster};
+ }),
+ reconnectReview:protectedProcedure.input(z.object({draft:offlineFieldReviewDraft,grant:grantInput}).strict()).mutation(async({ctx,input})=>{
+  const deviceId=deviceHeader(ctx.req.headers["x-powerhub-device-id"]);
+  const keys=await loadOfflineReadingRuntimeKeys();
+  return reconnectFieldReviewCandidate({userId:ctx.user.openId,userPk:ctx.user.id,deviceId},input.draft,input.grant,{
+   key:keys.publicKey,now,resolveEntitlement:resolveSupabaseOfflineReadingEntitlement,resolveCycle:cycleAt,
+   writePendingReview:async(scope,draft)=>{
+    const {data,error}=await supabaseAdmin().rpc("powerhub_mobile_create_field_reading",{
+     p_tenant_id:scope.tenantId,p_site_id:scope.siteId,p_user_id:scope.userPk,p_subscriber_id:draft.subscriberId,
+     p_client_operation_id:draft.clientOperationId,p_reading_at:draft.readingAt,p_reading_value:draft.readingValue,
+     p_capture_method:"manual",p_image_key:null,p_image_hash:null,p_notes:null,p_is_reading_reset:false,p_field_verified:false,
+     p_actor_tenant_role:"technician",p_latitude:null,p_longitude:null,
+    });
+    if(error?.code==="23505")throw new TRPCError({code:"CONFLICT"});
+    if(error?.code==="42501")throw denied();
+    if(error||!Array.isArray(data)||data.length!==1)throw serviceUnavailable();
+    return {id:Number(data[0].reading_id),status:data[0].status,replayed:data[0].replayed};
+   },
+  });
+ }),
+});
