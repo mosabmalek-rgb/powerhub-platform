@@ -498,8 +498,13 @@ try {
     const callsBeforeExpiryReconnect=applicationCalls.length;
     const passwordsBeforeExpiryReconnect=successfulPassword;
     unavailable=false;
-    await go("/readings?expired-lease-reconnect");
-    await until("Expired lease reconnect did not require sign-in",()=>evaluate(loginReady));
+    const expiryReconnectPath="/readings?expired-lease-reconnect";
+    await go(expiryReconnectPath);
+    // Page.navigate can return while evaluation still sees the prior offline
+    // login document. Before typing, require the new real-clock document.
+    await until("Expired lease reconnect did not show sign-in in a new online document",()=>
+      evaluate(`(${loginReady}) && globalThis.__cbaPinnedLeaseBoundary!==true
+        && performance.getEntriesByType("navigation")[0]?.name===${JSON.stringify(origin+expiryReconnectPath)}`));
     assert.equal(await evaluate(readLease),null);
     assert.equal(await evaluate(hasStoredToken),false);
     assert.equal(await evaluate(committedReading),0);
@@ -515,8 +520,19 @@ try {
     assert.equal(recoveredLease.expiresAt-recoveredLease.issuedAt,48*3_600_000);
     // LoginPage redirects only after AuthProvider confirms the new session.
     // Do not race that redirect with a separate full-page navigation.
-    await until("Fresh sign-in after expiry did not finish the workspace redirect",()=>
-      evaluate(`location.pathname==="/workspace" && (${hasStoredToken}) && !(${loginReady})`));
+    try {
+      await until("Fresh sign-in after expiry did not finish the workspace redirect",()=>
+        evaluate(`location.pathname==="/workspace" && (${hasStoredToken}) && !(${loginReady})`));
+    } catch (error) {
+      const state=await evaluate(`({
+        workspace:location.pathname==="/workspace", login:location.pathname==="/login",
+        loginForm:(${loginReady}), hasToken:(${hasStoredToken}),
+        pinned:globalThis.__cbaPinnedLeaseBoundary===true,
+        offline:navigator.onLine===false
+      })`).catch(()=>({unavailable:true}));
+      console.log("PR359_NATIVE_BUILT_EXPIRED_LEASE_REAUTH_REDIRECT_STATE "+JSON.stringify(state));
+      throw error;
+    }
     const callsAfterExpirySignIn=applicationCalls.length;
     const recoveryPath="/readings?fresh-password-after-expiry";
     await go(recoveryPath);
