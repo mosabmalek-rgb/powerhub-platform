@@ -24,6 +24,10 @@ const evidence = {
   simulatedExpiryProtectedReadingsRouteDenied: true,
   simulatedExpiryProtectedReadingOriginCalls: 0,
   permissionsFailClosed: true,
+  expiredLeaseReconnectDidNotRevive: true,
+  expiredLeaseFreshSignIn: true,
+  expiredLeasePermittedReadingsRestored: true,
+  expiredLeaseAuthenticatedReload: true,
   androidHttpReadingRowsAfterReconnect: 1,
   androidHttpReadingStatus: "pending_review",
   collectionsRouteDenied: true,
@@ -52,6 +56,7 @@ test("rejects stale, incomplete or broader claims rather than finalizing them", 
     {...evidence, offlineLogoutClearedMountedPeerTab: false},
     {...evidence, secondDevicePasswordAccepted: false}, {...evidence, secondDeviceOfflineLeaseDenied: false},
     {...evidence, secondDeviceReadingHidden: undefined}, {...evidence, firstDeviceReadingRetained: false},
+    ...["expiredLeaseReconnectDidNotRevive", "expiredLeaseFreshSignIn", "expiredLeasePermittedReadingsRestored", "expiredLeaseAuthenticatedReload"].map(key => ({...evidence, [key]: false})),
     {...evidence, hostedAcceptance: true}, {...evidence, scope: "production"},
   ]) assert.throws(() => verifyLocalBrowserEvidence(value, revision), /independent browser evidence/);
 });

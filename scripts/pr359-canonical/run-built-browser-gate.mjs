@@ -518,31 +518,24 @@ try {
       return lease?.userId===subject && lease.issuedAt>baselineLease.issuedAt && lease;
     });
     assert.equal(recoveredLease.expiresAt-recoveredLease.issuedAt,48*3_600_000);
-    // LoginPage redirects only after AuthProvider confirms the new session.
-    // Do not race that redirect with a separate full-page navigation.
-    try {
-      await until("Fresh sign-in after expiry did not finish the workspace redirect",()=>
-        evaluate(`location.pathname==="/workspace" && (${hasStoredToken}) && !(${loginReady})`));
-    } catch (error) {
-      const state=await evaluate(`({
-        workspace:location.pathname==="/workspace", login:location.pathname==="/login",
-        loginForm:(${loginReady}), hasToken:(${hasStoredToken}),
-        pinned:globalThis.__cbaPinnedLeaseBoundary===true,
-        offline:navigator.onLine===false
-      })`).catch(()=>({unavailable:true}));
-      console.log("PR359_NATIVE_BUILT_EXPIRED_LEASE_REAUTH_REDIRECT_STATE "+JSON.stringify(state));
-      throw error;
-    }
+    // The fixture has an explicit technician override (recordReadings and
+    // accessFieldApp only). The permission gate redirects the workspace to
+    // the first permitted operation: /readings, not a settled /workspace.
+    await until("Fresh sign-in after expiry did not land on permitted readings",async()=>
+      applicationCalls.slice(callsBeforeExpiryReconnect).some(isProtectedReadingCall)
+      && await evaluate(`location.pathname==="/readings" && (${hasStoredToken})
+        && (${committedReading})===1`));
     const callsAfterExpirySignIn=applicationCalls.length;
     const recoveryPath="/readings?fresh-password-after-expiry";
     await go(recoveryPath);
     await until("New authenticated document did not stay on the readings route",()=>
-      evaluate(`location.href===${JSON.stringify(origin+recoveryPath)} && !(${loginReady})`));
+      evaluate(`location.href===${JSON.stringify(origin+recoveryPath)} && !(${loginReady})
+        && performance.getEntriesByType("navigation")[0]?.name===${JSON.stringify(origin+recoveryPath)}`));
     await until("Readings permission did not result in a scoped reading request after reauth",()=>
       applicationCalls.slice(callsAfterExpirySignIn).some(isProtectedReadingCall));
     await until("Fresh password after expiry did not render the committed reading",()=>
       evaluate(`location.href===${JSON.stringify(origin+recoveryPath)} && (${committedReading})===1`));
-    console.log("PR359_NATIVE_BUILT_EXPIRED_LEASE_REAUTH_PASS reconnect_did_not_revive=true renewed_after_password=true protected_reading_restored=true");
+    console.log("PR359_NATIVE_BUILT_EXPIRED_LEASE_REAUTH_PASS reconnect_did_not_revive=true renewed_after_password=true permitted_first_route=true protected_reading_restored=true authenticated_reload=true");
     // Only fixed scope and successful assertions are exported, never data
     // from the browser profile, credentials, or transient fixture paths.
     await writeFile(evidencePath,JSON.stringify({
@@ -556,6 +549,8 @@ try {
       cachedProfileBoundToLease:true,cachedProfileRetainedOnOriginLoss:true,cachedProfileClearedOnLogout:true,
       simulatedExpiryLeasePresentBefore:true,simulatedExpiryLeasePurgedAtBoundary:true,simulatedExpiryClockRewindDidNotReviveLease:true,
       simulatedExpiryProtectedReadingsRouteDenied:true,simulatedExpiryProtectedReadingOriginCalls:0,
+      expiredLeaseReconnectDidNotRevive:true,expiredLeaseFreshSignIn:true,
+      expiredLeasePermittedReadingsRestored:true,expiredLeaseAuthenticatedReload:true,
       androidHttpReadingRowsAfterReconnect:1,androidHttpReadingStatus:"pending_review",
       collectionsRouteDenied:true,paymentListRequested:false,
       offlineLogoutRemovedToken:true,offlineLogoutRevokedLease:true,offlineLogoutSurvivedReconnect:true,offlineLogoutClearedMountedPeerTab:true,
