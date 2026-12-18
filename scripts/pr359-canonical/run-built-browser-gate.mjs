@@ -59,6 +59,10 @@ const chrome = ["google-chrome", "chromium", "chromium-browser"].find(name =>
   spawnSync("which", [name], { stdio: "ignore" }).status === 0);
 assert.ok(chrome, "Chrome/Chromium unavailable");
 
+const coldRoot="/__cba-offline-cold/";
+const coldAssets=[coldRoot,coldRoot+"bootstrap.js",coldRoot+"queue.js"];
+let coldNetworkClosed=false;
+let coldNetworkRequests=0;
 let unavailable = false;
 const offlineNavigations = new Set();
 const applicationCalls = [];
@@ -70,6 +74,46 @@ const mime = {
 const server = createServer(async (req, res) => {
   const { pathname,search } = new URL(req.url, "http://127.0.0.1");
   if (pathname.startsWith("/api/trpc/")) applicationCalls.push(pathname);
+  if(realAuth&&pathname.startsWith(coldRoot)){
+    if(coldNetworkClosed){
+      coldNetworkRequests++;
+      req.socket.destroy();
+      return;
+    }
+    if(req.method!=="GET"||search){res.statusCode=404;return res.end();}
+    res.setHeader("Cache-Control","no-store");
+    res.setHeader("Content-Security-Policy","default-src 'self'; object-src 'none'; base-uri 'none'");
+    res.setHeader("Content-Type","text/javascript; charset=utf-8");
+    if(pathname===coldRoot){
+      res.setHeader("Content-Type","text/html; charset=utf-8");
+      return res.end('<!doctype html><title>Disposable cold readings</title><script type="module" src="./bootstrap.js"></script>');
+    }
+    if(pathname===coldRoot+"queue.js")return res.end(offlineOutboxModule);
+    if(pathname===coldRoot+"bootstrap.js"){
+      const {publicKey,binding,userPk,subscriberId,expiresAt}=offlineBrowserInput;
+      const trusted={publicKey,binding,userPk,subscriberId,expiresAt};
+      return res.end(`import {inspectColdOutbox} from "./queue.js";
+        window.inspectColdOutbox=()=>inspectColdOutbox(${JSON.stringify(trusted)});
+      `);
+    }
+    if(pathname===coldRoot+"worker.js")return res.end(`
+      const assets=${JSON.stringify(coldAssets)};
+      self.addEventListener("install",event=>event.waitUntil((async()=>{
+        const cache=await caches.open("cba-cold-fixture-static");
+        await cache.addAll(assets);
+        await self.skipWaiting();
+      })()));
+      self.addEventListener("activate",event=>event.waitUntil(self.clients.claim()));
+      self.addEventListener("fetch",event=>{
+        const url=new URL(event.request.url);
+        if(event.request.method==="GET"&&url.origin===self.location.origin&&!url.search&&assets.includes(url.pathname))
+          event.respondWith(caches.open("cba-cold-fixture-static").then(cache=>cache.match(event.request))
+            .then(response=>response??Response.error()));
+      });
+    `);
+    res.statusCode=404;
+    return res.end();
+  }
   if (unavailable) {
     if (req.method === "GET" && ["/workspace", "/readings"].includes(pathname)) offlineNavigations.add(pathname + search);
     req.socket.destroy();
@@ -313,7 +357,6 @@ try {
         try{return await run(${JSON.stringify(offlineBrowserInput)});}
         catch(error){return {failed:true,errorType:error instanceof DOMException?"dom":"javascript"};}
       })()`);
-      offlineBrowserInput=undefined;
       assert.deepEqual(result,{
         disconnected:true,emptyInitial:true,wrongDeviceDenied:true,wrongIdentityDenied:true,
         wrongSiteDenied:true,expiryDenied:true,deniedBeforeWrite:true,saved:true,replay:true,
@@ -321,6 +364,34 @@ try {
       },"real signed proof may write only one local pending reading while disconnected");
       assert.equal(applicationCalls.length,callsAtStart,"isolated queue proof called a protected application API");
       console.log("PR359_NATIVE_SIGNED_OFFLINE_OUTBOX_PASS real_committed_grant=true disconnected=true pending_only=true exact_replay_one=true identity_device_site_expiry_denied=true protected_calls=0 issuance_enabled=false");
+      // Precache a pinned, test-only shell before disconnecting. Grant storage is
+      // separate and supplies neither a key nor a scope nor an access token.
+      const setNetwork=offline=>isolatedFixture.send("Network.emulateNetworkConditions",{
+        offline,latency:0,downloadThroughput:0,uploadThroughput:0,connectionType:offline?"none":"ethernet",
+      },sessionId);
+      await setNetwork(false);
+      const cold=await isolatedFixture.send("Page.navigate",{url:origin+coldRoot},sessionId);
+      assert.ok(!cold.errorText,"disposable cold fixture did not load");
+      await until("Cold fixture bootstrap did not load",()=>inTab('typeof window.inspectColdOutbox==="function"'));
+      assert.equal(await inTab(`(async()=>{
+        await navigator.serviceWorker.register("./worker.js");
+        const grants=await caches.open("cba-cold-fixture-grant");
+        await grants.put("./local-grant",new Response(${JSON.stringify(offlineBrowserInput.token)}));
+        window.cbaPreviousDocument=true;
+        return true;
+      })()`),true);
+      await until("Cold fixture service worker did not take control",()=>inTab('navigator.serviceWorker.controller?.scriptURL.endsWith("/__cba-offline-cold/worker.js")'));
+      coldNetworkClosed=true;
+      offlineBrowserInput=undefined;
+      await setNetwork(true);
+      await isolatedFixture.send("Page.reload",{},sessionId);
+      await until("Cold fixture did not reload from cache",()=>inTab(
+        'navigator.onLine===false && !window.cbaPreviousDocument && typeof window.inspectColdOutbox==="function"'));
+      const coldResult=await inTab("window.inspectColdOutbox()");
+      assert.deepEqual(coldResult,{disconnected:true,controlled:true,valid:true,expiryDenied:true,pendingSurvives:true,neverAttempted:true});
+      assert.equal(coldNetworkRequests,0,"cold shell used the server");
+      assert.equal(applicationCalls.length,callsAtStart,"cold shell called an application API");
+      console.log("PR359_NATIVE_SIGNED_OFFLINE_COLD_RELOAD_PASS new_document=true cache_only=true pinned_scope=true exactly_one_pending=true expiry_denied=true protected_calls=0 issuance_enabled=false");
     }
   } finally {
     await isolatedFixture.send("Target.disposeBrowserContext",{browserContextId:fixtureContext});

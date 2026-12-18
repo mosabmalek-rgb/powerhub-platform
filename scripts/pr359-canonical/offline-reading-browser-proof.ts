@@ -42,3 +42,32 @@ export async function proveOfflineOutbox(fixture: {
     neverAttempted: metadata?.outcome === "pending" && metadata.attempts === 0,
   };
 }
+
+// This disposable cold-shell evidence never reads an app auth session, and
+// restores only the prior pending reading, not general app access.
+export async function inspectColdOutbox({
+  publicKey, binding, userPk, subscriberId, expiresAt,
+}: Omit<Parameters<typeof proveOfflineOutbox>[0], "token">) {
+  const cache = await caches.open("cba-cold-fixture-grant");
+  const token = await (await cache.match("./local-grant"))?.text();
+  if (!token) throw new Error("Missing disposable grant");
+  const pin = await crypto.subtle.importKey("jwk", publicKey,
+    { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+  const now = Math.floor(Date.now() / 1000);
+  const valid = await verifyOfflineReadingGrant(token, pin, binding, now);
+  const expired = await verifyOfflineReadingGrant(token, pin, binding, expiresAt);
+  const scope = { userId: userPk, siteId: binding.siteId };
+  const rows = valid ? await listQueuedReadings(scope) : [];
+  const [row] = rows;
+  const metadata = row && await getSyncMetadata(row.clientOperationId, scope);
+  return {
+    disconnected: !navigator.onLine,
+    controlled: navigator.serviceWorker.controller?.scriptURL.endsWith("/__cba-offline-cold/worker.js") === true,
+    valid: valid?.expiresAt === expiresAt,
+    expiryDenied: !expired,
+    pendingSurvives: rows.length === 1 && row.status === "pending" &&
+      row.subscriberId === subscriberId && row.readingValue === "123.45" &&
+      row.tenantId === binding.tenantId,
+    neverAttempted: metadata?.outcome === "pending" && metadata.attempts === 0,
+  };
+}
