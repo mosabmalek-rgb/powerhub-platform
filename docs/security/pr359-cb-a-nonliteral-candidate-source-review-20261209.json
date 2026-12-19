@@ -1,0 +1,188 @@
+{
+  "format": "PR359_CB_A_NONLITERAL_CANDIDATE_SOURCE_REVIEW_V1",
+  "reviewed_commit": "63e786e7cbe30f3d04a667ec05e85e8bfd61bbea",
+  "historical_reference_blob": "47476cee7da4e4ab78cf6f43f215b5aa49c1beec",
+  "scope": "Exact lexical sites and bounded targets; financial rollback retry and disposable HTTP replay. Non-authorizing.",
+  "review": [
+    {
+      "file": "client/src/pages/SupportCenterPage.tsx",
+      "blob": "af2dd538c89d5a8fbe7a51af895f678ad87af507",
+      "line": 405,
+      "classification": "unused_local_helper_candidate",
+      "targets": [],
+      "observation": "Only declaration of saveAdminRpc found in exact file; not proof of global dead code."
+    },
+    {
+      "file": "client/src/pages/SupportCenterPage.tsx",
+      "blob": "af2dd538c89d5a8fbe7a51af895f678ad87af507",
+      "line": 452,
+      "classification": "local_literal_union",
+      "targets": [
+        "chat_send_internal_note",
+        "chat_send_message"
+      ],
+      "observation": "Exact historical blob retained; current source inspected."
+    },
+    {
+      "file": "server/powerhub-maintenance-router.ts",
+      "blob": "0071cfab43b16a3a1c691b6bfa5d0dc601e0f8bf",
+      "line": 147,
+      "classification": "local_wrapper_literal_callers",
+      "targets": [
+        "powerhub_maintenance_report_by_generator",
+        "powerhub_maintenance_assign_supplier",
+        "powerhub_maintenance_list_work_orders",
+        "powerhub_maintenance_list_preventive_plans",
+        "powerhub_maintenance_evaluate_due_plans",
+        "powerhub_maintenance_list_parts",
+        "powerhub_maintenance_create_work_order",
+        "powerhub_maintenance_add_part",
+        "powerhub_maintenance_reopen_completed_work_order",
+        "powerhub_maintenance_transition_work_order",
+        "powerhub_maintenance_create_preventive_plan"
+      ],
+      "observation": "Exact historical blob retained; current source inspected."
+    },
+    {
+      "file": "server/powerhub.ts",
+      "blob": "db64c4053fb56c33304d530700efa673c3ffb9d0",
+      "line": 889,
+      "classification": "inline_literal_union",
+      "targets": [
+        "powerhub_pull_hr_sync_delta",
+        "powerhub_pull_fuel_maintenance_sync_delta",
+        "powerhub_pull_operational_sync_delta",
+        "powerhub_pull_inventory_sync_delta",
+        "powerhub_pull_sync_delta"
+      ],
+      "observation": "Rebound after the quick-deposit router import and mount; surrounding source and bounded targets unchanged. Its receipt is a separate literal caller. No full closure approval."
+    },
+    {
+      "file": "server/powerhub.ts",
+      "blob": "db64c4053fb56c33304d530700efa673c3ffb9d0",
+      "line": 990,
+      "classification": "inline_literal_union",
+      "targets": [
+        "powerhub_get_hr_sync_snapshot",
+        "powerhub_get_fuel_maintenance_sync_snapshot",
+        "powerhub_get_operational_sync_snapshot",
+        "powerhub_get_inventory_sync_snapshot",
+        "powerhub_get_sync_snapshot"
+      ],
+      "observation": "Rebound after the quick-deposit router import and mount; surrounding source and bounded targets unchanged. Its receipt is a separate literal caller. No full closure approval."
+    },
+    {
+      "file": "server/powerhub.ts",
+      "blob": "db64c4053fb56c33304d530700efa673c3ffb9d0",
+      "line": 1975,
+      "classification": "inline_literal_union",
+      "targets": [
+        "powerhub_assign_existing_staff",
+        "powerhub_assign_existing_staff_with_permissions"
+      ],
+      "observation": "Rebound after the quick-deposit router import and mount; surrounding source and bounded targets unchanged. Its receipt is a separate literal caller. No full closure approval."
+    },
+    {
+      "file": "server/powerhub.ts",
+      "blob": "db64c4053fb56c33304d530700efa673c3ffb9d0",
+      "line": 2904,
+      "classification": "local_literal_union",
+      "targets": [
+        "powerhub_create_subscriber_with_opening_reading",
+        "powerhub_create_subscriber"
+      ],
+      "observation": "Rebound after the quick-deposit router import and mount; surrounding source and bounded targets unchanged. Its receipt is a separate literal caller. No full closure approval."
+    },
+    {
+      "file": "server/staff-auth-provisioning.ts",
+      "blob": "3a9bc8b4799f0edbcb81ee6926e43349ef7c9a9a",
+      "line": 17,
+      "classification": "inline_literal_union",
+      "targets": [
+        "powerhub_assign_existing_staff",
+        "powerhub_assign_existing_staff_with_permissions"
+      ],
+      "observation": "Exact historical blob retained; current source inspected."
+    },
+    {
+      "file": "server/storage-image-retention.ts",
+      "blob": "1ac4f879163a530976461b3ef749422d952059ef",
+      "line": 9,
+      "classification": "type_declaration_not_invocation",
+      "targets": [],
+      "observation": "Type member declaration, not an invocation."
+    },
+    {
+      "file": "scripts/pr359-cba-composed-correction-race.sh",
+      "blob": "60149cfdf4fe1715c0f2c1f9db7f279736ff90d0",
+      "line": 67,
+      "classification": "disposable_shell_literal_union",
+      "targets": [
+        "powerhub_cba_deposit_receipt_correction_approve",
+        "powerhub_cba_deposit_refund_recovery_approve",
+        "powerhub_cba_deposit_application_correction_approve"
+      ],
+      "observation": "The heredoc calls public.$rpc, bound only by the three literal case arms over receipt/recovery/application in the preceding loop. Disposable CI database and service_role only; six real concurrent pairs passed. Not an HTTP application entrypoint or global lock closure."
+    },
+    {
+      "file": "scripts/pr359-cba-independent-restore.sh",
+      "blob": "82bfc581e981aae57a0e25d6908d22b3b214ac90",
+      "line": 532,
+      "classification": "disposable_python_http_helper_declaration",
+      "targets": [],
+      "observation": "Python helper declaration, not a call. Constructs loopback RPC URL; only called in the three-family finite loop. Re-reviewed after insertion of the read-only historical restrictive ACL check; finite call targets and loopback guards unchanged. Re-reviewed after provider-component and committed V2 preflight checks; bounded RPC targets unchanged. Re-reviewed after binding local V2 and realtime rollback evidence; bounded RPC targets unchanged. Re-reviewed after scoped staff capacity race; bounded targets unchanged. Re-reviewed after explicit absent/empty V2 tenant scope checks; bounded targets unchanged. Re-reviewed after read-only document closure probe; bounded targets unchanged. Re-reviewed after collector boundary invocation; unchanged loopback helper, three finite approval targets and original source lines. The separate collector race invocation adds no HTTP calls and leaves these five reviewed sites unchanged."
+    },
+    {
+      "file": "scripts/pr359-cba-independent-restore.sh",
+      "blob": "82bfc581e981aae57a0e25d6908d22b3b214ac90",
+      "line": 635,
+      "classification": "disposable_http_literal_union",
+      "targets": [
+        "powerhub_cba_deposit_receipt_correction_approve",
+        "powerhub_cba_deposit_refund_recovery_approve",
+        "powerhub_cba_deposit_application_correction_approve"
+      ],
+      "observation": "Finite correction approval family loop, fixed RPC suffix, disposable restored clone only. Anonymous and authenticated ACL rejection. No hosted or global caller approval. Re-reviewed after insertion of the read-only historical restrictive ACL check; finite call targets and loopback guards unchanged. Re-reviewed after provider-component and committed V2 preflight checks; bounded RPC targets unchanged. Re-reviewed after binding local V2 and realtime rollback evidence; bounded RPC targets unchanged. Re-reviewed after scoped staff capacity race; bounded targets unchanged. Re-reviewed after explicit absent/empty V2 tenant scope checks; bounded targets unchanged. Re-reviewed after read-only document closure probe; bounded targets unchanged. Re-reviewed after collector boundary invocation; unchanged loopback helper, three finite approval targets and original source lines. The separate collector race invocation adds no HTTP calls and leaves these five reviewed sites unchanged."
+    },
+    {
+      "file": "scripts/pr359-cba-independent-restore.sh",
+      "blob": "82bfc581e981aae57a0e25d6908d22b3b214ac90",
+      "line": 637,
+      "classification": "disposable_http_literal_union",
+      "targets": [
+        "powerhub_cba_deposit_receipt_correction_approve",
+        "powerhub_cba_deposit_refund_recovery_approve",
+        "powerhub_cba_deposit_application_correction_approve"
+      ],
+      "observation": "Finite correction approval family loop, fixed RPC suffix, disposable restored clone only. Cross-site denial. No hosted or global caller approval. Re-reviewed after insertion of the read-only historical restrictive ACL check; finite call targets and loopback guards unchanged. Re-reviewed after provider-component and committed V2 preflight checks; bounded RPC targets unchanged. Re-reviewed after binding local V2 and realtime rollback evidence; bounded RPC targets unchanged. Re-reviewed after scoped staff capacity race; bounded targets unchanged. Re-reviewed after explicit absent/empty V2 tenant scope checks; bounded targets unchanged. Re-reviewed after read-only document closure probe; bounded targets unchanged. Re-reviewed after collector boundary invocation; unchanged loopback helper, three finite approval targets and original source lines. The separate collector race invocation adds no HTTP calls and leaves these five reviewed sites unchanged."
+    },
+    {
+      "file": "scripts/pr359-cba-independent-restore.sh",
+      "blob": "82bfc581e981aae57a0e25d6908d22b3b214ac90",
+      "line": 639,
+      "classification": "disposable_http_literal_union",
+      "targets": [
+        "powerhub_cba_deposit_receipt_correction_approve",
+        "powerhub_cba_deposit_refund_recovery_approve",
+        "powerhub_cba_deposit_application_correction_approve"
+      ],
+      "observation": "Finite correction approval family loop, fixed RPC suffix, disposable restored clone only. Self-approval denial. No hosted or global caller approval. Re-reviewed after insertion of the read-only historical restrictive ACL check; finite call targets and loopback guards unchanged. Re-reviewed after provider-component and committed V2 preflight checks; bounded RPC targets unchanged. Re-reviewed after binding local V2 and realtime rollback evidence; bounded RPC targets unchanged. Re-reviewed after scoped staff capacity race; bounded targets unchanged. Re-reviewed after explicit absent/empty V2 tenant scope checks; bounded targets unchanged. Re-reviewed after read-only document closure probe; bounded targets unchanged. Re-reviewed after collector boundary invocation; unchanged loopback helper, three finite approval targets and original source lines. The separate collector race invocation adds no HTTP calls and leaves these five reviewed sites unchanged."
+    },
+    {
+      "file": "scripts/pr359-cba-independent-restore.sh",
+      "blob": "82bfc581e981aae57a0e25d6908d22b3b214ac90",
+      "line": 641,
+      "classification": "disposable_http_literal_union",
+      "targets": [
+        "powerhub_cba_deposit_receipt_correction_approve",
+        "powerhub_cba_deposit_refund_recovery_approve",
+        "powerhub_cba_deposit_application_correction_approve"
+      ],
+      "observation": "Finite correction approval family loop, fixed RPC suffix, disposable restored clone only. Exact service-role replay. No hosted or global caller approval. Re-reviewed after insertion of the read-only historical restrictive ACL check; finite call targets and loopback guards unchanged. Re-reviewed after provider-component and committed V2 preflight checks; bounded RPC targets unchanged. Re-reviewed after binding local V2 and realtime rollback evidence; bounded RPC targets unchanged. Re-reviewed after scoped staff capacity race; bounded targets unchanged. Re-reviewed after explicit absent/empty V2 tenant scope checks; bounded targets unchanged. Re-reviewed after read-only document closure probe; bounded targets unchanged. Re-reviewed after collector boundary invocation; unchanged loopback helper, three finite approval targets and original source lines. The separate collector race invocation adds no HTTP calls and leaves these five reviewed sites unchanged."
+    }
+  ],
+  "full_caller_closure_approved": false,
+  "global_lock_order_approved": false,
+  "ownership_approved": false,
+  "destructive_allowlist": []
+}

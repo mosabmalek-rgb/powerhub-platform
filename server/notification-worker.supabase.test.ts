@@ -145,6 +145,22 @@ describe("عامل TweetSMS عبر Supabase", () => {
     expect(provider.send).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["SMS_PAYMENT_RECEIPT_SOURCE_INVALID", "لم يُرسل الإيصال لأن مصدر الدفعة غير صالح. راجع سجل الدفعة قبل المحاولة مجدداً."],
+    ["SMS_OVERDUE_INVOICE_NO_LONGER_ELIGIBLE", "لم يُرسل تذكير التأخر لأن الفاتورة لم تعد مستحقة."],
+    ["SMS_FEATURE_DISABLED", "قناة SMS غير مفعّلة لهذا المولد؛ لم تُرسل الرسالة."],
+    ["TWEETSMS_ACCOUNT_NOT_ACTIVE", "حساب TweetSMS لهذا المولد غير مفعل أو لم يجتز فحص الجاهزية."],
+    ["unexpected database details", "تعذر حجز رسالة SMS للإرسال."],
+  ])("keeps denied receipts out of provider custody (%s)", async (message, expected) => {
+    // A contradictory partial claim must never override the authoritative error.
+    state.rpc.mockResolvedValueOnce({ data: [{ notification_id: 11 }], error: { code: "P0001", message } });
+    await expect(processNotificationById(11, 7)).resolves.toEqual({ status: "skipped", error: expected });
+    expect(state.rpc.mock.calls).toEqual([["powerhub_claim_sms_notification", { p_user_id: 7, p_notification_id: 11 }]]);
+    expect(state.from).not.toHaveBeenCalled();
+    expect(provider.balance).not.toHaveBeenCalled();
+    expect(provider.send).not.toHaveBeenCalled();
+  });
+
   it("يحجز الرسالة ذريا ثم يرسلها ويثبت النتيجة دون MySQL", async () => {
     const encrypted = encryptTenantCredential(JSON.stringify({ apiKey: "tenant-key-123" }));
     state.rpc
@@ -158,6 +174,21 @@ describe("عامل TweetSMS عبر Supabase", () => {
     expect(state.rpc).toHaveBeenNthCalledWith(1, "powerhub_claim_sms_notification", { p_user_id: 7, p_notification_id: 11 });
     expect(provider.send).toHaveBeenCalledTimes(1);
     expect(state.rpc).toHaveBeenNthCalledWith(3, "powerhub_finish_sms_notification", expect.objectContaining({ p_success: true, p_attempt_number: 1 }));
+  });
+
+  it("does not send if the invoice settled after the reminder was claimed", async () => {
+    const encrypted = encryptTenantCredential(JSON.stringify({ apiKey: "fixture-only" }));
+    state.rpc
+      .mockResolvedValueOnce({ data: [{ notification_id: 12, tenant_id: 20, recipient: "+970599000000", rendered_text: "تذكير", api_endpoint: "https://sms.invalid", credential_ciphertext: encrypted.ciphertext, credential_iv: encrypted.iv, sender_name: "PowerHub", attempt_number: 3 }], error: null })
+      .mockResolvedValueOnce({ data: null, error: { code: "P0001", message: "SMS_OVERDUE_INVOICE_NO_LONGER_ELIGIBLE" } })
+      .mockResolvedValueOnce({ data: [{ notification_id: 12, status: "failed" }], error: null });
+    provider.balance.mockResolvedValueOnce({ ok: true, balance: 100 });
+
+    const reason = "لم يُرسل تذكير التأخر لأن الفاتورة لم تعد مستحقة.";
+    await expect(processNotificationById(12, 7)).resolves.toEqual({ status: "failed", error: reason });
+    expect(provider.send).not.toHaveBeenCalled();
+    expect(state.rpc).toHaveBeenNthCalledWith(3, "powerhub_finish_sms_notification",
+      expect.objectContaining({ p_success: false, p_attempt_number: 3, p_error: reason }));
   });
 
   it("يثبت الفشل بعد رفض المزود ولا يعاود محاولة الإرسال تلقائياً", async () => {
@@ -370,6 +401,47 @@ describe("عامل TweetSMS عبر Supabase", () => {
       audit.mockReset();
       errorLog.mockRestore();
     }
+  });
+
+  it.each([
+    {mode:"duplicate", rows:[{id:21,subscriber_id:301},{id:21,subscriber_id:301}]},
+    {mode:"unexpected", rows:[{id:99,subscriber_id:301}]},
+    {mode:"changed-subscriber", rows:[{id:21,subscriber_id:302}]},
+    {mode:"malformed", rows:[{id:"021",subscriber_id:301}]},
+    {mode:"missing-response", rows:null},
+  ])("blocks an unconfirmed unified recheck without sending: $mode", async ({rows}) => {
+    state.rpc.mockImplementation(async (name: string) => {
+      if(name==="powerhub_reclaim_stale_sms_notifications") return {data:0,error:null};
+      throw new Error("Unexpected RPC "+name);
+    });
+    state.from.mockImplementation((table: string) => {
+      const query: any = {
+        selection:"", select(value:string){query.selection=value;return query;},
+        eq(){return query;}, in(){return query;}, neq(){return query;}, not(){return query;},
+        lte(){return query;}, order(){return query;}, limit(){return query;},
+        maybeSingle:async()=>({data:{id:7},error:null}),
+        then(resolve:(value:unknown)=>unknown){
+          const data=table==="subscribers"?[{id:301,tenant_id:20,site_id:30}]
+            :query.selection.includes("tenant_id")?[{id:21,tenant_id:20,subscriber_id:301}]:rows;
+          return Promise.resolve({data,error:null}).then(resolve);
+        },
+      };return query;
+    });
+    await expect(processAutomaticUnifiedNotifications()).resolves.toMatchObject({blockedScopes:1,scanned:0,submitted:0});
+    expect(state.rpc.mock.calls.map(call=>call[0])).toEqual(["powerhub_reclaim_stale_sms_notifications"]);
+    expect(provider.send).not.toHaveBeenCalled();
+  });
+
+  it.each([{rows:null},{rows:[{id:true,tenant_id:20}]},{rows:[{id:21,tenant_id:20},{id:21,tenant_id:21}]}])("rejects unconfirmed legacy invoice page %j", async ({rows}) => {
+    state.rpc.mockResolvedValue({data:0,error:null});
+    state.from.mockImplementation(() => {
+      const query:any={select(){return query;},eq(){return query;},or(){return query;},in(){return query;},order(){return query;},limit(){return query;},
+        maybeSingle:async()=>({data:{id:7},error:null}),then(resolve:(value:unknown)=>unknown){return Promise.resolve({data:rows,error:null}).then(resolve);}};
+      return query;
+    });
+    await expect(processAutomaticInvoiceNotifications()).rejects.toThrow("تعذر تأكيد هويات طابور فواتير SMS.");
+    expect(state.rpc.mock.calls.map(call=>call[0])).toEqual(["powerhub_reclaim_stale_sms_notifications"]);
+    expect(provider.send).not.toHaveBeenCalled();
   });
 
   it("يعالج الدفعات الداخلية بحد 50 دون Promise.all غير محدود", async () => {

@@ -10,6 +10,7 @@ export type SubscriberImportDraft = {
   subscriptionType: string;
   openingReading?: string;
   openingReadingAt?: string;
+  importedDepositStatistic?: string;
 };
 
 export type PreparedSubscriberImportRow = SubscriberImportDraft & {
@@ -75,6 +76,7 @@ export function prepareSubscriberImport(rows: SubscriberImportDraft[]): Prepared
       if (!Number.isFinite(reading) || reading < 0 || !/^\d+(\.\d{1,2})?$/.test(row.openingReading.trim())) errors.push("القراءة الافتتاحية يجب أن تكون صفراً أو رقماً موجباً حتى منزلتين عشريتين.");
       if (row.openingReadingAt && Number.isNaN(Date.parse(row.openingReadingAt))) errors.push("تاريخ القراءة الافتتاحية غير صالح.");
     }
+    if (row.importedDepositStatistic?.trim() && !/^[0-9]{1,12}(?:\.[0-9]{1,2})?(?![\s\S])/.test(row.importedDepositStatistic.trim())) errors.push("مبلغ التأمين الإحصائي يجب أن يكون غير سالب وحتى منزلتين عشريتين.");
     return { ...row, phone, whatsappNumber: whatsappNumber || undefined, subscriberNo: subscriberNo || undefined, rowNumber: row.sourceRow ?? index + 2, normalizedSubscriptionType, status: errors.length ? "error" : "ready", errors };
   });
 }

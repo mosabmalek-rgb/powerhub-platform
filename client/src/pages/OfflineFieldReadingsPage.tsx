@@ -1,0 +1,205 @@
+import { useAuth } from "@/_core/hooks/useAuth";
+import { getPowerHubDeviceId, getValidOfflineAuthLease } from "@/lib/offline-auth";
+import { usePowerHubConnectivity } from "@/lib/offline-connectivity";
+import { trpc } from "@/lib/trpc";
+import { withOfflineSyncLock } from "@/lib/offline-sync-lock";
+import { authorizeCandidateReadingGrant, enqueueCandidateGrantReading } from "@/lib/offline-reading-grant-candidate";
+import { acknowledgePendingFieldReading, readPendingFieldReadings, type ManualReadingDraft } from "@/lib/offline-field-review-store-candidate";
+import { fieldGrantMatchesScope, importFieldReadingPublicPin, readStoredFieldGrant, saveStoredFieldGrant, type FieldReadingScope } from "@/lib/offline-reading-runtime-store";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+
+const pinConfiguration=import.meta.env.VITE_POWERHUB_CBA_OFFLINE_PUBLIC_JWK;
+export const offlineFieldReadingUiConfigured=Boolean(pinConfiguration);
+type Scope=Omit<FieldReadingScope,"deviceId">;
+type Snapshot={ids:readonly number[];pending:number;expiresAt:number;valid:boolean};
+
+function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
+ const issue=trpc.powerhub.offlineReadings.issue.useMutation();
+ const reconnect=trpc.powerhub.offlineReadings.reconnectReview.useMutation();
+ const [snapshot,setSnapshot]=useState<Snapshot|null>(null);
+ const [subscriber,setSubscriber]=useState("");
+ const [value,setValue]=useState("");
+ const [busy,setBusy]=useState(false);
+ const [message,setMessage]=useState("");
+ const alive=useRef(true);
+ // React state may not be committed before a second event in the same turn.
+ const operationInFlight=useRef(false);
+ const latestOnline=useRef(online);
+ const inspection=useRef(0);
+ useLayoutEffect(()=>{
+  latestOnline.current=online;
+  setSnapshot(null);
+  return()=>{inspection.current++;};
+ },[online]);
+ useLayoutEffect(()=>{alive.current=true;return()=>{alive.current=false;inspection.current++;};},[]);
+ const context=async()=>{
+  const publicKey=await importFieldReadingPublicPin(pinConfiguration);
+  if(!publicKey||!navigator.locks)throw new Error("لم تُهيأ حماية القراءات على هذا الجهاز.");
+  const deviceId=await getPowerHubDeviceId();
+  if(!alive.current)throw new Error("تغير نطاق الحساب.");
+  if(!latestOnline.current&&!await getValidOfflineAuthLease(identity.userId))throw new Error("انتهت صلاحية الدخول المحلية.");
+  return {scope:{...identity,deviceId},publicKey};
+ };
+ const inspect=async()=>{
+  const attempt=++inspection.current;
+  const current=()=>alive.current&&attempt===inspection.current;
+  try{
+   const {scope,publicKey}=await context();
+   const grant=await readStoredFieldGrant(scope);
+   if(!current())return;
+   if(!grant){setSnapshot(null);return;}
+   const verified=await authorizeCandidateReadingGrant(grant.token,{...grant,publicKey},Math.floor(Date.now()/1000));
+   // Keep unsent drafts across expiry without exposing the roster.
+   const drafts=await readPendingFieldReadings(grant.binding);
+   const leaseValid=latestOnline.current||Boolean(await getValidOfflineAuthLease(scope.userId));
+   if(!current())return;
+   if(!leaseValid){setSnapshot(null);return;}
+   const valid=Boolean(verified)&&Date.now()<grant.expiresAt*1000;
+   setSnapshot({ids:valid?verified?.roster??[]:[],pending:drafts.length,expiresAt:grant.expiresAt,valid});
+  }catch{
+   if(current())setSnapshot(null);
+  }
+ };
+ useEffect(()=>{
+  const refresh=()=>{void inspect();};
+  refresh();
+  const timer=window.setInterval(refresh,5000);
+  window.addEventListener("focus",refresh);
+  return()=>{window.clearInterval(timer);window.removeEventListener("focus",refresh);};
+ },[online,identity.userId,identity.userPk,identity.siteId]);
+ const deadline=snapshot?.valid?snapshot.expiresAt*1000:null;
+ useEffect(()=>{
+  if(deadline===null)return;
+  const timer=window.setTimeout(()=>{
+   setSnapshot(current=>current?.expiresAt===deadline/1000
+    ?{...current,ids:[],valid:false}:current);
+  },Math.max(0,deadline-Date.now()));
+  return()=>window.clearTimeout(timer);
+ },[deadline]);
+ const perform=async(action:"issue"|"capture"|"sync"|"recover")=>{
+  if(operationInFlight.current||!alive.current)return;
+  operationInFlight.current=true;
+  setBusy(true);setMessage("");
+  try{
+   const {scope,publicKey}=await context();
+   // All operations use a shared cross-tab lock. The general financial
+   // queue is never read or written here.
+   const result=await withOfflineSyncLock({userId:scope.userPk,siteId:scope.siteId},async()=>{
+    const prior=await readStoredFieldGrant(scope);
+    const pins=prior?{...prior,publicKey}:null;
+    if(!alive.current)throw new Error("تغير نطاق الحساب.");
+    if(action==="issue"){
+     if(!latestOnline.current||navigator.onLine!==true)throw new Error("يجب الاتصال بالخادم لإصدار التصريح.");
+     if(prior&&(await readPendingFieldReadings(prior.binding)).length)throw new Error("أرسل المسودات القائمة قبل تجديد التصريح.");
+     if(!alive.current||!latestOnline.current||navigator.onLine!==true)throw new Error("تغير نطاق الحساب أو الاتصال.");
+     const grant=await issue.mutateAsync({siteId:scope.siteId});
+     if(!alive.current||!fieldGrantMatchesScope(grant,scope)||
+       !await saveStoredFieldGrant(scope,grant,publicKey,prior?.token??null))throw new Error("لم يُحفظ تصريح مطابق. أعد التحقق.");
+     return "تم حفظ تصريح القراءات لهذا الجهاز والفرع.";
+    }
+    if(!prior||!pins)throw new Error("لا يوجد تصريح محفوظ.");
+    const recovering=action==="recover";
+    if(recovering){
+     if(!latestOnline.current||navigator.onLine!==true||Math.floor(Date.now()/1000)<prior.expiresAt)
+      throw new Error("استرداد المسودات المنتهية يتطلب اتصالًا وتصريحًا منتهيًا.");
+    }else if(!await authorizeCandidateReadingGrant(prior.token,pins,Math.floor(Date.now()/1000)))
+     throw new Error("لا يوجد تصريح صالح؛ المسودات محفوظة دون إرسال.");
+    if(action==="capture"){
+     if(latestOnline.current||navigator.onLine!==false||!await getValidOfflineAuthLease(scope.userId))
+      throw new Error("الإدخال المحلي متاح فقط عند انقطاع الاتصال وبجلسة محلية صالحة.");
+     const draft:ManualReadingDraft={subscriberId:Number(subscriber),readingValue:value.trim(),
+      clientOperationId:crypto.randomUUID(),readingAt:new Date().toISOString()};
+     if(!alive.current||!await enqueueCandidateGrantReading(prior.token,pins,draft))throw new Error("لم تُحفظ القراءة. تحقق من المشترك والقيمة والتصريح.");
+     if(alive.current)setValue("");
+     return "تم حفظ القراءة محليًا للمراجعة فقط.";
+    }
+    if(!latestOnline.current||navigator.onLine!==true)throw new Error("أعد الاتصال وتسجيل الدخول قبل الإرسال.");
+    const rows=await readPendingFieldReadings(prior.binding);
+    // Fresh authorization remains in memory. Never replace the historical
+    // grant while any of its drafts are awaiting exact acknowledgement.
+    let recoveryGrant:Awaited<ReturnType<typeof issue.mutateAsync>>|undefined;
+    let recoveryRoster:ReadonlySet<number>|undefined;
+    if(recovering&&rows.length){
+     if(!alive.current||!latestOnline.current||navigator.onLine!==true)throw new Error("تغير نطاق الحساب أو الاتصال.");
+     const renewed=await issue.mutateAsync({siteId:scope.siteId});
+     if(!alive.current||!latestOnline.current||navigator.onLine!==true||
+       !fieldGrantMatchesScope(renewed,scope)||
+       Object.entries(prior.binding).some(([key,v])=>renewed.binding[key as keyof typeof renewed.binding]!==v)||
+       renewed.token===prior.token||renewed.expiresAt<=prior.expiresAt)
+      throw new Error("تعذر الحصول على تصريح جديد لنفس الدورة والنطاق؛ المسودات محفوظة.");
+     const verified=await authorizeCandidateReadingGrant(renewed.token,{...renewed,publicKey},Math.floor(Date.now()/1000));
+     if(!verified)throw new Error("تعذر التحقق من التصريح الجديد؛ المسودات محفوظة.");
+     recoveryGrant=renewed;
+     recoveryRoster=new Set(verified.roster);
+    }
+    let confirmed=0, retained=0;
+    for(const row of rows){
+     if(!alive.current||!latestOnline.current||navigator.onLine!==true)break;
+     // A subscriber may have left the branch since capture. Keep that
+     // historical draft locally without blocking other eligible readings.
+     if(recoveryRoster&&!recoveryRoster.has(row.subscriberId)){
+      retained++;
+      continue;
+     }
+     const draft={subscriberId:row.subscriberId,clientOperationId:row.clientOperationId,
+      readingValue:row.readingValue,readingAt:row.readingAt};
+     // Keep the verified local roster immutable; send a detached wire payload.
+     const grant={...prior,roster:{...prior.roster,ids:[...prior.roster.ids]}};
+     let response: Awaited<ReturnType<typeof reconnect.mutateAsync>>;
+     try{
+      response=await reconnect.mutateAsync({...draft,siteId:scope.siteId,grant,...(recoveryGrant?{recoveryGrant:{...recoveryGrant,roster:{...recoveryGrant.roster,ids:[...recoveryGrant.roster.ids]}}}:{})});
+     }catch(error){
+      const code=(error as {data?:{code?:unknown}}|null)?.data?.code;
+      // Only explicit row errors allow continuing. A lease/device/account failure
+      // or an uncertain transport result stops the batch with all unconfirmed drafts intact.
+      if(code!=="CONFLICT"&&code!=="BAD_REQUEST")throw error;
+      retained++;
+      continue;
+     }
+     if(!await acknowledgePendingFieldReading(prior.binding,draft,response))throw new Error("لم يتأكد إيصال الحفظ؛ احتُفظ بالمسودة.");
+     confirmed++;
+    }
+    return "تم تأكيد استلام "+confirmed+" قراءة للمراجعة."+
+     (retained?" احتُفظ بـ "+retained+" مسودة تعذّر إرسالها.":"");
+   });
+   if(!result.acquired)throw new Error("تعمل نافذة أخرى على قراءات هذا الفرع.");
+   if(alive.current)setMessage(result.value??"");
+  }catch(error){if(alive.current)setMessage(error instanceof Error?error.message:"تعذر إكمال العملية؛ احتُفظ بالمسودات.");}
+  finally{operationInFlight.current=false;if(alive.current){setBusy(false);void inspect();}}
+ };
+ return <section className="space-y-4 rounded-xl border border-white/10 p-5">
+  <p className="text-sm text-slate-300">هذه المساحة للقراءات الميدانية فقط. لا تصدر فواتير ولا تعتمد أو ترحل أي عملية مالية.</p>
+  {snapshot?<p role="status">{snapshot.valid?"التصريح صالح حتى "+new Date(snapshot.expiresAt*1000).toLocaleString("ar-PS"):"التصريح غير صالح؛ المسودات محفوظة"} — المسودات: {snapshot.pending}</p>:<p>لا يوجد تصريح محفوظ لهذا الفرع والجهاز.</p>}
+  {online&&snapshot&&!snapshot.valid&&snapshot.pending>0?<p role="status" className="text-amber-200">
+   التصريح المنتهي لا يسمح بالإرسال. يمكن محاولة الاسترداد بتصريح جديد لنفس الدورة. لا تحذف بيانات المتصفح؛ تبقى المسودات على هذا الجهاز.
+  </p>:null}
+  {online?<div className="flex flex-wrap gap-3">
+   <button type="button" disabled={busy||Boolean(snapshot?.pending)} onClick={()=>void perform("issue")} className="rounded border px-4 py-2">إصدار أو تجديد التصريح</button>
+   <button type="button" disabled={busy||!snapshot?.valid||!snapshot.pending} onClick={()=>void perform("sync")} className="rounded border px-4 py-2">إرسال القراءات للمراجعة</button>
+   {snapshot&&!snapshot.valid&&snapshot.pending>0&&Date.now()>=snapshot.expiresAt*1000?<button type="button" disabled={busy} onClick={()=>void perform("recover")} className="rounded border px-4 py-2">استرداد مسودات الدورة الحالية بتصريح جديد</button>:null}
+  </div>:snapshot?.valid?<form className="space-y-3" onSubmit={event=>{event.preventDefault();void perform("capture");}}>
+   <label className="block">المشترك<select aria-label="المشترك" required value={subscriber} onChange={event=>setSubscriber(event.target.value)} className="block w-full rounded border bg-[#111823] p-2"><option value="">اختر رقم المشترك</option>{snapshot.ids.map(id=><option key={id} value={id}>{id}</option>)}</select></label>
+   <label className="block">قراءة العداد<input aria-label="قراءة العداد" required inputMode="decimal" value={value} onChange={event=>setValue(event.target.value)} className="block w-full rounded border bg-[#111823] p-2"/></label>
+   <button type="submit" disabled={busy} className="rounded border px-4 py-2">حفظ للمراجعة</button>
+  </form>:null}
+  {message&&<p role="status" className="text-amber-200">{message}</p>}
+ </section>;
+}
+
+/** Deliberately isolated local queue route. It never mounts DashboardLayout
+ * or grants access to a protected page. Online actions use authenticated RPCs;
+ * offline actions require both the local login lease and the signed grant. */
+export default function OfflineFieldReadingsPage({siteId}:{siteId:number}){
+ const {user,isAuthenticated,loading,isOnlineAuthenticated,error}=useAuth();
+ const {isOnline,isChecking}=usePowerHubConnectivity();
+ const allowed=offlineFieldReadingUiConfigured&&Number.isSafeInteger(siteId)&&siteId>0&&
+   Boolean(user&&user.role==="user"&&user.accountStatus==="active"&&!user.mustChangePassword&&
+    isAuthenticated&&!loading&&!isChecking&&(!isOnline||isOnlineAuthenticated)&&
+    !(error&&["FORBIDDEN","UNAUTHORIZED"].includes((error as {data?:{code?:string}}).data?.code??"")));
+ return <main dir="rtl" className="mx-auto max-w-xl space-y-5 p-6 text-white">
+  <h1 className="text-xl font-bold">القراءات الميدانية دون اتصال</h1>
+  {allowed&&user?<FieldQueue key={JSON.stringify([user.openId,user.id,siteId])}
+    identity={{userId:user.openId,userPk:user.id,siteId}} online={isOnline}/>:<p role="status">القراءات المحلية غير متاحة لهذا الحساب أو الجهاز. تحقق من تسجيل الدخول والتهيئة.</p>}
+  <a className="block underline" href="/readings">العودة إلى القراءات المتصلة</a>
+ </main>;
+}

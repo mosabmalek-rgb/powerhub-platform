@@ -1,0 +1,61 @@
+name: CB-A unified same-revision candidate acceptance
+on:
+  push:
+    branches: [test/cba-runtime-integration-20261207]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: cba-unified-acceptance-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  unified-technical-evidence:
+    if: github.ref == 'refs/heads/test/cba-runtime-integration-20261207'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Verify acceptance aggregator rejects incomplete or stale evidence
+        run: node --test scripts/pr359-cba-unified-acceptance.test.mjs
+      - name: Join the three independent workflow results for this exact commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          out="$RUNNER_TEMP/cba-unified-runs.json"
+          names='["CB-A integration candidate isolated checks","CB-A integration broader caller regressions (non-authorizing)","CB-A local historical schema replay and draft composition"]'
+          deadline=$((SECONDS+2400))
+          while ((SECONDS < deadline)); do
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$GITHUB_SHA&event=push&per_page=100" > "$RUNNER_TEMP/cba-runs-page.json"
+            jq --argjson names "$names" --arg sha "$GITHUB_SHA" '[.workflow_runs[] | select(.head_sha==$sha and .event=="push" and .head_branch=="test/cba-runtime-integration-20261207") | select(.name as $name | $names | index($name))] | group_by(.name) | map(max_by(.id))' "$RUNNER_TEMP/cba-runs-page.json" > "$out"
+            if jq -e 'length==3 and all(.[]; .status=="completed" and .conclusion=="success")' "$out" >/dev/null; then break; fi
+            echo "Waiting for all three exact-revision workflows to succeed."
+            sleep 30
+          done
+          jq -e 'length==3 and all(.[]; .status=="completed" and .conclusion=="success")' "$out" >/dev/null
+          jq -c '.[]' "$out" | while IFS= read -r run; do
+            id="$(jq -r '.id' <<< "$run")"
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?filter=latest&per_page=100" > "$RUNNER_TEMP/cba-jobs-$id.json"
+            jq --argjson run "$run" '$run + {jobs:.jobs}' "$RUNNER_TEMP/cba-jobs-$id.json"
+          done | jq -s '.' > "$RUNNER_TEMP/cba-unified-run-jobs.json"
+          restore_run="$(jq -er '.[] | select(.name=="CB-A local historical schema replay and draft composition") | .id' "$out")"
+          dir="$RUNNER_TEMP/cba-unified-candidate"
+          gh run download "$restore_run" --repo "$GITHUB_REPOSITORY" --name cba-verified-baseline-candidate --dir "$dir"
+          (cd "$dir" && sha256sum --strict -c SHA256SUMS)
+          node scripts/pr359-cba-unified-acceptance.mjs "$GITHUB_SHA" "$RUNNER_TEMP/cba-unified-run-jobs.json" "$dir" "$RUNNER_TEMP/cba-unified-acceptance.json"
+      - name: Upload exact revision unified technical acceptance
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-unified-candidate-acceptance
+          path: ${{ runner.temp }}/cba-unified-acceptance.json
+          if-no-files-found: error
+      - name: Preserve unresolved acceptance boundary
+        if: always()
+        run: echo 'CB_A_FINAL_ACCEPTANCE=FALSE; RELEASE_AUTHORIZED=FALSE; HOSTED_DELETION_AUTHORIZED=FALSE'

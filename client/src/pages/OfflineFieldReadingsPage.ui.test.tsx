@@ -1,0 +1,197 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import OfflineFieldReadingsPage from "./OfflineFieldReadingsPage";
+
+vi.hoisted(()=>{vi.stubEnv("VITE_POWERHUB_CBA_OFFLINE_PUBLIC_JWK","test-pin");});
+const mock=vi.hoisted(()=>({online:true,lease:vi.fn(),verify:vi.fn(),drafts:vi.fn(),grant:vi.fn(),reconnect:vi.fn(),issue:vi.fn(),ack:vi.fn()}));
+vi.mock("@/_core/hooks/useAuth",()=>({useAuth:()=>({
+ user:{id:7,openId:"user",role:"user",accountStatus:"active"},
+ isAuthenticated:true,isOnlineAuthenticated:true,
+})}));
+vi.mock("@/lib/offline-connectivity",()=>({usePowerHubConnectivity:()=>({isOnline:mock.online,isChecking:false})}));
+vi.mock("@/lib/offline-auth",()=>({getPowerHubDeviceId:async()=>"device",getValidOfflineAuthLease:mock.lease}));
+vi.mock("@/lib/offline-reading-runtime-store",()=>({importFieldReadingPublicPin:async()=>({}),readStoredFieldGrant:mock.grant,fieldGrantMatchesScope:(grant:any,scope:any)=>grant.binding.siteId===scope.siteId}));
+vi.mock("@/lib/offline-reading-grant-candidate",()=>({authorizeCandidateReadingGrant:mock.verify}));
+vi.mock("@/lib/offline-field-review-store-candidate",()=>({readPendingFieldReadings:mock.drafts,acknowledgePendingFieldReading:mock.ack}));
+vi.mock("@/lib/trpc",()=>({trpc:{powerhub:{offlineReadings:{
+ issue:{useMutation:()=>({mutateAsync:mock.issue})},reconnectReview:{useMutation:()=>({mutateAsync:mock.reconnect})},
+}}}}));
+vi.mock("@/lib/offline-sync-lock",()=>({withOfflineSyncLock:async(_:unknown,work:()=>Promise<unknown>)=>({acquired:true,value:await work()})}));
+afterEach(()=>{cleanup();vi.unstubAllGlobals();vi.unstubAllEnvs();vi.useRealTimers();vi.resetAllMocks();});
+
+it("does not publish a stale online roster after going offline without a local lease",async()=>{
+ vi.stubGlobal("navigator",{...navigator,locks:{}});
+ mock.online=true;
+ mock.grant.mockResolvedValue({token:"test",expiresAt:Math.floor(Date.now()/1000)+100});
+ let finish!:(value:{roster:number[]})=>void;
+ mock.verify.mockReturnValue(new Promise(resolve=>{finish=resolve;}));
+ mock.drafts.mockResolvedValue([]);
+ mock.lease.mockResolvedValue(null);
+ const {rerender}=render(<OfflineFieldReadingsPage siteId={11}/>);
+ await act(async()=>{});
+ expect(mock.verify).toHaveBeenCalledOnce();
+ mock.online=false;
+ rerender(<OfflineFieldReadingsPage siteId={11}/>);
+ await act(async()=>{finish({roster:[23]});});
+ expect(screen.queryByRole("combobox")).toBeNull();
+ expect(screen.queryByRole("option",{name:"23"})).toBeNull();
+});
+
+it("hides the roster at the deadline without deleting the pending draft count",async()=>{
+ vi.stubGlobal("navigator",{...navigator,locks:{}});
+ vi.useFakeTimers();
+ vi.setSystemTime(new Date("2026-12-19T05:00:00.000Z"));
+ mock.online=false;
+ mock.lease.mockResolvedValue({});
+ mock.grant.mockResolvedValue({token:"test",expiresAt:Math.floor(Date.now()/1000)+1});
+ mock.verify.mockResolvedValue({roster:[23]});
+ mock.drafts.mockResolvedValue([{}]);
+ render(<OfflineFieldReadingsPage siteId={11}/>);
+ await act(async()=>{});
+ expect(screen.getByRole("option",{name:"23"})).toBeTruthy();
+ await act(async()=>{await vi.advanceTimersByTimeAsync(1000);});
+ expect(screen.queryByRole("combobox")).toBeNull();
+ expect(screen.getByText(/المسودات: 1/)).toBeTruthy();
+});
+
+const first={subscriberId:23,clientOperationId:"first",readingAt:"2026-12-19T05:00:00.000Z",readingValue:"15"};
+const next={...first,subscriberId:24,clientOperationId:"next"};
+
+async function renderSyncButton(clickCount=1){
+ vi.stubGlobal("navigator",{...navigator,locks:{},onLine:true});
+ mock.online=true;
+ mock.grant.mockResolvedValue({token:"test",expiresAt:Math.floor(Date.now()/1000)+100,
+  roster:{ids:[23,24]},binding:{siteId:11}});
+ mock.verify.mockResolvedValue({roster:[23,24]});
+ mock.drafts.mockResolvedValue([first,next]);
+ mock.ack.mockResolvedValue(true);
+ render(<OfflineFieldReadingsPage siteId={11}/>);
+ await act(async()=>{});
+ const button=screen.getByRole("button",{name:"إرسال القراءات للمراجعة"});
+ await act(async()=>{for(let i=0;i<clickCount;i++)fireEvent.click(button);});
+}
+
+it.each(["CONFLICT","BAD_REQUEST"])("keeps a %s draft without preventing the next review",async(code)=>{
+ const receipt={readingId:17};
+ mock.reconnect.mockRejectedValueOnce({data:{code}}).mockResolvedValueOnce(receipt);
+ await renderSyncButton();
+ expect(mock.reconnect).toHaveBeenCalledTimes(2);
+ expect(mock.ack).toHaveBeenCalledExactlyOnceWith({siteId:11},next,receipt);
+ expect(screen.getByText(/استلام 1 .*احتُفظ بـ 1 مسودة/)).toBeTruthy();
+});
+
+it.each(["FORBIDDEN","UNAUTHORIZED","PRECONDITION_FAILED","SERVICE_UNAVAILABLE",undefined])(
+ "stops on %s without acknowledging any draft",async(code)=>{
+  mock.reconnect.mockRejectedValueOnce({data:{code}});
+  await renderSyncButton();
+  expect(mock.reconnect).toHaveBeenCalledTimes(1);
+  expect(mock.ack).not.toHaveBeenCalled();
+ });
+
+it("stops at an unconfirmed receipt and does not attempt the next draft",async()=>{
+ mock.reconnect.mockResolvedValueOnce({readingId:17});
+ mock.ack.mockResolvedValueOnce(false);
+ await renderSyncButton();
+ expect(mock.reconnect).toHaveBeenCalledTimes(1);
+ expect(mock.ack).toHaveBeenCalledTimes(1);
+ expect(screen.getByText(/لم يتأكد إيصال الحفظ/)).toBeTruthy();
+});
+
+it("does not submit a second batch on rapid same-turn clicks",async()=>{
+ const receipt={readingId:17};
+ mock.reconnect.mockResolvedValue(receipt);
+ await renderSyncButton(2);
+ expect(mock.reconnect).toHaveBeenCalledTimes(2);
+ expect(mock.ack).toHaveBeenCalledTimes(2);
+});
+
+it("retains expired drafts across online reconnect without issuing or writing",async()=>{
+ vi.stubGlobal("navigator",{...navigator,locks:{},onLine:false});
+ vi.useFakeTimers();
+ vi.setSystemTime(new Date("2026-12-19T05:00:00.000Z"));
+ mock.online=false;
+ mock.lease.mockResolvedValue({});
+ const expiresAt=Math.floor(Date.now()/1000)+1;
+ mock.grant.mockResolvedValue({token:"test",expiresAt,binding:{siteId:11}});
+ mock.verify.mockImplementation(async(_token,_pins,now)=>now<expiresAt?{roster:[23]}:null);
+ mock.drafts.mockResolvedValue([first]);
+ const {rerender}=render(<OfflineFieldReadingsPage siteId={11}/>);
+ await act(async()=>{});
+ expect(screen.getByRole("option",{name:"23"})).toBeTruthy();
+ await act(async()=>{await vi.advanceTimersByTimeAsync(1000);});
+ vi.stubGlobal("navigator",{...navigator,locks:{},onLine:true});
+ mock.online=true;
+ rerender(<OfflineFieldReadingsPage siteId={11}/>);
+ await act(async()=>{});
+ const issue=screen.getByRole("button",{name:"إصدار أو تجديد التصريح"}) as HTMLButtonElement;
+ const submit=screen.getByRole("button",{name:"إرسال القراءات للمراجعة"}) as HTMLButtonElement;
+ expect(issue.disabled).toBe(true);
+ expect(submit.disabled).toBe(true);
+ expect(screen.queryByRole("combobox")).toBeNull();
+ expect(screen.getByText(/المسودات: 1/)).toBeTruthy();
+ expect(screen.getByText(/لا تحذف بيانات المتصفح/)).toBeTruthy();
+ fireEvent.click(issue);
+ fireEvent.click(submit);
+ expect(mock.issue).not.toHaveBeenCalled();
+ expect(mock.reconnect).not.toHaveBeenCalled();
+ expect(mock.ack).not.toHaveBeenCalled();
+});
+
+it.each([true,false])("explicit recovery submits only a fresh grant in the same cycle (%s)",async(sameCycle)=>{
+ vi.stubGlobal("navigator",{...navigator,locks:{},onLine:true});
+ vi.useFakeTimers();
+ vi.setSystemTime(new Date("2026-12-19T05:00:00.000Z"));
+ mock.online=true;
+ const now=Math.floor(Date.now()/1000);
+ const prior={token:"old",expiresAt:now-1,binding:{siteId:11,cycleKey:"old-cycle"},roster:{ids:[23]}};
+ const renewed={token:"new",expiresAt:now+100,binding:{siteId:11,cycleKey:sameCycle?"old-cycle":"new-cycle"},roster:{ids:[23]}};
+ mock.grant.mockResolvedValue(prior);
+ mock.verify.mockImplementation(async(token)=>token==="new"?{roster:[23]}:null);
+ mock.drafts.mockResolvedValue([first]);
+ mock.issue.mockResolvedValue(renewed);
+ mock.reconnect.mockResolvedValue({readingId:17});
+ mock.ack.mockResolvedValue(true);
+ render(<OfflineFieldReadingsPage siteId={11}/>);
+ await act(async()=>{});
+ expect(mock.issue).not.toHaveBeenCalled();
+ const button=screen.getByRole("button",{name:"استرداد مسودات الدورة الحالية بتصريح جديد"});
+ await act(async()=>{fireEvent.click(button);});
+ expect(mock.issue).toHaveBeenCalledExactlyOnceWith({siteId:11});
+ if(sameCycle){
+  expect(mock.reconnect).toHaveBeenCalledExactlyOnceWith({...first,siteId:11,grant:prior,recoveryGrant:renewed});
+  expect(mock.ack).toHaveBeenCalledExactlyOnceWith(prior.binding,first,{readingId:17});
+ }else{
+  expect(mock.reconnect).not.toHaveBeenCalled();
+  expect(mock.ack).not.toHaveBeenCalled();
+ }
+});
+
+it.each([true,false])("preserves excluded and unconfirmed drafts during recovery (receipt: %s)",async(confirmed)=>{
+ vi.stubGlobal("navigator",{...navigator,locks:{},onLine:true});
+ vi.useFakeTimers();
+ vi.setSystemTime(new Date("2026-12-19T05:00:00.000Z"));
+ mock.online=true;
+ const now=Math.floor(Date.now()/1000);
+ const binding={siteId:11,cycleKey:"current-cycle"};
+ const prior={token:"old",expiresAt:now-1,binding,roster:{ids:[23,24]}};
+ const renewed={token:"new",expiresAt:now+100,binding,roster:{ids:[24]}};
+ mock.grant.mockResolvedValue(prior);
+ mock.verify.mockImplementation(async(token)=>token==="new"?{roster:[24]}:null);
+ mock.drafts.mockResolvedValue([first,next]);
+ mock.issue.mockResolvedValue(renewed);
+ const receipt={readingId:17};
+ if(confirmed)mock.reconnect.mockResolvedValue(receipt);
+ else mock.reconnect.mockRejectedValue(new Error("Connection lost"));
+ mock.ack.mockResolvedValue(true);
+ render(<OfflineFieldReadingsPage siteId={11}/>);
+ await act(async()=>{});
+ await act(async()=>{fireEvent.click(screen.getByRole("button",{name:"استرداد مسودات الدورة الحالية بتصريح جديد"}));});
+ expect(mock.reconnect).toHaveBeenCalledExactlyOnceWith({...next,siteId:11,grant:prior,recoveryGrant:renewed});
+ if(confirmed){
+  expect(mock.ack).toHaveBeenCalledExactlyOnceWith(binding,next,receipt);
+  expect(screen.getByText(/استلام 1 .*احتُفظ بـ 1 مسودة/)).toBeTruthy();
+ }else{
+  expect(mock.ack).not.toHaveBeenCalled();
+ }
+});

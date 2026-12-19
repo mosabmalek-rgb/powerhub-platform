@@ -6,6 +6,8 @@ import { hydrateOfflineQueryCache, offlineQueryCacheKey, persistOfflineQueryForD
 import { openOfflineWorkspaceDatabase } from "../../client/src/lib/offline-workspace-db";
 import { commitDeltaPage, replaceDeltaSnapshot, getDeltaRepairCheckpoint, listDeltaEntities, pullDeltaPages, withDeltaSyncLock, saveDeltaSyncStatus, getDeltaSyncStatus, type DeltaCursorScope, type DeltaPage } from "../../client/src/lib/offline-delta-sync";
 
+import { getPowerHubDeviceId, getValidOfflineAuthLease, renewOfflineAuthLease, revokeOfflineAuthLease } from "../../client/src/lib/offline-auth";
+
 const scope: DeltaCursorScope = { userId: 1, tenantId: 2, siteId: 3, entityType: "maintenance_work_order_parts:42" };
 const other = { ...scope, userId: 9 };
 const row = { id: 6, tenantId: 2, siteId: 3, workOrderId: 42, itemName: "before" };
@@ -523,9 +525,108 @@ async function nativeSnapshotCheckpointQueryFence() {
   sessionStorage.setItem("checkpoint-query-fence-verified", "yes");
 }
 
+const leaseUser = "cba-native-lease-fixture";
+const simulatedLeaseWindow = 48 * 60 * 60 * 1000;
+
+async function seedLeaseBeforeReload() {
+  check(navigator.onLine, "lease fixture must start online");
+  const lease = await renewOfflineAuthLease(leaseUser);
+  check(lease, "could not persist a signed lease in native IndexedDB");
+  equal(lease.expiresAt - lease.issuedAt, simulatedLeaseWindow, "local lease is not 48 hours");
+  const device = await getPowerHubDeviceId();
+  check(device, "no native browser device ID");
+  sessionStorage.setItem("offline-auth-lease-seed", JSON.stringify({ lease, device }));
+}
+
+async function verifyLeaseAfterReload() {
+  const seed = sessionStorage.getItem("offline-auth-lease-seed");
+  check(seed, "missing pre-reload native auth lease fixture");
+  const { lease, device } = JSON.parse(seed) as {
+    lease: NonNullable<Awaited<ReturnType<typeof renewOfflineAuthLease>>>;
+    device: string;
+  };
+  equal(await getPowerHubDeviceId(), device, "browser device ID changed on reload");
+  const savedNow = Date.now;
+  const onlineDescriptor = Object.getOwnPropertyDescriptor(navigator, "onLine");
+  let simulatedTime = lease.issuedAt;
+  try {
+    // Advance only the lease's clock; simulate the browser's connectivity
+    // signal without disconnecting the local test runner or claiming UI acceptance.
+    Date.now = () => simulatedTime;
+    Object.defineProperty(navigator, "onLine", { configurable: true, get: () => false });
+    equal(navigator.onLine, false, "offline simulation did not take effect");
+    equal(await getValidOfflineAuthLease("cba-other-account"), null, "different account reused the signed lease");
+    simulatedTime = lease.expiresAt - 1;
+    equal(await getValidOfflineAuthLease(leaseUser), lease, "valid pre-boundary lease did not survive reload");
+    equal(await renewOfflineAuthLease(leaseUser), null, "offline renewal unexpectedly allowed");
+    equal(await getValidOfflineAuthLease(leaseUser), lease, "offline renewal silently changed the signed lease");
+    simulatedTime = lease.expiresAt;
+    equal(await getValidOfflineAuthLease(leaseUser), null, "lease accepted at the 48-hour boundary");
+    simulatedTime = lease.expiresAt - 1;
+    equal(await getValidOfflineAuthLease(leaseUser), null, "expired lease resurrected after moving the test clock back");
+  } finally {
+    Date.now = savedNow;
+    if (onlineDescriptor) Object.defineProperty(navigator, "onLine", onlineDescriptor);
+    else Reflect.deleteProperty(navigator, "onLine");
+  }
+  check(await renewOfflineAuthLease(leaseUser), "online renewal after expiry failed in local fixture");
+  await revokeOfflineAuthLease();
+  equal(await getValidOfflineAuthLease(leaseUser), null, "revoked local lease still readable");
+}
+
+async function verifyProductionWorkerOriginLoss() {
+  check("serviceWorker" in navigator, "Chromium service worker unavailable");
+  const controlled = new Promise<void>(resolve => {
+    navigator.serviceWorker.addEventListener("controllerchange", () => resolve(), { once: true });
+  });
+  const registration = await navigator.serviceWorker.register("/sw.js?v=8");
+  await navigator.serviceWorker.ready;
+  if (!navigator.serviceWorker.controller) await controlled;
+  check(navigator.serviceWorker.controller?.scriptURL === registration.active?.scriptURL,
+    "fixture not controlled by installed production worker");
+
+  const navigate = async (path: string) => {
+    const frame = document.createElement("iframe");
+    try {
+      await new Promise<void>((resolve, reject) => {
+        frame.addEventListener("load", () => resolve(), { once: true });
+        frame.addEventListener("error", () => reject(new Error("iframe probe did not load: " + path)), { once: true });
+        frame.src = path;
+        document.body.append(frame);
+      });
+      return frame.contentDocument?.querySelector("#fixture-shell")?.textContent ?? null;
+    } finally { frame.remove(); }
+  };
+
+  equal(await navigate("/workspace?fixture=online"), "generic-app-shell", "online shell probe failed");
+  equal(await (await fetch("/assets/fixture-shell.js?v=online")).text(), "/* fixture immutable asset */",
+    "online immutable asset probe failed");
+  equal(await (await fetch("/api/fixture-private")).json(), { private: "probe" }, "online API probe failed");
+  equal(await navigate("/invoice/fixture-token"), "public-invoice-probe", "online public invoice probe failed");
+  const cachedPaths = (await Promise.all((await caches.keys()).map(async key =>
+    (await (await caches.open(key)).keys()).map(request => {
+      const url = new URL(request.url);
+      return url.pathname + url.search;
+    })))).flat();
+  check(cachedPaths.includes("/workspace") && cachedPaths.includes("/assets/fixture-shell.js"),
+    "expected shell and immutable asset absent");
+  check(!cachedPaths.some(path => path.includes("fixture=") || path.startsWith("/api/") || path.startsWith("/invoice/")),
+    "API, token-bearing route, or query string persisted by worker");
+
+  check((await fetch("/fixture-origin-down", { method: "POST" })).ok, "could not simulate origin loss");
+  equal(await navigate("/workspace?fixture=offline"), "generic-app-shell", "worker failed offline shell navigation");
+  check(Number(await (await fetch("/fixture-origin-loss-count")).text()) > 0,
+    "offline shell navigation never hit the unavailable origin");
+  equal(await (await fetch("/assets/fixture-shell.js?v=offline")).text(), "/* fixture immutable asset */",
+    "worker failed offline immutable asset");
+  await rejectAction(fetch("/api/fixture-private"), "worker replayed a cached private API response");
+  equal(await navigate("/invoice/fixture-token"), null, "worker served shell or cached invoice for a public token offline");
+}
+
 async function run() {
   check(location.hostname === "127.0.0.1", "local fixture only");
   if (sessionStorage.getItem("repair-phase") === "reload") {
+    await verifyLeaseAfterReload();
     const baseline = sessionStorage.getItem("protected-state");
     check(baseline, "missing persisted expectation");
     await assertScope("4", 2, "repaired");
@@ -604,9 +705,11 @@ async function run() {
     check(sessionStorage.getItem("prune-race-verified") === "yes", "missing prune race proof");
     await assertHydratedCache("103", "fresh");
     check(sessionStorage.getItem("hydration-races-verified") === "yes", "missing hydration race proof");
-    await report({ ok: true, markers: ["PR359_NATIVE_IDB_ATOMIC_ABORT_PASS", "PR359_NATIVE_IDB_RELOAD_REPAIR_PASS", "PR359_NATIVE_IDB_OUTBOX_ISOLATION_PASS", "PR359_NATIVE_WEB_LOCK_CROSS_CONTEXT_PASS", "PR359_NATIVE_OBSOLETE_RUN_REJECTED_PASS", "PR359_NATIVE_CACHE_FAILURE_RETRY_PASS", "PR359_NATIVE_REAL_QUERY_CACHE_ABORT_RETRY_RELOAD_PASS", "PR359_NATIVE_HYDRATION_LIVE_AND_IDENTITY_RACE_PASS", "PR359_NATIVE_TOP_LEVEL_WINDOW_LOCK_PASS", "PR359_NATIVE_PRUNE_REFRESH_RACE_PASS", "PR359_NATIVE_CACHE_AHEAD_CHECKPOINT_ABORT_REPLAY_PASS", "PR359_NATIVE_RETENTION_REPAIR_VERSION_PASS", "PR359_NATIVE_SNAPSHOT_LIVE_QUERY_BOUNDARY_PASS", "PR359_NATIVE_STATUS_CACHE_FENCE_PASS", "PR359_NATIVE_FINAL_WRITE_FENCE_PASS", "PR359_NATIVE_SNAPSHOT_CHECKPOINT_QUERY_FENCE_PASS"] });
+    await verifyProductionWorkerOriginLoss();
+    await report({ ok: true, markers: ["PR359_NATIVE_IDB_ATOMIC_ABORT_PASS", "PR359_NATIVE_IDB_RELOAD_REPAIR_PASS", "PR359_NATIVE_IDB_OUTBOX_ISOLATION_PASS", "PR359_NATIVE_WEB_LOCK_CROSS_CONTEXT_PASS", "PR359_NATIVE_OBSOLETE_RUN_REJECTED_PASS", "PR359_NATIVE_CACHE_FAILURE_RETRY_PASS", "PR359_NATIVE_REAL_QUERY_CACHE_ABORT_RETRY_RELOAD_PASS", "PR359_NATIVE_HYDRATION_LIVE_AND_IDENTITY_RACE_PASS", "PR359_NATIVE_TOP_LEVEL_WINDOW_LOCK_PASS", "PR359_NATIVE_PRUNE_REFRESH_RACE_PASS", "PR359_NATIVE_CACHE_AHEAD_CHECKPOINT_ABORT_REPLAY_PASS", "PR359_NATIVE_RETENTION_REPAIR_VERSION_PASS", "PR359_NATIVE_SNAPSHOT_LIVE_QUERY_BOUNDARY_PASS", "PR359_NATIVE_STATUS_CACHE_FENCE_PASS", "PR359_NATIVE_FINAL_WRITE_FENCE_PASS", "PR359_NATIVE_SNAPSHOT_CHECKPOINT_QUERY_FENCE_PASS", "PR359_NATIVE_OFFLINE_AUTH_LEASE_48H_RELOAD_PASS", "PR359_NATIVE_WORKER_ORIGIN_LOSS_SHELL_ONLY_PASS"] });
     return;
   }
+  await seedLeaseBeforeReload();
   await seedProtected();
   const before = await readProtected();
   check(before.length === protectedStores.length && before.every(x => Array.isArray(x) && x[1].length === 6), "incomplete seed");

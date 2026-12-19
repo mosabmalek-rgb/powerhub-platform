@@ -94,6 +94,30 @@ async function writeRecord(storeName: string, value: unknown) {
   });
 }
 
+// Two tabs can bootstrap together. Never overwrite the device identity or
+// the non-extractable key that another tab already started using.
+async function installDeviceRecord<T extends { id: string }>(record: T): Promise<T> {
+  const database = await openDatabase();
+  try {
+    const installed = await new Promise<T>((resolve, reject) => {
+      const transaction = database.transaction(KEY_STORE, "readwrite");
+      const store = transaction.objectStore(KEY_STORE);
+      let winner: T;
+      const request = store.get(record.id);
+      request.onsuccess = () => {
+        const existing = request.result as T | undefined;
+        winner = existing ?? record;
+        if (existing === undefined) store.add(record);
+      };
+      transaction.oncomplete = () => resolve(winner);
+      transaction.onabort = () => reject(transaction.error ?? new Error("تعذر حفظ هوية الجهاز."));
+    });
+    return installed;
+  } finally {
+    database.close();
+  }
+}
+
 async function deleteRecord(storeName: string, key: IDBValidKey) {
   const database = await openDatabase();
   return new Promise<void>((resolve, reject) => {
@@ -114,8 +138,7 @@ async function getDeviceId() {
   const stored = await readRecord<StoredDeviceId>(KEY_STORE, DEVICE_ID_KEY);
   if (stored?.value && /^[0-9a-f-]{36}$/i.test(stored.value)) return stored.value;
   const value = crypto.randomUUID();
-  await writeRecord(KEY_STORE, { id: DEVICE_ID_KEY, value } satisfies StoredDeviceId);
-  return value;
+  return (await installDeviceRecord({ id: DEVICE_ID_KEY, value } satisfies StoredDeviceId)).value;
 }
 
 function readLocalStorageDeviceId() {
@@ -190,8 +213,7 @@ async function getDeviceKey() {
     ["sign", "verify"],
   ) as CryptoKey;
 
-  await writeRecord(KEY_STORE, { id: DEVICE_KEY, key } satisfies StoredKey);
-  return key;
+  return (await installDeviceRecord({ id: DEVICE_KEY, key } satisfies StoredKey)).key;
 }
 
 function leasePayload(lease: OfflineAuthLease) {

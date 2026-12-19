@@ -1,0 +1,149 @@
+#!/usr/bin/env bash
+# Two-session correction approval race. Disposable candidate only; no delivery.
+cba_correction_race() (
+  set -euo pipefail
+  [[ "$kind" == historical-candidate && "$clone" == pr359_runtime_integration_test ]] || exit 2
+  [[ "$GITHUB_ACTIONS" == true && "$GITHUB_REF" == refs/heads/test/cba-runtime-integration-20261207 ]] || exit 2
+  work="$(mktemp -d)"
+  first_pid= second_pid=
+  trap 'if [[ -n "$first_pid" ]]; then wait "$first_pid" || :; fi; if [[ -n "$second_pid" ]]; then wait "$second_pid" || :; fi; rm -rf "$work"' EXIT
+  sql < supabase/tests/pr359_cba_composed_correction_race_fixture.sql || exit 1
+  for family in receipt recovery application; do
+  case "$family" in
+    receipt) first_suffix=931; rpc=powerhub_cba_deposit_receipt_correction_approve; result_status=compensated
+      observation="public.financial_deposit_receipt_corrections_cba WHERE operation_id="; observed_predicate=" AND approved_by IS NOT NULL";;
+    recovery) first_suffix=933; rpc=powerhub_cba_deposit_refund_recovery_approve; result_status=recovered
+      observation="public.financial_deposit_refund_recoveries_cba WHERE operation_id="; observed_predicate=" AND approved_by IS NOT NULL";;
+    application) first_suffix=935; rpc=powerhub_cba_deposit_application_correction_approve; result_status=corrected
+      observation="public.financial_deposit_application_executions_cba WHERE operation_id="; observed_predicate="";;
+  esac
+  for mode in COMMIT ROLLBACK; do
+    suffix="$first_suffix"
+    if [[ "$mode" == ROLLBACK ]]; then suffix="$((first_suffix+1))"; fi
+    op="cba00000-0000-4000-8000-000000000$suffix"
+    wait_condition=true
+    if [[ "$mode" == COMMIT && "$family" != application ]]; then
+      case "$family" in
+        receipt) request_table=financial_deposit_receipt_corrections_cba;;
+        recovery) request_table=financial_deposit_refund_recoveries_cba;;
+      esac
+      # Match the actual advisory keys from the installed older source. The
+      # first approval owns all three; the replay waits on the older key
+      # without holding today's period or the site lock.
+      wait_condition="$(cat <<SQL
+EXISTS (
+ WITH keys AS (
+  SELECT e.period AS source_period,to_char(now() AT TIME ZONE 'Asia/Gaza','YYYY-MM') AS current_period,
+   hashtextextended('powerhub:accrual-period:'||c.tenant_id||':'||c.site_id||':'||e.period,0) AS prior_key,
+   hashtextextended('powerhub:accrual-period:'||c.tenant_id||':'||c.site_id||':'||to_char(now() AT TIME ZONE 'Asia/Gaza','YYYY-MM'),0) AS current_key,
+   hashtextextended('powerhub:gl-site:'||c.tenant_id||':'||c.site_id,0) AS site_key
+  FROM public.$request_table c JOIN public.financial_gl_entries e ON e.id=c.original_gl_id
+  WHERE c.operation_id='$op'::uuid
+ ), scoped_locks AS (
+  SELECT l.pid,l.granted,((l.classid::bigint<<32)|l.objid::bigint) AS key
+  FROM pg_locks l
+  WHERE l.locktype='advisory' AND l.objsubid=1 AND l.database=(SELECT oid FROM pg_database WHERE datname=current_database())
+    AND l.pid IN (a.pid,b.pid)
+ )
+ SELECT 1 FROM keys k WHERE k.source_period<k.current_period
+ AND (SELECT count(DISTINCT l.key) FROM scoped_locks l WHERE l.pid=b.pid AND l.granted
+      AND l.key IN (k.prior_key,k.current_key,k.site_key))=3
+ AND EXISTS(SELECT 1 FROM scoped_locks l WHERE l.pid=a.pid AND NOT l.granted AND l.key=k.prior_key)
+ AND NOT EXISTS(SELECT 1 FROM scoped_locks l WHERE l.pid=a.pid AND l.granted AND l.key IN (k.current_key,k.site_key))
+)
+SQL
+)"
+    fi
+    approve() {
+      local role="$1" expect="$2"
+      cat <<SQL
+SET LOCAL ROLE service_role;
+DO \$approve\$
+DECLARE tenant bigint; site bigint; checker bigint; result jsonb;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'service_role' THEN RAISE EXCEPTION 'disposable correction race only'; END IF;
+ SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id WHERE t.slug='cba-correction-race-fixture';
+ SELECT id INTO STRICT checker FROM public.users WHERE email='cba-correction-race-checker@example.invalid';
+ result:=public.$rpc(tenant,site,'$op'::uuid,checker);
+ IF result->>'status' IS DISTINCT FROM '$result_status' OR (result->>'replayed')::boolean IS DISTINCT FROM $expect
+ THEN RAISE EXCEPTION 'CB_A_CORRECTION_RACE_RESULT $role'; END IF;
+END \$approve\$;
+SQL
+    }
+    {
+      printf '%s\n' 'BEGIN;' "SET LOCAL statement_timeout='40s';"
+      approve first false
+      printf '%s\n' "SET LOCAL application_name='cba_correction_first';" 'SELECT pg_sleep(12);' "$mode;"
+    } | sql -qAt >"$work/first" 2>&1 &
+    first_pid=$!
+    ready=false
+    for i in $(seq 1 100); do
+      if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND application_name='cba_correction_first' AND state='active' AND wait_event='PgSleep');" </dev/null)" == t ]]; then ready=true; break; fi
+      if ! kill -0 "$first_pid" 2>/dev/null; then cat "$work/first" >&2; exit 1; fi
+      sleep 0.1
+    done
+    [[ "$ready" == true ]] || { echo PR359_CBA_CORRECTION_FIRST_NOT_READY >&2; exit 1; }
+    # The uncommitted correction, journal and payout must all be invisible.
+    observed="$(sql -qAt -c "SELECT count(*) FROM $observation'$op'::uuid$observed_predicate;" </dev/null)"
+    [[ "$observed" == 0 ]] || { echo PR359_CBA_CORRECTION_PRECOMMIT_VISIBLE >&2; exit 1; }
+    expect=false
+    if [[ "$mode" == COMMIT ]]; then expect=true; fi
+    {
+      printf '%s\n' 'BEGIN;' "SET LOCAL statement_timeout='45s';" "SET LOCAL application_name='cba_correction_second';"
+      approve second "$expect"
+      printf '%s\n' 'COMMIT;'
+    } | sql -qAt >"$work/second" 2>&1 &
+    second_pid=$!
+    blocked=false
+    for i in $(seq 1 100); do
+      if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity a JOIN pg_stat_activity b ON b.pid=ANY(pg_blocking_pids(a.pid)) WHERE a.datname=current_database() AND b.datname=current_database() AND a.application_name='cba_correction_second' AND b.application_name='cba_correction_first' AND a.wait_event_type='Lock' AND a.wait_event='advisory' AND ${wait_condition});" </dev/null)" == t ]]; then blocked=true; break; fi
+      if ! kill -0 "$second_pid" 2>/dev/null; then cat "$work/second" >&2; exit 1; fi
+      sleep 0.1
+    done
+    [[ "$blocked" == true ]] || { echo PR359_CBA_CORRECTION_BLOCK_NOT_OBSERVED >&2; exit 1; }
+    if ! wait "$first_pid"; then first_pid=; cat "$work/first" >&2; exit 1; fi
+    first_pid=
+    if ! wait "$second_pid"; then second_pid=; cat "$work/second" >&2; exit 1; fi
+    second_pid=
+    if [[ "$wait_condition" != true ]]; then
+      echo "PR359_CBA_CORRECTION_CROSS_PERIOD_${family^^}_PASS; live replay waited on source period before acquiring current period and GL site"
+    fi
+    echo "PR359_CBA_CORRECTION_RACE_${family^^}_${mode}_PASS"
+    if [[ "$family" == receipt ]]; then echo "PR359_CBA_CORRECTION_RACE_${mode}_PASS"; fi
+  done
+  done
+  sql <<'SQL'
+BEGIN;
+SET LOCAL ROLE service_role;
+DO $reconcile$
+DECLARE tenant bigint; site bigint; report jsonb;
+BEGIN
+ SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id WHERE t.slug='cba-correction-race-fixture';
+ report:=public.powerhub_financial_gl_subledger_reconciliation(tenant,site,to_char(now() AT TIME ZONE 'Asia/Gaza','YYYY-MM'));
+ IF (report->'securityDepositAccounting'->>'candidateNumericallyMatched')::boolean IS DISTINCT FROM true
+ OR (report->'securityDepositAccounting'->>'ledgerNet')::numeric IS DISTINCT FROM 138::numeric
+ OR (report->'securityDepositAccounting'->>'glLiabilityNet')::numeric IS DISTINCT FROM 138::numeric
+ OR (SELECT count(*) FROM public.financial_deposit_receipt_corrections_cba c WHERE c.tenant_id=tenant AND c.site_id=site AND c.approved_by IS NOT NULL)<>2
+ OR (SELECT count(*) FROM public.financial_deposit_refund_recoveries_cba c WHERE c.tenant_id=tenant AND c.site_id=site AND c.approved_by IS NOT NULL)<>2
+ OR (SELECT count(*) FROM public.financial_deposit_application_executions_cba x
+     JOIN public.financial_deposit_application_corrections_cba c ON c.operation_id=x.operation_id
+     WHERE c.tenant_id=tenant AND c.site_id=site)<>2
+ OR (SELECT count(*) FROM public.financial_deposit_application_lot_restorations_cba c WHERE c.tenant_id=tenant AND c.site_id=site)<>2
+ OR (SELECT count(*) FROM public.payments p WHERE p.tenant_id=tenant AND p.site_id=site)<>12
+ OR (SELECT count(*) FROM public.account_transactions t WHERE t.tenant_id=tenant AND t.site_id=site)<>12
+ OR (SELECT count(*) FROM public.subscriber_balance_ledger l WHERE l.tenant_id=tenant AND l.site_id=site AND l.balance_type='security_deposit')<>16
+ OR (SELECT count(*) FROM public.financial_gl_entries e WHERE e.tenant_id=tenant AND e.site_id=site AND e.source_type='payment')<>12
+ OR (SELECT count(*) FROM public.financial_gl_entries e WHERE e.tenant_id=tenant AND e.site_id=site AND e.source_type='deposit_application_reversal')<>2
+ OR (SELECT count(*) FROM public.invoices i WHERE i.tenant_id=tenant AND i.site_id=site AND i.balance_due=80 AND i.credit_applied_amount=0 AND i.paid_amount=0)<>2
+ OR (public.powerhub_financial_gl_source_integrity(tenant,site,to_char(now() AT TIME ZONE 'Asia/Gaza','YYYY-MM'))->>'isClean')::boolean IS DISTINCT FROM true
+ OR (SELECT count(*) FROM public.powerhub_payment_completion_events_v2 e WHERE e.tenant_id=tenant AND e.site_id=site)<>8
+ OR (SELECT count(*) FROM public.powerhub_payment_completion_targets_v2 e WHERE e.tenant_id=tenant AND e.site_id=site)<>8
+ OR EXISTS(SELECT 1 FROM public.powerhub_payment_completion_events_v2 e JOIN public.payments p ON p.id=e.payment_id
+    WHERE e.tenant_id=tenant AND e.site_id=site AND p.payment_purpose='security_deposit_refund')
+ OR EXISTS(SELECT 1 FROM public.notification_messages m WHERE m.tenant_id=tenant)
+ THEN RAISE EXCEPTION 'CB_A_CORRECTION_RACE_FINAL_RECONCILIATION'; END IF;
+ RAISE NOTICE 'PR359_CBA_CORRECTION_RACE_FINAL_RECONCILIATION_PASS; three correction families; six commit/replay and rollback/retry pairs; liability 138; source/cash/GL exact; no delivery';
+END $reconcile$;
+ROLLBACK;
+SQL
+)

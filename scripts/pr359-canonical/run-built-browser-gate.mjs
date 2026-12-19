@@ -1,0 +1,878 @@
+import assert from "node:assert/strict";
+import { build, transform } from "esbuild";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer, request } from "node:http";
+import { tmpdir } from "node:os";
+import { extname, join, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+
+assert.equal(process.env.GITHUB_ACTIONS, "true", "disposable CI only");
+const realAuth=process.argv.length===3&&process.argv[2]==="--real-local-auth";
+assert.ok(realAuth||process.argv.length===2,"no external target accepted");
+const localOrigin=value=>{
+  const url=new URL(value);
+  assert.equal(url.protocol,"http:");
+  assert.equal(url.hostname,"127.0.0.1");
+  assert.ok(url.port&&!url.username&&!url.password&&url.pathname==="/"&&!url.search&&!url.hash);
+  return url.origin;
+};
+let appOrigin,authOrigin,email,password,subject,revision,evidencePath,offlineBrowserInput,offlineOutboxModule;
+let offlineUiSiteId;
+if(realAuth){
+  assert.equal(process.env.GITHUB_REF,"refs/heads/test/cba-runtime-integration-20261207");
+  appOrigin=localOrigin(process.env.CBA_BROWSER_APP_ORIGIN);
+  authOrigin=localOrigin(process.env.CBA_BROWSER_AUTH_PROXY);
+  email=process.env.CBA_BROWSER_EMAIL;
+  password=process.env.CBA_BROWSER_PASSWORD;
+  subject=process.env.CBA_BROWSER_SUBJECT;
+  assert.equal(email,"cba-mobile-http-reader@example.invalid");
+  assert.ok(typeof password==="string"&&password.length>=48);
+  assert.ok(typeof subject==="string"&&/^[a-f0-9-]{36}$/.test(subject));
+  assert.ok(process.env.CBA_BROWSER_AUTH_KEY?.length>20);
+  revision=process.env.GITHUB_SHA;
+  assert.match(revision??"",/^[0-9a-f]{40}$/);
+  const runnerTemp=process.env.RUNNER_TEMP;
+  assert.ok(runnerTemp&&resolve(runnerTemp)===runnerTemp);
+  evidencePath=join(runnerTemp,"cba-local-browser-evidence.json");
+  let input="";
+  for await(const chunk of process.stdin){
+    input+=chunk;
+    assert.ok(input.length<=16384,"bounded disposable browser evidence input");
+  }
+  offlineBrowserInput=JSON.parse(input);
+  offlineUiSiteId=offlineBrowserInput?.binding?.siteId;
+  assert.ok(offlineBrowserInput?.binding?.userId===subject
+    &&Number.isSafeInteger(offlineBrowserInput.binding.userPk)&&offlineBrowserInput.binding.userPk>0&&typeof offlineBrowserInput?.token==="string"
+    &&offlineBrowserInput.token.length<2048&&offlineBrowserInput.publicKey?.kty==="EC"
+    &&offlineBrowserInput.publicKey.crv==="P-256"&&!Object.hasOwn(offlineBrowserInput.publicKey,"d"),
+    "disposable grant and public verification pin");
+  const bundled=await build({entryPoints:["scripts/pr359-canonical/offline-reading-browser-proof.ts"],
+    bundle:true,platform:"browser",format:"esm",target:"es2022",write:false});
+  offlineOutboxModule=bundled.outputFiles[0].text;
+}
+const root = resolve("dist/public");
+let index;
+const offlineAuthFixtureModule = (await transform(
+  await readFile("client/src/lib/offline-auth.ts","utf8"),
+  {loader:"ts",format:"esm",target:"es2022"},
+)).code;
+const chrome = ["google-chrome", "chromium", "chromium-browser"].find(name =>
+  spawnSync("which", [name], { stdio: "ignore" }).status === 0);
+assert.ok(chrome, "Chrome/Chromium unavailable");
+
+const coldRoot="/__cba-offline-cold/";
+const coldAssets=[coldRoot,coldRoot+"bootstrap.js",coldRoot+"queue.js"];
+let coldNetworkClosed=false;
+let coldNetworkRequests=0;
+let unavailable = false;
+const offlineNavigations = new Set();
+const applicationCalls = [];
+let successfulMe=0,successfulPassword=0;
+const mime = {
+  ".js": "text/javascript", ".css": "text/css", ".json": "application/json",
+  ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2",
+};
+const server = createServer(async (req, res) => {
+  const { pathname,search } = new URL(req.url, "http://127.0.0.1");
+  if (pathname.startsWith("/api/trpc/")) applicationCalls.push(pathname);
+  if(realAuth&&pathname.startsWith(coldRoot)){
+    if(coldNetworkClosed){
+      coldNetworkRequests++;
+      req.socket.destroy();
+      return;
+    }
+    if(req.method!=="GET"||search){res.statusCode=404;return res.end();}
+    res.setHeader("Cache-Control","no-store");
+    res.setHeader("Content-Security-Policy","default-src 'self'; object-src 'none'; base-uri 'none'");
+    res.setHeader("Content-Type","text/javascript; charset=utf-8");
+    if(pathname===coldRoot){
+      res.setHeader("Content-Type","text/html; charset=utf-8");
+      return res.end('<!doctype html><title>Disposable cold readings</title><script type="module" src="./bootstrap.js"></script>');
+    }
+    if(pathname===coldRoot+"queue.js")return res.end(offlineOutboxModule);
+    if(pathname===coldRoot+"bootstrap.js"){
+      const {publicKey,binding,subscriberId,expiresAt}=offlineBrowserInput;
+      const trusted={publicKey,binding,subscriberId,expiresAt};
+      return res.end(`import {inspectColdOutbox,inspectColdClock,confirmColdReconnect,countColdPending} from "./queue.js";
+        const pins=${JSON.stringify(trusted)};
+        window.inspectColdOutbox=()=>inspectColdOutbox(pins);
+        window.inspectColdClock=(now)=>inspectColdClock(pins,now);
+        window.confirmColdReconnect=(draft,receipt)=>confirmColdReconnect(pins.binding,draft,receipt);
+        window.countColdPending=()=>countColdPending(pins.binding);
+      `);
+    }
+    if(pathname===coldRoot+"worker.js")return res.end(`
+      const assets=${JSON.stringify(coldAssets)};
+      self.addEventListener("install",event=>event.waitUntil((async()=>{
+        const cache=await caches.open("cba-cold-fixture-static");
+        await cache.addAll(assets);
+        await self.skipWaiting();
+      })()));
+      self.addEventListener("activate",event=>event.waitUntil(self.clients.claim()));
+      self.addEventListener("fetch",event=>{
+        const url=new URL(event.request.url);
+        if(event.request.method==="GET"&&url.origin===self.location.origin&&!url.search&&assets.includes(url.pathname))
+          event.respondWith(caches.open("cba-cold-fixture-static").then(cache=>cache.match(event.request))
+            .then(response=>response??Response.error()));
+      });
+    `);
+    res.statusCode=404;
+    return res.end();
+  }
+  if (unavailable) {
+    if (req.method === "GET" && ["/workspace", "/readings"].includes(pathname)) offlineNavigations.add(pathname + search);
+    req.socket.destroy();
+    return;
+  }
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'");
+  const isPassword=req.method==="POST"&&pathname==="/auth/v1/token"&&search==="?grant_type=password";
+  const isRefresh=req.method==="POST"&&pathname==="/auth/v1/token"&&search==="?grant_type=refresh_token";
+  const isApp=pathname==="/api/health"||pathname.startsWith("/api/trpc/");
+  if(realAuth&&(isPassword||isRefresh||isApp)){
+    // Only the harness's loopback services are reachable and no credentials
+    // or response bodies are written to the diagnostic log.
+    const target=new URL(isApp?appOrigin:authOrigin);
+    target.pathname=pathname;
+    target.search=search;
+    const incoming=request(target,{method:req.method,headers:{...req.headers,host:target.host}},upstream=>{
+      if(upstream.statusCode===200&&isPassword)successfulPassword++;
+      if(upstream.statusCode===200&&pathname==="/api/trpc/auth.me"&&req.headers.authorization?.startsWith("Bearer "))successfulMe++;
+      res.writeHead(upstream.statusCode??502,upstream.headers);
+      upstream.pipe(res);
+    });
+    incoming.on("error",()=>{if(!res.headersSent)res.writeHead(502);res.end();});
+    req.pipe(incoming);
+    return;
+  }
+  if(req.method==="GET"&&pathname==="/__cba-offline-key-fixture"){
+    res.setHeader("Content-Type","text/html; charset=utf-8");
+    return res.end("<!doctype html><title>Disposable offline key fixture</title>");
+  }
+  if(realAuth&&req.method==="GET"&&pathname==="/__cba-offline-outbox-proof.js"){
+    res.setHeader("Content-Type","text/javascript; charset=utf-8");
+    return res.end(offlineOutboxModule);
+  }
+  if(req.method==="GET"&&pathname==="/__cba-offline-key-module.js"){
+    res.setHeader("Content-Type","text/javascript; charset=utf-8");
+    return res.end(offlineAuthFixtureModule);
+  }
+  // Serve only the fixture's exact mounted field route, and only in real-auth mode.
+  const isMountedFieldFixture = realAuth && Number.isSafeInteger(offlineUiSiteId) &&
+    offlineUiSiteId > 0 && pathname === `/field-offline/${offlineUiSiteId}`;
+  if (req.method === "GET" && (["/", "/workspace", "/login", "/readings", "/profile"].includes(pathname) ||
+    (realAuth && pathname === "/collections") || isMountedFieldFixture)) {
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    return res.end(index);
+  }
+  if (req.method === "GET" && (pathname === "/sw.js" || pathname === "/manifest.json" ||
+    /^\/assets\/[\w.-]+$/.test(pathname))) {
+    try {
+      const body = await readFile(join(root, pathname.slice(1)));
+      res.setHeader("Content-Type", mime[extname(pathname)] ?? "application/octet-stream");
+      return res.end(body);
+    } catch (error) { if (error?.code !== "ENOENT") throw error; }
+  }
+  res.statusCode = 404;
+  res.end();
+});
+
+async function until(label, fn) {
+  const deadline = Date.now() + 20000;
+  do {
+    const value = await fn();
+    if (value) return value;
+    await sleep(100);
+  } while (Date.now() < deadline);
+  throw new Error(label);
+}
+
+const profile = await mkdtemp(join(tmpdir(), "pr359-built-browser-"));
+let child, ws, peerSocket, browserSocket;
+let stderr = "";
+async function stopBrowser(){
+  if (child?.pid && child.exitCode === null && child.signalCode === null) {
+    const stopped = once(child, "exit");
+    child.kill("SIGTERM");
+    const timer = setTimeout(() => child.kill("SIGKILL"), 3000);
+    try { await stopped; } finally { clearTimeout(timer); }
+  }
+}
+try {
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const origin = "http://127.0.0.1:" + server.address().port;
+  if(realAuth){
+    // Only public build configuration is inherited by the build subprocess.
+    const env={PATH:process.env.PATH,HOME:process.env.HOME,TMPDIR:process.env.TMPDIR,
+      GITHUB_ACTIONS:"true",VITE_SUPABASE_URL:origin,
+      VITE_SUPABASE_PUBLISHABLE_KEY:process.env.CBA_BROWSER_AUTH_KEY,
+      VITE_POWERHUB_CBA_OFFLINE_PUBLIC_JWK:JSON.stringify(offlineBrowserInput.publicKey)};
+    const build=spawn("pnpm",["build"],{env,stdio:"inherit"});
+    const [status]=await once(build,"exit");
+    assert.equal(status,0,"production browser build");
+  }
+  index=await readFile(join(root,"index.html"));
+  // A flaky runner launch must not rerun an application or authorization test.
+  // Retry only the empty browser bootstrap, on a clean profile and ephemeral port.
+  const {port,target}=await (async()=>{
+    for(let attempt=1;attempt<=2;attempt++){
+      let startupError;
+      const attemptProfile=await mkdtemp(join(profile,"attempt-"));
+      stderr="";
+      child=spawn(chrome, ["--headless=new", "--no-sandbox", "--disable-dev-shm-usage",
+        "--disable-background-networking", "--disable-component-update", "--no-first-run",
+        "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0",
+        "--user-data-dir="+attemptProfile, "about:blank"],{stdio:["ignore","ignore","pipe"]});
+      child.once("error",error=>{startupError=error;});
+      child.stderr.on("data",data=>{stderr=(stderr+data).slice(-4000);});
+      const ensureRunning=()=>{
+        if(startupError)throw startupError;
+        if(child.exitCode!==null||child.signalCode!==null)throw new Error("Chromium exited before navigation");
+      };
+      try{
+        const port=await until("Chromium debugging port unavailable",async()=>{
+          ensureRunning();
+          try{
+            const [value]=(await readFile(join(attemptProfile,"DevToolsActivePort"),"utf8")).split("\n");
+            return /^\d+$/.test(value)&&Number(value)>0&&Number(value)<=65535&&value;
+          }catch(error){if(error?.code!=="ENOENT")throw error;}
+        });
+        const target=await until("Chromium page target unavailable",async()=>{
+          ensureRunning();
+          const response=await fetch("http://127.0.0.1:"+port+"/json/list",{signal:AbortSignal.timeout(1000)})
+            .catch(()=>null);
+          if(!response?.ok)return;
+          const entries=await response.json().catch(()=>null);
+          if(Array.isArray(entries))return entries.find(entry=>entry.type==="page"&&entry.url==="about:blank");
+        });
+        return {port,target};
+      }catch(error){
+        await stopBrowser();
+        if(attempt===2)throw new Error("Chromium bootstrap failed before navigation: "+error.message+"\n"+stderr,{cause:error});
+        console.warn("PR359_CBA_CHROMIUM_BOOTSTRAP_RETRY: "+error.message);
+      }
+    }
+  })();
+  const connectTarget=async description=>{
+    assert.ok(description.webSocketDebuggerUrl.startsWith("ws://127.0.0.1:" + port + "/"));
+    const socket=new WebSocket(description.webSocketDebuggerUrl);
+    await once(socket,"open");
+    let nextId=0;
+    const pending=new Map();
+    socket.addEventListener("message",event=>{
+      const response=JSON.parse(event.data);
+      pending.get(response.id)?.(response);
+    });
+    const send=(method,params,sessionId)=>new Promise((done,fail)=>{
+      const id=++nextId;
+      const timer=setTimeout(()=>{pending.delete(id);fail(new Error("Chromium timed out: "+method));},8000);
+      pending.set(id,response=>{
+        clearTimeout(timer);pending.delete(id);
+        response.error?fail(new Error(response.error.message)):done(response.result);
+      });
+      socket.send(JSON.stringify({id,method,params,...(sessionId ? {sessionId} : {})}));
+    });
+    const evalInTab=async (expression,sessionId)=>{
+      const response=await send("Runtime.evaluate",{expression,returnByValue:true,awaitPromise:true},sessionId);
+      return response.result?.value;
+    };
+    return {socket,send,evalInTab};
+  };
+  const primary=await connectTarget(target);
+  ws=primary.socket;
+  const {send:cdp,evalInTab:evaluate}=primary;
+  const loginReady = `location.pathname === "/login" &&
+    [...document.querySelectorAll("form button[type=submit]")].some(button => button.textContent.trim() === "تسجيل الدخول")`;
+  const navigate = async suffix => {
+    const result = await cdp("Page.navigate", { url: origin + "/workspace?" + suffix });
+    assert.ok(!result.errorText, result.errorText);
+    await until("Built workspace did not render the login form: " + suffix, () => evaluate(`(${loginReady}) && performance.getEntriesByType("navigation")[0]?.name === ${JSON.stringify(origin + "/workspace?" + suffix)}`));
+  };
+
+  // Force concurrent first-time key generation in two real same-origin tabs.
+  // The synthetic identity never enters the application, auth server or active profile.
+  const isolatedFixture=await connectTarget(await (await fetch("http://127.0.0.1:"+port+"/json/version")).json());
+  let durableReviewAcknowledgement;
+  let mountedFieldQueueEvidence,verificationOnlyReconnectVerified=false;
+  const {browserContextId:fixtureContext}=await isolatedFixture.send("Target.createBrowserContext",{});
+  try {
+    const fixtureTabs=await Promise.all([0,1].map(async ()=>{
+      const {targetId}=await isolatedFixture.send("Target.createTarget",{url:"about:blank",browserContextId:fixtureContext});
+      const {sessionId}=await isolatedFixture.send("Target.attachToTarget",{targetId,flatten:true});
+      const nav=await isolatedFixture.send("Page.navigate",{url:origin+"/__cba-offline-key-fixture"},sessionId);
+      assert.ok(!nav.errorText,nav.errorText);
+      const evaluateFixture=expression=>isolatedFixture.evalInTab(expression,sessionId);
+      await until("Offline key fixture did not load",()=>evaluateFixture(
+        'document.title==="Disposable offline key fixture"'));
+      return evaluateFixture;
+    }));
+    const issueTime=Date.now();
+    await Promise.all(fixtureTabs.map(async evaluateFixture=>{
+      assert.equal(await evaluateFixture(`(async()=>{
+        const lease=await import("/__cba-offline-key-module.js");
+        window.fixtureLease=lease;
+        const generate=crypto.subtle.generateKey.bind(crypto.subtle);
+        crypto.subtle.generateKey=async (...args)=>{
+          const key=await generate(...args);
+          return await new Promise(resolve=>{window.releaseFixtureKey=()=>resolve(key);});
+        };
+        const now=Date.now;
+        Date.now=()=>${issueTime};
+        window.fixtureRenewal=lease.renewOfflineAuthLease("disposable-browser-key-race")
+          .finally(()=>{Date.now=now;delete crypto.subtle.generateKey;});
+        return true;
+      })()`),true);
+    }));
+    await Promise.all(fixtureTabs.map(evaluateFixture=>until("Tab did not generate its candidate key",
+      ()=>evaluateFixture('typeof window.releaseFixtureKey==="function"'))));
+    const settleKey=`(async()=>{
+      window.releaseFixtureKey();
+      const lease=await window.fixtureRenewal;
+      const stored=await new Promise((resolve,reject)=>{
+        const opening=indexedDB.open("powerhub-offline-auth");
+        opening.onerror=()=>reject(opening.error);
+        opening.onsuccess=()=>{
+          const db=opening.result;
+          const read=db.transaction("lease").objectStore("lease").get("active");
+          read.onerror=()=>{db.close();reject(read.error);};
+          read.onsuccess=()=>{db.close();resolve(read.result);};
+        };
+      });
+      return {lease,signature:stored?.signature};
+    })()`;
+    const first=await fixtureTabs[0](settleKey);
+    const second=await fixtureTabs[1](settleKey);
+    assert.equal(first?.lease?.issuedAt,issueTime);
+    assert.deepEqual(second?.lease,first.lease);
+    assert.ok(typeof first.signature==="string"&&first.signature.length>30);
+    assert.ok(first.signature===second.signature,"a late same-scope renewal must reuse the first signing key");
+    for(const evaluateFixture of fixtureTabs) assert.deepEqual(
+      await evaluateFixture('window.fixtureLease.getValidOfflineAuthLease("disposable-browser-key-race")'),first.lease);
+    console.log("PR359_NATIVE_BUILT_PEER_FIRST_OFFLINE_KEY_PASS shared_origin=true two_key_candidates=true winner_reused=true both_verify=true; disposable only");
+    if(realAuth){
+      const callsAtStart=applicationCalls.length;
+      const {targetId}=await isolatedFixture.send("Target.createTarget",{url:"about:blank",browserContextId:fixtureContext});
+      const {sessionId}=await isolatedFixture.send("Target.attachToTarget",{targetId,flatten:true});
+      const nav=await isolatedFixture.send("Page.navigate",{url:origin+"/__cba-offline-key-fixture"},sessionId);
+      assert.ok(!nav.errorText,"offline outbox isolated document");
+      const inTab=expression=>isolatedFixture.evalInTab(expression,sessionId);
+      await until("Offline outbox document did not load",()=>inTab('document.title==="Disposable offline key fixture"'));
+      assert.equal(await inTab('(async()=>{window.offlineOutboxProof=(await import("/__cba-offline-outbox-proof.js")).proveOfflineOutbox;return typeof window.offlineOutboxProof;})()'),"function");
+      await isolatedFixture.send("Network.enable",{},sessionId);
+      await isolatedFixture.send("Network.emulateNetworkConditions",{
+        offline:true,latency:0,downloadThroughput:0,uploadThroughput:0,connectionType:"none",
+      },sessionId);
+      await until("Chromium offline state unavailable",()=>inTab("navigator.onLine===false"));
+      const result=await inTab(`(async()=>{
+        const run=window.offlineOutboxProof; delete window.offlineOutboxProof;
+        try{return await run(${JSON.stringify(offlineBrowserInput)});}
+        catch(error){return {failed:true,errorType:error instanceof DOMException?"dom":"javascript"};}
+      })()`);
+      assert.deepEqual(result,{
+        blockedStorageNoLateMutation:true,
+        disconnected:true,emptyInitial:true,wrongDeviceDenied:true,wrongIdentityDenied:true,wrongNumericIdentityDenied:true,
+        wrongSiteDenied:true,expiryDenied:true,wrongSubscriberDenied:true,tamperedRosterDenied:true,deniedBeforeWrite:true,saved:true,replay:true,changedReplayDenied:true,
+        oneExactReading:true,neverAttempted:true,financialOutboxUntouched:true,
+      },"real signed proof may write only one local pending reading while disconnected");
+      assert.equal(applicationCalls.length,callsAtStart,"isolated queue proof called a protected application API");
+      console.log("PR359_NATIVE_SIGNED_OFFLINE_OUTBOX_PASS real_committed_grant=true disconnected=true pending_only=true exact_replay_one=true identity_device_site_expiry_denied=true numeric_identity_signed=true signed_roster=true tampered_roster_denied=true financial_outbox_untouched=true protected_calls=0 issuance_enabled=false");
+      // Precache a pinned, test-only shell before disconnecting. Grant storage is
+      // separate and supplies neither a key nor a scope nor an access token.
+      const setNetwork=offline=>isolatedFixture.send("Network.emulateNetworkConditions",{
+        offline,latency:0,downloadThroughput:0,uploadThroughput:0,connectionType:offline?"none":"ethernet",
+      },sessionId);
+      await setNetwork(false);
+      const cold=await isolatedFixture.send("Page.navigate",{url:origin+coldRoot},sessionId);
+      assert.ok(!cold.errorText,"disposable cold fixture did not load");
+      await until("Cold fixture bootstrap did not load",()=>inTab('typeof window.inspectColdOutbox==="function"'));
+      assert.equal(await inTab(`(async()=>{
+        await navigator.serviceWorker.register("./worker.js");
+        const grants=await caches.open("cba-cold-fixture-grant");
+        await grants.put("./local-grant",new Response(${JSON.stringify(JSON.stringify({token:offlineBrowserInput.token,roster:offlineBrowserInput.roster}))}));
+        window.cbaPreviousDocument=true;
+        return true;
+      })()`),true);
+      await until("Cold fixture service worker did not take control",()=>inTab('navigator.serviceWorker.controller?.scriptURL.endsWith("/__cba-offline-cold/worker.js")'));
+      coldNetworkClosed=true;
+      const expiresAt=offlineBrowserInput.expiresAt;
+      assert.ok(Number.isSafeInteger(expiresAt));
+      offlineBrowserInput=undefined;
+      await setNetwork(true);
+      await isolatedFixture.send("Page.reload",{},sessionId);
+      await until("Cold fixture did not reload from cache",()=>inTab(
+        'navigator.onLine===false && !window.cbaPreviousDocument && typeof window.inspectColdOutbox==="function"'));
+      const {draft:cachedDraft,...coldResult}=await inTab("window.inspectColdOutbox()");
+      assert.ok(cachedDraft&&cachedDraft.readingValue==="123.45","missing pending draft from cold IndexedDB");
+      assert.deepEqual(coldResult,{disconnected:true,controlled:true,valid:true,expiryDenied:true,pendingSurvives:true,neverAttempted:true,financialOutboxUntouched:true});
+      assert.equal(coldNetworkRequests,0,"cold shell used the server");
+      assert.equal(applicationCalls.length,callsAtStart,"cold shell called an application API");
+      console.log("PR359_NATIVE_SIGNED_OFFLINE_COLD_RELOAD_PASS new_document=true cache_only=true pinned_scope=true exactly_one_pending=true expiry_denied=true protected_calls=0 issuance_enabled=false");
+      assert.deepEqual(await inTab(`window.inspectColdClock(${expiresAt-1})`),
+        {allowed:true},"grant valid immediately before signed expiry");
+      assert.deepEqual(await inTab(`window.inspectColdClock(${expiresAt})`),
+        {allowed:false},"exact signed expiry retained before returning denial");
+      assert.equal(await inTab("window.cbaExpiryDocument=true"),true);
+      await isolatedFixture.send("Page.reload",{},sessionId);
+      await until("Expiry test did not get a fresh offline document",()=>inTab(
+        'navigator.onLine===false && !window.cbaExpiryDocument && typeof window.inspectColdClock==="function"'));
+      const rewound=await inTab(`window.inspectColdClock(${expiresAt-1})`);
+      assert.deepEqual(rewound,{allowed:false},"rewinding the clock cannot revive the expired grant after reload");
+      assert.equal(coldNetworkRequests,0,"clock proof used the server");
+      assert.equal(applicationCalls.length,callsAtStart,"clock proof called an application API");
+      console.log("PR359_NATIVE_SIGNED_OFFLINE_CLOCK_FLOOR_PASS pre_expiry_allowed=true exact_expiry_denied=true rewind_after_reload_denied=true protected_calls=0 issuance_enabled=false");
+      // Same real clock and persisted draft, independent of the synthetic expiry
+      // phase. No grant, roster, credential or session material crosses IPC.
+      await setNetwork(false);
+      await until("Cold browser connectivity did not recover",()=>inTab("navigator.onLine===true"));
+      assert.ok(process.connected&&typeof process.send==="function","disposable reconnect harness unavailable");
+      const receipt=once(process,"message",{signal:AbortSignal.timeout(60_000)});
+      process.send({type:"cba-cached-review-draft",draft:cachedDraft});
+      const [acknowledgement]=await receipt;
+      assert.equal(acknowledgement.type,"cba-cached-review-receipt");
+      assert.equal(acknowledgement.passed,true);
+      assert.equal(acknowledgement.verificationOnlyReconnectVerified,true,"missing authenticated key-withdrawal proof");
+      verificationOnlyReconnectVerified=true;
+      const appliedReceipt=await inTab(`window.confirmColdReconnect(${JSON.stringify(cachedDraft)},${JSON.stringify(acknowledgement.receipt)})`);
+      assert.deepEqual(appliedReceipt,
+        {wasPending:true,malformed:true,wrongOperation:true,wrongDevice:true,kept:true,committed:true,retry:true,pending:0,financialOutboxUntouched:true});
+      assert.equal(await inTab("window.cbaReceiptDocument=true"),true);
+      await setNetwork(true);
+      await isolatedFixture.send("Page.reload",{},sessionId);
+      await until("Receipt proof did not get a fresh offline document",()=>inTab(
+        'navigator.onLine===false && !window.cbaReceiptDocument && typeof window.countColdPending==="function"'));
+      const pendingAfterReload=await inTab("window.countColdPending()");
+      assert.equal(pendingAfterReload,0,"a committed receipt survives Chromium reload");
+      assert.equal(coldNetworkRequests,0,"receipt proof used the server from the cold shell");
+      console.log("PR359_NATIVE_READING_REVIEW_DURABLE_ACK_PASS missing_response_preserves=true wrong_receipt_preserves=true wrong_device_preserves=true exact_replay_ack=true pending_after_reload=0");
+      process.disconnect();
+      assert.equal(applicationCalls.length,callsAtStart,"offline browser used a general application endpoint");
+      durableReviewAcknowledgement={pendingBeforeAcknowledgement:appliedReceipt.wasPending?1:0,
+        missingAndMismatchedReceiptsRetainedDraft:appliedReceipt.malformed&&appliedReceipt.wrongOperation&&appliedReceipt.kept,
+        wrongDeviceRetainedDraft:appliedReceipt.wrongDevice&&appliedReceipt.kept,
+        exactAuthenticatedReplayAcknowledged:acknowledgement.receipt.replayed===true&&appliedReceipt.committed&&appliedReceipt.retry,
+        pendingAfterReload,financialOutboxUntouched:appliedReceipt.financialOutboxUntouched,
+        protectedCallsFromColdShell:applicationCalls.length-callsAtStart,runtimeEnabled:false};
+    }
+  } finally {
+    await isolatedFixture.send("Target.disposeBrowserContext",{browserContextId:fixtureContext});
+    isolatedFixture.socket.close();
+  }
+
+  await navigate("cold");
+  await until("Production service worker did not claim the document", () =>
+    evaluate('navigator.serviceWorker.controller?.scriptURL.endsWith("/sw.js?v=8")'));
+  if(realAuth){
+    const readLease=`(async()=>{
+      if(!(await indexedDB.databases()).some(d=>d.name==="powerhub-offline-auth")) return null;
+      return await new Promise(resolve=>{
+        const opening=indexedDB.open("powerhub-offline-auth");
+        opening.onerror=()=>resolve(null);
+        opening.onsuccess=()=>{
+          const db=opening.result;
+          if(!db.objectStoreNames.contains("lease")){db.close();resolve(null);return;}
+          const read=db.transaction("lease").objectStore("lease").get("active");
+          read.onerror=()=>{db.close();resolve(null);};
+          read.onsuccess=()=>{
+            const row=read.result; db.close();
+            resolve(row&&typeof row.signature==="string"&&row.signature.length>30?
+              {userId:row.userId,issuedAt:row.issuedAt,expiresAt:row.expiresAt}:null);
+          };
+        };
+      });
+    })()`;
+    const cachedProfileState=`(async()=>{
+      const subject=${JSON.stringify(subject)};
+      const name="powerhub-offline-cache";
+      if(!(await indexedDB.databases()).some(d=>d.name===name)) return "missing";
+      return new Promise(resolve=>{
+        const opening=indexedDB.open(name);
+        opening.onerror=()=>resolve("unavailable");
+        opening.onsuccess=()=>{
+          const db=opening.result;
+          if(!db.objectStoreNames.contains("auth-users")){db.close();resolve("unavailable");return;}
+          const read=db.transaction("auth-users").objectStore("auth-users").get(subject);
+          read.onerror=()=>{db.close();resolve("unavailable");};
+          read.onsuccess=()=>{
+            const row=read.result; db.close();
+            if(!row){resolve("missing");return;}
+            try {
+              const user=JSON.parse(row.serializedUser)?.json;
+              resolve(row.userId===subject&&user?.openId===subject&&Number.isSafeInteger(user.id)&&user.id>0
+                ?"bound":"invalid");
+            } catch {resolve("invalid");}
+          };
+        };
+      });
+    })()`;
+    assert.equal(await evaluate(readLease),null,"new browser cannot start with a lease");
+    assert.equal(await evaluate(cachedProfileState),"missing","new browser cannot start with a cached profile");
+    const submitFixturePassword=async evaluateInProfile=>{
+      assert.equal(await evaluateInProfile(`(()=>{
+        const set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set;
+        for(const [id,value] of [["email",${JSON.stringify(email)}],["password",${JSON.stringify(password)}]]){
+          const el=document.getElementById(id); if(!el)return false;
+          set.call(el,value);el.dispatchEvent(new Event("input",{bubbles:true}));
+        }
+        return true;
+      })()`),true);
+      await until("Login form remained disabled after entering fixture credentials",()=>evaluateInProfile(
+        'document.querySelector("#email")?.form?.querySelector("button[type=submit]")?.disabled === false'));
+      await evaluateInProfile('document.querySelector("#email").form.requestSubmit()');
+    };
+    await submitFixturePassword(evaluate);
+    const lease=await until("Real sign-in did not persist a validated browser lease",async()=>{
+      if(successfulPassword!==1||successfulMe===0||await evaluate(loginReady))return false;
+      return await evaluate(readLease);
+    });
+    assert.equal(lease.userId,subject,"lease belongs to the real GoTrue identity");
+    await until("Online validation did not durably cache the matching GoTrue profile",async()=>
+      await evaluate(cachedProfileState)==="bound");
+    assert.equal(lease.expiresAt-lease.issuedAt,48*60*60*1000);
+    const firstMe=successfulMe;
+    const reload=await cdp("Page.navigate",{url:origin+"/workspace?authenticated-reload"});
+    assert.ok(!reload.errorText);
+    const refreshedLease=await until("Authenticated reload did not validate online again",async()=>{
+      if(successfulMe<=firstMe||await evaluate(loginReady))return false;
+      const value=await evaluate(readLease);
+      return value?.issuedAt>lease.issuedAt&&value;
+    });
+    assert.equal(refreshedLease.userId,subject);
+    assert.equal(successfulPassword,1,"reload did not request a second password");
+    unavailable=true;
+    const beforeOfflineMe=successfulMe;
+    const offlineUrl=origin+"/workspace?authenticated-origin-down";
+    const offline=await cdp("Page.navigate",{url:offlineUrl});
+    assert.ok(!offline.errorText,offline.errorText);
+    await until("Origin-loss reload did not restore the local lease and preserve the permission gate",async()=>{
+      if(!offlineNavigations.has("/workspace?authenticated-origin-down"))return false;
+      return await evaluate(`performance.getEntriesByType("navigation")[0]?.name===${JSON.stringify(offlineUrl)}
+        && location.pathname==="/workspace" && !(${loginReady})
+        && document.querySelector('[role="alert"] h1')?.textContent==="تعذر التحقق من الصلاحيات"`);
+    });
+    assert.deepEqual(await evaluate(readLease),refreshedLease,"offline reload must not renew the lease");
+    assert.equal(successfulMe,beforeOfflineMe,"no successful profile reads while origin is down");
+    assert.equal(await evaluate(cachedProfileState),"bound","origin-loss reload retained the same cached identity");
+    console.log("PR359_NATIVE_BUILT_REAL_AUTH_ONLINE_RELOAD_LEASE_PASS real_password=1 authenticated_reload=true lease_hours=48 origin_loss=true offline_lease_unchanged=true permissions_fail_closed=true");
+
+    // The preceding Android HTTP fixture submitted this exact synthetic reading.
+    // Exercise the production browser UI over the real server and cloned DB,
+    // not a mocked API or just the persisted auth lease.
+    const committedReading = `[...document.querySelectorAll("tbody tr")].filter(row => {
+      const cells = [...row.cells].map(cell => cell.textContent?.trim());
+      return cells[0] === "CB-A mobile HTTP subscriber" && cells[2] === "25.500"
+        && cells[4] === "بانتظار المراجعة";
+    }).length`;
+    const go = async path => {
+      const result = await cdp("Page.navigate", { url: origin + path });
+      assert.ok(!result.errorText, result.errorText);
+    };
+    const readingURL = "/readings?android-reading-after-reconnect";
+    unavailable = false;
+    const beforeReadingReconnect = applicationCalls.length;
+    const isInvoiceMessagingList=path=>path.split(",").some(procedure=>
+      procedure.endsWith("powerhub.invoices.page") || procedure.endsWith("powerhub.notifications.list"));
+    await go(readingURL);
+    await until("Committed Android reading was not displayed exactly once after reconnect", () =>
+      evaluate(`location.href === ${JSON.stringify(origin + readingURL)} && (${committedReading}) === 1`));
+    const recoveredOutboxReading = `[...document.querySelectorAll("tbody tr")].filter(row => {
+      const cells = [...row.cells].map(cell => cell.textContent?.trim());
+      return cells[0] === "CB-A mobile outbox subscriber" && cells[2] === "26.000"
+        && cells[4] === "بانتظار المراجعة";
+    }).length`;
+    await until("Recovered Android outbox reading was not displayed exactly once", () =>
+      evaluate(`(${recoveredOutboxReading}) === 1`));
+    assert.ok(!applicationCalls.slice(beforeReadingReconnect).some(isInvoiceMessagingList),
+      "readings-only identity must not query invoice or delivery lists on the readings page");
+    console.log("PR359_NATIVE_BUILT_READINGS_ONLY_MESSAGING_LISTS_NOT_REQUESTED_PASS");
+    console.log("PR359_NATIVE_BUILT_RECOVERED_ANDROID_OUTBOX_READING_PASS reading_rows=1 pending_review=true; disposable only");
+    assert.equal(successfulPassword,1,"restoring server connectivity did not require a new password");
+
+    // The real application has the independent public pin at build time.
+    // This browser is not the grant fixture's device: do not copy its grant
+    // into the live profile or weaken the persistent reservation.
+    assert.ok(Number.isSafeInteger(offlineUiSiteId)&&offlineUiSiteId>0);
+    const beforeFieldUi=applicationCalls.length;
+    await go("/field-offline/"+offlineUiSiteId);
+    await until("Mounted signed field queue did not render for the authenticated reader",()=>evaluate(
+      'document.querySelector("h1")?.textContent==="القراءات الميدانية دون اتصال" && document.body.textContent.includes("إصدار أو تجديد التصريح") && document.body.textContent.includes("لا يوجد تصريح محفوظ لهذا الفرع والجهاز")'));
+    assert.ok(!applicationCalls.slice(beforeFieldUi).some(path=>path.split(",").some(
+      procedure=>/powerhub\.(payments|invoices|notifications|reports|settlements)\./.test(procedure))),
+      "isolated field queue must not query financial or messaging endpoints");
+    mountedFieldQueueEvidence={realAuth:true,independentPublicPin:true,foreignDeviceGrantNotLoaded:true,financialOrMessagingQueries:0};
+    console.log("PR359_NATIVE_BUILT_MOUNTED_FIELD_QUEUE_PASS real_auth=true independently_pinned=true no_other_device_grant=true no_financial_queries=true");
+
+    const beforeForbidden = applicationCalls.length;
+    const collectionsURL = "/collections?reader-denied";
+    await go(collectionsURL);
+    await until("Reading-only identity did not see a fresh permission denial for collections", () =>
+      evaluate(`location.href === ${JSON.stringify(origin + collectionsURL)}
+        && document.querySelector('[role="alert"] h1')?.textContent === "هذه الصفحة ليست ضمن صلاحيات حسابك"`));
+    assert.ok(!applicationCalls.slice(beforeForbidden).some(path => path.split(",").some(
+      procedure => procedure.endsWith("powerhub.payments.page"))),
+      "rejected route must not mount the protected payment list");
+    console.log("PR359_NATIVE_BUILT_ANDROID_READING_AFTER_RECONNECT_PASS reading_rows=1 pending_review=true collections_denied=true no_payment_list_request=true");
+    // A separate browser context is a distinct device, not a peer tab.
+    // Use only the ordinary sign-in form and a disposable local identity.
+    await go("/readings?active-device");
+    await until("First device did not load authorized readings",()=>evaluate(`(${committedReading})===1`));
+    const browser=await connectTarget(await (await fetch("http://127.0.0.1:"+port+"/json/version")).json());
+    browserSocket=browser.socket;
+    const {browserContextId}=await browser.send("Target.createBrowserContext",{});
+    try {
+      const {targetId}=await browser.send("Target.createTarget",{url:"about:blank",browserContextId});
+      const {sessionId}=await browser.send("Target.attachToTarget",{targetId,flatten:true});
+      const evaluateOther=expression=>browser.evalInTab(expression,sessionId);
+      const otherNavigation=await browser.send("Page.navigate",{url:origin+"/login"},sessionId);
+      assert.ok(!otherNavigation.errorText,otherNavigation.errorText);
+      await until("Isolated device did not load the login form",()=>evaluateOther(loginReady));
+      assert.equal(await evaluateOther(readLease),null);
+      const beforeOtherPassword=successfulPassword;
+      await submitFixturePassword(evaluateOther);
+      await until("Second device did not show the server device restriction after valid sign-in",async()=>
+        successfulPassword===beforeOtherPassword+1 && await evaluateOther(
+          `location.pathname==="/login" && document.body.textContent.includes("الحساب مقيد بجهاز آخر")`));
+      assert.equal(await evaluateOther(readLease),null,"device conflict must not create an offline lease");
+      assert.equal(await evaluateOther(committedReading),0,"denied device cannot render the reading");
+      assert.equal(await evaluate(committedReading),1,"existing device keeps its authorized view");
+    } finally {
+      await browser.send("Target.disposeBrowserContext",{browserContextId});
+      browserSocket.close();
+    }
+    console.log("PR359_NATIVE_BUILT_SINGLE_DEVICE_PASS valid_second_password=true second_device_denied=true no_second_lease=true first_device_retained=true");
+
+    // Log out through the mounted UI while the PowerHub origin is lost.
+    // Neither the SDK's persistent token nor the signed lease may restore it
+    // on a service-worker reload or after the origin returns.
+    await go("/readings?offline-logout");
+    await until("Readings and logout control must be mounted first",()=>evaluate(
+      `(${committedReading}) === 1 && [...document.querySelectorAll('button[aria-label="تسجيل الخروج"]')]
+       .some(button=>!button.disabled&&button.getClientRects().length>0)`));
+    // The second already-mounted tab must also hide its private content,
+    // without a reload or a network round trip to clear its UI.
+    const peerResult=await fetch("http://127.0.0.1:"+port+"/json/new?about:blank",{method:"PUT"});
+    assert.equal(peerResult.status,200,"open second same-profile tab");
+    const peerTarget=await peerResult.json();
+    const peer=await connectTarget(peerTarget);
+    peerSocket=peer.socket;
+    const peerUrl=origin+"/readings?offline-logout-peer";
+    const peerNavigation=await peer.send("Page.navigate",{url:peerUrl});
+    assert.ok(!peerNavigation.errorText,peerNavigation.errorText);
+    await until("Second tab did not render authorized readings before logout",()=>peer.evalInTab(
+      `location.href===${JSON.stringify(peerUrl)} && (${committedReading})===1`));
+    const hasStoredToken='Object.keys(localStorage).some(key=>/^sb-.+-auth-token$/.test(key))';
+    assert.equal(await evaluate(hasStoredToken),true,"real sign-in must have a persistent SDK token before logout");
+    assert.equal((await evaluate(readLease))?.userId,subject);
+    unavailable=true;
+    const signedInReadsBeforeLogout=successfulMe;
+    await evaluate(`[...document.querySelectorAll('button[aria-label="تسجيل الخروج"]')]
+       .find(button=>!button.disabled&&button.getClientRects().length>0)?.click()`);
+    await until("Offline logout must clear both live and durable browser authorization",async()=>{
+      return await evaluate(loginReady) && await evaluate(readLease)===null && await evaluate(hasStoredToken)===false
+        && await evaluate(cachedProfileState)==="missing";
+    });
+    await until("Other mounted tab retained authorization after explicit offline logout",async()=>{
+      return await peer.evalInTab(`(${loginReady}) && (${committedReading})===0
+        && performance.getEntriesByType("navigation")[0]?.name===${JSON.stringify(peerUrl)}`);
+    });
+    const countAfterLogout=applicationCalls.length;
+    await navigate("offline-logout-reload");
+    assert.ok(offlineNavigations.has("/workspace?offline-logout-reload"),"origin-loss reload was exercised");
+    assert.equal(await evaluate(readLease),null);
+    assert.equal(await evaluate(hasStoredToken),false);
+    assert.equal(await evaluate(committedReading),0);
+    unavailable=false;
+    await navigate("after-offline-logout-reconnect");
+    assert.equal(await evaluate(readLease),null);
+    assert.equal(await evaluate(hasStoredToken),false);
+    assert.equal(await evaluate(committedReading),0);
+    assert.equal(await evaluate(cachedProfileState),"missing","reconnect cannot revive the cached profile");
+    assert.equal(await peer.evalInTab(loginReady),true,"peer stayed signed out after reconnect");
+    assert.equal(await peer.evalInTab(committedReading),0);
+    assert.equal(successfulMe,signedInReadsBeforeLogout,"the logged-out browser did not revalidate old credentials");
+    assert.equal(successfulPassword,2,"one ordinary sign-in per distinct profile");
+    assert.deepEqual(applicationCalls.slice(countAfterLogout),[],"an explicitly logged-out browser cannot request protected procedures");
+    console.log("PR359_NATIVE_BUILT_EXPLICIT_OFFLINE_LOGOUT_PASS token_removed=true lease_revoked=true origin_loss_reload_signed_out=true reconnect_requires_sign_in=true");
+    console.log("PR359_NATIVE_BUILT_CACHED_PROFILE_LIFECYCLE_PASS identity_bound=true origin_loss_retained=true logout_removed=true reconnect_did_not_revive=true");
+    console.log("PR359_NATIVE_BUILT_OFFLINE_LOGOUT_PEER_TAB_PASS authorized_before=true private_view_unmounted=true no_peer_reload=true reconnect_signed_out=true");
+    // Use a fresh real profile after proving explicit logout. Chromium pins
+    // time only for this tab and removes the SDK token at document start.
+    // The original signed IndexedDB lease and profile are left untouched.
+    const removedPeer=await fetch("http://127.0.0.1:"+port+"/json/close/"+encodeURIComponent(peerTarget.id));
+    assert.equal(removedPeer.status,200);
+    peerSocket.close(); peerSocket=null;
+    await go("/login");
+    await until("Fresh expiry fixture must show login",()=>evaluate(loginReady));
+    const meBeforeExpiry=successfulMe;
+    await submitFixturePassword(evaluate);
+    const expiryLease=await until("Fresh sign-in did not persist both signed lease and bound profile",async()=>{
+      if(successfulPassword!==3||successfulMe<=meBeforeExpiry||await evaluate(loginReady))return false;
+      return await evaluate(cachedProfileState)==="bound" && await evaluate(readLease);
+    });
+    assert.equal(expiryLease.userId,subject);
+    assert.equal(expiryLease.expiresAt-expiryLease.issuedAt,48*3_600_000);
+    // Establish that this very route displayed fixture data and requested its
+    // protected reader before testing an origin-down navigation to the same route.
+    const callsBeforeExpiryBaseline=applicationCalls.length;
+    const isProtectedReadingCall=path=>path.split(",").some(p=>p.includes("powerhub.readings."));
+    const isFreshBranchAccessCall=path=>path.split(",").some(p=>p.endsWith("powerhub.staff.myAccess"));
+    await go("/readings?lease-expiry-online-baseline");
+    await until("Expiry baseline did not mount the protected readings page",async()=>
+      applicationCalls.slice(callsBeforeExpiryBaseline).some(isProtectedReadingCall)
+      && await evaluate(`location.pathname==="/readings" && (${committedReading})===1`));
+    const baselineLease=await until("Online readings navigation did not settle its renewed lease",async()=>{
+      const value=await evaluate(readLease);
+      return value?.issuedAt>expiryLease.issuedAt&&value;
+    });
+    assert.equal(baselineLease?.userId,subject);
+    assert.equal(baselineLease.expiresAt-baselineLease.issuedAt,48*3_600_000);
+    const meDuringExpiry=successfulMe;
+    const callsBeforeExpiry=applicationCalls.length;
+    unavailable=true;
+    await cdp("Page.enable");
+    const closedBoundary=`((${loginReady}) ||
+      [...document.querySelectorAll("h1")].some(x=>
+        ["تعذر التحقق من الجلسة","لم يكتمل التحقق من الجلسة","تعذر التحقق من الصلاحيات"].includes(x.textContent?.trim())))`;
+    async function reloadAtOfflineExpiry(suffix, nowMs, leaseExpected){
+      const {identifier}=await cdp("Page.addScriptToEvaluateOnNewDocument",{source:`(() => {
+        Object.defineProperty(Date,"now",{value:()=>${nowMs},writable:false,configurable:false});
+        for(const key of Object.keys(localStorage)){
+          if(/^sb-.+-auth-token$/.test(key))localStorage.removeItem(key);
+        }
+        globalThis.__cbaPinnedLeaseBoundary=true;
+      })();`});
+      assert.ok(identifier);
+      const path="/readings?"+suffix;
+      try {
+        await go(path);
+        await until("Native expiry probe did not complete: "+suffix,async()=>{
+          if(!offlineNavigations.has(path))return false;
+          if(!await evaluate(`performance.getEntriesByType("navigation")[0]?.name===${JSON.stringify(origin+path)}
+            && globalThis.__cbaPinnedLeaseBoundary===true && Date.now()===${nowMs}
+            && !(${hasStoredToken}) && (${committedReading})===0
+            && ![...document.querySelectorAll("h1")].some(x=>x.textContent?.trim()==="إضافة قراءة") && ${closedBoundary}`))return false;
+          const observed=await evaluate(readLease);
+          return leaseExpected ? observed!==null : observed===null;
+        });
+        assert.deepEqual(await evaluate(readLease),leaseExpected?baselineLease:null);
+        assert.equal(await evaluate(cachedProfileState),"bound","expiry must not require deleting the profile to deny the trusted lease");
+        assert.equal(successfulMe,meDuringExpiry);
+      } finally {
+        await cdp("Page.removeScriptToEvaluateOnNewDocument",{identifier});
+      }
+    }
+    await reloadAtOfflineExpiry("signed-lease-before-expiry",baselineLease.expiresAt-1,true);
+    await reloadAtOfflineExpiry("signed-lease-at-expiry",baselineLease.expiresAt,false);
+    await reloadAtOfflineExpiry("signed-lease-after-clock-rewind",baselineLease.expiresAt-1,false);
+    assert.ok(!applicationCalls.slice(callsBeforeExpiry).some(isProtectedReadingCall),
+      "cold denied reading route must not request protected reading data or writes from the origin");
+    console.log("PR359_NATIVE_BUILT_SIGNED_LEASE_EXPIRY_DENIAL_PASS clock_simulated=true stored_before=true purged_at_expiry=true rewind_does_not_revive=true retained_profile=true no_successful_auth_refresh=true protected_readings_route_denied=true no_protected_reading_calls=true");
+    // Reconnecting after expiry is not a sign-in. Recovery must use fresh
+    // GoTrue authentication, then the normal protected readings gate.
+    const callsBeforeExpiryReconnect=applicationCalls.length;
+    const passwordsBeforeExpiryReconnect=successfulPassword;
+    unavailable=false;
+    const expiryReconnectPath="/readings?expired-lease-reconnect";
+    await go(expiryReconnectPath);
+    // Page.navigate can return while evaluation still sees the prior offline
+    // login document. Before typing, require the new real-clock document.
+    await until("Expired lease reconnect did not show sign-in in a new online document",()=>
+      evaluate(`(${loginReady}) && globalThis.__cbaPinnedLeaseBoundary!==true
+        && performance.getEntriesByType("navigation")[0]?.name===${JSON.stringify(origin+expiryReconnectPath)}`));
+    assert.equal(await evaluate(readLease),null);
+    assert.equal(await evaluate(hasStoredToken),false);
+    assert.equal(await evaluate(committedReading),0);
+    assert.equal(successfulMe,meDuringExpiry);
+    assert.equal(successfulPassword,passwordsBeforeExpiryReconnect);
+    assert.ok(!applicationCalls.slice(callsBeforeExpiryReconnect).some(isProtectedReadingCall));
+    await submitFixturePassword(evaluate);
+    const recoveredLease=await until("Fresh password after expiry did not establish an authenticated lease",async()=>{
+      if(successfulPassword!==passwordsBeforeExpiryReconnect+1||successfulMe<=meDuringExpiry)return false;
+      const lease=await evaluate(readLease);
+      return lease?.userId===subject && lease.issuedAt>baselineLease.issuedAt && lease;
+    });
+    assert.equal(recoveredLease.expiresAt-recoveredLease.issuedAt,48*3_600_000);
+    // The fixture has an explicit technician override (recordReadings and
+    // accessFieldApp only). The permission gate redirects the workspace to
+    // the first permitted operation: /readings, not a settled /workspace.
+    // The exact stored reading can be hydrated for the same identity. Require
+    // a new branch access request before rendering it, not a forced refetch
+    // of the already warm readings list. The earlier online baseline proves
+    // that the list is obtained through the real protected reader.
+    try {
+      await until("Fresh sign-in after expiry did not land on branch-verified readings",async()=>
+        applicationCalls.slice(callsBeforeExpiryReconnect).some(isFreshBranchAccessCall)
+        && await evaluate(`location.pathname==="/readings" && (${hasStoredToken})
+          && (${committedReading})===1`));
+    } catch (error) {
+      const observed=await evaluate(`({
+        destination:["/","/login","/workspace","/readings","/subscribers","/mobile-sync"].includes(location.pathname)
+          ? location.pathname : "other",
+        token:${hasStoredToken},
+        readingPresent:(${committedReading})===1,
+        pendingPermission:[...document.querySelectorAll('[role="status"]')].some(e=>e.textContent?.includes("جارٍ التحقق من صلاحيات الصفحة")),
+        denied:!!document.querySelector('[role="alert"] h1'),
+        bodyReady:document.readyState==="complete"
+      })`).catch(()=>({unavailable:true}));
+      console.log("PR359_NATIVE_BUILT_EXPIRED_LEASE_REAUTH_SCOPE_STATE "+JSON.stringify({
+        ...observed, branchAccessRequested:applicationCalls.slice(callsBeforeExpiryReconnect).some(isFreshBranchAccessCall),
+        readingRequested:applicationCalls.slice(callsBeforeExpiryReconnect).some(isProtectedReadingCall),
+      }));
+      throw error;
+    }
+    const callsAfterExpirySignIn=applicationCalls.length;
+    const recoveryPath="/readings?fresh-password-after-expiry";
+    await go(recoveryPath);
+    await until("New authenticated document did not stay on the readings route",()=>
+      evaluate(`location.href===${JSON.stringify(origin+recoveryPath)} && !(${loginReady})
+        && performance.getEntriesByType("navigation")[0]?.name===${JSON.stringify(origin+recoveryPath)}`));
+    await until("Authenticated readings reload did not revalidate the branch",()=>
+      applicationCalls.slice(callsAfterExpirySignIn).some(isFreshBranchAccessCall));
+    await until("Fresh password after expiry did not render the committed reading",()=>
+      evaluate(`location.href===${JSON.stringify(origin+recoveryPath)} && (${committedReading})===1`));
+    assert.ok(!applicationCalls.slice(callsBeforeExpiryReconnect).some(isInvoiceMessagingList),
+      "reauthentication and reload must not request invoice or delivery lists for the readings-only identity");
+    console.log("PR359_NATIVE_BUILT_EXPIRED_LEASE_REAUTH_PASS reconnect_did_not_revive=true renewed_after_password=true permitted_first_route=true protected_reading_restored=true authenticated_reload=true branch_revalidated=true no_invoice_messaging_lists=true");
+    // Only fixed scope and successful assertions are exported, never data
+    // from the browser profile, credentials, or transient fixture paths.
+    assert.ok(durableReviewAcknowledgement,"missing cold browser acknowledgement evidence");
+    assert.ok(mountedFieldQueueEvidence&&verificationOnlyReconnectVerified,"missing mounted field or signing-key withdrawal evidence");
+    await writeFile(evidencePath,JSON.stringify({
+      format:"powerhub-cba-local-browser-evidence-v3",revision,durableReviewAcknowledgement,
+      mountedFieldQueueEvidence,verificationOnlyReconnectVerified,
+      scope:"independent disposable restore only",
+      realPasswordExchanges:1,authenticatedReload:true,
+      secondDevicePasswordAccepted:true,secondDeviceOfflineLeaseDenied:true,
+      secondDeviceReadingHidden:true,firstDeviceReadingRetained:true,
+      offlineLeaseHours:(refreshedLease.expiresAt-refreshedLease.issuedAt)/3_600_000,
+      originLossLeaseUnchanged:true,permissionsFailClosed:true,
+      cachedProfileBoundToLease:true,cachedProfileRetainedOnOriginLoss:true,cachedProfileClearedOnLogout:true,
+      simulatedExpiryLeasePresentBefore:true,simulatedExpiryLeasePurgedAtBoundary:true,simulatedExpiryClockRewindDidNotReviveLease:true,
+      simulatedExpiryProtectedReadingsRouteDenied:true,simulatedExpiryProtectedReadingOriginCalls:0,
+      expiredLeaseReconnectDidNotRevive:true,expiredLeaseFreshSignIn:true,
+      expiredLeasePermittedReadingsRestored:true,expiredLeaseAuthenticatedReload:true,
+      expiredLeaseBranchRevalidated:true,readingOnlyInvoiceMessagingListsRequested:false,
+      androidHttpReadingRowsAfterReconnect:1,androidHttpReadingStatus:"pending_review",
+      collectionsRouteDenied:true,paymentListRequested:false,
+      offlineLogoutRemovedToken:true,offlineLogoutRevokedLease:true,offlineLogoutSurvivedReconnect:true,offlineLogoutClearedMountedPeerTab:true,
+    },null,2)+"\n",{flag:"wx",mode:0o600});
+  }else{
+  // Revisit once after control so the browser loads and stores real build chunks.
+  await navigate("warm");
+  unavailable = true;
+  await navigate("origin-down");
+  assert.ok(offlineNavigations.has("/workspace?origin-down"), "offline navigation did not encounter the disabled origin");
+  assert.deepEqual(applicationCalls, [], "unauthenticated route attempted tRPC requests");
+  console.log("PR359_NATIVE_BUILT_WORKSPACE_NO_SESSION_ORIGIN_LOSS_GATE_PASS");
+  }
+} finally {
+  browserSocket?.close();
+  peerSocket?.close();
+  ws?.close();
+  await stopBrowser();
+  server.closeAllConnections();
+  await new Promise(resolveClose => server.close(resolveClose));
+  await rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+}

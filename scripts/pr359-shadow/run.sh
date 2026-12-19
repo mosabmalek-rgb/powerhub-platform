@@ -4,6 +4,16 @@ umask 077
 cd "$(dirname "$0")/../.." 
 mode="${1:-}"
 [[ "$mode" == smoke || "$mode" == full || "$mode" == staging-restore ]] || { echo 'Usage: run.sh smoke|full|staging-restore' >&2; exit 2; }
+# Optional candidate composition is staging-only, off unless explicitly enabled.
+cba_compose="${SHADOW_CBA_COMPOSE_AFTER_RESTORE:-false}"
+[[ "$cba_compose" == false || "$cba_compose" == true ]] || { echo 'PR359_CBA_SHADOW_INVALID_OPT_IN' >&2; exit 2; }
+if [[ "$cba_compose" == true ]]; then
+  [[ "$mode" == staging-restore && "${GITHUB_ACTIONS:-}" == true &&
+     "${GITHUB_REF:-}" == refs/heads/feat/auth-local-first-single-pr ]] ||
+    { echo 'PR359_CBA_SHADOW_PROTECTED_STAGING_ONLY' >&2; exit 2; }
+  # Retain the same request-only commit, parent SHA and environment workflow gate.
+  node scripts/pr359-r4/staging-shadow-request.mjs
+fi
 for tool in docker node sha256sum; do command -v "$tool" >/dev/null || { echo "Missing: $tool" >&2; exit 2; }; done
 work="$(mktemp -d)"
 # Select the evidence corresponding to each *independent source export*.
@@ -849,6 +859,35 @@ if [[ "$mode" == staging-restore ]]; then
     }
   done
   echo 'PR359_STAGING_TWO_INDEPENDENT_EXPORT_RESTORE_PAIRS_PASS'
+  if [[ "$cba_compose" == true ]]; then
+    SHADOW_STAGE=staging-cba-disposable-composition
+    # Do not pass the hosted URL, tokens, Docker context or PG environment
+    # into the candidate. The compose script validates the local network and
+    # pins its container ID; it creates and drops only its own new database.
+    [[ ! -e "$stack_dir/supabase/.temp/project-ref" ]] ||
+      { echo 'PR359_CBA_SHADOW_LINKED_STACK_FORBIDDEN' >&2; exit 2; }
+    [[ "$container" =~ ^[a-f0-9]{12,64}$ ]] || exit 2
+    mkdir -m 700 "$work/cba-home"
+    if ! env -i PATH="$PATH" HOME="$work/cba-home" LC_ALL=C \
+        bash scripts/pr359-cba-compose-local.sh restored "$container" \
+        >"$work/cba-compose.log" 2>&1; then
+      # SQL errors may contain test-row values. Never emit raw SQL output.
+      echo 'PR359_CBA_STAGING_SHADOW_COMPOSITION_BLOCKED' >&2
+      for marker in PR359_CBA_WRITER_PREREQUISITES_PASS PR359_CBA_WRITER_ACL_PREFLIGHT_PASS PR359_CBA_LOCAL_DRAFT_INSTALL_PASS PR359_CBA_COMPOSED_WRITER_OWNER_ACL_PARITY_PASS; do
+        if grep -Eq "^${marker}([[:space:]]|$)" "$work/cba-compose.log"; then
+          printf 'PR359_CBA_SHADOW_LAST_OBSERVED_MARKER=%s\n' "$marker"
+        fi
+      done
+      exit 1
+    fi
+    grep -Fxq 'PR359_CBA_LOCAL_DRAFT_INSTALL_PASS source=restored' "$work/cba-compose.log"
+    grep -Fxq 'PR359_CBA_COMPOSED_WRITER_OWNER_ACL_PARITY_PASS' "$work/cba-compose.log"
+    grep -Fxq 'PR359_CBA_LOCAL_COMPOSITION_ONLY; FULL_SCHEMA_ACCEPTANCE=FALSE; CB_A_FINAL_APPROVED=FALSE' "$work/cba-compose.log"
+    echo 'PR359_CBA_STAGING_SHADOW_DISPOSABLE_COMPOSITION_PASS_NON_AUTHORIZING'
+    r4_progress 'cba-disposable-composition-complete'
+  else
+    echo 'PR359_CBA_STAGING_SHADOW_COMPOSITION_NOT_REQUESTED'
+  fi
   echo 'PR359_STAGING_EPOCH_V2_CUTOVER_PASS=NOT_GRANTED'
   echo 'PR359_STAGING_INPLACE_GO=FALSE'
   exit 0

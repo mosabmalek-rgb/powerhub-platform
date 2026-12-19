@@ -20,6 +20,25 @@ function logSupabaseWorkerQueryFailure(operation: string, error: SafeSupabaseWor
   });
 }
 
+// Never interpret booleans, fractional or non-canonical string values as persisted IDs.
+function canonicalQueueId(value: unknown): number | null {
+  if (typeof value !== "number" && !(typeof value === "string" && /^[1-9][0-9]*$/.test(value))) return null;
+  const id = Number(value);
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
+}
+function uniqueQueueRows(data: unknown, requiredKeys: string[], maximum: number): data is Record<string, unknown>[] {
+  if (!Array.isArray(data) || data.length > maximum) return false;
+  const seen = new Set<number>();
+  for (const row of data) {
+    if (!row || typeof row !== "object" || Array.isArray(row) ||
+        requiredKeys.some(key => canonicalQueueId(row[key]) === null)) return false;
+    const id = canonicalQueueId(row.id);
+    if (id === null || seen.has(id)) return false;
+    seen.add(id);
+  }
+  return true;
+}
+
 type ReviewPersistenceState = "persisted" | "not_persisted" | "unknown";
 type DispatchResult = { status: "submitted" | "failed" | "skipped" | "needs_review"; providerMessageId?: string | null; error?: string; reviewPersistenceState?: ReviewPersistenceState };
 type SmsClaim = {
@@ -123,6 +142,9 @@ function decryptTweetSmsCredentials(ciphertext: string, iv: string): TweetSmsCre
 
 function rpcErrorMessage(error: { message?: string } | null, fallback: string) {
   const code = error?.message ?? "";
+  if (code === "SMS_PAYMENT_RECEIPT_SOURCE_INVALID") return "لم يُرسل الإيصال لأن مصدر الدفعة غير صالح. راجع سجل الدفعة قبل المحاولة مجدداً.";
+  if (code === "SMS_OVERDUE_INVOICE_NO_LONGER_ELIGIBLE") return "لم يُرسل تذكير التأخر لأن الفاتورة لم تعد مستحقة.";
+  if (code === "SMS_FEATURE_DISABLED") return "قناة SMS غير مفعّلة لهذا المولد؛ لم تُرسل الرسالة.";
   if (code.includes("SMS_QUOTA_EXCEEDED")) return "لا يكفي رصيد الرسائل لهذا المولد بعد احتساب أجزاء الرسالة.";
   if (code.includes("TWEETSMS_ACCOUNT_NOT_ACTIVE")) return "حساب TweetSMS لهذا المولد غير مفعل أو لم يجتز فحص الجاهزية.";
   if (code.includes("MESSAGING_PERMISSION_REQUIRED")) return "لا تملك صلاحية إدارة الرسائل ضمن هذا الفرع.";
@@ -170,7 +192,7 @@ export async function processNotificationById(notificationId: number, actorUserI
       p_user_id: actorUserId, p_notification_id: claim.notification_id, p_attempt_number: claim.attempt_number,
     });
     if (started.error || started.data !== true) {
-      throw new Error("تعذر تثبيت بدء طلب TweetSMS؛ لم يبدأ الإرسال حمايةً من التكرار.");
+      throw new Error(rpcErrorMessage(started.error, "تعذر تثبيت بدء طلب TweetSMS؛ لم يبدأ الإرسال حمايةً من التكرار."));
     }
     providerRequestStarted = true;
 
@@ -314,21 +336,32 @@ export async function processAutomaticUnifiedNotifications(now = new Date()) {
     .limit(1)
     .maybeSingle();
   if (actorError) { logSupabaseWorkerQueryFailure("unified platform actor lookup", actorError); throw new Error("تعذر تحديد منفذ المعالجة المركزي للمراسلات الموحدة."); }
-  if (!actor) throw new Error("لا يوجد حساب آدمن منصة نشط لمعالجة المراسلات الموحدة.");
+  if (!actor || canonicalQueueId(actor.id) === null) throw new Error("لا يوجد حساب آدمن منصة نشط لمعالجة المراسلات الموحدة.");
 
-  const notificationRows = (messages ?? []).filter((row: any) => Number.isInteger(Number(row.id)) && Number.isInteger(Number(row.tenant_id)) && Number.isInteger(Number(row.subscriber_id)));
-  const subscriberIds = notificationRows.map((row: any) => Number(row.subscriber_id));
+  if (!uniqueQueueRows(messages, ["id","tenant_id","subscriber_id"], 200)) throw new Error("تعذر تأكيد قائمة الرسائل المعلقة.");
+  const notificationRows = messages;
+  let blockedScopes = 0;
+  const subscriberIds = Array.from(new Set(notificationRows.map(row => Number(row.subscriber_id))));
+  const requestedSubscribers = new Set(subscriberIds);
+  const originalSubscriberByMessage = new Map(notificationRows.map(row => [Number(row.id), Number(row.subscriber_id)]));
   const { data: subscribers, error: subscribersError } = subscriberIds.length
     ? await admin.from("subscribers").select("id,tenant_id,site_id").in("id", subscriberIds)
     : { data: [], error: null };
   if (subscribersError) { logSupabaseWorkerQueryFailure("unified subscriber-scope query", subscribersError); throw new Error("تعذر التحقق من فروع رسائل المراسلة الموحدة."); }
-  const subscriberScope = new Map((subscribers ?? []).map((row: any) => [Number(row.id), { tenantId: Number(row.tenant_id), siteId: Number(row.site_id) }]));
+  if (!uniqueQueueRows(subscribers, ["id","tenant_id","site_id"], subscriberIds.length) ||
+      subscribers.some(row => !requestedSubscribers.has(Number(row.id)))) {
+    throw new Error("تعذر تأكيد هويات مشتركي المراسلات الموحدة.");
+  }
+  const subscriberScope = new Map(subscribers.map(row => [Number(row.id), { tenantId: Number(row.tenant_id), siteId: Number(row.site_id) }]));
   const byScope = new Map<string, { tenantId: number; siteId: number; ids: number[] }>();
   for (const row of notificationRows) {
     const tenantId = Number(row.tenant_id);
     const notificationId = Number(row.id);
     const scope = subscriberScope.get(Number(row.subscriber_id));
-    if (!scope || scope.tenantId !== tenantId || !Number.isInteger(scope.siteId) || scope.siteId < 1) continue;
+    if (!scope || scope.tenantId !== tenantId || canonicalQueueId(scope.siteId) === null) {
+      blockedScopes++;
+      continue;
+    }
     const key = `${tenantId}:${scope.siteId}`;
     const group = byScope.get(key) ?? { tenantId, siteId: scope.siteId, ids: [] };
     group.ids.push(notificationId);
@@ -336,7 +369,7 @@ export async function processAutomaticUnifiedNotifications(now = new Date()) {
   }
 
   const results: Array<{ tenantId: number; siteId: number; scanned: number; submitted: number; failed: number; skipped: number; needsReview: number; auditState: "recorded" | "unconfirmed" }> = [];
-  for (const { tenantId, siteId, ids: notificationIds } of byScope.values()) {
+  for (const { tenantId, siteId, ids: notificationIds } of [...byScope.values()].sort((a, b) => a.tenantId - b.tenantId || a.siteId - b.siteId)) {
     // Re-read the tenant scope before invoking the worker. Never hand a mixed-tenant
     // ID list to a tenant worker, even if the queue changed between the two reads.
     const { data: scopedRows, error: scopeError } = await admin.from("notification_messages")
@@ -350,10 +383,18 @@ export async function processAutomaticUnifiedNotifications(now = new Date()) {
       .not("scheduled_at", "is", null)
       .lte("scheduled_at", now.toISOString());
     if (scopeError) { logSupabaseWorkerQueryFailure("unified message tenant-scope recheck", scopeError); throw new Error("تعذر التحقق من عزل مستأجر رسائل المراسلة الموحدة."); }
-    const scopedIds = (scopedRows ?? [])
-      .filter((row: any) => subscriberScope.get(Number(row.subscriber_id))?.tenantId === tenantId && subscriberScope.get(Number(row.subscriber_id))?.siteId === siteId)
-      .map((row: any) => Number(row.id))
-      .filter(Number.isInteger);
+    const expectedIds = new Set(notificationIds);
+    if (!uniqueQueueRows(scopedRows, ["id","subscriber_id"], notificationIds.length) ||
+        scopedRows.some(row => !expectedIds.has(Number(row.id)) ||
+          originalSubscriberByMessage.get(Number(row.id)) !== Number(row.subscriber_id) ||
+          subscriberScope.get(Number(row.subscriber_id))?.tenantId !== tenantId ||
+          subscriberScope.get(Number(row.subscriber_id))?.siteId !== siteId)) {
+      blockedScopes += notificationIds.length;
+      continue;
+    }
+    // Missing rows can legitimately have been claimed since the scan. Only
+    // exact surviving identities may be dispatched; do not retry missing rows.
+    const scopedIds = scopedRows.map(row => Number(row.id));
     if (!scopedIds.length) continue;
 
     const totals = { requested: 0, submitted: 0, failed: 0, skipped: 0, needsReview: 0 };
@@ -397,6 +438,7 @@ export async function processAutomaticUnifiedNotifications(now = new Date()) {
   }
 
   return {
+    blockedScopes,
     unconfirmedAudits: results.filter(row => row.auditState === "unconfirmed").length,
     scanned: results.reduce((sum, row) => sum + row.scanned, 0),
     submitted: results.reduce((sum, row) => sum + row.submitted, 0),
@@ -440,13 +482,13 @@ export async function processAutomaticInvoiceNotifications(now = new Date()) {
     .maybeSingle();
 
   if (actorError) { logSupabaseWorkerQueryFailure("invoice SMS platform actor lookup", actorError); throw new Error("تعذر تحديد منفذ المعالجة المركزي."); }
-  if (!actor) throw new Error("لا يوجد حساب آدمن منصة نشط لمعالجة طابور SMS.");
+  if (!actor || canonicalQueueId(actor.id) === null) throw new Error("لا يوجد حساب آدمن منصة نشط لمعالجة طابور SMS.");
 
+  if (!uniqueQueueRows(messages, ["id","tenant_id"], 200)) throw new Error("تعذر تأكيد هويات طابور فواتير SMS.");
   const byTenant = new Map<number, number[]>();
-  for (const row of messages ?? []) {
+  for (const row of messages) {
     const tenantId = Number(row.tenant_id);
     const id = Number(row.id);
-    if (!Number.isInteger(tenantId) || !Number.isInteger(id)) continue;
     const ids = byTenant.get(tenantId) ?? [];
     ids.push(id);
     byTenant.set(tenantId, ids);

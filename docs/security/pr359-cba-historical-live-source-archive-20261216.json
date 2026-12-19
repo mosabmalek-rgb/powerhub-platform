@@ -1,0 +1,1014 @@
+{
+  "format": "powerhub-cba-historical-live-source-archive-v1",
+  "observed_date": "2026-12-16",
+  "environment": "powerhub-staging-dr",
+  "candidate_revision": "834c5973a0f9f6f51e78f0402c268fa01fc045f6",
+  "mode": "READ_ONLY_METADATA_ARCHIVE_NOT_EXECUTABLE_MIGRATION",
+  "functions": [
+    {
+      "proname": "p6_assert_subscription_guard",
+      "args": "",
+      "definition": "CREATE OR REPLACE FUNCTION public.p6_assert_subscription_guard()\n RETURNS TABLE(check_name text, passed boolean, observed text)\n LANGUAGE sql\n STABLE\n SET search_path TO 'public', 'pg_temp'\nAS $function$\n  select 'active_subscription'::text,\n         public.p6_subscription_access_status((select id from public.tenants where slug='__p6-test-tenant-a__' limit 1), now())='active',\n         public.p6_subscription_access_status((select id from public.tenants where slug='__p6-test-tenant-a__' limit 1), now());\n$function$\n",
+      "digest": "dc134ac6d53a3a6c098a00f517dc098db4791a97619a02d4f550fcb441264109",
+      "owner": "postgres",
+      "acl": "{postgres=X/postgres,service_role=X/postgres}",
+      "security_definer": false
+    },
+    {
+      "proname": "p6_subscription_access_status",
+      "args": "bigint, timestamp with time zone",
+      "definition": "CREATE OR REPLACE FUNCTION public.p6_subscription_access_status(p_tenant_id bigint, p_now timestamp with time zone DEFAULT now())\n RETURNS text\n LANGUAGE sql\n STABLE\n SET search_path TO 'public', 'pg_temp'\nAS $function$\n  select case\n    when not exists (select 1 from public.tenant_subscriptions s where s.tenant_id=p_tenant_id) then 'missing'\n    when exists (select 1 from public.tenant_subscriptions s where s.tenant_id=p_tenant_id and s.status in ('suspended','cancelled','overdue')) then 'blocked'\n    when exists (select 1 from public.tenant_subscriptions s where s.tenant_id=p_tenant_id and s.ends_at > p_now and s.status in ('trial','active')) then 'active'\n    else 'expired'\n  end;\n$function$\n",
+      "digest": "fb58849e56d09651c5e8d76b48759bd69b31e6b3b219e1cb039cd44d74315251",
+      "owner": "postgres",
+      "acl": "{postgres=X/postgres,service_role=X/postgres}",
+      "security_definer": false
+    },
+    {
+      "proname": "powerhub_create_invoice_share_link",
+      "args": "bigint, bigint, bigint, bigint, text, text, timestamp with time zone, text",
+      "definition": "CREATE OR REPLACE FUNCTION public.powerhub_create_invoice_share_link(p_tenant_id bigint, p_site_id bigint, p_user_id bigint, p_invoice_id bigint, p_token_hash text, p_token_preview text, p_expires_at timestamp with time zone, p_client_operation_id text)\n RETURNS TABLE(share_link_id bigint, replayed boolean)\n LANGUAGE plpgsql\n SET search_path TO 'public', 'pg_temp'\nAS $function$\ndeclare\n  v_role text;\n  v_existing public.invoice_share_links%rowtype;\nbegin\n  if length(p_token_hash)<32 or length(p_token_preview)<1 then\n    raise exception 'INVALID_SHARE_TOKEN' using errcode='P0001';\n  end if;\n  if nullif(trim(p_client_operation_id),'') is null then\n    raise exception 'CLIENT_OPERATION_REQUIRED' using errcode='P0001';\n  end if;\n\n  perform pg_advisory_xact_lock(\n    hashtext('invoice-share:' || p_user_id::text || ':' || trim(p_client_operation_id))\n  );\n\n  select *\n    into v_existing\n  from public.invoice_share_links\n  where client_operation_id=trim(p_client_operation_id)\n  for update;\n\n  if found then\n    if v_existing.tenant_id<>p_tenant_id\n       or v_existing.invoice_id<>p_invoice_id\n       or v_existing.created_by_user_id<>p_user_id\n       or not exists (\n         select 1 from public.invoices\n         where id=p_invoice_id and tenant_id=p_tenant_id and site_id=p_site_id\n       ) then\n      raise exception 'INVOICE_SHARE_OPERATION_CONFLICT' using errcode='P0001';\n    end if;\n    share_link_id:=v_existing.id;\n    replayed:=true;\n    return next;\n    return;\n  end if;\n\n  perform 1\n  from public.invoices\n  where id=p_invoice_id\n    and tenant_id=p_tenant_id\n    and site_id=p_site_id\n    and status not in ('draft','cancelled')\n  for share;\n\n  if not found then\n    raise exception 'INVOICE_NOT_SHAREABLE' using errcode='P0001';\n  end if;\n\n  insert into public.invoice_share_links(\n    tenant_id,invoice_id,token_hash,token_preview,expires_at,\n    client_operation_id,created_by_user_id\n  )\n  values(\n    p_tenant_id,p_invoice_id,p_token_hash,p_token_preview,p_expires_at,\n    trim(p_client_operation_id),p_user_id\n  )\n  returning id into share_link_id;\n\n  select platform_role into v_role from public.users where id=p_user_id;\n  insert into public.audit_logs(\n    tenant_id,site_id,user_id,actor_platform_role,\n    entity_type,entity_id,action,metadata\n  )\n  values(\n    p_tenant_id,p_site_id,p_user_id,v_role,\n    'invoice_share_link',share_link_id::text,'create',\n    jsonb_build_object('invoiceId',p_invoice_id,'clientOperationId',trim(p_client_operation_id))\n  );\n\n  replayed:=false;\n  return next;\nend;\n$function$\n",
+      "digest": "9ae59ca877d87c95f8025da1f70a33c2148e0ec11ac6f8882eeac10beb907bbf",
+      "owner": "postgres",
+      "acl": "{postgres=X/postgres,service_role=X/postgres}",
+      "security_definer": false
+    },
+    {
+      "proname": "powerhub_mobile_touch_session",
+      "args": "bigint, bigint, bigint, timestamp with time zone",
+      "definition": "CREATE OR REPLACE FUNCTION public.powerhub_mobile_touch_session(p_session_id bigint, p_user_id bigint, p_tenant_id bigint, p_now timestamp with time zone DEFAULT clock_timestamp())\n RETURNS boolean\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO ''\nAS $function$\nbegin\n  if p_session_id is null or p_session_id <= 0\n     or p_user_id is null or p_user_id <= 0\n     or p_tenant_id is null or p_tenant_id <= 0\n     or p_now is null then\n    return false;\n  end if;\n\n  perform pg_advisory_xact_lock(\n    hashtextextended('powerhub-mobile-single-session:' || p_user_id::text, 0)\n  );\n\n  update public.mobile_api_sessions as s\n     set last_used_at = p_now\n   where s.id = p_session_id\n     and s.user_id = p_user_id\n     and s.tenant_id = p_tenant_id\n     and s.revoked_at is null\n     and s.expires_at > p_now;\n\n  return found;\nend;\n$function$\n",
+      "digest": "f13cb3358702c804b0a88739f4305668e1d8aedcb2b3d03ef9ef935ba4edb28b",
+      "owner": "postgres",
+      "acl": "{postgres=X/postgres,service_role=X/postgres}",
+      "security_definer": true
+    }
+  ],
+  "tables": [
+    {
+      "relname": "emergency_requests",
+      "relrowsecurity": true,
+      "relforcerowsecurity": false,
+      "acl": "{postgres=arwdDxtm/postgres,service_role=arwdDxtm/postgres}",
+      "owner": "postgres",
+      "columns": [
+        {
+          "name": "id",
+          "type": "bigint",
+          "default": null,
+          "identity": "d",
+          "not_null": true
+        },
+        {
+          "name": "tenant_id",
+          "type": "bigint",
+          "default": null,
+          "identity": "",
+          "not_null": true
+        },
+        {
+          "name": "site_id",
+          "type": "bigint",
+          "default": null,
+          "identity": "",
+          "not_null": true
+        },
+        {
+          "name": "requested_by_user_id",
+          "type": "bigint",
+          "default": null,
+          "identity": "",
+          "not_null": true
+        },
+        {
+          "name": "priority",
+          "type": "text",
+          "default": "'medium'::text",
+          "identity": "",
+          "not_null": true
+        },
+        {
+          "name": "status",
+          "type": "text",
+          "default": "'pending'::text",
+          "identity": "",
+          "not_null": true
+        },
+        {
+          "name": "subject",
+          "type": "text",
+          "default": null,
+          "identity": "",
+          "not_null": true
+        },
+        {
+          "name": "description",
+          "type": "text",
+          "default": null,
+          "identity": "",
+          "not_null": false
+        },
+        {
+          "name": "approved_by_user_id",
+          "type": "bigint",
+          "default": null,
+          "identity": "",
+          "not_null": false
+        },
+        {
+          "name": "completed_at",
+          "type": "timestamp with time zone",
+          "default": null,
+          "identity": "",
+          "not_null": false
+        },
+        {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "default": "now()",
+          "identity": "",
+          "not_null": true
+        },
+        {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "default": "now()",
+          "identity": "",
+          "not_null": true
+        }
+      ],
+      "constraints": [
+        {
+          "name": "emergency_requests_approved_by_user_id_fkey",
+          "definition": "FOREIGN KEY (approved_by_user_id) REFERENCES users(id) ON DELETE SET NULL"
+        },
+        {
+          "name": "emergency_requests_pkey",
+          "definition": "PRIMARY KEY (id)"
+        },
+        {
+          "name": "emergency_requests_priority_check",
+          "definition": "CHECK ((priority = ANY (ARRAY['low'::text, 'medium'::text, 'high'::text, 'critical'::text])))"
+        },
+        {
+          "name": "emergency_requests_requested_by_user_id_fkey",
+          "definition": "FOREIGN KEY (requested_by_user_id) REFERENCES users(id) ON DELETE RESTRICT"
+        },
+        {
+          "name": "emergency_requests_site_id_fkey",
+          "definition": "FOREIGN KEY (site_id) REFERENCES sites(id) ON DELETE RESTRICT"
+        },
+        {
+          "name": "emergency_requests_status_check",
+          "definition": "CHECK ((status = ANY (ARRAY['pending'::text, 'approved'::text, 'in_progress'::text, 'completed'::text, 'rejected'::text])))"
+        },
+        {
+          "name": "emergency_requests_tenant_id_fkey",
+          "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE"
+        }
+      ],
+      "indexes": [
+        "CREATE UNIQUE INDEX emergency_requests_pkey ON public.emergency_requests USING btree (id)"
+      ],
+      "policies": 0,
+      "triggers": 0
+    },
+    {
+      "relname": "sms_dispatch_queue",
+      "relrowsecurity": true,
+      "relforcerowsecurity": false,
+      "acl": "{postgres=arwdDxtm/postgres,service_role=arwdDxtm/postgres}",
+      "owner": "postgres",
+      "columns": [
+        {
+          "name": "id",
+          "type": "bigint",
+          "default": null,
+          "identity": "d",
+          "not_null": true
+        },
+        {
+          "name": "tenant_id",
+          "type": "bigint",
+          "default": null,
+          "identity": "",
+          "not_null": true
+        },
+        {
+          "name": "subscriber_id",
+          "type": "bigint",
+          "default": null,
+          "identity": "",
+          "not_null": false
+        },
+        {
+          "name": "invoice_id",
+          "type": "bigint",
+          "default": null,
+          "identity": "",
+          "not_null": false
+        },
+        {
+          "name": "payment_id",
+          "type": "bigint",
+          "default": null,
+          "identity": "",
+          "not_null": false
+        },
+        {
+          "name": "channel",
+          "type": "text",
+          "default": null,
+          "identity": "",
+          "not_null": true
+        },
+        {
+          "name": "phone",
+          "type": "text",
+          "default": null,
+          "identity": "",
+          "not_null": true
+        },
+        {
+          "name": "message",
+          "type": "text",
+          "default": null,
+          "identity": "",
+          "not_null": true
+        },
+        {
+          "name": "status",
+          "type": "text",
+          "default": "'queued'::text",
+          "identity": "",
+          "not_null": true
+        },
+        {
+          "name": "attempts",
+          "type": "integer",
+          "default": "0",
+          "identity": "",
+          "not_null": true
+        },
+        {
+          "name": "provider_message_id",
+          "type": "text",
+          "default": null,
+          "identity": "",
+          "not_null": false
+        },
+        {
+          "name": "last_error",
+          "type": "text",
+          "default": null,
+          "identity": "",
+          "not_null": false
+        },
+        {
+          "name": "scheduled_for",
+          "type": "timestamp with time zone",
+          "default": "now()",
+          "identity": "",
+          "not_null": true
+        },
+        {
+          "name": "sent_at",
+          "type": "timestamp with time zone",
+          "default": null,
+          "identity": "",
+          "not_null": false
+        },
+        {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "default": "now()",
+          "identity": "",
+          "not_null": true
+        },
+        {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "default": "now()",
+          "identity": "",
+          "not_null": true
+        }
+      ],
+      "constraints": [
+        {
+          "name": "sms_dispatch_queue_channel_check",
+          "definition": "CHECK ((channel = ANY (ARRAY['sms'::text, 'whatsapp'::text])))"
+        },
+        {
+          "name": "sms_dispatch_queue_invoice_id_fkey",
+          "definition": "FOREIGN KEY (invoice_id) REFERENCES invoices(id) ON DELETE SET NULL"
+        },
+        {
+          "name": "sms_dispatch_queue_payment_id_fkey",
+          "definition": "FOREIGN KEY (payment_id) REFERENCES payments(id) ON DELETE SET NULL"
+        },
+        {
+          "name": "sms_dispatch_queue_pkey",
+          "definition": "PRIMARY KEY (id)"
+        },
+        {
+          "name": "sms_dispatch_queue_status_check",
+          "definition": "CHECK ((status = ANY (ARRAY['queued'::text, 'sending'::text, 'sent'::text, 'delivered'::text, 'failed'::text, 'cancelled'::text])))"
+        },
+        {
+          "name": "sms_dispatch_queue_subscriber_id_fkey",
+          "definition": "FOREIGN KEY (subscriber_id) REFERENCES subscribers(id) ON DELETE SET NULL"
+        },
+        {
+          "name": "sms_dispatch_queue_tenant_id_fkey",
+          "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE"
+        }
+      ],
+      "indexes": [
+        "CREATE UNIQUE INDEX sms_dispatch_queue_pkey ON public.sms_dispatch_queue USING btree (id)"
+      ],
+      "policies": 0,
+      "triggers": 0
+    },
+    {
+      "relname": "tweet_sms_report_snapshots",
+      "relrowsecurity": true,
+      "relforcerowsecurity": false,
+      "acl": "{postgres=arwdDxtm/postgres,service_role=arwdDxtm/postgres}",
+      "owner": "postgres",
+      "columns": [
+        {
+          "name": "id",
+          "type": "bigint",
+          "default": null,
+          "identity": "d",
+          "not_null": true
+        },
+        {
+          "name": "tenant_id",
+          "type": "bigint",
+          "default": null,
+          "identity": "",
+          "not_null": true
+        },
+        {
+          "name": "period_start",
+          "type": "timestamp with time zone",
+          "default": null,
+          "identity": "",
+          "not_null": true
+        },
+        {
+          "name": "period_end",
+          "type": "timestamp with time zone",
+          "default": null,
+          "identity": "",
+          "not_null": true
+        },
+        {
+          "name": "sent_count",
+          "type": "integer",
+          "default": "0",
+          "identity": "",
+          "not_null": true
+        },
+        {
+          "name": "delivered_count",
+          "type": "integer",
+          "default": "0",
+          "identity": "",
+          "not_null": true
+        },
+        {
+          "name": "failed_count",
+          "type": "integer",
+          "default": "0",
+          "identity": "",
+          "not_null": true
+        },
+        {
+          "name": "total_cost",
+          "type": "numeric(14,4)",
+          "default": "0",
+          "identity": "",
+          "not_null": true
+        },
+        {
+          "name": "raw_data",
+          "type": "jsonb",
+          "default": null,
+          "identity": "",
+          "not_null": false
+        },
+        {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "default": "now()",
+          "identity": "",
+          "not_null": true
+        }
+      ],
+      "constraints": [
+        {
+          "name": "tweet_sms_report_snapshots_pkey",
+          "definition": "PRIMARY KEY (id)"
+        },
+        {
+          "name": "tweet_sms_report_snapshots_tenant_id_fkey",
+          "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE"
+        }
+      ],
+      "indexes": [
+        "CREATE UNIQUE INDEX tweet_sms_report_snapshots_pkey ON public.tweet_sms_report_snapshots USING btree (id)"
+      ],
+      "policies": 0,
+      "triggers": 0
+    }
+  ],
+  "sequences": [
+    {
+      "relname": "emergency_requests_id_seq",
+      "owner": "postgres",
+      "acl": "{postgres=rwU/postgres,anon=rwU/postgres,authenticated=rwU/postgres,service_role=rwU/postgres}",
+      "type": "bigint",
+      "seqstart": "1",
+      "seqincrement": "1",
+      "seqmax": "9223372036854775807",
+      "seqmin": "1",
+      "seqcache": "1",
+      "seqcycle": false,
+      "owned_by": "column id of table emergency_requests"
+    },
+    {
+      "relname": "sms_dispatch_queue_id_seq",
+      "owner": "postgres",
+      "acl": "{postgres=rwU/postgres,anon=rwU/postgres,authenticated=rwU/postgres,service_role=rwU/postgres}",
+      "type": "bigint",
+      "seqstart": "1",
+      "seqincrement": "1",
+      "seqmax": "9223372036854775807",
+      "seqmin": "1",
+      "seqcache": "1",
+      "seqcycle": false,
+      "owned_by": "column id of table sms_dispatch_queue"
+    },
+    {
+      "relname": "tweet_sms_report_snapshots_id_seq",
+      "owner": "postgres",
+      "acl": "{postgres=rwU/postgres,anon=rwU/postgres,authenticated=rwU/postgres,service_role=rwU/postgres}",
+      "type": "bigint",
+      "seqstart": "1",
+      "seqincrement": "1",
+      "seqmax": "9223372036854775807",
+      "seqmin": "1",
+      "seqcache": "1",
+      "seqcycle": false,
+      "owned_by": "column id of table tweet_sms_report_snapshots"
+    }
+  ],
+  "row_counts": [
+    {
+      "relation": "emergency_requests",
+      "rows": 0
+    },
+    {
+      "relation": "sms_dispatch_queue",
+      "rows": 0
+    },
+    {
+      "relation": "tweet_sms_report_snapshots",
+      "rows": 0
+    }
+  ],
+  "review": {
+    "p6_assert_subscription_guard": "Test assertion tied to __p6-test-tenant-a__; paired with status routine. Propose test-only exclusion from clean app baseline, pending external caller closure.",
+    "p6_subscription_access_status": "Service-only test helper referenced by p6_assert_subscription_guard; retain archive, no automatic retirement.",
+    "powerhub_create_invoice_share_link": "Eight-argument contract has client-operation replay and differs from seven-argument candidate. Preserve source; reconcile current callers and semantic idempotency, do not blindly install.",
+    "powerhub_mobile_touch_session": "SECURITY DEFINER legacy session touch; preserve source; verify current device/mobile session replacement before disposition.",
+    "relations": "All three tables empty at observation, identity-owned sequences; no local routine-body mentions, no user triggers or policies, RLS enabled. Preserve metadata, no row transfer proposed for these tables; external callers and production are not covered."
+  },
+  "retirementApproved": false,
+  "ownershipApproved": false,
+  "releaseAuthorized": false,
+  "destructiveAllowlist": [],
+  "dependency_observation": {
+    "date": "2026-12-16",
+    "scope": "Staging read-only pg_depend root edges and lexical routine references; not transitive or external closure; all non-system routine bodies except historical group, views/materialized views, cron job commands; named lexical references only",
+    "direct_root_edges": [
+      {
+        "identity": "emergency_requests",
+        "direct_edges": [
+          {
+            "peer": "constraint emergency_requests_approved_by_user_id_fkey on table emergency_requests",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "constraint emergency_requests_pkey on table emergency_requests",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "constraint emergency_requests_priority_check on table emergency_requests",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "constraint emergency_requests_requested_by_user_id_fkey on table emergency_requests",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "constraint emergency_requests_site_id_fkey on table emergency_requests",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "constraint emergency_requests_status_check on table emergency_requests",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "constraint emergency_requests_tenant_id_fkey on table emergency_requests",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "default value for column created_at of table emergency_requests",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "default value for column priority of table emergency_requests",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "default value for column status of table emergency_requests",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "default value for column updated_at of table emergency_requests",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "internal TOAST relation",
+            "type": "i",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "sequence emergency_requests_id_seq",
+            "type": "i",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "type emergency_requests",
+            "type": "i",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "constraint emergency_requests_priority_check on table emergency_requests",
+            "type": "n",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "constraint emergency_requests_status_check on table emergency_requests",
+            "type": "n",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "schema public",
+            "type": "n",
+            "direction": "outgoing",
+            "multiplicity": 1
+          }
+        ]
+      },
+      {
+        "identity": "emergency_requests_id_seq",
+        "direct_edges": [
+          {
+            "peer": "column id of table emergency_requests",
+            "type": "i",
+            "direction": "outgoing",
+            "multiplicity": 1
+          },
+          {
+            "peer": "schema public",
+            "type": "n",
+            "direction": "outgoing",
+            "multiplicity": 1
+          }
+        ]
+      },
+      {
+        "identity": "p6_assert_subscription_guard()",
+        "direct_edges": [
+          {
+            "peer": "schema public",
+            "type": "n",
+            "direction": "outgoing",
+            "multiplicity": 1
+          }
+        ]
+      },
+      {
+        "identity": "p6_subscription_access_status(bigint, timestamp with time zone)",
+        "direct_edges": [
+          {
+            "peer": "schema public",
+            "type": "n",
+            "direction": "outgoing",
+            "multiplicity": 1
+          }
+        ]
+      },
+      {
+        "identity": "powerhub_create_invoice_share_link(bigint, bigint, bigint, bigint, text, text, timestamp with time zone, text)",
+        "direct_edges": [
+          {
+            "peer": "language plpgsql",
+            "type": "n",
+            "direction": "outgoing",
+            "multiplicity": 1
+          },
+          {
+            "peer": "schema public",
+            "type": "n",
+            "direction": "outgoing",
+            "multiplicity": 1
+          }
+        ]
+      },
+      {
+        "identity": "powerhub_mobile_touch_session(bigint, bigint, bigint, timestamp with time zone)",
+        "direct_edges": [
+          {
+            "peer": "language plpgsql",
+            "type": "n",
+            "direction": "outgoing",
+            "multiplicity": 1
+          },
+          {
+            "peer": "schema public",
+            "type": "n",
+            "direction": "outgoing",
+            "multiplicity": 1
+          }
+        ]
+      },
+      {
+        "identity": "sms_dispatch_queue",
+        "direct_edges": [
+          {
+            "peer": "constraint sms_dispatch_queue_channel_check on table sms_dispatch_queue",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "constraint sms_dispatch_queue_invoice_id_fkey on table sms_dispatch_queue",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "constraint sms_dispatch_queue_payment_id_fkey on table sms_dispatch_queue",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "constraint sms_dispatch_queue_pkey on table sms_dispatch_queue",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "constraint sms_dispatch_queue_status_check on table sms_dispatch_queue",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "constraint sms_dispatch_queue_subscriber_id_fkey on table sms_dispatch_queue",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "constraint sms_dispatch_queue_tenant_id_fkey on table sms_dispatch_queue",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "default value for column attempts of table sms_dispatch_queue",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "default value for column created_at of table sms_dispatch_queue",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "default value for column scheduled_for of table sms_dispatch_queue",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "default value for column status of table sms_dispatch_queue",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "default value for column updated_at of table sms_dispatch_queue",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "internal TOAST relation",
+            "type": "i",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "sequence sms_dispatch_queue_id_seq",
+            "type": "i",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "type sms_dispatch_queue",
+            "type": "i",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "constraint sms_dispatch_queue_channel_check on table sms_dispatch_queue",
+            "type": "n",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "constraint sms_dispatch_queue_status_check on table sms_dispatch_queue",
+            "type": "n",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "schema public",
+            "type": "n",
+            "direction": "outgoing",
+            "multiplicity": 1
+          }
+        ]
+      },
+      {
+        "identity": "sms_dispatch_queue_id_seq",
+        "direct_edges": [
+          {
+            "peer": "column id of table sms_dispatch_queue",
+            "type": "i",
+            "direction": "outgoing",
+            "multiplicity": 1
+          },
+          {
+            "peer": "schema public",
+            "type": "n",
+            "direction": "outgoing",
+            "multiplicity": 1
+          }
+        ]
+      },
+      {
+        "identity": "tweet_sms_report_snapshots",
+        "direct_edges": [
+          {
+            "peer": "constraint tweet_sms_report_snapshots_pkey on table tweet_sms_report_snapshots",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "constraint tweet_sms_report_snapshots_tenant_id_fkey on table tweet_sms_report_snapshots",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "default value for column created_at of table tweet_sms_report_snapshots",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "default value for column delivered_count of table tweet_sms_report_snapshots",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "default value for column failed_count of table tweet_sms_report_snapshots",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "default value for column sent_count of table tweet_sms_report_snapshots",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "default value for column total_cost of table tweet_sms_report_snapshots",
+            "type": "a",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "internal TOAST relation",
+            "type": "i",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "sequence tweet_sms_report_snapshots_id_seq",
+            "type": "i",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "type tweet_sms_report_snapshots",
+            "type": "i",
+            "direction": "incoming",
+            "multiplicity": 1
+          },
+          {
+            "peer": "schema public",
+            "type": "n",
+            "direction": "outgoing",
+            "multiplicity": 1
+          }
+        ]
+      },
+      {
+        "identity": "tweet_sms_report_snapshots_id_seq",
+        "direct_edges": [
+          {
+            "peer": "column id of table tweet_sms_report_snapshots",
+            "type": "i",
+            "direction": "outgoing",
+            "multiplicity": 1
+          },
+          {
+            "peer": "schema public",
+            "type": "n",
+            "direction": "outgoing",
+            "multiplicity": 1
+          }
+        ]
+      }
+    ],
+    "routine_body_mentions": [
+      {
+        "name": "emergency_requests",
+        "routine_body_mentions": []
+      },
+      {
+        "name": "p6_assert_subscription_guard",
+        "routine_body_mentions": []
+      },
+      {
+        "name": "p6_subscription_access_status",
+        "routine_body_mentions": [
+          {
+            "args": "",
+            "name": "p6_assert_subscription_guard",
+            "schema": "public"
+          }
+        ]
+      },
+      {
+        "name": "powerhub_create_invoice_share_link",
+        "routine_body_mentions": [
+          {
+            "args": "bigint, bigint, bigint",
+            "name": "powerhub_enqueue_invoice_sms",
+            "schema": "public"
+          },
+          {
+            "args": "bigint, bigint, bigint, text, bigint, bigint, text, text",
+            "name": "powerhub_queue_payment_sms",
+            "schema": "public"
+          },
+          {
+            "args": "bigint, bigint, bigint, bigint[]",
+            "name": "powerhub_queue_selected_invoice_sms",
+            "schema": "public"
+          }
+        ]
+      },
+      {
+        "name": "powerhub_mobile_touch_session",
+        "routine_body_mentions": []
+      },
+      {
+        "name": "sms_dispatch_queue",
+        "routine_body_mentions": []
+      },
+      {
+        "name": "tweet_sms_report_snapshots",
+        "routine_body_mentions": []
+      }
+    ],
+    "dependencyClosureApproved": false,
+    "nonhistorical_database_references": [
+      {
+        "name": "emergency_requests",
+        "references": []
+      },
+      {
+        "name": "p6_assert_subscription_guard",
+        "references": []
+      },
+      {
+        "name": "p6_subscription_access_status",
+        "references": []
+      },
+      {
+        "name": "powerhub_create_invoice_share_link",
+        "references": [
+          {
+            "kind": "routine",
+            "schema": "public",
+            "identity": "powerhub_enqueue_invoice_sms(bigint, bigint, bigint)"
+          },
+          {
+            "kind": "routine",
+            "schema": "public",
+            "identity": "powerhub_queue_payment_sms(bigint, bigint, bigint, text, bigint, bigint, text, text)"
+          },
+          {
+            "kind": "routine",
+            "schema": "public",
+            "identity": "powerhub_queue_selected_invoice_sms(bigint, bigint, bigint, bigint[])"
+          }
+        ]
+      },
+      {
+        "name": "powerhub_mobile_touch_session",
+        "references": []
+      },
+      {
+        "name": "sms_dispatch_queue",
+        "references": []
+      },
+      {
+        "name": "tweet_sms_report_snapshots",
+        "references": []
+      }
+    ],
+    "invoice_share_caller_source": [
+      {
+        "name": "powerhub_enqueue_invoice_sms",
+        "args": "bigint, bigint, bigint",
+        "digest": "4c1de074821ba642b37e4ecbf8d9ac622456508a47801287f03df008f6f6520e",
+        "call": "public.powerhub_create_invoice_share_link(\n      p_tenant_id, p_site_id, v_actor_user_id, v_invoice.id,\n      encode(digest(v_share_token, 'sha256'), 'hex'), left(v_share_token, 8), null\n    );"
+      },
+      {
+        "name": "powerhub_queue_payment_sms",
+        "args": "bigint, bigint, bigint, text, bigint, bigint, text, text",
+        "digest": "08c3aae09140f570361bd26979c8b214dbaaf551738ee7ac65601c36c625e43b",
+        "call": "public.powerhub_create_invoice_share_link(\n        p_tenant_id,\n        p_site_id,\n        p_user_id,\n        p_invoice_id,\n        encode(digest(v_share_token, 'sha256'), 'hex'),\n        left(v_share_token, 8),\n        null\n      );"
+      },
+      {
+        "name": "powerhub_queue_selected_invoice_sms",
+        "args": "bigint, bigint, bigint, bigint[]",
+        "digest": "0c5fe4722578a8c682573068e0c5dd7c4fb083be5b02a42d3fee13c2b6d3f929",
+        "call": "public.powerhub_create_invoice_share_link(\n        p_tenant_id,p_site_id,v_actor_user_id,v_invoice.id,encode(digest(v_share_token,'sha256'),'hex'),left(v_share_token,8),null\n      );"
+      }
+    ]
+  }
+}

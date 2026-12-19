@@ -15,6 +15,8 @@ import { aiSupportRouter } from "./ai-support-router";
 import { platformAnnouncementsRouter } from "./platform-announcements-router";
 import { adminFeatureControlsRouter } from "./admin-feature-controls-router";
 import { adminPerformanceRouter } from "./admin-performance-router";
+import { financialDepositCorrectionCandidateRouter } from "./financial-deposit-correction-candidate-router";
+import { offlineReadingRuntimeRouter } from "./offline-reading-runtime-router";
 
 const adminRuntimeRouter = router({
   ...adminRouterWithSupabasePlatformSetting._def.record,
@@ -24,7 +26,7 @@ const adminRuntimeRouter = router({
   ...adminPerformanceRouter._def.record,
 });
 
-const powerhubAppRouter = mergeRouters(powerhubRuntimeRouter, router({ performance: powerhubDashboardRouter }));
+const powerhubAppRouter = mergeRouters(powerhubRuntimeRouter, router({ performance: powerhubDashboardRouter, depositCorrectionsCandidate: financialDepositCorrectionCandidateRouter, offlineReadings: offlineReadingRuntimeRouter }));
 
 const platformContactSettingsRouter = router({
   public: publicProcedure.query(async () => {

@@ -66,6 +66,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes postgresql-client
       - name: Two independent disposable Staging history restores
+        # Independent opt-in; request preflight, approved branch, and the
+        # protected Environment remain mandatory. Unset means restore only.
+        env:
+          SHADOW_CBA_COMPOSE_AFTER_RESTORE: ${{ vars.PR359_ENABLE_STAGING_CBA_COMPOSE }}
         run: |
           bash -n scripts/pr359-shadow/run.sh
           bash -n scripts/pr359-r4/staging-atomic-export.sh

@@ -23,6 +23,21 @@ describe("استيراد المشتركين من Excel", () => {
     expect(screen.getByLabelText("رفع ملف Excel", { selector: "input" })).toHaveAttribute("accept", expect.stringContaining(".xlsx"));
   });
 
+  it("ينقل التأمين الإحصائي فقط من عمود Excel الاختياري دون إنشاء بيانات دفع",async()=>{
+    const {default:ExcelJS}=await loadExcelJS();
+    const wb=new ExcelJS.Workbook(); const sheet=wb.addWorksheet("import");
+    sheet.addRow(["الاسم الكامل","رقم الجوال الدولي","رقم واتساب","العنوان","نوع الاشتراك","الرقم المرجعي","القراءة الافتتاحية","تاريخ القراءة الافتتاحية","التأمين الإحصائي فقط"]);
+    sheet.addRow(["مشترك إحصائي","+970599000098","","","سكني","","","",125.5]);
+    const upload={name:"statistics.xlsx",arrayBuffer:vi.fn().mockResolvedValue(await wb.xlsx.writeBuffer())} as unknown as File;
+    render(<BulkSubscriberImport siteId={7} onSaved={state.onSaved}/>);
+    const input=screen.getByLabelText("رفع ملف Excel",{selector:"input"});
+    Object.defineProperty(input,"files",{configurable:true,value:[upload]});fireEvent.change(input);
+    await vi.waitFor(()=>expect(screen.getByText("مشترك إحصائي")).toBeInTheDocument());
+    expect(screen.getByText("125.5")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button",{name:/حفظ 1 مشتركاً سليماً/}));
+    expect(state.mutate).toHaveBeenCalledWith(expect.objectContaining({rows:[{sourceRow:2,subscriberNo:undefined,fullName:"مشترك إحصائي",phone:"+970599000098",whatsappNumber:undefined,address:undefined,subscriptionType:"residential",importedDepositStatistic:"125.5"}]}));
+  });
+
   it("لا يرسل الرقم المرجعي عند إنشاء مشترك جديد، ويترك رقم المشترك للخادم", async () => {
     const { default: ExcelJS } = await loadExcelJS();
     const sourceWorkbook = new ExcelJS.Workbook();

@@ -1,0 +1,38 @@
+{
+  "format": "powerhub-cba-raw-replay-structural-observation-v1",
+  "cli": {
+    "revision": "543dfb01d031793c6660c98e35a45e5c5f521e9c",
+    "run": 48988890760,
+    "artifact": 16623215479,
+    "archiveSha256": "f7edc7f730ebd350a10eabb2f483534a47e4535940f6ac37ff456247e7b77550"
+  },
+  "probe": {
+    "revision": "18760beae7ce94b310d3911b4da94888af11ec32",
+    "run": 48988894804,
+    "artifact": 16622684771,
+    "archiveSha256": "c1a43e8a927ffe49eca52de197ebbca492a2738081f8afcac51f16143bc0e7c6"
+  },
+  "observations": {
+    "rootObjects": 1022,
+    "rootObjectsExact": 1022,
+    "rawIncomingDigestDifferences": 114,
+    "changedFields": [
+      "incoming_sha256"
+    ],
+    "incomingEvidenceRoots": 322,
+    "rawDigestBindingsExact": true,
+    "structuralDigestMatches": 322,
+    "changedRootsWithOneVerifiedToastEdgeOnEachSide": 114,
+    "unexplainedStructuralDifferences": 0,
+    "schemasEqual": true,
+    "creationDefaultsEqual": true,
+    "reviewedColumnLayoutsEqual": true,
+    "managedRootDependencyEdgesEqual": true,
+    "managedChildDependencyEdgesEqual": true
+  },
+  "scope": "two disposable local precomposition replay catalogs only",
+  "historicalProvenanceApproved": false,
+  "ownershipApproved": false,
+  "fullCallerClosureApproved": false,
+  "releaseAuthorized": false
+}

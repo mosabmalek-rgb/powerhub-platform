@@ -1,0 +1,329 @@
+name: CB-A local historical schema replay and draft composition
+on:
+  push:
+    branches: [test/cba-runtime-integration-20261207]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  historical-schema:
+    outputs:
+      candidate_package_verified: ${{ steps.candidate_package_verify.outcome }}
+    if: github.ref == 'refs/heads/test/cba-runtime-integration-20261207'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: supabase/setup-cli@v3
+        with:
+          version: 3.5.0
+      - name: Validate replay and larger batch diagnostics before starting Docker
+        run: |
+          bash -n scripts/pr359-cba-rls-history-probe.sh
+          bash scripts/pr359-cba-park-cron-launcher.test.sh
+          node --check scripts/pr359-cba-dated-lookahead.mjs
+          node scripts/pr359-cba-dated-lookahead.mjs --self-test
+          node --test scripts/pr359-cba-compare-raw-replays.test.mjs
+      - name: Prepare fresh unlinked local project
+        run: |
+          bash scripts/pr359-cba-prepare-local-project.sh pr359-cba-local-schema
+      - name: Start verified unlinked local stack
+        id: local_start
+        run: |
+          set -euo pipefail
+          cd "$LOCAL_PROJECT"
+          test ! -e supabase/.temp/project-ref
+          supabase start
+          test "$(docker --host unix:///var/run/docker.sock inspect -f '{{.State.Running}}' supabase_db_pr359-cba-local-schema)" = true
+      - name: Verify immutable raw history negative control (0005 / 42883)
+        id: historical_replay
+        run: |
+          set -euo pipefail
+          cd "$LOCAL_PROJECT"
+          test ! -e supabase/.temp/project-ref
+          test "$(git hash-object "$GITHUB_WORKSPACE/supabase/migrations/0005_restrict_rls_event_trigger.sql")" = df8b565d89f58827780fa720df850cdd81765d51
+          cp "$GITHUB_WORKSPACE"/supabase/migrations/*.sql supabase/migrations/
+          raw_log="$RUNNER_TEMP/cba-raw-history-control.log"
+          reset_help="$(supabase db reset --help)"
+          reset_args=(db reset --no-seed)
+          if grep -q -- '--local' <<< "$reset_help"; then
+            reset_args+=(--local)
+          fi
+          if supabase "${reset_args[@]}" > "$raw_log" 2>&1; then
+            cat "$raw_log"
+            echo 'CB_A_RAW_HISTORY_UNEXPECTED_SUCCESS: investigate provenance before using a different baseline' >&2
+            exit 1
+          fi
+          cat "$raw_log"
+          test "$(grep '^Applying migration ' "$raw_log" | tail -n 1)" = 'Applying migration 0005_restrict_rls_event_trigger.sql...'
+          test "$(grep -m 1 '^ERROR:' "$raw_log")" = 'ERROR: function public.rls_auto_enable() does not exist (SQLSTATE 42883)'
+          echo 'PR359_CBA_IMMUTABLE_RAW_HISTORY_EXPECTED_FAILURE; historical acceptance remains false'
+      - name: Execute pinned historical repairs and all 624 dated files on disposable stack
+        id: candidate_compose
+        env:
+          CBA_SCHEMA_SNAPSHOT: ${{ runner.temp }}/cba-public-schema-candidate
+        run: bash scripts/pr359-cba-rls-history-probe.sh
+      - name: Publish exact repaired replay ledger
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-repaired-historical-execution-ledger
+          path: |
+            ${{ runner.temp }}/cba-repaired-historical-execution.json
+            ${{ runner.temp }}/cba-repaired-dated-execution.tsv
+          if-no-files-found: error
+          retention-days: 14
+      - name: Verify candidate package identity and checksums
+        if: always() && steps.candidate_compose.outcome == 'success'
+        id: candidate_package_verify
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/cba-public-schema-candidate"
+          sha256sum -c SHA256SUMS
+          grep -Fxq "commit=$GITHUB_SHA" manifest.txt
+          grep -Fxq 'release_authorized=false' manifest.txt
+          node --input-type=module -e '
+          import assert from "node:assert/strict";
+          import fs from "node:fs";
+          const r=JSON.parse(fs.readFileSync("source-inventory.json","utf8"));
+          assert.equal(r.revision,process.env.GITHUB_SHA);
+          assert.equal(r.releaseAuthorized,false);
+          assert.equal(r.counts.datedMigrationFiles,624);
+          assert.equal(r.candidateInputs.length,r.counts.candidateInputs);
+          assert.ok(r.candidateInputs.length>10);
+          const c=JSON.parse(fs.readFileSync("candidate-identity-comparison.json","utf8"));
+          assert.equal(c.revision,process.env.GITHUB_SHA);
+          assert.equal(c.ownershipApproved,false);
+          assert.equal(c.releaseAuthorized,false);
+          assert.equal(c.counts.historical,978);
+          assert.equal(c.counts.matched+c.counts.historicalOnly,978);
+          assert.equal(c.fingerprints.summary.matched,c.counts.matched);
+          assert.equal(c.fingerprints.summary.exact+c.fingerprints.summary.changed,c.counts.matched);
+          assert.equal(c.fingerprints.ownershipApproved,false);
+          assert.equal(c.fingerprints.fullRelationDdlProven,false);
+          assert.equal(c.sourceReview.counts.total,c.counts.historicalOnly+c.counts.candidateOnly+c.fingerprints.summary.changed);
+          assert.equal(c.sourceReview.counts.withReferences+c.sourceReview.counts.withoutReferences,c.sourceReview.counts.total);
+          assert.equal(c.sourceReview.fullCallerClosureApproved,false);
+          assert.equal(c.sourceReview.releaseAuthorized,false);
+          assert.ok(fs.statSync("application-schema.sql").size>0);
+          console.log("PR359_CBA_SCHEMA_PACKAGE_IDENTITY_PASS; candidate only");
+          '
+      - name: Upload candidate schema and identity comparison after successful local composition
+        if: always() && steps.candidate_package_verify.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-public-schema-candidate
+          path: ${{ runner.temp }}/cba-public-schema-candidate/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload raw pre-composition probe catalog
+        if: always() && steps.candidate_compose.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-raw-probe-catalog
+          path: |
+            ${{ runner.temp }}/cba-raw-probe-catalog.json
+            ${{ runner.temp }}/cba-raw-probe-revision.txt
+            ${{ runner.temp }}/cba-raw-probe-dependencies.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Classify disposable PostgreSQL failure without exposing log contents
+        if: failure() && steps.local_start.outcome == 'success'
+        run: |
+          set -euo pipefail
+          docker --host unix:///var/run/docker.sock logs --since 20m supabase_db_pr359-cba-local-schema 2>&1 | python3 -c '
+          import sys
+          patterns = {
+              "recovery": ("database system is in recovery mode", "redo starts at", "automatic recovery"),
+              "backend_exit": ("terminated by signal", "server process was terminated", "terminating any other active server processes"),
+              "panic": ("panic:",),
+              "resource": ("no space left on device", "out of memory", "cannot allocate memory"),
+          }
+          counts = dict.fromkeys(patterns, 0)
+          for line in sys.stdin:
+              line = line.lower()
+              for key, terms in patterns.items():
+                  if any(term in line for term in terms):
+                      counts[key] += 1
+          print("PR359_CBA_LOCAL_POSTGRES_DIAGNOSTIC_COUNTS " + " ".join(f"{k}={v}" for k, v in counts.items()))
+          ' || echo 'PR359_CBA_LOCAL_POSTGRES_DIAGNOSTIC_UNAVAILABLE'
+      - name: Cleanup disposable local stack
+        if: always()
+        run: |
+          LOCAL_PROJECT="$RUNNER_TEMP/pr359-cba-local-schema"
+          if test -f "$LOCAL_PROJECT/supabase/config.toml" || test -f "$LOCAL_PROJECT/supabase/config.jsonc" || test -f "$LOCAL_PROJECT/supabase/config.json"; then
+            cd "$LOCAL_PROJECT"
+            supabase stop --no-backup
+          fi
+      - name: Preserve non-authorizing boundary
+        if: always()
+        run: echo 'HISTORICAL_REPLAY_ACCEPTANCE=FALSE; FULL_SCHEMA_ACCEPTANCE=FALSE; FULL_CALLER_CLOSURE_APPROVED=FALSE; CB_A_FINAL_APPROVED=FALSE'
+
+  independent-schema-restore:
+    needs: historical-schema
+    if: ${{ always() && needs.historical-schema.outputs.candidate_package_verified == 'success' && github.ref == 'refs/heads/test/cba-runtime-integration-20261207' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: supabase/setup-cli@v3
+        with:
+          version: 3.5.0
+      - uses: actions/download-artifact@v4
+        with:
+          name: cba-public-schema-candidate
+          path: ${{ runner.temp }}/cba-independent-input
+      - name: Verify and classify the complete A5 identity union
+        run: |
+          set -euo pipefail
+          node scripts/pr359-cba-a5-disposition.mjs "$RUNNER_TEMP/cba-independent-input" "$RUNNER_TEMP/cba-a5-disposition.json"
+          node --input-type=module -e '
+          import assert from "node:assert/strict";
+          import fs from "node:fs";
+          const r=JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP+"/cba-a5-disposition.json","utf8"));
+          assert.equal(r.revision,process.env.GITHUB_SHA);
+          assert.equal(r.counts.total,r.counts.candidate+r.counts.historicalProtected);
+          assert.equal(r.counts.unboundManagedSections,0);
+          assert.equal(r.counts.historicalWithoutGroup,0);
+          assert.deepEqual(r.destructiveAllowlist,[]);
+          assert.equal(r.ownershipApproved,false);
+          assert.equal(r.dependencyClosureApproved,false);
+          assert.equal(r.releaseAuthorized,false);
+          '
+      - name: Upload verified A5 disposition evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-a5-disposition
+          path: ${{ runner.temp }}/cba-a5-disposition.json
+          if-no-files-found: error
+          retention-days: 14
+      - run: npm install --global pnpm@10.34.5
+      - run: pnpm install --frozen-lockfile
+      - name: Prepare second fresh unlinked project on independent runner
+        run: bash scripts/pr359-cba-prepare-local-project.sh pr359-cba-independent-restore
+      - name: Start second disposable local stack without application migrations
+        run: |
+          set -euo pipefail
+          cd "$LOCAL_PROJECT"
+          test ! -e supabase/.temp/project-ref
+          test -z "$(find supabase/migrations -maxdepth 1 -name '*.sql' -print)"
+          supabase start
+          test "$(docker --host unix:///var/run/docker.sock inspect -f '{{.State.Running}}' supabase_db_pr359-cba-independent-restore)" = true
+      - name: Import and compare expanded schema independently
+        run: bash scripts/pr359-cba-independent-restore.sh
+      - name: Upload exact independently restored baseline candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-verified-baseline-candidate
+          path: ${{ runner.temp }}/cba-verified-baseline-candidate/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload independent parity report even when the strict comparison fails
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-independent-parity-report
+          path: ${{ runner.temp }}/cba-independent-parity-report.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Classify independent local PostgreSQL failure without exposing logs
+        if: failure()
+        run: |
+          set -euo pipefail
+          docker --host unix:///var/run/docker.sock logs --since 25m supabase_db_pr359-cba-independent-restore 2>&1 | python3 -c '
+          import sys
+          groups = {
+              "non_backend_signal": ("is not a postgresql backend process",),
+              "backend_exit": ("terminated by signal", "server process was terminated", "terminating any other active server processes"),
+              "recovery": ("database system is in recovery mode", "redo starts at", "automatic recovery"),
+              "panic": ("panic:",),
+              "resource": ("no space left on device", "out of memory", "cannot allocate memory"),
+          }
+          counts = dict.fromkeys(groups, 0)
+          for line in sys.stdin:
+              line = line.lower()
+              for key, terms in groups.items():
+                  if any(term in line for term in terms):
+                      counts[key] += 1
+          print("PR359_CBA_INDEPENDENT_POSTGRES_DIAGNOSTIC_COUNTS " + " ".join(f"{k}={v}" for k,v in counts.items()))
+          ' || echo 'PR359_CBA_INDEPENDENT_POSTGRES_DIAGNOSTIC_UNAVAILABLE'
+      - name: Classify local GoTrue failure without exposing credentials or log payloads
+        if: failure()
+        run: |
+          set -euo pipefail
+          project=pr359-cba-independent-restore
+          test "${LOCAL_PROJECT:-}" = "$RUNNER_TEMP/$project"
+          test ! -e "$LOCAL_PROJECT/supabase/.temp/project-ref"
+          test ! -L "$LOCAL_PROJECT/supabase/.temp/project-ref"
+          docker_local() { docker --host unix:///var/run/docker.sock "$@"; }
+          auth_name="supabase_auth_$project"
+          auth_id="$(docker_local inspect -f '{{.Id}}' "$auth_name" 2>/dev/null)" || {
+            echo PR359_CBA_GOTRUE_DIAGNOSTIC_UNAVAILABLE; exit 0;
+          }
+          [[ "$auth_id" =~ ^[a-f0-9]{64}$ ]]
+          [[ "$(docker_local inspect -f '{{.Name}}' "$auth_id")" == "/$auth_name" ]]
+          docker_local logs --since 25m --tail 500 "$auth_id" 2>&1 | python3 -c '
+          import json, re, sys
+          groups = {
+              "connection": ("failed to connect", "connection refused", "broken pipe", "connection reset"),
+              "privilege": ("permission denied", "insufficient privilege"),
+              "relation": ("does not exist", "undefined table", "undefined column"),
+              "constraint": ("violates", "duplicate key"),
+              "transaction": ("errors occurred during transaction", "transaction is aborted"),
+              "create_user": ("database error creating new user", "error creating user"),
+          }
+          allowed = set("08000 08001 08003 08004 08006 08P01 22023 23502 23503 23505 23514 25P02 28000 28P01 3D000 3F000 42501 42601 42703 42883 42P01 53300 55000 57P01 57P03 XX000 P0001".split())
+          counts = dict.fromkeys(groups, 0)
+          codes = set()
+          relevant = 0
+          for line in sys.stdin:
+              try:
+                  record = json.loads(line)
+              except ValueError:
+                  continue
+              if not isinstance(record, dict):
+                  continue
+              if record.get("level") not in ("error", "fatal", "panic") and record.get("status") != 500:
+                  continue
+              relevant += 1
+              error = " ".join(str(record.get(k, "")) for k in ("error", "msg", "message"))
+              codes.update(set(re.findall(r"SQLSTATE\s+([0-9A-Z]{5})\b", error)) & allowed)
+              for key, terms in groups.items():
+                  counts[key] += any(term in error.lower() for term in terms)
+          print("PR359_CBA_GOTRUE_FAILURE_CLASSES rows=" + str(relevant)
+                + " sqlstates=" + (",".join(sorted(codes)) or "none")
+                + " " + " ".join(f"{key}={value}" for key, value in counts.items()))
+          ' || echo PR359_CBA_GOTRUE_DIAGNOSTIC_UNAVAILABLE
+          db_name="supabase_db_$project"
+          db_id="$(docker_local inspect -f '{{.Id}}' "$db_name" 2>/dev/null)" || exit 0
+          [[ "$db_id" =~ ^[a-f0-9]{64}$ ]]
+          [[ "$(docker_local inspect -f '{{.Name}}' "$db_id")" == "/$db_name" ]]
+          docker_local exec -i "$db_id" psql -X -w -h /var/run/postgresql -U postgres -d postgres -v ON_ERROR_STOP=1 -qAt 2>/dev/null <<'SQL' || echo PR359_CBA_GOTRUE_CATALOG_DIAGNOSTIC_UNAVAILABLE
+          BEGIN READ ONLY;
+          SELECT 'PR359_CBA_GOTRUE_CATALOG users_insert='
+              || has_table_privilege('supabase_auth_admin','auth.users','INSERT')
+              || ' identities_insert='
+              || has_table_privilege('supabase_auth_admin','auth.identities','INSERT')
+              || ' auth_schema=' || has_schema_privilege('supabase_auth_admin','auth','USAGE')
+              || ' enabled_user_triggers='
+              || (SELECT count(*) FROM pg_trigger WHERE tgrelid='auth.users'::regclass AND NOT tgisinternal AND tgenabled<>'D');
+          ROLLBACK;
+          SQL
+      - name: Cleanup independent local stack
+        if: always()
+        run: |
+          project="$RUNNER_TEMP/pr359-cba-independent-restore"
+          if test -f "$project/supabase/config.toml"; then
+            cd "$project"
+            test ! -e supabase/.temp/project-ref
+            supabase stop --no-backup
+          fi
+      - name: Preserve non-authorizing boundary
+        if: always()
+        run: echo 'FULL_SCHEMA_ACCEPTANCE=FALSE; OWNERSHIP_APPROVED=FALSE; CB_A_FINAL_APPROVED=FALSE'

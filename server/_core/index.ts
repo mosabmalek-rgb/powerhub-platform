@@ -93,7 +93,27 @@ export function createPowerHubApp() {
         fuelAlerts: fuelAlertEvaluationResult,
         maintenanceAlerts: maintenanceAlertEvaluationResult,
       };
-      return res.status(200).json({ ok: true, ...result });
+      // A completed scheduler invocation is not proof that every automation,
+      // dispatch, or audit succeeded. Preserve the completed work and avoid
+      // treating an ambiguous delivery as a request to resend it.
+      const requiresReview =
+        invoiceResult.failed > 0 || invoiceResult.needsReview > 0 ||
+        invoiceResult.unconfirmedAudits > 0 ||
+        unifiedAutomationResult.blockedScopes > 0 ||
+        unifiedAutomationResult.unconfirmedAudits > 0 ||
+        unifiedAutomationResult.unconfirmedClaims > 0 ||
+        unifiedAutomationResult.unconfirmedFinalizations > 0 ||
+        unifiedAutomationResult.results.some(row =>
+          row.status === "failed" || row.status === "unconfirmed" ||
+          (typeof row.failed === "number" && row.failed > 0)) ||
+        unifiedDispatchResult.blockedScopes > 0 ||
+        unifiedDispatchResult.failed > 0 || unifiedDispatchResult.needsReview > 0 ||
+        unifiedDispatchResult.unconfirmedAudits > 0;
+      return res.status(200).json({
+        ok: !requiresReview,
+        status: requiresReview ? "completed_with_unresolved" : "completed",
+        ...result,
+      });
     } catch (error) {
       console.error("[process-invoice-notifications] scheduled run failed", error);
       return res.status(500).json({ ok: false, error: "invoice_notification_schedule_failed" });

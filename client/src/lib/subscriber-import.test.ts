@@ -90,3 +90,9 @@ describe("تحضير استيراد المشتركين", () => {
     expect(make("12.523").errors.join(" ")).toContain("منزلتين عشريتين");
   });
 });
+
+it("validates optional non-financial imported deposit statistics",()=>{
+ const base={fullName:"CB-A import",phone:"+970599000099",address:"",subscriptionType:"سكني"};
+ for(const value of ["0","125.50","12.5",""])expect(prepareSubscriberImport([{...base,importedDepositStatistic:value}])[0].status).toBe("ready");
+ for(const value of ["-1","1.234","1e5","NaN","1000000000000"])expect(prepareSubscriberImport([{...base,importedDepositStatistic:value}])[0].status).toBe("error");
+});

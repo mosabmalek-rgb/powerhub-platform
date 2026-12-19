@@ -1,0 +1,124 @@
+import {readFileSync} from "node:fs";
+import {createHash} from "node:crypto";
+import test from "node:test";
+import assert from "node:assert/strict";
+import {verifyOwnershipBoundary,reconcileIncomingReview,verifyProtectedArchiveFingerprints} from "./pr359-cba-a5-ownership-boundary.mjs";
+
+const revision="a".repeat(40);
+function fixture(){
+ const [app,shared,archive]=["a","b","c"].map(id=>({schema:"public",kind:"function",id}));
+ const owner={owner:"postgres",extension_name:""};
+ const section={root:shared.id,schema:"public",type:"FUNCTION",managedSchemas:["auth"]};
+ const edge={identity:shared.id,edge:{peerSchema:"auth"}};
+ const catalog={objects:[{...app,...owner},{...shared,...owner}],managedRootDependencyEdges:[],managedChildDependencyEdges:[edge]};
+ const comparison={revision,ownershipApproved:false,releaseAuthorized:false,historicalOnly:[archive],counts:{candidate:2,historicalOnly:1},
+  combinedFrontier:{counts:{total:2},review:[{...shared,category:"candidate_only",metadataFields:[],dependencyFields:[]},{...archive,category:"historical_only"}]}};
+ const noApproval={ownershipApproved:false,dependencyClosureApproved:false,retirementApproved:false};
+ const retain={...noApproval,owner:"postgres",extension:"",managedCatalogDependencyEdges:[],managedCatalogEdgeGroups:0,metadataFields:[],dependencyFields:[]};
+ const disposition={revision,...noApproval,appOwnedApproved:false,releaseAuthorized:false,destructiveAllowlist:[],unboundManagedSections:[],managedSections:[section],
+  counts:{total:3,candidate:2,historicalProtected:1,frontier:2,classification:{APP_OWNED_CANDIDATE:1,SHARED_DEPENDENCY_CANDIDATE:1,HISTORICAL_PROTECTED:1},
+   frontierClassification:{SHARED_DEPENDENCY_CANDIDATE:1,HISTORICAL_PROTECTED:1}},
+  rows:[
+   {...app,...retain,classification:"APP_OWNED_CANDIDATE",frontier:null,disposition:"RETAIN_CANDIDATE_NO_OBSERVED_DELTA",managedSourceSections:[],managedChildDependencyEdges:[]},
+   {...shared,...retain,classification:"SHARED_DEPENDENCY_CANDIDATE",frontier:"candidate_only",disposition:"RETAIN_CANDIDATE_REVIEW_DELTA",managedSourceSections:[section],managedChildDependencyEdges:[edge]},
+   {...archive,...noApproval,classification:"HISTORICAL_PROTECTED",frontier:"historical_only",stagingSourceArchived:true},
+  ]};
+ return [catalog,comparison,disposition];
+}
+
+test("inventory is complete, deterministic, and non-authorizing",()=>{
+ const result=verifyOwnershipBoundary(...fixture(),revision);
+ assert.deepEqual(result.unresolvedFrontier.map(r=>r.id),["b","c"]);
+ assert.equal(result.unresolvedFrontierCount,2);
+ assert.equal(result.ownershipApproved,false);
+ assert.equal(result.retirementApproved,false);
+});
+test("rejects missing identities, stale evidence, unbound dependencies, and premature decisions",()=>{
+ for(const mutate of [
+  a=>a[1].revision="b".repeat(40), a=>a[2].rows.pop(),
+  a=>a[2].rows[1].classification="APP_OWNED_CANDIDATE",
+  a=>a[2].rows[1].managedChildDependencyEdges=[],
+  a=>a[2].rows[1].managedSourceSections=[],
+  a=>a[2].managedSections.push({root:"missing"}),
+  a=>a[2].rows[0].owner="different",
+  a=>a[2].rows[2].retirementApproved=true,
+  a=>a[2].counts.frontierClassification.HISTORICAL_PROTECTED=0,
+ ]){
+  const args=fixture();mutate(args);assert.throws(()=>verifyOwnershipBoundary(...args,revision));
+ }
+});
+
+function incomingFixture(){
+ const id="public.example#r", oldDigest="2".repeat(64), newDigest="3".repeat(64);
+ const metadata={kind:"relation",identity:id,incoming_edges:2,outgoing_edges:1,outgoing_sha256:"4".repeat(64),
+  managed_incoming:0,managed_outgoing:0,unidentified_incoming:0,unidentified_outgoing:0};
+ const old={...metadata,incoming_sha256:oldDigest}, current={...metadata,incoming_sha256:newDigest};
+ const row={schema:"public",kind:"relation",id,frontier:"changed",metadataFields:[],dependencyFields:["incoming_sha256"],
+  reviewerLane:"incoming_digest_only",classification:"APP_OWNED_CANDIDATE",
+  ownershipApproved:false,dependencyClosureApproved:false,retirementApproved:false,
+  incomingDependencyReview:{historicalDigest:oldDigest,candidateDigest:newDigest,edgeCount:2,
+   toastIdentityReview:{exactHistoricalDigestReconstructed:true,reconstructedDigest:oldDigest}}};
+ return [{archivedAlgorithmRootDependencies:[current]},{
+  rows:[row,{schema:"public",kind:"function",id:"another()",frontier:"changed",reviewerLane:"definition_or_structure_change"}],
+  counts:{frontier:2,incomingToastCounts:{exactHistoricalDigestReconstructed:1},incomingFkCounts:{exactHistoricalDigestReconstructed:0}}
+ },{entries:[old]}];
+}
+
+test("exact incoming digest triage preserves ownership and other technical review",()=>{
+ const proof=reconcileIncomingReview(...incomingFixture());
+ assert.deepEqual(proof.reconstructed,[{id:"public.example#r",reason:"TOAST_IDENTITY_ONLY"}]);
+ assert.deepEqual(proof.remainingTechnicalReview,[{id:"another()",lane:"definition_or_structure_change"}]);
+ assert.equal(proof.ownershipFrontierUnchanged,2);
+ assert.equal(proof.ownershipApproved,false);
+});
+
+test("rejects stale digests, mixed metadata and promoted ownership",()=>{
+ for(const mutate of [
+  v=>v[0].archivedAlgorithmRootDependencies[0].incoming_sha256="9".repeat(64),
+  v=>v[2].entries[0].outgoing_edges++,
+  v=>v[1].rows[0].metadataFields.push("owner"),
+  v=>v[1].rows[0].ownershipApproved=true,
+  v=>v[1].counts.incomingToastCounts.exactHistoricalDigestReconstructed=2,
+ ]){
+  const vals=incomingFixture();mutate(vals);assert.throws(()=>reconcileIncomingReview(...vals));
+ }
+});
+
+
+test("protected archive independently matches archived capture and rejects changed metadata",()=>{
+ const archive=JSON.parse(readFileSync(new URL("../docs/security/pr359-cba-historical-live-source-archive-20261216.json",import.meta.url)));
+ const fingerprints=JSON.parse(readFileSync(new URL("../docs/security/pr359-r4-staging-live-ownership-fingerprints-20261123.json",import.meta.url)));
+ const expected=[
+  ...archive.functions.map(f=>f.proname+"("+f.args+")"),
+  ...archive.tables.map(r=>"public."+r.relname+"#r"),
+  ...archive.sequences.map(r=>"public."+r.relname+"#S"),
+ ];
+ assert.equal(expected.length,10);
+ const result=verifyProtectedArchiveFingerprints(archive,fingerprints,expected);
+ assert.equal(result.identities.length,10);
+ assert.equal(result.relationStructureVerified,true);
+ assert.equal(result.relationStructureCount,6);
+ assert.equal(result.fullExecutableDdlVerified,false);
+ assert.equal(result.ownershipApproved,false);
+ assert.equal(result.retirementApproved,false);
+ for(const mutate of [
+  a=>{a.functions[0].definition+=" ";a.functions[0].digest=createHash("sha256").update(a.functions[0].definition).digest("hex");},
+  a=>{a.functions[0].security_definer=!a.functions[0].security_definer;},
+  a=>{a.tables[0].relforcerowsecurity=!a.tables[0].relforcerowsecurity;},
+  a=>{a.tables[0].columns[0].type="integer";},
+  a=>{a.tables[1].columns[1].not_null=false;},
+  a=>{a.tables[2].constraints.pop();},
+  a=>{a.tables[0].indexes[0]=a.tables[0].indexes[0].replace("(id)","(tenant_id)");},
+  a=>{a.tables[1].policies=1;},
+  a=>{a.tables[2].triggers=1;},
+  a=>{a.sequences[0].seqmax="9223372036854775806";},
+  a=>{a.sequences[1].seqcache="2";},
+  a=>{a.sequences[2].owned_by="column id of table other";},
+  a=>{a.sequences[0].acl="";},
+  a=>{a.tables.push(a.tables[0]);},
+  a=>{a.sequences.pop();},
+ ]){
+  const changed=structuredClone(archive);mutate(changed);
+  assert.throws(()=>verifyProtectedArchiveFingerprints(changed,fingerprints,expected));
+ }
+});

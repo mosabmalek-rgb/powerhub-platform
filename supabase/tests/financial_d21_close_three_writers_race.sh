@@ -15,17 +15,23 @@ trap 'rm -rf "$tmp"' EXIT
 barrier="hashtextextended('powerhub:accrual-period:901:9101:2026-04',0)"
 deadlocks_before="$(sql "SELECT deadlocks FROM pg_stat_database WHERE datname=current_database()")"
 [[ "$deadlocks_before" =~ ^[0-9]+$ ]] || exit 1
-(sql "SELECT pg_advisory_lock($barrier);SELECT pg_sleep(5);SELECT pg_advisory_unlock($barrier);" >"$tmp/barrier" 2>&1) &
+(PGAPPNAME=cba_d21_barrier sql "SELECT pg_advisory_lock($barrier);SELECT pg_sleep(10);SELECT pg_advisory_unlock($barrier);" >"$tmp/barrier" 2>&1) &
 barrier_pid=$!
 held=0
 for n in $(seq 1 60);do
- if [[ "$(sql "SELECT NOT pg_try_advisory_lock($barrier)")" == t ]];then held=1;break;fi
+ if [[ "$(sql "SELECT EXISTS(
+  SELECT 1 FROM pg_stat_activity a JOIN pg_locks l USING (pid)
+  WHERE a.datname=current_database() AND a.application_name='cba_d21_barrier'
+    AND a.wait_event='PgSleep' AND l.locktype='advisory' AND l.granted
+    AND l.mode='ExclusiveLock' AND l.objsubid=1
+    AND l.classid::bigint=(($barrier >> 32) & 4294967295::bigint)
+    AND l.objid::bigint=($barrier & 4294967295::bigint))")" == t ]];then held=1;break;fi
  sleep .05
 done
 [[ "$held" == 1 ]] || { wait "$barrier_pid" || true;echo D21_COORDINATOR_NOT_LOCKED >&2;exit 1; }
 worker(){
  local name="$1" query="$2"
- psql -XAt --no-psqlrc -v ON_ERROR_STOP=1 --dbname "$PGDATABASE" \
+ PGAPPNAME="cba_d21_${name}" psql -XAt --no-psqlrc -v ON_ERROR_STOP=1 --dbname "$PGDATABASE" \
   -c "SELECT pg_backend_pid()" -c "$query" >"$tmp/$name" 2>&1
 }
 worker expense_a \
@@ -52,10 +58,19 @@ worker close \
 d=$!
 max_waiters=0
 for n in $(seq 1 75);do
- count="$(sql "SELECT count(DISTINCT pid) FROM pg_stat_activity
-  WHERE datname=current_database() AND wait_event_type='Lock'
-    AND (query LIKE '%D21 competing April%' OR query LIKE '%89301,901,9101%'
-      OR query LIKE '%powerhub_financial_accrual_period_lock(901,9101%');")"
+ count="$(sql "SELECT count(DISTINCT a.application_name)
+  FROM pg_stat_activity a JOIN pg_locks w USING (pid)
+  JOIN pg_locks h ON h.locktype=w.locktype AND h.database=w.database
+    AND h.classid=w.classid AND h.objid=w.objid AND h.objsubid=w.objsubid
+  JOIN pg_stat_activity b ON b.pid=h.pid
+  WHERE a.datname=current_database() AND b.datname=current_database()
+    AND a.application_name IN ('cba_d21_expense_a','cba_d21_expense_b','cba_d21_payroll','cba_d21_close')
+    AND b.application_name='cba_d21_barrier' AND b.wait_event='PgSleep'
+    AND h.granted AND NOT w.granted AND h.mode='ExclusiveLock' AND w.mode='ExclusiveLock'
+    AND w.locktype='advisory' AND w.objsubid=1 AND a.wait_event_type='Lock' AND a.wait_event='advisory'
+    AND w.classid::bigint=(($barrier >> 32) & 4294967295::bigint)
+    AND w.objid::bigint=($barrier & 4294967295::bigint)
+    AND h.pid=ANY(pg_blocking_pids(a.pid));")"
  [[ "$count" =~ ^[0-9]+$ ]] || exit 1
  if (( count > max_waiters ));then max_waiters="$count";fi
  if (( max_waiters >= 4 ));then break;fi
@@ -142,4 +157,4 @@ END \$assert\$;" >/dev/null
 [[ "$deadlocks_before" == "$(sql "SELECT deadlocks FROM pg_stat_database WHERE datname=current_database()")" ]] || {
  echo D21_NEW_DEADLOCK_DETECTED >&2;exit 1
 }
-echo "D21_THREE_SOURCE_WRITERS_VS_V3_CLOSE_4_SIMULTANEOUS_BACKENDS_PASS waiters=$max_waiters writers_committed=$wins close_committed=$((rc_d==0)) deadlocks_added=0"
+echo "D21_THREE_SOURCE_WRITERS_VS_V3_CLOSE_4_SIMULTANEOUS_BACKENDS_PASS waiters=$max_waiters writers_committed=$wins close_committed=$((rc_d==0)) deadlocks_added=0 canonical_key_waiters=4 exact_holder=true"

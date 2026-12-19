@@ -1,5 +1,5 @@
 import {describe,expect,it} from "vitest";
-import {InvalidGLComparison,previousGLMonth,validateGLMonthlyComparison} from "./financial-gl-comparison";
+import {InvalidGLComparison,isBoundGLDocumentAudit,previousGLMonth,validateGLMonthlyComparison} from "./financial-gl-comparison";
 const scope={tenantId:1,siteId:7,currentPeriod:"2026-11",previousPeriod:"2026-10"};
 function month(period:string,income:number){
   return {tenantId:1,siteId:7,period,periodStart:period+"-01",periodEnd:period==="2026-10"?"2026-10-31":"2026-11-30",
@@ -73,5 +73,23 @@ describe("Master finance Phase C / GL monthly comparison",()=>{
     accounts:[...month("2026-11",120).accounts,...month("2026-11",120).accounts]};
   expect(()=>validateGLMonthlyComparison(report({current:duplicated}),scope))
     .toThrow("INVALID_OR_DUPLICATED_GL_ACCOUNT");
+ });
+});
+
+describe("GL document audit evidence",()=>{
+ const auditScope={tenantId:1,siteId:7,period:"2026-11"};
+ const clean={...auditScope,accountingCertification:"NOT_CERTIFIED",isApproved:false,isFinalBalanceSheet:false,
+  status:"DOCUMENT_SOURCES_MATCHED_NOT_CERTIFIED",sourceCount:22,mismatchCount:0,orphanGLEntryCount:0,
+  aggregateUnresolvedCount:0,examplesTruncated:false,mismatchExamples:[],limitations:[]};
+ it("admits an exact scope and distinguishes a blocked audit from a numerical match",()=>{
+  expect(isBoundGLDocumentAudit(clean,auditScope)).toBe(true);
+  expect(isBoundGLDocumentAudit({...clean,status:"BLOCKED_DOCUMENT_RECONCILIATION",
+    mismatchCount:21,examplesTruncated:true,mismatchExamples:Array.from({length:20},()=>({sourceType:"payment"}))},auditScope)).toBe(true);
+ });
+ it("rejects incomplete or coerced evidence, inconsistent counts and an incorrect verdict or scope",()=>{
+  for(const patch of [{sourceCount:null},{mismatchCount:"0"},{mismatchCount:-1},{orphanGLEntryCount:false},
+   {aggregateUnresolvedCount:1},{sourceCount:0,mismatchCount:1},{siteId:8},{isApproved:true},
+   {examplesTruncated:true},{mismatchExamples:[{}]},{status:"BLOCKED_DOCUMENT_RECONCILIATION"}])
+   expect(isBoundGLDocumentAudit({...clean,...patch},auditScope)).toBe(false);
  });
 });
