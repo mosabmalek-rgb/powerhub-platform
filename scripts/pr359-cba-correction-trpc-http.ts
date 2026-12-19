@@ -606,6 +606,10 @@ async function main(){
    const [userId,deviceId,expiry]=(await cloneSql("SELECT user_id,device_id,extract(epoch FROM reserved_until)::bigint FROM powerhub_private.cba_offline_reading_device_fences")).split("|");
    assert.deepEqual([userId,deviceId,Number(expiry)],[authBody.user.id,offlineDevice,grant.data.expiresAt]);
    console.log("PR359_CBA_OFFLINE_AUTH_COMMITTED_GRANT_PASS committed_receipt=true persistent_candidate_storage=true separate_observer=true disposable_key=true wrong_device_denied=true signed_numeric_identity=true exact_expiry_denied=true issuance_enabled=false mounted_local_runtime=true");
+   // Stop issuing new grants after the durable reservation; existing signed
+   // drafts must still be recoverable through real authenticated HTTP.
+   delete process.env.POWERHUB_CBA_OFFLINE_PRIVATE_JWK;
+   assert.equal((await committedGrant(offlineDevice,access)).error,"PRECONDITION_FAILED");
    const draft={siteId:site,subscriberId:reviewSubscriber,clientOperationId:randomUUID(),
     readingValue:"231.25",readingAt:new Date(offlineClockSeconds()*1000).toISOString()};
    assert.equal((await submitReview(draft)).error,"UNAUTHORIZED");
@@ -623,6 +627,7 @@ async function main(){
     ") FROM public.meter_readings WHERE subscriber_id="+reviewSubscriber+" AND status='pending_review' AND reading_value=231.25");
    assert.equal(observed,"1|0","exact concurrent review-only replay, no invoice");
    console.log("PR359_CBA_A4_AUTHENTICATED_REVIEW_RECONNECT_CANDIDATE_PASS real_gotrue=true one_reading=true retry_same_id=true changed_retry_denied=true invoices=0 runtime_enabled=false mounted_local_runtime=true");
+   console.log("PR359_CBA_A4_VERIFICATION_ONLY_RECONNECT_PASS issuance_denied=true real_authenticated_http=true original_grant_valid=true exact_replay=true invoices=0");
 
   }finally{
    const release=await fetch(origin+"/api/trpc/auth.releaseDevice",{
