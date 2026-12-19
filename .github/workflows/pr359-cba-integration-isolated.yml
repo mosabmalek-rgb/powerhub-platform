@@ -127,6 +127,7 @@ jobs:
           test "$PGPORT" = 5432
           createdb field_reading_distribution_test
           psql -X -w -d field_reading_distribution_test -v ON_ERROR_STOP=1 -v cba_order_candidate=1 -f supabase/tests/field_reading_distribution.sql
+          bash supabase/tests/pr359_cba_field_reader_lock_race.sh
       - name: Non-authorizing result
         if: always()
         run: echo 'CB_A_FINAL_APPROVED=FALSE; FULL_RUNTIME_BROWSER_ACCEPTANCE=FALSE; FULL_SCHEMA_ACCEPTANCE=FALSE'
