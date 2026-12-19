@@ -34,6 +34,33 @@ export function offlineReadingRuntimeAllowed(env:NodeJS.ProcessEnv=process.env):
  }catch{return false;}
 }
 
+const coordinate=(value:unknown)=>typeof value==="string"&&/^[A-Za-z0-9_-]{43}$/.test(value);
+
+// Reconnect only verifies an existing signed grant. Keep the independently
+// pinned public key usable when issuance is deliberately disabled by removing
+// the private key. The same local activation guard still applies.
+export async function loadOfflineReadingRuntimeVerificationKey(env:NodeJS.ProcessEnv=process.env){
+ if(!offlineReadingRuntimeAllowed(env))throw unavailable();
+ try{
+  const pub=JSON.parse(env.POWERHUB_CBA_OFFLINE_PUBLIC_JWK??"");
+  if(pub?.kty!=="EC"||pub.crv!=="P-256"||!coordinate(pub.x)||!coordinate(pub.y)||"d" in pub)throw unavailable();
+  return await crypto.subtle.importKey("jwk",{kty:"EC",crv:"P-256",x:pub.x,y:pub.y},
+   {name:"ECDSA",namedCurve:"P-256"},false,["verify"]);
+ }catch{throw unavailable();}
+}
+
+// Never turn a coercible but malformed transport result into a durable receipt.
+export function parseOfflineReadingWriterReceipt(data:unknown){
+ if(!Array.isArray(data)||data.length!==1||!data[0]||typeof data[0]!=="object")throw serviceUnavailable();
+ const row=data[0] as Record<string,unknown>;
+ const raw=row.reading_id;
+ const id=typeof raw==="number"||typeof raw==="string"&&/^[1-9][0-9]*$/.test(raw)&&raw===raw.trim()?Number(raw):NaN;
+ if(!Number.isSafeInteger(id)||id<=0||typeof row.replayed!=="boolean"||
+    !(row.status==="pending_review"||(row.replayed&&(row.status==="approved"||row.status==="rejected"))))
+  throw serviceUnavailable();
+ return {id,status:row.status,replayed:row.replayed};
+}
+
 // The public pin is independently configured; a malformed or mismatched key
 // pair cannot reserve a device or issue a token. Never log JWK parsing errors.
 export async function loadOfflineReadingRuntimeKeys(env:NodeJS.ProcessEnv=process.env){
@@ -41,12 +68,11 @@ export async function loadOfflineReadingRuntimeKeys(env:NodeJS.ProcessEnv=proces
  try{
   const priv=JSON.parse(env.POWERHUB_CBA_OFFLINE_PRIVATE_JWK??"");
   const pub=JSON.parse(env.POWERHUB_CBA_OFFLINE_PUBLIC_JWK??"");
-  const coordinate=(value:unknown)=>typeof value==="string"&&/^[A-Za-z0-9_-]{43}$/.test(value);
   if(priv?.kty!=="EC"||pub?.kty!=="EC"||priv.crv!=="P-256"||pub.crv!=="P-256"||
     !coordinate(priv.d)||!coordinate(pub.x)||!coordinate(pub.y)||priv.x!==pub.x||priv.y!==pub.y||"d" in pub)throw unavailable();
   const algorithm={name:"ECDSA",namedCurve:"P-256"};
   const privateKey=await crypto.subtle.importKey("jwk",{kty:"EC",crv:"P-256",x:priv.x,y:priv.y,d:priv.d},algorithm,false,["sign"]);
-  const publicKey=await crypto.subtle.importKey("jwk",{kty:"EC",crv:"P-256",x:pub.x,y:pub.y},algorithm,false,["verify"]);
+  const publicKey=await loadOfflineReadingRuntimeVerificationKey(env);
   const challenge=crypto.getRandomValues(new Uint8Array(32));
   const signature=await crypto.subtle.sign({name:"ECDSA",hash:"SHA-256"},privateKey,challenge);
   if(!await crypto.subtle.verify({name:"ECDSA",hash:"SHA-256"},publicKey,signature,challenge))throw unavailable();
@@ -108,9 +134,9 @@ export const offlineReadingRuntimeRouter=router({
   // existing tenant-retention middleware sees the same site as the writer.
   const {grant,...draft}=input;
   const deviceId=deviceHeader(ctx.req.headers["x-powerhub-device-id"]);
-  const keys=await loadOfflineReadingRuntimeKeys();
+  const publicKey=await loadOfflineReadingRuntimeVerificationKey();
   return reconnectFieldReviewCandidate({userId:ctx.user.openId,userPk:ctx.user.id,deviceId},draft,grant,{
-   key:keys.publicKey,now,resolveEntitlement:resolveSupabaseOfflineReadingEntitlement,resolveCycle:cycleAt,
+   key:publicKey,now,resolveEntitlement:resolveSupabaseOfflineReadingEntitlement,resolveCycle:cycleAt,
    writePendingReview:async(scope,draft)=>{
     const {data,error}=await supabaseAdmin().rpc("powerhub_mobile_create_field_reading",{
      p_tenant_id:scope.tenantId,p_site_id:scope.siteId,p_user_id:scope.userPk,p_subscriber_id:draft.subscriberId,
@@ -120,8 +146,8 @@ export const offlineReadingRuntimeRouter=router({
     });
     if(error?.code==="23505")throw new TRPCError({code:"CONFLICT"});
     if(error?.code==="42501")throw denied();
-    if(error||!Array.isArray(data)||data.length!==1)throw serviceUnavailable();
-    return {id:Number(data[0].reading_id),status:data[0].status,replayed:data[0].replayed};
+    if(error)throw serviceUnavailable();
+    return parseOfflineReadingWriterReceipt(data);
    },
   });
  }),
