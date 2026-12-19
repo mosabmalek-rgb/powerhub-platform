@@ -97,4 +97,49 @@ BEGIN
   RAISE NOTICE 'PR359_CBA_SCOPED_INVOICE_ROW_LOCK_INSTALL_PASS; two raw invoice keys removed; scoped invoice row locks retained';
 END;
 $collector_lane$;
+-- All installed reading writers already serialize on the same meter-reading row.
+-- Move the whole cohort together so an unrelated bigint key cannot block them.
+DO $reading_lane$
+DECLARE
+  sig text; routine oid; original text; expected text; lock_line text; metadata_before jsonb; metadata_after jsonb;
+  cohort integer;
+  lock_pattern constant text:='pg_advisory_xact_lock[[:space:]]*[(][[:space:]]*p_reading_id[[:space:]]*[)]';
+  anchor constant text:='perform pg_advisory_xact_lock(p_reading_id);'||chr(10);
+  row_pattern constant text:='[[:space:]]*select r[.][*] into v_reading[[:space:]]+from public[.]meter_readings r[[:space:]][^;]*for update';
+BEGIN
+  SELECT count(*) INTO cohort
+  FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+  WHERE n.nspname='public' AND p.prokind IN ('f','p') AND p.prosrc ~* lock_pattern;
+  IF cohort<>5 THEN RAISE EXCEPTION 'CB_A_RAW_READING_LOCK_COHORT_DRIFT: %',cohort; END IF;
+  FOREACH sig IN ARRAY ARRAY[
+    'public.powerhub_update_pending_reading(bigint,bigint,bigint,bigint,integer,numeric,timestamptz,text)',
+    'public.powerhub_delete_pending_reading(bigint,bigint,bigint,bigint,integer)',
+    'public.powerhub_approve_reading(bigint,bigint,bigint,bigint,integer)',
+    'public.powerhub_issue_invoice_from_reading(bigint,bigint,bigint,bigint,bigint,text,timestamptz,numeric,uuid)',
+    'public.powerhub_approve_and_issue_mobile_reading(bigint,bigint,bigint,bigint,integer,timestamptz,text,numeric)'
+  ] LOOP
+    routine:=to_regprocedure(sig);
+    SELECT pg_get_functiondef(oid),to_jsonb(p)-'prosrc' INTO STRICT original,metadata_before
+    FROM pg_catalog.pg_proc p WHERE oid=routine;
+    -- The very next statement must still lock the target reading row before
+    -- status/version checks. Scope clauses themselves are left unchanged.
+    IF (length(original)-length(replace(original,anchor,'')))/length(anchor)<>1 OR
+       substring(original FROM strpos(original,anchor)+length(anchor)) !~* ('^'||row_pattern) THEN
+      RAISE EXCEPTION 'CB_A_READING_ROW_LOCK_ANCHOR_DRIFT: %',sig;
+    END IF;
+    lock_line:=split_part(left(original,strpos(original,anchor)-1),chr(10),-1);
+    IF lock_line !~ '^[ ]+$' THEN RAISE EXCEPTION 'CB_A_READING_LOCK_LINE_DRIFT: %',sig; END IF;
+    expected:=replace(original,chr(10)||lock_line||anchor,chr(10));
+    IF expected ~* lock_pattern OR expected=original THEN
+      RAISE EXCEPTION 'CB_A_RAW_READING_LOCK_NOT_REMOVED: %',sig;
+    END IF;
+    EXECUTE expected;
+    SELECT to_jsonb(p)-'prosrc' INTO STRICT metadata_after FROM pg_catalog.pg_proc p WHERE oid=routine;
+    IF metadata_after IS DISTINCT FROM metadata_before OR pg_get_functiondef(routine) IS DISTINCT FROM expected THEN
+      RAISE EXCEPTION 'CB_A_READING_LOCK_METADATA_DRIFT: %',sig;
+    END IF;
+  END LOOP;
+  RAISE NOTICE 'PR359_CBA_SCOPED_READING_ROW_LOCK_INSTALL_PASS; all five installed routines; retained row locking and ACLs';
+END;
+$reading_lane$;
 COMMIT;

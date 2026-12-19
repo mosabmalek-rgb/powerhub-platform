@@ -147,5 +147,79 @@ SQL
       echo 'PR359_CBA_RESTORED_COLLECTOR_ROLLBACK_ORDER_PASS; close waited for receipt rollback; zero persisted payments; opening cash only; no messages' >&2
     fi
   done
+  # Use the existing disposable subscriber scope for the reading writer cohort.
+  reading_id="$(sql -qAt -c "INSERT INTO public.meter_readings
+     (tenant_id,subscriber_id,reading_at,reading_value,status,entered_by_user_id)
+     VALUES($tenant,$subscriber,now(),50,'pending_review',$actor) RETURNING id" </dev/null)"
+  [[ "$reading_id" =~ ^[1-9][0-9]*$ ]]
+  sql -qAt >"$work/reading-raw-holder" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL application_name='cba_reading_raw_holder';
+SET LOCAL statement_timeout='16s';
+SELECT pg_advisory_xact_lock($reading_id::bigint);
+SELECT pg_sleep(9);
+ROLLBACK;
+SQL
+  raw_holder=$!
+  holder_sql="SELECT EXISTS(SELECT 1 FROM pg_stat_activity a JOIN pg_locks l ON l.pid=a.pid
+    WHERE a.datname=current_database() AND a.application_name='cba_reading_raw_holder'
+    AND a.wait_event='PgSleep' AND l.locktype='advisory' AND l.granted AND l.objsubid=1
+    AND l.classid::bigint=($reading_id::bigint>>32) AND l.objid::bigint=($reading_id::bigint & 4294967295))"
+  holder_ready=false
+  for _ in $(seq 1 40); do
+    if [[ "$(sql -qAt -c "$holder_sql" </dev/null)" == t ]]; then holder_ready=true; break; fi
+    kill -0 "$raw_holder" 2>/dev/null || break
+    sleep 0.1
+  done
+  [[ "$holder_ready" == true ]]
+  sql -qAt >"$work/reading-editor" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL application_name='cba_reading_editor';
+SET LOCAL lock_timeout='2s';
+SELECT updated_at IS NOT NULL FROM public.powerhub_update_pending_reading(
+  $tenant,$site,$actor,$reading_id,1,51,now(),'disposable reading contention');
+SELECT pg_sleep(6);
+COMMIT;
+SQL
+  writer=$!
+  ready=false
+  for _ in $(seq 1 40); do
+    if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+      AND application_name='cba_reading_editor' AND wait_event='PgSleep')" </dev/null)" == t ]]; then ready=true; break; fi
+    kill -0 "$writer" 2>/dev/null || break
+    sleep 0.1
+  done
+  [[ "$ready" == true ]] || { cat "$work/reading-editor" >&2; exit 1; }
+  [[ "$(sql -qAt -c "$holder_sql" </dev/null)" == t ]]
+  sql -qAt >"$work/reading-approval" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL application_name='cba_reading_approval';
+SET LOCAL statement_timeout='18s';
+SELECT * FROM public.powerhub_approve_reading($tenant,$site,$actor,$reading_id,1);
+COMMIT;
+SQL
+  closer=$!
+  blocked=false
+  for _ in $(seq 1 40); do
+    if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity c JOIN pg_stat_activity e
+      ON e.pid=ANY(pg_blocking_pids(c.pid)) WHERE c.datname=current_database() AND e.datname=current_database()
+      AND c.application_name='cba_reading_approval' AND e.application_name='cba_reading_editor'
+      AND c.wait_event_type='Lock' AND c.wait_event <> 'advisory')" </dev/null)" == t ]]; then blocked=true; break; fi
+    kill -0 "$closer" 2>/dev/null || break
+    sleep 0.1
+  done
+  [[ "$blocked" == true ]] || { cat "$work/reading-approval" >&2; exit 1; }
+  wait "$writer" || { cat "$work/reading-editor" >&2; exit 1; }; writer=
+  grep -qx t "$work/reading-editor"
+  if wait "$closer"; then echo 'Stale reading approval unexpectedly committed' >&2; exit 1; fi
+  closer=
+  grep -q 'READING_VERSION_CONFLICT' "$work/reading-approval"
+  wait "$raw_holder"; raw_holder=
+  [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM public.meter_readings WHERE id=$reading_id
+    AND tenant_id=$tenant AND status='pending_review' AND reading_value=51 AND version_no=2)
+    AND NOT EXISTS(SELECT 1 FROM public.invoices WHERE reading_id=$reading_id)" </dev/null)" == t ]]
+  echo 'PR359_CBA_RESTORED_READING_ROW_LOCK_PASS; edit independent of equal bigint key; conflicting approval waits then rejects stale version; no invoice' >&2
   printf '{"format":"powerhub-cba-local-collector-race-v1","closeWaitObservedInAllCases":true,"committedReceipt":{"payments":1,"closingCash":17},"rolledBackReceipt":{"payments":0,"closingCash":5},"discountedReceipt":{"payments":1,"closingCash":17,"appliedDiscount":2,"invoiceBalance":0},"openingCash":5,"notificationsQueued":0,"globalLockOrderApproved":false,"releaseAuthorized":false}\n'
 )
