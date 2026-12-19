@@ -895,5 +895,110 @@ SQL
 )" == t ]]
   done
   echo 'PR359_CBA_RESTORED_PAYROLL_APPROVAL_PAYOUT_BOUNDARY_PASS; same run wait; rolled-back approval leaves no payout; one linked past-period payout after approval; approval replay and duplicate payout refusal; global order false' >&2
+  # Pure forward contract for the eventual cohort: plan exact scopes
+  # without taking any advisory lock or wiring a persistent writer to it.
+  sql -qAt -v planner_tenant="$tenant" -v planner_site="$site" >&2 <<'SQL'
+BEGIN;
+CREATE TEMP TABLE cba_calendar_plan_fixture(tenant_id bigint,site_id bigint);
+INSERT INTO cba_calendar_plan_fixture VALUES(:planner_tenant,:planner_site);
+CREATE FUNCTION pg_temp.cba_calendar_plan(
+ p_tenant bigint,p_site bigint,p_authorized_sites bigint[],p_source text,
+ p_posted_at timestamptz,p_payroll_period text DEFAULT NULL,p_return_date date DEFAULT NULL
+) RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY INVOKER
+SET search_path=pg_catalog,public,pg_temp AS $plan$
+DECLARE
+ v_month text; v_keys jsonb;
+BEGIN
+ -- Site list is supplied by the authorized caller, not by a client payload.
+ -- The planner also checks the concrete tenant/site against current catalog
+ -- state; locking writers must revalidate row scope after their actual locks.
+ IF p_tenant IS NULL OR p_tenant<=0 OR p_site IS NULL OR p_site<=0
+    OR cardinality(p_authorized_sites) NOT BETWEEN 1 AND 64
+    OR (p_site=ANY(p_authorized_sites)) IS DISTINCT FROM true
+    OR NOT EXISTS(SELECT 1 FROM public.sites s
+      WHERE s.tenant_id=p_tenant AND s.id=p_site AND s.status<>'archived') THEN
+  RAISE EXCEPTION 'CBA_CALENDAR_PLAN_SCOPE' USING ERRCODE='42501';
+ END IF;
+ IF p_source IS NULL OR p_source NOT IN ('expense','supplier-return','payroll')
+    OR p_posted_at IS NULL OR NOT isfinite(p_posted_at)
+    OR p_posted_at < timestamptz '0001-01-02 00:00:00+00'
+    OR p_posted_at >= timestamptz '9999-12-31 00:00:00+00'
+    OR (p_source='payroll' AND (p_payroll_period IS NULL OR
+         p_payroll_period !~ '^[0-9]{4}-(0[1-9]|1[0-2])$' OR left(p_payroll_period,4)='0000'))
+    OR (p_source<>'payroll' AND p_payroll_period IS NOT NULL)
+    OR (p_source='supplier-return' AND (p_return_date IS NULL OR NOT isfinite(p_return_date)
+         OR p_return_date < date '0001-01-01' OR p_return_date >= date '10000-01-01'))
+    OR (p_source<>'supplier-return' AND p_return_date IS NOT NULL) THEN
+  RAISE EXCEPTION 'CBA_CALENDAR_PLAN_DATE_OR_SOURCE' USING ERRCODE='22023';
+ END IF;
+ -- D3 uses expense.occurred_at; D4 uses return stock occurred_at
+ -- copied from returned_at, or payroll_runs.period. Payroll also writes
+ -- a D3 expense using the actual posting timestamp.
+ v_month:=to_char((p_posted_at AT TIME ZONE 'Asia/Gaza')::date,'YYYY-MM');
+ SELECT jsonb_agg(jsonb_build_object('tenantId',p_tenant,'siteId',p_site,
+     'period',m.period,'key',hashtextextended('powerhub:accrual-period:'||
+       p_tenant||':'||p_site||':'||m.period,0)) ORDER BY m.period)
+ INTO v_keys FROM (
+   SELECT DISTINCT period FROM unnest(ARRAY[v_month,p_payroll_period]) AS x(period)
+    WHERE period IS NOT NULL
+ ) m;
+ -- Settlement's posted supplier return uses its UTC return_date instead of
+ -- treating that business date as the stock movement's accrual month.
+ RETURN jsonb_build_object('accrualScopes',v_keys,'supplierSettlementDate',p_return_date);
+END $plan$;
+DO $test$
+DECLARE
+ f record; outcome jsonb; locks_before bigint; bad record; rejected boolean;
+BEGIN
+ SELECT * INTO STRICT f FROM cba_calendar_plan_fixture;
+ SELECT count(*) INTO locks_before FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='advisory';
+ outcome:=pg_temp.cba_calendar_plan(f.tenant_id,f.site_id,ARRAY[f.site_id],'expense','2026-01-31 21:59:59+00');
+ IF outcome #>> '{accrualScopes,0,period}' IS DISTINCT FROM '2026-01' OR
+    (outcome #>> '{accrualScopes,0,key}')::bigint IS DISTINCT FROM
+       hashtextextended('powerhub:accrual-period:'||f.tenant_id||':'||f.site_id||':2026-01',0) THEN
+  RAISE EXCEPTION 'CBA_CALENDAR_PLAN_PRE_MIDNIGHT_MISMATCH';
+ END IF;
+ outcome:=pg_temp.cba_calendar_plan(f.tenant_id,f.site_id,ARRAY[f.site_id],
+   'supplier-return','2026-01-31 22:00:00+00',NULL,'2026-01-30');
+ IF outcome #>> '{accrualScopes,0,period}' IS DISTINCT FROM '2026-02' OR
+    outcome->>'supplierSettlementDate' IS DISTINCT FROM '2026-01-30' THEN
+  RAISE EXCEPTION 'CBA_CALENDAR_PLAN_STOCK_SETTLEMENT_DATE_CONFLATION';
+ END IF;
+ outcome:=pg_temp.cba_calendar_plan(f.tenant_id,f.site_id,ARRAY[f.site_id],
+   'payroll','2026-01-31 22:00:00+00','2025-12');
+ IF (SELECT array_agg(a.value->>'period' ORDER BY a.ordinality)
+     FROM jsonb_array_elements(outcome->'accrualScopes') WITH ORDINALITY a(value,ordinality))
+      IS DISTINCT FROM ARRAY['2025-12','2026-02'] THEN
+  RAISE EXCEPTION 'CBA_CALENDAR_PLAN_PAYROLL_SPLIT_PERIOD_MISMATCH';
+ END IF;
+ outcome:=pg_temp.cba_calendar_plan(f.tenant_id,f.site_id,ARRAY[f.site_id],
+   'payroll','2026-01-31 22:00:00+00','2026-02');
+ IF jsonb_array_length(outcome->'accrualScopes')<>1 THEN
+  RAISE EXCEPTION 'CBA_CALENDAR_PLAN_DUPLICATE_PERIOD';
+ END IF;
+ FOR bad IN SELECT * FROM (VALUES
+  (f.tenant_id,f.site_id,ARRAY[]::bigint[],'expense','2026-01-31 22:00:00+00'::timestamptz,NULL::text,NULL::date,'42501'),
+  (f.tenant_id+1,f.site_id,ARRAY[f.site_id],'expense','2026-01-31 22:00:00+00',NULL,NULL,'42501'),
+  (f.tenant_id,f.site_id,ARRAY[f.site_id],'unknown','2026-01-31 22:00:00+00',NULL,NULL,'22023'),
+  (f.tenant_id,f.site_id,ARRAY[f.site_id],'expense','infinity',NULL,NULL,'22023'),
+  (f.tenant_id,f.site_id,ARRAY[f.site_id],'payroll','2026-01-31 22:00:00+00','0000-01',NULL,'22023'),
+  (f.tenant_id,f.site_id,ARRAY[f.site_id],'supplier-return','2026-01-31 22:00:00+00',NULL,NULL,'22023')
+ ) AS x(tenant_id,site_id,scope,source,at,period,return_date,error_code) LOOP
+  rejected:=false;
+  BEGIN
+   PERFORM pg_temp.cba_calendar_plan(bad.tenant_id,bad.site_id,bad.scope,bad.source,bad.at,bad.period,bad.return_date);
+  EXCEPTION WHEN OTHERS THEN
+   IF SQLSTATE IS DISTINCT FROM bad.error_code THEN RAISE; END IF;
+   rejected:=true;
+  END;
+  IF NOT rejected THEN RAISE EXCEPTION 'CBA_CALENDAR_PLAN_UNVALIDATED_INPUT'; END IF;
+ END LOOP;
+ IF (SELECT count(*) FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='advisory')<>locks_before THEN
+  RAISE EXCEPTION 'CBA_CALENDAR_PLAN_ACQUIRED_LOCK';
+ END IF;
+ RAISE NOTICE 'PR359_CBA_FINANCE_CALENDAR_PLAN_PASS; exact Gaza boundary; distinct settlement date; sorted deduplicated payroll periods; fail-closed scope; no new locks or installed writer changes';
+END $test$;
+ROLLBACK;
+SQL
   printf '{"format":"powerhub-cba-local-collector-race-v2","revision":"%s","scope":"independent disposable restore only","closeWaitObservedInAllCases":true,"committedReceipt":{"payments":1,"closingCash":17},"rolledBackReceipt":{"payments":0,"closingCash":5},"discountedReceipt":{"payments":1,"closingCash":17,"appliedDiscount":2,"invoiceBalance":0},"openingCash":5,"notificationsQueued":0,"scopedLockChecks":{"discountedInvoiceIndependentOfRawKey":true,"readingStaleApprovalRejected":true,"subscriberStaleEditRejected":true,"accountRollbackAndExactReplay":true,"transferLowerRowFirstAndExactReplay":true,"interSiteSettlementLowerScopeFirstAndExactReplay":true},"globalLockOrderApproved":false,"releaseAuthorized":false}\n' "$revision"
 )

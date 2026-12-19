@@ -289,3 +289,26 @@ test("installed finance lock observer pins exact enabled BEFORE ROW attachments"
   assert.match(migration,attachment);
  }
 });
+
+test("pure calendar planner follows deployed date sources without changing writers",async()=>{
+ const {readFile}=await import("node:fs/promises");
+ const files=[
+  "scripts/pr359-cba-collector-lock-race.sh",
+  "supabase/migrations/20261114120000_powerhub_financial_d3_source_period_guard.sql",
+  "supabase/migrations/20261114130000_powerhub_financial_d4_operational_source_period_guard.sql",
+  "supabase/migrations/20261104231115_powerhub_inventory_accounting_treatment.sql",
+  "supabase/migrations/20261022183000_powerhub_supplier_return_actor_audit_role_fix.sql"
+ ];
+ const [harness,expense,stockAndPayroll,settlement,supplier]=await Promise.all(files.map(x=>readFile(x,"utf8")));
+ const plan=harness.split("CREATE FUNCTION pg_temp.cba_calendar_plan")[1].split("END $plan$;")[0];
+ assert.match(expense,/v_row->>'occurred_at'[\s\S]*?'Asia\/Gaza'/);
+ assert.match(stockAndPayroll,/v_period:=v_row->>'period'[\s\S]*?v_row->>'occurred_at'[\s\S]*?'powerhub:accrual-period:'/);
+ assert.match(supplier,/INSERT INTO public.inventory_stock_movements[\s\S]*?v_return.returned_at,p_user_id/i);
+ assert.match(settlement,/WHEN 'supplier_purchase_returns' THEN[\s\S]*?'utc_date','event_date',NEW.return_date/);
+ assert.match(plan,/p_posted_at AT TIME ZONE 'Asia\/Gaza'/);
+ assert.match(plan,/s.tenant_id=p_tenant AND s.id=p_site/);
+ assert.match(plan,/p_site=ANY\(p_authorized_sites\)/);
+ assert.match(plan,/DISTINCT period[\s\S]*?p_payroll_period/);
+ assert.doesNotMatch(plan,/pg_(?:try_)?advisory|\bFOR UPDATE\b|\bUPDATE public\./i);
+ assert.match(harness,/END \$test\$;\nROLLBACK;\nSQL/);
+});
