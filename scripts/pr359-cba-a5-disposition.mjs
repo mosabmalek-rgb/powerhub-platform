@@ -482,6 +482,9 @@ for(const row of rows.filter(r=>r.frontier!==null)){
   assert.match(anchor.blob,/^[a-f0-9]{40}$/);
   assert.ok(Number.isSafeInteger(anchor.firstLine)&&anchor.firstLine>0);
  }
+ if(["new_candidate","managed_dependencies","definition_or_structure_change","privilege_or_owner_change"].includes(lane)){
+  assert.ok(anchors.length>0,"missing installed source anchor for "+lane+": "+row.id);
+ }
  row.reviewerLane=lane;
  row.lexicalSourceAnchors=anchors.map(({file,blob,firstLine})=>({file,blob,firstLine}));
  reviewLanes[lane]=(reviewLanes[lane]??0)+1;

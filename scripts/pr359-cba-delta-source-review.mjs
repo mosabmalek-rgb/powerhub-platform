@@ -12,7 +12,11 @@ const candidates=[
  "supabase/tests/fixtures/pr359_cba_mobile_reading_intent_candidate_20261216.sql",
  "supabase/tests/fixtures/pr359_cba_owner_main_site_attachment_candidate_20261210.sql",
  "supabase/tests/fixtures/pr359_cba_legacy_automation_cutover_candidate_20261213.sql",
- "supabase/tests/fixtures/pr359_cba_sms_receipt_claim_candidate_20261216.sql"
+ "supabase/tests/fixtures/pr359_cba_sms_receipt_claim_candidate_20261216.sql",
+ // Installed by compose-local before the exact candidate catalog is captured.
+ "supabase/tests/fixtures/pr359_cba_historical_acl_hardening_candidate_20261217.sql",
+ "supabase/tests/fixtures/pr359_cba_settlement_guard_lock_candidate_20261218.sql",
+ "supabase/tests/fixtures/pr359_cba_collector_lock_candidate_20261218.sql"
 ];
 export function reviewEntries(historicalOnly,candidateOnly,entries){
  const all=[

@@ -22,6 +22,19 @@ test("bind exact token references and omit source text and tests",()=>{
  assert.equal(referenceCategory("docs/security/pr359-cb-a-runtime-integration-draft-20261207.sql"),"candidate_sql");
 });
 
+test("includes executed candidate overlays without accepting arbitrary SQL fixtures",()=>{
+ const overlays=[
+  ["pr359_cba_historical_acl_hardening_candidate_20261217.sql","cba_offline_reading_device_fences"],
+  ["pr359_cba_settlement_guard_lock_candidate_20261218.sql","powerhub_settlement_lock_guard"],
+  ["pr359_cba_collector_lock_candidate_20261218.sql","powerhub_create_payment"],
+ ];
+ for(const [file,name] of overlays){
+  const path="supabase/tests/fixtures/"+file;
+  assert.equal(referenceCategory(path),"candidate_sql");
+  assert.equal(scanReferences(path,"b".repeat(40),"-- other\nSELECT "+name+"()",[name])[0].firstLine,2);
+ }
+ assert.equal(referenceCategory("supabase/tests/fixtures/pr359_uninstalled_review_trial.sql"),null);
+});
 test("separates exact owner observations from retirement and dependency approval",()=>{
  const old={...f,owner:"postgres",extension_name:""};
  const changed={...old,directApplicationDependencies:{count:2,sha256:"a".repeat(64)}};
