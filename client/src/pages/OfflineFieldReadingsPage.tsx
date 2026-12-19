@@ -26,6 +26,10 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
  const operationInFlight=useRef(false);
  const latestOnline=useRef(online);
  const inspection=useRef(0);
+ // Remember a deadline observed by this document while its durable clock
+ // update is in progress. A delayed inspection must not show the old roster.
+ const observedExpiryMs=useRef(0);
+ const observedNow=()=>Math.max(Date.now(),observedExpiryMs.current);
  useLayoutEffect(()=>{
   latestOnline.current=online;
   setSnapshot(null);
@@ -48,13 +52,13 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
    const grant=await readStoredFieldGrant(scope);
    if(!current())return;
    if(!grant){setSnapshot(null);return;}
-   const verified=await authorizeCandidateReadingGrant(grant.token,{...grant,publicKey},Math.floor(Date.now()/1000));
+   const verified=await authorizeCandidateReadingGrant(grant.token,{...grant,publicKey},Math.floor(observedNow()/1000));
    // Keep unsent drafts across expiry without exposing the roster.
    const drafts=await readPendingFieldReadings(grant.binding);
    const leaseValid=latestOnline.current||Boolean(await getValidOfflineAuthLease(scope.userId));
    if(!current())return;
    if(!leaseValid){setSnapshot(null);return;}
-   const valid=Boolean(verified)&&Date.now()<grant.expiresAt*1000;
+   const valid=Boolean(verified)&&observedNow()<grant.expiresAt*1000;
    setSnapshot({ids:valid?verified?.roster??[]:[],pending:drafts.length,expiresAt:grant.expiresAt,valid});
   }catch{
    if(current())setSnapshot(null);
@@ -71,8 +75,10 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
  useEffect(()=>{
   if(deadline===null)return;
   const timer=window.setTimeout(()=>{
+   observedExpiryMs.current=Math.max(observedExpiryMs.current,deadline);
    setSnapshot(current=>current?.expiresAt===deadline/1000
     ?{...current,ids:[],valid:false}:current);
+   void inspect(); // Persist the expiry observation in the existing grant clock store.
   },Math.max(0,deadline-Date.now()));
   return()=>window.clearTimeout(timer);
  },[deadline]);
@@ -102,7 +108,7 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
     if(recovering){
      if(!latestOnline.current||navigator.onLine!==true||Math.floor(Date.now()/1000)<prior.expiresAt)
       throw new Error("استرداد المسودات المنتهية يتطلب اتصالًا وتصريحًا منتهيًا.");
-    }else if(!await authorizeCandidateReadingGrant(prior.token,pins,Math.floor(Date.now()/1000)))
+    }else if(!await authorizeCandidateReadingGrant(prior.token,pins,Math.floor(observedNow()/1000)))
      throw new Error("لا يوجد تصريح صالح؛ المسودات محفوظة دون إرسال.");
     if(action==="capture"){
      if(latestOnline.current||navigator.onLine!==false||!await getValidOfflineAuthLease(scope.userId))

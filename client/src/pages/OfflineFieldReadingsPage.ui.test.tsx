@@ -53,6 +53,12 @@ it("hides the roster at the deadline without deleting the pending draft count",a
  await act(async()=>{await vi.advanceTimersByTimeAsync(1000);});
  expect(screen.queryByRole("combobox")).toBeNull();
  expect(screen.getByText(/المسودات: 1/)).toBeTruthy();
+ expect(mock.verify).toHaveBeenLastCalledWith("test",expect.anything(),Math.floor(Date.now()/1000));
+ // An inspection remains expired even if the browser time moves back.
+ vi.setSystemTime(new Date("2026-12-19T05:00:00.000Z"));
+ await act(async()=>{fireEvent.focus(window);});
+ expect(mock.verify).toHaveBeenLastCalledWith("test",expect.anything(),Math.floor(Date.now()/1000)+1);
+ expect(screen.queryByRole("combobox")).toBeNull();
 });
 
 const first={subscriberId:23,clientOperationId:"first",readingAt:"2026-12-19T05:00:00.000Z",readingValue:"15"};
