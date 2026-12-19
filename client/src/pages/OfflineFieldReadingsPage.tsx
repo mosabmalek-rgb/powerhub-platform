@@ -142,6 +142,9 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
  return <section className="space-y-4 rounded-xl border border-white/10 p-5">
   <p className="text-sm text-slate-300">هذه المساحة للقراءات الميدانية فقط. لا تصدر فواتير ولا تعتمد أو ترحل أي عملية مالية.</p>
   {snapshot?<p role="status">{snapshot.valid?"التصريح صالح حتى "+new Date(snapshot.expiresAt*1000).toLocaleString("ar-PS"):"التصريح غير صالح؛ المسودات محفوظة"} — المسودات: {snapshot.pending}</p>:<p>لا يوجد تصريح محفوظ لهذا الفرع والجهاز.</p>}
+  {online&&snapshot&&!snapshot.valid&&snapshot.pending>0?<p role="status" className="text-amber-200">
+   لا يمكن إرسال المسودات بهذا التصريح أو استبداله ما دامت محفوظة. لا تحذف بيانات المتصفح؛ تبقى المسودات على هذا الجهاز.
+  </p>:null}
   {online?<div className="flex flex-wrap gap-3">
    <button type="button" disabled={busy||Boolean(snapshot?.pending)} onClick={()=>void perform("issue")} className="rounded border px-4 py-2">إصدار أو تجديد التصريح</button>
    <button type="button" disabled={busy||!snapshot?.valid||!snapshot.pending} onClick={()=>void perform("sync")} className="rounded border px-4 py-2">إرسال القراءات للمراجعة</button>

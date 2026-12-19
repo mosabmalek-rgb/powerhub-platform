@@ -9,7 +9,7 @@ import {verifyLocalBrowserEvidence,verifyLocalFinancialEvidence,verifyLocalMobil
 import {verifyLocalProviderRestore,compareHostedProviderObservation} from "./pr359-cba-provider-fingerprint.mjs";
 import {compareProviderComponents} from "./pr359-cba-provider-components.mjs";
 import {verifyReferenceSeedContract} from "./pr359-cba-reference-seed-contract.mjs";
-import {verifyOwnershipBoundary,reconcileIncomingReview} from "./pr359-cba-a5-ownership-boundary.mjs";
+import {verifyOwnershipBoundary,reconcileIncomingReview,verifyProtectedArchiveFingerprints} from "./pr359-cba-a5-ownership-boundary.mjs";
 import {sequenceIdentity,verifySmsSequenceAclChange} from "./pr359-cba-a5-sequence-acl.mjs";
 const [dir]=process.argv.slice(2);
 assert.ok(dir&&process.argv.length===3);
@@ -85,6 +85,12 @@ assert.equal(incomingCatalogReview.ownershipFrontierUnchanged,ownershipBoundary.
 const historicalFingerprintsPath="docs/security/pr359-r4-staging-live-ownership-fingerprints-20261123.json";
 const historicalAdjacencyPath="docs/security/pr359-r4-staging-root-dependency-digests-20261123.json";
 const historicalFingerprints=JSON.parse(readFileSync(historicalFingerprintsPath,"utf8"));
+const historicalArchivePath="docs/security/pr359-cba-historical-live-source-archive-20261216.json";
+const historicalArchiveBytes=read("historical-live-source-archive.json");
+assert.deepEqual(historicalArchiveBytes,readFileSync(historicalArchivePath),"candidate archive must preserve reviewed repository bytes");
+const protectedArchiveFingerprintReview=verifyProtectedArchiveFingerprints(
+ JSON.parse(historicalArchiveBytes),historicalFingerprints,archived);
+
 const historicalAdjacency=JSON.parse(readFileSync(historicalAdjacencyPath,"utf8"));
 const exactSequence=(rows,field)=>{
  const matches=rows.filter(row=>row[field]===sequenceIdentity);
@@ -147,7 +153,7 @@ const required=[
  "scripts/pr359-cba-a2-cutover-preflight.sql","scripts/pr359-cba-a2-hosted-legacy-preflight.sql",
  "docs/security/pr359-cba-staging-legacy-preflight-20261217.json","docs/security/pr359-cba-staging-provider-fingerprint-20261217.json",
  "scripts/pr359-cba-a5-disposition.mjs","scripts/pr359-cba-a5-ownership-boundary.mjs","scripts/pr359-canonical/run-built-browser-gate.mjs",
- "scripts/pr359-cba-a5-sequence-acl.mjs",historicalFingerprintsPath,historicalAdjacencyPath,
+ "scripts/pr359-cba-a5-sequence-acl.mjs",historicalFingerprintsPath,historicalAdjacencyPath,historicalArchivePath,
  "scripts/pr359-cba-local-browser-evidence.mjs","scripts/pr359-cba-provider-fingerprint.sql",
  "scripts/pr359-cba-provider-fingerprint.mjs","scripts/pr359-cba-provider-components.sql","scripts/pr359-cba-provider-components.mjs","docs/security/pr359-cba-staging-provider-components-20261217.json","supabase/tests/pr359_cba_provider_realtime_rollback.sql","supabase/tests/pr359_cba_offline_issuer_fence.sql","scripts/pr359-cba-offline-issuer-race.sh","supabase/tests/pr359_cba_offline_issuer_live_device.sql"
 ];
@@ -197,6 +203,7 @@ const result={
  referenceSeed:{localRestorePassed:true,rows:150,relations:11,contract:referenceSeedContract,releaseSeedAccepted:false},
  knowledgeSeed:{localBootstrapPassed:true,articles:27,realAuthorApproved:false,identityTransferApproved:false},
  ownershipBoundary,
+ protectedArchiveFingerprintReview,
  exposedRelationBoundary,
  localStaffCapacityRace,
  sourceBindings:bindings,

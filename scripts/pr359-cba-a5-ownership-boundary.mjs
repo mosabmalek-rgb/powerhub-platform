@@ -1,6 +1,7 @@
 // Report source-bound ownership candidates and the unresolved frontier.
 // This verifies coverage and retention policy; it does not confer ownership.
 import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
 
 const key=r=>JSON.stringify([r.schema,r.kind,r.id]);
 function indexed(rows){
@@ -150,4 +151,53 @@ export function reconcileIncomingReview(catalog, disposition, archivedAdjacency)
  return {scope:"incoming catalog digest triage only",reconstructed:explained.sort(byId),counts,
   remainingTechnicalReview:remaining.sort(byId),ownershipFrontierUnchanged:rows.length,
   ownershipApproved:false,dependencyClosureApproved:false,retirementApproved:false};
+}
+
+// Cross-check the protected archive against the earlier read-only fingerprint
+// capture. Relation structure and live caller closure are outside this proof.
+export function verifyProtectedArchiveFingerprints(archive, fingerprints, expectedIds){
+ const hash=value=>createHash("sha256").update(value,"utf8").digest("hex");
+ const normalize=id=>id.replace(/,\s+/g,",");
+ const ids=new Set(expectedIds.map(normalize));
+ assert.equal(ids.size,expectedIds.length,"duplicate expected historical identity");
+ const captured=new Map();
+ for(const row of fingerprints.objects){
+  if(row.schema!=="public"||!ids.has(normalize(row.id)))continue;
+  const id=normalize(row.id);
+  assert.ok(!captured.has(id),"duplicate historical fingerprint: "+id);
+  captured.set(id,row);
+ }
+ const verified=new Set();
+ const reference=(id,kind,row)=>{
+  const observed=captured.get(id);
+  assert.ok(observed&&!verified.has(id),"unexpected or duplicate historical archive identity: "+id);
+  assert.equal(observed.kind,kind,id);
+  assert.equal(row.owner,observed.owner,id+": owner");
+  assert.ok(row.acl===null||typeof row.acl==="string",id+": ACL shape");
+  assert.equal(hash(row.acl??""),observed.acl_sha256,id+": ACL fingerprint");
+  verified.add(id);
+  return observed;
+ };
+ for(const fn of archive.functions){
+  const id=normalize(fn.proname+"("+fn.args+")");
+  const observed=reference(id,"function",fn);
+  assert.equal(hash(fn.definition),fn.digest,id+": archive definition digest");
+  assert.equal(fn.digest,observed.definition_sha256,id+": captured definition fingerprint");
+  assert.equal(fn.security_definer,observed.security_definer,id+": invoker mode");
+ }
+ for(const [kind,entries] of [["r",archive.tables],["S",archive.sequences]]){
+  for(const row of entries){
+   const id="public."+row.relname+"#"+kind;
+   const observed=reference(id,"relation",row);
+   assert.equal(observed.relkind,kind,id+": relation kind");
+   if(kind==="r"){
+    assert.equal(row.relrowsecurity,observed.rls,id+": RLS");
+    assert.equal(row.relforcerowsecurity,observed.force_rls,id+": forced RLS");
+   }
+  }
+ }
+ assert.deepEqual([...verified].sort(),[...ids].sort(),"incomplete protected historical archive");
+ return {identities:[...verified].sort(),functionDefinitionAclOwnerAndModeMatched:true,
+  relationAclOwnerAndApplicableRlsMatched:true,relationStructureVerified:false,
+  ownershipApproved:false,retirementApproved:false};
 }

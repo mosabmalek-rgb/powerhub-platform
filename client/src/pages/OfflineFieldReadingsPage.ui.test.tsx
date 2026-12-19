@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import OfflineFieldReadingsPage from "./OfflineFieldReadingsPage";
 
 vi.hoisted(()=>{vi.stubEnv("VITE_POWERHUB_CBA_OFFLINE_PUBLIC_JWK","test-pin");});
-const mock=vi.hoisted(()=>({online:true,lease:vi.fn(),verify:vi.fn(),drafts:vi.fn(),grant:vi.fn(),reconnect:vi.fn(),ack:vi.fn()}));
+const mock=vi.hoisted(()=>({online:true,lease:vi.fn(),verify:vi.fn(),drafts:vi.fn(),grant:vi.fn(),reconnect:vi.fn(),issue:vi.fn(),ack:vi.fn()}));
 vi.mock("@/_core/hooks/useAuth",()=>({useAuth:()=>({
  user:{id:7,openId:"user",role:"user",accountStatus:"active"},
  isAuthenticated:true,isOnlineAuthenticated:true,
@@ -15,7 +15,7 @@ vi.mock("@/lib/offline-reading-runtime-store",()=>({importFieldReadingPublicPin:
 vi.mock("@/lib/offline-reading-grant-candidate",()=>({authorizeCandidateReadingGrant:mock.verify}));
 vi.mock("@/lib/offline-field-review-store-candidate",()=>({readPendingFieldReadings:mock.drafts,acknowledgePendingFieldReading:mock.ack}));
 vi.mock("@/lib/trpc",()=>({trpc:{powerhub:{offlineReadings:{
- issue:{useMutation:()=>({})},reconnectReview:{useMutation:()=>({mutateAsync:mock.reconnect})},
+ issue:{useMutation:()=>({mutateAsync:mock.issue})},reconnectReview:{useMutation:()=>({mutateAsync:mock.reconnect})},
 }}}}));
 vi.mock("@/lib/offline-sync-lock",()=>({withOfflineSyncLock:async(_:unknown,work:()=>Promise<unknown>)=>({acquired:true,value:await work()})}));
 afterEach(()=>{cleanup();vi.unstubAllGlobals();vi.unstubAllEnvs();vi.useRealTimers();vi.resetAllMocks();});
@@ -104,4 +104,36 @@ it("does not submit a second batch on rapid same-turn clicks",async()=>{
  await renderSyncButton(2);
  expect(mock.reconnect).toHaveBeenCalledTimes(2);
  expect(mock.ack).toHaveBeenCalledTimes(2);
+});
+
+it("retains expired drafts across online reconnect without issuing or writing",async()=>{
+ vi.stubGlobal("navigator",{...navigator,locks:{},onLine:false});
+ vi.useFakeTimers();
+ vi.setSystemTime(new Date("2026-12-19T05:00:00.000Z"));
+ mock.online=false;
+ mock.lease.mockResolvedValue({});
+ const expiresAt=Math.floor(Date.now()/1000)+1;
+ mock.grant.mockResolvedValue({token:"test",expiresAt,binding:{siteId:11}});
+ mock.verify.mockImplementation(async(_token,_pins,now)=>now<expiresAt?{roster:[23]}:null);
+ mock.drafts.mockResolvedValue([first]);
+ const {rerender}=render(<OfflineFieldReadingsPage siteId={11}/>);
+ await act(async()=>{});
+ expect(screen.getByRole("option",{name:"23"})).toBeTruthy();
+ await act(async()=>{await vi.advanceTimersByTimeAsync(1000);});
+ vi.stubGlobal("navigator",{...navigator,locks:{},onLine:true});
+ mock.online=true;
+ rerender(<OfflineFieldReadingsPage siteId={11}/>);
+ await act(async()=>{});
+ const issue=screen.getByRole("button",{name:"إصدار أو تجديد التصريح"}) as HTMLButtonElement;
+ const submit=screen.getByRole("button",{name:"إرسال القراءات للمراجعة"}) as HTMLButtonElement;
+ expect(issue.disabled).toBe(true);
+ expect(submit.disabled).toBe(true);
+ expect(screen.queryByRole("combobox")).toBeNull();
+ expect(screen.getByText(/المسودات: 1/)).toBeTruthy();
+ expect(screen.getByText(/لا تحذف بيانات المتصفح/)).toBeTruthy();
+ fireEvent.click(issue);
+ fireEvent.click(submit);
+ expect(mock.issue).not.toHaveBeenCalled();
+ expect(mock.reconnect).not.toHaveBeenCalled();
+ expect(mock.ack).not.toHaveBeenCalled();
 });

@@ -169,13 +169,22 @@ SQL
   second_pid=$!
   blocked=false
   for i in $(seq 1 100); do
-    if [[ "$(sql -qAt -c "/* CBA_SITE_SETTLEMENT_BLOCKED */ SELECT EXISTS(
-      SELECT 1 FROM pg_stat_activity a JOIN pg_stat_activity b
-        ON b.pid=ANY(pg_blocking_pids(a.pid))
+    if [[ "$(sql -qAt -c "/* CBA_SITE_SETTLEMENT_BLOCKED */ WITH scoped_key AS (
+      SELECT pg_catalog.hashtextextended('powerhub-financial-settlement-site:'||t.id||':'||s.id,0) AS key
+      FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id WHERE t.slug='cba-a2-vis-fixture'
+    ) SELECT count(*)=1 FROM scoped_key
+       CROSS JOIN pg_stat_activity a JOIN pg_stat_activity b ON b.pid=ANY(pg_blocking_pids(a.pid))
+       JOIN pg_locks waiting ON waiting.pid=a.pid AND waiting.locktype='advisory' AND NOT waiting.granted
+       JOIN pg_locks holding ON holding.pid=b.pid AND holding.locktype=waiting.locktype AND holding.granted
+         AND holding.database=waiting.database AND holding.classid=waiting.classid
+         AND holding.objid=waiting.objid AND holding.objsubid=waiting.objsubid
       WHERE a.datname=current_database() AND b.datname=current_database()
         AND a.application_name='cba_visibility_second'
         AND b.application_name='cba_visibility_writer'
-        AND a.wait_event_type='Lock' AND a.wait_event='advisory');" </dev/null)" == t ]]; then
+        AND a.wait_event_type='Lock' AND a.wait_event='advisory'
+        AND waiting.objsubid=1 AND waiting.mode='ExclusiveLock' AND holding.mode='ExclusiveLock'
+        AND waiting.classid::bigint=((scoped_key.key >> 32) & 4294967295::bigint)
+        AND waiting.objid::bigint=(scoped_key.key & 4294967295::bigint);" </dev/null)" == t ]]; then
       blocked=true; break
     fi
     if ! kill -0 "$second_pid" 2>/dev/null; then cat "$work/second" >&2; exit 1; fi
@@ -190,5 +199,5 @@ SQL
   second_pid=
   observed="$(ordering_observe after_serial_commits)" || exit 1
   [[ "$observed" == '2|1|1|1|2|1' ]] || { echo "PR359_CBA_PAYMENT_ORDERING_SERIAL_MISMATCH $observed" >&2; exit 1; }
-  echo 'PR359_CBA_COMPOSED_A2_SITE_SETTLEMENT_SERIALIZATION_PASS; observed advisory lock contention; two real payment writers and cursor visibility'
+  echo 'PR359_CBA_COMPOSED_A2_SITE_SETTLEMENT_SERIALIZATION_PASS; observed exact tenant/site settlement key and blocking payment backend; two real payment writers and cursor visibility'
 )

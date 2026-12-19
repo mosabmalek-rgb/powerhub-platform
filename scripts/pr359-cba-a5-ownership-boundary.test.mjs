@@ -1,6 +1,8 @@
+import {readFileSync} from "node:fs";
+import {createHash} from "node:crypto";
 import test from "node:test";
 import assert from "node:assert/strict";
-import {verifyOwnershipBoundary,reconcileIncomingReview} from "./pr359-cba-a5-ownership-boundary.mjs";
+import {verifyOwnershipBoundary,reconcileIncomingReview,verifyProtectedArchiveFingerprints} from "./pr359-cba-a5-ownership-boundary.mjs";
 
 const revision="a".repeat(40);
 function fixture(){
@@ -79,5 +81,32 @@ test("rejects stale digests, mixed metadata and promoted ownership",()=>{
   v=>v[1].counts.incomingToastCounts.exactHistoricalDigestReconstructed=2,
  ]){
   const vals=incomingFixture();mutate(vals);assert.throws(()=>reconcileIncomingReview(...vals));
+ }
+});
+
+
+test("protected archive independently matches archived capture and rejects changed metadata",()=>{
+ const archive=JSON.parse(readFileSync(new URL("../docs/security/pr359-cba-historical-live-source-archive-20261216.json",import.meta.url)));
+ const fingerprints=JSON.parse(readFileSync(new URL("../docs/security/pr359-r4-staging-live-ownership-fingerprints-20261123.json",import.meta.url)));
+ const expected=[
+  ...archive.functions.map(f=>f.proname+"("+f.args+")"),
+  ...archive.tables.map(r=>"public."+r.relname+"#r"),
+  ...archive.sequences.map(r=>"public."+r.relname+"#S"),
+ ];
+ assert.equal(expected.length,10);
+ const result=verifyProtectedArchiveFingerprints(archive,fingerprints,expected);
+ assert.equal(result.identities.length,10);
+ assert.equal(result.ownershipApproved,false);
+ assert.equal(result.retirementApproved,false);
+ for(const mutate of [
+  a=>{a.functions[0].definition+=" ";a.functions[0].digest=createHash("sha256").update(a.functions[0].definition).digest("hex");},
+  a=>{a.functions[0].security_definer=!a.functions[0].security_definer;},
+  a=>{a.tables[0].relforcerowsecurity=!a.tables[0].relforcerowsecurity;},
+  a=>{a.sequences[0].acl="";},
+  a=>{a.tables.push(a.tables[0]);},
+  a=>{a.sequences.pop();},
+ ]){
+  const changed=structuredClone(archive);mutate(changed);
+  assert.throws(()=>verifyProtectedArchiveFingerprints(changed,fingerprints,expected));
  }
 });
