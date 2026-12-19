@@ -31,6 +31,8 @@ WITH scope AS (
    count(*) FILTER (WHERE m.producer_attempt_id IS NOT NULL AND
      (m.status='needs_review' OR (m.provider_request_started_at IS NOT NULL
        AND m.status IN ('pending','processing')))) AS fenced_provider_unresolved,
+   -- Historical automation messages can have no explicit site. If present,
+   -- the message site must match the automation and its occurrence.
    -- A renewed lease may replace the attempt UUID, not the occurrence.
    -- Require the matching scoped V2 occurrence without equating UUIDs.
    count(*) FILTER (WHERE m.producer_attempt_id IS NOT NULL AND NOT EXISTS (
@@ -38,6 +40,7 @@ WITH scope AS (
      JOIN public.powerhub_message_automation_runs r ON r.automation_id=a.id
        AND r.tenant_id=a.tenant_id AND r.site_id=a.site_id
      WHERE a.id=m.automation_id AND a.tenant_id=m.tenant_id
+       AND (m.site_id IS NULL OR m.site_id=a.site_id)
        AND r.producer_attempt_id IS NOT NULL
        AND jsonb_typeof(m.payload->'occurrenceKey')='string'
        AND btrim(m.payload->>'occurrenceKey')<>''
@@ -56,6 +59,7 @@ WITH scope AS (
          AND e.tenant_id=t.tenant_id AND e.site_id=t.site_id
        JOIN public.payments p ON p.id=e.payment_id AND p.tenant_id=e.tenant_id AND p.site_id=e.site_id
        WHERE a.id=m.automation_id AND a.tenant_id=m.tenant_id AND a.event_type='payment_received'
+         AND (m.site_id IS NULL OR m.site_id=p.site_id)
          AND p.id=m.payment_id AND p.subscriber_id=m.subscriber_id
          AND p.invoice_id IS NOT DISTINCT FROM m.invoice_id AND p.status='completed'
          AND p.payment_purpose IS DISTINCT FROM 'security_deposit_refund'
@@ -76,6 +80,7 @@ WITH scope AS (
      AND NOT EXISTS (
        SELECT 1 FROM public.notification_messages m
        WHERE m.tenant_id=t.tenant_id AND m.automation_id=t.automation_id AND m.payment_id=t.payment_id
+         AND (m.site_id IS NULL OR m.site_id=t.site_id)
          AND m.operation_key=format('automation:%s:payment:%s',t.automation_id,t.payment_id)
          AND m.subscriber_id=p.subscriber_id AND m.invoice_id IS NOT DISTINCT FROM p.invoice_id
          AND m.channel='sms' AND m.event_type='payment_received'
@@ -114,6 +119,7 @@ WITH scope AS (
        AND NOT EXISTS (
          SELECT 1 FROM public.notification_messages m
          WHERE m.tenant_id=s.tenant_id AND m.automation_id=a.id
+           AND (m.site_id IS NULL OR m.site_id=s.site_id)
            AND m.subscriber_id=s.id AND m.invoice_id IS NULL AND m.payment_id IS NULL
            AND m.operation_key=format('automation:%s:subscriber:%s',a.id,s.id)
            AND m.channel='sms' AND m.event_type='subscriber_reference'

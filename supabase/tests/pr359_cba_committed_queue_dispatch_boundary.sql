@@ -232,6 +232,41 @@ BEGIN
  THEN RAISE EXCEPTION 'CB_A_PREFLIGHT_OCCURRENCE_SCOPE_ROLLBACK_MISMATCH'; END IF;
  RAISE NOTICE 'PR359_CBA_RESTORED_FENCED_OCCURRENCE_PREFLIGHT_PASS; attempt rotation accepted, displaced occurrence and unscoped run detected, no dispatch';
 END $occurrence_scope$;
+-- An explicitly different branch must not borrow valid same-tenant
+-- payment and occurrence evidence. The fixture never dispatches.
+DO $message_branch$
+DECLARE tenant_key bigint; site_key bigint; other_site bigint; automation_key bigint;
+ message_key bigint; original_message jsonb;
+BEGIN
+ SELECT a.tenant_id,a.site_id,a.id INTO STRICT tenant_key,site_key,automation_key
+ FROM public.powerhub_message_automations a JOIN public.tenants t ON t.id=a.tenant_id
+ WHERE t.slug='cba-a2-vis-fixture' AND a.name='CB-A automatic payment';
+ SELECT m.id,to_jsonb(m) INTO STRICT message_key,original_message FROM public.notification_messages m
+ WHERE m.tenant_id=tenant_key AND m.automation_id=automation_key
+   AND m.status='pending' AND m.producer_attempt_id IS NOT NULL ORDER BY m.id LIMIT 1;
+ BEGIN
+  INSERT INTO public.sites(tenant_id,name,code,status)
+  VALUES(tenant_key,'Disposable preflight sibling','CBA-A2-SIBLING-'||tenant_key::text,'active') RETURNING id INTO other_site;
+  UPDATE public.notification_messages SET site_id=site_key WHERE id=message_key;
+  IF NOT EXISTS(SELECT 1 FROM cba_a2_cutover_preflight q WHERE q.automation_id=automation_key
+    AND q.disposition='NO_BLOCKER_OBSERVED_IN_SNAPSHOT' AND q.fenced_messages=3 AND NOT q.cutover_authorized)
+  THEN RAISE EXCEPTION 'CB_A_PREFLIGHT_REJECTED_MATCHING_MESSAGE_BRANCH'; END IF;
+  UPDATE public.notification_messages SET site_id=other_site WHERE id=message_key;
+  IF NOT EXISTS(SELECT 1 FROM cba_a2_cutover_preflight q WHERE q.automation_id=automation_key
+    AND q.disposition='FENCED_MESSAGE_OCCURRENCE_REQUIRES_RECONCILIATION'
+    AND q.fenced_messages=3 AND NOT q.cutover_authorized)
+  THEN RAISE EXCEPTION 'CB_A_PREFLIGHT_MISSED_WRONG_MESSAGE_BRANCH'; END IF;
+  RAISE SQLSTATE 'A2005';
+ EXCEPTION WHEN SQLSTATE 'A2005' THEN NULL;
+ END;
+ IF (SELECT to_jsonb(m) FROM public.notification_messages m WHERE m.id=message_key)
+      IS DISTINCT FROM original_message
+ OR EXISTS(SELECT 1 FROM public.sites s WHERE s.tenant_id=tenant_key AND s.code='CBA-A2-SIBLING-'||tenant_key::text)
+ OR NOT EXISTS(SELECT 1 FROM cba_a2_cutover_preflight q WHERE q.automation_id=automation_key
+   AND q.disposition='NO_BLOCKER_OBSERVED_IN_SNAPSHOT' AND NOT q.cutover_authorized)
+ THEN RAISE EXCEPTION 'CB_A_PREFLIGHT_MESSAGE_BRANCH_ROLLBACK_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_RESTORED_FENCED_MESSAGE_BRANCH_PREFLIGHT_PASS; matching branch accepted; sibling branch blocked; rollback; no dispatch';
+END $message_branch$;
 -- A valid occurrence is not sufficient if a pending payment loses its target.
 DO $payment_source_scope$
 DECLARE tenant_key bigint; automation_key bigint; payment_key bigint; before_target jsonb;
