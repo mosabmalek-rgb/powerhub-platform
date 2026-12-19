@@ -223,6 +223,18 @@ describe("unified messaging runtime contract", () => {
     expect(runtime.slice(balances, prepared)).toContain("freshCandidates.map((candidate) => Number(candidate.subscriber.id))");
   });
 
+  it("requires a committed V2 producer fence on both reconciliation paths", () => {
+    expect(runtime).toContain('automation_id,channel,event_type,producer_attempt_id"');
+    const verify = runtime.slice(runtime.indexOf("function verifyPersistedOperation("), runtime.indexOf("async function readPersistedOperations("));
+    expect(verify).toContain("!hasV2ProducerAttempt(persisted.producer_attempt_id)");
+    expect(verify).not.toContain("persisted.producer_attempt_id !== attemptId");
+    const lookup = runtime.slice(runtime.indexOf("async function getPersistedOperationMap("), runtime.indexOf("async function queueRows("));
+    expect(lookup).toContain("verifyPersistedOperation(key, row)");
+    expect(lookup).toContain("verifyPersistedOperation(operationKey, persisted, subscriberId, invoiceId, paymentId)");
+    const queue = runtime.slice(runtime.indexOf("async function queueRows("), runtime.indexOf("async function heartbeat("));
+    expect(queue).toContain("verifyPersistedOperation(key, persistedByKey.get(key)");
+  });
+
   it("requires payment identity in both existing operation and queue read-back", () => {
     expect(runtime).toContain("subscriber_id,invoice_id,payment_id,automation_id");
     expect(runtime).toContain("!isMatchingPaymentIdentity(persisted.payment_id, paymentId)");
