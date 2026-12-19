@@ -85,6 +85,24 @@ node scripts/pr359-cba-provider-fingerprint.mjs "$work/provider-before.json" "$w
 echo PR359_CBA_INDEPENDENT_RESTORE_BEGIN
 # Use the existing owner context, no escalation or error suppression. If any
 # dependency, owner, ACL, or schema definition fails, rollback the entire import.
+# Negative control: an effective-role change must stop the identical guard
+# before the following statement executes. This session contains no import DDL.
+if role_rejection="$(
+  {
+    echo 'SET LOCAL ROLE service_role;'
+    cat scripts/pr359-cba-import-role-observation.sql
+    echo "SELECT 'CB_A_DISPOSABLE_IMPORT_GUARD_WAS_BYPASSED';"
+  } | sql --single-transaction -q -f - 2>&1
+)"; then
+  echo 'CB_A_DISPOSABLE_IMPORT_ROLE_NEGATIVE_NOT_REJECTED' >&2
+  exit 1
+fi
+if [[ "$role_rejection" != *CB_A_DISPOSABLE_IMPORT_ROLE_MISMATCH* ||
+      "$role_rejection" == *CB_A_DISPOSABLE_IMPORT_GUARD_WAS_BYPASSED* ]]; then
+  printf '%s\n' "$role_rejection" >&2
+  exit 1
+fi
+echo PR359_CBA_DISPOSABLE_IMPORT_WRONG_EFFECTIVE_ROLE_REJECTED
 cat scripts/pr359-cba-import-role-observation.sql "$work/import.sql" | sql --single-transaction -q -f -
 echo PR359_CBA_INDEPENDENT_RESTORE_SQL_PASS
 sql -qAt < scripts/pr359-cba-provider-fingerprint.sql > "$work/provider-after.json"; sql -qAt < scripts/pr359-cba-provider-components.sql > "$work/provider-components-after.json"; cmp -s "$work/provider-components-before.json" "$work/provider-components-after.json"
