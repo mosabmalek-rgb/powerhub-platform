@@ -1,0 +1,42 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {evaluateUnifiedCandidate,requiredRuns} from "./pr359-cba-unified-acceptance.mjs";
+const revision="a".repeat(40);
+function fixture(){
+ const runs=requiredRuns.map((r,i)=>({id:i+1,name:r.name,head_sha:revision,head_branch:"test/cba-runtime-integration-20261207",event:"push",status:"completed",conclusion:"success",jobs:Array.from({length:r.jobs},(_,j)=>({id:100*i+j+1,name:"job-"+j,run_id:i+1,head_sha:revision,status:"completed",conclusion:"success"}))}));
+ const manifest=new Map([["commit",revision],
+ ...["independent_restore_passed","independent_payment_visibility_passed","independent_committed_payment_queue_passed","independent_a2_committed_source_crosswalk_passed","independent_a2_late_and_backlog_passed","candidate_only"].map(k=>[k,"true"]),
+ ...["release_authorized","ownership_approved","historical_replay_accepted","seed_data_accepted","identity_transfer_accepted"].map(k=>[k,"false"])]);
+ const acceptance={revision,format:"powerhub-cba-clean-build-acceptance-v1",scope:"independently restored new empty candidate only",cleanCandidateCompositionAccepted:true,
+ financialCorrections:{technicalMappingAcceptance:{technicalTestsPassed:true},accountingDocumentClosure:{documentMismatches:0,orphanJournalEntries:0,liabilityDifference:0},quickDepositReceipt:{separatePostingVerified:true,automaticGL:false},operationalCutoverApproved:false},
+ messaging:{committedSourceCrosswalkPassed:true,committedPaymentQueuePassed:true,independentLateDiscoveryAndBacklogPassed:true,localV2Preflight:{legacyOrActiveRunBlockers:0,unfencedMessages:0,cutoverAuthorized:false},hostedCutoverApproved:false},
+ browser:{revision,verificationOnlyReconnectVerified:true,mountedFieldQueueEvidence:{financialOrMessagingQueries:0},hostedBrowserApproved:false,offlineBusinessWorkflowApproved:false},
+ collectorLockBoundary:{revision,closeWaitObservedInAllCases:true,notificationsQueued:0,globalLockOrderApproved:false},
+ ownershipBoundary:{catalogCoverageVerified:true,unresolvedFrontierCount:346,dependencyClosureApproved:false},
+ incomingCatalogReview:{ownershipFrontierUnchanged:346},sequenceAclReview:{ownerUnchanged:true,removedBrowserRoleGrants:["anon","authenticated"]},
+ exposedRelationBoundary:{tables:177,rlsEnabled:177,dangerousBrowserGrants:0},
+ referenceSeed:{localRestorePassed:true,rows:150,releaseSeedAccepted:false},
+ knowledgeSeed:{localBootstrapPassed:true,articles:27,identityTransferApproved:false},
+ historicalReplayAccepted:false,ownershipApproved:false,globalCallerClosureApproved:false,globalLockOrderApproved:false,hostedDeletionAuthorized:false,releaseAuthorized:false,cbAFinalAccepted:false,destructiveAllowlist:[]};
+ return [revision,runs,acceptance,manifest];
+}
+test("aggregates three successful same-revision workflows without claiming final acceptance",()=>{
+ const r=evaluateUnifiedCandidate(...fixture());
+ assert.equal(r.technicalCandidatePassed,true);assert.equal(r.cbAFinalAccepted,false);
+ assert.equal(r.runs.reduce((sum,x)=>sum+x.jobCount,0),25);
+ assert.equal(r.unresolvedGates.length,8);
+});
+test("rejects stale, incomplete, failed, duplicated or widened evidence",()=>{
+ for(const mutate of [
+  x=>x[1][0].head_sha="b".repeat(40),x=>x[1][0].jobs[0].head_sha="b".repeat(40),
+  x=>x[1][0].jobs.pop(),x=>x[1][0].jobs[1].id=x[1][0].jobs[0].id,x=>x[1][0].conclusion="failure",
+  x=>x[1][0].jobs[0].conclusion="skipped",x=>x[1][1].name=x[1][0].name,
+  x=>x[2].financialCorrections.accountingDocumentClosure.liabilityDifference=1,
+  x=>x[2].messaging.localV2Preflight.unfencedMessages=1,x=>x[2].browser.verificationOnlyReconnectVerified=false,
+  x=>x[2].collectorLockBoundary.revision="b".repeat(40),x=>x[2].sequenceAclReview.ownerUnchanged=false,
+  x=>x[2].ownershipBoundary.dependencyClosureApproved=true,x=>x[2].cbAFinalAccepted=true,
+  x=>x[2].destructiveAllowlist.push("public.example"),x=>x[3].set("commit","b".repeat(40))
+ ]){
+  const args=fixture();mutate(args);assert.throws(()=>evaluateUnifiedCandidate(...args));
+ }
+});
