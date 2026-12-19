@@ -1,9 +1,9 @@
 import { verifyOfflineReadingGrant, type OfflineReadingBinding } from "@shared/offline-reading-grant";
 import { verifyOfflineReadingRoster, type OfflineReadingRoster } from "@shared/offline-reading-roster";
-import { readPendingFieldReadings, retainPendingFieldReading, type ManualReadingDraft } from "./offline-field-review-store-candidate";
+import { readPendingFieldReadings, retainPendingFieldReading, runFieldReadingStore, type ManualReadingDraft } from "./offline-field-review-store-candidate";
 
-/** Candidate only: no app route, session, or sync worker uses this helper.
- * Pins must be derived independently from trusted authenticated bootstrap. */
+/** Local candidate route and isolated queue only. Pins must be derived
+ * independently from trusted application configuration. */
 export type OfflineReadingPins = Readonly<{
   publicKey: CryptoKey;
   binding: OfflineReadingBinding;
@@ -18,29 +18,20 @@ async function observeGrantClock(pins: OfflineReadingPins, now: number) {
   const scope = JSON.stringify([userId, userPk, deviceId, tenantId, siteId, cycleKey, cycleStartAt, cycleEndAt, pins.expiresAt]);
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(scope));
   const key = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
-  return new Promise<number>((resolve, reject) => {
-    const opening = indexedDB.open("powerhub-candidate-reading-grant-clock", 1);
-    opening.onupgradeneeded = () => opening.result.createObjectStore("observed");
-    opening.onerror = () => reject(new Error("Offline reading clock storage unavailable"));
-    opening.onsuccess = () => {
-      const db = opening.result;
-      const tx = db.transaction("observed", "readwrite");
-      const store = tx.objectStore("observed");
+  return runFieldReadingStore<number>("powerhub-candidate-reading-grant-clock", "observed", "readwrite",
+    db => { db.createObjectStore("observed"); }, (store, result) => {
       const read = store.get(key);
-      let floor: number;
       read.onsuccess = () => {
         const prior = read.result;
         if (prior !== undefined && (!Number.isSafeInteger(prior) || prior <= 0)) {
-          tx.abort();
+          store.transaction.abort();
           return;
         }
-        floor = Math.max(prior ?? now, now);
+        const floor = Math.max(prior ?? now, now);
         store.put(floor, key);
+        result(floor);
       };
-      tx.oncomplete = () => { db.close(); resolve(floor); };
-      tx.onabort = () => { db.close(); reject(new Error("Offline reading clock transaction aborted")); };
-    };
-  });
+    });
 }
 
 /** The pinned expiry authenticates the metadata before recording observations,
