@@ -358,10 +358,19 @@ BEGIN
   IF after_links<>before_links+1 OR (SELECT count(*) FROM public.notification_messages m
       WHERE m.tenant_id=tenant_key AND m.operation_key=op AND m.status='pending' AND m.provider_request_started_at IS NULL)<>1
   THEN RAISE EXCEPTION 'CB_A_OVERDUE_ELIGIBLE_REMINDER_REPLAY_MISMATCH'; END IF;
+  PERFORM public.powerhub_finish_unified_automation_run_v2(tenant_key,site_key,automation_key,occurrence,attempt,
+     'completed',1,1,0,0,NULL);
+  IF NOT EXISTS(SELECT 1 FROM cba_a2_cutover_preflight q WHERE q.automation_id=automation_key
+    AND q.disposition='NO_BLOCKER_OBSERVED_IN_SNAPSHOT' AND q.fenced_messages=1 AND NOT q.cutover_authorized)
+  THEN RAISE EXCEPTION 'CB_A_PREFLIGHT_REJECTED_ELIGIBLE_OVERDUE_SOURCE'; END IF;
   SELECT m.id,to_jsonb(m) INTO STRICT message_key,before_message FROM public.notification_messages m
    WHERE m.tenant_id=tenant_key AND m.operation_key=op;
   UPDATE public.invoices SET status='paid',paid_amount=10,balance_due=0
    WHERE id=invoice_key AND tenant_id=tenant_key AND site_id=site_key;
+  IF NOT EXISTS(SELECT 1 FROM cba_a2_cutover_preflight q WHERE q.automation_id=automation_key
+    AND q.disposition='FENCED_OVERDUE_SOURCE_REQUIRES_RECONCILIATION'
+    AND q.fenced_messages=1 AND NOT q.cutover_authorized)
+  THEN RAISE EXCEPTION 'CB_A_PREFLIGHT_MISSED_SETTLED_OVERDUE_SOURCE'; END IF;
   BEGIN
    PERFORM * FROM public.powerhub_claim_sms_notification(actor,message_key);
   EXCEPTION WHEN SQLSTATE 'P0001' THEN
@@ -398,6 +407,7 @@ BEGIN
     OR EXISTS(SELECT 1 FROM public.tenant_tweetsms_accounts a WHERE a.tenant_id=tenant_key)
  THEN RAISE EXCEPTION 'CB_A_OVERDUE_SETTLED_REMINDER_FIXTURE_ROLLBACK_MISMATCH'; END IF;
  RAISE NOTICE 'PR359_CBA_RESTORED_OVERDUE_SETTLED_REMINDER_PASS; paid invoice refused atomically, outstanding reminder replay deduplicates, no dispatch';
+ RAISE NOTICE 'PR359_CBA_RESTORED_OVERDUE_SOURCE_PREFLIGHT_PASS; settled source detected; queue untouched; no dispatch';
  RAISE NOTICE 'PR359_CBA_RESTORED_OVERDUE_SMS_CUSTODY_PASS; settlement blocks claim and provider start; no provider contact';
 END $settled_reminder$;
 -- A retained journal event with no target must still be reconciled if the

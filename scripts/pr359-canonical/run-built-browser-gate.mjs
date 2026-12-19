@@ -122,7 +122,7 @@ const server = createServer(async (req, res) => {
     return res.end();
   }
   if (unavailable) {
-    if (req.method === "GET" && ["/workspace", "/readings"].includes(pathname)) offlineNavigations.add(pathname + search);
+    if (req.method === "GET" && (["/workspace", "/readings"].includes(pathname) || (realAuth && pathname===`/field-offline/${offlineUiSiteId}`))) offlineNavigations.add(pathname + search);
     req.socket.destroy();
     return;
   }
@@ -735,7 +735,15 @@ try {
     const closedBoundary=`((${loginReady}) ||
       [...document.querySelectorAll("h1")].some(x=>
         ["تعذر التحقق من الجلسة","لم يكتمل التحقق من الجلسة","تعذر التحقق من الصلاحيات"].includes(x.textContent?.trim())))`;
-    async function reloadAtOfflineExpiry(suffix, nowMs, leaseExpected){
+    const fieldPath="/field-offline/"+offlineUiSiteId;
+    // The real field route must remain closed on both cold expiry and
+    // rewind, without using the fixture grant issued to another device.
+    const closedFieldBoundary=`( (${closedBoundary}) ||
+      (document.querySelector("h1")?.textContent==="القراءات الميدانية دون اتصال" &&
+       document.body.textContent.includes("القراءات المحلية غير متاحة لهذا الحساب أو الجهاز.")) )
+      && !document.querySelector("select") &&
+      ![...document.querySelectorAll("button")].some(b=>/إصدار أو تجديد التصريح|استرداد مسودات|إرسال القراءات للمراجعة/.test(b.textContent??""))`;
+    async function reloadAtOfflineExpiry(suffix, nowMs, leaseExpected, routePath="/readings", routeBoundary=closedBoundary){
       const {identifier}=await cdp("Page.addScriptToEvaluateOnNewDocument",{source:`(() => {
         Object.defineProperty(Date,"now",{value:()=>${nowMs},writable:false,configurable:false});
         for(const key of Object.keys(localStorage)){
@@ -744,7 +752,7 @@ try {
         globalThis.__cbaPinnedLeaseBoundary=true;
       })();`});
       assert.ok(identifier);
-      const path="/readings?"+suffix;
+      const path=routePath+"?"+suffix;
       try {
         await go(path);
         await until("Native expiry probe did not complete: "+suffix,async()=>{
@@ -752,7 +760,7 @@ try {
           if(!await evaluate(`performance.getEntriesByType("navigation")[0]?.name===${JSON.stringify(origin+path)}
             && globalThis.__cbaPinnedLeaseBoundary===true && Date.now()===${nowMs}
             && !(${hasStoredToken}) && (${committedReading})===0
-            && ![...document.querySelectorAll("h1")].some(x=>x.textContent?.trim()==="إضافة قراءة") && ${closedBoundary}`))return false;
+            && ![...document.querySelectorAll("h1")].some(x=>x.textContent?.trim()==="إضافة قراءة") && (${routeBoundary})`))return false;
           const observed=await evaluate(readLease);
           return leaseExpected ? observed!==null : observed===null;
         });
@@ -764,6 +772,12 @@ try {
       }
     }
     await reloadAtOfflineExpiry("signed-lease-before-expiry",baselineLease.expiresAt-1,true);
+    await reloadAtOfflineExpiry("field-lease-at-expiry",baselineLease.expiresAt,false,fieldPath,closedFieldBoundary);
+    await reloadAtOfflineExpiry("field-lease-after-clock-rewind",baselineLease.expiresAt-1,false,fieldPath,closedFieldBoundary);
+    assert.ok(!applicationCalls.slice(callsBeforeExpiry).some(path=>path.split(",").some(
+      procedure=>/powerhub\.(offlineReadings|payments|invoices|notifications|reports|settlements)\./.test(procedure))),
+      "cold denied field route must not call recovery, issuance, financial data or messaging");
+    console.log("PR359_NATIVE_BUILT_FIELD_COLD_EXPIRY_DENIAL_PASS simulated_clock=true exact_expiry_denied=true rewind_denied=true no_field_finance_or_messaging_calls=true");
     await reloadAtOfflineExpiry("signed-lease-at-expiry",baselineLease.expiresAt,false);
     await reloadAtOfflineExpiry("signed-lease-after-clock-rewind",baselineLease.expiresAt-1,false);
     assert.ok(!applicationCalls.slice(callsBeforeExpiry).some(isProtectedReadingCall),

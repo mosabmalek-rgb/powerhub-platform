@@ -213,10 +213,10 @@ export function scanRuntimeFile(file,blob,source,names){
  // Lexical call candidates, not AST or authorization analysis. Capture multiline
  // first arguments and common one-line generic wrappers; do not emit raw source.
  const rpc=[];
- const regex=/\brpc(?:\s*<[^;\r\n]*?>)?\s*\(\s*(?:['"]([a-zA-Z0-9_]+)['"](?=\s*[,)]))?/g;
+ const regex=/(?:\brpc|\[\s*(['"])rpc\1\s*\])(?:\s*<[^;\r\n]*?>)?\s*(?:\?\.\s*)?\(\s*(?:['"]([a-zA-Z0-9_]+)['"](?=\s*[,)]))?/g;
  for(const m of source.matchAll(regex)){
   const line=source.slice(0,m.index).split('\n').length;
-  rpc.push({line,kind:m[1]?'literal':'nonliteral_or_unparsed',name:m[1]??null,target:m[1]?known.has(m[1].toLowerCase()):false});
+  rpc.push({line,kind:m[2]?'literal':'nonliteral_or_unparsed',name:m[2]??null,target:m[2]?known.has(m[2].toLowerCase()):false});
  }
  // Include every nonliteral RPC candidate even when no known names appear.
  // Direct PostgREST URLs do not necessarily use the SDK's rpc() call.

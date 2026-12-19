@@ -81,7 +81,18 @@ WITH scope AS (
          AND m.invoice_id IS NULL AND m.payment_id IS NULL AND m.channel='sms'
          AND m.operation_key=format('automation:%s:subscriber:%s',a.id,subscriber.id)
          AND m.payload->>'operationKey'=m.operation_key AND m.payload->>'automationId'=a.id::text
-     )) AS fenced_subscriber_source_unresolved
+     )) AS fenced_subscriber_source_unresolved,
+   -- Mirror the current reminder custody rule without claiming or sending.
+   count(*) FILTER (WHERE m.producer_attempt_id IS NOT NULL
+     AND m.event_type='invoice_overdue' AND m.status IN ('pending','processing')
+     AND NOT EXISTS (
+       SELECT 1 FROM public.powerhub_message_automations a
+       JOIN public.invoices i ON i.tenant_id=a.tenant_id AND i.site_id=a.site_id AND i.id=m.invoice_id
+       WHERE a.id=m.automation_id AND a.tenant_id=m.tenant_id AND a.event_type='invoice_overdue'
+         AND (m.site_id IS NULL OR m.site_id=i.site_id) AND i.subscriber_id=m.subscriber_id
+         AND i.status IN ('issued','partially_paid','overdue') AND i.balance_due>0
+         AND i.due_date<=statement_timestamp()
+     )) AS fenced_overdue_source_unresolved
  FROM public.notification_messages m JOIN scope s ON m.tenant_id=s.tenant_id
  WHERE m.event_type IS DISTINCT FROM 'invoice_issued'
    AND (m.automation_id IS NOT NULL OR m.producer_attempt_id IS NOT NULL OR m.operation_key LIKE 'automation:%')
@@ -191,6 +202,7 @@ SELECT s.tenant_id,k.automation_id,
       WHEN m.fenced_occurrence_unresolved>0 THEN 'FENCED_MESSAGE_OCCURRENCE_REQUIRES_RECONCILIATION'
       WHEN m.fenced_payment_source_unresolved>0 THEN 'FENCED_PAYMENT_SOURCE_REQUIRES_RECONCILIATION'
       WHEN m.fenced_subscriber_source_unresolved>0 THEN 'FENCED_SUBSCRIBER_SOURCE_REQUIRES_RECONCILIATION'
+      WHEN m.fenced_overdue_source_unresolved>0 THEN 'FENCED_OVERDUE_SOURCE_REQUIRES_RECONCILIATION'
       WHEN r.v2_processing_missing_lease>0 THEN 'V2_RUN_LEASE_MISSING_REQUIRES_REVIEW'
       WHEN r.v2_processing_expired>0 THEN 'V2_RUN_LEASE_EXPIRED_REQUIRES_REVIEW'
       WHEN r.v2_processing>0 THEN 'V2_RUN_IN_PROGRESS'

@@ -134,3 +134,18 @@ test('the sole reviewed direct HTTP path is bound to exactly four local invocati
  assert.throws(()=>reconcileDirectHttp([known],{sites:sites.slice(0,-1)}),/invocation count drift/);
  assert.throws(()=>reconcileDirectHttp([known],{sites:[...sites.slice(0,-1),{...calls[3],targets:targets.slice(0,1)}]}),/partial/);
 });
+
+
+test('censuses bracket and optional SDK calls without ignoring dynamic targets',()=>{
+ const src=[
+  `db["rpc"]("${names[0]}", args);`,
+  `db?.['rpc']?.("${names[0]}", args);`,
+  'db.rpc?.(destination, args);',
+  'db["rpc"](computedName, args);',
+  'db["unrelated"]?.(destination);',
+ ].join('\n');
+ const observed=scanRuntimeFile('server/a.ts',blob,src,names).rpc;
+ assert.deepEqual(observed,[1,2,3,4].map(line=>({
+  line,kind:line<3?'literal':'nonliteral_or_unparsed',name:line<3?names[0]:null,target:line<3
+ })));
+});
