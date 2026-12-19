@@ -20,6 +20,8 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { exportJWK, generateKeyPair } from "jose";
+import { signOfflineReadingGrant } from "../server/offline-reading-grant";
+import { signOfflineReadingRoster } from "../shared/offline-reading-roster";
 import type { OfflineReadingRoster } from "../shared/offline-reading-roster";
 import { offlineFieldReviewDraft } from "../server/offline-field-review-reconnect-candidate";
 import { type OfflineReadingBinding, verifyOfflineReadingGrant } from "../shared/offline-reading-grant";
@@ -532,6 +534,14 @@ async function main(){
   const access=authBody.access_token;
   assert.ok(typeof access==="string"&&access.length>20,"disposable GoTrue access token missing");
   const offlineDevice=randomUUID();
+  const recoverySubscriberResult=await supabaseAdmin().rpc("powerhub_create_subscriber",{
+   p_tenant_id:tenant,p_site_id:site,p_user_id:maker,p_full_name:"CB-A expired review recovery fixture",
+   p_phone:"0000000995",p_whatsapp_number:null,p_address:null,p_subscription_type:"residential",
+   p_client_operation_id:randomUUID(),p_quota_limit:9999,
+  });
+  assert.ok(!recoverySubscriberResult.error&&Array.isArray(recoverySubscriberResult.data)&&recoverySubscriberResult.data.length===1);
+  const recoverySubscriber=Number(recoverySubscriberResult.data[0].subscriber_id);
+  assert.ok(Number.isSafeInteger(recoverySubscriber)&&recoverySubscriber>0);
   const reviewSubscriberResult=await supabaseAdmin().rpc("powerhub_create_subscriber",{
    p_tenant_id:tenant,p_site_id:site,p_user_id:maker,p_full_name:"CB-A browser review-only fixture",
    p_phone:"0000000993",p_whatsapp_number:null,p_address:null,p_subscription_type:"residential",
@@ -551,10 +561,10 @@ async function main(){
   const browserReviewSubscriber=Number(browserReviewSubscriberResult.data[0].subscriber_id);
   assert.ok(Number.isSafeInteger(browserReviewSubscriber)&&browserReviewSubscriber>0);
   let verificationOnlyReconnectVerified=false;
-  const submitReview=async(input:unknown,token?:string,deviceId=offlineDevice)=>{
+  const submitReview=async(input:unknown,token?:string,deviceId=offlineDevice,prior=offlineBrowserGrant,recoveryGrant?:typeof offlineBrowserGrant)=>{
    const response=await fetch(origin+"/api/trpc/powerhub.offlineReadings.reconnectReview",{
     method:"POST",headers:{"content-type":"application/json","x-powerhub-device-id":deviceId,...(token?{authorization:"Bearer "+token}:{})},
-    body:JSON.stringify({json:{...(input as Record<string,unknown>),grant:offlineBrowserGrant}}),signal:AbortSignal.timeout(15000),
+    body:JSON.stringify({json:{...(input as Record<string,unknown>),grant:prior,...(recoveryGrant?{recoveryGrant}:{})}}),signal:AbortSignal.timeout(15000),
    });
    const body=await response.json();
    return {status:response.status,data:body.result?.data?.json,error:body.error?.json?.data?.code};
@@ -607,6 +617,29 @@ async function main(){
    const [userId,deviceId,expiry]=(await cloneSql("SELECT user_id,device_id,extract(epoch FROM reserved_until)::bigint FROM powerhub_private.cba_offline_reading_device_fences")).split("|");
    assert.deepEqual([userId,deviceId,Number(expiry)],[authBody.user.id,offlineDevice,grant.data.expiresAt]);
    console.log("PR359_CBA_OFFLINE_AUTH_COMMITTED_GRANT_PASS committed_receipt=true persistent_candidate_storage=true separate_observer=true disposable_key=true wrong_device_denied=true signed_numeric_identity=true exact_expiry_denied=true issuance_enabled=false mounted_local_runtime=true");
+   // Synthetic historical grant signed by the disposable test key only.
+   // Fresh authorization is the real committed HTTP-issued grant above.
+   const historicalExpiry=offlineClockSeconds();
+   const historicalIssue=Math.max(Math.ceil(Date.parse(offlineBrowserGrant.binding.cycleStartAt)/1000),historicalExpiry-30);
+   assert.ok(historicalIssue<historicalExpiry,"fixture needs one prior second in its current cycle");
+   const historicalToken=await signOfflineReadingGrant(keys.privateKey,offlineBrowserGrant.binding,historicalIssue,historicalExpiry);
+   const historicalRoster=await signOfflineReadingRoster(keys.privateKey,historicalToken,[recoverySubscriber]);
+   const historicalGrant={token:historicalToken,binding:offlineBrowserGrant.binding,expiresAt:historicalExpiry,roster:historicalRoster};
+   const recoveryDraft={siteId:site,subscriberId:recoverySubscriber,clientOperationId:randomUUID(),
+    readingValue:"319.25",readingAt:new Date((historicalExpiry-1)*1000).toISOString()};
+   assert.ok(offlineBrowserGrant.roster.ids.includes(recoverySubscriber));
+   assert.equal((await submitReview(recoveryDraft,access,offlineDevice,historicalGrant)).error,"FORBIDDEN");
+   assert.equal((await submitReview(recoveryDraft,access,randomUUID(),historicalGrant,offlineBrowserGrant)).error,"FORBIDDEN");
+   const recovered=await submitReview(recoveryDraft,access,offlineDevice,historicalGrant,offlineBrowserGrant);
+   assert.equal(recovered.status,200,"fresh-grant same-cycle recovery: "+recovered.error);
+   assert.equal(recovered.data.status,"pending_review");assert.equal(recovered.data.replayed,false);
+   const recoveredReplay=await submitReview(recoveryDraft,access,offlineDevice,historicalGrant,offlineBrowserGrant);
+   assert.equal(recoveredReplay.status,200);assert.equal(recoveredReplay.data.replayed,true);
+   assert.equal(recoveredReplay.data.readingId,recovered.data.readingId);
+   assert.equal((await submitReview({...recoveryDraft,readingValue:"319.26"},access,offlineDevice,historicalGrant,offlineBrowserGrant)).error,"CONFLICT");
+   assert.equal(await cloneSql("SELECT count(*),(SELECT count(*) FROM public.invoices WHERE subscriber_id="+recoverySubscriber+
+    ") FROM public.meter_readings WHERE subscriber_id="+recoverySubscriber+" AND status='pending_review' AND reading_value=319.25"),"1|0");
+   console.log("PR359_CBA_A4_EXPIRED_SAME_CYCLE_RECOVERY_PASS real_authenticated_http=true synthetic_historical_grant=true fresh_committed_grant=true expired_alone_denied=true foreign_device_denied=true exact_replay=true invoices=0");
    // Stop issuing new grants after the durable reservation; existing signed
    // drafts must still be recoverable through real authenticated HTTP.
    delete process.env.POWERHUB_CBA_OFFLINE_PRIVATE_JWK;
