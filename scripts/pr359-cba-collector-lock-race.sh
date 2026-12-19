@@ -779,5 +779,121 @@ SQL
 )" == t ]]
   done
   echo 'PR359_CBA_RESTORED_STOCK_SUPPLIER_RETURN_BOUNDARY_PASS; ordinary issue commit and rollback; actual same stock key wait; quantity and cost parity; one refund and exact return replay; global order false' >&2
+  # Ordinary approval and payout use different operation keys but serialize
+  # on the same payroll run row. The approver makes no further writes while
+  # payout waits. Use completed months distinct from the cash posting month.
+  payroll_scope="$(sql -qAt <<SQL
+BEGIN;
+SELECT id AS reviewer FROM public.users
+ WHERE email='cba-settlement-race-reviewer@example.invalid' AND account_status='active' \gset
+INSERT INTO public.tenant_members(tenant_id,user_id,role,is_active,membership_status)
+ VALUES($tenant,:reviewer,'member',true,'active');
+INSERT INTO public.employees(tenant_id,site_id,full_name,job_title,employment_status,contract_type,base_wage)
+ VALUES($tenant,$site,'Disposable payroll employee','worker','active','monthly',1) RETURNING id AS employee \gset
+SELECT :reviewer,:employee;
+COMMIT;
+SQL
+)"
+  [[ "$payroll_scope" =~ ^[1-9][0-9]*[|][1-9][0-9]*$ ]]
+  IFS='|' read -r payroll_reviewer payroll_employee <<<"$payroll_scope"
+  [[ "$payroll_reviewer" != "$actor" ]]
+  for payroll_outcome in COMMIT ROLLBACK; do
+    payroll_case="${payroll_outcome,,}"; payroll_offset=2
+    [[ "$payroll_outcome" == COMMIT ]] || payroll_offset=3
+    payroll_run="$(sql -qAt <<SQL
+SET ROLE service_role;
+SELECT payroll_run_id FROM public.powerhub_create_payroll_draft($tenant,$site,$actor,
+ to_char((now() AT TIME ZONE 'Asia/Gaza')-make_interval(months=>$payroll_offset),'YYYY-MM'),
+ jsonb_build_array(jsonb_build_object('employee_id',$payroll_employee,'extra_amount',0,
+ 'advance_deduction',0,'other_deduction',0,'notes',null)));
+SQL
+)"
+    [[ "$payroll_run" =~ ^[1-9][0-9]*$ ]]
+    payroll_approve="SELECT payroll_run_id FROM public.powerhub_approve_payroll($tenant,$site,$payroll_reviewer,$payroll_run)"
+    payroll_pay="SELECT payroll_run_id,expense_id,transaction_id FROM public.powerhub_pay_payroll($tenant,$site,$actor,$payroll_run,$account)"
+    sql -qAt >"$work/payroll-approve-$payroll_case" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL application_name='cba_payroll_approver';
+SET LOCAL statement_timeout='22s';
+$payroll_approve;
+SELECT pg_sleep(9);
+$payroll_outcome;
+SQL
+    raw_holder=$!
+    holder_ready=false
+    for _ in $(seq 1 45); do
+      if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+       AND application_name='cba_payroll_approver' AND wait_event='PgSleep')" </dev/null)" == t ]]; then holder_ready=true; break; fi
+      kill -0 "$raw_holder" 2>/dev/null || break
+      sleep 0.1
+    done
+    [[ "$holder_ready" == true ]] || { cat "$work/payroll-approve-$payroll_case" >&2; exit 1; }
+    sql -qAt >"$work/payroll-pay-$payroll_case" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL application_name='cba_payroll_payout';
+SET LOCAL statement_timeout='22s';
+$payroll_pay;
+COMMIT;
+SQL
+    writer=$!
+    blocked=false
+    for _ in $(seq 1 45); do
+      if [[ "$(sql -qAt <<'SQL'
+SELECT EXISTS(SELECT 1 FROM pg_stat_activity w JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(w.pid))
+ JOIN pg_locks l ON l.pid=w.pid AND l.locktype='transactionid' AND NOT l.granted
+ JOIN pg_locks owned ON owned.pid=h.pid AND owned.locktype='transactionid'
+     AND owned.transactionid=l.transactionid AND owned.granted
+ WHERE w.datname=current_database() AND h.datname=current_database()
+   AND w.application_name='cba_payroll_payout' AND h.application_name='cba_payroll_approver');
+SQL
+)" == t ]]; then blocked=true; break; fi
+      kill -0 "$writer" 2>/dev/null || break
+      sleep 0.1
+    done
+    [[ "$blocked" == true ]] || { cat "$work/payroll-pay-$payroll_case" >&2; exit 1; }
+    wait "$raw_holder" || { cat "$work/payroll-approve-$payroll_case" >&2; exit 1; }; raw_holder=
+    if [[ "$payroll_outcome" == ROLLBACK ]]; then
+      if wait "$writer"; then echo 'Payout incorrectly accepted an unapproved payroll run' >&2; exit 1; fi
+      writer=
+      grep -q 'PAYROLL_RUN_NOT_APPROVED' "$work/payroll-pay-$payroll_case"
+      [[ "$(sql -qAt <<SQL
+SELECT EXISTS(SELECT 1 FROM public.payroll_runs WHERE tenant_id=$tenant AND site_id=$site AND id=$payroll_run AND status='draft')
+ AND NOT EXISTS(SELECT 1 FROM public.expenses WHERE tenant_id=$tenant AND site_id=$site AND reference_no='PAYROLL-$payroll_run')
+ AND NOT EXISTS(SELECT 1 FROM public.account_transactions WHERE tenant_id=$tenant AND site_id=$site AND reference_no='PAYROLL-$payroll_run')
+ AND NOT EXISTS(SELECT 1 FROM public.audit_logs WHERE tenant_id=$tenant AND site_id=$site AND entity_type='payroll_run'
+   AND entity_id='$payroll_run' AND action IN ('approve','pay'));
+SQL
+)" == t ]]
+      [[ "$(sql -qAt -c "SET ROLE service_role; $payroll_approve" </dev/null)" == "$payroll_run" ]]
+      sql -qAt -c "SET ROLE service_role; $payroll_pay" </dev/null >"$work/payroll-pay-$payroll_case"
+    else
+      wait "$writer" || { cat "$work/payroll-pay-$payroll_case" >&2; exit 1; }; writer=
+    fi
+    grep -Eq "^$payroll_run[|][1-9][0-9]*[|][1-9][0-9]*$" "$work/payroll-pay-$payroll_case"
+    [[ "$(sql -qAt -c "SET ROLE service_role; $payroll_approve" </dev/null)" == "$payroll_run" ]]
+    # Approval supports replay; payout deliberately rejects an already-paid run.
+    if sql -qAt -c "SET ROLE service_role; $payroll_pay" </dev/null >"$work/payroll-duplicate" 2>&1; then
+      echo 'Payout unexpectedly accepted an already-paid payroll run' >&2; exit 1
+    fi
+    grep -q 'PAYROLL_RUN_NOT_APPROVED' "$work/payroll-duplicate"
+    [[ "$(sql -qAt <<SQL
+SELECT count(*)=1
+ AND (SELECT count(*) FROM public.expenses WHERE tenant_id=$tenant AND site_id=$site AND reference_no='PAYROLL-$payroll_run')=1
+ AND (SELECT count(*) FROM public.account_transactions WHERE tenant_id=$tenant AND site_id=$site AND reference_no='PAYROLL-$payroll_run')=1
+ AND (SELECT count(*) FROM public.audit_logs WHERE tenant_id=$tenant AND site_id=$site AND entity_type='payroll_run' AND entity_id='$payroll_run' AND action='approve')=1
+ AND (SELECT count(*) FROM public.audit_logs WHERE tenant_id=$tenant AND site_id=$site AND entity_type='payroll_run' AND entity_id='$payroll_run' AND action='pay')=1
+FROM public.payroll_runs p
+JOIN public.expenses e ON e.tenant_id=p.tenant_id AND e.site_id=p.site_id AND e.reference_no='PAYROLL-$payroll_run'
+JOIN public.account_transactions a ON a.tenant_id=p.tenant_id AND a.site_id=p.site_id AND a.related_expense_id=e.id
+WHERE p.tenant_id=$tenant AND p.site_id=$site AND p.id=$payroll_run AND p.status='paid'
+ AND p.approved_by_user_id=$payroll_reviewer AND p.paid_from_account_id=$account
+ AND p.period<>to_char(p.paid_at AT TIME ZONE 'Asia/Gaza','YYYY-MM')
+ AND e.amount=1 AND a.account_id=$account AND a.amount=e.amount AND a.transaction_type='withdrawal';
+SQL
+)" == t ]]
+  done
+  echo 'PR359_CBA_RESTORED_PAYROLL_APPROVAL_PAYOUT_BOUNDARY_PASS; same run wait; rolled-back approval leaves no payout; one linked past-period payout after approval; approval replay and duplicate payout refusal; global order false' >&2
   printf '{"format":"powerhub-cba-local-collector-race-v2","revision":"%s","scope":"independent disposable restore only","closeWaitObservedInAllCases":true,"committedReceipt":{"payments":1,"closingCash":17},"rolledBackReceipt":{"payments":0,"closingCash":5},"discountedReceipt":{"payments":1,"closingCash":17,"appliedDiscount":2,"invoiceBalance":0},"openingCash":5,"notificationsQueued":0,"scopedLockChecks":{"discountedInvoiceIndependentOfRawKey":true,"readingStaleApprovalRejected":true,"subscriberStaleEditRejected":true,"accountRollbackAndExactReplay":true,"transferLowerRowFirstAndExactReplay":true,"interSiteSettlementLowerScopeFirstAndExactReplay":true},"globalLockOrderApproved":false,"releaseAuthorized":false}\n' "$revision"
 )

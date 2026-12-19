@@ -85,7 +85,7 @@ node scripts/pr359-cba-provider-fingerprint.mjs "$work/provider-before.json" "$w
 echo PR359_CBA_INDEPENDENT_RESTORE_BEGIN
 # Use the existing owner context, no escalation or error suppression. If any
 # dependency, owner, ACL, or schema definition fails, rollback the entire import.
-sql --single-transaction -q -f - < "$work/import.sql"
+cat scripts/pr359-cba-import-role-observation.sql "$work/import.sql" | sql --single-transaction -q -f -
 echo PR359_CBA_INDEPENDENT_RESTORE_SQL_PASS
 sql -qAt < scripts/pr359-cba-provider-fingerprint.sql > "$work/provider-after.json"; sql -qAt < scripts/pr359-cba-provider-components.sql > "$work/provider-components-after.json"; cmp -s "$work/provider-components-before.json" "$work/provider-components-after.json"
 node scripts/pr359-cba-provider-fingerprint.mjs "$work/provider-before.json" "$work/provider-after.json" "$work/provider-restore-evidence.json"
