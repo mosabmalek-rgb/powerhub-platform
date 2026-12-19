@@ -267,4 +267,43 @@ BEGIN
   RAISE NOTICE 'PR359_CBA_SCOPED_ACCOUNT_ROW_LOCK_INSTALL_PASS; routines=%; operation locks and ACLs unchanged',total;
 END;
 $account_lane$;
+-- Pair writers need a physical row order, not only ordered bigint keys.
+-- Fetch the two records as before after taking tenant-scoped low/high locks.
+DO $transfer_lane$
+DECLARE
+  sig text; routine oid; original text; expected text; metadata_before jsonb; metadata_after jsonb;
+  cohort integer;
+  raw_pattern constant text:='pg_advisory_xact_lock[[:space:]]*[(][[:space:]]*(least|greatest)[(]p_from_account_id,[[:space:]]*p_to_account_id[)][[:space:]]*[)]';
+  anchor constant text:='perform[[:space:]]+pg_advisory_xact_lock[(]least[(]p_from_account_id,[[:space:]]*p_to_account_id[)][)];[[:space:]]+perform[[:space:]]+pg_advisory_xact_lock[(]greatest[(]p_from_account_id,[[:space:]]*p_to_account_id[)][)];';
+  replacement constant text:=$new$PERFORM 1 FROM public.company_accounts a
+   WHERE a.tenant_id=p_tenant_id AND a.id IN (p_from_account_id,p_to_account_id)
+   ORDER BY a.id FOR UPDATE;$new$;
+  row_pair constant text:='^[[:space:]]*select [*] into (v_source|v_from)[[:space:]]+from public[.]company_accounts[[:space:]]+where (id=p_from_account_id and tenant_id=p_tenant_id|tenant_id=p_tenant_id and id=p_from_account_id)[[:space:]]+for update;[[:space:]]+select [*] into (v_destination|v_to)[[:space:]]+from public[.]company_accounts[[:space:]]+where (id=p_to_account_id and tenant_id=p_tenant_id|tenant_id=p_tenant_id and id=p_to_account_id)[[:space:]]+for update;';
+BEGIN
+  SELECT count(*) INTO cohort FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+    WHERE n.nspname='public' AND p.prokind IN ('f','p') AND p.prosrc ~* raw_pattern;
+  IF cohort<>3 THEN RAISE EXCEPTION 'CB_A_TRANSFER_RAW_LOCK_COHORT_DRIFT: %',cohort; END IF;
+  FOREACH sig IN ARRAY ARRAY[
+    'public.powerhub_transfer_company_accounts(bigint,bigint,bigint,bigint,bigint,numeric,text)',
+    'public.powerhub_transfer_company_accounts_idempotent(bigint,bigint,bigint,bigint,bigint,numeric,text,uuid)',
+    'public.powerhub_transfer_company_accounts_inter_site_idempotent(bigint,bigint,bigint,bigint,bigint,bigint,numeric,text,uuid)'
+  ] LOOP
+    routine:=to_regprocedure(sig);
+    SELECT pg_get_functiondef(p.oid),to_jsonb(p)-'prosrc' INTO STRICT original,metadata_before
+      FROM pg_catalog.pg_proc p WHERE p.oid=routine;
+    IF (SELECT count(*) FROM regexp_matches(original,anchor,'gi'))<>1
+       OR (regexp_split_to_array(original,anchor,'i'))[2] !~* row_pair THEN
+      RAISE EXCEPTION 'CB_A_TRANSFER_ROW_LOCK_ANCHOR_DRIFT: %',sig;
+    END IF;
+    expected:=regexp_replace(original,anchor,replacement,'i');
+    IF expected ~* raw_pattern THEN RAISE EXCEPTION 'CB_A_TRANSFER_RAW_LOCK_NOT_REMOVED: %',sig; END IF;
+    EXECUTE expected;
+    SELECT to_jsonb(p)-'prosrc' INTO STRICT metadata_after FROM pg_catalog.pg_proc p WHERE p.oid=routine;
+    IF metadata_after IS DISTINCT FROM metadata_before OR pg_get_functiondef(routine) IS DISTINCT FROM expected THEN
+      RAISE EXCEPTION 'CB_A_TRANSFER_ROW_LOCK_METADATA_DRIFT: %',sig;
+    END IF;
+  END LOOP;
+  RAISE NOTICE 'PR359_CBA_ACCOUNT_TRANSFER_ROW_ORDER_INSTALL_PASS; three writers; ascending scoped rows; operation locks and ACLs unchanged';
+END;
+$transfer_lane$;
 COMMIT;

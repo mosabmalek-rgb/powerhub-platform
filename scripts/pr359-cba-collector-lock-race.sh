@@ -388,5 +388,73 @@ SELECT (SELECT count(*) FROM public.account_transactions WHERE tenant_id=$tenant
 SQL
 )" == $'t\nt' ]]
   echo 'PR359_CBA_RESTORED_ACCOUNT_ROW_LOCK_PASS; independent of equal bigint key; distinct operation waits on account row; rollback absent; exact replay deduplicates' >&2
+  # Destination has the lower ID. Hold its physical row and equal raw key,
+  # then observe the transfer wait without already holding the source row.
+  high_account="$(sql -qAt -c "SELECT id FROM public.company_accounts
+    WHERE tenant_id=$tenant AND name='CB-A visibility second cash'" </dev/null)"
+  [[ "$high_account" =~ ^[1-9][0-9]*$ && "$high_account" -gt "$account" ]]
+  transfer_key="$(sql -qAt -c 'SELECT gen_random_uuid()' </dev/null)"
+  [[ "$transfer_key" =~ ^[0-9a-f-]{36}$ ]]
+  sql -qAt -c "UPDATE public.company_accounts SET opening_balance=20
+    WHERE id=$high_account AND tenant_id=$tenant" </dev/null
+  sql -qAt >"$work/transfer-low" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL application_name='cba_transfer_low_holder';
+SET LOCAL statement_timeout='22s';
+SELECT pg_advisory_xact_lock($account::bigint);
+SELECT id FROM public.company_accounts WHERE id=$account AND tenant_id=$tenant FOR UPDATE;
+SELECT pg_sleep(12);
+ROLLBACK;
+SQL
+  raw_holder=$!
+  holder_ready=false
+  for _ in $(seq 1 45); do
+    if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+       AND application_name='cba_transfer_low_holder' AND wait_event='PgSleep')" </dev/null)" == t ]]; then holder_ready=true; break; fi
+    kill -0 "$raw_holder" 2>/dev/null || break
+    sleep 0.1
+  done
+  [[ "$holder_ready" == true ]] || { cat "$work/transfer-low" >&2; exit 1; }
+  sql -qAt >"$work/transfer" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL application_name='cba_transfer_reverse';
+SET LOCAL statement_timeout='26s';
+SELECT from_transaction_id,to_transaction_id,replayed FROM public.powerhub_transfer_company_accounts_idempotent(
+    $tenant,$site,$actor,$high_account,$account,4,'Disposable reverse transfer','$transfer_key');
+COMMIT;
+SQL
+  writer=$!
+  blocked=false
+  for _ in $(seq 1 45); do
+    if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity c JOIN pg_stat_activity e
+      ON e.pid=ANY(pg_blocking_pids(c.pid)) WHERE c.datname=current_database() AND e.datname=current_database()
+      AND c.application_name='cba_transfer_reverse' AND e.application_name='cba_transfer_low_holder'
+      AND c.wait_event_type='Lock' AND c.wait_event <> 'advisory')" </dev/null)" == t ]]; then blocked=true; break; fi
+    kill -0 "$writer" 2>/dev/null || break
+    sleep 0.1
+  done
+  [[ "$blocked" == true ]] || { cat "$work/transfer" >&2; exit 1; }
+  [[ "$(sql -qAt -c "SELECT id FROM public.company_accounts
+    WHERE id=$high_account AND tenant_id=$tenant FOR UPDATE NOWAIT" </dev/null)" == "$high_account" ]]
+  wait "$raw_holder"; raw_holder=
+  wait "$writer" || { cat "$work/transfer" >&2; exit 1; }; writer=
+  transfer_ids="$(grep -E '^[1-9][0-9]*[|][1-9][0-9]*[|]f$' "$work/transfer")"
+  IFS='|' read -r tx_out tx_in replayed <<<"$transfer_ids"
+  [[ "$tx_out" != "$tx_in" && "$replayed" == f ]]
+  [[ "$(sql -qAt <<SQL
+SET ROLE service_role;
+SELECT from_transaction_id=$tx_out AND to_transaction_id=$tx_in AND replayed
+  FROM public.powerhub_transfer_company_accounts_idempotent(
+    $tenant,$site,$actor,$high_account,$account,4,'Disposable reverse transfer','$transfer_key');
+SELECT (SELECT count(*) FROM public.account_transactions WHERE tenant_id=$tenant AND site_id=$site
+    AND description='Disposable reverse transfer')=2
+    AND EXISTS(SELECT 1 FROM public.account_transactions WHERE id=$tx_out AND tenant_id=$tenant
+      AND account_id=$high_account AND related_account_id=$account AND amount=4 AND transaction_type='transfer_out')
+    AND EXISTS(SELECT 1 FROM public.account_transactions WHERE id=$tx_in AND tenant_id=$tenant
+      AND account_id=$account AND related_account_id=$high_account AND amount=4 AND transaction_type='transfer_in');
+SQL
+)" == $'t\nt' ]]
+  echo 'PR359_CBA_RESTORED_ACCOUNT_TRANSFER_ROW_ORDER_PASS; high-to-low transfer waits on lower row before touching higher row; paired entries; replay deduplicates' >&2
   printf '{"format":"powerhub-cba-local-collector-race-v1","closeWaitObservedInAllCases":true,"committedReceipt":{"payments":1,"closingCash":17},"rolledBackReceipt":{"payments":0,"closingCash":5},"discountedReceipt":{"payments":1,"closingCash":17,"appliedDiscount":2,"invoiceBalance":0},"openingCash":5,"notificationsQueued":0,"globalLockOrderApproved":false,"releaseAuthorized":false}\n'
 )
