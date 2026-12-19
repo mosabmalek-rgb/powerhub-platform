@@ -874,6 +874,15 @@ try {
       const {browserContextId}=await mounted.send("Target.createBrowserContext",{});
       try{
         const {targetId}=await mounted.send("Target.createTarget",{url:"about:blank",browserContextId});
+        // CDP offline emulation is scoped to a target. Disconnecting a
+        // debugger socket alone leaves its authenticated page online, so
+        // retire the previous phase's tab before measuring the shared origin.
+        assert.equal((await mounted.send("Target.closeTarget",{targetId:target.id})).success,true);
+        await until("Earlier application targets are still alive",async()=>{
+          const {targetInfos}=await mounted.send("Target.getTargets",{});
+          return targetInfos.filter(info=>info.type==="page"&&
+            (info.targetId===targetId||info.url.startsWith(origin+"/"))).map(info=>info.targetId).join(",")===targetId;
+        });
         const {sessionId}=await mounted.send("Target.attachToTarget",{targetId,flatten:true});
         const inTab=expression=>mounted.evalInTab(expression,sessionId);
         const tabGo=async path=>{
@@ -928,7 +937,11 @@ try {
         await until("Offline mounted reload lost the exact one local draft",()=>inTab(
           `navigator.onLine===false && location.search==="?authorized-mounted-reload" &&
           Boolean(${rosterOption}) && document.body.textContent.includes("المسودات: 1")`));
-        assert.equal(applicationCalls.length,callsBeforeCapture,"cold authorized field route did not reach a protected endpoint");
+        // Log only valid tRPC procedure names, never URLs, queries, or payloads.
+        const coldCalls=applicationCalls.slice(callsBeforeCapture);
+        const coldProcedures=[...new Set(coldCalls.flatMap(path=>path.slice("/api/trpc/".length).split(","))
+          .map(name=>/^[a-zA-Z][a-zA-Z0-9_.]{0,95}$/.test(name)?name:"unclassified"))];
+        assert.equal(coldCalls.length,0,"cold authorized field route reached protected procedures: "+coldProcedures.join(","));
         console.log("PR359_NATIVE_BUILT_MOUNTED_OWN_GRANT_COLD_CAPTURE_PASS own_device_committed=true real_gotrue=true service_worker=true disconnected=true local_drafts=1 after_reload=1 app_calls=0 elapsed_48h=false");
       }finally{unavailable=false;await mounted.send("Target.disposeBrowserContext",{browserContextId});}
     }finally{mounted.socket.close();}
