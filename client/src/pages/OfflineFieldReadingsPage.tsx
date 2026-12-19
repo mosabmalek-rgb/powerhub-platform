@@ -82,7 +82,7 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
   setBusy(true);setMessage("");
   try{
    const {scope,publicKey}=await context();
-   // All three operations use a shared cross-tab lock. The general financial
+   // All operations use a shared cross-tab lock. The general financial
    // queue is never read or written here.
    const result=await withOfflineSyncLock({userId:scope.userPk,siteId:scope.siteId},async()=>{
     const prior=await readStoredFieldGrant(scope);
@@ -118,20 +118,29 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
     // Fresh authorization remains in memory. Never replace the historical
     // grant while any of its drafts are awaiting exact acknowledgement.
     let recoveryGrant:Awaited<ReturnType<typeof issue.mutateAsync>>|undefined;
+    let recoveryRoster:ReadonlySet<number>|undefined;
     if(recovering&&rows.length){
      if(!alive.current||!latestOnline.current||navigator.onLine!==true)throw new Error("تغير نطاق الحساب أو الاتصال.");
      const renewed=await issue.mutateAsync({siteId:scope.siteId});
      if(!alive.current||!latestOnline.current||navigator.onLine!==true||
        !fieldGrantMatchesScope(renewed,scope)||
        Object.entries(prior.binding).some(([key,v])=>renewed.binding[key as keyof typeof renewed.binding]!==v)||
-       renewed.token===prior.token||renewed.expiresAt<=prior.expiresAt||
-       !await authorizeCandidateReadingGrant(renewed.token,{...renewed,publicKey},Math.floor(Date.now()/1000)))
+       renewed.token===prior.token||renewed.expiresAt<=prior.expiresAt)
       throw new Error("تعذر الحصول على تصريح جديد لنفس الدورة والنطاق؛ المسودات محفوظة.");
+     const verified=await authorizeCandidateReadingGrant(renewed.token,{...renewed,publicKey},Math.floor(Date.now()/1000));
+     if(!verified)throw new Error("تعذر التحقق من التصريح الجديد؛ المسودات محفوظة.");
      recoveryGrant=renewed;
+     recoveryRoster=new Set(verified.roster);
     }
     let confirmed=0, retained=0;
     for(const row of rows){
      if(!alive.current||!latestOnline.current||navigator.onLine!==true)break;
+     // A subscriber may have left the branch since capture. Keep that
+     // historical draft locally without blocking other eligible readings.
+     if(recoveryRoster&&!recoveryRoster.has(row.subscriberId)){
+      retained++;
+      continue;
+     }
      const draft={subscriberId:row.subscriberId,clientOperationId:row.clientOperationId,
       readingValue:row.readingValue,readingAt:row.readingAt};
      // Keep the verified local roster immutable; send a detached wire payload.

@@ -166,3 +166,32 @@ it.each([true,false])("explicit recovery submits only a fresh grant in the same 
   expect(mock.ack).not.toHaveBeenCalled();
  }
 });
+
+it.each([true,false])("preserves excluded and unconfirmed drafts during recovery (receipt: %s)",async(confirmed)=>{
+ vi.stubGlobal("navigator",{...navigator,locks:{},onLine:true});
+ vi.useFakeTimers();
+ vi.setSystemTime(new Date("2026-12-19T05:00:00.000Z"));
+ mock.online=true;
+ const now=Math.floor(Date.now()/1000);
+ const binding={siteId:11,cycleKey:"current-cycle"};
+ const prior={token:"old",expiresAt:now-1,binding,roster:{ids:[23,24]}};
+ const renewed={token:"new",expiresAt:now+100,binding,roster:{ids:[24]}};
+ mock.grant.mockResolvedValue(prior);
+ mock.verify.mockImplementation(async(token)=>token==="new"?{roster:[24]}:null);
+ mock.drafts.mockResolvedValue([first,next]);
+ mock.issue.mockResolvedValue(renewed);
+ const receipt={readingId:17};
+ if(confirmed)mock.reconnect.mockResolvedValue(receipt);
+ else mock.reconnect.mockRejectedValue(new Error("Connection lost"));
+ mock.ack.mockResolvedValue(true);
+ render(<OfflineFieldReadingsPage siteId={11}/>);
+ await act(async()=>{});
+ await act(async()=>{fireEvent.click(screen.getByRole("button",{name:"استرداد مسودات الدورة الحالية بتصريح جديد"}));});
+ expect(mock.reconnect).toHaveBeenCalledExactlyOnceWith({...next,siteId:11,grant:prior,recoveryGrant:renewed});
+ if(confirmed){
+  expect(mock.ack).toHaveBeenCalledExactlyOnceWith(binding,next,receipt);
+  expect(screen.getByText(/استلام 1 .*احتُفظ بـ 1 مسودة/)).toBeTruthy();
+ }else{
+  expect(mock.ack).not.toHaveBeenCalled();
+ }
+});
