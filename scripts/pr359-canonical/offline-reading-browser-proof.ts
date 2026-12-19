@@ -1,4 +1,4 @@
-import { acknowledgePendingFieldReading, readPendingFieldReadings, type ManualReadingDraft } from "../../client/src/lib/offline-field-review-store-candidate";
+import { acknowledgePendingFieldReading, readPendingFieldReadings, runFieldReadingStore, type ManualReadingDraft } from "../../client/src/lib/offline-field-review-store-candidate";
 // Bundled exclusively by the disposable browser harness, never by the app.
 // The runner pins the public key and the authenticated fixture scope independently
 // of the grant. No application routes, access tokens or sync workers are loaded.
@@ -10,6 +10,44 @@ import { importFieldReadingPublicPin, readStoredFieldGrant, saveStoredFieldGrant
 
 const financialOutboxUntouched = async () => !(await indexedDB.databases())
   .some(db => db.name === OFFLINE_WORKSPACE_DATABASE_NAME);
+
+// Actual Chromium blocked upgrade: the request rejects while another
+// connection is held. When released, neither upgrade nor write may execute.
+async function proveAbandonedStorageOpen() {
+  const name = "cba-blocked-field-storage-" + crypto.randomUUID();
+  const open = (version: number) => new Promise<IDBDatabase>((resolve,reject) => {
+    const req=indexedDB.open(name,version);
+    req.onupgradeneeded=()=>req.result.createObjectStore("fixture");
+    req.onerror=()=>reject(req.error);
+    req.onsuccess=()=>resolve(req.result);
+  });
+  const peer=await open(1);
+  let delayedUpgrade=false, delayedWrite=false, blocked=false;
+  try {
+    await runFieldReadingStore<boolean>(name,"fixture","readwrite",db=>{
+      delayedUpgrade=true;db.createObjectStore("late");
+    },(store,done)=>{delayedWrite=true;store.put("unexpected","late");done(true);},2);
+  } catch (error) {
+    blocked=error instanceof Error && error.message==="Field reading storage blocked";
+  } finally { peer.close(); }
+  const checked=await open(1);
+  const versionUnchanged=checked.version===1&&!checked.objectStoreNames.contains("late");
+  checked.close();
+  let aborted=false;
+  try {
+    await runFieldReadingStore<boolean>(name,"fixture","readwrite",()=>{},(store,done)=>{
+      store.put("unexpected","aborted");done(true);throw new Error("fixture rollback");
+    });
+  }catch{aborted=true;}
+  const empty=await runFieldReadingStore<boolean>(name,"fixture","readonly",()=>{},(store,done)=>{
+    const req=store.count();req.onsuccess=()=>done(req.result===0);
+  });
+  await new Promise<void>((resolve,reject)=>{
+    const req=indexedDB.deleteDatabase(name);req.onsuccess=()=>resolve();req.onerror=()=>reject(req.error);
+    req.onblocked=()=>reject(new Error("fixture cleanup blocked"));
+  });
+  return blocked&&versionUnchanged&&!delayedUpgrade&&!delayedWrite&&aborted&&empty;
+}
 
 export async function proveOfflineOutbox(fixture: {
   token: string; publicKey: JsonWebKey; binding: OfflineReadingBinding;
@@ -54,6 +92,7 @@ export async function proveOfflineOutbox(fixture: {
   const [saved, replay] = await Promise.all([save(binding), save(binding)]);
   const rows = await readCandidateGrantReadings(token, pins);
   return {
+    blockedStorageNoLateMutation: await proveAbandonedStorageOpen(),
     disconnected: !navigator.onLine, emptyInitial, wrongDeviceDenied, wrongIdentityDenied, wrongNumericIdentityDenied, wrongSiteDenied,
     expiryDenied, wrongSubscriberDenied, tamperedRosterDenied, deniedBeforeWrite, saved, replay,
     changedReplayDenied: !await save(binding, subscriberId, "124.45"),
