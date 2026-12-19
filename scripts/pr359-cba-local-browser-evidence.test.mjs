@@ -4,7 +4,7 @@ import {verifyLocalBrowserEvidence,verifyLocalFinancialEvidence,verifyLocalMobil
 
 const revision = "a".repeat(40);
 const evidence = {
-  format: "powerhub-cba-local-browser-evidence-v2",
+  format: "powerhub-cba-local-browser-evidence-v3",
   revision,
   scope: "independent disposable restore only",
   realPasswordExchanges: 1,
@@ -36,6 +36,10 @@ const evidence = {
     pendingAfterReload: 0, financialOutboxUntouched: true, protectedCallsFromColdShell: 0,
     runtimeEnabled: false,
   },
+  mountedFieldQueueEvidence: {
+    realAuth:true,independentPublicPin:true,foreignDeviceGrantNotLoaded:true,financialOrMessagingQueries:0,
+  },
+  verificationOnlyReconnectVerified:true,
   androidHttpReadingRowsAfterReconnect: 1,
   androidHttpReadingStatus: "pending_review",
   collectionsRouteDenied: true,
@@ -72,6 +76,14 @@ test("rejects stale, incomplete or broader claims rather than finalizing them", 
       wrongDeviceRetainedDraft:false,exactAuthenticatedReplayAcknowledged:false,pendingAfterReload:1,
       financialOutboxUntouched:false,protectedCallsFromColdShell:1,runtimeEnabled:true}).map(([key,value])=>({
       ...evidence,durableReviewAcknowledgement:{...evidence.durableReviewAcknowledgement,[key]:value},
+    })),
+    {...evidence,format:"powerhub-cba-local-browser-evidence-v2"},
+    {...evidence,verificationOnlyReconnectVerified:false},
+    {...evidence,verificationOnlyReconnectVerified:undefined},
+    {...evidence,mountedFieldQueueEvidence:undefined},
+    ...Object.entries({realAuth:false,independentPublicPin:false,foreignDeviceGrantNotLoaded:false,
+      financialOrMessagingQueries:1}).map(([key,value])=>({
+      ...evidence,mountedFieldQueueEvidence:{...evidence.mountedFieldQueueEvidence,[key]:value},
     })),
     {...evidence, hostedAcceptance: true}, {...evidence, scope: "production"},
   ]) assert.throws(() => verifyLocalBrowserEvidence(value, revision), /independent browser evidence/);
