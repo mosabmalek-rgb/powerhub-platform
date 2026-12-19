@@ -22,6 +22,8 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
  const [busy,setBusy]=useState(false);
  const [message,setMessage]=useState("");
  const alive=useRef(true);
+ // React state may not be committed before a second event in the same turn.
+ const operationInFlight=useRef(false);
  const latestOnline=useRef(online);
  const inspection=useRef(0);
  useLayoutEffect(()=>{
@@ -75,7 +77,8 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
   return()=>window.clearTimeout(timer);
  },[deadline]);
  const perform=async(action:"issue"|"capture"|"sync")=>{
-  if(busy)return;
+  if(operationInFlight.current||!alive.current)return;
+  operationInFlight.current=true;
   setBusy(true);setMessage("");
   try{
    const {scope,publicKey}=await context();
@@ -88,6 +91,7 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
     if(action==="issue"){
      if(!latestOnline.current||navigator.onLine!==true)throw new Error("يجب الاتصال بالخادم لإصدار التصريح.");
      if(prior&&(await readPendingFieldReadings(prior.binding)).length)throw new Error("أرسل المسودات القائمة قبل تجديد التصريح.");
+     if(!alive.current||!latestOnline.current||navigator.onLine!==true)throw new Error("تغير نطاق الحساب أو الاتصال.");
      const grant=await issue.mutateAsync({siteId:scope.siteId});
      if(!alive.current||!fieldGrantMatchesScope(grant,scope)||
        !await saveStoredFieldGrant(scope,grant,publicKey,prior?.token??null))throw new Error("لم يُحفظ تصريح مطابق. أعد التحقق.");
@@ -133,7 +137,7 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
    if(!result.acquired)throw new Error("تعمل نافذة أخرى على قراءات هذا الفرع.");
    if(alive.current)setMessage(result.value??"");
   }catch(error){if(alive.current)setMessage(error instanceof Error?error.message:"تعذر إكمال العملية؛ احتُفظ بالمسودات.");}
-  finally{if(alive.current){setBusy(false);void inspect();}}
+  finally{operationInFlight.current=false;if(alive.current){setBusy(false);void inspect();}}
  };
  return <section className="space-y-4 rounded-xl border border-white/10 p-5">
   <p className="text-sm text-slate-300">هذه المساحة للقراءات الميدانية فقط. لا تصدر فواتير ولا تعتمد أو ترحل أي عملية مالية.</p>
