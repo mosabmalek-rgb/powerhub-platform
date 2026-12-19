@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readAutomationLookupBatches, loadExactAutomationIdentityMap, validateAutomationIdPage, exactAutomationIdentityMap, isMatchingPaymentIdentity, buildAutomaticOccurrenceKey, buildInvoiceOverdueOperationKey, isIncrementalAutomaticEvent, isInvoiceOverdueEligible, isLaterOverdueInvoiceCandidate, subscriberCreatedScanFloor } from "./unified-messaging-automation-policy";
+import { readAutomationLookupBatches, loadExactAutomationIdentityMap, validateAutomationIdPage, exactAutomationIdentityMap, isMatchingPaymentIdentity, hasV2ProducerAttempt, buildAutomaticOccurrenceKey, buildInvoiceOverdueOperationKey, isIncrementalAutomaticEvent, isInvoiceOverdueEligible, isLaterOverdueInvoiceCandidate, subscriberCreatedScanFloor } from "./unified-messaging-automation-policy";
 
 describe("automatic messaging occurrence policy", () => {
   it("creates separate scan occurrences each minute for subscriber and payment events", () => {
@@ -252,4 +252,17 @@ describe("bounded automation lookups", () => {
     expect((await loadExactAutomationIdentityMap([],async ()=>{throw new Error("unexpected lookup");})).size).toBe(0);
     expect(await readAutomationLookupBatches(ids,async batch=>batch.filter(id=>id%100===0))).toEqual([100,200,300,400,500]);
   });
+});
+
+describe("V2 persisted producer provenance", () => {
+  it("accepts canonical committed attempts across replacement leases", () => {
+    expect(hasV2ProducerAttempt("16135613-d524-4dd0-a5b3-b88dea8739c0")).toBe(true);
+    expect(hasV2ProducerAttempt("ff38dc28-6714-4cde-b305-599048d68603")).toBe(true);
+  });
+  it.each([null, undefined, "", 1, {}, "legacy", "16135613-D524-4DD0-A5B3-B88DEA8739C0",
+    "16135613-d524-4dd0-a5b3-b88dea8739c0\n", " 16135613-d524-4dd0-a5b3-b88dea8739c0"])(
+    "rejects missing or noncanonical V2 provenance", value => {
+      expect(hasV2ProducerAttempt(value)).toBe(false);
+    }
+  );
 });
