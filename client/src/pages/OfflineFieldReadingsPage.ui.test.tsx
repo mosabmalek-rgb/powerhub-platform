@@ -58,7 +58,7 @@ it("hides the roster at the deadline without deleting the pending draft count",a
 const first={subscriberId:23,clientOperationId:"first",readingAt:"2026-12-19T05:00:00.000Z",readingValue:"15"};
 const next={...first,subscriberId:24,clientOperationId:"next"};
 
-async function renderSyncButton(){
+async function renderSyncButton(clickCount=1){
  vi.stubGlobal("navigator",{...navigator,locks:{},onLine:true});
  mock.online=true;
  mock.grant.mockResolvedValue({token:"test",expiresAt:Math.floor(Date.now()/1000)+100,
@@ -69,7 +69,7 @@ async function renderSyncButton(){
  render(<OfflineFieldReadingsPage siteId={11}/>);
  await act(async()=>{});
  const button=screen.getByRole("button",{name:"إرسال القراءات للمراجعة"});
- await act(async()=>{fireEvent.click(button);});
+ await act(async()=>{for(let i=0;i<clickCount;i++)fireEvent.click(button);});
 }
 
 it.each(["CONFLICT","BAD_REQUEST"])("keeps a %s draft without preventing the next review",async(code)=>{
@@ -96,4 +96,12 @@ it("stops at an unconfirmed receipt and does not attempt the next draft",async()
  expect(mock.reconnect).toHaveBeenCalledTimes(1);
  expect(mock.ack).toHaveBeenCalledTimes(1);
  expect(screen.getByText(/لم يتأكد إيصال الحفظ/)).toBeTruthy();
+});
+
+it("does not submit a second batch on rapid same-turn clicks",async()=>{
+ const receipt={readingId:17};
+ mock.reconnect.mockResolvedValue(receipt);
+ await renderSyncButton(2);
+ expect(mock.reconnect).toHaveBeenCalledTimes(2);
+ expect(mock.ack).toHaveBeenCalledTimes(2);
 });
