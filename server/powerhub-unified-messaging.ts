@@ -348,11 +348,16 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
     return { status: "skipped", requested: 0, queued: 0, failed: 0, skipped: 0 };
   }
 
-  const persistedOperationColumns = "id,operation_key,payload,tenant_id,subscriber_id,invoice_id,payment_id,automation_id,channel,event_type";
+  const persistedOperationColumns = "id,operation_key,payload,tenant_id,subscriber_id,invoice_id,payment_id,automation_id,channel,event_type,producer_attempt_id";
   const expectedEventType = eventType === "subscriber_created" ? "subscriber_reference" : eventType;
 
   function verifyPersistedOperation(operationKey: string, persisted: any, subscriberId?: number, invoiceId?: number | null, paymentId?: number) {
     if (!Number.isSafeInteger(Number(persisted.id)) || Number(persisted.id) < 1 ||
+        // A historical matching operation key is not proof of a committed V2
+        // producer attempt. Prior valid attempts may replay across leases.
+        typeof persisted.producer_attempt_id !== "string" ||
+        persisted.producer_attempt_id.length !== 36 ||
+        !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(persisted.producer_attempt_id) ||
         persisted.operation_key !== operationKey ||
         Number(persisted.tenant_id) !== tenantId ||
         Number(persisted.automation_id) !== Number(automation.id) ||
