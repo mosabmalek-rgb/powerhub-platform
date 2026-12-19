@@ -598,6 +598,7 @@ async function main(){
    assert.equal((await eligibility({siteId:site},access,randomUUID())).error,"FORBIDDEN");
    assert.equal((await committedGrant(offlineDevice)).error,"UNAUTHORIZED");
    assert.equal((await committedGrant(randomUUID(),access)).error,"FORBIDDEN");
+   const historicalExpiry=offlineClockSeconds();
    const grant=await committedGrant(offlineDevice,access);
    assert.equal(grant.status,200,"authenticated committed offline receipt: "+grant.error);
    assert.deepEqual(Object.keys(grant.data).sort(),["binding","expiresAt","roster","token"]);
@@ -619,7 +620,6 @@ async function main(){
    console.log("PR359_CBA_OFFLINE_AUTH_COMMITTED_GRANT_PASS committed_receipt=true persistent_candidate_storage=true separate_observer=true disposable_key=true wrong_device_denied=true signed_numeric_identity=true exact_expiry_denied=true issuance_enabled=false mounted_local_runtime=true");
    // Synthetic historical grant signed by the disposable test key only.
    // Fresh authorization is the real committed HTTP-issued grant above.
-   const historicalExpiry=offlineClockSeconds();
    const historicalIssue=Math.max(Math.ceil(Date.parse(offlineBrowserGrant.binding.cycleStartAt)/1000),historicalExpiry-30);
    assert.ok(historicalIssue<historicalExpiry,"fixture needs one prior second in its current cycle");
    const historicalToken=await signOfflineReadingGrant(keys.privateKey,offlineBrowserGrant.binding,historicalIssue,historicalExpiry);
