@@ -176,6 +176,7 @@ EXECUTE FUNCTION public.powerhub_guard_unified_automation_insert_cba();
 DO $queue_provenance$
 DECLARE fn oid:=to_regprocedure('public.powerhub_queue_automation_page_v2(bigint,bigint,bigint,text,uuid,bigint,jsonb)');
  original text; expected text; prior_meta jsonb; next_meta jsonb;
+ replay_anchor text := 'IF m.subscriber_id IS DISTINCT FROM v_sub OR m.invoice_id IS DISTINCT FROM v_invoice';
  old_anchor text:=$a$scheduled_at,send_type,schedule_type,template_id,automation_id,operation_key,payload,payment_id)
   VALUES(p_tenant_id,v_sub,v_invoice,'sms',v_event,coalesce(v_phone,''),'pending',
    (r->>'scheduled_at')::timestamptz,a.send_type,a.schedule_type,a.template_id,a.id,v_key,v_payload,
@@ -190,10 +191,41 @@ BEGIN
  SELECT to_jsonb(p)-'prosrc',pg_get_functiondef(p.oid) INTO STRICT prior_meta,original FROM pg_proc p WHERE p.oid=fn;
  IF (length(original)-length(replace(original,old_anchor,'')))/length(old_anchor)<>1
  THEN RAISE EXCEPTION 'CB_A_QUEUE_PRODUCER_PROVENANCE_ANCHOR_DRIFT'; END IF;
- expected:=replace(original,old_anchor,new_anchor); EXECUTE expected;
+ IF (length(original)-length(replace(original,replay_anchor,'')))/length(replay_anchor)<>1
+ THEN RAISE EXCEPTION 'CB_A_QUEUE_REPLAY_PROVENANCE_ANCHOR_DRIFT'; END IF;
+ expected:=replace(replace(original,old_anchor,new_anchor),replay_anchor,
+   replace(replay_anchor,'IF m.subscriber_id','IF m.producer_attempt_id IS NULL OR m.subscriber_id'));
+ EXECUTE expected;
  SELECT to_jsonb(p)-'prosrc' INTO STRICT next_meta FROM pg_proc p WHERE p.oid=fn;
  IF prior_meta IS DISTINCT FROM next_meta OR pg_get_functiondef(fn) IS DISTINCT FROM expected
  THEN RAISE EXCEPTION 'CB_A_QUEUE_PRODUCER_PROVENANCE_METADATA_DRIFT'; END IF;
  RAISE NOTICE 'PR359_CBA_DIRECT_AUTOMATION_INSERT_FENCE_INSTALL_PASS; original queue ACL and identity retained; no live cutover';
 END $queue_provenance$;
+
+-- The database page readers must apply the same policy as server read-back:
+-- an unfenced historical row cannot hide work from a later occurrence.
+DO $page_provenance$
+DECLARE signature text; fn oid; original text; expected text; before_meta jsonb; after_meta jsonb;
+ anchor text:='AND m.id>0';
+ replacement text:='AND m.producer_attempt_id IS NOT NULL AND m.id>0';
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'postgres'
+ THEN RAISE EXCEPTION 'disposable page provenance only'; END IF;
+ FOREACH signature IN ARRAY ARRAY[
+  'public.powerhub_payment_completion_page_v2(bigint,bigint,bigint,text,bigint)',
+  'public.powerhub_subscriber_creation_page_v2(bigint,bigint,bigint,text,timestamptz,bigint)'
+ ] LOOP
+  fn:=to_regprocedure(signature);
+  SELECT to_jsonb(p)-'prosrc',pg_get_functiondef(p.oid) INTO STRICT before_meta,original FROM pg_proc p WHERE p.oid=fn;
+  IF (length(original)-length(replace(original,anchor,'')))/length(anchor)<>1
+    OR position(replacement IN original)>0
+  THEN RAISE EXCEPTION 'CB_A_PAGE_REPLAY_PROVENANCE_ANCHOR_DRIFT: %',signature; END IF;
+  expected:=replace(original,anchor,replacement);
+  EXECUTE expected;
+  SELECT to_jsonb(p)-'prosrc' INTO STRICT after_meta FROM pg_proc p WHERE p.oid=fn;
+  IF before_meta IS DISTINCT FROM after_meta OR pg_get_functiondef(fn) IS DISTINCT FROM expected
+  THEN RAISE EXCEPTION 'CB_A_PAGE_REPLAY_PROVENANCE_METADATA_DRIFT: %',signature; END IF;
+ END LOOP;
+ RAISE NOTICE 'PR359_CBA_DATABASE_AUTOMATION_REPLAY_FENCE_INSTALL_PASS; two page readers plus queue; ACL unchanged';
+END $page_provenance$;
 COMMIT;

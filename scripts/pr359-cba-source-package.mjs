@@ -185,6 +185,7 @@ const candidatePaths=new Set([...candidateRoots, ...[
   "supabase/tests/unified_invoice_issued_automation.sql",
   "supabase/tests/pr359_runtime_a2_isolated_setup.sql",
   "supabase/tests/pr359_runtime_a2_isolated_assert.sql",
+  "supabase/tests/pr359_cba_a2_database_replay_fence.sql",
   "supabase/tests/pr359_cba_a2_service_role_fixture.sql",
   "supabase/tests/pr359_cba_lifecycle_recovery_fixture.sql",
   "scripts/pr359-canonical/run-browser-repair.mjs"

@@ -20,3 +20,12 @@ printf '%s\n' 'COMMIT;' >> "$tmp"
 psql -X -w -v ON_ERROR_STOP=1 -f "$tmp"
 psql -X -w -v ON_ERROR_STOP=1 -f supabase/tests/pr359_runtime_a2_isolated_assert.sql
 psql -X -w -v ON_ERROR_STOP=1 -f supabase/tests/pr359_cba_a2_service_role_fixture.sql
+# Rehearse the historical input in an isolated pre-cutover catalog. Install
+# the same definition patches as the clean candidate without changing any
+# production guard; the synthetic legacy rows are all rolled back.
+{
+ printf '%s\n' 'BEGIN;' 'ALTER TABLE public.notification_messages ADD COLUMN producer_attempt_id uuid;'
+ sed -n '/^DO \$queue_provenance\$/,/^END \$page_provenance\$;/p' supabase/tests/fixtures/pr359_cba_legacy_automation_cutover_candidate_20261213.sql
+ cat supabase/tests/pr359_cba_a2_database_replay_fence.sql
+ printf '%s\n' 'ROLLBACK;'
+} | psql -X -w -v ON_ERROR_STOP=1
