@@ -235,3 +235,34 @@ test("finance lock source contract retains reverse edges and fails closed on dri
  assert.equal(contract.globalLockOrderApproved,false);
  t.diagnostic(JSON.stringify({...contract,classRankConflicts}));
 });
+
+test("finance rank change stays blocked until shared stock and payroll writers are repaired together",async t=>{
+ const {readFile}=await import("node:fs/promises");
+ const cases=[
+  ["supplierReturn","20261022183000_powerhub_supplier_return_actor_audit_role_fix","61d38e41919060291fd8e96af7656bd5afd0d1b62fd1f252741cac327462f1e1",
+   /':inventory-stock:'\|\|v_purchase\.warehouse_id::text\|\|':'\|\|v_item_id::text[\s\S]*?insert into public\.supplier_purchase_returns[\s\S]*?insert into public\.inventory_stock_movements/i],
+  ["stockMovement","20261021180000_powerhub_inventory_issue_return_cost_reconciliation","41d4af945e1c15c170cce9bd4f6532ed6a6191e82f3bcf2f40d085e6a46835ac",
+   /':inventory-stock:'\|\|p_warehouse_id::text\|\|':'\|\|p_item_id::text[\s\S]*?insert into public\.inventory_stock_movements/i],
+  ["fuelIssue","20261104215427_powerhub_inventory_fuel_fill_as_issue","0d3c04fa9ee6c298361141db4ce6a8d72a9aa272424f376242625cc6ba3a7e3c",
+   /':inventory-stock:'\|\|p_source_warehouse_id::text\|\|':'\|\|p_fuel_item_id::text[\s\S]*?insert into public\.inventory_stock_movements/i],
+  ["purchaseReceipt","20261021171000_powerhub_inventory_movement_correction","01ef025075ffefa6f5538908eb8497483cada9fbfc1db05814f0cc5fcf367479",
+   /':inventory-stock:'\|\|v_purchase\.warehouse_id::text\|\|':'\|\|v_purchase_line\.item_id::text[\s\S]*?insert into public\.inventory_stock_movements/i],
+  ["payrollApproval","20261110141819_powerhub_payroll_disbursed_advance_integrity","99171a78fb30a3f60ca60c00557f0f76ca504633f71996c38b41533b5612bcff",
+   /function public\.powerhub_approve_payroll\([\s\S]*?from public\.payroll_runs p[\s\S]*?for update;[\s\S]*?update public\.payroll_runs/i],
+ ];
+ const observed=[];
+ for(const [writer,migration,sha,edge] of cases){
+  const body=await readFile("supabase/migrations/"+migration+".sql","utf8");
+  assert.equal(createHash("sha256").update(body).digest("hex"),sha,"adjacent writer requires re-review: "+writer);
+  assert.match(body,edge,"unbound producer edge: "+writer);
+  observed.push(writer);
+ }
+ const blockers={
+  supplierStockPeriodConflict:observed.includes("supplierReturn")&&["stockMovement","fuelIssue","purchaseReceipt"].every(x=>observed.includes(x)),
+  payrollRunPeriodConflict:observed.includes("payrollApproval"),
+  installedRuntimeCohortVerified:false,
+ };
+ assert.equal(blockers.supplierStockPeriodConflict,true);
+ assert.equal(blockers.payrollRunPeriodConflict,true);
+ t.diagnostic(JSON.stringify({observed,blockers,installReady:false,globalLockOrderApproved:false}));
+});

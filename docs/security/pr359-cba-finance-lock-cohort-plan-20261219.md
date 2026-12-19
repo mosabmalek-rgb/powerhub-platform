@@ -1,0 +1,32 @@
+# Finance lock cohort: candidate preparation, not approved for installation
+
+The expense, supplier return and payroll changes belong in one disposable
+candidate with adjacent source writers. A transfer-only calendar prelock is
+not part of this plan. Existing settlement ordering remains unchanged until
+the cohort can prove a consistent order.
+
+| Path | Period keys to select before applying the new rank | Other scope that must be revalidated |
+|---|---|---|
+| Expense with account | Current transaction date in Asia/Gaza; use the exact timestamp persisted by the writer. | Authorized active account and branch mapping while holding the scoped account row; draft no account posting on error. |
+| Supplier return | Current transaction month from persisted returned_at, not user-entered return_date. Keep settlement checks bound to return_date where the existing guard requires it. Include any original periods if a path inserts a linked correction movement. | Purchase/header/line, warehouse, item and optional refund account; after locks, recompute outstanding stock and payable state and reject scope drift. |
+| Payroll payout | Both original payroll-run month and current transaction month, deduplicated and ordered for the exact tenant/site. | Resolve original month without a row lock; after taking the agreed period/row order, re-read row by exact tenant/site/id and reject changes before any financial write. |
+
+The source contract demonstrates why changing only these three routines is
+insufficient. Normal stock movement, fuel issue, and purchase receipt hold the
+same warehouse/item stock key before D4 enters the accrual period. Supplier
+return moving calendar before that key would add the opposite edge. Payroll
+approval holds the run row before D4, so moving payout's calendar ahead of that
+row also requires approval and other payroll-state writers to adopt the same
+defined order. Do not guess the rank for publication-state rows or FK checks.
+
+Before adding an installed overlay: inventory the current definitions and
+trigger/FK edges of all stock and payroll peers; bind exact source/catalog
+identities; ensure replays do not take a newer unrelated business period
+before returning their prior result. On a disposable restored database, observe
+actual waiter PID and exact canonical key with a valid expense, return, or
+payroll operation and ordinary calendar, stock or payroll serialization.
+Verify resulting ledger/stock/expense/audit deltas and exact replay once, and
+unchanged state on rollback or stale scope. Include payroll crossing months,
+same-period deduplication, historical inventory movement references and
+settlement's separately interpreted dates. Keep global acceptance false until
+Delta, other writer families and runtime/external callers are covered.
