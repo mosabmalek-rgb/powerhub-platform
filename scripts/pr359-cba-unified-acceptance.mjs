@@ -7,14 +7,23 @@ import {createHash} from "node:crypto";
 import {pathToFileURL} from "node:url";
 
 export const requiredRuns = [
- {name:"CB-A integration candidate isolated checks",jobs:16},
- {name:"CB-A integration broader caller regressions (non-authorizing)",jobs:7},
- {name:"CB-A local historical schema replay and draft composition",jobs:2},
+ {name:"CB-A integration candidate isolated checks",workflowId:444410360,jobs:[
+  "compose-protocol-check","source-package","caller-check","sql-fixture-check","native-browser-integration",
+  ...["account-delta","account-movement","inventory-receipt","maintenance-fuel","hr-delta","invoice-delta","payment-delta","expense-delta","supplier-refund","supplier-correction","source-cash-gl"].map(domain=>`operational (${domain})`)]},
+ {name:"CB-A integration broader caller regressions (non-authorizing)",workflowId:444421780,jobs:[
+  "accrual-lock-boundary","caller-inventory",
+  ...["shared","server","pages","client-libs","components"].map(area=>`regression (${area})`)]},
+ {name:"CB-A local historical schema replay and draft composition",workflowId:444438027,jobs:[
+  "historical-schema","independent-schema-restore"]},
 ];
+const requiredEvidence=["verified-candidate-manifest.txt","independent-parity-report.json",
+ "local-accounting-document-closure.json","local-v2-preflight.json","local-browser-evidence.json",
+ "local-collector-race.json","a5-disposition.json","historical-live-source-archive.json",
+ "reference-seed-committed-counts.json"];
 export function evaluateUnifiedCandidate(revision,runs,acceptance,manifest){
  assert.match(revision,/^[a-f0-9]{40}$/);
  assert.equal(runs.length,requiredRuns.length);
- const runIds=new Set(), byName=new Map();
+ const runIds=new Set(), byName=new Map(), jobIds=new Set();
  for(const run of runs){
   assert.ok(Number.isSafeInteger(run.id)&&run.id>0&&!runIds.has(run.id));
   assert.ok(!byName.has(run.name));
@@ -22,8 +31,9 @@ export function evaluateUnifiedCandidate(revision,runs,acceptance,manifest){
   assert.equal(run.head_branch,"test/cba-runtime-integration-20261207");
   assert.equal(run.event,"push");assert.equal(run.status,"completed");assert.equal(run.conclusion,"success");
   const expected=requiredRuns.find(x=>x.name===run.name);assert.ok(expected);
-  assert.equal(run.jobs.length,expected.jobs);
-  const jobNames=new Set(),jobIds=new Set();
+  assert.equal(run.workflow_id,expected.workflowId,run.name);
+  assert.equal(run.jobs.length,expected.jobs.length,run.name);
+  const jobNames=new Set();
   for(const job of run.jobs){
    assert.ok(Number.isSafeInteger(job.id)&&job.id>0&&!jobIds.has(job.id));
    assert.equal(job.head_sha,revision);assert.equal(job.run_id,run.id);
@@ -31,6 +41,7 @@ export function evaluateUnifiedCandidate(revision,runs,acceptance,manifest){
    assert.ok(typeof job.name==="string"&&job.name.length&&!jobNames.has(job.name));
    jobNames.add(job.name);jobIds.add(job.id);
   }
+  assert.deepEqual([...jobNames].sort(),[...expected.jobs].sort(),run.name);
   runIds.add(run.id);byName.set(run.name,{id:run.id,jobCount:jobNames.size});
  }
  assert.equal(acceptance.revision,revision);
@@ -61,6 +72,13 @@ export function evaluateUnifiedCandidate(revision,runs,acceptance,manifest){
  assert.equal(acceptance.incomingCatalogReview.ownershipFrontierUnchanged,o.unresolvedFrontierCount);
  assert.equal(acceptance.sequenceAclReview.ownerUnchanged,true);
  assert.deepEqual(acceptance.sequenceAclReview.removedBrowserRoleGrants,["anon","authenticated"]);
+ const archive=acceptance.protectedArchiveFingerprintReview;
+ assert.equal(archive.identities.length,10);
+ assert.equal(new Set(archive.identities).size,10);
+ assert.equal(archive.functionDefinitionAclOwnerAndModeMatched,true);
+ assert.equal(archive.relationAclOwnerAndApplicableRlsMatched,true);
+ for(const flag of ["relationStructureVerified","ownershipApproved","retirementApproved"])assert.equal(archive[flag],false,flag);
+ for(const name of requiredEvidence)assert.match(acceptance.evidenceHashes[name]??"",/^[a-f0-9]{64}$/,name);
  assert.equal(acceptance.exposedRelationBoundary.tables,acceptance.exposedRelationBoundary.rlsEnabled);
  assert.equal(acceptance.exposedRelationBoundary.dangerousBrowserGrants,0);
  assert.equal(s.localRestorePassed,true);assert.equal(s.rows,150);
