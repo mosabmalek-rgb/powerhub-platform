@@ -550,6 +550,7 @@ async function main(){
    &&browserReviewSubscriberResult.data.length===1,"disposable Chromium subscriber creation");
   const browserReviewSubscriber=Number(browserReviewSubscriberResult.data[0].subscriber_id);
   assert.ok(Number.isSafeInteger(browserReviewSubscriber)&&browserReviewSubscriber>0);
+  let verificationOnlyReconnectVerified=false;
   const submitReview=async(input:unknown,token?:string,deviceId=offlineDevice)=>{
    const response=await fetch(origin+"/api/trpc/powerhub.offlineReadings.reconnectReview",{
     method:"POST",headers:{"content-type":"application/json","x-powerhub-device-id":deviceId,...(token?{authorization:"Bearer "+token}:{})},
@@ -627,6 +628,7 @@ async function main(){
     ") FROM public.meter_readings WHERE subscriber_id="+reviewSubscriber+" AND status='pending_review' AND reading_value=231.25");
    assert.equal(observed,"1|0","exact concurrent review-only replay, no invoice");
    console.log("PR359_CBA_A4_AUTHENTICATED_REVIEW_RECONNECT_CANDIDATE_PASS real_gotrue=true one_reading=true retry_same_id=true changed_retry_denied=true invoices=0 runtime_enabled=false mounted_local_runtime=true");
+   verificationOnlyReconnectVerified=true;
    console.log("PR359_CBA_A4_VERIFICATION_ONLY_RECONNECT_PASS issuance_denied=true real_authenticated_http=true original_grant_valid=true exact_replay=true invoices=0");
 
   }finally{
@@ -696,7 +698,7 @@ async function main(){
   };
   browser.once("message",message=>{
    void completeBrowserReview(message).then(
-    receipt=>{if(browser.connected)browser.send({type:"cba-cached-review-receipt",passed:true,receipt});},
+    receipt=>{if(browser.connected)browser.send({type:"cba-cached-review-receipt",passed:true,receipt,verificationOnlyReconnectVerified});},
     error=>{
      console.error("Disposable persisted reconnect:",error instanceof Error&&!(error instanceof z.ZodError)?error.message:"invalid IPC payload");
      if(browser.connected)browser.send({type:"cba-cached-review-receipt",passed:false});
