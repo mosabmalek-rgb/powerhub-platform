@@ -278,6 +278,12 @@ DECLARE
   replacement constant text:=$new$PERFORM 1 FROM public.company_accounts a
    WHERE a.tenant_id=p_tenant_id AND a.id IN (p_from_account_id,p_to_account_id)
    ORDER BY a.id FOR UPDATE;$new$;
+  inter_site_period_anchor constant text:=$period$v_period:=to_char(clock_timestamp() AT TIME ZONE 'Asia/Gaza','YYYY-MM');$period$;
+  inter_site_settlement_locks constant text:=$site_locks$PERFORM pg_advisory_xact_lock(hashtextextended(
+   'powerhub-financial-settlement-site:'||p_tenant_id::text||':'||least(p_from_site_id,p_to_site_id)::text,0));
+ PERFORM pg_advisory_xact_lock(hashtextextended(
+   'powerhub-financial-settlement-site:'||p_tenant_id::text||':'||greatest(p_from_site_id,p_to_site_id)::text,0));
+ $site_locks$;
   row_pair constant text:='^[[:space:]]*select [*] into (v_source|v_from)[[:space:]]+from public[.]company_accounts[[:space:]]+where (id=p_from_account_id and tenant_id=p_tenant_id|tenant_id=p_tenant_id and id=p_from_account_id)[[:space:]]+for update;[[:space:]]+select [*] into (v_destination|v_to)[[:space:]]+from public[.]company_accounts[[:space:]]+where (id=p_to_account_id and tenant_id=p_tenant_id|tenant_id=p_tenant_id and id=p_to_account_id)[[:space:]]+for update;';
 BEGIN
   SELECT count(*) INTO cohort FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
@@ -296,6 +302,17 @@ BEGIN
       RAISE EXCEPTION 'CB_A_TRANSFER_ROW_LOCK_ANCHOR_DRIFT: %',sig;
     END IF;
     expected:=regexp_replace(original,anchor,replacement,'i');
+    IF sig LIKE 'public.powerhub_transfer_company_accounts_inter_site_idempotent(%' THEN
+      -- Each transaction-row trigger takes the same site key. Prelock the
+      -- full batch in the trigger's numeric scope order.
+      IF (length(expected)-length(replace(expected,inter_site_period_anchor,'')))/length(inter_site_period_anchor)<>1
+         OR strpos(expected,inter_site_period_anchor)<=strpos(expected,replacement)
+         OR strpos(expected,inter_site_period_anchor)>=strpos(expected,'INSERT INTO public.account_transactions')
+         OR strpos(expected,'powerhub-financial-settlement-site:')<>0 THEN
+        RAISE EXCEPTION 'CB_A_INTER_SITE_SETTLEMENT_PRELOCK_SOURCE_DRIFT';
+      END IF;
+      expected:=replace(expected,inter_site_period_anchor,inter_site_settlement_locks||inter_site_period_anchor);
+    END IF;
     IF expected ~* raw_pattern THEN RAISE EXCEPTION 'CB_A_TRANSFER_RAW_LOCK_NOT_REMOVED: %',sig; END IF;
     EXECUTE expected;
     SELECT to_jsonb(p)-'prosrc' INTO STRICT metadata_after FROM pg_catalog.pg_proc p WHERE p.oid=routine;

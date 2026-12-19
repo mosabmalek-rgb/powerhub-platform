@@ -4,8 +4,14 @@ import {readFileSync} from 'node:fs';
 import {parseRetrofit,parseExpress,compareMobileRoutes,ANDROID_SOURCE_BLOB} from './check-android-routes.mjs';
 const kotlin=readFileSync('scripts/pr359-canonical/fixtures/android-field-reading-api.kt','utf8');
 const server=readFileSync('server/mobile-api.ts','utf8');
-test('pinned 11 merged Android Retrofit routes match PowerHub; runtime Delta remains NOT accepted',()=>{
+test('pinned 11 Android PR-head Retrofit routes match PowerHub; runtime Delta remains NOT accepted',()=>{
  const report=compareMobileRoutes(kotlin,server,ANDROID_SOURCE_BLOB);
+ assert.equal(report.android_head,"a54f299c55a0424a84ff7e4e852e69aad8bcc18b");
+ assert.equal(report.android_ci_run,49597581992);
+ assert.equal(report.android_pull_request,18);
+ assert.equal(report.android_app_code_ci_verified_on_pinned_pr_head,true);
+ assert.equal(report.android_app_code_ci_verified_on_merged_source,false);
+ assert.equal(report.runtime_call_graph_complete,false);
  assert.equal(report.matched_android_routes,11);
  assert.equal(report.powerhub_server_methods_and_paths,11);
  assert.deepEqual(report.server_only_routes,[]);

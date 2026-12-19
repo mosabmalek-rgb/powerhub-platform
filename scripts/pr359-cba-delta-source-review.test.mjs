@@ -132,3 +132,21 @@ test("catalog payload retains duplicate edges and rejects same-count peer substi
  assert.throws(()=>verifyIncomingRelationEdgePayloads(rows,[]),/missing incoming members/);
  assert.throws(()=>verifyIncomingRelationEdgePayloads(rows,[...input,...input]),/duplicate/);
 });
+
+test("inter-site transfer prelocks the settlement trigger's scopes before its source writes",async()=>{
+ const {readFile}=await import("node:fs/promises");
+ const [overlay,transfer,trigger]=await Promise.all([
+  "supabase/tests/fixtures/pr359_cba_collector_lock_candidate_20261218.sql",
+  "supabase/migrations/20261112121946_powerhub_financial_b3101_cross_site_audit_link_safety.sql",
+  "supabase/migrations/20261104231115_powerhub_inventory_accounting_treatment.sql"
+ ].map(path=>readFile(path,"utf8")));
+ const period=overlay.split("$period$")[1];
+ const prelocks=overlay.split("$site_locks$")[1];
+ const rowOrder=transfer.indexOf("FOR UPDATE",transfer.indexOf("INTO v_to"));
+ const sourceWrite=transfer.indexOf("INSERT INTO public.account_transactions");
+ assert.ok(rowOrder>=0&&rowOrder<transfer.indexOf(period)&&transfer.indexOf(period)<sourceWrite);
+ assert.ok(transfer.indexOf("B310_SITE_ACCOUNT_MAPPING_INVALID")<transfer.indexOf(period));
+ assert.match(trigger,/ORDER BY s\.tenant_id,s\.site_id,s\.guard_mode[\s\S]*?'powerhub-financial-settlement-site:'/);
+ assert.deepEqual([...prelocks.matchAll(/'powerhub-financial-settlement-site:'\|\|p_tenant_id::text\|\|':'\|\|(least|greatest)\(p_from_site_id,p_to_site_id\)::text,0/g)].map(m=>m[1]),["least","greatest"]);
+ assert.match(overlay,/replace\(expected,inter_site_period_anchor,inter_site_settlement_locks\|\|inter_site_period_anchor\)/);
+});

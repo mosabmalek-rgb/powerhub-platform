@@ -458,5 +458,95 @@ SELECT (SELECT count(*) FROM public.account_transactions WHERE tenant_id=$tenant
 SQL
 )" == $'t\nt' ]]
   echo 'PR359_CBA_RESTORED_ACCOUNT_TRANSFER_ROW_ORDER_PASS; high-to-low transfer waits on lower row before touching higher row; paired entries; replay deduplicates' >&2
-  printf '{"format":"powerhub-cba-local-collector-race-v2","revision":"%s","scope":"independent disposable restore only","closeWaitObservedInAllCases":true,"committedReceipt":{"payments":1,"closingCash":17},"rolledBackReceipt":{"payments":0,"closingCash":5},"discountedReceipt":{"payments":1,"closingCash":17,"appliedDiscount":2,"invoiceBalance":0},"openingCash":5,"notificationsQueued":0,"scopedLockChecks":{"discountedInvoiceIndependentOfRawKey":true,"readingStaleApprovalRejected":true,"subscriberStaleEditRejected":true,"accountRollbackAndExactReplay":true,"transferLowerRowFirstAndExactReplay":true},"globalLockOrderApproved":false,"releaseAuthorized":false}\n' "$revision"
+  # Exercise the actual reverse-direction transfer on the restored
+  # candidate. Its two settlement scopes must be acquired in site order.
+  inter_scope="$(sql -qAt <<SQL
+WITH sibling AS (
+ INSERT INTO public.sites(tenant_id,name,code,status)
+ VALUES($tenant,'Disposable transfer sibling','CBA-LOCK-PAIR-$tenant','active') RETURNING id
+), cash AS (
+ INSERT INTO public.company_accounts(tenant_id,name,account_type,opening_balance,color,is_active)
+ VALUES($tenant,'Disposable sibling cash','cash',20,'#64748b',true) RETURNING id
+), linked AS (
+ INSERT INTO public.company_account_sites(tenant_id,account_id,site_id)
+ SELECT $tenant,cash.id,sibling.id FROM cash,sibling RETURNING account_id,site_id
+)
+SELECT site_id,account_id FROM linked;
+SQL
+)"
+  [[ "$inter_scope" =~ ^[1-9][0-9]*[|][1-9][0-9]*$ ]]
+  IFS='|' read -r sibling_site sibling_account <<<"$inter_scope"
+  [[ "$sibling_site" -gt "$site" ]]
+  inter_key="$(sql -qAt -c 'SELECT gen_random_uuid()' </dev/null)"
+  [[ "$inter_key" =~ ^[0-9a-f-]{36}$ ]]
+  sql -qAt >"$work/inter-site-holder" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL application_name='cba_inter_site_lower';
+SET LOCAL statement_timeout='24s';
+SELECT pg_advisory_xact_lock(hashtextextended('powerhub-financial-settlement-site:$tenant:$site',0));
+SELECT pg_sleep(12);
+ROLLBACK;
+SQL
+  raw_holder=$!
+  holder_ready=false
+  for _ in $(seq 1 55); do
+    if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+      WHERE datname=current_database() AND application_name='cba_inter_site_lower' AND wait_event='PgSleep')" </dev/null)" == t ]]; then holder_ready=true; break; fi
+    kill -0 "$raw_holder" 2>/dev/null || break
+    sleep 0.1
+  done
+  [[ "$holder_ready" == true ]] || { cat "$work/inter-site-holder" >&2; exit 1; }
+  sql -qAt >"$work/inter-site-transfer" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL application_name='cba_inter_site_reverse';
+SET LOCAL statement_timeout='26s';
+SELECT public.powerhub_transfer_company_accounts_inter_site_idempotent(
+ $tenant,$sibling_site,$site,$actor,$sibling_account,$account,3,'Disposable reverse inter-site transfer','$inter_key');
+COMMIT;
+SQL
+  writer=$!
+  blocked=false
+  for _ in $(seq 1 55); do
+    if [[ "$(sql -qAt <<SQL
+WITH scope_keys AS (
+ SELECT hashtextextended('powerhub-financial-settlement-site:$tenant:$site',0) AS low,
+        hashtextextended('powerhub-financial-settlement-site:$tenant:$sibling_site',0) AS high
+)
+SELECT EXISTS (
+ SELECT 1 FROM pg_stat_activity w JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(w.pid))
+ JOIN pg_locks l ON l.pid=w.pid CROSS JOIN scope_keys k
+ WHERE w.datname=current_database() AND h.datname=current_database()
+   AND w.application_name='cba_inter_site_reverse' AND h.application_name='cba_inter_site_lower'
+   AND l.locktype='advisory' AND l.objsubid=1 AND NOT l.granted
+   AND l.classid::bigint=((k.low>>32)&4294967295) AND l.objid::bigint=(k.low&4294967295)
+   AND NOT EXISTS (SELECT 1 FROM pg_locks held WHERE held.pid=w.pid AND held.locktype='advisory'
+     AND held.objsubid=1 AND held.granted AND held.classid::bigint=((k.high>>32)&4294967295)
+     AND held.objid::bigint=(k.high&4294967295))
+);
+SQL
+)" == t ]]; then blocked=true; break; fi
+    kill -0 "$writer" 2>/dev/null || break
+    sleep 0.1
+  done
+  [[ "$blocked" == true ]] || { cat "$work/inter-site-transfer" >&2; exit 1; }
+  wait "$raw_holder"; raw_holder=
+  wait "$writer" || { cat "$work/inter-site-transfer" >&2; exit 1; }; writer=
+  [[ "$(sql -qAt <<SQL
+SET ROLE service_role;
+WITH replay AS (
+ SELECT public.powerhub_transfer_company_accounts_inter_site_idempotent(
+  $tenant,$sibling_site,$site,$actor,$sibling_account,$account,3,'Disposable reverse inter-site transfer','$inter_key') AS result
+)
+SELECT result->>'alreadyCreated'='true'
+ AND (SELECT count(*) FROM public.account_transactions WHERE tenant_id=$tenant AND description='Disposable reverse inter-site transfer')=2
+ AND EXISTS(SELECT 1 FROM public.account_transactions a WHERE a.id=(result->>'sourceId')::bigint
+  AND a.tenant_id=$tenant AND a.account_id=$sibling_account AND a.site_id=$sibling_site AND a.transaction_type='transfer_out' AND amount=3)
+ AND EXISTS(SELECT 1 FROM public.account_transactions a WHERE a.id=(result->>'counterpartId')::bigint
+  AND a.tenant_id=$tenant AND a.account_id=$account AND a.site_id=$site AND a.transaction_type='transfer_in' AND amount=3)
+FROM replay;
+SQL
+)" == t ]]
+  echo 'PR359_CBA_RESTORED_INTER_SITE_SETTLEMENT_ORDER_PASS; exact lower scope waited first; two branch entries; exact replay' >&2
+  printf '{"format":"powerhub-cba-local-collector-race-v2","revision":"%s","scope":"independent disposable restore only","closeWaitObservedInAllCases":true,"committedReceipt":{"payments":1,"closingCash":17},"rolledBackReceipt":{"payments":0,"closingCash":5},"discountedReceipt":{"payments":1,"closingCash":17,"appliedDiscount":2,"invoiceBalance":0},"openingCash":5,"notificationsQueued":0,"scopedLockChecks":{"discountedInvoiceIndependentOfRawKey":true,"readingStaleApprovalRejected":true,"subscriberStaleEditRejected":true,"accountRollbackAndExactReplay":true,"transferLowerRowFirstAndExactReplay":true,"interSiteSettlementLowerScopeFirstAndExactReplay":true},"globalLockOrderApproved":false,"releaseAuthorized":false}\n' "$revision"
 )

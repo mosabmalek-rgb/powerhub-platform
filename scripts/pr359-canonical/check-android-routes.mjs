@@ -8,7 +8,9 @@ import path from 'node:path';
 // This is path/method-only verification, NOT HTTP payload, auth or behavior.
 const ANDROID_SOURCE='scripts/pr359-canonical/fixtures/android-field-reading-api.kt';
 export const ANDROID_SOURCE_BLOB='8a4da94bfabe14839f1cce9aec60cf06879479d6';
-export const ANDROID_HEAD='a4e8c2d077022146e71e8a47d2fc6377e92d8b9c';
+export const ANDROID_HEAD='a54f299c55a0424a84ff7e4e852e69aad8bcc18b';
+export const ANDROID_CI_RUN=49597581992;
+export const ANDROID_PR=18;
 export const SERVER_DELTA='/api/mobile/v1/subscribers/delta';
 const hashGitBlob=b=>createHash('sha1').update('blob '+b.length+'\0').update(b).digest('hex');
 function uniqueRoutes(matches,kind){
@@ -53,7 +55,7 @@ export function compareMobileRoutes(androidSource,serverSource,expectedAndroidBl
  assert.deepEqual(serverOnly,[],'unexpected server-only endpoints; review contract');
  assert.ok(serverMap.has('GET '+SERVER_DELTA));
  assert.ok(androidMap.has('GET /api/mobile/v1/subscribers'));
- assert.ok(androidMap.has('GET '+SERVER_DELTA),'merged Android must declare the E51 Delta route');
+ assert.ok(androidMap.has('GET '+SERVER_DELTA),'pinned Android source must declare the E51 Delta route');
  const paths=android.map(x=>x.path);
  assert.ok(paths.every(x=>x.startsWith('/api/mobile/v1/')));
  return {
@@ -70,7 +72,10 @@ export function compareMobileRoutes(androidSource,serverSource,expectedAndroidBl
   android_delta_end_to_end_verified:false,
   android_payload_and_error_contracts_verified:false,
   android_runtime_http_verified:false,
-  android_app_code_ci_verified_on_merged_source:true,
+  android_pull_request:ANDROID_PR,
+  android_ci_run:ANDROID_CI_RUN,
+  android_app_code_ci_verified_on_pinned_pr_head:true,
+  android_app_code_ci_verified_on_merged_source:false,
   runtime_call_graph_complete:false,
   app_owned_approved:false,canonical_baseline_approved:false,
   staging_inplace_go:false,production_inplace_go:false,pr359_merge_go:false,
@@ -86,7 +91,8 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(path.resolve(process.argv[1]
  const result=compareMobileRoutes(android,server,ANDROID_SOURCE_BLOB);
  if(args.length)writeFileSync(args[1],JSON.stringify(result,null,2)+'\n');
  console.log(JSON.stringify({
-  format:result.format,android_routes:result.android_methods_and_paths_verified,
+  format:result.format,android_head:result.android_head,android_ci_run:result.android_ci_run,
+  android_routes:result.android_methods_and_paths_verified,
   matched:result.matched_android_routes,server_only:result.server_only_routes.map(x=>x.path),
   android_delta_implemented:result.android_delta_endpoint_declared,
   delta_accepted:result.android_delta_end_to_end_verified,

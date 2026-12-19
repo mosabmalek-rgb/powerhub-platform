@@ -107,7 +107,7 @@ export function verifyLocalCollectorRaceEvidence(evidence,revision){
   scopedLockChecks:{
    discountedInvoiceIndependentOfRawKey:true,readingStaleApprovalRejected:true,
    subscriberStaleEditRejected:true,accountRollbackAndExactReplay:true,
-   transferLowerRowFirstAndExactReplay:true,
+   transferLowerRowFirstAndExactReplay:true,interSiteSettlementLowerScopeFirstAndExactReplay:true,
   },
   globalLockOrderApproved:false,releaseAuthorized:false,
  },"missing, stale, or nonconforming independent collector lock evidence");
