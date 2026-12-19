@@ -57,6 +57,37 @@ WITH scope AS (
  LEFT JOIN public.powerhub_message_automations a
    ON a.id=t.automation_id AND a.tenant_id=t.tenant_id AND a.site_id=t.site_id
  GROUP BY t.automation_id
+), subscriber_backlog AS (
+ -- Fresh work has no durable target table for subscriber creation. Use
+ -- the same activation floor and audience as the V2 page, but check any
+ -- fenced occurrence: exact retries in the same occurrence aren't backlog.
+ SELECT a.id AS automation_id
+ FROM public.powerhub_message_automations a JOIN scope z ON z.tenant_id=a.tenant_id
+ WHERE a.enabled AND a.archived_at IS NULL AND a.event_type='subscriber_created'
+   AND a.send_type IN ('automatic','scheduled')
+   AND EXISTS (
+     SELECT 1 FROM public.subscribers s
+     WHERE s.tenant_id=a.tenant_id AND s.site_id=a.site_id AND s.id>0
+       AND s.archived_at IS NULL AND s.created_at>=a.created_at
+       AND (CASE WHEN jsonb_typeof(a.audience->'subscriberIds')='array'
+         THEN jsonb_array_length(a.audience->'subscriberIds')=0 OR EXISTS(
+           SELECT 1 FROM jsonb_array_elements_text(a.audience->'subscriberIds') AS e(id)
+           WHERE e.id=s.id::text)
+         ELSE true END)
+       AND (nullif(a.audience->>'serviceStatus','') IS NULL
+         OR s.service_status::text=a.audience->>'serviceStatus')
+       AND NOT EXISTS (
+         SELECT 1 FROM public.notification_messages m
+         WHERE m.tenant_id=s.tenant_id AND m.automation_id=a.id
+           AND m.subscriber_id=s.id AND m.invoice_id IS NULL AND m.payment_id IS NULL
+           AND m.operation_key=format('automation:%s:subscriber:%s',a.id,s.id)
+           AND m.channel='sms' AND m.event_type='subscriber_reference'
+           AND m.producer_attempt_id IS NOT NULL AND m.id>0
+           AND m.payload->>'operationKey'=m.operation_key AND m.payload->>'automationId'=a.id::text
+           AND jsonb_typeof(m.payload->'occurrenceKey')='string'
+           AND btrim(m.payload->>'occurrenceKey')<>''
+       )
+   )
 ), payment_event_scope AS (
  -- Journal identity may outlive its source. Even without an automation
  -- target, report that unresolved identity at tenant level; do not invent
@@ -104,10 +135,12 @@ SELECT s.tenant_id,k.automation_id,
       WHEN r.v2_processing>0 THEN 'V2_RUN_IN_PROGRESS'
       WHEN pt.source_scope_unresolved>0 THEN 'PAYMENT_TARGET_SOURCE_REQUIRES_RECONCILIATION'
       WHEN pt.eligible_without_fenced_message>0 THEN 'PAYMENT_TARGET_BACKLOG_REQUIRES_REVIEW'
+      WHEN sb.automation_id IS NOT NULL THEN 'SUBSCRIBER_CREATION_BACKLOG_REQUIRES_REVIEW'
       ELSE 'NO_BLOCKER_OBSERVED_IN_SNAPSHOT' END AS disposition,
  false AS cutover_authorized
 FROM scope s CROSS JOIN observed_keys k CROSS JOIN payment_event_scope pes
 LEFT JOIN runs r ON r.automation_id IS NOT DISTINCT FROM k.automation_id
 LEFT JOIN messages m ON m.automation_id IS NOT DISTINCT FROM k.automation_id
 LEFT JOIN payment_targets pt ON pt.automation_id=k.automation_id
+LEFT JOIN subscriber_backlog sb ON sb.automation_id=k.automation_id
 ORDER BY k.automation_id NULLS LAST;

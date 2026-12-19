@@ -139,6 +139,60 @@ BEGIN
  THEN RAISE EXCEPTION 'CB_A_RESTORED_PREFLIGHT_PAYMENT_BACKLOG_ROLLBACK_MISMATCH'; END IF;
  RAISE NOTICE 'PR359_CBA_RESTORED_PAYMENT_TARGET_PREFLIGHT_BACKLOG_PASS; visible durable target without queue detected; clean after rollback; no dispatch; no cutover authorization';
 END $payment_backlog$;
+-- Subscriber creation has no durable target table. Confirm read-only
+-- preflight reports the same eligible source as V2, and clears only when
+-- the real queue writer records its fenced message. Everything rolls back.
+DO $subscriber_backlog$
+DECLARE tenant_key bigint; site_key bigint; automation_key bigint; actor bigint; subscriber_key bigint;
+ template_key bigint; floor_time timestamptz; phone text; op text; original_messages jsonb;
+ occurrence constant text:='cba-preflight-subscriber'; attempt uuid:=gen_random_uuid();
+BEGIN
+ SELECT t.id,s.id INTO STRICT tenant_key,site_key FROM public.tenants t
+ JOIN public.sites s ON s.tenant_id=t.id WHERE t.slug='cba-a2-vis-fixture';
+ SELECT id INTO STRICT actor FROM public.users WHERE email='cba-baseline-author@example.invalid'
+   AND platform_role='platform_admin' AND account_status='active';
+ SELECT s.id,s.created_at,s.phone INTO STRICT subscriber_key,floor_time,phone FROM public.subscribers s
+   WHERE s.tenant_id=tenant_key AND s.site_id=site_key AND s.phone='0000000122';
+ SELECT jsonb_agg(to_jsonb(m) ORDER BY m.id) INTO STRICT original_messages
+   FROM public.notification_messages m WHERE m.tenant_id=tenant_key;
+ BEGIN
+  INSERT INTO public.powerhub_message_templates(tenant_id,name,channel,event_type,body)
+   VALUES(tenant_key,'CB-A preflight subscriber template','sms','subscriber_created','Disposable fixture')
+   RETURNING id INTO template_key;
+  INSERT INTO public.powerhub_message_automations(tenant_id,site_id,template_id,name,event_type,send_type,created_at,audience)
+   VALUES(tenant_key,site_key,template_key,'CB-A preflight subscriber automation','subscriber_created','automatic',floor_time,
+     jsonb_build_object('subscriberIds',jsonb_build_array(subscriber_key),'serviceStatus','active')) RETURNING id INTO automation_key;
+  IF (SELECT array_agg(p.id ORDER BY p.id) FROM public.powerhub_subscriber_creation_page_v2(
+      tenant_key,site_key,automation_key,occurrence,floor_time,0) p) IS DISTINCT FROM ARRAY[subscriber_key]::bigint[]
+     OR NOT EXISTS(SELECT 1 FROM cba_a2_cutover_preflight q WHERE q.automation_id=automation_key
+       AND q.disposition='SUBSCRIBER_CREATION_BACKLOG_REQUIRES_REVIEW' AND q.fenced_messages=0
+       AND NOT q.cutover_authorized)
+  THEN RAISE EXCEPTION 'CB_A_RESTORED_PREFLIGHT_MISSED_SUBSCRIBER_BACKLOG'; END IF;
+  IF public.powerhub_claim_unified_automation_run_v2(tenant_key,site_key,automation_key,occurrence,attempt)
+     IS DISTINCT FROM true THEN RAISE EXCEPTION 'CB_A_SUBSCRIBER_BACKLOG_CLAIM'; END IF;
+  op:=format('automation:%s:subscriber:%s',automation_key,subscriber_key);
+  PERFORM public.powerhub_queue_automation_page_v2(tenant_key,site_key,automation_key,occurrence,attempt,actor,
+    jsonb_build_array(jsonb_build_object('subscriber_id',subscriber_key,'operation_key',op,
+      'event_type','subscriber_reference','template_id',template_key,'recipient',phone,'scheduled_at',now(),
+      'payload',jsonb_build_object('operationKey',op,'automationId',automation_key,'occurrenceKey',occurrence,
+         'renderedText','Disposable fixture'))));
+  PERFORM public.powerhub_finish_unified_automation_run_v2(tenant_key,site_key,automation_key,occurrence,attempt,
+     'completed',1,1,0,0,NULL);
+  IF EXISTS(SELECT 1 FROM public.powerhub_subscriber_creation_page_v2(
+      tenant_key,site_key,automation_key,'cba-preflight-next-subscriber',floor_time,0))
+     OR NOT EXISTS(SELECT 1 FROM cba_a2_cutover_preflight q WHERE q.automation_id=automation_key
+       AND q.disposition='NO_BLOCKER_OBSERVED_IN_SNAPSHOT' AND q.fenced_messages=1
+       AND NOT q.cutover_authorized)
+  THEN RAISE EXCEPTION 'CB_A_RESTORED_PREFLIGHT_SUBSCRIBER_BACKLOG_DID_NOT_CLEAR'; END IF;
+  RAISE SQLSTATE 'A2002';
+ EXCEPTION WHEN SQLSTATE 'A2002' THEN NULL;
+ END;
+ IF EXISTS(SELECT 1 FROM cba_a2_cutover_preflight q WHERE q.automation_id=automation_key)
+    OR (SELECT jsonb_agg(to_jsonb(m) ORDER BY m.id) FROM public.notification_messages m
+      WHERE m.tenant_id=tenant_key) IS DISTINCT FROM original_messages
+ THEN RAISE EXCEPTION 'CB_A_RESTORED_PREFLIGHT_SUBSCRIBER_BACKLOG_ROLLBACK_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_RESTORED_SUBSCRIBER_CREATION_PREFLIGHT_BACKLOG_PASS; eligible source detected, cleared by exact fenced message, rolled back, no dispatch';
+END $subscriber_backlog$;
 -- A retained journal event with no target must still be reconciled if the
 -- scoped source is gone. It must not contaminate a valid automation row.
 DO $orphan_event$
