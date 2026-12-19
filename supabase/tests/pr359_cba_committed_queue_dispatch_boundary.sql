@@ -184,10 +184,20 @@ BEGIN
        AND q.disposition='NO_BLOCKER_OBSERVED_IN_SNAPSHOT' AND q.fenced_messages=1
        AND NOT q.cutover_authorized)
   THEN RAISE EXCEPTION 'CB_A_RESTORED_PREFLIGHT_SUBSCRIBER_BACKLOG_DID_NOT_CLEAR'; END IF;
+  -- Reconcile queued work if the subscriber is no longer active at
+  -- the source; preserve the valid occurrence and original queue row.
+  UPDATE public.subscribers SET archived_at=clock_timestamp()
+   WHERE tenant_id=tenant_key AND site_id=site_key AND id=subscriber_key;
+  IF NOT EXISTS(SELECT 1 FROM cba_a2_cutover_preflight q WHERE q.automation_id=automation_key
+    AND q.disposition='FENCED_SUBSCRIBER_SOURCE_REQUIRES_RECONCILIATION'
+    AND q.fenced_messages=1 AND NOT q.cutover_authorized)
+  THEN RAISE EXCEPTION 'CB_A_RESTORED_PREFLIGHT_MISSED_ARCHIVED_SUBSCRIBER_SOURCE'; END IF;
+  RAISE NOTICE 'PR359_CBA_RESTORED_FENCED_SUBSCRIBER_SOURCE_PREFLIGHT_PASS; archived source detected; no dispatch';
   RAISE SQLSTATE 'A2002';
  EXCEPTION WHEN SQLSTATE 'A2002' THEN NULL;
  END;
  IF EXISTS(SELECT 1 FROM cba_a2_cutover_preflight q WHERE q.automation_id=automation_key)
+    OR EXISTS(SELECT 1 FROM public.subscribers WHERE id=subscriber_key AND archived_at IS NOT NULL)
     OR (SELECT jsonb_agg(to_jsonb(m) ORDER BY m.id) FROM public.notification_messages m
       WHERE m.tenant_id=tenant_key) IS DISTINCT FROM original_messages
  THEN RAISE EXCEPTION 'CB_A_RESTORED_PREFLIGHT_SUBSCRIBER_BACKLOG_ROLLBACK_MISMATCH'; END IF;
