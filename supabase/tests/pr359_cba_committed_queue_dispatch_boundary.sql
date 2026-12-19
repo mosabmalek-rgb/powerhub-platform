@@ -98,6 +98,47 @@ BEGIN
  ) THEN RAISE EXCEPTION 'CB_A_FENCED_PROVIDER_FIXTURE_ROLLBACK_FAILED'; END IF;
  RAISE NOTICE 'PR359_CBA_RESTORED_FENCED_PROVIDER_UNCERTAINTY_PASS synthetic_only=true rollback=true no_provider_call=true';
 END $provider_uncertain$;
+-- A completed payment can already be visible in the durable page while no
+-- queue row exists. Neither an empty run list nor a three-message aggregate
+-- is evidence that this automation has no outstanding work.
+DO $payment_backlog$
+DECLARE tenant_key bigint; site_key bigint; automation_key bigint; actor bigint;
+ account_key bigint; subscriber_key bigint; paid record; original_messages jsonb;
+ receipt_no constant text := 'CBA-RESTORED-PREFLIGHT-BACKLOG';
+BEGIN
+ SELECT t.id,s.id,a.id INTO STRICT tenant_key,site_key,automation_key
+ FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id
+ JOIN public.powerhub_message_automations a ON a.tenant_id=t.id AND a.site_id=s.id
+ WHERE t.slug='cba-a2-vis-fixture' AND a.name='CB-A automatic payment';
+ SELECT id INTO STRICT actor FROM public.users WHERE email='cba-a2-vis@example.invalid';
+ SELECT id INTO STRICT account_key FROM public.company_accounts WHERE tenant_id=tenant_key AND name='CB-A receipt cash';
+ SELECT id INTO STRICT subscriber_key FROM public.subscribers
+ WHERE tenant_id=tenant_key AND site_id=site_key AND phone='0000000122';
+ SELECT jsonb_agg(to_jsonb(m) ORDER BY m.id) INTO STRICT original_messages
+ FROM public.notification_messages m WHERE m.tenant_id=tenant_key;
+ BEGIN
+  SELECT * INTO STRICT paid FROM public.powerhub_create_payment(tenant_key,site_key,actor,subscriber_key,
+    NULL,receipt_no,4,'cash',account_key,NULL,NULL,NULL,NULL,NULL,NULL,gen_random_uuid());
+  IF paid.replayed IS DISTINCT FROM false OR NOT EXISTS(
+    SELECT 1 FROM public.powerhub_payment_completion_page_v2(
+      tenant_key,site_key,automation_key,'cba-preflight-backlog-observation',0) p WHERE p.id=paid.payment_id
+  ) OR EXISTS(SELECT 1 FROM public.notification_messages m WHERE m.tenant_id=tenant_key AND m.payment_id=paid.payment_id)
+  OR NOT EXISTS (SELECT 1 FROM cba_a2_cutover_preflight q WHERE q.automation_id=automation_key
+     AND q.fenced_messages=3 AND q.unfenced_messages=0
+     AND q.disposition='PAYMENT_TARGET_BACKLOG_REQUIRES_REVIEW' AND NOT q.cutover_authorized)
+  THEN RAISE EXCEPTION 'CB_A_RESTORED_PREFLIGHT_MISSED_VISIBLE_PAYMENT_BACKLOG'; END IF;
+  RAISE EXCEPTION 'CB_A_PAYMENT_BACKLOG_FIXTURE_ROLLBACK' USING ERRCODE='P0002';
+ EXCEPTION WHEN SQLSTATE 'P0002' THEN
+  IF SQLERRM IS DISTINCT FROM 'CB_A_PAYMENT_BACKLOG_FIXTURE_ROLLBACK' THEN RAISE; END IF;
+ END;
+ IF EXISTS (SELECT 1 FROM public.payments p WHERE p.tenant_id=tenant_key AND p.payment_no=receipt_no)
+ OR (SELECT jsonb_agg(to_jsonb(m) ORDER BY m.id) FROM public.notification_messages m WHERE m.tenant_id=tenant_key)
+   IS DISTINCT FROM original_messages
+ OR NOT EXISTS (SELECT 1 FROM cba_a2_cutover_preflight q WHERE q.automation_id=automation_key
+     AND q.disposition='NO_BLOCKER_OBSERVED_IN_SNAPSHOT' AND NOT q.cutover_authorized)
+ THEN RAISE EXCEPTION 'CB_A_RESTORED_PREFLIGHT_PAYMENT_BACKLOG_ROLLBACK_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_RESTORED_PAYMENT_TARGET_PREFLIGHT_BACKLOG_PASS; visible durable target without queue detected; clean after rollback; no dispatch; no cutover authorization';
+END $payment_backlog$;
 -- Rehearse the clean-start boundary after independent restore. Insert and
 -- roll back the synthetic blocker before verifying the clean-start path.
 DO $transition$

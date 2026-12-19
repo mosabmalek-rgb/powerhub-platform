@@ -31,10 +31,37 @@ WITH scope AS (
  WHERE m.event_type IS DISTINCT FROM 'invoice_issued'
    AND (m.automation_id IS NOT NULL OR m.producer_attempt_id IS NOT NULL OR m.operation_key LIKE 'automation:%')
  GROUP BY m.automation_id
+), payment_targets AS (
+ SELECT t.automation_id,
+   count(*) FILTER (WHERE a.id IS NULL OR e.payment_id IS NULL OR p.id IS NULL) AS source_scope_unresolved,
+   count(*) FILTER (WHERE a.id IS NOT NULL AND e.payment_id IS NOT NULL AND p.id IS NOT NULL
+     AND a.enabled AND a.archived_at IS NULL AND a.event_type='payment_received'
+     AND a.send_type IN ('automatic','scheduled') AND p.status='completed'
+     AND p.payment_purpose IS DISTINCT FROM 'security_deposit_refund'
+     AND NOT EXISTS (
+       SELECT 1 FROM public.notification_messages m
+       WHERE m.tenant_id=t.tenant_id AND m.automation_id=t.automation_id AND m.payment_id=t.payment_id
+         AND m.operation_key=format('automation:%s:payment:%s',t.automation_id,t.payment_id)
+         AND m.subscriber_id=p.subscriber_id AND m.invoice_id IS NOT DISTINCT FROM p.invoice_id
+         AND m.channel='sms' AND m.event_type='payment_received'
+         AND m.producer_attempt_id IS NOT NULL AND m.id>0
+         AND m.payload->>'operationKey'=m.operation_key AND m.payload->>'automationId'=t.automation_id::text
+         AND jsonb_typeof(m.payload->'occurrenceKey')='string'
+         AND btrim(m.payload->>'occurrenceKey')<>''
+     )) AS eligible_without_fenced_message
+ FROM public.powerhub_payment_completion_targets_v2 t JOIN scope s ON s.tenant_id=t.tenant_id
+ LEFT JOIN public.powerhub_payment_completion_events_v2 e
+   ON e.payment_id=t.payment_id AND e.tenant_id=t.tenant_id AND e.site_id=t.site_id
+ LEFT JOIN public.payments p
+   ON p.id=e.payment_id AND p.tenant_id=e.tenant_id AND p.site_id=e.site_id
+ LEFT JOIN public.powerhub_message_automations a
+   ON a.id=t.automation_id AND a.tenant_id=t.tenant_id AND a.site_id=t.site_id
+ GROUP BY t.automation_id
 ), automation_keys AS (
  SELECT a.id AS automation_id FROM public.powerhub_message_automations a JOIN scope s ON a.tenant_id=s.tenant_id
  UNION SELECT automation_id FROM runs
  UNION SELECT automation_id FROM messages
+ UNION SELECT automation_id FROM payment_targets
 ), observed_keys AS (
  SELECT automation_id FROM automation_keys
  UNION ALL SELECT NULL::bigint WHERE NOT EXISTS(SELECT 1 FROM automation_keys)
@@ -59,9 +86,12 @@ SELECT s.tenant_id,k.automation_id,
       WHEN r.v2_processing_missing_lease>0 THEN 'V2_RUN_LEASE_MISSING_REQUIRES_REVIEW'
       WHEN r.v2_processing_expired>0 THEN 'V2_RUN_LEASE_EXPIRED_REQUIRES_REVIEW'
       WHEN r.v2_processing>0 THEN 'V2_RUN_IN_PROGRESS'
+      WHEN pt.source_scope_unresolved>0 THEN 'PAYMENT_TARGET_SOURCE_REQUIRES_RECONCILIATION'
+      WHEN pt.eligible_without_fenced_message>0 THEN 'PAYMENT_TARGET_BACKLOG_REQUIRES_REVIEW'
       ELSE 'NO_BLOCKER_OBSERVED_IN_SNAPSHOT' END AS disposition,
  false AS cutover_authorized
 FROM scope s CROSS JOIN observed_keys k
 LEFT JOIN runs r ON r.automation_id IS NOT DISTINCT FROM k.automation_id
 LEFT JOIN messages m ON m.automation_id IS NOT DISTINCT FROM k.automation_id
+LEFT JOIN payment_targets pt ON pt.automation_id=k.automation_id
 ORDER BY k.automation_id NULLS LAST;
