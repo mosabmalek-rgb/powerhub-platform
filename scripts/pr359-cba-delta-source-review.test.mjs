@@ -148,9 +148,5 @@ test("inter-site transfer prelocks the settlement trigger's scopes before its so
  assert.ok(transfer.indexOf("B310_SITE_ACCOUNT_MAPPING_INVALID")<transfer.indexOf(period));
  assert.match(trigger,/ORDER BY s\.tenant_id,s\.site_id,s\.guard_mode[\s\S]*?'powerhub-financial-settlement-site:'/);
  assert.deepEqual([...prelocks.matchAll(/'powerhub-financial-settlement-site:'\|\|p_tenant_id::text\|\|':'\|\|(least|greatest)\(p_from_site_id,p_to_site_id\)::text,0/g)].map(m=>m[1]),["least","greatest"]);
- const accrual=overlay.split("$accrual$")[1];
- assert.match(accrual,/v_period:=to_char\(now\(\) AT TIME ZONE 'Asia\/Gaza','YYYY-MM'\)/);
- assert.deepEqual([...accrual.matchAll(/'powerhub:accrual-period:'\|\|p_tenant_id::text\|\|':'\|\|(least|greatest)\(p_from_site_id,p_to_site_id\)::text\|\|':'\|\|v_period,0/g)].map(m=>m[1]),["least","greatest"]);
- assert.match(overlay,/replace\(expected,replacement,inter_site_accrual_locks\|\|replacement\)/);
- assert.match(overlay,/replace\(expected,inter_site_period_anchor,inter_site_settlement_locks\)/);
+ assert.match(overlay,/replace\(expected,inter_site_period_anchor,inter_site_settlement_locks\|\|inter_site_period_anchor\)/);
 });

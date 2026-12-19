@@ -141,7 +141,7 @@ test("requires all scoped collector races at the restored revision without globa
     scopedLockChecks:{
       discountedInvoiceIndependentOfRawKey:true,readingStaleApprovalRejected:true,
       subscriberStaleEditRejected:true,accountRollbackAndExactReplay:true,
-      transferLowerRowFirstAndExactReplay:true,interSiteSettlementLowerScopeFirstAndExactReplay:true,interSiteAccrualKeysHeldBeforeSettlementWait:true,
+      transferLowerRowFirstAndExactReplay:true,interSiteSettlementLowerScopeFirstAndExactReplay:true,
     },
     globalLockOrderApproved:false,releaseAuthorized:false,
   };

@@ -279,12 +279,6 @@ DECLARE
    WHERE a.tenant_id=p_tenant_id AND a.id IN (p_from_account_id,p_to_account_id)
    ORDER BY a.id FOR UPDATE;$new$;
   inter_site_period_anchor constant text:=$period$v_period:=to_char(clock_timestamp() AT TIME ZONE 'Asia/Gaza','YYYY-MM');$period$;
-  inter_site_accrual_locks constant text:=$accrual$v_period:=to_char(now() AT TIME ZONE 'Asia/Gaza','YYYY-MM');
- PERFORM pg_advisory_xact_lock(hashtextextended(
-   'powerhub:accrual-period:'||p_tenant_id::text||':'||least(p_from_site_id,p_to_site_id)::text||':'||v_period,0));
- PERFORM pg_advisory_xact_lock(hashtextextended(
-   'powerhub:accrual-period:'||p_tenant_id::text||':'||greatest(p_from_site_id,p_to_site_id)::text||':'||v_period,0));
- $accrual$;
   inter_site_settlement_locks constant text:=$site_locks$PERFORM pg_advisory_xact_lock(hashtextextended(
    'powerhub-financial-settlement-site:'||p_tenant_id::text||':'||least(p_from_site_id,p_to_site_id)::text,0));
  PERFORM pg_advisory_xact_lock(hashtextextended(
@@ -314,14 +308,10 @@ BEGIN
       IF (length(expected)-length(replace(expected,inter_site_period_anchor,'')))/length(inter_site_period_anchor)<>1
          OR strpos(expected,inter_site_period_anchor)<=strpos(expected,replacement)
          OR strpos(expected,inter_site_period_anchor)>=strpos(expected,'INSERT INTO public.account_transactions')
-         OR strpos(expected,'powerhub-financial-settlement-site:')<>0
-         OR strpos(expected,'powerhub:accrual-period:')<>0 THEN
+         OR strpos(expected,'powerhub-financial-settlement-site:')<>0 THEN
         RAISE EXCEPTION 'CB_A_INTER_SITE_SETTLEMENT_PRELOCK_SOURCE_DRIFT';
       END IF;
-      -- Take calendar locks before touching account rows; the same
-      -- transaction date applies to both ledger rows and period checks.
-      expected:=replace(expected,replacement,inter_site_accrual_locks||replacement);
-      expected:=replace(expected,inter_site_period_anchor,inter_site_settlement_locks);
+      expected:=replace(expected,inter_site_period_anchor,inter_site_settlement_locks||inter_site_period_anchor);
     END IF;
     IF expected ~* raw_pattern THEN RAISE EXCEPTION 'CB_A_TRANSFER_RAW_LOCK_NOT_REMOVED: %',sig; END IF;
     EXECUTE expected;
