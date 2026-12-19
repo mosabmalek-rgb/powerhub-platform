@@ -1,6 +1,7 @@
 import type { OfflineReadingBinding } from "@shared/offline-reading-grant";
 import type { OfflineReadingRoster } from "@shared/offline-reading-roster";
 import { authorizeCandidateReadingGrant } from "./offline-reading-grant-candidate";
+import { runFieldReadingStore } from "./offline-field-review-store-candidate";
 
 export type FieldReadingGrant = {token:string;binding:OfflineReadingBinding;expiresAt:number;roster:OfflineReadingRoster};
 export type FieldReadingScope = {userId:string;userPk:number;deviceId:string;siteId:number};
@@ -27,20 +28,7 @@ export async function importFieldReadingPublicPin(raw:unknown):Promise<CryptoKey
 }
 
 function useGrantStore<T>(mode:IDBTransactionMode,run:(store:IDBObjectStore,set:(v:T)=>void)=>void):Promise<T>{
- return new Promise((resolve,reject)=>{
-  const request=indexedDB.open(DB,1);
-  request.onupgradeneeded=()=>request.result.createObjectStore(STORE);
-  request.onerror=()=>reject(new Error("Offline grant storage unavailable"));
-  request.onblocked=()=>reject(new Error("Offline grant storage blocked"));
-  request.onsuccess=()=>{
-   const db=request.result;
-   const tx=db.transaction(STORE,mode);
-   let result:T;
-   tx.oncomplete=()=>{db.close();resolve(result);};
-   tx.onabort=()=>{db.close();reject(new Error("Offline grant storage aborted"));};
-   try{run(tx.objectStore(STORE),v=>{result=v;});}catch{tx.abort();}
-  };
- });
+ return runFieldReadingStore<T>(DB,STORE,mode,db=>{db.createObjectStore(STORE);},run);
 }
 
 export function readStoredFieldGrant(scope:FieldReadingScope):Promise<FieldReadingGrant|null>{
