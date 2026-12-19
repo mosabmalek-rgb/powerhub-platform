@@ -967,3 +967,67 @@ END $compound_rollback$;
 RESET ROLE;
 ROLLBACK;
 
+-- The restored reference rows must agree with entitlement resolution for
+-- every published package, not merely with package catalog lookup.
+BEGIN;
+DO $reference_entitlement_fixture$
+DECLARE package jsonb; code text; synthetic_tenant bigint;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'postgres'
+ OR current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'off' OR pg_is_in_recovery()
+ THEN RAISE EXCEPTION 'CB_A_REFERENCE_ENTITLEMENT_DISPOSABLE_ONLY'; END IF;
+ FOR package IN SELECT item FROM public.platform_settings s
+   CROSS JOIN LATERAL jsonb_array_elements(s.value->'packages') items(item)
+   WHERE s.setting_key='subscription_package_catalog' AND s.is_enabled AND item->>'active'='true'
+ LOOP
+  code:=package->>'code';
+  INSERT INTO public.tenants(name,slug,status,package_code)
+  VALUES('CB-A reference entitlement fixture','cba-reference-entitlement-'||code,'active',code)
+  RETURNING id INTO synthetic_tenant;
+  INSERT INTO public.sites(tenant_id,name,code,status)
+  VALUES(synthetic_tenant,'CB-A entitlement site','CBA-ENT-'||synthetic_tenant::text,'active');
+  INSERT INTO public.tenant_subscriptions(
+   tenant_id,package_code,status,billing_cycle,started_at,ends_at,
+   auto_renew,renewal_count,trial_duration_days,trial_enabled,trial_ends_at)
+  VALUES(synthetic_tenant,code,'active','monthly',now()-interval '1 day',
+   now()+interval '20 days',false,0,NULL,false,NULL);
+ END LOOP;
+END $reference_entitlement_fixture$;
+SET LOCAL ROLE service_role;
+DO $reference_entitlement_verify$
+DECLARE t record; package jsonb; sms record; q record; policy record; checked integer:=0;
+BEGIN
+ FOR t IN SELECT id,package_code FROM public.tenants WHERE slug LIKE 'cba-reference-entitlement-%' ORDER BY slug
+ LOOP
+  package:=public.powerhub_catalog_package(t.package_code);
+  SELECT * INTO STRICT q FROM public.powerhub_subscriber_quota_summary_v2(t.id);
+  IF package IS NULL OR ROW(q.current_count::bigint,q.quota_limit::bigint,q.remaining::bigint,q.can_create)
+    IS DISTINCT FROM ROW(0::bigint,(package->>'includedSubscribers')::bigint,(package->>'includedSubscribers')::bigint,true)
+   OR public.powerhub_effective_tenant_quota(t.id,'branch',now()) IS DISTINCT FROM (package->>'branches')::int
+   OR public.powerhub_effective_tenant_quota(t.id,'platformUser',now()) IS DISTINCT FROM (package->>'platformUsers')::int
+   OR public.powerhub_effective_tenant_quota(t.id,'fieldUser',now()) IS DISTINCT FROM (package->>'fieldUsers')::int
+  THEN RAISE EXCEPTION 'CB_A_REFERENCE_ENTITLEMENT_LIMIT_MISMATCH package=%',t.package_code; END IF;
+  SELECT * INTO STRICT sms FROM public.powerhub_get_sms_quota(t.id,date_trunc('month',now()));
+  IF ROW(sms.base_messages,sms.total_messages,sms.used_segments,sms.remaining_messages)
+    IS DISTINCT FROM ROW(0::bigint,0::bigint,0::bigint,0::bigint)
+   OR public.powerhub_effective_tenant_quota(t.id,'sms',now()) IS DISTINCT FROM 0
+  THEN RAISE EXCEPTION 'CB_A_REFERENCE_ENTITLEMENT_SMS_NOT_EMPTY package=%',t.package_code; END IF;
+  FOR policy IN SELECT f.feature_key,f.enabled,f.control_status FROM
+    (VALUES('support_chat'),('powerhub_ai_assistant'),('payment_documentation')) features(key)
+    CROSS JOIN LATERAL public.powerhub_resolve_tenant_feature_policy(t.id,features.key) f
+  LOOP
+   IF policy.enabled IS DISTINCT FROM false OR policy.control_status IS DISTINCT FROM 'inherit'
+   THEN RAISE EXCEPTION 'CB_A_REFERENCE_ENTITLEMENT_OPT_IN_MISMATCH package=% feature=%',t.package_code,policy.feature_key; END IF;
+  END LOOP;
+  checked:=checked+1;
+ END LOOP;
+ IF checked<>5 THEN RAISE EXCEPTION 'CB_A_REFERENCE_ENTITLEMENT_COUNT %',checked; END IF;
+ RAISE NOTICE 'PR359_CBA_REFERENCE_ENTITLEMENT_RUNTIME_PASS packages=%; four quotas matched; zero prepaid SMS; support/AI/payment documentation opt-in',checked;
+END $reference_entitlement_verify$;
+RESET ROLE;
+ROLLBACK;
+DO $reference_entitlement_rollback$
+BEGIN
+ IF EXISTS(SELECT 1 FROM public.tenants WHERE slug LIKE 'cba-reference-entitlement-%')
+ THEN RAISE EXCEPTION 'CB_A_REFERENCE_ENTITLEMENT_ROLLBACK_MISMATCH'; END IF;
+END $reference_entitlement_rollback$;
