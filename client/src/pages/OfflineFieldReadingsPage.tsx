@@ -106,18 +106,29 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
     }
     if(!latestOnline.current||navigator.onLine!==true)throw new Error("أعد الاتصال وتسجيل الدخول قبل الإرسال.");
     const rows=await readPendingFieldReadings(prior.binding);
-    let confirmed=0;
+    let confirmed=0, retained=0;
     for(const row of rows){
      if(!alive.current||!latestOnline.current||navigator.onLine!==true)break;
      const draft={subscriberId:row.subscriberId,clientOperationId:row.clientOperationId,
       readingValue:row.readingValue,readingAt:row.readingAt};
      // Keep the verified local roster immutable; send a detached wire payload.
      const grant={...prior,roster:{...prior.roster,ids:[...prior.roster.ids]}};
-     const response=await reconnect.mutateAsync({...draft,siteId:scope.siteId,grant});
+     let response: Awaited<ReturnType<typeof reconnect.mutateAsync>>;
+     try{
+      response=await reconnect.mutateAsync({...draft,siteId:scope.siteId,grant});
+     }catch(error){
+      const code=(error as {data?:{code?:unknown}}|null)?.data?.code;
+      // Only explicit row errors allow continuing. A lease/device/account failure
+      // or an uncertain transport result stops the batch with all unconfirmed drafts intact.
+      if(code!=="CONFLICT"&&code!=="BAD_REQUEST")throw error;
+      retained++;
+      continue;
+     }
      if(!await acknowledgePendingFieldReading(prior.binding,draft,response))throw new Error("لم يتأكد إيصال الحفظ؛ احتُفظ بالمسودة.");
      confirmed++;
     }
-    return "تم تأكيد استلام "+confirmed+" قراءة للمراجعة.";
+    return "تم تأكيد استلام "+confirmed+" قراءة للمراجعة."+
+     (retained?" احتُفظ بـ "+retained+" مسودة تعذّر إرسالها.":"");
    });
    if(!result.acquired)throw new Error("تعمل نافذة أخرى على قراءات هذا الفرع.");
    if(alive.current)setMessage(result.value??"");

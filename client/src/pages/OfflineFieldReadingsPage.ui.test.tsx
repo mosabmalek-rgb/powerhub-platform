@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import OfflineFieldReadingsPage from "./OfflineFieldReadingsPage";
 
 vi.hoisted(()=>{vi.stubEnv("VITE_POWERHUB_CBA_OFFLINE_PUBLIC_JWK","test-pin");});
-const mock=vi.hoisted(()=>({online:true,lease:vi.fn(),verify:vi.fn(),drafts:vi.fn(),grant:vi.fn()}));
+const mock=vi.hoisted(()=>({online:true,lease:vi.fn(),verify:vi.fn(),drafts:vi.fn(),grant:vi.fn(),reconnect:vi.fn(),ack:vi.fn()}));
 vi.mock("@/_core/hooks/useAuth",()=>({useAuth:()=>({
  user:{id:7,openId:"user",role:"user",accountStatus:"active"},
  isAuthenticated:true,isOnlineAuthenticated:true,
@@ -13,10 +13,11 @@ vi.mock("@/lib/offline-connectivity",()=>({usePowerHubConnectivity:()=>({isOnlin
 vi.mock("@/lib/offline-auth",()=>({getPowerHubDeviceId:async()=>"device",getValidOfflineAuthLease:mock.lease}));
 vi.mock("@/lib/offline-reading-runtime-store",()=>({importFieldReadingPublicPin:async()=>({}),readStoredFieldGrant:mock.grant}));
 vi.mock("@/lib/offline-reading-grant-candidate",()=>({authorizeCandidateReadingGrant:mock.verify}));
-vi.mock("@/lib/offline-field-review-store-candidate",()=>({readPendingFieldReadings:mock.drafts}));
+vi.mock("@/lib/offline-field-review-store-candidate",()=>({readPendingFieldReadings:mock.drafts,acknowledgePendingFieldReading:mock.ack}));
 vi.mock("@/lib/trpc",()=>({trpc:{powerhub:{offlineReadings:{
- issue:{useMutation:()=>({})},reconnectReview:{useMutation:()=>({})},
+ issue:{useMutation:()=>({})},reconnectReview:{useMutation:()=>({mutateAsync:mock.reconnect})},
 }}}}));
+vi.mock("@/lib/offline-sync-lock",()=>({withOfflineSyncLock:async(_:unknown,work:()=>Promise<unknown>)=>({acquired:true,value:await work()})}));
 afterEach(()=>{cleanup();vi.unstubAllGlobals();vi.unstubAllEnvs();vi.useRealTimers();vi.resetAllMocks();});
 
 it("does not publish a stale online roster after going offline without a local lease",async()=>{
@@ -52,4 +53,47 @@ it("hides the roster at the deadline without deleting the pending draft count",a
  await act(async()=>{await vi.advanceTimersByTimeAsync(1000);});
  expect(screen.queryByRole("combobox")).toBeNull();
  expect(screen.getByText(/المسودات: 1/)).toBeTruthy();
+});
+
+const first={subscriberId:23,clientOperationId:"first",readingAt:"2026-12-19T05:00:00.000Z",readingValue:"15"};
+const next={...first,subscriberId:24,clientOperationId:"next"};
+
+async function renderSyncButton(){
+ vi.stubGlobal("navigator",{...navigator,locks:{},onLine:true});
+ mock.online=true;
+ mock.grant.mockResolvedValue({token:"test",expiresAt:Math.floor(Date.now()/1000)+100,
+  roster:{ids:[23,24]},binding:{siteId:11}});
+ mock.verify.mockResolvedValue({roster:[23,24]});
+ mock.drafts.mockResolvedValue([first,next]);
+ mock.ack.mockResolvedValue(true);
+ render(<OfflineFieldReadingsPage siteId={11}/>);
+ await act(async()=>{});
+ const button=screen.getByRole("button",{name:"إرسال القراءات للمراجعة"});
+ await act(async()=>{fireEvent.click(button);});
+}
+
+it.each(["CONFLICT","BAD_REQUEST"])("keeps a %s draft without preventing the next review",async(code)=>{
+ const receipt={readingId:17};
+ mock.reconnect.mockRejectedValueOnce({data:{code}}).mockResolvedValueOnce(receipt);
+ await renderSyncButton();
+ expect(mock.reconnect).toHaveBeenCalledTimes(2);
+ expect(mock.ack).toHaveBeenCalledExactlyOnceWith({siteId:11},next,receipt);
+ expect(screen.getByText(/استلام 1 .*احتُفظ بـ 1 مسودة/)).toBeTruthy();
+});
+
+it.each(["FORBIDDEN","UNAUTHORIZED","PRECONDITION_FAILED","SERVICE_UNAVAILABLE",undefined])(
+ "stops on %s without acknowledging any draft",async(code)=>{
+  mock.reconnect.mockRejectedValueOnce({data:{code}});
+  await renderSyncButton();
+  expect(mock.reconnect).toHaveBeenCalledTimes(1);
+  expect(mock.ack).not.toHaveBeenCalled();
+ });
+
+it("stops at an unconfirmed receipt and does not attempt the next draft",async()=>{
+ mock.reconnect.mockResolvedValueOnce({readingId:17});
+ mock.ack.mockResolvedValueOnce(false);
+ await renderSyncButton();
+ expect(mock.reconnect).toHaveBeenCalledTimes(1);
+ expect(mock.ack).toHaveBeenCalledTimes(1);
+ expect(screen.getByText(/لم يتأكد إيصال الحفظ/)).toBeTruthy();
 });
