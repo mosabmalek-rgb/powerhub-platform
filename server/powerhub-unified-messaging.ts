@@ -7,7 +7,7 @@ import { requireSupabaseSiteRole, writeSupabaseAudit } from "./powerhub-supabase
 import { countUnconfirmedNeedsReviewPersistence, countUnpersistedNeedsReview, effectiveNeedsReviewCount, processNotificationById, processNotificationQueueForTenant } from "./notification-worker";
 import { renderAutomationTemplate } from "./unified-messaging-template";
 import { decimalAmountToMinorUnits, formatPolicyAwareMessageAmount, minorUnitsToAmountString } from "./decimal-money";
-import { readAutomationLookupBatches, loadExactAutomationIdentityMap, validateAutomationIdPage, isMatchingPaymentIdentity, buildAutomaticOccurrenceKey, buildInvoiceOverdueOperationKey, isInvoiceOverdueEligible, isLaterOverdueInvoiceCandidate, subscriberCreatedScanFloor } from "./unified-messaging-automation-policy";
+import { readAutomationLookupBatches, loadExactAutomationIdentityMap, validateAutomationIdPage, isMatchingPaymentIdentity, hasV2ProducerAttempt, buildAutomaticOccurrenceKey, buildInvoiceOverdueOperationKey, isInvoiceOverdueEligible, isLaterOverdueInvoiceCandidate, subscriberCreatedScanFloor } from "./unified-messaging-automation-policy";
 import { normalizeInternationalPhone } from "../shared/phone";
 import { logSafeSupabaseWorkerQueryFailure } from "./safe-supabase-worker-error";
 import { loadCompleteCampaignStatuses, parseCompleteCampaignRecipientIds, selectCampaignStatusIds, parseCampaignRequestedCount, requireCompleteDispatchBatch, parsePreparedCampaign, planNotificationDispatchBatches } from "./unified-messaging-campaign-status";
@@ -355,9 +355,7 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
     if (!Number.isSafeInteger(Number(persisted.id)) || Number(persisted.id) < 1 ||
         // A historical matching operation key is not proof of a committed V2
         // producer attempt. Prior valid attempts may replay across leases.
-        typeof persisted.producer_attempt_id !== "string" ||
-        persisted.producer_attempt_id.length !== 36 ||
-        !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(persisted.producer_attempt_id) ||
+        !hasV2ProducerAttempt(persisted.producer_attempt_id) ||
         persisted.operation_key !== operationKey ||
         Number(persisted.tenant_id) !== tenantId ||
         Number(persisted.automation_id) !== Number(automation.id) ||
