@@ -177,8 +177,8 @@ BEGIN;
 SET LOCAL ROLE service_role;
 SET LOCAL application_name='cba_reading_editor';
 SET LOCAL lock_timeout='2s';
-SELECT updated_at IS NOT NULL FROM public.powerhub_update_pending_reading(
-  $tenant,$site,$actor,$reading_id,1,51,now(),'disposable reading contention');
+SELECT edit.updated_at IS NOT NULL FROM public.powerhub_update_pending_reading(
+  $tenant,$site,$actor,$reading_id,1,51,now(),'disposable reading contention') AS edit;
 SELECT pg_sleep(6);
 COMMIT;
 SQL
@@ -219,7 +219,11 @@ SQL
   wait "$raw_holder"; raw_holder=
   [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM public.meter_readings WHERE id=$reading_id
     AND tenant_id=$tenant AND status='pending_review' AND reading_value=51 AND version_no=2)
-    AND NOT EXISTS(SELECT 1 FROM public.invoices WHERE reading_id=$reading_id)" </dev/null)" == t ]]
+    AND NOT EXISTS(SELECT 1 FROM public.invoices WHERE reading_id=$reading_id)
+    AND (SELECT count(*) FROM public.audit_logs WHERE tenant_id=$tenant AND site_id=$site
+      AND entity_type='meter_reading' AND entity_id='$reading_id' AND action='update_pending')=1
+    AND NOT EXISTS(SELECT 1 FROM public.audit_logs WHERE tenant_id=$tenant AND site_id=$site
+      AND entity_type='meter_reading' AND entity_id='$reading_id' AND action='approve')" </dev/null)" == t ]]
   echo 'PR359_CBA_RESTORED_READING_ROW_LOCK_PASS; edit independent of equal bigint key; conflicting approval waits then rejects stale version; no invoice' >&2
   printf '{"format":"powerhub-cba-local-collector-race-v1","closeWaitObservedInAllCases":true,"committedReceipt":{"payments":1,"closingCash":17},"rolledBackReceipt":{"payments":0,"closingCash":5},"discountedReceipt":{"payments":1,"closingCash":17,"appliedDiscount":2,"invoiceBalance":0},"openingCash":5,"notificationsQueued":0,"globalLockOrderApproved":false,"releaseAuthorized":false}\n'
 )

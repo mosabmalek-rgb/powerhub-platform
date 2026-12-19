@@ -105,6 +105,8 @@ DECLARE
   cohort integer;
   lock_pattern constant text:='pg_advisory_xact_lock[[:space:]]*[(][[:space:]]*p_reading_id[[:space:]]*[)]';
   anchor constant text:='perform pg_advisory_xact_lock(p_reading_id);'||chr(10);
+  ambiguous_return constant text:='returning updated_at into v_updated_at;';
+  qualified_return constant text:='returning meter_readings.updated_at into v_updated_at;';
   row_pattern constant text:='[[:space:]]*select r[.][*] into v_reading[[:space:]]+from public[.]meter_readings r[[:space:]][^;]*for update';
 BEGIN
   SELECT count(*) INTO cohort
@@ -130,6 +132,14 @@ BEGIN
     lock_line:=split_part(left(original,strpos(original,anchor)-1),chr(10),-1);
     IF lock_line !~ '^[ ]+$' THEN RAISE EXCEPTION 'CB_A_READING_LOCK_LINE_DRIFT: %',sig; END IF;
     expected:=replace(original,chr(10)||lock_line||anchor,chr(10));
+    IF sig LIKE 'public.powerhub_update_pending_reading(%' THEN
+      -- The function's OUT parameter has the same name as the table column.
+      -- The restored invocation exposed SQLSTATE 42702 on this return path.
+      IF (length(expected)-length(replace(expected,ambiguous_return,'')))/length(ambiguous_return)<>1 THEN
+        RAISE EXCEPTION 'CB_A_READING_RETURN_ANCHOR_DRIFT';
+      END IF;
+      expected:=replace(expected,ambiguous_return,qualified_return);
+    END IF;
     IF expected ~* lock_pattern OR expected=original THEN
       RAISE EXCEPTION 'CB_A_RAW_READING_LOCK_NOT_REMOVED: %',sig;
     END IF;
