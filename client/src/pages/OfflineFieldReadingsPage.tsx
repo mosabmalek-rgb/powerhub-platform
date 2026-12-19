@@ -6,7 +6,7 @@ import { withOfflineSyncLock } from "@/lib/offline-sync-lock";
 import { authorizeCandidateReadingGrant, enqueueCandidateGrantReading } from "@/lib/offline-reading-grant-candidate";
 import { acknowledgePendingFieldReading, readPendingFieldReadings, type ManualReadingDraft } from "@/lib/offline-field-review-store-candidate";
 import { fieldGrantMatchesScope, importFieldReadingPublicPin, readStoredFieldGrant, saveStoredFieldGrant, type FieldReadingScope } from "@/lib/offline-reading-runtime-store";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 const pinConfiguration=import.meta.env.VITE_POWERHUB_CBA_OFFLINE_PUBLIC_JWK;
 export const offlineFieldReadingUiConfigured=Boolean(pinConfiguration);
@@ -23,8 +23,13 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
  const [message,setMessage]=useState("");
  const alive=useRef(true);
  const latestOnline=useRef(online);
- latestOnline.current=online;
- useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
+ const inspection=useRef(0);
+ useLayoutEffect(()=>{
+  latestOnline.current=online;
+  setSnapshot(null);
+  return()=>{inspection.current++;};
+ },[online]);
+ useLayoutEffect(()=>{alive.current=true;return()=>{alive.current=false;inspection.current++;};},[]);
  const context=async()=>{
   const publicKey=await importFieldReadingPublicPin(pinConfiguration);
   if(!publicKey||!navigator.locks)throw new Error("لم تُهيأ حماية القراءات على هذا الجهاز.");
@@ -34,23 +39,41 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
   return {scope:{...identity,deviceId},publicKey};
  };
  const inspect=async()=>{
-  const {scope,publicKey}=await context();
-  const grant=await readStoredFieldGrant(scope);
-  if(!grant){if(alive.current)setSnapshot(null);return;}
-  const verified=await authorizeCandidateReadingGrant(grant.token,{...grant,publicKey},Math.floor(Date.now()/1000));
-  // Even after expiry, retain unsent drafts; do not reveal the roster or
-  // permit capture/upload until an authorized recovery policy exists.
-  const drafts=await readPendingFieldReadings(grant.binding);
-  if(alive.current)setSnapshot({ids:verified?.roster??[],pending:drafts.length,
-   expiresAt:grant.expiresAt,valid:Boolean(verified)});
+  const attempt=++inspection.current;
+  const current=()=>alive.current&&attempt===inspection.current;
+  try{
+   const {scope,publicKey}=await context();
+   const grant=await readStoredFieldGrant(scope);
+   if(!current())return;
+   if(!grant){setSnapshot(null);return;}
+   const verified=await authorizeCandidateReadingGrant(grant.token,{...grant,publicKey},Math.floor(Date.now()/1000));
+   // Keep unsent drafts across expiry without exposing the roster.
+   const drafts=await readPendingFieldReadings(grant.binding);
+   const leaseValid=latestOnline.current||Boolean(await getValidOfflineAuthLease(scope.userId));
+   if(!current())return;
+   if(!leaseValid){setSnapshot(null);return;}
+   const valid=Boolean(verified)&&Date.now()<grant.expiresAt*1000;
+   setSnapshot({ids:valid?verified?.roster??[]:[],pending:drafts.length,expiresAt:grant.expiresAt,valid});
+  }catch{
+   if(current())setSnapshot(null);
+  }
  };
  useEffect(()=>{
-  let cancelled=false;
-  const refresh=()=>{if(!cancelled)void inspect().catch(()=>{if(alive.current&&!cancelled)setSnapshot(null);});};
+  const refresh=()=>{void inspect();};
   refresh();
   const timer=window.setInterval(refresh,5000);
-  return()=>{cancelled=true;window.clearInterval(timer);};
+  window.addEventListener("focus",refresh);
+  return()=>{window.clearInterval(timer);window.removeEventListener("focus",refresh);};
  },[online,identity.userId,identity.userPk,identity.siteId]);
+ const deadline=snapshot?.valid?snapshot.expiresAt*1000:null;
+ useEffect(()=>{
+  if(deadline===null)return;
+  const timer=window.setTimeout(()=>{
+   setSnapshot(current=>current?.expiresAt===deadline/1000
+    ?{...current,ids:[],valid:false}:current);
+  },Math.max(0,deadline-Date.now()));
+  return()=>window.clearTimeout(timer);
+ },[deadline]);
  const perform=async(action:"issue"|"capture"|"sync")=>{
   if(busy)return;
   setBusy(true);setMessage("");
@@ -99,7 +122,7 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
    if(!result.acquired)throw new Error("تعمل نافذة أخرى على قراءات هذا الفرع.");
    if(alive.current)setMessage(result.value??"");
   }catch(error){if(alive.current)setMessage(error instanceof Error?error.message:"تعذر إكمال العملية؛ احتُفظ بالمسودات.");}
-  finally{if(alive.current){setBusy(false);void inspect().catch(()=>setSnapshot(null));}}
+  finally{if(alive.current){setBusy(false);void inspect();}}
  };
  return <section className="space-y-4 rounded-xl border border-white/10 p-5">
   <p className="text-sm text-slate-300">هذه المساحة للقراءات الميدانية فقط. لا تصدر فواتير ولا تعتمد أو ترحل أي عملية مالية.</p>
