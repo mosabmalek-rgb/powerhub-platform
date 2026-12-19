@@ -42,7 +42,26 @@ WITH scope AS (
        AND jsonb_typeof(m.payload->'occurrenceKey')='string'
        AND btrim(m.payload->>'occurrenceKey')<>''
        AND r.occurrence_key=m.payload->>'occurrenceKey'
-   )) AS fenced_occurrence_unresolved
+   )) AS fenced_occurrence_unresolved,
+   -- Pending or processing payment messages must still have the exact
+   -- committed source, target and subscriber/invoice binding before cutover.
+   -- Terminal history is preserved, including previously reviewed sources.
+   count(*) FILTER (WHERE m.producer_attempt_id IS NOT NULL
+     AND m.event_type='payment_received' AND m.status IN ('pending','processing')
+     AND NOT EXISTS (
+       SELECT 1 FROM public.powerhub_message_automations a
+       JOIN public.powerhub_payment_completion_targets_v2 t ON t.automation_id=a.id
+         AND t.tenant_id=a.tenant_id AND t.site_id=a.site_id
+       JOIN public.powerhub_payment_completion_events_v2 e ON e.payment_id=t.payment_id
+         AND e.tenant_id=t.tenant_id AND e.site_id=t.site_id
+       JOIN public.payments p ON p.id=e.payment_id AND p.tenant_id=e.tenant_id AND p.site_id=e.site_id
+       WHERE a.id=m.automation_id AND a.tenant_id=m.tenant_id AND a.event_type='payment_received'
+         AND p.id=m.payment_id AND p.subscriber_id=m.subscriber_id
+         AND p.invoice_id IS NOT DISTINCT FROM m.invoice_id AND p.status='completed'
+         AND p.payment_purpose IS DISTINCT FROM 'security_deposit_refund'
+         AND m.channel='sms' AND m.operation_key=format('automation:%s:payment:%s',a.id,p.id)
+         AND m.payload->>'operationKey'=m.operation_key AND m.payload->>'automationId'=a.id::text
+     )) AS fenced_payment_source_unresolved
  FROM public.notification_messages m JOIN scope s ON m.tenant_id=s.tenant_id
  WHERE m.event_type IS DISTINCT FROM 'invoice_issued'
    AND (m.automation_id IS NOT NULL OR m.producer_attempt_id IS NOT NULL OR m.operation_key LIKE 'automation:%')
@@ -148,6 +167,7 @@ SELECT s.tenant_id,k.automation_id,
       WHEN m.fenced_provider_unresolved>0 THEN 'FENCED_PROVIDER_ATTEMPT_REQUIRES_RECONCILIATION'
       WHEN r.v2_scope_unresolved>0 THEN 'V2_RUN_BRANCH_REQUIRES_RECONCILIATION'
       WHEN m.fenced_occurrence_unresolved>0 THEN 'FENCED_MESSAGE_OCCURRENCE_REQUIRES_RECONCILIATION'
+      WHEN m.fenced_payment_source_unresolved>0 THEN 'FENCED_PAYMENT_SOURCE_REQUIRES_RECONCILIATION'
       WHEN r.v2_processing_missing_lease>0 THEN 'V2_RUN_LEASE_MISSING_REQUIRES_REVIEW'
       WHEN r.v2_processing_expired>0 THEN 'V2_RUN_LEASE_EXPIRED_REQUIRES_REVIEW'
       WHEN r.v2_processing>0 THEN 'V2_RUN_IN_PROGRESS'
