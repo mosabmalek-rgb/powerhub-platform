@@ -56,14 +56,16 @@ export async function reconnectFieldReviewCandidate(
     throw new TRPCError({code:"FORBIDDEN"});
   }
   const active = recoveryGrant ?? grant;
-  const [valid, atCapture, roster, activeRoster] = await Promise.all([
+  const [valid, atCapture, roster, activeRoster, overlappingGrant] = await Promise.all([
     verifyOfflineReadingGrant(active.token, deps.key, binding, now),
     verifyOfflineReadingGrant(grant.token, deps.key, binding, Math.floor(captured / 1000)),
     verifyOfflineReadingRoster(deps.key, grant.token, grant.roster),
     recoveryGrant ? verifyOfflineReadingRoster(deps.key, active.token, active.roster) : Promise.resolve(null),
+    // A previously overlapping grant is not a new recovery authorization.
+    recoveryGrant ? verifyOfflineReadingGrant(active.token, deps.key, binding, grant.expiresAt-1) : Promise.resolve(null),
   ]);
   if (valid?.expiresAt !== active.expiresAt || atCapture?.expiresAt !== grant.expiresAt || !roster?.includes(input.subscriberId) ||
-      (recoveryGrant && !activeRoster?.includes(input.subscriberId))) {
+      (recoveryGrant && (!activeRoster?.includes(input.subscriberId) || overlappingGrant !== null))) {
     throw new TRPCError({ code: "FORBIDDEN" });
   }
   const fresh = await deps.resolveEntitlement(online.userPk, input.siteId);
