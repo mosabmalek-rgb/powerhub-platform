@@ -23,10 +23,22 @@ begin
     where tenant_id=10 and site_id=100 and code='FIXED-TANK-WF-01' and is_active;
   select id into strict v_diesel from public.inventory_items
     where tenant_id=10 and sku='DSL-01' and is_active;
+  -- Other inventory contracts can exhaust this tank. Create a known opening
+  -- quantity through the same real movement RPC before taking each snapshot.
+  if not exists(select 1 from public.powerhub_inventory_record_stock_movement(
+      10,100,1,v_warehouse,v_diesel,'adjustment_in',3,6,null,
+      'RACE-PREPARE','Stock for disposable concurrency trial','stocktake-post-race:seed:'||p_outcome)
+      where movement_id is not null) then
+    raise exception 'STOCKTAKE_POST_RACE_SEED_FAILED';
+  end if;
   select stocktake_id into strict v_stocktake
     from public.powerhub_inventory_create_stocktake(
       10,100,1,v_warehouse,'Post while stock movement is pending',
       'Disposable two-session fixture','stocktake-post-race:'||p_outcome);
+  if not exists(select 1 from public.inventory_stocktake_lines
+      where tenant_id=10 and stocktake_id=v_stocktake and item_id=v_diesel and system_quantity>=1) then
+    raise exception 'STOCKTAKE_POST_RACE_FIXTURE_HAS_NO_ISSUABLE_STOCK';
+  end if;
   for v_line in
     select item_id,system_quantity,system_unit_cost from public.inventory_stocktake_lines
       where tenant_id=10 and stocktake_id=v_stocktake order by item_id
