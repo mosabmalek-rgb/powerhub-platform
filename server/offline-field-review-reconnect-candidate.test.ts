@@ -93,7 +93,9 @@ describe("explicit expired draft recovery",()=>{
  it("rejects recovery with old, mismatched, forged, unassigned or expired fresh grant",async()=>{
   const {grant,deps,keys,current,fresh}=await recoverySetup();
   const wrongRoster=await signOfflineReadingRoster(keys.privateKey,fresh.token,[124]);
-  for(const bad of [grant,{...fresh,token:grant.token},{...fresh,expiresAt:fresh.expiresAt+1},
+  const overlapToken=await signOfflineReadingGrant(keys.privateKey,binding,grant.expiresAt-1,fresh.expiresAt);
+  const overlap={...fresh,token:overlapToken,roster:await signOfflineReadingRoster(keys.privateKey,overlapToken,[123])};
+  for(const bad of [grant,overlap,{...fresh,token:grant.token},{...fresh,expiresAt:fresh.expiresAt+1},
    {...fresh,binding:{...binding,deviceId:binding.userId}},{...fresh,binding:{...binding,tenantId:8}},
    {...fresh,binding:{...binding,cycleKey:"MONTHLY:2027-02-01"}},{...fresh,roster:wrongRoster}]){
    await expect(reconnectFieldReviewCandidate(binding,draft,grant,deps,bad)).rejects.toMatchObject({code:"FORBIDDEN"});
