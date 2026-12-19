@@ -92,3 +92,62 @@ export function verifyOwnershipBoundary(catalog, comparison, disposition, revisi
   unresolvedFrontierByClass:frontierClasses,unresolvedFrontier:reviewerQueue.sort(sortByKey),
   ownershipApproved:false,dependencyClosureApproved:false,retirementApproved:false};
 }
+
+// Evidence partition, not an ownership decision. A digest explains only the
+// incoming catalog difference; it cannot close dependencies or runtime callers.
+export function reconcileIncomingReview(catalog, disposition, archivedAdjacency){
+ const byIdentity=rows=>{
+  const index=new Map(rows.map(row=>[row.identity,row]));
+  assert.equal(index.size,rows.length,"duplicate adjacency identity");
+  return index;
+ };
+ const old=byIdentity(archivedAdjacency.entries), current=byIdentity(catalog.archivedAlgorithmRootDependencies);
+ const explained=[], remaining=[];
+ const rows=disposition.rows.filter(row=>row.frontier!==null);
+ indexed(rows);
+ for(const row of rows){
+  const toast=row.incomingDependencyReview?.toastIdentityReview;
+  const foreignKeys=row.reviewedIncomingForeignKeys;
+  const hasToast=toast?.exactHistoricalDigestReconstructed===true;
+  const hasFk=foreignKeys?.exactHistoricalDigestReconstructed===true;
+  if(!hasToast&&!hasFk){
+   remaining.push({id:row.id,lane:row.reviewerLane});
+   continue;
+  }
+  assert.ok(hasToast!==hasFk,"ambiguous reconstruction: "+row.id);
+  assert.equal(row.classification,"APP_OWNED_CANDIDATE");
+  assert.equal(row.kind,"relation");
+  assert.deepEqual(row.metadataFields,[]);
+  assert.deepEqual([...row.dependencyFields].sort(),hasToast?["incoming_sha256"]:["incoming_edges","incoming_sha256"]);
+  assert.equal(row.reviewerLane,hasToast?"incoming_digest_only":"other_dependency_change");
+  for(const flag of flagKeys)assert.equal(row[flag],false);
+  const a=old.get(row.id), b=current.get(row.id);
+  assert.ok(a&&b,"missing original or candidate adjacency: "+row.id);
+  assert.equal(a.kind,"relation");assert.equal(b.kind,"relation");
+  assert.match(a.incoming_sha256,/^[a-f0-9]{64}$/);assert.match(b.incoming_sha256,/^[a-f0-9]{64}$/);
+  assert.notEqual(a.incoming_sha256,b.incoming_sha256);
+  for(const k of ["outgoing_sha256","outgoing_edges","managed_incoming","managed_outgoing","unidentified_incoming","unidentified_outgoing"])
+   assert.equal(a[k],b[k],row.id+": "+k);
+  assert.equal((hasToast?toast:foreignKeys).reconstructedDigest,a.incoming_sha256,row.id);
+  if(hasToast){
+   assert.equal(row.incomingDependencyReview.historicalDigest,a.incoming_sha256);
+   assert.equal(row.incomingDependencyReview.candidateDigest,b.incoming_sha256);
+   assert.equal(row.incomingDependencyReview.edgeCount,b.incoming_edges);
+   assert.equal(b.incoming_edges,a.incoming_edges);
+  }else{
+   assert.equal(foreignKeys.retirementApproved,false);
+   assert.equal(foreignKeys.historicalEdges,a.incoming_edges);
+  }
+  explained.push({id:row.id,reason:hasToast?"TOAST_IDENTITY_ONLY":"REVIEWED_FOREIGN_KEY_DELTA"});
+ }
+ const counts=Object.fromEntries(["TOAST_IDENTITY_ONLY","REVIEWED_FOREIGN_KEY_DELTA"].map(reason=>[
+  reason,explained.filter(row=>row.reason===reason).length
+ ]));
+ assert.equal(counts.TOAST_IDENTITY_ONLY,disposition.counts.incomingToastCounts.exactHistoricalDigestReconstructed);
+ assert.equal(counts.REVIEWED_FOREIGN_KEY_DELTA,disposition.counts.incomingFkCounts.exactHistoricalDigestReconstructed);
+ assert.equal(explained.length+remaining.length,disposition.counts.frontier);
+ const byId=(a,b)=>a.id<b.id?-1:a.id>b.id?1:0;
+ return {scope:"incoming catalog digest triage only",reconstructed:explained.sort(byId),counts,
+  remainingTechnicalReview:remaining.sort(byId),ownershipFrontierUnchanged:rows.length,
+  ownershipApproved:false,dependencyClosureApproved:false,retirementApproved:false};
+}

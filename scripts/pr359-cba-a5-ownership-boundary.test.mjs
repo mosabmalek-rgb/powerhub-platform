@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {verifyOwnershipBoundary} from "./pr359-cba-a5-ownership-boundary.mjs";
+import {verifyOwnershipBoundary,reconcileIncomingReview} from "./pr359-cba-a5-ownership-boundary.mjs";
 
 const revision="a".repeat(40);
 function fixture(){
@@ -43,5 +43,41 @@ test("rejects missing identities, stale evidence, unbound dependencies, and prem
   a=>a[2].counts.frontierClassification.HISTORICAL_PROTECTED=0,
  ]){
   const args=fixture();mutate(args);assert.throws(()=>verifyOwnershipBoundary(...args,revision));
+ }
+});
+
+function incomingFixture(){
+ const id="public.example#r", oldDigest="2".repeat(64), newDigest="3".repeat(64);
+ const metadata={kind:"relation",identity:id,incoming_edges:2,outgoing_edges:1,outgoing_sha256:"4".repeat(64),
+  managed_incoming:0,managed_outgoing:0,unidentified_incoming:0,unidentified_outgoing:0};
+ const old={...metadata,incoming_sha256:oldDigest}, current={...metadata,incoming_sha256:newDigest};
+ const row={schema:"public",kind:"relation",id,frontier:"changed",metadataFields:[],dependencyFields:["incoming_sha256"],
+  reviewerLane:"incoming_digest_only",classification:"APP_OWNED_CANDIDATE",
+  ownershipApproved:false,dependencyClosureApproved:false,retirementApproved:false,
+  incomingDependencyReview:{historicalDigest:oldDigest,candidateDigest:newDigest,edgeCount:2,
+   toastIdentityReview:{exactHistoricalDigestReconstructed:true,reconstructedDigest:oldDigest}}};
+ return [{archivedAlgorithmRootDependencies:[current]},{
+  rows:[row,{schema:"public",kind:"function",id:"another()",frontier:"changed",reviewerLane:"definition_or_structure_change"}],
+  counts:{frontier:2,incomingToastCounts:{exactHistoricalDigestReconstructed:1},incomingFkCounts:{exactHistoricalDigestReconstructed:0}}
+ },{entries:[old]}];
+}
+
+test("exact incoming digest triage preserves ownership and other technical review",()=>{
+ const proof=reconcileIncomingReview(...incomingFixture());
+ assert.deepEqual(proof.reconstructed,[{id:"public.example#r",reason:"TOAST_IDENTITY_ONLY"}]);
+ assert.deepEqual(proof.remainingTechnicalReview,[{id:"another()",lane:"definition_or_structure_change"}]);
+ assert.equal(proof.ownershipFrontierUnchanged,2);
+ assert.equal(proof.ownershipApproved,false);
+});
+
+test("rejects stale digests, mixed metadata and promoted ownership",()=>{
+ for(const mutate of [
+  v=>v[0].archivedAlgorithmRootDependencies[0].incoming_sha256="9".repeat(64),
+  v=>v[2].entries[0].outgoing_edges++,
+  v=>v[1].rows[0].metadataFields.push("owner"),
+  v=>v[1].rows[0].ownershipApproved=true,
+  v=>v[1].counts.incomingToastCounts.exactHistoricalDigestReconstructed=2,
+ ]){
+  const vals=incomingFixture();mutate(vals);assert.throws(()=>reconcileIncomingReview(...vals));
  }
 });

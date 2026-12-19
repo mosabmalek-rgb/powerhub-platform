@@ -9,7 +9,7 @@ import {verifyLocalBrowserEvidence,verifyLocalFinancialEvidence,verifyLocalMobil
 import {verifyLocalProviderRestore,compareHostedProviderObservation} from "./pr359-cba-provider-fingerprint.mjs";
 import {compareProviderComponents} from "./pr359-cba-provider-components.mjs";
 import {verifyReferenceSeedContract} from "./pr359-cba-reference-seed-contract.mjs";
-import {verifyOwnershipBoundary} from "./pr359-cba-a5-ownership-boundary.mjs";
+import {verifyOwnershipBoundary,reconcileIncomingReview} from "./pr359-cba-a5-ownership-boundary.mjs";
 const [dir]=process.argv.slice(2);
 assert.ok(dir&&process.argv.length===3);
 const read=name=>readFileSync(join(dir,name));
@@ -84,6 +84,9 @@ assert.deepEqual(rows.map(r=>normalize(r.id)).sort(),archived);
 assert.ok(rows.every(r=>r.stagingSourceArchived===true&&r.retirementApproved===false));
 const catalog=json("candidate-catalog.json");
 const ownershipBoundary=verifyOwnershipBoundary(catalog,json("candidate-identity-comparison.json"),disposition,revision);
+const incomingCatalogReview=reconcileIncomingReview(catalog,disposition,
+ JSON.parse(readFileSync("docs/security/pr359-r4-staging-root-dependency-digests-20261123.json","utf8")));
+assert.equal(incomingCatalogReview.ownershipFrontierUnchanged,ownershipBoundary.unresolvedFrontierCount);
 const exposedRelations=catalog.objects.filter(r=>r.schema==="public"&&r.kind==="relation"&&["r","p"].includes(r.relkind));
 assert.ok(exposedRelations.length>0);
 for(const root of exposedRelations){
@@ -172,6 +175,7 @@ const result={
   externalCallerClosureApproved:false,historicalRetirementAuthorized:false,sqlConcurrencyPassed:true,refreshReadingDeltaLogoutPassed:true,realLocalPasswordLoginSingleDevicePassed:true,authProviderDatabaseSeparateFromRuntimeClone:true,fullAuthBrowserAndroidApproved:false,mobileSuspension},
  browser:{...browser,offlineBusinessWorkflowApproved:false,hostedBrowserApproved:false},
  collectorLockBoundary:localCollectorRace,
+ incomingCatalogReview,
  financialCorrections:{...finance,accountingDocumentClosure,ownerPolicyDecision,technicalMappingAcceptance:{scope:"refundable subscriber deposits and source-backed corrections on independent disposable restore",chartVerified:true,documentCoverageVerified:true,subscriberPeriodReconciliationVerified:true,sourceFingerprintsVerified:true,zeroApplicationDmlVerified:true,sourceLockTransactionRolledBack:true,technicalTestsPassed:true,policySource:"docs/security/pr359-cba-refundable-deposit-accounting-mapping-20261218.md",policySourceSha256:bindings.find(b=>b.path==="docs/security/pr359-cba-refundable-deposit-accounting-mapping-20261218.md").sha256,professionalCertification:false,operationalCutoverApproved:false},mixedFamilyHttpConcurrencyPassed:true,crossPeriodCashCorrectionRacePassed:true,settlementSourceRacePassed:true,globalLockOrderApproved:false,operationalCutoverApproved:false},
  messaging:{committedPaymentQueuePassed:true,committedSourceCrosswalkPassed:true,independentLateDiscoveryAndBacklogPassed:true,validAndInvalidReceiptBoundaryPassed:true,legacyProducerCleanStartBoundaryPassed:true,providerDeliveryTested:false,hostedCutoverApproved:false,legacyObservation,localV2Preflight,postInstallV2PreflightRequired:true},
  managedDependencies:{localRootParityPassed:true,localChildParityPassed:true,providerOwnershipApproved:false,providerSymbolsUnchanged:Object.keys(provider.before.symbols).length,
