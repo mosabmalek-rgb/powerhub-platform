@@ -76,7 +76,7 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
   },Math.max(0,deadline-Date.now()));
   return()=>window.clearTimeout(timer);
  },[deadline]);
- const perform=async(action:"issue"|"capture"|"sync")=>{
+ const perform=async(action:"issue"|"capture"|"sync"|"recover")=>{
   if(operationInFlight.current||!alive.current)return;
   operationInFlight.current=true;
   setBusy(true);setMessage("");
@@ -97,7 +97,12 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
        !await saveStoredFieldGrant(scope,grant,publicKey,prior?.token??null))throw new Error("لم يُحفظ تصريح مطابق. أعد التحقق.");
      return "تم حفظ تصريح القراءات لهذا الجهاز والفرع.";
     }
-    if(!prior||!pins||!await authorizeCandidateReadingGrant(prior.token,pins,Math.floor(Date.now()/1000)))
+    if(!prior||!pins)throw new Error("لا يوجد تصريح محفوظ.");
+    const recovering=action==="recover";
+    if(recovering){
+     if(!latestOnline.current||navigator.onLine!==true||Math.floor(Date.now()/1000)<prior.expiresAt)
+      throw new Error("استرداد المسودات المنتهية يتطلب اتصالًا وتصريحًا منتهيًا.");
+    }else if(!await authorizeCandidateReadingGrant(prior.token,pins,Math.floor(Date.now()/1000)))
      throw new Error("لا يوجد تصريح صالح؛ المسودات محفوظة دون إرسال.");
     if(action==="capture"){
      if(latestOnline.current||navigator.onLine!==false||!await getValidOfflineAuthLease(scope.userId))
@@ -110,6 +115,20 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
     }
     if(!latestOnline.current||navigator.onLine!==true)throw new Error("أعد الاتصال وتسجيل الدخول قبل الإرسال.");
     const rows=await readPendingFieldReadings(prior.binding);
+    // Fresh authorization remains in memory. Never replace the historical
+    // grant while any of its drafts are awaiting exact acknowledgement.
+    let recoveryGrant:Awaited<ReturnType<typeof issue.mutateAsync>>|undefined;
+    if(recovering&&rows.length){
+     if(!alive.current||!latestOnline.current||navigator.onLine!==true)throw new Error("تغير نطاق الحساب أو الاتصال.");
+     const renewed=await issue.mutateAsync({siteId:scope.siteId});
+     if(!alive.current||!latestOnline.current||navigator.onLine!==true||
+       !fieldGrantMatchesScope(renewed,scope)||
+       Object.entries(prior.binding).some(([key,v])=>renewed.binding[key as keyof typeof renewed.binding]!==v)||
+       renewed.token===prior.token||renewed.expiresAt<=prior.expiresAt||
+       !await authorizeCandidateReadingGrant(renewed.token,{...renewed,publicKey},Math.floor(Date.now()/1000)))
+      throw new Error("تعذر الحصول على تصريح جديد لنفس الدورة والنطاق؛ المسودات محفوظة.");
+     recoveryGrant=renewed;
+    }
     let confirmed=0, retained=0;
     for(const row of rows){
      if(!alive.current||!latestOnline.current||navigator.onLine!==true)break;
@@ -119,7 +138,7 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
      const grant={...prior,roster:{...prior.roster,ids:[...prior.roster.ids]}};
      let response: Awaited<ReturnType<typeof reconnect.mutateAsync>>;
      try{
-      response=await reconnect.mutateAsync({...draft,siteId:scope.siteId,grant});
+      response=await reconnect.mutateAsync({...draft,siteId:scope.siteId,grant,...(recoveryGrant?{recoveryGrant:{...recoveryGrant,roster:{...recoveryGrant.roster,ids:[...recoveryGrant.roster.ids]}}}:{})});
      }catch(error){
       const code=(error as {data?:{code?:unknown}}|null)?.data?.code;
       // Only explicit row errors allow continuing. A lease/device/account failure
@@ -143,11 +162,12 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
   <p className="text-sm text-slate-300">هذه المساحة للقراءات الميدانية فقط. لا تصدر فواتير ولا تعتمد أو ترحل أي عملية مالية.</p>
   {snapshot?<p role="status">{snapshot.valid?"التصريح صالح حتى "+new Date(snapshot.expiresAt*1000).toLocaleString("ar-PS"):"التصريح غير صالح؛ المسودات محفوظة"} — المسودات: {snapshot.pending}</p>:<p>لا يوجد تصريح محفوظ لهذا الفرع والجهاز.</p>}
   {online&&snapshot&&!snapshot.valid&&snapshot.pending>0?<p role="status" className="text-amber-200">
-   لا يمكن إرسال المسودات بهذا التصريح أو استبداله ما دامت محفوظة. لا تحذف بيانات المتصفح؛ تبقى المسودات على هذا الجهاز.
+   التصريح المنتهي لا يسمح بالإرسال. يمكن محاولة الاسترداد بتصريح جديد لنفس الدورة. لا تحذف بيانات المتصفح؛ تبقى المسودات على هذا الجهاز.
   </p>:null}
   {online?<div className="flex flex-wrap gap-3">
    <button type="button" disabled={busy||Boolean(snapshot?.pending)} onClick={()=>void perform("issue")} className="rounded border px-4 py-2">إصدار أو تجديد التصريح</button>
    <button type="button" disabled={busy||!snapshot?.valid||!snapshot.pending} onClick={()=>void perform("sync")} className="rounded border px-4 py-2">إرسال القراءات للمراجعة</button>
+   {snapshot&&!snapshot.valid&&snapshot.pending>0&&Date.now()>=snapshot.expiresAt*1000?<button type="button" disabled={busy} onClick={()=>void perform("recover")} className="rounded border px-4 py-2">استرداد مسودات الدورة الحالية بتصريح جديد</button>:null}
   </div>:snapshot?.valid?<form className="space-y-3" onSubmit={event=>{event.preventDefault();void perform("capture");}}>
    <label className="block">المشترك<select aria-label="المشترك" required value={subscriber} onChange={event=>setSubscriber(event.target.value)} className="block w-full rounded border bg-[#111823] p-2"><option value="">اختر رقم المشترك</option>{snapshot.ids.map(id=><option key={id} value={id}>{id}</option>)}</select></label>
    <label className="block">قراءة العداد<input aria-label="قراءة العداد" required inputMode="decimal" value={value} onChange={event=>setValue(event.target.value)} className="block w-full rounded border bg-[#111823] p-2"/></label>
