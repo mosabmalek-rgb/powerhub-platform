@@ -232,6 +232,36 @@ BEGIN
  THEN RAISE EXCEPTION 'CB_A_PREFLIGHT_OCCURRENCE_SCOPE_ROLLBACK_MISMATCH'; END IF;
  RAISE NOTICE 'PR359_CBA_RESTORED_FENCED_OCCURRENCE_PREFLIGHT_PASS; attempt rotation accepted, displaced occurrence and unscoped run detected, no dispatch';
 END $occurrence_scope$;
+-- A valid occurrence is not sufficient if a pending payment loses its target.
+DO $payment_source_scope$
+DECLARE tenant_key bigint; automation_key bigint; payment_key bigint; before_target jsonb;
+BEGIN
+ SELECT a.tenant_id,a.id INTO STRICT tenant_key,automation_key
+ FROM public.powerhub_message_automations a JOIN public.tenants t ON t.id=a.tenant_id
+ WHERE t.slug='cba-a2-vis-fixture' AND a.name='CB-A automatic payment';
+ SELECT m.payment_id INTO STRICT payment_key FROM public.notification_messages m
+ WHERE m.tenant_id=tenant_key AND m.automation_id=automation_key
+   AND m.status='pending' AND m.producer_attempt_id IS NOT NULL ORDER BY m.id LIMIT 1;
+ SELECT to_jsonb(t) INTO STRICT before_target FROM public.powerhub_payment_completion_targets_v2 t
+ WHERE t.tenant_id=tenant_key AND t.automation_id=automation_key AND t.payment_id=payment_key;
+ BEGIN
+  DELETE FROM public.powerhub_payment_completion_targets_v2
+  WHERE tenant_id=tenant_key AND automation_id=automation_key AND payment_id=payment_key;
+  IF NOT EXISTS(SELECT 1 FROM cba_a2_cutover_preflight q WHERE q.automation_id=automation_key
+    AND q.disposition='FENCED_PAYMENT_SOURCE_REQUIRES_RECONCILIATION'
+    AND q.fenced_messages=3 AND NOT q.cutover_authorized)
+  THEN RAISE EXCEPTION 'CB_A_PREFLIGHT_MISSED_PENDING_PAYMENT_SOURCE'; END IF;
+  RAISE SQLSTATE 'A2004';
+ EXCEPTION WHEN SQLSTATE 'A2004' THEN NULL;
+ END;
+ IF (SELECT to_jsonb(t) FROM public.powerhub_payment_completion_targets_v2 t
+     WHERE t.tenant_id=tenant_key AND t.automation_id=automation_key AND t.payment_id=payment_key)
+       IS DISTINCT FROM before_target
+ OR NOT EXISTS(SELECT 1 FROM cba_a2_cutover_preflight q WHERE q.automation_id=automation_key
+    AND q.disposition='NO_BLOCKER_OBSERVED_IN_SNAPSHOT' AND NOT q.cutover_authorized)
+ THEN RAISE EXCEPTION 'CB_A_PREFLIGHT_PAYMENT_SOURCE_ROLLBACK_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_RESTORED_FENCED_PAYMENT_SOURCE_PREFLIGHT_PASS; missing target detected; rollback preserved source; no dispatch';
+END $payment_source_scope$;
 -- A stale runner snapshot must not queue a reminder (or keep its share
 -- link) after the invoice is paid. Exercise the actual queue writer in place.
 DO $settled_reminder$
