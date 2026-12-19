@@ -12,6 +12,60 @@ cba_collector_lock_race() (
   writer= closer= raw_holder=
   trap 'for pid in "$writer" "$closer" "$raw_holder"; do if [[ -n "$pid" ]]; then wait "$pid" || :; fi; done; rm -rf "$work"' EXIT
   [[ "$(sql -qAt -c "SELECT current_database()='pr359_runtime_integration_test' AND current_user='postgres' AND current_setting('cron.launch_active_jobs',true)='off' AND NOT pg_is_in_recovery()" </dev/null)" == t ]]
+  # Check the installed candidate, not merely latest migration files.
+  # Read-only observation is fail-closed on a missing overload/attachment
+  # or a novel lock order, and does not execute an offensive workload.
+  sql -qAt >&2 <<'SQL'
+BEGIN READ ONLY;
+DO $installed_finance$
+DECLARE
+ edge record; routine regprocedure; body text; used text[]; anchor text; pos integer;
+BEGIN
+ FOR edge IN SELECT * FROM (VALUES
+  ('public.powerhub_create_expense_with_account(bigint,bigint,bigint,bigint,bigint,text,text,numeric,text)',
+   ARRAY['from public.company_accounts','for update;','insert into public.expenses','insert into public.account_transactions']),
+  ('public.powerhub_inventory_return_to_supplier(bigint,bigint,bigint,bigint,date,text,text,text,jsonb,numeric,bigint)',
+   ARRAY['if v_refund_amount>0 then','from public.company_accounts ca','for update;',':inventory-stock:','insert into public.supplier_purchase_returns','insert into public.inventory_stock_movements','v_return.returned_at,p_user_id']),
+  ('public.powerhub_pay_payroll(bigint,bigint,bigint,bigint,bigint)',
+   ARRAY['from public.payroll_runs','for update;','from public.company_accounts','for update;','insert into public.expenses','insert into public.account_transactions','update public.payroll_runs set status=']),
+  ('public.powerhub_inventory_record_stock_movement(bigint,bigint,bigint,bigint,bigint,text,numeric,numeric,bigint,text,text,text)',
+   ARRAY[':inventory-stock:','insert into public.inventory_stock_movements']),
+  ('public.powerhub_financial_accrual_period_lock(bigint,bigint,text,bigint)',
+   ARRAY['powerhub:accrual-period:','from public.financial_accrual_period_reviews','for update;'])
+ ) AS e(signature,anchors) LOOP
+  routine:=to_regprocedure(edge.signature);
+  IF routine IS NULL THEN RAISE EXCEPTION 'CB_A_INSTALLED_FINANCE_LOCK_ROUTINE_MISSING: %',edge.signature; END IF;
+  body:=lower(pg_get_functiondef(routine));
+  FOREACH anchor IN ARRAY edge.anchors LOOP
+   pos:=strpos(body,anchor);
+   IF pos=0 THEN
+    RAISE EXCEPTION 'CB_A_INSTALLED_FINANCE_LOCK_EDGE_DRIFT: % (% after %)',edge.signature,anchor,used;
+   END IF;
+   body:=substr(body,pos+length(anchor));
+   used:=array_append(used,anchor);
+  END LOOP;
+  used:=ARRAY[]::text[];
+ END LOOP;
+ FOR edge IN SELECT * FROM (VALUES
+  ('expenses','d3_accrual_expense_source_guard','powerhub_financial_accrual_guard_source_write','powerhub:accrual-period:'),
+  ('expenses','zz_powerhub_financial_settlement_source_write_guard','powerhub_guard_financial_settlement_source_write','powerhub-financial-settlement-site:'),
+  ('inventory_stock_movements','d4_accrual_inventory_movements_guard','powerhub_financial_accrual_guard_d4_sources','powerhub:accrual-period:'),
+  ('payroll_runs','d4_accrual_payroll_runs_guard','powerhub_financial_accrual_guard_d4_sources','powerhub:accrual-period:'),
+  ('account_transactions','zz_powerhub_financial_settlement_source_write_guard','powerhub_guard_financial_settlement_source_write','powerhub-financial-settlement-site:'),
+  ('supplier_purchase_returns','zz_powerhub_financial_settlement_source_write_guard','powerhub_guard_financial_settlement_source_write','powerhub-financial-settlement-site:')
+ ) AS e(relation_name,trigger_name,routine_name,lock_prefix) LOOP
+  IF NOT EXISTS (
+   SELECT 1 FROM pg_trigger t
+   WHERE t.tgrelid=to_regclass('public.'||edge.relation_name) AND t.tgname=edge.trigger_name
+     AND NOT t.tgisinternal AND t.tgenabled='O' AND t.tgtype=31
+     AND t.tgfoid=to_regprocedure('public.'||edge.routine_name||'()')
+     AND strpos(pg_get_functiondef(t.tgfoid),edge.lock_prefix)>0
+  ) THEN RAISE EXCEPTION 'CB_A_INSTALLED_FINANCE_LOCK_TRIGGER_DRIFT: %.%',edge.relation_name,edge.trigger_name; END IF;
+ END LOOP;
+ RAISE NOTICE 'PR359_CBA_INSTALLED_FINANCE_LOCK_EDGES_PASS routines=5 before_row_guards=6 known_conflicts_retained=true global_lock_order_approved=false';
+END $installed_finance$;
+ROLLBACK;
+SQL
   # Reuse the accepted fixture under a disjoint tenant and user. No queue
   # worker or provider is started; the standard receipt only commits data.
   sed -e 's/cba-a2-vis-fixture/cba-collector-race-fixture/g' \

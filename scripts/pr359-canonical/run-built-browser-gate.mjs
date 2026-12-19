@@ -450,7 +450,6 @@ try {
       assert.equal(pendingAfterReload,0,"a committed receipt survives Chromium reload");
       assert.equal(coldNetworkRequests,0,"receipt proof used the server from the cold shell");
       console.log("PR359_NATIVE_READING_REVIEW_DURABLE_ACK_PASS missing_response_preserves=true wrong_receipt_preserves=true wrong_device_preserves=true exact_replay_ack=true pending_after_reload=0");
-      process.disconnect();
       assert.equal(applicationCalls.length,callsAtStart,"offline browser used a general application endpoint");
       durableReviewAcknowledgement={pendingBeforeAcknowledgement:appliedReceipt.wasPending?1:0,
         missingAndMismatchedReceiptsRetainedDraft:appliedReceipt.malformed&&appliedReceipt.wrongOperation&&appliedReceipt.kept,
@@ -974,4 +973,7 @@ try {
   server.closeAllConnections();
   await new Promise(resolveClose => server.close(resolveClose));
   await rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  // The restored harness still needs IPC after the cold-review receipt to arm
+  // and seal the independent mounted browser device. Close it only at teardown.
+  if (process.connected) process.disconnect();
 }

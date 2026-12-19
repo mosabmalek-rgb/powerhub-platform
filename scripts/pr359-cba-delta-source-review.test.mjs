@@ -266,3 +266,26 @@ test("finance rank change stays blocked until shared stock and payroll writers a
  assert.equal(blockers.payrollRunPeriodConflict,true);
  t.diagnostic(JSON.stringify({observed,blockers,installReady:false,globalLockOrderApproved:false}));
 });
+
+test("installed finance lock observer pins exact enabled BEFORE ROW attachments",async()=>{
+ const {readFile}=await import("node:fs/promises");
+ const sources=await Promise.all([
+  "scripts/pr359-cba-collector-lock-race.sh",
+  "supabase/migrations/20261114120000_powerhub_financial_d3_source_period_guard.sql",
+  "supabase/migrations/20261114130000_powerhub_financial_d4_operational_source_period_guard.sql",
+  "supabase/migrations/20261104131827_powerhub_financial_settlement_source_write_guard.sql"
+ ].map(path=>readFile(path,"utf8")));
+ const [harness,...migrations]=sources;
+ const block=harness.split("DO $installed_finance$")[1].split("END $installed_finance$")[0];
+ assert.match(harness,/BEGIN READ ONLY;\s+DO \$installed_finance\$/);
+ assert.match(block,/t\.tgenabled='O' AND t\.tgtype=31/);
+ assert.match(block,/t\.tgfoid=to_regprocedure/);
+ assert.match(block,/global_lock_order_approved=false/);
+ const checked=[...block.matchAll(/\('([\w]+)','([\w]+)','([\w]+)','powerhub[^']+'\)/g)];
+ assert.equal(checked.length,6);
+ for(const [,relation,trigger,routine] of checked){
+  const migration=migrations.join("\n");
+  const attachment=new RegExp(`CREATE TRIGGER ${trigger}\\s+BEFORE [A-Z ]+ ON public\\.${relation}\\s+FOR EACH ROW EXECUTE FUNCTION public\\.${routine}\\(\\)`,"i");
+  assert.match(migration,attachment);
+ }
+});
