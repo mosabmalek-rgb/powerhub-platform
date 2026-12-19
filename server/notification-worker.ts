@@ -143,6 +143,7 @@ function decryptTweetSmsCredentials(ciphertext: string, iv: string): TweetSmsCre
 function rpcErrorMessage(error: { message?: string } | null, fallback: string) {
   const code = error?.message ?? "";
   if (code === "SMS_PAYMENT_RECEIPT_SOURCE_INVALID") return "لم يُرسل الإيصال لأن مصدر الدفعة غير صالح. راجع سجل الدفعة قبل المحاولة مجدداً.";
+  if (code === "SMS_OVERDUE_INVOICE_NO_LONGER_ELIGIBLE") return "لم يُرسل تذكير التأخر لأن الفاتورة لم تعد مستحقة.";
   if (code === "SMS_FEATURE_DISABLED") return "قناة SMS غير مفعّلة لهذا المولد؛ لم تُرسل الرسالة.";
   if (code.includes("SMS_QUOTA_EXCEEDED")) return "لا يكفي رصيد الرسائل لهذا المولد بعد احتساب أجزاء الرسالة.";
   if (code.includes("TWEETSMS_ACCOUNT_NOT_ACTIVE")) return "حساب TweetSMS لهذا المولد غير مفعل أو لم يجتز فحص الجاهزية.";
@@ -191,7 +192,7 @@ export async function processNotificationById(notificationId: number, actorUserI
       p_user_id: actorUserId, p_notification_id: claim.notification_id, p_attempt_number: claim.attempt_number,
     });
     if (started.error || started.data !== true) {
-      throw new Error("تعذر تثبيت بدء طلب TweetSMS؛ لم يبدأ الإرسال حمايةً من التكرار.");
+      throw new Error(rpcErrorMessage(started.error, "تعذر تثبيت بدء طلب TweetSMS؛ لم يبدأ الإرسال حمايةً من التكرار."));
     }
     providerRequestStarted = true;
 

@@ -237,6 +237,7 @@ END $occurrence_scope$;
 DO $settled_reminder$
 DECLARE tenant_key bigint; site_key bigint; subscriber_key bigint; template_key bigint; automation_key bigint; actor bigint;
  invoice_key bigint; op text; phone text; page jsonb; before_links bigint; after_links bigint; rejected boolean:=false;
+ message_key bigint; before_message jsonb; claim_denied boolean:=false; start_denied boolean:=false;
  occurrence constant text:='cba-preflight-settled-reminder'; attempt uuid:=gen_random_uuid();
 BEGIN
  SELECT t.id,s.id INTO STRICT tenant_key,site_key FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id
@@ -282,13 +283,47 @@ BEGIN
   IF after_links<>before_links+1 OR (SELECT count(*) FROM public.notification_messages m
       WHERE m.tenant_id=tenant_key AND m.operation_key=op AND m.status='pending' AND m.provider_request_started_at IS NULL)<>1
   THEN RAISE EXCEPTION 'CB_A_OVERDUE_ELIGIBLE_REMINDER_REPLAY_MISMATCH'; END IF;
+  SELECT m.id,to_jsonb(m) INTO STRICT message_key,before_message FROM public.notification_messages m
+   WHERE m.tenant_id=tenant_key AND m.operation_key=op;
+  UPDATE public.invoices SET status='paid',paid_amount=10,balance_due=0
+   WHERE id=invoice_key AND tenant_id=tenant_key AND site_id=site_key;
+  BEGIN
+   PERFORM * FROM public.powerhub_claim_sms_notification(actor,message_key);
+  EXCEPTION WHEN SQLSTATE 'P0001' THEN
+   IF SQLERRM IS DISTINCT FROM 'SMS_OVERDUE_INVOICE_NO_LONGER_ELIGIBLE' THEN RAISE; END IF;
+   claim_denied:=true;
+  END;
+  IF NOT claim_denied OR (SELECT to_jsonb(m) FROM public.notification_messages m WHERE m.id=message_key)
+     IS DISTINCT FROM before_message
+  THEN RAISE EXCEPTION 'CB_A_OVERDUE_SETTLED_SMS_CLAIM_EFFECT'; END IF;
+  -- Disposable, inactive synthetic custody emulates a reminder claimed
+  -- before settlement. No endpoint or provider runner is used here.
+  UPDATE public.notification_messages SET status='processing',attempts=1 WHERE id=message_key;
+  INSERT INTO public.tenant_tweetsms_accounts(tenant_id,monthly_limit,is_active,api_endpoint,
+    credential_ciphertext,credential_iv,sender_name,sms_dispatch_lease_notification_id,sms_dispatch_lease_until)
+   VALUES(tenant_key,100,false,'https://sms.invalid','fixture-only','fixture-only','TEST',
+     message_key,now()+interval '5 minutes');
+  BEGIN
+   PERFORM public.powerhub_mark_sms_provider_request_started(actor,message_key,1);
+  EXCEPTION WHEN SQLSTATE 'P0001' THEN
+   IF SQLERRM IS DISTINCT FROM 'SMS_OVERDUE_INVOICE_NO_LONGER_ELIGIBLE' THEN RAISE; END IF;
+   start_denied:=true;
+  END;
+  IF NOT start_denied OR EXISTS(SELECT 1 FROM public.notification_messages m
+      WHERE m.id=message_key AND m.provider_request_started_at IS NOT NULL)
+    OR EXISTS(SELECT 1 FROM public.audit_logs a WHERE a.tenant_id=tenant_key AND a.site_id=site_key
+      AND a.entity_type='notification_message' AND a.entity_id=message_key::text
+      AND a.action IN ('sms_dispatch_claimed','sms_provider_request_started'))
+  THEN RAISE EXCEPTION 'CB_A_OVERDUE_SETTLED_SMS_PROVIDER_START_EFFECT'; END IF;
   RAISE SQLSTATE 'A2004';
  EXCEPTION WHEN SQLSTATE 'A2004' THEN NULL;
  END;
  IF EXISTS(SELECT 1 FROM public.invoices i WHERE i.tenant_id=tenant_key AND i.invoice_no='CBA-RESTORED-OVERDUE-SETTLED')
     OR EXISTS(SELECT 1 FROM public.notification_messages m WHERE m.tenant_id=tenant_key AND m.operation_key=op)
+    OR EXISTS(SELECT 1 FROM public.tenant_tweetsms_accounts a WHERE a.tenant_id=tenant_key)
  THEN RAISE EXCEPTION 'CB_A_OVERDUE_SETTLED_REMINDER_FIXTURE_ROLLBACK_MISMATCH'; END IF;
  RAISE NOTICE 'PR359_CBA_RESTORED_OVERDUE_SETTLED_REMINDER_PASS; paid invoice refused atomically, outstanding reminder replay deduplicates, no dispatch';
+ RAISE NOTICE 'PR359_CBA_RESTORED_OVERDUE_SMS_CUSTODY_PASS; settlement blocks claim and provider start; no provider contact';
 END $settled_reminder$;
 -- A retained journal event with no target must still be reconciled if the
 -- scoped source is gone. It must not contaminate a valid automation row.

@@ -147,6 +147,7 @@ describe("عامل TweetSMS عبر Supabase", () => {
 
   it.each([
     ["SMS_PAYMENT_RECEIPT_SOURCE_INVALID", "لم يُرسل الإيصال لأن مصدر الدفعة غير صالح. راجع سجل الدفعة قبل المحاولة مجدداً."],
+    ["SMS_OVERDUE_INVOICE_NO_LONGER_ELIGIBLE", "لم يُرسل تذكير التأخر لأن الفاتورة لم تعد مستحقة."],
     ["SMS_FEATURE_DISABLED", "قناة SMS غير مفعّلة لهذا المولد؛ لم تُرسل الرسالة."],
     ["TWEETSMS_ACCOUNT_NOT_ACTIVE", "حساب TweetSMS لهذا المولد غير مفعل أو لم يجتز فحص الجاهزية."],
     ["unexpected database details", "تعذر حجز رسالة SMS للإرسال."],
@@ -173,6 +174,21 @@ describe("عامل TweetSMS عبر Supabase", () => {
     expect(state.rpc).toHaveBeenNthCalledWith(1, "powerhub_claim_sms_notification", { p_user_id: 7, p_notification_id: 11 });
     expect(provider.send).toHaveBeenCalledTimes(1);
     expect(state.rpc).toHaveBeenNthCalledWith(3, "powerhub_finish_sms_notification", expect.objectContaining({ p_success: true, p_attempt_number: 1 }));
+  });
+
+  it("does not send if the invoice settled after the reminder was claimed", async () => {
+    const encrypted = encryptTenantCredential(JSON.stringify({ apiKey: "fixture-only" }));
+    state.rpc
+      .mockResolvedValueOnce({ data: [{ notification_id: 12, tenant_id: 20, recipient: "+970599000000", rendered_text: "تذكير", api_endpoint: "https://sms.invalid", credential_ciphertext: encrypted.ciphertext, credential_iv: encrypted.iv, sender_name: "PowerHub", attempt_number: 3 }], error: null })
+      .mockResolvedValueOnce({ data: null, error: { code: "P0001", message: "SMS_OVERDUE_INVOICE_NO_LONGER_ELIGIBLE" } })
+      .mockResolvedValueOnce({ data: [{ notification_id: 12, status: "failed" }], error: null });
+    provider.balance.mockResolvedValueOnce({ ok: true, balance: 100 });
+
+    const reason = "لم يُرسل تذكير التأخر لأن الفاتورة لم تعد مستحقة.";
+    await expect(processNotificationById(12, 7)).resolves.toEqual({ status: "failed", error: reason });
+    expect(provider.send).not.toHaveBeenCalled();
+    expect(state.rpc).toHaveBeenNthCalledWith(3, "powerhub_finish_sms_notification",
+      expect.objectContaining({ p_success: false, p_attempt_number: 3, p_error: reason }));
   });
 
   it("يثبت الفشل بعد رفض المزود ولا يعاود محاولة الإرسال تلقائياً", async () => {
