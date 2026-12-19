@@ -216,7 +216,7 @@ jobs:
           case "$DOMAIN" in
             account-delta) db=company_account_delta_sync_test; files=(company_account_delta_sync_history.sql);;
             account-movement) db=company_account_movement_idempotency_test; files=(company_account_movement_idempotency.sql);;
-            inventory-receipt) db=inventory_purchase_receiving_test; files=(inventory_purchase_receiving_workflow.sql inventory_purchase_auto_receipt.sql);;
+            inventory-receipt) db=inventory_purchase_receiving_test; files=(inventory_purchase_receiving_workflow.sql inventory_stocktake_post_movement_race.sql inventory_purchase_auto_receipt.sql);;
             maintenance-fuel) db=maintenance_phase_c_test; files=(inventory_maintenance_phase_c.sql);;
             hr-delta) db=hr_delta_sync_test; files=(hr_delta_sync.sql);;
             invoice-delta) db=invoice_delta_sync_test; files=(invoice_delta_sync_history.sql);;
