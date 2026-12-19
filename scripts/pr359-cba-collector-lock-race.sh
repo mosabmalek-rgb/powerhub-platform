@@ -308,5 +308,85 @@ SQL
     AND EXISTS(SELECT 1 FROM public.meter_readings WHERE id=$reading_id AND subscriber_id=$subscriber)
     AND EXISTS(SELECT 1 FROM public.invoices WHERE id=$invoice_id AND subscriber_id=$subscriber)" </dev/null)" == t ]]
   echo 'PR359_CBA_RESTORED_SUBSCRIBER_ROW_LOCK_PASS; edit independent of equal bigint key; concurrent stale update rejected; ineligible purge left data intact' >&2
+  # The existing fixture account is disposable; no provider or worker runs.
+  movement_key="$(sql -qAt -c 'SELECT gen_random_uuid()' </dev/null)"
+  [[ "$movement_key" =~ ^[0-9a-f-]{36}$ ]]
+  sql -qAt >"$work/account-raw" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL application_name='cba_account_raw_holder';
+SET LOCAL statement_timeout='18s';
+SELECT pg_advisory_xact_lock($account::bigint);
+SELECT pg_sleep(10);
+ROLLBACK;
+SQL
+  raw_holder=$!
+  holder_sql="SELECT EXISTS(SELECT 1 FROM pg_stat_activity a JOIN pg_locks l ON l.pid=a.pid
+    WHERE a.datname=current_database() AND a.application_name='cba_account_raw_holder'
+    AND a.wait_event='PgSleep' AND l.locktype='advisory' AND l.granted AND l.objsubid=1
+    AND l.classid::bigint=($account::bigint>>32) AND l.objid::bigint=($account::bigint & 4294967295))"
+  holder_ready=false
+  for _ in $(seq 1 45); do
+    if [[ "$(sql -qAt -c "$holder_sql" </dev/null)" == t ]]; then holder_ready=true; break; fi
+    kill -0 "$raw_holder" 2>/dev/null || break
+    sleep 0.1
+  done
+  [[ "$holder_ready" == true ]]
+  sql -qAt >"$work/account-movement" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL application_name='cba_account_movement';
+SET LOCAL lock_timeout='2s';
+SELECT transaction_id, replayed FROM public.powerhub_add_account_movement_idempotent(
+    $tenant,$site,$actor,$account,'deposit',6,'Disposable account contention','CBA-ACCOUNT-LOCK-COMMIT','$movement_key');
+SELECT pg_sleep(6);
+COMMIT;
+SQL
+  writer=$!
+  ready=false
+  for _ in $(seq 1 45); do
+    if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+       AND application_name='cba_account_movement' AND wait_event='PgSleep')" </dev/null)" == t ]]; then ready=true; break; fi
+    kill -0 "$writer" 2>/dev/null || break
+    sleep 0.1
+  done
+  [[ "$ready" == true ]] || { cat "$work/account-movement" >&2; exit 1; }
+  [[ "$(sql -qAt -c "$holder_sql" </dev/null)" == t ]]
+  sql -qAt >"$work/account-concurrent" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL application_name='cba_account_concurrent';
+SET LOCAL statement_timeout='18s';
+SELECT transaction_id>0 AND NOT replayed FROM public.powerhub_add_account_movement_idempotent(
+    $tenant,$site,$actor,$account,'deposit',8,'Disposable rollback contender','CBA-ACCOUNT-LOCK-ROLLBACK',gen_random_uuid());
+ROLLBACK;
+SQL
+  closer=$!
+  blocked=false
+  for _ in $(seq 1 45); do
+    if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity c JOIN pg_stat_activity e
+      ON e.pid=ANY(pg_blocking_pids(c.pid)) WHERE c.datname=current_database() AND e.datname=current_database()
+      AND c.application_name='cba_account_concurrent' AND e.application_name='cba_account_movement'
+      AND c.wait_event_type='Lock' AND c.wait_event <> 'advisory')" </dev/null)" == t ]]; then blocked=true; break; fi
+    kill -0 "$closer" 2>/dev/null || break
+    sleep 0.1
+  done
+  [[ "$blocked" == true ]] || { cat "$work/account-concurrent" >&2; exit 1; }
+  wait "$writer" || { cat "$work/account-movement" >&2; exit 1; }; writer=
+  wait "$closer" || { cat "$work/account-concurrent" >&2; exit 1; }; closer=
+  grep -qx t "$work/account-concurrent"
+  first_movement="$(grep -E '^[1-9][0-9]*[|]f$' "$work/account-movement" | cut -d'|' -f1)"
+  [[ "$first_movement" =~ ^[1-9][0-9]*$ ]]
+  wait "$raw_holder"; raw_holder=
+  [[ "$(sql -qAt <<SQL
+SET ROLE service_role;
+SELECT transaction_id=$first_movement AND replayed FROM public.powerhub_add_account_movement_idempotent(
+    $tenant,$site,$actor,$account,'deposit',6,'Disposable account contention','CBA-ACCOUNT-LOCK-COMMIT','$movement_key');
+SELECT (SELECT count(*) FROM public.account_transactions WHERE tenant_id=$tenant AND account_id=$account
+    AND reference_no='CBA-ACCOUNT-LOCK-COMMIT' AND amount=6)=1
+    AND NOT EXISTS(SELECT 1 FROM public.account_transactions WHERE tenant_id=$tenant AND account_id=$account
+    AND reference_no='CBA-ACCOUNT-LOCK-ROLLBACK');
+SQL
+)" == $'t\nt' ]]
+  echo 'PR359_CBA_RESTORED_ACCOUNT_ROW_LOCK_PASS; independent of equal bigint key; distinct operation waits on account row; rollback absent; exact replay deduplicates' >&2
   printf '{"format":"powerhub-cba-local-collector-race-v1","closeWaitObservedInAllCases":true,"committedReceipt":{"payments":1,"closingCash":17},"rolledBackReceipt":{"payments":0,"closingCash":5},"discountedReceipt":{"payments":1,"closingCash":17,"appliedDiscount":2,"invoiceBalance":0},"openingCash":5,"notificationsQueued":0,"globalLockOrderApproved":false,"releaseAuthorized":false}\n'
 )

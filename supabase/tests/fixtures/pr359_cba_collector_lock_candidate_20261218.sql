@@ -211,4 +211,60 @@ BEGIN
   RAISE NOTICE 'PR359_CBA_SCOPED_SUBSCRIBER_ROW_LOCK_INSTALL_PASS; four installed routines; ACLs unchanged';
 END;
 $subscriber_lane$;
+-- All selected routines must already take the same scoped account row
+-- immediately after the legacy numeric key. Preserve business lock order,
+-- operation locks, privileges, and existing balance/scope checks.
+DO $account_lane$
+DECLARE
+  target record; original text; expected text; rest text; account_param text;
+  metadata_before jsonb; metadata_after jsonb; total integer:=0; movement integer:=0;
+  raw_pattern constant text:='perform[[:space:]]+pg_advisory_xact_lock[(](p_account_id|p_company_account_id|p_refund_company_account_id)[)];';
+  detect_pattern constant text:='pg_advisory_xact_lock[[:space:]]*[(][[:space:]]*(p_account_id|p_company_account_id|p_refund_company_account_id)[[:space:]]*[)]';
+  row_pattern constant text:='^[[:space:]]*(select ([a-z][a-z0-9_]*[.])?[*] into v_account|if not exists[(]select 1)[[:space:]]+from public[.]company_accounts([[:space:]]+(as[[:space:]]+)?[a-z][a-z0-9_]*)?[[:space:]]+where ';
+BEGIN
+  FOR target IN SELECT p.oid,p.proname
+    FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+    WHERE n.nspname='public' AND p.prokind IN ('f','p') AND p.prosrc ~* detect_pattern
+    ORDER BY p.oid::regprocedure::text LOOP
+    IF NOT (target.proname = ANY(ARRAY[
+       'powerhub_add_account_movement','powerhub_add_account_movement_idempotent',
+       'powerhub_update_company_account_phone','powerhub_update_company_account_opening_balance',
+       'powerhub_update_company_account_sites','powerhub_inventory_record_supplier_payment',
+       'powerhub_inventory_record_supplier_payment_batch','powerhub_inventory_return_to_supplier',
+       'powerhub_issue_employee_advance','powerhub_repay_employee_advance','powerhub_create_expense_with_account'
+    ])) THEN
+      RAISE EXCEPTION 'CB_A_UNREVIEWED_RAW_ACCOUNT_LOCK: %',target.oid::regprocedure;
+    END IF;
+    SELECT pg_get_functiondef(oid),to_jsonb(p)-'prosrc' INTO STRICT original,metadata_before
+      FROM pg_catalog.pg_proc p WHERE oid=target.oid;
+    IF (SELECT count(*) FROM regexp_matches(original,raw_pattern,'gi'))<>1 THEN
+      RAISE EXCEPTION 'CB_A_ACCOUNT_LOCK_ANCHOR_DRIFT: %',target.oid::regprocedure;
+    END IF;
+    account_param:=(regexp_match(original,raw_pattern,'i'))[1];
+    rest:=(regexp_split_to_array(original,raw_pattern,'i'))[2];
+    rest:=split_part(rest,';',1);
+    IF rest !~* row_pattern OR rest !~* ('([.]|[[:space:]])id[[:space:]]*=[[:space:]]*'||account_param||'([[:space:]]|[)])')
+       OR rest !~* '([.]|[[:space:]])tenant_id[[:space:]]*=[[:space:]]*p_tenant_id([[:space:]]|[)])'
+       OR rest !~* 'for[[:space:]]+update([[:space:]]|[)]|$)' THEN
+      RAISE EXCEPTION 'CB_A_ACCOUNT_ROW_SCOPE_DRIFT: %',target.oid::regprocedure;
+    END IF;
+    expected:=regexp_replace(original,raw_pattern,'','i');
+    IF expected ~* detect_pattern THEN
+      RAISE EXCEPTION 'CB_A_RAW_ACCOUNT_LOCK_NOT_REMOVED: %',target.oid::regprocedure;
+    END IF;
+    EXECUTE expected;
+    SELECT to_jsonb(p)-'prosrc' INTO STRICT metadata_after FROM pg_catalog.pg_proc p WHERE oid=target.oid;
+    IF metadata_after IS DISTINCT FROM metadata_before OR pg_get_functiondef(target.oid) IS DISTINCT FROM expected THEN
+      RAISE EXCEPTION 'CB_A_ACCOUNT_LOCK_METADATA_DRIFT: %',target.oid::regprocedure;
+    END IF;
+    total:=total+1;
+    IF target.proname='powerhub_add_account_movement_idempotent' THEN movement:=movement+1; END IF;
+    RAISE NOTICE 'PR359_CBA_ACCOUNT_ROW_LOCK_WRITER %',target.oid::regprocedure;
+  END LOOP;
+  IF total<2 OR movement<>1 THEN
+    RAISE EXCEPTION 'CB_A_ACCOUNT_LOCK_COHORT_DRIFT: total %, idempotent movement %',total,movement;
+  END IF;
+  RAISE NOTICE 'PR359_CBA_SCOPED_ACCOUNT_ROW_LOCK_INSTALL_PASS; routines=%; operation locks and ACLs unchanged',total;
+END;
+$account_lane$;
 COMMIT;
