@@ -129,10 +129,10 @@ export const offlineReadingRuntimeRouter=router({
   // supplied by this endpoint. The signed grant cannot authenticate a request.
   return {...grant,roster};
  }),
- reconnectReview:protectedProcedure.input(offlineFieldReviewDraft.extend({grant:grantInput}).strict()).mutation(async({ctx,input})=>{
+ reconnectReview:protectedProcedure.input(offlineFieldReviewDraft.extend({grant:grantInput,recoveryGrant:grantInput.optional()}).strict()).mutation(async({ctx,input})=>{
   // Keep siteId at the ordinary protectedProcedure input boundary so the
   // existing tenant-retention middleware sees the same site as the writer.
-  const {grant,...draft}=input;
+  const {grant,recoveryGrant,...draft}=input;
   const deviceId=deviceHeader(ctx.req.headers["x-powerhub-device-id"]);
   const publicKey=await loadOfflineReadingRuntimeVerificationKey();
   return reconnectFieldReviewCandidate({userId:ctx.user.openId,userPk:ctx.user.id,deviceId},draft,grant,{
@@ -149,6 +149,6 @@ export const offlineReadingRuntimeRouter=router({
     if(error)throw serviceUnavailable();
     return parseOfflineReadingWriterReceipt(data);
    },
-  });
+  },recoveryGrant);
  }),
 });
