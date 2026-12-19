@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { QuickSecurityDepositDialog } from "./QuickSecurityDepositDialog";
 
-const state = vi.hoisted(() => ({ mutate: vi.fn(), options: null as null | { onError: (err: { message: string }) => void } }));
+const state = vi.hoisted(() => ({ mutate: vi.fn(), options: null as null | { onError: (err: { message: string; data?: {code: string} }) => void } }));
 vi.mock("@/lib/trpc", () => ({ trpc: {
   useUtils: () => ({}),
   powerhub: {
@@ -24,11 +24,24 @@ describe("quick security deposit", () => {
     fireEvent.change(screen.getByLabelText("المشترك"), {target:{value:"11"}});
     fireEvent.change(screen.getByLabelText("الحساب المستقبِل"), {target:{value:"10"}});
     fireEvent.change(screen.getByLabelText("مبلغ التأمين"), {target:{value:"70.50"}});
-    fireEvent.click(screen.getByRole("button", { name:"حفظ التأمين" }));
+    const form = screen.getByRole("button", { name:"حفظ التأمين" }).closest("form")!;
+    act(() => {
+      fireEvent.submit(form);
+      fireEvent.submit(form);
+    });
+    expect(state.mutate).toHaveBeenCalledTimes(1);
     const saved = state.mutate.mock.calls[0][0];
     expect(saved).toEqual({ siteId:7, subscriberId:11, companyAccountId:10, amount:70.5, paymentMethod:"bank_transfer", referenceNo:undefined, clientOperationId:expect.any(String) });
     expect(screen.getByLabelText("الحساب المستقبِل")).toBeDisabled();
-    fireEvent.click(screen.getByRole("button", { name:"إعادة محاولة نفس العملية" }));
+    // A retry cannot be dispatched while the initial request is still in flight.
+    fireEvent.submit(form);
+    expect(state.mutate).toHaveBeenCalledTimes(1);
+    act(() => state.options!.onError({message:"تعذر التحقق من نتيجة الطلب"}));
+    act(() => {
+      fireEvent.submit(form);
+      fireEvent.submit(form);
+    });
+    expect(state.mutate).toHaveBeenCalledTimes(2);
     expect(state.mutate.mock.calls[1][0]).toEqual(saved);
   });
   it("blocks entry when disconnected", () => {

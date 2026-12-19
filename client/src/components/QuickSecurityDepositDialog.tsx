@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { toast } from "sonner";
 import { trpc } from "@/lib/trpc";
@@ -20,6 +20,10 @@ export function QuickSecurityDepositDialog({ siteId, onClose, online }: { siteId
   const [amount, setAmount] = useState("");
   const [reference, setReference] = useState("");
   const [attempt, setAttempt] = useState<Attempt | null>(null);
+  // React's pending state can lag two submit events in the same render.
+  // Keep the financial operation and dispatch guard synchronous.
+  const attemptRef = useRef<Attempt | null>(null);
+  const sending = useRef(false);
   const [error, setError] = useState("");
   const utils = trpc.useUtils();
   const accounts = trpc.powerhub.quickSecurityDeposits.accounts.useQuery({ siteId }, { enabled: online });
@@ -32,13 +36,24 @@ export function QuickSecurityDepositDialog({ siteId, onClose, online }: { siteId
     },
     onError: err => {
       setError(err.message);
-      if (["BAD_REQUEST","NOT_FOUND","FORBIDDEN"].includes(err.data?.code ?? "")) setAttempt(null);
+      if (["BAD_REQUEST","NOT_FOUND","FORBIDDEN"].includes(err.data?.code ?? "")) {
+        attemptRef.current = null;
+        setAttempt(null);
+      }
+      sending.current = false;
     },
   });
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (!online || mutation.isPending) return;
-    if (attempt) { setError(""); mutation.mutate(attempt); return; }
+    if (!online || mutation.isPending || sending.current) return;
+    const previous = attemptRef.current;
+    if (previous) {
+      if (previous.siteId !== siteId) return;
+      sending.current = true;
+      setError("");
+      mutation.mutate(previous);
+      return;
+    }
     const selected = accounts.data?.find(row => row.id === Number(account));
     if (accounts.isError || subscribers.isError || !selected ||
         !subscribers.data?.items.some(row => row.id === Number(subscriber)) ||
@@ -48,10 +63,12 @@ export function QuickSecurityDepositDialog({ siteId, onClose, online }: { siteId
     }
     const next = { siteId, subscriberId: Number(subscriber), companyAccountId: Number(account),
       amount: Number(amount), paymentMethod: method, referenceNo: reference.trim() || undefined, clientOperationId: crypto.randomUUID() };
+    attemptRef.current = next;
+    sending.current = true;
     setAttempt(next); setError(""); mutation.mutate(next);
   };
   const selectionStyle = "block w-full rounded-md border bg-background p-2 text-sm";
-  return <Dialog open onOpenChange={open => { if (!open && !attempt && !mutation.isPending) onClose(); }}>
+  return <Dialog open onOpenChange={open => { if (!open && !attemptRef.current && !sending.current && !mutation.isPending) onClose(); }}>
     <DialogContent dir="rtl">
       <DialogHeader><DialogTitle>تسجيل تأمين لمشترك</DialogTitle>
         <DialogDescription>هذه العملية تسجل تأميناً مقبوضاً فعلياً في الحساب المحدد، لا سداد فاتورة.</DialogDescription></DialogHeader>
