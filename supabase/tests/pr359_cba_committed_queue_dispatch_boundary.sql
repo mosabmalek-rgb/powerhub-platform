@@ -139,6 +139,36 @@ BEGIN
  THEN RAISE EXCEPTION 'CB_A_RESTORED_PREFLIGHT_PAYMENT_BACKLOG_ROLLBACK_MISMATCH'; END IF;
  RAISE NOTICE 'PR359_CBA_RESTORED_PAYMENT_TARGET_PREFLIGHT_BACKLOG_PASS; visible durable target without queue detected; clean after rollback; no dispatch; no cutover authorization';
 END $payment_backlog$;
+-- A retained journal event with no target must still be reconciled if the
+-- scoped source is gone. It must not contaminate a valid automation row.
+DO $orphan_event$
+DECLARE tenant_key bigint; site_key bigint; automation_key bigint;
+ payment_key constant bigint:=9223372036854775807;
+BEGIN
+ SELECT a.tenant_id,a.site_id,a.id INTO STRICT tenant_key,site_key,automation_key
+ FROM public.powerhub_message_automations a JOIN public.tenants t ON t.id=a.tenant_id
+ WHERE t.slug='cba-a2-vis-fixture' AND a.name='CB-A automatic payment';
+ IF EXISTS(SELECT 1 FROM public.payments p WHERE p.id=payment_key) THEN
+  RAISE EXCEPTION 'CB_A_ORPHAN_EVENT_ID_NOT_DISPOSABLE';
+ END IF;
+ BEGIN
+  INSERT INTO public.powerhub_payment_completion_events_v2(payment_id,tenant_id,site_id)
+  VALUES (payment_key,tenant_key,site_key);
+  IF (SELECT count(*) FROM cba_a2_cutover_preflight q
+      WHERE q.tenant_id=tenant_key AND q.automation_id IS NULL
+        AND q.disposition='PAYMENT_EVENT_SOURCE_REQUIRES_RECONCILIATION'
+        AND NOT q.cutover_authorized)<>1
+   OR NOT EXISTS(SELECT 1 FROM cba_a2_cutover_preflight q WHERE q.automation_id=automation_key
+       AND q.disposition='NO_BLOCKER_OBSERVED_IN_SNAPSHOT' AND NOT q.cutover_authorized)
+  THEN RAISE EXCEPTION 'CB_A_RESTORED_PREFLIGHT_MISSED_ORPHAN_EVENT'; END IF;
+  RAISE SQLSTATE 'A2001';
+ EXCEPTION WHEN SQLSTATE 'A2001' THEN NULL;
+ END;
+ IF EXISTS(SELECT 1 FROM cba_a2_cutover_preflight q WHERE q.automation_id IS NULL)
+ OR EXISTS(SELECT 1 FROM public.powerhub_payment_completion_events_v2 e WHERE e.payment_id=payment_key)
+ THEN RAISE EXCEPTION 'CB_A_RESTORED_ORPHAN_EVENT_ROLLBACK_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_RESTORED_TARGETLESS_PAYMENT_EVENT_SCOPE_PASS; unresolved source; tenant-only; rollback; no dispatch';
+END $orphan_event$;
 -- Rehearse the clean-start boundary after independent restore. Insert and
 -- roll back the synthetic blocker before verifying the clean-start path.
 DO $transition$

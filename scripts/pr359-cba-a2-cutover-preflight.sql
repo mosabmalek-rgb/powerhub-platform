@@ -57,6 +57,19 @@ WITH scope AS (
  LEFT JOIN public.powerhub_message_automations a
    ON a.id=t.automation_id AND a.tenant_id=t.tenant_id AND a.site_id=t.site_id
  GROUP BY t.automation_id
+), payment_event_scope AS (
+ -- Journal identity may outlive its source. Even without an automation
+ -- target, report that unresolved identity at tenant level; do not invent
+ -- a target for a valid event captured while no automation was eligible.
+ SELECT EXISTS (
+   SELECT 1
+   FROM public.powerhub_payment_completion_events_v2 e
+   JOIN scope s ON s.tenant_id=e.tenant_id
+   WHERE NOT EXISTS (
+     SELECT 1 FROM public.payments p
+     WHERE p.id=e.payment_id AND p.tenant_id=e.tenant_id AND p.site_id=e.site_id
+   )
+ ) AS source_unresolved
 ), automation_keys AS (
  SELECT a.id AS automation_id FROM public.powerhub_message_automations a JOIN scope s ON a.tenant_id=s.tenant_id
  UNION SELECT automation_id FROM runs
@@ -64,7 +77,9 @@ WITH scope AS (
  UNION SELECT automation_id FROM payment_targets
 ), observed_keys AS (
  SELECT automation_id FROM automation_keys
- UNION ALL SELECT NULL::bigint WHERE NOT EXISTS(SELECT 1 FROM automation_keys)
+ UNION SELECT NULL::bigint
+ WHERE NOT EXISTS(SELECT 1 FROM automation_keys)
+    OR EXISTS(SELECT 1 FROM payment_event_scope WHERE source_unresolved)
 )
 SELECT s.tenant_id,k.automation_id,
  coalesce(r.legacy_processing,0) AS legacy_processing,
@@ -79,6 +94,7 @@ SELECT s.tenant_id,k.automation_id,
  CASE WHEN NOT s.tenant_exists THEN 'TENANT_NOT_FOUND'
       WHEN k.automation_id IS NULL AND (coalesce(r.legacy_processing,0)+coalesce(r.legacy_terminal,0)+coalesce(r.v2_processing,0)+coalesce(m.unfenced_messages,0)+coalesce(m.fenced_messages,0))>0 THEN 'AUTOMATION_SCOPE_REQUIRES_RECONCILIATION'
       WHEN k.automation_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM public.powerhub_message_automations a WHERE a.id=k.automation_id AND a.tenant_id=s.tenant_id) THEN 'AUTOMATION_SCOPE_REQUIRES_RECONCILIATION'
+      WHEN k.automation_id IS NULL AND pes.source_unresolved THEN 'PAYMENT_EVENT_SOURCE_REQUIRES_RECONCILIATION'
       WHEN r.legacy_processing>0 THEN 'LEGACY_RUN_REQUIRES_RECONCILIATION'
       WHEN m.unfenced_provider_started>0 THEN 'UNFENCED_PROVIDER_ATTEMPT_REQUIRES_RECONCILIATION'
       WHEN m.unfenced_messages>0 THEN 'UNFENCED_MESSAGE_REQUIRES_DISPOSITION'
@@ -90,7 +106,7 @@ SELECT s.tenant_id,k.automation_id,
       WHEN pt.eligible_without_fenced_message>0 THEN 'PAYMENT_TARGET_BACKLOG_REQUIRES_REVIEW'
       ELSE 'NO_BLOCKER_OBSERVED_IN_SNAPSHOT' END AS disposition,
  false AS cutover_authorized
-FROM scope s CROSS JOIN observed_keys k
+FROM scope s CROSS JOIN observed_keys k CROSS JOIN payment_event_scope pes
 LEFT JOIN runs r ON r.automation_id IS NOT DISTINCT FROM k.automation_id
 LEFT JOIN messages m ON m.automation_id IS NOT DISTINCT FROM k.automation_id
 LEFT JOIN payment_targets pt ON pt.automation_id=k.automation_id
