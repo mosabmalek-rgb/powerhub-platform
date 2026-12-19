@@ -40,6 +40,13 @@ for(const guard of ["realOpeningBalancesApproved","professionalCertification","h
 const localV2Preflight=json("local-v2-preflight.json");
 assert.ok(Number.isSafeInteger(localV2Preflight.observedAutomationRows)&&localV2Preflight.observedAutomationRows>0);
 assert.deepEqual(localV2Preflight,{format:"powerhub-cba-local-v2-preflight-v1",observedAutomationRows:localV2Preflight.observedAutomationRows,fencedMessages:3,legacyOrActiveRunBlockers:0,unfencedMessages:0,cutoverAuthorized:false});
+const localCollectorRace=json("local-collector-race.json");
+assert.deepEqual(localCollectorRace,{
+ format:"powerhub-cba-local-collector-race-v1",closeWaitObservedInAllCases:true,
+ committedReceipt:{payments:1,closingCash:17},rolledBackReceipt:{payments:0,closingCash:5},
+ discountedReceipt:{payments:1,closingCash:17,appliedDiscount:2,invoiceBalance:0},
+ openingCash:5,notificationsQueued:0,globalLockOrderApproved:false,releaseAuthorized:false,
+});
 const localStaffCapacityRace=json("local-staff-capacity-race.json");
 assert.deepEqual(localStaffCapacityRace,{format:"powerhub-cba-local-staff-capacity-race-v3",distinctSites:true,assignmentProbeRolledBack:true,competingAssignmentDenied:true,sharedAssignmentLockObserved:true,successfulRestorations:1,capacityDenied:1,exactReplay:true,activeSubaccounts:1,restoreAudits:1,globalLockOrderApproved:false});
 const localOfflineIssuerRace=json("local-offline-issuer-race.json");
@@ -164,6 +171,7 @@ const result={
   runtimeReplacementTested:mobileSuspension.sessionReplacement.winningDeviceUsable,
   externalCallerClosureApproved:false,historicalRetirementAuthorized:false,sqlConcurrencyPassed:true,refreshReadingDeltaLogoutPassed:true,realLocalPasswordLoginSingleDevicePassed:true,authProviderDatabaseSeparateFromRuntimeClone:true,fullAuthBrowserAndroidApproved:false,mobileSuspension},
  browser:{...browser,offlineBusinessWorkflowApproved:false,hostedBrowserApproved:false},
+ collectorLockBoundary:localCollectorRace,
  financialCorrections:{...finance,accountingDocumentClosure,ownerPolicyDecision,technicalMappingAcceptance:{scope:"refundable subscriber deposits and source-backed corrections on independent disposable restore",chartVerified:true,documentCoverageVerified:true,subscriberPeriodReconciliationVerified:true,sourceFingerprintsVerified:true,zeroApplicationDmlVerified:true,sourceLockTransactionRolledBack:true,technicalTestsPassed:true,policySource:"docs/security/pr359-cba-refundable-deposit-accounting-mapping-20261218.md",policySourceSha256:bindings.find(b=>b.path==="docs/security/pr359-cba-refundable-deposit-accounting-mapping-20261218.md").sha256,professionalCertification:false,operationalCutoverApproved:false},mixedFamilyHttpConcurrencyPassed:true,crossPeriodCashCorrectionRacePassed:true,settlementSourceRacePassed:true,globalLockOrderApproved:false,operationalCutoverApproved:false},
  messaging:{committedPaymentQueuePassed:true,committedSourceCrosswalkPassed:true,independentLateDiscoveryAndBacklogPassed:true,validAndInvalidReceiptBoundaryPassed:true,legacyProducerCleanStartBoundaryPassed:true,providerDeliveryTested:false,hostedCutoverApproved:false,legacyObservation,localV2Preflight,postInstallV2PreflightRequired:true},
  managedDependencies:{localRootParityPassed:true,localChildParityPassed:true,providerOwnershipApproved:false,providerSymbolsUnchanged:Object.keys(provider.before.symbols).length,

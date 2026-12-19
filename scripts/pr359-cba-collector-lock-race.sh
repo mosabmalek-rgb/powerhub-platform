@@ -109,11 +109,12 @@ SQL
          AND total_amount=12 AND paid_amount=12 AND discount_amount=2 AND balance_due=0)
          AND (SELECT count(*) FROM public.billing_adjustments WHERE tenant_id=$tenant AND site_id=$site
            AND invoice_id=$invoice_id AND adjustment_type='manual_collection_discount' AND amount=2 AND state='applied')=1" </dev/null)" == t ]]
-      echo 'PR359_CBA_RESTORED_COLLECTOR_DISCOUNT_ORDER_PASS; one cash receipt; one discount; zero invoice balance; close includes cash only'
+      echo 'PR359_CBA_RESTORED_COLLECTOR_DISCOUNT_ORDER_PASS; one cash receipt; one discount; zero invoice balance; close includes cash only' >&2
     elif [[ "$outcome" == COMMIT ]]; then
-      echo 'PR359_CBA_RESTORED_COLLECTOR_COMMIT_ORDER_PASS; normal receipt committed first; one payment; close includes receipt; no messages'
+      echo 'PR359_CBA_RESTORED_COLLECTOR_COMMIT_ORDER_PASS; normal receipt committed first; one payment; close includes receipt; no messages' >&2
     else
-      echo 'PR359_CBA_RESTORED_COLLECTOR_ROLLBACK_ORDER_PASS; close waited for receipt rollback; zero persisted payments; opening cash only; no messages'
+      echo 'PR359_CBA_RESTORED_COLLECTOR_ROLLBACK_ORDER_PASS; close waited for receipt rollback; zero persisted payments; opening cash only; no messages' >&2
     fi
   done
+  printf '{"format":"powerhub-cba-local-collector-race-v1","closeWaitObservedInAllCases":true,"committedReceipt":{"payments":1,"closingCash":17},"rolledBackReceipt":{"payments":0,"closingCash":5},"discountedReceipt":{"payments":1,"closingCash":17,"appliedDiscount":2,"invoiceBalance":0},"openingCash":5,"notificationsQueued":0,"globalLockOrderApproved":false,"releaseAuthorized":false}\n'
 )
