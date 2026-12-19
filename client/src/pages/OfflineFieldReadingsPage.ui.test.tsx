@@ -11,7 +11,7 @@ vi.mock("@/_core/hooks/useAuth",()=>({useAuth:()=>({
 })}));
 vi.mock("@/lib/offline-connectivity",()=>({usePowerHubConnectivity:()=>({isOnline:mock.online,isChecking:false})}));
 vi.mock("@/lib/offline-auth",()=>({getPowerHubDeviceId:async()=>"device",getValidOfflineAuthLease:mock.lease}));
-vi.mock("@/lib/offline-reading-runtime-store",()=>({importFieldReadingPublicPin:async()=>({}),readStoredFieldGrant:mock.grant}));
+vi.mock("@/lib/offline-reading-runtime-store",()=>({importFieldReadingPublicPin:async()=>({}),readStoredFieldGrant:mock.grant,fieldGrantMatchesScope:(grant:any,scope:any)=>grant.binding.siteId===scope.siteId}));
 vi.mock("@/lib/offline-reading-grant-candidate",()=>({authorizeCandidateReadingGrant:mock.verify}));
 vi.mock("@/lib/offline-field-review-store-candidate",()=>({readPendingFieldReadings:mock.drafts,acknowledgePendingFieldReading:mock.ack}));
 vi.mock("@/lib/trpc",()=>({trpc:{powerhub:{offlineReadings:{
@@ -136,4 +136,33 @@ it("retains expired drafts across online reconnect without issuing or writing",a
  expect(mock.issue).not.toHaveBeenCalled();
  expect(mock.reconnect).not.toHaveBeenCalled();
  expect(mock.ack).not.toHaveBeenCalled();
+});
+
+it.each([true,false])("explicit recovery submits only a fresh grant in the same cycle (%s)",async(sameCycle)=>{
+ vi.stubGlobal("navigator",{...navigator,locks:{},onLine:true});
+ vi.useFakeTimers();
+ vi.setSystemTime(new Date("2026-12-19T05:00:00.000Z"));
+ mock.online=true;
+ const now=Math.floor(Date.now()/1000);
+ const prior={token:"old",expiresAt:now-1,binding:{siteId:11,cycleKey:"old-cycle"},roster:{ids:[23]}};
+ const renewed={token:"new",expiresAt:now+100,binding:{siteId:11,cycleKey:sameCycle?"old-cycle":"new-cycle"},roster:{ids:[23]}};
+ mock.grant.mockResolvedValue(prior);
+ mock.verify.mockImplementation(async(token)=>token==="new"?{roster:[23]}:null);
+ mock.drafts.mockResolvedValue([first]);
+ mock.issue.mockResolvedValue(renewed);
+ mock.reconnect.mockResolvedValue({readingId:17});
+ mock.ack.mockResolvedValue(true);
+ render(<OfflineFieldReadingsPage siteId={11}/>);
+ await act(async()=>{});
+ expect(mock.issue).not.toHaveBeenCalled();
+ const button=screen.getByRole("button",{name:"استرداد مسودات الدورة الحالية بتصريح جديد"});
+ await act(async()=>{fireEvent.click(button);});
+ expect(mock.issue).toHaveBeenCalledExactlyOnceWith({siteId:11});
+ if(sameCycle){
+  expect(mock.reconnect).toHaveBeenCalledExactlyOnceWith({...first,siteId:11,grant:prior,recoveryGrant:renewed});
+  expect(mock.ack).toHaveBeenCalledExactlyOnceWith(prior.binding,first,{readingId:17});
+ }else{
+  expect(mock.reconnect).not.toHaveBeenCalled();
+  expect(mock.ack).not.toHaveBeenCalled();
+ }
 });
