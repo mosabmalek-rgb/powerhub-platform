@@ -24,26 +24,58 @@ const fieldScope = (binding: OfflineReadingBinding): FieldScope => [
 
 const sameScope = (a: FieldScope, b: FieldScope) => Array.isArray(a) && JSON.stringify(a) === JSON.stringify(b);
 
+// All isolated reading stores must settle once. A blocked open may later
+// succeed when a peer tab closes: never run a transaction after reporting
+// failure, and abort a delayed upgrade before it can change the database.
+export function runFieldReadingStore<T>(
+  database: string, storeName: string, mode: IDBTransactionMode,
+  upgrade: (db: IDBDatabase) => void,
+  run: (store: IDBObjectStore, result: (value: T) => void) => void,
+  version = 1,
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const fail = (message: string) => {
+      if (settled) return;
+      settled = true;
+      reject(new Error(message));
+    };
+    const opening = indexedDB.open(database, version);
+    opening.onblocked = () => fail("Field reading storage blocked");
+    opening.onerror = () => fail("Field reading storage unavailable");
+    opening.onupgradeneeded = () => {
+      if (settled) { opening.transaction?.abort(); return; }
+      try { upgrade(opening.result); }
+      catch { opening.transaction?.abort(); fail("Field reading storage upgrade failed"); }
+    };
+    opening.onsuccess = () => {
+      const db = opening.result;
+      if (settled) { db.close(); return; }
+      db.onversionchange = () => db.close();
+      let tx: IDBTransaction;
+      try { tx = db.transaction(storeName, mode); }
+      catch { db.close(); fail("Field reading storage transaction unavailable"); return; }
+      let value: T;
+      let assigned = false;
+      tx.oncomplete = () => {
+        db.close();
+        if (!assigned) { fail("Field reading storage outcome unconfirmed"); return; }
+        if (!settled) { settled = true; resolve(value); }
+      };
+      tx.onabort = () => { db.close(); fail("Field reading storage transaction aborted"); };
+      try { run(tx.objectStore(storeName), result => { value = result; assigned = true; }); }
+      catch { tx.abort(); }
+    };
+  });
+}
 function useStore<T>(
   mode: IDBTransactionMode,
   run: (store: IDBObjectStore, result: (value: T) => void) => void,
 ) {
-  return new Promise<T>((resolve, reject) => {
-    const opening = indexedDB.open(DATABASE, 1);
-    opening.onupgradeneeded = () => {
-      const store = opening.result.createObjectStore(STORE, { keyPath: "clientOperationId" });
-      store.createIndex("scope", "scope");
-    };
-    opening.onerror = () => reject(new Error("Field review storage unavailable"));
-    opening.onsuccess = () => {
-      const db = opening.result;
-      const tx = db.transaction(STORE, mode);
-      let value: T;
-      tx.oncomplete = () => { db.close(); resolve(value); };
-      tx.onabort = () => { db.close(); reject(new Error("Field review transaction aborted")); };
-      run(tx.objectStore(STORE), result => { value = result; });
-    };
-  });
+  return runFieldReadingStore<T>(DATABASE, STORE, mode, db => {
+    const store = db.createObjectStore(STORE, { keyPath: "clientOperationId" });
+    store.createIndex("scope", "scope");
+  }, run);
 }
 
 export function retainPendingFieldReading(binding: OfflineReadingBinding, draft: ManualReadingDraft) {
