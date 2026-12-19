@@ -680,5 +680,104 @@ SELECT (SELECT count(*) FROM public.expenses WHERE tenant_id=$tenant AND site_id
 SQL
 )" == t ]]
   echo 'PR359_CBA_RESTORED_EXPENSE_CALENDAR_BOUNDARY_PASS; actual expense RPC waits on exact period key; rollback removes both rows; committed replay one scoped withdrawal; global order remains false' >&2
+  # Cross-cohort ordinary workload: finish a normal issue, then let a
+  # refund-return wait on that item until the issue commits (or rolls back).
+  # The holder performs no additional writes after the waiter starts.
+  for stock_outcome in COMMIT ROLLBACK; do
+    stock_case="${stock_outcome,,}"
+    stock_scope="$(sql -qAt <<SQL
+BEGIN;
+SET LOCAL ROLE service_role;
+INSERT INTO public.inventory_items(tenant_id,sku,name,category,base_unit,reorder_point,created_by_user_id)
+ VALUES($tenant,'CBA-RACE-$stock_case','Disposable return item','other','piece',0,$actor) RETURNING id AS item_id \gset
+INSERT INTO public.inventory_warehouses(tenant_id,site_id,code,name,created_by_user_id)
+ VALUES($tenant,$site,'CBA-STOCK-$stock_case','Disposable return warehouse',$actor) RETURNING id AS warehouse_id \gset
+INSERT INTO public.suppliers(tenant_id,supplier_code,name,default_payment_terms_days,created_by_user_id)
+ VALUES($tenant,'CBA-SUP-$stock_case','Disposable return supplier',30,$actor) RETURNING id AS supplier_id \gset
+SELECT purchase_id FROM public.powerhub_inventory_create_purchase(
+ $tenant,$site,$actor,:supplier_id,:warehouse_id,'CBA-RET-$stock_case',current_date,NULL,30,NULL,NULL,
+ 'cba-stock-return:purchase:$stock_case',jsonb_build_array(jsonb_build_object('item_id',:item_id,
+ 'quantity',8,'unit','piece','units_to_base_factor',1,'unit_price',2,'discount_amount',0,'tax_amount',0))) \gset
+SELECT id AS line_id FROM public.supplier_purchase_lines WHERE tenant_id=$tenant AND purchase_id=:purchase_id \gset
+SELECT purchase_id AS confirmed_id FROM public.powerhub_inventory_confirm_purchase($tenant,$site,$actor,:purchase_id) \gset
+SELECT receipt_id FROM public.powerhub_inventory_receive_purchase(
+ $tenant,$site,$actor,:purchase_id,current_date,'cba-stock-return:receipt:$stock_case',NULL,
+ jsonb_build_array(jsonb_build_object('purchase_line_id',:line_id,'quantity',8))) \gset
+SELECT :warehouse_id,:item_id,:purchase_id,:line_id,current_date;
+COMMIT;
+SQL
+)"
+    [[ "$stock_scope" =~ ^[1-9][0-9]*[|][1-9][0-9]*[|][1-9][0-9]*[|][1-9][0-9]*[|][0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]
+    IFS='|' read -r stock_warehouse stock_item stock_purchase stock_line stock_date <<<"$stock_scope"
+    stock_issue="SELECT movement_id FROM public.powerhub_inventory_record_stock_movement(
+      $tenant,$site,$actor,$stock_warehouse,$stock_item,'issue',2,NULL,NULL,
+      'CBA-RETURN-ISSUE-$stock_case',NULL,'cba-stock-return:issue:$stock_case')"
+    stock_return="SELECT return_id,replayed FROM public.powerhub_inventory_return_to_supplier(
+      $tenant,$site,$actor,$stock_purchase,'$stock_date','cba-stock-return:return:$stock_case','Disposable stock return',NULL,
+      jsonb_build_array(jsonb_build_object('purchase_line_id',$stock_line,'quantity',1)),1,$account)"
+    sql -qAt >"$work/stock-issue-$stock_case" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL application_name='cba_return_stock_holder';
+SET LOCAL statement_timeout='23s';
+$stock_issue;
+SELECT pg_sleep(9);
+$stock_outcome;
+SQL
+    raw_holder=$!
+    holder_ready=false
+    for _ in $(seq 1 45); do
+      if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+        AND application_name='cba_return_stock_holder' AND wait_event='PgSleep')" </dev/null)" == t ]]; then holder_ready=true; break; fi
+      kill -0 "$raw_holder" 2>/dev/null || break
+      sleep 0.1
+    done
+    [[ "$holder_ready" == true ]] || { cat "$work/stock-issue-$stock_case" >&2; exit 1; }
+    sql -qAt >"$work/stock-return-$stock_case" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL application_name='cba_return_stock_writer';
+SET LOCAL statement_timeout='23s';
+$stock_return;
+COMMIT;
+SQL
+    writer=$!
+    blocked=false
+    for _ in $(seq 1 45); do
+      if [[ "$(sql -qAt <<SQL
+WITH key AS (SELECT hashtextextended('$tenant:inventory-stock:$stock_warehouse:$stock_item',0) AS k)
+SELECT EXISTS(SELECT 1 FROM pg_stat_activity w JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(w.pid))
+ JOIN pg_locks l ON l.pid=w.pid CROSS JOIN key
+ WHERE w.datname=current_database() AND h.datname=current_database()
+  AND w.application_name='cba_return_stock_writer' AND h.application_name='cba_return_stock_holder'
+  AND l.locktype='advisory' AND l.objsubid=1 AND NOT l.granted
+  AND l.classid::bigint=((k>>32)&4294967295) AND l.objid::bigint=(k&4294967295));
+SQL
+)" == t ]]; then blocked=true; break; fi
+      kill -0 "$writer" 2>/dev/null || break
+      sleep 0.1
+    done
+    [[ "$blocked" == true ]] || { cat "$work/stock-return-$stock_case" >&2; exit 1; }
+    wait "$raw_holder" || { cat "$work/stock-issue-$stock_case" >&2; exit 1; }; raw_holder=
+    wait "$writer" || { cat "$work/stock-return-$stock_case" >&2; exit 1; }; writer=
+    returned="$(grep -E '^[1-9][0-9]*[|]f$' "$work/stock-return-$stock_case")"
+    [[ "$(sql -qAt -c "SET ROLE service_role; $stock_return" </dev/null)" == "${returned%|f}|t" ]]
+    expected_stock=7; expected_issue_rows=0
+    if [[ "$stock_outcome" == COMMIT ]]; then expected_stock=5; expected_issue_rows=1; fi
+    [[ "$(sql -qAt <<SQL
+SELECT sum(CASE WHEN movement_type='purchase_receipt' THEN quantity ELSE -quantity END)=$expected_stock
+ AND sum(CASE WHEN movement_type='purchase_receipt' THEN total_cost_amount ELSE -total_cost_amount END)=2*$expected_stock
+ AND count(*) FILTER(WHERE operation_key='cba-stock-return:issue:$stock_case')=$expected_issue_rows
+ AND count(*) FILTER(WHERE movement_type='supplier_return')=1
+ AND (SELECT count(*) FROM public.account_transactions WHERE tenant_id=$tenant AND site_id=$site
+   AND account_id=$account AND related_supplier_return_id=${returned%|f} AND transaction_type='deposit' AND amount=1)=1
+ AND (SELECT count(*) FROM public.supplier_ledger_entries WHERE tenant_id=$tenant AND site_id=$site
+   AND supplier_return_id=${returned%|f} AND entry_type IN('supplier_return','credit_note'))=2
+FROM public.inventory_stock_movements
+WHERE tenant_id=$tenant AND site_id=$site AND warehouse_id=$stock_warehouse AND item_id=$stock_item;
+SQL
+)" == t ]]
+  done
+  echo 'PR359_CBA_RESTORED_STOCK_SUPPLIER_RETURN_BOUNDARY_PASS; ordinary issue commit and rollback; actual same stock key wait; quantity and cost parity; one refund and exact return replay; global order false' >&2
   printf '{"format":"powerhub-cba-local-collector-race-v2","revision":"%s","scope":"independent disposable restore only","closeWaitObservedInAllCases":true,"committedReceipt":{"payments":1,"closingCash":17},"rolledBackReceipt":{"payments":0,"closingCash":5},"discountedReceipt":{"payments":1,"closingCash":17,"appliedDiscount":2,"invoiceBalance":0},"openingCash":5,"notificationsQueued":0,"scopedLockChecks":{"discountedInvoiceIndependentOfRawKey":true,"readingStaleApprovalRejected":true,"subscriberStaleEditRejected":true,"accountRollbackAndExactReplay":true,"transferLowerRowFirstAndExactReplay":true,"interSiteSettlementLowerScopeFirstAndExactReplay":true},"globalLockOrderApproved":false,"releaseAuthorized":false}\n' "$revision"
 )
