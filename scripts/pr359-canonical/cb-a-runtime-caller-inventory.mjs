@@ -219,8 +219,15 @@ export function scanRuntimeFile(file,blob,source,names){
   rpc.push({line,kind:m[1]?'literal':'nonliteral_or_unparsed',name:m[1]??null,target:m[1]?known.has(m[1].toLowerCase()):false});
  }
  // Include every nonliteral RPC candidate even when no known names appear.
- if(!mentions.length&&!rpc.some(x=>x.target||x.kind==='nonliteral_or_unparsed'))return null;
- return {file,blob,category,mentions,rpc};
+ // Direct PostgREST URLs do not necessarily use the SDK's rpc() call.
+ // Report only the path token and line, never the surrounding URL or headers.
+ const http_rpc=[];
+ for(const m of source.matchAll(/\/rpc\/(?:([a-z0-9_]+)(?=[?#'"`]|$))?/gi)){
+  http_rpc.push({line:source.slice(0,m.index).split('\n').length,
+   kind:m[1]?'literal_path':'constructed_or_unparsed_path',name:m[1]?.toLowerCase()??null});
+ }
+ if(!mentions.length&&!http_rpc.length&&!rpc.some(x=>x.target||x.kind==='nonliteral_or_unparsed'))return null;
+ return {file,blob,category,mentions,rpc,http_rpc};
 }
 // Bind a separate author-review packet to the current lexical census.
  // A changed source blob, new site, or missing site requires re-review.
@@ -250,6 +257,30 @@ export function reconcileNonliteral(files,review){
   sites:observed.map(r=>({...r,classification:reviewed.get(key(r)).classification,targets:reviewed.get(key(r)).targets})),
   full_caller_closure_approved:false,global_lock_order_approved:false};
 }
+// One reviewed direct endpoint is the disposable restore helper. Reuse the
+// exact blob and finite call sites checked by the separate nonliteral review.
+export function reconcileDirectHttp(files,nonliteral){
+ const observed=files.flatMap(f=>(f.http_rpc??[]).map(r=>({file:f.file,blob:f.blob,...r})));
+ const source='scripts/pr359-cba-independent-restore.sh';
+ const definitions=nonliteral.sites.filter(r=>r.file===source&&r.classification==='disposable_python_http_helper_declaration');
+ const calls=nonliteral.sites.filter(r=>r.file===source&&r.classification==='disposable_http_literal_union');
+ assert.equal(definitions.length,1,'reviewed direct HTTP helper declaration drift');
+ const [definition]=definitions;
+ const expected={file:definition.file,blob:definition.blob,line:definition.line+4,kind:'constructed_or_unparsed_path',name:null};
+ assert.deepEqual(observed,[expected],'unreviewed or changed direct PostgREST path candidate');
+ assert.equal(calls.length,4,'reviewed direct HTTP invocation count drift');
+ assert.ok(calls.every(c=>c.blob===definition.blob&&c.line>expected.line),'direct HTTP invocation source drift');
+ const targets=unique(calls.flatMap(c=>c.targets));
+ assert.deepEqual(targets,[
+  'powerhub_cba_deposit_application_correction_approve',
+  'powerhub_cba_deposit_receipt_correction_approve',
+  'powerhub_cba_deposit_refund_recovery_approve'
+ ],'reviewed direct HTTP finite targets drift');
+ assert.ok(calls.every(c=>JSON.stringify(unique(c.targets))===JSON.stringify(targets)),'partial direct HTTP invocation review');
+ return {observed:observed.length,source_bound:observed.length,sites:[{...expected,
+  classification:'disposable_loopback_only',targets,invocation_lines:calls.map(c=>c.line).sort((a,b)=>a-b)}],
+  hosted_or_external_coverage_proven:false};
+}
 export function inventory(ref='HEAD',cwd=process.cwd()){
  assert.ok(ref==='HEAD'||/^[a-f0-9]{40}$/.test(ref));
  const git=args=>execFileSync('git',args,{cwd,encoding:'utf8',maxBuffer:128*1024*1024});
@@ -272,7 +303,7 @@ export function inventory(ref='HEAD',cwd=process.cwd()){
   if(m[2]!=='blob'||m[1]==='120000'){excluded.push({file:m[4],mode:m[1]});continue;}
   if(runtimeCategory(m[4]))blobs.set(m[4],m[3]);
  }
- const pattern=[...names,'rpc[[:space:]]*[(<]'].join('|');
+ const pattern=[...names,'rpc[[:space:]]*[(<]','/rpc/'].join('|');
  const hits=git(['grep','--no-color','-I','-i','-l','-z','-E','-e',pattern,sha,'--']).split('\0').filter(Boolean);
  const files=[],seen=new Set();
  for(const hit of hits){
@@ -340,17 +371,18 @@ export function inventory(ref='HEAD',cwd=process.cwd()){
  }
  const review=JSON.parse(git(['cat-file','blob',sha+':docs/security/pr359-cb-a-nonliteral-candidate-source-review-20261209.json']));
  const nonliteral_source_review=reconcileNonliteral(files,review);
+ const direct_http_source_review=reconcileDirectHttp(files,nonliteral_source_review);
  const candidate_coverage=candidateCoverage(files,nonliteral_source_review.sites);
  const internal_sql_edges=bindSqlInternalEdges(candidate_coverage,file=>({blob:git(['rev-parse',sha+':'+file]).trim(),source:git(['cat-file','blob',sha+':'+file])}));
  const local_correction_coverage=localCorrectionCoverage(file=>({blob:git(['rev-parse',sha+':'+file]).trim(),source:git(['cat-file','blob',sha+':'+file])}),files,localCorrectionBlob,localCorrectionApplicationBinding);
  const unbound=candidate_coverage.filter(c=>!c.literal_rpc_calls.length&&!c.source_bound_rpc_calls.length&&!internal_sql_edges.some(e=>e.target===c.name));
  assert.deepEqual(unbound.map(c=>c.name),[],'missing current contract call-site evidence; textual mention alone is insufficient');
- return {format:'PR359_CB_A_RUNTIME_CALLER_INVENTORY_V1',commit:sha,candidate_coverage,local_correction_coverage,internal_sql_edges,nonliteral_source_review,evidence_blobs:evidencePins.map(x=>x[1]),reviewed_function_identities:ids.length,target_names:names,tracked_runtime_candidate_blobs:blobs.size,excluded_tree_entries:excluded,matching_files:files.length,files,
-  limitations:['tracked text only; binary, ignored and generated code excluded','lexical mentions and RPC-like calls may include comments, wrappers or non-call text','nonliteral_or_unparsed does not prove a dynamic call target','no complete AST, SQL construction, network or Android runtime closure','does not prove authorization, tenant isolation or transaction boundaries'],
+ return {format:'PR359_CB_A_RUNTIME_CALLER_INVENTORY_V1',commit:sha,candidate_coverage,local_correction_coverage,internal_sql_edges,nonliteral_source_review,direct_http_source_review,evidence_blobs:evidencePins.map(x=>x[1]),reviewed_function_identities:ids.length,target_names:names,tracked_runtime_candidate_blobs:blobs.size,excluded_tree_entries:excluded,matching_files:files.length,files,
+  limitations:['tracked text only; binary, ignored and generated code excluded','lexical mentions and RPC-like calls may include comments, wrappers or non-call text','nonliteral_or_unparsed does not prove a dynamic call target','direct HTTP review covers lexical tracked /rpc/ paths only; no external hosts or generated and split paths certified','no complete AST, SQL construction, network or Android runtime closure','does not prove authorization, tenant isolation or transaction boundaries'],
   full_caller_closure_approved:false,global_lock_order_approved:false,ownership_approved:false,staging_inplace_go:false,production_inplace_go:false,pr359_merge_go:false,destructive_allowlist:[]};
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(path.resolve(process.argv[1])).href){
  const args=process.argv.slice(2);assert.ok(args.length===2&&args[0]==='--out','usage: node cb-a-runtime-caller-inventory.mjs --out new-file.json');
  const report=inventory();writeFileSync(args[1],JSON.stringify(report,null,2)+'\n',{flag:'wx',mode:0o600});
- console.log(JSON.stringify({format:report.format,commit:report.commit,reviewed_function_identities:report.reviewed_function_identities,matching_files:report.matching_files,literal_target_candidates:report.files.flatMap(f=>f.rpc).filter(r=>r.target).length,nonliteral_or_unparsed_candidates:report.files.flatMap(f=>f.rpc).filter(r=>r.kind==='nonliteral_or_unparsed').length,nonliteral_source_bound:report.nonliteral_source_review.source_bound,full_caller_closure_approved:false}));
+ console.log(JSON.stringify({format:report.format,commit:report.commit,reviewed_function_identities:report.reviewed_function_identities,matching_files:report.matching_files,literal_target_candidates:report.files.flatMap(f=>f.rpc).filter(r=>r.target).length,nonliteral_or_unparsed_candidates:report.files.flatMap(f=>f.rpc).filter(r=>r.kind==='nonliteral_or_unparsed').length,nonliteral_source_bound:report.nonliteral_source_review.source_bound,direct_http_source_bound:report.direct_http_source_review.source_bound,full_caller_closure_approved:false}));
 }

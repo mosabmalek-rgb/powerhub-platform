@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {runtimeCategory,scanRuntimeFile,candidateContracts,candidateCoverage,reconcileNonliteral,bindSqlInternalEdges,localCorrectionCoverage,localCorrectionContracts} from './cb-a-runtime-caller-inventory.mjs';
+import {runtimeCategory,scanRuntimeFile,candidateContracts,candidateCoverage,reconcileNonliteral,reconcileDirectHttp,bindSqlInternalEdges,localCorrectionCoverage,localCorrectionContracts} from './cb-a-runtime-caller-inventory.mjs';
 const blob='a'.repeat(40);
 const names=['powerhub_inventory_record_fuel_fill','powerhub_maintenance_add_part'];
 test('runtime source classification excludes review evidence, migrations, tests and fixtures',()=>{
@@ -99,4 +99,38 @@ test('local correction contracts remain separate from application closure and de
  assert.equal(bound.find(x=>x.name===binding.targets[0]).application_binding,'LOCAL_ONLY_SOURCE_BOUND');
  assert.throws(()=>localCorrectionCoverage(read,[],blob,binding),/call count drift/);
  assert.throws(()=>localCorrectionCoverage(read,[runtime],blob,{...binding,blob:'c'.repeat(40)}),/source drift/);
+});
+
+
+test('direct RPC URLs are captured independently of SDK calls without URL or credential output',()=>{
+ const src=[
+  'fetch("https://example.invalid/rest/v1/rpc/powerhub_unknown?token=synthetic");',
+  'const path = base + "/rpc/" + functionName;',
+  'fetch(`/rest/v1/rpc/${endpoint}`);',
+  'fetch("/routing/rpc-not-an-endpoint");',
+  'fetch("/rpc/prefix" + suffix);'
+ ].join('\n');
+ const result=scanRuntimeFile('server/direct.ts',blob,src,names);
+ assert.deepEqual(result.rpc,[]);
+ assert.deepEqual(result.http_rpc,[
+  {line:1,kind:'literal_path',name:'powerhub_unknown'},
+  {line:2,kind:'constructed_or_unparsed_path',name:null},
+  {line:3,kind:'constructed_or_unparsed_path',name:null},
+  {line:5,kind:'literal_path',name:'prefix'}
+ ]);
+ assert.doesNotMatch(JSON.stringify(result),/synthetic|example.invalid/);
+});
+
+test('the sole reviewed direct HTTP path is bound to exactly four local invocation sites',()=>{
+ const file='scripts/pr359-cba-independent-restore.sh';
+ const targets=['application_correction','receipt_correction','refund_recovery'].map(f=>'powerhub_cba_deposit_'+f+'_approve');
+ const calls=[21,23,25,27].map(line=>({file,blob,line,targets,classification:'disposable_http_literal_union'}));
+ const sites=[{file,blob,line:1,classification:'disposable_python_http_helper_declaration'},...calls];
+ const known={file,blob,http_rpc:[{line:5,kind:'constructed_or_unparsed_path',name:null}]};
+ assert.equal(reconcileDirectHttp([known],{sites}).source_bound,1);
+ assert.throws(()=>reconcileDirectHttp([],{sites}),/direct PostgREST path/);
+ assert.throws(()=>reconcileDirectHttp([known,{...known,file:'server/new.ts'}],{sites}),/direct PostgREST path/);
+ assert.throws(()=>reconcileDirectHttp([{...known,blob:'b'.repeat(40)}],{sites}),/direct PostgREST path/);
+ assert.throws(()=>reconcileDirectHttp([known],{sites:sites.slice(0,-1)}),/invocation count drift/);
+ assert.throws(()=>reconcileDirectHttp([known],{sites:[...sites.slice(0,-1),{...calls[3],targets:targets.slice(0,1)}]}),/partial/);
 });
