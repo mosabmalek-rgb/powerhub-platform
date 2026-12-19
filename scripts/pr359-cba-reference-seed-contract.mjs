@@ -11,11 +11,43 @@ export function verifyReferenceSeedContract(seed){
  assert.deepEqual([...packageCodes].sort(),["advanced","basic","business","professional","vip"]);
  for(const row of pkg.packages){assert.equal(row.active,true);for(const k of ["price","branches","fieldUsers","platformUsers","includedSubscribers"])assert.ok(Number.isSafeInteger(row[k])&&row[k]>0,k);}
  const featureKeys=unique(seed.features,"feature_key",17);
+ const catalogPackages=new Map(pkg.packages.map(row=>[row.code,row]));
+ const seatFields=new Map([["field_users","fieldUsers"],["platform_users","platformUsers"]]);
+ const catalogFallbackQuotas=new Set(["branch_management","subscriber_management"]);
+ const quotaKeys=new Set([...seatFields.keys(),...catalogFallbackQuotas,"sms"]);
+ for(const k of quotaKeys)assert.ok(featureKeys.has(k),"missing operational quota: "+k);
+ for(const feature of seed.features){
+  assert.equal(feature.is_active,true,"inactive seed feature: "+feature.feature_key);
+  assert.equal(feature.feature_type==="quota",quotaKeys.has(feature.feature_key),"wrong quota type: "+feature.feature_key);
+ }
  assert.equal(seed.policies.length,100);
  const policyKeys=new Set();
  const institutionalExpected=[...featureKeys].filter(k=>!["powerhub_ai_assistant","support_chat"].includes(k));
  const allowed=new Map([...packageCodes].map(p=>[p,featureKeys]));allowed.set("institutional",new Set(institutionalExpected));
- for(const p of seed.policies){assert.ok(allowed.get(p.package_code)?.has(p.feature_key),"unknown or unexpected policy");const k=p.package_code+"|"+p.feature_key;assert.ok(!policyKeys.has(k),"duplicate package policy");policyKeys.add(k);}
+ for(const p of seed.policies){
+  assert.ok(allowed.get(p.package_code)?.has(p.feature_key),"unknown or unexpected policy");
+  const k=p.package_code+"|"+p.feature_key;
+  assert.ok(!policyKeys.has(k),"duplicate package policy");policyKeys.add(k);
+  const seatField=seatFields.get(p.feature_key), listed=catalogPackages.get(p.package_code);
+  assert.ok(["included","not_included","addon"].includes(p.policy),"unknown policy: "+k);
+  if(p.feature_key==="sms"){
+   assert.deepEqual([p.policy,p.source,p.limit_mode,p.default_limit],["addon","manual","fixed",0],"prepaid SMS default: "+k);
+  }else{
+   assert.equal(p.source,"catalog","unexpected policy source: "+k);
+   if(seatField){
+    assert.deepEqual([p.policy,p.limit_mode],["included","fixed"],"fixed seat policy: "+k);
+    assert.ok(Number.isSafeInteger(p.default_limit)&&p.default_limit>0,"invalid seat limit: "+k);
+    if(listed)assert.equal(p.default_limit,listed[seatField],"seat limit differs from published package: "+k);
+   }else if(catalogFallbackQuotas.has(p.feature_key)){
+    // The runtime resolver takes these limits from branches/includedSubscribers.
+    assert.deepEqual([p.policy,p.limit_mode,p.default_limit],["included","fixed",null],"catalog-backed quota: "+k);
+   }else{
+    assert.deepEqual([p.limit_mode,p.default_limit],["unlimited",null],"non-quota has a numeric limit: "+k);
+    if(["support_chat","powerhub_ai_assistant"].includes(p.feature_key))
+     assert.equal(p.policy,"addon","opt-in capability included by default: "+k);
+   }
+  }
+ }
  for(const [p,features] of allowed)for(const f of features)assert.ok(policyKeys.has(p+"|"+f),"missing package policy "+p+"|"+f);
  assert.equal(seed.aiDefaults.id,true);assert.equal(seed.aiDefaults.enabled,false);assert.equal(seed.aiDefaults.handoff_on_unknown,true);
  assert.deepEqual(seed.supportCapability,[{capability:"manageSupportChat",is_allowed:true,platform_role:"platform_support"}]);
