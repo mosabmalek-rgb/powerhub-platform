@@ -1,6 +1,8 @@
 -- Disposable candidate only. Standard and discounted receipts must take the
 -- same row locks in the same order, before either changes the invoice.
 -- The collector session row orders receipt vs. close in both directions.
+-- The scoped invoice row is the common payment lock. Do not also lock the
+-- raw invoice ID: that key overlaps the legacy bigint account/subscriber keys.
 BEGIN;
 DO $collector_lane$
 DECLARE
@@ -26,7 +28,10 @@ DECLARE
   for update;
   if not found then raise exception 'SUBSCRIBER_OUT_OF_SCOPE_OR_INACTIVE' using errcode='P0001'; end if;$n$;
   account_lock text:='select * into v_account from public.company_accounts where id=p_company_account_id and tenant_id=p_tenant_id and is_active=true for update';
-  invoice_lock text:='perform pg_advisory_xact_lock(p_invoice_id);';
+  raw_invoice_pattern constant text:='pg_advisory_xact_lock[[:space:]]*[(][[:space:]]*p_invoice_id[[:space:]]*[)]';
+  invoice_lock constant text:='perform pg_advisory_xact_lock(p_invoice_id);';
+  invoice_row constant text:='select * into v_invoice from public.invoices where id=p_invoice_id and tenant_id=p_tenant_id and site_id=p_site_id and subscriber_id=p_subscriber_id for update;';
+  legacy_invoice_writer_count integer;
   close_row text:='select * into v_session from public.collector_sessions where id=p_session_id and tenant_id=p_tenant_id and site_id=p_site_id for update';
   close_total text:='into v_expected from public.payments where collector_session_id=p_session_id';
 BEGIN
@@ -34,6 +39,12 @@ BEGIN
      OR current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'off'
      OR pg_is_in_recovery() THEN
     RAISE EXCEPTION 'CB_A_COLLECTOR_LOCK_DISPOSABLE_ONLY';
+  END IF;
+  SELECT count(*) INTO legacy_invoice_writer_count
+  FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+  WHERE n.nspname='public' AND p.prokind IN ('f','p') AND p.prosrc ~* raw_invoice_pattern;
+  IF legacy_invoice_writer_count<>2 THEN
+    RAISE EXCEPTION 'CB_A_RAW_INVOICE_LOCK_COHORT_DRIFT: %',legacy_invoice_writer_count;
   END IF;
   FOR target IN SELECT * FROM (VALUES
     ('standard','public.powerhub_create_payment(bigint,bigint,bigint,bigint,bigint,text,numeric,text,bigint,text,text,text,text,text,bigint,uuid)'),
@@ -62,10 +73,17 @@ BEGIN
         END IF;
         expected:=replace(expected,discount_subscriber_check,subscriber_lock);
       END IF;
-      IF strpos(expected,subscriber_lock)=0
+      IF (length(expected)-length(replace(expected,invoice_lock,'')))/length(invoice_lock)<>1
+         OR strpos(expected,invoice_row)<=strpos(expected,invoice_lock) THEN
+        RAISE EXCEPTION 'CB_A_SCOPED_INVOICE_ROW_LOCK_DRIFT: %',target.lane;
+      END IF;
+      expected:=replace(expected,
+        CASE WHEN target.lane='standard' THEN '    ' ELSE '  ' END||invoice_lock||chr(10),'');
+      IF expected ~* raw_invoice_pattern
+         OR strpos(expected,subscriber_lock)=0
          OR strpos(expected,account_lock)<=strpos(expected,subscriber_lock)
          OR strpos(expected,session_lock)<=strpos(expected,account_lock)
-         OR strpos(expected,invoice_lock)<=strpos(expected,session_lock) THEN
+         OR strpos(expected,invoice_row)<=strpos(expected,session_lock) THEN
         RAISE EXCEPTION 'CB_A_COLLECTOR_PAYMENT_ORDER_DRIFT: %',target.lane;
       END IF;
     END IF;
@@ -76,6 +94,7 @@ BEGIN
     END IF;
   END LOOP;
   RAISE NOTICE 'PR359_CBA_COLLECTOR_LOCK_ORDER_INSTALL_PASS; standard and discounted receipts; scoped session close; no ACL changes; global order not certified';
+  RAISE NOTICE 'PR359_CBA_SCOPED_INVOICE_ROW_LOCK_INSTALL_PASS; two raw invoice keys removed; scoped invoice row locks retained';
 END;
 $collector_lane$;
 COMMIT;

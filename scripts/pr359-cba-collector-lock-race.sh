@@ -7,8 +7,8 @@ cba_collector_lock_race() (
   [[ "$kind" == historical-candidate && "$clone" == pr359_runtime_integration_test ]]
   [[ "$GITHUB_ACTIONS" == true && "$GITHUB_REF" == refs/heads/test/cba-runtime-integration-20261207 ]]
   work="$(mktemp -d)"
-  writer= closer=
-  trap 'for pid in "$writer" "$closer"; do if [[ -n "$pid" ]]; then wait "$pid" || :; fi; done; rm -rf "$work"' EXIT
+  writer= closer= raw_holder=
+  trap 'for pid in "$writer" "$closer" "$raw_holder"; do if [[ -n "$pid" ]]; then wait "$pid" || :; fi; done; rm -rf "$work"' EXIT
   [[ "$(sql -qAt -c "SELECT current_database()='pr359_runtime_integration_test' AND current_user='postgres' AND current_setting('cron.launch_active_jobs',true)='off' AND NOT pg_is_in_recovery()" </dev/null)" == t ]]
   # Reuse the accepted fixture under a disjoint tenant and user. No queue
   # worker or provider is started; the standard receipt only commits data.
@@ -46,6 +46,30 @@ SQL
     )"
     [[ "$scope" =~ ^[0-9]+\|[0-9]+\|[0-9]+\|[0-9]+\|[0-9]+\|[0-9]+\|[0-9]+$ ]]
     IFS='|' read -r tenant site actor account subscriber session_id invoice_id <<<"$scope"
+    if [[ "$discounted" == true ]]; then
+      # An unrelated legacy lock can use the same numeric ID. Verify that
+      # the payment finishes its SQL while the unrelated key is still held.
+      sql -qAt >"$work/raw-holder" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL statement_timeout='24s';
+SET LOCAL application_name='cba_invoice_raw_lock_holder';
+SELECT pg_advisory_xact_lock($invoice_id::bigint);
+SELECT pg_sleep(15);
+ROLLBACK;
+SQL
+      raw_holder=$!
+      holder_ready=false
+      for _ in $(seq 1 55); do
+        if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity a JOIN pg_locks l ON l.pid=a.pid
+          WHERE a.datname=current_database() AND a.application_name='cba_invoice_raw_lock_holder'
+            AND a.wait_event='PgSleep' AND l.locktype='advisory' AND l.granted)" </dev/null)" == t ]]; then
+          holder_ready=true; break
+        fi
+        kill -0 "$raw_holder" 2>/dev/null || break
+        sleep 0.1
+      done
+      [[ "$holder_ready" == true ]] || { cat "$work/raw-holder" >&2; exit 1; }
+    fi
     sql -qAt -v discounted="$discounted" >"$work/writer" 2>&1 <<SQL &
 BEGIN;
 SET LOCAL statement_timeout='28s';
@@ -70,6 +94,12 @@ SQL
       sleep 0.1
     done
     [[ "$ready" == true ]] || { cat "$work/writer" >&2; exit 1; }
+    if [[ "$discounted" == true ]]; then
+      [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity a JOIN pg_locks l ON l.pid=a.pid
+        WHERE a.datname=current_database() AND a.application_name='cba_invoice_raw_lock_holder'
+          AND a.wait_event='PgSleep' AND l.locktype='advisory' AND l.granted)" </dev/null)" == t ]]
+      echo 'PR359_CBA_RESTORED_INVOICE_PAYMENT_RAW_KEY_INDEPENDENT_PASS; discounted and standard receipt functions completed while unrelated bigint key remained held' >&2
+    fi
     sql -qAt >"$work/closer" 2>&1 <<SQL &
 BEGIN;
 SET LOCAL statement_timeout='28s';
@@ -104,6 +134,7 @@ SQL
          AND collector_session_id=$session_id AND status='completed' AND amount=12)=$expected_payments
        AND NOT EXISTS(SELECT 1 FROM public.notification_messages WHERE tenant_id=$tenant)" </dev/null)" == t ]]
     if [[ "$discounted" == true ]]; then
+      wait "$raw_holder" || { cat "$work/raw-holder" >&2; exit 1; }; raw_holder=
       [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM public.invoices WHERE id=$invoice_id
          AND tenant_id=$tenant AND site_id=$site AND subscriber_id=$subscriber AND status='paid'
          AND total_amount=12 AND paid_amount=12 AND discount_amount=2 AND balance_due=0)
