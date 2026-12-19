@@ -96,12 +96,24 @@ test("protected archive independently matches archived capture and rejects chang
  assert.equal(expected.length,10);
  const result=verifyProtectedArchiveFingerprints(archive,fingerprints,expected);
  assert.equal(result.identities.length,10);
+ assert.equal(result.relationStructureVerified,true);
+ assert.equal(result.relationStructureCount,6);
+ assert.equal(result.fullExecutableDdlVerified,false);
  assert.equal(result.ownershipApproved,false);
  assert.equal(result.retirementApproved,false);
  for(const mutate of [
   a=>{a.functions[0].definition+=" ";a.functions[0].digest=createHash("sha256").update(a.functions[0].definition).digest("hex");},
   a=>{a.functions[0].security_definer=!a.functions[0].security_definer;},
   a=>{a.tables[0].relforcerowsecurity=!a.tables[0].relforcerowsecurity;},
+  a=>{a.tables[0].columns[0].type="integer";},
+  a=>{a.tables[1].columns[1].not_null=false;},
+  a=>{a.tables[2].constraints.pop();},
+  a=>{a.tables[0].indexes[0]=a.tables[0].indexes[0].replace("(id)","(tenant_id)");},
+  a=>{a.tables[1].policies=1;},
+  a=>{a.tables[2].triggers=1;},
+  a=>{a.sequences[0].seqmax="9223372036854775806";},
+  a=>{a.sequences[1].seqcache="2";},
+  a=>{a.sequences[2].owned_by="column id of table other";},
   a=>{a.sequences[0].acl="";},
   a=>{a.tables.push(a.tables[0]);},
   a=>{a.sequences.pop();},
