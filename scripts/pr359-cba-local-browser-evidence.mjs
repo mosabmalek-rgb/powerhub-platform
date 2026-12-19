@@ -94,3 +94,22 @@ export function verifyLocalMobileSuspensionEvidence(evidence,revision){
  assert.match(revision,/^[a-f0-9]{40}$/);
  assert.deepEqual(evidence,{format:"powerhub-cba-local-mobile-suspension-v3",revision,scope:"independent disposable restore only",activeDeviceDenied:true,storedCursorDenied:true,newAndReplayedWritesDenied:true,validPasswordDeniedDuringSuspension:true,storedRowsBefore:1,storedRowsAfterClear:1,exactReplayRestored:true,staleCursorRejectedAfterClear:true,rebootstrapRestored:true,resumedOutboxCommits:1,resumedOutboxExactReplays:1,resumedReadingDeltaProjected:true,logoutRevokedOldCredentials:true,sessionReplacement:{touchBeforeRecoveryKeptCurrent:true,concurrentRecoveryWinners:1,concurrentRecoveryRefusals:1,recoveryBeforeTouchDeniedOldDevice:true,revokedActivityUnchanged:true,revokedRefreshDenied:true,winningDeviceUsable:true},physicalDeviceTested:false},"invalid or stale mobile suspension evidence");return evidence;
 }
+
+// These are isolated runtime races, not proof of the global lock hierarchy.
+export function verifyLocalCollectorRaceEvidence(evidence,revision){
+ assert.match(revision,/^[0-9a-f]{40}$/);
+ assert.deepEqual(evidence,{
+  format:"powerhub-cba-local-collector-race-v2",revision,scope:"independent disposable restore only",
+  closeWaitObservedInAllCases:true,
+  committedReceipt:{payments:1,closingCash:17},rolledBackReceipt:{payments:0,closingCash:5},
+  discountedReceipt:{payments:1,closingCash:17,appliedDiscount:2,invoiceBalance:0},
+  openingCash:5,notificationsQueued:0,
+  scopedLockChecks:{
+   discountedInvoiceIndependentOfRawKey:true,readingStaleApprovalRejected:true,
+   subscriberStaleEditRejected:true,accountRollbackAndExactReplay:true,
+   transferLowerRowFirstAndExactReplay:true,
+  },
+  globalLockOrderApproved:false,releaseAuthorized:false,
+ },"missing, stale, or nonconforming independent collector lock evidence");
+ return evidence;
+}

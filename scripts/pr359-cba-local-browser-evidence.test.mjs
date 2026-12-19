@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {verifyLocalBrowserEvidence,verifyLocalFinancialEvidence,verifyLocalMobileSuspensionEvidence} from "./pr359-cba-local-browser-evidence.mjs";
+import {verifyLocalBrowserEvidence,verifyLocalFinancialEvidence,verifyLocalMobileSuspensionEvidence,verifyLocalCollectorRaceEvidence} from "./pr359-cba-local-browser-evidence.mjs";
 
 const revision = "a".repeat(40);
 const evidence = {
@@ -129,4 +129,30 @@ test("mobile suspension proof rejects stale or overbroad evidence",()=>{
  const mobile={format:"powerhub-cba-local-mobile-suspension-v3",revision,scope:"independent disposable restore only",activeDeviceDenied:true,storedCursorDenied:true,newAndReplayedWritesDenied:true,validPasswordDeniedDuringSuspension:true,storedRowsBefore:1,storedRowsAfterClear:1,exactReplayRestored:true,staleCursorRejectedAfterClear:true,rebootstrapRestored:true,resumedOutboxCommits:1,resumedOutboxExactReplays:1,resumedReadingDeltaProjected:true,logoutRevokedOldCredentials:true,sessionReplacement:{touchBeforeRecoveryKeptCurrent:true,concurrentRecoveryWinners:1,concurrentRecoveryRefusals:1,recoveryBeforeTouchDeniedOldDevice:true,revokedActivityUnchanged:true,revokedRefreshDenied:true,winningDeviceUsable:true},physicalDeviceTested:false};
  assert.deepEqual(verifyLocalMobileSuspensionEvidence(mobile,revision),mobile);
  for(const x of [{...mobile,sessionReplacement:undefined},{...mobile,sessionReplacement:{...mobile.sessionReplacement,concurrentRecoveryWinners:2}},{...mobile,sessionReplacement:{...mobile.sessionReplacement,revokedActivityUnchanged:false}},{...mobile,resumedOutboxCommits:2},{...mobile,staleCursorRejectedAfterClear:false},{...mobile,resumedReadingDeltaProjected:false},{...mobile,storedRowsAfterClear:2},{...mobile,physicalDeviceTested:true},{...mobile,newAndReplayedWritesDenied:false},{...mobile,revision:"b".repeat(40)}])assert.throws(()=>verifyLocalMobileSuspensionEvidence(x,revision));
+});
+
+test("requires all scoped collector races at the restored revision without global approval",()=>{
+  const collector={
+    format:"powerhub-cba-local-collector-race-v2",revision,scope:"independent disposable restore only",
+    closeWaitObservedInAllCases:true,
+    committedReceipt:{payments:1,closingCash:17},rolledBackReceipt:{payments:0,closingCash:5},
+    discountedReceipt:{payments:1,closingCash:17,appliedDiscount:2,invoiceBalance:0},
+    openingCash:5,notificationsQueued:0,
+    scopedLockChecks:{
+      discountedInvoiceIndependentOfRawKey:true,readingStaleApprovalRejected:true,
+      subscriberStaleEditRejected:true,accountRollbackAndExactReplay:true,
+      transferLowerRowFirstAndExactReplay:true,
+    },
+    globalLockOrderApproved:false,releaseAuthorized:false,
+  };
+  assert.deepEqual(verifyLocalCollectorRaceEvidence(collector,revision),collector);
+  for(const invalid of [
+    {...collector,revision:"b".repeat(40)},{...collector,format:"powerhub-cba-local-collector-race-v1"},
+    {...collector,scope:"production"},{...collector,notificationsQueued:1},
+    {...collector,globalLockOrderApproved:true},{...collector,releaseAuthorized:true},
+    {...collector,scopedLockChecks:undefined},
+    ...Object.keys(collector.scopedLockChecks).map(key=>({
+      ...collector,scopedLockChecks:{...collector.scopedLockChecks,[key]:false},
+    })),
+  ]) assert.throws(()=>verifyLocalCollectorRaceEvidence(invalid,revision),/independent collector lock evidence/);
 });

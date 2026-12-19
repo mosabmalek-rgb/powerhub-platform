@@ -4,6 +4,8 @@
 # receipt commit/rollback and a discounted collection before close.
 cba_collector_lock_race() (
   set -euo pipefail
+  revision="$(git rev-parse HEAD)"
+  [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
   [[ "$kind" == historical-candidate && "$clone" == pr359_runtime_integration_test ]]
   [[ "$GITHUB_ACTIONS" == true && "$GITHUB_REF" == refs/heads/test/cba-runtime-integration-20261207 ]]
   work="$(mktemp -d)"
@@ -98,7 +100,7 @@ SQL
       [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity a JOIN pg_locks l ON l.pid=a.pid
         WHERE a.datname=current_database() AND a.application_name='cba_invoice_raw_lock_holder'
           AND a.wait_event='PgSleep' AND l.locktype='advisory' AND l.granted)" </dev/null)" == t ]]
-      echo 'PR359_CBA_RESTORED_INVOICE_PAYMENT_RAW_KEY_INDEPENDENT_PASS; discounted and standard receipt functions completed while unrelated bigint key remained held' >&2
+      echo 'PR359_CBA_RESTORED_INVOICE_PAYMENT_RAW_KEY_INDEPENDENT_PASS; discounted receipt completed while unrelated bigint key remained held' >&2
     fi
     sql -qAt >"$work/closer" 2>&1 <<SQL &
 BEGIN;
@@ -456,5 +458,5 @@ SELECT (SELECT count(*) FROM public.account_transactions WHERE tenant_id=$tenant
 SQL
 )" == $'t\nt' ]]
   echo 'PR359_CBA_RESTORED_ACCOUNT_TRANSFER_ROW_ORDER_PASS; high-to-low transfer waits on lower row before touching higher row; paired entries; replay deduplicates' >&2
-  printf '{"format":"powerhub-cba-local-collector-race-v1","closeWaitObservedInAllCases":true,"committedReceipt":{"payments":1,"closingCash":17},"rolledBackReceipt":{"payments":0,"closingCash":5},"discountedReceipt":{"payments":1,"closingCash":17,"appliedDiscount":2,"invoiceBalance":0},"openingCash":5,"notificationsQueued":0,"globalLockOrderApproved":false,"releaseAuthorized":false}\n'
+  printf '{"format":"powerhub-cba-local-collector-race-v2","revision":"%s","scope":"independent disposable restore only","closeWaitObservedInAllCases":true,"committedReceipt":{"payments":1,"closingCash":17},"rolledBackReceipt":{"payments":0,"closingCash":5},"discountedReceipt":{"payments":1,"closingCash":17,"appliedDiscount":2,"invoiceBalance":0},"openingCash":5,"notificationsQueued":0,"scopedLockChecks":{"discountedInvoiceIndependentOfRawKey":true,"readingStaleApprovalRejected":true,"subscriberStaleEditRejected":true,"accountRollbackAndExactReplay":true,"transferLowerRowFirstAndExactReplay":true},"globalLockOrderApproved":false,"releaseAuthorized":false}\n' "$revision"
 )

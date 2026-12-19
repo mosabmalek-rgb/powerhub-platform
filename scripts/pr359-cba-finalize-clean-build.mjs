@@ -5,7 +5,7 @@ import {readFileSync,writeFileSync} from "node:fs";
 import {join} from "node:path";
 import {createHash} from "node:crypto";
 import {execFileSync} from "node:child_process";
-import {verifyLocalBrowserEvidence,verifyLocalFinancialEvidence,verifyLocalMobileSuspensionEvidence} from "./pr359-cba-local-browser-evidence.mjs";
+import {verifyLocalBrowserEvidence,verifyLocalFinancialEvidence,verifyLocalMobileSuspensionEvidence,verifyLocalCollectorRaceEvidence} from "./pr359-cba-local-browser-evidence.mjs";
 import {verifyLocalProviderRestore,compareHostedProviderObservation} from "./pr359-cba-provider-fingerprint.mjs";
 import {compareProviderComponents} from "./pr359-cba-provider-components.mjs";
 import {verifyReferenceSeedContract} from "./pr359-cba-reference-seed-contract.mjs";
@@ -40,13 +40,7 @@ for(const guard of ["realOpeningBalancesApproved","professionalCertification","h
 const localV2Preflight=json("local-v2-preflight.json");
 assert.ok(Number.isSafeInteger(localV2Preflight.observedAutomationRows)&&localV2Preflight.observedAutomationRows>0);
 assert.deepEqual(localV2Preflight,{format:"powerhub-cba-local-v2-preflight-v1",observedAutomationRows:localV2Preflight.observedAutomationRows,fencedMessages:3,legacyOrActiveRunBlockers:0,unfencedMessages:0,cutoverAuthorized:false});
-const localCollectorRace=json("local-collector-race.json");
-assert.deepEqual(localCollectorRace,{
- format:"powerhub-cba-local-collector-race-v1",closeWaitObservedInAllCases:true,
- committedReceipt:{payments:1,closingCash:17},rolledBackReceipt:{payments:0,closingCash:5},
- discountedReceipt:{payments:1,closingCash:17,appliedDiscount:2,invoiceBalance:0},
- openingCash:5,notificationsQueued:0,globalLockOrderApproved:false,releaseAuthorized:false,
-});
+const localCollectorRace=verifyLocalCollectorRaceEvidence(json("local-collector-race.json"),revision);
 const localStaffCapacityRace=json("local-staff-capacity-race.json");
 assert.deepEqual(localStaffCapacityRace,{format:"powerhub-cba-local-staff-capacity-race-v3",distinctSites:true,assignmentProbeRolledBack:true,competingAssignmentDenied:true,sharedAssignmentLockObserved:true,successfulRestorations:1,capacityDenied:1,exactReplay:true,activeSubaccounts:1,restoreAudits:1,globalLockOrderApproved:false});
 const localOfflineIssuerRace=json("local-offline-issuer-race.json");
@@ -186,7 +180,7 @@ const result={
  exposedRelationBoundary,
  localStaffCapacityRace,
  sourceBindings:bindings,
- evidenceHashes:Object.fromEntries(["a5-disposition.json","candidate-catalog.json","candidate-identity-comparison.json","independent-parity-report.json","historical-live-source-archive.json","verified-candidate-manifest.txt","reference-seed-committed-counts.json","reference-seed-candidate.json","local-browser-evidence.json","local-financial-evidence.json","local-accounting-document-closure.json","provider-restore-evidence.json","provider-fingerprint.sql","provider-components.json","local-mobile-suspension-evidence.json","local-v2-preflight.json","local-realtime-rollback.json","local-staff-capacity-race.json","local-offline-issuer-fence.json","local-offline-issuer-race.json"].map(name=>[name,digest(read(name))])),
+ evidenceHashes:Object.fromEntries(["a5-disposition.json","candidate-catalog.json","candidate-identity-comparison.json","independent-parity-report.json","historical-live-source-archive.json","verified-candidate-manifest.txt","reference-seed-committed-counts.json","reference-seed-candidate.json","local-browser-evidence.json","local-financial-evidence.json","local-accounting-document-closure.json","provider-restore-evidence.json","provider-fingerprint.sql","provider-components.json","local-mobile-suspension-evidence.json","local-v2-preflight.json","local-realtime-rollback.json","local-staff-capacity-race.json","local-offline-issuer-fence.json","local-offline-issuer-race.json","local-collector-race.json"].map(name=>[name,digest(read(name))])),
  historicalReplayAccepted:false,ownershipApproved:false,globalCallerClosureApproved:false,globalLockOrderApproved:false,
  hostedDeletionAuthorized:false,destructiveAllowlist:[],releaseAuthorized:false,cbAFinalAccepted:false
 };
