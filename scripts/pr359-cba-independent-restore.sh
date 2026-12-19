@@ -577,20 +577,23 @@ try:
     else:
         raise AssertionError("CB_A_REAL_AUTH_FRESH_POOL_NOT_READY")
     print("PR359_CBA_REAL_AUTH_FRESH_POOL_READY")
-    password = secrets.token_urlsafe(48)
-    email = "cba-mobile-http-reader@example.invalid"
-    request_auth = urllib.request.Request(auth_base + "/auth/v1/admin/users",
-        data=json.dumps({"email":email,"password":password,"email_confirm":True}).encode(),
-        headers={"Content-Type":"application/json","apikey":auth_admin,"Authorization":"Bearer "+auth_admin})
-    try:
-        with opener.open(request_auth, timeout=15) as response:
-            assert response.status in (200,201)
-            identity = json.load(response)
-    except urllib.error.HTTPError as exc:
-        raise AssertionError("CB_A_REAL_AUTH_CREATE_FAILED status="+str(exc.code)) from None
-    assert identity["email"] == email
-    auth_id = str(uuid.UUID(identity["id"]))
-    subprocess.run(docker + ["exec","-i",db_id,"psql","-X","-w","-h","/var/run/postgresql","-U","postgres","-d","pr359_runtime_integration_test","-v","ON_ERROR_STOP=1","-v","cba_auth_user_id="+auth_id],
+    def create_disposable_reader(email):
+        reader_password = secrets.token_urlsafe(48)
+        req = urllib.request.Request(auth_base + "/auth/v1/admin/users",
+            data=json.dumps({"email":email,"password":reader_password,"email_confirm":True}).encode(),
+            headers={"Content-Type":"application/json","apikey":auth_admin,"Authorization":"Bearer "+auth_admin})
+        try:
+            with opener.open(req, timeout=15) as response:
+                assert response.status in (200,201)
+                identity = json.load(response)
+        except urllib.error.HTTPError as exc:
+            raise AssertionError("CB_A_REAL_AUTH_CREATE_FAILED status="+str(exc.code)) from None
+        assert identity["email"] == email
+        return str(uuid.UUID(identity["id"])), reader_password
+    auth_id, password = create_disposable_reader("cba-mobile-http-reader@example.invalid")
+    field_auth_id, field_password = create_disposable_reader("cba-mounted-field-reader@example.invalid")
+    assert field_auth_id != auth_id
+    subprocess.run(docker + ["exec","-i",db_id,"psql","-X","-w","-h","/var/run/postgresql","-U","postgres","-d","pr359_runtime_integration_test","-v","ON_ERROR_STOP=1","-v","cba_auth_user_id="+auth_id,"-v","cba_field_auth_user_id="+field_auth_id],
         input=pathlib.Path("supabase/tests/pr359_cba_mobile_http_fixture.sql").read_bytes(), check=True)
     with tempfile.TemporaryDirectory(prefix="cba-http-") as tmp:
         path = pathlib.Path(tmp) / "gateway.env"
@@ -646,9 +649,10 @@ try:
     # Retain the same verified gateway while exercising the real application adapter.
     child_env = {**os.environ, "CBA_TRPC_GATEWAY": base, "CBA_TRPC_SCOPE": scope,
                  "CBA_TRPC_LOCAL_JWT": token("service_role"), "CBA_TRPC_FRESH_SOURCES": fresh_sources, "CBA_OFFLINE_PROOF_DB_ID": db_id,
-                 "CBA_LOCAL_AUTH_URL": auth_base, "CBA_LOCAL_AUTH_PUBLIC_KEY": auth_public, "CBA_MOBILE_AUTH_PASSWORD": password}
+                 "CBA_LOCAL_AUTH_URL": auth_base, "CBA_LOCAL_AUTH_PUBLIC_KEY": auth_public, "CBA_MOBILE_AUTH_PASSWORD": password,
+                 "CBA_MOUNTED_FIELD_AUTH_PASSWORD": field_password}
     subprocess.run(["pnpm", "exec", "tsx", "scripts/pr359-cba-correction-trpc-http.ts"],
-                   env=child_env, check=True, timeout=180)
+                   env=child_env, check=True, timeout=240)
 finally:
     if gateway is not None:
         subprocess.run(docker + ["rm", "-f", gateway], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)

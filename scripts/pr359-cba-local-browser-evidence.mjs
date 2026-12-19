@@ -13,6 +13,7 @@ export function verifyLocalBrowserEvidence(evidence, revision) {
     firstDeviceReadingRetained: true,
     authenticatedReload: true,
     offlineLeaseHours: 48,
+    ownMountedFieldColdCapture:{independentDeviceReceipt:true,coldServiceWorker:true,draftsAfterReload:1,protectedOriginCalls:0,elapsed48Hours:false},
     originLossLeaseUnchanged: true,
     cachedProfileBoundToLease: true,
     cachedProfileRetainedOnOriginLoss: true,

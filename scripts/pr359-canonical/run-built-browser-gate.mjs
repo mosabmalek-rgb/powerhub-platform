@@ -19,7 +19,7 @@ const localOrigin=value=>{
   return url.origin;
 };
 let appOrigin,authOrigin,email,password,subject,revision,evidencePath,offlineBrowserInput,offlineOutboxModule;
-let offlineUiSiteId;
+let offlineUiSiteId, mountedIssueDevice;
 if(realAuth){
   assert.equal(process.env.GITHUB_REF,"refs/heads/test/cba-runtime-integration-20261207");
   appOrigin=localOrigin(process.env.CBA_BROWSER_APP_ORIGIN);
@@ -139,6 +139,9 @@ const server = createServer(async (req, res) => {
     target.search=search;
     const incoming=request(target,{method:req.method,headers:{...req.headers,host:target.host}},upstream=>{
       if(upstream.statusCode===200&&isPassword)successfulPassword++;
+      if(upstream.statusCode===200&&req.method==="POST"&&pathname==="/api/trpc/powerhub.offlineReadings.issue"){
+        mountedIssueDevice=req.headers["x-powerhub-device-id"];
+      }
       if(upstream.statusCode===200&&pathname==="/api/trpc/auth.me"&&req.headers.authorization?.startsWith("Bearer "))successfulMe++;
       res.writeHead(upstream.statusCode??502,upstream.headers);
       upstream.pipe(res);
@@ -509,10 +512,10 @@ try {
     })()`;
     assert.equal(await evaluate(readLease),null,"new browser cannot start with a lease");
     assert.equal(await evaluate(cachedProfileState),"missing","new browser cannot start with a cached profile");
-    const submitFixturePassword=async evaluateInProfile=>{
+    const submitFixturePassword=async (evaluateInProfile,loginEmail=email,loginPassword=password)=>{
       assert.equal(await evaluateInProfile(`(()=>{
         const set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set;
-        for(const [id,value] of [["email",${JSON.stringify(email)}],["password",${JSON.stringify(password)}]]){
+        for(const [id,value] of [["email",${JSON.stringify(loginEmail)}],["password",${JSON.stringify(loginPassword)}]]){
           const el=document.getElementById(id); if(!el)return false;
           set.call(el,value);el.dispatchEvent(new Event("input",{bubbles:true}));
         }
@@ -849,6 +852,87 @@ try {
     assert.ok(!applicationCalls.slice(callsBeforeExpiryReconnect).some(isInvoiceMessagingList),
       "reauthentication and reload must not request invoice or delivery lists for the readings-only identity");
     console.log("PR359_NATIVE_BUILT_EXPIRED_LEASE_REAUTH_PASS reconnect_did_not_revive=true renewed_after_password=true permitted_first_route=true protected_reading_restored=true authenticated_reload=true branch_revalidated=true no_invoice_messaging_lists=true");
+    // A distinct authorized GoTrue fixture avoids reusing a grant or editing
+    // the prior reader's immutable device receipt. No key or grant enters IPC.
+    const mountedSubject=process.env.CBA_MOUNTED_FIELD_SUBJECT;
+    const mountedPassword=process.env.CBA_MOUNTED_FIELD_PASSWORD;
+    const mountedSubscriber=Number(process.env.CBA_MOUNTED_FIELD_SUBSCRIBER);
+    assert.match(mountedSubject??"",/^[a-f0-9-]{36}$/);
+    assert.notEqual(mountedSubject,subject);
+    assert.ok(mountedPassword?.length>=48&&Number.isSafeInteger(mountedSubscriber)&&mountedSubscriber>0);
+    const askMountedParent=async message=>{
+      assert.ok(process.connected);
+      const ac=new AbortController();
+      try{
+        const reply=once(process,"message",{signal:AbortSignal.any([ac.signal,AbortSignal.timeout(20000)])});
+        process.send(message);
+        const [response]=await reply;
+        assert.deepEqual(response,{type:message.type+"-ack",passed:true},"independent mounted fixture receipt");
+      }finally{ac.abort();}
+    };
+    const mounted=await connectTarget(await (await fetch("http://127.0.0.1:"+port+"/json/version")).json());
+    try {
+      const {browserContextId}=await mounted.send("Target.createBrowserContext",{});
+      try{
+        const {targetId}=await mounted.send("Target.createTarget",{url:"about:blank",browserContextId});
+        const {sessionId}=await mounted.send("Target.attachToTarget",{targetId,flatten:true});
+        const inTab=expression=>mounted.evalInTab(expression,sessionId);
+        const tabGo=async path=>{
+          const result=await mounted.send("Page.navigate",{url:origin+path},sessionId);
+          assert.ok(!result.errorText,result.errorText);
+        };
+        const beforePassword=successfulPassword;
+        await tabGo("/workspace?mounted-own-device");
+        await until("Second fixture login did not load",()=>inTab(loginReady));
+        await submitFixturePassword(inTab,"cba-mounted-field-reader@example.invalid",mountedPassword);
+        await until("Second fixture did not establish an independent signed lease",async()=>
+          successfulPassword===beforePassword+1 && (await inTab(readLease))?.userId===mountedSubject);
+        const fieldPath="/field-offline/"+offlineUiSiteId;
+        const fieldButton='[...document.querySelectorAll("button")].find(b=>b.textContent.trim()==="إصدار أو تجديد التصريح"&&!b.disabled)';
+        await tabGo(fieldPath+"?authorized-mounted-online");
+        await until("Authorized field app is not ready on the second device",()=>
+          inTab(`Boolean((${fieldButton}) && navigator.serviceWorker.controller?.scriptURL.endsWith("/sw.js?v=8"))`));
+        await askMountedParent({type:"cba-mounted-field-arm"});
+        assert.equal(await inTab(`(()=>{(${fieldButton}).click();return true;})()`),true);
+        await until("Real field UI did not issue and store a matching grant",()=>inTab(
+          'document.body.textContent.includes("تم حفظ تصريح القراءات لهذا الجهاز والفرع.")&&document.body.textContent.includes("التصريح صالح حتى")'));
+        assert.ok(typeof mountedIssueDevice==="string"&&/^[a-f0-9-]{36}$/.test(mountedIssueDevice));
+        await askMountedParent({type:"cba-mounted-field-seal",deviceId:mountedIssueDevice});
+        assert.equal(await inTab("globalThis.cbaOriginalMountedDocument=true"),true);
+        await mounted.send("Network.enable",{},sessionId);
+        await mounted.send("Network.emulateNetworkConditions",{
+          offline:true,latency:0,downloadThroughput:0,uploadThroughput:0,connectionType:"none",
+        },sessionId);
+        const callsBeforeCapture=applicationCalls.length;
+        unavailable=true; // The service worker must not fetch through the fixture origin.
+        const coldPath=fieldPath+"?authorized-mounted-cold";
+        await tabGo(coldPath);
+        const rosterOption=`document.querySelector('select[aria-label="المشترك"] option[value="${mountedSubscriber}"]')`;
+        await until("Cold mounted field did not restore its own signed roster without network",()=>inTab(
+          `navigator.onLine===false && navigator.serviceWorker.controller?.scriptURL.endsWith("/sw.js?v=8") &&
+          location.search==="?authorized-mounted-cold" && !globalThis.cbaOriginalMountedDocument &&
+          Boolean(${rosterOption})`));
+        assert.equal(await inTab(`(()=>{
+          const option=${rosterOption};
+          const select=option.closest("select");
+          const input=document.querySelector('input[aria-label="قراءة العداد"]');
+          Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,"value").set.call(select,option.value);
+          select.dispatchEvent(new Event("change",{bubbles:true}));
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(input,"80.25");
+          input.dispatchEvent(new Event("input",{bubbles:true}));
+          return true;
+        })()`),true);
+        assert.equal(await inTab(`(()=>{const input=document.querySelector('input[aria-label="قراءة العداد"]');input.form.requestSubmit();return true;})()`),true);
+        await until("Offline-only draft was not saved from the mounted UI",()=>inTab(
+          'document.body.textContent.includes("تم حفظ القراءة محليًا للمراجعة فقط.")&&document.body.textContent.includes("المسودات: 1")'));
+        await tabGo(fieldPath+"?authorized-mounted-reload");
+        await until("Offline mounted reload lost the exact one local draft",()=>inTab(
+          `navigator.onLine===false && location.search==="?authorized-mounted-reload" &&
+          Boolean(${rosterOption}) && document.body.textContent.includes("المسودات: 1")`));
+        assert.equal(applicationCalls.length,callsBeforeCapture,"cold authorized field route did not reach a protected endpoint");
+        console.log("PR359_NATIVE_BUILT_MOUNTED_OWN_GRANT_COLD_CAPTURE_PASS own_device_committed=true real_gotrue=true service_worker=true disconnected=true local_drafts=1 after_reload=1 app_calls=0 elapsed_48h=false");
+      }finally{unavailable=false;await mounted.send("Target.disposeBrowserContext",{browserContextId});}
+    }finally{mounted.socket.close();}
     // Only fixed scope and successful assertions are exported, never data
     // from the browser profile, credentials, or transient fixture paths.
     assert.ok(durableReviewAcknowledgement,"missing cold browser acknowledgement evidence");
@@ -856,6 +940,7 @@ try {
     await writeFile(evidencePath,JSON.stringify({
       format:"powerhub-cba-local-browser-evidence-v3",revision,durableReviewAcknowledgement,
       mountedFieldQueueEvidence,verificationOnlyReconnectVerified,
+      ownMountedFieldColdCapture:{independentDeviceReceipt:true,coldServiceWorker:true,draftsAfterReload:1,protectedOriginCalls:0,elapsed48Hours:false},
       scope:"independent disposable restore only",
       realPasswordExchanges:1,authenticatedReload:true,
       secondDevicePasswordAccepted:true,secondDeviceOfflineLeaseDenied:true,

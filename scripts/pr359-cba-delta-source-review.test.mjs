@@ -150,3 +150,88 @@ test("inter-site transfer prelocks the settlement trigger's scopes before its so
  assert.deepEqual([...prelocks.matchAll(/'powerhub-financial-settlement-site:'\|\|p_tenant_id::text\|\|':'\|\|(least|greatest)\(p_from_site_id,p_to_site_id\)::text,0/g)].map(m=>m[1]),["least","greatest"]);
  assert.match(overlay,/replace\(expected,inter_site_period_anchor,inter_site_settlement_locks\|\|inter_site_period_anchor\)/);
 });
+
+// This source contract records reviewed lock edges, including conflicts; it
+// must not turn a source census into an approval of runtime/global ordering.
+test("finance lock source contract retains reverse edges and fails closed on drift",async t=>{
+ const {readFile,readdir}=await import("node:fs/promises");
+ const root="supabase/migrations/";
+ const pins={
+  expense:[root+"20260930163000_powerhub_expense_account_linkage.sql","6729af0870dade7bcf551d55c82ddbda9f3482f2dfc5c3a7d2cab433f406cc88"],
+  supplier:[root+"20261022183000_powerhub_supplier_return_actor_audit_role_fix.sql","61d38e41919060291fd8e96af7656bd5afd0d1b62fd1f252741cac327462f1e1"],
+  payroll:[root+"20261104203839_powerhub_payroll_expense_account_linkage.sql","b6892732c507d3294a507f73c2a6a8f75a1d40435c66d7886616951b36670c4c"],
+  d3:[root+"20261114120000_powerhub_financial_d3_source_period_guard.sql","d4698b06dd25323ea93d8a44103a7e58e83674c8ecf657eff06268f685c94043"],
+  d4:[root+"20261114130000_powerhub_financial_d4_operational_source_period_guard.sql","a7bda70faf1325edca9a287905eeaa77da2da4832e2c53fb5cb282dbb71df8b3"],
+  settlement:[root+"20261104231115_powerhub_inventory_accounting_treatment.sql","9a70701fa907582b5100fafcf17e045e9306a3b709d427d3b155a638f3409380"],
+  attachment:[root+"20261104131827_powerhub_financial_settlement_source_write_guard.sql","86f30da92bed02725c18293712be3a4210f6109fa5717138a1f1ea5dc744a72c"],
+  close:[root+"20261114203000_powerhub_financial_d6_versioned_accrual_fingerprint.sql","dfd656bfc0202a6ecfdec091ea2da49f87cb5610540f051fe22b38210e5e1c7c"],
+  supplierDate:[root+"20261021134343_powerhub_supplier_returns_integrated.sql","155a792b4d00e636ea0f26b71cfbc3900e3b57bdaa4e6343ce819984d336b793"],
+  expenseDate:[root+"0002_powerhub_operations.sql","a5c2b74b13bddb604fd349fb8845c76174d89dbf6addd4a575b191b4751f7733"],
+  overlay:["supabase/tests/fixtures/pr359_cba_collector_lock_candidate_20261218.sql","654d1424723e0ef2815ae93b039740caf3ce84afdb6b4e8511b729aeae4e3a24"],
+ };
+ const bind=(text,path,sha)=>{
+  assert.equal(createHash("sha256").update(text).digest("hex"),sha,"lock review binding changed: "+path);
+  return text.toLowerCase();
+ };
+ const bodies=Object.fromEntries(await Promise.all(Object.entries(pins).map(async ([id,[path,sha]])=>[id,bind(await readFile(path,"utf8"),path,sha)])));
+ assert.throws(()=>bind("unreviewed",...pins.expense),/lock review binding changed/);
+ const latest=new Map();
+ const roots={powerhub_create_expense_with_account:"expense",powerhub_inventory_return_to_supplier:"supplier",
+  powerhub_pay_payroll:"payroll",powerhub_financial_accrual_guard_source_write:"d3",
+  powerhub_financial_accrual_guard_d4_sources:"d4",powerhub_financial_accrual_period_lock:"close"};
+ for(const file of (await readdir(root)).filter(x=>x.endsWith(".sql")).sort()){
+  const body=await readFile(root+file,"utf8");
+  for(const m of body.matchAll(/create\s+(?:or\s+replace\s+)?function\s+public\.(\w+)\s*\(/gi)){
+   if(Object.hasOwn(roots,m[1].toLowerCase()))latest.set(m[1].toLowerCase(),root+file);
+  }
+ }
+ for(const [routine,id] of Object.entries(roots))assert.equal(latest.get(routine),pins[id][0],"unreviewed routine source: "+routine);
+ const ordered=(id,...anchors)=>{
+  let offset=0;
+  for(const text of anchors){
+   const at=bodies[id].indexOf(text,offset);
+   assert.ok(at>=0,"unreviewed lock anchor: "+id+" / "+text);
+   offset=at+text.length;
+  }
+ };
+ ordered("expense","from public.company_accounts","for update;","insert into public.expenses");
+ ordered("expenseDate","create table public.expenses","occurred_at timestamptz not null default now()");
+ ordered("supplier","if v_refund_amount>0 then","select ca.* into v_account from public.company_accounts ca","for update;",
+  "insert into public.supplier_purchase_returns","insert into public.inventory_stock_movements","v_return.returned_at,p_user_id");
+ ordered("supplierDate","returned_at timestamptz not null default now()");
+ ordered("payroll","from public.company_accounts","for update;","insert into public.expenses","insert into public.account_transactions","update public.payroll_runs set status='paid'");
+ ordered("d3","v_month:=to_char((v_event::timestamptz at time zone 'asia/gaza')::date,'yyyy-mm')",
+  "'powerhub:accrual-period:'","create trigger d3_accrual_expense_source_guard","before insert or delete or update on public.expenses");
+ ordered("d4","v_period:=v_row->>'period'","v_row->>'occurred_at'","'powerhub:accrual-period:'",
+  "before insert or update or delete on public.payroll_runs","before insert or update or delete on public.inventory_stock_movements");
+ ordered("attachment","before insert or update or delete on public.account_transactions","before insert or update or delete on public.supplier_purchase_returns");
+ ordered("settlement","when 'supplier_purchase_returns' then","if new.status='posted' then","'powerhub-financial-settlement-site:'");
+ ordered("close","function public.powerhub_financial_accrual_period_lock","'powerhub:accrual-period:'","period=p_period for update;");
+ ordered("overlay","'powerhub_create_expense_with_account'","expected:=regexp_replace(original,raw_pattern,'','i')","inter_site_settlement_locks");
+ const contract={
+  expense:["account","currentPeriod","settlement"],
+  supplierCashReturn:["account","settlement","currentPeriod"],
+  payroll:["account","currentPeriod","settlement","originalPeriodIfDistinct"],
+  periodClose:["targetPeriod","reviewRow"],
+  unresolved:["external/dynamic callers","live installed trigger/FK graph","Delta publication rank"],
+  globalLockOrderApproved:false,
+ };
+ // These known paths contradict a universal period -> account rank, and
+ // both period -> settlement and settlement -> period occur in the cohort.
+ assert.deepEqual(Object.entries(contract).filter(([,path])=>Array.isArray(path)&&path[0]==="account").map(([name])=>name),
+  ["expense","supplierCashReturn","payroll"]);
+ assert.ok(contract.expense.indexOf("currentPeriod")<contract.expense.indexOf("settlement"));
+ assert.ok(contract.supplierCashReturn.indexOf("settlement")<contract.supplierCashReturn.indexOf("currentPeriod"));
+ // This cycle is in lock classes, not an assertion that every invocation
+ // shares an exact key. On a shared site/month the two current-period
+ // edges use the very same key families established by the bindings.
+ const edge=(path,a,b)=>path.indexOf(a)>=0&&path.indexOf(a)<path.indexOf(b);
+ assert.ok(edge(contract.expense,"currentPeriod","settlement"));
+ assert.ok(edge(contract.supplierCashReturn,"settlement","currentPeriod"));
+ const classRankConflicts=[
+  {classes:["currentPeriod","settlement","currentPeriod"],sources:["expense","supplierCashReturn"]},
+  {classes:["account","currentPeriod","account"],sources:["expense/supplierCashReturn/payroll","hypothetical transfer-only prelock"],hypothetical:true},
+ ];
+ assert.equal(contract.globalLockOrderApproved,false);
+ t.diagnostic(JSON.stringify({...contract,classRankConflicts}));
+});

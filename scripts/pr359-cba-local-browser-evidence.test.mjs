@@ -14,6 +14,7 @@ const evidence = {
   firstDeviceReadingRetained: true,
   authenticatedReload: true,
   offlineLeaseHours: 48,
+  ownMountedFieldColdCapture:{independentDeviceReceipt:true,coldServiceWorker:true,draftsAfterReload:1,protectedOriginCalls:0,elapsed48Hours:false},
   originLossLeaseUnchanged: true,
   cachedProfileBoundToLease: true,
   cachedProfileRetainedOnOriginLoss: true,
@@ -57,6 +58,9 @@ test("accepts the exact disposable browser evidence at its own revision", () => 
 test("rejects stale, incomplete or broader claims rather than finalizing them", () => {
   for (const value of [
     null, {...evidence, revision: "b".repeat(40)}, {...evidence, offlineLeaseHours: undefined},
+    {...evidence, ownMountedFieldColdCapture:undefined},
+    {...evidence, ownMountedFieldColdCapture:{...evidence.ownMountedFieldColdCapture,elapsed48Hours:true}},
+    {...evidence, ownMountedFieldColdCapture:{...evidence.ownMountedFieldColdCapture,protectedOriginCalls:1}},
     {...evidence, offlineLeaseHours: 49}, {...evidence, originLossLeaseUnchanged: false},
     {...evidence, simulatedExpiryProtectedReadingsRouteDenied: false}, {...evidence, simulatedExpiryProtectedReadingOriginCalls: 1},
     {...evidence, simulatedExpiryLeasePresentBefore: false}, {...evidence, simulatedExpiryLeasePurgedAtBoundary: undefined},

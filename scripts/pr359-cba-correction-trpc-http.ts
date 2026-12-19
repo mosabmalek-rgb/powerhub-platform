@@ -677,6 +677,19 @@ async function main(){
    "Chromium subscriber must be in authenticated roster");
   const offlineBrowserInput=JSON.stringify({...offlineBrowserGrant,publicKey:await exportJWK(keys.publicKey),
    subscriberId:browserReviewSubscriber});
+  const mountedEmail="cba-mounted-field-reader@example.invalid";
+  const mountedPassword=process.env.CBA_MOUNTED_FIELD_AUTH_PASSWORD;
+  assert.ok(mountedPassword&&mountedPassword.length>=48);
+  const {data:mountedReader,error:mountedReaderError}=await supabaseAdmin().from("users")
+   .select("auth_user_id").eq("email",mountedEmail).single();
+  assert.ok(!mountedReaderError&&mountedReader?.auth_user_id&&strictUuid(mountedReader.auth_user_id));
+  const mountedSubject=mountedReader.auth_user_id as string;
+  assert.notEqual(mountedSubject,browserFixture.auth_user_id);
+  const {data:mountedSubscriberRow,error:mountedSubscriberError}=await supabaseAdmin().from("subscribers")
+   .select("id").eq("tenant_id",tenant).eq("site_id",site).eq("phone","0000000996").single();
+  assert.ok(!mountedSubscriberError&&mountedSubscriberRow);
+  const mountedSubscriber=Number(mountedSubscriberRow.id);
+  assert.ok(Number.isSafeInteger(mountedSubscriber)&&mountedSubscriber>0);
   const browser=spawn(process.execPath,["scripts/pr359-canonical/run-built-browser-gate.mjs","--real-local-auth"],{
    stdio:["pipe","inherit","inherit","ipc"],
    env:{
@@ -686,6 +699,8 @@ async function main(){
     CBA_BROWSER_APP_ORIGIN:origin,CBA_BROWSER_AUTH_PROXY:process.env.SUPABASE_URL,
     CBA_BROWSER_AUTH_KEY:publicAuthKey,CBA_BROWSER_EMAIL:fixtureEmail,
     CBA_BROWSER_PASSWORD:process.env.CBA_MOBILE_AUTH_PASSWORD,CBA_BROWSER_SUBJECT:browserFixture.auth_user_id,
+    CBA_MOUNTED_FIELD_SUBJECT:mountedSubject,CBA_MOUNTED_FIELD_PASSWORD:mountedPassword,
+    CBA_MOUNTED_FIELD_SUBSCRIBER:String(mountedSubscriber),
    },
   });
   let persistedReviewVerified=false;
@@ -729,7 +744,37 @@ async function main(){
    console.log("PR359_CBA_A4_PERSISTED_BROWSER_RECONNECT_PASS cold_indexeddb=true fresh_gotrue=true same_device=true one_reading=true exact_replay=true invoices=0 runtime_enabled=false mounted_local_runtime=true");
    return receipt;
   };
-  browser.once("message",message=>{
+  let mountedArmAt:number|undefined,mountedReceiptSealed=false;
+  const mountedFence=()=>cloneSql("SELECT device_id,extract(epoch FROM reserved_until)::bigint "+
+   "FROM powerhub_private.cba_offline_reading_device_fences WHERE user_id='"+mountedSubject+"'::uuid");
+  const mountedStage=async(message:unknown)=>{
+   const parsed=z.discriminatedUnion("type",[
+    z.object({type:z.literal("cba-mounted-field-arm")}).strict(),
+    z.object({type:z.literal("cba-mounted-field-seal"),deviceId:z.string().uuid()}).strict(),
+   ]).parse(message);
+   if(parsed.type==="cba-mounted-field-arm"){
+    assert.ok(persistedReviewVerified&&mountedArmAt===undefined&&!process.env.POWERHUB_CBA_OFFLINE_PRIVATE_JWK);
+    assert.equal(await mountedFence(),"","fresh mounted browser identity has no prior offline fence");
+    mountedArmAt=offlineClockSeconds();
+    process.env.POWERHUB_CBA_OFFLINE_PRIVATE_JWK=JSON.stringify(await exportJWK(keys.privateKey));
+   }else{
+    assert.ok(mountedArmAt!==undefined&&!mountedReceiptSealed&&strictUuid(parsed.deviceId));
+    delete process.env.POWERHUB_CBA_OFFLINE_PRIVATE_JWK;
+    const [device,expiry]= (await mountedFence()).split("|");
+    assert.equal(device,parsed.deviceId,"durable fence must belong to the issuing browser device");
+    assert.ok(Number(expiry)>offlineClockSeconds()&&Number(expiry)<=mountedArmAt+48*3600+30,
+     "mounted fixture reservation must be positive and bounded by the issuance window");
+    mountedReceiptSealed=true;
+   }
+   return parsed.type+"-ack";
+  };
+  browser.on("message",message=>{
+   const type=(message as {type?:unknown}|null)?.type;
+   if(type==="cba-mounted-field-arm"||type==="cba-mounted-field-seal"){
+    void mountedStage(message).then(type=>{if(browser.connected)browser.send({type,passed:true});},
+     ()=>{delete process.env.POWERHUB_CBA_OFFLINE_PRIVATE_JWK;if(browser.connected)browser.send({type:type+"-ack",passed:false});});
+    return;
+   }
    void completeBrowserReview(message).then(
     receipt=>{if(browser.connected)browser.send({type:"cba-cached-review-receipt",passed:true,receipt,verificationOnlyReconnectVerified});},
     error=>{
@@ -742,6 +787,10 @@ async function main(){
   const [browserExit]=await once(browser,"exit");
   assert.equal(browserExit,0,"real local browser auth proof");
   assert.equal(persistedReviewVerified,true,"persisted Chromium draft reconnect was not verified");
+  assert.equal(mountedReceiptSealed,true,"mounted browser did not issue a real device-bound grant");
+  assert.equal(process.env.POWERHUB_CBA_OFFLINE_PRIVATE_JWK,undefined,"disposable key must be withdrawn before offline capture");
+  assert.equal(await cloneSql("SELECT (SELECT count(*) FROM public.meter_readings WHERE subscriber_id="+mountedSubscriber+
+   "),(SELECT count(*) FROM public.invoices WHERE subscriber_id="+mountedSubscriber+")"),"0|0","offline-only fixture must remain local");
   // After all reading/application checks, exercise the real settlement
   // lifecycle on the disposable clone only, through the same protected API.
   const createSettlement={...settlementScope,actualCash:222,notes:"Disposable CB-A reconciliation lifecycle"};
