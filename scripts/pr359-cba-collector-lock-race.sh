@@ -520,6 +520,12 @@ SELECT EXISTS (
    AND w.application_name='cba_inter_site_reverse' AND h.application_name='cba_inter_site_lower'
    AND l.locktype='advisory' AND l.objsubid=1 AND NOT l.granted
    AND l.classid::bigint=((k.low>>32)&4294967295) AND l.objid::bigint=(k.low&4294967295)
+   AND (SELECT count(*) FROM pg_locks cal CROSS JOIN (VALUES ($site),($sibling_site)) AS sites(site_id)
+     CROSS JOIN LATERAL (SELECT hashtextextended('powerhub:accrual-period:$tenant:'||sites.site_id||':'||
+       to_char(w.xact_start AT TIME ZONE 'Asia/Gaza','YYYY-MM'),0) AS lock_key) accrual
+     WHERE cal.pid=w.pid AND cal.locktype='advisory' AND cal.objsubid=1 AND cal.granted
+       AND cal.classid::bigint=((accrual.lock_key>>32)&4294967295)
+       AND cal.objid::bigint=(accrual.lock_key&4294967295))=2
    AND NOT EXISTS (SELECT 1 FROM pg_locks held WHERE held.pid=w.pid AND held.locktype='advisory'
      AND held.objsubid=1 AND held.granted AND held.classid::bigint=((k.high>>32)&4294967295)
      AND held.objid::bigint=(k.high&4294967295))
@@ -547,6 +553,6 @@ SELECT result->>'alreadyCreated'='true'
 FROM replay;
 SQL
 )" == t ]]
-  echo 'PR359_CBA_RESTORED_INTER_SITE_SETTLEMENT_ORDER_PASS; exact lower scope waited first; two branch entries; exact replay' >&2
-  printf '{"format":"powerhub-cba-local-collector-race-v2","revision":"%s","scope":"independent disposable restore only","closeWaitObservedInAllCases":true,"committedReceipt":{"payments":1,"closingCash":17},"rolledBackReceipt":{"payments":0,"closingCash":5},"discountedReceipt":{"payments":1,"closingCash":17,"appliedDiscount":2,"invoiceBalance":0},"openingCash":5,"notificationsQueued":0,"scopedLockChecks":{"discountedInvoiceIndependentOfRawKey":true,"readingStaleApprovalRejected":true,"subscriberStaleEditRejected":true,"accountRollbackAndExactReplay":true,"transferLowerRowFirstAndExactReplay":true,"interSiteSettlementLowerScopeFirstAndExactReplay":true},"globalLockOrderApproved":false,"releaseAuthorized":false}\n' "$revision"
+  echo 'PR359_CBA_RESTORED_INTER_SITE_SETTLEMENT_ORDER_PASS; both accrual keys held before lower settlement wait; higher settlement not yet held; two branch entries; exact replay' >&2
+  printf '{"format":"powerhub-cba-local-collector-race-v2","revision":"%s","scope":"independent disposable restore only","closeWaitObservedInAllCases":true,"committedReceipt":{"payments":1,"closingCash":17},"rolledBackReceipt":{"payments":0,"closingCash":5},"discountedReceipt":{"payments":1,"closingCash":17,"appliedDiscount":2,"invoiceBalance":0},"openingCash":5,"notificationsQueued":0,"scopedLockChecks":{"discountedInvoiceIndependentOfRawKey":true,"readingStaleApprovalRejected":true,"subscriberStaleEditRejected":true,"accountRollbackAndExactReplay":true,"transferLowerRowFirstAndExactReplay":true,"interSiteSettlementLowerScopeFirstAndExactReplay":true,"interSiteAccrualKeysHeldBeforeSettlementWait":true},"globalLockOrderApproved":false,"releaseAuthorized":false}\n' "$revision"
 )

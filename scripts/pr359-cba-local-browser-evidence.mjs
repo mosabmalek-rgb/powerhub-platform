@@ -92,7 +92,7 @@ export function verifyLocalFinancialEvidence(evidence, revision) {
 
 export function verifyLocalMobileSuspensionEvidence(evidence,revision){
  assert.match(revision,/^[a-f0-9]{40}$/);
- assert.deepEqual(evidence,{format:"powerhub-cba-local-mobile-suspension-v3",revision,scope:"independent disposable restore only",activeDeviceDenied:true,storedCursorDenied:true,newAndReplayedWritesDenied:true,validPasswordDeniedDuringSuspension:true,storedRowsBefore:1,storedRowsAfterClear:1,exactReplayRestored:true,staleCursorRejectedAfterClear:true,rebootstrapRestored:true,resumedOutboxCommits:1,resumedOutboxExactReplays:1,resumedReadingDeltaProjected:true,logoutRevokedOldCredentials:true,sessionReplacement:{touchBeforeRecoveryKeptCurrent:true,concurrentRecoveryWinners:1,concurrentRecoveryRefusals:1,recoveryBeforeTouchDeniedOldDevice:true,revokedActivityUnchanged:true,revokedRefreshDenied:true,winningDeviceUsable:true},physicalDeviceTested:false},"invalid or stale mobile suspension evidence");return evidence;
+ assert.deepEqual(evidence,{format:"powerhub-cba-local-mobile-suspension-v3",revision,scope:"independent disposable restore only",activeDeviceDenied:true,storedCursorDenied:true,newAndReplayedWritesDenied:true,validPasswordDeniedDuringSuspension:true,storedRowsBefore:1,storedRowsAfterClear:1,exactReplayRestored:true,staleCursorRejectedAfterClear:true,rebootstrapRestored:true,resumedOutboxCommits:1,resumedOutboxExactReplays:1,resumedReadingDeltaProjected:true,logoutRevokedOldCredentials:true,sessionReplacement:{touchBeforeRecoveryKeptCurrent:true,concurrentRecoveryWinners:1,concurrentRecoveryRefusals:1,recoveryBeforeTouchDeniedOldDevice:true,revokedActivityUnchanged:true,revokedRefreshDenied:true,winningDeviceUsable:true},pinnedAndroidResponse:{head:"a54f299c55a0424a84ff7e4e852e69aad8bcc18b",blob:"8a4da94bfabe14839f1cce9aec60cf06879479d6",operations:["login","refresh","profile","reading-cycle","bootstrap","delta","reading"]},physicalDeviceTested:false},"invalid or stale mobile suspension evidence");return evidence;
 }
 
 // These are isolated runtime races, not proof of the global lock hierarchy.
@@ -107,7 +107,7 @@ export function verifyLocalCollectorRaceEvidence(evidence,revision){
   scopedLockChecks:{
    discountedInvoiceIndependentOfRawKey:true,readingStaleApprovalRejected:true,
    subscriberStaleEditRejected:true,accountRollbackAndExactReplay:true,
-   transferLowerRowFirstAndExactReplay:true,interSiteSettlementLowerScopeFirstAndExactReplay:true,
+   transferLowerRowFirstAndExactReplay:true,interSiteSettlementLowerScopeFirstAndExactReplay:true,interSiteAccrualKeysHeldBeforeSettlementWait:true,
   },
   globalLockOrderApproved:false,releaseAuthorized:false,
  },"missing, stale, or nonconforming independent collector lock evidence");

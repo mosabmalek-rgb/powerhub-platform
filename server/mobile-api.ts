@@ -1110,7 +1110,7 @@ export function registerMobileApi(app: Express) {
     return res.status(row.replayed ? 200 : 201).json({
       id: toNumber(row.reading_id),
       status: row.status,
-      consumptionKwh: row.consumption_kwh,
+      consumptionKwh: row.consumption_kwh == null ? null : String(row.consumption_kwh),
       replayed: Boolean(row.replayed),
     });
   });

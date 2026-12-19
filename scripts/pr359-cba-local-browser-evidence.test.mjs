@@ -126,9 +126,9 @@ test("requires same-revision finance proof without certifying the candidate", ()
 });
 
 test("mobile suspension proof rejects stale or overbroad evidence",()=>{
- const mobile={format:"powerhub-cba-local-mobile-suspension-v3",revision,scope:"independent disposable restore only",activeDeviceDenied:true,storedCursorDenied:true,newAndReplayedWritesDenied:true,validPasswordDeniedDuringSuspension:true,storedRowsBefore:1,storedRowsAfterClear:1,exactReplayRestored:true,staleCursorRejectedAfterClear:true,rebootstrapRestored:true,resumedOutboxCommits:1,resumedOutboxExactReplays:1,resumedReadingDeltaProjected:true,logoutRevokedOldCredentials:true,sessionReplacement:{touchBeforeRecoveryKeptCurrent:true,concurrentRecoveryWinners:1,concurrentRecoveryRefusals:1,recoveryBeforeTouchDeniedOldDevice:true,revokedActivityUnchanged:true,revokedRefreshDenied:true,winningDeviceUsable:true},physicalDeviceTested:false};
+ const mobile={format:"powerhub-cba-local-mobile-suspension-v3",revision,scope:"independent disposable restore only",activeDeviceDenied:true,storedCursorDenied:true,newAndReplayedWritesDenied:true,validPasswordDeniedDuringSuspension:true,storedRowsBefore:1,storedRowsAfterClear:1,exactReplayRestored:true,staleCursorRejectedAfterClear:true,rebootstrapRestored:true,resumedOutboxCommits:1,resumedOutboxExactReplays:1,resumedReadingDeltaProjected:true,logoutRevokedOldCredentials:true,sessionReplacement:{touchBeforeRecoveryKeptCurrent:true,concurrentRecoveryWinners:1,concurrentRecoveryRefusals:1,recoveryBeforeTouchDeniedOldDevice:true,revokedActivityUnchanged:true,revokedRefreshDenied:true,winningDeviceUsable:true},pinnedAndroidResponse:{head:"a54f299c55a0424a84ff7e4e852e69aad8bcc18b",blob:"8a4da94bfabe14839f1cce9aec60cf06879479d6",operations:["login","refresh","profile","reading-cycle","bootstrap","delta","reading"]},physicalDeviceTested:false};
  assert.deepEqual(verifyLocalMobileSuspensionEvidence(mobile,revision),mobile);
- for(const x of [{...mobile,sessionReplacement:undefined},{...mobile,sessionReplacement:{...mobile.sessionReplacement,concurrentRecoveryWinners:2}},{...mobile,sessionReplacement:{...mobile.sessionReplacement,revokedActivityUnchanged:false}},{...mobile,resumedOutboxCommits:2},{...mobile,staleCursorRejectedAfterClear:false},{...mobile,resumedReadingDeltaProjected:false},{...mobile,storedRowsAfterClear:2},{...mobile,physicalDeviceTested:true},{...mobile,newAndReplayedWritesDenied:false},{...mobile,revision:"b".repeat(40)}])assert.throws(()=>verifyLocalMobileSuspensionEvidence(x,revision));
+ for(const x of [{...mobile,pinnedAndroidResponse:undefined},{...mobile,pinnedAndroidResponse:{...mobile.pinnedAndroidResponse,operations:["login"]}},{...mobile,sessionReplacement:undefined},{...mobile,sessionReplacement:{...mobile.sessionReplacement,concurrentRecoveryWinners:2}},{...mobile,sessionReplacement:{...mobile.sessionReplacement,revokedActivityUnchanged:false}},{...mobile,resumedOutboxCommits:2},{...mobile,staleCursorRejectedAfterClear:false},{...mobile,resumedReadingDeltaProjected:false},{...mobile,storedRowsAfterClear:2},{...mobile,physicalDeviceTested:true},{...mobile,newAndReplayedWritesDenied:false},{...mobile,revision:"b".repeat(40)}])assert.throws(()=>verifyLocalMobileSuspensionEvidence(x,revision));
 });
 
 test("requires all scoped collector races at the restored revision without global approval",()=>{
@@ -141,7 +141,7 @@ test("requires all scoped collector races at the restored revision without globa
     scopedLockChecks:{
       discountedInvoiceIndependentOfRawKey:true,readingStaleApprovalRejected:true,
       subscriberStaleEditRejected:true,accountRollbackAndExactReplay:true,
-      transferLowerRowFirstAndExactReplay:true,interSiteSettlementLowerScopeFirstAndExactReplay:true,
+      transferLowerRowFirstAndExactReplay:true,interSiteSettlementLowerScopeFirstAndExactReplay:true,interSiteAccrualKeysHeldBeforeSettlementWait:true,
     },
     globalLockOrderApproved:false,releaseAuthorized:false,
   };

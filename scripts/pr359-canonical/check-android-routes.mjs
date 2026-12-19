@@ -13,6 +13,50 @@ export const ANDROID_CI_RUN=49597581992;
 export const ANDROID_PR=18;
 export const SERVER_DELTA='/api/mobile/v1/subscribers/delta';
 const hashGitBlob=b=>createHash('sha1').update('blob '+b.length+'\0').update(b).digest('hex');
+// Restrict this checker to the pinned Retrofit DTO grammar. Do not infer
+// Gson behavior, application logic, or deployed compatibility from JSON shape.
+export function androidResponseChecker(source, expectedBlob) {
+ assert.equal(hashGitBlob(Buffer.from(source,'utf8')),expectedBlob,'unreviewed Android Retrofit source drift');
+ const classes=new Map();
+ for(const m of source.matchAll(/\bdata class (\w+)\s*\(([^()]*)\)/g)){
+  assert.ok(!classes.has(m[1]),'duplicate Android DTO '+m[1]);
+  const fields=m[2].split(',').map(field=>{
+   const part=field.trim().match(/^val (\w+): (\w+(?:<\w+>)?)(\?)?(?:\s*=\s*(null|true|false|[0-9]+))?$/);
+   assert.ok(part,'unsupported Android DTO syntax in '+m[1]);
+   return {name:part[1],type:part[2],nullable:!!part[3],defaulted:!!part[4]};
+  });
+  assert.equal(new Set(fields.map(f=>f.name)).size,fields.length,'duplicate Android DTO field');
+  classes.set(m[1],fields);
+ }
+ function check(type,value,at){
+  const list=type.match(/^List<(\w+)>$/);
+  if(list){
+   assert.ok(Array.isArray(value),at+' must be an array');
+   return value.forEach((item,i)=>check(list[1],item,at+'['+i+']'));
+  }
+  if(type==='String'||type==='Boolean'){
+   assert.ok(typeof value===type.toLowerCase(),at+' must be '+type);
+   return;
+  }
+  if(type==='Int'||type==='Long'){
+   assert.ok(Number.isSafeInteger(value) && (type!=='Int'||Math.abs(value+(value<0?1:0))<=2147483647),at+' must be a wire-safe '+type);
+   return;
+  }
+  if(type==='Double'){
+   assert.ok(Number.isFinite(value),at+' must be a finite Double');return;
+  }
+  const fields=classes.get(type);
+  assert.ok(fields,'unrecognized Android DTO '+type);
+  assert.ok(value&&typeof value==='object'&&!Array.isArray(value),at+' must be an object');
+  for(const f of fields){
+   const loc=at+'.'+f.name;
+   if(!Object.hasOwn(value,f.name)){assert.ok(f.defaulted||f.nullable,loc+' is missing');continue;}
+   if(value[f.name]===null&&f.nullable)continue;
+   check(f.type,value[f.name],loc);
+  }
+ }
+ return (type,value)=>check(type,value,type);
+}
 function uniqueRoutes(matches,kind){
  const entries=new Map();
  for(const x of matches){

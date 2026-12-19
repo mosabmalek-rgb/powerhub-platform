@@ -332,7 +332,7 @@ describe("Mobile API subscribers route", () => {
   });
 
   it.each([false, true])("retains committed photo or removes only the redundant replay upload: %s", async (replayed) => {
-    state.rpc.mockResolvedValue({ data: [{ reading_id: 601, status: "pending_review", consumption_kwh: "5", replayed }], error: null });
+    state.rpc.mockResolvedValue({ data: [{ reading_id: 601, status: "pending_review", consumption_kwh: 5, replayed }], error: null });
     const req = {
       ip: "127.0.0.1", socket: { remoteAddress: "127.0.0.1" },
       headers: { authorization: `Bearer ${await accessToken()}` },
@@ -343,7 +343,7 @@ describe("Mobile API subscribers route", () => {
     const res = responseRecorder();
     await readingHandler(req, res as unknown as Response);
     expect(res.statusCode).toBe(replayed ? 200 : 201);
-    expect(res.body).toMatchObject({ id: 601, status: "pending_review", replayed });
+    expect(res.body).toMatchObject({ id: 601, status: "pending_review", consumptionKwh: "5", replayed });
     expect(state.upload).toHaveBeenCalledTimes(1);
     expect(state.rpc).toHaveBeenCalledWith("powerhub_mobile_create_field_reading", expect.objectContaining({ p_image_key: "fixture-reading-photo" }));
     expect(state.remove).toHaveBeenCalledTimes(replayed ? 1 : 0);
