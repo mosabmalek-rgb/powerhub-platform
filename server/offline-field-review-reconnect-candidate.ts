@@ -33,6 +33,7 @@ export async function reconnectFieldReviewCandidate(
     resolveCycle: (tenantId: number, siteId: number, at: string) => Promise<{ key: string; startAt: string; endAt: string } | null>;
     writePendingReview: (scope: WriterScope, draft: Draft) => Promise<{ id: number; status: string; replayed: boolean }>;
   },
+  recoveryGrant?: FieldGrant,
 ) {
   const validated=offlineFieldReviewDraft.safeParse(input);
   if(!validated.success)throw new TRPCError({code:"BAD_REQUEST"});
@@ -46,12 +47,23 @@ export async function reconnectFieldReviewCandidate(
   if (!Number.isSafeInteger(now) || now<=0 || now>8_640_000_000_000 || !Number.isFinite(captured) || new Date(captured).toISOString() !== input.readingAt || Math.floor(captured / 1000) > now) {
     throw new TRPCError({ code: "BAD_REQUEST" });
   }
-  const [valid, atCapture, roster] = await Promise.all([
-    verifyOfflineReadingGrant(grant.token, deps.key, binding, now),
+  // Recovery is explicit, with a currently valid grant for the exact same
+  // actor/device/site/cycle. The expired grant proves only historical capture
+  // scope; it never authorizes a new write or extends its original lifetime.
+  if (recoveryGrant && (now < grant.expiresAt || recoveryGrant.token === grant.token ||
+      recoveryGrant.expiresAt <= grant.expiresAt ||
+      Object.entries(binding).some(([key,value])=>recoveryGrant.binding[key as keyof OfflineReadingBinding]!==value))) {
+    throw new TRPCError({code:"FORBIDDEN"});
+  }
+  const active = recoveryGrant ?? grant;
+  const [valid, atCapture, roster, activeRoster] = await Promise.all([
+    verifyOfflineReadingGrant(active.token, deps.key, binding, now),
     verifyOfflineReadingGrant(grant.token, deps.key, binding, Math.floor(captured / 1000)),
     verifyOfflineReadingRoster(deps.key, grant.token, grant.roster),
+    recoveryGrant ? verifyOfflineReadingRoster(deps.key, active.token, active.roster) : Promise.resolve(null),
   ]);
-  if (valid?.expiresAt !== grant.expiresAt || atCapture?.expiresAt !== grant.expiresAt || !roster?.includes(input.subscriberId)) {
+  if (valid?.expiresAt !== active.expiresAt || atCapture?.expiresAt !== grant.expiresAt || !roster?.includes(input.subscriberId) ||
+      (recoveryGrant && !activeRoster?.includes(input.subscriberId))) {
     throw new TRPCError({ code: "FORBIDDEN" });
   }
   const fresh = await deps.resolveEntitlement(online.userPk, input.siteId);
@@ -60,7 +72,7 @@ export async function reconnectFieldReviewCandidate(
   const confirmedAt = deps.now();
   if (!cycle || cycle.key !== binding.cycleKey || cycle.startAt !== binding.cycleStartAt ||
       cycle.endAt !== binding.cycleEndAt || !Number.isSafeInteger(confirmedAt) || confirmedAt < now ||
-      confirmedAt >= grant.expiresAt || confirmedAt >= fresh.entitlementUntil) {
+      confirmedAt >= active.expiresAt || confirmedAt >= fresh.entitlementUntil) {
     throw new TRPCError({ code: "PRECONDITION_FAILED" });
   }
   const saved = await deps.writePendingReview({ tenantId: fresh.tenantId, siteId: input.siteId, userPk: online.userPk }, input);
