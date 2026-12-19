@@ -155,6 +155,14 @@ const required=[
  "scripts/pr359-cba-a5-disposition.mjs","scripts/pr359-cba-a5-ownership-boundary.mjs","scripts/pr359-canonical/run-built-browser-gate.mjs",
  "scripts/pr359-cba-a5-sequence-acl.mjs",historicalFingerprintsPath,historicalAdjacencyPath,historicalArchivePath,
  "scripts/pr359-cba-local-browser-evidence.mjs","scripts/pr359-cba-provider-fingerprint.sql",
+ "client/src/lib/offline-field-review-store-candidate.ts",
+ "client/src/lib/offline-reading-grant-candidate.ts",
+ "client/src/lib/offline-reading-runtime-store.ts",
+ "client/src/pages/OfflineFieldReadingsPage.tsx",
+ "client/src/pages/OfflineFieldReadingsPage.ui.test.tsx",
+ "server/offline-reading-runtime-router.ts",
+ "server/offline-reading-runtime-router.test.ts",
+ "scripts/pr359-canonical/offline-reading-browser-proof.ts",
  "scripts/pr359-cba-provider-fingerprint.mjs","scripts/pr359-cba-provider-components.sql","scripts/pr359-cba-provider-components.mjs","docs/security/pr359-cba-staging-provider-components-20261217.json","supabase/tests/pr359_cba_provider_realtime_rollback.sql","supabase/tests/pr359_cba_offline_issuer_fence.sql","scripts/pr359-cba-offline-issuer-race.sh","supabase/tests/pr359_cba_offline_issuer_live_device.sql"
 ];
 const bindings=required.map(path=>{
