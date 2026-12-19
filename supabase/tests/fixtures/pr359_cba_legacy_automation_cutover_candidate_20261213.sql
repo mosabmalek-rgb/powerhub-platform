@@ -157,6 +157,18 @@ BEGIN
   WHERE i.id=NEW.invoice_id AND i.tenant_id=NEW.tenant_id AND i.site_id=a.site_id
    AND i.subscriber_id=NEW.subscriber_id)
  THEN RAISE EXCEPTION 'AUTOMATION_DIRECT_INVOICE_SOURCE_MISMATCH' USING ERRCODE='55000'; END IF;
+ -- The source can settle after its reminder was selected by the runner.
+ -- Recheck underneath the invoice lock before a new queue record is visible.
+ -- Applicable to both direct writes and the canonical page writer's insert.
+ IF a.event_type='invoice_overdue' THEN
+  PERFORM 1 FROM public.invoices i
+   WHERE i.id=NEW.invoice_id AND i.tenant_id=NEW.tenant_id AND i.site_id=a.site_id
+     AND i.subscriber_id=NEW.subscriber_id AND i.status IN ('issued','partially_paid','overdue')
+     AND i.balance_due>0 AND i.due_date<=statement_timestamp() FOR SHARE OF i;
+  IF NOT FOUND THEN
+   RAISE EXCEPTION 'OVERDUE_INVOICE_NO_LONGER_ELIGIBLE' USING ERRCODE='55000';
+  END IF;
+ END IF;
  IF a.event_type='payment_received' THEN
   PERFORM 1 FROM public.payments p JOIN public.powerhub_payment_completion_targets_v2 t
    ON t.payment_id=p.id AND t.tenant_id=p.tenant_id AND t.site_id=p.site_id AND t.automation_id=a.id

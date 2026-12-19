@@ -232,6 +232,64 @@ BEGIN
  THEN RAISE EXCEPTION 'CB_A_PREFLIGHT_OCCURRENCE_SCOPE_ROLLBACK_MISMATCH'; END IF;
  RAISE NOTICE 'PR359_CBA_RESTORED_FENCED_OCCURRENCE_PREFLIGHT_PASS; attempt rotation accepted, displaced occurrence and unscoped run detected, no dispatch';
 END $occurrence_scope$;
+-- A stale runner snapshot must not queue a reminder (or keep its share
+-- link) after the invoice is paid. Exercise the actual queue writer in place.
+DO $settled_reminder$
+DECLARE tenant_key bigint; site_key bigint; subscriber_key bigint; template_key bigint; automation_key bigint; actor bigint;
+ invoice_key bigint; op text; phone text; page jsonb; before_links bigint; after_links bigint; rejected boolean:=false;
+ occurrence constant text:='cba-preflight-settled-reminder'; attempt uuid:=gen_random_uuid();
+BEGIN
+ SELECT t.id,s.id INTO STRICT tenant_key,site_key FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id
+   WHERE t.slug='cba-a2-vis-fixture';
+ SELECT s.id,s.phone INTO STRICT subscriber_key,phone FROM public.subscribers s
+   WHERE s.tenant_id=tenant_key AND s.site_id=site_key AND s.phone='0000000122';
+ SELECT id INTO STRICT actor FROM public.users WHERE email='cba-baseline-author@example.invalid'
+   AND platform_role='platform_admin' AND account_status='active';
+ BEGIN
+  INSERT INTO public.powerhub_message_templates(tenant_id,name,channel,event_type,body)
+   VALUES(tenant_key,'CB-A restored overdue template','sms','invoice_overdue','Disposable fixture') RETURNING id INTO template_key;
+  INSERT INTO public.powerhub_message_automations(tenant_id,site_id,template_id,name,event_type,send_type,schedule_type)
+   VALUES(tenant_key,site_key,template_key,'CB-A restored overdue automation','invoice_overdue','automatic','none')
+   RETURNING id INTO automation_key;
+  INSERT INTO public.invoices(tenant_id,site_id,subscriber_id,invoice_no,billing_period,due_date,
+     previous_reading,current_reading,consumption_kwh,price_per_kwh,total_amount,paid_amount,balance_due,status,created_by_user_id)
+   VALUES(tenant_key,site_key,subscriber_key,'CBA-RESTORED-OVERDUE-SETTLED',to_char(now(),'YYYY-MM'),
+     now()-interval '3 days',0,10,10,1,10,10,0,'paid',actor) RETURNING id INTO invoice_key;
+  IF public.powerhub_claim_unified_automation_run_v2(tenant_key,site_key,automation_key,occurrence,attempt)
+     IS DISTINCT FROM true THEN RAISE EXCEPTION 'CB_A_OVERDUE_REMINDER_CLAIM'; END IF;
+  op:=format('automation:%s:invoice:%s:eligible',automation_key,invoice_key);
+  page:=jsonb_build_array(jsonb_build_object('subscriber_id',subscriber_key,'invoice_id',invoice_key,
+    'operation_key',op,'event_type','invoice_overdue','template_id',template_key,'recipient',phone,'scheduled_at',now(),
+    'link_token_hash',repeat('e',64),'link_token_preview','CbARem01','payload',
+    jsonb_build_object('operationKey',op,'automationId',automation_key,'occurrenceKey',occurrence,'renderedText','Disposable fixture')));
+  SELECT count(*) INTO before_links FROM public.invoice_share_links l WHERE l.tenant_id=tenant_key AND l.invoice_id=invoice_key;
+  BEGIN
+   PERFORM public.powerhub_queue_automation_page_v2(tenant_key,site_key,automation_key,occurrence,attempt,actor,page);
+  EXCEPTION WHEN SQLSTATE '55000' THEN
+   IF SQLERRM IS DISTINCT FROM 'OVERDUE_INVOICE_NO_LONGER_ELIGIBLE' THEN RAISE; END IF;
+   rejected:=true;
+  END;
+  IF NOT rejected OR EXISTS(SELECT 1 FROM public.notification_messages m WHERE m.tenant_id=tenant_key AND m.operation_key=op)
+   OR (SELECT count(*) FROM public.invoice_share_links l WHERE l.tenant_id=tenant_key AND l.invoice_id=invoice_key)<>before_links
+  THEN RAISE EXCEPTION 'CB_A_OVERDUE_SETTLED_REMINDER_SIDE_EFFECT'; END IF;
+  -- Keep the same invoice ID and scoped operation. An open outstanding
+  -- balance is queueable; the attempt/operation can be reused after rollback.
+  UPDATE public.invoices SET status='partially_paid',paid_amount=5,balance_due=5
+   WHERE id=invoice_key AND tenant_id=tenant_key AND site_id=site_key;
+  PERFORM public.powerhub_queue_automation_page_v2(tenant_key,site_key,automation_key,occurrence,attempt,actor,page);
+  PERFORM public.powerhub_queue_automation_page_v2(tenant_key,site_key,automation_key,occurrence,attempt,actor,page);
+  SELECT count(*) INTO after_links FROM public.invoice_share_links l WHERE l.tenant_id=tenant_key AND l.invoice_id=invoice_key;
+  IF after_links<>before_links+1 OR (SELECT count(*) FROM public.notification_messages m
+      WHERE m.tenant_id=tenant_key AND m.operation_key=op AND m.status='pending' AND m.provider_request_started_at IS NULL)<>1
+  THEN RAISE EXCEPTION 'CB_A_OVERDUE_ELIGIBLE_REMINDER_REPLAY_MISMATCH'; END IF;
+  RAISE SQLSTATE 'A2004';
+ EXCEPTION WHEN SQLSTATE 'A2004' THEN NULL;
+ END;
+ IF EXISTS(SELECT 1 FROM public.invoices i WHERE i.tenant_id=tenant_key AND i.invoice_no='CBA-RESTORED-OVERDUE-SETTLED')
+    OR EXISTS(SELECT 1 FROM public.notification_messages m WHERE m.tenant_id=tenant_key AND m.operation_key=op)
+ THEN RAISE EXCEPTION 'CB_A_OVERDUE_SETTLED_REMINDER_FIXTURE_ROLLBACK_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_RESTORED_OVERDUE_SETTLED_REMINDER_PASS; paid invoice refused atomically, outstanding reminder replay deduplicates, no dispatch';
+END $settled_reminder$;
 -- A retained journal event with no target must still be reconciled if the
 -- scoped source is gone. It must not contaminate a valid automation row.
 DO $orphan_event$
