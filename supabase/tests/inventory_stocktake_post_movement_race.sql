@@ -144,3 +144,101 @@ select pg_temp.prepare_stocktake_post_race('commit') as stocktake_commit \gset
 select pg_temp.run_stocktake_post_race(:stocktake_commit,'commit');
 select pg_temp.prepare_stocktake_post_race('rollback') as stocktake_rollback \gset
 select pg_temp.run_stocktake_post_race(:stocktake_rollback,'rollback');
+
+-- Reverse the order: stocktake posts first in an open transaction. The issue
+-- requests exactly the post-adjustment balance, so it can only proceed if it
+-- waits for the poster and reads the correct committed quantity after waiting.
+create function pg_temp.run_stocktake_poster_first(p_stocktake bigint,p_outcome text) returns text
+language plpgsql as $reverse$
+declare
+  v_warehouse bigint;
+  v_diesel bigint;
+  v_issue_quantity numeric;
+  v_writer_pid integer;
+  v_poster_pid integer;
+  v_writer_key text:='stocktake-poster-first:issue:'||p_outcome;
+  v_post_key text;
+  v_writer_movement bigint;
+  v_status text;
+  v_waited boolean:=false;
+  v_audit integer;
+  v_issues integer;
+  v_adjustments integer;
+  v_conn text:='host=/var/run/postgresql dbname='||current_database()||' user='||current_user;
+begin
+  if p_outcome not in ('commit','rollback') then raise exception 'Invalid fixture outcome'; end if;
+  select st.warehouse_id,l.item_id,l.system_quantity+1
+    into strict v_warehouse,v_diesel,v_issue_quantity
+    from public.inventory_stocktakes st
+    join public.inventory_stocktake_lines l on l.tenant_id=st.tenant_id and l.stocktake_id=st.id
+    join public.inventory_items i on i.tenant_id=l.tenant_id and i.id=l.item_id and i.sku='DSL-01'
+    where st.tenant_id=10 and st.site_id=100 and st.id=p_stocktake and st.status='submitted';
+  v_post_key:='stocktake:'||p_stocktake||':item:'||v_diesel;
+
+  perform dblink_connect('stock_writer',v_conn);
+  perform dblink_connect('stock_poster',v_conn);
+  select pid into strict v_writer_pid from dblink('stock_writer','select pg_backend_pid()') as r(pid integer);
+  select pid into strict v_poster_pid from dblink('stock_poster','select pg_backend_pid()') as r(pid integer);
+  if v_writer_pid=v_poster_pid then raise exception 'Expected separate PostgreSQL backends'; end if;
+  perform dblink_exec('stock_poster','begin');
+  perform dblink_exec('stock_poster','set local statement_timeout = ''12s''');
+  perform dblink_exec('stock_writer','set statement_timeout = ''12s''');
+  if not exists(select 1 from dblink('stock_poster',format(
+      'select status,posted_movement_count,replayed from public.powerhub_inventory_post_stocktake(10,100,1,%s)',
+      p_stocktake)) as r(status text,posted_movement_count integer,replayed boolean)
+      where status='posted' and posted_movement_count=1 and not replayed)
+    or exists(select 1 from public.inventory_stock_movements where tenant_id=10 and operation_key=v_post_key)
+  then raise exception 'STOCKTAKE_POSTER_FIRST_EXPECTED_UNCOMMITTED_POST'; end if;
+  if dblink_send_query('stock_writer',format(
+      'select movement_id from public.powerhub_inventory_record_stock_movement(10,100,1,%s,%s,%L,%L,null,null,%L,%L,%L)',
+      v_warehouse,v_diesel,'issue',v_issue_quantity,'POSTER-FIRST','Issue depends on committed count',v_writer_key))<>1
+  then raise exception 'STOCKTAKE_POSTER_FIRST_DISPATCH_FAILED'; end if;
+  for n in 1..100 loop
+    v_waited:=v_poster_pid=any(pg_blocking_pids(v_writer_pid));
+    exit when v_waited or dblink_is_busy('stock_writer')=0;
+    perform pg_sleep(0.05);
+  end loop;
+  if not v_waited then raise exception 'STOCKTAKE_POSTER_FIRST_WRITER_DID_NOT_WAIT_FOR_POST'; end if;
+  perform dblink_exec('stock_poster',upper(p_outcome));
+
+  select movement_id into v_writer_movement
+    from dblink_get_result('stock_writer',false) as r(movement_id bigint);
+  if p_outcome='rollback' then
+    if found or split_part(dblink_error_message('stock_writer'),chr(10),1)
+        !~ '^ERROR:[[:space:]]+INSUFFICIENT_STOCK[[:space:]]*$' then
+      raise exception 'STOCKTAKE_POSTER_FIRST_EXPECTED_INSUFFICIENT_STOCK: %',dblink_error_message('stock_writer');
+    end if;
+  elsif not found or v_writer_movement is null then
+    raise exception 'STOCKTAKE_POSTER_FIRST_EXPECTED_ISSUE: %',dblink_error_message('stock_writer');
+  end if;
+  perform dblink_disconnect('stock_writer');
+  perform dblink_disconnect('stock_poster');
+
+  select status into strict v_status from public.inventory_stocktakes where id=p_stocktake;
+  select count(*) into v_audit from public.audit_logs
+    where tenant_id=10 and site_id=100 and entity_type='inventory_stocktake'
+      and entity_id=p_stocktake::text and action='post';
+  select count(*) into v_issues from public.inventory_stock_movements
+    where tenant_id=10 and operation_key=v_writer_key;
+  select count(*) into v_adjustments from public.inventory_stock_movements
+    where tenant_id=10 and operation_key=v_post_key;
+  if p_outcome='commit' then
+    if (v_status,v_issues,v_adjustments,v_audit) is distinct from ('posted'::text,1,1,1)
+      or not exists(select 1 from public.inventory_stock_movements
+          where id=v_writer_movement and tenant_id=10 and site_id=100 and warehouse_id=v_warehouse
+            and item_id=v_diesel and operation_key=v_writer_key and movement_type='issue' and quantity=v_issue_quantity)
+    then raise exception 'STOCKTAKE_POSTER_FIRST_COMMIT_EFFECT_MISMATCH'; end if;
+  else
+    if (v_status,v_issues,v_adjustments,v_audit) is distinct from ('submitted'::text,0,0,0)
+      or exists(select 1 from public.inventory_stocktake_lines where stocktake_id=p_stocktake and posted_movement_id is not null)
+    then raise exception 'STOCKTAKE_POSTER_FIRST_ROLLBACK_SIDE_EFFECT'; end if;
+    perform * from public.powerhub_inventory_cancel_stocktake(10,100,1,p_stocktake,'Close rolled back trial');
+  end if;
+  return 'PR359_CBA_STOCKTAKE_POSTER_FIRST_'||upper(p_outcome)||'_PASS';
+end;
+$reverse$;
+
+select pg_temp.prepare_stocktake_post_race('poster-commit') as poster_commit \gset
+select pg_temp.run_stocktake_poster_first(:poster_commit,'commit');
+select pg_temp.prepare_stocktake_post_race('poster-rollback') as poster_rollback \gset
+select pg_temp.run_stocktake_poster_first(:poster_rollback,'rollback');
