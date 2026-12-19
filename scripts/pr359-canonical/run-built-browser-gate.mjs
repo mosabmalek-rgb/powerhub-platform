@@ -296,6 +296,7 @@ try {
   // The synthetic identity never enters the application, auth server or active profile.
   const isolatedFixture=await connectTarget(await (await fetch("http://127.0.0.1:"+port+"/json/version")).json());
   let durableReviewAcknowledgement;
+  let mountedFieldQueueEvidence,verificationOnlyReconnectVerified=false;
   const {browserContextId:fixtureContext}=await isolatedFixture.send("Target.createBrowserContext",{});
   try {
     const fixtureTabs=await Promise.all([0,1].map(async ()=>{
@@ -431,6 +432,8 @@ try {
       const [acknowledgement]=await receipt;
       assert.equal(acknowledgement.type,"cba-cached-review-receipt");
       assert.equal(acknowledgement.passed,true);
+      assert.equal(acknowledgement.verificationOnlyReconnectVerified,true,"missing authenticated key-withdrawal proof");
+      verificationOnlyReconnectVerified=true;
       const appliedReceipt=await inTab(`window.confirmColdReconnect(${JSON.stringify(cachedDraft)},${JSON.stringify(acknowledgement.receipt)})`);
       assert.deepEqual(appliedReceipt,
         {wasPending:true,malformed:true,wrongOperation:true,wrongDevice:true,kept:true,committed:true,retry:true,pending:0,financialOutboxUntouched:true});
@@ -597,6 +600,7 @@ try {
     assert.ok(!applicationCalls.slice(beforeFieldUi).some(path=>path.split(",").some(
       procedure=>/powerhub\.(payments|invoices|notifications|reports|settlements)\./.test(procedure))),
       "isolated field queue must not query financial or messaging endpoints");
+    mountedFieldQueueEvidence={realAuth:true,independentPublicPin:true,foreignDeviceGrantNotLoaded:true,financialOrMessagingQueries:0};
     console.log("PR359_NATIVE_BUILT_MOUNTED_FIELD_QUEUE_PASS real_auth=true independently_pinned=true no_other_device_grant=true no_financial_queries=true");
 
     const beforeForbidden = applicationCalls.length;
@@ -833,8 +837,10 @@ try {
     // Only fixed scope and successful assertions are exported, never data
     // from the browser profile, credentials, or transient fixture paths.
     assert.ok(durableReviewAcknowledgement,"missing cold browser acknowledgement evidence");
+    assert.ok(mountedFieldQueueEvidence&&verificationOnlyReconnectVerified,"missing mounted field or signing-key withdrawal evidence");
     await writeFile(evidencePath,JSON.stringify({
-      format:"powerhub-cba-local-browser-evidence-v2",revision,durableReviewAcknowledgement,
+      format:"powerhub-cba-local-browser-evidence-v3",revision,durableReviewAcknowledgement,
+      mountedFieldQueueEvidence,verificationOnlyReconnectVerified,
       scope:"independent disposable restore only",
       realPasswordExchanges:1,authenticatedReload:true,
       secondDevicePasswordAccepted:true,secondDeviceOfflineLeaseDenied:true,
