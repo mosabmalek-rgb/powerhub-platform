@@ -7,7 +7,8 @@
       "perf/profile-sync-stage-telemetry": false,
       "fix/public-invoice-load-timeout": false,
       "fix/invoice-preview-handshake": false,
-      "fix/public-invoice-route-asset-isolation": false
+      "fix/public-invoice-route-asset-isolation": false,
+      "deploy/cloudflare-pages-8602b155": false
     }
   },
   "installCommand": "pnpm install --frozen-lockfile",

@@ -185,6 +185,6 @@ async function startServer() {
   });
 }
 
-if (!isVercelRuntime()) {
+if (!isVercelRuntime() && process.env.POWERHUB_CLOUDFLARE_PAGES !== "1") {
   startServer().catch(console.error);
 }
