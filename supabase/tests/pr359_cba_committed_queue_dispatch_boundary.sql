@@ -193,6 +193,45 @@ BEGIN
  THEN RAISE EXCEPTION 'CB_A_RESTORED_PREFLIGHT_SUBSCRIBER_BACKLOG_ROLLBACK_MISMATCH'; END IF;
  RAISE NOTICE 'PR359_CBA_RESTORED_SUBSCRIBER_CREATION_PREFLIGHT_BACKLOG_PASS; eligible source detected, cleared by exact fenced message, rolled back, no dispatch';
 END $subscriber_backlog$;
+-- A fence is not enough if its originating occurrence cannot be matched.
+-- Preserve valid queue evidence across an attempt rotation in the same run.
+DO $occurrence_scope$
+DECLARE tenant_key bigint; site_key bigint; automation_key bigint; run_key bigint;
+ original_run jsonb; original_messages jsonb;
+BEGIN
+ SELECT a.tenant_id,a.site_id,a.id INTO STRICT tenant_key,site_key,automation_key
+ FROM public.powerhub_message_automations a JOIN public.tenants t ON t.id=a.tenant_id
+ WHERE t.slug='cba-a2-vis-fixture' AND a.name='CB-A automatic payment';
+ SELECT r.id,to_jsonb(r) INTO STRICT run_key,original_run FROM public.powerhub_message_automation_runs r
+ WHERE r.tenant_id=tenant_key AND r.site_id=site_key AND r.automation_id=automation_key
+   AND r.occurrence_key='cba-independent-committed-queue' AND r.status='completed';
+ SELECT jsonb_agg(to_jsonb(m) ORDER BY m.id) INTO STRICT original_messages
+ FROM public.notification_messages m WHERE m.tenant_id=tenant_key;
+ BEGIN
+  UPDATE public.powerhub_message_automation_runs SET producer_attempt_id=gen_random_uuid() WHERE id=run_key;
+  IF NOT EXISTS(SELECT 1 FROM cba_a2_cutover_preflight q WHERE q.automation_id=automation_key
+      AND q.disposition='NO_BLOCKER_OBSERVED_IN_SNAPSHOT' AND q.fenced_messages=3 AND NOT q.cutover_authorized)
+  THEN RAISE EXCEPTION 'CB_A_PREFLIGHT_REJECTED_ATTEMPT_ROTATION'; END IF;
+  UPDATE public.powerhub_message_automation_runs SET occurrence_key='cba-displaced-occurrence' WHERE id=run_key;
+  IF NOT EXISTS(SELECT 1 FROM cba_a2_cutover_preflight q WHERE q.automation_id=automation_key
+      AND q.disposition='FENCED_MESSAGE_OCCURRENCE_REQUIRES_RECONCILIATION'
+      AND q.fenced_messages=3 AND NOT q.cutover_authorized)
+  THEN RAISE EXCEPTION 'CB_A_PREFLIGHT_MISSED_DISPLACED_OCCURRENCE'; END IF;
+  UPDATE public.powerhub_message_automation_runs SET site_id=NULL WHERE id=run_key;
+  IF NOT EXISTS(SELECT 1 FROM cba_a2_cutover_preflight q WHERE q.automation_id=automation_key
+      AND q.disposition='V2_RUN_BRANCH_REQUIRES_RECONCILIATION' AND NOT q.cutover_authorized)
+  THEN RAISE EXCEPTION 'CB_A_PREFLIGHT_MISSED_UNSCOPED_V2_RUN'; END IF;
+  RAISE SQLSTATE 'A2003';
+ EXCEPTION WHEN SQLSTATE 'A2003' THEN NULL;
+ END;
+ IF (SELECT to_jsonb(r) FROM public.powerhub_message_automation_runs r WHERE r.id=run_key) IS DISTINCT FROM original_run
+    OR (SELECT jsonb_agg(to_jsonb(m) ORDER BY m.id) FROM public.notification_messages m
+         WHERE m.tenant_id=tenant_key) IS DISTINCT FROM original_messages
+    OR NOT EXISTS(SELECT 1 FROM cba_a2_cutover_preflight q WHERE q.automation_id=automation_key
+       AND q.disposition='NO_BLOCKER_OBSERVED_IN_SNAPSHOT' AND NOT q.cutover_authorized)
+ THEN RAISE EXCEPTION 'CB_A_PREFLIGHT_OCCURRENCE_SCOPE_ROLLBACK_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_RESTORED_FENCED_OCCURRENCE_PREFLIGHT_PASS; attempt rotation accepted, displaced occurrence and unscoped run detected, no dispatch';
+END $occurrence_scope$;
 -- A retained journal event with no target must still be reconciled if the
 -- scoped source is gone. It must not contaminate a valid automation row.
 DO $orphan_event$

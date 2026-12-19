@@ -15,7 +15,11 @@ WITH scope AS (
    count(*) FILTER (WHERE r.status='processing' AND r.producer_attempt_id IS NOT NULL
      AND r.lease_until<=statement_timestamp()) AS v2_processing_expired,
    count(*) FILTER (WHERE r.status='processing' AND r.producer_attempt_id IS NOT NULL
-     AND r.lease_until IS NULL) AS v2_processing_missing_lease
+     AND r.lease_until IS NULL) AS v2_processing_missing_lease,
+   count(*) FILTER (WHERE r.producer_attempt_id IS NOT NULL AND NOT EXISTS (
+     SELECT 1 FROM public.powerhub_message_automations a
+     WHERE a.id=r.automation_id AND a.tenant_id=r.tenant_id AND a.site_id=r.site_id
+   )) AS v2_scope_unresolved
  FROM public.powerhub_message_automation_runs r JOIN scope s ON r.tenant_id=s.tenant_id
  GROUP BY r.automation_id
 ), messages AS (
@@ -26,7 +30,19 @@ WITH scope AS (
    -- A producer fence proves queue ownership, not a resolved provider outcome.
    count(*) FILTER (WHERE m.producer_attempt_id IS NOT NULL AND
      (m.status='needs_review' OR (m.provider_request_started_at IS NOT NULL
-       AND m.status IN ('pending','processing')))) AS fenced_provider_unresolved
+       AND m.status IN ('pending','processing')))) AS fenced_provider_unresolved,
+   -- A renewed lease may replace the attempt UUID, not the occurrence.
+   -- Require the matching scoped V2 occurrence without equating UUIDs.
+   count(*) FILTER (WHERE m.producer_attempt_id IS NOT NULL AND NOT EXISTS (
+     SELECT 1 FROM public.powerhub_message_automations a
+     JOIN public.powerhub_message_automation_runs r ON r.automation_id=a.id
+       AND r.tenant_id=a.tenant_id AND r.site_id=a.site_id
+     WHERE a.id=m.automation_id AND a.tenant_id=m.tenant_id
+       AND r.producer_attempt_id IS NOT NULL
+       AND jsonb_typeof(m.payload->'occurrenceKey')='string'
+       AND btrim(m.payload->>'occurrenceKey')<>''
+       AND r.occurrence_key=m.payload->>'occurrenceKey'
+   )) AS fenced_occurrence_unresolved
  FROM public.notification_messages m JOIN scope s ON m.tenant_id=s.tenant_id
  WHERE m.event_type IS DISTINCT FROM 'invoice_issued'
    AND (m.automation_id IS NOT NULL OR m.producer_attempt_id IS NOT NULL OR m.operation_key LIKE 'automation:%')
@@ -130,6 +146,8 @@ SELECT s.tenant_id,k.automation_id,
       WHEN m.unfenced_provider_started>0 THEN 'UNFENCED_PROVIDER_ATTEMPT_REQUIRES_RECONCILIATION'
       WHEN m.unfenced_messages>0 THEN 'UNFENCED_MESSAGE_REQUIRES_DISPOSITION'
       WHEN m.fenced_provider_unresolved>0 THEN 'FENCED_PROVIDER_ATTEMPT_REQUIRES_RECONCILIATION'
+      WHEN r.v2_scope_unresolved>0 THEN 'V2_RUN_BRANCH_REQUIRES_RECONCILIATION'
+      WHEN m.fenced_occurrence_unresolved>0 THEN 'FENCED_MESSAGE_OCCURRENCE_REQUIRES_RECONCILIATION'
       WHEN r.v2_processing_missing_lease>0 THEN 'V2_RUN_LEASE_MISSING_REQUIRES_REVIEW'
       WHEN r.v2_processing_expired>0 THEN 'V2_RUN_LEASE_EXPIRED_REQUIRES_REVIEW'
       WHEN r.v2_processing>0 THEN 'V2_RUN_IN_PROGRESS'
