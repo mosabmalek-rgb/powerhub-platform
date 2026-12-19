@@ -10,6 +10,7 @@ import {verifyLocalProviderRestore,compareHostedProviderObservation} from "./pr3
 import {compareProviderComponents} from "./pr359-cba-provider-components.mjs";
 import {verifyReferenceSeedContract} from "./pr359-cba-reference-seed-contract.mjs";
 import {verifyOwnershipBoundary,reconcileIncomingReview} from "./pr359-cba-a5-ownership-boundary.mjs";
+import {sequenceIdentity,verifySmsSequenceAclChange} from "./pr359-cba-a5-sequence-acl.mjs";
 const [dir]=process.argv.slice(2);
 assert.ok(dir&&process.argv.length===3);
 const read=name=>readFileSync(join(dir,name));
@@ -81,6 +82,23 @@ const ownershipBoundary=verifyOwnershipBoundary(catalog,json("candidate-identity
 const incomingCatalogReview=reconcileIncomingReview(catalog,disposition,
  JSON.parse(readFileSync("docs/security/pr359-r4-staging-root-dependency-digests-20261123.json","utf8")));
 assert.equal(incomingCatalogReview.ownershipFrontierUnchanged,ownershipBoundary.unresolvedFrontierCount);
+const historicalFingerprintsPath="docs/security/pr359-r4-staging-live-ownership-fingerprints-20261123.json";
+const historicalAdjacencyPath="docs/security/pr359-r4-staging-root-dependency-digests-20261123.json";
+const historicalFingerprints=JSON.parse(readFileSync(historicalFingerprintsPath,"utf8"));
+const historicalAdjacency=JSON.parse(readFileSync(historicalAdjacencyPath,"utf8"));
+const exactSequence=(rows,field)=>{
+ const matches=rows.filter(row=>row[field]===sequenceIdentity);
+ assert.equal(matches.length,1,"missing or ambiguous SMS sequence evidence: "+field);
+ return matches[0];
+};
+const sequenceAclReview=verifySmsSequenceAclChange(
+ exactSequence(historicalFingerprints.objects,"id"),exactSequence(catalog.objects,"id"),
+ exactSequence(historicalAdjacency.entries,"identity"),exactSequence(catalog.archivedAlgorithmRootDependencies,"identity"));
+assert.deepEqual(sequenceAclReview,disposition.counts.sequenceAclReview,"sequence ACL review drift");
+const sequenceDisposition=exactSequence(disposition.rows,"id");
+assert.equal(sequenceDisposition.reviewerLane,"privilege_or_owner_change");
+assert.equal(sequenceDisposition.ownershipApproved,false);
+assert.equal(sequenceDisposition.retirementApproved,false);
 const exposedRelations=catalog.objects.filter(r=>r.schema==="public"&&r.kind==="relation"&&["r","p"].includes(r.relkind));
 assert.ok(exposedRelations.length>0);
 for(const root of exposedRelations){
@@ -129,6 +147,7 @@ const required=[
  "scripts/pr359-cba-a2-cutover-preflight.sql","scripts/pr359-cba-a2-hosted-legacy-preflight.sql",
  "docs/security/pr359-cba-staging-legacy-preflight-20261217.json","docs/security/pr359-cba-staging-provider-fingerprint-20261217.json",
  "scripts/pr359-cba-a5-disposition.mjs","scripts/pr359-cba-a5-ownership-boundary.mjs","scripts/pr359-canonical/run-built-browser-gate.mjs",
+ "scripts/pr359-cba-a5-sequence-acl.mjs",historicalFingerprintsPath,historicalAdjacencyPath,
  "scripts/pr359-cba-local-browser-evidence.mjs","scripts/pr359-cba-provider-fingerprint.sql",
  "scripts/pr359-cba-provider-fingerprint.mjs","scripts/pr359-cba-provider-components.sql","scripts/pr359-cba-provider-components.mjs","docs/security/pr359-cba-staging-provider-components-20261217.json","supabase/tests/pr359_cba_provider_realtime_rollback.sql","supabase/tests/pr359_cba_offline_issuer_fence.sql","scripts/pr359-cba-offline-issuer-race.sh","supabase/tests/pr359_cba_offline_issuer_live_device.sql"
 ];
@@ -170,6 +189,7 @@ const result={
  browser:{...browser,offlineBusinessWorkflowApproved:false,hostedBrowserApproved:false},
  collectorLockBoundary:localCollectorRace,
  incomingCatalogReview,
+ sequenceAclReview,
  financialCorrections:{...finance,accountingDocumentClosure,ownerPolicyDecision,technicalMappingAcceptance:{scope:"refundable subscriber deposits and source-backed corrections on independent disposable restore",chartVerified:true,documentCoverageVerified:true,subscriberPeriodReconciliationVerified:true,sourceFingerprintsVerified:true,zeroApplicationDmlVerified:true,sourceLockTransactionRolledBack:true,technicalTestsPassed:true,policySource:"docs/security/pr359-cba-refundable-deposit-accounting-mapping-20261218.md",policySourceSha256:bindings.find(b=>b.path==="docs/security/pr359-cba-refundable-deposit-accounting-mapping-20261218.md").sha256,professionalCertification:false,operationalCutoverApproved:false},mixedFamilyHttpConcurrencyPassed:true,crossPeriodCashCorrectionRacePassed:true,settlementSourceRacePassed:true,globalLockOrderApproved:false,operationalCutoverApproved:false},
  messaging:{committedPaymentQueuePassed:true,committedSourceCrosswalkPassed:true,independentLateDiscoveryAndBacklogPassed:true,validAndInvalidReceiptBoundaryPassed:true,legacyProducerCleanStartBoundaryPassed:true,providerDeliveryTested:false,hostedCutoverApproved:false,legacyObservation,localV2Preflight,postInstallV2PreflightRequired:true},
  managedDependencies:{localRootParityPassed:true,localChildParityPassed:true,providerOwnershipApproved:false,providerSymbolsUnchanged:Object.keys(provider.before.symbols).length,
