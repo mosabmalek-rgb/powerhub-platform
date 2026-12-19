@@ -602,5 +602,83 @@ FROM replay;
 SQL
 )" == t ]]
   echo 'PR359_CBA_RESTORED_INTER_SITE_SETTLEMENT_ORDER_PASS; exact lower scope waited first; two branch entries; exact replay' >&2
+  # Observe a real expense posting against a one-way calendar lock.
+  # The holder never takes source/row/settlement locks. Roll back the first
+  # expense, then prove exact committed replay and its matched withdrawal.
+  expense_key="$(sql -qAt -c 'SELECT gen_random_uuid()' </dev/null)"
+  [[ "$expense_key" =~ ^[0-9a-f-]{36}$ ]]
+  expense_call="SELECT expense_id,transaction_id FROM public.powerhub_create_expense_with_account_idempotent(
+    $tenant,$site,$actor,NULL,$account,'other','Disposable expense calendar',1,'CBA-EXP-CALENDAR','$expense_key')"
+  sql -qAt >"$work/expense-period-holder" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL application_name='cba_expense_period_holder';
+SET LOCAL statement_timeout='20s';
+SELECT pg_advisory_xact_lock(hashtextextended('powerhub:accrual-period:$tenant:$site:'||
+ to_char(now() AT TIME ZONE 'Asia/Gaza','YYYY-MM'),0));
+SELECT pg_sleep(8);
+ROLLBACK;
+SQL
+  raw_holder=$!
+  holder_ready=false
+  for _ in $(seq 1 45); do
+    if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+      AND application_name='cba_expense_period_holder' AND wait_event='PgSleep')" </dev/null)" == t ]]; then holder_ready=true; break; fi
+    kill -0 "$raw_holder" 2>/dev/null || break
+    sleep 0.1
+  done
+  [[ "$holder_ready" == true ]] || { cat "$work/expense-period-holder" >&2; exit 1; }
+  sql -qAt >"$work/expense-rollback" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL statement_timeout='21s';
+SET LOCAL application_name='cba_expense_period_writer';
+$expense_call;
+ROLLBACK;
+SQL
+  writer=$!
+  blocked=false
+  for _ in $(seq 1 45); do
+    if [[ "$(sql -qAt <<SQL
+SELECT EXISTS(
+ SELECT 1 FROM pg_stat_activity w
+ JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(w.pid))
+ JOIN pg_locks l ON l.pid=w.pid
+ CROSS JOIN LATERAL (SELECT hashtextextended('powerhub:accrual-period:$tenant:$site:'||
+    to_char(w.xact_start AT TIME ZONE 'Asia/Gaza','YYYY-MM'),0) AS key) k
+ WHERE w.datname=current_database() AND h.datname=current_database()
+   AND w.application_name='cba_expense_period_writer' AND h.application_name='cba_expense_period_holder'
+   AND l.locktype='advisory' AND NOT l.granted AND l.objsubid=1
+   AND l.classid::bigint=((k.key>>32)&4294967295) AND l.objid::bigint=(k.key&4294967295));
+SQL
+)" == t ]]; then blocked=true; break; fi
+    kill -0 "$writer" 2>/dev/null || break
+    sleep 0.1
+  done
+  [[ "$blocked" == true ]] || { cat "$work/expense-rollback" >&2; exit 1; }
+  wait "$raw_holder"; raw_holder=
+  wait "$writer" || { cat "$work/expense-rollback" >&2; exit 1; }; writer=
+  [[ "$(sql -qAt -c "SELECT NOT EXISTS(SELECT 1 FROM public.powerhub_expense_offline_operation_results
+     WHERE tenant_id=$tenant AND operation_key='$expense_key')
+     AND NOT EXISTS(SELECT 1 FROM public.expenses
+       WHERE tenant_id=$tenant AND site_id=$site AND reference_no='CBA-EXP-CALENDAR')
+     AND NOT EXISTS(SELECT 1 FROM public.account_transactions
+       WHERE tenant_id=$tenant AND account_id=$account AND reference_no='CBA-EXP-CALENDAR')" </dev/null)" == t ]]
+  expense_first="$(sql -qAt -c "SET ROLE service_role; $expense_call" </dev/null)"
+  [[ "$expense_first" =~ ^[1-9][0-9]*[|][1-9][0-9]*$ ]]
+  [[ "$(sql -qAt -c "SET ROLE service_role; $expense_call" </dev/null)" == "$expense_first" ]]
+  [[ "$(sql -qAt <<SQL
+SELECT (SELECT count(*) FROM public.expenses WHERE tenant_id=$tenant AND site_id=$site AND reference_no='CBA-EXP-CALENDAR')=1
+ AND (SELECT count(*) FROM public.account_transactions WHERE tenant_id=$tenant AND account_id=$account AND reference_no='CBA-EXP-CALENDAR')=1
+ AND EXISTS (
+ SELECT 1 FROM public.powerhub_expense_offline_operation_results o
+ JOIN public.expenses e ON e.id=o.expense_id AND e.tenant_id=o.tenant_id AND e.site_id=o.site_id
+ JOIN public.account_transactions a ON a.id=o.transaction_id AND a.tenant_id=e.tenant_id
+      AND a.site_id=e.site_id AND a.related_expense_id=e.id
+ WHERE o.tenant_id=$tenant AND o.site_id=$site AND o.user_id=$actor AND o.operation_key='$expense_key'
+   AND e.company_account_id=$account AND a.account_id=$account
+   AND a.transaction_type='withdrawal' AND e.amount=1 AND a.amount=e.amount);
+SQL
+)" == t ]]
+  echo 'PR359_CBA_RESTORED_EXPENSE_CALENDAR_BOUNDARY_PASS; actual expense RPC waits on exact period key; rollback removes both rows; committed replay one scoped withdrawal; global order remains false' >&2
   printf '{"format":"powerhub-cba-local-collector-race-v2","revision":"%s","scope":"independent disposable restore only","closeWaitObservedInAllCases":true,"committedReceipt":{"payments":1,"closingCash":17},"rolledBackReceipt":{"payments":0,"closingCash":5},"discountedReceipt":{"payments":1,"closingCash":17,"appliedDiscount":2,"invoiceBalance":0},"openingCash":5,"notificationsQueued":0,"scopedLockChecks":{"discountedInvoiceIndependentOfRawKey":true,"readingStaleApprovalRejected":true,"subscriberStaleEditRejected":true,"accountRollbackAndExactReplay":true,"transferLowerRowFirstAndExactReplay":true,"interSiteSettlementLowerScopeFirstAndExactReplay":true},"globalLockOrderApproved":false,"releaseAuthorized":false}\n' "$revision"
 )
