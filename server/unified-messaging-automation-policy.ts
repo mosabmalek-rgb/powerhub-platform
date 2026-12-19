@@ -100,6 +100,14 @@ export function validateAutomationIdPage(rows: readonly { id: unknown }[], previ
   return cursor;
 }
 
+/** A matching legacy operation key is not evidence of a V2 producer.
+ * A committed prior attempt may be reused after a lease replacement; never
+ * require it to equal the current attempt or infer it from the payload. */
+export function hasV2ProducerAttempt(value: unknown): value is string {
+  return typeof value === "string" && value.length === 36 &&
+    /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
+}
+
 /** A replay must refer to the exact committed payment, not just its operation key. */
 export function isMatchingPaymentIdentity(raw: unknown, expected: number): boolean {
   if (!Number.isSafeInteger(expected) || expected < 1) return false;
