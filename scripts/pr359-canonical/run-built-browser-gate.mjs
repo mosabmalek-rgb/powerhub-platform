@@ -372,6 +372,7 @@ try {
         catch(error){return {failed:true,errorType:error instanceof DOMException?"dom":"javascript"};}
       })()`);
       assert.deepEqual(result,{
+        blockedStorageNoLateMutation:true,
         disconnected:true,emptyInitial:true,wrongDeviceDenied:true,wrongIdentityDenied:true,wrongNumericIdentityDenied:true,
         wrongSiteDenied:true,expiryDenied:true,wrongSubscriberDenied:true,tamperedRosterDenied:true,deniedBeforeWrite:true,saved:true,replay:true,changedReplayDenied:true,
         oneExactReading:true,neverAttempted:true,financialOutboxUntouched:true,
