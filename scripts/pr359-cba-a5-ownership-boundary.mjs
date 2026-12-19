@@ -153,8 +153,59 @@ export function reconcileIncomingReview(catalog, disposition, archivedAdjacency)
   ownershipApproved:false,dependencyClosureApproved:false,retirementApproved:false};
 }
 
+// Exact reconstruction of the archived PostgreSQL jsonb::text structure
+// fingerprint. Only the six explicitly archived simple relations qualify.
+// Missing attributes are hypothesized from the archive and accepted only
+// if the complete reconstructed SHA-256 matches the independent capture.
+function archivedRelationStructure(row,kind){
+ const seq=kind==="S";
+ const pgJsonb=x=>{
+  if(Array.isArray(x))return "["+x.map(pgJsonb).join(", ")+"]";
+  if(x&&typeof x==="object")return "{"+Object.keys(x).sort((a,b)=>
+   Buffer.byteLength(a)-Buffer.byteLength(b)||Buffer.compare(Buffer.from(a),Buffer.from(b))
+  ).map(k=>JSON.stringify(k)+": "+pgJsonb(x[k])).join(", ")+"}";
+  return typeof x==="bigint"?x.toString():JSON.stringify(x);
+ };
+ const columns=seq?["last_value","log_cnt","is_called"].map((name,i)=>({
+  name,type:i===2?"boolean":"bigint",not_null:true,identity:"",default:null,
+ })):row.columns;
+ if(!seq){
+  assert.equal(row.policies,0);assert.equal(row.triggers,0);
+  assert.ok(Array.isArray(row.columns)&&row.columns.length>0);
+  assert.ok(Array.isArray(row.indexes)&&Array.isArray(row.constraints));
+ }else{
+  assert.equal(row.type,"bigint");
+  assert.equal(row.owned_by,"column id of table "+row.relname.replace(/_id_seq$/,""));
+  for(const field of ["seqstart","seqincrement","seqmax","seqmin","seqcache"])
+   assert.ok(typeof row[field]==="string"&&/^-?[0-9]+$/.test(row[field]),field);
+  assert.equal(typeof row.seqcycle,"boolean");
+ }
+ const structure={
+  relkind:kind,owner:row.owner,rls:row.relrowsecurity??false,force_rls:row.relforcerowsecurity??false,
+  relacl:row.acl,reloptions:null,persistence:"p",partition:false,partition_bound:null,viewdef:null,
+  columns:columns.map((col,i)=>({
+   number:i+1,name:col.name,type:col.type,nullable:!col.not_null,identity:col.identity,
+   generated:"",default:col.default,acl:null,
+  })),
+  indexes:seq?[]:row.indexes.map(def=>{
+   const match=/^CREATE (?:UNIQUE )?INDEX ([a-z0-9_]+) ON public\.([a-z0-9_]+) USING /.exec(def);
+   assert.ok(match&&match[2]===row.relname,"unexpected index definition");
+   return {identity:match[1],def,valid:true,ready:true};
+  }).sort((a,b)=>a.identity<b.identity?-1:a.identity>b.identity?1:0),
+  constraints:seq?[]:row.constraints.map(c=>({
+   identity:c.name,def:c.definition.replace(/^CHECK \(\((.*)\)\)$/,"CHECK ($1)"),
+   validated:true,deferrable:false,deferred:false,
+  })).sort((a,b)=>a.identity<b.identity?-1:a.identity>b.identity?1:0),
+  policies:[],triggers:[],sequence:seq?{
+   seqstart:BigInt(row.seqstart),seqincrement:BigInt(row.seqincrement),seqmax:BigInt(row.seqmax),
+   seqmin:BigInt(row.seqmin),seqcache:BigInt(row.seqcache),seqcycle:row.seqcycle,type:row.type,
+  }:null,parent_relations:[],
+ };
+ return createHash("sha256").update(pgJsonb(structure),"utf8").digest("hex");
+}
+
 // Cross-check the protected archive against the earlier read-only fingerprint
-// capture. Relation structure and live caller closure are outside this proof.
+// capture. Complete catalog fingerprints are not executable DDL or caller closure.
 export function verifyProtectedArchiveFingerprints(archive, fingerprints, expectedIds){
  const hash=value=>createHash("sha256").update(value,"utf8").digest("hex");
  const normalize=id=>id.replace(/,\s+/g,",");
@@ -190,6 +241,8 @@ export function verifyProtectedArchiveFingerprints(archive, fingerprints, expect
    const id="public."+row.relname+"#"+kind;
    const observed=reference(id,"relation",row);
    assert.equal(observed.relkind,kind,id+": relation kind");
+   assert.equal(observed.catalog_structure_not_full_ddl,true,id+": fingerprint scope");
+   assert.equal(archivedRelationStructure(row,kind),observed.catalog_structure_sha256,id+": structure fingerprint");
    if(kind==="r"){
     assert.equal(row.relrowsecurity,observed.rls,id+": RLS");
     assert.equal(row.relforcerowsecurity,observed.force_rls,id+": forced RLS");
@@ -198,6 +251,7 @@ export function verifyProtectedArchiveFingerprints(archive, fingerprints, expect
  }
  assert.deepEqual([...verified].sort(),[...ids].sort(),"incomplete protected historical archive");
  return {identities:[...verified].sort(),functionDefinitionAclOwnerAndModeMatched:true,
-  relationAclOwnerAndApplicableRlsMatched:true,relationStructureVerified:false,
+  relationAclOwnerAndApplicableRlsMatched:true,relationStructureVerified:true,
+  relationStructureCount:archive.tables.length+archive.sequences.length,fullExecutableDdlVerified:false,
   ownershipApproved:false,retirementApproved:false};
 }
