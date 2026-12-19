@@ -77,7 +77,9 @@ export function evaluateUnifiedCandidate(revision,runs,acceptance,manifest){
  assert.equal(new Set(archive.identities).size,10);
  assert.equal(archive.functionDefinitionAclOwnerAndModeMatched,true);
  assert.equal(archive.relationAclOwnerAndApplicableRlsMatched,true);
- for(const flag of ["relationStructureVerified","ownershipApproved","retirementApproved"])assert.equal(archive[flag],false,flag);
+ assert.equal(archive.relationStructureVerified,true);
+ assert.equal(archive.relationStructureCount,6);
+ for(const flag of ["fullExecutableDdlVerified","ownershipApproved","retirementApproved"])assert.equal(archive[flag],false,flag);
  for(const name of requiredEvidence)assert.match(acceptance.evidenceHashes[name]??"",/^[a-f0-9]{64}$/,name);
  assert.equal(acceptance.exposedRelationBoundary.tables,acceptance.exposedRelationBoundary.rlsEnabled);
  assert.equal(acceptance.exposedRelationBoundary.dangerousBrowserGrants,0);
@@ -94,7 +96,7 @@ export function evaluateUnifiedCandidate(revision,runs,acceptance,manifest){
   runs:requiredRuns.map(x=>({name:x.name,...byName.get(x.name)})),
   technicalCandidatePassed:true,
   batches:{
-   A5:{localSchemaRestore:true,ownershipInventory:true,sequenceAclRevalidated:true,referenceSeedRows:150,knowledgeArticles:27,ownershipFrontier:o.unresolvedFrontierCount},
+   A5:{localSchemaRestore:true,ownershipInventory:true,sequenceAclRevalidated:true,protectedRelationFingerprints:6,referenceSeedRows:150,knowledgeArticles:27,ownershipFrontier:o.unresolvedFrontierCount},
    A3_A4:{scopedLockEvidence:true,authenticatedBrowserProof:true,verificationOnlyReconnect:true,globalLockOrderApproved:false},
    A1_A2:{accountingDocumentMismatches:0,liabilityDifference:0,localV2Blockers:0,hostedCutoverApproved:false}
   },
