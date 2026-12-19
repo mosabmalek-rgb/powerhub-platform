@@ -24,7 +24,7 @@ async function setup() {
     resolveEntitlement: vi.fn(async () => ({ tenantId: 9, siteId: 11, entitlementUntil: time+100 })),
     resolveCycle: vi.fn(async () => ({ key: binding.cycleKey, startAt: binding.cycleStartAt, endAt: binding.cycleEndAt })),
     writePendingReview: vi.fn(async () => ({ id: 31, status: "pending_review", replayed: false })) };
-  return { grant, deps };
+  return { grant, deps, keys };
 }
 
 describe("disposable field-review reconnect contract", () => {
@@ -71,4 +71,47 @@ it("rejects unparsed or widened drafts and invalid clock or entitlement before a
  deps.resolveEntitlement.mockResolvedValueOnce({tenantId:9,siteId:11,entitlementUntil:NaN});
  await expect(reconnectFieldReviewCandidate(binding,draft,grant,deps)).rejects.toMatchObject({code:"FORBIDDEN"});
  expect(deps.writePendingReview).not.toHaveBeenCalled();
+});
+
+describe("explicit expired draft recovery",()=>{
+ async function recoverySetup(){
+  const {grant,deps,keys}=await setup();
+  const current=grant.expiresAt+2;
+  deps.now.mockReturnValue(current);
+  const expiresAt=time+119;
+  const token=await signOfflineReadingGrant(keys.privateKey,binding,current-1,expiresAt);
+  const roster=await signOfflineReadingRoster(keys.privateKey,token,[123]);
+  return {grant,deps,keys,current,fresh:{token,binding,expiresAt,roster}};
+ }
+ it("requires current authorization and preserves the historical capture and operation",async()=>{
+  const {grant,deps,fresh}=await recoverySetup();
+  await expect(reconnectFieldReviewCandidate(binding,draft,grant,deps)).rejects.toMatchObject({code:"FORBIDDEN"});
+  expect(deps.writePendingReview).not.toHaveBeenCalled();
+  await expect(reconnectFieldReviewCandidate(binding,draft,grant,deps,fresh)).resolves.toEqual({...draft,readingId:31,status:"pending_review",replayed:false});
+  expect(deps.writePendingReview).toHaveBeenCalledExactlyOnceWith({tenantId:9,siteId:11,userPk:42},draft);
+ });
+ it("rejects recovery with old, mismatched, forged, unassigned or expired fresh grant",async()=>{
+  const {grant,deps,keys,current,fresh}=await recoverySetup();
+  const wrongRoster=await signOfflineReadingRoster(keys.privateKey,fresh.token,[124]);
+  for(const bad of [grant,{...fresh,token:grant.token},{...fresh,expiresAt:fresh.expiresAt+1},
+   {...fresh,binding:{...binding,deviceId:binding.userId}},{...fresh,binding:{...binding,tenantId:8}},
+   {...fresh,binding:{...binding,cycleKey:"MONTHLY:2027-02-01"}},{...fresh,roster:wrongRoster}]){
+   await expect(reconnectFieldReviewCandidate(binding,draft,grant,deps,bad)).rejects.toMatchObject({code:"FORBIDDEN"});
+  }
+  deps.now.mockReturnValue(fresh.expiresAt);
+  await expect(reconnectFieldReviewCandidate(binding,draft,grant,deps,fresh)).rejects.toMatchObject({code:"FORBIDDEN"});
+  deps.now.mockReturnValue(current);
+  await expect(reconnectFieldReviewCandidate(binding,{...draft,readingAt:at(grant.expiresAt)},grant,deps,fresh)).rejects.toMatchObject({code:"FORBIDDEN"});
+  expect(deps.writePendingReview).not.toHaveBeenCalled();
+ });
+ it("rejects changed entitlement, cycle or expiry during recovery",async()=>{
+  const {grant,deps,fresh,current}=await recoverySetup();
+  deps.resolveEntitlement.mockResolvedValueOnce({tenantId:8,siteId:11,entitlementUntil:time+100});
+  await expect(reconnectFieldReviewCandidate(binding,draft,grant,deps,fresh)).rejects.toMatchObject({code:"FORBIDDEN"});
+  deps.resolveCycle.mockResolvedValueOnce({key:"MONTHLY:2027-02-01",startAt:binding.cycleStartAt,endAt:binding.cycleEndAt});
+  await expect(reconnectFieldReviewCandidate(binding,draft,grant,deps,fresh)).rejects.toMatchObject({code:"PRECONDITION_FAILED"});
+  deps.now.mockReturnValueOnce(current).mockReturnValueOnce(fresh.expiresAt);
+  await expect(reconnectFieldReviewCandidate(binding,draft,grant,deps,fresh)).rejects.toMatchObject({code:"PRECONDITION_FAILED"});
+  expect(deps.writePendingReview).not.toHaveBeenCalled();
+ });
 });
