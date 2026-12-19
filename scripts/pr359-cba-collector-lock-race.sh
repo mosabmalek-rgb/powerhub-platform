@@ -225,5 +225,88 @@ SQL
     AND NOT EXISTS(SELECT 1 FROM public.audit_logs WHERE tenant_id=$tenant AND site_id=$site
       AND entity_type='meter_reading' AND entity_id='$reading_id' AND action='approve')" </dev/null)" == t ]]
   echo 'PR359_CBA_RESTORED_READING_ROW_LOCK_PASS; edit independent of equal bigint key; conflicting approval waits then rejects stale version; no invoice' >&2
+  # This subscriber has both payments and readings. Its metadata update must
+  # not wait on an unrelated bigint lock. An ineligible purge must do nothing.
+  initial_version="$(sql -qAt -c "SELECT updated_at FROM public.subscribers
+    WHERE id=$subscriber AND tenant_id=$tenant AND site_id=$site" </dev/null)"
+  [[ -n "$initial_version" ]]
+  sql -qAt >"$work/subscriber-raw-holder" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL application_name='cba_subscriber_raw_holder';
+SET LOCAL statement_timeout='18s';
+SELECT pg_advisory_xact_lock($subscriber::bigint);
+SELECT pg_sleep(10);
+ROLLBACK;
+SQL
+  raw_holder=$!
+  holder_sql="SELECT EXISTS(SELECT 1 FROM pg_stat_activity a JOIN pg_locks l ON l.pid=a.pid
+    WHERE a.datname=current_database() AND a.application_name='cba_subscriber_raw_holder'
+    AND a.wait_event='PgSleep' AND l.locktype='advisory' AND l.granted AND l.objsubid=1
+    AND l.classid::bigint=($subscriber::bigint>>32) AND l.objid::bigint=($subscriber::bigint & 4294967295))"
+  holder_ready=false
+  for _ in $(seq 1 45); do
+    if [[ "$(sql -qAt -c "$holder_sql" </dev/null)" == t ]]; then holder_ready=true; break; fi
+    kill -0 "$raw_holder" 2>/dev/null || break
+    sleep 0.1
+  done
+  [[ "$holder_ready" == true ]]
+  sql -qAt -v version="$initial_version" >"$work/subscriber-editor" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL application_name='cba_subscriber_editor';
+SET LOCAL lock_timeout='2s';
+SELECT NOT public.powerhub_finalize_expired_subscriber_purge($subscriber);
+SELECT NOT edit.replayed FROM public.powerhub_update_subscriber(
+  $tenant,$site,$actor,$subscriber,'CB-A subscriber lock edit','0000000123',NULL,
+  'residential','active',:'version',gen_random_uuid()) AS edit;
+SELECT pg_sleep(6);
+COMMIT;
+SQL
+  writer=$!
+  ready=false
+  for _ in $(seq 1 45); do
+    if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+       AND application_name='cba_subscriber_editor' AND wait_event='PgSleep')" </dev/null)" == t ]]; then
+      ready=true; break
+    fi
+    kill -0 "$writer" 2>/dev/null || break
+    sleep 0.1
+  done
+  [[ "$ready" == true ]] || { cat "$work/subscriber-editor" >&2; exit 1; }
+  [[ "$(sql -qAt -c "$holder_sql" </dev/null)" == t ]]
+  sql -qAt -v version="$initial_version" >"$work/subscriber-stale" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL application_name='cba_subscriber_stale';
+SET LOCAL statement_timeout='18s';
+SELECT * FROM public.powerhub_update_subscriber(
+  $tenant,$site,$actor,$subscriber,'CB-A stale edit','0000000123',NULL,
+  'residential','active',:'version',gen_random_uuid());
+COMMIT;
+SQL
+  closer=$!
+  blocked=false
+  for _ in $(seq 1 45); do
+    if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity c JOIN pg_stat_activity e
+      ON e.pid=ANY(pg_blocking_pids(c.pid)) WHERE c.datname=current_database() AND e.datname=current_database()
+      AND c.application_name='cba_subscriber_stale' AND e.application_name='cba_subscriber_editor'
+      AND c.wait_event_type='Lock' AND c.wait_event <> 'advisory')" </dev/null)" == t ]]; then blocked=true; break; fi
+    kill -0 "$closer" 2>/dev/null || break
+    sleep 0.1
+  done
+  [[ "$blocked" == true ]] || { cat "$work/subscriber-stale" >&2; exit 1; }
+  wait "$writer" || { cat "$work/subscriber-editor" >&2; exit 1; }; writer=
+  [[ "$(grep -cx t "$work/subscriber-editor")" == 2 ]]
+  if wait "$closer"; then echo 'Stale subscriber update unexpectedly committed' >&2; exit 1; fi
+  closer=
+  grep -q 'SUBSCRIBER_VERSION_CONFLICT' "$work/subscriber-stale"
+  wait "$raw_holder"; raw_holder=
+  [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM public.subscribers WHERE id=$subscriber
+    AND tenant_id=$tenant AND site_id=$site AND full_name='CB-A subscriber lock edit' AND archived_at IS NULL)
+    AND (SELECT count(*) FROM public.audit_logs WHERE tenant_id=$tenant AND site_id=$site
+      AND entity_type='subscriber' AND entity_id='$subscriber' AND action='update')=1
+    AND EXISTS(SELECT 1 FROM public.meter_readings WHERE id=$reading_id AND subscriber_id=$subscriber)
+    AND EXISTS(SELECT 1 FROM public.invoices WHERE id=$invoice_id AND subscriber_id=$subscriber)" </dev/null)" == t ]]
+  echo 'PR359_CBA_RESTORED_SUBSCRIBER_ROW_LOCK_PASS; edit independent of equal bigint key; concurrent stale update rejected; ineligible purge left data intact' >&2
   printf '{"format":"powerhub-cba-local-collector-race-v1","closeWaitObservedInAllCases":true,"committedReceipt":{"payments":1,"closingCash":17},"rolledBackReceipt":{"payments":0,"closingCash":5},"discountedReceipt":{"payments":1,"closingCash":17,"appliedDiscount":2,"invoiceBalance":0},"openingCash":5,"notificationsQueued":0,"globalLockOrderApproved":false,"releaseAuthorized":false}\n'
 )

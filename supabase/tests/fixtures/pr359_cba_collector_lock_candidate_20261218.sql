@@ -152,4 +152,63 @@ BEGIN
   RAISE NOTICE 'PR359_CBA_SCOPED_READING_ROW_LOCK_INSTALL_PASS; all five installed routines; retained row locking and ACLs';
 END;
 $reading_lane$;
+-- Subscriber metadata and both reading entry points already lock the same
+-- subscriber row. The legacy purge must join that protocol before looking up
+-- dependents; preserve its exact eligibility predicate and privilege metadata.
+DO $subscriber_lane$
+DECLARE
+  target record; routine oid; original text; expected text; lock_indent text;
+  metadata_before jsonb; metadata_after jsonb; cohort integer;
+  raw_pattern constant text:='pg_advisory_xact_lock[[:space:]]*[(][[:space:]]*p_subscriber_id[[:space:]]*[)]';
+  anchor constant text:='perform pg_advisory_xact_lock(p_subscriber_id);'||chr(10);
+  row_pattern constant text:='^[[:space:]]*select (subscriber[.])?[*] into (v_existing|v_subscriber)[[:space:]]+from public[.]subscribers[^;]*for update';
+  purge_old constant text:='if not exists(select 1 from public.subscribers where id=p_subscriber_id and archived_at is not null and purge_started_at is not null and purge_after_at<=now()) then return false; end if;';
+  purge_new constant text:=$purge$perform 1 from public.subscribers where id=p_subscriber_id
+   and archived_at is not null and purge_started_at is not null and purge_after_at<=now()
+   for no key update;
+ if not found then return false; end if;$purge$;
+BEGIN
+  SELECT count(*) INTO cohort FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+    WHERE n.nspname='public' AND p.prokind IN ('f','p') AND p.prosrc ~* raw_pattern;
+  IF cohort<>4 THEN RAISE EXCEPTION 'CB_A_RAW_SUBSCRIBER_LOCK_COHORT_DRIFT: %',cohort; END IF;
+  FOR target IN SELECT * FROM (VALUES
+    ('public.powerhub_update_subscriber(bigint,bigint,bigint,bigint,text,text,text,text,text,timestamptz,uuid)',false),
+    ('public.powerhub_create_reading(bigint,bigint,bigint,bigint,uuid,timestamptz,numeric,text,text,text,text,boolean,boolean,boolean)',false),
+    ('public.powerhub_mobile_create_field_reading(bigint,bigint,bigint,bigint,uuid,timestamptz,numeric,text,text,text,text,boolean,boolean,text,double precision,double precision)',false),
+    ('public.powerhub_finalize_expired_subscriber_purge(bigint)',true)
+  ) v(signature,purge) LOOP
+    routine:=to_regprocedure(target.signature);
+    SELECT pg_get_functiondef(oid),to_jsonb(p)-'prosrc' INTO STRICT original,metadata_before
+      FROM pg_catalog.pg_proc p WHERE oid=routine;
+    IF (length(original)-length(replace(original,anchor,'')))/length(anchor)<>1 THEN
+      RAISE EXCEPTION 'CB_A_SUBSCRIBER_LOCK_ANCHOR_DRIFT: %',target.signature;
+    END IF;
+    IF target.purge THEN
+      IF (length(original)-length(replace(original,purge_old,'')))/length(purge_old)<>1
+         OR strpos(original,purge_old)<=strpos(original,anchor) THEN
+        RAISE EXCEPTION 'CB_A_SUBSCRIBER_PURGE_ANCHOR_DRIFT';
+      END IF;
+      expected:=replace(original,purge_old,purge_new);
+    ELSE
+      IF substring(original FROM strpos(original,anchor)+length(anchor)) !~* row_pattern THEN
+        RAISE EXCEPTION 'CB_A_SUBSCRIBER_ROW_LOCK_ANCHOR_DRIFT: %',target.signature;
+      END IF;
+      expected:=original;
+    END IF;
+    lock_indent:=split_part(left(original,strpos(original,anchor)-1),chr(10),-1);
+    IF lock_indent !~ '^[ ]+$' THEN RAISE EXCEPTION 'CB_A_SUBSCRIBER_LOCK_LINE_DRIFT'; END IF;
+    expected:=replace(expected,chr(10)||lock_indent||anchor,chr(10));
+    IF expected ~* raw_pattern OR expected=original THEN
+      RAISE EXCEPTION 'CB_A_RAW_SUBSCRIBER_LOCK_NOT_REMOVED: %',target.signature;
+    END IF;
+    EXECUTE expected;
+    SELECT to_jsonb(p)-'prosrc' INTO STRICT metadata_after FROM pg_catalog.pg_proc p WHERE oid=routine;
+    IF metadata_after IS DISTINCT FROM metadata_before OR pg_get_functiondef(routine) IS DISTINCT FROM expected THEN
+      RAISE EXCEPTION 'CB_A_SUBSCRIBER_LOCK_METADATA_DRIFT: %',target.signature;
+    END IF;
+  END LOOP;
+  RAISE NOTICE 'PR359_CBA_SCOPED_SUBSCRIBER_ROW_LOCK_INSTALL_PASS; four installed routines; ACLs unchanged';
+END;
+$subscriber_lane$;
 COMMIT;
