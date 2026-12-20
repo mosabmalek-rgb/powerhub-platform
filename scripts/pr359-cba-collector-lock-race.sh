@@ -2494,6 +2494,152 @@ SQL
       WHERE tenant_id=$tenant AND site_id=$site AND operation_key='$auto_key')" </dev/null)" == t ]]
   done
   echo 'PR359_CBA_RESTORED_RECEIPT_CURSOR_INVERSION_OBSERVED automatic_cursor_before_stock=true manual_stock_before_cursor=true rollback_clean=true global_order_approved=false' >&2
+  # Bounded candidate: manual writers share the branch lane; the composed
+  # automatic writer takes it exclusively before either workflow's old locks.
+  # No schema/ACL changes and no claims about return, payment or other writers.
+  sql -qAt >&2 <<'SQL'
+BEGIN;
+DO $receipt_branch_lane$
+DECLARE
+ manual regprocedure := 'public.powerhub_inventory_receive_purchase(bigint,bigint,bigint,bigint,date,text,text,jsonb)'::regprocedure;
+ automatic regprocedure := 'public.powerhub_inventory_purchase_auto_receive(bigint,bigint,bigint,bigint,bigint,text,date,date,integer,text,text,text,bigint,date,text,text,date,text,jsonb)'::regprocedure;
+ lane record; original text; modified text; before_meta jsonb; position_key integer; call_site_count integer;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'postgres'
+    OR current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'off' OR pg_is_in_recovery()
+ THEN RAISE EXCEPTION 'CB_A_RECEIPT_LANE_NOT_DISPOSABLE'; END IF;
+ -- Discover persistent SQL callers of the two exact entrypoints, not
+ -- including the two service-only browser RPC routes already inventoried.
+ SELECT count(*) INTO call_site_count
+ FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+ WHERE p.prokind IN ('f','p') AND n.nspname NOT IN ('pg_catalog','information_schema')
+  AND n.nspname NOT LIKE 'pg_temp_%' AND p.oid<>automatic
+  AND p.prosrc ~* '\m(powerhub_inventory_purchase_auto_receive|powerhub_inventory_receive_purchase)[[:space:]]*\(';
+ IF call_site_count<>0
+ THEN RAISE EXCEPTION 'CB_A_RECEIPT_LANE_UNREVIEWED_PERSISTENT_CALLER: %',call_site_count; END IF;
+ FOR lane IN SELECT * FROM (VALUES
+   (manual,$m$  perform pg_advisory_xact_lock(hashtextextended(p_tenant_id::text || ':receipt:' || btrim(p_operation_key), 0));$m$,'pg_advisory_xact_lock_shared'),
+   (automatic,$a$ PERFORM pg_advisory_xact_lock(hashtextextended(
+   'powerhub:auto-receive:'||p_tenant_id||':'||btrim(p_operation_key),0));$a$,'pg_advisory_xact_lock')
+ ) AS x(signature,anchor,locker) LOOP
+   IF has_function_privilege('anon',lane.signature,'EXECUTE')
+      OR has_function_privilege('authenticated',lane.signature,'EXECUTE')
+      OR NOT has_function_privilege('service_role',lane.signature,'EXECUTE')
+   THEN RAISE EXCEPTION 'CB_A_RECEIPT_LANE_ACL_DRIFT: %',lane.signature; END IF;
+   SELECT pg_get_functiondef(p.oid),to_jsonb(p)-'prosrc' INTO STRICT original,before_meta
+     FROM pg_proc p WHERE p.oid=lane.signature AND NOT p.prosecdef;
+   position_key:=strpos(original,lane.anchor);
+   IF position_key=0 OR strpos(substr(original,position_key+length(lane.anchor)),lane.anchor)>0
+     OR strpos(lower(substr(original,1,position_key-1)),'pg_advisory')>0
+     OR strpos(lower(substr(original,1,position_key-1)),'for update')>0
+     OR strpos(original,'powerhub:purchase-receipt-branch:')>0
+   THEN RAISE EXCEPTION 'CB_A_RECEIPT_LANE_SOURCE_DRIFT: %',lane.signature; END IF;
+   modified:=overlay(original placing format($lock$
+ IF EXISTS (SELECT 1 FROM public.sites s WHERE s.id=p_site_id AND s.tenant_id=p_tenant_id) THEN
+   PERFORM pg_catalog.%I(pg_catalog.hashtextextended(
+      'powerhub:purchase-receipt-branch:'||p_tenant_id||':'||p_site_id,0));
+ END IF;
+$lock$,lane.locker) from position_key for 0);
+   EXECUTE modified;
+   IF (SELECT to_jsonb(p)-'prosrc' FROM pg_proc p WHERE p.oid=lane.signature) IS DISTINCT FROM before_meta
+      OR pg_get_functiondef(lane.signature) IS DISTINCT FROM modified
+   THEN RAISE EXCEPTION 'CB_A_RECEIPT_LANE_METADATA_DRIFT: %',lane.signature; END IF;
+ END LOOP;
+ RAISE NOTICE 'PR359_CBA_RECEIPT_BRANCH_LANE_CANDIDATE_INSTALLED manual_shared=true auto_exclusive=true global_order_approved=false';
+END
+$receipt_branch_lane$;
+COMMIT;
+SQL
+  for lane_holder in automatic manual; do
+    rm -f "$work/release"
+    if [[ "$lane_holder" == automatic ]]; then
+      lane_first="$auto_call"; lane_second="$manual_followup"; lane_mode=ShareLock
+    else
+      lane_first="$manual_followup"; lane_second="$auto_call"; lane_mode=ExclusiveLock
+    fi
+    cba_hold_until_observed "$work" ROLLBACK >"$work/receipt-lane-holder" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL statement_timeout='20s';
+SET LOCAL idle_in_transaction_session_timeout='35s';
+$lane_first;
+SET LOCAL application_name='cba_receipt_lane_holder';
+SQL
+    raw_holder=$!
+    ready=false
+    for _ in $(seq 1 65); do
+      lane_ready="$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+        WHERE datname=current_database() AND application_name='cba_receipt_lane_holder'
+        AND state='idle in transaction' AND wait_event='ClientRead')" </dev/null)"
+      if [[ "$lane_ready" == t ]]; then ready=true; break; fi
+      kill -0 "$raw_holder" 2>/dev/null || break
+      sleep .1
+    done
+    [[ "$ready" == true ]] || { cat "$work/receipt-lane-holder" >&2; exit 1; }
+    sql -qAt >"$work/receipt-lane-writer" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL statement_timeout='20s';
+SET LOCAL application_name='cba_receipt_lane_writer';
+$lane_second;
+ROLLBACK;
+SQL
+    writer=$!
+    blocked=false
+    for _ in $(seq 1 65); do
+      lane_probe="$(sql -qAt <<SQL
+WITH keys AS (
+ SELECT hashtextextended('powerhub:purchase-receipt-branch:$tenant:$site',0) AS lane
+)
+SELECT EXISTS (
+ SELECT 1 FROM pg_stat_activity w JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(w.pid))
+ JOIN pg_locks l ON l.pid=w.pid CROSS JOIN keys k
+ WHERE w.datname=current_database() AND h.datname=current_database()
+  AND w.application_name='cba_receipt_lane_writer' AND h.application_name='cba_receipt_lane_holder'
+  AND w.wait_event_type='Lock' AND w.wait_event='advisory' AND l.locktype='advisory'
+  AND l.objsubid=1 AND l.mode='$lane_mode' AND NOT l.granted
+  AND ((l.classid::bigint<<32)|l.objid::bigint)=k.lane
+  AND NOT EXISTS (SELECT 1 FROM pg_locks taken WHERE taken.pid=w.pid AND taken.locktype='advisory' AND taken.granted)
+);
+SQL
+)" || { echo "CB_A_RECEIPT_BRANCH_LANE_PROBE_FAILED:$lane_holder" >&2; exit 1; }
+      if [[ "$lane_probe" == t ]]; then blocked=true; break; fi
+      kill -0 "$writer" 2>/dev/null || break
+      sleep .1
+    done
+    [[ "$blocked" == true ]] || { cat "$work/receipt-lane-holder" "$work/receipt-lane-writer" >&2; echo "CB_A_RECEIPT_BRANCH_LANE_NOT_OBSERVED:$lane_holder" >&2; exit 1; }
+    # Both writers are active here; another branch's otherwise identical
+    # advisory namespace must remain independent.
+    [[ "$(sql -qAt -c "SELECT $sibling_site<>$site AND pg_try_advisory_xact_lock(
+      hashtextextended('powerhub:purchase-receipt-branch:$tenant:$sibling_site',0))" </dev/null)" == t ]]
+    : >"$work/release"
+    wait "$raw_holder" || { cat "$work/receipt-lane-holder" >&2; exit 1; }; raw_holder=
+    wait "$writer" || { cat "$work/receipt-lane-writer" >&2; exit 1; }; writer=
+    grep -Eq '^[1-9][0-9]*([|][1-9][0-9]*)?[|]f$' "$work/receipt-lane-holder"
+    grep -Eq '^[1-9][0-9]*([|][1-9][0-9]*)?[|]f$' "$work/receipt-lane-writer"
+    [[ "$(receipt_snapshot)" == "$receipt_after" && "$(sql -qAt -c "$purchase_cursor" </dev/null)" == "$cursor_before" ]]
+    [[ "$(sql -qAt -c "SELECT NOT EXISTS(SELECT 1 FROM public.supplier_purchases
+      WHERE tenant_id=$tenant AND site_id=$site AND operation_key='$auto_key')" </dev/null)" == t ]]
+  done
+  lane_manual="$(sql -qAt -c "SET ROLE service_role; $manual_followup" </dev/null)"
+  lane_auto="$(sql -qAt -c "SET ROLE service_role; $auto_call" </dev/null)"
+  [[ "$lane_manual" =~ ^[1-9][0-9]*[|]f$ && "$lane_auto" =~ ^[1-9][0-9]*[|][1-9][0-9]*[|]f$ ]]
+  auto_purchase_id="${lane_auto%%|*}"
+  [[ "$(sql -qAt <<SQL
+SELECT (SELECT count(*) FROM public.supplier_purchase_receipts WHERE tenant_id=$tenant AND site_id=$site AND purchase_id=$auto_purchase_id)=1
+ AND (SELECT count(*) FROM public.supplier_purchase_receipts WHERE tenant_id=$tenant AND site_id=$site AND purchase_id=$receipt_purchase)=2
+ AND (SELECT count(*) FROM public.inventory_stock_movements WHERE tenant_id=$tenant AND site_id=$site AND purchase_id=$auto_purchase_id)=2
+ AND (SELECT sum(total_cost_amount) FROM public.inventory_stock_movements WHERE tenant_id=$tenant AND site_id=$site AND purchase_id=$auto_purchase_id)=5
+ AND (SELECT count(*) FROM public.inventory_stock_movements WHERE tenant_id=$tenant AND site_id=$site AND purchase_id=$receipt_purchase)=3
+ AND (SELECT sum(total_cost_amount) FROM public.inventory_stock_movements WHERE tenant_id=$tenant AND site_id=$site AND purchase_id=$receipt_purchase)=10;
+SQL
+)" == t ]]
+  lane_committed="$(receipt_snapshot)"
+  lane_cursor="$(sql -qAt -c "$purchase_cursor" </dev/null)"
+  [[ "$(sql -qAt -c "SET ROLE service_role; $manual_followup" </dev/null)" == "${lane_manual%|f}|t" ]]
+  [[ "$(sql -qAt -c "SET ROLE service_role; $auto_call" </dev/null)" == "${lane_auto%|f}|t" ]]
+  [[ "$(receipt_snapshot)" == "$lane_committed" && "$(sql -qAt -c "$purchase_cursor" </dev/null)" == "$lane_cursor" ]]
+  echo 'PR359_CBA_RESTORED_RECEIPT_BRANCH_LANE_PASS auto_manual_pair=true both_directions=true rollbacks_clean=true other_branch_independent=true exact_replay=true immediate_modes_tested=false global_order_approved=false' >&2
   # Pure forward contract for the eventual cohort: plan exact scopes
   # without taking any advisory lock or wiring a persistent writer to it.
   sql -qAt -v planner_tenant="$tenant" -v planner_site="$site" >&2 <<'SQL'
