@@ -7,6 +7,7 @@ import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import {verifySameCycleRecoveryEvidence} from "../pr359-cba-local-browser-evidence.mjs";
 
 assert.equal(process.env.GITHUB_ACTIONS, "true", "disposable CI only");
 const realAuth=process.argv.length===3&&process.argv[2]==="--real-local-auth";
@@ -299,7 +300,7 @@ try {
   // The synthetic identity never enters the application, auth server or active profile.
   const isolatedFixture=await connectTarget(await (await fetch("http://127.0.0.1:"+port+"/json/version")).json());
   let durableReviewAcknowledgement;
-  let mountedFieldQueueEvidence,verificationOnlyReconnectVerified=false;
+  let mountedFieldQueueEvidence,verificationOnlyReconnectVerified=false,sameCycleRecoveryEvidence;
   const {browserContextId:fixtureContext}=await isolatedFixture.send("Target.createBrowserContext",{});
   try {
     const fixtureTabs=await Promise.all([0,1].map(async ()=>{
@@ -438,6 +439,7 @@ try {
       assert.equal(acknowledgement.passed,true);
       assert.equal(acknowledgement.verificationOnlyReconnectVerified,true,"missing authenticated key-withdrawal proof");
       verificationOnlyReconnectVerified=true;
+      sameCycleRecoveryEvidence=verifySameCycleRecoveryEvidence(acknowledgement.sameCycleRecoveryEvidence);
       const appliedReceipt=await inTab(`window.confirmColdReconnect(${JSON.stringify(cachedDraft)},${JSON.stringify(acknowledgement.receipt)})`);
       assert.deepEqual(appliedReceipt,
         {wasPending:true,malformed:true,wrongOperation:true,wrongDevice:true,kept:true,committed:true,retry:true,pending:0,financialOutboxUntouched:true});
@@ -950,7 +952,7 @@ try {
     assert.ok(durableReviewAcknowledgement,"missing cold browser acknowledgement evidence");
     assert.ok(mountedFieldQueueEvidence&&verificationOnlyReconnectVerified,"missing mounted field or signing-key withdrawal evidence");
     await writeFile(evidencePath,JSON.stringify({
-      format:"powerhub-cba-local-browser-evidence-v3",revision,durableReviewAcknowledgement,
+      format:"powerhub-cba-local-browser-evidence-v4",revision,durableReviewAcknowledgement,sameCycleRecoveryEvidence,
       mountedFieldQueueEvidence,verificationOnlyReconnectVerified,
       ownMountedFieldColdCapture:{independentDeviceReceipt:true,coldServiceWorker:true,draftsAfterReload:1,protectedOriginCalls:0,elapsed48Hours:false},
       scope:"independent disposable restore only",

@@ -4,7 +4,8 @@ import {verifyLocalBrowserEvidence,verifyLocalFinancialEvidence,verifyLocalMobil
 
 const revision = "a".repeat(40);
 const evidence = {
-  format: "powerhub-cba-local-browser-evidence-v3",
+  format: "powerhub-cba-local-browser-evidence-v4",
+  sameCycleRecoveryEvidence:{realAuthenticatedHttp:true,syntheticHistoricalGrant:true,freshCommittedGrant:true,expiredAloneDenied:true,foreignDeviceDenied:true,exactReplay:true,changedPayloadDenied:true,pendingReviewRows:1,invoiceRows:0,crossCycleApproved:false},
   revision,
   scope: "independent disposable restore only",
   realPasswordExchanges: 1,
@@ -90,7 +91,10 @@ test("rejects stale, incomplete or broader claims rather than finalizing them", 
       ...evidence,mountedFieldQueueEvidence:{...evidence.mountedFieldQueueEvidence,[key]:value},
     })),
     {...evidence, hostedAcceptance: true}, {...evidence, scope: "production"},
-  ]) assert.throws(() => verifyLocalBrowserEvidence(value, revision), /independent browser evidence/);
+    {...evidence,sameCycleRecoveryEvidence:undefined},
+    {...evidence,sameCycleRecoveryEvidence:{...evidence.sameCycleRecoveryEvidence,crossCycleApproved:true}},
+    {...evidence,sameCycleRecoveryEvidence:{...evidence.sameCycleRecoveryEvidence,invoiceRows:1}},
+  ]) assert.throws(() => verifyLocalBrowserEvidence(value, revision), /independent browser evidence|same-cycle recovery evidence/);
 });
 
 const finance = {

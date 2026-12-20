@@ -561,6 +561,7 @@ async function main(){
   const browserReviewSubscriber=Number(browserReviewSubscriberResult.data[0].subscriber_id);
   assert.ok(Number.isSafeInteger(browserReviewSubscriber)&&browserReviewSubscriber>0);
   let verificationOnlyReconnectVerified=false;
+  let sameCycleRecoveryEvidence;
   const submitReview=async(input:unknown,token?:string,deviceId=offlineDevice,prior=offlineBrowserGrant,recoveryGrant?:typeof offlineBrowserGrant)=>{
    const response=await fetch(origin+"/api/trpc/powerhub.offlineReadings.reconnectReview",{
     method:"POST",headers:{"content-type":"application/json","x-powerhub-device-id":deviceId,...(token?{authorization:"Bearer "+token}:{})},
@@ -637,8 +638,10 @@ async function main(){
    assert.equal(recoveredReplay.status,200);assert.equal(recoveredReplay.data.replayed,true);
    assert.equal(recoveredReplay.data.readingId,recovered.data.readingId);
    assert.equal((await submitReview({...recoveryDraft,readingValue:"319.26"},access,offlineDevice,historicalGrant,offlineBrowserGrant)).error,"CONFLICT");
-   assert.equal(await cloneSql("SELECT count(*),(SELECT count(*) FROM public.invoices WHERE subscriber_id="+recoverySubscriber+
-    ") FROM public.meter_readings WHERE subscriber_id="+recoverySubscriber+" AND status='pending_review' AND reading_value=319.25"),"1|0");
+   assert.equal(await cloneSql("SELECT count(*),count(*) FILTER (WHERE status='pending_review' AND reading_value=319.25),"+
+    "(SELECT count(*) FROM public.invoices WHERE subscriber_id="+recoverySubscriber+
+    ") FROM public.meter_readings WHERE subscriber_id="+recoverySubscriber),"1|1|0");
+   sameCycleRecoveryEvidence={realAuthenticatedHttp:true,syntheticHistoricalGrant:true,freshCommittedGrant:true,expiredAloneDenied:true,foreignDeviceDenied:true,exactReplay:true,changedPayloadDenied:true,pendingReviewRows:1,invoiceRows:0,crossCycleApproved:false};
    console.log("PR359_CBA_A4_EXPIRED_SAME_CYCLE_RECOVERY_PASS real_authenticated_http=true synthetic_historical_grant=true fresh_committed_grant=true expired_alone_denied=true foreign_device_denied=true exact_replay=true invoices=0");
    // Stop issuing new grants after the durable reservation; existing signed
    // drafts must still be recoverable through real authenticated HTTP.
@@ -776,7 +779,7 @@ async function main(){
     return;
    }
    void completeBrowserReview(message).then(
-    receipt=>{if(browser.connected)browser.send({type:"cba-cached-review-receipt",passed:true,receipt,verificationOnlyReconnectVerified});},
+    receipt=>{if(browser.connected)browser.send({type:"cba-cached-review-receipt",passed:true,receipt,verificationOnlyReconnectVerified,sameCycleRecoveryEvidence});},
     error=>{
      console.error("Disposable persisted reconnect:",error instanceof Error&&!(error instanceof z.ZodError)?error.message:"invalid IPC payload");
      if(browser.connected)browser.send({type:"cba-cached-review-receipt",passed:false});

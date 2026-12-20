@@ -1,9 +1,16 @@
 import assert from "node:assert/strict";
 
+export function verifySameCycleRecoveryEvidence(evidence) {
+  assert.deepEqual(evidence, {realAuthenticatedHttp:true,syntheticHistoricalGrant:true,freshCommittedGrant:true,expiredAloneDenied:true,foreignDeviceDenied:true,exactReplay:true,changedPayloadDenied:true,pendingReviewRows:1,invoiceRows:0,crossCycleApproved:false}, "missing or widened same-cycle recovery evidence");
+  return evidence;
+}
+
 export function verifyLocalBrowserEvidence(evidence, revision) {
+  const sameCycleRecoveryEvidence=verifySameCycleRecoveryEvidence(evidence?.sameCycleRecoveryEvidence);
   assert.match(revision, /^[0-9a-f]{40}$/);
   assert.deepEqual(evidence, {
-    format: "powerhub-cba-local-browser-evidence-v3",
+    format: "powerhub-cba-local-browser-evidence-v4",
+    sameCycleRecoveryEvidence,
     revision,
     scope: "independent disposable restore only",
     realPasswordExchanges: 1,

@@ -5,6 +5,7 @@ import {readFileSync,writeFileSync} from "node:fs";
 import {join} from "node:path";
 import {createHash} from "node:crypto";
 import {pathToFileURL} from "node:url";
+import {verifySameCycleRecoveryEvidence} from "./pr359-cba-local-browser-evidence.mjs";
 
 export const requiredRuns = [
  {name:"CB-A integration candidate isolated checks",workflowId:444410360,jobs:[
@@ -64,6 +65,7 @@ export function evaluateUnifiedCandidate(revision,runs,acceptance,manifest){
  assert.equal(m.localV2Preflight.unfencedMessages,0);
  assert.equal(m.localV2Preflight.cutoverAuthorized,false);
  assert.equal(b.revision,revision);assert.equal(b.verificationOnlyReconnectVerified,true);
+ verifySameCycleRecoveryEvidence(b.sameCycleRecoveryEvidence);
  assert.equal(b.mountedFieldQueueEvidence.financialOrMessagingQueries,0);
  assert.equal(l.revision,revision);assert.equal(l.closeWaitObservedInAllCases,true);
  assert.equal(l.notificationsQueued,0);

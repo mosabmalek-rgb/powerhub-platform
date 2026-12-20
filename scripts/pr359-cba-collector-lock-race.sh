@@ -111,6 +111,36 @@ BEGIN
  END LOOP;
  RAISE NOTICE 'PR359_CBA_INSTALLED_FINANCE_FK_INVENTORY_PASS edges=% runtime_lock_order_proven=false',edges;
 END $installed_finance_fk$;
+-- The callback uses the service-only limiter, then updates notification_messages.
+-- Catalog assertions are not evidence of a live subscription or delivery.
+DO $callback_boundary$
+DECLARE
+ limiter regprocedure := to_regprocedure('public.powerhub_http_rate_limit_consume(text,text,integer,integer)');
+ expected text;
+ edge record;
+ edges integer := 0;
+BEGIN
+ IF limiter IS NULL OR NOT has_function_privilege('service_role',limiter,'EXECUTE')
+    OR has_function_privilege('anon',limiter,'EXECUTE')
+    OR has_function_privilege('authenticated',limiter,'EXECUTE')
+    OR NOT EXISTS(SELECT 1 FROM pg_proc WHERE oid=limiter AND prosecdef AND prorettype='boolean'::regtype)
+ THEN RAISE EXCEPTION 'CB_A_CALLBACK_LIMITER_CONTRACT_DRIFT'; END IF;
+ FOREACH expected IN ARRAY ARRAY['notification_messages_set_updated_at','notification_messages_sms_lease_trigger'] LOOP
+   IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='public.notification_messages'::regclass
+      AND tgname=expected AND NOT tgisinternal AND tgenabled IN ('O','A') AND (tgtype & 19)=19)
+   THEN RAISE EXCEPTION 'CB_A_CALLBACK_UPDATE_TRIGGER_MISSING: %',expected; END IF;
+ END LOOP;
+ FOR edge IN
+   SELECT tgname,tgfoid::regprocedure AS handler,tgenabled,tgisinternal,
+          encode(sha256(convert_to(pg_get_triggerdef(oid,false),'UTF8')),'hex') AS definition_sha256
+   FROM pg_trigger WHERE tgrelid='public.notification_messages'::regclass AND (tgtype & 16)=16
+   ORDER BY tgname COLLATE "C"
+ LOOP
+   edges := edges+1;
+   RAISE NOTICE 'PR359_CBA_CALLBACK_UPDATE_EDGE %',row_to_json(edge);
+ END LOOP;
+ RAISE NOTICE 'PR359_CBA_CALLBACK_CATALOG_PASS trigger_edges=% live_provider_verified=false',edges;
+END $callback_boundary$;
 ROLLBACK;
 SQL
   # Exercise the same psql stream an operator uses, against the already
