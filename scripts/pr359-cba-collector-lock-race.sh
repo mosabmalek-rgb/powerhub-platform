@@ -1264,6 +1264,80 @@ BEGIN
  END IF;
  RAISE NOTICE 'PR359_CBA_FINANCE_CALENDAR_PLAN_PASS; exact Gaza boundary; distinct settlement date; sorted deduplicated payroll periods; fail-closed scope; no new locks or installed writer changes';
 END $test$;
+-- Compare a statement-wide stock period plan to the exact keys derived by
+-- the installed D4 trigger. Only temporary rows are written; source IDs
+-- refer to genuine movements committed earlier in the disposable clone.
+CREATE TEMP TABLE inventory_stock_movements(
+ tenant_id bigint NOT NULL,site_id bigint NOT NULL,occurred_at timestamptz NOT NULL,
+ reversal_of_movement_id bigint,corrects_movement_id bigint,source_issue_movement_id bigint
+);
+CREATE TRIGGER cba_d4_stock_scope_probe BEFORE INSERT ON pg_temp.inventory_stock_movements
+ FOR EACH ROW EXECUTE FUNCTION public.powerhub_financial_accrual_guard_d4_sources();
+CREATE FUNCTION pg_temp.cba_stock_period_plan(p_tenant bigint,p_site bigint,
+ p_rows pg_temp.inventory_stock_movements[])
+RETURNS TABLE(period text,lock_key bigint) LANGUAGE plpgsql STABLE SECURITY INVOKER
+SET search_path=pg_catalog,public,pg_temp AS $stock_plan$
+DECLARE r pg_temp.inventory_stock_movements; ref_id bigint; origin timestamptz;
+ months text[]:=ARRAY[]::text[];
+BEGIN
+ IF p_tenant IS NULL OR p_site IS NULL OR cardinality(p_rows) IS NULL
+    OR cardinality(p_rows) NOT BETWEEN 1 AND 128 THEN
+  RAISE EXCEPTION 'CBA_STOCK_PLAN_INVALID_BATCH' USING ERRCODE='22023';
+ END IF;
+ FOREACH r IN ARRAY p_rows LOOP
+  IF r.tenant_id IS DISTINCT FROM p_tenant OR r.site_id IS DISTINCT FROM p_site
+     OR r.occurred_at IS NULL OR NOT isfinite(r.occurred_at) THEN
+   RAISE EXCEPTION 'CBA_STOCK_PLAN_INVALID_ROW' USING ERRCODE='42501';
+  END IF;
+  months:=array_append(months,to_char((r.occurred_at AT TIME ZONE 'Asia/Gaza')::date,'YYYY-MM'));
+  FOREACH ref_id IN ARRAY ARRAY[r.reversal_of_movement_id,r.corrects_movement_id,r.source_issue_movement_id] LOOP
+   IF ref_id IS NULL THEN CONTINUE; END IF;
+   SELECT m.occurred_at INTO origin FROM public.inventory_stock_movements m
+   WHERE m.id=ref_id AND m.tenant_id=p_tenant AND m.site_id=p_site;
+   IF NOT FOUND THEN RAISE EXCEPTION 'CBA_STOCK_PLAN_INVALID_REFERENCE' USING ERRCODE='42501'; END IF;
+   months:=array_append(months,to_char((origin AT TIME ZONE 'Asia/Gaza')::date,'YYYY-MM'));
+  END LOOP;
+ END LOOP;
+ RETURN QUERY SELECT m.month,hashtextextended('powerhub:accrual-period:'||p_tenant||':'||p_site||':'||m.month,0)
+ FROM (SELECT DISTINCT x.month FROM unnest(months) AS x(month)) m ORDER BY m.month;
+END $stock_plan$;
+DO $stock_proof$
+DECLARE f record; origin_id bigint; origin_month text; actual_months text[]; keys bigint[];
+ rows pg_temp.inventory_stock_movements[]; missing_rejected boolean:=false;
+BEGIN
+ SELECT * INTO STRICT f FROM cba_calendar_plan_fixture;
+ SELECT m.id,to_char((m.occurred_at AT TIME ZONE 'Asia/Gaza')::date,'YYYY-MM')
+ INTO STRICT origin_id,origin_month
+ FROM public.inventory_stock_movements m WHERE m.tenant_id=f.tenant_id AND m.site_id=f.site_id
+ ORDER BY m.id LIMIT 1;
+ IF origin_month IN ('2024-01','2024-03') THEN RAISE EXCEPTION 'CBA_STOCK_PLAN_FIXTURE_OVERLAP'; END IF;
+ rows:=ARRAY[
+  ROW(f.tenant_id,f.site_id,'2024-03-10T10:00:00Z'::timestamptz,origin_id,NULL,origin_id)::pg_temp.inventory_stock_movements,
+  ROW(f.tenant_id,f.site_id,'2024-01-10T10:00:00Z'::timestamptz,NULL,origin_id,NULL)::pg_temp.inventory_stock_movements
+ ];
+ SELECT array_agg(p.period ORDER BY p.ordinality),array_agg(p.lock_key ORDER BY p.ordinality) INTO actual_months,keys
+ FROM pg_temp.cba_stock_period_plan(f.tenant_id,f.site_id,rows) WITH ORDINALITY p;
+ IF actual_months IS DISTINCT FROM (SELECT array_agg(x ORDER BY x) FROM unnest(ARRAY['2024-01','2024-03',origin_month]) x)
+    OR EXISTS(SELECT 1 FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='advisory')
+ THEN RAISE EXCEPTION 'CBA_STOCK_PLAN_UNSORTED_OR_ACQUIRED_LOCK'; END IF;
+ IF (SELECT array_agg(p.lock_key ORDER BY p.ordinality)
+     FROM pg_temp.cba_stock_period_plan(f.tenant_id,f.site_id,ARRAY[rows[2],rows[1]]) WITH ORDINALITY p)
+    IS DISTINCT FROM keys
+ THEN RAISE EXCEPTION 'CBA_STOCK_PLAN_CHANGED_WITH_ROW_ORDER'; END IF;
+ BEGIN
+  PERFORM pg_temp.cba_stock_period_plan(f.tenant_id,f.site_id,ARRAY[
+   ROW(f.tenant_id,f.site_id,'2024-01-10T10:00:00Z'::timestamptz,-1,NULL,NULL)::pg_temp.inventory_stock_movements]);
+ EXCEPTION WHEN insufficient_privilege THEN missing_rejected:=true;
+ END;
+ IF NOT missing_rejected THEN RAISE EXCEPTION 'CBA_STOCK_PLAN_ACCEPTED_MISSING_ORIGIN'; END IF;
+ INSERT INTO pg_temp.inventory_stock_movements SELECT * FROM unnest(rows);
+ IF (SELECT count(*) FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='advisory' AND granted)<>cardinality(keys)
+    OR EXISTS(SELECT 1 FROM unnest(keys) AS p(k) WHERE NOT EXISTS(
+      SELECT 1 FROM pg_locks l WHERE l.pid=pg_backend_pid() AND l.locktype='advisory' AND l.granted AND l.objsubid=1
+       AND l.classid::bigint=((p.k>>32)&4294967295) AND l.objid::bigint=(p.k&4294967295)))
+ THEN RAISE EXCEPTION 'CBA_STOCK_PLAN_INSTALLED_TRIGGER_KEYS_DIFFER'; END IF;
+ RAISE NOTICE 'PR359_CBA_STOCK_PERIOD_UNION_PASS sorted_scopes=3 historical_refs=true installed_keys_match=true global_order_approved=false';
+END $stock_proof$;
 ROLLBACK;
 SQL
   printf '{"format":"powerhub-cba-local-collector-race-v2","revision":"%s","scope":"independent disposable restore only","closeWaitObservedInAllCases":true,"committedReceipt":{"payments":1,"closingCash":17},"rolledBackReceipt":{"payments":0,"closingCash":5},"discountedReceipt":{"payments":1,"closingCash":17,"appliedDiscount":2,"invoiceBalance":0},"openingCash":5,"notificationsQueued":0,"scopedLockChecks":{"discountedInvoiceIndependentOfRawKey":true,"readingStaleApprovalRejected":true,"subscriberStaleEditRejected":true,"accountRollbackAndExactReplay":true,"transferLowerRowFirstAndExactReplay":true,"interSiteSettlementLowerScopeFirstAndExactReplay":true},"globalLockOrderApproved":false,"releaseAuthorized":false}\n' "$revision"
