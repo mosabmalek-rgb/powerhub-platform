@@ -1,5 +1,6 @@
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
+import { hasExactCentPrecision } from "./decimal-money";
 import { protectedProcedure, router } from "./_core/trpc";
 import { requireSupabaseSiteRole } from "./powerhub-supabase";
 import { retryRolledBackRpc } from "./rolled-back-rpc-retry";
@@ -27,7 +28,7 @@ export const quickSecurityDepositsRouter = router({
   }),
   receive: protectedProcedure.input(z.object({
     siteId, subscriberId: z.number().int().positive(), companyAccountId: z.number().int().positive(),
-    amount: z.number().positive().max(100000000).refine(value => Math.abs(value * 100 - Math.round(value * 100)) < 1e-7),
+    amount: z.number().positive().max(100000000).refine(hasExactCentPrecision, "مبلغ التأمين يجب ألا يتجاوز منزلتين عشريتين."),
     paymentMethod: z.enum(["cash", "jawwal_pay", "palpay", "bank_of_palestine", "wallet", "bank_transfer", "card"]),
     referenceNo: z.string().trim().max(120).optional(), clientOperationId: z.string().uuid(),
   })).mutation(async ({ ctx, input }) => {

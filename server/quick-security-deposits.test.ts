@@ -43,6 +43,16 @@ describe("quick deposit receipt", () => {
       p_payment_method:"bank_transfer",p_payment_no:"DEP-"+operation,p_reference_no:null,p_client_operation_id:operation,
     });
   });
+  it.each([0.01, 1.13, 85_000_000.01, 100_000_000])("passes exact cent amount %s unchanged", async (amount) => {
+    state.access.mockResolvedValue({tenantId:2});
+    state.rpc.mockResolvedValue({data:[{payment_id:91,replayed:false}],error:null});
+    await expect(caller().receive({ ...input, amount })).resolves.toMatchObject({paymentId:91});
+    expect(state.rpc).toHaveBeenCalledWith("powerhub_record_security_deposit_receipt", expect.objectContaining({p_amount:amount}));
+  });
+  it.each([1e-10, 37.251, 100_000_000.01])("rejects invalid amount %s before calling the RPC", async (amount) => {
+    await expect(caller().receive({ ...input, amount })).rejects.toMatchObject({code:"BAD_REQUEST"});
+    expect(state.rpc).not.toHaveBeenCalled();
+  });
   it("does not write without authorization", async () => {
     state.access.mockRejectedValue(new Error("not authorised"));
     await expect(caller().receive(input)).rejects.toThrow("not authorised");

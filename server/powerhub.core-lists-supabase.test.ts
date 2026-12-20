@@ -1608,11 +1608,16 @@ describe("قوائم التشغيل الأساسية عبر Supabase", () => {
         subscriptionType: "commercial" as const, clientOperationId: operationId,
         openingReading: "81.25", openingReadingAt: "2026-11-30T10:00:00.000Z",
         ...(kind === "deposit" ? {
-          securityDepositAmount: 25, securityDepositCompanyAccountId: 90,
+          securityDepositAmount: 85_000_000.01, securityDepositCompanyAccountId: 90,
           securityDepositPaymentMethod: "cash" as const, securityDepositPaymentNo: "DEP-REPLAY-1",
           securityDepositOperationId: "11111111-1111-4111-8111-111111111120",
         } : {}),
       };
+      if (kind === "deposit") {
+        await expect(caller.subscribers.create({ ...intent, securityDepositAmount: 1e-10 }))
+          .rejects.toMatchObject({ code: "BAD_REQUEST" });
+        expect(state.rpcCalls.some(call => call.name === writer)).toBe(false);
+      }
       await expect(caller.subscribers.create(intent)).rejects.toMatchObject({ code: "CONFLICT" });
       verified = true;
       await expect(caller.subscribers.create(intent)).resolves.toMatchObject({

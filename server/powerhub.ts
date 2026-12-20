@@ -27,7 +27,7 @@ import { validDepositCorrectionEvidence, type DepositCorrectionEvidence } from "
 import { buildDashboardKpiRevisions, DASHBOARD_KPI_REVISION_ENTITIES } from "./dashboard-kpi-revisions";
 import { invoiceDeliveryPolicyFromSetting, isInvoiceDeliveryChannelEnabled, resolveInvoiceNotificationChannels } from "./notification-channels";
 import { defaultInvoiceMessageTemplates, renderInvoiceMessageTemplate } from "./invoice-message-template";
-import { decimalAmountToMinorUnits, formatPolicyAwareMessageAmount, minorUnitsToAmountString } from "./decimal-money";
+import { decimalAmountToMinorUnits, formatPolicyAwareMessageAmount, hasExactCentPrecision, minorUnitsToAmountString } from "./decimal-money";
 import { probeMessagingConnection } from "./messaging-connection";
 import { defaultPaymentReceiptSmsTemplate, renderPaymentReceiptMessage, renderPaymentReceiptTemplate, paymentReceiptTemplateParameters } from "./payment-receipt-message";
 import { normalizeInternationalPhone, phoneSearchVariants } from "../shared/phone";
@@ -2733,7 +2733,7 @@ export const powerhubRouter = router({
       openingReadingApproved: z.boolean().default(false),
       openingReadingImageData: z.string().optional(),
       openingReadingImageMime: z.enum(["image/jpeg", "image/png", "image/webp"]).optional(),
-      securityDepositAmount: z.number().positive().max(100000000).refine(hasAtMostTwoDecimalPlaces, "مبلغ التأمين يجب ألا يتجاوز منزلتين عشريتين.").optional(),
+      securityDepositAmount: z.number().positive().max(100000000).refine(hasExactCentPrecision, "مبلغ التأمين يجب ألا يتجاوز منزلتين عشريتين.").optional(),
       securityDepositCompanyAccountId: z.number().int().positive().optional(),
       securityDepositPaymentMethod: z.enum(["cash", "jawwal_pay", "palpay", "bank_of_palestine", "wallet", "bank_transfer", "card"]).optional(),
       securityDepositPaymentNo: z.string().trim().min(3).max(60).optional(),
