@@ -24,21 +24,24 @@ WITH inputs AS (
       AND a.event_type='payment_received' AND a.send_type IN ('automatic','scheduled')
   ) AS known_scope
   FROM window_bounds w
-), candidates AS (
-  SELECT p.id,p.tenant_id,p.site_id,p.subscriber_id,p.invoice_id,s.automation_id
+), window_payments AS (
+  SELECT p.id,p.tenant_id,p.site_id,p.subscriber_id,p.invoice_id,s.automation_id,
+    p.payment_purpose IS NOT DISTINCT FROM 'security_deposit_refund' AS is_refund
   FROM scope s JOIN public.payments p ON p.tenant_id=s.tenant_id AND p.site_id=s.site_id
   JOIN public.subscribers b ON b.tenant_id=p.tenant_id AND b.site_id=p.site_id AND b.id=p.subscriber_id
   WHERE s.known_scope AND s.starts_at<s.ends_at
     AND p.created_at>=s.starts_at AND p.created_at<s.ends_at
     AND p.id>0 AND p.status='completed'
-    AND p.payment_purpose IS DISTINCT FROM 'security_deposit_refund'
-    AND NOT EXISTS (
+), candidates AS (
+  -- The pinned legacy selector did not filter payment_purpose. Inspect
+  -- refunds separately even though they must never be receipt candidates.
+  SELECT p.* FROM window_payments p WHERE p.is_refund OR NOT EXISTS (
       SELECT 1 FROM public.powerhub_payment_completion_events_v2 e
       WHERE e.tenant_id=p.tenant_id AND e.site_id=p.site_id AND e.payment_id=p.id
     )
 ), counts AS (
-  SELECT count(*) AS missing_event,
-    count(*) FILTER (WHERE EXISTS (
+  SELECT count(*) FILTER (WHERE NOT p.is_refund) AS missing_event,
+    count(*) FILTER (WHERE NOT p.is_refund AND EXISTS (
       SELECT 1 FROM public.notification_messages m
       WHERE m.tenant_id=p.tenant_id AND m.automation_id=p.automation_id
         AND (m.site_id IS NULL OR m.site_id=p.site_id)
@@ -51,13 +54,24 @@ WITH inputs AS (
         AND btrim(m.payload->>'occurrenceKey')<>''
         AND m.producer_attempt_id IS NULL AND m.status IN ('delivered','read')
         AND nullif(btrim(m.provider_message_id),'') IS NOT NULL
-    )) AS exact_legacy_terminal_evidence
+    )) AS exact_legacy_terminal_evidence,
+    count(*) FILTER (WHERE p.is_refund AND EXISTS (
+      SELECT 1 FROM public.notification_messages m
+      WHERE m.tenant_id=p.tenant_id AND m.automation_id=p.automation_id
+        AND (m.site_id IS NULL OR m.site_id=p.site_id)
+        AND (m.payment_id IS NULL OR m.payment_id=p.id)
+        AND m.subscriber_id=p.subscriber_id AND m.invoice_id IS NOT DISTINCT FROM p.invoice_id
+        AND m.channel='sms' AND m.event_type='payment_received'
+        AND m.operation_key=format('automation:%s:payment:%s',p.automation_id,p.id)
+        AND m.producer_attempt_id IS NULL
+    )) AS refund_receipt_anomalies
   FROM candidates p
 )
-SELECT s.tenant_id,s.site_id,s.automation_id,c.missing_event,c.exact_legacy_terminal_evidence,
+SELECT s.tenant_id,s.site_id,s.automation_id,c.missing_event,c.exact_legacy_terminal_evidence,c.refund_receipt_anomalies,
   CASE WHEN NOT s.known_scope THEN 'LEGACY_PAYMENT_SCOPE_UNVERIFIED'
        WHEN s.starts_at IS NULL OR s.ends_at IS NULL OR s.starts_at>=s.ends_at
          THEN 'LEGACY_PAYMENT_WINDOW_UNVERIFIED'
+       WHEN c.refund_receipt_anomalies>0 THEN 'LEGACY_REFUND_RECEIPT_REQUIRES_REVIEW'
        WHEN c.missing_event>c.exact_legacy_terminal_evidence
          THEN 'LEGACY_PAYMENT_SOURCE_REQUIRES_RECONCILIATION'
        WHEN c.missing_event>0 THEN 'LEGACY_PAYMENT_TERMINAL_EVIDENCE_REQUIRES_REVIEW'

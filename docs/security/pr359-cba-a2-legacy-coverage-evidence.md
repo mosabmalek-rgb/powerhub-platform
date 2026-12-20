@@ -26,7 +26,10 @@ neither diagnostic can clear the other.
    and window evidence alongside the aggregate output.
 4. Resolve missing events and ambiguous delivery custody before any future
    separately approved handoff. Exact legacy terminal evidence is still
-   reported for review; it never becomes a V2 event. Absence of a gap in the
+   reported for review; it never becomes a V2 event. The legacy selector
+   did not filter refunds; a matching legacy SMS receipt row for a refund
+   appears separately as refund_receipt_anomalies. It never counts as a
+   missing receipt event or as valid delivery proof. Absence of a gap in the
    supplied window does not prove completeness outside it. Do not send,
    retry, backfill, retire, or drain as part of this procedure.
 

@@ -97,4 +97,48 @@ BEGIN
  THEN RAISE EXCEPTION 'CB_A_LEGACY_PAYMENT_MESSAGE_FIXTURE_ROLLBACK_MISMATCH'; END IF;
  RAISE NOTICE 'PR359_CBA_LEGACY_PAYMENT_TERMINAL_EVIDENCE_PASS exact_legacy_shape=true mismatched_payload_not_counted=true isolated_rollback=true no_provider_call=true cutover_authorized=false';
 END $after$;
+-- A genuine refund is not a missing receipt event. If the legacy
+-- worker recorded a receipt for it, surface that as a separate anomaly.
+SAVEPOINT legacy_refund_fixture;
+SELECT subscriber_id AS legacy_refund_subscriber
+FROM public.powerhub_create_subscriber(:cba_legacy_tenant_id,:cba_legacy_site_id,:legacy_actor,
+ 'CB-A legacy refund witness','0000000991',NULL,NULL,'residential',gen_random_uuid(),9999) \gset
+SELECT payment_id AS legacy_deposit_payment
+FROM public.powerhub_record_security_deposit_receipt(:cba_legacy_tenant_id,:cba_legacy_site_id,:legacy_actor,
+ :legacy_refund_subscriber,'CBA-LEGACY-REFUND-RECEIPT',7,:legacy_account,'cash',NULL,gen_random_uuid()) \gset
+SELECT payment_id AS legacy_refund_payment
+FROM public.powerhub_refund_subscriber_security_deposit(
+ p_tenant_id=>:cba_legacy_tenant_id,p_site_id=>:cba_legacy_site_id,p_user_id=>:legacy_actor,
+ p_subscriber_id=>:legacy_refund_subscriber,p_amount=>7,p_payment_no=>'CBA-LEGACY-REFUND',
+ p_company_account_id=>:legacy_account,p_payment_method=>'cash',p_reference_no=>NULL,
+ p_client_operation_id=>gen_random_uuid(),p_terminate_subscription=>false) \gset
+UPDATE public.payments SET created_at='2001-02-01T00:00:00Z' WHERE id=:legacy_refund_payment;
+\set cba_legacy_start_utc '2001-02-01T00:00:00Z'
+\set cba_legacy_end_utc '2001-02-01T00:00:01Z'
+CREATE TEMP VIEW legacy_refund_only AS
+-- @CBA_LEGACY_PAYMENT_WINDOW_QUERY@
+DO $refund_without_notification$
+BEGIN
+ IF NOT EXISTS (SELECT 1 FROM legacy_refund_only WHERE missing_event=0 AND refund_receipt_anomalies=0
+   AND disposition='NO_EVENT_GAP_OBSERVED_IN_SUPPLIED_WINDOW' AND NOT cutover_authorized)
+ THEN RAISE EXCEPTION 'CB_A_LEGACY_REFUND_FALSE_GAP'; END IF;
+END $refund_without_notification$;
+ALTER TABLE public.notification_messages DISABLE TRIGGER powerhub_guard_unified_automation_insert_cba;
+INSERT INTO public.notification_messages(tenant_id,subscriber_id,channel,event_type,recipient,status,
+ send_type,schedule_type,template_id,automation_id,operation_key,payload)
+SELECT a.tenant_id,:legacy_refund_subscriber,'sms','payment_received','0000000000','pending',
+ a.send_type,a.schedule_type,a.template_id,a.id,op,
+ jsonb_build_object('operationKey',op,'automationId',a.id,'occurrenceKey','fixture-refund','renderedText','fixture')
+FROM public.powerhub_message_automations a
+CROSS JOIN LATERAL (SELECT format('automation:%s:payment:%s',a.id,:legacy_refund_payment) AS op) k
+WHERE a.tenant_id=:cba_legacy_tenant_id AND a.site_id=:cba_legacy_site_id AND a.id=:cba_legacy_automation_id;
+ALTER TABLE public.notification_messages ENABLE TRIGGER powerhub_guard_unified_automation_insert_cba;
+DO $refund_with_notification$
+BEGIN
+ IF NOT EXISTS (SELECT 1 FROM legacy_refund_only WHERE missing_event=0 AND exact_legacy_terminal_evidence=0
+   AND refund_receipt_anomalies=1 AND disposition='LEGACY_REFUND_RECEIPT_REQUIRES_REVIEW' AND NOT cutover_authorized)
+ THEN RAISE EXCEPTION 'CB_A_LEGACY_REFUND_RECEIPT_NOT_DETECTED'; END IF;
+END $refund_with_notification$;
+ROLLBACK TO SAVEPOINT legacy_refund_fixture;
+\echo PR359_CBA_LEGACY_REFUND_RECEIPT_ANOMALY_PASS refund_not_missing_event=true pending_legacy_row_detected=true isolated_rollback=true no_provider_call=true cutover_authorized=false
 ROLLBACK;
