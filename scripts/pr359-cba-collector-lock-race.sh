@@ -1565,6 +1565,93 @@ SQL
 )" == t ]]
   echo 'PR359_CBA_RESTORED_WAREHOUSE_TRANSFER_DELTA_PASS; uncommitted transfer invisible; four ordered movement upserts; replay and full rollback preserve cursor; global order false' >&2
   echo 'PR359_CBA_RESTORED_WAREHOUSE_TRANSFER_ORDER_PASS; reverse waits on lower canonical stock key; no higher key granted first; exact quantity and valuation; paired transfer rows and replay; global order false' >&2
+  # Isolate the FK parent and Delta scope as distinct downstream resources.
+  # Each observer takes exactly one row lock and performs no writes.
+  downstream_before="$(warehouse_delta_cursor)"
+  downstream_op="SELECT transfer_id,replayed FROM public.powerhub_inventory_transfer_stock(
+   $tenant,$site,$actor,$warehouse_item,$warehouse_low,$warehouse_high,1,'cba-rank:downstream')"
+  for edge in fk delta; do
+    case "$edge" in
+      fk) downstream_lock="SELECT id FROM public.inventory_warehouses
+          WHERE tenant_id=$tenant AND site_id=$site AND id=$warehouse_low FOR UPDATE"
+          downstream_expected="$warehouse_low" ;;
+      delta) downstream_lock="SELECT last_cursor FROM public.powerhub_sync_scope_state
+          WHERE tenant_id=$tenant AND site_id=$site AND entity_type='inventory_stock_movements' FOR UPDATE"
+          downstream_expected="$downstream_before" ;;
+    esac
+    sql -qAt >"$work/downstream-$edge-holder" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL application_name='cba_stock_${edge}_holder';
+SET LOCAL statement_timeout='20s';
+$downstream_lock;
+SELECT pg_sleep(7);
+ROLLBACK;
+SQL
+    raw_holder=$!
+    holder_ready=false
+    for _ in $(seq 1 45); do
+      if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+        WHERE datname=current_database() AND application_name='cba_stock_${edge}_holder'
+        AND wait_event='PgSleep')" </dev/null)" == t ]]; then holder_ready=true; break; fi
+      kill -0 "$raw_holder" 2>/dev/null || break
+      sleep 0.1
+    done
+    [[ "$holder_ready" == true ]] || { cat "$work/downstream-$edge-holder" >&2; exit 1; }
+    sql -qAt >"$work/downstream-$edge-transfer" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL application_name='cba_stock_${edge}_transfer';
+SET LOCAL lock_timeout='12s';
+$downstream_op;
+ROLLBACK;
+SQL
+    writer=$!
+    blocked=false
+    for _ in $(seq 1 45); do
+      if [[ "$(sql -qAt <<SQL
+WITH required AS (
+ SELECT hashtextextended('$tenant:inventory-stock:'||warehouse_id||':$warehouse_item',0) AS key
+ FROM (VALUES ($warehouse_low),($warehouse_high)) AS pair(warehouse_id)
+)
+SELECT EXISTS(
+ SELECT 1 FROM pg_stat_activity w JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(w.pid))
+ JOIN pg_locks waiter ON waiter.pid=w.pid AND NOT waiter.granted AND waiter.locktype IN ('transactionid','tuple')
+ WHERE w.datname=current_database() AND h.datname=current_database()
+  AND w.application_name='cba_stock_${edge}_transfer' AND h.application_name='cba_stock_${edge}_holder'
+  AND (SELECT count(DISTINCT l.classid::text||':'||l.objid::text) FROM pg_locks l JOIN required r
+    ON l.classid::bigint=((r.key>>32)&4294967295) AND l.objid::bigint=(r.key&4294967295)
+    WHERE l.pid=w.pid AND l.locktype='advisory' AND l.granted AND l.objsubid=1)=2
+);
+SQL
+)" == t ]]; then blocked=true; break; fi
+      kill -0 "$writer" 2>/dev/null || break
+      sleep 0.1
+    done
+    [[ "$blocked" == true ]] || { cat "$work/downstream-$edge-holder" "$work/downstream-$edge-transfer" >&2; exit 1; }
+    wait "$raw_holder" || { cat "$work/downstream-$edge-holder" >&2; exit 1; }; raw_holder=
+    wait "$writer" || { cat "$work/downstream-$edge-transfer" >&2; exit 1; }; writer=
+    [[ "$(grep -E '^[1-9][0-9]*$' "$work/downstream-$edge-holder")" == "$downstream_expected" ]]
+    [[ "$(cat "$work/downstream-$edge-transfer")" =~ ^[1-9][0-9]*[|]f$ ]]
+    [[ "$(warehouse_delta_cursor)" == "$downstream_before" ]]
+    [[ "$(sql -qAt -c "SELECT NOT EXISTS(SELECT 1 FROM public.inventory_stock_transfers
+      WHERE tenant_id=$tenant AND site_id=$site AND operation_key='cba-rank:downstream')" </dev/null)" == t ]]
+    echo "PR359_CBA_RESTORED_STOCK_DOWNSTREAM_WAIT_PASS edge=$edge; exact holder blocked real transfer after both stock keys; rollback left cursor intact" >&2
+  done
+  downstream_committed="$(sql -qAt -c "SET ROLE service_role; $downstream_op" </dev/null)"
+  [[ "$downstream_committed" =~ ^[1-9][0-9]*[|]f$ ]]
+  [[ "$(sql -qAt -c "SET ROLE service_role; $downstream_op" </dev/null)" == "${downstream_committed%|f}|t" ]]
+  [[ "$(warehouse_delta_cursor)" == "$((downstream_before+2))" ]]
+  [[ "$(sql -qAt <<SQL
+SELECT count(*)=2 AND min(c.cursor)=$downstream_before+1 AND max(c.cursor)=$downstream_before+2
+FROM public.inventory_stock_transfers t
+JOIN public.powerhub_sync_changes c ON c.tenant_id=t.tenant_id AND c.site_id=t.site_id
+ AND c.entity_type='inventory_stock_movements' AND c.change_type='upsert'
+ AND ((c.entity_id=t.source_movement_id::text AND c.cursor=$downstream_before+1)
+   OR (c.entity_id=t.destination_movement_id::text AND c.cursor=$downstream_before+2))
+WHERE t.tenant_id=$tenant AND t.site_id=$site AND t.operation_key='cba-rank:downstream';
+SQL
+)" == t ]]
+  echo 'PR359_CBA_RESTORED_STOCK_DOWNSTREAM_RETRY_PASS; exactly two ordered journal rows after both rolled-back probes; global order false' >&2
   # Ordinary approval and payout use different operation keys but serialize
   # on the same payroll run row. The approver makes no further writes while
   # payout waits. Use completed months distinct from the cash posting month.
