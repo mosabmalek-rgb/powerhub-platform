@@ -2550,14 +2550,40 @@ END
 $receipt_branch_lane$;
 COMMIT;
 SQL
-  for lane_holder in automatic manual; do
-    rm -f "$work/release"
-    if [[ "$lane_holder" == automatic ]]; then
-      lane_first="$auto_call"; lane_second="$manual_followup"; lane_mode=ShareLock
-    else
-      lane_first="$manual_followup"; lane_second="$auto_call"; lane_mode=ExclusiveLock
-    fi
-    cba_hold_until_observed "$work" ROLLBACK >"$work/receipt-lane-holder" 2>&1 <<SQL &
+  immediate_account="$(sql -qAt -c "INSERT INTO public.company_accounts
+    (tenant_id,name,account_type,opening_balance,color,is_active)
+    VALUES($tenant,'Disposable receipt lane immediate cash','cash',22,'#64748b',true) RETURNING id" </dev/null)"
+  [[ "$immediate_account" =~ ^[1-9][0-9]*$ ]]
+  lane_payment_state() {
+    sql -qAt -c "SELECT
+      (SELECT count(*) FROM public.supplier_payments WHERE tenant_id=$tenant AND site_id=$site AND company_account_id=$immediate_account),
+      (SELECT count(*) FROM public.account_transactions WHERE tenant_id=$tenant AND site_id=$site AND account_id=$immediate_account)" </dev/null
+  }
+  immediate_receipt_call() {
+    local supplier="$1" flavor="$2"
+    printf '%s' "SELECT purchase_id,receipt_id,replayed FROM public.powerhub_inventory_purchase_auto_receive(
+      $tenant,$site,$actor,$supplier,$receipt_wh,'CBA-AUTO-LANE-$flavor','$receipt_date','$receipt_date',0,
+      'immediate',NULL,NULL,$immediate_account,'$receipt_date','CBA-AUTO-LANE-PAY-$flavor',NULL,
+      '$receipt_date','cba-receipt-lane:$flavor',jsonb_build_array(
+        jsonb_build_object('item_id',$receipt_hi,'quantity',1,'unit','piece','units_to_base_factor',1,'unit_price',3,'discount_amount',0,'tax_amount',0),
+        jsonb_build_object('item_id',$receipt_lo,'quantity',1,'unit','piece','units_to_base_factor',1,'unit_price',2,'discount_amount',0,'tax_amount',0)))"
+  }
+  registered_immediate_call="$(immediate_receipt_call "$auto_supplier" registered)"
+  walkin_immediate_call="$(immediate_receipt_call NULL walkin)"
+  for lane_case in deferred registered walkin; do
+    case "$lane_case" in
+      deferred) mode_auto_call="$auto_call"; mode_operation_key="$auto_key" ;;
+      registered) mode_auto_call="$registered_immediate_call"; mode_operation_key='cba-receipt-lane:registered' ;;
+      walkin) mode_auto_call="$walkin_immediate_call"; mode_operation_key='cba-receipt-lane:walkin' ;;
+    esac
+    for lane_holder in automatic manual; do
+      rm -f "$work/release"
+      if [[ "$lane_holder" == automatic ]]; then
+        lane_first="$mode_auto_call"; lane_second="$manual_followup"; lane_mode=ShareLock
+      else
+        lane_first="$manual_followup"; lane_second="$mode_auto_call"; lane_mode=ExclusiveLock
+      fi
+      cba_hold_until_observed "$work" ROLLBACK >"$work/receipt-lane-holder" 2>&1 <<SQL &
 BEGIN;
 SET LOCAL ROLE service_role;
 SET LOCAL statement_timeout='20s';
@@ -2565,18 +2591,18 @@ SET LOCAL idle_in_transaction_session_timeout='35s';
 $lane_first;
 SET LOCAL application_name='cba_receipt_lane_holder';
 SQL
-    raw_holder=$!
-    ready=false
-    for _ in $(seq 1 65); do
-      lane_ready="$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity
-        WHERE datname=current_database() AND application_name='cba_receipt_lane_holder'
-        AND state='idle in transaction' AND wait_event='ClientRead')" </dev/null)"
-      if [[ "$lane_ready" == t ]]; then ready=true; break; fi
-      kill -0 "$raw_holder" 2>/dev/null || break
-      sleep .1
-    done
-    [[ "$ready" == true ]] || { cat "$work/receipt-lane-holder" >&2; exit 1; }
-    sql -qAt >"$work/receipt-lane-writer" 2>&1 <<SQL &
+      raw_holder=$!
+      ready=false
+      for _ in $(seq 1 65); do
+        lane_ready="$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+          WHERE datname=current_database() AND application_name='cba_receipt_lane_holder'
+          AND state='idle in transaction' AND wait_event='ClientRead')" </dev/null)"
+        if [[ "$lane_ready" == t ]]; then ready=true; break; fi
+        kill -0 "$raw_holder" 2>/dev/null || break
+        sleep .1
+      done
+      [[ "$ready" == true ]] || { cat "$work/receipt-lane-holder" >&2; exit 1; }
+      sql -qAt >"$work/receipt-lane-writer" 2>&1 <<SQL &
 BEGIN;
 SET LOCAL ROLE service_role;
 SET LOCAL statement_timeout='20s';
@@ -2584,10 +2610,10 @@ SET LOCAL application_name='cba_receipt_lane_writer';
 $lane_second;
 ROLLBACK;
 SQL
-    writer=$!
-    blocked=false
-    for _ in $(seq 1 65); do
-      lane_probe="$(sql -qAt <<SQL
+      writer=$!
+      blocked=false
+      for _ in $(seq 1 65); do
+        lane_probe="$(sql -qAt <<SQL
 WITH keys AS (
  SELECT hashtextextended('powerhub:purchase-receipt-branch:$tenant:$site',0) AS lane
 )
@@ -2603,23 +2629,25 @@ SELECT EXISTS (
 );
 SQL
 )" || { echo "CB_A_RECEIPT_BRANCH_LANE_PROBE_FAILED:$lane_holder" >&2; exit 1; }
-      if [[ "$lane_probe" == t ]]; then blocked=true; break; fi
-      kill -0 "$writer" 2>/dev/null || break
-      sleep .1
+        if [[ "$lane_probe" == t ]]; then blocked=true; break; fi
+        kill -0 "$writer" 2>/dev/null || break
+        sleep .1
+      done
+      [[ "$blocked" == true ]] || { cat "$work/receipt-lane-holder" "$work/receipt-lane-writer" >&2; echo "CB_A_RECEIPT_BRANCH_LANE_NOT_OBSERVED:$lane_holder" >&2; exit 1; }
+      # Both writers are active here; another branch's otherwise identical
+      # advisory namespace must remain independent.
+      [[ "$(sql -qAt -c "SELECT $sibling_site<>$site AND pg_try_advisory_xact_lock(
+        hashtextextended('powerhub:purchase-receipt-branch:$tenant:$sibling_site',0))" </dev/null)" == t ]]
+      : >"$work/release"
+      wait "$raw_holder" || { cat "$work/receipt-lane-holder" >&2; exit 1; }; raw_holder=
+      wait "$writer" || { cat "$work/receipt-lane-writer" >&2; exit 1; }; writer=
+      grep -Eq '^[1-9][0-9]*([|][1-9][0-9]*)?[|]f$' "$work/receipt-lane-holder"
+      grep -Eq '^[1-9][0-9]*([|][1-9][0-9]*)?[|]f$' "$work/receipt-lane-writer"
+      [[ "$(receipt_snapshot)" == "$receipt_after" && "$(sql -qAt -c "$purchase_cursor" </dev/null)" == "$cursor_before" ]]
+      [[ "$(sql -qAt -c "SELECT NOT EXISTS(SELECT 1 FROM public.supplier_purchases
+        WHERE tenant_id=$tenant AND site_id=$site AND operation_key='$mode_operation_key')" </dev/null)" == t ]]
+      [[ "$(lane_payment_state)" == '0|0' ]]
     done
-    [[ "$blocked" == true ]] || { cat "$work/receipt-lane-holder" "$work/receipt-lane-writer" >&2; echo "CB_A_RECEIPT_BRANCH_LANE_NOT_OBSERVED:$lane_holder" >&2; exit 1; }
-    # Both writers are active here; another branch's otherwise identical
-    # advisory namespace must remain independent.
-    [[ "$(sql -qAt -c "SELECT $sibling_site<>$site AND pg_try_advisory_xact_lock(
-      hashtextextended('powerhub:purchase-receipt-branch:$tenant:$sibling_site',0))" </dev/null)" == t ]]
-    : >"$work/release"
-    wait "$raw_holder" || { cat "$work/receipt-lane-holder" >&2; exit 1; }; raw_holder=
-    wait "$writer" || { cat "$work/receipt-lane-writer" >&2; exit 1; }; writer=
-    grep -Eq '^[1-9][0-9]*([|][1-9][0-9]*)?[|]f$' "$work/receipt-lane-holder"
-    grep -Eq '^[1-9][0-9]*([|][1-9][0-9]*)?[|]f$' "$work/receipt-lane-writer"
-    [[ "$(receipt_snapshot)" == "$receipt_after" && "$(sql -qAt -c "$purchase_cursor" </dev/null)" == "$cursor_before" ]]
-    [[ "$(sql -qAt -c "SELECT NOT EXISTS(SELECT 1 FROM public.supplier_purchases
-      WHERE tenant_id=$tenant AND site_id=$site AND operation_key='$auto_key')" </dev/null)" == t ]]
   done
   lane_manual="$(sql -qAt -c "SET ROLE service_role; $manual_followup" </dev/null)"
   lane_auto="$(sql -qAt -c "SET ROLE service_role; $auto_call" </dev/null)"
@@ -2639,7 +2667,33 @@ SQL
   [[ "$(sql -qAt -c "SET ROLE service_role; $manual_followup" </dev/null)" == "${lane_manual%|f}|t" ]]
   [[ "$(sql -qAt -c "SET ROLE service_role; $auto_call" </dev/null)" == "${lane_auto%|f}|t" ]]
   [[ "$(receipt_snapshot)" == "$lane_committed" && "$(sql -qAt -c "$purchase_cursor" </dev/null)" == "$lane_cursor" ]]
-  echo 'PR359_CBA_RESTORED_RECEIPT_BRANCH_LANE_PASS auto_manual_pair=true both_directions=true rollbacks_clean=true other_branch_independent=true exact_replay=true immediate_modes_tested=false global_order_approved=false' >&2
+  for lane_case in registered walkin; do
+    if [[ "$lane_case" == registered ]]; then mode_auto_call="$registered_immediate_call"; else mode_auto_call="$walkin_immediate_call"; fi
+    immediate_first="$(sql -qAt -c "SET ROLE service_role; $mode_auto_call" </dev/null)"
+    [[ "$immediate_first" =~ ^[1-9][0-9]*[|][1-9][0-9]*[|]f$ ]]
+    immediate_purchase="${immediate_first%%|*}"
+    [[ "$(sql -qAt <<SQL
+SELECT (SELECT count(*) FROM public.supplier_purchase_receipts WHERE tenant_id=$tenant AND site_id=$site AND purchase_id=$immediate_purchase)=1
+ AND (SELECT count(*) FROM public.inventory_stock_movements WHERE tenant_id=$tenant AND site_id=$site AND purchase_id=$immediate_purchase)=2
+ AND (SELECT sum(total_cost_amount) FROM public.inventory_stock_movements WHERE tenant_id=$tenant AND site_id=$site AND purchase_id=$immediate_purchase)=5
+ AND (SELECT count(*) FROM public.supplier_payment_allocations a
+   JOIN public.supplier_payments p ON p.id=a.payment_id AND p.tenant_id=a.tenant_id
+   JOIN public.account_transactions t ON t.id=p.account_transaction_id AND t.tenant_id=p.tenant_id
+   WHERE a.tenant_id=$tenant AND a.purchase_id=$immediate_purchase AND a.amount=5
+     AND p.company_account_id=$immediate_account AND p.site_id=$site AND p.status='posted'
+     AND t.site_id=$site AND t.account_id=$immediate_account AND t.transaction_type='withdrawal' AND t.amount=5
+     AND t.related_supplier_payment_id=p.id)=1;
+SQL
+)" == t ]]
+    immediate_snapshot="$(receipt_snapshot)"
+    immediate_cursor="$(sql -qAt -c "$purchase_cursor" </dev/null)"
+    immediate_payment="$(lane_payment_state)"
+    [[ "$(sql -qAt -c "SET ROLE service_role; $mode_auto_call" </dev/null)" == "${immediate_first%|f}|t" ]]
+    [[ "$(receipt_snapshot)" == "$immediate_snapshot" && "$(lane_payment_state)" == "$immediate_payment" &&
+       "$(sql -qAt -c "$purchase_cursor" </dev/null)" == "$immediate_cursor" ]]
+  done
+  [[ "$(lane_payment_state)" == '2|2' ]]
+  echo 'PR359_CBA_RESTORED_RECEIPT_BRANCH_LANE_PASS auto_manual_pair=true both_directions=true rollbacks_clean=true other_branch_independent=true exact_replay=true immediate_modes_tested=true six_observed_waits=true two_exact_withdrawals=true global_order_approved=false' >&2
   # Pure forward contract for the eventual cohort: plan exact scopes
   # without taking any advisory lock or wiring a persistent writer to it.
   sql -qAt -v planner_tenant="$tenant" -v planner_site="$site" >&2 <<'SQL'
