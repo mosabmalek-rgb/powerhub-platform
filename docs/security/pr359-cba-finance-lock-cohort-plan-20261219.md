@@ -30,3 +30,23 @@ unchanged state on rollback or stale scope. Include payroll crossing months,
 same-period deduplication, historical inventory movement references and
 settlement's separately interpreted dates. Keep global acceptance false until
 Delta, other writer families and runtime/external callers are covered.
+
+## Disposable partial rank candidate
+
+This candidate leaves established row and stock acquisition in place and
+targets the two known settlement-before-calendar edges:
+
+- Supplier return: operation, scoped account if applicable, purchase/lines,
+  sorted stock keys, D4 movement month, then settlement. The business return
+  date stays with settlement; the transaction timestamp supplies the movement
+  month. Returns replay before any new month lock.
+- Payroll payout: operation, payroll row, scoped account, distinct sorted
+  original/current months, then settlement. The paid-status update keeps the
+  original D4 check. Approval and not-approved/duplicate behavior are untouched.
+
+The restored checks observe specific waiter and blocker IDs and assert the
+writer has no settlement lock when it waits for the canonical month. They also
+check no cash posting survives rollback. This is not a universal rank: it does
+not rearrange source-vs-account conflicts around B416/close, or certify other
+stock, FK, publication, and external writer paths. Global acceptance remains
+false.

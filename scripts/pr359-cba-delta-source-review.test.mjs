@@ -167,7 +167,7 @@ test("finance lock source contract retains reverse edges and fails closed on dri
   close:[root+"20261114203000_powerhub_financial_d6_versioned_accrual_fingerprint.sql","dfd656bfc0202a6ecfdec091ea2da49f87cb5610540f051fe22b38210e5e1c7c"],
   supplierDate:[root+"20261021134343_powerhub_supplier_returns_integrated.sql","155a792b4d00e636ea0f26b71cfbc3900e3b57bdaa4e6343ce819984d336b793"],
   expenseDate:[root+"0002_powerhub_operations.sql","a5c2b74b13bddb604fd349fb8845c76174d89dbf6addd4a575b191b4751f7733"],
-  overlay:["supabase/tests/fixtures/pr359_cba_collector_lock_candidate_20261218.sql","284f8e121f5831e0f0adf26d46d4de5d7c5a58ae384b04c9bb41553a30c62022"],
+  overlay:["supabase/tests/fixtures/pr359_cba_collector_lock_candidate_20261218.sql","352df133bfc673d0eb25be2399b4197dbdc44dec4717a3fbce1c01f27f9ccae1"],
  };
  const bind=(text,path,sha)=>{
   assert.equal(createHash("sha256").update(text).digest("hex"),sha,"lock review binding changed: "+path);
@@ -360,4 +360,32 @@ test("both supplier reversals retain the scoped row when dropping the raw adviso
  assert.match(lane,/v_payment\[\.\]company_account_id/);
  assert.match(lane,/CB_A_ACCOUNT_ROW_SCOPE_DRIFT/);
  assert.match(lane,/metadata_after IS DISTINCT FROM metadata_before/);
+});
+
+test("supplier candidate adds D4 after stock locks and before settlement without touching replay", async () => {
+ const {readFile}=await import("node:fs/promises");
+ const [candidate,harness]=await Promise.all([
+  readFile("supabase/tests/fixtures/pr359_cba_collector_lock_candidate_20261218.sql","utf8"),
+  readFile("scripts/pr359-cba-collector-lock-race.sh","utf8"),
+ ]);
+ const lane=candidate.split("DO $supplier_calendar_lane$")[1].split("$supplier_calendar_lane$;")[0];
+ assert.match(lane,/strpos\(original,'return;'\)>=strpos\(original,':inventory-stock:'\)/);
+ assert.match(lane,/strpos\(original,':inventory-stock:'\)>=strpos\(original,insert_anchor\)/);
+ assert.match(lane,/to_char\(\(now\(\) AT TIME ZONE 'Asia\/Gaza'\)::date,'YYYY-MM'\),0\)\);\n\$prelock\$\|\|insert_anchor/);
+ assert.match(lane,/v_return\.returned_at is distinct from now\(\)/);
+ assert.match(lane,/after_meta IS DISTINCT FROM before_meta/);
+ assert.match(harness,/cba_supplier_period_writer[\s\S]*k\.period_key[\s\S]*NOT EXISTS \(SELECT 1 FROM pg_locks held[\s\S]*k\.settlement_key[\s\S]*PR359_CBA_RESTORED_SUPPLIER_CALENDAR_BEFORE_SETTLEMENT_PASS/);
+});
+
+test("payroll candidate takes both distinct months in order after existing row locks", async () => {
+ const {readFile}=await import("node:fs/promises");
+ const [candidate,harness]=await Promise.all([
+  readFile("supabase/tests/fixtures/pr359_cba_collector_lock_candidate_20261218.sql","utf8"),
+  readFile("scripts/pr359-cba-collector-lock-race.sh","utf8"),
+ ]);
+ const lane=candidate.split("DO $payroll_calendar_lane$")[1].split("$payroll_calendar_lane$;")[0];
+ assert.match(lane,/strpos\(original,'select \* into v_account from public\.company_accounts'\)>=strpos\(original,insert_anchor\)/);
+ assert.match(lane,/select distinct months.month_key from \(values \(v_run.period\),[\s\S]*?Asia\/Gaza[\s\S]*?order by months.month_key\s+loop\s+perform pg_advisory_xact_lock/);
+ assert.match(lane,/after_meta IS DISTINCT FROM before_meta/);
+ assert.match(harness,/cba_payroll_original_writer[\s\S]*k\.original_key[\s\S]*unnest\(ARRAY\[k\.current_key,k\.settlement_key\]\)[\s\S]*PR359_CBA_RESTORED_PAYROLL_MONTHS_BEFORE_SETTLEMENT_PASS/);
 });

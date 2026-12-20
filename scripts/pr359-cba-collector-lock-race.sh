@@ -25,9 +25,9 @@ BEGIN
   ('public.powerhub_create_expense_with_account(bigint,bigint,bigint,bigint,bigint,text,text,numeric,text)',
    ARRAY['from public.company_accounts','for update;','insert into public.expenses','insert into public.account_transactions']),
   ('public.powerhub_inventory_return_to_supplier(bigint,bigint,bigint,bigint,date,text,text,text,jsonb,numeric,bigint)',
-   ARRAY['if v_refund_amount>0 then','from public.company_accounts ca','for update;',':inventory-stock:','insert into public.supplier_purchase_returns','insert into public.inventory_stock_movements','v_return.returned_at,p_user_id']),
+   ARRAY['if v_refund_amount>0 then','from public.company_accounts ca','for update;',':inventory-stock:','perform pg_advisory_xact_lock(hashtextextended(','powerhub:accrual-period:','insert into public.supplier_purchase_returns','insert into public.inventory_stock_movements','v_return.returned_at,p_user_id']),
   ('public.powerhub_pay_payroll(bigint,bigint,bigint,bigint,bigint)',
-   ARRAY['from public.payroll_runs','for update;','from public.company_accounts','for update;','insert into public.expenses','insert into public.account_transactions','update public.payroll_runs set status=']),
+   ARRAY['from public.payroll_runs','for update;','from public.company_accounts','for update;','for v_candidate_month in','order by months.month_key','powerhub:accrual-period:','insert into public.expenses','insert into public.account_transactions','update public.payroll_runs set status=']),
   ('public.powerhub_inventory_record_stock_movement(bigint,bigint,bigint,bigint,bigint,text,numeric,numeric,bigint,text,text,text)',
    ARRAY[':inventory-stock:','insert into public.inventory_stock_movements']),
   ('public.powerhub_financial_accrual_period_lock(bigint,bigint,text,bigint)',
@@ -945,6 +945,79 @@ SQL
 )" == t ]]
   done
   echo 'PR359_CBA_RESTORED_STOCK_SUPPLIER_RETURN_BOUNDARY_PASS; ordinary issue commit and rollback; actual same stock key wait; quantity and cost parity; one refund and exact return replay; global order false' >&2
+  # Observe the fresh return waiting for exactly its stock movement's D4
+  # month without acquiring the settlement-site key. The already committed
+  # return still replays while that same month is held by another backend.
+  calendar_return="${stock_return/cba-stock-return:return:$stock_case/cba-stock-return:calendar}"
+  [[ "$calendar_return" != "$stock_return" ]]
+  sql -qAt >"$work/supplier-period-holder" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL application_name='cba_supplier_period_holder';
+SET LOCAL statement_timeout='22s';
+SELECT pg_advisory_xact_lock(hashtextextended('powerhub:accrual-period:$tenant:$site:'||
+ to_char((now() AT TIME ZONE 'Asia/Gaza')::date,'YYYY-MM'),0));
+SELECT pg_sleep(9);
+ROLLBACK;
+SQL
+  raw_holder=$!
+  holder_ready=false
+  for _ in $(seq 1 45); do
+    if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+      AND application_name='cba_supplier_period_holder' AND wait_event='PgSleep')" </dev/null)" == t ]]; then holder_ready=true; break; fi
+    kill -0 "$raw_holder" 2>/dev/null || break
+    sleep 0.1
+  done
+  [[ "$holder_ready" == true ]] || { cat "$work/supplier-period-holder" >&2; exit 1; }
+  [[ "$(sql -qAt <<SQL
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL lock_timeout='2s';
+$stock_return;
+ROLLBACK;
+SQL
+)" == "${returned%|f}|t" ]]
+  sql -qAt >"$work/supplier-before-settlement" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL application_name='cba_supplier_period_writer';
+SET LOCAL statement_timeout='22s';
+$calendar_return;
+ROLLBACK;
+SQL
+  writer=$!
+  blocked=false
+  for _ in $(seq 1 45); do
+    if [[ "$(sql -qAt <<SQL
+SELECT EXISTS (
+ SELECT 1 FROM pg_stat_activity w JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(w.pid))
+ JOIN pg_locks l ON l.pid=w.pid
+ CROSS JOIN LATERAL (
+   SELECT hashtextextended('powerhub:accrual-period:$tenant:$site:'||
+     to_char((w.xact_start AT TIME ZONE 'Asia/Gaza')::date,'YYYY-MM'),0) AS period_key,
+     hashtextextended('powerhub-financial-settlement-site:$tenant:$site',0) AS settlement_key
+ ) k
+ WHERE w.datname=current_database() AND h.datname=current_database()
+   AND w.application_name='cba_supplier_period_writer' AND h.application_name='cba_supplier_period_holder'
+   AND l.locktype='advisory' AND l.objsubid=1 AND NOT l.granted
+   AND l.classid::bigint=((k.period_key>>32)&4294967295) AND l.objid::bigint=(k.period_key&4294967295)
+   AND NOT EXISTS (SELECT 1 FROM pg_locks held WHERE held.pid=w.pid AND held.locktype='advisory'
+      AND held.objsubid=1 AND held.granted AND held.classid::bigint=((k.settlement_key>>32)&4294967295)
+      AND held.objid::bigint=(k.settlement_key&4294967295))
+);
+SQL
+)" == t ]]; then blocked=true; break; fi
+    kill -0 "$writer" 2>/dev/null || break
+    sleep 0.1
+  done
+  [[ "$blocked" == true ]] || { cat "$work/supplier-before-settlement" >&2; exit 1; }
+  wait "$raw_holder" || { cat "$work/supplier-period-holder" >&2; exit 1; }; raw_holder=
+  wait "$writer" || { cat "$work/supplier-before-settlement" >&2; exit 1; }; writer=
+  [[ "$(cat "$work/supplier-before-settlement")" =~ ^[1-9][0-9]*[|]f$ ]]
+  [[ "$(sql -qAt -c "SELECT NOT EXISTS(SELECT 1 FROM public.supplier_purchase_returns
+    WHERE tenant_id=$tenant AND site_id=$site AND operation_key='cba-stock-return:calendar')
+    AND (SELECT count(*) FROM public.inventory_stock_movements WHERE tenant_id=$tenant AND site_id=$site
+    AND warehouse_id=$stock_warehouse AND item_id=$stock_item AND movement_type='supplier_return')=1" </dev/null)" == t ]]
+  echo 'PR359_CBA_RESTORED_SUPPLIER_CALENDAR_BEFORE_SETTLEMENT_PASS; exact month wait before site key, replay untouched, rollback clean; global order false' >&2
   # Use the two received purchases above to exercise both installed overloads.
   # First isolate the obsolete equal-number mutex; then prove the real account
   # row still serializes each write. Keep all activity in this disposable clone.
@@ -1289,6 +1362,71 @@ SELECT EXISTS(SELECT 1 FROM public.payroll_runs WHERE tenant_id=$tenant AND site
 SQL
 )" == t ]]
       [[ "$(sql -qAt -c "SET ROLE service_role; $payroll_approve" </dev/null)" == "$payroll_run" ]]
+      # Original month is older than cash posting. Observe the original
+      # month before either current month or settlement key is acquired.
+      sql -qAt >"$work/payroll-period-holder" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL application_name='cba_payroll_original_holder';
+SET LOCAL statement_timeout='22s';
+SELECT pg_advisory_xact_lock(hashtextextended('powerhub:accrual-period:$tenant:$site:'||period,0))
+ FROM public.payroll_runs WHERE id=$payroll_run AND tenant_id=$tenant AND site_id=$site;
+SELECT pg_sleep(8);
+ROLLBACK;
+SQL
+      raw_holder=$!
+      holder_ready=false
+      for _ in $(seq 1 45); do
+        if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+          AND application_name='cba_payroll_original_holder' AND wait_event='PgSleep')" </dev/null)" == t ]]; then holder_ready=true; break; fi
+        kill -0 "$raw_holder" 2>/dev/null || break
+        sleep 0.1
+      done
+      [[ "$holder_ready" == true ]] || { cat "$work/payroll-period-holder" >&2; exit 1; }
+      sql -qAt >"$work/payroll-period-writer" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL application_name='cba_payroll_original_writer';
+SET LOCAL statement_timeout='22s';
+$payroll_pay;
+ROLLBACK;
+SQL
+      writer=$!
+      blocked=false
+      for _ in $(seq 1 45); do
+        if [[ "$(sql -qAt <<SQL
+SELECT EXISTS(
+ SELECT 1 FROM pg_stat_activity w JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(w.pid))
+ JOIN pg_locks l ON l.pid=w.pid
+ JOIN public.payroll_runs pr ON pr.id=$payroll_run AND pr.tenant_id=$tenant AND pr.site_id=$site
+ CROSS JOIN LATERAL (
+   SELECT hashtextextended('powerhub:accrual-period:$tenant:$site:'||pr.period,0) AS original_key,
+          hashtextextended('powerhub:accrual-period:$tenant:$site:'||
+            to_char((w.xact_start AT TIME ZONE 'Asia/Gaza')::date,'YYYY-MM'),0) AS current_key,
+          hashtextextended('powerhub-financial-settlement-site:$tenant:$site',0) AS settlement_key
+ ) k
+ WHERE w.datname=current_database() AND h.datname=current_database()
+   AND w.application_name='cba_payroll_original_writer' AND h.application_name='cba_payroll_original_holder'
+   AND l.locktype='advisory' AND l.objsubid=1 AND NOT l.granted
+   AND l.classid::bigint=((k.original_key>>32)&4294967295) AND l.objid::bigint=(k.original_key&4294967295)
+   AND NOT EXISTS (SELECT 1 FROM pg_locks held CROSS JOIN LATERAL
+      unnest(ARRAY[k.current_key,k.settlement_key]) x(key)
+      WHERE held.pid=w.pid AND held.locktype='advisory' AND held.objsubid=1 AND held.granted
+        AND held.classid::bigint=((x.key>>32)&4294967295) AND held.objid::bigint=(x.key&4294967295))
+);
+SQL
+)" == t ]]; then blocked=true; break; fi
+        kill -0 "$writer" 2>/dev/null || break
+        sleep 0.1
+      done
+      [[ "$blocked" == true ]] || { cat "$work/payroll-period-writer" >&2; exit 1; }
+      wait "$raw_holder" || { cat "$work/payroll-period-holder" >&2; exit 1; }; raw_holder=
+      wait "$writer" || { cat "$work/payroll-period-writer" >&2; exit 1; }; writer=
+      grep -Eq "^$payroll_run[|][1-9][0-9]*[|][1-9][0-9]*$" "$work/payroll-period-writer"
+      [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM public.payroll_runs WHERE id=$payroll_run
+        AND tenant_id=$tenant AND site_id=$site AND status='approved')
+        AND NOT EXISTS(SELECT 1 FROM public.expenses WHERE tenant_id=$tenant AND site_id=$site AND reference_no='PAYROLL-$payroll_run')
+        AND NOT EXISTS(SELECT 1 FROM public.account_transactions WHERE tenant_id=$tenant AND site_id=$site AND reference_no='PAYROLL-$payroll_run')" </dev/null)" == t ]]
+      echo 'PR359_CBA_RESTORED_PAYROLL_MONTHS_BEFORE_SETTLEMENT_PASS; historical month first, rollback leaves approval, existing commit/duplicate checks follow; global order false' >&2
       sql -qAt -c "SET ROLE service_role; $payroll_pay" </dev/null >"$work/payroll-pay-$payroll_case"
     else
       wait "$writer" || { cat "$work/payroll-pay-$payroll_case" >&2; exit 1; }; writer=

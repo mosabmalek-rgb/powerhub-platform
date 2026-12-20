@@ -268,6 +268,92 @@ BEGIN
   RAISE NOTICE 'PR359_CBA_SCOPED_ACCOUNT_ROW_LOCK_INSTALL_PASS; routines=%; operation locks and ACLs unchanged',total;
 END;
 $account_lane$;
+-- Keep the existing operation/account/purchase/stock order, but acquire this
+-- new movement's D4 month before INSERT takes the settlement-site mutex.
+-- A returned purchase's business return_date still governs its settlement
+-- guard. The stock movement uses returned_at (transaction timestamp) instead.
+DO $supplier_calendar_lane$
+DECLARE
+ target regprocedure := 'public.powerhub_inventory_return_to_supplier(bigint,bigint,bigint,bigint,date,text,text,text,jsonb,numeric,bigint)'::regprocedure;
+ d4 regprocedure := 'public.powerhub_financial_accrual_guard_d4_sources()'::regprocedure;
+ original text; expected text; before_meta jsonb; after_meta jsonb;
+ insert_anchor constant text := E'  insert into public.supplier_purchase_returns(\n';
+ stored_anchor constant text := E'  ) returning * into v_return;\n\n  for v_line in';
+BEGIN
+ SELECT pg_get_functiondef(oid),to_jsonb(p)-'prosrc' INTO STRICT original,before_meta FROM pg_proc p WHERE p.oid=target;
+ IF (length(original)-length(replace(original,insert_anchor,'')))/length(insert_anchor)<>1
+    OR (length(original)-length(replace(original,stored_anchor,'')))/length(stored_anchor)<>1
+    OR strpos(original,'return;')=0 OR strpos(original,':inventory-stock:')=0
+    OR strpos(original,'return;')>=strpos(original,':inventory-stock:')
+    OR strpos(original,':inventory-stock:')>=strpos(original,insert_anchor)
+    OR strpos(original,'v_return.returned_at,p_user_id')<=strpos(original,stored_anchor)
+    OR (SELECT pg_get_expr(d.adbin,d.adrelid) FROM pg_attrdef d JOIN pg_attribute a
+          ON a.attrelid=d.adrelid AND a.attnum=d.adnum
+        WHERE d.adrelid='public.supplier_purchase_returns'::regclass AND a.attname='returned_at')
+       IS DISTINCT FROM 'now()'
+    OR strpos(pg_get_functiondef(d4),$expr$to_char(((v_row->>'occurred_at')::timestamptz AT TIME ZONE 'Asia/Gaza')::date,'YYYY-MM')$expr$)=0
+    OR strpos(pg_get_functiondef(d4),$expr$'powerhub:accrual-period:'||v_scope.tenant||':'||v_scope.site||':'||v_scope.period$expr$)=0
+ THEN RAISE EXCEPTION 'CB_A_SUPPLIER_CALENDAR_SOURCE_DRIFT'; END IF;
+ expected:=replace(original,insert_anchor,$prelock$
+  perform pg_advisory_xact_lock(hashtextextended(
+    'powerhub:accrual-period:'||p_tenant_id||':'||p_site_id||':'||
+    to_char((now() AT TIME ZONE 'Asia/Gaza')::date,'YYYY-MM'),0));
+$prelock$||insert_anchor);
+ expected:=replace(expected,stored_anchor,$stored$  ) returning * into v_return;
+  if v_return.returned_at is distinct from now() then
+    raise exception 'CB_A_SUPPLIER_CALENDAR_TIMESTAMP_DRIFT';
+  end if;
+
+  for v_line in$stored$);
+ EXECUTE expected;
+ SELECT to_jsonb(p)-'prosrc' INTO STRICT after_meta FROM pg_proc p WHERE p.oid=target;
+ IF after_meta IS DISTINCT FROM before_meta OR pg_get_functiondef(target) IS DISTINCT FROM expected
+ THEN RAISE EXCEPTION 'CB_A_SUPPLIER_CALENDAR_METADATA_DRIFT'; END IF;
+ RAISE NOTICE 'PR359_CBA_SUPPLIER_STOCK_CALENDAR_SETTLEMENT_CANDIDATE_INSTALLED; replay path unchanged, global approval false';
+END
+$supplier_calendar_lane$;
+-- Keep payroll and account row order, then acquire both months in the same
+-- stable order before D3/settlement and the final D4 payroll status update.
+DO $payroll_calendar_lane$
+DECLARE
+ target regprocedure := 'public.powerhub_pay_payroll(bigint,bigint,bigint,bigint,bigint)'::regprocedure;
+ original text; expected text; before_meta jsonb; after_meta jsonb;
+ insert_anchor constant text := '  insert into public.expenses(';
+BEGIN
+ SELECT pg_get_functiondef(oid),to_jsonb(p)-'prosrc' INTO STRICT original,before_meta FROM pg_proc p WHERE oid=target;
+ IF (length(original)-length(replace(original,insert_anchor,'')))/length(insert_anchor)<>1
+    OR (length(original)-length(replace(original,'v_expected_recovery numeric(14,2);','')))/length('v_expected_recovery numeric(14,2);')<>1
+    OR strpos(original,$state$v_run.status <> 'approved'$state$)=0
+    OR strpos(original,'select * into v_account from public.company_accounts')=0
+    OR strpos(original,$state$v_run.status <> 'approved'$state$)>=strpos(original,'select * into v_account from public.company_accounts')
+    OR strpos(original,'select * into v_account from public.company_accounts')>=strpos(original,insert_anchor)
+    OR strpos(original,'update public.payroll_runs set status=')<=strpos(original,insert_anchor)
+    OR (SELECT pg_get_expr(d.adbin,d.adrelid) FROM pg_attrdef d JOIN pg_attribute a
+        ON a.attrelid=d.adrelid AND a.attnum=d.adnum
+        WHERE d.adrelid='public.expenses'::regclass AND a.attname='occurred_at') IS DISTINCT FROM 'now()'
+    OR strpos(pg_get_functiondef('public.powerhub_financial_accrual_guard_source_write()'::regprocedure),
+      $expr$to_char((v_event::timestamptz AT TIME ZONE 'Asia/Gaza')::date,'YYYY-MM')$expr$)=0
+    OR strpos(pg_get_functiondef('public.powerhub_financial_accrual_guard_d4_sources()'::regprocedure),
+      $expr$v_period:=v_row->>'period';$expr$)=0
+ THEN RAISE EXCEPTION 'CB_A_PAYROLL_CALENDAR_SOURCE_DRIFT'; END IF;
+ expected:=replace(original,insert_anchor,$prelock$
+  for v_candidate_month in
+    select distinct months.month_key from (values (v_run.period),
+      (to_char((now() AT TIME ZONE 'Asia/Gaza')::date,'YYYY-MM'))) months(month_key)
+    order by months.month_key
+  loop
+    perform pg_advisory_xact_lock(hashtextextended(
+      'powerhub:accrual-period:'||p_tenant_id||':'||p_site_id||':'||v_candidate_month,0));
+  end loop;
+$prelock$||insert_anchor);
+ expected:=replace(expected,'v_expected_recovery numeric(14,2);','v_expected_recovery numeric(14,2); v_candidate_month text;');
+ EXECUTE expected;
+ SELECT to_jsonb(p)-'prosrc' INTO STRICT after_meta FROM pg_proc p WHERE oid=target;
+ IF after_meta IS DISTINCT FROM before_meta OR pg_get_functiondef(target) IS DISTINCT FROM expected
+ THEN RAISE EXCEPTION 'CB_A_PAYROLL_CALENDAR_METADATA_DRIFT'; END IF;
+ RAISE NOTICE 'PR359_CBA_PAYROLL_CALENDAR_SETTLEMENT_CANDIDATE_INSTALLED; row peers unchanged, global approval false';
+END
+$payroll_calendar_lane$;
 -- Pair writers need a physical row order, not only ordered bigint keys.
 -- Fetch the two records as before after taking tenant-scoped low/high locks.
 DO $transfer_lane$
