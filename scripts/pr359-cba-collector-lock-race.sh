@@ -1353,6 +1353,9 @@ SET LOCAL ROLE service_role;
 SET LOCAL lock_timeout='2s';
 SELECT result->>'id',result->>'status',result->>'alreadyLocked',result->>'sourceFingerprint'
 FROM public.powerhub_financial_accrual_period_lock($tenant,$sibling_site,'$d6_month',$b416_checker) AS t(result);
+-- The RPC stays under service_role; use the disposable observer role only
+-- for cross-session wait-event visibility, with the same transaction locks.
+RESET ROLE;
 SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
   AND application_name='cba_d6_account_holder' AND wait_event='PgSleep'),
  EXISTS(SELECT 1 FROM pg_locks l CROSS JOIN LATERAL
@@ -1362,9 +1365,12 @@ SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
 COMMIT;
 SQL
 )"
-  [[ "${d6_closed%$'\n'*}" =~ ^[1-9][0-9]*[|]locked[|]false[|][a-f0-9]{32}$ ]]
-  [[ "${d6_closed##*$'\n'}" == 't|t' ]]
-  [[ "${d6_closed%%|*}" == "$d6_draft" ]]
+  if ! [[ "${d6_closed%$'\n'*}" =~ ^[1-9][0-9]*[|]locked[|]false[|][a-f0-9]{32}$ &&
+       "${d6_closed##*$'\n'}" == 't|t' && "${d6_closed%%|*}" == "$d6_draft" ]]; then
+    printf 'CB_A_D6_CLOSE_OBSERVATION_MISMATCH: %q\n' "$d6_closed" >&2
+    cat "$work/d6-account-holder" >&2
+    exit 1
+  fi
   wait "$raw_holder" || { cat "$work/d6-account-holder" >&2; exit 1; }; raw_holder=
   [[ "$(grep -E '^[1-9][0-9]*$' "$work/d6-account-holder")" == "$sibling_account" ]]
   [[ "$(sql -qAt <<SQL
