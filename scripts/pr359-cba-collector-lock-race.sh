@@ -2803,6 +2803,166 @@ SQL
   [[ "$(sql -qAt -c "SET ROLE service_role; $receipt_transfer_call" </dev/null)" == "${calendar_transfer_posted%|f}|t" ]]
   [[ "$(receipt_transfer_snapshot)" == '0|1|2' && "$(warehouse_delta_cursor)" == "$((receipt_transfer_before+2))" ]]
   echo 'PR359_CBA_RESTORED_RECEIPT_TRANSFER_CALENDAR_INVERSION_OBSERVED shared_stock_key=true exact_period_key=true both_transfer_stock_keys=true rollback_clean=true transfer_replay=true global_order_approved=false' >&2
+  # Evidence-only candidate for fresh deferred auto receipts. Move every
+  # validated stock key ahead of purchase creation (and its D4 period guard).
+  # Keep the branch lane and all existing checks; completed replays must not
+  # start acquiring inventory keys. Immediate flows remain outside this patch.
+  sql -qAt >&2 <<'SQL'
+BEGIN;
+DO $receipt_stock_rank$
+DECLARE
+ routine regprocedure := 'public.powerhub_inventory_purchase_auto_receive(bigint,bigint,bigint,bigint,bigint,text,date,date,integer,text,text,text,bigint,date,text,text,date,text,jsonb)'::regprocedure;
+ original text; modified text; before_meta jsonb; pos integer;
+ anchor text := $prefix$ IF p_supplier_id IS NULL THEN
+   SELECT p.purchase_id,p.purchase_number,p.replayed$prefix$;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'postgres'
+    OR current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'off' OR pg_is_in_recovery()
+ THEN RAISE EXCEPTION 'CB_A_RECEIPT_STOCK_RANK_NOT_DISPOSABLE'; END IF;
+ SELECT pg_get_functiondef(p.oid),to_jsonb(p)-'prosrc' INTO STRICT original,before_meta
+ FROM pg_proc p WHERE p.oid=routine AND NOT p.prosecdef;
+ pos:=strpos(original,anchor);
+ IF pos=0 OR strpos(substr(original,pos+length(anchor)),anchor)>0
+    OR strpos(original,'powerhub:purchase-receipt-branch:') NOT BETWEEN 1 AND pos-1
+    OR strpos(original,'powerhub:auto-receive:') NOT BETWEEN 1 AND pos-1
+ THEN RAISE EXCEPTION 'CB_A_RECEIPT_STOCK_RANK_SOURCE_DRIFT'; END IF;
+ modified:=overlay(original placing $new_prefix$
+ IF v_mode='deferred' AND p_supplier_id IS NOT NULL
+   AND NOT EXISTS(SELECT 1 FROM public.supplier_purchases p
+      WHERE p.tenant_id=p_tenant_id AND p.operation_key=btrim(p_operation_key))
+   AND EXISTS(SELECT 1 FROM public.suppliers s
+      WHERE s.tenant_id=p_tenant_id AND s.id=p_supplier_id AND s.is_active)
+   AND EXISTS(SELECT 1 FROM public.users u WHERE u.id=p_user_id)
+ THEN
+   DECLARE v_ranked_items bigint[]; v_ranked_item bigint; v_all_scoped boolean;
+   BEGIN
+     -- Reuse the original purchase parser. For bad input, leave the error
+     -- and its precedence to that original RPC. Never lock unscoped IDs.
+     BEGIN
+       SELECT array_agg(DISTINCT l.item_id ORDER BY l.item_id),bool_and(i.id IS NOT NULL)
+       INTO v_ranked_items,v_all_scoped
+       FROM jsonb_to_recordset(p_lines) AS l(item_id bigint)
+       LEFT JOIN public.inventory_items i
+         ON i.tenant_id=p_tenant_id AND i.id=l.item_id AND i.is_active;
+     EXCEPTION WHEN data_exception THEN
+       v_all_scoped:=false;
+     END;
+     IF v_all_scoped IS TRUE THEN
+       FOREACH v_ranked_item IN ARRAY v_ranked_items LOOP
+         PERFORM pg_advisory_xact_lock(hashtextextended(
+           p_tenant_id::text||':inventory-stock:'||p_warehouse_id::text||':'||v_ranked_item::text,0));
+       END LOOP;
+     END IF;
+   END;
+ END IF;
+$new_prefix$ from pos for 0);
+ EXECUTE modified;
+ IF (SELECT to_jsonb(p)-'prosrc' FROM pg_proc p WHERE p.oid=routine) IS DISTINCT FROM before_meta
+    OR pg_get_functiondef(routine) IS DISTINCT FROM modified
+ THEN RAISE EXCEPTION 'CB_A_RECEIPT_STOCK_RANK_METADATA_DRIFT'; END IF;
+END
+$receipt_stock_rank$;
+COMMIT;
+SQL
+  receipt_historical_date="$(sql -qAt -c "SELECT (date_trunc('month', '$receipt_gaza_date'::date)-interval '1 month')::date" </dev/null)"
+  [[ "$receipt_historical_date" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && "${receipt_historical_date%-*}" != "$receipt_gaza_month" ]]
+  for rank_scenario in current historical; do
+    rank_invoice_date="$receipt_gaza_date"
+    if [[ "$rank_scenario" == historical ]]; then rank_invoice_date="$receipt_historical_date"; fi
+    rank_invoice_month="${rank_invoice_date%-*}"
+    rank_purchase_key="cba-receipt-stock-rank:$rank_scenario"
+    rank_call="${auto_call/"$receipt_invoice_tuple"/"'CBA-AUTO-RANK-$rank_scenario','$rank_invoice_date'"}"
+    rank_call="${rank_call/"$auto_key"/"$rank_purchase_key"}"
+    rank_stock_before="$(warehouse_delta_cursor)"
+    rank_purchase_before="$(sql -qAt -c "$purchase_cursor" </dev/null)"
+    for rank_edge in low_stock invoice_period; do
+      rm -f "$work/release"
+      if [[ "$rank_edge" == low_stock ]]; then
+        rank_hold="SELECT pg_advisory_xact_lock(hashtextextended('$tenant:inventory-stock:$receipt_wh:$receipt_lo',0));"
+      else
+        rank_hold="SELECT pg_advisory_xact_lock(hashtextextended('powerhub:accrual-period:$tenant:$site:$rank_invoice_month',0));"
+      fi
+      cba_hold_until_observed "$work" ROLLBACK >"$work/receipt-rank-holder" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL statement_timeout='15s';
+SET LOCAL idle_in_transaction_session_timeout='35s';
+$rank_hold
+SET LOCAL application_name='cba_receipt_rank_holder';
+SQL
+      raw_holder=$!
+      ready=false
+      for _ in $(seq 1 65); do
+        if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+          WHERE datname=current_database() AND application_name='cba_receipt_rank_holder'
+          AND state='idle in transaction' AND wait_event='ClientRead')" </dev/null)" == t ]]; then ready=true; break; fi
+        kill -0 "$raw_holder" 2>/dev/null || break
+        sleep .1
+      done
+      [[ "$ready" == true ]] || { cat "$work/receipt-rank-holder" >&2; exit 1; }
+      sql -qAt >"$work/receipt-rank-writer" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL statement_timeout='20s';
+SET LOCAL application_name='cba_receipt_rank_writer';
+$rank_call;
+ROLLBACK;
+SQL
+      writer=$!
+      blocked=false
+      for _ in $(seq 1 65); do
+        rank_probe="$(sql -qAt <<SQL
+WITH keys AS (
+ SELECT hashtextextended('$tenant:inventory-stock:$receipt_wh:$receipt_lo',0) AS low_key,
+        hashtextextended('$tenant:inventory-stock:$receipt_wh:$receipt_hi',0) AS high_key,
+        hashtextextended('powerhub:accrual-period:$tenant:$site:$rank_invoice_month',0) AS invoice_key,
+        hashtextextended('powerhub:accrual-period:$tenant:$site:$receipt_gaza_month',0) AS movement_key
+), observed AS (
+ SELECT l.granted,((l.classid::bigint<<32)|l.objid::bigint) AS key
+ FROM pg_stat_activity w JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(w.pid))
+ JOIN pg_locks l ON l.pid=w.pid AND l.locktype='advisory' AND l.objsubid=1
+ WHERE w.datname=current_database() AND h.datname=current_database()
+   AND w.application_name='cba_receipt_rank_writer' AND h.application_name='cba_receipt_rank_holder'
+   AND w.wait_event_type='Lock'
+)
+SELECT CASE '$rank_edge' WHEN 'low_stock' THEN
+ EXISTS(SELECT 1 FROM observed WHERE key=low_key AND NOT granted)
+ AND NOT EXISTS(SELECT 1 FROM observed WHERE key IN (high_key,invoice_key,movement_key) AND granted)
+ ELSE EXISTS(SELECT 1 FROM observed WHERE key=invoice_key AND NOT granted)
+ AND (SELECT count(*) FROM observed WHERE key IN (low_key,high_key) AND granted)=2
+ END FROM keys;
+SQL
+)" || { echo "CB_A_DEFERRED_RECEIPT_RANK_PROBE_FAILED:$rank_scenario:$rank_edge" >&2; exit 1; }
+        if [[ "$rank_probe" == t ]]; then blocked=true; break; fi
+        kill -0 "$writer" 2>/dev/null || break
+        sleep .1
+      done
+      [[ "$blocked" == true ]] || { cat "$work/receipt-rank-writer" >&2; echo "CB_A_DEFERRED_RECEIPT_RANK_NOT_OBSERVED:$rank_scenario:$rank_edge" >&2; exit 1; }
+      [[ "$(sql -qAt -c "BEGIN; $purchase_cursor FOR UPDATE NOWAIT; ROLLBACK;" </dev/null)" == "$rank_purchase_before" ]]
+      : >"$work/release"
+      wait "$raw_holder" || { cat "$work/receipt-rank-holder" >&2; exit 1; }; raw_holder=
+      wait "$writer" || { cat "$work/receipt-rank-writer" >&2; exit 1; }; writer=
+      grep -Eq '^[1-9][0-9]*[|][1-9][0-9]*[|]f$' "$work/receipt-rank-writer"
+      [[ "$(warehouse_delta_cursor)" == "$rank_stock_before" &&
+         "$(sql -qAt -c "$purchase_cursor" </dev/null)" == "$rank_purchase_before" &&
+         "$(sql -qAt -c "SELECT NOT EXISTS(SELECT 1 FROM public.supplier_purchases
+           WHERE tenant_id=$tenant AND site_id=$site AND operation_key='$rank_purchase_key')" </dev/null)" == t ]]
+    done
+    rank_posted="$(sql -qAt -c "SET ROLE service_role; $rank_call" </dev/null)"
+    [[ "$rank_posted" =~ ^[1-9][0-9]*[|][1-9][0-9]*[|]f$ ]]
+    rank_purchase_id="${rank_posted%%|*}"
+    [[ "$(sql -qAt <<SQL
+SELECT (SELECT count(*) FROM public.supplier_purchase_receipts WHERE tenant_id=$tenant AND site_id=$site AND purchase_id=$rank_purchase_id)=1
+ AND (SELECT count(*)=2 AND sum(total_cost_amount)=5
+  FROM public.inventory_stock_movements WHERE tenant_id=$tenant AND site_id=$site AND purchase_id=$rank_purchase_id);
+SQL
+)" == t ]]
+    rank_stock_after="$(warehouse_delta_cursor)"
+    rank_purchase_after="$(sql -qAt -c "$purchase_cursor" </dev/null)"
+    [[ "$(sql -qAt -c "SET ROLE service_role; $rank_call" </dev/null)" == "${rank_posted%|f}|t" &&
+       "$(warehouse_delta_cursor)" == "$rank_stock_after" &&
+       "$(sql -qAt -c "$purchase_cursor" </dev/null)" == "$rank_purchase_after" ]]
+  done
+  echo 'PR359_CBA_RESTORED_DEFERRED_RECEIPT_STOCK_RANK_PASS current_and_historical_invoice=true both_stock_keys_before_period=true no_early_purchase_cursor=true rollback_clean=true exact_replay=true immediate_tested_here=false global_order_approved=false' >&2
   # Pure forward contract for the eventual cohort: plan exact scopes
   # without taking any advisory lock or wiring a persistent writer to it.
   sql -qAt -v planner_tenant="$tenant" -v planner_site="$site" >&2 <<'SQL'
