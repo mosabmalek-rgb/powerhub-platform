@@ -73,3 +73,12 @@ locks, tenant scope, original source-role assignment and ledger checks.
 The restored witness reads the actual high-to-low transfer plan and checks
 that waiting on the low row does not already hold the high row.
 This change does not move calendar or GL site locks in B4.16.
+
+A separate disposable B4.16 candidate keeps the correction key and review row
+first, then takes the payment and its scoped account before the posting month
+and GL site. Readiness is rechecked under those locks, and the original
+wall-clock month check still runs before writes. Posted replay retains month
+and site serialization and does not take a new account lock or post a refund.
+Installed source checks are not transactional approval evidence: the release
+still needs authorized maker/checker, real documented opening, concurrent
+expense, rollback, postings and exact replay tests on the restored database.

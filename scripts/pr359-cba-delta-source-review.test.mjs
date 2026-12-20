@@ -168,7 +168,7 @@ test("finance lock source contract retains reverse edges and fails closed on dri
   close:[root+"20261114203000_powerhub_financial_d6_versioned_accrual_fingerprint.sql","dfd656bfc0202a6ecfdec091ea2da49f87cb5610540f051fe22b38210e5e1c7c"],
   supplierDate:[root+"20261021134343_powerhub_supplier_returns_integrated.sql","155a792b4d00e636ea0f26b71cfbc3900e3b57bdaa4e6343ce819984d336b793"],
   expenseDate:[root+"0002_powerhub_operations.sql","a5c2b74b13bddb604fd349fb8845c76174d89dbf6addd4a575b191b4751f7733"],
-  overlay:["supabase/tests/fixtures/pr359_cba_collector_lock_candidate_20261218.sql","f0ad1caa6bceee6cd8c501c5037d643e39cc96a6838b4c9565fc1ade599bb8ac"],
+  overlay:["supabase/tests/fixtures/pr359_cba_collector_lock_candidate_20261218.sql","5b59424326bcce7353e45eb5b65f25ad20d77efa9e42a4206aa2435cf9e70d5f"],
  };
  const bind=(text,path,sha)=>{
   assert.equal(createHash("sha256").update(text).digest("hex"),sha,"lock review binding changed: "+path);
@@ -415,4 +415,18 @@ test("GL transfer readers preserve scoped share locks while prelocking account p
  assert.match(lane,/sorted_account\.tenant_id=p_tenant_id AND sorted_account\.id IN \(%s\)[\s\S]*?ORDER BY sorted_account\.id FOR SHARE/);
  assert.match(lane,/extra\|\|lane\.pair[\s\S]*?after_meta IS DISTINCT FROM before_meta/);
  assert.match(race,/cba_gl_pair_plan[\s\S]*?pg_blocking_pids[\s\S]*?FOR UPDATE NOWAIT[\s\S]*?PR359_CBA_RESTORED_GL_TRANSFER_SHARE_ORDER_PASS/);
+});
+
+test("supplier correction candidate acquires payment and account before its posting month without dropping guards",async()=>{
+ const {readFile}=await import("node:fs/promises");
+ const [overlay,race]=await Promise.all([
+  readFile("supabase/tests/fixtures/pr359_cba_collector_lock_candidate_20261218.sql","utf8"),
+  readFile("scripts/pr359-cba-collector-lock-race.sh","utf8"),
+ ]);
+ const lane=overlay.split("DO $supplier_correction_approval_lane$")[1];
+ assert.match(lane,/FROM public\.supplier_payments[\s\S]*?tenant_id=p_tenant_id AND site_id=p_site_id FOR UPDATE[\s\S]*?FROM public\.company_accounts[\s\S]*?tenant_id=p_tenant_id FOR UPDATE/);
+ assert.match(lane,/source_and_account\|\|month_and_gl\|\|readiness_anchor/);
+ assert.match(lane,/replay_anchor\|\|month_and_gl/);
+ assert.match(lane,/B416_MAKER_CANNOT_APPROVE_OWN_CORRECTION[\s\S]*?B416_CORRECTION_PERIOD_CHANGED_WHILE_WAITING[\s\S]*?after_meta IS DISTINCT FROM before_meta/);
+ assert.match(race,/where id=p\.company_account_id and tenant_id=p_tenant_id for update;[\s\S]*?'powerhub:accrual-period:','powerhub:gl-site:'[\s\S]*?supplier_correction_account_before_period_candidate=true/);
 });

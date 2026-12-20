@@ -449,4 +449,51 @@ $sorted$,lane.ids);
  RAISE NOTICE 'PR359_CBA_GL_TRANSFER_SHARE_ORDER_CANDIDATE_INSTALLED; both readers; no global acceptance';
 END
 $gl_transfer_account_lane$;
+-- Disposable candidate: preserve the payment -> account ordering used by
+-- supplier reversals; acquire the posting month and GL site only afterward.
+-- The same correction key still serializes request/approve/replay.
+DO $supplier_correction_approval_lane$
+DECLARE
+ target regprocedure := 'public.powerhub_financial_supplier_payment_correction_approve_post(bigint,bigint,bigint,bigint)'::regprocedure;
+ original text; expected text; before_meta jsonb; after_meta jsonb;
+ month_and_gl constant text := $pair$ PERFORM pg_advisory_xact_lock(hashtextextended(
+   'powerhub:accrual-period:'||p_tenant_id||':'||p_site_id||':'||v_current_period,0));
+ PERFORM pg_advisory_xact_lock(hashtextextended(
+   'powerhub:gl-site:'||p_tenant_id||':'||p_site_id,0));
+$pair$;
+ source_and_account constant text := $rows$ SELECT * INTO p FROM public.supplier_payments
+ WHERE id=c.payment_id AND tenant_id=p_tenant_id AND site_id=p_site_id FOR UPDATE;
+ IF p.status<>'posted' THEN RAISE EXCEPTION 'B416_PAYMENT_NOT_POSTED' USING ERRCODE='22023';END IF;
+ SELECT * INTO ca FROM public.company_accounts
+ WHERE id=p.company_account_id AND tenant_id=p_tenant_id FOR UPDATE;
+ IF NOT FOUND THEN RAISE EXCEPTION 'B416_COMPANY_ACCOUNT_NOT_FOUND' USING ERRCODE='22023';END IF;
+$rows$;
+ readiness_anchor constant text := $ready$ v_info:=public.powerhub_financial_supplier_payment_correction_readiness($ready$;
+ replay_anchor constant text := $posted$ IF c.status='posted' THEN
+$posted$;
+BEGIN
+ SELECT pg_get_functiondef(oid),to_jsonb(p)-'prosrc' INTO STRICT original,before_meta
+ FROM pg_proc p WHERE p.oid=target;
+ IF (length(original)-length(replace(original,month_and_gl,'')))/length(month_and_gl)<>1
+ OR (length(original)-length(replace(original,source_and_account,'')))/length(source_and_account)<>1
+ OR (length(original)-length(replace(original,readiness_anchor,'')))/length(readiness_anchor)<>1
+ OR (length(original)-length(replace(original,replay_anchor,'')))/length(replay_anchor)<>1
+ OR strpos(original,'B416_MAKER_CANNOT_APPROVE_OWN_CORRECTION')>=strpos(original,replay_anchor)
+ OR strpos(original,'B416_CORRECTION_STATE_INVALID')>=strpos(original,readiness_anchor)
+ OR strpos(original,'B416_CORRECTION_PERIOD_CHANGED_WHILE_WAITING')<=strpos(original,source_and_account)
+ THEN RAISE EXCEPTION 'CB_A_SUPPLIER_CORRECTION_LOCK_SOURCE_DRIFT'; END IF;
+ expected:=replace(replace(original,month_and_gl,''),source_and_account,'');
+ -- Posted replay continues to take the same month and site, but normally
+ -- never locks a payment or account row and performs no new posting.
+ expected:=replace(expected,replay_anchor,replay_anchor||month_and_gl);
+ expected:=replace(expected,readiness_anchor,source_and_account||month_and_gl||readiness_anchor);
+ expected:=replace(expected,'-- Consistent advisory lock hierarchy with GL posting: period, site, then payment.',
+ '-- Resolve scope before serializing the correction; acquire GL locks after the source/account rows.');
+ EXECUTE expected;
+ SELECT to_jsonb(p)-'prosrc' INTO STRICT after_meta FROM pg_proc p WHERE p.oid=target;
+ IF after_meta IS DISTINCT FROM before_meta OR pg_get_functiondef(target) IS DISTINCT FROM expected
+ THEN RAISE EXCEPTION 'CB_A_SUPPLIER_CORRECTION_LOCK_METADATA_DRIFT'; END IF;
+ RAISE NOTICE 'PR359_CBA_SUPPLIER_CORRECTION_ACCOUNT_BEFORE_PERIOD_CANDIDATE_INSTALLED; exact eligibility and guards retained; global approval false';
+END
+$supplier_correction_approval_lane$;
 COMMIT;
