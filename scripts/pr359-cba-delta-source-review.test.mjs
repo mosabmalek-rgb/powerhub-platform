@@ -310,5 +310,28 @@ test("pure calendar planner follows deployed date sources without changing write
  assert.match(plan,/p_site=ANY\(p_authorized_sites\)/);
  assert.match(plan,/DISTINCT period[\s\S]*?p_payroll_period/);
  assert.doesNotMatch(plan,/pg_(?:try_)?advisory|\bFOR UPDATE\b|\bUPDATE public\./i);
- assert.match(harness,/END \$test\$;\nROLLBACK;\nSQL/);
+ const block=harness.split('sql -qAt -v planner_tenant=')[1].split('\nSQL\n')[0];
+ assert.match(block,/\nBEGIN;\n/);
+ assert.match(block,/END \$test\$;[\s\S]*END \$stock_proof\$;\nROLLBACK;$/);
+ assert.doesNotMatch(block,/^COMMIT\s*;/im);
+});
+
+test("stock period union checks all D4 references and observes installed keys on temporary rows",async()=>{
+ const {readFile}=await import("node:fs/promises");
+ const [harness,guard]=await Promise.all([
+  readFile("scripts/pr359-cba-collector-lock-race.sh","utf8"),
+  readFile("supabase/migrations/20261114130000_powerhub_financial_d4_operational_source_period_guard.sql","utf8"),
+ ]);
+ const plan=harness.split("CREATE FUNCTION pg_temp.cba_stock_period_plan")[1].split("END $stock_plan$;")[0];
+ const proof=harness.split("DO $stock_proof$")[1].split("END $stock_proof$;")[0];
+ const refs=[...guard.match(/FOREACH v_ref_field IN ARRAY ARRAY\[([^\]]+)\]/)[1].matchAll(/'([^']+)'/g)].map(m=>m[1]);
+ const projected=[...plan.match(/FOREACH ref_id IN ARRAY ARRAY\[([^\]]+)\]/)[1].matchAll(/r\.(\w+)/g)].map(m=>m[1]);
+ assert.deepEqual(projected,refs);
+ assert.match(plan,/m\.tenant_id=p_tenant AND m\.site_id=p_site/);
+ assert.match(plan,/SELECT DISTINCT x\.month[\s\S]*ORDER BY m\.month/);
+ assert.doesNotMatch(plan,/pg_(?:try_)?advisory|\bFOR UPDATE\b/i);
+ assert.match(harness,/BEFORE INSERT ON pg_temp\.inventory_stock_movements\s+FOR EACH ROW EXECUTE FUNCTION public\.powerhub_financial_accrual_guard_d4_sources\(\)/);
+ assert.match(proof,/INSERT INTO pg_temp\.inventory_stock_movements/);
+ assert.match(proof,/l\.objsubid=1[\s\S]*l\.classid::bigint[\s\S]*l\.objid::bigint/);
+ assert.match(proof,/global_order_approved=false/);
 });
