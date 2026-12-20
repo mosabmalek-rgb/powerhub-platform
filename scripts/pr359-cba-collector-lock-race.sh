@@ -2694,6 +2694,131 @@ SQL
   done
   [[ "$(lane_payment_state)" == '2|2' ]]
   echo 'PR359_CBA_RESTORED_RECEIPT_BRANCH_LANE_PASS auto_manual_pair=true both_directions=true rollbacks_clean=true other_branch_independent=true exact_replay=true immediate_modes_tested=true six_observed_waits=true two_exact_withdrawals=true global_order_approved=false' >&2
+  # Complement the transfer-vs-FK probe above with the real stocktake writer.
+  # The same warehouse and item are used for both halves of the inverse rank.
+  # Only one edge is blocked at a time; no deadlock is deliberately triggered.
+  stocktake_transfer_key='cba-stocktake-transfer:move'
+  stocktake_transfer_call="SELECT transfer_id,replayed FROM public.powerhub_inventory_transfer_stock(
+    $tenant,$site,$actor,$warehouse_item,$warehouse_low,$warehouse_high,1,'$stocktake_transfer_key')"
+  stocktake_id="$(sql -qAt <<SQL
+BEGIN;
+SET LOCAL ROLE service_role;
+SELECT stocktake_id AS fixture_id FROM public.powerhub_inventory_create_stocktake(
+ $tenant,$site,$actor,$warehouse_low,'Verify stocktake and transfer lock order',
+ 'Disposable paired lock fixture','cba-stocktake-transfer:count') \gset
+WITH lines AS MATERIALIZED (
+ SELECT item_id,system_quantity,system_unit_cost FROM public.inventory_stocktake_lines
+ WHERE tenant_id=$tenant AND stocktake_id=:fixture_id ORDER BY item_id
+)
+SELECT count(*) AS counted FROM lines l
+ CROSS JOIN LATERAL public.powerhub_inventory_record_stocktake_count(
+   $tenant,$site,$actor,:fixture_id,l.item_id,
+   l.system_quantity+CASE WHEN l.item_id=$warehouse_item THEN 1 ELSE 0 END,
+   l.system_unit_cost,'Disposable observed count','cba-stocktake-transfer:line:'||l.item_id) r \gset
+SELECT stocktake_id FROM public.powerhub_inventory_submit_stocktake($tenant,$site,$actor,:fixture_id)
+ WHERE status='submitted' AND variance_count=1 AND NOT replayed AND :counted>0
+ AND EXISTS(SELECT 1 FROM public.inventory_stocktake_lines l WHERE l.tenant_id=$tenant
+   AND l.stocktake_id=:fixture_id AND l.item_id=$warehouse_item AND l.system_quantity>=1);
+COMMIT;
+SQL
+)"
+  [[ "$stocktake_id" =~ ^[1-9][0-9]*$ ]]
+  stocktake_post_call="SELECT status,posted_movement_count,replayed
+    FROM public.powerhub_inventory_post_stocktake($tenant,$site,$actor,$stocktake_id)"
+  warehouse_row="SELECT id FROM public.inventory_warehouses
+    WHERE tenant_id=$tenant AND site_id=$site AND id=$warehouse_low"
+  stocktake_edge_snapshot() {
+    sql -qAt -c "SELECT (SELECT status FROM public.inventory_stocktakes WHERE tenant_id=$tenant AND id=$stocktake_id),
+       (SELECT count(*) FROM public.inventory_stock_movements
+         WHERE tenant_id=$tenant AND operation_key='stocktake:$stocktake_id:item:$warehouse_item'),
+       (SELECT count(*) FROM public.inventory_stock_transfers
+         WHERE tenant_id=$tenant AND site_id=$site AND operation_key='$stocktake_transfer_key')" </dev/null
+  }
+  stocktake_edge_cursor="$(warehouse_delta_cursor)"
+  [[ "$(stocktake_edge_snapshot)" == 'submitted|0|0' ]]
+  for stocktake_edge in stocktake_holds_warehouse transfer_holds_stock; do
+    rm -f "$work/release"
+    if [[ "$stocktake_edge" == stocktake_holds_warehouse ]]; then
+      edge_hold="SELECT pg_advisory_xact_lock(hashtextextended('$tenant:inventory-stock:$warehouse_low:$warehouse_item',0));"
+      edge_call="$stocktake_post_call"; edge_expected='^posted[|]1[|]f$'
+    else
+      edge_hold="$warehouse_row FOR UPDATE;"
+      edge_call="$stocktake_transfer_call"; edge_expected='^[1-9][0-9]*[|]f$'
+    fi
+    cba_hold_until_observed "$work" ROLLBACK >"$work/stocktake-transfer-holder" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL statement_timeout='15s';
+SET LOCAL idle_in_transaction_session_timeout='35s';
+$edge_hold
+SET LOCAL application_name='cba_stocktake_transfer_holder';
+SQL
+    raw_holder=$!
+    ready=false
+    for _ in $(seq 1 65); do
+      if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+         WHERE datname=current_database() AND application_name='cba_stocktake_transfer_holder'
+          AND state='idle in transaction' AND wait_event='ClientRead')" </dev/null)" == t ]]; then ready=true; break; fi
+      kill -0 "$raw_holder" 2>/dev/null || break
+      sleep .1
+    done
+    [[ "$ready" == true ]] || { cat "$work/stocktake-transfer-holder" >&2; exit 1; }
+    sql -qAt >"$work/stocktake-transfer-writer" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL statement_timeout='20s';
+SET LOCAL application_name='cba_stocktake_transfer_writer';
+$edge_call;
+ROLLBACK;
+SQL
+    writer=$!
+    blocked=false
+    for _ in $(seq 1 65); do
+      stocktake_edge_probe="$(sql -qAt <<SQL
+WITH keys AS (
+ SELECT hashtextextended('$tenant:inventory-stock:$warehouse_low:$warehouse_item',0) AS low_key,
+        hashtextextended('$tenant:inventory-stock:$warehouse_high:$warehouse_item',0) AS high_key
+), observed AS (
+ SELECT l.granted,l.locktype,l.objsubid,((l.classid::bigint<<32)|l.objid::bigint) AS key
+ FROM pg_stat_activity w JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(w.pid))
+ JOIN pg_locks l ON l.pid=w.pid
+ WHERE w.datname=current_database() AND h.datname=current_database()
+   AND w.application_name='cba_stocktake_transfer_writer' AND h.application_name='cba_stocktake_transfer_holder'
+   AND w.wait_event_type='Lock'
+)
+SELECT low_key<>high_key AND CASE '$stocktake_edge' WHEN 'stocktake_holds_warehouse' THEN
+ EXISTS(SELECT 1 FROM observed WHERE key=low_key AND locktype='advisory' AND objsubid=1 AND NOT granted)
+ ELSE EXISTS(SELECT 1 FROM observed WHERE locktype IN ('transactionid','tuple') AND NOT granted)
+ AND (SELECT count(*) FROM observed WHERE key IN (low_key,high_key)
+   AND locktype='advisory' AND objsubid=1 AND granted)=2
+ END FROM keys;
+SQL
+)" || { echo "CB_A_STOCKTAKE_TRANSFER_PROBE_FAILED:$stocktake_edge" >&2; exit 1; }
+      if [[ "$stocktake_edge_probe" == t ]]; then blocked=true; break; fi
+      kill -0 "$writer" 2>/dev/null || break
+      sleep .1
+    done
+    [[ "$blocked" == true ]] || { cat "$work/stocktake-transfer-writer" >&2; echo "CB_A_STOCKTAKE_TRANSFER_WAIT_NOT_OBSERVED:$stocktake_edge" >&2; exit 1; }
+    if [[ "$stocktake_edge" == stocktake_holds_warehouse ]]; then
+      # The advisory-only holder cannot block the FK-compatible row lock.
+      # NOWAIT must fail solely because the stocktake already locked this row.
+      if sql -qAt -v VERBOSITY=verbose -c "BEGIN; $warehouse_row FOR KEY SHARE NOWAIT; ROLLBACK;" </dev/null >"$work/stocktake-transfer-fk" 2>&1; then
+        echo 'CB_A_STOCKTAKE_TRANSFER_WAREHOUSE_LOCK_NOT_OBSERVED' >&2; exit 1
+      fi
+      grep -q '55P03:' "$work/stocktake-transfer-fk"
+    fi
+    : >"$work/release"
+    wait "$raw_holder" || { cat "$work/stocktake-transfer-holder" >&2; exit 1; }; raw_holder=
+    wait "$writer" || { cat "$work/stocktake-transfer-writer" >&2; exit 1; }; writer=
+    grep -Eq "$edge_expected" "$work/stocktake-transfer-writer"
+    [[ "$(stocktake_edge_snapshot)" == 'submitted|0|0' && "$(warehouse_delta_cursor)" == "$stocktake_edge_cursor" ]]
+  done
+  [[ "$(sql -qAt -c "SET ROLE service_role; $stocktake_post_call" </dev/null)" == 'posted|1|f' ]]
+  [[ "$(sql -qAt -c "SET ROLE service_role; $stocktake_post_call" </dev/null)" == 'posted|1|t' ]]
+  [[ "$(stocktake_edge_snapshot)" == 'posted|1|0' && "$(warehouse_delta_cursor)" == "$((stocktake_edge_cursor+1))" ]]
+  [[ "$(sql -qAt -c "SELECT count(*)=1 FROM public.audit_logs
+     WHERE tenant_id=$tenant AND site_id=$site AND entity_type='inventory_stocktake'
+     AND entity_id='$stocktake_id' AND action='post'" </dev/null)" == t ]]
+  echo 'PR359_CBA_RESTORED_STOCKTAKE_TRANSFER_FK_INVERSION_OBSERVED exact_warehouse=true same_stock_key=true both_transfer_stock_keys=true rollback_clean=true exact_post_replay=true global_order_approved=false' >&2
   # The receipt-only branch lane is not taken by warehouse transfers.
   # Probe each side of the stock/month cycle separately on the same site/key.
   # We never start both opposing waits at once or depend on a deadlock victim.
