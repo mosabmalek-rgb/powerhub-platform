@@ -17,8 +17,10 @@ neither diagnostic can clear the other.
    of the lower and exclusive upper bound per automation. A guessed bound,
    an unproven worker gap, a late completion whose creation is outside the
    supplied window, or a still-running worker means coverage is unresolved.
-3. In a read-only transaction on the authorized candidate snapshot, run
-   both the main preflight and the companion. For the companion, set
+3. Use `bash scripts/pr359-cba-a2-handoff-snapshot.sh` to emit a single
+   input stream for the authorized snapshot's psql session. It binds both
+   diagnostics to the same tenant in a read-only repeatable-read transaction
+   and always rolls it back. Supply psql variables
    `cba_legacy_tenant_id`, `cba_legacy_site_id`,
    `cba_legacy_automation_id`, `cba_legacy_start_utc`, and
    `cba_legacy_end_utc`; UTC values are explicit ISO-8601 strings ending

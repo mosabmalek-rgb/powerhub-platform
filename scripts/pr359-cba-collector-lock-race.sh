@@ -113,6 +113,29 @@ BEGIN
 END $installed_finance_fk$;
 ROLLBACK;
 SQL
+  # Exercise the same psql stream an operator uses, against the already
+  # committed A2 fixture, with both diagnostics in one read-only snapshot.
+  handoff_scope="$(sql -qAt <<'SQL'
+SELECT a.tenant_id,a.site_id,a.id
+FROM public.powerhub_message_automations a
+JOIN public.tenants t ON t.id=a.tenant_id
+WHERE t.slug='cba-a2-vis-fixture' AND a.name='CB-A automatic payment';
+SQL
+)"
+  [[ "$handoff_scope" =~ ^[1-9][0-9]*[|][1-9][0-9]*[|][1-9][0-9]*$ ]]
+  IFS='|' read -r handoff_tenant handoff_site handoff_automation <<<"$handoff_scope"
+  bash scripts/pr359-cba-a2-handoff-snapshot.sh |
+   sql -qAt -v cba_legacy_tenant_id="$handoff_tenant" -v cba_legacy_site_id="$handoff_site" \
+    -v cba_legacy_automation_id="$handoff_automation" -v cba_preflight_tenant_id=-1 \
+    -v cba_legacy_start_utc='2001-01-01T00:00:00Z' -v cba_legacy_end_utc='2001-01-01T00:00:01Z' |
+   awk -F'|' -v tenant="$handoff_tenant" -v site="$handoff_site" -v automation="$handoff_automation" '
+    NR==1 {if(NF!=4 || $1 !~ /[+]00$/ || $2!="repeatable read" || $3!="t" || $4!="f") bad=1; next}
+    NF==13 {if($1!=tenant || $13!="f") bad=1; v2++; next}
+    NF==8 {if($1!=tenant || $2!=site || $3!=automation || $4!=0 || $5!=0 || $6!=0 ||
+            $7!="NO_EVENT_GAP_OBSERVED_IN_SUPPLIED_WINDOW" || $8!="f") bad=1; legacy++; next}
+    {bad=1}
+    END {exit (bad || v2<1 || legacy!=1)}'
+  echo 'PR359_CBA_A2_SHARED_READ_ONLY_HANDOFF_SNAPSHOT_PASS same_tenant=true both_diagnostics=true cutover_authorized=false' >&2
   # Reuse the accepted fixture under a disjoint tenant and user. No queue
   # worker or provider is started; the standard receipt only commits data.
   sed -e 's/cba-a2-vis-fixture/cba-collector-race-fixture/g' \
