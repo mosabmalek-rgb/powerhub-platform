@@ -2856,6 +2856,148 @@ SQL
        "$(sql -qAt -c "$purchase_cursor" </dev/null)" == "$rank_purchase_after" ]]
   done
   echo 'PR359_CBA_RESTORED_RECEIPT_ALL_MODES_STOCK_RANK_PASS installed_candidate=true current_and_historical_invoice=true both_stock_keys_before_period=true real_transfer_holder=true no_early_purchase_cursor=true rollback_clean=true exact_replay=true immediate_registered_and_walkin=true one_withdrawal_each=true global_order_approved=false' >&2
+  # A stock transfer exercises current-period posting; now pair the same
+  # installed receipt writer with the real accrual close of its invoice
+  # month, while its stock would post in a different (current Gaza) month.
+  for close_pair_first in period_close receipt; do
+    if [[ "$close_pair_first" == period_close ]]; then close_pair_offset=28; else close_pair_offset=29; fi
+    close_pair_date="$(sql -qAt -c "SELECT (date_trunc('month', '$receipt_gaza_date'::date)-make_interval(months=>$close_pair_offset))::date" </dev/null)"
+    close_pair_month="${close_pair_date%-*}"
+    [[ "$close_pair_date" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && "$close_pair_month" != "$receipt_gaza_month" ]]
+    close_pair_draft="$(sql -qAt <<SQL
+SET ROLE service_role;
+SELECT public.powerhub_financial_accrual_period_save_review(
+ $tenant,$site,'$close_pair_month',$actor,jsonb_build_object(
+ 'unbilled_service','Disposable historical period without billable activity',
+ 'invoice_cutoff','Verified no invoices for this disposable historical month',
+ 'supplier_reconciliation','Verified no unposted supplier balances in this fixture',
+ 'inventory_reconciliation','Verified movement month remains outside this fixture period',
+ 'payroll_reconciliation','Verified no payroll in this disposable scope',
+ 'depreciation_register','Verified no assets for this disposable scope',
+ 'provision_assessment','Verified no provisions for this disposable scope',
+ 'tax_reconciliation','Verified no tax activity in this disposable scope'));
+SQL
+)"
+    [[ "$close_pair_draft" =~ ^[1-9][0-9]*$ ]]
+    close_pair_purchase_key="cba-auto-d6:$close_pair_first"
+    close_pair_receipt="${auto_call/"$receipt_invoice_tuple"/"'CBA-AUTO-D6-$close_pair_first','$close_pair_date'"}"
+    close_pair_receipt="${close_pair_receipt/"$auto_key"/"$close_pair_purchase_key"}"
+    close_pair_close="SELECT result->>'id',result->>'status',result->>'alreadyLocked',result->>'sourceFingerprint'
+      FROM public.powerhub_financial_accrual_period_lock($tenant,$site,'$close_pair_month',$b416_checker) AS t(result)"
+    if [[ "$close_pair_first" == period_close ]]; then
+      close_pair_holder="$close_pair_close"; close_pair_writer="$close_pair_receipt"
+    else
+      close_pair_holder="$close_pair_receipt"; close_pair_writer="$close_pair_close"
+    fi
+    close_pair_stock_before="$(warehouse_delta_cursor)"
+    close_pair_cursor_before="$(sql -qAt -c "$purchase_cursor" </dev/null)"
+    close_pair_visible() {
+      sql -qAt -c "SELECT r.status,(SELECT count(*) FROM public.supplier_purchases
+        WHERE tenant_id=$tenant AND site_id=$site AND operation_key='$close_pair_purchase_key')
+        FROM public.financial_accrual_period_reviews r WHERE r.tenant_id=$tenant
+        AND r.site_id=$site AND r.id=$close_pair_draft AND r.period='$close_pair_month'" </dev/null
+    }
+    [[ "$(close_pair_visible)" == 'draft|0' ]]
+    rm -f "$work/release"
+    cba_hold_until_observed "$work" ROLLBACK >"$work/receipt-d6-holder" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL statement_timeout='20s';
+SET LOCAL idle_in_transaction_session_timeout='35s';
+$close_pair_holder;
+SET LOCAL application_name='cba_receipt_d6_holder';
+SQL
+    raw_holder=$!
+    ready=false
+    for _ in $(seq 1 65); do
+      if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+        WHERE datname=current_database() AND application_name='cba_receipt_d6_holder'
+         AND state='idle in transaction' AND wait_event='ClientRead')" </dev/null)" == t ]]; then ready=true; break; fi
+      kill -0 "$raw_holder" 2>/dev/null || break
+      sleep .1
+    done
+    [[ "$ready" == true ]] || { cat "$work/receipt-d6-holder" >&2; echo "CB_A_RECEIPT_D6_HOLDER_FAILED:$close_pair_first" >&2; exit 1; }
+    sql -qAt >"$work/receipt-d6-writer" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL statement_timeout='25s';
+SET LOCAL application_name='cba_receipt_d6_writer';
+$close_pair_writer;
+COMMIT;
+SQL
+    writer=$!
+    blocked=false
+    for _ in $(seq 1 65); do
+      close_pair_probe="$(sql -qAt <<SQL
+WITH lock_keys AS (
+ SELECT hashtextextended('powerhub:accrual-period:$tenant:$site:$close_pair_month',0) invoice_key,
+        hashtextextended('powerhub:accrual-period:$tenant:$site:$receipt_gaza_month',0) movement_key,
+        hashtextextended('$tenant:inventory-stock:$receipt_wh:$receipt_lo',0) lo,
+        hashtextextended('$tenant:inventory-stock:$receipt_wh:$receipt_hi',0) hi
+), contenders AS (
+ SELECT w.pid waiter,h.pid holder FROM pg_stat_activity w
+ JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(w.pid))
+ WHERE w.datname=current_database() AND h.datname=current_database()
+  AND w.application_name='cba_receipt_d6_writer' AND h.application_name='cba_receipt_d6_holder'
+  AND w.wait_event_type='Lock'
+), observed AS (
+ SELECT c.waiter,c.holder,l.pid,l.granted,((l.classid::bigint<<32)|l.objid::bigint) key
+ FROM contenders c JOIN pg_locks l ON l.pid IN (c.waiter,c.holder)
+ WHERE l.locktype='advisory' AND l.objsubid=1
+)
+SELECT invoice_key<>movement_key AND lo<>hi
+ AND EXISTS(SELECT 1 FROM observed WHERE pid=waiter AND key=invoice_key AND NOT granted)
+ AND EXISTS(SELECT 1 FROM observed WHERE pid=holder AND key=invoice_key AND granted)
+ AND CASE '$close_pair_first' WHEN 'period_close' THEN
+  (SELECT count(*) FROM observed WHERE pid=waiter AND key IN (lo,hi) AND granted)=2
+  AND NOT EXISTS(SELECT 1 FROM observed WHERE pid=waiter AND key=movement_key AND granted)
+  AND NOT EXISTS(SELECT 1 FROM observed WHERE pid=holder AND key IN (lo,hi) AND granted)
+ ELSE
+  (SELECT count(*) FROM observed WHERE pid=holder AND key IN (lo,hi,movement_key) AND granted)=3
+  AND NOT EXISTS(SELECT 1 FROM observed WHERE pid=waiter AND key IN (lo,hi) AND granted)
+ END FROM lock_keys;
+SQL
+)" || { echo "CB_A_RECEIPT_D6_PROBE_FAILED:$close_pair_first" >&2; exit 1; }
+      if [[ "$close_pair_probe" == t ]]; then blocked=true; break; fi
+      kill -0 "$writer" 2>/dev/null || break
+      sleep .1
+    done
+    [[ "$blocked" == true ]] || { cat "$work/receipt-d6-writer" >&2; echo "CB_A_RECEIPT_D6_WAIT_MISSING:$close_pair_first" >&2; exit 1; }
+    [[ "$(close_pair_visible)" == 'draft|0' && "$(warehouse_delta_cursor)" == "$close_pair_stock_before" &&
+       "$(sql -qAt -c "$purchase_cursor" </dev/null)" == "$close_pair_cursor_before" ]]
+    : >"$work/release"
+    wait "$raw_holder" || { cat "$work/receipt-d6-holder" >&2; exit 1; }; raw_holder=
+    wait "$writer" || { cat "$work/receipt-d6-writer" >&2; exit 1; }; writer=
+    if [[ "$close_pair_first" == period_close ]]; then
+      grep -Eq "^$close_pair_draft[|]locked[|]false[|][0-9a-f]{32}$" "$work/receipt-d6-holder"
+      close_pair_posted="$(grep -E '^[1-9][0-9]*[|][1-9][0-9]*[|]f$' "$work/receipt-d6-writer")"
+      close_pair_purchase_id="${close_pair_posted%%|*}"
+      [[ "$(close_pair_visible)" == 'draft|1' && "$(warehouse_delta_cursor)" == "$((close_pair_stock_before+2))" ]]
+      [[ "$(sql -qAt -c "SELECT count(*)=2 AND sum(total_cost_amount)=5 FROM public.inventory_stock_movements
+          WHERE tenant_id=$tenant AND site_id=$site AND purchase_id=$close_pair_purchase_id
+            AND to_char(occurred_at AT TIME ZONE 'Asia/Gaza','YYYY-MM')='$receipt_gaza_month'" </dev/null)" == t ]]
+      [[ "$(sql -qAt -c "SET ROLE service_role; $close_pair_receipt" </dev/null)" == "${close_pair_posted%|f}|t" &&
+         "$(close_pair_visible)" == 'draft|1' && "$(warehouse_delta_cursor)" == "$((close_pair_stock_before+2))" ]]
+    else
+      grep -Eq '^[1-9][0-9]*[|][1-9][0-9]*[|]f$' "$work/receipt-d6-holder"
+      grep -Eq "^$close_pair_draft[|]locked[|]false[|][0-9a-f]{32}$" "$work/receipt-d6-writer"
+      close_pair_fp="$(sed -n '1s/.*|//p' "$work/receipt-d6-writer")"
+      [[ "$(sql -qAt <<SQL
+SET ROLE service_role;
+SELECT (public.powerhub_financial_accrual_period_lock($tenant,$site,'$close_pair_month',$b416_checker)->>'alreadyLocked')='true'
+ AND (public.powerhub_financial_accrual_period_review_status($tenant,$site,'$close_pair_month')->>'sourceFingerprint')='$close_pair_fp'
+ AND (public.powerhub_financial_accrual_period_review_status($tenant,$site,'$close_pair_month')->>'driftDetected')='false';
+SQL
+)" == t ]]
+      if sql -qAt -c "SET ROLE service_role; $close_pair_receipt" </dev/null >"$work/receipt-d6-closed" 2>&1; then
+        echo 'CB_A_RECEIPT_D6_CLOSED_INVOICE_WRITTEN' >&2; exit 1
+      fi
+      grep -q 'D4_ACCRUAL_SOURCE_PERIOD_LOCKED' "$work/receipt-d6-closed"
+      [[ "$(close_pair_visible)" == 'locked|0' && "$(warehouse_delta_cursor)" == "$close_pair_stock_before" &&
+         "$(sql -qAt -c "$purchase_cursor" </dev/null)" == "$close_pair_cursor_before" ]]
+    fi
+  done
+  echo 'PR359_CBA_RESTORED_AUTO_RECEIPT_D6_CLOSE_PAIR_PASS real_writer_pair=true both_start_orders=true historic_invoice_current_movement=true exact_invoice_period_wait=true clean_rollback=true stable_replay=true closed_period_enforced=true global_order_approved=false' >&2
   # Pure forward contract for the eventual cohort: plan exact scopes
   # without taking any advisory lock or wiring a persistent writer to it.
   sql -qAt -v planner_tenant="$tenant" -v planner_site="$site" >&2 <<'SQL'
