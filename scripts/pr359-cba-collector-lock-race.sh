@@ -485,6 +485,70 @@ SQL
     AND NOT EXISTS(SELECT 1 FROM public.audit_logs WHERE tenant_id=$tenant AND site_id=$site
       AND entity_type='meter_reading' AND entity_id='$reading_id' AND action='approve')" </dev/null)" == t ]]
   echo 'PR359_CBA_RESTORED_READING_ROW_LOCK_PASS; edit independent of equal bigint key; conflicting approval waits then rejects stale version; no invoice' >&2
+  # Characterize the two entry paths in separate bounded transactions. Never
+  # run a circular wait: each holder owns just one resource and rolls back.
+  reading_stamp="$(sql -qAt -c "SELECT reading_at FROM public.meter_readings WHERE id=$reading_id AND tenant_id=$tenant" </dev/null)"
+  [[ "$reading_stamp" =~ ^[0-9][0-9:\ +.\-]*$ ]]
+  reading_order_op="cba00000-0000-4000-8000-000000000089"
+  for direction in rpc direct; do
+    if [[ "$direction" == rpc ]]; then
+      hold_statement="SELECT pg_advisory_xact_lock($subscriber::bigint)"
+      attempt_statement="SELECT * FROM public.powerhub_create_reading($tenant,$site,$actor,$subscriber,'$reading_order_op'::uuid,'$reading_stamp'::timestamptz,1000000,'manual',NULL,NULL,'disposable cycle guard',false,false,true)"
+      edge="EXISTS(SELECT 1 FROM pg_locks l WHERE l.pid=a.pid AND l.locktype='advisory' AND NOT l.granted AND l.objsubid=1 AND l.classid::bigint=($subscriber::bigint>>32) AND l.objid::bigint=($subscriber::bigint & 4294967295))"
+    else
+      hold_statement="SELECT id FROM public.subscribers WHERE id=$subscriber AND tenant_id=$tenant AND site_id=$site FOR UPDATE"
+      attempt_statement="INSERT INTO public.meter_readings(tenant_id,subscriber_id,reading_at,reading_value,status,entered_by_user_id,client_operation_id) VALUES($tenant,$subscriber,'$reading_stamp'::timestamptz,1000000,'pending_review',$actor,'$reading_order_op')"
+      edge="a.wait_event_type='Lock' AND a.wait_event <> 'advisory' AND EXISTS(SELECT 1 FROM pg_locks l WHERE l.pid=a.pid AND l.locktype='advisory' AND l.granted AND l.objsubid=1 AND l.classid::bigint=($subscriber::bigint>>32) AND l.objid::bigint=($subscriber::bigint & 4294967295))"
+    fi
+    sql -qAt >"$work/reading-order-holder" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL application_name='cba_reading_order_holder';
+SET LOCAL statement_timeout='16s';
+$hold_statement;
+SELECT pg_sleep(7);
+ROLLBACK;
+SQL
+    raw_holder=$!
+    ready=false
+    for _ in $(seq 1 40); do
+      if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND application_name='cba_reading_order_holder' AND wait_event='PgSleep')" </dev/null)" == t ]]; then ready=true; break; fi
+      kill -0 "$raw_holder" 2>/dev/null || break
+      sleep .1
+    done
+    [[ "$ready" == true ]] || { cat "$work/reading-order-holder" >&2; exit 1; }
+    sql -qAt >"$work/reading-order-writer" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL application_name='cba_reading_order_writer';
+SET LOCAL statement_timeout='16s';
+$attempt_statement;
+ROLLBACK;
+SQL
+    writer=$!
+    blocked=false
+    for _ in $(seq 1 40); do
+      if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity a JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(a.pid)) WHERE a.datname=current_database() AND h.datname=current_database() AND a.application_name='cba_reading_order_writer' AND h.application_name='cba_reading_order_holder' AND $edge)" </dev/null)" == t ]]; then blocked=true; break; fi
+      kill -0 "$writer" 2>/dev/null || break
+      sleep .1
+    done
+    [[ "$blocked" == true ]] || { cat "$work/reading-order-writer" >&2; exit 1; }
+    if [[ "$direction" == rpc ]]; then
+      # The advisory holder never touched the row. Confirm that the RPC keeps
+      # the scoped subscriber row locked before it enters the cycle guard.
+      [[ "$(sql -qAt </dev/null -c "
+DO \$\$ BEGIN
+ PERFORM id FROM public.subscribers WHERE id=$subscriber AND tenant_id=$tenant AND site_id=$site FOR UPDATE NOWAIT;
+ RAISE EXCEPTION 'READING_RPC_DID_NOT_HOLD_SUBSCRIBER_ROW';
+EXCEPTION WHEN lock_not_available THEN NULL; END \$\$;
+SELECT 'row-held';")" == row-held ]]
+    fi
+    wait "$raw_holder"; raw_holder=
+    if wait "$writer"; then echo 'Duplicate reading unexpectedly accepted' >&2; exit 1; fi
+    writer=
+    grep -q 'READING_ALREADY_EXISTS_IN_CYCLE' "$work/reading-order-writer"
+    [[ "$(sql -qAt -c "SELECT NOT EXISTS(SELECT 1 FROM public.meter_readings WHERE tenant_id=$tenant AND subscriber_id=$subscriber AND client_operation_id='$reading_order_op') AND NOT EXISTS(SELECT 1 FROM public.invoices WHERE reading_id=$reading_id)" </dev/null)" == t ]]
+  done
+  echo 'PR359_CBA_RESTORED_READING_REVERSED_LOCK_EDGES_CONFIRMED; RPC row before raw key, direct trigger raw key before row; same cycle rejected in both paths; global order false' >&2
   # This subscriber has both payments and readings. Its metadata update must
   # not wait on an unrelated bigint lock. An ineligible purge must do nothing.
   initial_version="$(sql -qAt -c "SELECT updated_at FROM public.subscribers
