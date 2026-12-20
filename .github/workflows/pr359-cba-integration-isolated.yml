@@ -172,22 +172,6 @@ jobs:
       max-parallel: 11
       matrix:
         domain: [account-delta, account-movement, inventory-receipt, maintenance-fuel, hr-delta, invoice-delta, payment-delta, expense-delta, supplier-refund, supplier-correction, source-cash-gl]
-    services:
-      postgres:
-        # Official PostgreSQL 17 image, identical linux/amd64 manifest to Docker Hub.
-        # Use the public ECR copy so SQL checks do not depend on Docker Hub pulls.
-        image: public.ecr.aws/docker/library/postgres:17@sha256:453e9d90d9d4b57b9d83871a4dcbf0e1f54e1e5b86d7fbe88164610933e64d66
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: postgres
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 20
     env:
       PGHOST: 127.0.0.1
       PGPORT: 5432
@@ -198,6 +182,36 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Start digest-pinned disposable PostgreSQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          digest=sha256:453e9d90d9d4b57b9d83871a4dcbf0e1f54e1e5b86d7fbe88164610933e64d66
+          image=
+          # Both registries must satisfy the same linux/amd64 manifest digest.
+          # Service containers cannot fall back when the primary mirror limits pulls.
+          for repository in public.ecr.aws/docker/library/postgres docker.io/library/postgres; do
+            ref="$repository@$digest"
+            if timeout 90s docker pull --platform linux/amd64 "$ref"; then
+              image="$ref"
+              break
+            fi
+          done
+          if [[ -z "$image" ]]; then
+            echo 'PostgreSQL digest unavailable from either registry; no tests ran' >&2
+            exit 1
+          fi
+          docker run -d --pull never --platform linux/amd64 --name cba-operational-postgres \
+            --publish 127.0.0.1:5432:5432 \
+            -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=postgres "$image"
+          for attempt in {1..20}; do
+            if docker exec cba-operational-postgres pg_isready -q -h 127.0.0.1 -U postgres -d postgres; then
+              exit 0
+            fi
+            sleep 3
+          done
+          echo 'Disposable PostgreSQL did not become ready' >&2
+          exit 1
       - name: Ensure PostgreSQL client is available
         shell: bash
         run: |
@@ -233,6 +247,13 @@ jobs:
             psql -X -w -d "$db" -v ON_ERROR_STOP=1 -f "supabase/tests/$fixture"
           done
           printf 'PR359_CBA_OPERATIONAL_DOMAIN_PASS domain=%s revision=%s fixtures=%s; local source-level only\n' "$DOMAIN" "$GITHUB_SHA" "${#files[@]}"
+      - name: Remove disposable PostgreSQL
+        if: always()
+        shell: bash
+        run: |
+          if docker container inspect cba-operational-postgres >/dev/null 2>&1; then
+            docker rm -f cba-operational-postgres
+          fi
       - name: Preserve final acceptance boundaries
         if: always()
         run: echo 'FULL_CALLER_CLOSURE_APPROVED=FALSE; GLOBAL_LOCK_ORDER_APPROVED=FALSE; CB_A_FINAL_APPROVED=FALSE'
