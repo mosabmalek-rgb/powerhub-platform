@@ -2341,12 +2341,12 @@ SQL
     writer=$!
     blocked=false
     for _ in $(seq 1 65); do
-      if [[ "$(sql -qAt <<SQL
+      receipt_probe="$(sql -qAt <<SQL
 WITH k AS (
  SELECT hashtextextended('$tenant:inventory-stock:$receipt_wh:$receipt_lo',0) lo,
         hashtextextended('$tenant:inventory-stock:$receipt_wh:$receipt_hi',0) hi,
         hashtextextended('powerhub:accrual-period:$tenant:$site:'||
-          to_char((now() AT TIME ZONE 'Asia/Gaza')::date,'YYYY-MM'),0) month
+          to_char((now() AT TIME ZONE 'Asia/Gaza')::date,'YYYY-MM'),0) AS accrual_month_key
 ), a AS (
  SELECT w.pid FROM pg_stat_activity w
  JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(w.pid))
@@ -2360,11 +2360,12 @@ WITH k AS (
 SELECT EXISTS(SELECT 1 FROM a) AND k.lo<>k.hi AND
  CASE '$receipt_edge' WHEN 'stock' THEN
   EXISTS(SELECT 1 FROM scope_locks WHERE key=k.lo AND NOT granted)
-  AND NOT EXISTS(SELECT 1 FROM scope_locks WHERE key IN (k.hi,k.month) AND granted)
+  AND NOT EXISTS(SELECT 1 FROM scope_locks WHERE key IN (k.hi,k.accrual_month_key) AND granted)
  ELSE (SELECT count(*) FROM scope_locks WHERE key IN (k.lo,k.hi) AND granted)=2 END
 FROM k;
 SQL
-)" == t ]]; then blocked=true; break; fi
+)" || { echo "CB_A_RECEIPT_PAIR_PROBE_FAILED:$receipt_edge" >&2; exit 1; }
+      if [[ "$receipt_probe" == t ]]; then blocked=true; break; fi
       kill -0 "$writer" 2>/dev/null || break
       sleep .1
     done
