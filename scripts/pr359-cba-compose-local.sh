@@ -412,6 +412,14 @@ if [[ "$kind" == historical-candidate ]]; then
     echo 'PR359_CBA_COLLECTOR_LOCK_GROUP_FAIL' >&2
     runtime_failed=1
   fi
+  # Promote the independently proved inventory ranks into the clean package.
+  # They must be present before the independent restore exercises real writers.
+  if sql < supabase/tests/fixtures/pr359_cba_inventory_rank_candidate_20261220.sql; then
+    echo 'PR359_CBA_INVENTORY_RANK_GROUP_PASS'
+  else
+    echo 'PR359_CBA_INVENTORY_RANK_GROUP_FAIL' >&2
+    runtime_failed=1
+  fi
   if sql < supabase/tests/fixtures/pr359_cba_reading_cycle_lock_candidate_20261220.sql; then
     echo 'PR359_CBA_READING_CYCLE_LOCK_GROUP_PASS'
   else

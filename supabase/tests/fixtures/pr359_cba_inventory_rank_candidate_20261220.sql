@@ -1,0 +1,143 @@
+-- Composed CB-A candidate only, never a hosted migration.
+-- These are the three exact writer redefinitions proved on 23f906603bdef29eabc19628f25fa255a2be1a9d.
+-- Install in the empty disposable database before extracting the catalog and schema package.
+-- Preserve the original row locks, validation, ownership and role visibility.
+BEGIN;
+DO $receipt_branch_lane$
+DECLARE
+ manual regprocedure := 'public.powerhub_inventory_receive_purchase(bigint,bigint,bigint,bigint,date,text,text,jsonb)'::regprocedure;
+ automatic regprocedure := 'public.powerhub_inventory_purchase_auto_receive(bigint,bigint,bigint,bigint,bigint,text,date,date,integer,text,text,text,bigint,date,text,text,date,text,jsonb)'::regprocedure;
+ lane record; original text; modified text; before_meta jsonb; position_key integer; call_site_count integer;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'postgres'
+    OR current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'off' OR pg_is_in_recovery()
+ THEN RAISE EXCEPTION 'CB_A_RECEIPT_LANE_NOT_DISPOSABLE'; END IF;
+ -- Discover persistent SQL callers of the two exact entrypoints, not
+ -- including the two service-only browser RPC routes already inventoried.
+ SELECT count(*) INTO call_site_count
+ FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+ WHERE p.prokind IN ('f','p') AND n.nspname NOT IN ('pg_catalog','information_schema')
+  AND n.nspname NOT LIKE 'pg_temp_%' AND p.oid<>automatic
+  AND p.prosrc ~* '\m(powerhub_inventory_purchase_auto_receive|powerhub_inventory_receive_purchase)[[:space:]]*\(';
+ IF call_site_count<>0
+ THEN RAISE EXCEPTION 'CB_A_RECEIPT_LANE_UNREVIEWED_PERSISTENT_CALLER: %',call_site_count; END IF;
+ FOR lane IN SELECT * FROM (VALUES
+   (manual,$m$  perform pg_advisory_xact_lock(hashtextextended(p_tenant_id::text || ':receipt:' || btrim(p_operation_key), 0));$m$,'pg_advisory_xact_lock_shared'),
+   (automatic,$a$ PERFORM pg_advisory_xact_lock(hashtextextended(
+   'powerhub:auto-receive:'||p_tenant_id||':'||btrim(p_operation_key),0));$a$,'pg_advisory_xact_lock')
+ ) AS x(signature,anchor,locker) LOOP
+   IF has_function_privilege('anon',lane.signature,'EXECUTE')
+      OR has_function_privilege('authenticated',lane.signature,'EXECUTE')
+      OR NOT has_function_privilege('service_role',lane.signature,'EXECUTE')
+   THEN RAISE EXCEPTION 'CB_A_RECEIPT_LANE_ACL_DRIFT: %',lane.signature; END IF;
+   SELECT pg_get_functiondef(p.oid),to_jsonb(p)-'prosrc' INTO STRICT original,before_meta
+     FROM pg_proc p WHERE p.oid=lane.signature AND NOT p.prosecdef;
+   position_key:=strpos(original,lane.anchor);
+   IF position_key=0 OR strpos(substr(original,position_key+length(lane.anchor)),lane.anchor)>0
+     OR strpos(lower(substr(original,1,position_key-1)),'pg_advisory')>0
+     OR strpos(lower(substr(original,1,position_key-1)),'for update')>0
+     OR strpos(original,'powerhub:purchase-receipt-branch:')>0
+   THEN RAISE EXCEPTION 'CB_A_RECEIPT_LANE_SOURCE_DRIFT: %',lane.signature; END IF;
+   modified:=overlay(original placing format($lock$
+ IF EXISTS (SELECT 1 FROM public.sites s WHERE s.id=p_site_id AND s.tenant_id=p_tenant_id) THEN
+   PERFORM pg_catalog.%I(pg_catalog.hashtextextended(
+      'powerhub:purchase-receipt-branch:'||p_tenant_id||':'||p_site_id,0));
+ END IF;
+$lock$,lane.locker) from position_key for 0);
+   EXECUTE modified;
+   IF (SELECT to_jsonb(p)-'prosrc' FROM pg_proc p WHERE p.oid=lane.signature) IS DISTINCT FROM before_meta
+      OR pg_get_functiondef(lane.signature) IS DISTINCT FROM modified
+   THEN RAISE EXCEPTION 'CB_A_RECEIPT_LANE_METADATA_DRIFT: %',lane.signature; END IF;
+ END LOOP;
+ RAISE NOTICE 'PR359_CBA_RECEIPT_BRANCH_LANE_CANDIDATE_INSTALLED manual_shared=true auto_exclusive=true global_order_approved=false';
+END
+$receipt_branch_lane$;
+
+DO $stocktake_rank$
+DECLARE
+ r regprocedure := 'public.powerhub_inventory_post_stocktake(bigint,bigint,bigint,bigint)'::regprocedure;
+ original text; modified text; before_meta jsonb; warehouse_at integer; drift_at integer;
+ warehouse_prefix text := $before$  select w.* into v_warehouse from public.inventory_warehouses w
+  where w.tenant_id=p_tenant_id and w.site_id=p_site_id and w.id=v_stocktake.warehouse_id for update;
+  if not found or not v_warehouse.is_active then raise exception 'STOCK_WAREHOUSE_INACTIVE' using errcode='P0001'; end if;
+$before$;
+ drift_anchor text := $after$  if not public.powerhub_inventory_stocktake_snapshot_is_current(p_tenant_id,p_site_id,p_stocktake_id) then$after$;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'postgres'
+    OR current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'off' OR pg_is_in_recovery()
+ THEN RAISE EXCEPTION 'CB_A_STOCKTAKE_RANK_NOT_DISPOSABLE'; END IF;
+ SELECT pg_get_functiondef(p.oid),to_jsonb(p)-'prosrc' INTO STRICT original,before_meta
+ FROM pg_proc p WHERE p.oid=r AND NOT p.prosecdef;
+ warehouse_at:=strpos(original,warehouse_prefix);
+ drift_at:=strpos(original,drift_anchor);
+ IF warehouse_at=0 OR drift_at<=warehouse_at+length(warehouse_prefix)
+   OR strpos(substr(original,warehouse_at+length(warehouse_prefix)),warehouse_prefix)>0
+   OR strpos(substr(original,drift_at+length(drift_anchor)),drift_anchor)>0
+   OR strpos(substr(original,warehouse_at,drift_at-warehouse_at),'order by l.item_id')=0
+   OR strpos(substr(original,warehouse_at,drift_at-warehouse_at),':inventory-stock:')=0
+ THEN RAISE EXCEPTION 'CB_A_STOCKTAKE_RANK_SOURCE_DRIFT'; END IF;
+ modified:=substr(original,1,warehouse_at-1)
+   ||substr(original,warehouse_at+length(warehouse_prefix),drift_at-warehouse_at-length(warehouse_prefix))
+   ||warehouse_prefix||chr(10)||substr(original,drift_at);
+ EXECUTE modified;
+ IF (SELECT to_jsonb(p)-'prosrc' FROM pg_proc p WHERE p.oid=r) IS DISTINCT FROM before_meta
+   OR pg_get_functiondef(r) IS DISTINCT FROM modified
+ THEN RAISE EXCEPTION 'CB_A_STOCKTAKE_RANK_METADATA_DRIFT'; END IF;
+END
+$stocktake_rank$;
+
+DO $receipt_stock_rank$
+DECLARE
+ routine regprocedure := 'public.powerhub_inventory_purchase_auto_receive(bigint,bigint,bigint,bigint,bigint,text,date,date,integer,text,text,text,bigint,date,text,text,date,text,jsonb)'::regprocedure;
+ original text; modified text; before_meta jsonb; pos integer;
+ anchor text := $prefix$ IF p_supplier_id IS NULL THEN
+   SELECT p.purchase_id,p.purchase_number,p.replayed$prefix$;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'postgres'
+    OR current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'off' OR pg_is_in_recovery()
+ THEN RAISE EXCEPTION 'CB_A_RECEIPT_STOCK_RANK_NOT_DISPOSABLE'; END IF;
+ SELECT pg_get_functiondef(p.oid),to_jsonb(p)-'prosrc' INTO STRICT original,before_meta
+ FROM pg_proc p WHERE p.oid=routine AND NOT p.prosecdef;
+ pos:=strpos(original,anchor);
+ IF pos=0 OR strpos(substr(original,pos+length(anchor)),anchor)>0
+    OR strpos(original,'powerhub:purchase-receipt-branch:') NOT BETWEEN 1 AND pos-1
+    OR strpos(original,'powerhub:auto-receive:') NOT BETWEEN 1 AND pos-1
+ THEN RAISE EXCEPTION 'CB_A_RECEIPT_STOCK_RANK_SOURCE_DRIFT'; END IF;
+ modified:=overlay(original placing $new_prefix$
+ IF NOT EXISTS(SELECT 1 FROM public.supplier_purchases p
+      WHERE p.tenant_id=p_tenant_id AND p.operation_key=btrim(p_operation_key))
+   AND (p_supplier_id IS NULL OR EXISTS(SELECT 1 FROM public.suppliers s
+      WHERE s.tenant_id=p_tenant_id AND s.id=p_supplier_id AND s.is_active))
+   AND (v_mode='deferred' OR EXISTS(SELECT 1 FROM public.company_accounts a
+      WHERE a.tenant_id=p_tenant_id AND a.id=p_company_account_id AND a.is_active))
+   AND EXISTS(SELECT 1 FROM public.users u WHERE u.id=p_user_id)
+ THEN
+   DECLARE v_ranked_items bigint[]; v_ranked_item bigint; v_all_scoped boolean;
+   BEGIN
+     -- Reuse the original purchase parser. For bad input, leave the error
+     -- and its precedence to that original RPC. Never lock unscoped IDs.
+     BEGIN
+       SELECT array_agg(DISTINCT l.item_id ORDER BY l.item_id),bool_and(i.id IS NOT NULL)
+       INTO v_ranked_items,v_all_scoped
+       FROM jsonb_to_recordset(p_lines) AS l(item_id bigint)
+       LEFT JOIN public.inventory_items i
+         ON i.tenant_id=p_tenant_id AND i.id=l.item_id AND i.is_active;
+     EXCEPTION WHEN data_exception THEN
+       v_all_scoped:=false;
+     END;
+     IF v_all_scoped IS TRUE THEN
+       FOREACH v_ranked_item IN ARRAY v_ranked_items LOOP
+         PERFORM pg_advisory_xact_lock(hashtextextended(
+           p_tenant_id::text||':inventory-stock:'||p_warehouse_id::text||':'||v_ranked_item::text,0));
+       END LOOP;
+     END IF;
+   END;
+ END IF;
+$new_prefix$ from pos for 0);
+ EXECUTE modified;
+ IF (SELECT to_jsonb(p)-'prosrc' FROM pg_proc p WHERE p.oid=routine) IS DISTINCT FROM before_meta
+    OR pg_get_functiondef(routine) IS DISTINCT FROM modified
+ THEN RAISE EXCEPTION 'CB_A_RECEIPT_STOCK_RANK_METADATA_DRIFT'; END IF;
+END
+$receipt_stock_rank$;
+COMMIT;

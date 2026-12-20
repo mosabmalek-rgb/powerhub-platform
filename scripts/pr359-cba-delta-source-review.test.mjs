@@ -352,8 +352,9 @@ test("stock period union checks all D4 references and observes installed keys on
 test("installed advisory namespace inventory is read-only and cannot certify order", async () => {
  const {readFile}=await import("node:fs/promises");
  const s=await readFile("scripts/pr359-cba-collector-lock-race.sh","utf8");
- const readOnly=s.split("BEGIN READ ONLY;")[1].split("\nROLLBACK;")[0];
- const body=readOnly.split("DO $advisory_namespace$")[1].split("END $advisory_namespace$;")[0];
+ const stanza=s.match(/BEGIN READ ONLY;(?:(?!BEGIN READ ONLY;)[\s\S])*?DO \$advisory_namespace\$([\s\S]*?)END \$advisory_namespace\$;[\s\S]*?\nROLLBACK;/);
+ assert.ok(stanza,"advisory inventory must be inside its read-only transaction");
+ const [,body]=stanza;
  assert.match(body,/FROM pg_proc p JOIN pg_namespace/);
  assert.match(body,/regexp_matches\(b\.prosrc/);
  for (const domain of ["account","tenant","invoice","site","unclassified"])
@@ -448,4 +449,23 @@ test("purchase receipt candidate prevalidates all lines and takes sorted stock k
  assert.match(lane,/replace\(expected,old_lock,''\)[\s\S]*replace\(expected,header_anchor,validation\|\|prelock\|\|header_anchor\)/);
  assert.match(lane,/after_meta IS DISTINCT FROM before_meta/);
  assert.match(race,/receipt_hi_line" -lt "\$receipt_lo_line[\s\S]*pg_blocking_pids[\s\S]*FOR UPDATE NOWAIT[\s\S]*PR359_CBA_RESTORED_RECEIPT_STOCK_BEFORE_DELTA_PASS/);
+});
+
+test("promoted inventory ranks are composed and restored without rewriting runtime writers", async () => {
+ const {readFile}=await import("node:fs/promises");
+ const path="supabase/tests/fixtures/pr359_cba_inventory_rank_candidate_20261220.sql";
+ const [sql,compose,runtime,...manifests]=await Promise.all([
+   path,"scripts/pr359-cba-compose-local.sh","scripts/pr359-cba-collector-lock-race.sh",
+   "scripts/pr359-cba-source-package.mjs","scripts/pr359-cba-finalize-clean-build.mjs"
+ ].map(p=>readFile(p,"utf8")));
+ assert.equal(referenceCategory(path),"candidate_sql");
+ for(const manifest of manifests)assert.ok(manifest.includes(path));
+ assert.ok(compose.indexOf("if sql < "+path)>compose.indexOf("pr359_cba_collector_lock_candidate_20261218.sql"));
+ assert.match(sql,/^BEGIN;\nDO \$receipt_branch_lane\$/m);
+ assert.match(sql,/DO \$stocktake_rank\$[\s\S]*DO \$receipt_stock_rank\$[\s\S]*\nCOMMIT;\s*$/);
+ assert.equal([...sql.matchAll(/cron\.launch_active_jobs/g)].length,3);
+ assert.doesNotMatch(runtime,/DO \$(?:stocktake_rank|receipt_stock_rank|receipt_branch_lane)\$/);
+ assert.match(runtime,/RESTORED_PACKAGED_INVENTORY_RANK_INSTALLED_PASS no_test_redefinition=true/);
+ assert.match(runtime,/STOCKTAKE_TRANSFER_STOCK_RANK_PASS installed_candidate=true/);
+ assert.match(runtime,/RECEIPT_ALL_MODES_STOCK_RANK_PASS installed_candidate=true/);
 });
