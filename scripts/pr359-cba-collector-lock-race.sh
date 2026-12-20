@@ -1670,6 +1670,102 @@ SQL
   [[ "$payroll_scope" =~ ^[1-9][0-9]*[|][1-9][0-9]*$ ]]
   IFS='|' read -r payroll_reviewer payroll_employee <<<"$payroll_scope"
   [[ "$payroll_reviewer" != "$actor" ]]
+  # A real employee rename changes both projections. With only the
+  # attendance key held, the rename must reach it after the directory key.
+  hr_attendance="$(sql -qAt <<SQL
+SET ROLE service_role;
+INSERT INTO public.employee_attendance(
+ tenant_id,employee_id,site_id,work_date,regular_hours,overtime_hours,absent_days,created_by_user_id
+) VALUES($tenant,$payroll_employee,$site,(now() AT TIME ZONE 'Asia/Gaza')::date,8,0,0,$actor)
+RETURNING id;
+SQL
+)"
+  [[ "$hr_attendance" =~ ^[1-9][0-9]*$ ]]
+  hr_scope_cursors() {
+    sql -qAt -c "SELECT max(last_cursor) FILTER(WHERE entity_type='hr_employee_directory'),
+      max(last_cursor) FILTER(WHERE entity_type='hr_attendance')
+      FROM public.powerhub_sync_scope_state WHERE tenant_id=$tenant AND site_id=$site" </dev/null
+  }
+  hr_before="$(hr_scope_cursors)"
+  [[ "$hr_before" =~ ^[1-9][0-9]*[|][1-9][0-9]*$ ]]
+  IFS='|' read -r hr_directory_before hr_attendance_before <<<"$hr_before"
+  hr_rename="UPDATE public.employees SET full_name='Disposable payroll employee renamed'
+    WHERE tenant_id=$tenant AND site_id=$site AND id=$payroll_employee RETURNING id"
+  sql -qAt >"$work/hr-attendance-holder" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL application_name='cba_hr_attendance_holder';
+SET LOCAL statement_timeout='20s';
+SELECT pg_advisory_xact_lock(hashtextextended('$tenant:$site:hr_attendance',0));
+SELECT pg_sleep(7);
+ROLLBACK;
+SQL
+  raw_holder=$!
+  holder_ready=false
+  for _ in $(seq 1 45); do
+    if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+      WHERE datname=current_database() AND application_name='cba_hr_attendance_holder'
+      AND wait_event='PgSleep')" </dev/null)" == t ]]; then holder_ready=true; break; fi
+    kill -0 "$raw_holder" 2>/dev/null || break
+    sleep 0.1
+  done
+  [[ "$holder_ready" == true ]] || { cat "$work/hr-attendance-holder" >&2; exit 1; }
+  sql -qAt >"$work/hr-directory-rename" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL application_name='cba_hr_directory_rename';
+SET LOCAL lock_timeout='12s';
+$hr_rename;
+ROLLBACK;
+SQL
+  writer=$!
+  blocked=false
+  for _ in $(seq 1 45); do
+    if [[ "$(sql -qAt <<SQL
+WITH keys AS (
+ SELECT hashtextextended('$tenant:$site:hr_attendance',0) AS a,
+        hashtextextended('$tenant:$site:hr_employee_directory',0) AS d
+)
+SELECT EXISTS(
+ SELECT 1 FROM pg_stat_activity w JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(w.pid))
+ JOIN pg_locks waiting ON waiting.pid=w.pid AND waiting.locktype='advisory'
+  AND waiting.objsubid=1 AND NOT waiting.granted
+ JOIN pg_locks directory ON directory.pid=w.pid AND directory.locktype='advisory'
+  AND directory.objsubid=1 AND directory.granted
+ CROSS JOIN keys k
+ WHERE w.datname=current_database() AND h.datname=current_database()
+ AND w.application_name='cba_hr_directory_rename' AND h.application_name='cba_hr_attendance_holder'
+ AND k.a<>k.d
+ AND waiting.classid::bigint=((k.a>>32)&4294967295) AND waiting.objid::bigint=(k.a&4294967295)
+ AND directory.classid::bigint=((k.d>>32)&4294967295) AND directory.objid::bigint=(k.d&4294967295));
+SQL
+)" == t ]]; then blocked=true; break; fi
+    kill -0 "$writer" 2>/dev/null || break
+    sleep 0.1
+  done
+  [[ "$blocked" == true ]] || { cat "$work/hr-attendance-holder" "$work/hr-directory-rename" >&2; exit 1; }
+  [[ "$(hr_scope_cursors)" == "$hr_before" ]]
+  wait "$raw_holder" || { cat "$work/hr-attendance-holder" >&2; exit 1; }; raw_holder=
+  wait "$writer" || { cat "$work/hr-directory-rename" >&2; exit 1; }; writer=
+  [[ "$(cat "$work/hr-directory-rename")" == "$payroll_employee" && "$(hr_scope_cursors)" == "$hr_before" ]]
+  [[ "$(sql -qAt -c "SELECT full_name FROM public.employees WHERE tenant_id=$tenant
+    AND site_id=$site AND id=$payroll_employee" </dev/null)" == 'Disposable payroll employee' ]]
+  [[ "$(sql -qAt -c "SET ROLE service_role; $hr_rename" </dev/null)" == "$payroll_employee" ]]
+  [[ "$(hr_scope_cursors)" == "$((hr_directory_before+1))|$((hr_attendance_before+1))" ]]
+  [[ "$(sql -qAt <<SQL
+SELECT
+ (SELECT count(*) FROM public.powerhub_sync_changes
+  WHERE tenant_id=$tenant AND site_id=$site AND entity_type='hr_employee_directory'
+   AND entity_id='$payroll_employee' AND cursor=$hr_directory_before+1 AND change_type='upsert'
+   AND row_data->>'full_name'='Disposable payroll employee renamed')=1
+ AND
+ (SELECT count(*) FROM public.powerhub_sync_changes
+  WHERE tenant_id=$tenant AND site_id=$site AND entity_type='hr_attendance'
+   AND entity_id='$hr_attendance' AND cursor=$hr_attendance_before+1 AND change_type='upsert'
+   AND row_data->'employee'->>'full_name'='Disposable payroll employee renamed'
+   AND (row_data->'attendance'->>'regular_hours')::numeric=8)=1;
+SQL
+)" == t ]]
+  echo 'PR359_CBA_RESTORED_HR_DIRECTORY_BEFORE_ATTENDANCE_PASS; directory key granted before exact attendance wait; rollback invisible; one committed journal row per feed; global order false' >&2
   for payroll_outcome in COMMIT ROLLBACK; do
     payroll_case="${payroll_outcome,,}"; payroll_offset=2
     [[ "$payroll_outcome" == COMMIT ]] || payroll_offset=3
