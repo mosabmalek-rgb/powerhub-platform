@@ -31,3 +31,22 @@ An aggregate inspection of `cron.job` found two active local-database jobs in st
 A follow-up read-only anchored check found all three production commands start with a top-level `SELECT net.http_post(...)`. None matched the pinned production or staging Supabase Edge Functions prefixes, or the production Supabase REST/Auth prefix. All three reference the pinned PowerHub production Vercel alias; none matched the known preview-family or placeholder prefixes. That source linkage does not establish route-level scope, successful deliveries, or downstream database routine calls. No destination, command body, header, job identifier, or secret was retrieved, and no HTTP request was made.
 
 The three direct cron commands each matched one exact allowed production receiver path: invoice notification automation, subscriber retention and payment-documentation retention. The POST handlers exist in the pinned production commit `8602b155` in `server/_core/index.ts`. The notification endpoint delegates to invoice and unified messaging processing plus maintenance/fuel evaluation; the other two call their respective retention workers. No runtime invocations, responses, internal database traces or delivery logs were collected. This is configured caller-to-handler source correspondence, not operational acceptance.
+
+## Follow-up target catalog comparison — 2026-12-20
+
+The catalog-only statements behind `scripts/pr359-cba-target-catalog-readiness.sql`
+confirmed PostgreSQL 17.6 on both identified projects, with the same six managed
+extension versions and Realtime routine fingerprint. Neither had the V2 event and
+target tables, the exact UUID producer fence, or the offline reservation contract.
+Staging had both GL relations; production had neither. The observed scheduler
+launcher was not parked in either session. The diagnostic deliberately does not
+inspect or prove absence of outbound traffic.
+
+The bodies of both the settlement guard and the HTTP rate limiter differ between
+staging and production. That is a body-text fingerprint difference, not a claim
+that their behavior necessarily differs. For both routines on both targets,
+`service_role` may execute and `anon` and `authenticated` may not; observed
+routine settings matched between the targets. Catalog presence and matching ACLs
+do not replace a behavioral comparison or an exact candidate application/database
+pairing. No application tables, credentials, or scheduler commands were read and
+no persistent change or provider request was made.
