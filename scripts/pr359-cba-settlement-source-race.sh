@@ -6,7 +6,7 @@ cba_settlement_source_race() (
   [[ "$GITHUB_ACTIONS" == true && "$GITHUB_REF" == refs/heads/test/cba-runtime-integration-20261207 ]]
   work="$(mktemp -d)"
   holder= writer=
-  trap 'for pid in "$holder" "$writer"; do if [[ -n "$pid" ]]; then wait "$pid" || :; fi; done; rm -rf "$work"' EXIT
+  trap ': >"$work/abort"; for pid in "$holder" "$writer"; do if [[ -n "$pid" ]]; then wait "$pid" || :; fi; done; rm -rf "$work"' EXIT
   scope="$(sql -qAt <<'SQL'
 BEGIN;
 DO $guard$
@@ -70,11 +70,11 @@ SQL
   before="$(snapshot)"
   [[ "$before" =~ ^approved\|3\|([0-9.]+)\|f$ ]]
   paid_at="${BASH_REMATCH[1]}"
-  await_holder_sleep() {
+  await_holder_ready() {
     ready=false
     for i in $(seq 1 60); do
       if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
-       AND application_name='cba_settlement_race_holder' AND wait_event='PgSleep');" </dev/null)" == t ]]; then
+       AND application_name='cba_settlement_race_holder' AND state='idle in transaction' AND wait_event='ClientRead');" </dev/null)" == t ]]; then
         ready=true; break
       fi
       kill -0 "$holder" 2>/dev/null || break
@@ -132,18 +132,18 @@ SQL
   # Reverse acquisition: a payment edit commits first without changing its
   # amount. A competing close must recompute the row-level fingerprint
   # after the same wait, reject a stale snapshot, and emit no lock audit.
-  sql -qAt >"$work/holder" 2>&1 <<SQL &
+  rm -f "$work/release"
+  cba_hold_until_observed "$work" COMMIT >"$work/holder" 2>&1 <<SQL &
 BEGIN;
 SET LOCAL statement_timeout='30s';
 SET LOCAL ROLE service_role;
-SET LOCAL application_name='cba_settlement_race_holder';
 UPDATE public.payments SET paid_at=paid_at+interval '1 second'
  WHERE id=$payment AND tenant_id=$tenant AND site_id=$site RETURNING id;
-SELECT pg_sleep(12);
-COMMIT;
+SET LOCAL idle_in_transaction_session_timeout='35s';
+SET LOCAL application_name='cba_settlement_race_holder';
 SQL
   holder=$!
-  await_holder_sleep
+  await_holder_ready
   sql -qAt -v VERBOSITY=verbose >"$work/writer" 2>&1 <<SQL &
 BEGIN;
 SET LOCAL statement_timeout='30s';
@@ -155,6 +155,7 @@ SQL
   writer=$!
   await_exact_site_block
   [[ "$(snapshot)" == "$before" ]] || { echo CB_A_SETTLEMENT_SOURCE_FIRST_PRECOMMIT_SNAPSHOT >&2; exit 1; }
+  : >"$work/release"
   if ! wait "$holder"; then holder=; cat "$work/holder" >&2; exit 1; fi
   holder=
   [[ "$(head -n1 "$work/holder")" == "$payment" ]]
@@ -177,17 +178,17 @@ SQL
   echo 'PR359_CBA_RESTORED_SETTLEMENT_SOURCE_FIRST_RACE_PASS exact_site_key=true committed_same_total_edit_invalidates_lock=true no_lock_audit=true source_reset=true'
   for outcome in ROLLBACK COMMIT; do
     echo "PR359_CBA_SETTLEMENT_RACE_BEGIN holder_outcome=$outcome"
-    sql -qAt >"$work/holder" 2>&1 <<SQL &
+    rm -f "$work/release"
+    cba_hold_until_observed "$work" "$outcome" >"$work/holder" 2>&1 <<SQL &
 BEGIN;
 SET LOCAL statement_timeout='30s';
 SET LOCAL ROLE service_role;
-SET LOCAL application_name='cba_settlement_race_holder';
 SELECT settlement_id FROM public.powerhub_set_financial_settlement_status($tenant,$site,$reviewer,$settlement,'locked');
-SELECT pg_sleep(12);
-$outcome;
+SET LOCAL idle_in_transaction_session_timeout='35s';
+SET LOCAL application_name='cba_settlement_race_holder';
 SQL
     holder=$!
-    await_holder_sleep
+    await_holder_ready
     namespace_held="$(await_guard_namespace_held)"
     [[ "$namespace_held" == $'t\nf\nt' ]] || {
       printf 'CB_A_SETTLEMENT_TRIGGER_NAMESPACE_COLLISION evidence=%q\n' "$namespace_held" >&2
@@ -205,6 +206,7 @@ SQL
     writer=$!
     await_exact_site_block
     [[ "$(snapshot)" == "$before" ]] || { echo CB_A_SETTLEMENT_RACE_PRECOMMIT_SNAPSHOT >&2; exit 1; }
+    : >"$work/release"
     if ! wait "$holder"; then holder=; cat "$work/holder" >&2; exit 1; fi
     holder=
     [[ "$(head -n1 "$work/holder")" == "$settlement" ]]
@@ -264,16 +266,16 @@ END \$category\$;" ;;
       else
         blocker_sql="SELECT id FROM public.$relation WHERE tenant_id=$tenant AND site_id=$site AND id=$entity_id FOR UPDATE"
       fi
-      sql -qAt >"$work/holder" 2>&1 <<SQL &
+      rm -f "$work/release"
+      cba_hold_until_observed "$work" ROLLBACK >"$work/holder" 2>&1 <<SQL &
 BEGIN;
-SET LOCAL application_name='cba_settlement_race_holder';
 SET LOCAL statement_timeout='16s';
 $blocker_sql;
-SELECT pg_sleep(6);
-ROLLBACK;
+SET LOCAL idle_in_transaction_session_timeout='35s';
+SET LOCAL application_name='cba_settlement_race_holder';
 SQL
       holder=$!
-      await_holder_sleep
+      await_holder_ready
       sql -qAt >"$work/writer" 2>&1 <<SQL &
 BEGIN;
 SET LOCAL ROLE service_role;
@@ -302,7 +304,7 @@ SQL
       writer=$!
       if [[ "$exceptional_blocker" == raw ]]; then
         wait "$writer" || { cat "$work/writer" >&2; exit 1; }; writer=
-        await_holder_sleep
+        await_holder_ready
       else
         blocked=false
         for _ in $(seq 1 45); do
@@ -310,7 +312,7 @@ SQL
             SELECT 1 FROM pg_stat_activity w JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(w.pid))
             WHERE w.datname=current_database() AND h.datname=current_database()
               AND w.application_name='cba_exceptional_edit_writer' AND h.application_name='cba_settlement_race_holder'
-              AND w.wait_event_type='Lock' AND h.wait_event='PgSleep'
+              AND w.wait_event_type='Lock' AND h.state='idle in transaction' AND h.wait_event='ClientRead'
               AND w.wait_event<>'advisory' AND NOT EXISTS(SELECT 1 FROM pg_locks l
                 WHERE l.pid=w.pid AND l.locktype='advisory' AND l.objsubid=1
                  AND l.classid::bigint=($entity_id::bigint>>32) AND l.objid::bigint=($entity_id::bigint&4294967295)))" </dev/null)" == t ]]; then blocked=true; break; fi
@@ -320,6 +322,7 @@ SQL
         [[ "$blocked" == true ]] || { cat "$work/writer" >&2; echo CB_A_EXCEPTIONAL_LOCK_WAIT_NOT_OBSERVED >&2; exit 1; }
       fi
       [[ "$(exceptional_snapshot)" == "$exceptional_before" ]]
+      : >"$work/release"
       if ! wait "$holder"; then holder=; cat "$work/holder" >&2; exit 1; fi
       holder=
       if [[ -n "$writer" ]]; then

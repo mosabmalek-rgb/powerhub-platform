@@ -8,6 +8,7 @@ cba_queue_race() (
   work="$(mktemp -d)" || exit 1
   first_pid= second_pid=
   cleanup_queue() {
+    : >"$work/abort"
     if [[ -n "$first_pid" ]]; then wait "$first_pid" || :; fi
     if [[ -n "$second_pid" ]]; then wait "$second_pid" || :; fi
     rm -rf "$work"
@@ -43,11 +44,11 @@ SQL
       WHERE t.slug='cba-a2-queue-race-fixture' AND m.payload->>'occurrenceKey'='cba-queue-race';" </dev/null
   }
   [[ "$(observe_queue initial)" == 0 ]] || exit 1
-  { printf "BEGIN;\nSET LOCAL statement_timeout='45s';\nSET LOCAL application_name='cba_queue_first';\n"; cat "$work/page.sql"; printf 'SELECT pg_sleep(24);\nCOMMIT;\n'; } | sql -qAt >"$work/first" 2>&1 &
+  { printf "BEGIN;\nSET LOCAL statement_timeout='45s';\n"; cat "$work/page.sql"; printf "%s\n" "SET LOCAL idle_in_transaction_session_timeout='35s';" "SET LOCAL application_name='cba_queue_first';"; } | cba_hold_until_observed "$work" >"$work/first" 2>&1 &
   first_pid=$!
   ready=false
   for i in $(seq 1 100); do
-    if [[ "$(sql -qAt -c "/* CBA_QUEUE_RACE_READY */ SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND application_name='cba_queue_first' AND wait_event='PgSleep');" </dev/null)" == t ]]; then ready=true; break; fi
+    if [[ "$(sql -qAt -c "/* CBA_QUEUE_RACE_READY */ SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND application_name='cba_queue_first' AND state='idle in transaction' AND wait_event='ClientRead');" </dev/null)" == t ]]; then ready=true; break; fi
     if ! kill -0 "$first_pid" 2>/dev/null; then cat "$work/first" >&2; exit 1; fi
     sleep 0.1
   done
@@ -62,6 +63,7 @@ SQL
   done
   [[ "$blocked" == true ]] || { echo PR359_CBA_QUEUE_RACE_BLOCK_NOT_OBSERVED >&2; exit 1; }
   [[ "$(observe_queue before_commit)" == 0 ]] || exit 1
+  : >"$work/release"
   if ! wait "$first_pid"; then first_pid=; cat "$work/first" >&2; exit 1; fi
   first_pid=
   if ! wait "$second_pid"; then second_pid=; cat "$work/second" >&2; exit 1; fi
@@ -101,11 +103,12 @@ SQL
   for phase in initial replacement; do
     if [[ "$phase" == initial ]]; then winner=cba00000-0000-4000-8000-000000000002; loser=cba00000-0000-4000-8000-000000000003
     else winner=cba00000-0000-4000-8000-000000000004; loser=cba00000-0000-4000-8000-000000000005; fi
-    { printf "BEGIN;\nSET LOCAL statement_timeout='45s';\nSET LOCAL application_name='cba_queue_first';\nSET LOCAL cba.attempt='%s';\nSET LOCAL cba.expected='true';\n" "$winner"; cat "$work/claim.sql"; printf 'SELECT pg_sleep(24);\nCOMMIT;\n'; } | sql -qAt >"$work/first" 2>&1 &
+    rm -f "$work/release"
+    { printf "BEGIN;\nSET LOCAL statement_timeout='45s';\nSET LOCAL cba.attempt='%s';\nSET LOCAL cba.expected='true';\n" "$winner"; cat "$work/claim.sql"; printf "%s\n" "SET LOCAL idle_in_transaction_session_timeout='35s';" "SET LOCAL application_name='cba_queue_first';"; } | cba_hold_until_observed "$work" >"$work/first" 2>&1 &
     first_pid=$!
     ready=false
     for i in $(seq 1 100); do
-      if [[ "$(sql -qAt -c "/* CBA_QUEUE_RACE_READY */ SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND application_name='cba_queue_first' AND wait_event='PgSleep');" </dev/null)" == t ]]; then ready=true; break; fi
+      if [[ "$(sql -qAt -c "/* CBA_QUEUE_RACE_READY */ SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND application_name='cba_queue_first' AND state='idle in transaction' AND wait_event='ClientRead');" </dev/null)" == t ]]; then ready=true; break; fi
       if ! kill -0 "$first_pid" 2>/dev/null; then cat "$work/first" >&2; exit 1; fi
       sleep 0.1
     done
@@ -119,6 +122,7 @@ SQL
       sleep 0.1
     done
     [[ "$blocked" == true ]] || { echo PR359_CBA_CLAIM_RACE_BLOCK_NOT_OBSERVED >&2; exit 1; }
+    : >"$work/release"
     if ! wait "$first_pid"; then first_pid=; cat "$work/first" >&2; exit 1; fi
     first_pid=
     if ! wait "$second_pid"; then second_pid=; cat "$work/second" >&2; exit 1; fi

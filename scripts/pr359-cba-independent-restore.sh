@@ -731,6 +731,7 @@ SQL
   kind=historical-candidate
   clone="$runtime_clone"
   sql(){ runtime_sql "$@"; }
+  source scripts/pr359-cba-observed-transaction.sh
   source scripts/pr359-cba-settlement-source-race.sh
   cba_settlement_source_race
  )

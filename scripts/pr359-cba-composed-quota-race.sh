@@ -1,24 +1,5 @@
 #!/usr/bin/env bash
 # Independent acceptance of ordinary subscriber admission at the final quota slot.
-# Keep psql's stdin open after the first writer finishes its SQL. The host
-# observer releases the transaction only after it sees the competing backend
-# blocked by this exact writer. No extra database locks, roles or tables.
-cba_quota_hold_until_observed() {
-  local gate_dir="$1"
-  {
-    cat
-    local deadline=$((SECONDS+30))
-    while [[ ! -e "$gate_dir/release" && ! -e "$gate_dir/abort" && "$SECONDS" -lt "$deadline" ]]; do sleep .05; done
-    if [[ -f "$gate_dir/release" && ! -e "$gate_dir/abort" ]]; then
-      printf 'COMMIT;\n'
-    else
-      printf 'ROLLBACK;\n'
-      echo PR359_CBA_QUOTA_RELEASE_NOT_OBSERVED >&2
-      return 1
-    fi
-  } | sql -qAt
-}
-
 cba_quota_race() (
   set -euo pipefail
   [[ "$kind" == historical-candidate && "$clone" == pr359_runtime_integration_test ]] || exit 2
@@ -38,7 +19,7 @@ BEGIN
  IF p.subscriber_id IS NULL OR p.replayed THEN RAISE EXCEPTION 'CB_A_QUOTA_RACE_SEED_FAILED'; END IF;
 END $seed$;
 SQL
-  cba_quota_hold_until_observed "$work" >"$work/first" 2>&1 <<'SQL' &
+  cba_hold_until_observed "$work" >"$work/first" 2>&1 <<'SQL' &
 BEGIN;
 SET LOCAL statement_timeout='40s';
 SET LOCAL ROLE service_role;
@@ -134,7 +115,7 @@ BEGIN
  IF p.subscriber_id IS NULL OR p.replayed THEN RAISE EXCEPTION 'CB_A_QUOTA_RACE_SEED_FAILED'; END IF;
 END $seed$;
 SQL
-  cba_quota_hold_until_observed "$work" >"$work/first" 2>&1 <<'SQL' &
+  cba_hold_until_observed "$work" >"$work/first" 2>&1 <<'SQL' &
 BEGIN;
 SET LOCAL statement_timeout='40s';
 SET LOCAL ROLE service_role;
@@ -241,7 +222,7 @@ BEGIN
  PERFORM public.powerhub_reserve_offline_number_grant(tenant,site,actor,gen_random_uuid(),gen_random_uuid(),'subscriber','global',2,2880);
 END $seed$;
 SQL
-  cba_quota_hold_until_observed "$work" >"$work/first" 2>&1 <<'SQL' &
+  cba_hold_until_observed "$work" >"$work/first" 2>&1 <<'SQL' &
 BEGIN;
 SET LOCAL statement_timeout='40s';
 SET LOCAL ROLE service_role;
@@ -352,7 +333,7 @@ BEGIN
  PERFORM public.powerhub_reserve_offline_number_grant(tenant,site,actor,gen_random_uuid(),gen_random_uuid(),'subscriber','global',2,2880);
 END $seed$;
 SQL
-  cba_quota_hold_until_observed "$work" >"$work/first" 2>&1 <<'SQL' &
+  cba_hold_until_observed "$work" >"$work/first" 2>&1 <<'SQL' &
 BEGIN;
 SET LOCAL statement_timeout='40s';
 SET LOCAL ROLE service_role;
@@ -457,7 +438,7 @@ BEGIN
  PERFORM public.powerhub_change_subscriber_lifecycle(tenant,site,actor,p.subscriber_id,'archive',gen_random_uuid());
 END $seed$;
 SQL
-  cba_quota_hold_until_observed "$work" >"$work/first" 2>&1 <<'SQL' &
+  cba_hold_until_observed "$work" >"$work/first" 2>&1 <<'SQL' &
 BEGIN;
 SET LOCAL statement_timeout='40s';
 SET LOCAL ROLE service_role;
@@ -556,7 +537,7 @@ BEGIN
  PERFORM public.powerhub_change_subscriber_lifecycle(tenant,site,actor,p.subscriber_id,'archive',gen_random_uuid());
 END $seed$;
 SQL
-  cba_quota_hold_until_observed "$work" >"$work/first" 2>&1 <<'SQL' &
+  cba_hold_until_observed "$work" >"$work/first" 2>&1 <<'SQL' &
 BEGIN;
 SET LOCAL statement_timeout='40s';
 SET LOCAL ROLE service_role;
@@ -684,7 +665,7 @@ BEGIN
  IF ROW(q.current_count,q.quota_limit,q.remaining,q.can_create) IS DISTINCT FROM ROW(1,2,1,true) THEN RAISE EXCEPTION 'CB_A_QUOTA_RACE_MATRIX_SEED_STATE'; END IF;
 END \$seed\$;
 SQL
-  cba_quota_hold_until_observed "$work" >"$work/first" 2>&1 <<SQL &
+  cba_hold_until_observed "$work" >"$work/first" 2>&1 <<SQL &
 BEGIN;
 SET LOCAL statement_timeout='40s';
 SET LOCAL ROLE service_role;

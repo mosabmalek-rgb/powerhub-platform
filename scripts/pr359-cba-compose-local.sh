@@ -540,6 +540,7 @@ if [[ "$kind" == historical-candidate ]]; then
   fi
   # Independent real-payment visibility test. Its committed fixture is
   # confined to this clone, which cleanup drops on success or failure.
+  source scripts/pr359-cba-observed-transaction.sh
   source scripts/pr359-cba-composed-payment-visibility.sh
   if cba_payment_visibility; then
     echo 'PR359_CBA_A2_PAYMENT_VISIBILITY_GROUP_PASS'

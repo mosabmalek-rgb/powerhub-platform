@@ -142,6 +142,7 @@ const required=[
  "supabase/tests/fixtures/pr359_cba_mobile_reading_intent_candidate_20261216.sql",
  "supabase/tests/fixtures/pr359_cba_sms_receipt_claim_candidate_20261216.sql","supabase/tests/pr359_cba_sms_receipt_claim_boundary.sql",
  "scripts/pr359-cba-independent-restore.sh","scripts/pr359-cba-finalize-clean-build.mjs","scripts/pr359-cba-reference-seed-contract.mjs","scripts/pr359-cba-reference-seed-contract.test.mjs",
+ "scripts/pr359-cba-observed-transaction.sh",
  "scripts/pr359-cba-composed-correction-race.sh","supabase/tests/pr359_cba_composed_correction_race_fixture.sql",
  "supabase/tests/fixtures/pr359_cba_settlement_guard_lock_candidate_20261218.sql",
  "supabase/tests/fixtures/pr359_cba_reading_cycle_lock_candidate_20261220.sql",

@@ -6,7 +6,7 @@ cba_correction_race() (
   [[ "$GITHUB_ACTIONS" == true && "$GITHUB_REF" == refs/heads/test/cba-runtime-integration-20261207 ]] || exit 2
   work="$(mktemp -d)"
   first_pid= second_pid=
-  trap 'if [[ -n "$first_pid" ]]; then wait "$first_pid" || :; fi; if [[ -n "$second_pid" ]]; then wait "$second_pid" || :; fi; rm -rf "$work"' EXIT
+  trap ': >"$work/abort"; if [[ -n "$first_pid" ]]; then wait "$first_pid" || :; fi; if [[ -n "$second_pid" ]]; then wait "$second_pid" || :; fi; rm -rf "$work"' EXIT
   sql < supabase/tests/pr359_cba_composed_correction_race_fixture.sql || exit 1
   for family in receipt recovery application; do
   case "$family" in
@@ -70,15 +70,16 @@ BEGIN
 END \$approve\$;
 SQL
     }
+    rm -f "$work/release"
     {
       printf '%s\n' 'BEGIN;' "SET LOCAL statement_timeout='40s';"
       approve first false
-      printf '%s\n' "SET LOCAL application_name='cba_correction_first';" 'SELECT pg_sleep(12);' "$mode;"
-    } | sql -qAt >"$work/first" 2>&1 &
+      printf '%s\n' "SET LOCAL idle_in_transaction_session_timeout='35s';" "SET LOCAL application_name='cba_correction_first';"
+    } | cba_hold_until_observed "$work" "$mode" >"$work/first" 2>&1 &
     first_pid=$!
     ready=false
     for i in $(seq 1 100); do
-      if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND application_name='cba_correction_first' AND state='active' AND wait_event='PgSleep');" </dev/null)" == t ]]; then ready=true; break; fi
+      if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND application_name='cba_correction_first' AND state='idle in transaction' AND wait_event='ClientRead');" </dev/null)" == t ]]; then ready=true; break; fi
       if ! kill -0 "$first_pid" 2>/dev/null; then cat "$work/first" >&2; exit 1; fi
       sleep 0.1
     done
@@ -101,6 +102,7 @@ SQL
       sleep 0.1
     done
     [[ "$blocked" == true ]] || { echo PR359_CBA_CORRECTION_BLOCK_NOT_OBSERVED >&2; exit 1; }
+    : >"$work/release"
     if ! wait "$first_pid"; then first_pid=; cat "$work/first" >&2; exit 1; fi
     first_pid=
     if ! wait "$second_pid"; then second_pid=; cat "$work/second" >&2; exit 1; fi

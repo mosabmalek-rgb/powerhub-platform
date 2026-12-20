@@ -8,6 +8,7 @@ cba_payment_visibility() (
   work="$(mktemp -d)" || exit 1
   writer_pid= second_pid=
   cleanup_visibility() {
+    : >"$work/abort"
     if [[ -n "$writer_pid" ]]; then wait "$writer_pid" || :; fi
     if [[ -n "$second_pid" ]]; then wait "$second_pid" || :; fi
     rm -rf "$work"
@@ -31,6 +32,7 @@ cba_payment_visibility() (
   observed="$(observe initial)" || exit 1
   test "$observed" = '0|0|0|0' || exit 1
   for mode in COMMIT ROLLBACK; do
+    rm -f "$work/release"
     {
       cat <<'SQL'
 BEGIN;
@@ -50,16 +52,15 @@ BEGIN
  IF NOT EXISTS(SELECT 1 FROM public.powerhub_payment_completion_events_v2 e WHERE e.payment_id=p.payment_id AND e.tenant_id=tenant AND e.site_id=site)
  THEN RAISE EXCEPTION 'CB_A_VIS_WRITER_EVENT_MISSING'; END IF;
 END $payment$;
--- The observer waits for this session to reach the sleep after the RPC.
+-- Mark readiness only after the real payment RPC finishes.
+SET LOCAL idle_in_transaction_session_timeout='35s';
 SET LOCAL application_name='cba_visibility_writer';
-SELECT pg_sleep(12);
 SQL
-      printf '%s;\n' "$mode"
-    } | sql -qAt >"$work/writer" 2>&1 &
+    } | cba_hold_until_observed "$work" "$mode" >"$work/writer" 2>&1 &
     writer_pid=$!
     ready=false
     for i in $(seq 1 100); do
-      if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND application_name='cba_visibility_writer' AND state='active' AND wait_event='PgSleep');" </dev/null)" == t ]]; then
+      if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND application_name='cba_visibility_writer' AND state='idle in transaction' AND wait_event='ClientRead');" </dev/null)" == t ]]; then
         ready=true; break
       fi
       if ! kill -0 "$writer_pid" 2>/dev/null; then cat "$work/writer" >&2; exit 1; fi
@@ -70,6 +71,7 @@ SQL
     if [[ "$mode" == ROLLBACK ]]; then expected_before='1|1|1|1'; fi
     observed="$(observe "before_$mode")" || exit 1
     [[ "$observed" == "$expected_before" ]] || { echo PR359_CBA_PAYMENT_VISIBILITY_PRECOMMIT_MISMATCH >&2; exit 1; }
+    : >"$work/release"
     if ! wait "$writer_pid"; then writer_pid=; cat "$work/writer" >&2; exit 1; fi
     writer_pid=
     observed="$(observe "after_$mode")" || exit 1
@@ -113,7 +115,8 @@ SQL
   }
   observed="$(ordering_observe initial)" || exit 1
   [[ "$observed" == '0|0|0|0|0|0' ]] || exit 1
-  sql -qAt >"$work/writer" 2>&1 <<'SQL' &
+  rm -f "$work/release"
+  cba_hold_until_observed "$work" >"$work/writer" 2>&1 <<'SQL' &
 BEGIN;
 SET LOCAL statement_timeout='40s';
 SET LOCAL ROLE service_role;
@@ -131,14 +134,13 @@ BEGIN
  IF NOT EXISTS(SELECT 1 FROM public.powerhub_payment_completion_events_v2 e WHERE e.payment_id=p.payment_id AND e.tenant_id=tenant AND e.site_id=site)
  THEN RAISE EXCEPTION 'CB_A_VIS_WRITER_EVENT_MISSING'; END IF;
 END $payment$;
+SET LOCAL idle_in_transaction_session_timeout='35s';
 SET LOCAL application_name='cba_visibility_writer';
-SELECT pg_sleep(24);
-COMMIT;
 SQL
   writer_pid=$!
   ready=false
   for i in $(seq 1 100); do
-    if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND application_name='cba_visibility_writer' AND state='active' AND wait_event='PgSleep');" </dev/null)" == t ]]; then
+    if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND application_name='cba_visibility_writer' AND state='idle in transaction' AND wait_event='ClientRead');" </dev/null)" == t ]]; then
       ready=true; break
     fi
     if ! kill -0 "$writer_pid" 2>/dev/null; then cat "$work/writer" >&2; exit 1; fi
@@ -193,6 +195,7 @@ SQL
   [[ "$blocked" == true ]] || { echo PR359_CBA_SITE_SETTLEMENT_BLOCK_NOT_OBSERVED >&2; exit 1; }
   observed="$(ordering_observe while_blocked)" || exit 1
   [[ "$observed" == '0|0|0|0|0|0' ]] || { echo "PR359_CBA_PAYMENT_ORDERING_PRECOMMIT_MISMATCH $observed" >&2; exit 1; }
+  : >"$work/release"
   if ! wait "$writer_pid"; then writer_pid=; cat "$work/writer" >&2; exit 1; fi
   writer_pid=
   if ! wait "$second_pid"; then second_pid=; cat "$work/second" >&2; exit 1; fi

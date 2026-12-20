@@ -190,11 +190,11 @@ bash -n scripts/pr359-cba-compose-local.sh
 bash -n scripts/pr359-cba-composed-payment-visibility.sh
 bash -n scripts/pr359-cba-composed-quota-race.sh
 (
-  source scripts/pr359-cba-composed-quota-race.sh
+  source scripts/pr359-cba-observed-transaction.sh
   sql() { cat; }
   gate="$work/quota-gate"
   mkdir "$gate"
-  cba_quota_hold_until_observed "$gate" > "$gate/log" <<<'BEGIN;' &
+  cba_hold_until_observed "$gate" > "$gate/log" <<<'BEGIN;' &
   worker=$!
   for _ in $(seq 1 60); do
     if grep -qx 'BEGIN;' "$gate/log"; then break; fi
@@ -205,10 +205,12 @@ bash -n scripts/pr359-cba-composed-quota-race.sh
   : >"$gate/release"
   wait "$worker"
   [[ "$(cat "$gate/log")" == $'BEGIN;\nCOMMIT;' ]]
-  : >"$gate/abort"
-  if cba_quota_hold_until_observed "$gate" > "$gate/log" 2> "$gate/error" <<<'BEGIN;'; then exit 1; fi
+  cba_hold_until_observed "$gate" ROLLBACK > "$gate/log" <<<'BEGIN;'
   [[ "$(cat "$gate/log")" == $'BEGIN;\nROLLBACK;' ]]
-  grep -q PR359_CBA_QUOTA_RELEASE_NOT_OBSERVED "$gate/error"
+  : >"$gate/abort"
+  if cba_hold_until_observed "$gate" > "$gate/log" 2> "$gate/error" <<<'BEGIN;'; then exit 1; fi
+  [[ "$(cat "$gate/log")" == $'BEGIN;\nROLLBACK;' ]]
+  grep -q PR359_CBA_TEST_RELEASE_NOT_OBSERVED "$gate/error"
 )
 bash -n scripts/pr359-cba-composed-queue-race.sh
 bash -n scripts/pr359-cba-composed-correction-race.sh
