@@ -410,4 +410,43 @@ BEGIN
   RAISE NOTICE 'PR359_CBA_ACCOUNT_TRANSFER_ROW_ORDER_INSTALL_PASS; three writers; ascending scoped rows; operation locks and ACLs unchanged';
 END;
 $transfer_lane$;
+-- GL transfer readers keep both share locks, but take them in the same
+-- numeric account order as the candidate transfer writers.
+DO $gl_transfer_account_lane$
+DECLARE
+ lane record; target regprocedure; original text; expected text;
+ before_meta jsonb; after_meta jsonb; extra text;
+BEGIN
+ FOR lane IN SELECT * FROM (VALUES
+  ('public.powerhub_financial_gl_source_plan(bigint,bigint,text,bigint)',
+   $pair$  SELECT * INTO ca FROM public.company_accounts ac
+  WHERE ac.tenant_id=p_tenant_id AND ac.id=a.account_id FOR SHARE;
+  SELECT * INTO destination_account FROM public.company_accounts ac
+  WHERE ac.tenant_id=p_tenant_id AND ac.id=incoming.account_id FOR SHARE;$pair$,
+   'a.account_id,incoming.account_id'),
+  ('public.powerhub_financial_gl_post_inter_site_source(bigint,bigint,bigint,bigint)',
+   $pair$ SELECT * INTO v_from FROM public.company_accounts a
+ WHERE a.tenant_id=p_tenant_id AND a.id=v_src.account_id FOR SHARE;
+ SELECT * INTO v_to FROM public.company_accounts a
+ WHERE a.tenant_id=p_tenant_id AND a.id=v_dst.account_id FOR SHARE;$pair$,
+   'v_src.account_id,v_dst.account_id')
+ ) AS p(signature,pair,ids) LOOP
+  target:=to_regprocedure(lane.signature);
+  SELECT pg_get_functiondef(oid),to_jsonb(p)-'prosrc' INTO STRICT original,before_meta
+  FROM pg_proc p WHERE oid=target;
+  IF (length(original)-length(replace(original,lane.pair,'')))/length(lane.pair)<>1
+  THEN RAISE EXCEPTION 'CB_A_GL_TRANSFER_ACCOUNT_PAIR_DRIFT: %',lane.signature; END IF;
+  extra:=format($sorted$ PERFORM 1 FROM public.company_accounts sorted_account
+ WHERE sorted_account.tenant_id=p_tenant_id AND sorted_account.id IN (%s)
+ ORDER BY sorted_account.id FOR SHARE;
+$sorted$,lane.ids);
+  expected:=replace(original,lane.pair,extra||lane.pair);
+  EXECUTE expected;
+  SELECT to_jsonb(p)-'prosrc' INTO STRICT after_meta FROM pg_proc p WHERE oid=target;
+  IF after_meta IS DISTINCT FROM before_meta OR pg_get_functiondef(target) IS DISTINCT FROM expected
+  THEN RAISE EXCEPTION 'CB_A_GL_TRANSFER_ACCOUNT_METADATA_DRIFT: %',lane.signature; END IF;
+ END LOOP;
+ RAISE NOTICE 'PR359_CBA_GL_TRANSFER_SHARE_ORDER_CANDIDATE_INSTALLED; both readers; no global acceptance';
+END
+$gl_transfer_account_lane$;
 COMMIT;

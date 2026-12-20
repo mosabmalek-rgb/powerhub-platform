@@ -688,6 +688,55 @@ SELECT (SELECT count(*) FROM public.account_transactions WHERE tenant_id=$tenant
 SQL
 )" == $'t\nt' ]]
   echo 'PR359_CBA_RESTORED_ACCOUNT_TRANSFER_ROW_ORDER_PASS; high-to-low transfer waits on lower row before touching higher row; paired entries; replay deduplicates' >&2
+  # Planning the legitimate GL pair must take the same low-to-high
+  # account order even though the transfer source has the higher ID.
+  sql -qAt >"$work/gl-pair-account-holder" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL application_name='cba_gl_pair_low_holder';
+SET LOCAL statement_timeout='22s';
+SELECT id FROM public.company_accounts WHERE id=$account AND tenant_id=$tenant FOR UPDATE;
+SELECT pg_sleep(12);
+ROLLBACK;
+SQL
+  raw_holder=$!
+  holder_ready=false
+  for _ in $(seq 1 45); do
+    if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+       AND application_name='cba_gl_pair_low_holder' AND wait_event='PgSleep')" </dev/null)" == t ]]; then holder_ready=true; break; fi
+    kill -0 "$raw_holder" 2>/dev/null || break
+    sleep 0.1
+  done
+  [[ "$holder_ready" == true ]] || { cat "$work/gl-pair-account-holder" >&2; exit 1; }
+  sql -qAt >"$work/gl-pair-plan" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL application_name='cba_gl_pair_plan';
+SET LOCAL statement_timeout='26s';
+SELECT public.powerhub_financial_gl_source_plan($tenant,$site,'account_movement',$tx_out)->>'sourceFingerprint';
+ROLLBACK;
+SQL
+  writer=$!
+  blocked=false
+  for _ in $(seq 1 45); do
+    if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity c JOIN pg_stat_activity e
+      ON e.pid=ANY(pg_blocking_pids(c.pid)) WHERE c.datname=current_database() AND e.datname=current_database()
+      AND c.application_name='cba_gl_pair_plan' AND e.application_name='cba_gl_pair_low_holder'
+      AND c.wait_event_type='Lock' AND c.wait_event <> 'advisory')" </dev/null)" == t ]]; then blocked=true; break; fi
+    kill -0 "$writer" 2>/dev/null || break
+    sleep 0.1
+  done
+  [[ "$blocked" == true ]] || { cat "$work/gl-pair-plan" >&2; exit 1; }
+  [[ "$(sql -qAt -c "SELECT id FROM public.company_accounts
+    WHERE id=$high_account AND tenant_id=$tenant FOR UPDATE NOWAIT" </dev/null)" == "$high_account" ]]
+  wait "$raw_holder" || { cat "$work/gl-pair-account-holder" >&2; exit 1; }; raw_holder=
+  wait "$writer" || { cat "$work/gl-pair-plan" >&2; exit 1; }; writer=
+  gl_pair_fingerprint="$(grep -E '^[a-f0-9]{64}$' "$work/gl-pair-plan")"
+  [[ "$(sql -qAt <<SQL
+SET ROLE service_role;
+SELECT public.powerhub_financial_gl_source_plan($tenant,$site,'account_movement',$tx_out)->>'sourceFingerprint';
+SQL
+)" == "$gl_pair_fingerprint" ]]
+  echo 'PR359_CBA_RESTORED_GL_TRANSFER_SHARE_ORDER_PASS; lower account waits first; higher row remains available; plan fingerprint stable' >&2
   # Exercise the actual reverse-direction transfer on the restored
   # candidate. Its two settlement scopes must be acquired in site order.
   inter_scope="$(sql -qAt <<SQL

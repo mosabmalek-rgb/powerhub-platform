@@ -66,3 +66,10 @@ waiting; expense uses the transaction timestamp. A repair must preserve this
 distinction, posted replay, maker/checker and GL evidence. Do not move the
 account lock above the correction and payment locks without accounting for
 the ordinary supplier-payment reversal path.
+
+The candidate also aligns the GL readers' same-site and cross-site transfer
+account pairs with the writers' ascending ID order. It retains shared row
+locks, tenant scope, original source-role assignment and ledger checks.
+The restored witness reads the actual high-to-low transfer plan and checks
+that waiting on the low row does not already hold the high row.
+This change does not move calendar or GL site locks in B4.16.
