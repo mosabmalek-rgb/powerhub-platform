@@ -149,13 +149,30 @@ BEGIN
   SELECT DISTINCT b.routine, lower(x.m[1]) AS operand
   FROM bodies b CROSS JOIN LATERAL regexp_matches(b.prosrc,direct_key_pattern,'gi') AS x(m)
  ), classified AS (
-  SELECT routine,operand,CASE
+  SELECT d.routine,d.operand,CASE
+     WHEN d.routine='powerhub_refresh_hr_employee_directory_delta_scope(bigint,bigint)'
+       AND d.operand='v_lock_key' AND strpos(
+         regexp_replace(lower(b.prosrc),'[[:space:]]+','','g'),
+         $$v_lock_key:=hashtextextended(p_tenant_id::text||':'||p_site_id::text||':hr_employee_directory',0);performpg_advisory_xact_lock(v_lock_key);$$)>0
+       THEN 'hashed_hr_employee_directory'
+     WHEN d.routine='powerhub_refresh_hr_attendance_delta_scope(bigint,bigint)'
+       AND d.operand='v_lock_key' AND strpos(
+         regexp_replace(lower(b.prosrc),'[[:space:]]+','','g'),
+         $$v_lock_key:=hashtextextended(p_tenant_id::text||':'||p_site_id::text||':hr_attendance',0);performpg_advisory_xact_lock(v_lock_key);$$)>0
+       THEN 'hashed_hr_attendance'
+     WHEN d.routine='powerhub_enforce_single_reading_per_cycle()' AND d.operand='new.subscriber_id'
+       THEN 'raw_subscriber'
+     WHEN d.routine='powerhub_exceptional_locked_edit(bigint,bigint,bigint,text,bigint,text,text,text,timestamp with time zone,text)'
+       AND d.operand='p_entity_id' AND strpos(
+         regexp_replace(lower(b.prosrc),'[[:space:]]+','','g'),
+         $$p_entity_typenotin('invoice','payment','expense')$$)>0
+       THEN 'raw_polymorphic_financial_entity'
      WHEN operand ~ '(^|[_.])account_id$' THEN 'account'
      WHEN operand ~ '(^|[_.])tenant_id$' THEN 'tenant'
      WHEN operand ~ '(^|[_.])invoice_id$' THEN 'invoice'
      WHEN operand ~ '(^|[_.])site_id$' THEN 'site'
      ELSE 'unclassified' END AS domain
-  FROM direct
+  FROM direct d JOIN bodies b ON b.routine=d.routine
  )
  SELECT coalesce(jsonb_agg(jsonb_build_array(routine,operand,domain)
        ORDER BY routine COLLATE "C",operand COLLATE "C"),'[]'::jsonb),
@@ -175,6 +192,16 @@ BEGIN
      reversal::text,'v_payment.company_account_id','account'))
   THEN RAISE EXCEPTION 'CB_A_ADVISORY_NAMESPACE_SCOPED_REVERSAL_DRIFT'; END IF;
  END LOOP;
+ -- These are operand origins, not disjoint PostgreSQL lock namespaces.
+ -- Fail closed on missing reviewed call sites or newly unresolved direct operands.
+ IF unresolved<>0 OR NOT inventory @> '[
+   ["powerhub_refresh_hr_employee_directory_delta_scope(bigint,bigint)","v_lock_key","hashed_hr_employee_directory"],
+   ["powerhub_refresh_hr_attendance_delta_scope(bigint,bigint)","v_lock_key","hashed_hr_attendance"],
+   ["powerhub_enforce_single_reading_per_cycle()","new.subscriber_id","raw_subscriber"],
+   ["powerhub_exceptional_locked_edit(bigint,bigint,bigint,text,bigint,text,text,text,timestamp with time zone,text)","p_entity_id","raw_polymorphic_financial_entity"]
+ ]'::jsonb THEN
+  RAISE EXCEPTION 'CB_A_ADVISORY_NAMESPACE_REVIEW_DRIFT: %',inventory;
+ END IF;
  RAISE NOTICE 'PR359_CBA_ADVISORY_NAMESPACE_INVENTORY known_domains=% unclassified_operands=% calls=% global_order_approved=false',
     domains,unresolved,inventory;
 END $advisory_namespace$;
