@@ -1178,6 +1178,136 @@ SQL
 )" == t ]]
   done
   echo 'PR359_CBA_RESTORED_SUPPLIER_REVERSAL_ACCOUNT_BOUNDARY_PASS; both entrypoints ignore obsolete equal key, wait on scoped row, roll back cleanly, and replay once; global order false' >&2
+  # Exercise the real B416 workflow against an ordinary expense on the same
+  # account. Establish its original GL evidence through public business RPCs,
+  # with a separate test approver and no preregistered opening exemption.
+  correction_scope="$(sql -qAt <<SQL
+BEGIN;
+WITH u AS (
+ INSERT INTO auth.users(id,email,aud,role)
+ VALUES(gen_random_uuid(),'cba-b416-checker@example.invalid','authenticated','authenticated')
+ RETURNING id,email
+)
+INSERT INTO public.users(auth_user_id,email,name,role,account_status)
+SELECT id,email,'Disposable B416 checker','user','active' FROM u RETURNING id AS checker \gset
+INSERT INTO public.tenant_members(tenant_id,user_id,role,is_active,membership_status)
+VALUES($tenant,:checker,'owner',true,'active');
+SET LOCAL ROLE service_role;
+SELECT id AS purchase FROM public.supplier_purchases
+ WHERE tenant_id=$tenant AND site_id=$site AND supplier_invoice_no='CBA-RET-rollback' \gset
+SELECT id AS purchase_ledger FROM public.supplier_ledger_entries
+ WHERE tenant_id=$tenant AND site_id=$site AND purchase_id=:purchase AND entry_type='purchase' \gset
+SELECT (public.powerhub_financial_gl_opening_create(
+ $tenant,$site,$actor,(CURRENT_DATE-interval '1 month')::date,
+ 'CBA-B416-TEST-OPENING','Documented synthetic opening for restored CI only',
+ 'cba-b416-restored-opening','[{"accountCode":"1010","side":"debit","amount":500,"evidenceReference":"CI-CASH"},{"accountCode":"3100","side":"credit","amount":500,"evidenceReference":"CI-EQUITY"}]'::jsonb
+ )->>'openingId')::bigint AS opening \gset
+SELECT (public.powerhub_financial_gl_opening_post($tenant,$site,:opening,:checker)->>'entryId')::bigint AS opening_entry \gset
+SELECT (public.powerhub_financial_gl_post_source($tenant,$site,'supplier_ledger',:purchase_ledger,:checker)->>'entryId')::bigint AS purchase_entry \gset
+SELECT payment_id FROM public.powerhub_inventory_record_supplier_payment(
+ $tenant,$site,$actor,:purchase,$account,1,current_date,'CBA-B416-PAY','Disposable B416 original payment',
+ 'cba-b416-restored-original') \gset
+SELECT id AS payment_ledger FROM public.supplier_ledger_entries WHERE tenant_id=$tenant
+ AND site_id=$site AND supplier_payment_id=:payment_id AND entry_type='payment' \gset
+SELECT (public.powerhub_financial_gl_post_source($tenant,$site,'supplier_ledger',:payment_ledger,:checker)->>'entryId')::bigint AS original_entry \gset
+SELECT (public.powerhub_financial_supplier_payment_correction_request(
+ $tenant,$site,:payment_id,$actor,'Disposable restored B416 boundary test','cba-b416-restored-request'
+ )->>'correctionId')::bigint AS correction \gset
+SELECT :checker,:payment_id,:original_entry,:correction;
+COMMIT;
+SQL
+)"
+  [[ "$correction_scope" =~ ^[1-9][0-9]*[|][1-9][0-9]*[|][1-9][0-9]*[|][1-9][0-9]*$ ]]
+  IFS='|' read -r b416_checker b416_payment b416_original b416_id <<<"$correction_scope"
+  b416_approve="SELECT result->>'entryId',result->>'status',result->>'alreadyPosted'
+    FROM public.powerhub_financial_supplier_payment_correction_approve_post($tenant,$site,$b416_id,$b416_checker) AS t(result)"
+  b416_expense_key="$(sql -qAt -c 'SELECT gen_random_uuid()' </dev/null)"
+  [[ "$b416_expense_key" =~ ^[0-9a-f-]{36}$ ]]
+  sql -qAt >"$work/b416-expense" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL application_name='cba_b416_expense_holder';
+SET LOCAL statement_timeout='25s';
+SELECT expense_id FROM public.powerhub_create_expense_with_account_idempotent(
+ $tenant,$site,$actor,NULL,$account,'other','Disposable expense before B416',1,'CBA-B416-EXP','$b416_expense_key');
+SELECT pg_sleep(8);
+COMMIT;
+SQL
+  raw_holder=$!
+  holder_ready=false
+  for _ in $(seq 1 45); do
+    if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+        AND application_name='cba_b416_expense_holder' AND wait_event='PgSleep')" </dev/null)" == t ]]; then holder_ready=true; break; fi
+    kill -0 "$raw_holder" 2>/dev/null || break
+    sleep 0.1
+  done
+  [[ "$holder_ready" == true ]] || { cat "$work/b416-expense" >&2; exit 1; }
+  sql -qAt >"$work/b416-approve" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL application_name='cba_b416_approver';
+SET LOCAL statement_timeout='25s';
+$b416_approve;
+ROLLBACK;
+SQL
+  writer=$!
+  blocked=false
+  for _ in $(seq 1 45); do
+    if [[ "$(sql -qAt <<SQL
+SELECT EXISTS (
+ SELECT 1 FROM pg_stat_activity w
+ JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(w.pid))
+ JOIN pg_locks waiting ON waiting.pid=w.pid AND NOT waiting.granted
+    AND waiting.locktype IN ('transactionid','tuple')
+ WHERE w.datname=current_database() AND h.datname=current_database()
+  AND w.application_name='cba_b416_approver' AND h.application_name='cba_b416_expense_holder'
+  AND NOT EXISTS(
+   SELECT 1 FROM pg_locks l
+   CROSS JOIN LATERAL (VALUES
+      (hashtextextended('powerhub:accrual-period:$tenant:$site:'||
+       to_char(w.xact_start AT TIME ZONE 'Asia/Gaza','YYYY-MM'),0)),
+      (hashtextextended('powerhub:gl-site:$tenant:$site',0))
+   ) k(key) WHERE l.pid=w.pid AND l.locktype='advisory' AND l.objsubid=1
+     AND l.classid::bigint=((k.key>>32)&4294967295) AND l.objid::bigint=(k.key&4294967295)
+  )
+);
+SQL
+)" == t ]]; then blocked=true; break; fi
+    kill -0 "$writer" 2>/dev/null || break
+    sleep 0.1
+  done
+  [[ "$blocked" == true ]] || { cat "$work/b416-expense" "$work/b416-approve" >&2; exit 1; }
+  wait "$raw_holder" || { cat "$work/b416-expense" >&2; exit 1; }; raw_holder=
+  wait "$writer" || { cat "$work/b416-approve" >&2; exit 1; }; writer=
+  [[ "$(cat "$work/b416-approve")" =~ ^[1-9][0-9]*[|]posted[|]false$ ]]
+  [[ "$(sql -qAt <<SQL
+SELECT EXISTS(SELECT 1 FROM public.financial_supplier_payment_corrections
+ WHERE tenant_id=$tenant AND site_id=$site AND id=$b416_id AND status='pending_review')
+ AND EXISTS(SELECT 1 FROM public.supplier_payments WHERE tenant_id=$tenant
+  AND site_id=$site AND id=$b416_payment AND status='posted')
+ AND NOT EXISTS(SELECT 1 FROM public.financial_gl_entries WHERE tenant_id=$tenant
+  AND site_id=$site AND reverses_entry_id=$b416_original)
+ AND NOT EXISTS(SELECT 1 FROM public.account_transactions WHERE tenant_id=$tenant
+  AND site_id=$site AND reference_no='REV-SUPPLIER-PAYMENT-'||$b416_payment AND transaction_type='deposit')
+ AND NOT EXISTS(SELECT 1 FROM public.supplier_ledger_entries WHERE tenant_id=$tenant
+  AND site_id=$site AND supplier_payment_id=$b416_payment AND entry_type='reversal');
+SQL
+)" == t ]]
+  b416_committed="$(sql -qAt -c "SET ROLE service_role; $b416_approve" </dev/null)"
+  [[ "$b416_committed" =~ ^[1-9][0-9]*[|]posted[|]false$ ]]
+  [[ "$(sql -qAt -c "SET ROLE service_role; $b416_approve" </dev/null)" == "${b416_committed%|false}|true" ]]
+  [[ "$(sql -qAt <<SQL
+SELECT public.powerhub_financial_supplier_payment_correction_proof($tenant,$site,$b416_payment)='SOURCE_BACKED_REVERSAL_VALID'
+ AND (SELECT count(*) FROM public.financial_gl_entries WHERE tenant_id=$tenant
+  AND site_id=$site AND reverses_entry_id=$b416_original)=1
+ AND (SELECT count(*) FROM public.account_transactions WHERE tenant_id=$tenant
+  AND site_id=$site AND account_id=$account AND reference_no='REV-SUPPLIER-PAYMENT-'||$b416_payment
+  AND transaction_type='deposit' AND amount=1)=1
+ AND (SELECT count(*) FROM public.supplier_ledger_entries WHERE tenant_id=$tenant
+  AND site_id=$site AND supplier_payment_id=$b416_payment AND entry_type='reversal' AND credit_amount=1)=1;
+SQL
+)" == t ]]
+  echo 'PR359_CBA_RESTORED_B416_EXPENSE_ORDER_PASS; legitimate expense blocks correction before month/site keys; rollback clean and exact approval replay' >&2
   # Two legitimate opposite transfers in one site. Prove the reverse
   # request waits on the lower parsed warehouse ID (not request direction).
   warehouse_scope="$(sql -qAt <<SQL
