@@ -848,6 +848,12 @@ SQL
   [[ "$warehouse_scope" =~ ^[1-9][0-9]*[|][1-9][0-9]*[|][1-9][0-9]*$ ]]
   IFS='|' read -r warehouse_item warehouse_low warehouse_high <<<"$warehouse_scope"
   (( warehouse_low<warehouse_high ))
+  warehouse_delta_cursor() {
+    sql -qAt -c "SELECT last_cursor FROM public.powerhub_sync_scope_state
+      WHERE tenant_id=$tenant AND site_id=$site AND entity_type='inventory_stock_movements'" </dev/null
+  }
+  warehouse_delta_before="$(warehouse_delta_cursor)"
+  [[ "$warehouse_delta_before" =~ ^[1-9][0-9]*$ ]]
   warehouse_forward="SELECT transfer_id FROM public.powerhub_inventory_transfer_stock(
     $tenant,$site,$actor,$warehouse_item,$warehouse_low,$warehouse_high,3,'cba-rank:forward')"
   warehouse_reverse="SELECT transfer_id,replayed FROM public.powerhub_inventory_transfer_stock(
@@ -868,6 +874,16 @@ SQL
     sleep 0.1
   done
   [[ "$holder_ready" == true ]] || { cat "$work/warehouse-forward" >&2; exit 1; }
+  # A separate connection must not see either cursor allocation or
+  # journal rows while the real transfer is holding its transaction.
+  [[ "$(sql -qAt <<SQL
+SELECT coalesce(max(cursor),0)=$warehouse_delta_before
+ AND NOT EXISTS (SELECT 1 FROM public.inventory_stock_transfers
+   WHERE tenant_id=$tenant AND site_id=$site AND operation_key='cba-rank:forward')
+FROM public.powerhub_sync_changes
+WHERE tenant_id=$tenant AND site_id=$site AND entity_type='inventory_stock_movements';
+SQL
+)" == t && "$(warehouse_delta_cursor)" == "$warehouse_delta_before" ]]
   sql -qAt >"$work/warehouse-reverse" 2>&1 <<SQL &
 BEGIN;
 SET LOCAL ROLE service_role;
@@ -931,6 +947,40 @@ SELECT (SELECT count(*) FROM balances)=2 AND (SELECT count(*) FROM transfers)=2
  AND EXISTS(SELECT 1 FROM balances WHERE warehouse_id=$warehouse_high AND qty=11 AND valuation=22);
 SQL
 )" == t ]]
+  warehouse_rollback_row="$(sql -qAt <<SQL
+BEGIN;
+SET LOCAL ROLE service_role;
+SELECT transfer_id,replayed FROM public.powerhub_inventory_transfer_stock(
+ $tenant,$site,$actor,$warehouse_item,$warehouse_low,$warehouse_high,1,'cba-rank:rolled-back');
+ROLLBACK;
+SQL
+)"
+  [[ "$warehouse_rollback_row" =~ ^[1-9][0-9]*[|]f$ ]]
+  [[ "$(warehouse_delta_cursor)" == "$((warehouse_delta_before+4))" ]]
+  [[ "$(sql -qAt <<SQL
+WITH expected AS (
+ SELECT x.movement_id,x.rank FROM public.inventory_stock_transfers t
+ CROSS JOIN LATERAL (VALUES
+   (t.source_movement_id,CASE WHEN t.operation_key='cba-rank:forward' THEN 1 ELSE 3 END),
+   (t.destination_movement_id,CASE WHEN t.operation_key='cba-rank:forward' THEN 2 ELSE 4 END)
+ ) x(movement_id,rank)
+ WHERE t.tenant_id=$tenant AND t.site_id=$site AND t.item_id=$warehouse_item
+   AND t.operation_key IN ('cba-rank:forward','cba-rank:reverse')
+), actual AS (
+ SELECT cursor,entity_id,change_type,row_data FROM public.powerhub_sync_changes
+ WHERE tenant_id=$tenant AND site_id=$site AND entity_type='inventory_stock_movements'
+   AND cursor>$warehouse_delta_before
+)
+SELECT (SELECT count(*) FROM expected)=4 AND (SELECT count(*) FROM actual)=4
+ AND (SELECT count(*) FROM expected e JOIN actual a
+   ON a.cursor=$warehouse_delta_before+e.rank AND a.entity_id=e.movement_id::text
+   AND a.change_type='upsert' AND a.row_data->>'id'=e.movement_id::text
+   AND a.row_data->>'item_id'='$warehouse_item')=4
+ AND NOT EXISTS(SELECT 1 FROM public.inventory_stock_transfers
+   WHERE tenant_id=$tenant AND site_id=$site AND operation_key='cba-rank:rolled-back');
+SQL
+)" == t ]]
+  echo 'PR359_CBA_RESTORED_WAREHOUSE_TRANSFER_DELTA_PASS; uncommitted transfer invisible; four ordered movement upserts; replay and full rollback preserve cursor; global order false' >&2
   echo 'PR359_CBA_RESTORED_WAREHOUSE_TRANSFER_ORDER_PASS; reverse waits on lower canonical stock key; no higher key granted first; exact quantity and valuation; paired transfer rows and replay; global order false' >&2
   # Ordinary approval and payout use different operation keys but serialize
   # on the same payroll run row. The approver makes no further writes while
