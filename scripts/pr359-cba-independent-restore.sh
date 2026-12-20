@@ -715,7 +715,7 @@ ROLLBACK;
 SQL
  runtime_sql -qAt < supabase/tests/pr359_cba_accounting_document_closure.sql > "$work/local-accounting-document-closure.json"; echo 'PR359_CBA_INDEPENDENT_CORRECTION_HTTP_REPLAY_PASS; real loopback PostgREST; no hosted or tRPC acceptance'
  runtime_sql < supabase/tests/pr359_cba_sms_receipt_claim_boundary.sql
- sed '/^-- @CBA_PREFLIGHT_QUERY@$/r scripts/pr359-cba-a2-cutover-preflight.sql'   supabase/tests/pr359_cba_committed_queue_dispatch_boundary.sql | runtime_sql
+ sed '/^-- @CBA_PREFLIGHT_QUERY@$/r scripts/pr359-cba-a2-cutover-preflight.sql'   supabase/tests/pr359_cba_committed_queue_dispatch_boundary.sql | runtime_sql; sed '/^-- @CBA_LEGACY_PAYMENT_WINDOW_QUERY@$/r scripts/pr359-cba-a2-legacy-payment-window.sql' supabase/tests/pr359_cba_a2_legacy_payment_window.sql | runtime_sql
  runtime_sql < supabase/tests/pr359_cba_collector_lock_boundary.sql
  runtime_sql < supabase/tests/fixtures/pr359_cba_invoice_share_idempotency_candidate_20261216.sql
  [[ "$(runtime_sql -qAt -c "SELECT to_regprocedure('public.powerhub_create_invoice_share_link(bigint,bigint,bigint,bigint,text,text,timestamptz,text)') IS NULL;" </dev/null)" == t ]]

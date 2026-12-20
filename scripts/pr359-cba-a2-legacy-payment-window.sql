@@ -1,0 +1,66 @@
+-- Counts only, on an authorized snapshot with the V2 schema. Supply one
+-- exact legacy automation scope and UTC [start,end) derived independently
+-- from the legacy worker's coverage. Use the pinned worker 8602b155
+-- (server/powerhub-unified-messaging.ts): its payment branch reads created_at
+-- and matches the subscriber by site, without applying subscriber audience
+-- or archived filters. Never infer coverage from this report or backfill.
+WITH inputs AS (
+  SELECT :'cba_legacy_tenant_id'::bigint AS tenant_id,
+         :'cba_legacy_site_id'::bigint AS site_id,
+         :'cba_legacy_automation_id'::bigint AS automation_id,
+         :'cba_legacy_start_utc'::text AS from_utc,
+         :'cba_legacy_end_utc'::text AS to_utc
+), window_bounds AS (
+  SELECT tenant_id,site_id,automation_id,
+    CASE WHEN from_utc ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,6})?Z$'
+         AND pg_input_is_valid(from_utc,'timestamp with time zone') THEN from_utc::timestamptz END AS starts_at,
+    CASE WHEN to_utc ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,6})?Z$'
+         AND pg_input_is_valid(to_utc,'timestamp with time zone') THEN to_utc::timestamptz END AS ends_at
+  FROM inputs
+), scope AS (
+  SELECT w.*, EXISTS (
+    SELECT 1 FROM public.powerhub_message_automations a
+    WHERE a.tenant_id=w.tenant_id AND a.site_id=w.site_id AND a.id=w.automation_id
+      AND a.event_type='payment_received' AND a.send_type IN ('automatic','scheduled')
+  ) AS known_scope
+  FROM window_bounds w
+), candidates AS (
+  SELECT p.id,p.tenant_id,p.site_id,p.subscriber_id,p.invoice_id,s.automation_id
+  FROM scope s JOIN public.payments p ON p.tenant_id=s.tenant_id AND p.site_id=s.site_id
+  JOIN public.subscribers b ON b.tenant_id=p.tenant_id AND b.site_id=p.site_id AND b.id=p.subscriber_id
+  WHERE s.known_scope AND s.starts_at<s.ends_at
+    AND p.created_at>=s.starts_at AND p.created_at<s.ends_at
+    AND p.id>0 AND p.status='completed'
+    AND p.payment_purpose IS DISTINCT FROM 'security_deposit_refund'
+    AND NOT EXISTS (
+      SELECT 1 FROM public.powerhub_payment_completion_events_v2 e
+      WHERE e.tenant_id=p.tenant_id AND e.site_id=p.site_id AND e.payment_id=p.id
+    )
+), counts AS (
+  SELECT count(*) AS missing_event,
+    count(*) FILTER (WHERE EXISTS (
+      SELECT 1 FROM public.notification_messages m
+      WHERE m.tenant_id=p.tenant_id AND m.automation_id=p.automation_id
+        AND (m.site_id IS NULL OR m.site_id=p.site_id)
+        AND (m.payment_id IS NULL OR m.payment_id=p.id)
+        AND m.subscriber_id=p.subscriber_id AND m.invoice_id IS NOT DISTINCT FROM p.invoice_id
+        AND m.channel='sms' AND m.event_type='payment_received'
+        AND m.operation_key=format('automation:%s:payment:%s',p.automation_id,p.id)
+        AND m.payload->>'operationKey'=m.operation_key AND m.payload->>'automationId'=p.automation_id::text
+        AND jsonb_typeof(m.payload->'occurrenceKey')='string'
+        AND btrim(m.payload->>'occurrenceKey')<>''
+        AND m.producer_attempt_id IS NULL AND m.status IN ('delivered','read')
+        AND nullif(btrim(m.provider_message_id),'') IS NOT NULL
+    )) AS exact_legacy_terminal_evidence
+  FROM candidates p
+)
+SELECT s.tenant_id,s.site_id,s.automation_id,c.missing_event,c.exact_legacy_terminal_evidence,
+  CASE WHEN NOT s.known_scope THEN 'LEGACY_PAYMENT_SCOPE_UNVERIFIED'
+       WHEN s.starts_at IS NULL OR s.ends_at IS NULL OR s.starts_at>=s.ends_at
+         THEN 'LEGACY_PAYMENT_WINDOW_UNVERIFIED'
+       WHEN c.missing_event>c.exact_legacy_terminal_evidence
+         THEN 'LEGACY_PAYMENT_SOURCE_REQUIRES_RECONCILIATION'
+       WHEN c.missing_event>0 THEN 'LEGACY_PAYMENT_TERMINAL_EVIDENCE_REQUIRES_REVIEW'
+       ELSE 'NO_EVENT_GAP_OBSERVED_IN_SUPPLIED_WINDOW' END AS disposition,
+  false AS cutover_authorized
+FROM scope s CROSS JOIN counts c;
