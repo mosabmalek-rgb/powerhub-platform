@@ -53,4 +53,48 @@ BEGIN
  THEN RAISE EXCEPTION 'CB_A_LEGACY_PAYMENT_WINDOW_MISMATCH'; END IF;
  RAISE NOTICE 'PR359_CBA_LEGACY_PAYMENT_WINDOW_PASS source_gap=true upper_excluded=true empty_and_invalid_denied=true scope_mismatch_denied=true cutover_authorized=false';
 END $proof$;
+-- Rehearse rows that predate the producer fence. These are synthetic rows
+-- in the rollback-only fixture, never messages queued through the application.
+SAVEPOINT legacy_message_fixture;
+SELECT tenant_id AS cba_legacy_tenant_id,site_id AS cba_legacy_site_id,
+       automation_id AS cba_legacy_automation_id FROM legacy_gap \gset
+ALTER TABLE public.notification_messages DISABLE TRIGGER powerhub_guard_unified_automation_insert_cba;
+INSERT INTO public.notification_messages(tenant_id,subscriber_id,channel,event_type,recipient,status,
+  send_type,schedule_type,template_id,automation_id,operation_key,payload,provider_message_id)
+SELECT a.tenant_id,:legacy_subscriber,'sms','payment_received','0000000000','delivered',
+  a.send_type,a.schedule_type,a.template_id,a.id,op,
+  jsonb_build_object('operationKey',op,'automationId',a.id,'occurrenceKey','fixture-occurrence','renderedText','fixture'),
+  'fixture-local-only'
+FROM public.powerhub_message_automations a
+CROSS JOIN LATERAL (SELECT format('automation:%s:payment:%s',a.id,:legacy_payment) AS op) k
+WHERE a.tenant_id=:cba_legacy_tenant_id AND a.site_id=:cba_legacy_site_id AND a.id=:cba_legacy_automation_id
+RETURNING id AS legacy_message_id \gset
+ALTER TABLE public.notification_messages ENABLE TRIGGER powerhub_guard_unified_automation_insert_cba;
+DO $terminal$
+BEGIN
+ IF NOT EXISTS (SELECT 1 FROM legacy_gap WHERE missing_event=1 AND exact_legacy_terminal_evidence=1
+   AND disposition='LEGACY_PAYMENT_TERMINAL_EVIDENCE_REQUIRES_REVIEW' AND NOT cutover_authorized)
+ THEN RAISE EXCEPTION 'CB_A_LEGACY_PAYMENT_TERMINAL_EVIDENCE_MISMATCH'; END IF;
+END $terminal$;
+ALTER TABLE public.notification_messages DISABLE TRIGGER powerhub_guard_unified_automation_insert_cba;
+UPDATE public.notification_messages
+SET payload=jsonb_set(payload,'{operationKey}','"other-operation"')
+WHERE id=:legacy_message_id;
+ALTER TABLE public.notification_messages ENABLE TRIGGER powerhub_guard_unified_automation_insert_cba;
+DO $mismatch$
+BEGIN
+ IF NOT EXISTS (SELECT 1 FROM legacy_gap WHERE missing_event=1 AND exact_legacy_terminal_evidence=0
+   AND disposition='LEGACY_PAYMENT_SOURCE_REQUIRES_RECONCILIATION' AND NOT cutover_authorized)
+ THEN RAISE EXCEPTION 'CB_A_LEGACY_PAYMENT_WRONG_PAYLOAD_FALSE_RECONCILIATION'; END IF;
+END $mismatch$;
+ROLLBACK TO SAVEPOINT legacy_message_fixture;
+DO $after$
+BEGIN
+ IF EXISTS (SELECT 1 FROM public.notification_messages
+   WHERE provider_message_id='fixture-local-only')
+ OR NOT EXISTS (SELECT 1 FROM legacy_gap WHERE missing_event=1 AND exact_legacy_terminal_evidence=0
+   AND disposition='LEGACY_PAYMENT_SOURCE_REQUIRES_RECONCILIATION' AND NOT cutover_authorized)
+ THEN RAISE EXCEPTION 'CB_A_LEGACY_PAYMENT_MESSAGE_FIXTURE_ROLLBACK_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_LEGACY_PAYMENT_TERMINAL_EVIDENCE_PASS exact_legacy_shape=true mismatched_payload_not_counted=true isolated_rollback=true no_provider_call=true cutover_authorized=false';
+END $after$;
 ROLLBACK;
