@@ -160,11 +160,6 @@ BEGIN
          regexp_replace(lower(b.prosrc),'[[:space:]]+','','g'),
          $$v_lock_key:=hashtextextended(p_tenant_id::text||':'||p_site_id::text||':hr_attendance',0);performpg_advisory_xact_lock(v_lock_key);$$)>0
        THEN 'hashed_hr_attendance'
-     WHEN d.routine='powerhub_exceptional_locked_edit(bigint,bigint,bigint,text,bigint,text,text,text,timestamp with time zone,text)'
-       AND d.operand='p_entity_id' AND strpos(
-         regexp_replace(lower(b.prosrc),'[[:space:]]+','','g'),
-         $$p_entity_typenotin('invoice','payment','expense')$$)>0
-       THEN 'raw_polymorphic_financial_entity'
      WHEN operand ~ '(^|[_.])account_id$' THEN 'account'
      WHEN operand ~ '(^|[_.])tenant_id$' THEN 'tenant'
      WHEN operand ~ '(^|[_.])invoice_id$' THEN 'invoice'
@@ -193,12 +188,12 @@ BEGIN
  -- These are operand origins, not disjoint PostgreSQL lock namespaces.
  -- Fail closed on missing reviewed call sites or newly unresolved direct operands.
  IF unresolved<>0 OR EXISTS(SELECT 1 FROM pg_proc p
-   WHERE p.oid=to_regprocedure('public.powerhub_enforce_single_reading_per_cycle()')
+   WHERE p.oid IN (to_regprocedure('public.powerhub_enforce_single_reading_per_cycle()'),
+     to_regprocedure('public.powerhub_exceptional_locked_edit(bigint,bigint,bigint,text,bigint,text,text,text,timestamptz,text)'))
      AND strpos(lower(p.prosrc),'pg_advisory_')>0)
    OR NOT inventory @> '[
    ["powerhub_refresh_hr_employee_directory_delta_scope(bigint,bigint)","v_lock_key","hashed_hr_employee_directory"],
-   ["powerhub_refresh_hr_attendance_delta_scope(bigint,bigint)","v_lock_key","hashed_hr_attendance"],
-   ["powerhub_exceptional_locked_edit(bigint,bigint,bigint,text,bigint,text,text,text,timestamp with time zone,text)","p_entity_id","raw_polymorphic_financial_entity"]
+   ["powerhub_refresh_hr_attendance_delta_scope(bigint,bigint)","v_lock_key","hashed_hr_attendance"]
  ]'::jsonb THEN
   RAISE EXCEPTION 'CB_A_ADVISORY_NAMESPACE_REVIEW_DRIFT: %',inventory;
  END IF;

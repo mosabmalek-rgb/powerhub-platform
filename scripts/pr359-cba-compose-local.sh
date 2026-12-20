@@ -419,9 +419,9 @@ if [[ "$kind" == historical-candidate ]]; then
     runtime_failed=1
   fi
   if sql < supabase/tests/fixtures/pr359_cba_exceptional_payment_candidate_20261220.sql; then
-    echo 'PR359_CBA_EXCEPTIONAL_PAYMENT_GROUP_PASS'
+    echo 'PR359_CBA_EXCEPTIONAL_EDIT_GROUP_PASS'
   else
-    echo 'PR359_CBA_EXCEPTIONAL_PAYMENT_GROUP_FAIL' >&2
+    echo 'PR359_CBA_EXCEPTIONAL_EDIT_GROUP_FAIL' >&2
     runtime_failed=1
   fi
   # Protect field-reading replay intent before extracting the clean schema.
