@@ -164,6 +164,7 @@ test("finance lock source contract retains reverse edges and fails closed on dri
   d4:[root+"20261114130000_powerhub_financial_d4_operational_source_period_guard.sql","a7bda70faf1325edca9a287905eeaa77da2da4832e2c53fb5cb282dbb71df8b3"],
   settlement:[root+"20261104231115_powerhub_inventory_accounting_treatment.sql","9a70701fa907582b5100fafcf17e045e9306a3b709d427d3b155a638f3409380"],
   attachment:[root+"20261104131827_powerhub_financial_settlement_source_write_guard.sql","86f30da92bed02725c18293712be3a4210f6109fa5717138a1f1ea5dc744a72c"],
+  b416:[root+"20261112193000_powerhub_financial_b416_supplier_source_correction.sql","cca2387ef152cce7b11ead540f69d840e6d4024fbfd54b336ea3ac67b1ddc835"],
   close:[root+"20261114203000_powerhub_financial_d6_versioned_accrual_fingerprint.sql","dfd656bfc0202a6ecfdec091ea2da49f87cb5610540f051fe22b38210e5e1c7c"],
   supplierDate:[root+"20261021134343_powerhub_supplier_returns_integrated.sql","155a792b4d00e636ea0f26b71cfbc3900e3b57bdaa4e6343ce819984d336b793"],
   expenseDate:[root+"0002_powerhub_operations.sql","a5c2b74b13bddb604fd349fb8845c76174d89dbf6addd4a575b191b4751f7733"],
@@ -178,7 +179,8 @@ test("finance lock source contract retains reverse edges and fails closed on dri
  const latest=new Map();
  const roots={powerhub_create_expense_with_account:"expense",powerhub_inventory_return_to_supplier:"supplier",
   powerhub_pay_payroll:"payroll",powerhub_financial_accrual_guard_source_write:"d3",
-  powerhub_financial_accrual_guard_d4_sources:"d4",powerhub_financial_accrual_period_lock:"close"};
+  powerhub_financial_accrual_guard_d4_sources:"d4",powerhub_financial_accrual_period_lock:"close",
+  powerhub_financial_supplier_payment_correction_approve_post:"b416"};
  for(const file of (await readdir(root)).filter(x=>x.endsWith(".sql")).sort()){
   const body=await readFile(root+file,"utf8");
   for(const m of body.matchAll(/create\s+(?:or\s+replace\s+)?function\s+public\.(\w+)\s*\(/gi)){
@@ -207,12 +209,21 @@ test("finance lock source contract retains reverse edges and fails closed on dri
  ordered("attachment","before insert or update or delete on public.account_transactions","before insert or update or delete on public.supplier_purchase_returns");
  ordered("settlement","when 'supplier_purchase_returns' then","if new.status='posted' then","'powerhub-financial-settlement-site:'");
  ordered("close","function public.powerhub_financial_accrual_period_lock","'powerhub:accrual-period:'","period=p_period for update;");
+ ordered("b416","function public.powerhub_financial_supplier_payment_correction_approve_post",
+  "v_current_period:=to_char(clock_timestamp() at time zone 'asia/gaza','yyyy-mm')",
+  "'powerhub:accrual-period:'||p_tenant_id||':'||p_site_id||':'||v_current_period",
+  "'powerhub:gl-site:'","'powerhub:supplier-correction:'","id=p_correction_id for update;",
+  "if c.status='posted' then","return jsonb_build_object","from public.supplier_payments",
+  "and site_id=p_site_id for update;","from public.company_accounts",
+  "where id=p.company_account_id and tenant_id=p_tenant_id for update;",
+  "b416_correction_period_changed_while_waiting","insert into public.account_transactions");
  ordered("overlay","'powerhub_create_expense_with_account'","expected:=regexp_replace(original,raw_pattern,'','i')","inter_site_settlement_locks");
  const contract={
   expense:["account","currentPeriod","settlement"],
   supplierCashReturn:["account","settlement","currentPeriod"],
   payroll:["account","currentPeriod","settlement","originalPeriodIfDistinct"],
   periodClose:["targetPeriod","reviewRow"],
+  supplierCorrection:["currentPeriod","glSite","correctionKey","reviewRow","paymentRow","account","settlement"],
   unresolved:["external/dynamic callers","live installed trigger/FK graph","Delta publication rank"],
   globalLockOrderApproved:false,
  };
@@ -228,9 +239,11 @@ test("finance lock source contract retains reverse edges and fails closed on dri
  const edge=(path,a,b)=>path.indexOf(a)>=0&&path.indexOf(a)<path.indexOf(b);
  assert.ok(edge(contract.expense,"currentPeriod","settlement"));
  assert.ok(edge(contract.supplierCashReturn,"settlement","currentPeriod"));
+ assert.ok(edge(contract.supplierCorrection,"currentPeriod","account"));
+ assert.ok(edge(contract.expense,"account","currentPeriod"));
  const classRankConflicts=[
   {classes:["currentPeriod","settlement","currentPeriod"],sources:["expense","supplierCashReturn"]},
-  {classes:["account","currentPeriod","account"],sources:["expense/supplierCashReturn/payroll","hypothetical transfer-only prelock"],hypothetical:true},
+  {classes:["account","currentPeriod","account"],sources:["expense","supplierCorrection"],scope:"shared tenant, site, account, and Gaza month; source only"},
  ];
  assert.equal(contract.globalLockOrderApproved,false);
  t.diagnostic(JSON.stringify({...contract,classRankConflicts}));

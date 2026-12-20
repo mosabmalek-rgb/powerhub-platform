@@ -31,7 +31,14 @@ BEGIN
   ('public.powerhub_inventory_record_stock_movement(bigint,bigint,bigint,bigint,bigint,text,numeric,numeric,bigint,text,text,text)',
    ARRAY[':inventory-stock:','insert into public.inventory_stock_movements']),
   ('public.powerhub_financial_accrual_period_lock(bigint,bigint,text,bigint)',
-   ARRAY['powerhub:accrual-period:','from public.financial_accrual_period_reviews','for update;'])
+   ARRAY['powerhub:accrual-period:','from public.financial_accrual_period_reviews','for update;']),
+  ('public.powerhub_financial_supplier_payment_correction_approve_post(bigint,bigint,bigint,bigint)',
+   ARRAY['v_current_period:=to_char(clock_timestamp() at time zone ''asia/gaza''',
+    'powerhub:accrual-period:','powerhub:gl-site:','powerhub:supplier-correction:',
+    'id=p_correction_id for update;','if c.status=''posted'' then',
+    'from public.supplier_payments','and site_id=p_site_id for update;',
+    'from public.company_accounts','where id=p.company_account_id and tenant_id=p_tenant_id for update;',
+    'b416_correction_period_changed_while_waiting','insert into public.account_transactions'])
  ) AS e(signature,anchors) LOOP
   routine:=to_regprocedure(edge.signature);
   IF routine IS NULL THEN RAISE EXCEPTION 'CB_A_INSTALLED_FINANCE_LOCK_ROUTINE_MISSING: %',edge.signature; END IF;
@@ -62,7 +69,7 @@ BEGIN
      AND strpos(pg_get_functiondef(t.tgfoid),edge.lock_prefix)>0
   ) THEN RAISE EXCEPTION 'CB_A_INSTALLED_FINANCE_LOCK_TRIGGER_DRIFT: %.%',edge.relation_name,edge.trigger_name; END IF;
  END LOOP;
- RAISE NOTICE 'PR359_CBA_INSTALLED_FINANCE_LOCK_EDGES_PASS routines=5 before_row_guards=6 known_conflicts_retained=true global_lock_order_approved=false';
+ RAISE NOTICE 'PR359_CBA_INSTALLED_FINANCE_LOCK_EDGES_PASS routines=6 before_row_guards=6 supplier_correction_account_period_conflict_retained=true known_conflicts_retained=true global_lock_order_approved=false';
 END $installed_finance$;
 -- Include incoming as well as outgoing references. Row writers may enter
 -- this cohort through referential actions even when they never call an RPC.
@@ -71,7 +78,8 @@ DECLARE
  cohort regclass[] := ARRAY[
   'public.expenses'::regclass,'public.inventory_stock_movements'::regclass,
   'public.payroll_runs'::regclass,'public.account_transactions'::regclass,
-  'public.supplier_purchase_returns'::regclass,'public.company_accounts'::regclass
+  'public.supplier_purchase_returns'::regclass,'public.company_accounts'::regclass,
+  'public.financial_supplier_payment_corrections'::regclass,'public.supplier_payments'::regclass
  ];
  required record; edge record; edges integer := 0;
 BEGIN
@@ -79,7 +87,9 @@ BEGIN
   ('public.account_transactions'::regclass,'account_id','public.company_accounts'::regclass),
   ('public.payroll_runs'::regclass,'paid_from_account_id','public.company_accounts'::regclass),
   ('public.inventory_stock_movements'::regclass,'warehouse_id','public.inventory_warehouses'::regclass),
-  ('public.payroll_items'::regclass,'payroll_run_id','public.payroll_runs'::regclass)
+  ('public.payroll_items'::regclass,'payroll_run_id','public.payroll_runs'::regclass),
+  ('public.financial_supplier_payment_corrections'::regclass,'payment_id','public.supplier_payments'::regclass),
+  ('public.financial_supplier_payment_corrections'::regclass,'original_gl_entry_id','public.financial_gl_entries'::regclass)
  ) AS r(child_table,child_column,parent_table) LOOP
   IF NOT EXISTS (
    SELECT 1 FROM pg_constraint c

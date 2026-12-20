@@ -50,3 +50,19 @@ check no cash posting survives rollback. This is not a universal rank: it does
 not rearrange source-vs-account conflicts around B416/close, or certify other
 stock, FK, publication, and external writer paths. Global acceptance remains
 false.
+
+## Remaining account versus period edge
+
+The pinned B4.16 supplier correction approval reads the correction, takes the
+current Gaza period and GL site keys, serializes the correction, then locks
+the supplier payment and its tenant-scoped company account before the refund.
+The expense RPC retains the opposite account-before-period order. The source
+contract binds both directions; the scopes can overlap when the two operations
+use the same tenant, site, account, and month. This is evidence of an ordering
+conflict in reviewed source, not evidence of an observed runtime deadlock.
+
+The correction chooses its month with the wall clock and revalidates it after
+waiting; expense uses the transaction timestamp. A repair must preserve this
+distinction, posted replay, maker/checker and GL evidence. Do not move the
+account lock above the correction and payment locks without accounting for
+the ordinary supplier-payment reversal path.
