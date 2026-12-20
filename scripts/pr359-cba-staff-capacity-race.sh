@@ -6,7 +6,7 @@ cba_staff_capacity_race() (
  [[ "$GITHUB_ACTIONS" == true && "$GITHUB_REF" == refs/heads/test/cba-runtime-integration-20261207 ]]
  work="$(mktemp -d)"
  holder= waiter=
- trap 'for pid in "$holder" "$waiter"; do if [[ -n "$pid" ]]; then wait "$pid" || :; fi; done; rm -rf "$work"' EXIT
+ trap ': >"$work/abort"; for pid in "$holder" "$waiter"; do if [[ -n "$pid" ]]; then wait "$pid" || :; fi; done; rm -rf "$work"' EXIT
  scope="$(sql -qAt <<'SQL'
 BEGIN;
 DO $fixture$
@@ -62,19 +62,18 @@ ROLLBACK;
 SQL
  )"
  [[ "$probe" =~ ^[0-9]+\|"$target"$ ]]
- sql -qAt >"$work/holder" 2>&1 <<SQL &
+ cba_hold_until_observed "$work" COMMIT >"$work/holder" 2>&1 <<SQL &
 BEGIN;
 SET LOCAL statement_timeout='30s';
 SET LOCAL ROLE service_role;
-SET LOCAL application_name='cba_staff_capacity_holder';
+SET LOCAL idle_in_transaction_session_timeout='35s';
 SELECT profile_id,is_active,replayed FROM public.powerhub_update_staff_profile_status($tenant,$site,$actor,$first,'restore',NULL,NULL,true);
-SELECT pg_sleep(10);
-COMMIT;
+SET LOCAL application_name='cba_staff_capacity_holder';
 SQL
  holder=$!
  ready=false
  for ((i=0;i<60;i++)); do
-  if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND application_name='cba_staff_capacity_holder' AND wait_event='PgSleep');" </dev/null)" == t ]]; then ready=true; break; fi
+  if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND application_name='cba_staff_capacity_holder' AND state='idle in transaction' AND wait_event='ClientRead');" </dev/null)" == t ]]; then ready=true; break; fi
   kill -0 "$holder" 2>/dev/null || break
   sleep 0.1
  done
@@ -95,6 +94,7 @@ SQL
   sleep 0.1
  done
  [[ "$blocked" == true ]] || { cat "$work/waiter" >&2; echo CB_A_STAFF_CAPACITY_EXACT_LOCK_NOT_OBSERVED >&2; exit 1; }
+ : >"$work/release"
  if ! wait "$holder"; then holder=; cat "$work/holder" >&2; exit 1; fi
  holder=
  [[ "$(head -n1 "$work/holder")" == "$first|t|f" ]]

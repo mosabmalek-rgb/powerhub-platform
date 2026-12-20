@@ -82,3 +82,18 @@ and site serialization and does not take a new account lock or post a refund.
 Installed source checks are not transactional approval evidence: the release
 still needs authorized maker/checker, real documented opening, concurrent
 expense, rollback, postings and exact replay tests on the restored database.
+
+## Multi-line receiving and Delta ordering
+
+The historical receipt writes its receipt header before the first stock
+key, then takes warehouse/item keys in purchase-line order; those line IDs
+do not establish item order. The header emits the receipt Delta cursor, and
+supplier return already takes sorted item keys before downstream writes.
+
+The disposable candidate validates and locks all scoped lines after the
+purchase row, takes distinct item keys in ascending order, then writes the
+header. Exact replay returns before these new locks. The restored witness
+uses a two-line receipt with descending item order and separate blockers for
+the lowest stock key and the receipt Delta cursor. It checks explicit waiter
+identity, key ownership, rollback, exact cost and quantity, and replay.
+This does not certify every FK/Delta/period ordering or hosted parity.

@@ -496,4 +496,72 @@ BEGIN
  RAISE NOTICE 'PR359_CBA_SUPPLIER_CORRECTION_ACCOUNT_BEFORE_PERIOD_CANDIDATE_INSTALLED; exact eligibility and guards retained; global approval false';
 END
 $supplier_correction_approval_lane$;
+-- Validate and lock all receipt lines before taking distinct warehouse/item
+-- keys. Supplier returns use the same item order. No receipt/Delta write may
+-- run while the transaction still needs to acquire a stock key.
+DO $purchase_receipt_stock_lane$
+DECLARE
+ target regprocedure := 'public.powerhub_inventory_receive_purchase(bigint,bigint,bigint,bigint,date,text,text,jsonb)'::regprocedure;
+ original text; expected text; before_meta jsonb; after_meta jsonb;
+ var_anchor constant text := '  v_stock_movement_id bigint;';
+ header_anchor constant text := '  insert into public.supplier_purchase_receipts(';
+ validation constant text := $lines$  for v_line in
+    select l.purchase_line_id,l.quantity
+    from jsonb_to_recordset(p_lines) as l(purchase_line_id bigint, quantity numeric)
+    order by l.purchase_line_id
+  loop
+    select l.* into v_purchase_line
+    from public.supplier_purchase_lines as l
+    where l.tenant_id=p_tenant_id and l.purchase_id=v_purchase.id and l.id=v_line.purchase_line_id
+    for update;
+    if not found then raise exception 'PURCHASE_LINE_NOT_FOUND' using errcode='P0001'; end if;
+    if v_line.quantity > v_purchase_line.quantity-v_purchase_line.received_quantity then
+      raise exception 'OVER_RECEIPT' using errcode='P0001';
+    end if;
+
+$lines$;
+ old_lock constant text := $lock$    perform pg_advisory_xact_lock(hashtextextended(
+      p_tenant_id::text||':inventory-stock:'||v_purchase.warehouse_id::text||':'||v_purchase_line.item_id::text,0
+    ));
+
+$lock$;
+ prelock constant text := $plan$    if round(v_line.quantity*v_purchase_line.units_to_base_factor,3)<=0 then
+      raise exception 'INVALID_RECEIPT_LINES' using errcode='P0001';
+    end if;
+    v_candidate_receipt_items:=array_append(v_candidate_receipt_items,v_purchase_line.item_id);
+  end loop;
+
+  for v_candidate_receipt_item in
+    select distinct ids.item_id from unnest(v_candidate_receipt_items) as ids(item_id)
+    order by ids.item_id
+  loop
+    perform pg_advisory_xact_lock(hashtextextended(
+      p_tenant_id::text||':inventory-stock:'||v_purchase.warehouse_id::text||':'||v_candidate_receipt_item::text,0
+    ));
+  end loop;
+
+$plan$;
+ needle text;
+BEGIN
+ SELECT pg_get_functiondef(oid),to_jsonb(p)-'prosrc' INTO STRICT original,before_meta FROM pg_proc p WHERE oid=target;
+ FOREACH needle IN ARRAY ARRAY[var_anchor,header_anchor,validation,old_lock] LOOP
+  IF (length(original)-length(replace(original,needle,'')))/length(needle)<>1
+  THEN RAISE EXCEPTION 'CB_A_RECEIPT_STOCK_SOURCE_DRIFT'; END IF;
+ END LOOP;
+ IF strpos(original,'return;')=0 OR strpos(original,'return;')>=strpos(original,header_anchor)
+    OR strpos(original,header_anchor)>=strpos(original,validation)
+    OR strpos(original,validation)>=strpos(original,old_lock)
+    OR strpos(original,$status$v_purchase.status not in ('confirmed','partially_received')$status$)=0
+    OR strpos(original,'DUPLICATE_PURCHASE_LINE')=0
+ THEN RAISE EXCEPTION 'CB_A_RECEIPT_STOCK_ORDER_DRIFT'; END IF;
+ expected:=replace(original,var_anchor,var_anchor||E'\n  v_candidate_receipt_items bigint[]:=ARRAY[]::bigint[];\n  v_candidate_receipt_item bigint;');
+ expected:=replace(expected,old_lock,'');
+ expected:=replace(expected,header_anchor,validation||prelock||header_anchor);
+ EXECUTE expected;
+ SELECT to_jsonb(p)-'prosrc' INTO STRICT after_meta FROM pg_proc p WHERE oid=target;
+ IF after_meta IS DISTINCT FROM before_meta OR pg_get_functiondef(target) IS DISTINCT FROM expected
+ THEN RAISE EXCEPTION 'CB_A_RECEIPT_STOCK_METADATA_DRIFT'; END IF;
+ RAISE NOTICE 'PR359_CBA_RECEIPT_STOCK_BEFORE_DELTA_CANDIDATE_INSTALLED; validation and replay retained; global approval false';
+END
+$purchase_receipt_stock_lane$;
 COMMIT;

@@ -10,7 +10,7 @@ cba_collector_lock_race() (
   [[ "$GITHUB_ACTIONS" == true && "$GITHUB_REF" == refs/heads/test/cba-runtime-integration-20261207 ]]
   work="$(mktemp -d)"
   writer= closer= raw_holder=
-  trap 'for pid in "$writer" "$closer" "$raw_holder"; do if [[ -n "$pid" ]]; then wait "$pid" || :; fi; done; rm -rf "$work"' EXIT
+  trap ': >"$work/abort"; for pid in "$writer" "$closer" "$raw_holder"; do if [[ -n "$pid" ]]; then wait "$pid" || :; fi; done; rm -rf "$work"' EXIT
   [[ "$(sql -qAt -c "SELECT current_database()='pr359_runtime_integration_test' AND current_user='postgres' AND current_setting('cron.launch_active_jobs',true)='off' AND NOT pg_is_in_recovery()" </dev/null)" == t ]]
   # Check the installed candidate, not merely latest migration files.
   # Read-only observation is fail-closed on a missing overload/attachment
@@ -2192,6 +2192,134 @@ SQL
 )" == t ]]
   done
   echo 'PR359_CBA_RESTORED_PAYROLL_APPROVAL_PAYOUT_BOUNDARY_PASS; same run wait; rolled-back approval leaves no payout; one linked past-period payout after approval; approval replay and duplicate payout refusal; global order false' >&2
+  # A two-line receipt in reverse item order must wait on the lower stock
+  # key first, without holding the higher key, month or receipt Delta cursor.
+  # Once the stock keys are free, both must be granted before Delta can block.
+  receipt_scope="$(sql -qAt <<SQL
+BEGIN;
+SET LOCAL ROLE service_role;
+INSERT INTO public.inventory_warehouses(tenant_id,site_id,code,name,created_by_user_id)
+ VALUES($tenant,$site,'CBA-RECEIPT-PAIR','Disposable receipt warehouse',$actor) RETURNING id AS warehouse_id \gset
+INSERT INTO public.suppliers(tenant_id,supplier_code,name,default_payment_terms_days,created_by_user_id)
+ VALUES($tenant,'CBA-RECEIPT-PAIR','Disposable receipt supplier',30,$actor) RETURNING id AS supplier_id \gset
+INSERT INTO public.inventory_items(tenant_id,sku,name,category,base_unit,reorder_point,created_by_user_id)
+ VALUES($tenant,'CBA-RECEIPT-LOW','Receipt low','other','piece',0,$actor) RETURNING id AS lo \gset
+INSERT INTO public.inventory_items(tenant_id,sku,name,category,base_unit,reorder_point,created_by_user_id)
+ VALUES($tenant,'CBA-RECEIPT-HIGH','Receipt high','other','piece',0,$actor) RETURNING id AS hi \gset
+SELECT purchase_id FROM public.powerhub_inventory_create_purchase(
+ $tenant,$site,$actor,:supplier_id,:warehouse_id,'CBA-RECEIPT-PAIR',current_date,NULL,30,NULL,NULL,
+ 'cba-receipt-pair:purchase',jsonb_build_array(
+   jsonb_build_object('item_id',:hi,'quantity',2,'unit','piece','units_to_base_factor',1,'unit_price',3,'discount_amount',0,'tax_amount',0),
+   jsonb_build_object('item_id',:lo,'quantity',2,'unit','piece','units_to_base_factor',1,'unit_price',2,'discount_amount',0,'tax_amount',0))) \gset
+SELECT purchase_id AS confirmed_id FROM public.powerhub_inventory_confirm_purchase($tenant,$site,$actor,:purchase_id) \gset
+SELECT :warehouse_id,:purchase_id,:lo,:hi,
+ (SELECT id FROM public.supplier_purchase_lines WHERE tenant_id=$tenant AND purchase_id=:purchase_id AND item_id=:lo),
+ (SELECT id FROM public.supplier_purchase_lines WHERE tenant_id=$tenant AND purchase_id=:purchase_id AND item_id=:hi),
+ current_date;
+COMMIT;
+SQL
+)"
+  [[ "$receipt_scope" =~ ^([1-9][0-9]*[|]){6}[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]
+  IFS='|' read -r receipt_wh receipt_purchase receipt_lo receipt_hi receipt_lo_line receipt_hi_line receipt_date <<<"$receipt_scope"
+  [[ "$receipt_lo" -lt "$receipt_hi" && "$receipt_hi_line" -lt "$receipt_lo_line" ]]
+  receipt_call="SELECT receipt_id,replayed FROM public.powerhub_inventory_receive_purchase(
+    $tenant,$site,$actor,$receipt_purchase,'$receipt_date','cba-receipt-pair:receive',NULL,
+    jsonb_build_array(jsonb_build_object('purchase_line_id',$receipt_hi_line,'quantity',1),
+                      jsonb_build_object('purchase_line_id',$receipt_lo_line,'quantity',2)))"
+  receipt_snapshot() {
+    sql -qAt -c "SELECT
+      (SELECT count(*) FROM public.supplier_purchase_receipts WHERE tenant_id=$tenant AND purchase_id=$receipt_purchase),
+      (SELECT count(*) FROM public.inventory_stock_movements WHERE tenant_id=$tenant AND purchase_id=$receipt_purchase),
+      (SELECT coalesce(sum(received_quantity),0) FROM public.supplier_purchase_lines WHERE tenant_id=$tenant AND purchase_id=$receipt_purchase),
+      (SELECT last_cursor FROM public.powerhub_sync_scope_state WHERE tenant_id=$tenant AND site_id=$site AND entity_type='inventory_purchase_receipt_headers'),
+      (SELECT last_cursor FROM public.powerhub_sync_scope_state WHERE tenant_id=$tenant AND site_id=$site AND entity_type='inventory_stock_movements')" </dev/null
+  }
+  receipt_before="$(receipt_snapshot)"
+  [[ "$receipt_before" =~ ^0[|]0[|]0(\.000)?[|][0-9]+[|][0-9]+$ ]]
+  for receipt_edge in stock delta; do
+    rm -f "$work/release"
+    if [[ "$receipt_edge" == stock ]]; then
+      receipt_hold="SELECT pg_advisory_xact_lock(hashtextextended('$tenant:inventory-stock:$receipt_wh:$receipt_lo',0));"
+    else
+      receipt_hold="SELECT last_cursor FROM public.powerhub_sync_scope_state WHERE tenant_id=$tenant AND site_id=$site
+                    AND entity_type='inventory_purchase_receipt_headers' FOR UPDATE;"
+    fi
+    cba_hold_until_observed "$work" ROLLBACK >"$work/receipt-holder" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL statement_timeout='15s';
+SET LOCAL idle_in_transaction_session_timeout='35s';
+$receipt_hold
+SET LOCAL application_name='cba_receipt_pair_holder';
+SQL
+    raw_holder=$!
+    ready=false
+    for _ in $(seq 1 65); do
+      if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+        AND application_name='cba_receipt_pair_holder' AND state='idle in transaction' AND wait_event='ClientRead')" </dev/null)" == t ]]; then ready=true; break; fi
+      kill -0 "$raw_holder" 2>/dev/null || break
+      sleep .1
+    done
+    [[ "$ready" == true ]] || { cat "$work/receipt-holder" >&2; exit 1; }
+    sql -qAt >"$work/receipt-writer" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL statement_timeout='20s';
+SET LOCAL application_name='cba_receipt_pair_writer';
+$receipt_call;
+ROLLBACK;
+SQL
+    writer=$!
+    blocked=false
+    for _ in $(seq 1 65); do
+      if [[ "$(sql -qAt <<SQL
+WITH k AS (
+ SELECT hashtextextended('$tenant:inventory-stock:$receipt_wh:$receipt_lo',0) lo,
+        hashtextextended('$tenant:inventory-stock:$receipt_wh:$receipt_hi',0) hi,
+        hashtextextended('powerhub:accrual-period:$tenant:$site:'||
+          to_char((now() AT TIME ZONE 'Asia/Gaza')::date,'YYYY-MM'),0) month
+), a AS (
+ SELECT w.pid FROM pg_stat_activity w
+ JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(w.pid))
+ WHERE w.datname=current_database() AND h.datname=current_database()
+   AND w.wait_event_type='Lock' AND w.application_name='cba_receipt_pair_writer'
+   AND h.application_name='cba_receipt_pair_holder'
+), scope_locks AS (
+ SELECT l.granted,((l.classid::bigint<<32)|l.objid::bigint) key
+ FROM a JOIN pg_locks l ON l.pid=a.pid WHERE l.locktype='advisory' AND l.objsubid=1
+)
+SELECT EXISTS(SELECT 1 FROM a) AND k.lo<>k.hi AND
+ CASE '$receipt_edge' WHEN 'stock' THEN
+  EXISTS(SELECT 1 FROM scope_locks WHERE key=k.lo AND NOT granted)
+  AND NOT EXISTS(SELECT 1 FROM scope_locks WHERE key IN (k.hi,k.month) AND granted)
+ ELSE (SELECT count(*) FROM scope_locks WHERE key IN (k.lo,k.hi) AND granted)=2 END
+FROM k;
+SQL
+)" == t ]]; then blocked=true; break; fi
+      kill -0 "$writer" 2>/dev/null || break
+      sleep .1
+    done
+    [[ "$blocked" == true ]] || { cat "$work/receipt-writer" >&2; echo "CB_A_RECEIPT_PAIR_NOT_OBSERVED:$receipt_edge" >&2; exit 1; }
+    if [[ "$receipt_edge" == stock ]]; then
+      [[ "$(sql -qAt -c "BEGIN; SELECT count(*) FROM (SELECT 1 FROM public.powerhub_sync_scope_state
+        WHERE tenant_id=$tenant AND site_id=$site AND entity_type='inventory_purchase_receipt_headers'
+        FOR UPDATE NOWAIT) x; ROLLBACK;" </dev/null)" == 1 ]]
+    fi
+    : >"$work/release"
+    wait "$raw_holder" || { cat "$work/receipt-holder" >&2; exit 1; }; raw_holder=
+    wait "$writer" || { cat "$work/receipt-writer" >&2; exit 1; }; writer=
+    grep -Eq '^[1-9][0-9]*[|]f$' "$work/receipt-writer"
+    [[ "$(receipt_snapshot)" == "$receipt_before" ]]
+  done
+  receipt_posted="$(sql -qAt -c "SET ROLE service_role; $receipt_call" </dev/null)"
+  [[ "$receipt_posted" =~ ^[1-9][0-9]*[|]f$ ]]
+  receipt_after="$(receipt_snapshot)"
+  [[ "$receipt_after" =~ ^1[|]2[|]3(\.000)?[|][0-9]+[|][0-9]+$ ]]
+  [[ "$(sql -qAt -c "SELECT count(*)=2 AND sum(quantity)=3 AND sum(total_cost_amount)=7
+    FROM public.inventory_stock_movements WHERE tenant_id=$tenant AND site_id=$site
+      AND purchase_id=$receipt_purchase AND movement_type='purchase_receipt'" </dev/null)" == t ]]
+  [[ "$(sql -qAt -c "SET ROLE service_role; $receipt_call" </dev/null)" == "${receipt_posted%|f}|t" ]]
+  [[ "$(receipt_snapshot)" == "$receipt_after" ]]
+  echo 'PR359_CBA_RESTORED_RECEIPT_STOCK_BEFORE_DELTA_PASS reversed_lines=true lower_key_first=true both_keys_before_delta=true rollback_clean=true posted_quantity=3 posted_cost=7 exact_replay=true global_order_approved=false' >&2
   # Pure forward contract for the eventual cohort: plan exact scopes
   # without taking any advisory lock or wiring a persistent writer to it.
   sql -qAt -v planner_tenant="$tenant" -v planner_site="$site" >&2 <<'SQL'

@@ -10,6 +10,7 @@ cba_mobile_session_race() (
  work="$(mktemp -d)"
  first_pid= second_pid=
  cleanup_session_race() {
+  : >"$work/abort"
   if [[ -n "$first_pid" ]]; then wait "$first_pid" || :; fi
   if [[ -n "$second_pid" ]]; then wait "$second_pid" || :; fi
   rm -rf -- "$work"
@@ -35,10 +36,10 @@ cba_mobile_session_race() (
  [[ "$(count_touch "${touch/user_id=$actor/user_id=$other_actor}")" == 0 ]]
  [[ "$(count_touch "${touch/tenant_id=$tenant/tenant_id=$other_tenant}")" == 0 ]]
  stale
- await_sleep() {
+ await_ready() {
   local ready=false
   for ((i=0;i<100;i++)); do
-   if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND application_name='cba_mobile_first' AND wait_event='PgSleep');" </dev/null)" == t ]]; then ready=true; break; fi
+   if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND application_name='cba_mobile_first' AND state='idle in transaction' AND wait_event='ClientRead');" </dev/null)" == t ]]; then ready=true; break; fi
    if ! kill -0 "$first_pid" 2>/dev/null; then cat "$work/first" >&2; return 1; fi
    sleep 0.1
   done
@@ -54,23 +55,24 @@ cba_mobile_session_race() (
   [[ "$blocked" == true ]]
  }
  join_pair() {
+  : >"$work/release"
   if ! wait "$first_pid"; then first_pid=; cat "$work/first" >&2; return 1; fi
   first_pid=
   if ! wait "$second_pid"; then second_pid=; cat "$work/second" >&2; return 1; fi
   second_pid=
  }
  # Touch first: reclaim must wait, then re-evaluate the stale predicate.
- sql -qAt >"$work/first" 2>&1 <<SQL &
+ rm -f "$work/release"
+ cba_hold_until_observed "$work" COMMIT >"$work/first" 2>&1 <<SQL &
 BEGIN;
 SET LOCAL statement_timeout='40s';
 SET LOCAL ROLE service_role;
-SET LOCAL application_name='cba_mobile_first';
+SET LOCAL idle_in_transaction_session_timeout='35s';
 WITH touched AS ($touch) SELECT 'touched='||count(*) FROM touched;
-SELECT pg_sleep(15);
-COMMIT;
+SET LOCAL application_name='cba_mobile_first';
 SQL
  first_pid=$!
- await_sleep
+ await_ready
  sql -qAt >"$work/second" 2>&1 <<SQL &
 BEGIN;
 SET LOCAL statement_timeout='40s';
@@ -88,17 +90,17 @@ SQL
  echo 'PR359_CBA_MOBILE_TOUCH_WINS_PASS; observed row contention; stale reclaim denied'
  # Reclaim first: old access request waits and must observe revoked_at.
  stale
- sql -qAt >"$work/first" 2>&1 <<SQL &
+ rm -f "$work/release"
+ cba_hold_until_observed "$work" COMMIT >"$work/first" 2>&1 <<SQL &
 BEGIN;
 SET LOCAL statement_timeout='40s';
 SET LOCAL ROLE service_role;
-SET LOCAL application_name='cba_mobile_first';
+SET LOCAL idle_in_transaction_session_timeout='35s';
 ${login}repeat('c',64)${suffix}
-SELECT pg_sleep(15);
-COMMIT;
+SET LOCAL application_name='cba_mobile_first';
 SQL
  first_pid=$!
- await_sleep
+ await_ready
  sql -qAt >"$work/second" 2>&1 <<SQL &
 BEGIN;
 SET LOCAL statement_timeout='40s';

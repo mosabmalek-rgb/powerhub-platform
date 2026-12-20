@@ -168,7 +168,7 @@ test("finance lock source contract retains reverse edges and fails closed on dri
   close:[root+"20261114203000_powerhub_financial_d6_versioned_accrual_fingerprint.sql","dfd656bfc0202a6ecfdec091ea2da49f87cb5610540f051fe22b38210e5e1c7c"],
   supplierDate:[root+"20261021134343_powerhub_supplier_returns_integrated.sql","155a792b4d00e636ea0f26b71cfbc3900e3b57bdaa4e6343ce819984d336b793"],
   expenseDate:[root+"0002_powerhub_operations.sql","a5c2b74b13bddb604fd349fb8845c76174d89dbf6addd4a575b191b4751f7733"],
-  overlay:["supabase/tests/fixtures/pr359_cba_collector_lock_candidate_20261218.sql","5b59424326bcce7353e45eb5b65f25ad20d77efa9e42a4206aa2435cf9e70d5f"],
+  overlay:["supabase/tests/fixtures/pr359_cba_collector_lock_candidate_20261218.sql","b3bfbc2c4ec6eeebc0f3a252e1ae42face269ccd72d23eb22862b05b625b6093"],
  };
  const bind=(text,path,sha)=>{
   assert.equal(createHash("sha256").update(text).digest("hex"),sha,"lock review binding changed: "+path);
@@ -429,4 +429,23 @@ test("supplier correction candidate acquires payment and account before its post
  assert.match(lane,/replay_anchor\|\|month_and_gl/);
  assert.match(lane,/B416_MAKER_CANNOT_APPROVE_OWN_CORRECTION[\s\S]*?B416_CORRECTION_PERIOD_CHANGED_WHILE_WAITING[\s\S]*?after_meta IS DISTINCT FROM before_meta/);
  assert.match(race,/where id=p\.company_account_id and tenant_id=p_tenant_id for update;[\s\S]*?'powerhub:accrual-period:','powerhub:gl-site:'[\s\S]*?supplier_correction_account_before_period_candidate=true/);
+});
+
+test("purchase receipt candidate prevalidates all lines and takes sorted stock keys before header writes",async()=>{
+ const {readFile}=await import("node:fs/promises");
+ const [source,overlay,race]=await Promise.all([
+  readFile("supabase/migrations/20261021171000_powerhub_inventory_movement_correction.sql","utf8"),
+  readFile("supabase/tests/fixtures/pr359_cba_collector_lock_candidate_20261218.sql","utf8"),
+  readFile("scripts/pr359-cba-collector-lock-race.sh","utf8"),
+ ]);
+ const receipt=source.split("create or replace function public.powerhub_inventory_receive_purchase(")[1].split("revoke execute")[0];
+ assert.match(receipt,/insert into public\.supplier_purchase_receipts[\s\S]*order by l\.purchase_line_id[\s\S]*':inventory-stock:'/);
+ const lane=overlay.split("DO $purchase_receipt_stock_lane$")[1].split("$purchase_receipt_stock_lane$;")[0];
+ for(const tag of ['lines','lock']){
+  const exact=lane.split('$'+tag+'$')[1];assert.equal(receipt.split(exact).length,2);
+ }
+ assert.match(lane,/select distinct ids\.item_id[\s\S]*order by ids\.item_id[\s\S]*':inventory-stock:'/);
+ assert.match(lane,/replace\(expected,old_lock,''\)[\s\S]*replace\(expected,header_anchor,validation\|\|prelock\|\|header_anchor\)/);
+ assert.match(lane,/after_meta IS DISTINCT FROM before_meta/);
+ assert.match(race,/receipt_hi_line" -lt "\$receipt_lo_line[\s\S]*pg_blocking_pids[\s\S]*FOR UPDATE NOWAIT[\s\S]*PR359_CBA_RESTORED_RECEIPT_STOCK_BEFORE_DELTA_PASS/);
 });
