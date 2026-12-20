@@ -547,6 +547,86 @@ SQL
     [[ "$(sql -qAt -c "SELECT NOT EXISTS(SELECT 1 FROM public.meter_readings WHERE tenant_id=$tenant AND subscriber_id=$subscriber AND client_operation_id='$reading_order_op') AND NOT EXISTS(SELECT 1 FROM public.invoices WHERE reading_id=$reading_id)" </dev/null)" == t ]]
   done
   echo 'PR359_CBA_RESTORED_READING_COMMON_SCOPED_ROW_PASS; both writers ignore equal raw key, reject duplicate and wait on scoped subscriber row; global order false' >&2
+  # An existing duplicate is not enough: start with fresh subscribers and
+  # observe an uncommitted first reading from BOTH normal writer directions.
+  reading_pair_statement() {
+    local path="$1" op="$2"
+    if [[ "$path" == rpc ]]; then
+      printf "SELECT reading_id,replayed FROM public.powerhub_create_reading(%s,%s,%s,%s,'%s'::uuid,'%s'::timestamptz,50,'manual',NULL,NULL,'disposable first reading',false,false,true)" \
+        "$tenant" "$site" "$actor" "$fresh_subscriber" "$op" "$reading_stamp"
+    else
+      printf "INSERT INTO public.meter_readings(tenant_id,subscriber_id,reading_at,reading_value,status,entered_by_user_id,client_operation_id) VALUES(%s,%s,'%s'::timestamptz,50,'pending_review',%s,'%s') RETURNING id,false" \
+        "$tenant" "$fresh_subscriber" "$reading_stamp" "$actor" "$op"
+    fi
+  }
+  first_case=0
+  for direction in rpc direct; do
+    if [[ "$direction" == rpc ]]; then competitor=direct; else competitor=rpc; fi
+    for outcome in COMMIT ROLLBACK; do
+      first_case=$((first_case+1))
+      first_phone="$(printf '00000901%02d' "$first_case")"
+      fresh_subscriber="$(sql -qAt -c "SET ROLE service_role; SELECT subscriber_id FROM public.powerhub_create_subscriber(
+        $tenant,$site,$actor,'CB-A first reading $first_case','$first_phone',NULL,NULL,'residential',gen_random_uuid(),9999)" </dev/null)"
+      [[ "$fresh_subscriber" =~ ^[1-9][0-9]*$ ]]
+      [[ "$(sql -qAt -c "SELECT count(*) FROM public.meter_readings WHERE subscriber_id=$fresh_subscriber AND tenant_id=$tenant" </dev/null)" == 0 ]]
+      first_op="$(printf 'cba00000-0000-4000-8000-%012d' "$((920+2*first_case))")"
+      second_op="$(printf 'cba00000-0000-4000-8000-%012d' "$((921+2*first_case))")"
+      first_write="$(reading_pair_statement "$direction" "$first_op")"
+      second_write="$(reading_pair_statement "$competitor" "$second_op")"
+      sql -qAt >"$work/reading-first" 2>&1 <<SQL &
+BEGIN ISOLATION LEVEL READ COMMITTED;
+SET LOCAL ROLE service_role;
+SET LOCAL application_name='cba_first_reading_holder';
+SET LOCAL statement_timeout='16s';
+$first_write;
+SELECT pg_sleep(6);
+$outcome;
+SQL
+      raw_holder=$!
+      ready=false
+      for _ in $(seq 1 40); do
+        if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND application_name='cba_first_reading_holder' AND wait_event='PgSleep')" </dev/null)" == t ]]; then ready=true; break; fi
+        kill -0 "$raw_holder" 2>/dev/null || break
+        sleep .1
+      done
+      [[ "$ready" == true ]] || { cat "$work/reading-first" >&2; exit 1; }
+      [[ "$(sql -qAt -c "SELECT count(*) FROM public.meter_readings WHERE subscriber_id=$fresh_subscriber AND tenant_id=$tenant" </dev/null)" == 0 ]]
+      sql -qAt >"$work/reading-competitor" 2>&1 <<SQL &
+BEGIN ISOLATION LEVEL READ COMMITTED;
+SET LOCAL ROLE service_role;
+SET LOCAL application_name='cba_first_reading_competitor';
+SET LOCAL lock_timeout='12s';
+SET LOCAL statement_timeout='16s';
+$second_write;
+COMMIT;
+SQL
+      writer=$!
+      blocked=false
+      for _ in $(seq 1 40); do
+        if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity a JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(a.pid)) WHERE a.datname=current_database() AND h.datname=current_database() AND a.application_name='cba_first_reading_competitor' AND h.application_name='cba_first_reading_holder' AND a.wait_event_type='Lock' AND a.wait_event<>'advisory')" </dev/null)" == t ]]; then blocked=true; break; fi
+        kill -0 "$writer" 2>/dev/null || break
+        sleep .1
+      done
+      [[ "$blocked" == true ]] || { cat "$work/reading-competitor" >&2; exit 1; }
+      wait "$raw_holder" || { cat "$work/reading-first" >&2; exit 1; }; raw_holder=
+      grep -Eq '^[1-9][0-9]*[|]f$' "$work/reading-first"
+      if [[ "$outcome" == COMMIT ]]; then
+        if wait "$writer"; then echo 'Competing first reading committed after the holder committed' >&2; exit 1; fi
+        grep -q 'READING_ALREADY_EXISTS_IN_CYCLE' "$work/reading-competitor"
+        winner_op="$first_op"; winner_id="$(awk -F'|' '/^[1-9][0-9]*[|]f$/{print $1}' "$work/reading-first")"
+      else
+        wait "$writer" || { cat "$work/reading-competitor" >&2; exit 1; }
+        grep -Eq '^[1-9][0-9]*[|]f$' "$work/reading-competitor"
+        winner_op="$second_op"; winner_id="$(awk -F'|' '/^[1-9][0-9]*[|]f$/{print $1}' "$work/reading-competitor")"
+      fi
+      writer=
+      [[ "$winner_id" =~ ^[1-9][0-9]*$ ]]
+      replay_statement="$(reading_pair_statement rpc "$winner_op")"
+      [[ "$(sql -qAt -c "SET ROLE service_role; $replay_statement" </dev/null)" == "$winner_id|t" ]]
+      [[ "$(sql -qAt -c "SELECT (SELECT count(*) FROM public.meter_readings WHERE subscriber_id=$fresh_subscriber AND tenant_id=$tenant)=1 AND EXISTS(SELECT 1 FROM public.meter_readings WHERE id=$winner_id AND subscriber_id=$fresh_subscriber AND tenant_id=$tenant AND client_operation_id='$winner_op' AND status='pending_review') AND NOT EXISTS(SELECT 1 FROM public.invoices WHERE subscriber_id=$fresh_subscriber AND tenant_id=$tenant)" </dev/null)" == t ]]
+    done
+  done
+  echo 'PR359_CBA_RESTORED_FIRST_READING_RACE_PASS directions=2 outcomes=2 isolation=read_committed exact_blocker=true only_one_reading=true replay_same_id=true invoices=0 global_order_approved=false' >&2
   # This subscriber has both payments and readings. Its metadata update must
   # not wait on an unrelated bigint lock. An ineligible purge must do nothing.
   initial_version="$(sql -qAt -c "SELECT updated_at FROM public.subscribers
