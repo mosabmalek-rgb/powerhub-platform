@@ -1311,9 +1311,27 @@ SQL
   # D6 holds a calendar key while building a snapshot. Check whether an
   # active account row associated with that exact site is a reverse edge,
   # without treating a positive result as a proof about every close path.
-  d6_month="$(sql -qAt -c "SELECT to_char((now() AT TIME ZONE 'Asia/Gaza') - interval '2 months','YYYY-MM')" </dev/null)"
-  [[ "$d6_month" =~ ^[0-9]{4}-[0-9]{2}$ ]]
-  d6_draft="$(sql -qAt <<SQL
+  for d6_months_back in 2 3; do
+    d6_expected_expense=0
+    d6_month="$(sql -qAt -c "SELECT to_char((now() AT TIME ZONE 'Asia/Gaza') - make_interval(months => $d6_months_back),'YYYY-MM')" </dev/null)"
+    [[ "$d6_month" =~ ^[0-9]{4}-[0-9]{2}$ ]]
+    if [[ "$d6_months_back" == 3 ]]; then
+      # A dated, linked fixture on a fresh site in this disposable restore.
+      # Normal INSERT triggers stay enabled; no historical operation is altered.
+      d6_expected_expense=7.25
+      d6_expense="$(sql -qAt <<SQL
+SET ROLE service_role;
+INSERT INTO public.expenses(
+ tenant_id,site_id,company_account_id,category,description,amount,
+ expense_classification,occurred_at,reference_no,created_by_user_id
+) VALUES($tenant,$sibling_site,$sibling_account,'other','Disposable historical expense',
+ $d6_expected_expense,'operating',('$d6_month-15 12:00'::timestamp AT TIME ZONE 'Asia/Gaza'),
+ 'CBA-D6-HISTORICAL-EXP',$actor) RETURNING id;
+SQL
+)"
+      [[ "$d6_expense" =~ ^[1-9][0-9]*$ ]]
+    fi
+    d6_draft="$(sql -qAt <<SQL
 SET ROLE service_role;
 SELECT public.powerhub_financial_accrual_period_save_review(
  $tenant,$sibling_site,'$d6_month',$actor,jsonb_build_object(
@@ -1327,8 +1345,8 @@ SELECT public.powerhub_financial_accrual_period_save_review(
  'tax_reconciliation','Verified no tax activity in disposable month'));
 SQL
 )"
-  [[ "$d6_draft" =~ ^[1-9][0-9]*$ ]]
-  sql -qAt >"$work/d6-account-holder" 2>&1 <<SQL &
+    [[ "$d6_draft" =~ ^[1-9][0-9]*$ ]]
+    sql -qAt >"$work/d6-account-holder" 2>&1 <<SQL &
 BEGIN;
 SET LOCAL application_name='cba_d6_account_holder';
 SET LOCAL statement_timeout='25s';
@@ -1338,16 +1356,16 @@ SELECT a.id FROM public.company_accounts a JOIN public.company_account_sites s
 SELECT pg_sleep(10);
 ROLLBACK;
 SQL
-  raw_holder=$!
-  holder_ready=false
-  for _ in $(seq 1 45); do
-    if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
-      AND application_name='cba_d6_account_holder' AND wait_event='PgSleep')" </dev/null)" == t ]]; then holder_ready=true; break; fi
-    kill -0 "$raw_holder" 2>/dev/null || break
-    sleep 0.1
-  done
-  [[ "$holder_ready" == true ]] || { cat "$work/d6-account-holder" >&2; exit 1; }
-  d6_closed="$(sql -qAt <<SQL
+    raw_holder=$!
+    holder_ready=false
+    for _ in $(seq 1 45); do
+      if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+        AND application_name='cba_d6_account_holder' AND wait_event='PgSleep')" </dev/null)" == t ]]; then holder_ready=true; break; fi
+      kill -0 "$raw_holder" 2>/dev/null || break
+      sleep 0.1
+    done
+    [[ "$holder_ready" == true ]] || { cat "$work/d6-account-holder" >&2; exit 1; }
+    d6_closed="$(sql -qAt <<SQL
 BEGIN;
 SET LOCAL ROLE service_role;
 SET LOCAL lock_timeout='2s';
@@ -1357,32 +1375,40 @@ FROM public.powerhub_financial_accrual_period_lock($tenant,$sibling_site,'$d6_mo
 -- for cross-session wait-event visibility, with the same transaction locks.
 RESET ROLE;
 SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
-  AND application_name='cba_d6_account_holder' AND wait_event='PgSleep'),
+    AND application_name='cba_d6_account_holder' AND wait_event='PgSleep'),
  EXISTS(SELECT 1 FROM pg_locks l CROSS JOIN LATERAL
-  (SELECT hashtextextended('powerhub:accrual-period:$tenant:$sibling_site:$d6_month',0)) k(key)
-  WHERE l.pid=pg_backend_pid() AND l.locktype='advisory' AND l.granted AND l.objsubid=1
-   AND l.classid::bigint=((k.key>>32)&4294967295) AND l.objid::bigint=(k.key&4294967295));
+    (SELECT hashtextextended('powerhub:accrual-period:$tenant:$sibling_site:$d6_month',0)) k(key)
+    WHERE l.pid=pg_backend_pid() AND l.locktype='advisory' AND l.granted AND l.objsubid=1
+     AND l.classid::bigint=((k.key>>32)&4294967295) AND l.objid::bigint=(k.key&4294967295));
 COMMIT;
 SQL
 )"
-  if ! [[ "${d6_closed%$'\n'*}" =~ ^[1-9][0-9]*[|]locked[|]false[|][a-f0-9]{32}$ &&
-       "${d6_closed##*$'\n'}" == 't|t' && "${d6_closed%%|*}" == "$d6_draft" ]]; then
-    printf 'CB_A_D6_CLOSE_OBSERVATION_MISMATCH: %q\n' "$d6_closed" >&2
-    cat "$work/d6-account-holder" >&2
-    exit 1
-  fi
-  wait "$raw_holder" || { cat "$work/d6-account-holder" >&2; exit 1; }; raw_holder=
-  [[ "$(grep -E '^[1-9][0-9]*$' "$work/d6-account-holder")" == "$sibling_account" ]]
-  [[ "$(sql -qAt <<SQL
+    if ! [[ "${d6_closed%$'\n'*}" =~ ^[1-9][0-9]*[|]locked[|]false[|][a-f0-9]{32}$ &&
+         "${d6_closed##*$'\n'}" == 't|t' && "${d6_closed%%|*}" == "$d6_draft" ]]; then
+      printf 'CB_A_D6_CLOSE_OBSERVATION_MISMATCH: %q\n' "$d6_closed" >&2
+      cat "$work/d6-account-holder" >&2
+      exit 1
+    fi
+    d6_fingerprint="$(printf '%s\n' "$d6_closed" | sed -n '1s/.*|//p')"
+    wait "$raw_holder" || { cat "$work/d6-account-holder" >&2; exit 1; }; raw_holder=
+    [[ "$(grep -E '^[1-9][0-9]*$' "$work/d6-account-holder")" == "$sibling_account" ]]
+    [[ "$(sql -qAt <<SQL
 SET ROLE service_role;
 SELECT (public.powerhub_financial_accrual_period_lock($tenant,$sibling_site,'$d6_month',$b416_checker)->>'alreadyLocked')='true'
+ AND (public.powerhub_financial_accrual_period_review_status($tenant,$sibling_site,'$d6_month')->>'sourceFingerprint')='$d6_fingerprint'
  AND (public.powerhub_financial_accrual_period_review_status($tenant,$sibling_site,'$d6_month')->>'driftDetected')='false'
  AND EXISTS(SELECT 1 FROM public.financial_accrual_period_reviews
  WHERE tenant_id=$tenant AND site_id=$sibling_site AND period='$d6_month' AND id=$d6_draft
-  AND prepared_by_user_id=$actor AND locked_by_user_id=$b416_checker AND status='locked');
+    AND prepared_by_user_id=$actor AND locked_by_user_id=$b416_checker AND status='locked'
+    AND (locked_snapshot->>'operatingDirectExpenses')::numeric=$d6_expected_expense);
 SQL
 )" == t ]]
-  echo 'PR359_CBA_RESTORED_D6_CLOSE_ACCOUNT_INDEPENDENT_PASS; completed empty scoped period while account row held; canonical month key and exact locked replay' >&2
+    if [[ "$d6_months_back" == 2 ]]; then
+      echo 'PR359_CBA_RESTORED_D6_CLOSE_ACCOUNT_INDEPENDENT_PASS; completed empty scoped period while account row held; canonical month key and exact locked replay' >&2
+    else
+      echo 'PR359_CBA_RESTORED_D6_POPULATED_CLOSE_ACCOUNT_INDEPENDENT_PASS; recognized expense preserved while account row held; stable snapshot and replay' >&2
+    fi
+  done
   # Two legitimate opposite transfers in one site. Prove the reverse
   # request waits on the lower parsed warehouse ID (not request direction).
   warehouse_scope="$(sql -qAt <<SQL
