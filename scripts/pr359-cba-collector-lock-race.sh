@@ -779,6 +779,112 @@ SQL
 )" == t ]]
   done
   echo 'PR359_CBA_RESTORED_STOCK_SUPPLIER_RETURN_BOUNDARY_PASS; ordinary issue commit and rollback; actual same stock key wait; quantity and cost parity; one refund and exact return replay; global order false' >&2
+  # Two legitimate opposite transfers in one site. Prove the reverse
+  # request waits on the lower parsed warehouse ID (not request direction).
+  warehouse_scope="$(sql -qAt <<SQL
+BEGIN;
+SET LOCAL ROLE service_role;
+INSERT INTO public.inventory_items(tenant_id,sku,name,category,base_unit,reorder_point,created_by_user_id)
+ VALUES($tenant,'CBA-RANK-WITNESS','Disposable transfer item','other','piece',0,$actor) RETURNING id AS item_id \gset
+INSERT INTO public.inventory_warehouses(tenant_id,site_id,code,name,created_by_user_id)
+ VALUES($tenant,$site,'CBA-RANK-LOW','Disposable transfer first warehouse',$actor) RETURNING id AS low_id \gset
+INSERT INTO public.inventory_warehouses(tenant_id,site_id,code,name,created_by_user_id)
+ VALUES($tenant,$site,'CBA-RANK-HIGH','Disposable transfer second warehouse',$actor) RETURNING id AS high_id \gset
+SELECT movement_id FROM public.powerhub_inventory_record_stock_movement(
+ $tenant,$site,$actor,:low_id,:item_id,'adjustment_in',10,2,NULL,'CBA-RANK-SEED-LOW','Disposable valuation seed','cba-rank:seed:low') \gset
+SELECT movement_id FROM public.powerhub_inventory_record_stock_movement(
+ $tenant,$site,$actor,:high_id,:item_id,'adjustment_in',10,2,NULL,'CBA-RANK-SEED-HIGH','Disposable valuation seed','cba-rank:seed:high') \gset
+SELECT :item_id,:low_id,:high_id;
+COMMIT;
+SQL
+)"
+  [[ "$warehouse_scope" =~ ^[1-9][0-9]*[|][1-9][0-9]*[|][1-9][0-9]*$ ]]
+  IFS='|' read -r warehouse_item warehouse_low warehouse_high <<<"$warehouse_scope"
+  (( warehouse_low<warehouse_high ))
+  warehouse_forward="SELECT transfer_id FROM public.powerhub_inventory_transfer_stock(
+    $tenant,$site,$actor,$warehouse_item,$warehouse_low,$warehouse_high,3,'cba-rank:forward')"
+  warehouse_reverse="SELECT transfer_id,replayed FROM public.powerhub_inventory_transfer_stock(
+    $tenant,$site,$actor,$warehouse_item,$warehouse_high,$warehouse_low,2,'cba-rank:reverse')"
+  sql -qAt >"$work/warehouse-forward" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL application_name='cba_warehouse_rank_forward';
+$warehouse_forward;
+SELECT pg_sleep(7);
+COMMIT;
+SQL
+  raw_holder=$!
+  holder_ready=false
+  for n in {1..70}; do
+    if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND application_name='cba_warehouse_rank_forward' AND wait_event='PgSleep')" </dev/null)" == t ]]; then holder_ready=true; break; fi
+    kill -0 "$raw_holder" 2>/dev/null || break
+    sleep 0.1
+  done
+  [[ "$holder_ready" == true ]] || { cat "$work/warehouse-forward" >&2; exit 1; }
+  sql -qAt >"$work/warehouse-reverse" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL application_name='cba_warehouse_rank_reverse';
+SET LOCAL lock_timeout='12s';
+$warehouse_reverse;
+COMMIT;
+SQL
+  writer=$!
+  blocked=false
+  for n in {1..60}; do
+    if [[ "$(sql -qAt <<SQL
+WITH keys AS (
+ SELECT hashtextextended('$tenant:inventory-stock:$warehouse_low:$warehouse_item',0) AS lower_key,
+        hashtextextended('$tenant:inventory-stock:$warehouse_high:$warehouse_item',0) AS higher_key
+)
+SELECT EXISTS (
+ SELECT 1 FROM pg_stat_activity w JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(w.pid))
+ JOIN pg_locks l ON l.pid=w.pid CROSS JOIN keys k
+ WHERE w.datname=current_database() AND h.datname=current_database()
+ AND w.application_name='cba_warehouse_rank_reverse' AND h.application_name='cba_warehouse_rank_forward'
+ AND k.lower_key<>k.higher_key AND l.locktype='advisory' AND l.objsubid=1 AND NOT l.granted
+ AND l.classid::bigint=((k.lower_key>>32)&4294967295) AND l.objid::bigint=(k.lower_key&4294967295)
+ AND NOT EXISTS(SELECT 1 FROM pg_locks u WHERE u.pid=w.pid AND u.locktype='advisory' AND u.objsubid=1
+   AND u.granted AND u.classid::bigint=((k.higher_key>>32)&4294967295)
+   AND u.objid::bigint=(k.higher_key&4294967295)));
+SQL
+)" == t ]]; then blocked=true; break; fi
+    kill -0 "$writer" 2>/dev/null || break
+    sleep 0.1
+  done
+  [[ "$blocked" == true ]] || { cat "$work/warehouse-reverse" >&2; exit 1; }
+  wait "$raw_holder" || { cat "$work/warehouse-forward" >&2; exit 1; }; raw_holder=
+  wait "$writer" || { cat "$work/warehouse-reverse" >&2; exit 1; }; writer=
+  warehouse_reverse_row="$(grep -E '^[1-9][0-9]*[|]f$' "$work/warehouse-reverse")"
+  [[ "$(sql -qAt -c "SET ROLE service_role; $warehouse_reverse" </dev/null)" == "${warehouse_reverse_row%|f}|t" ]]
+  [[ "$(sql -qAt <<SQL
+WITH balances AS (
+ SELECT warehouse_id,
+  sum(CASE WHEN movement_type='adjustment_in' THEN quantity ELSE -quantity END) AS qty,
+  sum(CASE WHEN movement_type='adjustment_in' THEN total_cost_amount ELSE -total_cost_amount END) AS valuation
+ FROM public.inventory_stock_movements
+ WHERE tenant_id=$tenant AND site_id=$site AND item_id=$warehouse_item
+ GROUP BY warehouse_id
+), transfers AS (
+ SELECT t.id FROM public.inventory_stock_transfers t
+ JOIN public.inventory_stock_movements o ON o.id=t.source_movement_id AND o.tenant_id=t.tenant_id
+  AND o.site_id=t.site_id AND o.warehouse_id=t.source_warehouse_id AND o.item_id=t.item_id
+  AND o.movement_type='issue' AND o.quantity=t.quantity AND o.total_cost_amount=t.total_cost_amount
+ JOIN public.inventory_stock_movements i ON i.id=t.destination_movement_id AND i.tenant_id=t.tenant_id
+  AND i.site_id=t.site_id AND i.warehouse_id=t.destination_warehouse_id AND i.item_id=t.item_id
+  AND i.movement_type='adjustment_in' AND i.quantity=t.quantity AND i.total_cost_amount=t.total_cost_amount
+ WHERE t.tenant_id=$tenant AND t.site_id=$site AND t.item_id=$warehouse_item
+ AND ((t.operation_key='cba-rank:forward' AND t.quantity=3 AND t.source_warehouse_id=$warehouse_low
+       AND t.destination_warehouse_id=$warehouse_high AND t.total_cost_amount=6)
+   OR (t.operation_key='cba-rank:reverse' AND t.quantity=2 AND t.source_warehouse_id=$warehouse_high
+       AND t.destination_warehouse_id=$warehouse_low AND t.total_cost_amount=4))
+)
+SELECT (SELECT count(*) FROM balances)=2 AND (SELECT count(*) FROM transfers)=2
+ AND EXISTS(SELECT 1 FROM balances WHERE warehouse_id=$warehouse_low AND qty=9 AND valuation=18)
+ AND EXISTS(SELECT 1 FROM balances WHERE warehouse_id=$warehouse_high AND qty=11 AND valuation=22);
+SQL
+)" == t ]]
+  echo 'PR359_CBA_RESTORED_WAREHOUSE_TRANSFER_ORDER_PASS; reverse waits on lower canonical stock key; no higher key granted first; exact quantity and valuation; paired transfer rows and replay; global order false' >&2
   # Ordinary approval and payout use different operation keys but serialize
   # on the same payroll run row. The approver makes no further writes while
   # payout waits. Use completed months distinct from the cash posting month.
