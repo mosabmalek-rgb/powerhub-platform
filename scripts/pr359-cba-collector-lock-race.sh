@@ -864,20 +864,20 @@ SQL
   [[ "$transfer_key" =~ ^[0-9a-f-]{36}$ ]]
   sql -qAt -c "UPDATE public.company_accounts SET opening_balance=20
     WHERE id=$high_account AND tenant_id=$tenant" </dev/null
-  sql -qAt >"$work/transfer-low" 2>&1 <<SQL &
+  rm -f "$work/release"
+  cba_hold_until_observed "$work" "ROLLBACK" >"$work/transfer-low" 2>&1 <<SQL &
 BEGIN;
-SET LOCAL application_name='cba_transfer_low_holder';
+SET LOCAL idle_in_transaction_session_timeout='35s';
 SET LOCAL statement_timeout='22s';
 SELECT pg_advisory_xact_lock($account::bigint);
 SELECT id FROM public.company_accounts WHERE id=$account AND tenant_id=$tenant FOR UPDATE;
-SELECT pg_sleep(12);
-ROLLBACK;
+SET LOCAL application_name='cba_transfer_low_holder';
 SQL
   raw_holder=$!
   holder_ready=false
   for _ in $(seq 1 45); do
     if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
-       AND application_name='cba_transfer_low_holder' AND wait_event='PgSleep')" </dev/null)" == t ]]; then holder_ready=true; break; fi
+       AND application_name='cba_transfer_low_holder' AND state='idle in transaction' AND wait_event='ClientRead')" </dev/null)" == t ]]; then holder_ready=true; break; fi
     kill -0 "$raw_holder" 2>/dev/null || break
     sleep 0.1
   done
@@ -904,6 +904,7 @@ SQL
   [[ "$blocked" == true ]] || { cat "$work/transfer" >&2; exit 1; }
   [[ "$(sql -qAt -c "SELECT id FROM public.company_accounts
     WHERE id=$high_account AND tenant_id=$tenant FOR UPDATE NOWAIT" </dev/null)" == "$high_account" ]]
+  : >"$work/release"
   wait "$raw_holder"; raw_holder=
   wait "$writer" || { cat "$work/transfer" >&2; exit 1; }; writer=
   transfer_ids="$(grep -E '^[1-9][0-9]*[|][1-9][0-9]*[|]f$' "$work/transfer")"
@@ -925,19 +926,19 @@ SQL
   echo 'PR359_CBA_RESTORED_ACCOUNT_TRANSFER_ROW_ORDER_PASS; high-to-low transfer waits on lower row before touching higher row; paired entries; replay deduplicates' >&2
   # Planning the legitimate GL pair must take the same low-to-high
   # account order even though the transfer source has the higher ID.
-  sql -qAt >"$work/gl-pair-account-holder" 2>&1 <<SQL &
+  rm -f "$work/release"
+  cba_hold_until_observed "$work" "ROLLBACK" >"$work/gl-pair-account-holder" 2>&1 <<SQL &
 BEGIN;
-SET LOCAL application_name='cba_gl_pair_low_holder';
+SET LOCAL idle_in_transaction_session_timeout='35s';
 SET LOCAL statement_timeout='22s';
 SELECT id FROM public.company_accounts WHERE id=$account AND tenant_id=$tenant FOR UPDATE;
-SELECT pg_sleep(12);
-ROLLBACK;
+SET LOCAL application_name='cba_gl_pair_low_holder';
 SQL
   raw_holder=$!
   holder_ready=false
   for _ in $(seq 1 45); do
     if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
-       AND application_name='cba_gl_pair_low_holder' AND wait_event='PgSleep')" </dev/null)" == t ]]; then holder_ready=true; break; fi
+       AND application_name='cba_gl_pair_low_holder' AND state='idle in transaction' AND wait_event='ClientRead')" </dev/null)" == t ]]; then holder_ready=true; break; fi
     kill -0 "$raw_holder" 2>/dev/null || break
     sleep 0.1
   done
@@ -963,6 +964,7 @@ SQL
   [[ "$blocked" == true ]] || { cat "$work/gl-pair-plan" >&2; exit 1; }
   [[ "$(sql -qAt -c "SELECT id FROM public.company_accounts
     WHERE id=$high_account AND tenant_id=$tenant FOR UPDATE NOWAIT" </dev/null)" == "$high_account" ]]
+  : >"$work/release"
   wait "$raw_holder" || { cat "$work/gl-pair-account-holder" >&2; exit 1; }; raw_holder=
   wait "$writer" || { cat "$work/gl-pair-plan" >&2; exit 1; }; writer=
   gl_pair_fingerprint="$(grep -E '^[a-f0-9]{64}$' "$work/gl-pair-plan")"
@@ -993,19 +995,19 @@ SQL
   [[ "$sibling_site" -gt "$site" ]]
   inter_key="$(sql -qAt -c 'SELECT gen_random_uuid()' </dev/null)"
   [[ "$inter_key" =~ ^[0-9a-f-]{36}$ ]]
-  sql -qAt >"$work/inter-site-holder" 2>&1 <<SQL &
+  rm -f "$work/release"
+  cba_hold_until_observed "$work" "ROLLBACK" >"$work/inter-site-holder" 2>&1 <<SQL &
 BEGIN;
-SET LOCAL application_name='cba_inter_site_lower';
+SET LOCAL idle_in_transaction_session_timeout='35s';
 SET LOCAL statement_timeout='24s';
 SELECT pg_advisory_xact_lock(hashtextextended('powerhub-financial-settlement-site:$tenant:$site',0));
-SELECT pg_sleep(12);
-ROLLBACK;
+SET LOCAL application_name='cba_inter_site_lower';
 SQL
   raw_holder=$!
   holder_ready=false
   for _ in $(seq 1 55); do
     if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity
-      WHERE datname=current_database() AND application_name='cba_inter_site_lower' AND wait_event='PgSleep')" </dev/null)" == t ]]; then holder_ready=true; break; fi
+      WHERE datname=current_database() AND application_name='cba_inter_site_lower' AND state='idle in transaction' AND wait_event='ClientRead')" </dev/null)" == t ]]; then holder_ready=true; break; fi
     kill -0 "$raw_holder" 2>/dev/null || break
     sleep 0.1
   done
@@ -1044,6 +1046,7 @@ SQL
     sleep 0.1
   done
   [[ "$blocked" == true ]] || { cat "$work/inter-site-transfer" >&2; exit 1; }
+  : >"$work/release"
   wait "$raw_holder"; raw_holder=
   wait "$writer" || { cat "$work/inter-site-transfer" >&2; exit 1; }; writer=
   [[ "$(sql -qAt <<SQL
@@ -1069,20 +1072,20 @@ SQL
   [[ "$expense_key" =~ ^[0-9a-f-]{36}$ ]]
   expense_call="SELECT expense_id,transaction_id FROM public.powerhub_create_expense_with_account_idempotent(
     $tenant,$site,$actor,NULL,$account,'other','Disposable expense calendar',1,'CBA-EXP-CALENDAR','$expense_key')"
-  sql -qAt >"$work/expense-period-holder" 2>&1 <<SQL &
+  rm -f "$work/release"
+  cba_hold_until_observed "$work" "ROLLBACK" >"$work/expense-period-holder" 2>&1 <<SQL &
 BEGIN;
-SET LOCAL application_name='cba_expense_period_holder';
+SET LOCAL idle_in_transaction_session_timeout='35s';
 SET LOCAL statement_timeout='20s';
 SELECT pg_advisory_xact_lock(hashtextextended('powerhub:accrual-period:$tenant:$site:'||
  to_char(now() AT TIME ZONE 'Asia/Gaza','YYYY-MM'),0));
-SELECT pg_sleep(8);
-ROLLBACK;
+SET LOCAL application_name='cba_expense_period_holder';
 SQL
   raw_holder=$!
   holder_ready=false
   for _ in $(seq 1 45); do
     if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
-      AND application_name='cba_expense_period_holder' AND wait_event='PgSleep')" </dev/null)" == t ]]; then holder_ready=true; break; fi
+      AND application_name='cba_expense_period_holder' AND state='idle in transaction' AND wait_event='ClientRead')" </dev/null)" == t ]]; then holder_ready=true; break; fi
     kill -0 "$raw_holder" 2>/dev/null || break
     sleep 0.1
   done
@@ -1115,6 +1118,7 @@ SQL
     sleep 0.1
   done
   [[ "$blocked" == true ]] || { cat "$work/expense-rollback" >&2; exit 1; }
+  : >"$work/release"
   wait "$raw_holder"; raw_holder=
   wait "$writer" || { cat "$work/expense-rollback" >&2; exit 1; }; writer=
   [[ "$(sql -qAt -c "SELECT NOT EXISTS(SELECT 1 FROM public.powerhub_expense_offline_operation_results
@@ -1143,18 +1147,18 @@ SQL
     actor_lock="FOR UPDATE"
     actor_timeout="12s"
     if [[ "$actor_mode" == compatible ]]; then actor_lock="FOR NO KEY UPDATE"; actor_timeout="2s"; fi
-    sql -qAt >"$work/expense-fk-holder" 2>&1 <<SQL &
+    rm -f "$work/release"
+    cba_hold_until_observed "$work" "ROLLBACK" >"$work/expense-fk-holder" 2>&1 <<SQL &
 BEGIN;
-SET LOCAL application_name='cba_expense_actor_holder';
+SET LOCAL idle_in_transaction_session_timeout='35s';
 SET LOCAL statement_timeout='15s';
 SELECT id FROM public.users WHERE id=$actor $actor_lock;
-SELECT pg_sleep(7);
-ROLLBACK;
+SET LOCAL application_name='cba_expense_actor_holder';
 SQL
     raw_holder=$!
     expense_actor_holder_ready() {
       [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
-        AND application_name='cba_expense_actor_holder' AND wait_event='PgSleep')" </dev/null)" == t ]]
+        AND application_name='cba_expense_actor_holder' AND state='idle in transaction' AND wait_event='ClientRead')" </dev/null)" == t ]]
     }
     holder_ready=false
     for _ in $(seq 1 45); do
@@ -1185,7 +1189,7 @@ SELECT EXISTS(
  JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(w.pid))
  WHERE w.datname=current_database() AND h.datname=current_database()
    AND w.application_name='cba_expense_actor_writer' AND h.application_name='cba_expense_actor_holder'
-   AND w.wait_event_type='Lock' AND w.wait_event IN ('transactionid','tuple') AND h.wait_event='PgSleep'
+   AND w.wait_event_type='Lock' AND w.wait_event IN ('transactionid','tuple') AND h.state='idle in transaction' AND h.wait_event='ClientRead'
    AND NOT EXISTS (
     SELECT 1 FROM (VALUES
      (hashtextextended('powerhub:accrual-period:$tenant:$site:'||to_char(w.xact_start AT TIME ZONE 'Asia/Gaza','YYYY-MM'),0)),
@@ -1203,6 +1207,7 @@ SQL
       done
       [[ "$blocked" == true ]] || { cat "$work/expense-fk-holder" "$work/expense-fk-writer" >&2; echo CB_A_EXPENSE_ACTOR_FK_ORDER_NOT_OBSERVED >&2; exit 1; }
     fi
+    : >"$work/release"
     wait "$raw_holder" || { cat "$work/expense-fk-holder" >&2; exit 1; }; raw_holder=
     [[ "$(head -n1 "$work/expense-fk-holder")" == "$actor" ]]
     if [[ -n "$writer" ]]; then
@@ -1274,20 +1279,20 @@ SQL
     stock_return="SELECT return_id,replayed FROM public.powerhub_inventory_return_to_supplier(
       $tenant,$site,$actor,$stock_purchase,'$stock_date','cba-stock-return:return:$stock_case','Disposable stock return',NULL,
       jsonb_build_array(jsonb_build_object('purchase_line_id',$stock_line,'quantity',1)),1,$account)"
-    sql -qAt >"$work/stock-issue-$stock_case" 2>&1 <<SQL &
+    rm -f "$work/release"
+    cba_hold_until_observed "$work" "$stock_outcome" >"$work/stock-issue-$stock_case" 2>&1 <<SQL &
 BEGIN;
+SET LOCAL idle_in_transaction_session_timeout='35s';
 SET LOCAL ROLE service_role;
-SET LOCAL application_name='cba_return_stock_holder';
 SET LOCAL statement_timeout='23s';
 $stock_issue;
-SELECT pg_sleep(9);
-$stock_outcome;
+SET LOCAL application_name='cba_return_stock_holder';
 SQL
     raw_holder=$!
     holder_ready=false
     for _ in $(seq 1 45); do
       if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
-        AND application_name='cba_return_stock_holder' AND wait_event='PgSleep')" </dev/null)" == t ]]; then holder_ready=true; break; fi
+        AND application_name='cba_return_stock_holder' AND state='idle in transaction' AND wait_event='ClientRead')" </dev/null)" == t ]]; then holder_ready=true; break; fi
       kill -0 "$raw_holder" 2>/dev/null || break
       sleep 0.1
     done
@@ -1317,6 +1322,7 @@ SQL
       sleep 0.1
     done
     [[ "$blocked" == true ]] || { cat "$work/stock-return-$stock_case" >&2; exit 1; }
+    : >"$work/release"
     wait "$raw_holder" || { cat "$work/stock-issue-$stock_case" >&2; exit 1; }; raw_holder=
     wait "$writer" || { cat "$work/stock-return-$stock_case" >&2; exit 1; }; writer=
     returned="$(grep -E '^[1-9][0-9]*[|]f$' "$work/stock-return-$stock_case")"
@@ -1343,20 +1349,20 @@ SQL
   # return still replays while that same month is held by another backend.
   calendar_return="${stock_return/cba-stock-return:return:$stock_case/cba-stock-return:calendar}"
   [[ "$calendar_return" != "$stock_return" ]]
-  sql -qAt >"$work/supplier-period-holder" 2>&1 <<SQL &
+  rm -f "$work/release"
+  cba_hold_until_observed "$work" "ROLLBACK" >"$work/supplier-period-holder" 2>&1 <<SQL &
 BEGIN;
-SET LOCAL application_name='cba_supplier_period_holder';
+SET LOCAL idle_in_transaction_session_timeout='35s';
 SET LOCAL statement_timeout='22s';
 SELECT pg_advisory_xact_lock(hashtextextended('powerhub:accrual-period:$tenant:$site:'||
  to_char((now() AT TIME ZONE 'Asia/Gaza')::date,'YYYY-MM'),0));
-SELECT pg_sleep(9);
-ROLLBACK;
+SET LOCAL application_name='cba_supplier_period_holder';
 SQL
   raw_holder=$!
   holder_ready=false
   for _ in $(seq 1 45); do
     if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
-      AND application_name='cba_supplier_period_holder' AND wait_event='PgSleep')" </dev/null)" == t ]]; then holder_ready=true; break; fi
+      AND application_name='cba_supplier_period_holder' AND state='idle in transaction' AND wait_event='ClientRead')" </dev/null)" == t ]]; then holder_ready=true; break; fi
     kill -0 "$raw_holder" 2>/dev/null || break
     sleep 0.1
   done
@@ -1403,6 +1409,7 @@ SQL
     sleep 0.1
   done
   [[ "$blocked" == true ]] || { cat "$work/supplier-before-settlement" >&2; exit 1; }
+  : >"$work/release"
   wait "$raw_holder" || { cat "$work/supplier-period-holder" >&2; exit 1; }; raw_holder=
   wait "$writer" || { cat "$work/supplier-before-settlement" >&2; exit 1; }; writer=
   [[ "$(cat "$work/supplier-before-settlement")" =~ ^[1-9][0-9]*[|]f$ ]]
@@ -1439,19 +1446,19 @@ SQL
       else
         reversal_hold="SELECT id FROM public.company_accounts WHERE id=$account AND tenant_id=$tenant FOR UPDATE"
       fi
-      sql -qAt >"$work/reversal-holder" 2>&1 <<SQL &
+      rm -f "$work/release"
+      cba_hold_until_observed "$work" "ROLLBACK" >"$work/reversal-holder" 2>&1 <<SQL &
 BEGIN;
-SET LOCAL application_name='cba_reversal_account_holder';
+SET LOCAL idle_in_transaction_session_timeout='35s';
 SET LOCAL statement_timeout='20s';
 $reversal_hold;
-SELECT pg_sleep(6);
-ROLLBACK;
+SET LOCAL application_name='cba_reversal_account_holder';
 SQL
       raw_holder=$!
       holder_ready=false
       for _ in $(seq 1 40); do
         if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity
-          WHERE datname=current_database() AND application_name='cba_reversal_account_holder' AND wait_event='PgSleep')" </dev/null)" == t ]]; then holder_ready=true; break; fi
+          WHERE datname=current_database() AND application_name='cba_reversal_account_holder' AND state='idle in transaction' AND wait_event='ClientRead')" </dev/null)" == t ]]; then holder_ready=true; break; fi
         kill -0 "$raw_holder" 2>/dev/null || break
         sleep 0.1
       done
@@ -1466,7 +1473,7 @@ ROLLBACK;
 SQL
 )" == "$reversal_payment|reversed|f" ]]
         [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
-          AND application_name='cba_reversal_account_holder' AND wait_event='PgSleep')" </dev/null)" == t ]]
+          AND application_name='cba_reversal_account_holder' AND state='idle in transaction' AND wait_event='ClientRead')" </dev/null)" == t ]]
         [[ "$(sql -qAt -c "SELECT status='posted' AND NOT EXISTS(SELECT 1 FROM public.account_transactions
           WHERE tenant_id=$tenant AND account_id=$account AND reference_no='REV-SUPPLIER-PAYMENT-$reversal_payment')
           AND NOT EXISTS(SELECT 1 FROM public.supplier_ledger_entries WHERE tenant_id=$tenant AND site_id=$site
@@ -1495,6 +1502,7 @@ SQL
         done
         [[ "$blocked" == true ]] || { cat "$work/reversal-writer" >&2; exit 1; }
       fi
+      : >"$work/release"
       wait "$raw_holder" || { cat "$work/reversal-holder" >&2; exit 1; }; raw_holder=
       if [[ "$reversal_lock" == row ]]; then
         wait "$writer" || { cat "$work/reversal-writer" >&2; exit 1; }; writer=
