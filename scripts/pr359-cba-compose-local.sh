@@ -418,6 +418,12 @@ if [[ "$kind" == historical-candidate ]]; then
     echo 'PR359_CBA_READING_CYCLE_LOCK_GROUP_FAIL' >&2
     runtime_failed=1
   fi
+  if sql < supabase/tests/fixtures/pr359_cba_exceptional_payment_candidate_20261220.sql; then
+    echo 'PR359_CBA_EXCEPTIONAL_PAYMENT_GROUP_PASS'
+  else
+    echo 'PR359_CBA_EXCEPTIONAL_PAYMENT_GROUP_FAIL' >&2
+    runtime_failed=1
+  fi
   # Protect field-reading replay intent before extracting the clean schema.
   if sql < supabase/tests/fixtures/pr359_cba_mobile_reading_intent_candidate_20261216.sql; then
     echo 'PR359_CBA_MOBILE_READING_INTENT_GROUP_PASS'

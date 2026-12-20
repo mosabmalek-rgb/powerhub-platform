@@ -145,6 +145,7 @@ const required=[
  "scripts/pr359-cba-composed-correction-race.sh","supabase/tests/pr359_cba_composed_correction_race_fixture.sql",
  "supabase/tests/fixtures/pr359_cba_settlement_guard_lock_candidate_20261218.sql",
  "supabase/tests/fixtures/pr359_cba_reading_cycle_lock_candidate_20261220.sql",
+ "supabase/tests/fixtures/pr359_cba_exceptional_payment_candidate_20261220.sql",
  "supabase/tests/fixtures/pr359_cba_collector_lock_candidate_20261218.sql",
  "supabase/tests/pr359_cba_collector_lock_boundary.sql",
  "scripts/pr359-cba-collector-lock-race.sh",

@@ -17,6 +17,7 @@ const candidates=[
  "supabase/tests/fixtures/pr359_cba_historical_acl_hardening_candidate_20261217.sql",
  "supabase/tests/fixtures/pr359_cba_settlement_guard_lock_candidate_20261218.sql",
  "supabase/tests/fixtures/pr359_cba_reading_cycle_lock_candidate_20261220.sql",
+ "supabase/tests/fixtures/pr359_cba_exceptional_payment_candidate_20261220.sql",
  "supabase/tests/fixtures/pr359_cba_collector_lock_candidate_20261218.sql"
 ];
 export function reviewEntries(historicalOnly,candidateOnly,entries){

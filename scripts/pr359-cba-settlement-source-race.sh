@@ -213,8 +213,8 @@ SQL
   done
   echo 'PR359_CBA_RESTORED_SETTLEMENT_GUARD_NAMESPACE_PASS trigger_key_held=true same_key_denied=true same_value_bigint_allowed=true releases_after_commit_and_rollback=true'
   echo 'PR359_CBA_RESTORED_SETTLEMENT_SOURCE_RACE_PASS exact_site_key=true lock_commit_denies_writer=true lock_rollback_releases_writer=true payment_unchanged=true'
-  # Characterize the still-installed historical exceptional edit before
-  # replacing any locking. A real locked settlement and completed payment
+  # Verify the candidate exceptional edit of a payment reference.
+  # A real locked settlement and completed payment
   # already exist; neither the payment, its audit nor the queue can change.
   exceptional_snapshot() {
     sql -qAt -c "SELECT jsonb_build_array(to_jsonb(p),
@@ -250,6 +250,7 @@ BEGIN;
 SET LOCAL ROLE service_role;
 SET LOCAL application_name='cba_exceptional_edit_writer';
 SET LOCAL statement_timeout='16s';
+SET LOCAL lock_timeout='$( [[ "$exceptional_blocker" == raw ]] && echo 2s || echo 12s )';
 SELECT before_data->>'id'='$payment' AND after_data->>'id'='$payment'
        AND after_data->>'reference_no'='CBA-EXCEPTIONAL-PROOF'
        AND (before_data-'reference_no'-'updated_at')=(after_data-'reference_no'-'updated_at')
@@ -258,20 +259,34 @@ FROM public.powerhub_exceptional_locked_edit($tenant,$site,$exceptional_actor,'p
 SELECT count(*)=1 FROM public.audit_logs
 WHERE tenant_id=$tenant AND site_id=$site AND entity_type='payment' AND entity_id='$payment'
   AND action='exceptional_edit_locked' AND metadata->>'settlementId'='$settlement';
+DO \$deny\$
+BEGIN
+  PERFORM public.powerhub_exceptional_locked_edit($tenant,-1,$exceptional_actor,'payment',$payment,
+    'Disposable wrong scope proof',NULL,'MUST-NOT-WRITE');
+  RAISE EXCEPTION 'CB_A_EXCEPTIONAL_WRONG_SCOPE_ALLOWED';
+EXCEPTION WHEN raise_exception THEN
+  IF SQLERRM<>'EXCEPTIONAL_ENTITY_OUT_OF_SCOPE' THEN RAISE; END IF;
+END \$deny\$;
 ROLLBACK;
 SQL
     writer=$!
+    if [[ "$exceptional_blocker" == raw ]]; then
+      wait "$writer" || { cat "$work/writer" >&2; exit 1; }; writer=
+      await_holder_sleep
+      [[ "$(cat "$work/writer")" == $'t\nt' && "$(exceptional_snapshot)" == "$exceptional_before" ]]
+      wait "$holder"; holder=
+      continue
+    fi
     blocked=false
     for _ in $(seq 1 45); do
       if [[ "$(sql -qAt -c "SELECT EXISTS(
         SELECT 1 FROM pg_stat_activity w JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(w.pid))
-        JOIN pg_locks l ON l.pid=w.pid AND l.locktype='advisory' AND l.objsubid=1
-             AND l.classid::bigint=($payment::bigint>>32) AND l.objid::bigint=($payment::bigint&4294967295)
         WHERE w.datname=current_database() AND h.datname=current_database()
           AND w.application_name='cba_exceptional_edit_writer' AND h.application_name='cba_settlement_race_holder'
           AND w.wait_event_type='Lock' AND h.wait_event='PgSleep'
-          AND (('$exceptional_blocker'='raw' AND w.wait_event='advisory' AND NOT l.granted)
-            OR ('$exceptional_blocker'='row' AND w.wait_event<>'advisory' AND l.granted)))" </dev/null)" == t ]]; then blocked=true; break; fi
+          AND w.wait_event<>'advisory' AND NOT EXISTS(SELECT 1 FROM pg_locks l
+            WHERE l.pid=w.pid AND l.locktype='advisory' AND l.objsubid=1
+             AND l.classid::bigint=($payment::bigint>>32) AND l.objid::bigint=($payment::bigint&4294967295)))" </dev/null)" == t ]]; then blocked=true; break; fi
       kill -0 "$writer" 2>/dev/null || break
       sleep .1
     done
@@ -284,5 +299,5 @@ SQL
     [[ "$(cat "$work/writer")" == $'t\nt' ]]
     [[ "$(exceptional_snapshot)" == "$exceptional_before" ]]
   done
-  echo 'PR359_CBA_RESTORED_EXCEPTIONAL_PAYMENT_RAW_BEFORE_ROW_PASS exact_blockers=2 existing_locked_settlement=true reference_only=true audit_rolled_back=true payment_and_queue_unchanged=true global_order_approved=false'
+  echo 'PR359_CBA_RESTORED_EXCEPTIONAL_PAYMENT_SCOPED_ROW_PASS equal_raw_key_ignored=true exact_row_blocker=true wrong_scope_denied=true existing_locked_settlement=true reference_only=true audit_rolled_back=true payment_and_queue_unchanged=true global_order_approved=false'
 )
