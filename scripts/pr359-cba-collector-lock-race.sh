@@ -1053,6 +1053,100 @@ SQL
        WHERE tenant_id=$tenant AND site_id=$site AND reference_no='CBA-EXP-CALENDAR')
      AND NOT EXISTS(SELECT 1 FROM public.account_transactions
        WHERE tenant_id=$tenant AND account_id=$account AND reference_no='CBA-EXP-CALENDAR')" </dev/null)" == t ]]
+  # PostgreSQL RI checks request a parent key-share lock. Compare a
+  # compatible non-key holder with an exclusive holder of the same actor.
+  # The two cases use the same normal expense RPC and operation key.
+  [[ "$(sql -qAt -c "SELECT EXISTS(
+    SELECT 1 FROM pg_constraint c JOIN pg_attribute a
+      ON a.attrelid=c.conrelid AND ARRAY[a.attnum]=c.conkey
+    JOIN pg_trigger t ON t.tgconstraint=c.oid AND t.tgrelid=c.conrelid
+    WHERE c.contype='f' AND c.convalidated AND NOT c.condeferrable
+      AND c.conrelid='public.expenses'::regclass AND c.confrelid='public.users'::regclass
+      AND a.attname='created_by_user_id' AND t.tgisinternal AND t.tgenabled='O'
+      AND (t.tgtype & 4)=4)" </dev/null)" == t ]]
+  expense_cursor() {
+    sql -qAt -c "SELECT COALESCE((SELECT last_cursor FROM public.powerhub_sync_scope_state
+      WHERE tenant_id=$tenant AND site_id=$site AND entity_type='expenses'),0)" </dev/null
+  }
+  expense_cursor_before="$(expense_cursor)"
+  for actor_mode in compatible exclusive; do
+    actor_lock="FOR UPDATE"
+    actor_timeout="12s"
+    if [[ "$actor_mode" == compatible ]]; then actor_lock="FOR NO KEY UPDATE"; actor_timeout="2s"; fi
+    sql -qAt >"$work/expense-fk-holder" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL application_name='cba_expense_actor_holder';
+SET LOCAL statement_timeout='15s';
+SELECT id FROM public.users WHERE id=$actor $actor_lock;
+SELECT pg_sleep(7);
+ROLLBACK;
+SQL
+    raw_holder=$!
+    expense_actor_holder_ready() {
+      [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+        AND application_name='cba_expense_actor_holder' AND wait_event='PgSleep')" </dev/null)" == t ]]
+    }
+    holder_ready=false
+    for _ in $(seq 1 45); do
+      if expense_actor_holder_ready; then holder_ready=true; break; fi
+      kill -0 "$raw_holder" 2>/dev/null || break
+      sleep .1
+    done
+    [[ "$holder_ready" == true ]] || { cat "$work/expense-fk-holder" >&2; exit 1; }
+    sql -qAt >"$work/expense-fk-writer" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL application_name='cba_expense_actor_writer';
+SET LOCAL lock_timeout='$actor_timeout';
+SET LOCAL statement_timeout='15s';
+$expense_call;
+ROLLBACK;
+SQL
+    writer=$!
+    if [[ "$actor_mode" == compatible ]]; then
+      wait "$writer" || { cat "$work/expense-fk-writer" >&2; exit 1; }; writer=
+      expense_actor_holder_ready
+    else
+      blocked=false
+      for _ in $(seq 1 45); do
+        if [[ "$(sql -qAt <<SQL
+SELECT EXISTS(
+ SELECT 1 FROM pg_stat_activity w
+ JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(w.pid))
+ WHERE w.datname=current_database() AND h.datname=current_database()
+   AND w.application_name='cba_expense_actor_writer' AND h.application_name='cba_expense_actor_holder'
+   AND w.wait_event_type='Lock' AND w.wait_event IN ('transactionid','tuple') AND h.wait_event='PgSleep'
+   AND NOT EXISTS (
+    SELECT 1 FROM (VALUES
+     (hashtextextended('powerhub:accrual-period:$tenant:$site:'||to_char(w.xact_start AT TIME ZONE 'Asia/Gaza','YYYY-MM'),0)),
+     (hashtextextended('powerhub-financial-settlement-site:$tenant:$site',0))
+    ) AS required(key)
+    WHERE NOT EXISTS (SELECT 1 FROM pg_locks l
+      WHERE l.pid=w.pid AND l.granted AND l.locktype='advisory' AND l.objsubid=1
+      AND l.classid::bigint=((required.key>>32)&4294967295) AND l.objid::bigint=(required.key&4294967295))
+   )
+);
+SQL
+)" == t ]]; then blocked=true; break; fi
+        kill -0 "$writer" 2>/dev/null || break
+        sleep .1
+      done
+      [[ "$blocked" == true ]] || { cat "$work/expense-fk-holder" "$work/expense-fk-writer" >&2; echo CB_A_EXPENSE_ACTOR_FK_ORDER_NOT_OBSERVED >&2; exit 1; }
+    fi
+    wait "$raw_holder" || { cat "$work/expense-fk-holder" >&2; exit 1; }; raw_holder=
+    [[ "$(head -n1 "$work/expense-fk-holder")" == "$actor" ]]
+    if [[ -n "$writer" ]]; then
+      wait "$writer" || { cat "$work/expense-fk-writer" >&2; exit 1; }; writer=
+    fi
+    [[ "$(cat "$work/expense-fk-writer")" =~ ^[1-9][0-9]*[|][1-9][0-9]*$ ]]
+    [[ "$(expense_cursor)" == "$expense_cursor_before" ]]
+    [[ "$(sql -qAt -c "SELECT NOT EXISTS(SELECT 1 FROM public.expenses
+       WHERE tenant_id=$tenant AND site_id=$site AND reference_no='CBA-EXP-CALENDAR')
+       AND NOT EXISTS(SELECT 1 FROM public.account_transactions
+       WHERE tenant_id=$tenant AND account_id=$account AND reference_no='CBA-EXP-CALENDAR')
+       AND NOT EXISTS(SELECT 1 FROM public.powerhub_expense_offline_operation_results
+       WHERE tenant_id=$tenant AND operation_key='$expense_key')" </dev/null)" == t ]]
+  done
   expense_first="$(sql -qAt -c "SET ROLE service_role; $expense_call" </dev/null)"
   [[ "$expense_first" =~ ^[1-9][0-9]*[|][1-9][0-9]*$ ]]
   [[ "$(sql -qAt -c "SET ROLE service_role; $expense_call" </dev/null)" == "$expense_first" ]]
@@ -1069,6 +1163,11 @@ SELECT (SELECT count(*) FROM public.expenses WHERE tenant_id=$tenant AND site_id
    AND a.transaction_type='withdrawal' AND e.amount=1 AND a.amount=e.amount);
 SQL
 )" == t ]]
+  [[ "$(expense_cursor)" == "$((expense_cursor_before+1))" ]]
+  [[ "$(sql -qAt -c "SELECT count(*)=1 FROM public.powerhub_sync_changes
+    WHERE tenant_id=$tenant AND site_id=$site AND entity_type='expenses' AND change_type='upsert'
+      AND entity_id='${expense_first%|*}' AND cursor=$((expense_cursor_before+1))" </dev/null)" == t ]]
+  echo 'PR359_CBA_RESTORED_EXPENSE_ACTOR_FK_ORDER_PASS compatible_no_key_update=true exact_exclusive_holder=true calendar_and_settlement_held=true rollback_no_posting_or_delta=true committed_retry_one_delta=true global_order_approved=false' >&2
   echo 'PR359_CBA_RESTORED_EXPENSE_CALENDAR_BOUNDARY_PASS; actual expense RPC waits on exact period key; rollback removes both rows; committed replay one scoped withdrawal; global order remains false' >&2
   # Cross-cohort ordinary workload: finish a normal issue, then let a
   # refund-return wait on that item until the issue commits (or rolls back).
