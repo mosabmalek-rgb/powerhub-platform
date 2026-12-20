@@ -335,3 +335,17 @@ test("stock period union checks all D4 references and observes installed keys on
  assert.match(proof,/l\.objsubid=1[\s\S]*l\.classid::bigint[\s\S]*l\.objid::bigint/);
  assert.match(proof,/global_order_approved=false/);
 });
+
+test("installed advisory namespace inventory is read-only and cannot certify order", async () => {
+ const {readFile}=await import("node:fs/promises");
+ const s=await readFile("scripts/pr359-cba-collector-lock-race.sh","utf8");
+ const readOnly=s.split("BEGIN READ ONLY;")[1].split("\nROLLBACK;")[0];
+ const body=readOnly.split("DO $advisory_namespace$")[1].split("END $advisory_namespace$;")[0];
+ assert.match(body,/FROM pg_proc p JOIN pg_namespace/);
+ assert.match(body,/regexp_matches\(b\.prosrc/);
+ for (const domain of ["account","tenant","invoice","site","unclassified"])
+   assert.match(body,new RegExp("'" + domain + "'"));
+ assert.match(body,/p_refund_company_account_id/);
+ assert.match(body,/global_order_approved=false/);
+ assert.doesNotMatch(body,/PERFORM\s+(?:pg_catalog\.)?pg_advisory|EXECUTE\s+|FOR UPDATE/i);
+});

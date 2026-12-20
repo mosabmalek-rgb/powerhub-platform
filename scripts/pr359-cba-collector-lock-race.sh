@@ -111,6 +111,46 @@ BEGIN
  END LOOP;
  RAISE NOTICE 'PR359_CBA_INSTALLED_FINANCE_FK_INVENTORY_PASS edges=% runtime_lock_order_proven=false',edges;
 END $installed_finance_fk$;
+-- Numeric identifiers share the one-bigint advisory namespace. Report
+-- installed direct call sites rather than treating "account", "tenant" and
+-- "invoice" as distinct lock resources just because the variables differ.
+-- Unresolved expressions are not cleared by this bounded classifier.
+DO $advisory_namespace$
+DECLARE
+ inventory jsonb; domains integer; unresolved integer;
+BEGIN
+ WITH bodies AS MATERIALIZED (
+  SELECT p.oid::regprocedure::text AS routine,p.prosrc
+  FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+  JOIN pg_language l ON l.oid=p.prolang
+  WHERE n.nspname IN ('public','powerhub_private') AND p.prokind='f'
+    AND l.lanname IN ('sql','plpgsql') AND strpos(lower(p.prosrc),'pg_advisory_xact_lock')>0
+ ), direct AS (
+  SELECT DISTINCT b.routine, lower(x.m[1]) AS operand
+  FROM bodies b CROSS JOIN LATERAL regexp_matches(b.prosrc,
+     '\mpg_advisory_xact_lock[[:space:]]*\([[:space:]]*([a-z_][a-z_0-9]*(?:\.[a-z_][a-z_0-9]*)?)[[:space:]]*(?:::[[:space:]]*bigint[[:space:]]*)?\)',
+     'gi') AS x(m)
+ ), classified AS (
+  SELECT routine,operand,CASE
+     WHEN operand ~ '(^|[_.])account_id$' THEN 'account'
+     WHEN operand ~ '(^|[_.])tenant_id$' THEN 'tenant'
+     WHEN operand ~ '(^|[_.])invoice_id$' THEN 'invoice'
+     WHEN operand ~ '(^|[_.])site_id$' THEN 'site'
+     ELSE 'unclassified' END AS domain
+  FROM direct
+ )
+ SELECT coalesce(jsonb_agg(jsonb_build_array(routine,operand,domain)
+       ORDER BY routine COLLATE "C",operand COLLATE "C"),'[]'::jsonb),
+       count(DISTINCT domain) FILTER (WHERE domain<>'unclassified'),
+       count(*) FILTER (WHERE domain='unclassified')
+ INTO inventory,domains,unresolved FROM classified;
+ IF NOT (inventory @> jsonb_build_array(jsonb_build_array(
+    to_regprocedure('public.powerhub_inventory_return_to_supplier(bigint,bigint,bigint,bigint,date,text,text,text,jsonb,numeric,bigint)')::text,
+    'p_refund_company_account_id','account')))
+ THEN RAISE EXCEPTION 'CB_A_ADVISORY_NAMESPACE_ANCHOR_CHANGED'; END IF;
+ RAISE NOTICE 'PR359_CBA_ADVISORY_NAMESPACE_INVENTORY known_domains=% unclassified_operands=% calls=% global_order_approved=false',
+    domains,unresolved,inventory;
+END $advisory_namespace$;
 -- The callback uses the service-only limiter, then updates notification_messages.
 -- Catalog assertions are not evidence of a live subscription or delivery.
 DO $callback_boundary$
