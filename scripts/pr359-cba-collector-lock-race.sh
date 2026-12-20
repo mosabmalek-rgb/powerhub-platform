@@ -2700,12 +2700,14 @@ SQL
   stocktake_transfer_key='cba-stocktake-transfer:move'
   stocktake_transfer_call="SELECT transfer_id,replayed FROM public.powerhub_inventory_transfer_stock(
     $tenant,$site,$actor,$warehouse_item,$warehouse_low,$warehouse_high,1,'$stocktake_transfer_key')"
-  stocktake_id="$(sql -qAt <<SQL
+  prepare_cba_transfer_count() {
+    local phase="$1"
+    sql -qAt <<SQL
 BEGIN;
 SET LOCAL ROLE service_role;
 SELECT stocktake_id AS fixture_id FROM public.powerhub_inventory_create_stocktake(
  $tenant,$site,$actor,$warehouse_low,'Verify stocktake and transfer lock order',
- 'Disposable paired lock fixture','cba-stocktake-transfer:count') \gset
+ 'Disposable paired lock fixture','cba-stocktake-transfer:count:$phase') \gset
 WITH lines AS MATERIALIZED (
  SELECT item_id,system_quantity,system_unit_cost FROM public.inventory_stocktake_lines
  WHERE tenant_id=$tenant AND stocktake_id=:fixture_id ORDER BY item_id
@@ -2714,14 +2716,15 @@ SELECT count(*) AS counted FROM lines l
  CROSS JOIN LATERAL public.powerhub_inventory_record_stocktake_count(
    $tenant,$site,$actor,:fixture_id,l.item_id,
    l.system_quantity+CASE WHEN l.item_id=$warehouse_item THEN 1 ELSE 0 END,
-   l.system_unit_cost,'Disposable observed count','cba-stocktake-transfer:line:'||l.item_id) r \gset
+   l.system_unit_cost,'Disposable observed count','cba-stocktake-transfer:line:$phase:'||l.item_id) r \gset
 SELECT stocktake_id FROM public.powerhub_inventory_submit_stocktake($tenant,$site,$actor,:fixture_id)
  WHERE status='submitted' AND variance_count=1 AND NOT replayed AND :counted>0
  AND EXISTS(SELECT 1 FROM public.inventory_stocktake_lines l WHERE l.tenant_id=$tenant
    AND l.stocktake_id=:fixture_id AND l.item_id=$warehouse_item AND l.system_quantity>=1);
 COMMIT;
 SQL
-)"
+  }
+  stocktake_id="$(prepare_cba_transfer_count raw)"
   [[ "$stocktake_id" =~ ^[1-9][0-9]*$ ]]
   stocktake_post_call="SELECT status,posted_movement_count,replayed
     FROM public.powerhub_inventory_post_stocktake($tenant,$site,$actor,$stocktake_id)"
@@ -2819,6 +2822,129 @@ SQL
      WHERE tenant_id=$tenant AND site_id=$site AND entity_type='inventory_stocktake'
      AND entity_id='$stocktake_id' AND action='post'" </dev/null)" == t ]]
   echo 'PR359_CBA_RESTORED_STOCKTAKE_TRANSFER_FK_INVERSION_OBSERVED exact_warehouse=true same_stock_key=true both_transfer_stock_keys=true rollback_clean=true exact_post_replay=true global_order_approved=false' >&2
+  # Candidate only: take the already sorted stock keys before the warehouse
+  # row. Keep FOR UPDATE, the active check, the drift check, and all ACLs.
+  sql -qAt >&2 <<'SQL'
+BEGIN;
+DO $stocktake_rank$
+DECLARE
+ r regprocedure := 'public.powerhub_inventory_post_stocktake(bigint,bigint,bigint,bigint)'::regprocedure;
+ original text; modified text; before_meta jsonb; warehouse_at integer; drift_at integer;
+ warehouse_prefix text := $before$  select w.* into v_warehouse from public.inventory_warehouses w
+  where w.tenant_id=p_tenant_id and w.site_id=p_site_id and w.id=v_stocktake.warehouse_id for update;
+  if not found or not v_warehouse.is_active then raise exception 'STOCK_WAREHOUSE_INACTIVE' using errcode='P0001'; end if;
+$before$;
+ drift_anchor text := $after$  if not public.powerhub_inventory_stocktake_snapshot_is_current(p_tenant_id,p_site_id,p_stocktake_id) then$after$;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'postgres'
+    OR current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'off' OR pg_is_in_recovery()
+ THEN RAISE EXCEPTION 'CB_A_STOCKTAKE_RANK_NOT_DISPOSABLE'; END IF;
+ SELECT pg_get_functiondef(p.oid),to_jsonb(p)-'prosrc' INTO STRICT original,before_meta
+ FROM pg_proc p WHERE p.oid=r AND NOT p.prosecdef;
+ warehouse_at:=strpos(original,warehouse_prefix);
+ drift_at:=strpos(original,drift_anchor);
+ IF warehouse_at=0 OR drift_at<=warehouse_at+length(warehouse_prefix)
+   OR strpos(substr(original,warehouse_at+length(warehouse_prefix)),warehouse_prefix)>0
+   OR strpos(substr(original,drift_at+length(drift_anchor)),drift_anchor)>0
+   OR strpos(substr(original,warehouse_at,drift_at-warehouse_at),'order by l.item_id')=0
+   OR strpos(substr(original,warehouse_at,drift_at-warehouse_at),':inventory-stock:')=0
+ THEN RAISE EXCEPTION 'CB_A_STOCKTAKE_RANK_SOURCE_DRIFT'; END IF;
+ modified:=substr(original,1,warehouse_at-1)
+   ||substr(original,warehouse_at+length(warehouse_prefix),drift_at-warehouse_at-length(warehouse_prefix))
+   ||warehouse_prefix||chr(10)||substr(original,drift_at);
+ EXECUTE modified;
+ IF (SELECT to_jsonb(p)-'prosrc' FROM pg_proc p WHERE p.oid=r) IS DISTINCT FROM before_meta
+   OR pg_get_functiondef(r) IS DISTINCT FROM modified
+ THEN RAISE EXCEPTION 'CB_A_STOCKTAKE_RANK_METADATA_DRIFT'; END IF;
+END
+$stocktake_rank$;
+COMMIT;
+SQL
+  # Real writer vs writer, in both start orders. Roll back the holder so
+  # only the waiter can commit; additionally verify stale stock is refused.
+  for ranked_stocktake_first in transfer post; do
+    stocktake_id="$(prepare_cba_transfer_count "$ranked_stocktake_first")"
+    [[ "$stocktake_id" =~ ^[1-9][0-9]*$ ]]
+    stocktake_transfer_key="cba-stocktake-transfer:$ranked_stocktake_first"
+    stocktake_transfer_call="SELECT transfer_id,replayed FROM public.powerhub_inventory_transfer_stock(
+     $tenant,$site,$actor,$warehouse_item,$warehouse_low,$warehouse_high,1,'$stocktake_transfer_key')"
+    stocktake_post_call="SELECT status,posted_movement_count,replayed
+     FROM public.powerhub_inventory_post_stocktake($tenant,$site,$actor,$stocktake_id)"
+    if [[ "$ranked_stocktake_first" == transfer ]]; then
+      ranked_first="$stocktake_transfer_call"; ranked_second="$stocktake_post_call"
+    else
+      ranked_first="$stocktake_post_call"; ranked_second="$stocktake_transfer_call"
+    fi
+    ranked_cursor="$(warehouse_delta_cursor)"
+    [[ "$(stocktake_edge_snapshot)" == 'submitted|0|0' ]]
+    rm -f "$work/release"
+    cba_hold_until_observed "$work" ROLLBACK >"$work/stocktake-ranked-holder" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL statement_timeout='15s';
+SET LOCAL idle_in_transaction_session_timeout='35s';
+$ranked_first;
+SET LOCAL application_name='cba_stocktake_ranked_holder';
+SQL
+    raw_holder=$!
+    ready=false
+    for _ in $(seq 1 65); do
+      if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+        WHERE datname=current_database() AND application_name='cba_stocktake_ranked_holder'
+          AND state='idle in transaction' AND wait_event='ClientRead')" </dev/null)" == t ]]; then ready=true; break; fi
+      kill -0 "$raw_holder" 2>/dev/null || break
+      sleep .1
+    done
+    [[ "$ready" == true ]] || { cat "$work/stocktake-ranked-holder" >&2; exit 1; }
+    sql -qAt >"$work/stocktake-ranked-writer" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL statement_timeout='20s';
+SET LOCAL application_name='cba_stocktake_ranked_writer';
+$ranked_second;
+COMMIT;
+SQL
+    writer=$!
+    blocked=false
+    for _ in $(seq 1 65); do
+      ranked_probe="$(sql -qAt <<SQL
+SELECT EXISTS(SELECT 1 FROM pg_stat_activity w JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(w.pid))
+ JOIN pg_locks l ON l.pid=w.pid
+ WHERE w.datname=current_database() AND h.datname=current_database()
+   AND w.application_name='cba_stocktake_ranked_writer' AND h.application_name='cba_stocktake_ranked_holder'
+   AND l.locktype='advisory' AND l.objsubid=1 AND NOT l.granted
+   AND ((l.classid::bigint<<32)|l.objid::bigint)=hashtextextended('$tenant:inventory-stock:$warehouse_low:$warehouse_item',0));
+SQL
+)" || { echo "CB_A_STOCKTAKE_RANKED_PAIR_PROBE_FAILED:$ranked_stocktake_first" >&2; exit 1; }
+      if [[ "$ranked_probe" == t ]]; then blocked=true; break; fi
+      kill -0 "$writer" 2>/dev/null || break
+      sleep .1
+    done
+    [[ "$blocked" == true ]] || { cat "$work/stocktake-ranked-writer" >&2; echo "CB_A_STOCKTAKE_RANKED_PAIR_WAIT_MISSING:$ranked_stocktake_first" >&2; exit 1; }
+    if [[ "$ranked_stocktake_first" == transfer ]]; then
+      # Transfer owns only a warehouse FK key-share lock; a waiting stocktake
+      # must not yet take the conflicting warehouse lock.
+      [[ "$(sql -qAt -c "BEGIN; $warehouse_row FOR KEY SHARE NOWAIT; ROLLBACK;" </dev/null)" == "$warehouse_low" ]]
+    fi
+    [[ "$(stocktake_edge_snapshot)" == 'submitted|0|0' && "$(warehouse_delta_cursor)" == "$ranked_cursor" ]]
+    : >"$work/release"
+    wait "$raw_holder" || { cat "$work/stocktake-ranked-holder" >&2; exit 1; }; raw_holder=
+    wait "$writer" || { cat "$work/stocktake-ranked-writer" >&2; exit 1; }; writer=
+    if [[ "$ranked_stocktake_first" == transfer ]]; then
+      grep -q '^posted|1|f$' "$work/stocktake-ranked-writer"
+      [[ "$(sql -qAt -c "SET ROLE service_role; $stocktake_post_call" </dev/null)" == 'posted|1|t' ]]
+      [[ "$(stocktake_edge_snapshot)" == 'posted|1|0' && "$(warehouse_delta_cursor)" == "$((ranked_cursor+1))" ]]
+    else
+      ranked_transfer="$(grep -E '^[1-9][0-9]*[|]f$' "$work/stocktake-ranked-writer")"
+      [[ "$(sql -qAt -c "SET ROLE service_role; $stocktake_transfer_call" </dev/null)" == "${ranked_transfer%|f}|t" ]]
+      if sql -qAt -c "SET ROLE service_role; $stocktake_post_call" </dev/null >"$work/stocktake-ranked-stale" 2>&1; then
+        echo 'CB_A_STOCKTAKE_RANKED_ACCEPTED_STALE_SNAPSHOT' >&2; exit 1
+      fi
+      grep -q 'STOCKTAKE_STOCK_CHANGED_DURING_COUNT' "$work/stocktake-ranked-stale"
+      [[ "$(stocktake_edge_snapshot)" == 'submitted|0|1' && "$(warehouse_delta_cursor)" == "$((ranked_cursor+2))" ]]
+    fi
+  done
+  echo 'PR359_CBA_RESTORED_STOCKTAKE_TRANSFER_STOCK_RANK_PASS real_writer_pair=true both_start_orders=true same_wait_key=true warehouse_guard_preserved=true rollback_clean=true replay=true stale_denied=true global_order_approved=false' >&2
   # The receipt-only branch lane is not taken by warehouse transfers.
   # Probe each side of the stock/month cycle separately on the same site/key.
   # We never start both opposing waits at once or depend on a deadlock victim.
@@ -2928,10 +3054,9 @@ SQL
   [[ "$(sql -qAt -c "SET ROLE service_role; $receipt_transfer_call" </dev/null)" == "${calendar_transfer_posted%|f}|t" ]]
   [[ "$(receipt_transfer_snapshot)" == '0|1|2' && "$(warehouse_delta_cursor)" == "$((receipt_transfer_before+2))" ]]
   echo 'PR359_CBA_RESTORED_RECEIPT_TRANSFER_CALENDAR_INVERSION_OBSERVED shared_stock_key=true exact_period_key=true both_transfer_stock_keys=true rollback_clean=true transfer_replay=true global_order_approved=false' >&2
-  # Evidence-only candidate for fresh deferred auto receipts. Move every
-  # validated stock key ahead of purchase creation (and its D4 period guard).
-  # Keep the branch lane and all existing checks; completed replays must not
-  # start acquiring inventory keys. Immediate flows remain outside this patch.
+  # Evidence-only candidate for fresh automatic receipts in all payment modes.
+  # Move validated stock keys ahead of purchase creation/period or payment.
+  # Keep the branch lane, payment checks and replay semantics unchanged.
   sql -qAt >&2 <<'SQL'
 BEGIN;
 DO $receipt_stock_rank$
@@ -2952,11 +3077,12 @@ BEGIN
     OR strpos(original,'powerhub:auto-receive:') NOT BETWEEN 1 AND pos-1
  THEN RAISE EXCEPTION 'CB_A_RECEIPT_STOCK_RANK_SOURCE_DRIFT'; END IF;
  modified:=overlay(original placing $new_prefix$
- IF v_mode='deferred' AND p_supplier_id IS NOT NULL
-   AND NOT EXISTS(SELECT 1 FROM public.supplier_purchases p
+ IF NOT EXISTS(SELECT 1 FROM public.supplier_purchases p
       WHERE p.tenant_id=p_tenant_id AND p.operation_key=btrim(p_operation_key))
-   AND EXISTS(SELECT 1 FROM public.suppliers s
-      WHERE s.tenant_id=p_tenant_id AND s.id=p_supplier_id AND s.is_active)
+   AND (p_supplier_id IS NULL OR EXISTS(SELECT 1 FROM public.suppliers s
+      WHERE s.tenant_id=p_tenant_id AND s.id=p_supplier_id AND s.is_active))
+   AND (v_mode='deferred' OR EXISTS(SELECT 1 FROM public.company_accounts a
+      WHERE a.tenant_id=p_tenant_id AND a.id=p_company_account_id AND a.is_active))
    AND EXISTS(SELECT 1 FROM public.users u WHERE u.id=p_user_id)
  THEN
    DECLARE v_ranked_items bigint[]; v_ranked_item bigint; v_all_scoped boolean;
@@ -2991,24 +3117,41 @@ COMMIT;
 SQL
   receipt_historical_date="$(sql -qAt -c "SELECT (date_trunc('month', '$receipt_gaza_date'::date)-interval '1 month')::date" </dev/null)"
   [[ "$receipt_historical_date" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && "${receipt_historical_date%-*}" != "$receipt_gaza_month" ]]
-  for rank_scenario in current historical; do
-    rank_invoice_date="$receipt_gaza_date"
-    if [[ "$rank_scenario" == historical ]]; then rank_invoice_date="$receipt_historical_date"; fi
+  for rank_scenario in current historical registered walkin; do
+    case "$rank_scenario" in
+      current|historical)
+        rank_invoice_date="$receipt_gaza_date"
+        if [[ "$rank_scenario" == historical ]]; then rank_invoice_date="$receipt_historical_date"; fi
+        rank_purchase_key="cba-receipt-stock-rank:$rank_scenario"
+        rank_call="${auto_call/"$receipt_invoice_tuple"/"'CBA-AUTO-RANK-$rank_scenario','$rank_invoice_date'"}"
+        rank_call="${rank_call/"$auto_key"/"$rank_purchase_key"}"
+        rank_immediate=false ;;
+      registered|walkin)
+        rank_invoice_date="$receipt_date"
+        rank_supplier="$auto_supplier"
+        if [[ "$rank_scenario" == walkin ]]; then rank_supplier=NULL; fi
+        rank_call="$(immediate_receipt_call "$rank_supplier" "rank-$rank_scenario")"
+        rank_purchase_key="cba-receipt-lane:rank-$rank_scenario"
+        rank_immediate=true ;;
+    esac
     rank_invoice_month="${rank_invoice_date%-*}"
-    rank_purchase_key="cba-receipt-stock-rank:$rank_scenario"
-    rank_call="${auto_call/"$receipt_invoice_tuple"/"'CBA-AUTO-RANK-$rank_scenario','$rank_invoice_date'"}"
-    rank_call="${rank_call/"$auto_key"/"$rank_purchase_key"}"
+    rank_probe_transfer="cba-receipt-rank:probe:$rank_scenario"
+    rank_payment_before="$(lane_payment_state)"
     rank_stock_before="$(warehouse_delta_cursor)"
     rank_purchase_before="$(sql -qAt -c "$purchase_cursor" </dev/null)"
     for rank_edge in low_stock invoice_period; do
       rm -f "$work/release"
       if [[ "$rank_edge" == low_stock ]]; then
-        rank_hold="SELECT pg_advisory_xact_lock(hashtextextended('$tenant:inventory-stock:$receipt_wh:$receipt_lo',0));"
+        # Run the real competing writer. It holds this stock key and then
+        # the current period, so the receipt must queue on stock, not month.
+        rank_hold="SELECT transfer_id,replayed FROM public.powerhub_inventory_transfer_stock(
+          $tenant,$site,$actor,$receipt_lo,$receipt_wh,$warehouse_low,1,'$rank_probe_transfer');"
       else
         rank_hold="SELECT pg_advisory_xact_lock(hashtextextended('powerhub:accrual-period:$tenant:$site:$rank_invoice_month',0));"
       fi
       cba_hold_until_observed "$work" ROLLBACK >"$work/receipt-rank-holder" 2>&1 <<SQL &
 BEGIN;
+SET LOCAL ROLE service_role;
 SET LOCAL statement_timeout='15s';
 SET LOCAL idle_in_transaction_session_timeout='35s';
 $rank_hold
@@ -3056,18 +3199,23 @@ SELECT CASE '$rank_edge' WHEN 'low_stock' THEN
  AND (SELECT count(*) FROM observed WHERE key IN (low_key,high_key) AND granted)=2
  END FROM keys;
 SQL
-)" || { echo "CB_A_DEFERRED_RECEIPT_RANK_PROBE_FAILED:$rank_scenario:$rank_edge" >&2; exit 1; }
+)" || { echo "CB_A_RECEIPT_RANK_PROBE_FAILED:$rank_scenario:$rank_edge" >&2; exit 1; }
         if [[ "$rank_probe" == t ]]; then blocked=true; break; fi
         kill -0 "$writer" 2>/dev/null || break
         sleep .1
       done
-      [[ "$blocked" == true ]] || { cat "$work/receipt-rank-writer" >&2; echo "CB_A_DEFERRED_RECEIPT_RANK_NOT_OBSERVED:$rank_scenario:$rank_edge" >&2; exit 1; }
+      [[ "$blocked" == true ]] || { cat "$work/receipt-rank-writer" >&2; echo "CB_A_RECEIPT_RANK_NOT_OBSERVED:$rank_scenario:$rank_edge" >&2; exit 1; }
       [[ "$(sql -qAt -c "BEGIN; $purchase_cursor FOR UPDATE NOWAIT; ROLLBACK;" </dev/null)" == "$rank_purchase_before" ]]
       : >"$work/release"
       wait "$raw_holder" || { cat "$work/receipt-rank-holder" >&2; exit 1; }; raw_holder=
       wait "$writer" || { cat "$work/receipt-rank-writer" >&2; exit 1; }; writer=
       grep -Eq '^[1-9][0-9]*[|][1-9][0-9]*[|]f$' "$work/receipt-rank-writer"
-      [[ "$(warehouse_delta_cursor)" == "$rank_stock_before" &&
+      if [[ "$rank_edge" == low_stock ]]; then
+        grep -Eq '^[1-9][0-9]*[|]f$' "$work/receipt-rank-holder"
+      fi
+      [[ "$(warehouse_delta_cursor)" == "$rank_stock_before" && "$(lane_payment_state)" == "$rank_payment_before" &&
+         "$(sql -qAt -c "SELECT NOT EXISTS(SELECT 1 FROM public.inventory_stock_transfers
+           WHERE tenant_id=$tenant AND site_id=$site AND operation_key='$rank_probe_transfer')" </dev/null)" == t &&
          "$(sql -qAt -c "$purchase_cursor" </dev/null)" == "$rank_purchase_before" &&
          "$(sql -qAt -c "SELECT NOT EXISTS(SELECT 1 FROM public.supplier_purchases
            WHERE tenant_id=$tenant AND site_id=$site AND operation_key='$rank_purchase_key')" </dev/null)" == t ]]
@@ -3081,13 +3229,30 @@ SELECT (SELECT count(*) FROM public.supplier_purchase_receipts WHERE tenant_id=$
   FROM public.inventory_stock_movements WHERE tenant_id=$tenant AND site_id=$site AND purchase_id=$rank_purchase_id);
 SQL
 )" == t ]]
+    rank_payment_after="$(lane_payment_state)"
+    if [[ "$rank_immediate" == true ]]; then
+      IFS='|' read -r rank_payments_before rank_withdrawals_before <<<"$rank_payment_before"
+      [[ "$rank_payment_after" == "$((rank_payments_before+1))|$((rank_withdrawals_before+1))" ]]
+      [[ "$(sql -qAt <<SQL
+SELECT count(*)=1 FROM public.supplier_payment_allocations a
+ JOIN public.supplier_payments p ON p.id=a.payment_id AND p.tenant_id=a.tenant_id
+ JOIN public.account_transactions t ON t.id=p.account_transaction_id AND t.tenant_id=p.tenant_id
+WHERE a.tenant_id=$tenant AND a.purchase_id=$rank_purchase_id AND a.amount=5
+ AND p.company_account_id=$immediate_account AND p.site_id=$site AND p.status='posted'
+ AND t.site_id=$site AND t.account_id=$immediate_account AND t.transaction_type='withdrawal' AND t.amount=5
+ AND t.related_supplier_payment_id=p.id;
+SQL
+)" == t ]]
+    else
+      [[ "$rank_payment_after" == "$rank_payment_before" ]]
+    fi
     rank_stock_after="$(warehouse_delta_cursor)"
     rank_purchase_after="$(sql -qAt -c "$purchase_cursor" </dev/null)"
     [[ "$(sql -qAt -c "SET ROLE service_role; $rank_call" </dev/null)" == "${rank_posted%|f}|t" &&
-       "$(warehouse_delta_cursor)" == "$rank_stock_after" &&
+       "$(warehouse_delta_cursor)" == "$rank_stock_after" && "$(lane_payment_state)" == "$rank_payment_after" &&
        "$(sql -qAt -c "$purchase_cursor" </dev/null)" == "$rank_purchase_after" ]]
   done
-  echo 'PR359_CBA_RESTORED_DEFERRED_RECEIPT_STOCK_RANK_PASS current_and_historical_invoice=true both_stock_keys_before_period=true no_early_purchase_cursor=true rollback_clean=true exact_replay=true immediate_tested_here=false global_order_approved=false' >&2
+  echo 'PR359_CBA_RESTORED_RECEIPT_ALL_MODES_STOCK_RANK_PASS current_and_historical_invoice=true both_stock_keys_before_period=true real_transfer_holder=true no_early_purchase_cursor=true rollback_clean=true exact_replay=true immediate_registered_and_walkin=true one_withdrawal_each=true global_order_approved=false' >&2
   # Pure forward contract for the eventual cohort: plan exact scopes
   # without taking any advisory lock or wiring a persistent writer to it.
   sql -qAt -v planner_tenant="$tenant" -v planner_site="$site" >&2 <<'SQL'
