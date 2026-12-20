@@ -2391,6 +2391,101 @@ SQL
   [[ "$(sql -qAt -c "SET ROLE service_role; $receipt_call" </dev/null)" == "${receipt_posted%|f}|t" ]]
   [[ "$(receipt_snapshot)" == "$receipt_after" ]]
   echo 'PR359_CBA_RESTORED_RECEIPT_STOCK_BEFORE_DELTA_PASS reversed_lines=true lower_key_first=true both_keys_before_delta=true rollback_clean=true posted_quantity=3 posted_cost=7 exact_replay=true global_order_approved=false' >&2
+  # Negative control: real automatic confirmation and manual continuation
+  # reach the same stock and purchase-header cursor in opposite order.
+  # Observe one blocked edge at a time, so neither probe induces a deadlock.
+  purchase_cursor="SELECT last_cursor FROM public.powerhub_sync_scope_state
+      WHERE tenant_id=$tenant AND site_id=$site AND entity_type='inventory_purchase_headers'"
+  auto_supplier="$(sql -qAt -c "SELECT supplier_id FROM public.supplier_purchases
+    WHERE tenant_id=$tenant AND site_id=$site AND id=$receipt_purchase" </dev/null)"
+  [[ "$auto_supplier" =~ ^[1-9][0-9]*$ ]]
+  auto_key='cba-receipt-pair:auto-counterexample'
+  auto_call="SELECT purchase_id,receipt_id,replayed FROM public.powerhub_inventory_purchase_auto_receive(
+    $tenant,$site,$actor,$auto_supplier,$receipt_wh,'CBA-AUTO-CURSOR-PAIR','$receipt_date',NULL,30,
+    'deferred',NULL,NULL,NULL,NULL,NULL,NULL,'$receipt_date','$auto_key',jsonb_build_array(
+      jsonb_build_object('item_id',$receipt_hi,'quantity',1,'unit','piece','units_to_base_factor',1,'unit_price',3,'discount_amount',0,'tax_amount',0),
+      jsonb_build_object('item_id',$receipt_lo,'quantity',1,'unit','piece','units_to_base_factor',1,'unit_price',2,'discount_amount',0,'tax_amount',0)))"
+  manual_followup="SELECT receipt_id,replayed FROM public.powerhub_inventory_receive_purchase(
+    $tenant,$site,$actor,$receipt_purchase,'$receipt_date','cba-receipt-pair:followup',NULL,
+    jsonb_build_array(jsonb_build_object('purchase_line_id',$receipt_hi_line,'quantity',1)))"
+  cursor_before="$(sql -qAt -c "$purchase_cursor" </dev/null)"
+  [[ "$cursor_before" =~ ^[0-9]+$ ]]
+  for receipt_control in automatic manual; do
+    rm -f "$work/release"
+    if [[ "$receipt_control" == automatic ]]; then
+      control_item="$receipt_lo"
+      control_scenario="$auto_call"
+      control_hold="SELECT pg_advisory_xact_lock(hashtextextended('$tenant:inventory-stock:$receipt_wh:$receipt_lo',0));"
+    else
+      control_item="$receipt_hi"
+      control_scenario="$manual_followup"
+      control_hold="$purchase_cursor FOR UPDATE;"
+    fi
+    cba_hold_until_observed "$work" ROLLBACK >"$work/receipt-control-holder" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL statement_timeout='15s';
+SET LOCAL idle_in_transaction_session_timeout='35s';
+$control_hold
+SET LOCAL application_name='cba_receipt_control_holder';
+SQL
+    raw_holder=$!
+    ready=false
+    for _ in $(seq 1 65); do
+      control_ready="$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+        WHERE datname=current_database() AND application_name='cba_receipt_control_holder'
+        AND state='idle in transaction' AND wait_event='ClientRead')" </dev/null)"
+      if [[ "$control_ready" == t ]]; then ready=true; break; fi
+      kill -0 "$raw_holder" 2>/dev/null || break
+      sleep .1
+    done
+    [[ "$ready" == true ]] || { cat "$work/receipt-control-holder" >&2; exit 1; }
+    sql -qAt >"$work/receipt-control-writer" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL statement_timeout='20s';
+SET LOCAL application_name='cba_receipt_control_writer';
+$control_scenario;
+ROLLBACK;
+SQL
+    writer=$!
+    blocked=false
+    for _ in $(seq 1 65); do
+      control_probe="$(sql -qAt <<SQL
+SELECT EXISTS(SELECT 1 FROM pg_stat_activity w JOIN pg_stat_activity h
+ ON h.pid=ANY(pg_blocking_pids(w.pid)) JOIN pg_locks l ON l.pid=w.pid
+ WHERE w.datname=current_database() AND h.datname=current_database()
+  AND w.application_name='cba_receipt_control_writer' AND h.application_name='cba_receipt_control_holder'
+  AND w.wait_event_type='Lock' AND l.locktype='advisory' AND l.objsubid=1
+  AND l.granted=('$receipt_control'='manual')
+  AND ((l.classid::bigint<<32)|l.objid::bigint)=hashtextextended('$tenant:inventory-stock:$receipt_wh:$control_item',0));
+SQL
+)" || { echo "CB_A_RECEIPT_CONTROL_PROBE_FAILED:$receipt_control" >&2; exit 1; }
+      if [[ "$control_probe" == t ]]; then blocked=true; break; fi
+      kill -0 "$writer" 2>/dev/null || break
+      sleep .1
+    done
+    [[ "$blocked" == true ]] || { cat "$work/receipt-control-writer" >&2; echo "CB_A_RECEIPT_CONTROL_NOT_OBSERVED:$receipt_control" >&2; exit 1; }
+    if [[ "$receipt_control" == automatic ]]; then
+      # The only other active transaction holds the stock advisory key, not
+      # the cursor. A cursor conflict therefore belongs to the auto writer.
+      if sql -qAt -v VERBOSITY=verbose -c "BEGIN; $purchase_cursor FOR UPDATE NOWAIT; ROLLBACK;" </dev/null >"$work/receipt-control-cursor" 2>&1; then
+        echo 'CB_A_RECEIPT_AUTO_CURSOR_NOT_ALREADY_HELD' >&2; exit 1
+      fi
+      grep -q '55P03:' "$work/receipt-control-cursor"
+    fi
+    : >"$work/release"
+    wait "$raw_holder" || { cat "$work/receipt-control-holder" >&2; exit 1; }; raw_holder=
+    wait "$writer" || { cat "$work/receipt-control-writer" >&2; exit 1; }; writer=
+    if [[ "$receipt_control" == automatic ]]; then
+      grep -Eq '^[1-9][0-9]*[|][1-9][0-9]*[|]f$' "$work/receipt-control-writer"
+    else
+      grep -Eq '^[1-9][0-9]*[|]f$' "$work/receipt-control-writer"
+    fi
+    [[ "$(receipt_snapshot)" == "$receipt_after" && "$(sql -qAt -c "$purchase_cursor" </dev/null)" == "$cursor_before" ]]
+    [[ "$(sql -qAt -c "SELECT NOT EXISTS(SELECT 1 FROM public.supplier_purchases
+      WHERE tenant_id=$tenant AND site_id=$site AND operation_key='$auto_key')" </dev/null)" == t ]]
+  done
+  echo 'PR359_CBA_RESTORED_RECEIPT_CURSOR_INVERSION_OBSERVED automatic_cursor_before_stock=true manual_stock_before_cursor=true rollback_clean=true global_order_approved=false' >&2
   # Pure forward contract for the eventual cohort: plan exact scopes
   # without taking any advisory lock or wiring a persistent writer to it.
   sql -qAt -v planner_tenant="$tenant" -v planner_site="$site" >&2 <<'SQL'
