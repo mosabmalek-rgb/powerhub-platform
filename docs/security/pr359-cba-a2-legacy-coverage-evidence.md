@@ -20,7 +20,10 @@ neither diagnostic can clear the other.
 3. Use `bash scripts/pr359-cba-a2-handoff-snapshot.sh` to emit a single
    input stream for the authorized snapshot's psql session. It binds both
    diagnostics to the same tenant in a read-only repeatable-read transaction
-   and always rolls it back. Supply psql variables
+   and always rolls it back. The session must already have unrestricted
+   SELECT visibility on the report inputs. The driver stops before emitting
+   any report if table privileges are missing or row-level filtering is
+   active; it does not switch roles or alter row security. Supply psql variables
    `cba_legacy_tenant_id`, `cba_legacy_site_id`,
    `cba_legacy_automation_id`, `cba_legacy_start_utc`, and
    `cba_legacy_end_utc`; UTC values are explicit ISO-8601 strings ending

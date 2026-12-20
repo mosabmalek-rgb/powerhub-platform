@@ -136,6 +136,16 @@ SQL
     {bad=1}
     END {exit (bad || v2<1 || legacy!=1)}'
   echo 'PR359_CBA_A2_SHARED_READ_ONLY_HANDOFF_SNAPSHOT_PASS same_tenant=true both_diagnostics=true cutover_authorized=false' >&2
+  if { printf 'SET ROLE authenticated;\n'; bash scripts/pr359-cba-a2-handoff-snapshot.sh; } |
+   sql -qAt -v cba_legacy_tenant_id="$handoff_tenant" -v cba_legacy_site_id="$handoff_site" \
+    -v cba_legacy_automation_id="$handoff_automation" \
+    -v cba_legacy_start_utc='2001-01-01T00:00:00Z' -v cba_legacy_end_utc='2001-01-01T00:00:01Z' \
+    >"$work/handoff-denied-out" 2>"$work/handoff-denied-err"; then
+    echo 'Row-filtered report unexpectedly succeeded' >&2; exit 1
+  fi
+  [[ ! -s "$work/handoff-denied-out" ]]
+  grep -q 'CB_A_A2_SNAPSHOT_REPORTING_VISIBILITY_REQUIRED' "$work/handoff-denied-err"
+  echo 'PR359_CBA_A2_FILTERED_REPORT_DENIED_PASS no_partial_report=true cutover_authorized=false' >&2
   # Reuse the accepted fixture under a disjoint tenant and user. No queue
   # worker or provider is started; the standard receipt only commits data.
   sed -e 's/cba-a2-vis-fixture/cba-collector-race-fixture/g' \
