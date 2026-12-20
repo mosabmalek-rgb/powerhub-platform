@@ -945,6 +945,106 @@ SQL
 )" == t ]]
   done
   echo 'PR359_CBA_RESTORED_STOCK_SUPPLIER_RETURN_BOUNDARY_PASS; ordinary issue commit and rollback; actual same stock key wait; quantity and cost parity; one refund and exact return replay; global order false' >&2
+  # Use the two received purchases above to exercise both installed overloads.
+  # First isolate the obsolete equal-number mutex; then prove the real account
+  # row still serializes each write. Keep all activity in this disposable clone.
+  for reversal_arm in regular flexible; do
+    reversal_rpc=powerhub_inventory_reverse_supplier_payment
+    reversal_purchase='CBA-RET-commit'
+    if [[ "$reversal_arm" == flexible ]]; then
+      reversal_rpc=powerhub_inventory_reverse_supplier_payment_flexible
+      reversal_purchase='CBA-RET-rollback'
+    fi
+    reversal_payment="$(sql -qAt <<SQL
+SET ROLE service_role;
+SELECT id AS purchase_id FROM public.supplier_purchases
+WHERE tenant_id=$tenant AND site_id=$site AND supplier_invoice_no='$reversal_purchase' \gset
+SELECT payment_id FROM public.powerhub_inventory_record_supplier_payment(
+  $tenant,$site,$actor,:purchase_id,$account,1,current_date,
+  'CBA-REV-PAY-$reversal_arm','Disposable reversal payment','cba-rev:pay:$reversal_arm');
+SQL
+)"
+    [[ "$reversal_payment" =~ ^[1-9][0-9]*$ ]]
+    reversal_call="SELECT payment_id,status,replayed FROM public.$reversal_rpc(
+      $tenant,$site,$actor,$reversal_payment,'Disposable contention reversal')"
+    for reversal_lock in raw row; do
+      if [[ "$reversal_lock" == raw ]]; then
+        reversal_hold="SELECT pg_advisory_xact_lock($account::bigint)"
+      else
+        reversal_hold="SELECT id FROM public.company_accounts WHERE id=$account AND tenant_id=$tenant FOR UPDATE"
+      fi
+      sql -qAt >"$work/reversal-holder" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL application_name='cba_reversal_account_holder';
+SET LOCAL statement_timeout='20s';
+$reversal_hold;
+SELECT pg_sleep(6);
+ROLLBACK;
+SQL
+      raw_holder=$!
+      holder_ready=false
+      for _ in $(seq 1 40); do
+        if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+          WHERE datname=current_database() AND application_name='cba_reversal_account_holder' AND wait_event='PgSleep')" </dev/null)" == t ]]; then holder_ready=true; break; fi
+        kill -0 "$raw_holder" 2>/dev/null || break
+        sleep 0.1
+      done
+      [[ "$holder_ready" == true ]] || { cat "$work/reversal-holder" >&2; exit 1; }
+      if [[ "$reversal_lock" == raw ]]; then
+        [[ "$(sql -qAt <<SQL
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL lock_timeout='2s';
+$reversal_call;
+ROLLBACK;
+SQL
+)" == "$reversal_payment|reversed|f" ]]
+        [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+          AND application_name='cba_reversal_account_holder' AND wait_event='PgSleep')" </dev/null)" == t ]]
+        [[ "$(sql -qAt -c "SELECT status='posted' AND NOT EXISTS(SELECT 1 FROM public.account_transactions
+          WHERE tenant_id=$tenant AND account_id=$account AND reference_no='REV-SUPPLIER-PAYMENT-$reversal_payment')
+          AND NOT EXISTS(SELECT 1 FROM public.supplier_ledger_entries WHERE tenant_id=$tenant AND site_id=$site
+          AND supplier_payment_id=$reversal_payment AND entry_type='reversal')
+          FROM public.supplier_payments WHERE tenant_id=$tenant AND site_id=$site AND id=$reversal_payment" </dev/null)" == t ]]
+      else
+        sql -qAt >"$work/reversal-writer" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL application_name='cba_reversal_account_writer';
+SET LOCAL statement_timeout='20s';
+$reversal_call;
+COMMIT;
+SQL
+        writer=$!
+        blocked=false
+        for _ in $(seq 1 40); do
+          if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity w
+            JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(w.pid))
+            JOIN pg_locks l ON l.pid=w.pid AND NOT l.granted AND l.locktype='transactionid'
+            JOIN pg_locks held ON held.pid=h.pid AND held.granted AND held.transactionid=l.transactionid
+            WHERE w.datname=current_database() AND h.datname=current_database()
+              AND w.application_name='cba_reversal_account_writer' AND h.application_name='cba_reversal_account_holder')" </dev/null)" == t ]]; then blocked=true; break; fi
+          kill -0 "$writer" 2>/dev/null || break
+          sleep 0.1
+        done
+        [[ "$blocked" == true ]] || { cat "$work/reversal-writer" >&2; exit 1; }
+      fi
+      wait "$raw_holder" || { cat "$work/reversal-holder" >&2; exit 1; }; raw_holder=
+      if [[ "$reversal_lock" == row ]]; then
+        wait "$writer" || { cat "$work/reversal-writer" >&2; exit 1; }; writer=
+        [[ "$(cat "$work/reversal-writer")" == "$reversal_payment|reversed|f" ]]
+      fi
+    done
+    [[ "$(sql -qAt -c "SET ROLE service_role; $reversal_call" </dev/null)" == "$reversal_payment|reversed|t" ]]
+    [[ "$(sql -qAt <<SQL
+SELECT (SELECT count(*) FROM public.account_transactions WHERE tenant_id=$tenant AND account_id=$account
+ AND reference_no='REV-SUPPLIER-PAYMENT-$reversal_payment' AND transaction_type='deposit' AND amount=1)=1
+ AND (SELECT count(*) FROM public.supplier_ledger_entries WHERE tenant_id=$tenant AND site_id=$site
+ AND supplier_payment_id=$reversal_payment AND entry_type='reversal' AND credit_amount=1)=1;
+SQL
+)" == t ]]
+  done
+  echo 'PR359_CBA_RESTORED_SUPPLIER_REVERSAL_ACCOUNT_BOUNDARY_PASS; both entrypoints ignore obsolete equal key, wait on scoped row, roll back cleanly, and replay once; global order false' >&2
   # Two legitimate opposite transfers in one site. Prove the reverse
   # request waits on the lower parsed warehouse ID (not request direction).
   warehouse_scope="$(sql -qAt <<SQL
