@@ -2694,6 +2694,115 @@ SQL
   done
   [[ "$(lane_payment_state)" == '2|2' ]]
   echo 'PR359_CBA_RESTORED_RECEIPT_BRANCH_LANE_PASS auto_manual_pair=true both_directions=true rollbacks_clean=true other_branch_independent=true exact_replay=true immediate_modes_tested=true six_observed_waits=true two_exact_withdrawals=true global_order_approved=false' >&2
+  # The receipt-only branch lane is not taken by warehouse transfers.
+  # Probe each side of the stock/month cycle separately on the same site/key.
+  # We never start both opposing waits at once or depend on a deadlock victim.
+  receipt_transfer_key='cba-receipt-calendar:transfer'
+  receipt_transfer_call="SELECT transfer_id,replayed FROM public.powerhub_inventory_transfer_stock(
+    $tenant,$site,$actor,$receipt_lo,$receipt_wh,$warehouse_low,1,'$receipt_transfer_key')"
+  receipt_gaza_date="$(sql -qAt -c "SELECT (now() AT TIME ZONE 'Asia/Gaza')::date" </dev/null)"
+  [[ "$receipt_gaza_date" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && "$receipt_wh" != "$warehouse_low" ]]
+  receipt_gaza_month="${receipt_gaza_date%-*}"
+  receipt_calendar_auto_key='cba-receipt-calendar:auto'
+  receipt_invoice_tuple="'CBA-AUTO-CURSOR-PAIR','$receipt_date'"
+  receipt_calendar_auto="${auto_call/"$receipt_invoice_tuple"/"'CBA-AUTO-CALENDAR-PAIR','$receipt_gaza_date'"}"
+  receipt_calendar_auto="${receipt_calendar_auto/"$auto_key"/"$receipt_calendar_auto_key"}"
+  [[ "$receipt_calendar_auto" == *"'CBA-AUTO-CALENDAR-PAIR','$receipt_gaza_date'"* &&
+     "$receipt_calendar_auto" == *"'$receipt_calendar_auto_key'"* ]]
+  receipt_transfer_snapshot() {
+    sql -qAt -c "SELECT
+      (SELECT count(*) FROM public.supplier_purchases
+       WHERE tenant_id=$tenant AND site_id=$site AND operation_key='$receipt_calendar_auto_key'),
+      (SELECT count(*) FROM public.inventory_stock_transfers
+       WHERE tenant_id=$tenant AND site_id=$site AND operation_key='$receipt_transfer_key'),
+      (SELECT count(*) FROM public.inventory_stock_movements
+       WHERE tenant_id=$tenant AND site_id=$site AND operation_key IN
+          ('trf:$receipt_transfer_key:out','trf:$receipt_transfer_key:in'))" </dev/null
+  }
+  receipt_transfer_before="$(warehouse_delta_cursor)"
+  receipt_transfer_purchase_before="$(sql -qAt -c "$purchase_cursor" </dev/null)"
+  [[ "$(receipt_transfer_snapshot)" == '0|0|0' ]]
+  for calendar_edge in auto_period_before_stock transfer_stock_before_period; do
+    rm -f "$work/release"
+    if [[ "$calendar_edge" == auto_period_before_stock ]]; then
+      calendar_call="$receipt_calendar_auto"
+      calendar_hold="SELECT pg_advisory_xact_lock(hashtextextended('$tenant:inventory-stock:$receipt_wh:$receipt_lo',0));"
+      calendar_waits=stock; calendar_result='^[1-9][0-9]*[|][1-9][0-9]*[|]f$'
+    else
+      calendar_call="$receipt_transfer_call"
+      calendar_hold="SELECT pg_advisory_xact_lock(hashtextextended('powerhub:accrual-period:$tenant:$site:$receipt_gaza_month',0));"
+      calendar_waits=period; calendar_result='^[1-9][0-9]*[|]f$'
+    fi
+    cba_hold_until_observed "$work" ROLLBACK >"$work/receipt-calendar-holder" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL statement_timeout='15s';
+SET LOCAL idle_in_transaction_session_timeout='35s';
+$calendar_hold
+SET LOCAL application_name='cba_receipt_calendar_holder';
+SQL
+    raw_holder=$!
+    ready=false
+    for _ in $(seq 1 65); do
+      if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+        WHERE datname=current_database() AND application_name='cba_receipt_calendar_holder'
+          AND state='idle in transaction' AND wait_event='ClientRead')" </dev/null)" == t ]]; then ready=true; break; fi
+      kill -0 "$raw_holder" 2>/dev/null || break
+      sleep .1
+    done
+    [[ "$ready" == true ]] || { cat "$work/receipt-calendar-holder" >&2; exit 1; }
+    sql -qAt >"$work/receipt-calendar-writer" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL statement_timeout='20s';
+SET LOCAL application_name='cba_receipt_calendar_writer';
+$calendar_call;
+ROLLBACK;
+SQL
+    writer=$!
+    blocked=false
+    for _ in $(seq 1 65); do
+      calendar_probe="$(sql -qAt <<SQL
+WITH keys AS (
+ SELECT hashtextextended('$tenant:inventory-stock:$receipt_wh:$receipt_lo',0) AS receipt_stock,
+        hashtextextended('$tenant:inventory-stock:$warehouse_low:$receipt_lo',0) AS transfer_stock,
+        hashtextextended('powerhub:accrual-period:$tenant:$site:$receipt_gaza_month',0) AS period_key
+), waits AS (
+ SELECT w.pid FROM pg_stat_activity w JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(w.pid))
+ WHERE w.datname=current_database() AND h.datname=current_database()
+   AND w.application_name='cba_receipt_calendar_writer'
+   AND h.application_name='cba_receipt_calendar_holder' AND w.wait_event_type='Lock'
+), observed AS (
+ SELECT l.granted,((l.classid::bigint<<32)|l.objid::bigint) AS key
+ FROM waits JOIN pg_locks l ON l.pid=waits.pid WHERE l.locktype='advisory' AND l.objsubid=1
+)
+SELECT receipt_stock<>transfer_stock AND receipt_stock<>period_key AND transfer_stock<>period_key
+ AND CASE '$calendar_waits' WHEN 'stock' THEN
+   EXISTS(SELECT 1 FROM observed WHERE key=receipt_stock AND NOT granted)
+   AND EXISTS(SELECT 1 FROM observed WHERE key=period_key AND granted)
+ ELSE
+   EXISTS(SELECT 1 FROM observed WHERE key=period_key AND NOT granted)
+   AND (SELECT count(*) FROM observed WHERE key IN (receipt_stock,transfer_stock) AND granted)=2
+ END FROM keys;
+SQL
+)" || { echo "CB_A_RECEIPT_TRANSFER_CALENDAR_PROBE_FAILED:$calendar_edge" >&2; exit 1; }
+      if [[ "$calendar_probe" == t ]]; then blocked=true; break; fi
+      kill -0 "$writer" 2>/dev/null || break
+      sleep .1
+    done
+    [[ "$blocked" == true ]] || { cat "$work/receipt-calendar-writer" >&2; echo "CB_A_RECEIPT_TRANSFER_CALENDAR_EDGE_NOT_OBSERVED:$calendar_edge" >&2; exit 1; }
+    : >"$work/release"
+    wait "$raw_holder" || { cat "$work/receipt-calendar-holder" >&2; exit 1; }; raw_holder=
+    wait "$writer" || { cat "$work/receipt-calendar-writer" >&2; exit 1; }; writer=
+    grep -Eq "$calendar_result" "$work/receipt-calendar-writer"
+    [[ "$(receipt_transfer_snapshot)" == '0|0|0' && "$(warehouse_delta_cursor)" == "$receipt_transfer_before" &&
+       "$(sql -qAt -c "$purchase_cursor" </dev/null)" == "$receipt_transfer_purchase_before" ]]
+  done
+  calendar_transfer_posted="$(sql -qAt -c "SET ROLE service_role; $receipt_transfer_call" </dev/null)"
+  [[ "$calendar_transfer_posted" =~ ^[1-9][0-9]*[|]f$ ]]
+  [[ "$(receipt_transfer_snapshot)" == '0|1|2' && "$(warehouse_delta_cursor)" == "$((receipt_transfer_before+2))" ]]
+  [[ "$(sql -qAt -c "SET ROLE service_role; $receipt_transfer_call" </dev/null)" == "${calendar_transfer_posted%|f}|t" ]]
+  [[ "$(receipt_transfer_snapshot)" == '0|1|2' && "$(warehouse_delta_cursor)" == "$((receipt_transfer_before+2))" ]]
+  echo 'PR359_CBA_RESTORED_RECEIPT_TRANSFER_CALENDAR_INVERSION_OBSERVED shared_stock_key=true exact_period_key=true both_transfer_stock_keys=true rollback_clean=true transfer_replay=true global_order_approved=false' >&2
   # Pure forward contract for the eventual cohort: plan exact scopes
   # without taking any advisory lock or wiring a persistent writer to it.
   sql -qAt -v planner_tenant="$tenant" -v planner_site="$site" >&2 <<'SQL'
