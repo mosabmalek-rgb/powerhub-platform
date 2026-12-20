@@ -1,12 +1,31 @@
 #!/usr/bin/env bash
 # Independent acceptance of ordinary subscriber admission at the final quota slot.
+# Keep psql's stdin open after the first writer finishes its SQL. The host
+# observer releases the transaction only after it sees the competing backend
+# blocked by this exact writer. No extra database locks, roles or tables.
+cba_quota_hold_until_observed() {
+  local gate_dir="$1"
+  {
+    cat
+    local deadline=$((SECONDS+30))
+    while [[ ! -e "$gate_dir/release" && ! -e "$gate_dir/abort" && "$SECONDS" -lt "$deadline" ]]; do sleep .05; done
+    if [[ -f "$gate_dir/release" && ! -e "$gate_dir/abort" ]]; then
+      printf 'COMMIT;\n'
+    else
+      printf 'ROLLBACK;\n'
+      echo PR359_CBA_QUOTA_RELEASE_NOT_OBSERVED >&2
+      return 1
+    fi
+  } | sql -qAt
+}
+
 cba_quota_race() (
   set -euo pipefail
   [[ "$kind" == historical-candidate && "$clone" == pr359_runtime_integration_test ]] || exit 2
   [[ "$GITHUB_ACTIONS" == true && "$GITHUB_REF" == refs/heads/test/cba-runtime-integration-20261207 ]] || exit 2
   work="$(mktemp -d)" || exit 1
   first_pid= second_pid=
-  trap 'if [[ -n "$first_pid" ]]; then wait "$first_pid" || :; fi; if [[ -n "$second_pid" ]]; then wait "$second_pid" || :; fi; rm -rf "$work"' EXIT
+  trap ': >"$work/abort"; if [[ -n "$first_pid" ]]; then wait "$first_pid" || :; fi; if [[ -n "$second_pid" ]]; then wait "$second_pid" || :; fi; rm -rf "$work"' EXIT
   sql < supabase/tests/pr359_cba_composed_quota_race_fixture.sql || exit 1
   sql -qAt <<'SQL' || exit 1
 SET ROLE service_role;
@@ -19,7 +38,7 @@ BEGIN
  IF p.subscriber_id IS NULL OR p.replayed THEN RAISE EXCEPTION 'CB_A_QUOTA_RACE_SEED_FAILED'; END IF;
 END $seed$;
 SQL
-  sql -qAt >"$work/first" 2>&1 <<'SQL' &
+  cba_quota_hold_until_observed "$work" >"$work/first" 2>&1 <<'SQL' &
 BEGIN;
 SET LOCAL statement_timeout='40s';
 SET LOCAL ROLE service_role;
@@ -32,13 +51,12 @@ BEGIN
  IF p.subscriber_id IS NULL OR p.replayed THEN RAISE EXCEPTION 'CB_A_QUOTA_RACE_FIRST_FAILED'; END IF;
 END $first$;
 SET LOCAL application_name='cba_quota_race_first';
-SELECT pg_sleep(24);
-COMMIT;
+SET LOCAL idle_in_transaction_session_timeout='35s';
 SQL
   first_pid=$!
   ready=false
   for i in $(seq 1 100); do
-    if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND application_name='cba_quota_race_first' AND state='active' AND wait_event='PgSleep');" </dev/null)" == t ]]; then
+    if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND application_name='cba_quota_race_first' AND state='idle in transaction' AND wait_event='ClientRead');" </dev/null)" == t ]]; then
       ready=true; break
     fi
     if ! kill -0 "$first_pid" 2>/dev/null; then cat "$work/first" >&2; exit 1; fi
@@ -76,6 +94,7 @@ SQL
     sleep 0.1
   done
   [[ "$blocked" == true ]] || { echo PR359_CBA_QUOTA_RACE_BLOCK_NOT_OBSERVED >&2; exit 1; }
+  : >"$work/release"
   if ! wait "$first_pid"; then first_pid=; cat "$work/first" >&2; exit 1; fi
   first_pid=
   if ! wait "$second_pid"; then second_pid=; cat "$work/second" >&2; exit 1; fi
@@ -103,7 +122,7 @@ cba_quota_race_reverse() (
   [[ "$GITHUB_ACTIONS" == true && "$GITHUB_REF" == refs/heads/test/cba-runtime-integration-20261207 ]] || exit 2
   work="$(mktemp -d)" || exit 1
   first_pid= second_pid=
-  trap 'if [[ -n "$first_pid" ]]; then wait "$first_pid" || :; fi; if [[ -n "$second_pid" ]]; then wait "$second_pid" || :; fi; rm -rf "$work"' EXIT
+  trap ': >"$work/abort"; if [[ -n "$first_pid" ]]; then wait "$first_pid" || :; fi; if [[ -n "$second_pid" ]]; then wait "$second_pid" || :; fi; rm -rf "$work"' EXIT
   sql -qAt <<'SQL' || exit 1
 SET ROLE service_role;
 DO $seed$
@@ -115,7 +134,7 @@ BEGIN
  IF p.subscriber_id IS NULL OR p.replayed THEN RAISE EXCEPTION 'CB_A_QUOTA_RACE_SEED_FAILED'; END IF;
 END $seed$;
 SQL
-  sql -qAt >"$work/first" 2>&1 <<'SQL' &
+  cba_quota_hold_until_observed "$work" >"$work/first" 2>&1 <<'SQL' &
 BEGIN;
 SET LOCAL statement_timeout='40s';
 SET LOCAL ROLE service_role;
@@ -128,13 +147,12 @@ BEGIN
  IF p.subscriber_id IS NULL OR p.replayed OR p.opening_reading_id IS NULL OR p.opening_reading_status IS DISTINCT FROM 'approved' THEN RAISE EXCEPTION 'CB_A_QUOTA_RACE_FIRST_FAILED'; END IF;
 END $first$;
 SET LOCAL application_name='cba_quota_race_first';
-SELECT pg_sleep(24);
-COMMIT;
+SET LOCAL idle_in_transaction_session_timeout='35s';
 SQL
   first_pid=$!
   ready=false
   for i in $(seq 1 100); do
-    if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND application_name='cba_quota_race_first' AND state='active' AND wait_event='PgSleep');" </dev/null)" == t ]]; then
+    if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND application_name='cba_quota_race_first' AND state='idle in transaction' AND wait_event='ClientRead');" </dev/null)" == t ]]; then
       ready=true; break
     fi
     if ! kill -0 "$first_pid" 2>/dev/null; then cat "$work/first" >&2; exit 1; fi
@@ -172,6 +190,7 @@ SQL
     sleep 0.1
   done
   [[ "$blocked" == true ]] || { echo PR359_CBA_QUOTA_RACE_BLOCK_NOT_OBSERVED >&2; exit 1; }
+  : >"$work/release"
   if ! wait "$first_pid"; then first_pid=; cat "$work/first" >&2; exit 1; fi
   first_pid=
   if ! wait "$second_pid"; then second_pid=; cat "$work/second" >&2; exit 1; fi
@@ -201,7 +220,7 @@ cba_quota_race_offline_deposit() (
   [[ "$GITHUB_ACTIONS" == true && "$GITHUB_REF" == refs/heads/test/cba-runtime-integration-20261207 ]] || exit 2
   work="$(mktemp -d)" || exit 1
   first_pid= second_pid=
-  trap 'if [[ -n "$first_pid" ]]; then wait "$first_pid" || :; fi; if [[ -n "$second_pid" ]]; then wait "$second_pid" || :; fi; rm -rf "$work"' EXIT
+  trap ': >"$work/abort"; if [[ -n "$first_pid" ]]; then wait "$first_pid" || :; fi; if [[ -n "$second_pid" ]]; then wait "$second_pid" || :; fi; rm -rf "$work"' EXIT
   sql -qAt <<'SQL' || exit 1
 DO $account$
 DECLARE tenant bigint; site bigint; account bigint;
@@ -222,7 +241,7 @@ BEGIN
  PERFORM public.powerhub_reserve_offline_number_grant(tenant,site,actor,gen_random_uuid(),gen_random_uuid(),'subscriber','global',2,2880);
 END $seed$;
 SQL
-  sql -qAt >"$work/first" 2>&1 <<'SQL' &
+  cba_quota_hold_until_observed "$work" >"$work/first" 2>&1 <<'SQL' &
 BEGIN;
 SET LOCAL statement_timeout='40s';
 SET LOCAL ROLE service_role;
@@ -236,13 +255,12 @@ BEGIN
  IF r.replayed IS DISTINCT FROM false OR r.subscriber_id IS NULL THEN RAISE EXCEPTION 'CB_A_QUOTA_RACE_FIRST_FAILED'; END IF;
 END $first$;
 SET LOCAL application_name='cba_quota_race_first';
-SELECT pg_sleep(24);
-COMMIT;
+SET LOCAL idle_in_transaction_session_timeout='35s';
 SQL
   first_pid=$!
   ready=false
   for i in $(seq 1 100); do
-    if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND application_name='cba_quota_race_first' AND state='active' AND wait_event='PgSleep');" </dev/null)" == t ]]; then
+    if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND application_name='cba_quota_race_first' AND state='idle in transaction' AND wait_event='ClientRead');" </dev/null)" == t ]]; then
       ready=true; break
     fi
     if ! kill -0 "$first_pid" 2>/dev/null; then cat "$work/first" >&2; exit 1; fi
@@ -281,6 +299,7 @@ SQL
     sleep 0.1
   done
   [[ "$blocked" == true ]] || { echo PR359_CBA_QUOTA_RACE_BLOCK_NOT_OBSERVED >&2; exit 1; }
+  : >"$work/release"
   if ! wait "$first_pid"; then first_pid=; cat "$work/first" >&2; exit 1; fi
   first_pid=
   if ! wait "$second_pid"; then second_pid=; cat "$work/second" >&2; exit 1; fi
@@ -312,7 +331,7 @@ cba_quota_race_deposit_offline() (
   [[ "$GITHUB_ACTIONS" == true && "$GITHUB_REF" == refs/heads/test/cba-runtime-integration-20261207 ]] || exit 2
   work="$(mktemp -d)" || exit 1
   first_pid= second_pid=
-  trap 'if [[ -n "$first_pid" ]]; then wait "$first_pid" || :; fi; if [[ -n "$second_pid" ]]; then wait "$second_pid" || :; fi; rm -rf "$work"' EXIT
+  trap ': >"$work/abort"; if [[ -n "$first_pid" ]]; then wait "$first_pid" || :; fi; if [[ -n "$second_pid" ]]; then wait "$second_pid" || :; fi; rm -rf "$work"' EXIT
   sql -qAt <<'SQL' || exit 1
 DO $account$
 DECLARE tenant bigint; site bigint; account bigint;
@@ -333,7 +352,7 @@ BEGIN
  PERFORM public.powerhub_reserve_offline_number_grant(tenant,site,actor,gen_random_uuid(),gen_random_uuid(),'subscriber','global',2,2880);
 END $seed$;
 SQL
-  sql -qAt >"$work/first" 2>&1 <<'SQL' &
+  cba_quota_hold_until_observed "$work" >"$work/first" 2>&1 <<'SQL' &
 BEGIN;
 SET LOCAL statement_timeout='40s';
 SET LOCAL ROLE service_role;
@@ -347,13 +366,12 @@ BEGIN
  IF r.replayed IS DISTINCT FROM false OR r.subscriber_id IS NULL OR r.security_deposit_payment_id IS NULL THEN RAISE EXCEPTION 'CB_A_QUOTA_RACE_FIRST_FAILED'; END IF;
 END $first$;
 SET LOCAL application_name='cba_quota_race_first';
-SELECT pg_sleep(24);
-COMMIT;
+SET LOCAL idle_in_transaction_session_timeout='35s';
 SQL
   first_pid=$!
   ready=false
   for i in $(seq 1 100); do
-    if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND application_name='cba_quota_race_first' AND state='active' AND wait_event='PgSleep');" </dev/null)" == t ]]; then
+    if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND application_name='cba_quota_race_first' AND state='idle in transaction' AND wait_event='ClientRead');" </dev/null)" == t ]]; then
       ready=true; break
     fi
     if ! kill -0 "$first_pid" 2>/dev/null; then cat "$work/first" >&2; exit 1; fi
@@ -392,6 +410,7 @@ SQL
     sleep 0.1
   done
   [[ "$blocked" == true ]] || { echo PR359_CBA_QUOTA_RACE_BLOCK_NOT_OBSERVED >&2; exit 1; }
+  : >"$work/release"
   if ! wait "$first_pid"; then first_pid=; cat "$work/first" >&2; exit 1; fi
   first_pid=
   if ! wait "$second_pid"; then second_pid=; cat "$work/second" >&2; exit 1; fi
@@ -424,7 +443,7 @@ cba_quota_race_restore_bulk() (
   [[ "$GITHUB_ACTIONS" == true && "$GITHUB_REF" == refs/heads/test/cba-runtime-integration-20261207 ]] || exit 2
   work="$(mktemp -d)" || exit 1
   first_pid= second_pid=
-  trap 'if [[ -n "$first_pid" ]]; then wait "$first_pid" || :; fi; if [[ -n "$second_pid" ]]; then wait "$second_pid" || :; fi; rm -rf "$work"' EXIT
+  trap ': >"$work/abort"; if [[ -n "$first_pid" ]]; then wait "$first_pid" || :; fi; if [[ -n "$second_pid" ]]; then wait "$second_pid" || :; fi; rm -rf "$work"' EXIT
   sql -qAt <<'SQL' || exit 1
 SET ROLE service_role;
 DO $seed$
@@ -438,7 +457,7 @@ BEGIN
  PERFORM public.powerhub_change_subscriber_lifecycle(tenant,site,actor,p.subscriber_id,'archive',gen_random_uuid());
 END $seed$;
 SQL
-  sql -qAt >"$work/first" 2>&1 <<'SQL' &
+  cba_quota_hold_until_observed "$work" >"$work/first" 2>&1 <<'SQL' &
 BEGIN;
 SET LOCAL statement_timeout='40s';
 SET LOCAL ROLE service_role;
@@ -452,13 +471,12 @@ BEGIN
  IF r.replayed IS DISTINCT FROM false OR r.archived_at IS NOT NULL THEN RAISE EXCEPTION 'CB_A_QUOTA_RACE_FIRST_FAILED'; END IF;
 END $first$;
 SET LOCAL application_name='cba_quota_race_first';
-SELECT pg_sleep(24);
-COMMIT;
+SET LOCAL idle_in_transaction_session_timeout='35s';
 SQL
   first_pid=$!
   ready=false
   for i in $(seq 1 100); do
-    if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND application_name='cba_quota_race_first' AND state='active' AND wait_event='PgSleep');" </dev/null)" == t ]]; then
+    if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND application_name='cba_quota_race_first' AND state='idle in transaction' AND wait_event='ClientRead');" </dev/null)" == t ]]; then
       ready=true; break
     fi
     if ! kill -0 "$first_pid" 2>/dev/null; then cat "$work/first" >&2; exit 1; fi
@@ -495,6 +513,7 @@ SQL
     sleep 0.1
   done
   [[ "$blocked" == true ]] || { echo PR359_CBA_QUOTA_RACE_BLOCK_NOT_OBSERVED >&2; exit 1; }
+  : >"$work/release"
   if ! wait "$first_pid"; then first_pid=; cat "$work/first" >&2; exit 1; fi
   first_pid=
   if ! wait "$second_pid"; then second_pid=; cat "$work/second" >&2; exit 1; fi
@@ -523,7 +542,7 @@ cba_quota_race_bulk_restore() (
   [[ "$GITHUB_ACTIONS" == true && "$GITHUB_REF" == refs/heads/test/cba-runtime-integration-20261207 ]] || exit 2
   work="$(mktemp -d)" || exit 1
   first_pid= second_pid=
-  trap 'if [[ -n "$first_pid" ]]; then wait "$first_pid" || :; fi; if [[ -n "$second_pid" ]]; then wait "$second_pid" || :; fi; rm -rf "$work"' EXIT
+  trap ': >"$work/abort"; if [[ -n "$first_pid" ]]; then wait "$first_pid" || :; fi; if [[ -n "$second_pid" ]]; then wait "$second_pid" || :; fi; rm -rf "$work"' EXIT
   sql -qAt <<'SQL' || exit 1
 SET ROLE service_role;
 DO $seed$
@@ -537,7 +556,7 @@ BEGIN
  PERFORM public.powerhub_change_subscriber_lifecycle(tenant,site,actor,p.subscriber_id,'archive',gen_random_uuid());
 END $seed$;
 SQL
-  sql -qAt >"$work/first" 2>&1 <<'SQL' &
+  cba_quota_hold_until_observed "$work" >"$work/first" 2>&1 <<'SQL' &
 BEGIN;
 SET LOCAL statement_timeout='40s';
 SET LOCAL ROLE service_role;
@@ -551,13 +570,12 @@ BEGIN
  IF r.replayed IS DISTINCT FROM false OR jsonb_array_length(r.created)<>1 OR jsonb_array_length(r.failed)<>0 THEN RAISE EXCEPTION 'CB_A_QUOTA_RACE_FIRST_FAILED'; END IF;
 END $first$;
 SET LOCAL application_name='cba_quota_race_first';
-SELECT pg_sleep(24);
-COMMIT;
+SET LOCAL idle_in_transaction_session_timeout='35s';
 SQL
   first_pid=$!
   ready=false
   for i in $(seq 1 100); do
-    if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND application_name='cba_quota_race_first' AND state='active' AND wait_event='PgSleep');" </dev/null)" == t ]]; then
+    if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND application_name='cba_quota_race_first' AND state='idle in transaction' AND wait_event='ClientRead');" </dev/null)" == t ]]; then
       ready=true; break
     fi
     if ! kill -0 "$first_pid" 2>/dev/null; then cat "$work/first" >&2; exit 1; fi
@@ -596,6 +614,7 @@ SQL
     sleep 0.1
   done
   [[ "$blocked" == true ]] || { echo PR359_CBA_QUOTA_RACE_BLOCK_NOT_OBSERVED >&2; exit 1; }
+  : >"$work/release"
   if ! wait "$first_pid"; then first_pid=; cat "$work/first" >&2; exit 1; fi
   first_pid=
   if ! wait "$second_pid"; then second_pid=; cat "$work/second" >&2; exit 1; fi
@@ -634,7 +653,7 @@ cba_quota_race_matrix_case() (
   [[ "$GITHUB_ACTIONS" == true && "$GITHUB_REF" == refs/heads/test/cba-runtime-integration-20261207 ]] || exit 2
   work="$(mktemp -d)" || exit 1
   first_pid= second_pid=
-  trap 'if [[ -n "$first_pid" ]]; then wait "$first_pid" || :; fi; if [[ -n "$second_pid" ]]; then wait "$second_pid" || :; fi; rm -rf "$work"' EXIT
+  trap ': >"$work/abort"; if [[ -n "$first_pid" ]]; then wait "$first_pid" || :; fi; if [[ -n "$second_pid" ]]; then wait "$second_pid" || :; fi; rm -rf "$work"' EXIT
   sql -qAt <<SQL || exit 1
 DO \$account\$
 DECLARE tenant bigint; site bigint; account bigint;
@@ -665,7 +684,7 @@ BEGIN
  IF ROW(q.current_count,q.quota_limit,q.remaining,q.can_create) IS DISTINCT FROM ROW(1,2,1,true) THEN RAISE EXCEPTION 'CB_A_QUOTA_RACE_MATRIX_SEED_STATE'; END IF;
 END \$seed\$;
 SQL
-  sql -qAt >"$work/first" 2>&1 <<SQL &
+  cba_quota_hold_until_observed "$work" >"$work/first" 2>&1 <<SQL &
 BEGIN;
 SET LOCAL statement_timeout='40s';
 SET LOCAL ROLE service_role;
@@ -701,13 +720,12 @@ BEGIN
  END CASE;
 END \$matrix\$;
 SET LOCAL application_name='$first_app';
-SELECT pg_sleep(24);
-COMMIT;
+SET LOCAL idle_in_transaction_session_timeout='35s';
 SQL
   first_pid=$!
   ready=false
   for i in $(seq 1 100); do
-    if [[ "$(sql -qAt -c "/* CBA_QUOTA_MATRIX_READY */ SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND application_name='$first_app' AND state='active' AND wait_event='PgSleep');" </dev/null)" == t ]]; then
+    if [[ "$(sql -qAt -c "/* CBA_QUOTA_MATRIX_READY */ SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND application_name='$first_app' AND state='idle in transaction' AND wait_event='ClientRead');" </dev/null)" == t ]]; then
       ready=true; break
     fi
     if ! kill -0 "$first_pid" 2>/dev/null; then cat "$work/first" >&2; exit 1; fi
@@ -771,6 +789,7 @@ SQL
     sleep 0.1
   done
   [[ "$blocked" == true ]] || { echo PR359_CBA_QUOTA_RACE_BLOCK_NOT_OBSERVED >&2; exit 1; }
+  : >"$work/release"
   if ! wait "$first_pid"; then first_pid=; cat "$work/first" >&2; exit 1; fi
   first_pid=
   if ! wait "$second_pid"; then second_pid=; cat "$work/second" >&2; exit 1; fi

@@ -142,9 +142,11 @@ case "$1" in
       fi
       echo t
     elif [[ "$*" == *CBA_QUOTA_MATRIX_READY* ]]; then
+      [[ "$*" == *"state='idle in transaction' AND wait_event='ClientRead'"* ]] || exit 98
       [[ "$*" =~ application_name=\'cba_matrix_[a-z]+_[a-z]+_first\' ]] || exit 98
       echo t
     elif [[ "$*" == *"application_name='cba_quota_race_first'"* ]]; then
+      [[ "$*" == *"state='idle in transaction' AND wait_event='ClientRead'"* ]] || exit 98
       echo t
     elif [[ "$input" == *CB_A_QUOTA_RACE_* || "$input" == *PR359_CBA_QUOTA_RACE_FIXTURE_READY* || "$input" == *CB_A_LATE_REDISCOVERY_MISMATCH* || "$input" == *PR359_CBA_LATE_PAYMENT_FIXTURE_READY* ]]; then
       if [[ "$CASE" == late_payment_failure && "$input" == *CB_A_LATE_REDISCOVERY_MISMATCH* ]]; then exit 1; fi
@@ -187,6 +189,27 @@ export PATH="$work:$PATH"
 bash -n scripts/pr359-cba-compose-local.sh
 bash -n scripts/pr359-cba-composed-payment-visibility.sh
 bash -n scripts/pr359-cba-composed-quota-race.sh
+(
+  source scripts/pr359-cba-composed-quota-race.sh
+  sql() { cat; }
+  gate="$work/quota-gate"
+  mkdir "$gate"
+  cba_quota_hold_until_observed "$gate" > "$gate/log" <<<'BEGIN;' &
+  worker=$!
+  for _ in $(seq 1 60); do
+    if grep -qx 'BEGIN;' "$gate/log"; then break; fi
+    sleep .05
+  done
+  grep -qx 'BEGIN;' "$gate/log"
+  ! grep -Eq 'COMMIT|ROLLBACK' "$gate/log"
+  : >"$gate/release"
+  wait "$worker"
+  [[ "$(cat "$gate/log")" == $'BEGIN;\nCOMMIT;' ]]
+  : >"$gate/abort"
+  if cba_quota_hold_until_observed "$gate" > "$gate/log" 2> "$gate/error" <<<'BEGIN;'; then exit 1; fi
+  [[ "$(cat "$gate/log")" == $'BEGIN;\nROLLBACK;' ]]
+  grep -q PR359_CBA_QUOTA_RELEASE_NOT_OBSERVED "$gate/error"
+)
 bash -n scripts/pr359-cba-composed-queue-race.sh
 bash -n scripts/pr359-cba-composed-correction-race.sh
 run_case() {
