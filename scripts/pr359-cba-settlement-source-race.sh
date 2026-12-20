@@ -213,4 +213,76 @@ SQL
   done
   echo 'PR359_CBA_RESTORED_SETTLEMENT_GUARD_NAMESPACE_PASS trigger_key_held=true same_key_denied=true same_value_bigint_allowed=true releases_after_commit_and_rollback=true'
   echo 'PR359_CBA_RESTORED_SETTLEMENT_SOURCE_RACE_PASS exact_site_key=true lock_commit_denies_writer=true lock_rollback_releases_writer=true payment_unchanged=true'
+  # Characterize the still-installed historical exceptional edit before
+  # replacing any locking. A real locked settlement and completed payment
+  # already exist; neither the payment, its audit nor the queue can change.
+  exceptional_snapshot() {
+    sql -qAt -c "SELECT jsonb_build_array(to_jsonb(p),
+      (SELECT count(*) FROM public.audit_logs a WHERE a.tenant_id=p.tenant_id AND a.site_id=p.site_id
+        AND a.entity_type='payment' AND a.entity_id=p.id::text AND a.action='exceptional_edit_locked'),
+      (SELECT count(*) FROM public.powerhub_payment_completion_events_v2 e WHERE e.tenant_id=p.tenant_id),
+      (SELECT count(*) FROM public.notification_messages n WHERE n.tenant_id=p.tenant_id))
+      FROM public.payments p WHERE p.tenant_id=$tenant AND p.site_id=$site AND p.id=$payment" </dev/null
+  }
+  exceptional_before="$(exceptional_snapshot)"
+  [[ -n "$exceptional_before" ]]
+  # Use the owner already established by the visibility fixture.
+  exceptional_actor="$(sql -qAt -c "SELECT id FROM public.users WHERE email='cba-a2-vis@example.invalid'" </dev/null)"
+  [[ "$exceptional_actor" =~ ^[1-9][0-9]*$ ]]
+  for exceptional_blocker in raw row; do
+    if [[ "$exceptional_blocker" == raw ]]; then
+      blocker_sql="SELECT pg_advisory_xact_lock($payment::bigint)"
+    else
+      blocker_sql="SELECT id FROM public.payments WHERE tenant_id=$tenant AND site_id=$site AND id=$payment FOR UPDATE"
+    fi
+    sql -qAt >"$work/holder" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL application_name='cba_settlement_race_holder';
+SET LOCAL statement_timeout='16s';
+$blocker_sql;
+SELECT pg_sleep(6);
+ROLLBACK;
+SQL
+    holder=$!
+    await_holder_sleep
+    sql -qAt >"$work/writer" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL application_name='cba_exceptional_edit_writer';
+SET LOCAL statement_timeout='16s';
+SELECT before_data->>'id'='$payment' AND after_data->>'id'='$payment'
+       AND after_data->>'reference_no'='CBA-EXCEPTIONAL-PROOF'
+       AND (before_data-'reference_no'-'updated_at')=(after_data-'reference_no'-'updated_at')
+FROM public.powerhub_exceptional_locked_edit($tenant,$site,$exceptional_actor,'payment',$payment,
+ 'Disposable locked reference correction',NULL,'CBA-EXCEPTIONAL-PROOF');
+SELECT count(*)=1 FROM public.audit_logs
+WHERE tenant_id=$tenant AND site_id=$site AND entity_type='payment' AND entity_id='$payment'
+  AND action='exceptional_edit_locked' AND metadata->>'settlementId'='$settlement';
+ROLLBACK;
+SQL
+    writer=$!
+    blocked=false
+    for _ in $(seq 1 45); do
+      if [[ "$(sql -qAt -c "SELECT EXISTS(
+        SELECT 1 FROM pg_stat_activity w JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(w.pid))
+        JOIN pg_locks l ON l.pid=w.pid AND l.locktype='advisory' AND l.objsubid=1
+             AND l.classid::bigint=($payment::bigint>>32) AND l.objid::bigint=($payment::bigint&4294967295)
+        WHERE w.datname=current_database() AND h.datname=current_database()
+          AND w.application_name='cba_exceptional_edit_writer' AND h.application_name='cba_settlement_race_holder'
+          AND w.wait_event_type='Lock' AND h.wait_event='PgSleep'
+          AND (('$exceptional_blocker'='raw' AND w.wait_event='advisory' AND NOT l.granted)
+            OR ('$exceptional_blocker'='row' AND w.wait_event<>'advisory' AND l.granted)))" </dev/null)" == t ]]; then blocked=true; break; fi
+      kill -0 "$writer" 2>/dev/null || break
+      sleep .1
+    done
+    [[ "$blocked" == true ]] || { cat "$work/writer" >&2; echo CB_A_EXCEPTIONAL_LOCK_WAIT_NOT_OBSERVED >&2; exit 1; }
+    [[ "$(exceptional_snapshot)" == "$exceptional_before" ]]
+    if ! wait "$holder"; then holder=; cat "$work/holder" >&2; exit 1; fi
+    holder=
+    if ! wait "$writer"; then writer=; cat "$work/writer" >&2; exit 1; fi
+    writer=
+    [[ "$(cat "$work/writer")" == $'t\nt' ]]
+    [[ "$(exceptional_snapshot)" == "$exceptional_before" ]]
+  done
+  echo 'PR359_CBA_RESTORED_EXCEPTIONAL_PAYMENT_RAW_BEFORE_ROW_PASS exact_blockers=2 existing_locked_settlement=true reference_only=true audit_rolled_back=true payment_and_queue_unchanged=true global_order_approved=false'
 )
