@@ -64,6 +64,53 @@ BEGIN
  END LOOP;
  RAISE NOTICE 'PR359_CBA_INSTALLED_FINANCE_LOCK_EDGES_PASS routines=5 before_row_guards=6 known_conflicts_retained=true global_lock_order_approved=false';
 END $installed_finance$;
+-- Include incoming as well as outgoing references. Row writers may enter
+-- this cohort through referential actions even when they never call an RPC.
+DO $installed_finance_fk$
+DECLARE
+ cohort regclass[] := ARRAY[
+  'public.expenses'::regclass,'public.inventory_stock_movements'::regclass,
+  'public.payroll_runs'::regclass,'public.account_transactions'::regclass,
+  'public.supplier_purchase_returns'::regclass,'public.company_accounts'::regclass
+ ];
+ required record; edge record; edges integer := 0;
+BEGIN
+ FOR required IN SELECT * FROM (VALUES
+  ('public.account_transactions'::regclass,'account_id','public.company_accounts'::regclass),
+  ('public.payroll_runs'::regclass,'paid_from_account_id','public.company_accounts'::regclass),
+  ('public.inventory_stock_movements'::regclass,'warehouse_id','public.inventory_warehouses'::regclass),
+  ('public.payroll_items'::regclass,'payroll_run_id','public.payroll_runs'::regclass)
+ ) AS r(child_table,child_column,parent_table) LOOP
+  IF NOT EXISTS (
+   SELECT 1 FROM pg_constraint c
+   JOIN pg_attribute a ON a.attrelid=c.conrelid AND a.attnum=ANY(c.conkey)
+   WHERE c.contype='f' AND c.convalidated AND c.conrelid=required.child_table
+     AND c.confrelid=required.parent_table AND a.attname=required.child_column
+     AND EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgconstraint=c.oid
+       AND t.tgrelid=c.conrelid AND t.tgisinternal AND t.tgenabled IN ('O','A')
+       AND (t.tgtype & 4)=4)
+  ) THEN
+   RAISE EXCEPTION 'CB_A_INSTALLED_FINANCE_FK_ANCHOR_MISSING: %.% -> %',
+    required.child_table,required.child_column,required.parent_table;
+  END IF;
+ END LOOP;
+ FOR edge IN
+  SELECT c.conrelid::regclass AS child_table,c.confrelid::regclass AS parent_table,
+    c.conname AS constraint_name,pg_get_constraintdef(c.oid) AS definition,
+    c.convalidated AS validated,
+    (SELECT jsonb_agg(jsonb_build_array(t.tgrelid::regclass::text,t.tgfoid::regprocedure::text,
+       t.tgtype,t.tgenabled,t.tgdeferrable,t.tginitdeferred)
+       ORDER BY t.tgrelid::regclass::text COLLATE "C",t.tgfoid::regprocedure::text COLLATE "C",t.tgtype,t.tgenabled,t.tgdeferrable,t.tginitdeferred)
+     FROM pg_trigger t WHERE t.tgconstraint=c.oid AND t.tgisinternal) AS ri
+  FROM pg_constraint c WHERE c.contype='f'
+   AND (c.conrelid=ANY(cohort) OR c.confrelid=ANY(cohort))
+  ORDER BY c.conrelid::regclass::text COLLATE "C",c.conname COLLATE "C"
+ LOOP
+  edges := edges+1;
+  RAISE NOTICE 'PR359_CBA_INSTALLED_FINANCE_FK_EDGE %',row_to_json(edge);
+ END LOOP;
+ RAISE NOTICE 'PR359_CBA_INSTALLED_FINANCE_FK_INVENTORY_PASS edges=% runtime_lock_order_proven=false',edges;
+END $installed_finance_fk$;
 ROLLBACK;
 SQL
   # Reuse the accepted fixture under a disjoint tenant and user. No queue
