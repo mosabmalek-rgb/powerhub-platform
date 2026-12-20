@@ -118,7 +118,15 @@ END $installed_finance_fk$;
 DO $advisory_namespace$
 DECLARE
  inventory jsonb; domains integer; unresolved integer;
+ supplier regprocedure := to_regprocedure(
+  'public.powerhub_inventory_return_to_supplier(bigint,bigint,bigint,bigint,date,text,text,text,jsonb,numeric,bigint)');
+ direct_key_pattern constant text :=
+  '\mpg_advisory_xact_lock[[:space:]]*\([[:space:]]*([a-z_][a-z_0-9]*(?:\.[a-z_][a-z_0-9]*)?)[[:space:]]*(?:::[[:space:]]*bigint[[:space:]]*)?\)';
 BEGIN
+ IF (regexp_match('pg_advisory_xact_lock( p_refund_company_account_id::bigint );',
+      direct_key_pattern,'i'))[1] IS DISTINCT FROM 'p_refund_company_account_id'
+    OR regexp_match('pg_advisory_xact_lock(1,2);',direct_key_pattern,'i') IS NOT NULL
+ THEN RAISE EXCEPTION 'CB_A_ADVISORY_NAMESPACE_CLASSIFIER_DRIFT'; END IF;
  WITH bodies AS MATERIALIZED (
   SELECT p.oid::regprocedure::text AS routine,p.prosrc
   FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
@@ -127,9 +135,7 @@ BEGIN
     AND l.lanname IN ('sql','plpgsql') AND strpos(lower(p.prosrc),'pg_advisory_xact_lock')>0
  ), direct AS (
   SELECT DISTINCT b.routine, lower(x.m[1]) AS operand
-  FROM bodies b CROSS JOIN LATERAL regexp_matches(b.prosrc,
-     '\mpg_advisory_xact_lock[[:space:]]*\([[:space:]]*([a-z_][a-z_0-9]*(?:\.[a-z_][a-z_0-9]*)?)[[:space:]]*(?:::[[:space:]]*bigint[[:space:]]*)?\)',
-     'gi') AS x(m)
+  FROM bodies b CROSS JOIN LATERAL regexp_matches(b.prosrc,direct_key_pattern,'gi') AS x(m)
  ), classified AS (
   SELECT routine,operand,CASE
      WHEN operand ~ '(^|[_.])account_id$' THEN 'account'
@@ -144,10 +150,11 @@ BEGIN
        count(DISTINCT domain) FILTER (WHERE domain<>'unclassified'),
        count(*) FILTER (WHERE domain='unclassified')
  INTO inventory,domains,unresolved FROM classified;
- IF NOT (inventory @> jsonb_build_array(jsonb_build_array(
-    to_regprocedure('public.powerhub_inventory_return_to_supplier(bigint,bigint,bigint,bigint,date,text,text,text,jsonb,numeric,bigint)')::text,
-    'p_refund_company_account_id','account')))
- THEN RAISE EXCEPTION 'CB_A_ADVISORY_NAMESPACE_ANCHOR_CHANGED'; END IF;
+ -- The restored overlay replaces the supplier's raw key with the scoped
+ -- company_accounts row lock (verified in the installed-finance check above).
+ IF supplier IS NULL OR inventory @> jsonb_build_array(jsonb_build_array(
+    supplier::text,'p_refund_company_account_id','account'))
+ THEN RAISE EXCEPTION 'CB_A_ADVISORY_NAMESPACE_SCOPED_SUPPLIER_DRIFT'; END IF;
  RAISE NOTICE 'PR359_CBA_ADVISORY_NAMESPACE_INVENTORY known_domains=% unclassified_operands=% calls=% global_order_approved=false',
     domains,unresolved,inventory;
 END $advisory_namespace$;
