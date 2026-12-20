@@ -118,6 +118,7 @@ END $installed_finance_fk$;
 DO $advisory_namespace$
 DECLARE
  inventory jsonb; domains integer; unresolved integer;
+ reversal regprocedure;
  supplier regprocedure := to_regprocedure(
   'public.powerhub_inventory_return_to_supplier(bigint,bigint,bigint,bigint,date,text,text,text,jsonb,numeric,bigint)');
  direct_key_pattern constant text :=
@@ -155,6 +156,14 @@ BEGIN
  IF supplier IS NULL OR inventory @> jsonb_build_array(jsonb_build_array(
     supplier::text,'p_refund_company_account_id','account'))
  THEN RAISE EXCEPTION 'CB_A_ADVISORY_NAMESPACE_SCOPED_SUPPLIER_DRIFT'; END IF;
+ FOR reversal IN SELECT to_regprocedure(sig) FROM (VALUES
+   ('public.powerhub_inventory_reverse_supplier_payment(bigint,bigint,bigint,bigint,text)'),
+   ('public.powerhub_inventory_reverse_supplier_payment_flexible(bigint,bigint,bigint,bigint,text)')
+ ) AS expected(sig) LOOP
+  IF reversal IS NULL OR inventory @> jsonb_build_array(jsonb_build_array(
+     reversal::text,'v_payment.company_account_id','account'))
+  THEN RAISE EXCEPTION 'CB_A_ADVISORY_NAMESPACE_SCOPED_REVERSAL_DRIFT'; END IF;
+ END LOOP;
  RAISE NOTICE 'PR359_CBA_ADVISORY_NAMESPACE_INVENTORY known_domains=% unclassified_operands=% calls=% global_order_approved=false',
     domains,unresolved,inventory;
 END $advisory_namespace$;

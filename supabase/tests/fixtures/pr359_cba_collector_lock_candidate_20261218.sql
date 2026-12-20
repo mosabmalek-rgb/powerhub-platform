@@ -218,8 +218,8 @@ DO $account_lane$
 DECLARE
   target record; original text; expected text; rest text; account_param text;
   metadata_before jsonb; metadata_after jsonb; total integer:=0; movement integer:=0;
-  raw_pattern constant text:='perform[[:space:]]+pg_advisory_xact_lock[(](p_account_id|p_company_account_id|p_refund_company_account_id)[)];';
-  detect_pattern constant text:='pg_advisory_xact_lock[[:space:]]*[(][[:space:]]*(p_account_id|p_company_account_id|p_refund_company_account_id)[[:space:]]*[)]';
+  raw_pattern constant text:='perform[[:space:]]+pg_advisory_xact_lock[(](p_account_id|p_company_account_id|p_refund_company_account_id|v_payment[.]company_account_id)[)];';
+  detect_pattern constant text:='pg_advisory_xact_lock[[:space:]]*[(][[:space:]]*(p_account_id|p_company_account_id|p_refund_company_account_id|v_payment[.]company_account_id)[[:space:]]*[)]';
   row_pattern constant text:='^[[:space:]]*(select ([a-z][a-z0-9_]*[.])?[*] into v_account|if not exists[(]select 1)[[:space:]]+from public[.]company_accounts([[:space:]]+(as[[:space:]]+)?[a-z][a-z0-9_]*)?[[:space:]]+where ';
 BEGIN
   FOR target IN SELECT p.oid,p.proname
@@ -231,6 +231,7 @@ BEGIN
        'powerhub_update_company_account_phone','powerhub_update_company_account_opening_balance',
        'powerhub_update_company_account_sites','powerhub_inventory_record_supplier_payment',
        'powerhub_inventory_record_supplier_payment_batch','powerhub_inventory_return_to_supplier',
+       'powerhub_inventory_reverse_supplier_payment','powerhub_inventory_reverse_supplier_payment_flexible',
        'powerhub_issue_employee_advance','powerhub_repay_employee_advance','powerhub_create_expense_with_account'
     ])) THEN
       RAISE EXCEPTION 'CB_A_UNREVIEWED_RAW_ACCOUNT_LOCK: %',target.oid::regprocedure;
@@ -243,7 +244,7 @@ BEGIN
     account_param:=(regexp_match(original,raw_pattern,'i'))[1];
     rest:=(regexp_split_to_array(original,raw_pattern,'i'))[2];
     rest:=split_part(rest,';',1);
-    IF rest !~* row_pattern OR rest !~* ('([.]|[[:space:]])id[[:space:]]*=[[:space:]]*'||account_param||'([[:space:]]|[)])')
+    IF rest !~* row_pattern OR rest !~* ('([.]|[[:space:]])id[[:space:]]*=[[:space:]]*'||replace(account_param,'.','[.]')||'([[:space:]]|[)])')
        OR rest !~* '([.]|[[:space:]])tenant_id[[:space:]]*=[[:space:]]*p_tenant_id([[:space:]]|[)])'
        OR rest !~* 'for[[:space:]]+update([[:space:]]|[)]|$)' THEN
       RAISE EXCEPTION 'CB_A_ACCOUNT_ROW_SCOPE_DRIFT: %',target.oid::regprocedure;

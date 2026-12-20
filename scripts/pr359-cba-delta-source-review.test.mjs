@@ -167,7 +167,7 @@ test("finance lock source contract retains reverse edges and fails closed on dri
   close:[root+"20261114203000_powerhub_financial_d6_versioned_accrual_fingerprint.sql","dfd656bfc0202a6ecfdec091ea2da49f87cb5610540f051fe22b38210e5e1c7c"],
   supplierDate:[root+"20261021134343_powerhub_supplier_returns_integrated.sql","155a792b4d00e636ea0f26b71cfbc3900e3b57bdaa4e6343ce819984d336b793"],
   expenseDate:[root+"0002_powerhub_operations.sql","a5c2b74b13bddb604fd349fb8845c76174d89dbf6addd4a575b191b4751f7733"],
-  overlay:["supabase/tests/fixtures/pr359_cba_collector_lock_candidate_20261218.sql","654d1424723e0ef2815ae93b039740caf3ce84afdb6b4e8511b729aeae4e3a24"],
+  overlay:["supabase/tests/fixtures/pr359_cba_collector_lock_candidate_20261218.sql","284f8e121f5831e0f0adf26d46d4de5d7c5a58ae384b04c9bb41553a30c62022"],
  };
  const bind=(text,path,sha)=>{
   assert.equal(createHash("sha256").update(text).digest("hex"),sha,"lock review binding changed: "+path);
@@ -348,4 +348,16 @@ test("installed advisory namespace inventory is read-only and cannot certify ord
  assert.match(body,/p_refund_company_account_id/);
  assert.match(body,/global_order_approved=false/);
  assert.doesNotMatch(body,/PERFORM\s+(?:pg_catalog\.)?pg_advisory|EXECUTE\s+|FOR UPDATE/i);
+});
+
+test("both supplier reversals retain the scoped row when dropping the raw advisory key", async () => {
+ const {readFile}=await import("node:fs/promises");
+ const source=await readFile("supabase/migrations/20261112180000_powerhub_financial_b4141_supplier_reversal_replay_guard.sql","utf8");
+ assert.equal([...source.matchAll(/pg_advisory_xact_lock\(v_payment\.company_account_id\);\s*select ca\.\* into v_account\s+from public\.company_accounts ca\s+where ca\.tenant_id=p_tenant_id and ca\.id=v_payment\.company_account_id\s+for update;/gi)].length,2);
+ const candidate=await readFile("supabase/tests/fixtures/pr359_cba_collector_lock_candidate_20261218.sql","utf8");
+ const lane=candidate.split("DO $account_lane$")[1].split("$account_lane$;")[0];
+ assert.match(lane,/'powerhub_inventory_reverse_supplier_payment','powerhub_inventory_reverse_supplier_payment_flexible'/);
+ assert.match(lane,/v_payment\[\.\]company_account_id/);
+ assert.match(lane,/CB_A_ACCOUNT_ROW_SCOPE_DRIFT/);
+ assert.match(lane,/metadata_after IS DISTINCT FROM metadata_before/);
 });
