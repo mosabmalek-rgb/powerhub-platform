@@ -12,6 +12,76 @@ cba_collector_lock_race() (
   writer= closer= raw_holder=
   trap ': >"$work/abort"; for pid in "$writer" "$closer" "$raw_holder"; do if [[ -n "$pid" ]]; then wait "$pid" || :; fi; done; rm -rf "$work"' EXIT
   [[ "$(sql -qAt -c "SELECT current_database()='pr359_runtime_integration_test' AND current_user='postgres' AND current_setting('cron.launch_active_jobs',true)='off' AND NOT pg_is_in_recovery()" </dev/null)" == t ]]
+  # Bind the HTTPS receiver's status-only write to the installed catalog.
+  # Synthetic rows are rolled back; no automation/provider worker is invoked.
+  sql -qAt >&2 <<'SQL'
+BEGIN;
+DO $whatsapp_catalog$
+DECLARE
+ limiter regprocedure := 'public.powerhub_http_rate_limit_consume(text,text,integer,integer)'::regprocedure;
+ messages regclass := 'public.notification_messages'::regclass;
+ status_att smallint;
+ effective oid[];
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'postgres'
+    OR current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'off' OR pg_is_in_recovery()
+ THEN RAISE EXCEPTION 'CB_A_WEBHOOK_FIXTURE_DATABASE_INVALID'; END IF;
+ IF NOT has_function_privilege('service_role',limiter,'EXECUTE')
+    OR has_function_privilege('anon',limiter,'EXECUTE')
+    OR has_function_privilege('authenticated',limiter,'EXECUTE')
+    OR NOT has_column_privilege('service_role',messages,'status','UPDATE')
+    OR NOT has_column_privilege('service_role',messages,'provider_message_id','SELECT')
+    OR NOT has_column_privilege('service_role',messages,'channel','SELECT')
+    OR NOT has_column_privilege('service_role',messages,'tenant_id','SELECT')
+ THEN RAISE EXCEPTION 'CB_A_WEBHOOK_SERVICE_PRIVILEGE_DRIFT'; END IF;
+ SELECT attnum INTO STRICT status_att FROM pg_attribute
+ WHERE attrelid=messages AND attname='status' AND NOT attisdropped;
+ SELECT array_agg(t.tgfoid::regprocedure::oid ORDER BY t.tgname)
+ INTO effective FROM pg_trigger t
+ WHERE t.tgrelid=messages AND t.tgenabled IN ('O','A') AND NOT t.tgisinternal
+   AND (t.tgtype & 16)=16 AND (t.tgattr::text='' OR status_att=ANY(t.tgattr::smallint[]));
+ IF effective IS DISTINCT FROM ARRAY['public.powerhub_set_updated_at()'::regprocedure::oid,
+   'public.powerhub_sync_sms_lease()'::regprocedure::oid]
+ THEN RAISE EXCEPTION 'CB_A_WEBHOOK_STATUS_TRIGGER_DRIFT: %',effective; END IF;
+ -- Status isn't a referenced FK key: status-only updates must not need
+ -- outgoing parent checks or incoming FK actions for key changes.
+ IF EXISTS(SELECT 1 FROM pg_constraint c WHERE c.contype='f'
+  AND ((c.conrelid=messages AND status_att=ANY(c.conkey))
+    OR (c.confrelid=messages AND status_att=ANY(c.confkey))))
+ THEN RAISE EXCEPTION 'CB_A_WEBHOOK_STATUS_FK_DRIFT'; END IF;
+END $whatsapp_catalog$;
+SET LOCAL ROLE service_role;
+DO $whatsapp_rows$
+DECLARE
+ own bigint; other bigint; affected integer;
+ primary_msg bigint; sms_msg bigint; sibling_msg bigint;
+BEGIN
+ SELECT id INTO STRICT own FROM public.tenants WHERE slug='cba-a2-vis-fixture';
+ SELECT id INTO STRICT other FROM public.tenants WHERE slug='cba-correction-race-fixture';
+ IF NOT public.powerhub_http_rate_limit_consume(repeat('d',64),'whatsapp-webhook-delivery-ip',300,300)
+ THEN RAISE EXCEPTION 'CB_A_WEBHOOK_LIMITER_FIXTURE_DENIED'; END IF;
+ INSERT INTO public.notification_messages(tenant_id,channel,event_type,recipient,status,provider_message_id)
+ VALUES(own,'whatsapp','manual','fixture-only','submitted','cba-status-receipt-id') RETURNING id INTO primary_msg;
+ INSERT INTO public.notification_messages(tenant_id,channel,event_type,recipient,status,provider_message_id)
+ VALUES(own,'sms','manual','fixture-only','submitted','cba-status-receipt-id') RETURNING id INTO sms_msg;
+ INSERT INTO public.notification_messages(tenant_id,channel,event_type,recipient,status,provider_message_id)
+ VALUES(other,'whatsapp','manual','fixture-only','submitted','cba-status-receipt-id') RETURNING id INTO sibling_msg;
+ UPDATE public.notification_messages SET status='delivered'
+ WHERE tenant_id=own AND channel='whatsapp' AND provider_message_id='cba-status-receipt-id';
+ GET DIAGNOSTICS affected=ROW_COUNT;
+ IF affected<>1 OR (SELECT status FROM public.notification_messages WHERE id=primary_msg) IS DISTINCT FROM 'delivered'
+    OR (SELECT count(*) FROM public.notification_messages WHERE id IN (sms_msg,sibling_msg) AND status='submitted')<>2
+ THEN RAISE EXCEPTION 'CB_A_WEBHOOK_FIXTURE_STATUS_SCOPE_DRIFT'; END IF;
+END $whatsapp_rows$;
+ROLLBACK;
+DO $whatsapp_rollback$
+BEGIN
+ IF EXISTS(SELECT 1 FROM public.notification_messages WHERE provider_message_id='cba-status-receipt-id')
+  OR EXISTS(SELECT 1 FROM private.http_rate_limit_buckets WHERE key_hash=repeat('d',64))
+ THEN RAISE EXCEPTION 'CB_A_WEBHOOK_FIXTURE_ROLLBACK_DRIFT'; END IF;
+ RAISE NOTICE 'PR359_CBA_RESTORED_WHATSAPP_STATUS_DB_BOUNDARY_PASS no_real_provider=true external_subscription_verified=false';
+END $whatsapp_rollback$;
+SQL
   # Check the installed candidate, not merely latest migration files.
   # Read-only observation is fail-closed on a missing overload/attachment
   # or a novel lock order, and does not execute an offensive workload.

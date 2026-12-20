@@ -65,6 +65,7 @@ export async function receiveWhatsAppWebhook(req: RawRequest, res: Response) {
     const { error: updateError } = await supabaseAdmin().from("notification_messages")
       .update({ status: nextStatus })
       .eq("tenant_id", tenantId)
+      .eq("channel", "whatsapp")
       .eq("provider_message_id", status.id);
     if (updateError) return res.status(503).json({ error: "database_unavailable" });
   }
