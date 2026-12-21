@@ -3100,7 +3100,7 @@ SQL
   maint_seed="$(sql -qAt <<SQL
 BEGIN;
 INSERT INTO public.inventory_items(tenant_id,sku,name,category,base_unit,reorder_point,created_by_user_id)
- VALUES($tenant,'CBA-MAINT-RANK','Disposable maintenance filter','filter','each',0,$actor)
+ VALUES($tenant,'CBA-MAINT-RANK','Disposable maintenance filter','filter','piece',0,$actor)
  RETURNING id AS part_item \gset
 SET LOCAL ROLE service_role;
 SELECT movement_id FROM public.powerhub_inventory_record_stock_movement(

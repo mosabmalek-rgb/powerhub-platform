@@ -470,6 +470,13 @@ test("promoted inventory ranks are composed and restored without rewriting runti
  assert.match(sql,/DO \$fuel_stock_rank\$[\s\S]*FROM pg_proc p WHERE p\.oid=r AND p\.prosecdef;/);
  assert.match(runtime,/SELECT prosrc INTO STRICT fsrc FROM pg_proc WHERE oid=f AND prosecdef;/);
  assert.match(runtime,/FUEL_STOCK_RANK_PASS installed_candidate=true exact_stock_wait=true/);
+ const inventorySchema = await readFile("supabase/migrations/20261021085533_powerhub_inventory_supplier_foundation.sql", "utf8");
+ const partSeed = runtime.match(/'CBA-MAINT-RANK','Disposable maintenance filter','([a-z_]+)','([a-z_]+)'/);
+ assert.ok(partSeed);
+ for (const [column,value] of [["category",partSeed[1]],["base_unit",partSeed[2]]]) {
+   const allowed = inventorySchema.match(new RegExp("check [(]"+column+" in [(]([^)]*)[)]", "i"))?.[1];
+   assert.ok(allowed?.split(",").map(x=>x.trim()).includes("'"+value+"'"), "maintenance rank fixture "+column);
+ }
  assert.doesNotMatch(runtime,/DO \$(?:stocktake_rank|receipt_stock_rank|receipt_branch_lane|fuel_stock_rank)\$/);
  assert.match(runtime,/RESTORED_PACKAGED_INVENTORY_RANK_INSTALLED_PASS no_test_redefinition=true/);
  assert.match(runtime,/STOCKTAKE_TRANSFER_STOCK_RANK_PASS installed_candidate=true/);
