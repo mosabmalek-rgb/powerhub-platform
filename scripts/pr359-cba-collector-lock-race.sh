@@ -3250,6 +3250,120 @@ SQL
       AND fuel_level_liters=3 AND operating_hours=10);" </dev/null)" == t ]]
   echo 'PR359_CBA_RESTORED_MEASURED_FUEL_D6_GUARD_PASS actual_close=true closed_historical_rejected=true three_exact_readings=true exact_replay=true global_order_approved=false' >&2
   measuredFuelExactReplayAndClosedPeriodDenied=true
+  # Exercise the installed correction RPC, whose reversal and replacement both
+  # affect the period of the original movement as well as their posting month.
+  correction_scope="$(sql -qAt <<SQL
+BEGIN;
+INSERT INTO public.inventory_items(tenant_id,sku,name,category,base_unit,reorder_point,created_by_user_id)
+ VALUES($tenant,'CBA-CORR-RANK','Disposable historical correction','filter','piece',0,$actor)
+ RETURNING id AS item_id \gset
+INSERT INTO public.inventory_stock_movements(tenant_id,site_id,warehouse_id,item_id,movement_type,
+ quantity,unit_cost,total_cost_amount,notes,operation_key,occurred_at,created_by_user_id)
+ VALUES($tenant,$site,$receipt_wh,:item_id,'adjustment_in',4,2,8,
+ 'Disposable historical stock seed','cba-corr-d6-original',
+ (date_trunc('month', now() AT TIME ZONE 'Asia/Gaza') - interval '34 months' + interval '14 days') AT TIME ZONE 'Asia/Gaza',$actor)
+ RETURNING id AS source_id,to_char(occurred_at AT TIME ZONE 'Asia/Gaza','YYYY-MM') AS original_month \gset
+COMMIT;
+SELECT :item_id,:source_id,:'original_month';
+SQL
+)"
+  IFS='|' read -r correction_item correction_source correction_month <<<"$correction_scope"
+  [[ "$correction_item" =~ ^[1-9][0-9]*$ && "$correction_source" =~ ^[1-9][0-9]*$ &&
+     "$correction_month" =~ ^[0-9]{4}-[0-9]{2}$ && "$correction_month" < "$receipt_gaza_month" ]]
+  correction_draft="$(sql -qAt <<SQL
+SET ROLE service_role;
+SELECT public.powerhub_financial_accrual_period_save_review(
+ $tenant,$site,'$correction_month',$actor,jsonb_build_object(
+ 'unbilled_service','No billable activity in this disposable month',
+ 'invoice_cutoff','No invoices in this disposable month',
+ 'supplier_reconciliation','No supplier balances in this fixture',
+ 'inventory_reconciliation','Verified four stock units at two each',
+ 'payroll_reconciliation','No payroll in this fixture',
+ 'depreciation_register','No assets in this fixture',
+ 'provision_assessment','No provisions in this fixture',
+ 'tax_reconciliation','No tax activity in this fixture'));
+SQL
+)"
+  [[ "$correction_draft" =~ ^[1-9][0-9]*$ ]]
+  correction_call="SELECT original_movement_id,reversal_movement_id,replacement_movement_id,replayed
+    FROM public.powerhub_inventory_correct_stock_movement($tenant,$site,$actor,$correction_source,3,2,
+     'CBA-CORR-D6','Disposable rank correction','Verified historical adjustment','cba-corr-d6')"
+  rm -f "$work/release"
+  cba_hold_until_observed "$work" ROLLBACK >"$work/correction-d6-holder" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL statement_timeout='20s';
+SET LOCAL idle_in_transaction_session_timeout='35s';
+SELECT r->>'status' FROM public.powerhub_financial_accrual_period_lock(
+  $tenant,$site,'$correction_month',$b416_checker) AS t(r);
+SET LOCAL application_name='cba_stock_correction_d6_holder';
+SQL
+  raw_holder=$!
+  ready=false
+  for _ in $(seq 1 65); do
+    if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+      AND application_name='cba_stock_correction_d6_holder' AND state='idle in transaction' AND wait_event='ClientRead')" </dev/null)" == t ]]; then ready=true; break; fi
+    kill -0 "$raw_holder" 2>/dev/null || break
+    sleep .1
+  done
+  [[ "$ready" == true ]] || { cat "$work/correction-d6-holder" >&2; exit 1; }
+  sql -qAt >"$work/correction-d6-writer" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL statement_timeout='25s';
+SET LOCAL application_name='cba_stock_correction_d6_writer';
+$correction_call;
+COMMIT;
+SQL
+  writer=$!
+  blocked=false
+  for _ in $(seq 1 65); do
+    probe="$(sql -qAt <<SQL
+WITH pair AS (
+ SELECT w.pid AS waiter,h.pid AS holder FROM pg_stat_activity w
+ JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(w.pid))
+ WHERE w.datname=current_database() AND h.datname=current_database()
+ AND w.application_name='cba_stock_correction_d6_writer' AND h.application_name='cba_stock_correction_d6_holder'
+), actual AS (
+ SELECT pid,granted,((classid::bigint<<32)|objid::bigint) AS k
+ FROM pg_locks WHERE locktype='advisory' AND objsubid=1
+ AND pid IN (SELECT waiter FROM pair UNION SELECT holder FROM pair)
+), keys AS (
+ SELECT hashtextextended('powerhub:accrual-period:$tenant:$site:$correction_month',0) AS historical,
+        hashtextextended('powerhub:accrual-period:$tenant:$site:$receipt_gaza_month',0) AS posting,
+        hashtextextended('$tenant:inventory-stock:$receipt_wh:$correction_item',0) AS stock
+)
+SELECT EXISTS(SELECT 1 FROM pair p CROSS JOIN keys k
+ WHERE EXISTS (SELECT 1 FROM actual a WHERE a.pid=p.holder AND a.k=k.historical AND a.granted)
+ AND EXISTS (SELECT 1 FROM actual a WHERE a.pid=p.waiter AND a.k=k.historical AND NOT a.granted)
+ AND EXISTS (SELECT 1 FROM actual a WHERE a.pid=p.waiter AND a.k=k.stock AND a.granted)
+ AND NOT EXISTS (SELECT 1 FROM actual a WHERE a.pid=p.waiter AND a.k=k.posting AND a.granted));
+SQL
+)"
+    if [[ "$probe" == t ]]; then blocked=true; break; fi
+    kill -0 "$writer" 2>/dev/null || break
+    sleep .1
+  done
+  [[ "$blocked" == true ]] || { cat "$work/correction-d6-writer" >&2; echo 'CB_A_STOCK_CORRECTION_D6_EXACT_WAIT_MISSING' >&2; exit 1; }
+  : >"$work/release"
+  wait "$raw_holder" || { cat "$work/correction-d6-holder" >&2; exit 1; }; raw_holder=''
+  wait "$writer" || { cat "$work/correction-d6-writer" >&2; exit 1; }; writer=''
+  grep -qx locked "$work/correction-d6-holder"
+  correction_out="$(cat "$work/correction-d6-writer")"
+  [[ "$correction_out" =~ ^$correction_source[|][1-9][0-9]*[|][1-9][0-9]*[|]f$ ]]
+  [[ "$(sql -qAt -c "SET ROLE service_role; $correction_call" </dev/null)" == "${correction_out%|f}|t" ]]
+  [[ "$(sql -qAt <<SQL
+SELECT (SELECT status FROM public.financial_accrual_period_reviews WHERE tenant_id=$tenant AND site_id=$site
+  AND id=$correction_draft AND period='$correction_month')='draft'
+ AND count(*)=3
+ AND count(*) FILTER(WHERE reversal_of_movement_id=$correction_source AND quantity=4 AND total_cost_amount=8
+   AND to_char(occurred_at AT TIME ZONE 'Asia/Gaza','YYYY-MM')='$receipt_gaza_month')=1
+ AND count(*) FILTER(WHERE corrects_movement_id=$correction_source AND quantity=3 AND total_cost_amount=6
+   AND to_char(occurred_at AT TIME ZONE 'Asia/Gaza','YYYY-MM')='$receipt_gaza_month')=1
+FROM public.inventory_stock_movements WHERE tenant_id=$tenant AND site_id=$site AND item_id=$correction_item;
+SQL
+)" == t ]]
+  echo 'PR359_CBA_RESTORED_CORRECTION_D6_RANK_PASS real_close=true historical_before_posting=true stock_precedes_historical=true rollback_and_exact_replay=true global_order_approved=false' >&2
   # Pure forward contract for the eventual cohort: plan exact scopes
   # without taking any advisory lock or wiring a persistent writer to it.
   if ! sql -qAt -v planner_tenant="$tenant" -v planner_site="$site" >"$work/combined-period-plan" 2>&1 <<'SQL'
