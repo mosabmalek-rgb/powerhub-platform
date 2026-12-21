@@ -3094,6 +3094,120 @@ SQL
      FROM public.inventory_stock_movements WHERE tenant_id=$tenant AND site_id=$site AND item_id=$fuel_item" </dev/null)" == t ]]
   done
   echo 'PR359_CBA_RESTORED_FUEL_STOCK_RANK_PASS installed_candidate=true exact_stock_wait=true both_start_orders=true clean_rollback=true replay=true global_order_approved=false' >&2
+  # Different items do not share a stock lock. Pair actual fill and
+  # maintenance-part calls against the same generator and local month.
+  # Observe the two orders separately, always releasing the first writer.
+  maint_seed="$(sql -qAt <<SQL
+BEGIN;
+INSERT INTO public.inventory_items(tenant_id,sku,name,category,base_unit,reorder_point,created_by_user_id)
+ VALUES($tenant,'CBA-MAINT-RANK','Disposable maintenance filter','filter','each',0,$actor)
+ RETURNING id AS part_item \gset
+SET LOCAL ROLE service_role;
+SELECT movement_id FROM public.powerhub_inventory_record_stock_movement(
+ $tenant,$site,$actor,$receipt_wh,:part_item,'adjustment_in',10,3,null,'Maintenance rank',null,'cba-maint-rank-seed') \gset
+SELECT work_order_id FROM public.powerhub_maintenance_create_work_order(
+ $tenant,$site,$actor,$fuel_gen,null,'repair','normal','Disposable maintenance rank',null,null,null,null,'cba-maint-rank-order') \gset
+COMMIT;
+SELECT :part_item,:work_order_id,to_char('$fuel_time'::timestamptz AT TIME ZONE 'Asia/Gaza','YYYY-MM');
+SQL
+)"
+  IFS='|' read -r part_item maint_order maint_month <<<"$maint_seed"
+  [[ "$part_item" =~ ^[1-9][0-9]*$ && "$maint_order" =~ ^[1-9][0-9]*$ && "$maint_month" =~ ^[0-9]{4}-[0-9]{2}$ && "$part_item" != "$fuel_item" ]]
+  for fuel_first in maintenance fill; do
+    maint_key="cba-maint-rank-part-$fuel_first"
+    fill_key="cba-maint-rank-fill-$fuel_first"
+    part_call="SELECT part_id,replayed FROM public.powerhub_maintenance_add_part(
+      $tenant,$site,$actor,$maint_order,$part_item,$receipt_wh,1,null,'$maint_key')"
+    fill_call="SELECT fuel_event_id,replayed FROM public.powerhub_inventory_record_fuel_fill(
+      $tenant,$site,$actor,$fuel_gen,$fuel_item,$receipt_wh,$fuel_tank,1,'$fuel_time',null,null,null,'Maintenance rank',null,'$fill_key')"
+    if [[ "$fuel_first" == maintenance ]]; then
+      fuel_holder="$part_call"; fuel_writer="$fill_call"; waiter_item="$fuel_item"
+    else
+      fuel_holder="$fill_call"; fuel_writer="$part_call"; waiter_item="$part_item"
+    fi
+    rm -f "$work/release"
+    cba_hold_until_observed "$work" ROLLBACK >"$work/maint-rank-holder" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL statement_timeout='20s';
+SET LOCAL application_name='cba_maint_rank_holder';
+$fuel_holder;
+SQL
+    raw_holder=$!
+    ready=false
+    for _ in $(seq 1 65); do
+      if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+        AND application_name='cba_maint_rank_holder' AND state='idle in transaction' AND wait_event='ClientRead')" </dev/null)" == t ]]; then ready=true; break; fi
+      kill -0 "$raw_holder" 2>/dev/null || break
+      sleep .1
+    done
+    [[ "$ready" == true ]] || { cat "$work/maint-rank-holder" >&2; exit 1; }
+    sql -qAt >"$work/maint-rank-writer" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL statement_timeout='20s';
+SET LOCAL application_name='cba_maint_rank_writer';
+$fuel_writer;
+COMMIT;
+SQL
+    writer=$!
+    blocked=false
+    for _ in $(seq 1 65); do
+      probe="$(sql -qAt <<SQL
+WITH pair AS (
+ SELECT w.pid AS waiter,h.pid AS holder FROM pg_stat_activity w
+ JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(w.pid))
+ WHERE w.datname=current_database() AND h.datname=current_database()
+ AND w.application_name='cba_maint_rank_writer' AND h.application_name='cba_maint_rank_holder'
+), keys AS (
+ SELECT hashtextextended('powerhub:accrual-period:$tenant:$site:$maint_month',0) AS month,
+        hashtextextended('$tenant:inventory-stock:$receipt_wh:$waiter_item',0) AS stock
+)
+SELECT EXISTS(SELECT 1 FROM pair p CROSS JOIN keys k
+ WHERE CASE '$fuel_first' WHEN 'maintenance' THEN EXISTS(SELECT 1 FROM pg_locks l JOIN pg_locks x USING(transactionid)
+   WHERE l.pid=p.waiter AND x.pid=p.holder AND l.locktype='transactionid'
+   AND x.locktype='transactionid' AND NOT l.granted AND x.granted)
+ AND EXISTS(SELECT 1 FROM pg_locks l JOIN public.generators g
+   ON g.ctid=format('(%s,%s)',l.page,l.tuple)::tid
+   WHERE l.pid=p.waiter AND l.locktype='tuple' AND l.relation='public.generators'::regclass
+   AND g.id=$fuel_gen AND g.tenant_id=$tenant AND g.site_id=$site)
+ ELSE EXISTS(SELECT 1 FROM pg_locks l WHERE l.pid=p.waiter AND l.locktype='advisory'
+   AND l.objsubid=1 AND NOT l.granted AND l.classid::bigint=((k.month>>32)&4294967295)
+   AND l.objid::bigint=(k.month&4294967295))
+ AND NOT EXISTS(SELECT 1 FROM pg_locks l WHERE l.pid=p.waiter AND l.locktype='tuple'
+   AND l.relation='public.generators'::regclass) END
+ AND EXISTS(SELECT 1 FROM pg_locks l WHERE l.pid=p.waiter AND l.locktype='advisory'
+   AND l.objsubid=1 AND l.granted AND l.classid::bigint=((k.stock>>32)&4294967295)
+   AND l.objid::bigint=(k.stock&4294967295))
+ AND EXISTS(SELECT 1 FROM pg_locks l WHERE l.pid=p.holder AND l.locktype='advisory'
+   AND l.objsubid=1 AND l.granted AND l.classid::bigint=((k.month>>32)&4294967295)
+   AND l.objid::bigint=(k.month&4294967295))
+ AND ('$fuel_first'<>'maintenance' OR NOT EXISTS(SELECT 1 FROM pg_locks l WHERE l.pid=p.waiter AND l.locktype='advisory'
+   AND l.objsubid=1 AND l.classid::bigint=((k.month>>32)&4294967295)
+   AND l.objid::bigint=(k.month&4294967295))));
+SQL
+)"
+      if [[ "$probe" == t ]]; then blocked=true; break; fi
+      kill -0 "$writer" 2>/dev/null || break
+      sleep .1
+    done
+    [[ "$blocked" == true ]] || { cat "$work/maint-rank-writer" >&2; echo "CBA_MAINT_RANK_WAIT_MISSING:$fuel_first" >&2; exit 1; }
+    : >"$work/release"
+    wait "$raw_holder" || { cat "$work/maint-rank-holder" >&2; exit 1; }; raw_holder=''
+    wait "$writer" || { cat "$work/maint-rank-writer" >&2; exit 1; }; writer=''
+    committed="$(cat "$work/maint-rank-writer")"
+    [[ "$committed" =~ ^[1-9][0-9]*\|f$ ]]
+    [[ "$(sql -qAt -c "SET ROLE service_role; $fuel_writer" </dev/null)" == "${committed%|f}|t" ]]
+    [[ "$(sql -qAt -c "SELECT
+       (SELECT count(*) FROM public.generator_maintenance_work_order_parts
+        WHERE tenant_id=$tenant AND work_order_id=$maint_order AND operation_key='$maint_key')=CASE '$fuel_first' WHEN 'fill' THEN 1 ELSE 0 END
+       AND (SELECT count(*) FROM public.inventory_stock_movements WHERE tenant_id=$tenant AND site_id=$site
+        AND generator_id=$fuel_gen AND operation_key IN ('fuel-fill:$fill_key:issue','maint-part:$tenant:'||md5('$maint_key')))=1
+       AND EXISTS (SELECT 1 FROM public.inventory_stock_movements WHERE tenant_id=$tenant AND site_id=$site
+        AND generator_id=$fuel_gen AND item_id=$waiter_item AND operation_key=CASE '$fuel_first' WHEN 'fill'
+        THEN 'maint-part:$tenant:'||md5('$maint_key') ELSE 'fuel-fill:$fill_key:issue' END);" </dev/null)" == t ]]
+  done
+  echo 'PR359_CBA_RESTORED_FUEL_MAINT_RANK_OBSERVED different_items=true exact_month_wait=true exact_generator_fk_wait=true clean_rollback=true replay=true global_order_approved=false' >&2
   # Pure forward contract for the eventual cohort: plan exact scopes
   # without taking any advisory lock or wiring a persistent writer to it.
   sql -qAt -v planner_tenant="$tenant" -v planner_site="$site" >&2 <<'SQL'
