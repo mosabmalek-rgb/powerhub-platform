@@ -3104,7 +3104,7 @@ INSERT INTO public.inventory_items(tenant_id,sku,name,category,base_unit,reorder
  RETURNING id AS part_item \gset
 SET LOCAL ROLE service_role;
 SELECT movement_id FROM public.powerhub_inventory_record_stock_movement(
- $tenant,$site,$actor,$receipt_wh,:part_item,'adjustment_in',10,3,null,'Maintenance rank',null,'cba-maint-rank-seed') \gset
+ $tenant,$site,$actor,$receipt_wh,:part_item,'adjustment_in',10,3,null,'Maintenance rank','Disposable test stock for a real maintenance issue','cba-maint-rank-seed') \gset
 SELECT work_order_id FROM public.powerhub_maintenance_create_work_order(
  $tenant,$site,$actor,$fuel_gen,null,'repair','normal','Disposable maintenance rank',null,null,null,null,'cba-maint-rank-order') \gset
 COMMIT;

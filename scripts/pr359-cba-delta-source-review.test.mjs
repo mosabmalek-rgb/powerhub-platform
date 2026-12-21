@@ -473,6 +473,7 @@ test("promoted inventory ranks are composed and restored without rewriting runti
  const inventorySchema = await readFile("supabase/migrations/20261021085533_powerhub_inventory_supplier_foundation.sql", "utf8");
  const partSeed = runtime.match(/'CBA-MAINT-RANK','Disposable maintenance filter','([a-z_]+)','([a-z_]+)'/);
  assert.ok(partSeed);
+ assert.match(runtime, /:part_item,'adjustment_in',10,3,null,'Maintenance rank','[^']{3,1000}','cba-maint-rank-seed'/);
  for (const [column,value] of [["category",partSeed[1]],["base_unit",partSeed[2]]]) {
    const allowed = inventorySchema.match(new RegExp("check [(]"+column+" in [(]([^)]*)[)]", "i"))?.[1];
    assert.ok(allowed?.split(",").map(x=>x.trim()).includes("'"+value+"'"), "maintenance rank fixture "+column);

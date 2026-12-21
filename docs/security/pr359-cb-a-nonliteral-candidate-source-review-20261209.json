@@ -1,6 +1,6 @@
 {
   "format": "PR359_CB_A_NONLITERAL_CANDIDATE_SOURCE_REVIEW_V1",
-  "reviewed_commit": "d925b8857c971e894abf3c5121620048898df23f",
+  "reviewed_commit": "5f0e4f550423bbd0da1835c642fe16141463223a",
   "historical_reference_blob": "47476cee7da4e4ab78cf6f43f215b5aa49c1beec",
   "scope": "Exact lexical sites and bounded targets; financial rollback retry and disposable HTTP replay. Non-authorizing.",
   "review": [
@@ -182,7 +182,7 @@
     },
     {
       "file": "scripts/pr359-cba-collector-lock-race.sh",
-      "blob": "9a0f5c099664039d8c61251a5da9e0476d4469e1",
+      "blob": "c6c7c8d6d03d86f24da84bfa04aeded4cc6e76d8",
       "line": 38,
       "classification": "disposable_sql_catalog_table_alias_not_rpc",
       "targets": [],
