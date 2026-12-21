@@ -141,7 +141,7 @@ test("mobile suspension proof rejects stale or overbroad evidence",()=>{
 
 test("requires all scoped collector races at the restored revision without global approval",()=>{
   const collector={
-    format:"powerhub-cba-local-collector-race-v4",revision,scope:"independent disposable restore only",
+    format:"powerhub-cba-local-collector-race-v5",revision,scope:"independent disposable restore only",
     closeWaitObservedInAllCases:true,
     committedReceipt:{payments:1,closingCash:17},rolledBackReceipt:{payments:0,closingCash:5},
     discountedReceipt:{payments:1,closingCash:17,appliedDiscount:2,invoiceBalance:0},
@@ -156,16 +156,17 @@ test("requires all scoped collector races at the restored revision without globa
       fuelMaintenanceMonthBeforeGenerator:true,
       measuredFuelExactReplayAndClosedPeriodDenied:true,
       restoredGuardPeriodKeysMatchCombinedPlan:true,
+   stockCorrectionBeforeHistoricalCloseAndExactReplay:true,
     },
     globalLockOrderApproved:false,releaseAuthorized:false,
   };
   assert.deepEqual(verifyLocalCollectorRaceEvidence(collector,revision),collector);
   for(const invalid of [
-    {...collector,revision:"b".repeat(40)},{...collector,format:"powerhub-cba-local-collector-race-v3"},
+    {...collector,revision:"b".repeat(40)},{...collector,format:"powerhub-cba-local-collector-race-v4"},
     {...collector,scope:"production"},{...collector,notificationsQueued:1},
     {...collector,globalLockOrderApproved:true},{...collector,releaseAuthorized:true},
     {...collector,scopedLockChecks:undefined},
-    {...collector,scopedLockChecks:Object.fromEntries(Object.entries(collector.scopedLockChecks).filter(([key])=>key!=="restoredGuardPeriodKeysMatchCombinedPlan"))},
+    {...collector,scopedLockChecks:Object.fromEntries(Object.entries(collector.scopedLockChecks).filter(([key])=>key!=="stockCorrectionBeforeHistoricalCloseAndExactReplay"))},
     ...Object.keys(collector.scopedLockChecks).map(key=>({
       ...collector,scopedLockChecks:{...collector.scopedLockChecks,[key]:false},
     })),

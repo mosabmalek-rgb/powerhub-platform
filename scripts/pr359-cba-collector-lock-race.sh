@@ -3364,6 +3364,7 @@ SELECT (SELECT status FROM public.financial_accrual_period_reviews WHERE tenant_
 FROM public.inventory_stock_movements WHERE tenant_id=$tenant AND site_id=$site AND item_id=$correction_item;
 SQL
 )" == t ]]
+  stockCorrectionBeforeHistoricalCloseAndExactReplay=true
   echo 'PR359_CBA_RESTORED_CORRECTION_D6_RANK_PASS real_close=true historical_before_posting=true stock_precedes_historical=true rollback_and_exact_replay=true global_order_approved=false' >&2
   # Pure forward contract for the eventual cohort: plan exact scopes
   # without taking any advisory lock or wiring a persistent writer to it.
@@ -3640,5 +3641,6 @@ SQL
   [[ "${fuelStockBothStartOrders:-false}" == true ]]
   [[ "${fuelMaintenanceMonthBeforeGenerator:-false}" == true ]]
   [[ "${measuredFuelExactReplayAndClosedPeriodDenied:-false}" == true ]]
-  printf '{"format":"powerhub-cba-local-collector-race-v4","revision":"%s","scope":"independent disposable restore only","closeWaitObservedInAllCases":true,"committedReceipt":{"payments":1,"closingCash":17},"rolledBackReceipt":{"payments":0,"closingCash":5},"discountedReceipt":{"payments":1,"closingCash":17,"appliedDiscount":2,"invoiceBalance":0},"openingCash":5,"notificationsQueued":0,"scopedLockChecks":{"discountedInvoiceIndependentOfRawKey":true,"readingStaleApprovalRejected":true,"subscriberStaleEditRejected":true,"accountRollbackAndExactReplay":true,"transferLowerRowFirstAndExactReplay":true,"interSiteSettlementLowerScopeFirstAndExactReplay":true,"stocktakeTransferBothStartOrders":true,"receiptModesBothStockKeysBeforePeriod":true,"fuelStockBothStartOrders":true,"fuelMaintenanceMonthBeforeGenerator":true,"measuredFuelExactReplayAndClosedPeriodDenied":true,"restoredGuardPeriodKeysMatchCombinedPlan":%s},"globalLockOrderApproved":false,"releaseAuthorized":false}\n' "$revision" "$restoredGuardPeriodKeysMatchCombinedPlan"
+  [[ "${stockCorrectionBeforeHistoricalCloseAndExactReplay:-false}" == true ]]
+  printf '{"format":"powerhub-cba-local-collector-race-v5","revision":"%s","scope":"independent disposable restore only","closeWaitObservedInAllCases":true,"committedReceipt":{"payments":1,"closingCash":17},"rolledBackReceipt":{"payments":0,"closingCash":5},"discountedReceipt":{"payments":1,"closingCash":17,"appliedDiscount":2,"invoiceBalance":0},"openingCash":5,"notificationsQueued":0,"scopedLockChecks":{"discountedInvoiceIndependentOfRawKey":true,"readingStaleApprovalRejected":true,"subscriberStaleEditRejected":true,"accountRollbackAndExactReplay":true,"transferLowerRowFirstAndExactReplay":true,"interSiteSettlementLowerScopeFirstAndExactReplay":true,"stocktakeTransferBothStartOrders":true,"receiptModesBothStockKeysBeforePeriod":true,"fuelStockBothStartOrders":true,"fuelMaintenanceMonthBeforeGenerator":true,"measuredFuelExactReplayAndClosedPeriodDenied":true,"restoredGuardPeriodKeysMatchCombinedPlan":%s,"stockCorrectionBeforeHistoricalCloseAndExactReplay":%s},"globalLockOrderApproved":false,"releaseAuthorized":false}\n' "$revision" "$restoredGuardPeriodKeysMatchCombinedPlan" "$stockCorrectionBeforeHistoricalCloseAndExactReplay"
 )

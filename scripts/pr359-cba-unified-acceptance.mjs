@@ -5,7 +5,7 @@ import {readFileSync,writeFileSync} from "node:fs";
 import {join} from "node:path";
 import {createHash} from "node:crypto";
 import {pathToFileURL} from "node:url";
-import {verifySameCycleRecoveryEvidence} from "./pr359-cba-local-browser-evidence.mjs";
+import {verifyLocalCollectorRaceEvidence,verifySameCycleRecoveryEvidence} from "./pr359-cba-local-browser-evidence.mjs";
 
 import {approvedSeedContentDigests} from "./pr359-cba-reference-seed-contract.mjs";
 
@@ -71,6 +71,7 @@ export function evaluateUnifiedCandidate(revision,runs,acceptance,manifest){
  assert.equal(b.mountedFieldQueueEvidence.financialOrMessagingQueries,0);
  assert.equal(l.revision,revision);assert.equal(l.closeWaitObservedInAllCases,true);
  assert.equal(l.notificationsQueued,0);
+ assert.equal(l.scopedLockChecks?.stockCorrectionBeforeHistoricalCloseAndExactReplay,true);
  assert.equal(o.catalogCoverageVerified,true);
  assert.ok(Number.isSafeInteger(o.unresolvedFrontierCount)&&o.unresolvedFrontierCount>=0);
  assert.equal(acceptance.incomingCatalogReview.ownershipFrontierUnchanged,o.unresolvedFrontierCount);
@@ -103,7 +104,7 @@ export function evaluateUnifiedCandidate(revision,runs,acceptance,manifest){
   technicalCandidatePassed:true,
   batches:{
    A5:{localSchemaRestore:true,ownershipInventory:true,sequenceAclRevalidated:true,protectedRelationFingerprints:6,referenceSeedRows:150,knowledgeArticles:27,exactOwnerReviewedSeedContent:true,ownershipFrontier:o.unresolvedFrontierCount},
-   A3_A4:{scopedLockEvidence:true,authenticatedBrowserProof:true,verificationOnlyReconnect:true,globalLockOrderApproved:false},
+   A3_A4:{scopedLockEvidence:true,historicalStockCorrectionAgainstRealClose:true,authenticatedBrowserProof:true,verificationOnlyReconnect:true,globalLockOrderApproved:false},
    A1_A2:{accountingDocumentMismatches:0,liabilityDifference:0,localV2Blockers:0,hostedCutoverApproved:false}
   },
   unresolvedGates:["HISTORICAL_REPLAY_ACCEPTANCE","FULL_SCHEMA_ACCEPTANCE","FULL_CALLER_CLOSURE_APPROVED","GLOBAL_LOCK_ORDER_APPROVED","FULL_RUNTIME_BROWSER_ACCEPTANCE","APP_OWNERSHIP_APPROVED","PAYMENT_VISIBILITY_ACCEPTANCE","SEED_DATA_ACCEPTANCE"],
@@ -123,6 +124,8 @@ function main(){
   assert.match(name,/^[a-z0-9][a-z0-9.-]+$/);assert.match(sha,/^[a-f0-9]{64}$/);
   assert.equal(createHash("sha256").update(read(name)).digest("hex"),sha,name);
  }
+ const restoredCollector=verifyLocalCollectorRaceEvidence(JSON.parse(read("local-collector-race.json")),revision);
+ assert.deepEqual(acceptance.collectorLockBoundary,restoredCollector,"collector summary differs from linked restored evidence");
  const result=evaluateUnifiedCandidate(revision,JSON.parse(readFileSync(runsPath,"utf8")),acceptance,manifest);
  writeFileSync(output,JSON.stringify(result,null,2)+"\n",{flag:"wx"});
  console.log("PR359_CBA_UNIFIED_TECHNICAL_ACCEPTANCE_PASS revision="+revision+"; CB_A_FINAL_ACCEPTANCE=FALSE");
