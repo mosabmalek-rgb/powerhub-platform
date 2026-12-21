@@ -529,7 +529,16 @@ vi.mock("./supabase-admin", () => ({
   }),
 }));
 vi.mock("./db", () => ({ getDb: vi.fn(async () => { throw new Error("MySQL must not be called"); }), syncSupabaseUser: vi.fn() }));
-vi.mock("./notification-worker", () => ({ processNotificationById: notificationWorker.processById, processNotificationQueueForTenant: notificationWorker.processQueue }));
+vi.mock("./notification-worker", async (importOriginal) => {
+  const worker = await importOriginal<typeof import("./notification-worker")>();
+  return {
+    ...worker,
+    processNotificationById: notificationWorker.processById,
+    processNotificationQueueForTenant: notificationWorker.processQueue,
+    processScopedFailedInvoiceSmsRetries: (ids: readonly number[], actor: number) =>
+      worker.processScopedFailedInvoiceSmsRetries(ids, actor, notificationWorker.processById),
+  };
+});
 
 import { powerhubRouter } from "./powerhub";
 
@@ -1287,6 +1296,14 @@ describe("قوائم التشغيل الأساسية عبر Supabase", () => {
     await expect(caller.notifications.retry({ siteId: 10, notificationId: 99 })).resolves.toMatchObject({ status: "submitted" });
     await expect(caller.notifications.retryFailedInvoiceNotification({ siteId: 10, notificationId: 99 })).resolves.toMatchObject({ status: "submitted" });
     await expect(caller.notifications.retryFailedInvoiceNotifications({ siteId: 10, notificationIds: [99] })).resolves.toMatchObject({ requested: 1, eligible: 1, submitted: 1, failed: 0 });
+    state.tables.notification_messages.push({ ...state.tables.notification_messages[0], id: 100, channel: "whatsapp" });
+    notificationWorker.processById.mockClear().mockResolvedValueOnce({ status: "skipped", error: "isolated mode" });
+    await expect(caller.notifications.retryFailedInvoiceNotifications({ siteId: 10, notificationIds: [99, 100] })).resolves.toMatchObject({
+      requested: 2, eligible: 1, submitted: 0, failed: 0, skipped: 1, needsReview: 0,
+      results: [{ notificationId: 99, status: "skipped" }],
+    });
+    expect(notificationWorker.processById.mock.calls).toEqual([[99, 1]]);
+    state.tables.notification_messages.pop();
     state.tables.notification_messages[0].status = "pending";
     await expect(caller.notifications.sendDeferredInvoices({ siteId: 10, limit: 1 })).resolves.toMatchObject({ requested: 1, submitted: 1, failed: 0 });
   });
