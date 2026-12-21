@@ -1,6 +1,6 @@
 {
   "format": "PR359_CB_A_NONLITERAL_CANDIDATE_SOURCE_REVIEW_V1",
-  "reviewed_commit": "5fe7cc8e9df0f2ca439aec84f226605394f6d671",
+  "reviewed_commit": "621a94e51eaba4ba8537c64b99ae499b5b6fc01c",
   "historical_reference_blob": "47476cee7da4e4ab78cf6f43f215b5aa49c1beec",
   "scope": "Exact lexical sites and bounded targets; financial rollback retry and disposable HTTP replay. Non-authorizing.",
   "review": [
@@ -179,6 +179,14 @@
         "powerhub_cba_deposit_application_correction_approve"
       ],
       "observation": "Finite correction approval family loop, fixed RPC suffix, disposable restored clone only. Exact service-role replay. No hosted or global caller approval. Reviewed after changing the disposable race wait protocol. Endpoint targets, exact call text, and disposable restrictions are unchanged."
+    },
+    {
+      "file": "scripts/pr359-cba-collector-lock-race.sh",
+      "blob": "581d9caa6ae6bcfba64131d6a585594691c85b91",
+      "line": 38,
+      "classification": "disposable_sql_catalog_table_alias_not_rpc",
+      "targets": [],
+      "observation": "Read-only SQL alias AS rpc(routine) for unnest of four fixed regprocedure identities. Only checks EXECUTE privileges in the disposable independent restore; invokes no routine in the array."
     }
   ],
   "full_caller_closure_approved": false,
