@@ -570,10 +570,14 @@ BEGIN
  INSERT INTO public.company_accounts(tenant_id,name,account_type,opening_balance,color,is_active)
  VALUES(tenant,'CB-A disposable deposit cash','cash',0,'#64748b',true) RETURNING id INTO account;
  INSERT INTO public.company_account_sites(tenant_id,account_id,site_id) VALUES(tenant,account,site);
+ INSERT INTO public.company_accounts(tenant_id,name,account_type,opening_balance,color,is_active)
+ VALUES(tenant,'CB-A alternative deposit cash','cash',0,'#64748b',true) RETURNING id INTO account;
+ INSERT INTO public.company_account_sites(tenant_id,account_id,site_id) VALUES(tenant,account,site);
 END $deposit_fixture$;
 SET LOCAL ROLE service_role;
 DO $verify_deposit$
-DECLARE actor bigint; tenant bigint; site bigint; account bigint;
+DECLARE actor bigint; tenant bigint; site bigint; account bigint; alternative_account bigint;
+ receipt_amount constant numeric:=1.13;
  op uuid:=gen_random_uuid(); deposit_op uuid:=gen_random_uuid();
  payment_no text:='CBA-'||gen_random_uuid()::text;
  created_row record; repeated_row record; before_count integer; q record;
@@ -583,30 +587,40 @@ BEGIN
  SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id
  WHERE t.slug='cba-quota-fixture-unlimited';
  SELECT a.id INTO STRICT account FROM public.company_accounts a WHERE a.tenant_id=tenant AND a.name='CB-A disposable deposit cash';
+ SELECT a.id INTO STRICT alternative_account FROM public.company_accounts a
+ WHERE a.tenant_id=tenant AND a.name='CB-A alternative deposit cash';
  SELECT current_count INTO STRICT before_count FROM public.powerhub_subscriber_quota_summary_v2(tenant);
  SELECT * INTO STRICT created_row FROM public.powerhub_create_subscriber_with_security_deposit(
  tenant,site,actor,'CB-A deposit subscriber','0000000110',NULL,NULL,'residential',op,9999,
- NULL,NULL,NULL,NULL,false,NULL,NULL,NULL,75,account,'cash',payment_no,NULL,deposit_op);
+ NULL,NULL,NULL,NULL,false,NULL,NULL,NULL,receipt_amount,account,'cash',payment_no,NULL,deposit_op);
  IF created_row.replayed IS DISTINCT FROM false OR created_row.subscriber_id IS NULL
  OR created_row.security_deposit_payment_id IS NULL OR created_row.opening_reading_id IS NOT NULL
  THEN RAISE EXCEPTION 'CB_A_DEPOSIT_CREATE_MISMATCH'; END IF;
  SELECT * INTO STRICT repeated_row FROM public.powerhub_create_subscriber_with_security_deposit(
  tenant,site,actor,'CB-A deposit subscriber','0000000110',NULL,NULL,'residential',op,9999,
- NULL,NULL,NULL,NULL,false,NULL,NULL,NULL,75,account,'cash',payment_no,NULL,deposit_op);
+ NULL,NULL,NULL,NULL,false,NULL,NULL,NULL,receipt_amount,account,'cash',payment_no,NULL,deposit_op);
  IF ROW(repeated_row.subscriber_id,repeated_row.security_deposit_payment_id,repeated_row.replayed)
  IS DISTINCT FROM ROW(created_row.subscriber_id,created_row.security_deposit_payment_id,true)
  THEN RAISE EXCEPTION 'CB_A_DEPOSIT_REPLAY_MISMATCH'; END IF;
+ BEGIN
+  PERFORM public.powerhub_create_subscriber_with_security_deposit(
+   tenant,site,actor,'CB-A deposit subscriber','0000000110',NULL,NULL,'residential',op,9999,
+   NULL,NULL,NULL,NULL,false,NULL,NULL,NULL,receipt_amount,alternative_account,'cash',payment_no,NULL,deposit_op);
+  RAISE EXCEPTION 'CB_A_DEPOSIT_CHANGED_ACCOUNT_REPLAY_ACCEPTED';
+ EXCEPTION WHEN raise_exception THEN
+  IF SQLERRM<>'OFFLINE_NUMBER_IDEMPOTENCY_MISMATCH' THEN RAISE; END IF;
+ END;
  IF (SELECT count(*) FROM public.payments p WHERE p.tenant_id=tenant AND p.site_id=site
  AND p.subscriber_id=created_row.subscriber_id AND p.id=created_row.security_deposit_payment_id
- AND p.payment_purpose='security_deposit' AND p.invoice_id IS NULL AND p.amount=75
+ AND p.payment_purpose='security_deposit' AND p.invoice_id IS NULL AND p.amount=receipt_amount
  AND p.invoice_applied_amount=0 AND p.subscriber_credit_amount=0 AND p.payment_method='cash'
  AND p.status='completed')<>1
  OR (SELECT count(*) FROM public.payments p WHERE p.tenant_id=tenant AND p.subscriber_id=created_row.subscriber_id)<>1
  OR (SELECT count(*) FROM public.account_transactions t WHERE t.tenant_id=tenant AND t.account_id=account
- AND t.related_payment_id=created_row.security_deposit_payment_id AND t.transaction_type='deposit' AND t.amount=75)<>1
+ AND t.related_payment_id=created_row.security_deposit_payment_id AND t.transaction_type='deposit' AND t.amount=receipt_amount)<>1
  OR (SELECT count(*) FROM public.subscriber_balance_ledger l WHERE l.tenant_id=tenant AND l.site_id=site
  AND l.subscriber_id=created_row.subscriber_id AND l.payment_id=created_row.security_deposit_payment_id
- AND l.balance_type='security_deposit' AND l.entry_type='receipt' AND l.direction='credit' AND l.amount=75)<>1
+ AND l.balance_type='security_deposit' AND l.entry_type='receipt' AND l.direction='credit' AND l.amount=receipt_amount)<>1
  OR (SELECT count(*) FROM public.account_transactions t WHERE t.tenant_id=tenant AND t.related_payment_id=created_row.security_deposit_payment_id)<>1
  OR (SELECT count(*) FROM public.subscriber_balance_ledger l WHERE l.tenant_id=tenant AND l.payment_id=created_row.security_deposit_payment_id)<>1
  OR EXISTS(SELECT 1 FROM public.invoices i WHERE i.tenant_id=tenant AND i.subscriber_id=created_row.subscriber_id)
@@ -616,7 +630,7 @@ BEGIN
  OR (SELECT count(*) FROM public.offline_sync_operations o WHERE o.tenant_id=tenant AND o.site_id=site AND o.user_id=actor
  AND o.client_operation_id IN(op::text,deposit_op::text))<>2
  THEN RAISE EXCEPTION 'CB_A_DEPOSIT_QUOTA_OR_OPERATION_MISMATCH'; END IF;
- RAISE NOTICE 'PR359_CBA_COMPOSED_A1_DEPOSIT_ATOMIC_RECEIPT_REPLAY_PASS; sequential SQL only; GL acceptance unresolved';
+ RAISE NOTICE 'PR359_CBA_COMPOSED_A1_DEPOSIT_ATOMIC_RECEIPT_REPLAY_PASS; amount=1.13; selected account only; changed account denied; GL acceptance unresolved';
 END $verify_deposit$;
 
 -- Confirm the actual report does not silently accept the unsupported liability
@@ -642,8 +656,8 @@ BEGIN
     (1+(SELECT count(*) FROM jsonb_array_elements(report->'checks') r WHERE r->>'status'<>'MATCHED'))
  OR report->'securityDepositAccounting'->>'status' IS DISTINCT FROM 'BLOCKED_UNMAPPED_LIABILITY'
  OR (report->'securityDepositAccounting'->>'eventCount')::bigint IS DISTINCT FROM 1
- OR (report->'securityDepositAccounting'->>'receiptAmount')::numeric IS DISTINCT FROM 75::numeric
- OR (report->'securityDepositAccounting'->>'ledgerNet')::numeric IS DISTINCT FROM 75::numeric
+ OR (report->'securityDepositAccounting'->>'receiptAmount')::numeric IS DISTINCT FROM 1.13::numeric
+ OR (report->'securityDepositAccounting'->>'ledgerNet')::numeric IS DISTINCT FROM 1.13::numeric
  OR (report->'securityDepositAccounting'->>'accountingMappingApproved')::boolean IS DISTINCT FROM false
  OR jsonb_array_length(report->'checks') IS DISTINCT FROM 5
  OR other_report->'securityDepositAccounting'->>'status' IS DISTINCT FROM 'NOT_APPLICABLE'
@@ -651,7 +665,7 @@ BEGIN
  OR (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM public.subscriber_balance_ledger l WHERE l.tenant_id=tenant) IS DISTINCT FROM ledger_before
  OR (SELECT count(*) FROM public.financial_gl_entries e WHERE e.tenant_id=tenant)<>entries_before
  THEN RAISE EXCEPTION 'CB_A_DEPOSIT_REPORT_UNMAPPED_LIABILITY_MISMATCH'; END IF;
- RAISE NOTICE 'PR359_CBA_DEPOSIT_REPORT_UNMAPPED_LIABILITY_PASS; receipt=75; no fictitious GL; local only';
+ RAISE NOTICE 'PR359_CBA_DEPOSIT_REPORT_UNMAPPED_LIABILITY_PASS; receipt=1.13; no fictitious GL; local only';
 END $deposit_report$;
 RESET ROLE;
 
