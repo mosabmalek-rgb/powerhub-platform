@@ -357,8 +357,8 @@ SQL
    awk -F'|' -v tenant="$handoff_tenant" -v site="$handoff_site" -v automation="$handoff_automation" '
     NR==1 {if(NF!=4 || $1 !~ /[+]00$/ || $2!="repeatable read" || $3!="t" || $4!="f") bad=1; next}
     NF==13 {if($1!=tenant || $13!="f") bad=1; v2++; next}
-    NF==8 {if($1!=tenant || $2!=site || $3!=automation || $4!=0 || $5!=0 || $6!=0 ||
-            $7!="NO_EVENT_GAP_OBSERVED_IN_SUPPLIED_WINDOW" || $8!="f") bad=1; legacy++; next}
+    NF==9 {if($1!=tenant || $2!=site || $3!=automation || $4!=0 || $5!=0 || $6!=0 || $7!=0 ||
+            $8!="NO_EVENT_GAP_OBSERVED_IN_SUPPLIED_WINDOW" || $9!="f") bad=1; legacy++; next}
     {bad=1}
     END {exit (bad || v2<1 || legacy!=1)}'
   echo 'PR359_CBA_A2_SHARED_READ_ONLY_HANDOFF_SNAPSHOT_PASS same_tenant=true both_diagnostics=true cutover_authorized=false' >&2
