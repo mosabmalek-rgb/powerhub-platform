@@ -33,7 +33,8 @@ BEGIN
     OR strpos(asrc,':inventory-stock:') NOT BETWEEN 1 AND strpos(asrc,'FROM public.powerhub_inventory_create_walk_in_immediate_purchase')-1
     OR strpos(ssrc,':inventory-stock:') NOT BETWEEN 1 AND strpos(ssrc,'v_stocktake.warehouse_id for update')-1
     OR strpos(ssrc,'v_stocktake.warehouse_id for update') NOT BETWEEN 1 AND strpos(ssrc,'if not public.powerhub_inventory_stocktake_snapshot_is_current')-1
-    OR strpos(fsrc,':inventory-stock:') NOT BETWEEN 1 AND strpos(fsrc,'g.id=p_generator_id for update')-1
+    OR strpos(fsrc,':inventory-stock:') NOT BETWEEN 1 AND strpos(fsrc,'powerhub:accrual-period:')-1
+    OR strpos(fsrc,'powerhub:accrual-period:') NOT BETWEEN 1 AND strpos(fsrc,'g.id=p_generator_id for update')-1
     OR strpos(fsrc,'g.id=p_generator_id for update') NOT BETWEEN 1 AND strpos(fsrc,'insert into public.inventory_stock_movements')-1
     OR EXISTS(SELECT 1 FROM unnest(ARRAY[m,a,s,f]) AS rpc(routine)
        WHERE NOT has_function_privilege('service_role',rpc.routine,'EXECUTE')
@@ -3096,7 +3097,7 @@ SQL
   echo 'PR359_CBA_RESTORED_FUEL_STOCK_RANK_PASS installed_candidate=true exact_stock_wait=true both_start_orders=true clean_rollback=true replay=true global_order_approved=false' >&2
   # Different items do not share a stock lock. Pair actual fill and
   # maintenance-part calls against the same generator and local month.
-  # Observe the two orders separately, always releasing the first writer.
+  # Run both orders after the candidate fix; 50771566326 recorded the original split.
   maint_seed="$(sql -qAt <<SQL
 BEGIN;
 INSERT INTO public.inventory_items(tenant_id,sku,name,category,base_unit,reorder_point,created_by_user_id)
@@ -3164,27 +3165,17 @@ WITH pair AS (
         hashtextextended('$tenant:inventory-stock:$receipt_wh:$waiter_item',0) AS stock
 )
 SELECT EXISTS(SELECT 1 FROM pair p CROSS JOIN keys k
- WHERE CASE '$fuel_first' WHEN 'maintenance' THEN EXISTS(SELECT 1 FROM pg_locks l JOIN pg_locks x USING(transactionid)
-   WHERE l.pid=p.waiter AND x.pid=p.holder AND l.locktype='transactionid'
-   AND x.locktype='transactionid' AND NOT l.granted AND x.granted)
- AND EXISTS(SELECT 1 FROM pg_locks l JOIN public.generators g
-   ON g.ctid=format('(%s,%s)',l.page,l.tuple)::tid
-   WHERE l.pid=p.waiter AND l.locktype='tuple' AND l.relation='public.generators'::regclass
-   AND g.id=$fuel_gen AND g.tenant_id=$tenant AND g.site_id=$site)
- ELSE EXISTS(SELECT 1 FROM pg_locks l WHERE l.pid=p.waiter AND l.locktype='advisory'
+ WHERE EXISTS(SELECT 1 FROM pg_locks l WHERE l.pid=p.waiter AND l.locktype='advisory'
    AND l.objsubid=1 AND NOT l.granted AND l.classid::bigint=((k.month>>32)&4294967295)
    AND l.objid::bigint=(k.month&4294967295))
  AND NOT EXISTS(SELECT 1 FROM pg_locks l WHERE l.pid=p.waiter AND l.locktype='tuple'
-   AND l.relation='public.generators'::regclass) END
+   AND l.relation='public.generators'::regclass)
  AND EXISTS(SELECT 1 FROM pg_locks l WHERE l.pid=p.waiter AND l.locktype='advisory'
    AND l.objsubid=1 AND l.granted AND l.classid::bigint=((k.stock>>32)&4294967295)
    AND l.objid::bigint=(k.stock&4294967295))
  AND EXISTS(SELECT 1 FROM pg_locks l WHERE l.pid=p.holder AND l.locktype='advisory'
    AND l.objsubid=1 AND l.granted AND l.classid::bigint=((k.month>>32)&4294967295)
-   AND l.objid::bigint=(k.month&4294967295))
- AND ('$fuel_first'<>'maintenance' OR NOT EXISTS(SELECT 1 FROM pg_locks l WHERE l.pid=p.waiter AND l.locktype='advisory'
-   AND l.objsubid=1 AND l.classid::bigint=((k.month>>32)&4294967295)
-   AND l.objid::bigint=(k.month&4294967295))));
+   AND l.objid::bigint=(k.month&4294967295)));
 SQL
 )"
       if [[ "$probe" == t ]]; then blocked=true; break; fi
@@ -3207,7 +3198,7 @@ SQL
         AND generator_id=$fuel_gen AND item_id=$waiter_item AND operation_key=CASE '$fuel_first' WHEN 'fill'
         THEN 'maint-part:$tenant:'||md5('$maint_key') ELSE 'fuel-fill:$fill_key:issue' END);" </dev/null)" == t ]]
   done
-  echo 'PR359_CBA_RESTORED_FUEL_MAINT_RANK_OBSERVED different_items=true exact_month_wait=true exact_generator_fk_wait=true clean_rollback=true replay=true global_order_approved=false' >&2
+  echo 'PR359_CBA_RESTORED_FUEL_MAINT_RANK_PASS different_items=true exact_month_wait=true both_start_orders=true no_early_generator_wait=true clean_rollback=true replay=true global_order_approved=false' >&2
   # Pure forward contract for the eventual cohort: plan exact scopes
   # without taking any advisory lock or wiring a persistent writer to it.
   sql -qAt -v planner_tenant="$tenant" -v planner_site="$site" >&2 <<'SQL'

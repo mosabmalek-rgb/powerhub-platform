@@ -146,19 +146,37 @@ $receipt_stock_rank$;
 DO $fuel_stock_rank$
 DECLARE
  r regprocedure := 'public.powerhub_inventory_record_fuel_fill(bigint,bigint,bigint,bigint,bigint,bigint,bigint,numeric,timestamp with time zone,numeric,numeric,numeric,text,text,text)'::regprocedure;
- original text; modified text; before_meta jsonb; row_at integer; stock_at integer;
+ original text; modified text; guard_source text; before_meta jsonb; row_at integer; stock_at integer;
  generator_lock text := $row$  select g.* into v_generator from public.generators g
     where g.tenant_id=p_tenant_id and g.site_id=p_site_id and g.id=p_generator_id for update;
   if not found then raise exception 'FUEL_GENERATOR_OUT_OF_SCOPE' using errcode='P0001'; end if;$row$;
  stock_lock text := $stock$  perform pg_advisory_xact_lock(hashtextextended(
     p_tenant_id::text||':inventory-stock:'||p_source_warehouse_id::text||':'||p_fuel_item_id::text,0
   ));$stock$;
+ calendar_lock text := $calendar$  -- The inserted movement passes p_occurred_at unchanged to the D4 guard.
+  -- Serialize before the generator; the guard still checks period status.
+  if to_char((p_occurred_at at time zone 'Asia/Gaza')::date,'YYYY-MM') ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'
+     and left(to_char((p_occurred_at at time zone 'Asia/Gaza')::date,'YYYY-MM'),4)<>'0000' then
+    perform pg_advisory_xact_lock(hashtextextended('powerhub:accrual-period:'||
+      p_tenant_id::text||':'||p_site_id::text||':'||
+      to_char((p_occurred_at at time zone 'Asia/Gaza')::date,'YYYY-MM'),0));
+  end if;$calendar$;
 BEGIN
  IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'postgres'
     OR current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'off' OR pg_is_in_recovery()
  THEN RAISE EXCEPTION 'CB_A_FUEL_STOCK_RANK_NOT_DISPOSABLE'; END IF;
  SELECT pg_get_functiondef(p.oid),to_jsonb(p)-'prosrc' INTO STRICT original,before_meta
  FROM pg_proc p WHERE p.oid=r AND p.prosecdef;
+ SELECT g.prosrc INTO STRICT guard_source
+ FROM pg_trigger t JOIN pg_proc g ON g.oid=t.tgfoid
+ WHERE t.tgrelid='public.inventory_stock_movements'::regclass
+ AND t.tgname='d4_accrual_inventory_movements_guard' AND t.tgenabled IN ('O','A')
+ AND (t.tgtype & 7)=7
+ AND g.oid='public.powerhub_financial_accrual_guard_d4_sources()'::regprocedure;
+ IF strpos(guard_source,$d4$to_char(((v_row->>'occurred_at')::timestamptz AT TIME ZONE 'Asia/Gaza')::date,'YYYY-MM')$d4$)=0
+    OR strpos(guard_source,$d4$'powerhub:accrual-period:'||v_scope.tenant||':'||v_scope.site||':'||v_scope.period,0$d4$)=0
+    OR strpos(original,'v_movement_key,v_movement_payload_hash,p_occurred_at,p_user_id')=0
+ THEN RAISE EXCEPTION 'CB_A_FUEL_STOCK_RANK_D4_SOURCE_DRIFT'; END IF;
  row_at:=strpos(original,generator_lock);
  stock_at:=strpos(original,stock_lock);
  IF row_at=0 OR stock_at<=row_at+length(generator_lock)
@@ -172,7 +190,7 @@ BEGIN
  modified:=substr(original,1,row_at-1)
     ||replace(generator_lock,' for update;',';')
     ||substr(original,row_at+length(generator_lock),stock_at+length(stock_lock)-row_at-length(generator_lock))
-    ||chr(10)||generator_lock||substr(original,stock_at+length(stock_lock));
+    ||chr(10)||calendar_lock||chr(10)||generator_lock||substr(original,stock_at+length(stock_lock));
  EXECUTE modified;
  IF (SELECT to_jsonb(p)-'prosrc' FROM pg_proc p WHERE p.oid=r) IS DISTINCT FROM before_meta
     OR pg_get_functiondef(r) IS DISTINCT FROM modified

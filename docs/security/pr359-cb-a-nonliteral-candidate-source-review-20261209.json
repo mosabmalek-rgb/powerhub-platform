@@ -1,6 +1,6 @@
 {
   "format": "PR359_CB_A_NONLITERAL_CANDIDATE_SOURCE_REVIEW_V1",
-  "reviewed_commit": "5f0e4f550423bbd0da1835c642fe16141463223a",
+  "reviewed_commit": "0c3e38202a66baca5466b5ade046fbf47eb24783",
   "historical_reference_blob": "47476cee7da4e4ab78cf6f43f215b5aa49c1beec",
   "scope": "Exact lexical sites and bounded targets; financial rollback retry and disposable HTTP replay. Non-authorizing.",
   "review": [
@@ -182,8 +182,8 @@
     },
     {
       "file": "scripts/pr359-cba-collector-lock-race.sh",
-      "blob": "c6c7c8d6d03d86f24da84bfa04aeded4cc6e76d8",
-      "line": 38,
+      "blob": "ada0366d609c5a042c08d6be1054bdfca1225085",
+      "line": 39,
       "classification": "disposable_sql_catalog_table_alias_not_rpc",
       "targets": [],
       "observation": "Read-only SQL alias AS rpc(routine) for unnest of four fixed regprocedure identities. Only checks EXECUTE privileges in the disposable independent restore; invokes no routine in the array."
