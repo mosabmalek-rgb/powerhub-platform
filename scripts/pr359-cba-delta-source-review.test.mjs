@@ -467,6 +467,7 @@ test("promoted inventory ranks are composed and restored without rewriting runti
  assert.match(sql,/DO \$fuel_stock_rank\$[\s\S]*' for update;',';'[\s\S]*chr\(10\)\|\|generator_lock/);
  assert.match(sql,/CB_A_FUEL_STOCK_RANK_D4_SOURCE_DRIFT[\s\S]*chr\(10\)\|\|calendar_lock\|\|chr\(10\)\|\|generator_lock/);
  assert.match(runtime,/FUEL_MAINT_RANK_PASS different_items=true exact_month_wait=true both_start_orders=true no_early_generator_wait=true/);
+ assert.match(runtime,/closed_fuel_call[\s\S]*D4_ACCRUAL_SOURCE_PERIOD_LOCKED[\s\S]*RESTORED_MEASURED_FUEL_D6_GUARD_PASS actual_close=true/);
  const fuelMigration = await readFile("supabase/migrations/20261104215427_powerhub_inventory_fuel_fill_as_issue.sql", "utf8");
  assert.match(fuelMigration,/create or replace function public\.powerhub_inventory_record_fuel_fill\([\s\S]*?language plpgsql\s+security definer/);
  assert.match(sql,/DO \$fuel_stock_rank\$[\s\S]*FROM pg_proc p WHERE p\.oid=r AND p\.prosecdef;/);

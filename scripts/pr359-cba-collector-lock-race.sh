@@ -3199,6 +3199,40 @@ SQL
         THEN 'maint-part:$tenant:'||md5('$maint_key') ELSE 'fuel-fill:$fill_key:issue' END);" </dev/null)" == t ]]
   done
   echo 'PR359_CBA_RESTORED_FUEL_MAINT_RANK_PASS different_items=true exact_month_wait=true both_start_orders=true no_early_generator_wait=true clean_rollback=true replay=true global_order_approved=false' >&2
+  # Same restored RPC, now with its three derived readings. A real D6
+  # close from above must reject a historical write with no partial effects.
+  measured_key='cba-fuel-rank-measured'
+  historic_key='cba-fuel-rank-closed'
+  measured_call="SELECT fuel_event_id,replayed FROM public.powerhub_inventory_record_fuel_fill(
+     $tenant,$site,$actor,$fuel_gen,$fuel_item,$receipt_wh,$fuel_tank,1,'$fuel_time',2,3,10,'Measured fuel rank',null,'$measured_key')"
+  closed_fuel_call="SELECT fuel_event_id FROM public.powerhub_inventory_record_fuel_fill(
+     $tenant,$site,$actor,$fuel_gen,$fuel_item,$receipt_wh,$fuel_tank,1,
+     ('$close_pair_month-15 12:00:00'::timestamp AT TIME ZONE 'Asia/Gaza'),2,3,10,'Closed fuel rank',null,'$historic_key')"
+  if sql -qAt -c "SET ROLE service_role; $closed_fuel_call" </dev/null >"$work/fuel-rank-closed" 2>&1; then
+    echo 'CB_A_FUEL_RANK_CLOSED_PERIOD_WAS_WRITABLE' >&2; exit 1
+  fi
+  grep -q 'D4_ACCRUAL_SOURCE_PERIOD_LOCKED' "$work/fuel-rank-closed"
+  measured_out="$(sql -qAt -c "SET ROLE service_role; $measured_call" </dev/null)"
+  [[ "$measured_out" =~ ^[1-9][0-9]*\|f$ ]]
+  [[ "$(sql -qAt -c "SET ROLE service_role; $measured_call" </dev/null)" == "${measured_out%|f}|t" ]]
+  [[ "$(sql -qAt -c "SELECT
+    (SELECT count(*) FROM public.generator_fuel_events WHERE tenant_id=$tenant AND site_id=$site
+      AND generator_id=$fuel_gen AND operation_key IN ('$measured_key','$historic_key') AND id=${measured_out%|f})=1
+    AND (SELECT count(*) FROM public.generator_fuel_events WHERE tenant_id=$tenant AND generator_id=$fuel_gen
+      AND operation_key='$historic_key')=0
+    AND (SELECT count(*) FROM public.inventory_stock_movements WHERE tenant_id=$tenant AND site_id=$site
+      AND generator_id=$fuel_gen AND operation_key='fuel-fill:$measured_key:issue' AND quantity=1)=1
+    AND NOT EXISTS(SELECT 1 FROM public.inventory_stock_movements WHERE tenant_id=$tenant AND generator_id=$fuel_gen
+      AND operation_key='fuel-fill:$historic_key:issue')
+    AND (SELECT count(*) FROM public.generator_fuel_readings WHERE tenant_id=$tenant AND site_id=$site
+      AND generator_id=$fuel_gen AND ((operation_key='$measured_key:level-before' AND reading_value=2)
+       OR (operation_key='$measured_key:level-after' AND reading_value=3)
+       OR (operation_key='$measured_key:operating-hours' AND reading_value=10)))=3
+    AND NOT EXISTS(SELECT 1 FROM public.generator_fuel_readings WHERE tenant_id=$tenant AND generator_id=$fuel_gen
+      AND operation_key LIKE '$historic_key:%')
+    AND EXISTS(SELECT 1 FROM public.generators WHERE tenant_id=$tenant AND site_id=$site AND id=$fuel_gen
+      AND fuel_level_liters=3 AND operating_hours=10);" </dev/null)" == t ]]
+  echo 'PR359_CBA_RESTORED_MEASURED_FUEL_D6_GUARD_PASS actual_close=true closed_historical_rejected=true three_exact_readings=true exact_replay=true global_order_approved=false' >&2
   # Pure forward contract for the eventual cohort: plan exact scopes
   # without taking any advisory lock or wiring a persistent writer to it.
   sql -qAt -v planner_tenant="$tenant" -v planner_site="$site" >&2 <<'SQL'
