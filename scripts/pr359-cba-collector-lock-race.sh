@@ -12,7 +12,7 @@ cba_collector_lock_race() (
   writer= closer= raw_holder=
   trap ': >"$work/abort"; for pid in "$writer" "$closer" "$raw_holder"; do if [[ -n "$pid" ]]; then wait "$pid" || :; fi; done; rm -rf "$work"' EXIT
   [[ "$(sql -qAt -c "SELECT current_database()='pr359_runtime_integration_test' AND current_user='postgres' AND current_setting('cron.launch_active_jobs',true)='off' AND NOT pg_is_in_recovery()" </dev/null)" == t ]]
-  # Fail loudly if the restored package lacks any of the three rank changes.
+  # Fail loudly if the restored package lacks any packaged inventory rank change.
   # This block is read-only; the same imported routines drive all races below.
   sql -qAt >&2 <<'SQL'
 BEGIN READ ONLY;
@@ -21,20 +21,24 @@ DECLARE
  m regprocedure := 'public.powerhub_inventory_receive_purchase(bigint,bigint,bigint,bigint,date,text,text,jsonb)'::regprocedure;
  a regprocedure := 'public.powerhub_inventory_purchase_auto_receive(bigint,bigint,bigint,bigint,bigint,text,date,date,integer,text,text,text,bigint,date,text,text,date,text,jsonb)'::regprocedure;
  s regprocedure := 'public.powerhub_inventory_post_stocktake(bigint,bigint,bigint,bigint)'::regprocedure;
- msrc text; asrc text; ssrc text;
+ f regprocedure := 'public.powerhub_inventory_record_fuel_fill(bigint,bigint,bigint,bigint,bigint,bigint,bigint,numeric,timestamp with time zone,numeric,numeric,numeric,text,text,text)'::regprocedure;
+ msrc text; asrc text; ssrc text; fsrc text;
 BEGIN
  SELECT prosrc INTO STRICT msrc FROM pg_proc WHERE oid=m AND NOT prosecdef;
  SELECT prosrc INTO STRICT asrc FROM pg_proc WHERE oid=a AND NOT prosecdef;
  SELECT prosrc INTO STRICT ssrc FROM pg_proc WHERE oid=s AND NOT prosecdef;
+ SELECT prosrc INTO STRICT fsrc FROM pg_proc WHERE oid=f AND NOT prosecdef;
  IF strpos(msrc,'powerhub:purchase-receipt-branch:') NOT BETWEEN 1 AND strpos(msrc,':receipt:')-1
     OR strpos(asrc,'powerhub:purchase-receipt-branch:') NOT BETWEEN 1 AND strpos(asrc,'powerhub:auto-receive:')-1
     OR strpos(asrc,':inventory-stock:') NOT BETWEEN 1 AND strpos(asrc,'FROM public.powerhub_inventory_create_walk_in_immediate_purchase')-1
     OR strpos(ssrc,':inventory-stock:') NOT BETWEEN 1 AND strpos(ssrc,'v_stocktake.warehouse_id for update')-1
     OR strpos(ssrc,'v_stocktake.warehouse_id for update') NOT BETWEEN 1 AND strpos(ssrc,'if not public.powerhub_inventory_stocktake_snapshot_is_current')-1
-    OR EXISTS(SELECT 1 FROM unnest(ARRAY[m,a,s]) AS f(routine)
-       WHERE NOT has_function_privilege('service_role',f.routine,'EXECUTE')
-          OR has_function_privilege('anon',f.routine,'EXECUTE')
-          OR has_function_privilege('authenticated',f.routine,'EXECUTE'))
+    OR strpos(fsrc,':inventory-stock:') NOT BETWEEN 1 AND strpos(fsrc,'g.id=p_generator_id for update')-1
+    OR strpos(fsrc,'g.id=p_generator_id for update') NOT BETWEEN 1 AND strpos(fsrc,'insert into public.inventory_stock_movements')-1
+    OR EXISTS(SELECT 1 FROM unnest(ARRAY[m,a,s,f]) AS rpc(routine)
+       WHERE NOT has_function_privilege('service_role',rpc.routine,'EXECUTE')
+          OR has_function_privilege('anon',rpc.routine,'EXECUTE')
+          OR has_function_privilege('authenticated',rpc.routine,'EXECUTE'))
  THEN RAISE EXCEPTION 'CB_A_PACKAGED_INVENTORY_RANK_OR_ACL_DRIFT'; END IF;
  RAISE NOTICE 'PR359_CBA_RESTORED_PACKAGED_INVENTORY_RANK_INSTALLED_PASS no_test_redefinition=true global_order_approved=false';
 END
@@ -2998,8 +3002,8 @@ SQL
     fi
   done
   echo 'PR359_CBA_RESTORED_AUTO_RECEIPT_D6_CLOSE_PAIR_PASS real_writer_pair=true both_start_orders=true historic_invoice_current_movement=true exact_invoice_period_wait=true clean_rollback=true stable_replay=true closed_period_enforced=true global_order_approved=false' >&2
-  # Real writers, one RPC per transaction. An ordinary issue reaches the
-  # generator through its FK after the stock lock; fuel fill locks it first.
+  # The original opposite first waits are retained in run 50744395741.
+  # On this packaged candidate both actual writers must reach stock first.
   fuel_pair_seed="$(sql -qAt <<SQL
 BEGIN;
 INSERT INTO public.generators(tenant_id,site_id,code,name,rated_capacity_kw,fuel_type,operating_hours)
@@ -3070,18 +3074,8 @@ SELECT EXISTS(SELECT 1 FROM pair p CROSS JOIN stock s
  JOIN pg_locks h ON h.locktype='advisory' AND h.objsubid=1 AND h.granted
   AND h.classid::bigint=((s.k>>32)&4294967295) AND h.objid::bigint=(s.k&4294967295)
  WHERE h.pid=p.holder
- AND CASE '$fuel_first' WHEN 'issue' THEN
-  EXISTS(SELECT 1 FROM pg_locks l JOIN pg_locks x USING(transactionid)
-   WHERE l.pid=p.waiter AND x.pid=p.holder AND l.locktype='transactionid'
-   AND x.locktype='transactionid' AND NOT l.granted AND x.granted)
-  AND EXISTS(SELECT 1 FROM pg_locks l JOIN public.generators g
-   ON g.ctid=format('(%s,%s)',l.page,l.tuple)::tid
-   WHERE l.pid=p.waiter AND l.locktype='tuple' AND l.relation='public.generators'::regclass
-   AND g.id=$fuel_gen AND g.tenant_id=$tenant AND g.site_id=$site)
-  AND NOT EXISTS(SELECT 1 FROM pg_locks l WHERE l.pid=p.waiter AND l.locktype='advisory'
-   AND l.objsubid=1 AND l.classid=h.classid AND l.objid=h.objid)
- ELSE EXISTS(SELECT 1 FROM pg_locks l WHERE l.pid=p.waiter AND l.locktype='advisory'
-   AND l.objsubid=1 AND l.classid=h.classid AND l.objid=h.objid AND NOT l.granted) END);
+ AND EXISTS(SELECT 1 FROM pg_locks l WHERE l.pid=p.waiter AND l.locktype='advisory'
+   AND l.objsubid=1 AND l.classid=h.classid AND l.objid=h.objid AND NOT l.granted));
 SQL
 )"
       if [[ "$probe" == t ]]; then blocked=true; break; fi
@@ -3099,7 +3093,7 @@ SQL
      AND count(*) FILTER(WHERE operation_key='$aborted_key')=0
      FROM public.inventory_stock_movements WHERE tenant_id=$tenant AND site_id=$site AND item_id=$fuel_item" </dev/null)" == t ]]
   done
-  echo 'PR359_CBA_RESTORED_FUEL_STOCK_RANK_OBSERVED exact_generator_fk_wait=true exact_stock_wait=true both_start_orders=true clean_rollback=true replay=true global_order_approved=false' >&2
+  echo 'PR359_CBA_RESTORED_FUEL_STOCK_RANK_PASS installed_candidate=true exact_stock_wait=true both_start_orders=true clean_rollback=true replay=true global_order_approved=false' >&2
   # Pure forward contract for the eventual cohort: plan exact scopes
   # without taking any advisory lock or wiring a persistent writer to it.
   sql -qAt -v planner_tenant="$tenant" -v planner_site="$site" >&2 <<'SQL'

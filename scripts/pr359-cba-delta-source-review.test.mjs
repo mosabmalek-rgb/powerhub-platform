@@ -463,8 +463,10 @@ test("promoted inventory ranks are composed and restored without rewriting runti
  assert.ok(compose.indexOf("if sql < "+path)>compose.indexOf("pr359_cba_collector_lock_candidate_20261218.sql"));
  assert.match(sql,/^BEGIN;\nDO \$receipt_branch_lane\$/m);
  assert.match(sql,/DO \$stocktake_rank\$[\s\S]*DO \$receipt_stock_rank\$[\s\S]*\nCOMMIT;\s*$/);
- assert.equal([...sql.matchAll(/cron\.launch_active_jobs/g)].length,3);
- assert.doesNotMatch(runtime,/DO \$(?:stocktake_rank|receipt_stock_rank|receipt_branch_lane)\$/);
+ assert.equal([...sql.matchAll(/cron\.launch_active_jobs/g)].length,4);
+ assert.match(sql,/DO \$fuel_stock_rank\$[\s\S]*' for update;',';'[\s\S]*chr\(10\)\|\|generator_lock/);
+ assert.match(runtime,/FUEL_STOCK_RANK_PASS installed_candidate=true exact_stock_wait=true/);
+ assert.doesNotMatch(runtime,/DO \$(?:stocktake_rank|receipt_stock_rank|receipt_branch_lane|fuel_stock_rank)\$/);
  assert.match(runtime,/RESTORED_PACKAGED_INVENTORY_RANK_INSTALLED_PASS no_test_redefinition=true/);
  assert.match(runtime,/STOCKTAKE_TRANSFER_STOCK_RANK_PASS installed_candidate=true/);
  assert.match(runtime,/RECEIPT_ALL_MODES_STOCK_RANK_PASS installed_candidate=true/);

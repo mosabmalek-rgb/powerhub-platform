@@ -1,5 +1,5 @@
 -- Composed CB-A candidate only, never a hosted migration.
--- These are the three exact writer redefinitions proved on 23f906603bdef29eabc19628f25fa255a2be1a9d.
+-- Inventory receipt/stocktake ranks plus the scoped fuel/stock rank.
 -- Install in the empty disposable database before extracting the catalog and schema package.
 -- Preserve the original row locks, validation, ownership and role visibility.
 BEGIN;
@@ -140,4 +140,43 @@ $new_prefix$ from pos for 0);
  THEN RAISE EXCEPTION 'CB_A_RECEIPT_STOCK_RANK_METADATA_DRIFT'; END IF;
 END
 $receipt_stock_rank$;
+
+-- Opposite first waits verified on restored 4402c9cb: an issue takes stock
+-- before the generator FK; fuel fill took the generator before stock.
+DO $fuel_stock_rank$
+DECLARE
+ r regprocedure := 'public.powerhub_inventory_record_fuel_fill(bigint,bigint,bigint,bigint,bigint,bigint,bigint,numeric,timestamp with time zone,numeric,numeric,numeric,text,text,text)'::regprocedure;
+ original text; modified text; before_meta jsonb; row_at integer; stock_at integer;
+ generator_lock text := $row$  select g.* into v_generator from public.generators g
+    where g.tenant_id=p_tenant_id and g.site_id=p_site_id and g.id=p_generator_id for update;
+  if not found then raise exception 'FUEL_GENERATOR_OUT_OF_SCOPE' using errcode='P0001'; end if;$row$;
+ stock_lock text := $stock$  perform pg_advisory_xact_lock(hashtextextended(
+    p_tenant_id::text||':inventory-stock:'||p_source_warehouse_id::text||':'||p_fuel_item_id::text,0
+  ));$stock$;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'postgres'
+    OR current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'off' OR pg_is_in_recovery()
+ THEN RAISE EXCEPTION 'CB_A_FUEL_STOCK_RANK_NOT_DISPOSABLE'; END IF;
+ SELECT pg_get_functiondef(p.oid),to_jsonb(p)-'prosrc' INTO STRICT original,before_meta
+ FROM pg_proc p WHERE p.oid=r AND NOT p.prosecdef;
+ row_at:=strpos(original,generator_lock);
+ stock_at:=strpos(original,stock_lock);
+ IF row_at=0 OR stock_at<=row_at+length(generator_lock)
+    OR strpos(substr(original,row_at+length(generator_lock)),generator_lock)>0
+    OR strpos(substr(original,stock_at+length(stock_lock)),stock_lock)>0
+    OR strpos(original,'insert into public.inventory_stock_movements')<=stock_at
+    OR strpos(original,'return query select v_existing.id') NOT BETWEEN 1 AND row_at-1
+ THEN RAISE EXCEPTION 'CB_A_FUEL_STOCK_RANK_SOURCE_DRIFT'; END IF;
+ -- Keep early scope/error precedence, then revalidate under the original
+ -- strong generator row lock after acquiring the scoped stock key.
+ modified:=substr(original,1,row_at-1)
+    ||replace(generator_lock,' for update;',';')
+    ||substr(original,row_at+length(generator_lock),stock_at+length(stock_lock)-row_at-length(generator_lock))
+    ||chr(10)||generator_lock||substr(original,stock_at+length(stock_lock));
+ EXECUTE modified;
+ IF (SELECT to_jsonb(p)-'prosrc' FROM pg_proc p WHERE p.oid=r) IS DISTINCT FROM before_meta
+    OR pg_get_functiondef(r) IS DISTINCT FROM modified
+ THEN RAISE EXCEPTION 'CB_A_FUEL_STOCK_RANK_METADATA_DRIFT'; END IF;
+END
+$fuel_stock_rank$;
 COMMIT;
