@@ -40,3 +40,14 @@ The first expanded run (50886864017) failed because that archive was
 absent, not because it found data; the independent restore was skipped.
 Scheduled producers and provider routing still require target-specific
 validation. A fresh data store does not prove a producer is disabled.
+
+## Disposable dispatch isolation follow-up
+
+The restored schema-only boundary and both 50-relation business
+boundaries passed on `84247e11bbf4143d14bc48fcb9363065e322ee86`
+(independent job 157087677485). The follow-up also requires the tenant
+provider configuration and automation tables to be empty and observes
+the local cron launcher off in the same read-only snapshot. A role
+subject to row filtering must error, not report an empty target. No
+provider values are inspected. This does not inventory a hosted
+provider or scheduler, prove hosted egress, or authorize a deployment.

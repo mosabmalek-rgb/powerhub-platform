@@ -1,6 +1,8 @@
 -- Read-only clean-start boundary for the disposable historical candidate.
 -- No deletion, historical backfill, deployment or authorization.
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+-- This does not bypass row security: a query that would be filtered errors.
+SET LOCAL row_security=off;
 SELECT set_config('powerhub.cba_expected_correction_tables', :'cba_expected_correction_tables', true);
 DO $clean_start$
 DECLARE relation_name text; installed_count integer:=0; populated boolean;
@@ -8,6 +10,9 @@ DECLARE relation_name text; installed_count integer:=0; populated boolean;
 BEGIN
  IF current_database()<>'pr359_runtime_integration_test' THEN
   RAISE EXCEPTION 'disposable clean-start boundary only';
+ END IF;
+ IF current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'off' THEN
+  RAISE EXCEPTION 'CB_A_CLEAN_START_CRON_LAUNCHER_NOT_DISABLED';
  END IF;
  IF EXISTS(SELECT 1 FROM public.subscribers)
  OR EXISTS(SELECT 1 FROM public.meter_readings)
@@ -18,6 +23,8 @@ BEGIN
  OR EXISTS(SELECT 1 FROM public.notification_messages)
  OR EXISTS(SELECT 1 FROM public.messaging_schedule_runs)
  OR EXISTS(SELECT 1 FROM public.powerhub_message_automation_runs)
+ OR EXISTS(SELECT 1 FROM public.tenant_messaging_configurations)
+ OR EXISTS(SELECT 1 FROM public.powerhub_message_automations)
  OR EXISTS(SELECT 1 FROM public.powerhub_payment_completion_events_v2)
  OR EXISTS(SELECT 1 FROM public.powerhub_payment_completion_targets_v2)
  OR EXISTS(SELECT 1 FROM public.invoice_lines)
@@ -91,7 +98,8 @@ BEGIN
   RAISE EXCEPTION 'CB_A_CLEAN_START_CORRECTION_SCHEMA_COUNT_MISMATCH: %',installed_count;
  END IF;
  RAISE NOTICE 'PR359_CBA_CLEAN_START_CORRECTION_BOUNDARY_PASS; installed and empty=%',installed_count;
- RAISE NOTICE 'PR359_CBA_CLEAN_START_BOUNDARY_PASS; 50 empty required business and queue relations; disposable only';
+ RAISE NOTICE 'PR359_CBA_CLEAN_START_DISPATCH_ISOLATION_PASS; cron_launcher=off; tenant_provider_configs=0; automations=0; hosted_egress_verified=false';
+ RAISE NOTICE 'PR359_CBA_CLEAN_START_BOUNDARY_PASS; 52 empty required business, queue and dispatch configuration relations; disposable only';
  -- Before any candidate fixture, enumerate all actual populated application
  -- relations, not just the known package and feature seed projection.
  -- Only relation identities and counts are emitted. No data or identity copy.
