@@ -3381,6 +3381,7 @@ BEGIN
  RETURN QUERY SELECT m.month,hashtextextended('powerhub:accrual-period:'||p_tenant||':'||p_site||':'||m.month,0)
  FROM (SELECT DISTINCT x.month FROM unnest(months) AS x(month)) m ORDER BY m.month;
 END $stock_plan$;
+SAVEPOINT stock_scope_observation;
 DO $stock_proof$
 DECLARE f record; origin_id bigint; origin_month text; actual_months text[]; keys bigint[];
  rows pg_temp.inventory_stock_movements[]; missing_rejected boolean:=false;
@@ -3418,6 +3419,8 @@ BEGIN
  THEN RAISE EXCEPTION 'CBA_STOCK_PLAN_INSTALLED_TRIGGER_KEYS_DIFFER'; END IF;
  RAISE NOTICE 'PR359_CBA_STOCK_PERIOD_UNION_PASS sorted_scopes=3 historical_refs=true installed_keys_match=true global_order_approved=false';
 END $stock_proof$;
+ROLLBACK TO SAVEPOINT stock_scope_observation;
+RELEASE SAVEPOINT stock_scope_observation;
 -- Union the full transaction before any write. These rows are internal
 -- source metadata, not client payloads; settlement dates stay separate.
 CREATE TYPE pg_temp.cba_financial_source AS (
@@ -3444,10 +3447,18 @@ BEGIN
   FROM pg_temp.cba_stock_period_plan(p_tenant,p_site,p_stock) k
  ) scopes ORDER BY scopes.month,scopes.key;
 END $combined_plan$;
+-- Attach the exact restored guard functions to disposable source rows.
+-- This compares key sets only; it does not change production writers.
+CREATE TEMP TABLE expenses(tenant_id bigint,site_id bigint,occurred_at timestamptz);
+CREATE TEMP TABLE payroll_runs(tenant_id bigint,site_id bigint,period text);
+CREATE TRIGGER cba_d3_expense_scope_probe BEFORE INSERT ON pg_temp.expenses
+ FOR EACH ROW EXECUTE FUNCTION public.powerhub_financial_accrual_guard_source_write();
+CREATE TRIGGER cba_d4_payroll_scope_probe BEFORE INSERT ON pg_temp.payroll_runs
+ FOR EACH ROW EXECUTE FUNCTION public.powerhub_financial_accrual_guard_d4_sources();
 DO $combined_proof$
 DECLARE
  f record; stock pg_temp.inventory_stock_movements[]; finance pg_temp.cba_financial_source[];
- origin_id bigint; origin_month text; actual text[]; expected text[]; locks_before bigint; denied boolean:=false;
+ origin_id bigint; origin_month text; actual text[]; expected text[]; keys bigint[]; locks_before bigint; denied boolean:=false;
 BEGIN
  SELECT * INTO STRICT f FROM cba_calendar_plan_fixture;
  SELECT m.id,to_char((m.occurred_at AT TIME ZONE 'Asia/Gaza')::date,'YYYY-MM') INTO STRICT origin_id,origin_month
@@ -3463,7 +3474,7 @@ BEGIN
   ROW(f.tenant_id,f.site_id,'2024-01-10 10:00:00+00'::timestamptz,origin_id,NULL,NULL)::pg_temp.inventory_stock_movements
  ];
  SELECT array_agg(DISTINCT m ORDER BY m) INTO expected FROM unnest(ARRAY['2024-01','2025-12','2026-02',origin_month]) AS x(m);
- SELECT array_agg(p.period ORDER BY p.ordinality) INTO actual
+ SELECT array_agg(p.period ORDER BY p.ordinality),array_agg(p.lock_key ORDER BY p.ordinality) INTO actual,keys
  FROM pg_temp.cba_financial_period_union(f.tenant_id,f.site_id,ARRAY[f.site_id],finance,stock) WITH ORDINALITY p;
  IF actual IS DISTINCT FROM expected
     OR EXISTS(SELECT 1 FROM pg_temp.cba_financial_period_union(
@@ -3471,14 +3482,24 @@ BEGIN
       WHERE p.period IS DISTINCT FROM expected[p.ordinality::integer]
        OR p.lock_key IS DISTINCT FROM hashtextextended('powerhub:accrual-period:'||f.tenant_id||':'||f.site_id||':'||p.period,0))
  THEN RAISE EXCEPTION 'CBA_COMBINED_PLAN_KEYS_NOT_CANONICAL'; END IF;
- stock[2]:=ROW(f.tenant_id,f.site_id,'2024-01-10 10:00:00+00'::timestamptz,origin_id,NULL,-1)::pg_temp.inventory_stock_movements;
  BEGIN
-  PERFORM * FROM pg_temp.cba_financial_period_union(f.tenant_id,f.site_id,ARRAY[f.site_id],finance,stock);
+  PERFORM * FROM pg_temp.cba_financial_period_union(f.tenant_id,f.site_id,ARRAY[f.site_id],finance,ARRAY[stock[1],
+    ROW(f.tenant_id,f.site_id,'2024-01-10 10:00:00+00'::timestamptz,origin_id,NULL,-1)::pg_temp.inventory_stock_movements]);
  EXCEPTION WHEN insufficient_privilege THEN denied:=true;
  END;
- IF NOT denied OR (SELECT count(*) FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='advisory')<>locks_before
+ IF NOT denied OR locks_before<>0 OR (SELECT count(*) FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='advisory')<>locks_before
  THEN RAISE EXCEPTION 'CBA_COMBINED_PLAN_PARTIAL_OR_ACQUIRED_LOCK'; END IF;
  RAISE NOTICE 'PR359_CBA_COMBINED_PERIOD_UNION_PASS order_independent=true historical_reference=true settlement_date_separate=true no_new_locks=true global_order_approved=false';
+ INSERT INTO pg_temp.expenses VALUES(f.tenant_id,f.site_id,'2026-01-31 22:00:00+00'::timestamptz);
+ INSERT INTO pg_temp.payroll_runs VALUES(f.tenant_id,f.site_id,'2025-12');
+ INSERT INTO pg_temp.inventory_stock_movements SELECT * FROM unnest(stock);
+ IF (SELECT count(*) FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='advisory' AND granted)<>cardinality(keys)
+    OR EXISTS(SELECT 1 FROM unnest(keys) AS p(k) WHERE NOT EXISTS(
+      SELECT 1 FROM pg_locks l WHERE l.pid=pg_backend_pid() AND l.locktype='advisory' AND l.granted AND l.objsubid=1
+       AND l.classid::bigint=((p.k>>32)&4294967295) AND l.objid::bigint=(p.k&4294967295)))
+ THEN RAISE EXCEPTION 'CBA_COMBINED_PLAN_RESTORED_GUARD_KEYS_DIFFER'; END IF;
+ RAISE NOTICE 'PR359_CBA_COMBINED_RESTORED_GUARD_KEYS_PASS expense=true payroll=true historical_stock=true exact_key_set=true temporary_only=true global_order_approved=false';
+
 END $combined_proof$;
 ROLLBACK;
 SQL

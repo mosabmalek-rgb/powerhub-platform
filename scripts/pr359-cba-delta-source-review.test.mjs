@@ -328,6 +328,8 @@ test("pure calendar planner follows deployed date sources without changing write
  assert.match(block,/END \$test\$;[\s\S]*END \$stock_proof\$;[\s\S]*END \$combined_proof\$;\nROLLBACK;$/);
  assert.match(block,/SELECT DISTINCT scopes.month,scopes.key[\s\S]*ORDER BY scopes.month,scopes.key/);
  assert.match(block,/CBA_COMBINED_PLAN_PARTIAL_OR_ACQUIRED_LOCK/);
+ assert.match(block,/ROLLBACK TO SAVEPOINT stock_scope_observation;[\s\S]*?CREATE TRIGGER cba_d3_expense_scope_probe[\s\S]*?CREATE TRIGGER cba_d4_payroll_scope_probe/);
+ assert.match(block,/CBA_COMBINED_PLAN_RESTORED_GUARD_KEYS_DIFFER[\s\S]*?COMBINED_RESTORED_GUARD_KEYS_PASS/);
  assert.doesNotMatch(block,/^COMMIT\s*;/im);
 });
 
