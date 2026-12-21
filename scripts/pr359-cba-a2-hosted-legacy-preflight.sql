@@ -1,6 +1,26 @@
 -- Read-only, environment-wide pre-V2 inventory; does not retire or send.
 -- The V2 tenant-scoped preflight remains mandatory after schema installation.
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SET LOCAL statement_timeout = '30s';
+SET LOCAL lock_timeout = '2s';
+-- This is a whole-environment report, not a tenant-visible report.
+-- Do not print a misleading zero when a legacy relation is absent or filtered.
+DO $visibility$
+DECLARE source_name text; source_table regclass;
+BEGIN
+ FOREACH source_name IN ARRAY ARRAY[
+  'public.powerhub_message_automation_runs','public.notification_messages',
+  'public.sms_dispatch_queue','public.messaging_schedule_runs','public.powerhub_message_automations'
+ ] LOOP
+  source_table:=to_regclass(source_name);
+  IF source_table IS NULL THEN
+   RAISE EXCEPTION 'CB_A_A2_LEGACY_REPORT_SOURCE_UNAVAILABLE: %',source_name USING ERRCODE='42P01';
+  END IF;
+  IF NOT has_table_privilege(source_table,'SELECT') OR row_security_active(source_table) THEN
+   RAISE EXCEPTION 'CB_A_A2_LEGACY_REPORT_FULL_VISIBILITY_REQUIRED' USING ERRCODE='42501';
+  END IF;
+ END LOOP;
+END $visibility$;
 WITH fencing AS (
  SELECT count(*)::int AS columns_present FROM information_schema.columns
  WHERE table_schema='public' AND table_name IN ('powerhub_message_automation_runs','notification_messages')
@@ -29,4 +49,4 @@ SELECT jsonb_build_object(
  'enabledAutomations',(SELECT count(*) FROM public.powerhub_message_automations WHERE enabled AND archived_at IS NULL),
  'cutoverAuthorized',false
 )::text FROM fencing CROSS JOIN runs CROSS JOIN messages;
-COMMIT;
+ROLLBACK;

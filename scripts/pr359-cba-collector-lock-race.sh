@@ -372,6 +372,15 @@ SQL
   [[ ! -s "$work/handoff-denied-out" ]]
   grep -q 'CB_A_A2_SNAPSHOT_REPORTING_VISIBILITY_REQUIRED' "$work/handoff-denied-err"
   echo 'PR359_CBA_A2_FILTERED_REPORT_DENIED_PASS no_partial_report=true cutover_authorized=false' >&2
+  # The separate pre-V2 inventory covers the whole environment; a scoped
+  # operator must not receive misleading zero counts from that path either.
+  if { printf 'SET ROLE authenticated;\n'; cat scripts/pr359-cba-a2-hosted-legacy-preflight.sql; } |
+   sql -qAt >"$work/legacy-preflight-denied-out" 2>"$work/legacy-preflight-denied-err"; then
+    echo 'Scoped pre-V2 inventory unexpectedly succeeded' >&2; exit 1
+  fi
+  [[ ! -s "$work/legacy-preflight-denied-out" ]]
+  grep -q 'CB_A_A2_LEGACY_REPORT_FULL_VISIBILITY_REQUIRED' "$work/legacy-preflight-denied-err"
+  echo 'PR359_CBA_A2_LEGACY_PREFLIGHT_FILTERED_DENIED_PASS no_partial_report=true no_hosted_connection=true cutover_authorized=false' >&2
   # Reuse the accepted fixture under a disjoint tenant and user. No queue
   # worker or provider is started; the standard receipt only commits data.
   sed -e 's/cba-a2-vis-fixture/cba-collector-race-fixture/g' \

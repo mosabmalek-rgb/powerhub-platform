@@ -490,3 +490,18 @@ test("promoted inventory ranks are composed and restored without rewriting runti
  assert.match(runtime,/STOCKTAKE_TRANSFER_STOCK_RANK_PASS installed_candidate=true/);
  assert.match(runtime,/RECEIPT_ALL_MODES_STOCK_RANK_PASS installed_candidate=true/);
 });
+
+test("hosted legacy preflight fails closed before reporting environment-wide counts",async()=>{
+ const {readFile}=await import("node:fs/promises");
+ const sql=await readFile("scripts/pr359-cba-a2-hosted-legacy-preflight.sql","utf8");
+ const [scope,query]=sql.split("WITH fencing AS (");
+ assert.match(scope,/BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;/);
+ assert.match(scope,/source_table:=to_regclass\(source_name\)/);
+ assert.match(scope,/CB_A_A2_LEGACY_REPORT_SOURCE_UNAVAILABLE/);
+ assert.match(scope,/NOT has_table_privilege\(source_table,'SELECT'\) OR row_security_active\(source_table\)/);
+ const sources=[...new Set([...query.matchAll(/FROM public\.([a-z_]+)/g)].map(m=>m[1]))].sort();
+ const guarded=[...scope.matchAll(/'public\.([a-z_]+)'/g)].map(m=>m[1]).sort();
+ assert.deepEqual(guarded,sources);
+ assert.match(query,/'cutoverAuthorized',false/);
+ assert.match(query,/ROLLBACK;\s*$/);
+});
