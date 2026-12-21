@@ -12,7 +12,7 @@ function fixture(){
  financialCorrections:{technicalMappingAcceptance:{technicalTestsPassed:true},accountingDocumentClosure:{documentMismatches:0,orphanJournalEntries:0,liabilityDifference:0},quickDepositReceipt:{separatePostingVerified:true,automaticGL:false},operationalCutoverApproved:false},
  messaging:{committedSourceCrosswalkPassed:true,committedPaymentQueuePassed:true,independentLateDiscoveryAndBacklogPassed:true,localV2Preflight:{legacyOrActiveRunBlockers:0,unfencedMessages:0,cutoverAuthorized:false},hostedCutoverApproved:false},
  browser:{revision,verificationOnlyReconnectVerified:true,sameCycleRecoveryEvidence:{realAuthenticatedHttp:true,syntheticHistoricalGrant:true,freshCommittedGrant:true,expiredAloneDenied:true,foreignDeviceDenied:true,exactReplay:true,changedPayloadDenied:true,pendingReviewRows:1,invoiceRows:0,crossCycleApproved:false},mountedFieldQueueEvidence:{financialOrMessagingQueries:0},hostedBrowserApproved:false,offlineBusinessWorkflowApproved:false},
- collectorLockBoundary:{revision,closeWaitObservedInAllCases:true,notificationsQueued:0,scopedLockChecks:{stockCorrectionBeforeHistoricalCloseAndExactReplay:true},globalLockOrderApproved:false},
+ collectorLockBoundary:{revision,closeWaitObservedInAllCases:true,notificationsQueued:0,scopedLockChecks:{stockCorrectionBeforeHistoricalCloseAndExactReplay:true,historicalCloseWaitsOnCorrectionAndBothRollBack:true},globalLockOrderApproved:false},
  ownershipBoundary:{catalogCoverageVerified:true,unresolvedFrontierCount:346,dependencyClosureApproved:false},
  incomingCatalogReview:{ownershipFrontierUnchanged:346},sequenceAclReview:{ownerUnchanged:true,removedBrowserRoleGrants:["anon","authenticated"]},
  protectedArchiveFingerprintReview:{identities:Array.from({length:10},(_,i)=>"identity-"+i),functionDefinitionAclOwnerAndModeMatched:true,relationAclOwnerAndApplicableRlsMatched:true,relationStructureVerified:true,relationStructureCount:6,fullExecutableDdlVerified:false,ownershipApproved:false,retirementApproved:false},
@@ -30,7 +30,7 @@ test("aggregates four successful same-revision workflows without claiming final 
  assert.equal(r.runs.reduce((sum,x)=>sum+x.jobCount,0),25);
  assert.equal(r.unresolvedGates.length,8);
  assert.equal(r.batches.A5.exactOwnerReviewedSeedContent,true);
- assert.equal(r.batches.A3_A4.historicalStockCorrectionAgainstRealClose,true);
+ assert.equal(r.batches.A3_A4.historicalStockCorrectionAgainstRealCloseBothStartOrders,true);
 });
 test("rejects stale, incomplete, failed, duplicated or widened evidence",()=>{
  for(const mutate of [
@@ -53,6 +53,7 @@ test("rejects stale, incomplete, failed, duplicated or widened evidence",()=>{
   x=>x[2].messaging.localV2Preflight.unfencedMessages=1,x=>x[2].browser.verificationOnlyReconnectVerified=false,
   x=>delete x[2].collectorLockBoundary.scopedLockChecks.stockCorrectionBeforeHistoricalCloseAndExactReplay,
   x=>x[2].collectorLockBoundary.scopedLockChecks.stockCorrectionBeforeHistoricalCloseAndExactReplay=false,
+  x=>delete x[2].collectorLockBoundary.scopedLockChecks.historicalCloseWaitsOnCorrectionAndBothRollBack,
   x=>x[2].collectorLockBoundary.revision="b".repeat(40),x=>x[2].sequenceAclReview.ownerUnchanged=false,
   x=>x[2].ownershipBoundary.dependencyClosureApproved=true,x=>x[2].cbAFinalAccepted=true,
   x=>x[2].destructiveAllowlist.push("public.example"),x=>x[3].set("commit","b".repeat(40))

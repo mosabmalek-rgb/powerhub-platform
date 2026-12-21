@@ -157,6 +157,7 @@ test("requires all scoped collector races at the restored revision without globa
       measuredFuelExactReplayAndClosedPeriodDenied:true,
       restoredGuardPeriodKeysMatchCombinedPlan:true,
    stockCorrectionBeforeHistoricalCloseAndExactReplay:true,
+   historicalCloseWaitsOnCorrectionAndBothRollBack:true,
     },
     globalLockOrderApproved:false,releaseAuthorized:false,
   };

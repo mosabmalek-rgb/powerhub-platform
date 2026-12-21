@@ -3289,6 +3289,84 @@ SQL
   correction_call="SELECT original_movement_id,reversal_movement_id,replacement_movement_id,replayed
     FROM public.powerhub_inventory_correct_stock_movement($tenant,$site,$actor,$correction_source,3,2,
      'CBA-CORR-D6','Disposable rank correction','Verified historical adjustment','cba-corr-d6')"
+  # Reverse start direction. The real correction writes but rolls back; the
+  # concurrent historical close must wait on that exact period, not a row or
+  # the current posting period. Roll the close back too and reuse the fixture.
+  rm -f "$work/release"
+  cba_hold_until_observed "$work" ROLLBACK >"$work/correction-d6-reverse-holder" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL statement_timeout='20s';
+SET LOCAL idle_in_transaction_session_timeout='35s';
+$correction_call;
+SET LOCAL application_name='cba_stock_correction_d6_reverse_holder';
+SQL
+  raw_holder=$!
+  ready=false
+  for _ in $(seq 1 65); do
+    if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+      AND application_name='cba_stock_correction_d6_reverse_holder' AND state='idle in transaction' AND wait_event='ClientRead')" </dev/null)" == t ]]; then ready=true; break; fi
+    kill -0 "$raw_holder" 2>/dev/null || break
+    sleep .1
+  done
+  [[ "$ready" == true ]] || { cat "$work/correction-d6-reverse-holder" >&2; exit 1; }
+  sql -qAt >"$work/correction-d6-reverse-closer" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL statement_timeout='25s';
+SET LOCAL application_name='cba_stock_correction_d6_reverse_closer';
+SELECT (r->>'status') || '|' || (r->>'alreadyLocked') || '|' || (r->>'id')
+  FROM public.powerhub_financial_accrual_period_lock(
+    $tenant,$site,'$correction_month',$b416_checker) AS t(r);
+ROLLBACK;
+SQL
+  closer=$!
+  blocked=false
+  for _ in $(seq 1 65); do
+    probe="$(sql -qAt <<SQL
+WITH pair AS (
+ SELECT w.pid AS waiter,h.pid AS holder FROM pg_stat_activity w
+ JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(w.pid))
+ WHERE w.datname=current_database() AND h.datname=current_database()
+ AND w.application_name='cba_stock_correction_d6_reverse_closer'
+ AND h.application_name='cba_stock_correction_d6_reverse_holder'
+), actual AS (
+ SELECT pid,granted,((classid::bigint<<32)|objid::bigint) AS k
+ FROM pg_locks WHERE locktype='advisory' AND objsubid=1
+ AND pid IN (SELECT waiter FROM pair UNION SELECT holder FROM pair)
+), keys AS (
+ SELECT hashtextextended('powerhub:accrual-period:$tenant:$site:$correction_month',0) AS historical,
+        hashtextextended('powerhub:accrual-period:$tenant:$site:$receipt_gaza_month',0) AS posting,
+        hashtextextended('$tenant:inventory-stock:$receipt_wh:$correction_item',0) AS stock
+)
+SELECT EXISTS(SELECT 1 FROM pair p CROSS JOIN keys k
+ WHERE cardinality(pg_blocking_pids(p.waiter))=1
+ AND EXISTS (SELECT 1 FROM actual a WHERE a.pid=p.holder AND a.k=k.historical AND a.granted)
+ AND EXISTS (SELECT 1 FROM actual a WHERE a.pid=p.holder AND a.k=k.posting AND a.granted)
+ AND EXISTS (SELECT 1 FROM actual a WHERE a.pid=p.holder AND a.k=k.stock AND a.granted)
+ AND EXISTS (SELECT 1 FROM actual a WHERE a.pid=p.waiter AND a.k=k.historical AND NOT a.granted)
+ AND NOT EXISTS (SELECT 1 FROM actual a WHERE a.pid=p.waiter AND a.k IN(k.stock,k.posting)));
+SQL
+)"
+    if [[ "$probe" == t ]]; then blocked=true; break; fi
+    kill -0 "$closer" 2>/dev/null || break
+    sleep .1
+  done
+  [[ "$blocked" == true ]] || { cat "$work/correction-d6-reverse-closer" >&2; echo 'CB_A_D6_STOCK_CORRECTION_EXACT_WAIT_MISSING' >&2; exit 1; }
+  : >"$work/release"
+  wait "$raw_holder" || { cat "$work/correction-d6-reverse-holder" >&2; exit 1; }; raw_holder=''
+  wait "$closer" || { cat "$work/correction-d6-reverse-closer" >&2; exit 1; }; closer=''
+  [[ "$(cat "$work/correction-d6-reverse-holder")" =~ ^$correction_source[|][1-9][0-9]*[|][1-9][0-9]*[|]f$ ]]
+  grep -Fxq "locked|false|$correction_draft" "$work/correction-d6-reverse-closer"
+  [[ "$(sql -qAt <<SQL
+SELECT EXISTS(SELECT 1 FROM public.financial_accrual_period_reviews WHERE tenant_id=$tenant AND site_id=$site
+  AND id=$correction_draft AND period='$correction_month' AND status='draft' AND locked_at IS NULL)
+ AND count(*)=1 AND count(*) FILTER(WHERE id=$correction_source AND quantity=4 AND total_cost_amount=8)=1
+FROM public.inventory_stock_movements WHERE tenant_id=$tenant AND site_id=$site AND item_id=$correction_item;
+SQL
+)" == t ]]
+  historicalCloseWaitsOnCorrectionAndBothRollBack=true
+  echo 'PR359_CBA_RESTORED_D6_CORRECTION_REVERSE_RANK_PASS real_correction=true exact_historical_wait=true no_partial_effects=true global_order_approved=false' >&2
   rm -f "$work/release"
   cba_hold_until_observed "$work" ROLLBACK >"$work/correction-d6-holder" 2>&1 <<SQL &
 BEGIN;
@@ -3642,5 +3720,6 @@ SQL
   [[ "${fuelMaintenanceMonthBeforeGenerator:-false}" == true ]]
   [[ "${measuredFuelExactReplayAndClosedPeriodDenied:-false}" == true ]]
   [[ "${stockCorrectionBeforeHistoricalCloseAndExactReplay:-false}" == true ]]
-  printf '{"format":"powerhub-cba-local-collector-race-v5","revision":"%s","scope":"independent disposable restore only","closeWaitObservedInAllCases":true,"committedReceipt":{"payments":1,"closingCash":17},"rolledBackReceipt":{"payments":0,"closingCash":5},"discountedReceipt":{"payments":1,"closingCash":17,"appliedDiscount":2,"invoiceBalance":0},"openingCash":5,"notificationsQueued":0,"scopedLockChecks":{"discountedInvoiceIndependentOfRawKey":true,"readingStaleApprovalRejected":true,"subscriberStaleEditRejected":true,"accountRollbackAndExactReplay":true,"transferLowerRowFirstAndExactReplay":true,"interSiteSettlementLowerScopeFirstAndExactReplay":true,"stocktakeTransferBothStartOrders":true,"receiptModesBothStockKeysBeforePeriod":true,"fuelStockBothStartOrders":true,"fuelMaintenanceMonthBeforeGenerator":true,"measuredFuelExactReplayAndClosedPeriodDenied":true,"restoredGuardPeriodKeysMatchCombinedPlan":%s,"stockCorrectionBeforeHistoricalCloseAndExactReplay":%s},"globalLockOrderApproved":false,"releaseAuthorized":false}\n' "$revision" "$restoredGuardPeriodKeysMatchCombinedPlan" "$stockCorrectionBeforeHistoricalCloseAndExactReplay"
+  [[ "${historicalCloseWaitsOnCorrectionAndBothRollBack:-false}" == true ]]
+  printf '{"format":"powerhub-cba-local-collector-race-v5","revision":"%s","scope":"independent disposable restore only","closeWaitObservedInAllCases":true,"committedReceipt":{"payments":1,"closingCash":17},"rolledBackReceipt":{"payments":0,"closingCash":5},"discountedReceipt":{"payments":1,"closingCash":17,"appliedDiscount":2,"invoiceBalance":0},"openingCash":5,"notificationsQueued":0,"scopedLockChecks":{"discountedInvoiceIndependentOfRawKey":true,"readingStaleApprovalRejected":true,"subscriberStaleEditRejected":true,"accountRollbackAndExactReplay":true,"transferLowerRowFirstAndExactReplay":true,"interSiteSettlementLowerScopeFirstAndExactReplay":true,"stocktakeTransferBothStartOrders":true,"receiptModesBothStockKeysBeforePeriod":true,"fuelStockBothStartOrders":true,"fuelMaintenanceMonthBeforeGenerator":true,"measuredFuelExactReplayAndClosedPeriodDenied":true,"restoredGuardPeriodKeysMatchCombinedPlan":%s,"stockCorrectionBeforeHistoricalCloseAndExactReplay":%s,"historicalCloseWaitsOnCorrectionAndBothRollBack":%s},"globalLockOrderApproved":false,"releaseAuthorized":false}\n' "$revision" "$restoredGuardPeriodKeysMatchCombinedPlan" "$stockCorrectionBeforeHistoricalCloseAndExactReplay" "$historicalCloseWaitsOnCorrectionAndBothRollBack"
 )

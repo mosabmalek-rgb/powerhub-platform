@@ -123,6 +123,7 @@ export function verifyLocalCollectorRaceEvidence(evidence,revision){
    measuredFuelExactReplayAndClosedPeriodDenied:true,
    restoredGuardPeriodKeysMatchCombinedPlan:true,
    stockCorrectionBeforeHistoricalCloseAndExactReplay:true,
+   historicalCloseWaitsOnCorrectionAndBothRollBack:true,
   },
   globalLockOrderApproved:false,releaseAuthorized:false,
  },"missing, stale, or nonconforming independent collector lock evidence");
