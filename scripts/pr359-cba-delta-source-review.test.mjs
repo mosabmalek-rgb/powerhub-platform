@@ -325,7 +325,9 @@ test("pure calendar planner follows deployed date sources without changing write
  assert.doesNotMatch(plan,/pg_(?:try_)?advisory|\bFOR UPDATE\b|\bUPDATE public\./i);
  const block=harness.split('sql -qAt -v planner_tenant=')[1].split('\nSQL\n')[0];
  assert.match(block,/\nBEGIN;\n/);
- assert.match(block,/END \$test\$;[\s\S]*END \$stock_proof\$;\nROLLBACK;$/);
+ assert.match(block,/END \$test\$;[\s\S]*END \$stock_proof\$;[\s\S]*END \$combined_proof\$;\nROLLBACK;$/);
+ assert.match(block,/SELECT DISTINCT scopes.month,scopes.key[\s\S]*ORDER BY scopes.month,scopes.key/);
+ assert.match(block,/CBA_COMBINED_PLAN_PARTIAL_OR_ACQUIRED_LOCK/);
  assert.doesNotMatch(block,/^COMMIT\s*;/im);
 });
 

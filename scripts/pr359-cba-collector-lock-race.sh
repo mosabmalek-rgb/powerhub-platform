@@ -3418,6 +3418,68 @@ BEGIN
  THEN RAISE EXCEPTION 'CBA_STOCK_PLAN_INSTALLED_TRIGGER_KEYS_DIFFER'; END IF;
  RAISE NOTICE 'PR359_CBA_STOCK_PERIOD_UNION_PASS sorted_scopes=3 historical_refs=true installed_keys_match=true global_order_approved=false';
 END $stock_proof$;
+-- Union the full transaction before any write. These rows are internal
+-- source metadata, not client payloads; settlement dates stay separate.
+CREATE TYPE pg_temp.cba_financial_source AS (
+ source_kind text, posted_at timestamptz, payroll_period text, return_date date
+);
+CREATE FUNCTION pg_temp.cba_financial_period_union(
+ p_tenant bigint,p_site bigint,p_authorized_sites bigint[],
+ p_sources pg_temp.cba_financial_source[],p_stock pg_temp.inventory_stock_movements[]
+) RETURNS TABLE(period text,lock_key bigint) LANGUAGE plpgsql STABLE SECURITY INVOKER
+SET search_path=pg_catalog,public,pg_temp AS $combined_plan$
+BEGIN
+ IF cardinality(p_sources) IS NULL OR cardinality(p_sources) NOT BETWEEN 1 AND 128
+    OR cardinality(p_stock) IS NULL OR cardinality(p_stock) NOT BETWEEN 1 AND 128 THEN
+  RAISE EXCEPTION 'CBA_COMBINED_PLAN_INVALID_BATCH' USING ERRCODE='22023';
+ END IF;
+ RETURN QUERY
+ SELECT DISTINCT scopes.month,scopes.key FROM (
+  SELECT j.value->>'period' AS month,(j.value->>'key')::bigint AS key
+  FROM unnest(p_sources) AS s
+  CROSS JOIN LATERAL jsonb_array_elements(pg_temp.cba_calendar_plan(
+   p_tenant,p_site,p_authorized_sites,s.source_kind,s.posted_at,s.payroll_period,s.return_date)->'accrualScopes') AS j(value)
+  UNION ALL
+  SELECT k.period,k.lock_key
+  FROM pg_temp.cba_stock_period_plan(p_tenant,p_site,p_stock) k
+ ) scopes ORDER BY scopes.month,scopes.key;
+END $combined_plan$;
+DO $combined_proof$
+DECLARE
+ f record; stock pg_temp.inventory_stock_movements[]; finance pg_temp.cba_financial_source[];
+ origin_id bigint; origin_month text; actual text[]; expected text[]; locks_before bigint; denied boolean:=false;
+BEGIN
+ SELECT * INTO STRICT f FROM cba_calendar_plan_fixture;
+ SELECT m.id,to_char((m.occurred_at AT TIME ZONE 'Asia/Gaza')::date,'YYYY-MM') INTO STRICT origin_id,origin_month
+ FROM public.inventory_stock_movements m WHERE m.tenant_id=f.tenant_id AND m.site_id=f.site_id ORDER BY m.id LIMIT 1;
+ SELECT count(*) INTO locks_before FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='advisory';
+ finance:=ARRAY[
+  ROW('expense','2026-01-31 22:00:00+00'::timestamptz,NULL,NULL)::pg_temp.cba_financial_source,
+  ROW('payroll','2026-01-31 22:00:00+00'::timestamptz,'2025-12',NULL)::pg_temp.cba_financial_source,
+  ROW('supplier-return','2026-01-31 22:00:00+00'::timestamptz,NULL,'2024-02-01')::pg_temp.cba_financial_source
+ ];
+ stock:=ARRAY[
+  ROW(f.tenant_id,f.site_id,'2026-02-04 10:00:00+00'::timestamptz,NULL,NULL,origin_id)::pg_temp.inventory_stock_movements,
+  ROW(f.tenant_id,f.site_id,'2024-01-10 10:00:00+00'::timestamptz,origin_id,NULL,NULL)::pg_temp.inventory_stock_movements
+ ];
+ SELECT array_agg(DISTINCT m ORDER BY m) INTO expected FROM unnest(ARRAY['2024-01','2025-12','2026-02',origin_month]) AS x(m);
+ SELECT array_agg(p.period ORDER BY p.ordinality) INTO actual
+ FROM pg_temp.cba_financial_period_union(f.tenant_id,f.site_id,ARRAY[f.site_id],finance,stock) WITH ORDINALITY p;
+ IF actual IS DISTINCT FROM expected
+    OR EXISTS(SELECT 1 FROM pg_temp.cba_financial_period_union(
+      f.tenant_id,f.site_id,ARRAY[f.site_id],ARRAY[finance[3],finance[2],finance[1]],ARRAY[stock[2],stock[1]]) WITH ORDINALITY p
+      WHERE p.period IS DISTINCT FROM expected[p.ordinality::integer]
+       OR p.lock_key IS DISTINCT FROM hashtextextended('powerhub:accrual-period:'||f.tenant_id||':'||f.site_id||':'||p.period,0))
+ THEN RAISE EXCEPTION 'CBA_COMBINED_PLAN_KEYS_NOT_CANONICAL'; END IF;
+ stock[2]:=ROW(f.tenant_id,f.site_id,'2024-01-10 10:00:00+00'::timestamptz,origin_id,NULL,-1)::pg_temp.inventory_stock_movements;
+ BEGIN
+  PERFORM * FROM pg_temp.cba_financial_period_union(f.tenant_id,f.site_id,ARRAY[f.site_id],finance,stock);
+ EXCEPTION WHEN insufficient_privilege THEN denied:=true;
+ END;
+ IF NOT denied OR (SELECT count(*) FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='advisory')<>locks_before
+ THEN RAISE EXCEPTION 'CBA_COMBINED_PLAN_PARTIAL_OR_ACQUIRED_LOCK'; END IF;
+ RAISE NOTICE 'PR359_CBA_COMBINED_PERIOD_UNION_PASS order_independent=true historical_reference=true settlement_date_separate=true no_new_locks=true global_order_approved=false';
+END $combined_proof$;
 ROLLBACK;
 SQL
   [[ "${stocktakeTransferBothStartOrders:-false}" == true ]]
