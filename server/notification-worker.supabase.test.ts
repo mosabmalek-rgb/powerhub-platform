@@ -10,7 +10,7 @@ vi.mock("./tweetsms-client", () => ({ sendTweetSms: provider.send, checkTweetSms
 
 import { encryptTenantCredential } from "./tenant-crypto";
 import { writeSupabaseAudit } from "./powerhub-supabase";
-import { countUnconfirmedNeedsReviewPersistence, countUnpersistedNeedsReview, effectiveNeedsReviewCount, processAutomaticInvoiceNotifications, processAutomaticMaintenanceAlertEvaluation, processAutomaticUnifiedNotifications, processNotificationById } from "./notification-worker";
+import { countUnconfirmedNeedsReviewPersistence, countUnpersistedNeedsReview, effectiveNeedsReviewCount, processAutomaticInvoiceNotifications, processAutomaticMaintenanceAlertEvaluation, processAutomaticUnifiedNotifications, processNotificationById, processScopedFailedInvoiceSmsRetries } from "./notification-worker";
 
 
 describe("Periodic preventive-maintenance alert evaluation", () => {
@@ -137,6 +137,42 @@ describe("عامل TweetSMS عبر Supabase", () => {
       if (oldAllowPreviewSms === undefined) delete process.env.POWERHUB_ALLOW_PREVIEW_SMS;
       else process.env.POWERHUB_ALLOW_PREVIEW_SMS = oldAllowPreviewSms;
     }
+  });
+
+  it.each([undefined, "preview", "production"])(
+    "blocks real SMS in isolated mode before claim or provider access (%s)",
+    async (hostEnv) => {
+      vi.stubEnv("VERCEL_ENV", hostEnv);
+      vi.stubEnv("POWERHUB_ALLOW_PREVIEW_SMS", "true");
+      vi.stubEnv("POWERHUB_BLOCK_REAL_SMS", "true");
+      try {
+        const retry = await processScopedFailedInvoiceSmsRetries([12, 13], 7);
+        expect(retry).toMatchObject({
+          submitted: 0, failed: 0, skipped: 2, needsReview: 0,
+          results: [{ notificationId: 12, status: "skipped" }, { notificationId: 13, status: "skipped" }],
+        });
+        expect(state.rpc).not.toHaveBeenCalled();
+        expect(state.from).not.toHaveBeenCalled();
+        expect(provider.send).not.toHaveBeenCalled();
+        expect(provider.balance).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it("preserves actual mixed bulk retry outcomes and continues after an error", async () => {
+    const dispatch = vi.fn<typeof processNotificationById>()
+      .mockResolvedValueOnce({ status: "submitted" })
+      .mockRejectedValueOnce(new Error("internal details"))
+      .mockResolvedValueOnce({ status: "needs_review" })
+      .mockResolvedValueOnce({ status: "failed" })
+      .mockResolvedValueOnce({ status: "skipped" });
+    const result = await processScopedFailedInvoiceSmsRetries([1, 2, 3, 4, 5], 7, dispatch);
+    expect(dispatch.mock.calls).toEqual([[1, 7], [2, 7], [3, 7], [4, 7], [5, 7]]);
+    expect(result).toMatchObject({ submitted: 1, failed: 2, needsReview: 1, skipped: 1 });
+    expect(result.results.map(({ status }) => status)).toEqual(["submitted", "failed", "needs_review", "failed", "skipped"]);
+    expect(JSON.stringify(result)).not.toContain("internal details");
   });
 
   it("يرفض المعالجة من دون منفذ مصادق عليه ولا يستدعي قاعدة البيانات أو المزود", async () => {

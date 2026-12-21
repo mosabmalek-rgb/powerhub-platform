@@ -45,7 +45,7 @@
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "d6dad40ad06ce69b1b645b1c7421c2fde8df3199",
+      "blob": "81385853bfed6bf1605d406b75fc5f98c8eb268f",
       "line": 889,
       "classification": "inline_literal_union",
       "targets": [
@@ -55,11 +55,11 @@
         "powerhub_pull_inventory_sync_delta",
         "powerhub_pull_sync_delta"
       ],
-      "observation": "Rebound after the quick-deposit router import and mount; surrounding source and bounded targets unchanged. Its receipt is a separate literal caller. No full closure approval."
+      "observation": "Rebound after isolated SMS retry reporting changes; all four surrounding RPC call sites and bounded target sets are unchanged. No full closure approval."
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "d6dad40ad06ce69b1b645b1c7421c2fde8df3199",
+      "blob": "81385853bfed6bf1605d406b75fc5f98c8eb268f",
       "line": 990,
       "classification": "inline_literal_union",
       "targets": [
@@ -69,29 +69,29 @@
         "powerhub_get_inventory_sync_snapshot",
         "powerhub_get_sync_snapshot"
       ],
-      "observation": "Rebound after the quick-deposit router import and mount; surrounding source and bounded targets unchanged. Its receipt is a separate literal caller. No full closure approval."
+      "observation": "Rebound after isolated SMS retry reporting changes; all four surrounding RPC call sites and bounded target sets are unchanged. No full closure approval."
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "d6dad40ad06ce69b1b645b1c7421c2fde8df3199",
+      "blob": "81385853bfed6bf1605d406b75fc5f98c8eb268f",
       "line": 1975,
       "classification": "inline_literal_union",
       "targets": [
         "powerhub_assign_existing_staff",
         "powerhub_assign_existing_staff_with_permissions"
       ],
-      "observation": "Rebound after the quick-deposit router import and mount; surrounding source and bounded targets unchanged. Its receipt is a separate literal caller. No full closure approval."
+      "observation": "Rebound after isolated SMS retry reporting changes; all four surrounding RPC call sites and bounded target sets are unchanged. No full closure approval."
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "d6dad40ad06ce69b1b645b1c7421c2fde8df3199",
+      "blob": "81385853bfed6bf1605d406b75fc5f98c8eb268f",
       "line": 2904,
       "classification": "local_literal_union",
       "targets": [
         "powerhub_create_subscriber_with_opening_reading",
         "powerhub_create_subscriber"
       ],
-      "observation": "Rebound after the quick-deposit router import and mount; surrounding source and bounded targets unchanged. Its receipt is a separate literal caller. No full closure approval."
+      "observation": "Rebound after isolated SMS retry reporting changes; all four surrounding RPC call sites and bounded target sets are unchanged. No full closure approval."
     },
     {
       "file": "server/staff-auth-provisioning.ts",

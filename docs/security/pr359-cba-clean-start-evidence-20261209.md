@@ -51,3 +51,12 @@ the local cron launcher off in the same read-only snapshot. A role
 subject to row filtering must error, not report an empty target. No
 provider values are inspected. This does not inventory a hosted
 provider or scheduler, prove hosted egress, or authorize a deployment.
+
+For isolated application acceptance, configure
+`POWERHUB_BLOCK_REAL_SMS=true` before boot. It stops the SMS worker
+before a claim or provider request, even if the Vercel preview opt-in
+is present and on hosts that lack the Vercel environment marker.
+Verify the setting on the actual test server, use no genuine provider
+credentials, and enforce test-only outbound routing independently.
+This covers real SMS dispatch, not provider connection checks,
+WhatsApp callbacks, or deployment authorization.

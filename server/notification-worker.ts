@@ -161,6 +161,10 @@ export async function processNotificationById(notificationId: number, actorUserI
   if (!Number.isInteger(actorUserId) || !actorUserId || actorUserId < 1) {
     return { status: "skipped", error: "يلزم منفذ مصادق عليه لمعالجة رسالة SMS." };
   }
+  // Isolated acceptance can disable real SMS independently of the hosting vendor.
+  if (process.env.POWERHUB_BLOCK_REAL_SMS === "true") {
+    return { status: "skipped", error: "إرسال SMS الحقيقي معطل في بيئة الاختبار؛ لم يُحجز سجل الرسالة ولم يُتصل بمزود الرسائل." };
+  }
   // Never reach the database claim or external provider from a Preview deployment
   // unless a dedicated, explicitly opted-in test is intended.
   if (process.env.VERCEL_ENV === "preview" && process.env.POWERHUB_ALLOW_PREVIEW_SMS !== "true") {
@@ -284,6 +288,33 @@ export async function processNotificationById(notificationId: number, actorUserI
   if (!sent) return { status: "failed", error: sendError ?? "رفض مزود TweetSMS الإرسال." };
   return { status: "submitted", providerMessageId };
 }
+// The router must resolve tenant, branch, failed status, and invoice scope first.
+export async function processScopedFailedInvoiceSmsRetries(
+  eligibleIds: readonly number[],
+  actorUserId: number,
+  dispatch = processNotificationById,
+) {
+  const results: Array<
+    { notificationId: number; status: DispatchResult["status"]; result: DispatchResult } |
+    { notificationId: number; status: "failed"; error: string }
+  > = [];
+  for (const notificationId of eligibleIds) {
+    try {
+      const result = await dispatch(notificationId, actorUserId);
+      results.push({ notificationId, status: result.status, result });
+    } catch {
+      results.push({ notificationId, status: "failed", error: "تعذر إعادة الإرسال؛ راجع سجل الرسالة." });
+    }
+  }
+  return {
+    submitted: results.filter(row => row.status === "submitted").length,
+    failed: results.filter(row => row.status === "failed").length,
+    skipped: results.filter(row => row.status === "skipped").length,
+    needsReview: results.filter(row => row.status === "needs_review").length,
+    results,
+  };
+}
+
 export async function processNotificationQueueForTenant(tenantId: number, actorUserId: number, notificationIds: number[]) {
   if (!Number.isInteger(tenantId) || tenantId < 1) throw new TRPCError({ code: "BAD_REQUEST", message: "المولد غير صالح." });
   const uniqueIds = Array.from(new Set(notificationIds)).slice(0, 50);

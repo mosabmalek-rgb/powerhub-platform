@@ -31,7 +31,7 @@ import { decimalAmountToMinorUnits, formatPolicyAwareMessageAmount, hasExactCent
 import { probeMessagingConnection } from "./messaging-connection";
 import { defaultPaymentReceiptSmsTemplate, renderPaymentReceiptMessage, renderPaymentReceiptTemplate, paymentReceiptTemplateParameters } from "./payment-receipt-message";
 import { normalizeInternationalPhone, phoneSearchVariants } from "../shared/phone";
-import { countUnconfirmedNeedsReviewPersistence, processNotificationById, processNotificationQueueForTenant } from "./notification-worker";
+import { countUnconfirmedNeedsReviewPersistence, processNotificationById, processNotificationQueueForTenant, processScopedFailedInvoiceSmsRetries } from "./notification-worker";
 import { storageGet, storageGetSignedUrl, storagePut, storagePutPrivate, storageRemove } from "./storage";
 import { FINANCIAL_OPENING_MIME_EXTENSIONS, InvalidFinancialOpeningDocument, openingDocumentDetails, openingDocumentHashMatches, parseOpeningDocumentBase64, type FinancialOpeningMime } from "./financial-opening-evidence";
 import { encryptTenantCredential, hashWebhookVerifyToken } from "./tenant-crypto";
@@ -7765,19 +7765,15 @@ export const powerhubRouter = router({
     retryFailedInvoiceNotifications: protectedProcedure.input(retryFailedInvoiceNotificationsInput).mutation(async ({ ctx, input }) => {
       const scope = await requireSupabaseSiteRole(ctx.user.id, input.siteId, ["owner", "manager", "accountant"], "manageMessaging");
       const ids = Array.from(new Set(input.notificationIds));
-      const { data: rows, error } = await supabaseAdmin().from("notification_messages").select("id, status, event_type, subscriber_id").eq("tenant_id", scope.tenantId).in("id", ids);
+      const { data: rows, error } = await supabaseAdmin().from("notification_messages").select("id, status, event_type, subscriber_id, channel").eq("tenant_id", scope.tenantId).in("id", ids);
       if (error) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر تحميل الرسائل لإعادة الإرسال." });
-      const validIds = new Set((rows ?? []).filter((row) => row.event_type === "invoice_issued" && row.status === "failed").map((row) => Number(row.id)));
+      const validIds = new Set((rows ?? []).filter((row) => row.channel === "sms" && row.event_type === "invoice_issued" && row.status === "failed").map((row) => Number(row.id)));
       const subscriberIds = Array.from(new Set((rows ?? []).map((row) => Number(row.subscriber_id)).filter(Number.isInteger)));
       const { data: subscribers } = subscriberIds.length ? await supabaseAdmin().from("subscribers").select("id").eq("tenant_id", scope.tenantId).eq("site_id", input.siteId).in("id", subscriberIds) : { data: [] };
       const scopedSubscribers = new Set((subscribers ?? []).map((row) => Number(row.id)));
       const eligibleIds = ids.filter((id) => validIds.has(id) && scopedSubscribers.has(Number((rows ?? []).find((row) => Number(row.id) === id)?.subscriber_id)));
-      const results = [];
-      for (const id of eligibleIds) {
-        try { results.push({ notificationId: id, status: "submitted", result: await processNotificationById(id, ctx.user.id) }); }
-        catch (error) { results.push({ notificationId: id, status: "failed", error: error instanceof Error ? error.message : "تعذر إعادة الإرسال." }); }
-      }
-      return { requested: ids.length, eligible: eligibleIds.length, submitted: results.filter((row) => row.status === "submitted").length, failed: results.filter((row) => row.status === "failed").length, results };
+      const result = await processScopedFailedInvoiceSmsRetries(eligibleIds, ctx.user.id);
+      return { requested: ids.length, eligible: eligibleIds.length, ...result };
     }),
     retryPaymentReceipt: protectedProcedure.input(z.object({ siteId: z.number().int().positive(), notificationId: z.number().int().positive() })).mutation(async ({ ctx, input }) => {
       const scope = await requireSupabaseSiteRole(ctx.user.id, input.siteId, ["owner", "manager", "accountant"], "manageMessaging");
