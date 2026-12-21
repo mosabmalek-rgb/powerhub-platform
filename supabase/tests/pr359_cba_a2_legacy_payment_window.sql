@@ -76,6 +76,29 @@ BEGIN
    AND disposition='LEGACY_PAYMENT_TERMINAL_EVIDENCE_REQUIRES_REVIEW' AND NOT cutover_authorized)
  THEN RAISE EXCEPTION 'CB_A_LEGACY_PAYMENT_TERMINAL_EVIDENCE_MISMATCH'; END IF;
 END $terminal$;
+SAVEPOINT shadow_legacy_message;
+ALTER TABLE public.notification_messages DISABLE TRIGGER powerhub_guard_unified_automation_insert_cba;
+INSERT INTO public.notification_messages(tenant_id,subscriber_id,channel,event_type,recipient,status,
+  send_type,schedule_type,template_id,automation_id,payload,provider_message_id)
+SELECT tenant_id,subscriber_id,channel,event_type,recipient,status,
+  send_type,schedule_type,template_id,automation_id,payload,'fixture-shadow-local-only'
+FROM public.notification_messages WHERE id=:legacy_message_id;
+ALTER TABLE public.notification_messages ENABLE TRIGGER powerhub_guard_unified_automation_insert_cba;
+DO $ambiguous$
+BEGIN
+ IF NOT EXISTS (SELECT 1 FROM legacy_gap WHERE missing_event=1 AND exact_legacy_terminal_evidence=0
+   AND ambiguous_legacy_receipts=1 AND disposition='LEGACY_PAYMENT_DUPLICATE_RECEIPT_REQUIRES_REVIEW'
+   AND NOT cutover_authorized)
+ THEN RAISE EXCEPTION 'CB_A_LEGACY_PAYMENT_SHADOW_RECEIPT_FALSE_RECONCILIATION'; END IF;
+END $ambiguous$;
+ROLLBACK TO SAVEPOINT shadow_legacy_message;
+DO $unambiguous_again$
+BEGIN
+ IF NOT EXISTS (SELECT 1 FROM legacy_gap WHERE missing_event=1 AND exact_legacy_terminal_evidence=1
+    AND ambiguous_legacy_receipts=0 AND NOT cutover_authorized)
+ THEN RAISE EXCEPTION 'CB_A_LEGACY_PAYMENT_SHADOW_RECEIPT_ROLLBACK_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_LEGACY_PAYMENT_SHADOW_RECEIPT_PASS json_only_collision_blocks_exact_evidence=true no_provider_call=true cutover_authorized=false';
+END $unambiguous_again$;
 ALTER TABLE public.notification_messages DISABLE TRIGGER powerhub_guard_unified_automation_insert_cba;
 UPDATE public.notification_messages
 SET payload=jsonb_set(payload,'{operationKey}','"other-operation"')

@@ -39,22 +39,32 @@ WITH inputs AS (
       SELECT 1 FROM public.powerhub_payment_completion_events_v2 e
       WHERE e.tenant_id=p.tenant_id AND e.site_id=p.site_id AND e.payment_id=p.id
     )
-), counts AS (
-  SELECT count(*) FILTER (WHERE NOT p.is_refund) AS missing_event,
-    count(*) FILTER (WHERE NOT p.is_refund AND EXISTS (
-      SELECT 1 FROM public.notification_messages m
-      WHERE m.tenant_id=p.tenant_id AND m.automation_id=p.automation_id
+), legacy_evidence AS (
+  -- Older JSON-only rows can coexist with the unique canonical column.
+  -- A terminal row is not unambiguous if another row claims the same key.
+  SELECT p.id, count(*) AS claims,
+    count(*) FILTER (WHERE m.automation_id=p.automation_id
         AND (m.site_id IS NULL OR m.site_id=p.site_id)
         AND (m.payment_id IS NULL OR m.payment_id=p.id)
         AND m.subscriber_id=p.subscriber_id AND m.invoice_id IS NOT DISTINCT FROM p.invoice_id
-        AND m.channel='sms' AND m.event_type='payment_received'
-        AND m.operation_key=format('automation:%s:payment:%s',p.automation_id,p.id)
-        AND m.payload->>'operationKey'=m.operation_key AND m.payload->>'automationId'=p.automation_id::text
+        AND m.operation_key=k.operation_key
+        AND m.payload->>'operationKey'=k.operation_key AND m.payload->>'automationId'=p.automation_id::text
         AND jsonb_typeof(m.payload->'occurrenceKey')='string'
         AND btrim(m.payload->>'occurrenceKey')<>''
         AND m.producer_attempt_id IS NULL AND m.status IN ('delivered','read')
         AND nullif(btrim(m.provider_message_id),'') IS NOT NULL
-    )) AS exact_legacy_terminal_evidence,
+    ) AS terminal_claims
+  FROM candidates p
+  CROSS JOIN LATERAL (SELECT format('automation:%s:payment:%s',p.automation_id,p.id) AS operation_key) k
+  JOIN public.notification_messages m ON m.tenant_id=p.tenant_id
+    AND m.channel='sms' AND m.event_type='payment_received'
+    AND (m.operation_key=k.operation_key OR (m.payload ? 'operationKey' AND m.payload->>'operationKey'=k.operation_key))
+  WHERE NOT p.is_refund
+  GROUP BY p.id
+), counts AS (
+  SELECT count(*) FILTER (WHERE NOT p.is_refund) AS missing_event,
+    count(*) FILTER (WHERE e.claims=1 AND e.terminal_claims=1) AS exact_legacy_terminal_evidence,
+    count(*) FILTER (WHERE e.claims>1) AS ambiguous_legacy_receipts,
     count(*) FILTER (WHERE p.is_refund AND EXISTS (
       SELECT 1 FROM public.notification_messages m
       WHERE m.tenant_id=p.tenant_id AND m.automation_id=p.automation_id
@@ -65,13 +75,14 @@ WITH inputs AS (
         AND m.operation_key=format('automation:%s:payment:%s',p.automation_id,p.id)
         AND m.producer_attempt_id IS NULL
     )) AS refund_receipt_anomalies
-  FROM candidates p
+  FROM candidates p LEFT JOIN legacy_evidence e ON e.id=p.id
 )
-SELECT s.tenant_id,s.site_id,s.automation_id,c.missing_event,c.exact_legacy_terminal_evidence,c.refund_receipt_anomalies,
+SELECT s.tenant_id,s.site_id,s.automation_id,c.missing_event,c.exact_legacy_terminal_evidence,c.refund_receipt_anomalies,c.ambiguous_legacy_receipts,
   CASE WHEN NOT s.known_scope THEN 'LEGACY_PAYMENT_SCOPE_UNVERIFIED'
        WHEN s.starts_at IS NULL OR s.ends_at IS NULL OR s.starts_at>=s.ends_at
          THEN 'LEGACY_PAYMENT_WINDOW_UNVERIFIED'
        WHEN c.refund_receipt_anomalies>0 THEN 'LEGACY_REFUND_RECEIPT_REQUIRES_REVIEW'
+       WHEN c.ambiguous_legacy_receipts>0 THEN 'LEGACY_PAYMENT_DUPLICATE_RECEIPT_REQUIRES_REVIEW'
        WHEN c.missing_event>c.exact_legacy_terminal_evidence
          THEN 'LEGACY_PAYMENT_SOURCE_REQUIRES_RECONCILIATION'
        WHEN c.missing_event>0 THEN 'LEGACY_PAYMENT_TERMINAL_EVIDENCE_REQUIRES_REVIEW'
