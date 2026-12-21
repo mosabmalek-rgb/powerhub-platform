@@ -387,6 +387,7 @@ SQL
       -e 's/cba-a2-vis@example.invalid/cba-collector-race@example.invalid/g' \
       supabase/tests/pr359_cba_composed_payment_visibility_fixture.sql | sql >"$work/seed" 2>&1 || { cat "$work/seed" >&2; exit 1; }
   for scenario in COMMIT ROLLBACK DISCOUNT; do
+    rm -f "$work/release"
     discounted=false
     phone=0000000122
     case "$scenario" in
@@ -420,20 +421,19 @@ SQL
     if [[ "$discounted" == true ]]; then
       # An unrelated legacy lock can use the same numeric ID. Verify that
       # the payment finishes its SQL while the unrelated key is still held.
-      sql -qAt >"$work/raw-holder" 2>&1 <<SQL &
+      cba_hold_until_observed "$work" ROLLBACK >"$work/raw-holder" 2>&1 <<SQL &
 BEGIN;
 SET LOCAL statement_timeout='24s';
+SET LOCAL idle_in_transaction_session_timeout='35s';
 SET LOCAL application_name='cba_invoice_raw_lock_holder';
 SELECT pg_advisory_xact_lock($invoice_id::bigint);
-SELECT pg_sleep(15);
-ROLLBACK;
 SQL
       raw_holder=$!
       holder_ready=false
       for _ in $(seq 1 55); do
         if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity a JOIN pg_locks l ON l.pid=a.pid
           WHERE a.datname=current_database() AND a.application_name='cba_invoice_raw_lock_holder'
-            AND a.wait_event='PgSleep' AND l.locktype='advisory' AND l.granted)" </dev/null)" == t ]]; then
+            AND a.state='idle in transaction' AND a.wait_event='ClientRead' AND l.locktype='advisory' AND l.granted)" </dev/null)" == t ]]; then
           holder_ready=true; break
         fi
         kill -0 "$raw_holder" 2>/dev/null || break
@@ -441,9 +441,11 @@ SQL
       done
       [[ "$holder_ready" == true ]] || { cat "$work/raw-holder" >&2; exit 1; }
     fi
-    sql -qAt -v discounted="$discounted" >"$work/writer" 2>&1 <<SQL &
+    cba_hold_until_observed "$work" "$outcome" >"$work/writer" 2>&1 <<SQL &
+\set discounted $discounted
 BEGIN;
 SET LOCAL statement_timeout='28s';
+SET LOCAL idle_in_transaction_session_timeout='35s';
 SET LOCAL ROLE service_role;
 SET LOCAL application_name='cba_collector_receipt';
 \if :discounted
@@ -453,14 +455,12 @@ SELECT payment_id FROM public.powerhub_create_payment_with_discount($tenant,$sit
 SELECT payment_id FROM public.powerhub_create_payment($tenant,$site,$actor,$subscriber,NULL,
  'CBA-COLLECTOR-RACE-$scenario',12,'cash',$account,NULL,NULL,NULL,NULL,NULL,$session_id,gen_random_uuid());
 \endif
-SELECT pg_sleep(10);
-$outcome;
 SQL
     writer=$!
     ready=false
     for _ in $(seq 1 55); do
       if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
-        AND application_name='cba_collector_receipt' AND wait_event='PgSleep')" </dev/null)" == t ]]; then ready=true; break; fi
+        AND application_name='cba_collector_receipt' AND state='idle in transaction' AND wait_event='ClientRead')" </dev/null)" == t ]]; then ready=true; break; fi
       kill -0 "$writer" 2>/dev/null || break
       sleep 0.1
     done
@@ -468,7 +468,7 @@ SQL
     if [[ "$discounted" == true ]]; then
       [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity a JOIN pg_locks l ON l.pid=a.pid
         WHERE a.datname=current_database() AND a.application_name='cba_invoice_raw_lock_holder'
-          AND a.wait_event='PgSleep' AND l.locktype='advisory' AND l.granted)" </dev/null)" == t ]]
+          AND a.state='idle in transaction' AND a.wait_event='ClientRead' AND l.locktype='advisory' AND l.granted)" </dev/null)" == t ]]
       echo 'PR359_CBA_RESTORED_INVOICE_PAYMENT_RAW_KEY_INDEPENDENT_PASS; discounted receipt completed while unrelated bigint key remained held' >&2
     fi
     sql -qAt >"$work/closer" 2>&1 <<SQL &
@@ -492,6 +492,7 @@ SQL
       sleep 0.1
     done
     [[ "$blocked" == true ]] || { echo 'Collector close was not observed waiting on the receipt' >&2; cat "$work/closer" >&2; exit 1; }
+    : >"$work/release"
     wait "$writer" || { cat "$work/writer" >&2; exit 1; }; writer=
     [[ "$(cat "$work/writer")" =~ ^[1-9][0-9]*$ ]] || { cat "$work/writer" >&2; exit 1; }
     wait "$closer" || { cat "$work/closer" >&2; exit 1; }; closer=
