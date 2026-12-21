@@ -45,3 +45,41 @@ payment, fuel fill, locked-settlement guard). The three signatures
 missing from Production remain missing. These are definition-level
 differences, not a ruling on runtime lock order, and not a substitute
 for comparing the candidate artifact to each target.
+
+Compare a restored pipe-delimited artifact with a hosted query result
+exported as a plain JSON array:
+
+```sh
+node scripts/pr359-cba-compare-lock-cohort.mjs restored-lock-cohort.txt staging-probe.json
+```
+
+Keep the restore as the reference. `reference_only` is absent from the
+target; `target_only` is an extra signature. A changed signature may
+appear as one of each. The comparator rejects incomplete reports and
+never confers runtime or hosted approval.
+
+## Exact restored candidate against both targets
+
+Reference: `8783005604b28f36e21ee40e09583f1d8ff7f4a8`,
+[independent restore job](https://github.com/mosabmalek-rgb/powerhub-platform/actions/runs/50881145711/job/157056611888).
+Hosted reports were read-only. “Different” means different definition
+bytes, not necessarily different lock behavior.
+
+| Routine | Staging vs. restore | Production vs. restore |
+| --- | --- | --- |
+| `powerhub_approve_payroll` | Identical | Different |
+| `powerhub_financial_accrual_guard_d4_sources` | Identical | Absent |
+| `powerhub_financial_accrual_guard_source_write` | Identical | Absent |
+| `powerhub_guard_locked_financial_settlement` | Different | Different |
+| `powerhub_inventory_correct_stock_movement` | Identical | Identical |
+| `powerhub_inventory_post_stocktake` | Different | Different |
+| `powerhub_inventory_purchase_auto_receive` | Different | Absent |
+| `powerhub_inventory_receive_purchase` | Different | Different |
+| `powerhub_inventory_record_fuel_fill` | Different | Different |
+| `powerhub_pay_payroll` | Different | Different |
+
+The same restore passed real payroll historical/current month ordering,
+settlement namespace isolation, stocktake/transfer in both start
+orders, receipt modes across branches, and fuel/maintenance with
+different stock keys. Those are scoped witnesses, not evidence for
+unreviewed writer combinations or a deployed target.

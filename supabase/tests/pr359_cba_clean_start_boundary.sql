@@ -16,6 +16,8 @@ BEGIN
  OR EXISTS(SELECT 1 FROM public.account_transactions)
  OR EXISTS(SELECT 1 FROM public.offline_sync_operations)
  OR EXISTS(SELECT 1 FROM public.notification_messages)
+ OR EXISTS(SELECT 1 FROM public.sms_dispatch_queue)
+ OR EXISTS(SELECT 1 FROM public.messaging_schedule_runs)
  OR EXISTS(SELECT 1 FROM public.powerhub_message_automation_runs)
  OR EXISTS(SELECT 1 FROM public.powerhub_payment_completion_events_v2)
  OR EXISTS(SELECT 1 FROM public.powerhub_payment_completion_targets_v2)
@@ -80,7 +82,7 @@ BEGIN
   RAISE EXCEPTION 'CB_A_CLEAN_START_CORRECTION_SCHEMA_COUNT_MISMATCH: %',installed_count;
  END IF;
  RAISE NOTICE 'PR359_CBA_CLEAN_START_CORRECTION_BOUNDARY_PASS; installed and empty=%',installed_count;
- RAISE NOTICE 'PR359_CBA_CLEAN_START_BOUNDARY_PASS; 49 empty business and queue relations; disposable only';
+ RAISE NOTICE 'PR359_CBA_CLEAN_START_BOUNDARY_PASS; 51 empty business and queue relations; disposable only';
  -- Before any candidate fixture, enumerate all actual populated application
  -- relations, not just the known package and feature seed projection.
  -- Only relation identities and counts are emitted. No data or identity copy.

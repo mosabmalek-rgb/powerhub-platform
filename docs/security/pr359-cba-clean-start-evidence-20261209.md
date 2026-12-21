@@ -15,3 +15,23 @@ Historical original replay, metadata gaps, identity/bootstrap, ownership/depende
 ## Expanded clean-start verification — 2026-12-09
 
 On `1928624956f315c02f1d264a6b1f5aa6fdfd1506`, [historical candidate job 148616489007](https://github.com/mosabmalek-rgb/powerhub-platform/actions/runs/48391555774/job/148616489007) emitted the 37-relation empty boundary before fixtures and after rollback of transactional fixtures. [Independent restore job 148623934753](https://github.com/mosabmalek-rgb/powerhub-platform/actions/runs/48391555774/job/148623934753) independently verified the same 37-relation empty boundary, with strict catalog and dump parity. These observations supersede the ten-relation scope in the initial entry. Deliberately committed race fixtures are separate from the exported empty baseline. No claim is made about all possible tables or hosted data, full bootstrap, or production readiness.
+
+## Prelaunch path — 2026-12-21
+
+The owner confirmed that both hosted environments contain test data and
+no production operation has started. Build the launch target clean
+rather than carrying hosted test transactions, opening balances,
+identities or notification history forward. Keep the separately approved
+reference and knowledge data; provision launch identities separately.
+This direction does not authorize deleting or replacing either existing
+environment now. Verify a newly configured target read-only before any
+operational acceptance; absence in a disposable restore is not a hosted
+handoff result.
+
+Independent restore of `8783005604b28f36e21ee40e09583f1d8ff7f4a8`
+proved all 188 application relations empty before reference bootstrap.
+The scoped post-bootstrap guard now also checks the legacy SMS dispatch
+queue and schedule-run history, in addition to the V2 completion,
+notification and business relations. Scheduled producers and provider
+routing still require target-specific validation; a fresh data store by
+itself does not prove a producer is disabled.
