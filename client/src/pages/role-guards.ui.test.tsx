@@ -130,7 +130,7 @@ vi.mock("@/lib/trpc", () => ({
         securityDepositAccounts: { useQuery: (input?: unknown, options?: { enabled?: boolean }) => { mocks.recordQuery("subscribers.securityDepositAccounts", input, options); return mocks.query([{ id: 90, name: "كاش", accountType: "cash", balance: 1000 }]); } },
         securityDepositOverview: { useQuery: (input?: unknown, options?: { enabled?: boolean }) => { mocks.recordQuery("subscribers.securityDepositOverview", input, options); return mocks.query({ totalAmount: "0", subscriberCount: 0, items: [] }); } },
         balanceSnapshot: { useQuery: (input?: unknown, options?: { enabled?: boolean }) => { mocks.recordQuery("subscribers.balanceSnapshot", input, options); return mocks.query({ availableCredit: "0", securityDeposit: "0" }); } },
-        create: { useMutation: () => ({ mutate: mocks.createSubscriberMutate, isPending: false }) },
+        create: { useMutation: () => ({ mutate: mocks.createSubscriberMutate, mutateAsync: mocks.createSubscriberMutate, isPending: false }) },
         bulkImport: { useMutation: mocks.mutation }, update: { useMutation: mocks.mutation }, applyPhoneNormalization: { useMutation: mocks.mutation }
       },
       generators: { list: { useQuery: (input?: unknown, options?: { enabled?: boolean }) => { mocks.recordQuery("generators.list", input, options); return mocks.query([]); } }, create: { useMutation: () => ({ mutate: mocks.createGeneratorMutate, isPending: false }) }, update: { useMutation: mocks.mutation } },
@@ -292,6 +292,37 @@ describe("role guards in administration UI", () => {
     fireEvent.change(screen.getByLabelText("رقم الجوال"), { target: { value: "0599000000" } });
     fireEvent.click(screen.getByRole("button", { name: "إضافة المشترك" }));
     await waitFor(() => expect(mocks.createSubscriberMutate).toHaveBeenCalledTimes(1));
+  });
+
+  it("requires an explicit deposit account and preserves decimal amount and keys on retry", async () => {
+    mocks.activeRole = "owner";
+    mocks.createSubscriberMutate.mockRejectedValueOnce(new Error("fixture retry")).mockResolvedValueOnce({ subscriberNo: "TEST-021" });
+    const alert = vi.spyOn(window, "alert").mockImplementation(() => undefined);
+    render(<NetworkDirectoryPage kind="subscribers" />);
+    fireEvent.click(screen.getByRole("button", { name: "فتح البطاقة" }));
+    fireEvent.change(screen.getByLabelText("الاسم"), { target: { value: "مشترك تجريبي" } });
+    fireEvent.change(screen.getByLabelText("رقم الجوال"), { target: { value: "0599000000" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: /تسجيل مبلغ تأمين/ }));
+    fireEvent.change(screen.getByLabelText("مبلغ التأمين"), { target: { value: "1.13" } });
+    const account = screen.getByLabelText("حساب إيداع التأمين");
+    const form = account.closest("form")!;
+    expect(account).toHaveValue("");
+    fireEvent.submit(form);
+    expect(alert).toHaveBeenCalledOnce();
+    expect(mocks.createSubscriberMutate).not.toHaveBeenCalled();
+    fireEvent.change(account, { target: { value: "90" } });
+    fireEvent.submit(form);
+    await waitFor(() => expect(mocks.createSubscriberMutate).toHaveBeenCalledTimes(1));
+    const first = mocks.createSubscriberMutate.mock.calls[0][0];
+    expect(first).toMatchObject({
+      siteId: 1, securityDepositAmount: 1.13, securityDepositCompanyAccountId: 90,
+      securityDepositPaymentMethod: "cash", securityDepositOperationId: expect.any(String),
+      clientOperationId: expect.any(String), securityDepositPaymentNo: expect.any(String),
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: "إضافة المشترك" })).toBeEnabled());
+    fireEvent.submit(form);
+    await waitFor(() => expect(mocks.createSubscriberMutate).toHaveBeenCalledTimes(2));
+    expect(mocks.createSubscriberMutate.mock.calls[1][0]).toEqual(first);
   });
 
   it("submits a new generator through the real create mutation path", async () => {
