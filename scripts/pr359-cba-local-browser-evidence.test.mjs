@@ -141,7 +141,7 @@ test("mobile suspension proof rejects stale or overbroad evidence",()=>{
 
 test("requires all scoped collector races at the restored revision without global approval",()=>{
   const collector={
-    format:"powerhub-cba-local-collector-race-v2",revision,scope:"independent disposable restore only",
+    format:"powerhub-cba-local-collector-race-v3",revision,scope:"independent disposable restore only",
     closeWaitObservedInAllCases:true,
     committedReceipt:{payments:1,closingCash:17},rolledBackReceipt:{payments:0,closingCash:5},
     discountedReceipt:{payments:1,closingCash:17,appliedDiscount:2,invoiceBalance:0},
@@ -150,12 +150,17 @@ test("requires all scoped collector races at the restored revision without globa
       discountedInvoiceIndependentOfRawKey:true,readingStaleApprovalRejected:true,
       subscriberStaleEditRejected:true,accountRollbackAndExactReplay:true,
       transferLowerRowFirstAndExactReplay:true,interSiteSettlementLowerScopeFirstAndExactReplay:true,
+      stocktakeTransferBothStartOrders:true,
+      receiptModesBothStockKeysBeforePeriod:true,
+      fuelStockBothStartOrders:true,
+      fuelMaintenanceMonthBeforeGenerator:true,
+      measuredFuelExactReplayAndClosedPeriodDenied:true,
     },
     globalLockOrderApproved:false,releaseAuthorized:false,
   };
   assert.deepEqual(verifyLocalCollectorRaceEvidence(collector,revision),collector);
   for(const invalid of [
-    {...collector,revision:"b".repeat(40)},{...collector,format:"powerhub-cba-local-collector-race-v1"},
+    {...collector,revision:"b".repeat(40)},{...collector,format:"powerhub-cba-local-collector-race-v2"},
     {...collector,scope:"production"},{...collector,notificationsQueued:1},
     {...collector,globalLockOrderApproved:true},{...collector,releaseAuthorized:true},
     {...collector,scopedLockChecks:undefined},

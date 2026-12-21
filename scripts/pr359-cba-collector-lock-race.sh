@@ -10,6 +10,9 @@ cba_collector_lock_race() (
   [[ "$GITHUB_ACTIONS" == true && "$GITHUB_REF" == refs/heads/test/cba-runtime-integration-20261207 ]]
   work="$(mktemp -d)"
   writer= closer= raw_holder=
+  stocktakeTransferBothStartOrders=false receiptModesBothStockKeysBeforePeriod=false
+  fuelStockBothStartOrders=false fuelMaintenanceMonthBeforeGenerator=false
+  measuredFuelExactReplayAndClosedPeriodDenied=false
   trap ': >"$work/abort"; for pid in "$writer" "$closer" "$raw_holder"; do if [[ -n "$pid" ]]; then wait "$pid" || :; fi; done; rm -rf "$work"' EXIT
   [[ "$(sql -qAt -c "SELECT current_database()='pr359_runtime_integration_test' AND current_user='postgres' AND current_setting('cron.launch_active_jobs',true)='off' AND NOT pg_is_in_recovery()" </dev/null)" == t ]]
   # Fail loudly if the restored package lacks any packaged inventory rank change.
@@ -2717,6 +2720,7 @@ SQL
     fi
   done
   echo 'PR359_CBA_RESTORED_STOCKTAKE_TRANSFER_STOCK_RANK_PASS installed_candidate=true real_writer_pair=true both_start_orders=true same_wait_key=true warehouse_guard_preserved=true rollback_clean=true replay=true stale_denied=true global_order_approved=false' >&2
+  stocktakeTransferBothStartOrders=true
   # Actual receipt-vs-transfer races now run on the packaged stock-first
   # definition in all payment modes, not a runtime test redefinition.
   receipt_gaza_date="$(sql -qAt -c "SELECT (now() AT TIME ZONE 'Asia/Gaza')::date" </dev/null)"
@@ -2861,6 +2865,7 @@ SQL
        "$(sql -qAt -c "$purchase_cursor" </dev/null)" == "$rank_purchase_after" ]]
   done
   echo 'PR359_CBA_RESTORED_RECEIPT_ALL_MODES_STOCK_RANK_PASS installed_candidate=true current_and_historical_invoice=true both_stock_keys_before_period=true real_transfer_holder=true no_early_purchase_cursor=true rollback_clean=true exact_replay=true immediate_registered_and_walkin=true one_withdrawal_each=true global_order_approved=false' >&2
+  receiptModesBothStockKeysBeforePeriod=true
   # A stock transfer exercises current-period posting; now pair the same
   # installed receipt writer with the real accrual close of its invoice
   # month, while its stock would post in a different (current Gaza) month.
@@ -3095,6 +3100,7 @@ SQL
      FROM public.inventory_stock_movements WHERE tenant_id=$tenant AND site_id=$site AND item_id=$fuel_item" </dev/null)" == t ]]
   done
   echo 'PR359_CBA_RESTORED_FUEL_STOCK_RANK_PASS installed_candidate=true exact_stock_wait=true both_start_orders=true clean_rollback=true replay=true global_order_approved=false' >&2
+  fuelStockBothStartOrders=true
   # Different items do not share a stock lock. Pair actual fill and
   # maintenance-part calls against the same generator and local month.
   # Run both orders after the candidate fix; 50771566326 recorded the original split.
@@ -3199,6 +3205,7 @@ SQL
         THEN 'maint-part:$tenant:'||md5('$maint_key') ELSE 'fuel-fill:$fill_key:issue' END);" </dev/null)" == t ]]
   done
   echo 'PR359_CBA_RESTORED_FUEL_MAINT_RANK_PASS different_items=true exact_month_wait=true both_start_orders=true no_early_generator_wait=true clean_rollback=true replay=true global_order_approved=false' >&2
+  fuelMaintenanceMonthBeforeGenerator=true
   # Same restored RPC, now with its three derived readings. A real D6
   # close from above must reject a historical write with no partial effects.
   measured_key='cba-fuel-rank-measured'
@@ -3233,6 +3240,7 @@ SQL
     AND EXISTS(SELECT 1 FROM public.generators WHERE tenant_id=$tenant AND site_id=$site AND id=$fuel_gen
       AND fuel_level_liters=3 AND operating_hours=10);" </dev/null)" == t ]]
   echo 'PR359_CBA_RESTORED_MEASURED_FUEL_D6_GUARD_PASS actual_close=true closed_historical_rejected=true three_exact_readings=true exact_replay=true global_order_approved=false' >&2
+  measuredFuelExactReplayAndClosedPeriodDenied=true
   # Pure forward contract for the eventual cohort: plan exact scopes
   # without taking any advisory lock or wiring a persistent writer to it.
   sql -qAt -v planner_tenant="$tenant" -v planner_site="$site" >&2 <<'SQL'
@@ -3412,5 +3420,10 @@ BEGIN
 END $stock_proof$;
 ROLLBACK;
 SQL
-  printf '{"format":"powerhub-cba-local-collector-race-v2","revision":"%s","scope":"independent disposable restore only","closeWaitObservedInAllCases":true,"committedReceipt":{"payments":1,"closingCash":17},"rolledBackReceipt":{"payments":0,"closingCash":5},"discountedReceipt":{"payments":1,"closingCash":17,"appliedDiscount":2,"invoiceBalance":0},"openingCash":5,"notificationsQueued":0,"scopedLockChecks":{"discountedInvoiceIndependentOfRawKey":true,"readingStaleApprovalRejected":true,"subscriberStaleEditRejected":true,"accountRollbackAndExactReplay":true,"transferLowerRowFirstAndExactReplay":true,"interSiteSettlementLowerScopeFirstAndExactReplay":true},"globalLockOrderApproved":false,"releaseAuthorized":false}\n' "$revision"
+  [[ "${stocktakeTransferBothStartOrders:-false}" == true ]]
+  [[ "${receiptModesBothStockKeysBeforePeriod:-false}" == true ]]
+  [[ "${fuelStockBothStartOrders:-false}" == true ]]
+  [[ "${fuelMaintenanceMonthBeforeGenerator:-false}" == true ]]
+  [[ "${measuredFuelExactReplayAndClosedPeriodDenied:-false}" == true ]]
+  printf '{"format":"powerhub-cba-local-collector-race-v3","revision":"%s","scope":"independent disposable restore only","closeWaitObservedInAllCases":true,"committedReceipt":{"payments":1,"closingCash":17},"rolledBackReceipt":{"payments":0,"closingCash":5},"discountedReceipt":{"payments":1,"closingCash":17,"appliedDiscount":2,"invoiceBalance":0},"openingCash":5,"notificationsQueued":0,"scopedLockChecks":{"discountedInvoiceIndependentOfRawKey":true,"readingStaleApprovalRejected":true,"subscriberStaleEditRejected":true,"accountRollbackAndExactReplay":true,"transferLowerRowFirstAndExactReplay":true,"interSiteSettlementLowerScopeFirstAndExactReplay":true,"stocktakeTransferBothStartOrders":true,"receiptModesBothStockKeysBeforePeriod":true,"fuelStockBothStartOrders":true,"fuelMaintenanceMonthBeforeGenerator":true,"measuredFuelExactReplayAndClosedPeriodDenied":true},"globalLockOrderApproved":false,"releaseAuthorized":false}\n' "$revision"
 )

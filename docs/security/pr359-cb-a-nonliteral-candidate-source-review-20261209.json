@@ -182,8 +182,8 @@
     },
     {
       "file": "scripts/pr359-cba-collector-lock-race.sh",
-      "blob": "dbe204a3eb6e84487295704f6151ba98bad7b1b6",
-      "line": 39,
+      "blob": "af09beefe2a9a17cdf0080f35255224ed8e15200",
+      "line": 42,
       "classification": "disposable_sql_catalog_table_alias_not_rpc",
       "targets": [],
       "observation": "Read-only SQL alias AS rpc(routine) for unnest of four fixed regprocedure identities. Only checks EXECUTE privileges in the disposable independent restore; invokes no routine in the array."
