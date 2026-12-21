@@ -42,11 +42,16 @@ WITH cohort(name) AS (
       FROM pg_trigger t WHERE t.tgconstraint=c.oid AND t.tgisinternal
     ) x))
  FROM pg_constraint c WHERE c.contype='f' AND c.conrelid IN(SELECT oid FROM relations)
+), report AS (
+ SELECT kind,identity,detail FROM facts
+ UNION ALL SELECT 'routine_detail',identity,detail FROM facts WHERE kind='routine'
 )
 SELECT kind,count(*) AS objects,
  encode(sha256(convert_to(jsonb_agg(jsonb_build_array(identity,detail)
    ORDER BY identity COLLATE "C",detail::text COLLATE "C")::text,'UTF8')),'hex') AS digest,
- jsonb_agg(identity ORDER BY identity COLLATE "C") FILTER (
-   WHERE kind='missing_routine' OR (kind='relation' AND detail->>'present'='false')) AS missing
-FROM facts GROUP BY kind ORDER BY kind;
+ CASE WHEN kind='routine_detail' THEN
+   jsonb_agg(jsonb_build_array(identity,detail->>'digest') ORDER BY identity COLLATE "C")
+ ELSE jsonb_agg(identity ORDER BY identity COLLATE "C") FILTER (
+   WHERE kind='missing_routine' OR (kind='relation' AND detail->>'present'='false')) END AS detail
+FROM report GROUP BY kind ORDER BY kind;
 ROLLBACK;

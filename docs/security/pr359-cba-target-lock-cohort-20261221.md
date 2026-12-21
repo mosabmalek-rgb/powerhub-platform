@@ -29,3 +29,19 @@ owning relation, operation type, enabled state and deferral are hashed.
 The comparison neither proves runtime order nor authorizes any hosted
 installation. Test actual blocking identities and scoped keys on the
 same candidate before any acceptance decision.
+
+## Signature-level read-only follow-up
+
+The probe also emits a sorted `routine_detail` row with one SHA-256
+definition digest per complete function signature; no function body is
+exported. Its count and aggregate digest must match the `routine`
+summary in the independent restore artifact.
+
+The exact revised probe returned the same summary fingerprints as
+before on both hosted targets. Of the seven signatures installed on
+both targets, three definitions match (stock correction, stocktake,
+manual purchase receipt), and four differ (payroll approval, payroll
+payment, fuel fill, locked-settlement guard). The three signatures
+missing from Production remain missing. These are definition-level
+differences, not a ruling on runtime lock order, and not a substitute
+for comparing the candidate artifact to each target.
