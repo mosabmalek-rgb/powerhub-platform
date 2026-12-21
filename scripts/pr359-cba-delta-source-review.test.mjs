@@ -465,6 +465,10 @@ test("promoted inventory ranks are composed and restored without rewriting runti
  assert.match(sql,/DO \$stocktake_rank\$[\s\S]*DO \$receipt_stock_rank\$[\s\S]*\nCOMMIT;\s*$/);
  assert.equal([...sql.matchAll(/cron\.launch_active_jobs/g)].length,4);
  assert.match(sql,/DO \$fuel_stock_rank\$[\s\S]*' for update;',';'[\s\S]*chr\(10\)\|\|generator_lock/);
+ const fuelMigration = await readFile("supabase/migrations/20261104215427_powerhub_inventory_fuel_fill_as_issue.sql", "utf8");
+ assert.match(fuelMigration,/create or replace function public\.powerhub_inventory_record_fuel_fill\([\s\S]*?language plpgsql\s+security definer/);
+ assert.match(sql,/DO \$fuel_stock_rank\$[\s\S]*FROM pg_proc p WHERE p\.oid=r AND p\.prosecdef;/);
+ assert.match(runtime,/SELECT prosrc INTO STRICT fsrc FROM pg_proc WHERE oid=f AND prosecdef;/);
  assert.match(runtime,/FUEL_STOCK_RANK_PASS installed_candidate=true exact_stock_wait=true/);
  assert.doesNotMatch(runtime,/DO \$(?:stocktake_rank|receipt_stock_rank|receipt_branch_lane|fuel_stock_rank)\$/);
  assert.match(runtime,/RESTORED_PACKAGED_INVENTORY_RANK_INSTALLED_PASS no_test_redefinition=true/);

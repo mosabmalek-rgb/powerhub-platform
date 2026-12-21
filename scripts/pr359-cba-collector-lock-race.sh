@@ -27,7 +27,7 @@ BEGIN
  SELECT prosrc INTO STRICT msrc FROM pg_proc WHERE oid=m AND NOT prosecdef;
  SELECT prosrc INTO STRICT asrc FROM pg_proc WHERE oid=a AND NOT prosecdef;
  SELECT prosrc INTO STRICT ssrc FROM pg_proc WHERE oid=s AND NOT prosecdef;
- SELECT prosrc INTO STRICT fsrc FROM pg_proc WHERE oid=f AND NOT prosecdef;
+ SELECT prosrc INTO STRICT fsrc FROM pg_proc WHERE oid=f AND prosecdef;
  IF strpos(msrc,'powerhub:purchase-receipt-branch:') NOT BETWEEN 1 AND strpos(msrc,':receipt:')-1
     OR strpos(asrc,'powerhub:purchase-receipt-branch:') NOT BETWEEN 1 AND strpos(asrc,'powerhub:auto-receive:')-1
     OR strpos(asrc,':inventory-stock:') NOT BETWEEN 1 AND strpos(asrc,'FROM public.powerhub_inventory_create_walk_in_immediate_purchase')-1

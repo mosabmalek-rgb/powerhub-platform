@@ -158,7 +158,7 @@ BEGIN
     OR current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'off' OR pg_is_in_recovery()
  THEN RAISE EXCEPTION 'CB_A_FUEL_STOCK_RANK_NOT_DISPOSABLE'; END IF;
  SELECT pg_get_functiondef(p.oid),to_jsonb(p)-'prosrc' INTO STRICT original,before_meta
- FROM pg_proc p WHERE p.oid=r AND NOT p.prosecdef;
+ FROM pg_proc p WHERE p.oid=r AND p.prosecdef;
  row_at:=strpos(original,generator_lock);
  stock_at:=strpos(original,stock_lock);
  IF row_at=0 OR stock_at<=row_at+length(generator_lock)
