@@ -1,0 +1,52 @@
+-- Catalog-only parity probe. It does not invoke writers, recommend a rank,
+-- or authorize installation. Reuse exactly this query on all three targets.
+BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SET LOCAL search_path=pg_catalog;
+SET LOCAL lock_timeout='2s';
+SET LOCAL statement_timeout='15s';
+WITH cohort(name) AS (
+ VALUES ('expenses'),('payroll_runs'),('payroll_items'),('supplier_purchase_returns'),
+ ('supplier_purchases'),('supplier_purchase_receipts'),('inventory_stock_movements'),
+ ('inventory_stocktakes'),('inventory_stock_transfers'),('generator_fuel_events'),
+ ('account_transactions'),('company_accounts'),('financial_gl_entries'),('financial_gl_lines')
+), routines(name) AS (
+ VALUES ('powerhub_pay_payroll'),('powerhub_approve_payroll'),
+ ('powerhub_inventory_receive_purchase'),('powerhub_inventory_purchase_auto_receive'),
+ ('powerhub_inventory_post_stocktake'),('powerhub_inventory_record_fuel_fill'),
+ ('powerhub_financial_accrual_guard_source_write'),('powerhub_financial_accrual_guard_d4_sources'),
+ ('powerhub_guard_locked_financial_settlement'),('powerhub_inventory_correct_stock_movement')
+), relations AS (
+ SELECT name,to_regclass(format('%I.%I','public',name)) AS oid FROM cohort
+), facts(kind,identity,detail) AS (
+ SELECT 'relation',name,jsonb_build_object('present',oid IS NOT NULL) FROM relations
+ UNION ALL
+ SELECT 'routine',r.name||'('||pg_get_function_identity_arguments(p.oid)||')',
+  jsonb_build_object('digest',encode(sha256(convert_to(pg_get_functiondef(p.oid),'UTF8')),'hex'))
+ FROM routines r JOIN pg_proc p ON p.proname=r.name AND p.pronamespace='public'::regnamespace
+ WHERE p.prokind='f'
+ UNION ALL
+ SELECT 'missing_routine',r.name,'{}'::jsonb FROM routines r
+ WHERE NOT EXISTS(SELECT 1 FROM pg_proc p WHERE p.pronamespace='public'::regnamespace AND p.proname=r.name AND p.prokind='f')
+ UNION ALL
+ SELECT 'trigger',r.name||'.'||t.tgname,
+  jsonb_build_object('enabled',t.tgenabled,'definition',pg_get_triggerdef(t.oid,false),
+   'handlerDigest',encode(sha256(convert_to(pg_get_functiondef(t.tgfoid),'UTF8')),'hex'))
+ FROM relations r JOIN pg_trigger t ON t.tgrelid=r.oid WHERE NOT t.tgisinternal
+ UNION ALL
+ SELECT 'foreign_key',c.conrelid::regclass::text||'.'||c.conname,
+  jsonb_build_object('parent',c.confrelid::regclass::text,'definition',pg_get_constraintdef(c.oid,false),
+   'validated',c.convalidated,'implementation',
+   (SELECT jsonb_agg(x.edge ORDER BY x.edge::text COLLATE "C") FROM (
+      SELECT jsonb_build_array(t.tgrelid::regclass::text,t.tgfoid::regprocedure::text,
+        t.tgtype,t.tgenabled,t.tgdeferrable,t.tginitdeferred) AS edge
+      FROM pg_trigger t WHERE t.tgconstraint=c.oid AND t.tgisinternal
+    ) x))
+ FROM pg_constraint c WHERE c.contype='f' AND c.conrelid IN(SELECT oid FROM relations)
+)
+SELECT kind,count(*) AS objects,
+ encode(sha256(convert_to(jsonb_agg(jsonb_build_array(identity,detail)
+   ORDER BY identity COLLATE "C",detail::text COLLATE "C")::text,'UTF8')),'hex') AS digest,
+ jsonb_agg(identity ORDER BY identity COLLATE "C") FILTER (
+   WHERE kind='missing_routine' OR (kind='relation' AND detail->>'present'='false')) AS missing
+FROM facts GROUP BY kind ORDER BY kind;
+ROLLBACK;

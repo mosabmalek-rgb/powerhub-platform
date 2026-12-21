@@ -718,6 +718,18 @@ SQL
  runtime_sql < supabase/tests/pr359_cba_sms_receipt_claim_boundary.sql
  sed '/^-- @CBA_PREFLIGHT_QUERY@$/r scripts/pr359-cba-a2-cutover-preflight.sql'   supabase/tests/pr359_cba_committed_queue_dispatch_boundary.sql | runtime_sql; sed '/^-- @CBA_LEGACY_PAYMENT_WINDOW_QUERY@$/r scripts/pr359-cba-a2-legacy-payment-window.sql' supabase/tests/pr359_cba_a2_legacy_payment_window.sql | runtime_sql
  runtime_sql < supabase/tests/pr359_cba_collector_lock_boundary.sql
+ # Run the identical read-only query used for the hosted catalog comparison.
+ runtime_sql -qAt < scripts/pr359-cba-target-lock-cohort.sql > "$work/restored-lock-cohort.txt"
+ awk -F'|' '
+    NF!=4 || $3 !~ /^[a-f0-9]+$/ || length($3)!=64 || $2 !~ /^[1-9][0-9]*$/ {bad=1}
+    $1=="relation" && $2==14 && $4=="" {relations++}
+    $1=="routine" && $2>=10 && $4=="" {routines++}
+    $1=="trigger" && $4=="" {triggers++}
+    $1=="foreign_key" && $4=="" {fks++}
+    END {exit(bad || NR!=4 || relations!=1 || routines!=1 || triggers!=1 || fks!=1)}
+ ' "$work/restored-lock-cohort.txt"
+ echo 'PR359_CBA_RESTORED_LOCK_COHORT_FINGERPRINTS catalog_only=true hosted_compatibility_approved=false'
+ cat "$work/restored-lock-cohort.txt"
  runtime_sql < supabase/tests/fixtures/pr359_cba_invoice_share_idempotency_candidate_20261216.sql
  [[ "$(runtime_sql -qAt -c "SELECT to_regprocedure('public.powerhub_create_invoice_share_link(bigint,bigint,bigint,bigint,text,text,timestamptz,text)') IS NULL;" </dev/null)" == t ]]
  echo 'PR359_CBA_SHARE_8ARG_ROLLBACK_BOUNDARY_PASS; no historical overload installed in baseline'
@@ -793,6 +805,8 @@ printf '%s\n' "commit=$(git rev-parse HEAD)" "empty_application_tables=$actual_t
   'provider_prerequisite=pg_trgm_in_extensions; exact fresh provider defaults required' \
   > "$verified/verified-candidate-manifest.txt"
 install -m 600 "$work/local-collector-race.json" "$verified/local-collector-race.json"
+install -m 600 "$work/restored-lock-cohort.txt" "$verified/restored-lock-cohort.txt"
+install -m 600 scripts/pr359-cba-target-lock-cohort.sql "$verified/lock-cohort-probe.sql"
 node scripts/pr359-cba-finalize-clean-build.mjs "$verified"
-(cd "$verified" && sha256sum application-schema.sql public-schema.sql candidate-catalog.json candidate-identity-comparison.json manifest.txt source-inventory.json reference-seed-candidate.json source-SHA256SUMS verified-import.sql fresh-provider-public.sql fresh-provider-catalog.json provider-fingerprint.sql provider-restore-evidence.json provider-components.json independent-parity-report.json a5-disposition.json historical-live-source-archive.json knowledge-seed-candidate.sql knowledge-seed-local-verification.sql reference-seed-committed-counts.json reference-seed-projection.sql reference-seed-rollback-proof.sql reference-seed-install-local.sql public-url-bootstrap-local.sql identity-knowledge-bootstrap-local.sql verified-candidate-manifest.txt local-browser-evidence.json local-financial-evidence.json local-accounting-document-closure.json local-mobile-suspension-evidence.json local-v2-preflight.json local-realtime-rollback.json local-staff-capacity-race.json local-offline-issuer-fence.json local-offline-issuer-race.json local-collector-race.json clean-build-acceptance.json > SHA256SUMS && sha256sum --strict -c SHA256SUMS)
+(cd "$verified" && sha256sum application-schema.sql public-schema.sql candidate-catalog.json candidate-identity-comparison.json manifest.txt source-inventory.json reference-seed-candidate.json source-SHA256SUMS verified-import.sql fresh-provider-public.sql fresh-provider-catalog.json provider-fingerprint.sql provider-restore-evidence.json provider-components.json independent-parity-report.json a5-disposition.json historical-live-source-archive.json knowledge-seed-candidate.sql knowledge-seed-local-verification.sql reference-seed-committed-counts.json reference-seed-projection.sql reference-seed-rollback-proof.sql reference-seed-install-local.sql public-url-bootstrap-local.sql identity-knowledge-bootstrap-local.sql verified-candidate-manifest.txt local-browser-evidence.json local-financial-evidence.json local-accounting-document-closure.json local-mobile-suspension-evidence.json local-v2-preflight.json local-realtime-rollback.json local-staff-capacity-race.json local-offline-issuer-fence.json local-offline-issuer-race.json local-collector-race.json restored-lock-cohort.txt lock-cohort-probe.sql clean-build-acceptance.json > SHA256SUMS && sha256sum --strict -c SHA256SUMS)
 echo 'PR359_CBA_VERIFIED_BASELINE_CANDIDATE_PACKAGE_PASS; no release authorization'
