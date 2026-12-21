@@ -3252,7 +3252,7 @@ SQL
   measuredFuelExactReplayAndClosedPeriodDenied=true
   # Pure forward contract for the eventual cohort: plan exact scopes
   # without taking any advisory lock or wiring a persistent writer to it.
-  sql -qAt -v planner_tenant="$tenant" -v planner_site="$site" >&2 <<'SQL'
+  if ! sql -qAt -v planner_tenant="$tenant" -v planner_site="$site" >"$work/combined-period-plan" 2>&1 <<'SQL'
 BEGIN;
 CREATE TEMP TABLE cba_calendar_plan_fixture(tenant_id bigint,site_id bigint);
 INSERT INTO cba_calendar_plan_fixture VALUES(:planner_tenant,:planner_site);
@@ -3512,10 +3512,18 @@ BEGIN
 END $combined_proof$;
 ROLLBACK;
 SQL
+  then
+   cat "$work/combined-period-plan" >&2
+   exit 1
+  fi
+  cat "$work/combined-period-plan" >&2
+  grep -q 'NOTICE:  PR359_CBA_COMBINED_PERIOD_UNION_PASS order_independent=true historical_reference=true settlement_date_separate=true no_new_locks=true global_order_approved=false$' "$work/combined-period-plan"
+  grep -q 'NOTICE:  PR359_CBA_COMBINED_RESTORED_GUARD_KEYS_PASS expense=true payroll=true historical_stock=true exact_key_set=true temporary_only=true global_order_approved=false$' "$work/combined-period-plan"
+  restoredGuardPeriodKeysMatchCombinedPlan=true
   [[ "${stocktakeTransferBothStartOrders:-false}" == true ]]
   [[ "${receiptModesBothStockKeysBeforePeriod:-false}" == true ]]
   [[ "${fuelStockBothStartOrders:-false}" == true ]]
   [[ "${fuelMaintenanceMonthBeforeGenerator:-false}" == true ]]
   [[ "${measuredFuelExactReplayAndClosedPeriodDenied:-false}" == true ]]
-  printf '{"format":"powerhub-cba-local-collector-race-v3","revision":"%s","scope":"independent disposable restore only","closeWaitObservedInAllCases":true,"committedReceipt":{"payments":1,"closingCash":17},"rolledBackReceipt":{"payments":0,"closingCash":5},"discountedReceipt":{"payments":1,"closingCash":17,"appliedDiscount":2,"invoiceBalance":0},"openingCash":5,"notificationsQueued":0,"scopedLockChecks":{"discountedInvoiceIndependentOfRawKey":true,"readingStaleApprovalRejected":true,"subscriberStaleEditRejected":true,"accountRollbackAndExactReplay":true,"transferLowerRowFirstAndExactReplay":true,"interSiteSettlementLowerScopeFirstAndExactReplay":true,"stocktakeTransferBothStartOrders":true,"receiptModesBothStockKeysBeforePeriod":true,"fuelStockBothStartOrders":true,"fuelMaintenanceMonthBeforeGenerator":true,"measuredFuelExactReplayAndClosedPeriodDenied":true},"globalLockOrderApproved":false,"releaseAuthorized":false}\n' "$revision"
+  printf '{"format":"powerhub-cba-local-collector-race-v4","revision":"%s","scope":"independent disposable restore only","closeWaitObservedInAllCases":true,"committedReceipt":{"payments":1,"closingCash":17},"rolledBackReceipt":{"payments":0,"closingCash":5},"discountedReceipt":{"payments":1,"closingCash":17,"appliedDiscount":2,"invoiceBalance":0},"openingCash":5,"notificationsQueued":0,"scopedLockChecks":{"discountedInvoiceIndependentOfRawKey":true,"readingStaleApprovalRejected":true,"subscriberStaleEditRejected":true,"accountRollbackAndExactReplay":true,"transferLowerRowFirstAndExactReplay":true,"interSiteSettlementLowerScopeFirstAndExactReplay":true,"stocktakeTransferBothStartOrders":true,"receiptModesBothStockKeysBeforePeriod":true,"fuelStockBothStartOrders":true,"fuelMaintenanceMonthBeforeGenerator":true,"measuredFuelExactReplayAndClosedPeriodDenied":true,"restoredGuardPeriodKeysMatchCombinedPlan":%s},"globalLockOrderApproved":false,"releaseAuthorized":false}\n' "$revision" "$restoredGuardPeriodKeysMatchCombinedPlan"
 )
