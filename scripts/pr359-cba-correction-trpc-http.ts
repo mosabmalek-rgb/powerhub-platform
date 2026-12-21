@@ -141,7 +141,7 @@ async function main(){
    })}),
   }));
   app.use("/trpc",createExpressMiddleware({
-   router:router({...financialDepositCorrectionCandidateRouter._def.record,reports:powerhubRouter._def.record.reports,settlements:powerhubRouter._def.record.settlements,invoices:powerhubRouter._def.record.invoices,quickSecurityDeposits:powerhubRouter._def.record.quickSecurityDeposits,staff:powerhubStaffSuspensionRuntimeRouter}),
+   router:router({...financialDepositCorrectionCandidateRouter._def.record,reports:powerhubRouter._def.record.reports,settlements:powerhubRouter._def.record.settlements,invoices:powerhubRouter._def.record.invoices,quickSecurityDeposits:powerhubRouter._def.record.quickSecurityDeposits,subscribers:powerhubRouter._def.record.subscribers,staff:powerhubStaffSuspensionRuntimeRouter}),
    createContext:({req,res})=>({req,res,user:profiles.get(Number(req.headers["x-cba-fixture-user"]))??null}),
   }));
   appServer=createServer(app);
@@ -1106,6 +1106,61 @@ async function main(){
   assert.deepEqual([quickDocumentReport.data?.sourceCount,quickDocumentReport.data?.mismatchCount,
    quickDocumentReport.data?.orphanGLEntryCount],[1,0,0]);
   console.log("PR359_CBA_RESTORED_TRPC_QUICK_DEPOSIT_GL_PASS separately_approved_zero_opening=true debit=1010 credit=2260 liability_difference=0 payment_journals=1 exact_replay=true not_certified=true");
+  // Use the actual signup endpoint after the separate quick-receipt proof.
+  // The approved zero opening remains test-only and is shared by both sources.
+  const signupRoute="subscribers.create";
+  const signupOp=randomUUID(), signupDepositOp=randomUUID();
+  const signupInput={...quickScope,fullName:"CB-A Decimal Signup Deposit",phone:"0590000981",
+   subscriptionType:"residential",serviceStatus:"active",clientOperationId:signupOp,
+   securityDepositAmount:1.13,securityDepositCompanyAccountId:quickCash,securityDepositPaymentMethod:"cash",
+   securityDepositPaymentNo:"DEP-"+signupDepositOp,securityDepositOperationId:signupDepositOp};
+  assert.equal((await invoke(signupRoute,{...signupInput,securityDepositAmount:1.131},"POST",quickMaker)).error,"BAD_REQUEST");
+  const signup=await invoke(signupRoute,signupInput,"POST",quickMaker);
+  assert.equal(signup.status,200,"subscriber signup with decimal deposit: "+signup.error);
+  const signupId=Number(signup.data?.id), signupPaymentId=Number(signup.data?.securityDepositPaymentId);
+  assert.ok([signupId,signupPaymentId].every(n=>Number.isSafeInteger(n)&&n>0));
+  assert.notEqual(signupId,quickSubscriber);
+  assert.notEqual(signupPaymentId,paymentId);
+  assert.equal(signup.data?.replayed,false);
+  const signupReplay=await invoke(signupRoute,signupInput,"POST",quickMaker);
+  assert.equal(signupReplay.status,200,"subscriber signup deposit replay: "+signupReplay.error);
+  assert.deepEqual(signupReplay.data,{...signup.data,replayed:true});
+  const signupCounts=await cloneSql(`
+   SELECT
+    (SELECT count(*) FROM public.payments WHERE tenant_id=${quickTenant} AND subscriber_id=${signupId}
+       AND id=${signupPaymentId} AND amount=1.13 AND invoice_id IS NULL AND payment_purpose='security_deposit'),
+    (SELECT count(*) FROM public.account_transactions WHERE tenant_id=${quickTenant} AND related_payment_id=${signupPaymentId}
+       AND account_id=${quickCash} AND amount=1.13 AND transaction_type='deposit'),
+    (SELECT count(*) FROM public.subscriber_balance_ledger WHERE tenant_id=${quickTenant} AND payment_id=${signupPaymentId}
+       AND amount=1.13 AND balance_type='security_deposit' AND entry_type='receipt'),
+    (SELECT count(*) FROM public.account_transactions WHERE tenant_id=${quickTenant} AND related_payment_id=${signupPaymentId}),
+    (SELECT count(*) FROM public.financial_gl_entries WHERE tenant_id=${quickTenant} AND source_type='payment' AND source_id='${signupPaymentId}'),
+    (SELECT count(*) FROM public.notification_messages WHERE tenant_id=${quickTenant})
+   `);
+  assert.equal(signupCounts,"1|1|1|1|0|0");
+  const signupPost={...quickScope,sourceType:"payment",sourceId:signupPaymentId};
+  const signupJournal=await invoke(postSourceProcedure,signupPost,"POST",quickChecker);
+  assert.equal(signupJournal.status,200,"signup deposit journal: "+signupJournal.error);
+  assert.equal(signupJournal.data?.alreadyPosted,false);
+  const signupJournalReplay=await invoke(postSourceProcedure,signupPost,"POST",quickChecker);
+  assert.equal(signupJournalReplay.status,200,"signup journal replay: "+signupJournalReplay.error);
+  assert.equal(signupJournalReplay.data?.alreadyPosted,true);
+  assert.equal(signupJournalReplay.data?.entryId,signupJournal.data?.entryId);
+  const signupGL=await cloneSql(`
+   SELECT l.account_code,l.side,trim_scale(l.amount)
+   FROM public.financial_gl_entries e JOIN public.financial_gl_lines l
+    ON l.tenant_id=e.tenant_id AND l.site_id=e.site_id AND l.entry_id=e.id
+   WHERE e.tenant_id=${quickTenant} AND e.site_id=${quickSite}
+     AND e.source_type='payment' AND e.source_id='${signupPaymentId}'
+   ORDER BY l.account_code;
+  `);
+  assert.deepEqual(signupGL.split("\n"),["1010|debit|1.13","2260|credit|1.13"]);
+  const signupReport=await invoke(glProcedure,{...quickScope,period:quickPeriod},"GET",quickChecker);
+  const signupLiability=signupReport.data?.securityDepositAccounting;
+  assert.equal(signupReport.status,200,"combined signup and quick receipt reconciliation");
+  assert.deepEqual([signupLiability?.ledgerNet,signupLiability?.glLiabilityNet,signupLiability?.liabilityDifference,
+   signupLiability?.candidateNumericallyMatched,signupReport.data?.accountingCertification],[38.38,38.38,0,true,"NOT_CERTIFIED"]);
+  console.log("PR359_CBA_RESTORED_TRPC_SIGNUP_DEPOSIT_GL_PASS amount=1.13 signup_and_quick_liability=38.38 difference=0 exact_replay=true not_certified=true");
   const runnerTemp=process.env.RUNNER_TEMP;
   assert.ok(runnerTemp&&resolve(runnerTemp)===runnerTemp);
   const revision=process.env.GITHUB_SHA;
