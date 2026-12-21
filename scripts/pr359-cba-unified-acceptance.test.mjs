@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {evaluateUnifiedCandidate,requiredRuns} from "./pr359-cba-unified-acceptance.mjs";
+import {approvedSeedContentDigests} from "./pr359-cba-reference-seed-contract.mjs";
 const revision="a".repeat(40);
 function fixture(){
  const runs=requiredRuns.map((r,i)=>({id:i+1,name:r.name,workflow_id:r.workflowId,head_sha:revision,head_branch:"test/cba-runtime-integration-20261207",event:"push",status:"completed",conclusion:"success",jobs:r.jobs.map((name,j)=>({id:100*i+j+1,name,run_id:i+1,head_sha:revision,status:"completed",conclusion:"success"}))}));
@@ -15,7 +16,8 @@ function fixture(){
  ownershipBoundary:{catalogCoverageVerified:true,unresolvedFrontierCount:346,dependencyClosureApproved:false},
  incomingCatalogReview:{ownershipFrontierUnchanged:346},sequenceAclReview:{ownerUnchanged:true,removedBrowserRoleGrants:["anon","authenticated"]},
  protectedArchiveFingerprintReview:{identities:Array.from({length:10},(_,i)=>"identity-"+i),functionDefinitionAclOwnerAndModeMatched:true,relationAclOwnerAndApplicableRlsMatched:true,relationStructureVerified:true,relationStructureCount:6,fullExecutableDdlVerified:false,ownershipApproved:false,retirementApproved:false},
- evidenceHashes:Object.fromEntries(["verified-candidate-manifest.txt","independent-parity-report.json","local-accounting-document-closure.json","local-v2-preflight.json","local-browser-evidence.json","local-collector-race.json","a5-disposition.json","historical-live-source-archive.json","reference-seed-committed-counts.json"].map(name=>[name,"c".repeat(64)])),
+ approvedSeedContent:{exactOwnerReviewedContent:true,operationalInstallAuthorized:false},
+ evidenceHashes:{...approvedSeedContentDigests,...Object.fromEntries(["verified-candidate-manifest.txt","independent-parity-report.json","local-accounting-document-closure.json","local-v2-preflight.json","local-browser-evidence.json","local-collector-race.json","a5-disposition.json","historical-live-source-archive.json","reference-seed-committed-counts.json"].map(name=>[name,"c".repeat(64)]))},
  exposedRelationBoundary:{tables:177,rlsEnabled:177,dangerousBrowserGrants:0},
  referenceSeed:{localRestorePassed:true,rows:150,releaseSeedAccepted:false},
  knowledgeSeed:{localBootstrapPassed:true,articles:27,identityTransferApproved:false},
@@ -27,6 +29,7 @@ test("aggregates three successful same-revision workflows without claiming final
  assert.equal(r.technicalCandidatePassed,true);assert.equal(r.cbAFinalAccepted,false);
  assert.equal(r.runs.reduce((sum,x)=>sum+x.jobCount,0),25);
  assert.equal(r.unresolvedGates.length,8);
+ assert.equal(r.batches.A5.exactOwnerReviewedSeedContent,true);
 });
 test("rejects stale, incomplete, failed, duplicated or widened evidence",()=>{
  for(const mutate of [
@@ -37,6 +40,9 @@ test("rejects stale, incomplete, failed, duplicated or widened evidence",()=>{
   x=>x[1][0].jobs[0].name="replacement-success",x=>x[1][0].workflow_id=x[1][1].workflow_id,
   x=>x[1][1].jobs[0].id=x[1][0].jobs[0].id,
   x=>delete x[2].evidenceHashes["historical-live-source-archive.json"],
+  x=>delete x[2].evidenceHashes["reference-seed-projection.sql"],
+  x=>x[2].evidenceHashes["knowledge-seed-candidate.sql"]="e".repeat(64),
+  x=>x[2].approvedSeedContent.operationalInstallAuthorized=true,
   x=>x[2].protectedArchiveFingerprintReview.identities[0]=x[2].protectedArchiveFingerprintReview.identities[1],
   x=>x[2].protectedArchiveFingerprintReview.retirementApproved=true,
   x=>x[2].protectedArchiveFingerprintReview.relationStructureCount=5,

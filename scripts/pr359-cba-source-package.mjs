@@ -59,6 +59,7 @@ const candidateRoots=[
   "docs/security/pr359-cb-a-definer-trigger-live-evidence-20261123.json",
   "docs/security/pr359-r0-staging-policies-triggers-20261119.json",
   "docs/security/pr359-cb-a-knowledge-seed-candidate-20261209.sql",
+  "docs/security/pr359-cba-owner-baseline-direction-20261219.md",
   "supabase/tests/pr359_cba_clean_start_boundary.sql",
   "scripts/pr359-cba-knowledge-source-check.mjs",
   "scripts/pr359-cba-source-package.mjs",

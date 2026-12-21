@@ -1,4 +1,20 @@
 import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
+
+// Exact content from the 2026-12-19 owner baseline decision. This does
+// not authorize applying the artifacts, choosing an author or deployment.
+export const approvedSeedContentDigests=Object.freeze({
+ "reference-seed-projection.sql":"d3734e8afca2c352fc92da51c5c254cbe1dc4caa381833f96c231828b9926fe3",
+ "knowledge-seed-candidate.sql":"050627a7c378af0c8938a1e9ae86c4df2ebe90fe32fc4e7c76ba85c05ede52af",
+});
+export function verifyApprovedSeedContent(read){
+ for(const [name,expected] of Object.entries(approvedSeedContentDigests)){
+  const bytes=read(name);
+  assert.ok(Buffer.isBuffer(bytes),"missing seed content: "+name);
+  assert.equal(createHash("sha256").update(bytes).digest("hex"),expected,"seed differs from the owner-reviewed content: "+name);
+ }
+ return {exactOwnerReviewedContent:true,operationalInstallAuthorized:false};
+}
 // Validate identity, referential completeness and fail-safe defaults in the exact
 // committed candidate projection. This is not commercial-price or release approval.
 export function verifyReferenceSeedContract(seed){

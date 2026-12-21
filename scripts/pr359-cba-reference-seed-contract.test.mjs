@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {verifyReferenceSeedContract} from "./pr359-cba-reference-seed-contract.mjs";
+import {readFileSync} from "node:fs";
+import {verifyReferenceSeedContract,verifyApprovedSeedContent,approvedSeedContentDigests} from "./pr359-cba-reference-seed-contract.mjs";
 test("rejects missing or unsafe candidate seed data",()=>{for(const v of [null,{}, {format:"powerhub-cba-reference-seed-v1",catalog:{setting_key:"subscription_package_catalog",is_enabled:false}}])assert.throws(()=>verifyReferenceSeedContract(v));});
 
 function fixture(){
@@ -40,5 +41,21 @@ test("rejects seed drift even when every package-feature pair is still present",
   const s=fixture();mutate(s);
   assert.equal(s.policies.length,100);
   assert.throws(()=>verifyReferenceSeedContract(s),message);
+ }
+});
+
+
+test("pins both published payloads to the reviewed bytes, not just their row counts",()=>{
+ const source={
+  "reference-seed-projection.sql":new URL("./pr359-cba-reference-seed-payload.sql",import.meta.url),
+  "knowledge-seed-candidate.sql":new URL("../docs/security/pr359-cb-a-knowledge-seed-candidate-20261209.sql",import.meta.url),
+ };
+ const decision=readFileSync(new URL("../docs/security/pr359-cba-owner-baseline-direction-20261219.md",import.meta.url),"utf8");
+ const read=name=>readFileSync(source[name]);
+ assert.deepEqual(verifyApprovedSeedContent(read),{exactOwnerReviewedContent:true,operationalInstallAuthorized:false});
+ for(const [name,hash] of Object.entries(approvedSeedContentDigests)){
+  assert.ok(decision.includes(hash),name);
+  assert.throws(()=>verifyApprovedSeedContent(candidate=>candidate===name?undefined:read(candidate)),/missing seed content/);
+  assert.throws(()=>verifyApprovedSeedContent(candidate=>candidate===name?Buffer.concat([read(candidate),Buffer.from("\n-- harmless same-row edit\n")]):read(candidate)),/differs from the owner-reviewed content/);
  }
 });

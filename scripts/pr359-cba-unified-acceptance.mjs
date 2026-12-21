@@ -7,6 +7,8 @@ import {createHash} from "node:crypto";
 import {pathToFileURL} from "node:url";
 import {verifySameCycleRecoveryEvidence} from "./pr359-cba-local-browser-evidence.mjs";
 
+import {approvedSeedContentDigests} from "./pr359-cba-reference-seed-contract.mjs";
+
 export const requiredRuns = [
  {name:"CB-A integration candidate isolated checks",workflowId:444410360,jobs:[
   "compose-protocol-check","source-package","caller-check","sql-fixture-check","native-browser-integration",
@@ -85,6 +87,8 @@ export function evaluateUnifiedCandidate(revision,runs,acceptance,manifest){
  for(const name of requiredEvidence)assert.match(acceptance.evidenceHashes[name]??"",/^[a-f0-9]{64}$/,name);
  assert.equal(acceptance.exposedRelationBoundary.tables,acceptance.exposedRelationBoundary.rlsEnabled);
  assert.equal(acceptance.exposedRelationBoundary.dangerousBrowserGrants,0);
+ assert.deepEqual(acceptance.approvedSeedContent,{exactOwnerReviewedContent:true,operationalInstallAuthorized:false});
+ for(const [name,expected] of Object.entries(approvedSeedContentDigests))assert.equal(acceptance.evidenceHashes[name],expected,name);
  assert.equal(s.localRestorePassed,true);assert.equal(s.rows,150);
  assert.equal(k.localBootstrapPassed,true);assert.equal(k.articles,27);
  // Explicitly preserve all gates that were not proven by this test.
@@ -98,7 +102,7 @@ export function evaluateUnifiedCandidate(revision,runs,acceptance,manifest){
   runs:requiredRuns.map(x=>({name:x.name,...byName.get(x.name)})),
   technicalCandidatePassed:true,
   batches:{
-   A5:{localSchemaRestore:true,ownershipInventory:true,sequenceAclRevalidated:true,protectedRelationFingerprints:6,referenceSeedRows:150,knowledgeArticles:27,ownershipFrontier:o.unresolvedFrontierCount},
+   A5:{localSchemaRestore:true,ownershipInventory:true,sequenceAclRevalidated:true,protectedRelationFingerprints:6,referenceSeedRows:150,knowledgeArticles:27,exactOwnerReviewedSeedContent:true,ownershipFrontier:o.unresolvedFrontierCount},
    A3_A4:{scopedLockEvidence:true,authenticatedBrowserProof:true,verificationOnlyReconnect:true,globalLockOrderApproved:false},
    A1_A2:{accountingDocumentMismatches:0,liabilityDifference:0,localV2Blockers:0,hostedCutoverApproved:false}
   },
