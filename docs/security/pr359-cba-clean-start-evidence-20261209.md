@@ -30,8 +30,13 @@ handoff result.
 
 Independent restore of `8783005604b28f36e21ee40e09583f1d8ff7f4a8`
 proved all 188 application relations empty before reference bootstrap.
-The scoped post-bootstrap guard now also checks the legacy SMS dispatch
-queue and schedule-run history, in addition to the V2 completion,
-notification and business relations. Scheduled producers and provider
-routing still require target-specific validation; a fresh data store by
-itself does not prove a producer is disabled.
+After bootstrap, the clean-start guard requires `notification_messages`
+(the active SMS queue read by `server/notification-worker.ts`) and
+`messaging_schedule_runs` (the worker audit table) to be installed and
+empty, alongside the V2 completion and other business relations.
+`public.sms_dispatch_queue` is a separate historical archive identity:
+the guard records its absence, or requires it to be empty if installed.
+The first expanded run (50886864017) failed because that archive was
+absent, not because it found data; the independent restore was skipped.
+Scheduled producers and provider routing still require target-specific
+validation. A fresh data store does not prove a producer is disabled.

@@ -16,7 +16,6 @@ BEGIN
  OR EXISTS(SELECT 1 FROM public.account_transactions)
  OR EXISTS(SELECT 1 FROM public.offline_sync_operations)
  OR EXISTS(SELECT 1 FROM public.notification_messages)
- OR EXISTS(SELECT 1 FROM public.sms_dispatch_queue)
  OR EXISTS(SELECT 1 FROM public.messaging_schedule_runs)
  OR EXISTS(SELECT 1 FROM public.powerhub_message_automation_runs)
  OR EXISTS(SELECT 1 FROM public.powerhub_payment_completion_events_v2)
@@ -61,6 +60,16 @@ BEGIN
  OR EXISTS(SELECT 1 FROM public.powerhub_offline_number_grants)
  OR EXISTS(SELECT 1 FROM public.powerhub_quota_alerts)
  THEN RAISE EXCEPTION 'CB_A_CLEAN_START_BUSINESS_OR_QUEUE_ROWS_PRESENT'; END IF;
+ -- The active SMS queue is notification_messages (required above).
+ -- Some historical inventories include this separate archived relation.
+ -- Report absence explicitly; if installed, require zero rows as well.
+ IF to_regclass('public.sms_dispatch_queue') IS NULL THEN
+  RAISE NOTICE 'PR359_CBA_LEGACY_SMS_DISPATCH_BOUNDARY_PASS; archive=absent';
+ ELSE
+  EXECUTE 'SELECT EXISTS(SELECT 1 FROM public.sms_dispatch_queue)' INTO populated;
+  IF populated THEN RAISE EXCEPTION 'CB_A_CLEAN_START_LEGACY_SMS_DISPATCH_ROWS_PRESENT'; END IF;
+  RAISE NOTICE 'PR359_CBA_LEGACY_SMS_DISPATCH_BOUNDARY_PASS; archive=installed_empty';
+ END IF;
  IF to_regclass('powerhub_private.cba_offline_reading_device_fences') IS NOT NULL THEN
   EXECUTE 'SELECT EXISTS(SELECT 1 FROM powerhub_private.cba_offline_reading_device_fences)' INTO populated;
   IF populated THEN RAISE EXCEPTION 'CB_A_CLEAN_START_OFFLINE_FENCE_ROWS_PRESENT'; END IF;
@@ -82,7 +91,7 @@ BEGIN
   RAISE EXCEPTION 'CB_A_CLEAN_START_CORRECTION_SCHEMA_COUNT_MISMATCH: %',installed_count;
  END IF;
  RAISE NOTICE 'PR359_CBA_CLEAN_START_CORRECTION_BOUNDARY_PASS; installed and empty=%',installed_count;
- RAISE NOTICE 'PR359_CBA_CLEAN_START_BOUNDARY_PASS; 51 empty business and queue relations; disposable only';
+ RAISE NOTICE 'PR359_CBA_CLEAN_START_BOUNDARY_PASS; 50 empty required business and queue relations; disposable only';
  -- Before any candidate fixture, enumerate all actual populated application
  -- relations, not just the known package and feature seed projection.
  -- Only relation identities and counts are emitted. No data or identity copy.
