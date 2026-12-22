@@ -11,7 +11,7 @@ function fixture(){
  const acceptance={revision,format:"powerhub-cba-clean-build-acceptance-v1",scope:"independently restored new empty candidate only",cleanCandidateCompositionAccepted:true,
  financialCorrections:{technicalMappingAcceptance:{technicalTestsPassed:true},accountingDocumentClosure:{documentMismatches:0,orphanJournalEntries:0,liabilityDifference:0},quickDepositReceipt:{separatePostingVerified:true,automaticGL:false},operationalCutoverApproved:false},
  messaging:{committedSourceCrosswalkPassed:true,committedPaymentQueuePassed:true,independentLateDiscoveryAndBacklogPassed:true,localV2Preflight:{legacyOrActiveRunBlockers:0,unfencedMessages:0,cutoverAuthorized:false},hostedCutoverApproved:false},
- browser:{revision,verificationOnlyReconnectVerified:true,sameCycleRecoveryEvidence:{realAuthenticatedHttp:true,syntheticHistoricalGrant:true,freshCommittedGrant:true,expiredAloneDenied:true,foreignDeviceDenied:true,exactReplay:true,changedPayloadDenied:true,pendingReviewRows:1,invoiceRows:0,crossCycleApproved:false},mountedFieldQueueEvidence:{financialOrMessagingQueries:0},hostedBrowserApproved:false,offlineBusinessWorkflowApproved:false},
+ browser:{revision,verificationOnlyReconnectVerified:true,sameCycleRecoveryEvidence:{realAuthenticatedHttp:true,syntheticHistoricalGrant:true,freshCommittedGrant:true,expiredAloneDenied:true,foreignDeviceDenied:true,exactReplay:true,changedPayloadDenied:true,pendingReviewRows:1,invoiceRows:0,crossCycleApproved:false},mountedFieldQueueEvidence:{financialOrMessagingQueries:0},ownMountedFieldColdCapture:{elapsed48Hours:false},ownMountedFieldReplay:{unconfirmedCommitRetainedDraft:true,exactAuthenticatedReplay:true,acknowledgedAfterReload:true,pendingReviewRows:1,invoiceRows:0,issuanceDisabled:true},hostedBrowserApproved:false,offlineBusinessWorkflowApproved:false},
  restoredLockCohort:{scope:"restored catalog fingerprints only",relations:14,routines:10,routineDigest:"c".repeat(64),triggerDefinitions:39,foreignKeys:82,incomingExternalForeignKeys:32,hostedCompatibilityApproved:false,globalOrderApproved:false},
  collectorLockBoundary:{revision,closeWaitObservedInAllCases:true,notificationsQueued:0,scopedLockChecks:{stockCorrectionBeforeHistoricalCloseAndExactReplay:true,historicalCloseWaitsOnCorrectionAndBothRollBack:true},globalLockOrderApproved:false},
  ownershipBoundary:{catalogCoverageVerified:true,unresolvedFrontierCount:346,dependencyClosureApproved:false},
@@ -34,11 +34,17 @@ test("aggregates four successful same-revision workflows without claiming final 
  assert.equal(r.unresolvedGates.length,8);
  assert.equal(r.batches.A5.exactOwnerReviewedSeedContent,true);
  assert.equal(r.batches.A3_A4.historicalStockCorrectionAgainstRealCloseBothStartOrders,true);
+ assert.equal(r.batches.A3_A4.mountedFieldExactReplay,true);
+ assert.equal(r.batches.A3_A4.elapsed48HoursVerified,false);
+ assert.deepEqual(r.matchedEnvironmentOperationalVerification,{status:"OWNER_DEFERRED_NOT_RUN",blocksCurrentBatch:false,verified:false});
+ assert.equal(r.releaseAuthorized,false);
 });
 test("rejects stale, incomplete, failed, duplicated or widened evidence",()=>{
  for(const mutate of [
   x=>x[1][0].head_sha="b".repeat(40),x=>x[1][0].jobs[0].head_sha="b".repeat(40),
   x=>x[2].browser.sameCycleRecoveryEvidence=undefined,x=>x[2].browser.sameCycleRecoveryEvidence.pendingReviewRows=2,
+  x=>delete x[2].browser.ownMountedFieldReplay,x=>x[2].browser.ownMountedFieldReplay.invoiceRows=1,
+  x=>x[2].browser.ownMountedFieldColdCapture.elapsed48Hours=true,x=>x[2].browser.hostedBrowserApproved=true,
   x=>x[1][0].jobs.pop(),x=>x[1][0].jobs[1].id=x[1][0].jobs[0].id,x=>x[1][0].conclusion="failure",
   x=>x[1][0].jobs[0].conclusion="skipped",x=>x[1][1].name=x[1][0].name,
   x=>x[1][0].jobs[0].name="replacement-success",x=>x[1][0].workflow_id=x[1][1].workflow_id,

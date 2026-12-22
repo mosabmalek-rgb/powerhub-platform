@@ -5,7 +5,7 @@ import {readFileSync,writeFileSync} from "node:fs";
 import {join} from "node:path";
 import {createHash} from "node:crypto";
 import {pathToFileURL} from "node:url";
-import {verifyLocalCollectorRaceEvidence,verifySameCycleRecoveryEvidence} from "./pr359-cba-local-browser-evidence.mjs";
+import {verifyLocalBrowserEvidence,verifyLocalCollectorRaceEvidence,verifySameCycleRecoveryEvidence} from "./pr359-cba-local-browser-evidence.mjs";
 
 import {verifyRestoredLockCohort} from "./pr359-cba-compare-lock-cohort.mjs";
 import {reportDisposableRuntimeBoundary} from "./pr359-cba-disposable-runtime-boundary.mjs";
@@ -72,6 +72,9 @@ export function evaluateUnifiedCandidate(revision,runs,acceptance,manifest){
  assert.equal(m.localV2Preflight.cutoverAuthorized,false);
  assert.equal(b.revision,revision);assert.equal(b.verificationOnlyReconnectVerified,true);
  verifySameCycleRecoveryEvidence(b.sameCycleRecoveryEvidence);
+ assert.deepEqual(b.ownMountedFieldReplay,{unconfirmedCommitRetainedDraft:true,exactAuthenticatedReplay:true,
+  acknowledgedAfterReload:true,pendingReviewRows:1,invoiceRows:0,issuanceDisabled:true});
+ assert.equal(b.ownMountedFieldColdCapture?.elapsed48Hours,false);
  assert.equal(b.mountedFieldQueueEvidence.financialOrMessagingQueries,0);
  const catalog=acceptance.restoredLockCohort;
  assert.equal(catalog.scope,"restored catalog fingerprints only");
@@ -132,9 +135,11 @@ export function evaluateUnifiedCandidate(revision,runs,acceptance,manifest){
   scope:"same-revision disposable technical evidence only",
   runs:requiredRuns.map(x=>({name:x.name,...byName.get(x.name)})),
   technicalCandidatePassed:true,
+  // Owner decision, 22 Dec 2026 (Gaza): a scope deferral, not evidence or release approval.
+  matchedEnvironmentOperationalVerification:{status:"OWNER_DEFERRED_NOT_RUN",blocksCurrentBatch:false,verified:false},
   batches:{
    A5:{localSchemaRestore:true,ownershipInventory:true,sequenceAclRevalidated:true,protectedRelationFingerprints:6,referenceSeedRows:150,knowledgeArticles:27,exactOwnerReviewedSeedContent:true,ownershipFrontier:o.unresolvedFrontierCount},
-   A3_A4:{scopedLockEvidence:true,historicalStockCorrectionAgainstRealCloseBothStartOrders:true,authenticatedBrowserProof:true,verificationOnlyReconnect:true,globalLockOrderApproved:false},
+   A3_A4:{scopedLockEvidence:true,historicalStockCorrectionAgainstRealCloseBothStartOrders:true,authenticatedBrowserProof:true,verificationOnlyReconnect:true,mountedFieldExactReplay:true,elapsed48HoursVerified:false,globalLockOrderApproved:false},
    A1_A2:{accountingDocumentMismatches:0,liabilityDifference:0,localV2Blockers:0,hostedCutoverApproved:false}
   },
   unresolvedGates:["HISTORICAL_REPLAY_ACCEPTANCE","FULL_SCHEMA_ACCEPTANCE","FULL_CALLER_CLOSURE_APPROVED","GLOBAL_LOCK_ORDER_APPROVED","FULL_RUNTIME_BROWSER_ACCEPTANCE","APP_OWNERSHIP_APPROVED","PAYMENT_VISIBILITY_ACCEPTANCE","SEED_DATA_ACCEPTANCE"],
@@ -170,6 +175,9 @@ function main(){
    readFileSync(new URL("../server/financial-deposit-correction-candidate-router.ts",import.meta.url),"utf8"),
    readFileSync(new URL("../server/offline-reading-runtime-router.ts",import.meta.url),"utf8")),
   "disposable runtime restriction inventory differs from exact inputs");
+ const restoredBrowser=verifyLocalBrowserEvidence(j("local-browser-evidence.json"),revision);
+ assert.deepEqual(acceptance.browser,{...restoredBrowser,offlineBusinessWorkflowApproved:false,hostedBrowserApproved:false},
+  "browser summary differs from linked restored evidence");
  const restoredCollector=verifyLocalCollectorRaceEvidence(JSON.parse(read("local-collector-race.json")),revision);
  assert.deepEqual(acceptance.collectorLockBoundary,restoredCollector,"collector summary differs from linked restored evidence");
  const result=evaluateUnifiedCandidate(revision,JSON.parse(readFileSync(runsPath,"utf8")),acceptance,manifest);
