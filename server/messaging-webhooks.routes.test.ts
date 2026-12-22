@@ -133,4 +133,37 @@ it("accepts fixture status only for the matching tenant, provider reference and 
   expect(await post.json()).toEqual({ received: true });
   expect(status).toHaveBeenCalledOnce();
   expect(rows.map(row => row.status)).toEqual(["delivered","submitted","submitted","submitted"]);
+  expect(q.eq.mock.calls).toEqual([
+    ["tenant_id", tenantId], ["channel", "whatsapp"], ["is_active", true],
+    ["tenant_id", tenantId], ["channel", "whatsapp"], ["is_active", true],
+  ]);
+  const retry = await webhook("POST");
+  expect(retry.status).toBe(200);
+  expect(await retry.json()).toEqual({ received: true });
+  expect(rows.map(row => row.status)).toEqual(["delivered","submitted","submitted","submitted"]);
+});
+
+it("reports a temporary failure when the callback status update cannot be saved", async () => {
+  const enc = encryptTenantCredential(JSON.stringify({ accessToken: "not-a-real-token", appSecret: auth }));
+  const q = {
+    select: vi.fn().mockReturnThis(),
+    eq: vi.fn().mockReturnThis(),
+    maybeSingle: vi.fn().mockResolvedValue({
+      data: { credential_ciphertext: enc.ciphertext, credential_iv: enc.iv }, error: null,
+    }),
+  };
+  const write = {
+    eq: vi.fn().mockReturnThis(),
+    then: (resolve: (value: { error: { message: string } }) => void) =>
+      resolve({ error: { message: "fixture-only status write outage" } }),
+  };
+  const update = vi.fn().mockReturnValue(write);
+  mock.from.mockImplementation(table => table === "tenant_messaging_configurations" ? q : { update });
+  const response = await webhook("POST");
+  expect(response.status).toBe(503);
+  expect(await response.json()).toEqual({ error: "database_unavailable" });
+  expect(update).toHaveBeenCalledOnce();
+  expect(write.eq.mock.calls).toEqual([
+    ["tenant_id", tenantId], ["channel", "whatsapp"], ["provider_message_id", providerId],
+  ]);
 });
