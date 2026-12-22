@@ -114,7 +114,7 @@
     },
     {
       "file": "scripts/pr359-cba-composed-correction-race.sh",
-      "blob": "c4e01a2e30c4a052bdff55570e26f4b3c1d90f4c",
+      "blob": "f56183519165548df4c0320e9e6b8a05573cc42f",
       "line": 67,
       "classification": "disposable_shell_literal_union",
       "targets": [
@@ -125,17 +125,29 @@
       "observation": "The heredoc calls public.$rpc, bound only by the three literal case arms over receipt/recovery/application in the preceding loop. Disposable CI database and service_role only; six real concurrent pairs passed. Not an HTTP application entrypoint or global lock closure. Reviewed after changing the disposable race wait protocol. Endpoint targets, exact call text, and disposable restrictions are unchanged."
     },
     {
+      "file": "scripts/pr359-cba-composed-correction-race.sh",
+      "blob": "f56183519165548df4c0320e9e6b8a05573cc42f",
+      "line": 212,
+      "classification": "disposable_shell_literal_union",
+      "targets": [
+        "powerhub_cba_deposit_receipt_correction_request",
+        "powerhub_cba_deposit_refund_recovery_request",
+        "powerhub_cba_deposit_application_correction_request"
+      ],
+      "observation": "Literal three-family case arms immediately above select request signatures only. Exact independent disposable restore, validated numeric scope, service_role, rollback in both row-lock modes. Does not approve or post a correction and is not an application entrypoint."
+    },
+    {
       "file": "scripts/pr359-cba-independent-restore.sh",
-      "blob": "9a41ac977e54c537981ff4bc25f0c864e0d20f1c",
-      "line": 551,
+      "blob": "929f542cc2288e31daa2f9567795630ffe86ed52",
+      "line": 558,
       "classification": "disposable_python_http_helper_declaration",
       "targets": [],
       "observation": "Python helper declaration, not a call. Constructs loopback RPC URL; only called in the three-family finite loop. Reviewed after changing the disposable race wait protocol. Endpoint targets, exact call text, and disposable restrictions are unchanged."
     },
     {
       "file": "scripts/pr359-cba-independent-restore.sh",
-      "blob": "9a41ac977e54c537981ff4bc25f0c864e0d20f1c",
-      "line": 657,
+      "blob": "929f542cc2288e31daa2f9567795630ffe86ed52",
+      "line": 664,
       "classification": "disposable_http_literal_union",
       "targets": [
         "powerhub_cba_deposit_receipt_correction_approve",
@@ -146,8 +158,8 @@
     },
     {
       "file": "scripts/pr359-cba-independent-restore.sh",
-      "blob": "9a41ac977e54c537981ff4bc25f0c864e0d20f1c",
-      "line": 659,
+      "blob": "929f542cc2288e31daa2f9567795630ffe86ed52",
+      "line": 666,
       "classification": "disposable_http_literal_union",
       "targets": [
         "powerhub_cba_deposit_receipt_correction_approve",
@@ -158,8 +170,8 @@
     },
     {
       "file": "scripts/pr359-cba-independent-restore.sh",
-      "blob": "9a41ac977e54c537981ff4bc25f0c864e0d20f1c",
-      "line": 661,
+      "blob": "929f542cc2288e31daa2f9567795630ffe86ed52",
+      "line": 668,
       "classification": "disposable_http_literal_union",
       "targets": [
         "powerhub_cba_deposit_receipt_correction_approve",
@@ -170,8 +182,8 @@
     },
     {
       "file": "scripts/pr359-cba-independent-restore.sh",
-      "blob": "9a41ac977e54c537981ff4bc25f0c864e0d20f1c",
-      "line": 663,
+      "blob": "929f542cc2288e31daa2f9567795630ffe86ed52",
+      "line": 670,
       "classification": "disposable_http_literal_union",
       "targets": [
         "powerhub_cba_deposit_receipt_correction_approve",

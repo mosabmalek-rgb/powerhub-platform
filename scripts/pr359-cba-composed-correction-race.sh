@@ -149,3 +149,98 @@ END $reconcile$;
 ROLLBACK;
 SQL
 )
+
+# All three real request RPCs reference a previously committed journal.
+# Observe compatible/non-compatible parent row locks without approving a
+# correction or changing a journal, and leave the fixture for HTTP tests.
+cba_deposit_request_gl_fk_boundary() (
+  set -euo pipefail
+  [[ "$kind" == historical-candidate && "$clone" == pr359_runtime_integration_test ]]
+  [[ "$GITHUB_ACTIONS" == true && "$GITHUB_REF" == refs/heads/test/cba-runtime-integration-20261207 ]]
+  [[ "$(sql -qAt -c "SELECT current_database()='pr359_runtime_integration_test' AND current_user='postgres' AND current_setting('cron.launch_active_jobs',true)='off' AND NOT pg_is_in_recovery()" </dev/null)" == t ]]
+  local tenant site maker checker other_site receipt refund adjustment
+  IFS='|' read -r tenant site maker checker other_site <<<"$1"
+  IFS='|' read -r receipt refund adjustment <<<"$2"
+  for id in "$tenant" "$site" "$maker" "$receipt" "$refund" "$adjustment"; do [[ "$id" =~ ^[1-9][0-9]*$ ]]; done
+  local work first_pid="" second_pid=""
+  work="$(mktemp -d)"
+  trap ': >"$work/abort"; for pid in "$first_pid" "$second_pid"; do if [[ -n "$pid" ]]; then wait "$pid" || :; fi; done; rm -rf "$work"' EXIT
+  for family in receipt recovery application; do
+    case "$family" in
+      receipt) source_id="$receipt"; source_type=payment; tag=deposit-correction
+        table=financial_deposit_receipt_corrections_cba; rpc=powerhub_cba_deposit_receipt_correction_request; reference=",'GL-FK-RECEIPT-TEST'";;
+      recovery) source_id="$refund"; source_type=payment; tag=deposit-recovery
+        table=financial_deposit_refund_recoveries_cba; rpc=powerhub_cba_deposit_refund_recovery_request; reference=",'GL-FK-RECOVERY-TEST'";;
+      application) source_id="$adjustment"; source_type=deposit_application; tag=application-correction
+        table=financial_deposit_application_corrections_cba; rpc=powerhub_cba_deposit_application_correction_request; reference="";;
+    esac
+    gl="$(sql -qAt -c "SELECT id FROM public.financial_gl_entries
+      WHERE tenant_id=$tenant AND site_id=$site AND source_type='$source_type' AND source_id='$source_id' AND source_revision=1" </dev/null)"
+    [[ "$gl" =~ ^[1-9][0-9]*$ ]]
+    [[ "$(sql -qAt -c "SELECT count(*)=1 FROM pg_constraint c
+      JOIN pg_attribute a ON a.attrelid=c.conrelid AND a.attnum=ANY(c.conkey) AND a.attname='original_gl_id'
+      JOIN pg_trigger g ON g.tgconstraint=c.oid AND g.tgrelid=c.conrelid AND (g.tgtype & 4)=4
+      WHERE c.conrelid='public.$table'::regclass AND c.confrelid='public.financial_gl_entries'::regclass
+       AND c.contype='f' AND c.convalidated AND NOT c.condeferrable AND g.tgisinternal AND g.tgenabled='O'" </dev/null)" == t ]]
+    op="$(sql -qAt -c 'SELECT gen_random_uuid()' </dev/null)"
+    [[ "$op" =~ ^[a-f0-9-]{36}$ ]]
+    for mode in compatible exclusive; do
+      strength="FOR NO KEY UPDATE"
+      if [[ "$mode" == exclusive ]]; then strength="FOR UPDATE"; fi
+      rm -f "$work/release"
+      cba_hold_until_observed "$work" ROLLBACK >"$work/holder" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL idle_in_transaction_session_timeout='35s';
+SELECT id FROM public.financial_gl_entries WHERE tenant_id=$tenant AND site_id=$site AND id=$gl $strength;
+SET LOCAL application_name='cba_deposit_gl_parent';
+SQL
+      first_pid=$!
+      ready=false
+      for _ in $(seq 1 80); do
+        if [[ "$(sql -qAt -c "SELECT count(*)=1 FROM pg_stat_activity WHERE datname=current_database()
+          AND application_name='cba_deposit_gl_parent' AND state='idle in transaction' AND wait_event='ClientRead'" </dev/null)" == t ]]; then ready=true; break; fi
+        kill -0 "$first_pid" 2>/dev/null || break
+        sleep .1
+      done
+      [[ "$ready" == true ]] || { cat "$work/holder" >&2; exit 1; }
+      sql -qAt >"$work/writer" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL application_name='cba_deposit_gl_request';
+SET LOCAL lock_timeout='15s';
+SET LOCAL statement_timeout='20s';
+SELECT r->>'status',r->>'replayed' FROM (SELECT public.$rpc($tenant,$site,$source_id,$maker,'$op'::uuid,
+ 'Disposable deposit correction GL reference test'$reference) AS r) q;
+ROLLBACK;
+SQL
+      second_pid=$!
+      if [[ "$mode" == compatible ]]; then
+        wait "$second_pid" || { cat "$work/writer" >&2; exit 1; }; second_pid=""
+        kill -0 "$first_pid"
+      else
+        blocked=false
+        for _ in $(seq 1 80); do
+          if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity w
+           JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(w.pid))
+           CROSS JOIN LATERAL (SELECT hashtextextended('powerhub:cba-$tag:$tenant:$site:$source_id',0) key) expected
+           WHERE w.datname=current_database() AND h.datname=current_database()
+            AND w.application_name='cba_deposit_gl_request' AND h.application_name='cba_deposit_gl_parent'
+            AND w.wait_event_type='Lock' AND w.wait_event IN ('tuple','transactionid')
+            AND EXISTS(SELECT 1 FROM pg_locks l WHERE l.pid=w.pid AND l.locktype='advisory'
+              AND l.granted AND l.objsubid=1 AND l.classid::bigint=((expected.key>>32)&4294967295)
+              AND l.objid::bigint=(expected.key&4294967295)))" </dev/null)" == t ]]; then blocked=true; break; fi
+          kill -0 "$second_pid" 2>/dev/null || break
+          sleep .1
+        done
+        [[ "$blocked" == true ]] || { echo "Deposit $family did not wait on the exact GL holder after taking the source lock" >&2; cat "$work/writer" >&2; exit 1; }
+      fi
+      : >"$work/release"
+      wait "$first_pid" || { cat "$work/holder" >&2; exit 1; }; first_pid=""
+      grep -Fxq "$gl" "$work/holder"
+      if [[ -n "$second_pid" ]]; then wait "$second_pid" || { cat "$work/writer" >&2; exit 1; }; second_pid=""; fi
+      grep -Fxq 'pending_review|false' "$work/writer"
+      [[ "$(sql -qAt -c "SELECT count(*) FROM public.$table WHERE tenant_id=$tenant AND site_id=$site AND operation_id='$op'::uuid" </dev/null)" == 0 ]]
+    done
+  done
+  echo 'PR359_CBA_DEPOSIT_REQUEST_GL_FK_BOUNDARY_PASS families=3 compatible_non_key_update=true exact_parent_blocker=true scoped_source_lock_first=true request_rows_after_rollback=0 global_order_approved=false'
+)

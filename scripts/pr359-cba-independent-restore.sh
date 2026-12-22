@@ -507,6 +507,13 @@ SQL
  runtime_sql < supabase/tests/pr359_cba_trpc_fresh_correction_sources.sql
  fresh_sources="$(runtime_sql -qAt -c "SELECT (SELECT p.id FROM public.payments p JOIN public.subscribers s ON s.id=p.subscriber_id AND s.tenant_id=p.tenant_id WHERE s.phone='0000000941' AND p.payment_purpose='security_deposit' AND s.tenant_id=t.id),(SELECT p.id FROM public.payments p JOIN public.subscribers s ON s.id=p.subscriber_id AND s.tenant_id=p.tenant_id WHERE s.phone='0000000942' AND p.payment_purpose='security_deposit_refund' AND s.tenant_id=t.id),(SELECT b.id FROM public.billing_adjustments b JOIN public.invoices i ON i.id=b.invoice_id AND i.tenant_id=b.tenant_id WHERE i.invoice_no='CBA-HTTP-FRESH-INVOICE-943' AND b.tenant_id=t.id AND b.adjustment_type='security_deposit_applied') FROM public.tenants t WHERE t.slug='cba-correction-race-fixture';" </dev/null)"
  [[ "$fresh_sources" =~ ^[0-9]+\|[0-9]+\|[0-9]+$ ]]
+ (
+  kind=historical-candidate
+  clone="$runtime_clone"
+  sql(){ runtime_sql "$@"; }
+  source scripts/pr359-cba-composed-correction-race.sh
+  cba_deposit_request_gl_fk_boundary "$http_scope" "$fresh_sources"
+ )
  python3 - "$container" "$http_scope" "$fresh_sources" <<'PY'
 import base64, hashlib, hmac, json, os, pathlib, secrets, subprocess, sys, tempfile, time, tomllib, uuid
 import urllib.error, urllib.parse, urllib.request
