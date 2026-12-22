@@ -2334,10 +2334,13 @@ BEGIN;
 INSERT INTO public.company_accounts(tenant_id,name,account_type,opening_balance,color,is_active)
  VALUES($tenant,'Disposable payroll advance account','cash',100,'#64748b',true) RETURNING id AS cash_id \gset
 SET LOCAL ROLE service_role;
+-- The allocation guard requires both the real cash withdrawal and the
+-- adjustment's disbursement date to precede the payroll period cutoff.
+SELECT date_trunc('month',(now() AT TIME ZONE 'Asia/Gaza')-interval '4 months')::date AS issue_date \gset
 SELECT adjustment_id FROM public.powerhub_issue_employee_advance($tenant,$site,$actor,$payroll_employee,
- 'employee_loan',5,0.25,:cash_id,current_date,'Disposable advance witness','cba-payroll-advance:issue') \gset
+ 'employee_loan',5,0.25,:cash_id,:'issue_date'::date,'Disposable advance witness','cba-payroll-advance:issue') \gset
 SELECT payroll_run_id AS run_id FROM public.powerhub_create_payroll_draft($tenant,$site,$actor,
- to_char((now() AT TIME ZONE 'Asia/Gaza')-interval '4 months','YYYY-MM'),
+ to_char(:'issue_date'::date,'YYYY-MM'),
  jsonb_build_array(jsonb_build_object('employee_id',$payroll_employee,'extra_amount',0,
  'advance_deduction',0,'other_deduction',0,'notes',null))) \gset
 SELECT payroll_run_id AS approved_run FROM public.powerhub_approve_payroll($tenant,$site,$payroll_reviewer,:run_id) \gset
