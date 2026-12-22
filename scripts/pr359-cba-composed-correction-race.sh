@@ -8,6 +8,7 @@ cba_correction_race() (
   first_pid= second_pid=
   trap ': >"$work/abort"; if [[ -n "$first_pid" ]]; then wait "$first_pid" || :; fi; if [[ -n "$second_pid" ]]; then wait "$second_pid" || :; fi; rm -rf "$work"' EXIT
   sql < supabase/tests/pr359_cba_composed_correction_race_fixture.sql || exit 1
+  cba_deposit_approval_account_period_witness "$work"
   for family in receipt recovery application; do
   case "$family" in
     receipt) first_suffix=931; rpc=powerhub_cba_deposit_receipt_correction_approve; result_status=compensated
@@ -244,3 +245,107 @@ SQL
   done
   echo 'PR359_CBA_DEPOSIT_REQUEST_GL_FK_BOUNDARY_PASS families=3 compatible_non_key_update=true exact_parent_blocker=true scoped_source_lock_first=true request_rows_after_rollback=0 global_order_approved=false'
 )
+
+# Observe the opposite prefixes independently on the same fixture account;
+# intentionally never run the two real writers against each other.
+cba_deposit_approval_account_period_witness() {
+  local gate="$1" prefix='cba00000-0000-4000-8000-000000000'
+  local tenant site account checker op scope mode current_month period_sql holder statement marker expected ready blocked
+  scope="$(sql -qAt -c "SELECT c.tenant_id,c.site_id,a.account_id,
+    (SELECT id FROM public.users WHERE email='cba-correction-race-checker@example.invalid')
+    FROM public.financial_deposit_receipt_corrections_cba c JOIN public.account_transactions a
+    ON a.tenant_id=c.tenant_id AND a.site_id=c.site_id AND a.related_payment_id=c.original_payment_id
+    WHERE c.operation_id='${prefix}931'::uuid AND a.transaction_type='deposit'" </dev/null)"
+  [[ "$scope" =~ ^[1-9][0-9]*\|[1-9][0-9]*\|[1-9][0-9]*\|[1-9][0-9]*$ ]]
+  IFS='|' read -r tenant site account checker <<<"$scope"
+  [[ "$(sql -qAt -c "SELECT count(*)=1 FROM public.financial_deposit_refund_recoveries_cba c
+    JOIN public.account_transactions a ON a.tenant_id=c.tenant_id AND a.site_id=c.site_id
+     AND a.related_payment_id=c.refund_payment_id
+    WHERE c.operation_id='${prefix}933'::uuid AND a.transaction_type='withdrawal'
+      AND (c.tenant_id,c.site_id,a.account_id)=($tenant,$site,$account)" </dev/null)" == t ]]
+  current_month="$(sql -qAt -c "SELECT to_char(clock_timestamp() AT TIME ZONE 'Asia/Gaza','YYYY-MM')" </dev/null)"
+  [[ "$current_month" =~ ^[0-9]{4}-[0-9]{2}$ ]]
+  period_sql="hashtextextended('powerhub:accrual-period:$tenant:$site:$current_month',0)"
+  for mode in receipt recovery expense; do
+    holder="SELECT id FROM public.company_accounts WHERE tenant_id=$tenant AND id=$account FOR UPDATE;"
+    marker="t"
+    case "$mode" in
+      receipt)
+        op="${prefix}931"
+        statement="SELECT public.powerhub_cba_deposit_receipt_correction_approve($tenant,$site,'$op'::uuid,$checker)->>'status'='compensated';";;
+      recovery)
+        op="${prefix}933"
+        statement="SELECT public.powerhub_cba_deposit_refund_recovery_approve($tenant,$site,'$op'::uuid,$checker)->>'status'='recovered';";;
+      expense)
+        holder="SELECT pg_advisory_xact_lock($period_sql);"
+        statement="SELECT expense_id IS NOT NULL FROM public.powerhub_create_expense_with_account_idempotent(
+         $tenant,$site,$checker,NULL,$account,'other','Disposable approval account period check',1,
+         'CBA-DEPOSIT-PERIOD-PREFIX',gen_random_uuid());";;
+    esac
+    rm -f "$gate/release"
+    cba_hold_until_observed "$gate" ROLLBACK >"$gate/approval-prefix-holder" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL idle_in_transaction_session_timeout='35s';
+$holder
+SET LOCAL application_name='cba_approval_prefix_holder';
+SQL
+    first_pid=$!
+    ready=false
+    for _ in $(seq 1 80); do
+      if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+        AND application_name='cba_approval_prefix_holder' AND state='idle in transaction' AND wait_event='ClientRead')" </dev/null)" == t ]]; then ready=true; break; fi
+      kill -0 "$first_pid" 2>/dev/null || break
+      sleep .1
+    done
+    [[ "$ready" == true ]] || { cat "$gate/approval-prefix-holder" >&2; exit 1; }
+    sql -qAt >"$gate/approval-prefix-writer" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL application_name='cba_approval_prefix_writer';
+SET LOCAL lock_timeout='15s';
+SET LOCAL statement_timeout='25s';
+$statement
+ROLLBACK;
+SQL
+    second_pid=$!
+    expected="w.wait_event IN ('tuple','transactionid') AND l.granted"
+    if [[ "$mode" == expense ]]; then expected="w.wait_event='advisory' AND NOT l.granted"; fi
+    blocked=false
+    for _ in $(seq 1 80); do
+      if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity w
+       JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(w.pid))
+       JOIN pg_locks l ON l.pid=w.pid
+       CROSS JOIN LATERAL (SELECT $period_sql key) p
+       WHERE w.datname=current_database() AND h.datname=current_database() AND w.wait_event_type='Lock'
+        AND w.application_name='cba_approval_prefix_writer' AND h.application_name='cba_approval_prefix_holder'
+        AND l.locktype='advisory' AND l.objsubid=1 AND l.classid::bigint=((p.key>>32)&4294967295)
+        AND l.objid::bigint=(p.key&4294967295) AND $expected)" </dev/null)" == t ]]; then blocked=true; break; fi
+      kill -0 "$second_pid" 2>/dev/null || break
+      sleep .1
+    done
+    [[ "$blocked" == true ]] || { echo "Expected account/period prefix not observed: $mode" >&2; cat "$gate/approval-prefix-writer" >&2; exit 1; }
+    if [[ "$mode" == expense ]]; then
+      # Only the expense writer can hold the account here; the period
+      # holder acquired no row locks.
+      sql -qAt <<SQL
+DO \$account_prefix\$
+BEGIN
+ PERFORM 1 FROM public.company_accounts WHERE tenant_id=$tenant AND id=$account FOR UPDATE NOWAIT;
+ RAISE EXCEPTION 'CB_A_EXPENSE_DID_NOT_HOLD_SHARED_FIXTURE_ACCOUNT';
+EXCEPTION WHEN lock_not_available THEN NULL;
+END \$account_prefix\$;
+SQL
+    else
+      grep -Fxq "$account" "$gate/approval-prefix-holder"
+    fi
+    : >"$gate/release"
+    wait "$first_pid" || { cat "$gate/approval-prefix-holder" >&2; exit 1; }; first_pid=
+    wait "$second_pid" || { cat "$gate/approval-prefix-writer" >&2; exit 1; }; second_pid=
+    grep -Fxq "$marker" "$gate/approval-prefix-writer"
+  done
+  [[ "$(sql -qAt -c "SELECT
+    (SELECT approved_by IS NULL FROM public.financial_deposit_receipt_corrections_cba WHERE operation_id='${prefix}931') AND
+    (SELECT approved_by IS NULL FROM public.financial_deposit_refund_recoveries_cba WHERE operation_id='${prefix}933') AND
+    NOT EXISTS(SELECT 1 FROM public.expenses WHERE tenant_id=$tenant AND site_id=$site AND reference_no='CBA-DEPOSIT-PERIOD-PREFIX')" </dev/null)" == t ]]
+  echo 'PR359_CBA_DEPOSIT_APPROVAL_ACCOUNT_PERIOD_OPPOSITE_PREFIXES observed_same_account=true approval_period_before_account=2 expense_account_before_period=true rolled_back=true deadlock_not_induced=true'
+}
