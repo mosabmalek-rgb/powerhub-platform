@@ -1,29 +1,143 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Server } from "http";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AddressInfo } from "node:net";
 
-vi.mock("./_core/runtime", () => ({ isVercelRuntime: () => true }));
+const workers = vi.hoisted(() => ({
+  invoice: vi.fn(), automate: vi.fn(), dispatch: vi.fn(), fuel: vi.fn(),
+  maintenance: vi.fn(), subscriber: vi.fn(), images: vi.fn(),
+}));
+vi.mock("./_core/runtime", async importOriginal => ({
+  ...await importOriginal<typeof import("./_core/runtime")>(),
+  isVercelRuntime: () => true,
+}));
+vi.mock("./notification-worker", () => ({
+  processAutomaticInvoiceNotifications: workers.invoice,
+  processAutomaticUnifiedNotifications: workers.dispatch,
+  processAutomaticFuelAlertEvaluation: workers.fuel,
+  processAutomaticMaintenanceAlertEvaluation: workers.maintenance,
+}));
+vi.mock("./powerhub-unified-messaging", async importOriginal => ({
+  ...await importOriginal<typeof import("./powerhub-unified-messaging")>(),
+  processUnifiedMessagingAutomations: workers.automate,
+}));
+vi.mock("./subscriber-retention", () => ({ processSubscriberRetention: workers.subscriber }));
+vi.mock("./storage-image-retention", () => ({ cleanupExpiredStorageImages: workers.images }));
 
 import { createPowerHubApp } from "./_core/index";
 
-const servers: Server[] = [];
-
-afterEach(async () => {
-  await Promise.all(servers.splice(0).map((server) => new Promise<void>((resolve) => server.close(() => resolve()))));
+const server = createPowerHubApp();
+const secret = "disposable-schedule-contract-not-a-hosted-secret";
+const paths = {
+  invoice: "process-invoice-notifications",
+  subscriber: "subscriber-retention",
+  images: "payment-documentation-retention",
+};
+const alerts = { skipped: false, notificationsCreated: 0 };
+const invoiceOK = { failed: 0, needsReview: 0, unconfirmedAudits: 0 };
+const automationOK = { blockedScopes: 0, unconfirmedAudits: 0, unconfirmedClaims: 0, unconfirmedFinalizations: 0, results: [] };
+const dispatchOK = { blockedScopes: 0, failed: 0, needsReview: 0, unconfirmedAudits: 0 };
+let origin: string;
+let listener: ReturnType<typeof server.listen>;
+beforeAll(async () => {
+  listener = server.listen(0, "127.0.0.1");
+  await new Promise<void>((resolve, reject) => listener.once("listening", resolve).once("error", reject));
+  origin = "http://127.0.0.1:" + (listener.address() as AddressInfo).port;
 });
+afterAll(async () => {
+  listener.closeAllConnections();
+  await new Promise<void>((resolve, reject) => listener.close(err => err ? reject(err) : resolve()));
+});
+beforeEach(() => {
+  vi.resetAllMocks();
+  vi.stubEnv("CRON_SECRET", secret);
+  workers.invoice.mockResolvedValue(invoiceOK);
+  workers.automate.mockResolvedValue(automationOK);
+  workers.dispatch.mockResolvedValue(dispatchOK);
+  workers.fuel.mockResolvedValue(alerts);
+  workers.maintenance.mockResolvedValue(alerts);
+  workers.subscriber.mockResolvedValue({ claimed: 2, purged: 1, failed: 1, failures: [] });
+  workers.images.mockResolvedValue({ dryRun: true, dryRunEffects: { databaseWrites: 0, storageDeleteRequests: 0 } });
+});
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
-describe("مسارات الجدولة الخارجية", () => {
-  it("ترفض تشغيل جدولة Heartbeat الموروثة بعد اعتماد Supabase Cron", async () => {
-    const server = createPowerHubApp().listen(0);
-    servers.push(server);
-    await new Promise<void>((resolve) => server.once("listening", () => resolve()));
-    const address = server.address();
-    if (!address || typeof address === "string") throw new Error("تعذر فتح خادم الاختبار.");
-    const legacyResponse = await fetch(`http://127.0.0.1:${address.port}/api/scheduled/process-notifications`, { method: "POST" });
-    expect(legacyResponse.status).toBe(410);
-    await expect(legacyResponse.json()).resolves.toMatchObject({ error: "scheduled_jobs_disabled" });
+function scheduled(path: string, method: "GET" | "POST", authorization?: string, body?: object) {
+  return fetch(origin+"/api/scheduled/"+path, {
+    method, signal: AbortSignal.timeout(5000),
+    headers: {
+      ...(authorization ? { authorization } : {}),
+      ...(body ? { "content-type": "application/json" } : {}),
+    },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+}
+function assertNoWorker() {
+  for (const w of Object.values(workers)) expect(w).not.toHaveBeenCalled();
+}
 
-    const protectedResponse = await fetch(`http://127.0.0.1:${address.port}/api/scheduled/process-invoice-notifications`, { method: "GET" });
-    expect(protectedResponse.status).toBe(401);
-    await expect(protectedResponse.json()).resolves.toMatchObject({ error: "unauthorized" });
+describe("external scheduler receiver over loopback HTTP (all workers stubbed)", () => {
+  it("retires the legacy route with no fallback worker", async () => {
+    const response = await scheduled("process-notifications", "POST", "Bearer "+secret);
+    expect(response.status).toBe(410);
+    await expect(response.json()).resolves.toMatchObject({ error: "scheduled_jobs_disabled" });
+    assertNoWorker();
+  });
+  it.each(Object.values(paths))("checks authentication before method and never invokes unauthorized workers (%s)", async path => {
+    const absent = await scheduled(path, "GET");
+    const wrong = await scheduled(path, "POST", "Bearer wrong", { dryRun: true });
+    const method = await scheduled(path, "GET", "Bearer "+secret);
+    expect([absent.status, wrong.status, method.status]).toEqual([401, 401, 405]);
+    vi.stubEnv("CRON_SECRET", "");
+    expect((await scheduled(path, "POST", "Bearer "+secret)).status).toBe(401);
+    assertNoWorker();
+  });
+  it("returns all five successful result groups and invokes each worker once", async () => {
+    const response = await scheduled(paths.invoice, "POST", "Bearer "+secret);
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      ok: true, status: "completed", invoice: invoiceOK, unified: automationOK,
+      unifiedDispatch: dispatchOK, fuelAlerts: alerts, maintenanceAlerts: alerts,
+    });
+    for (const worker of [workers.invoice, workers.automate, workers.dispatch, workers.fuel, workers.maintenance]) expect(worker).toHaveBeenCalledOnce();
+    expect(workers.subscriber).not.toHaveBeenCalled();
+    expect(workers.images).not.toHaveBeenCalled();
+  });
+  it.each(["invoice", "claim", "automation", "dispatch"] as const)("keeps unresolved %s visible without retry or a false success", async issue => {
+    if (issue === "invoice") workers.invoice.mockResolvedValueOnce({ ...invoiceOK, needsReview: 1 });
+    if (issue === "claim") workers.automate.mockResolvedValueOnce({ ...automationOK, unconfirmedClaims: 1 });
+    if (issue === "automation") workers.automate.mockResolvedValueOnce({ ...automationOK, results: [{ status: "unconfirmed" }] });
+    if (issue === "dispatch") workers.dispatch.mockResolvedValueOnce({ ...dispatchOK, blockedScopes: 1 });
+    const response = await scheduled(paths.invoice, "POST", "Bearer "+secret);
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({ ok: false, status: "completed_with_unresolved" });
+    for (const worker of [workers.invoice, workers.automate, workers.dispatch, workers.fuel, workers.maintenance]) expect(worker).toHaveBeenCalledOnce();
+  });
+  it("fails on thrown worker error without continuing or leaking its detail in HTTP", async () => {
+    vi.spyOn(console,"error").mockImplementation(() => {});
+    workers.automate.mockRejectedValueOnce(new Error("synthetic private upstream detail"));
+    const response = await scheduled(paths.invoice, "POST", "Bearer "+secret);
+    expect(response.status).toBe(500);
+    await expect(response.json()).resolves.toEqual({ ok: false, error: "invoice_notification_schedule_failed" });
+    expect(workers.invoice).toHaveBeenCalledOnce();
+    expect(workers.automate).toHaveBeenCalledOnce();
+    expect(workers.dispatch).not.toHaveBeenCalled();
+    expect(workers.fuel).not.toHaveBeenCalled();
+    expect(workers.maintenance).not.toHaveBeenCalled();
+  });
+  it("preserves subscriber retention counts, including per-item failures", async () => {
+    const response = await scheduled(paths.subscriber, "POST", "Bearer "+secret);
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ ok: true, claimed: 2, purged: 1, failed: 1, failures: [] });
+    expect(workers.subscriber).toHaveBeenCalledOnce();
+  });
+  it("forwards only a boolean true dry-run request, never a request to force deletion", async () => {
+    for (const dryRun of [true, false, "true"]) {
+      const response = await scheduled(paths.images, "POST", "Bearer "+secret, { dryRun });
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toMatchObject({
+        ok: true, dryRun: true, dryRunEffects: { databaseWrites: 0, storageDeleteRequests: 0 },
+      });
+    }
+    expect(workers.images.mock.calls.map(args => args[1])).toEqual([{ dryRun: true }, {}, {}]);
+    expect(workers.invoice).not.toHaveBeenCalled();
+    expect(workers.subscriber).not.toHaveBeenCalled();
   });
 });
