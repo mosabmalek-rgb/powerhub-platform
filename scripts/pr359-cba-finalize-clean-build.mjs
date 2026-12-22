@@ -43,6 +43,9 @@ assert.equal(ownerPolicyDecision.policySha256,digest(readFileSync(ownerPolicyDec
 assert.equal(ownerPolicyDecision.bulkImportedDepositAmounts,"STATISTICS_ONLY_NO_FINANCIAL_POSTING");
 for(const guard of ["realOpeningBalancesApproved","professionalCertification","hostedCutoverAuthorized","releaseAuthorized"])
  assert.equal(ownerPolicyDecision[guard],false);
+const legacyRefundProof="local-a2-legacy-refund-proof.txt";
+assert.equal(read(legacyRefundProof).toString("utf8"),
+ "PR359_CBA_LEGACY_REFUND_RECEIPT_ANOMALY_PASS refund_not_missing_event=true pending_legacy_row_detected=true json_only_claim_detected=true unrelated_key_ignored=true isolated_rollback=true no_provider_call=true cutover_authorized=false\n");
 const localV2Preflight=json("local-v2-preflight.json");
 assert.ok(Number.isSafeInteger(localV2Preflight.observedAutomationRows)&&localV2Preflight.observedAutomationRows>0);
 assert.deepEqual(localV2Preflight,{format:"powerhub-cba-local-v2-preflight-v1",observedAutomationRows:localV2Preflight.observedAutomationRows,fencedMessages:3,legacyOrActiveRunBlockers:0,unfencedMessages:0,cutoverAuthorized:false});
@@ -163,6 +166,7 @@ const required=[
  "supabase/tests/fixtures/pr359_cba_historical_acl_hardening_candidate_20261217.sql","supabase/tests/pr359_cba_historical_acl_boundary.sql",
  "supabase/tests/fixtures/pr359_cba_field_reader_order_candidate_20261210.sql","supabase/tests/field_reading_distribution.sql",
  "scripts/pr359-cba-a2-cutover-preflight.sql","scripts/pr359-cba-a2-hosted-legacy-preflight.sql",
+ "scripts/pr359-cba-a2-legacy-payment-window.sql","supabase/tests/pr359_cba_a2_legacy_payment_window.sql",
  "docs/security/pr359-cba-staging-legacy-preflight-20261217.json","docs/security/pr359-cba-staging-provider-fingerprint-20261217.json",
  "scripts/pr359-cba-a5-disposition.mjs","scripts/pr359-cba-a5-ownership-boundary.mjs","scripts/pr359-cba-disposable-runtime-boundary.mjs","scripts/pr359-cba-compare-lock-cohort.mjs","scripts/pr359-cba-target-lock-cohort.sql","server/financial-deposit-correction-candidate-router.ts","scripts/pr359-canonical/run-built-browser-gate.mjs",
  "scripts/pr359-cba-a5-sequence-acl.mjs",historicalFingerprintsPath,historicalAdjacencyPath,historicalArchivePath,
@@ -219,7 +223,7 @@ const result={
  incomingCatalogReview,
  sequenceAclReview,
  financialCorrections:{...finance,accountingDocumentClosure,ownerPolicyDecision,technicalMappingAcceptance:{scope:"refundable subscriber deposits and source-backed corrections on independent disposable restore",chartVerified:true,documentCoverageVerified:true,subscriberPeriodReconciliationVerified:true,sourceFingerprintsVerified:true,zeroApplicationDmlVerified:true,sourceLockTransactionRolledBack:true,technicalTestsPassed:true,policySource:"docs/security/pr359-cba-refundable-deposit-accounting-mapping-20261218.md",policySourceSha256:bindings.find(b=>b.path==="docs/security/pr359-cba-refundable-deposit-accounting-mapping-20261218.md").sha256,professionalCertification:false,operationalCutoverApproved:false},mixedFamilyHttpConcurrencyPassed:true,crossPeriodCashCorrectionRacePassed:true,settlementSourceRacePassed:true,globalLockOrderApproved:false,operationalCutoverApproved:false},
- messaging:{committedPaymentQueuePassed:true,committedSourceCrosswalkPassed:true,independentLateDiscoveryAndBacklogPassed:true,validAndInvalidReceiptBoundaryPassed:true,legacyProducerCleanStartBoundaryPassed:true,providerDeliveryTested:false,hostedCutoverApproved:false,legacyObservation,localV2Preflight,postInstallV2PreflightRequired:true},
+ messaging:{committedPaymentQueuePassed:true,committedSourceCrosswalkPassed:true,independentLateDiscoveryAndBacklogPassed:true,validAndInvalidReceiptBoundaryPassed:true,legacyProducerCleanStartBoundaryPassed:true,localLegacyRefundReceiptClaimTestPassed:true,providerDeliveryTested:false,hostedCutoverApproved:false,legacyObservation,localV2Preflight,postInstallV2PreflightRequired:true},
  managedDependencies:{localRootParityPassed:true,localChildParityPassed:true,providerOwnershipApproved:false,providerSymbolsUnchanged:Object.keys(provider.before.symbols).length,
   postgresMajor:provider.before.postgresMajor,hostedCompatibilityApproved:false,offlineFence:{identity:fenceProviderBoundary.id,lexicalManagedSchemas:["cron"],dependencyClosureApproved:false},hostedProviderComparison,providerComponentComparison,localRealtimeRollback,newCandidateSecurity:disposition.counts.newCandidateSecurity,reviewedIncomingForeignKeys:disposition.counts.incomingFkCounts},
  approvedSeedContent,
@@ -232,7 +236,7 @@ const result={
  exposedRelationBoundary,
  localStaffCapacityRace,
  sourceBindings:bindings,
- evidenceHashes:Object.fromEntries([...Object.keys(approvedSeedContentDigests),"a5-disposition.json","candidate-catalog.json","candidate-identity-comparison.json","independent-parity-report.json","historical-live-source-archive.json","verified-candidate-manifest.txt","reference-seed-committed-counts.json","reference-seed-candidate.json","local-browser-evidence.json","local-financial-evidence.json","local-accounting-document-closure.json","provider-restore-evidence.json","provider-fingerprint.sql","provider-components.json","local-mobile-suspension-evidence.json","local-v2-preflight.json","local-realtime-rollback.json","local-staff-capacity-race.json","local-offline-issuer-fence.json","local-offline-issuer-race.json","local-collector-race.json","target-readiness-probe.sql","restored-target-catalog-readiness.json","lock-cohort-probe.sql","restored-lock-cohort.txt","application-schema.sql","source-inventory.json"].map(name=>[name,digest(read(name))])),
+ evidenceHashes:Object.fromEntries([...Object.keys(approvedSeedContentDigests),legacyRefundProof,"a5-disposition.json","candidate-catalog.json","candidate-identity-comparison.json","independent-parity-report.json","historical-live-source-archive.json","verified-candidate-manifest.txt","reference-seed-committed-counts.json","reference-seed-candidate.json","local-browser-evidence.json","local-financial-evidence.json","local-accounting-document-closure.json","provider-restore-evidence.json","provider-fingerprint.sql","provider-components.json","local-mobile-suspension-evidence.json","local-v2-preflight.json","local-realtime-rollback.json","local-staff-capacity-race.json","local-offline-issuer-fence.json","local-offline-issuer-race.json","local-collector-race.json","target-readiness-probe.sql","restored-target-catalog-readiness.json","lock-cohort-probe.sql","restored-lock-cohort.txt","application-schema.sql","source-inventory.json"].map(name=>[name,digest(read(name))])),
  historicalReplayAccepted:false,ownershipApproved:false,globalCallerClosureApproved:false,globalLockOrderApproved:false,
  hostedDeletionAuthorized:false,destructiveAllowlist:[],releaseAuthorized:false,cbAFinalAccepted:false
 };

@@ -122,6 +122,8 @@ const candidateRoots=[
   "server/mobile-api.routes.test.ts",
   "supabase/tests/pr359_cba_mobile_http_fixture.sql",
   "scripts/pr359-cba-finalize-clean-build.mjs",
+  "supabase/tests/pr359_cba_a2_legacy_payment_window.sql",
+  "scripts/pr359-cba-a2-legacy-payment-window.sql",
   "scripts/pr359-cba-unified-acceptance.mjs",
   "scripts/pr359-cba-unified-acceptance.test.mjs",
   "scripts/pr359-cba-provider-fingerprint.sql",
