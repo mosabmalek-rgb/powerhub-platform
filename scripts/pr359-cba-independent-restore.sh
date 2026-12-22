@@ -743,7 +743,8 @@ SQL
     $1=="routine_detail" && $4 ~ /^\[/ {details++; detail_count=$2; detail_hash=$3}
     $1=="trigger" && $4=="" {triggers++}
     $1=="foreign_key" && $4=="" {fks++}
-    END {exit(bad || NR!=5 || relations!=1 || routines!=1 || details!=1 || routine_count!=detail_count || routine_hash!=detail_hash || triggers!=1 || fks!=1)}
+    $1=="incoming_external_foreign_key" && $4=="" {incoming_fks++}
+    END {exit(bad || NR!=6 || relations!=1 || routines!=1 || details!=1 || routine_count!=detail_count || routine_hash!=detail_hash || triggers!=1 || fks!=1 || incoming_fks!=1)}
  ' "$work/restored-lock-cohort.txt"
  echo 'PR359_CBA_RESTORED_LOCK_COHORT_FINGERPRINTS catalog_only=true hosted_compatibility_approved=false'
  cat "$work/restored-lock-cohort.txt"

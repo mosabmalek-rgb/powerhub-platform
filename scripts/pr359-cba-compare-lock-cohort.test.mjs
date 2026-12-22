@@ -44,9 +44,15 @@ test('fails closed on truncated results, duplicate signatures or mismatched summ
 test('restored cohort requires complete relation and routine scope', () => {
   const full = rows(Array.from({length:10},(_,i)=>['fn'+i+'()', hash('1')]))
     .map(row=>row.kind==='relation'?{...row,objects:14}:row);
+  const previous=JSON.stringify(full);
+  assert.throws(()=>verifyRestoredLockCohort(previous),/Incomplete restored/);
+  full.push({kind:"incoming_external_foreign_key",objects:32,digest:hash("e"),detail:null});
   const serialized=JSON.stringify(full);
+  assert.deepEqual(compareProbes(readProbe(serialized),readProbe(previous)).catalog.at(-1),
+    {kind:"incoming_external_foreign_key",referenceObjects:32,targetObjects:null,identical:false});
   const actual=verifyRestoredLockCohort(serialized);
   assert.equal(actual.routines,10);
+  assert.equal(actual.incomingExternalForeignKeys,32);
   assert.equal(actual.globalOrderApproved,false);
   assert.throws(()=>verifyRestoredLockCohort(JSON.stringify(full.map(r=>r.kind==='relation'?{...r,objects:13}:r))),/Incomplete restored/);
   assert.throws(()=>verifyRestoredLockCohort(JSON.stringify([...full,{kind:'missing_routine',objects:1,digest:hash('1'),detail:['fn']} ])),/Incomplete restored/);

@@ -5,7 +5,8 @@ import { pathToFileURL } from 'node:url';
 
 const digestPattern = /^[a-f0-9]{64}$/;
 const kinds = ['foreign_key', 'relation', 'routine', 'routine_detail', 'trigger'];
-const allowed = new Set([...kinds, 'missing_routine']);
+const incomingKind = 'incoming_external_foreign_key';
+const allowed = new Set([...kinds, incomingKind, 'missing_routine']);
 
 // Match jsonb_agg(... ORDER BY identity COLLATE "C")::text in the probe.
 export function routineDetailDigest(pairs) {
@@ -54,14 +55,14 @@ export function readProbe(input) {
 
 export function verifyRestoredLockCohort(input) {
   const {summary, definitions} = readProbe(input);
-  if (summary.size !== 5 || summary.get('relation').objects !== 14 ||
+  if (summary.size !== 6 || !summary.has(incomingKind) || summary.get('relation').objects !== 14 ||
       summary.get('relation').detail !== null || definitions.size < 10 ||
-      ['routine','foreign_key','trigger'].some(kind => summary.get(kind).detail !== null)) {
+      ['routine','foreign_key','trigger',incomingKind].some(kind => summary.get(kind).detail !== null)) {
     throw new Error('Incomplete restored lock cohort');
   }
   return {scope:'restored catalog fingerprints only',relations:14,routines:definitions.size,
     routineDigest:summary.get('routine').digest,triggerDefinitions:summary.get('trigger').objects,
-    foreignKeys:summary.get('foreign_key').objects,hostedCompatibilityApproved:false,globalOrderApproved:false};
+    foreignKeys:summary.get('foreign_key').objects,incomingExternalForeignKeys:summary.get(incomingKind).objects,hostedCompatibilityApproved:false,globalOrderApproved:false};
 }
 
 export function compareProbes(reference, target) {
@@ -71,8 +72,10 @@ export function compareProbes(reference, target) {
     return { signature, status: a === undefined ? 'target_only'
       : b === undefined ? 'reference_only' : a === b ? 'identical' : 'different' };
   });
-  const catalog = kinds.filter(kind => kind !== 'routine_detail').map(kind => {
+  const scope = [...kinds.filter(kind => kind !== 'routine_detail'), incomingKind];
+  const catalog = scope.filter(kind => kind !== incomingKind || reference.summary.has(kind) || target.summary.has(kind)).map(kind => {
     const a = reference.summary.get(kind), b = target.summary.get(kind);
+    if (!a || !b) return {kind,referenceObjects:a?.objects??null,targetObjects:b?.objects??null,identical:false};
     return { kind, referenceObjects: a.objects, targetObjects: b.objects,
       identical: a.objects === b.objects && a.digest === b.digest };
   });

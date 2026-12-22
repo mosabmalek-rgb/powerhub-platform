@@ -33,7 +33,9 @@ WITH cohort(name) AS (
    'handlerDigest',encode(sha256(convert_to(pg_get_functiondef(t.tgfoid),'UTF8')),'hex'))
  FROM relations r JOIN pg_trigger t ON t.tgrelid=r.oid WHERE NOT t.tgisinternal
  UNION ALL
- SELECT 'foreign_key',c.conrelid::regclass::text||'.'||c.conname,
+ SELECT CASE WHEN c.conrelid IN (SELECT oid FROM relations) THEN 'foreign_key'
+             ELSE 'incoming_external_foreign_key' END,
+  c.conrelid::regclass::text||'.'||c.conname,
   jsonb_build_object('parent',c.confrelid::regclass::text,'definition',pg_get_constraintdef(c.oid,false),
    'validated',c.convalidated,'implementation',
    (SELECT jsonb_agg(x.edge ORDER BY x.edge::text COLLATE "C") FROM (
@@ -41,7 +43,8 @@ WITH cohort(name) AS (
         t.tgtype,t.tgenabled,t.tgdeferrable,t.tginitdeferred) AS edge
       FROM pg_trigger t WHERE t.tgconstraint=c.oid AND t.tgisinternal
     ) x))
- FROM pg_constraint c WHERE c.contype='f' AND c.conrelid IN(SELECT oid FROM relations)
+ FROM pg_constraint c WHERE c.contype='f' AND (
+   c.conrelid IN (SELECT oid FROM relations) OR c.confrelid IN (SELECT oid FROM relations))
 ), report AS (
  SELECT kind,identity,detail FROM facts
  UNION ALL SELECT 'routine_detail',identity,detail FROM facts WHERE kind='routine'

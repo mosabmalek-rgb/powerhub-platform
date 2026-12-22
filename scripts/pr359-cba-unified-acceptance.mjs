@@ -77,7 +77,7 @@ export function evaluateUnifiedCandidate(revision,runs,acceptance,manifest){
  assert.equal(catalog.scope,"restored catalog fingerprints only");
  assert.equal(catalog.relations,14);
  assert.ok(Number.isSafeInteger(catalog.routines)&&catalog.routines>=10);
- for(const field of ["triggerDefinitions","foreignKeys"])assert.ok(Number.isSafeInteger(catalog[field])&&catalog[field]>0);
+ for(const field of ["triggerDefinitions","foreignKeys","incomingExternalForeignKeys"])assert.ok(Number.isSafeInteger(catalog[field])&&catalog[field]>0);
  assert.match(catalog.routineDigest,/^[a-f0-9]{64}$/);
  assert.equal(catalog.hostedCompatibilityApproved,false);
  assert.equal(catalog.globalOrderApproved,false);
