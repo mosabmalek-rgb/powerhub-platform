@@ -2451,6 +2451,70 @@ SQL
 [[ "$(expense_fingerprint)" == "$expense_before" && "$(composed_fingerprint)" == "$composed_before" ]]
 echo PR359_COMPANY_CLASSIFIED_EXPENSE_PRELOCK_CONCURRENCY_REPLAY_PASS
 
+# Committed replay does not reacquire the FK parent rows created by either
+# writer. Hold those exact rows with FOR UPDATE (conflicts with KEY SHARE),
+# rather than relying on elapsed time or an idle database.
+run_fk_replay_check() {
+ local held transfer_expected expense_expected actual
+ transfer_expected="$(run_sql <<'SQL'
+SELECT primary_transaction_id::text||'|'||counterpart_transaction_id::text||'|true'
+FROM public.company_account_movement_operations
+WHERE tenant_id=10 AND operation_key='35900000-0000-4000-8000-000000000012'
+AND operation_type='transfer';
+SQL
+)"
+ expense_expected="$(run_sql <<'SQL'
+SELECT expense_id::text||'|'||transaction_id::text||'|true'
+FROM public.powerhub_expense_offline_operation_results
+WHERE tenant_id=10 AND operation_key='35900000-0000-4000-8000-000000000013';
+SQL
+)"
+ [[ "$transfer_expected" =~ ^[1-9][0-9]*\|[1-9][0-9]*\|true$ ]]
+ [[ "$expense_expected" =~ ^[1-9][0-9]*\|[1-9][0-9]*\|true$ ]]
+ coproc FK_HOLDER { run_sql 2>"$tmp/fk-holder.err"; }
+ a_pid="$FK_HOLDER_PID"
+ local fk_in="${FK_HOLDER[1]}" fk_out="${FK_HOLDER[0]}"
+ cat >&"$fk_in" <<'SQL'
+BEGIN;
+SET LOCAL statement_timeout='20s';
+DO $hold$
+DECLARE n bigint;
+BEGIN
+ PERFORM 1 FROM public.expenses e
+ JOIN public.powerhub_expense_offline_operation_results o ON e.id=o.expense_id AND e.tenant_id=o.tenant_id
+ WHERE o.tenant_id=10 AND o.operation_key='35900000-0000-4000-8000-000000000013'
+ FOR UPDATE OF e;
+ GET DIAGNOSTICS n=ROW_COUNT;
+ IF n<>1 THEN RAISE EXCEPTION 'expense FK parent holder mismatch'; END IF;
+ PERFORM 1 FROM public.account_transactions t
+ WHERE t.tenant_id=10 AND t.id IN (
+  SELECT transaction_id FROM public.powerhub_expense_offline_operation_results
+  WHERE tenant_id=10 AND operation_key='35900000-0000-4000-8000-000000000013'
+  UNION ALL
+  SELECT u.id FROM public.company_account_movement_operations o
+  CROSS JOIN LATERAL unnest(ARRAY[o.primary_transaction_id,o.counterpart_transaction_id]) u(id)
+  WHERE o.tenant_id=10 AND o.operation_key='35900000-0000-4000-8000-000000000012'
+ )
+ ORDER BY t.id FOR UPDATE OF t;
+ GET DIAGNOSTICS n=ROW_COUNT;
+ IF n<>3 THEN RAISE EXCEPTION 'account transaction FK parent holder mismatch'; END IF;
+END $hold$;
+SELECT 'FK_PARENTS_HELD';
+SQL
+ if ! IFS= read -r -t 10 held <&"$fk_out" || [[ "$held" != FK_PARENTS_HELD ]]; then
+  cat "$tmp/fk-holder.err" >&2
+  return 1
+ fi
+ actual="$(printf '%s\n' "SET lock_timeout='1500ms';" 'SET ROLE service_role;' "$candidate_transfer" "$expense_a" | run_sql)"
+ [[ "$actual" == "$transfer_expected"$'\n'"$expense_expected" ]]
+ printf '%s\n' 'ROLLBACK;' '\q' >&"$fk_in"
+ wait "$a_pid"
+ a_pid=''
+}
+run_fk_replay_check
+[[ "$(expense_fingerprint)" == "$expense_before" && "$(composed_fingerprint)" == "$composed_before" ]]
+echo PR359_COMPANY_TRANSFER_OFFLINE_EXPENSE_FK_PARENT_REPLAY_PASS
+
 # Different accounts still share the publication cursor. Hold a real expense
 # on account B while supplier reversal replay waits at the common tenant key.
 expense_b="SELECT expense_id::text||'|'||transaction_id::text||'|'||replayed::text FROM public.powerhub_create_expense_classified_idempotent(10,101,1,NULL,390025,'other','PR359 other account expense',2,'PR359-OTHER-EXPENSE','35900000-0000-4000-8000-000000000017','operating');"
