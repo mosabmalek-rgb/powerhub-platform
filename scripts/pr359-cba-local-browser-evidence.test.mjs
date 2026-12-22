@@ -4,7 +4,7 @@ import {verifyLocalBrowserEvidence,verifyLocalFinancialEvidence,verifyLocalMobil
 
 const revision = "a".repeat(40);
 const evidence = {
-  format: "powerhub-cba-local-browser-evidence-v4",
+  format: "powerhub-cba-local-browser-evidence-v5",
   sameCycleRecoveryEvidence:{realAuthenticatedHttp:true,syntheticHistoricalGrant:true,freshCommittedGrant:true,expiredAloneDenied:true,foreignDeviceDenied:true,exactReplay:true,changedPayloadDenied:true,pendingReviewRows:1,invoiceRows:0,crossCycleApproved:false},
   revision,
   scope: "independent disposable restore only",
@@ -16,6 +16,7 @@ const evidence = {
   authenticatedReload: true,
   offlineLeaseHours: 48,
   ownMountedFieldColdCapture:{independentDeviceReceipt:true,coldServiceWorker:true,draftsAfterReload:1,protectedOriginCalls:0,elapsed48Hours:false},
+  ownMountedFieldReplay:{unconfirmedCommitRetainedDraft:true,exactAuthenticatedReplay:true,acknowledgedAfterReload:true,pendingReviewRows:1,invoiceRows:0,issuanceDisabled:true},
   originLossLeaseUnchanged: true,
   cachedProfileBoundToLease: true,
   cachedProfileRetainedOnOriginLoss: true,
@@ -59,6 +60,10 @@ test("accepts the exact disposable browser evidence at its own revision", () => 
 test("rejects stale, incomplete or broader claims rather than finalizing them", () => {
   for (const value of [
     null, {...evidence, revision: "b".repeat(40)}, {...evidence, offlineLeaseHours: undefined},
+    {...evidence, ownMountedFieldReplay:undefined},
+    {...evidence, ownMountedFieldReplay:{...evidence.ownMountedFieldReplay,pendingReviewRows:2}},
+    {...evidence, ownMountedFieldReplay:{...evidence.ownMountedFieldReplay,invoiceRows:1}},
+    {...evidence, ownMountedFieldReplay:{...evidence.ownMountedFieldReplay,unconfirmedCommitRetainedDraft:false}},
     {...evidence, ownMountedFieldColdCapture:undefined},
     {...evidence, ownMountedFieldColdCapture:{...evidence.ownMountedFieldColdCapture,elapsed48Hours:true}},
     {...evidence, ownMountedFieldColdCapture:{...evidence.ownMountedFieldColdCapture,protectedOriginCalls:1}},

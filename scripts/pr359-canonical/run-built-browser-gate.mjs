@@ -68,6 +68,8 @@ const coldAssets=[coldRoot,coldRoot+"bootstrap.js",coldRoot+"queue.js"];
 let coldNetworkClosed=false;
 let coldNetworkRequests=0;
 let unavailable = false;
+// Armed only after the real disposable mounted browser captures its own draft.
+let mountedReview;
 const offlineNavigations = new Set();
 const applicationCalls = [];
 let successfulMe=0,successfulPassword=0;
@@ -144,6 +146,42 @@ const server = createServer(async (req, res) => {
         mountedIssueDevice=req.headers["x-powerhub-device-id"];
       }
       if(upstream.statusCode===200&&pathname==="/api/trpc/auth.me"&&req.headers.authorization?.startsWith("Bearer "))successfulMe++;
+      if(mountedReview?.device===req.headers["x-powerhub-device-id"]&&req.method==="POST"&&
+         pathname==="/api/trpc/powerhub.offlineReadings.reconnectReview"){
+        const probe=mountedReview;
+        let body="";
+        upstream.setEncoding("utf8");
+        upstream.on("data",chunk=>{
+          if(body.length<=16384)body+=chunk;
+          if(body.length>16384)upstream.destroy();
+        });
+        upstream.on("error",()=>{if(!res.headersSent)res.writeHead(502);res.end();});
+        upstream.on("end",()=>{
+          const attempt=++probe.responses;
+          let receipt;
+          try{
+            const decoded=JSON.parse(body);
+            const batched=new URLSearchParams(search).get("batch")==="1";
+            const envelope=batched?(Array.isArray(decoded)&&decoded.length===1?decoded[0]:null):decoded;
+            receipt=envelope?.result?.data?.json;
+          }catch{}
+          if(upstream.statusCode!==200||receipt?.status!=="pending_review"||
+             receipt?.readingValue!=="80.25"||!Number.isSafeInteger(receipt.readingId)||
+             (attempt===1 ? receipt.replayed!==false :
+               attempt!==2||receipt.replayed!==true||receipt.readingId!==probe.savedId)){
+            probe.invalid=true;
+            return res.writeHead(502).end();
+          }
+          if(attempt===1){
+            probe.savedId=receipt.readingId;
+            // Commit succeeded upstream, but the browser receives no receipt.
+            return res.writeHead(503).end();
+          }
+          res.writeHead(200,{"Content-Type":"application/json"});
+          return res.end(body);
+        });
+        return;
+      }
       res.writeHead(upstream.statusCode??502,upstream.headers);
       upstream.pipe(res);
     });
@@ -945,6 +983,38 @@ try {
           .map(name=>/^[a-zA-Z][a-zA-Z0-9_.]{0,95}$/.test(name)?name:"unclassified"))];
         assert.equal(coldCalls.length,0,"cold authorized field route reached protected procedures: "+coldProcedures.join(","));
         console.log("PR359_NATIVE_BUILT_MOUNTED_OWN_GRANT_COLD_CAPTURE_PASS own_device_committed=true real_gotrue=true service_worker=true disconnected=true local_drafts=1 after_reload=1 app_calls=0 elapsed_48h=false");
+        await askMountedParent({type:"cba-mounted-field-still-local"});
+        const beforeReconnect=applicationCalls.length;
+        mountedReview={device:mountedIssueDevice,responses:0,savedId:null,invalid:false};
+        unavailable=false;
+        await mounted.send("Network.emulateNetworkConditions",{
+          offline:false,latency:0,downloadThroughput:-1,uploadThroughput:-1,connectionType:"wifi",
+        },sessionId);
+        const reviewButton='[...document.querySelectorAll("button")].find(b=>b.textContent.trim()==="إرسال القراءات للمراجعة"&&!b.disabled)';
+        const ready=()=>inTab(`navigator.onLine===true && Boolean(${reviewButton}) && document.body.textContent.includes("المسودات: 1")`);
+        const clickReview=()=>inTab(`(()=>{(${reviewButton}).click();return true;})()`);
+        await until("Mounted queue did not recover its authenticated online review action",ready);
+        assert.equal(await clickReview(),true);
+        await until("Unconfirmed upstream commit did not retain the mounted draft",async()=>
+          mountedReview.responses===1 && await ready());
+        assert.equal(mountedReview.invalid,false);
+        await askMountedParent({type:"cba-mounted-field-pending-review"});
+        await tabGo(fieldPath+"?mounted-retry-after-lost-receipt");
+        await until("Lost receipt draft did not survive an online reload",ready);
+        assert.equal(await clickReview(),true);
+        await until("Mounted authenticated replay did not acknowledge the exact draft",async()=>
+          mountedReview.responses===2 && await inTab('document.body.textContent.includes("تم تأكيد استلام 1 قراءة للمراجعة.")&&document.body.textContent.includes("المسودات: 0")'));
+        assert.equal(mountedReview.invalid,false);
+        await tabGo(fieldPath+"?mounted-confirmed-after-reload");
+        await until("Acknowledged mounted draft returned after reload",()=>inTab(
+          'document.body.textContent.includes("التصريح صالح حتى")&&document.body.textContent.includes("المسودات: 0")'));
+        await askMountedParent({type:"cba-mounted-field-replay-verified"});
+        const afterReconnect=applicationCalls.slice(beforeReconnect);
+        assert.ok(!afterReconnect.some(path=>path.split(",").some(
+          procedure=>/powerhub\.(payments|invoices|notifications|reports|settlements)\./.test(procedure)
+           ||procedure.endsWith("powerhub.offlineReadings.issue"))),
+          "mounted replay may not reissue the grant or request financial or messaging data");
+        console.log("PR359_NATIVE_BUILT_MOUNTED_FIELD_REPLAY_PASS lost_receipt_retained=true exact_replay=true pending_after_reload=0 pending_review_rows=1 invoices=0 signing_key_off=true elapsed_48h=false");
       }finally{unavailable=false;await mounted.send("Target.disposeBrowserContext",{browserContextId});}
     }finally{mounted.socket.close();}
     // Only fixed scope and successful assertions are exported, never data
@@ -952,9 +1022,10 @@ try {
     assert.ok(durableReviewAcknowledgement,"missing cold browser acknowledgement evidence");
     assert.ok(mountedFieldQueueEvidence&&verificationOnlyReconnectVerified,"missing mounted field or signing-key withdrawal evidence");
     await writeFile(evidencePath,JSON.stringify({
-      format:"powerhub-cba-local-browser-evidence-v4",revision,durableReviewAcknowledgement,sameCycleRecoveryEvidence,
+      format:"powerhub-cba-local-browser-evidence-v5",revision,durableReviewAcknowledgement,sameCycleRecoveryEvidence,
       mountedFieldQueueEvidence,verificationOnlyReconnectVerified,
       ownMountedFieldColdCapture:{independentDeviceReceipt:true,coldServiceWorker:true,draftsAfterReload:1,protectedOriginCalls:0,elapsed48Hours:false},
+      ownMountedFieldReplay:{unconfirmedCommitRetainedDraft:true,exactAuthenticatedReplay:true,acknowledgedAfterReload:true,pendingReviewRows:1,invoiceRows:0,issuanceDisabled:true},
       scope:"independent disposable restore only",
       realPasswordExchanges:1,authenticatedReload:true,
       secondDevicePasswordAccepted:true,secondDeviceOfflineLeaseDenied:true,

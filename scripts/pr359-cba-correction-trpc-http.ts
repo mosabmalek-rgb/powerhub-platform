@@ -805,6 +805,22 @@ async function main(){
    return receipt;
   };
   let mountedArmAt:number|undefined,mountedReceiptSealed=false;
+  const mountedReviewState=()=>cloneSql("SELECT count(*),count(*) FILTER (WHERE status='pending_review' AND reading_value=80.25),"+
+   "(SELECT count(*) FROM public.invoices WHERE subscriber_id="+mountedSubscriber+
+   ") FROM public.meter_readings WHERE subscriber_id="+mountedSubscriber);
+  let mountedReplayStage=0;
+  const checkMountedReview=async(type:unknown,message:unknown)=>{
+   assert.ok(mountedReceiptSealed&&!process.env.POWERHUB_CBA_OFFLINE_PRIVATE_JWK);
+   const stages=["cba-mounted-field-still-local","cba-mounted-field-pending-review","cba-mounted-field-replay-verified"] as const;
+   assert.ok(mountedReplayStage<stages.length);
+   const expected=stages[mountedReplayStage];
+   assert.equal(type,expected);
+   z.object({type:z.literal(expected)}).strict().parse(message);
+   assert.equal(await mountedReviewState(),mountedReplayStage===0?"0|0|0":"1|1|0",
+    "mounted fixture must have no write while offline and exactly one pending review after either online attempt");
+   mountedReplayStage++;
+   return expected+"-ack";
+  };
   const mountedFence=()=>cloneSql("SELECT device_id,extract(epoch FROM reserved_until)::bigint "+
    "FROM powerhub_private.cba_offline_reading_device_fences WHERE user_id='"+mountedSubject+"'::uuid");
   const mountedStage=async(message:unknown)=>{
@@ -835,6 +851,11 @@ async function main(){
      ()=>{delete process.env.POWERHUB_CBA_OFFLINE_PRIVATE_JWK;if(browser.connected)browser.send({type:type+"-ack",passed:false});});
     return;
    }
+   if(type==="cba-mounted-field-still-local"||type==="cba-mounted-field-pending-review"||type==="cba-mounted-field-replay-verified"){
+    void checkMountedReview(type,message).then(type=>{if(browser.connected)browser.send({type,passed:true});},
+     ()=>{if(browser.connected)browser.send({type:type+"-ack",passed:false});});
+    return;
+   }
    void completeBrowserReview(message).then(
     receipt=>{if(browser.connected)browser.send({type:"cba-cached-review-receipt",passed:true,receipt,verificationOnlyReconnectVerified,sameCycleRecoveryEvidence});},
     error=>{
@@ -849,8 +870,8 @@ async function main(){
   assert.equal(persistedReviewVerified,true,"persisted Chromium draft reconnect was not verified");
   assert.equal(mountedReceiptSealed,true,"mounted browser did not issue a real device-bound grant");
   assert.equal(process.env.POWERHUB_CBA_OFFLINE_PRIVATE_JWK,undefined,"disposable key must be withdrawn before offline capture");
-  assert.equal(await cloneSql("SELECT (SELECT count(*) FROM public.meter_readings WHERE subscriber_id="+mountedSubscriber+
-   "),(SELECT count(*) FROM public.invoices WHERE subscriber_id="+mountedSubscriber+")"),"0|0","offline-only fixture must remain local");
+  assert.equal(mountedReplayStage,3,"mounted browser reconnect did not complete all database verification stages");
+  assert.equal(await mountedReviewState(),"1|1|0","mounted draft must leave one review row and no invoice");
   // After all reading/application checks, exercise the real settlement
   // lifecycle on the disposable clone only, through the same protected API.
   const createSettlement={...settlementScope,actualCash:222,notes:"Disposable CB-A reconciliation lifecycle"};

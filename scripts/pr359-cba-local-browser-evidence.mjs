@@ -9,7 +9,7 @@ export function verifyLocalBrowserEvidence(evidence, revision) {
   const sameCycleRecoveryEvidence=verifySameCycleRecoveryEvidence(evidence?.sameCycleRecoveryEvidence);
   assert.match(revision, /^[0-9a-f]{40}$/);
   assert.deepEqual(evidence, {
-    format: "powerhub-cba-local-browser-evidence-v4",
+    format: "powerhub-cba-local-browser-evidence-v5",
     sameCycleRecoveryEvidence,
     revision,
     scope: "independent disposable restore only",
@@ -21,6 +21,7 @@ export function verifyLocalBrowserEvidence(evidence, revision) {
     authenticatedReload: true,
     offlineLeaseHours: 48,
     ownMountedFieldColdCapture:{independentDeviceReceipt:true,coldServiceWorker:true,draftsAfterReload:1,protectedOriginCalls:0,elapsed48Hours:false},
+    ownMountedFieldReplay:{unconfirmedCommitRetainedDraft:true,exactAuthenticatedReplay:true,acknowledgedAfterReload:true,pendingReviewRows:1,invoiceRows:0,issuanceDisabled:true},
     originLossLeaseUnchanged: true,
     cachedProfileBoundToLease: true,
     cachedProfileRetainedOnOriginLoss: true,
