@@ -179,7 +179,8 @@ const required=[
  "server/offline-reading-runtime-router.ts",
  "server/offline-reading-runtime-router.test.ts",
  "scripts/pr359-canonical/offline-reading-browser-proof.ts",
- "scripts/pr359-cba-provider-fingerprint.mjs","scripts/pr359-cba-provider-components.sql","scripts/pr359-cba-provider-components.mjs","docs/security/pr359-cba-staging-provider-components-20261217.json","supabase/tests/pr359_cba_provider_realtime_rollback.sql","supabase/tests/pr359_cba_offline_issuer_fence.sql","scripts/pr359-cba-offline-issuer-race.sh","supabase/tests/pr359_cba_offline_issuer_live_device.sql"
+ "scripts/pr359-cba-provider-fingerprint.mjs","scripts/pr359-cba-provider-components.sql","scripts/pr359-cba-provider-components.mjs","docs/security/pr359-cba-staging-provider-components-20261217.json","supabase/tests/pr359_cba_provider_realtime_rollback.sql",
+ "client/src/lib/chatReceipts.ts","client/src/lib/chat-realtime-event.ts","client/src/lib/chat-realtime-event.test.ts","supabase/tests/pr359_cba_offline_issuer_fence.sql","scripts/pr359-cba-offline-issuer-race.sh","supabase/tests/pr359_cba_offline_issuer_live_device.sql"
 ];
 const bindings=required.map(path=>{
  const row=inventory.candidateInputs.find(r=>r.path===path);
