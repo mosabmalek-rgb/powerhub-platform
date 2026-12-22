@@ -2568,6 +2568,91 @@ SQL
   auto_supplier="$(sql -qAt -c "SELECT supplier_id FROM public.supplier_purchases
     WHERE tenant_id=$tenant AND site_id=$site AND id=$receipt_purchase" </dev/null)"
   [[ "$auto_supplier" =~ ^[1-9][0-9]*$ ]]
+  # Hold the exact cash row. The real batch writer must already hold its
+  # supplier in a mode compatible with the single writer's FK KEY SHARE.
+  local supplier_test_account supplier_batch_call supplier_single_call supplier_batch_first supplier_single_first
+  supplier_test_account="$(sql -qAt -c "INSERT INTO public.company_accounts
+    (tenant_id,name,account_type,opening_balance,color,is_active)
+    VALUES($tenant,'Disposable supplier lock test cash','cash',30,'#64748b',true) RETURNING id" </dev/null)"
+  [[ "$supplier_test_account" =~ ^[1-9][0-9]*$ ]]
+  supplier_batch_call="SELECT payment_id,replayed FROM public.powerhub_inventory_record_supplier_payment_batch(
+    $tenant,$site,$actor,$auto_supplier,$supplier_test_account,2,'$receipt_date',NULL,NULL,'cba-supplier-rank:batch',
+    jsonb_build_array(jsonb_build_object('purchase_id',$receipt_purchase,'amount',2)))"
+  supplier_single_call="SELECT payment_id,replayed FROM public.powerhub_inventory_record_supplier_payment(
+    $tenant,$site,$actor,$receipt_purchase,$supplier_test_account,1,'$receipt_date',NULL,NULL,'cba-supplier-rank:single')"
+  rm -f "$work/release"
+  cba_hold_until_observed "$work" ROLLBACK >"$work/supplier-rank-holder" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL idle_in_transaction_session_timeout='35s';
+SET LOCAL application_name='cba_supplier_rank_cash';
+SELECT id FROM public.company_accounts WHERE tenant_id=$tenant AND id=$supplier_test_account FOR UPDATE;
+SQL
+  raw_holder=$!
+  ready=false
+  for _ in $(seq 1 50); do
+    if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+      AND application_name='cba_supplier_rank_cash' AND state='idle in transaction' AND wait_event='ClientRead')" </dev/null)" == t ]]; then ready=true; break; fi
+    kill -0 "$raw_holder" 2>/dev/null || break
+    sleep .1
+  done
+  [[ "$ready" == true ]] || { cat "$work/supplier-rank-holder" >&2; exit 1; }
+  sql -qAt >"$work/supplier-rank-writer" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL statement_timeout='22s';
+SET LOCAL application_name='cba_supplier_rank_batch';
+$supplier_batch_call;
+ROLLBACK;
+SQL
+  writer=$!
+  blocked=false
+  for _ in $(seq 1 50); do
+    if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity w
+      JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(w.pid))
+      JOIN pg_locks l ON l.pid=w.pid AND l.locktype='transactionid' AND NOT l.granted
+      JOIN pg_locks b ON b.pid=h.pid AND b.locktype=l.locktype AND b.transactionid=l.transactionid AND b.granted
+      WHERE w.datname=current_database() AND h.datname=current_database()
+      AND w.application_name='cba_supplier_rank_batch' AND h.application_name='cba_supplier_rank_cash')" </dev/null)" == t ]]; then blocked=true; break; fi
+    kill -0 "$writer" 2>/dev/null || break
+    sleep .1
+  done
+  [[ "$blocked" == true ]] || { cat "$work/supplier-rank-holder" "$work/supplier-rank-writer" >&2; exit 1; }
+  [[ "$(sql -qAt -c "BEGIN; SELECT id FROM public.suppliers
+    WHERE tenant_id=$tenant AND id=$auto_supplier FOR KEY SHARE NOWAIT; ROLLBACK;" </dev/null)" == "$auto_supplier" ]]
+  sql -qAt <<SQL
+DO \$probe\$
+BEGIN
+ PERFORM 1 FROM public.suppliers WHERE tenant_id=$tenant AND id=$auto_supplier FOR NO KEY UPDATE NOWAIT;
+ RAISE EXCEPTION 'CB_A_SUPPLIER_BATCH_DID_NOT_SERIALIZE_SUPPLIER_MUTATION';
+EXCEPTION WHEN lock_not_available THEN NULL;
+END \$probe\$;
+SQL
+  : >"$work/release"
+  wait "$raw_holder" || { cat "$work/supplier-rank-holder" >&2; exit 1; }; raw_holder=
+  wait "$writer" || { cat "$work/supplier-rank-writer" >&2; exit 1; }; writer=
+  grep -Eq '^[1-9][0-9]*[|]f$' "$work/supplier-rank-writer"
+  [[ "$(sql -qAt -c "SELECT NOT EXISTS(SELECT 1 FROM public.supplier_payments
+    WHERE tenant_id=$tenant AND site_id=$site AND company_account_id=$supplier_test_account)
+    AND NOT EXISTS(SELECT 1 FROM public.account_transactions
+    WHERE tenant_id=$tenant AND site_id=$site AND account_id=$supplier_test_account)" </dev/null)" == t ]]
+  supplier_single_first="$(sql -qAt -c "SET ROLE service_role; $supplier_single_call" </dev/null)"
+  supplier_batch_first="$(sql -qAt -c "SET ROLE service_role; $supplier_batch_call" </dev/null)"
+  [[ "$supplier_single_first" =~ ^[1-9][0-9]*[|]f$ && "$supplier_batch_first" =~ ^[1-9][0-9]*[|]f$ ]]
+  [[ "${supplier_single_first%|f}" != "${supplier_batch_first%|f}" ]]
+  [[ "$(sql -qAt -c "SET ROLE service_role; $supplier_single_call" </dev/null)" == "${supplier_single_first%|f}|t" ]]
+  [[ "$(sql -qAt -c "SET ROLE service_role; $supplier_batch_call" </dev/null)" == "${supplier_batch_first%|f}|t" ]]
+  [[ "$(sql -qAt -c "SELECT count(*)=2 AND count(DISTINCT p.id)=2 AND sum(p.amount)=3
+      AND bool_and(a.amount=p.amount AND t.amount=p.amount AND t.transaction_type='withdrawal'
+       AND t.related_supplier_payment_id=p.id AND t.account_id=p.company_account_id)
+    FROM public.supplier_payments p
+    JOIN public.supplier_payment_allocations a ON a.tenant_id=p.tenant_id AND a.payment_id=p.id
+    JOIN public.account_transactions t ON t.tenant_id=p.tenant_id AND t.site_id=p.site_id AND t.id=p.account_transaction_id
+    WHERE p.tenant_id=$tenant AND p.site_id=$site AND p.supplier_id=$auto_supplier
+      AND p.company_account_id=$supplier_test_account AND a.purchase_id=$receipt_purchase
+      AND p.operation_key IN ('cba-supplier-rank:single','cba-supplier-rank:batch')
+    HAVING (SELECT count(*) FROM public.account_transactions
+      WHERE tenant_id=$tenant AND site_id=$site AND account_id=$supplier_test_account)=2" </dev/null)" == t ]]
+  echo 'PR359_CBA_RESTORED_SUPPLIER_BATCH_FK_LOCK_PASS exact_account_wait=true fk_share_free=true supplier_mutation_serialized=true rollback_clean=true single_batch_replay=true global_order_approved=false' >&2
   auto_key='cba-receipt-pair:auto-counterexample'
   auto_call="SELECT purchase_id,receipt_id,replayed FROM public.powerhub_inventory_purchase_auto_receive(
     $tenant,$site,$actor,$auto_supplier,$receipt_wh,'CBA-AUTO-CURSOR-PAIR','$receipt_date',NULL,30,

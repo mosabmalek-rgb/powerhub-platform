@@ -268,6 +268,30 @@ BEGIN
   RAISE NOTICE 'PR359_CBA_SCOPED_ACCOUNT_ROW_LOCK_INSTALL_PASS; routines=%; operation locks and ACLs unchanged',total;
 END;
 $account_lane$;
+-- Single-document payment holds cash then inserts a supplier FK child.
+-- Batch holds the supplier before cash. Keep supplier mutation serialized
+-- while allowing the FK's KEY SHARE to proceed alongside the batch.
+DO $supplier_batch_fk_lane$
+DECLARE
+ target regprocedure := 'public.powerhub_inventory_record_supplier_payment_batch(bigint,bigint,bigint,bigint,bigint,numeric,date,text,text,text,jsonb)'::regprocedure;
+ anchor constant text := 'where s.tenant_id=p_tenant_id and s.id=p_supplier_id for update;';
+ replacement constant text := 'where s.tenant_id=p_tenant_id and s.id=p_supplier_id for no key update;';
+ original text; expected text; before_meta jsonb; after_meta jsonb;
+BEGIN
+ SELECT pg_get_functiondef(p.oid),to_jsonb(p)-'prosrc' INTO STRICT original,before_meta
+ FROM pg_catalog.pg_proc p WHERE p.oid=target;
+ IF (length(original)-length(replace(original,anchor,'')))<>length(anchor)
+  OR strpos(original,anchor)>=strpos(original,'select ca.* into v_account from public.company_accounts ca')
+  OR strpos(original,'if not v_supplier.is_active')=0
+ THEN RAISE EXCEPTION 'CB_A_SUPPLIER_BATCH_FK_LOCK_ANCHOR_DRIFT'; END IF;
+ expected:=replace(original,anchor,replacement);
+ EXECUTE expected;
+ SELECT to_jsonb(p)-'prosrc' INTO STRICT after_meta FROM pg_catalog.pg_proc p WHERE p.oid=target;
+ IF after_meta IS DISTINCT FROM before_meta OR pg_get_functiondef(target) IS DISTINCT FROM expected
+ THEN RAISE EXCEPTION 'CB_A_SUPPLIER_BATCH_FK_LOCK_METADATA_DRIFT'; END IF;
+ RAISE NOTICE 'PR359_CBA_SUPPLIER_BATCH_FK_COMPATIBLE_LOCK_INSTALL_PASS; same supplier scoping and ACLs';
+END;
+$supplier_batch_fk_lane$;
 -- Keep the existing operation/account/purchase/stock order, but acquire this
 -- new movement's D4 month before INSERT takes the settlement-site mutex.
 -- A returned purchase's business return_date still governs its settlement
