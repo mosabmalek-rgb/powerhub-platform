@@ -7,6 +7,7 @@ import {createHash} from "node:crypto";
 import {pathToFileURL} from "node:url";
 import {verifyLocalCollectorRaceEvidence,verifySameCycleRecoveryEvidence} from "./pr359-cba-local-browser-evidence.mjs";
 
+import {verifyRestoredTargetReadiness} from "./pr359-cba-compare-target-readiness.mjs";
 import {approvedSeedContentDigests} from "./pr359-cba-reference-seed-contract.mjs";
 
 export const requiredRuns = [
@@ -22,7 +23,7 @@ export const requiredRuns = [
 const requiredEvidence=["verified-candidate-manifest.txt","independent-parity-report.json",
  "local-accounting-document-closure.json","local-v2-preflight.json","local-browser-evidence.json",
  "local-collector-race.json","a5-disposition.json","historical-live-source-archive.json",
- "reference-seed-committed-counts.json"];
+ "reference-seed-committed-counts.json","target-readiness-probe.sql","restored-target-catalog-readiness.json"];
 export function evaluateUnifiedCandidate(revision,runs,acceptance,manifest){
  assert.match(revision,/^[a-f0-9]{40}$/);
  assert.equal(runs.length,requiredRuns.length);
@@ -125,6 +126,8 @@ function main(){
   assert.match(name,/^[a-z0-9][a-z0-9.-]+$/);assert.match(sha,/^[a-f0-9]{64}$/);
   assert.equal(createHash("sha256").update(read(name)).digest("hex"),sha,name);
  }
+ assert.deepEqual(read("target-readiness-probe.sql"),readFileSync(new URL("./pr359-cba-target-catalog-readiness.sql",import.meta.url)),"restored readiness probe differs from source");
+ verifyRestoredTargetReadiness(JSON.parse(read("restored-target-catalog-readiness.json")));
  const restoredCollector=verifyLocalCollectorRaceEvidence(JSON.parse(read("local-collector-race.json")),revision);
  assert.deepEqual(acceptance.collectorLockBoundary,restoredCollector,"collector summary differs from linked restored evidence");
  const result=evaluateUnifiedCandidate(revision,JSON.parse(readFileSync(runsPath,"utf8")),acceptance,manifest);

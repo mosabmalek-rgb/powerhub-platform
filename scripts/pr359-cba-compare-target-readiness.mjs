@@ -64,12 +64,16 @@ function validate(v, label) {
     && (!v.session.cronLauncherOff || v.session.cronLauncherSettingObserved), 'session');
 }
 
-export function compareTargetReadiness(candidate, target) {
+export function verifyRestoredTargetReadiness(candidate) {
   validate(candidate, 'candidate');
-  validate(target, 'target');
   if (!candidate.catalogInputsPresent || !candidate.session.cronLauncherOff) {
     throw new Error('candidate: complete isolated restore evidence required');
   }
+}
+
+export function compareTargetReadiness(candidate, target) {
+  verifyRestoredTargetReadiness(candidate);
+  validate(target, 'target');
   const differences = [];
   const record = (field, a, b) => { if (a !== b) differences.push(field); };
   record('postgresMajor', Math.floor(candidate.serverVersionNum / 10000), Math.floor(target.serverVersionNum / 10000));
