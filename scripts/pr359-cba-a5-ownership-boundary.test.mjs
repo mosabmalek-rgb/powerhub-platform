@@ -2,7 +2,7 @@ import {readFileSync} from "node:fs";
 import {createHash} from "node:crypto";
 import test from "node:test";
 import assert from "node:assert/strict";
-import {verifyOwnershipBoundary,reconcileIncomingReview,verifyProtectedArchiveFingerprints} from "./pr359-cba-a5-ownership-boundary.mjs";
+import {verifyOwnershipBoundary,reconcileIncomingReview,verifyProtectedArchiveFingerprints,verifyApplicationSourceCohort} from "./pr359-cba-a5-ownership-boundary.mjs";
 
 const revision="a".repeat(40);
 function fixture(){
@@ -120,5 +120,37 @@ test("protected archive independently matches archived capture and rejects chang
  ]){
   const changed=structuredClone(archive);mutate(changed);
   assert.throws(()=>verifyProtectedArchiveFingerprints(changed,fingerprints,expected));
+ }
+});
+
+test("application source cohort binds exact source anchors and dump roots without approving ownership",()=>{
+ const path="supabase/migrations/0001_example.sql";
+ const bytes=Buffer.from("-- note\nCREATE FUNCTION example() RETURNS void AS $$ SELECT $$ LANGUAGE sql;\n");
+ const blob=createHash("sha1").update("blob "+bytes.length+"\0").update(bytes).digest("hex");
+ const sha256=createHash("sha256").update(bytes).digest("hex");
+ const root={schema:"public",kind:"function",id:"example()",owner:"postgres",extension_name:"",
+  acl_sha256:"1".repeat(64),definition_sha256:"2".repeat(64),security_definer:false,anon_execute:false,authenticated_execute:false};
+ const historical={...root,definition_sha256:"3".repeat(64)};
+ const row={...root,classification:"APP_OWNED_CANDIDATE",reviewerLane:"definition_or_structure_change",
+  metadataFields:["definition_sha256"],lexicalSourceAnchors:[{file:path,blob,firstLine:2}],
+  ownershipApproved:false,dependencyClosureApproved:false,retirementApproved:false};
+ const args=[{objects:[root]},{rows:[row],counts:{reviewLanes:{definition_or_structure_change:1}}},
+  {objects:[historical]},{migrations:[{path,blob,sha256,bytes:bytes.length}],candidateInputs:[]},
+  "-- Name: example(); Type: FUNCTION; Schema: public; Owner: postgres\n"+bytes,()=>bytes];
+ const result=verifyApplicationSourceCohort(...args);
+ assert.deepEqual(result.counts,{newCandidate:0,definitionOnly:1,structureOnly:0});
+ assert.equal(result.catalogRoots,1);assert.equal(result.sourceAnchors,1);
+ assert.equal(result.ownershipApproved,false);
+ for(const mutate of [
+  a=>a[1].rows[0].lexicalSourceAnchors[0].firstLine=1,
+  a=>a[1].rows[0].lexicalSourceAnchors[0].blob="4".repeat(40),
+  a=>a[2].objects[0].anon_execute=true,
+  a=>a[4]=a[4].replace("Owner: postgres","Owner: other"),
+  a=>a[4]+="\n"+a[4],
+  a=>a[5]=()=>Buffer.from("different"),
+  a=>a[1].rows[0].ownershipApproved=true,
+ ]){
+  const copy=[...structuredClone(args.slice(0,5)),args[5]];
+  mutate(copy);assert.throws(()=>verifyApplicationSourceCohort(...copy));
  }
 });

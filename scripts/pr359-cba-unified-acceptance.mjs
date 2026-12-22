@@ -7,6 +7,9 @@ import {createHash} from "node:crypto";
 import {pathToFileURL} from "node:url";
 import {verifyLocalCollectorRaceEvidence,verifySameCycleRecoveryEvidence} from "./pr359-cba-local-browser-evidence.mjs";
 
+import {verifyRestoredLockCohort} from "./pr359-cba-compare-lock-cohort.mjs";
+import {reportDisposableRuntimeBoundary} from "./pr359-cba-disposable-runtime-boundary.mjs";
+import {verifyApplicationSourceCohort} from "./pr359-cba-a5-ownership-boundary.mjs";
 import {verifyRestoredTargetReadiness} from "./pr359-cba-compare-target-readiness.mjs";
 import {approvedSeedContentDigests} from "./pr359-cba-reference-seed-contract.mjs";
 
@@ -23,7 +26,7 @@ export const requiredRuns = [
 const requiredEvidence=["verified-candidate-manifest.txt","independent-parity-report.json",
  "local-accounting-document-closure.json","local-v2-preflight.json","local-browser-evidence.json",
  "local-collector-race.json","a5-disposition.json","historical-live-source-archive.json",
- "reference-seed-committed-counts.json","target-readiness-probe.sql","restored-target-catalog-readiness.json"];
+ "reference-seed-committed-counts.json","target-readiness-probe.sql","restored-target-catalog-readiness.json","lock-cohort-probe.sql","restored-lock-cohort.txt","application-schema.sql","source-inventory.json"];
 export function evaluateUnifiedCandidate(revision,runs,acceptance,manifest){
  assert.match(revision,/^[a-f0-9]{40}$/);
  assert.equal(runs.length,requiredRuns.length);
@@ -70,6 +73,14 @@ export function evaluateUnifiedCandidate(revision,runs,acceptance,manifest){
  assert.equal(b.revision,revision);assert.equal(b.verificationOnlyReconnectVerified,true);
  verifySameCycleRecoveryEvidence(b.sameCycleRecoveryEvidence);
  assert.equal(b.mountedFieldQueueEvidence.financialOrMessagingQueries,0);
+ const catalog=acceptance.restoredLockCohort;
+ assert.equal(catalog.scope,"restored catalog fingerprints only");
+ assert.equal(catalog.relations,14);
+ assert.ok(Number.isSafeInteger(catalog.routines)&&catalog.routines>=10);
+ for(const field of ["triggerDefinitions","foreignKeys"])assert.ok(Number.isSafeInteger(catalog[field])&&catalog[field]>0);
+ assert.match(catalog.routineDigest,/^[a-f0-9]{64}$/);
+ assert.equal(catalog.hostedCompatibilityApproved,false);
+ assert.equal(catalog.globalOrderApproved,false);
  assert.equal(l.revision,revision);assert.equal(l.closeWaitObservedInAllCases,true);
  assert.equal(l.notificationsQueued,0);
  assert.equal(l.scopedLockChecks?.stockCorrectionBeforeHistoricalCloseAndExactReplay,true);
@@ -77,6 +88,23 @@ export function evaluateUnifiedCandidate(revision,runs,acceptance,manifest){
  assert.equal(o.catalogCoverageVerified,true);
  assert.ok(Number.isSafeInteger(o.unresolvedFrontierCount)&&o.unresolvedFrontierCount>=0);
  assert.equal(acceptance.incomingCatalogReview.ownershipFrontierUnchanged,o.unresolvedFrontierCount);
+ const cohort=acceptance.applicationSourceCohort;
+ assert.equal(cohort.scope,"exact source and dump provenance only");
+ assert.ok(Number.isSafeInteger(cohort.catalogRoots)&&cohort.catalogRoots>0);
+ assert.equal(cohort.catalogRoots,cohort.rows.length);
+ assert.equal(cohort.catalogRoots,Object.values(cohort.counts).reduce((a,b)=>a+b,0));
+ assert.ok(cohort.catalogRoots<=o.unresolvedFrontierCount);
+ for(const flag of ["ownershipApproved","dependencyClosureApproved","retirementApproved"])assert.equal(cohort[flag],false);
+
+ const restrictions=acceptance.disposableRuntimeBoundary;
+ assert.equal(restrictions.scope,"current disposable candidate runtime restriction inventory");
+ assert.equal(restrictions.databaseRoutines.length,12);
+ assert.equal(new Set(restrictions.databaseRoutines.map(r=>r.signature)).size,12);
+ assert.ok(restrictions.databaseRoutines.every(r=>r.disposableDatabaseOnly===true));
+ assert.equal(restrictions.triggerAttachments.length,1);
+ assert.deepEqual(Object.keys(restrictions.localServerRoutes).sort(),["depositCorrections","offlineReadings"]);
+ assert.ok(Object.values(restrictions.localServerRoutes).every(r=>r.localDevelopmentOnly===true));
+ for(const flag of ["hostedCompatibilityApproved","guardRemovalAuthorized","releaseAuthorized"])assert.equal(restrictions[flag],false,flag);
  assert.equal(acceptance.sequenceAclReview.ownerUnchanged,true);
  assert.deepEqual(acceptance.sequenceAclReview.removedBrowserRoleGrants,["anon","authenticated"]);
  const archive=acceptance.protectedArchiveFingerprintReview;
@@ -128,6 +156,20 @@ function main(){
  }
  assert.deepEqual(read("target-readiness-probe.sql"),readFileSync(new URL("./pr359-cba-target-catalog-readiness.sql",import.meta.url)),"restored readiness probe differs from source");
  verifyRestoredTargetReadiness(JSON.parse(read("restored-target-catalog-readiness.json")));
+ assert.deepEqual(read("lock-cohort-probe.sql"),readFileSync(new URL("./pr359-cba-target-lock-cohort.sql",import.meta.url)),"restored lock probe differs from source");
+ assert.deepEqual(acceptance.restoredLockCohort,verifyRestoredLockCohort(read("restored-lock-cohort.txt").toString("utf8")),"restored lock cohort differs from exact inputs");
+
+ const j=name=>JSON.parse(read(name));
+ const historical=JSON.parse(readFileSync(new URL("../docs/security/pr359-r4-staging-live-ownership-fingerprints-20261123.json",import.meta.url)));
+ assert.deepEqual(acceptance.applicationSourceCohort,
+  verifyApplicationSourceCohort(j("candidate-catalog.json"),j("a5-disposition.json"),historical,j("source-inventory.json"),read("application-schema.sql").toString("utf8"),readFileSync),
+  "application cohort provenance differs from exact inputs");
+
+ assert.deepEqual(acceptance.disposableRuntimeBoundary,
+  reportDisposableRuntimeBoundary(read("application-schema.sql").toString("utf8"),
+   readFileSync(new URL("../server/financial-deposit-correction-candidate-router.ts",import.meta.url),"utf8"),
+   readFileSync(new URL("../server/offline-reading-runtime-router.ts",import.meta.url),"utf8")),
+  "disposable runtime restriction inventory differs from exact inputs");
  const restoredCollector=verifyLocalCollectorRaceEvidence(JSON.parse(read("local-collector-race.json")),revision);
  assert.deepEqual(acceptance.collectorLockBoundary,restoredCollector,"collector summary differs from linked restored evidence");
  const result=evaluateUnifiedCandidate(revision,JSON.parse(readFileSync(runsPath,"utf8")),acceptance,manifest);

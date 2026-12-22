@@ -9,7 +9,9 @@ import {verifyLocalBrowserEvidence,verifyLocalFinancialEvidence,verifyLocalMobil
 import {verifyLocalProviderRestore,compareHostedProviderObservation} from "./pr359-cba-provider-fingerprint.mjs";
 import {compareProviderComponents} from "./pr359-cba-provider-components.mjs";
 import {verifyReferenceSeedContract,verifyApprovedSeedContent,approvedSeedContentDigests} from "./pr359-cba-reference-seed-contract.mjs";
-import {verifyOwnershipBoundary,reconcileIncomingReview,verifyProtectedArchiveFingerprints} from "./pr359-cba-a5-ownership-boundary.mjs";
+import {verifyRestoredLockCohort} from "./pr359-cba-compare-lock-cohort.mjs";
+import {reportDisposableRuntimeBoundary} from "./pr359-cba-disposable-runtime-boundary.mjs";
+import {verifyOwnershipBoundary,reconcileIncomingReview,verifyProtectedArchiveFingerprints,verifyApplicationSourceCohort} from "./pr359-cba-a5-ownership-boundary.mjs";
 import {sequenceIdentity,verifySmsSequenceAclChange} from "./pr359-cba-a5-sequence-acl.mjs";
 const [dir]=process.argv.slice(2);
 assert.ok(dir&&process.argv.length===3);
@@ -27,6 +29,8 @@ const browser=verifyLocalBrowserEvidence(json("local-browser-evidence.json"),rev
 const provider=verifyLocalProviderRestore(json("provider-restore-evidence.json"),revision);
 assert.deepEqual(read("provider-fingerprint.sql"),readFileSync("scripts/pr359-cba-provider-fingerprint.sql"));
 assert.deepEqual(read("target-readiness-probe.sql"),readFileSync("scripts/pr359-cba-target-catalog-readiness.sql"));
+assert.deepEqual(read("lock-cohort-probe.sql"),readFileSync("scripts/pr359-cba-target-lock-cohort.sql"));
+const restoredLockCohort=verifyRestoredLockCohort(read("restored-lock-cohort.txt").toString("utf8"));
 const finance=verifyLocalFinancialEvidence(json("local-financial-evidence.json"),revision);
 const accountingDocumentClosure=json("local-accounting-document-closure.json");
 assert.deepEqual(accountingDocumentClosure,{format:"powerhub-cba-accounting-document-closure-v1",scope:"independent disposable restore only",receiptCorrections:3,refundRecoveries:3,applicationReversals:3,distinctOriginalJournals:9,distinctOutcomeJournals:9,makerCheckerAuditMatches:9,matchedDocuments:27,documentMismatches:0,orphanJournalEntries:0,liabilityDifference:0,chartClassAndNormalSideVerified:true,subscriberPeriodCutoffsVerified:2,subscriberLiabilityMismatches:0,unboundLiabilityLines:0,receiptLotsMatchLedgerAndGL:true,allPostedSourceFingerprintsVerified:true,currentLiability:223,applicationTableWrites:0,sourceLockTransactionRolledBack:true,accountingCertification:"NOT_CERTIFIED",accountingMappingApproved:false,releaseAuthorized:false});
@@ -86,6 +90,8 @@ assert.equal(incomingCatalogReview.ownershipFrontierUnchanged,ownershipBoundary.
 const historicalFingerprintsPath="docs/security/pr359-r4-staging-live-ownership-fingerprints-20261123.json";
 const historicalAdjacencyPath="docs/security/pr359-r4-staging-root-dependency-digests-20261123.json";
 const historicalFingerprints=JSON.parse(readFileSync(historicalFingerprintsPath,"utf8"));
+const applicationSourceCohort=verifyApplicationSourceCohort(catalog,disposition,historicalFingerprints,json("source-inventory.json"),read("application-schema.sql").toString("utf8"),readFileSync);
+const disposableRuntimeBoundary=reportDisposableRuntimeBoundary(read("application-schema.sql").toString("utf8"),readFileSync("server/financial-deposit-correction-candidate-router.ts","utf8"),readFileSync("server/offline-reading-runtime-router.ts","utf8"));
 const historicalArchivePath="docs/security/pr359-cba-historical-live-source-archive-20261216.json";
 const historicalArchiveBytes=read("historical-live-source-archive.json");
 assert.deepEqual(historicalArchiveBytes,readFileSync(historicalArchivePath),"candidate archive must preserve reviewed repository bytes");
@@ -158,7 +164,7 @@ const required=[
  "supabase/tests/fixtures/pr359_cba_field_reader_order_candidate_20261210.sql","supabase/tests/field_reading_distribution.sql",
  "scripts/pr359-cba-a2-cutover-preflight.sql","scripts/pr359-cba-a2-hosted-legacy-preflight.sql",
  "docs/security/pr359-cba-staging-legacy-preflight-20261217.json","docs/security/pr359-cba-staging-provider-fingerprint-20261217.json",
- "scripts/pr359-cba-a5-disposition.mjs","scripts/pr359-cba-a5-ownership-boundary.mjs","scripts/pr359-canonical/run-built-browser-gate.mjs",
+ "scripts/pr359-cba-a5-disposition.mjs","scripts/pr359-cba-a5-ownership-boundary.mjs","scripts/pr359-cba-disposable-runtime-boundary.mjs","scripts/pr359-cba-compare-lock-cohort.mjs","scripts/pr359-cba-target-lock-cohort.sql","server/financial-deposit-correction-candidate-router.ts","scripts/pr359-canonical/run-built-browser-gate.mjs",
  "scripts/pr359-cba-a5-sequence-acl.mjs",historicalFingerprintsPath,historicalAdjacencyPath,historicalArchivePath,
  "scripts/pr359-cba-local-browser-evidence.mjs","scripts/pr359-cba-provider-fingerprint.sql",
  "client/src/lib/offline-field-review-store-candidate.ts",
@@ -209,6 +215,7 @@ const result={
   externalCallerClosureApproved:false,historicalRetirementAuthorized:false,sqlConcurrencyPassed:true,refreshReadingDeltaLogoutPassed:true,realLocalPasswordLoginSingleDevicePassed:true,authProviderDatabaseSeparateFromRuntimeClone:true,fullAuthBrowserAndroidApproved:false,mobileSuspension},
  browser:{...browser,offlineBusinessWorkflowApproved:false,hostedBrowserApproved:false},
  collectorLockBoundary:localCollectorRace,
+ restoredLockCohort,
  incomingCatalogReview,
  sequenceAclReview,
  financialCorrections:{...finance,accountingDocumentClosure,ownerPolicyDecision,technicalMappingAcceptance:{scope:"refundable subscriber deposits and source-backed corrections on independent disposable restore",chartVerified:true,documentCoverageVerified:true,subscriberPeriodReconciliationVerified:true,sourceFingerprintsVerified:true,zeroApplicationDmlVerified:true,sourceLockTransactionRolledBack:true,technicalTestsPassed:true,policySource:"docs/security/pr359-cba-refundable-deposit-accounting-mapping-20261218.md",policySourceSha256:bindings.find(b=>b.path==="docs/security/pr359-cba-refundable-deposit-accounting-mapping-20261218.md").sha256,professionalCertification:false,operationalCutoverApproved:false},mixedFamilyHttpConcurrencyPassed:true,crossPeriodCashCorrectionRacePassed:true,settlementSourceRacePassed:true,globalLockOrderApproved:false,operationalCutoverApproved:false},
@@ -219,11 +226,13 @@ const result={
  referenceSeed:{localRestorePassed:true,rows:150,relations:11,contract:referenceSeedContract,releaseSeedAccepted:false},
  knowledgeSeed:{localBootstrapPassed:true,articles:27,realAuthorApproved:false,identityTransferApproved:false},
  ownershipBoundary,
+ applicationSourceCohort,
+ disposableRuntimeBoundary,
  protectedArchiveFingerprintReview,
  exposedRelationBoundary,
  localStaffCapacityRace,
  sourceBindings:bindings,
- evidenceHashes:Object.fromEntries([...Object.keys(approvedSeedContentDigests),"a5-disposition.json","candidate-catalog.json","candidate-identity-comparison.json","independent-parity-report.json","historical-live-source-archive.json","verified-candidate-manifest.txt","reference-seed-committed-counts.json","reference-seed-candidate.json","local-browser-evidence.json","local-financial-evidence.json","local-accounting-document-closure.json","provider-restore-evidence.json","provider-fingerprint.sql","provider-components.json","local-mobile-suspension-evidence.json","local-v2-preflight.json","local-realtime-rollback.json","local-staff-capacity-race.json","local-offline-issuer-fence.json","local-offline-issuer-race.json","local-collector-race.json","target-readiness-probe.sql","restored-target-catalog-readiness.json"].map(name=>[name,digest(read(name))])),
+ evidenceHashes:Object.fromEntries([...Object.keys(approvedSeedContentDigests),"a5-disposition.json","candidate-catalog.json","candidate-identity-comparison.json","independent-parity-report.json","historical-live-source-archive.json","verified-candidate-manifest.txt","reference-seed-committed-counts.json","reference-seed-candidate.json","local-browser-evidence.json","local-financial-evidence.json","local-accounting-document-closure.json","provider-restore-evidence.json","provider-fingerprint.sql","provider-components.json","local-mobile-suspension-evidence.json","local-v2-preflight.json","local-realtime-rollback.json","local-staff-capacity-race.json","local-offline-issuer-fence.json","local-offline-issuer-race.json","local-collector-race.json","target-readiness-probe.sql","restored-target-catalog-readiness.json","lock-cohort-probe.sql","restored-lock-cohort.txt","application-schema.sql","source-inventory.json"].map(name=>[name,digest(read(name))])),
  historicalReplayAccepted:false,ownershipApproved:false,globalCallerClosureApproved:false,globalLockOrderApproved:false,
  hostedDeletionAuthorized:false,destructiveAllowlist:[],releaseAuthorized:false,cbAFinalAccepted:false
 };

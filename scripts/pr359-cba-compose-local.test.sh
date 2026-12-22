@@ -207,6 +207,10 @@ bash -n scripts/pr359-cba-composed-quota-race.sh
   [[ "$(cat "$gate/log")" == $'BEGIN;\nCOMMIT;' ]]
   cba_hold_until_observed "$gate" ROLLBACK > "$gate/log" <<<'BEGIN;'
   [[ "$(cat "$gate/log")" == $'BEGIN;\nROLLBACK;' ]]
+  sql() { printf '%s\n' "$@" > "$gate/arguments"; cat; }
+  cba_hold_until_observed "$gate" COMMIT -v 'version=fixture exact value' > "$gate/log" <<<'BEGIN;'
+  [[ "$(cat "$gate/log")" == $'BEGIN;\nCOMMIT;' ]]
+  [[ "$(cat "$gate/arguments")" == $'-qAt\n-v\nversion=fixture exact value' ]]
   : >"$gate/abort"
   if cba_hold_until_observed "$gate" > "$gate/log" 2> "$gate/error" <<<'BEGIN;'; then exit 1; fi
   [[ "$(cat "$gate/log")" == $'BEGIN;\nROLLBACK;' ]]

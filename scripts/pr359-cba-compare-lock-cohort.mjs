@@ -1,10 +1,19 @@
 // Compare two outputs of the catalog-only probe; this never connects to a database.
 import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 
 const digestPattern = /^[a-f0-9]{64}$/;
 const kinds = ['foreign_key', 'relation', 'routine', 'routine_detail', 'trigger'];
 const allowed = new Set([...kinds, 'missing_routine']);
+
+// Match jsonb_agg(... ORDER BY identity COLLATE "C")::text in the probe.
+export function routineDetailDigest(pairs) {
+  const ordered = [...pairs].sort((a,b) => Buffer.compare(Buffer.from(a[0]), Buffer.from(b[0])));
+  const canonical = '[' + ordered.map(([signature, digest]) =>
+    '[' + JSON.stringify(signature) + ', {"digest": ' + JSON.stringify(digest) + '}]').join(', ') + ']';
+  return createHash('sha256').update(canonical, 'utf8').digest('hex');
+}
 
 export function readProbe(input) {
   const content = input.trim();
@@ -39,7 +48,20 @@ export function readProbe(input) {
     }
     definitions.set(...pair);
   }
+  if (routineDetailDigest([...definitions]) !== routines.digest) throw new Error('Routine detail digest mismatch');
   return { summary, definitions };
+}
+
+export function verifyRestoredLockCohort(input) {
+  const {summary, definitions} = readProbe(input);
+  if (summary.size !== 5 || summary.get('relation').objects !== 14 ||
+      summary.get('relation').detail !== null || definitions.size < 10 ||
+      ['routine','foreign_key','trigger'].some(kind => summary.get(kind).detail !== null)) {
+    throw new Error('Incomplete restored lock cohort');
+  }
+  return {scope:'restored catalog fingerprints only',relations:14,routines:definitions.size,
+    routineDigest:summary.get('routine').digest,triggerDefinitions:summary.get('trigger').objects,
+    foreignKeys:summary.get('foreign_key').objects,hostedCompatibilityApproved:false,globalOrderApproved:false};
 }
 
 export function compareProbes(reference, target) {

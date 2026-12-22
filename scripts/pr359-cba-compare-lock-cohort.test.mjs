@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { compareProbes, readProbe } from './pr359-cba-compare-lock-cohort.mjs';
+import { compareProbes, readProbe, routineDetailDigest, verifyRestoredLockCohort } from './pr359-cba-compare-lock-cohort.mjs';
 
 const hash = c => c.repeat(64);
-const rows = (pairs, aggregate = hash('a')) =>
+const rows = (pairs, aggregate = routineDetailDigest(pairs)) =>
   ['foreign_key', 'relation', 'routine', 'routine_detail', 'trigger'].map(kind => ({
     kind, objects: kind.startsWith('routine') ? pairs.length : 1,
     digest: kind.startsWith('routine') ? aggregate : hash('f'),
@@ -16,7 +16,7 @@ const psql = input => readProbe(input.map(row =>
 
 test('compares hosted JSON and restore output by signature, not name or row position', () => {
   const reference = rows([['issued()', hash('1')], ['paid()', hash('2')], ['paid(id bigint)', hash('3')]]);
-  const target = rows([['paid(id bigint)', hash('4')], ['paid()', hash('2')], ['other()', hash('5')]], hash('b'));
+  const target = rows([['paid(id bigint)', hash('4')], ['paid()', hash('2')], ['other()', hash('5')]]);
   const report = compareProbes(psql(reference), json(target));
   assert.deepEqual(report.routines, [
     {signature:'issued()',status:'reference_only'},
@@ -36,4 +36,18 @@ test('fails closed on truncated results, duplicate signatures or mismatched summ
   assert.throws(() => json(rows([['issued()', hash('1')], ['issued()', hash('2')]])), /duplicate routine/);
   assert.throws(() => json(normal.map(row => row.kind === 'routine_detail' ? {...row,digest:hash('3')} : row)), /match summary/);
   assert.throws(() => json([...normal,normal[0]]), /duplicate catalog/);
+  assert.throws(() => json(normal.map(row => row.kind === 'routine_detail'
+    ? {...row,detail:[['issued()',hash('2')]]} : row)), /digest mismatch/);
+  assert.throws(() => json(rows([['issued()',hash('1')]],hash('b'))), /digest mismatch/);
+});
+
+test('restored cohort requires complete relation and routine scope', () => {
+  const full = rows(Array.from({length:10},(_,i)=>['fn'+i+'()', hash('1')]))
+    .map(row=>row.kind==='relation'?{...row,objects:14}:row);
+  const serialized=JSON.stringify(full);
+  const actual=verifyRestoredLockCohort(serialized);
+  assert.equal(actual.routines,10);
+  assert.equal(actual.globalOrderApproved,false);
+  assert.throws(()=>verifyRestoredLockCohort(JSON.stringify(full.map(r=>r.kind==='relation'?{...r,objects:13}:r))),/Incomplete restored/);
+  assert.throws(()=>verifyRestoredLockCohort(JSON.stringify([...full,{kind:'missing_routine',objects:1,digest:hash('1'),detail:['fn']} ])),/Incomplete restored/);
 });

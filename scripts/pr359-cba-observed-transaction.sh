@@ -4,6 +4,8 @@
 # blocked by this exact writer. No extra database locks, roles or tables.
 cba_hold_until_observed() {
   local gate_dir="$1" outcome="${2:-COMMIT}"
+  shift
+  if (( $# )); then shift; fi
   case "$outcome" in COMMIT|ROLLBACK) ;; *) return 2 ;; esac
   {
     cat || return 1
@@ -16,5 +18,5 @@ cba_hold_until_observed() {
       echo PR359_CBA_TEST_RELEASE_NOT_OBSERVED >&2
       return 1
     fi
-  } | sql -qAt
+  } | sql -qAt "$@"
 }

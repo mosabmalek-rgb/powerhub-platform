@@ -255,3 +255,102 @@ export function verifyProtectedArchiveFingerprints(archive, fingerprints, expect
   relationStructureCount:archive.tables.length+archive.sequences.length,fullExecutableDdlVerified:false,
   ownershipApproved:false,retirementApproved:false};
 }
+
+// Review the new and definition/structure-only application cohort without
+// granting ownership. Exact dump sections and source bytes are independently
+// bound; a lexical mention is not proof of which statement installed an
+// overload or of dynamic/external dependencies.
+export function verifyApplicationSourceCohort(catalog, disposition, fingerprints, inventory, dump, readSource){
+ const sources=new Map();
+ for(const entry of [...inventory.migrations,...inventory.candidateInputs]){
+  assert.ok(typeof entry.path==="string"&&entry.path.length>0,"invalid inventory path");
+  if(sources.has(entry.path))assert.deepEqual(sources.get(entry.path),entry,"conflicting source identity");
+  sources.set(entry.path,entry);
+ }
+ const roots=indexed(catalog.objects),old=indexed(fingerprints.objects);
+ const cohort=disposition.rows.filter(r=>["new_candidate","definition_or_structure_change"].includes(r.reviewerLane));
+ indexed(cohort);
+ const headers=[...dump.matchAll(/^-- Name: (.*); Type: (.*); Schema: (.*); Owner: (.*)$/gm)];
+ assert.ok(headers.length>0,"missing dump headers");
+ const relations={r:"TABLE",p:"TABLE",v:"VIEW",m:"MATERIALIZED VIEW",S:"SEQUENCE"};
+ const sections=new Map();
+ for(const [i,h] of headers.entries()){
+  const [,name,type,schema,owner]=h;
+  let id,kind;
+  if(type==="FUNCTION"){
+   kind="function";id=(schema==="public"?"":schema+".")+name.replace(/,\s*/g,",");
+  }else{
+   const matching=Object.keys(relations).filter(k=>relations[k]===type);
+   if(!matching.length)continue;
+   kind="relation";
+   for(const relkind of matching){
+    id=schema+"."+name+"#"+relkind;
+    const identity=key({schema,kind,id});
+    if(!roots.has(identity))continue;
+    assert.ok(!sections.has(identity),"duplicate catalog root dump section");
+    sections.set(identity,{owner,bytes:dump.slice(h.index,headers[i+1]?.index??dump.length)});
+   }
+   continue;
+  }
+  const identity=key({schema,kind,id});
+  if(!roots.has(identity))continue;
+  assert.ok(!sections.has(identity),"duplicate catalog root dump section");
+  sections.set(identity,{owner,bytes:dump.slice(h.index,headers[i+1]?.index??dump.length)});
+ }
+ const hex=bytes=>createHash("sha256").update(bytes).digest("hex");
+ const cache=new Map(),counts={newCandidate:0,definitionOnly:0,structureOnly:0}, rows=[];
+ let anchorCount=0;
+ for(const row of cohort){
+  const k=key(row),root=roots.get(k),archived=old.get(k),section=sections.get(k);
+  assert.ok(root&&section,"missing installed application root: "+row.id);
+  assert.equal(row.classification,"APP_OWNED_CANDIDATE");
+  assert.equal(row.owner,root.owner);assert.equal(root.owner,section.owner);
+  assert.equal(root.extension_name,"");
+  for(const flag of flagKeys)assert.equal(row[flag],false);
+  const fingerprint=root.kind==="function"?"definition_sha256":"catalog_structure_sha256";
+  assert.match(root[fingerprint],/^[a-f0-9]{64}$/);
+  if(row.reviewerLane==="new_candidate"){
+   assert.equal(archived,undefined,"new candidate already archived: "+row.id);
+   counts.newCandidate++;
+  }else{
+   assert.ok(archived,"missing earlier root fingerprint: "+row.id);
+   const unchanged=["owner","extension_name","acl_sha256",...(root.kind==="function"?
+    ["security_definer","anon_execute","authenticated_execute"]:["relkind","rls","force_rls"])];
+   for(const field of unchanged)assert.equal(root[field],archived[field],row.id+": "+field);
+   assert.deepEqual(row.metadataFields,[fingerprint]);
+   assert.match(archived[fingerprint],/^[a-f0-9]{64}$/);
+   assert.notEqual(root[fingerprint],archived[fingerprint],row.id+": delta not observed");
+   counts[root.kind==="function"?"definitionOnly":"structureOnly"]++;
+  }
+  const name=row.id.split(/[\(#]/)[0].split(".").at(-1);
+  assert.match(name,/^[a-z_][a-z0-9_]*$/);
+  const re=new RegExp("(^|[^a-z0-9_$])"+name+"(?=$|[^a-z0-9_$])","i");
+  assert.ok(Array.isArray(row.lexicalSourceAnchors)&&row.lexicalSourceAnchors.length>0);
+  const used=new Set();
+  for(const anchor of row.lexicalSourceAnchors){
+   assert.match(anchor.file,/^(?:supabase\/migrations\/[^/]+\.sql|supabase\/tests\/fixtures\/[^/]+\.sql|docs\/security\/[^/]+\.sql)$/);
+   assert.ok(!used.has(anchor.file),"duplicate source anchor");
+   used.add(anchor.file);
+   const entry=sources.get(anchor.file);
+   assert.ok(entry,"source anchor absent from exact inventory: "+anchor.file);
+   assert.equal(anchor.blob,entry.blob);
+   if(!cache.has(anchor.file)){
+    const bytes=readSource(anchor.file);
+    assert.equal(bytes.length,entry.bytes,anchor.file);
+    assert.equal(hex(bytes),entry.sha256,anchor.file);
+    assert.equal(createHash("sha1").update("blob "+bytes.length+"\0").update(bytes).digest("hex"),entry.blob,anchor.file);
+    cache.set(anchor.file,bytes.toString("utf8").split(/\r?\n/));
+   }
+   assert.ok(Number.isSafeInteger(anchor.firstLine)&&anchor.firstLine>0);
+   const first=cache.get(anchor.file).findIndex(line=>re.test(line))+1;
+   assert.equal(first,anchor.firstLine,row.id+": "+anchor.file);
+   anchorCount++;
+  }
+  rows.push({id:row.id,schema:row.schema,kind:row.kind,lane:row.reviewerLane,installedFingerprint:root[fingerprint],
+   exactDumpSectionSha256:hex(section.bytes),sourceAnchors:used.size});
+ }
+ assert.equal(counts.newCandidate,disposition.counts.reviewLanes.new_candidate??0);
+ assert.equal(counts.definitionOnly+counts.structureOnly,disposition.counts.reviewLanes.definition_or_structure_change??0);
+ return {scope:"exact source and dump provenance only",counts,catalogRoots:rows.length,sourceFiles:cache.size,sourceAnchors:anchorCount,
+  rows:rows.sort(sortByKey),ownershipApproved:false,dependencyClosureApproved:false,retirementApproved:false};
+}
