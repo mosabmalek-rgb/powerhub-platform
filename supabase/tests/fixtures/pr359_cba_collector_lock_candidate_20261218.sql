@@ -276,12 +276,14 @@ DECLARE
  target regprocedure := 'public.powerhub_inventory_record_supplier_payment_batch(bigint,bigint,bigint,bigint,bigint,numeric,date,text,text,text,jsonb)'::regprocedure;
  anchor constant text := 'where s.tenant_id=p_tenant_id and s.id=p_supplier_id for update;';
  replacement constant text := 'where s.tenant_id=p_tenant_id and s.id=p_supplier_id for no key update;';
+ account_anchor constant text := 'where ca.tenant_id=p_tenant_id and ca.id=p_company_account_id for update;';
  original text; expected text; before_meta jsonb; after_meta jsonb;
 BEGIN
  SELECT pg_get_functiondef(p.oid),to_jsonb(p)-'prosrc' INTO STRICT original,before_meta
  FROM pg_catalog.pg_proc p WHERE p.oid=target;
  IF (length(original)-length(replace(original,anchor,'')))<>length(anchor)
-  OR strpos(original,anchor)>=strpos(original,'select ca.* into v_account from public.company_accounts ca')
+  OR (length(original)-length(replace(original,account_anchor,'')))<>length(account_anchor)
+  OR strpos(original,anchor)>=strpos(original,account_anchor)
   OR strpos(original,'if not v_supplier.is_active')=0
  THEN RAISE EXCEPTION 'CB_A_SUPPLIER_BATCH_FK_LOCK_ANCHOR_DRIFT'; END IF;
  expected:=replace(original,anchor,replacement);
