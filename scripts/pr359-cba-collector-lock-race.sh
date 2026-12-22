@@ -2364,16 +2364,20 @@ SQL
   receipt_snapshot() {
     sql -qAt -c "SELECT
       (SELECT count(*) FROM public.supplier_purchase_receipts WHERE tenant_id=$tenant AND purchase_id=$receipt_purchase),
+      (SELECT count(*) FROM public.supplier_purchase_receipt_lines WHERE tenant_id=$tenant AND purchase_id=$receipt_purchase),
       (SELECT count(*) FROM public.inventory_stock_movements WHERE tenant_id=$tenant AND purchase_id=$receipt_purchase),
       (SELECT coalesce(sum(received_quantity),0) FROM public.supplier_purchase_lines WHERE tenant_id=$tenant AND purchase_id=$receipt_purchase),
       (SELECT last_cursor FROM public.powerhub_sync_scope_state WHERE tenant_id=$tenant AND site_id=$site AND entity_type='inventory_purchase_receipt_headers'),
       (SELECT last_cursor FROM public.powerhub_sync_scope_state WHERE tenant_id=$tenant AND site_id=$site AND entity_type='inventory_stock_movements')" </dev/null
   }
   receipt_before="$(receipt_snapshot)"
-  [[ "$receipt_before" =~ ^0[|]0[|]0(\.000)?[|][0-9]+[|][0-9]+$ ]]
-  for receipt_edge in stock delta; do
+  [[ "$receipt_before" =~ ^0[|]0[|]0[|]0(\.000)?[|][0-9]+[|][0-9]+$ ]]
+  for receipt_edge in purchase_line stock delta; do
     rm -f "$work/release"
-    if [[ "$receipt_edge" == stock ]]; then
+    if [[ "$receipt_edge" == purchase_line ]]; then
+      receipt_hold="SELECT id FROM public.supplier_purchase_lines WHERE tenant_id=$tenant
+                    AND purchase_id=$receipt_purchase AND id=$receipt_hi_line FOR UPDATE;"
+    elif [[ "$receipt_edge" == stock ]]; then
       receipt_hold="SELECT pg_advisory_xact_lock(hashtextextended('$tenant:inventory-stock:$receipt_wh:$receipt_lo',0));"
     else
       receipt_hold="SELECT last_cursor FROM public.powerhub_sync_scope_state WHERE tenant_id=$tenant AND site_id=$site
@@ -2423,7 +2427,9 @@ WITH k AS (
  FROM a JOIN pg_locks l ON l.pid=a.pid WHERE l.locktype='advisory' AND l.objsubid=1
 )
 SELECT EXISTS(SELECT 1 FROM a) AND k.lo<>k.hi AND
- CASE '$receipt_edge' WHEN 'stock' THEN
+ CASE '$receipt_edge' WHEN 'purchase_line' THEN
+  NOT EXISTS(SELECT 1 FROM scope_locks WHERE key IN (k.lo,k.hi,k.accrual_month_key))
+ WHEN 'stock' THEN
   EXISTS(SELECT 1 FROM scope_locks WHERE key=k.lo AND NOT granted)
   AND NOT EXISTS(SELECT 1 FROM scope_locks WHERE key IN (k.hi,k.accrual_month_key) AND granted)
  ELSE (SELECT count(*) FROM scope_locks WHERE key IN (k.lo,k.hi) AND granted)=2 END
@@ -2435,7 +2441,7 @@ SQL
       sleep .1
     done
     [[ "$blocked" == true ]] || { cat "$work/receipt-writer" >&2; echo "CB_A_RECEIPT_PAIR_NOT_OBSERVED:$receipt_edge" >&2; exit 1; }
-    if [[ "$receipt_edge" == stock ]]; then
+    if [[ "$receipt_edge" != delta ]]; then
       [[ "$(sql -qAt -c "BEGIN; SELECT count(*) FROM (SELECT 1 FROM public.powerhub_sync_scope_state
         WHERE tenant_id=$tenant AND site_id=$site AND entity_type='inventory_purchase_receipt_headers'
         FOR UPDATE NOWAIT) x; ROLLBACK;" </dev/null)" == 1 ]]
@@ -2449,13 +2455,22 @@ SQL
   receipt_posted="$(sql -qAt -c "SET ROLE service_role; $receipt_call" </dev/null)"
   [[ "$receipt_posted" =~ ^[1-9][0-9]*[|]f$ ]]
   receipt_after="$(receipt_snapshot)"
-  [[ "$receipt_after" =~ ^1[|]2[|]3(\.000)?[|][0-9]+[|][0-9]+$ ]]
+  [[ "$receipt_after" =~ ^1[|]2[|]2[|]3(\.000)?[|][0-9]+[|][0-9]+$ ]]
   [[ "$(sql -qAt -c "SELECT count(*)=2 AND sum(quantity)=3 AND sum(total_cost_amount)=7
     FROM public.inventory_stock_movements WHERE tenant_id=$tenant AND site_id=$site
       AND purchase_id=$receipt_purchase AND movement_type='purchase_receipt'" </dev/null)" == t ]]
+  [[ "$(sql -qAt -c "SELECT count(*)=2 AND count(DISTINCT l.purchase_line_id)=2
+    AND count(DISTINCT l.stock_movement_id)=2 AND bool_and(
+      l.purchase_line_id IN ($receipt_lo_line,$receipt_hi_line) AND m.item_id=p.item_id
+      AND l.quantity=m.quantity AND l.quantity=CASE WHEN p.id=$receipt_lo_line THEN 2 ELSE 1 END)
+    FROM public.supplier_purchase_receipt_lines l
+    JOIN public.supplier_purchase_lines p ON (p.tenant_id,p.id,p.purchase_id)=(l.tenant_id,l.purchase_line_id,l.purchase_id)
+    JOIN public.inventory_stock_movements m ON (m.tenant_id,m.id,m.purchase_id)=(l.tenant_id,l.stock_movement_id,l.purchase_id)
+    WHERE l.tenant_id=$tenant AND l.purchase_id=$receipt_purchase AND l.receipt_id=${receipt_posted%|f}" </dev/null)" == t ]]
   [[ "$(sql -qAt -c "SET ROLE service_role; $receipt_call" </dev/null)" == "${receipt_posted%|f}|t" ]]
   [[ "$(receipt_snapshot)" == "$receipt_after" ]]
   echo 'PR359_CBA_RESTORED_RECEIPT_STOCK_BEFORE_DELTA_PASS reversed_lines=true lower_key_first=true both_keys_before_delta=true rollback_clean=true posted_quantity=3 posted_cost=7 exact_replay=true global_order_approved=false' >&2
+  echo 'PR359_CBA_RESTORED_RECEIPT_PURCHASE_LINE_BEFORE_STOCK_PASS two_fk_children=true rollback_clean=true exact_replay=true global_order_approved=false' >&2
   # Archived contrary-order controls ran before promotion: independent
   # 50675436139/156370487465 and 50676142248/156372489399.
   # This restore tests the packaged definitions directly, without rewriting
