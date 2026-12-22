@@ -43,6 +43,11 @@ async function authorized(userId:number,siteId:number){
 function unconfirmed():never{
  throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"لم يتأكد التصحيح. راجع العملية أو أعدها بنفس معرف العملية؛ لا تنشئ معرفًا جديدًا."});
 }
+export function rejectCandidateApprovalError(error:{code?:string;message?:string},kind:Kind):never{
+ if(kind!=="application"&&error.code==="40001"&&error.message==="CBA_DEPOSIT_APPROVAL_ACCOUNT_BUSY")
+  throw new TRPCError({code:"CONFLICT",message:"الحساب المالي مشغول بعملية أخرى. لم يُرحّل التصحيح؛ أعد المحاولة بنفس المعرّف."});
+ return unconfirmed();
+}
 const responseBase=z.object({operationId:operation,replayed:z.boolean()});
 const requestResponse=responseBase.extend({status:z.enum(["pending_review","compensated","recovered","corrected"]),executionAuthorized:z.literal(false).optional()}).strict();
 const receiptApproval=responseBase.extend({status:z.literal("compensated"),refundPaymentId:id,refundGLEntryId:id,accountingCertification:z.literal("NOT_CERTIFIED")}).strict();
@@ -168,7 +173,7 @@ export const financialDepositCorrectionCandidateRouter=router({
    :input.kind==="refund"
     ?await admin.rpc("powerhub_cba_deposit_refund_recovery_approve",args)
     :await admin.rpc("powerhub_cba_deposit_application_correction_approve",args);
-  if(result.error)return unconfirmed();
+  if(result.error)return rejectCandidateApprovalError(result.error,input.kind);
   return confirmCandidateApproval(result.data,input.kind,input.operationId);
  }),
  previewApplication:protectedProcedure.input(previewInput).query(async({ctx,input})=>{

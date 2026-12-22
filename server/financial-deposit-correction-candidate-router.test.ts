@@ -1,5 +1,5 @@
 import {describe,expect,it} from "vitest";
-import {candidateDepositRuntimeAllowed,confirmCandidateRequest,confirmCandidateApproval,confirmCandidatePreview,confirmCandidateReview} from "./financial-deposit-correction-candidate-router";
+import {candidateDepositRuntimeAllowed,confirmCandidateRequest,confirmCandidateApproval,confirmCandidatePreview,confirmCandidateReview,rejectCandidateApprovalError} from "./financial-deposit-correction-candidate-router";
 const op="aabbccdd-1111-4111-8111-aabbccddeeff";
 const local={NODE_ENV:"test",POWERHUB_CBA_LOCAL_DEPOSIT_CORRECTIONS:"1",SUPABASE_URL:"http://127.0.0.1:54321"};
 describe("deposit correction candidate application boundary",()=>{
@@ -17,6 +17,13 @@ describe("deposit correction candidate application boundary",()=>{
   expect(()=>confirmCandidateApproval(approved,"refund",op)).toThrow();
   expect(()=>confirmCandidateApproval({...approved,refundGLEntryId:0},"receipt",op)).toThrow();
   expect(()=>confirmCandidateApproval({...approved,accountingCertification:"CERTIFIED"},"receipt",op)).toThrow();
+ });
+ it("maps only the exact cash-approval retry signal, and never an uncertain result",()=>{
+  const busy={code:"40001",message:"CBA_DEPOSIT_APPROVAL_ACCOUNT_BUSY"};
+  for(const kind of ["receipt","refund"] as const)
+   expect(()=>rejectCandidateApprovalError(busy,kind)).toThrow(expect.objectContaining({code:"CONFLICT",message:expect.stringContaining("بنفس المعرّف")}));
+  for(const [error,kind] of [[busy,"application"],[{...busy,message:"CBA_CORRECTION_PERIOD_SCOPE_CHANGED"},"receipt"],[{...busy,code:"55P03"},"refund"]] as const)
+   expect(()=>rejectCandidateApprovalError(error,kind)).toThrow(expect.objectContaining({code:"INTERNAL_SERVER_ERROR"}));
  });
  it("requires exact scoped persisted evidence and a different reviewer",()=>{
   const row={operation_id:op,tenant_id:4,site_id:5,original_gl_id:6,requested_by:7,original_payment_id:8,reason:"documented source correction",refund_document_reference:"refund-ref-123",amount:50};

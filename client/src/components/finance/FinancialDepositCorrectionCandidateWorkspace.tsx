@@ -68,7 +68,13 @@ function ScopedWorkspace({siteId,kind,sourceId,glEntryId}:Props){
    const result=await approve.mutateAsync({siteId,kind,operationId:op,confirmIndependentReview:true});
    setNotice(result.replayed?"تم إثبات التصحيح المحلي السابق دون تكرار.":"اكتمل التصحيح المحلي؛ لا يمثل اعتمادًا محاسبيًا.");
    setReviewConfirmed(false);await review.refetch();
-  }catch{setNotice("لم يتأكد الاعتماد. أعِد جلب الطلب ولا تغير معرّف العملية.");setReviewConfirmed(false);await review.refetch();}
+  }catch(error){
+   const code=(error as {data?:{code?:unknown}}|null)?.data?.code;
+   setNotice(kind!=="application"&&code==="CONFLICT"
+    ?"الحساب المالي مشغول. لم يُرحّل التصحيح؛ أعد المحاولة بنفس المعرّف."
+    :"لم يتأكد الاعتماد. أعِد جلب الطلب ولا تغير معرّف العملية.");
+   setReviewConfirmed(false);await review.refetch();
+  }
   finally{running.current=false;}
  }
  if(!available)return <p role="status" className="text-xs text-amber-200">مساحة التصحيح المحلية غير متاحة أو الاتصال والصلاحيات غير مؤكدين.</p>;

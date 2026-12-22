@@ -57,6 +57,21 @@ describe("local deposit correction workspace",()=>{
   cleanup();state.sourceId=5;state.reviewFetching=true;mount();review();
   expect(screen.queryByRole("button",{name:"اعتماد محلي مستقل"})).not.toBeInTheDocument();
  });
+ it("leaves a busy cash approval unposted and retries only after explicit review with the same identifier",async()=>{
+  state.approve.mockRejectedValueOnce({data:{code:"CONFLICT"}}).mockResolvedValueOnce({replayed:false});
+  mount("refund");review();
+  const button=screen.getByRole("button",{name:"اعتماد محلي مستقل"});
+  const ack=screen.getByRole("checkbox",{name:/راجعت المستند/});
+  fireEvent.click(ack);fireEvent.click(button);
+  await screen.findByText(/الحساب المالي مشغول.*لم يُرحّل التصحيح/);
+  expect(state.approve).toHaveBeenCalledOnce();
+  expect(state.request).not.toHaveBeenCalled();
+  expect(screen.getByRole("textbox",{name:"معرّف العملية"})).toHaveValue(op);
+  expect(button).toBeDisabled();expect(ack).not.toBeChecked();
+  fireEvent.click(ack);fireEvent.click(button);
+  await waitFor(()=>expect(state.approve).toHaveBeenCalledTimes(2));
+  expect(state.approve.mock.calls[1]).toEqual(state.approve.mock.calls[0]);
+ });
  it("requires an independent acknowledgement and zero-cash application preview",async()=>{
   state.previewCash=1;mount("application");review();
   expect(screen.getByRole("checkbox",{name:/راجعت المستند/})).toBeDisabled();
