@@ -1,5 +1,9 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
+import {spawnSync} from "node:child_process";
+import {existsSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
 import {compareRestoreMetadata,classifyObjectParity,summarizeGrantDifferences,summarizeReviewedColumnLayouts,summarizeDumpSections,compareManagedRootEdges} from "./pr359-cba-restore-parity.mjs";
 const fn={schema:"public",kind:"function",id:"sample()",anon_execute:false,acl_sha256:"a"};
 const relation={schema:"private",kind:"relation",id:"private.t#r",rls:true};
@@ -108,4 +112,23 @@ test("managed root dependency parity rejects missing, substituted and duplicate 
  assert.throws(()=>compareManagedRootEdges(a,cat([edge,edge])),/duplicate managed edge/);
  assert.throws(()=>compareManagedRootEdges(a,{...a,managedRootDependencyEdges:[]}),/adjacency count mismatch/);
  assert.equal(compareManagedRootEdges(a,a).providerSchemaOwnershipApproved,false);
+});
+
+test("restored target evidence is cleaned without removing unexpected files",t=>{
+ const restoreSource=readFileSync(new URL("./pr359-cba-independent-restore.sh",import.meta.url),"utf8");
+ const traps=restoreSource.split("\n").filter(line=>line.startsWith("trap 'rm -f -- ")&&line.endsWith("' EXIT"));
+ assert.equal(traps.length,1);
+ const owned=["restored-lock-cohort.txt","restored-target-catalog-readiness.json"];
+ for(const extra of [false,true]){
+  const work=mkdtempSync(join(tmpdir(),"cba-restore-cleanup-test-"));
+  t.after(()=>rmSync(work,{recursive:true,force:true}));
+  for(const file of owned)writeFileSync(join(work,file),"fixture");
+  if(extra)writeFileSync(join(work,"unexpected"),"preserve");
+  const result=spawnSync("bash",["-ec",traps[0]],{env:{PATH:process.env.PATH,work},encoding:"utf8"});
+  assert.ifError(result.error);
+  assert.equal(result.status,extra?1:0,result.stderr);
+  assert.equal(existsSync(work),extra);
+  assert.equal(existsSync(join(work,"unexpected")),extra);
+  assert.ok(owned.every(file=>!existsSync(join(work,file))));
+ }
 });
