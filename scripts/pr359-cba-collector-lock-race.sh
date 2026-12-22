@@ -2327,6 +2327,91 @@ SQL
 )" == t ]]
   done
   echo 'PR359_CBA_RESTORED_PAYROLL_APPROVAL_PAYOUT_BOUNDARY_PASS; same run wait; rolled-back approval leaves no payout; one linked past-period payout after approval; approval replay and duplicate payout refusal; global order false' >&2
+  # Observe the patched writer under a single adjustment lock; do not
+  # induce a deadlock. The same cash account must remain independently free.
+  advance_scope="$(sql -qAt <<SQL
+BEGIN;
+INSERT INTO public.company_accounts(tenant_id,name,account_type,opening_balance,color,is_active)
+ VALUES($tenant,'Disposable payroll advance account','cash',100,'#64748b',true) RETURNING id AS cash_id \gset
+SET LOCAL ROLE service_role;
+SELECT adjustment_id FROM public.powerhub_issue_employee_advance($tenant,$site,$actor,$payroll_employee,
+ 'employee_loan',5,0.25,:cash_id,current_date,'Disposable advance witness','cba-payroll-advance:issue') \gset
+SELECT payroll_run_id AS run_id FROM public.powerhub_create_payroll_draft($tenant,$site,$actor,
+ to_char((now() AT TIME ZONE 'Asia/Gaza')-interval '4 months','YYYY-MM'),
+ jsonb_build_array(jsonb_build_object('employee_id',$payroll_employee,'extra_amount',0,
+ 'advance_deduction',0,'other_deduction',0,'notes',null))) \gset
+SELECT payroll_run_id AS approved_run FROM public.powerhub_approve_payroll($tenant,$site,$payroll_reviewer,:run_id) \gset
+SELECT :cash_id,:adjustment_id,:approved_run;
+COMMIT;
+SQL
+)"
+  [[ "$advance_scope" =~ ^[1-9][0-9]*[|][1-9][0-9]*[|][1-9][0-9]*$ ]]
+  IFS='|' read -r advance_cash advance_id advance_run <<<"$advance_scope"
+  advance_pay="SELECT payroll_run_id,expense_id,transaction_id FROM public.powerhub_pay_payroll($tenant,$site,$actor,$advance_run,$advance_cash)"
+  advance_repay="SELECT repayment_id,replayed FROM public.powerhub_repay_employee_advance($tenant,$site,$actor,$advance_id,$advance_cash,1,current_date,NULL,NULL,'cba-payroll-advance:cash')"
+  [[ "$(sql -qAt -c "SELECT count(*)=1 AND sum(amount)=0.25 FROM public.payroll_adjustment_allocations
+    WHERE payroll_run_id=$advance_run AND adjustment_id=$advance_id" </dev/null)" == t ]]
+  rm -f "$work/release"
+  cba_hold_until_observed "$work" ROLLBACK >"$work/payroll-advance-holder" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL idle_in_transaction_session_timeout='35s';
+SET LOCAL application_name='cba_payroll_advance_holder';
+SELECT id FROM public.employee_adjustments WHERE tenant_id=$tenant AND site_id=$site AND id=$advance_id FOR UPDATE;
+SQL
+  raw_holder=$!
+  ready=false
+  for _ in $(seq 1 50); do
+    if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+      AND application_name='cba_payroll_advance_holder' AND state='idle in transaction' AND wait_event='ClientRead')" </dev/null)" == t ]]; then ready=true; break; fi
+    kill -0 "$raw_holder" 2>/dev/null || break
+    sleep .1
+  done
+  [[ "$ready" == true ]] || { cat "$work/payroll-advance-holder" >&2; exit 1; }
+  sql -qAt >"$work/payroll-advance-writer" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL application_name='cba_payroll_advance_payout';
+SET LOCAL statement_timeout='22s';
+$advance_pay;
+ROLLBACK;
+SQL
+  writer=$!
+  blocked=false
+  for _ in $(seq 1 50); do
+    if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity w
+      JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(w.pid))
+      JOIN pg_locks l ON l.pid=w.pid AND l.locktype='transactionid' AND NOT l.granted
+      JOIN pg_locks b ON b.pid=h.pid AND b.locktype=l.locktype AND b.transactionid=l.transactionid AND b.granted
+      WHERE w.datname=current_database() AND h.datname=current_database()
+      AND w.application_name='cba_payroll_advance_payout' AND h.application_name='cba_payroll_advance_holder')" </dev/null)" == t ]]; then blocked=true; break; fi
+    kill -0 "$writer" 2>/dev/null || break
+    sleep .1
+  done
+  [[ "$blocked" == true ]] || { cat "$work/payroll-advance-holder" "$work/payroll-advance-writer" >&2; exit 1; }
+  [[ "$(sql -qAt -c "BEGIN; SELECT id FROM public.company_accounts
+    WHERE tenant_id=$tenant AND id=$advance_cash FOR UPDATE NOWAIT; ROLLBACK;" </dev/null)" == "$advance_cash" ]]
+  : >"$work/release"
+  wait "$raw_holder" || { cat "$work/payroll-advance-holder" >&2; exit 1; }; raw_holder=
+  wait "$writer" || { cat "$work/payroll-advance-writer" >&2; exit 1; }; writer=
+  grep -Eq "^$advance_run[|][1-9][0-9]*[|][1-9][0-9]*$" "$work/payroll-advance-writer"
+  [[ "$(sql -qAt -c "SELECT
+    (SELECT remaining_amount=5 FROM public.employee_adjustments WHERE tenant_id=$tenant AND site_id=$site AND id=$advance_id)
+    AND NOT EXISTS(SELECT 1 FROM public.employee_adjustment_repayments WHERE tenant_id=$tenant AND adjustment_id=$advance_id)
+    AND NOT EXISTS(SELECT 1 FROM public.account_transactions WHERE tenant_id=$tenant AND reference_no='PAYROLL-$advance_run')
+    AND NOT EXISTS(SELECT 1 FROM public.expenses WHERE tenant_id=$tenant AND reference_no='PAYROLL-$advance_run')" </dev/null)" == t ]]
+  advance_repaid="$(sql -qAt -c "SET ROLE service_role; $advance_repay" </dev/null)"
+  [[ "$advance_repaid" =~ ^[1-9][0-9]*[|]f$ ]]
+  [[ "$(sql -qAt -c "SET ROLE service_role; $advance_pay" </dev/null)" =~ ^$advance_run[|][1-9][0-9]*[|][1-9][0-9]*$ ]]
+  [[ "$(sql -qAt -c "SET ROLE service_role; $advance_repay" </dev/null)" == "${advance_repaid%|f}|t" ]]
+  [[ "$(sql -qAt -c "SELECT
+    (SELECT remaining_amount=3.75 FROM public.employee_adjustments WHERE tenant_id=$tenant AND site_id=$site AND id=$advance_id)
+    AND (SELECT count(*)=2 AND sum(amount)=1.25 FROM public.employee_adjustment_repayments
+      WHERE tenant_id=$tenant AND site_id=$site AND adjustment_id=$advance_id
+      AND ((payroll_run_id=$advance_run AND repayment_method='payroll' AND amount=0.25)
+        OR (operation_key='cba-payroll-advance:cash' AND amount=1 AND company_account_id=$advance_cash)))
+    AND (SELECT count(*)=1 AND sum(amount)=0.75 FROM public.account_transactions
+      WHERE tenant_id=$tenant AND account_id=$advance_cash AND reference_no='PAYROLL-$advance_run')" </dev/null)" == t ]]
+  echo 'PR359_CBA_RESTORED_PAYROLL_ADVANCE_BEFORE_ACCOUNT_PASS exact_row_wait=true account_free=true rollback_clean=true cash_replay=true reconciled=true global_order_approved=false' >&2
   # A two-line receipt in reverse item order must wait on the lower stock
   # key first, without holding the higher key, month or receipt Delta cursor.
   # Once the stock keys are free, both must be granted before Delta can block.

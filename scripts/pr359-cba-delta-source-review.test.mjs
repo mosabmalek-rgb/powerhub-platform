@@ -168,7 +168,7 @@ test("finance lock source contract retains reverse edges and fails closed on dri
   close:[root+"20261114203000_powerhub_financial_d6_versioned_accrual_fingerprint.sql","dfd656bfc0202a6ecfdec091ea2da49f87cb5610540f051fe22b38210e5e1c7c"],
   supplierDate:[root+"20261021134343_powerhub_supplier_returns_integrated.sql","155a792b4d00e636ea0f26b71cfbc3900e3b57bdaa4e6343ce819984d336b793"],
   expenseDate:[root+"0002_powerhub_operations.sql","a5c2b74b13bddb604fd349fb8845c76174d89dbf6addd4a575b191b4751f7733"],
-  overlay:["supabase/tests/fixtures/pr359_cba_collector_lock_candidate_20261218.sql","b3bfbc2c4ec6eeebc0f3a252e1ae42face269ccd72d23eb22862b05b625b6093"],
+  overlay:["supabase/tests/fixtures/pr359_cba_collector_lock_candidate_20261218.sql","180e8cc2d9aa0d68c53d20e7b89e8ab55b578310dd3941f6f096d70936b397df"],
  };
  const bind=(text,path,sha)=>{
   assert.equal(createHash("sha256").update(text).digest("hex"),sha,"lock review binding changed: "+path);
@@ -403,6 +403,9 @@ test("payroll candidate takes both distinct months in order after existing row l
  ]);
  const lane=candidate.split("DO $payroll_calendar_lane$")[1].split("$payroll_calendar_lane$;")[0];
  assert.match(lane,/strpos\(original,'select \* into v_account from public\.company_accounts'\)>=strpos\(original,insert_anchor\)/);
+ assert.match(lane,/where a.payroll_run_id=p_payroll_run_id and e.tenant_id=p_tenant_id and e.site_id=p_site_id\s+order by e.id,a.id for update of a,e/);
+ assert.match(lane,/expected:=replace\(expected,account_anchor,prelock\|\|account_anchor\)/);
+ assert.match(lane,/strpos\(original,allocation_lock\)<=strpos\(original,insert_anchor\)/);
  assert.match(lane,/select distinct months.month_key from \(values \(v_run.period\),[\s\S]*?Asia\/Gaza[\s\S]*?order by months.month_key\s+loop\s+perform pg_advisory_xact_lock/);
  assert.match(lane,/after_meta IS DISTINCT FROM before_meta/);
  assert.match(harness,/cba_payroll_original_writer[\s\S]*k\.original_key[\s\S]*unnest\(ARRAY\[k\.current_key,k\.settlement_key\]\)[\s\S]*PR359_CBA_RESTORED_PAYROLL_MONTHS_BEFORE_SETTLEMENT_PASS/);

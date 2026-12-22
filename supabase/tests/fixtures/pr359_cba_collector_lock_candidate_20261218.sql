@@ -312,19 +312,32 @@ $prelock$||insert_anchor);
  RAISE NOTICE 'PR359_CBA_SUPPLIER_STOCK_CALENDAR_SETTLEMENT_CANDIDATE_INSTALLED; replay path unchanged, global approval false';
 END
 $supplier_calendar_lane$;
--- Keep payroll and account row order, then acquire both months in the same
--- stable order before D3/settlement and the final D4 payroll status update.
+-- Keep the payroll run first. Acquire scoped allocations and advances in
+-- stable adjustment order before the cash account, then both calendar months.
 DO $payroll_calendar_lane$
 DECLARE
  target regprocedure := 'public.powerhub_pay_payroll(bigint,bigint,bigint,bigint,bigint)'::regprocedure;
  original text; expected text; before_meta jsonb; after_meta jsonb;
  insert_anchor constant text := '  insert into public.expenses(';
+ account_anchor constant text := '  select * into v_account from public.company_accounts';
+ allocation_lock constant text := 'for update of a,e';
+ prelock constant text := $allocations$
+  perform a.id
+    from public.payroll_adjustment_allocations a
+    join public.employee_adjustments e on e.id=a.adjustment_id
+    where a.payroll_run_id=p_payroll_run_id and e.tenant_id=p_tenant_id and e.site_id=p_site_id
+    order by e.id,a.id for update of a,e;
+$allocations$;
+
 BEGIN
  SELECT pg_get_functiondef(oid),to_jsonb(p)-'prosrc' INTO STRICT original,before_meta FROM pg_proc p WHERE oid=target;
  IF (length(original)-length(replace(original,insert_anchor,'')))/length(insert_anchor)<>1
     OR (length(original)-length(replace(original,'v_expected_recovery numeric(14,2);','')))/length('v_expected_recovery numeric(14,2);')<>1
     OR strpos(original,$state$v_run.status <> 'approved'$state$)=0
-    OR strpos(original,'select * into v_account from public.company_accounts')=0
+    OR (length(original)-length(replace(original,account_anchor,'')))/length(account_anchor)<>1
+    OR (length(original)-length(replace(original,allocation_lock,'')))/length(allocation_lock)<>1
+    OR strpos(original,allocation_lock)<=strpos(original,insert_anchor)
+    OR strpos(original,'where a.payroll_run_id=p_payroll_run_id and e.tenant_id=p_tenant_id and e.site_id=p_site_id for update of a,e')=0
     OR strpos(original,$state$v_run.status <> 'approved'$state$)>=strpos(original,'select * into v_account from public.company_accounts')
     OR strpos(original,'select * into v_account from public.company_accounts')>=strpos(original,insert_anchor)
     OR strpos(original,'update public.payroll_runs set status=')<=strpos(original,insert_anchor)
@@ -347,6 +360,10 @@ BEGIN
   end loop;
 $prelock$||insert_anchor);
  expected:=replace(expected,'v_expected_recovery numeric(14,2);','v_expected_recovery numeric(14,2); v_candidate_month text;');
+ -- The existing recovery loop keeps its row/status checks and reuses these
+ -- same locks. A writer without allocations takes no extra row locks.
+ expected:=replace(expected,account_anchor,prelock||account_anchor);
+
  EXECUTE expected;
  SELECT to_jsonb(p)-'prosrc' INTO STRICT after_meta FROM pg_proc p WHERE oid=target;
  IF after_meta IS DISTINCT FROM before_meta OR pg_get_functiondef(target) IS DISTINCT FROM expected
