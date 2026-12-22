@@ -16,7 +16,7 @@ import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { supabaseAdmin } from "../server/supabase-admin";
 import type { SupabaseProfileUser } from "../server/supabase-profile";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { exportJWK, generateKeyPair } from "jose";
@@ -33,6 +33,55 @@ import { proveMobileHttp } from "./pr359-cba-mobile-http";
 import { createContext } from "../server/_core/context";
 import { appRouter } from "../server/routers";
 import { healthHandler } from "../server/_core/health";
+import { receiveWhatsAppWebhook, verifyWhatsAppWebhook } from "../server/messaging-webhooks";
+import { httpRateLimitMiddleware } from "../server/http-rate-limit";
+import { encryptTenantCredential, hashWebhookVerifyToken } from "../server/tenant-crypto";
+
+async function proveRestoredWhatsApp(origin:string, own:number){
+ const db=supabaseAdmin();
+ const peer=await db.from("tenants").select("id").eq("slug","cba-a2-vis-fixture").single();
+ const other=Number(peer.data?.id);
+ assert.ok(!peer.error && Number.isSafeInteger(other) && other>0 && own!==other);
+ const token=randomUUID(), providerRef=randomUUID(), appSecret=randomBytes(32).toString("hex");
+ const credentials=encryptTenantCredential(JSON.stringify({accessToken:"fixture-not-a-provider-token",appSecret}));
+ const cfg=await db.from("tenant_messaging_configurations").insert({
+  tenant_id:own,channel:"whatsapp",provider:"meta_whatsapp_cloud",is_active:true,auto_send_after_approval:false,
+  credential_ciphertext:credentials.ciphertext,credential_iv:credentials.iv,webhook_verify_token_hash:hashWebhookVerifyToken(token),
+ }).select("id").single();
+ assert.ok(!cfg.error && cfg.data?.id,"fixture WhatsApp configuration insert");
+ try {
+  const inserted=await db.from("notification_messages").insert([
+   {tenant_id:own,channel:"whatsapp"},{tenant_id:own,channel:"sms"},{tenant_id:other,channel:"whatsapp"},
+  ].map(row=>({...row,event_type:"manual",recipient:"fixture-only",status:"submitted",provider_message_id:providerRef})))
+   .select("id,tenant_id,channel,status");
+  assert.ok(!inserted.error && inserted.data?.length===3,"fixture WhatsApp status rows insert");
+  const ids=inserted.data.map(row=>row.id);
+  const matching=inserted.data.find(row=>Number(row.tenant_id)===own && row.channel==="whatsapp");
+  assert.ok(matching);
+  const url=new URL("/api/webhooks/whatsapp/"+own,origin);
+  const verifyUrl=new URL(url);
+  verifyUrl.search=new URLSearchParams({"hub.mode":"subscribe","hub.verify_token":token,"hub.challenge":"restored-fixture"}).toString();
+  const verify=await fetch(verifyUrl,{signal:AbortSignal.timeout(10000)});
+  assert.equal(verify.status,200,"restored WhatsApp GET");
+  assert.equal(await verify.text(),"restored-fixture");
+  const body=JSON.stringify({entry:[{changes:[{value:{statuses:[{id:providerRef,status:"delivered"}]}}]}]});
+  for(let i=0;i<2;i++){
+   const response=await fetch(url,{method:"POST",signal:AbortSignal.timeout(10000),body,
+    headers:{"content-type":"application/json","x-hub-signature-256":"sha256="+createHmac("sha256",appSecret).update(body).digest("hex")}});
+   assert.equal(response.status,200,"restored WhatsApp POST / repeat");
+   assert.deepEqual(await response.json(),{received:true});
+   const rows=await db.from("notification_messages").select("id,status").in("id",ids);
+   assert.ok(!rows.error && rows.data?.length===3,"restored WhatsApp rows after POST");
+   for(const row of rows.data) assert.equal(row.status,row.id===matching.id?"delivered":"submitted");
+  }
+ } finally {
+  const removedRows=await db.from("notification_messages").delete().eq("provider_message_id",providerRef).in("tenant_id",[own,other]);
+  const removedCfg=await db.from("tenant_messaging_configurations").delete().eq("id",cfg.data.id).eq("tenant_id",own);
+  assert.ok(!removedRows.error && !removedCfg.error,"fixture-only cleanup");
+ }
+ console.log("PR359_CBA_RESTORED_WHATSAPP_LOOPBACK_PASS exact_replay=true no_real_provider=true external_subscription_verified=false");
+}
+
 
 async function main(){
  assert.equal(process.env.GITHUB_ACTIONS,"true");
@@ -127,6 +176,12 @@ async function main(){
   app.use("/api/mobile/v1",express.json({limit:"1mb"}));
   registerMobileApi(app);
   app.get("/api/health",healthHandler);
+  const webhookPath="/api/webhooks/whatsapp/:tenantId";
+  app.use(webhookPath,express.json({limit:"256kb",verify:(req,_res,buffer)=>{
+   (req as typeof req & {rawBody?:Buffer}).rawBody=buffer;
+  }}));
+  app.get(webhookPath,httpRateLimitMiddleware({scope:"whatsapp-webhook-verify-ip",windowSeconds:300,maxAttempts:30}),verifyWhatsAppWebhook);
+  app.post(webhookPath,httpRateLimitMiddleware({scope:"whatsapp-webhook-delivery-ip",windowSeconds:300,maxAttempts:300}),receiveWhatsAppWebhook);
   app.use("/api/trpc",createExpressMiddleware({router:appRouter,createContext}));
 
   // The only harness-specific route is the read-only eligibility probe.
@@ -146,6 +201,8 @@ async function main(){
   }));
   appServer=createServer(app);
   const origin=await listen(appServer);
+  await cloneSql("SELECT 1"); // Recheck disposable clone and disabled scheduler before fixture writes.
+  await proveRestoredWhatsApp(origin,tenant);
   const device=randomUUID();
   async function invoke(procedure:string,input:unknown,mode:"GET"|"POST",actor?:number,deviceId=device){
    const headers:Record<string,string>={"content-type":"application/json","x-powerhub-device-id":deviceId};
