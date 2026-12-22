@@ -8,7 +8,7 @@ cba_correction_race() (
   first_pid= second_pid=
   trap ': >"$work/abort"; if [[ -n "$first_pid" ]]; then wait "$first_pid" || :; fi; if [[ -n "$second_pid" ]]; then wait "$second_pid" || :; fi; rm -rf "$work"' EXIT
   sql < supabase/tests/pr359_cba_composed_correction_race_fixture.sql || exit 1
-  cba_deposit_approval_account_period_witness "$work"
+  if [[ "${1:-}" == independent-account-boundary ]]; then cba_deposit_approval_account_period_witness "$work"; fi
   for family in receipt recovery application; do
   case "$family" in
     receipt) first_suffix=931; rpc=powerhub_cba_deposit_receipt_correction_approve; result_status=compensated
@@ -246,8 +246,8 @@ SQL
   echo 'PR359_CBA_DEPOSIT_REQUEST_GL_FK_BOUNDARY_PASS families=3 compatible_non_key_update=true exact_parent_blocker=true scoped_source_lock_first=true request_rows_after_rollback=0 global_order_approved=false'
 )
 
-# Observe the opposite prefixes independently on the same fixture account;
-# intentionally never run the two real writers against each other.
+# Exercise the fixed approval boundary and the unchanged expense prefix on
+# the same fixture account without intentionally blocking both writers in a cycle.
 cba_deposit_approval_account_period_witness() {
   local gate="$1" prefix='cba00000-0000-4000-8000-000000000'
   local tenant site account checker op scope mode current_month period_sql holder statement marker expected ready blocked
@@ -282,6 +282,19 @@ cba_deposit_approval_account_period_witness() {
          $tenant,$site,$checker,NULL,$account,'other','Disposable approval account period check',1,
          'CBA-DEPOSIT-PERIOD-PREFIX',gen_random_uuid());";;
     esac
+    if [[ "$mode" != expense ]]; then
+      # Capture only the exact retry signal from the approval. The statement
+      # rolls back inside the exception block; the holder remains in place.
+      statement="DO \$approve_busy\$
+      BEGIN
+        PERFORM (${statement%?});
+        RAISE EXCEPTION 'CB_A_BUSY_ACCOUNT_APPROVAL_UNEXPECTEDLY_SUCCEEDED';
+      EXCEPTION WHEN serialization_failure THEN
+        IF SQLERRM<>'CBA_DEPOSIT_APPROVAL_ACCOUNT_BUSY' THEN RAISE; END IF;
+        RAISE NOTICE 'PR359_CBA_APPROVAL_ACCOUNT_BUSY_RETRY';
+      END \$approve_busy\$;"
+      marker='PR359_CBA_APPROVAL_ACCOUNT_BUSY_RETRY'
+    fi
     rm -f "$gate/release"
     cba_hold_until_observed "$gate" ROLLBACK >"$gate/approval-prefix-holder" 2>&1 <<SQL &
 BEGIN;
@@ -308,8 +321,11 @@ $statement
 ROLLBACK;
 SQL
     second_pid=$!
-    expected="w.wait_event IN ('tuple','transactionid') AND l.granted"
-    if [[ "$mode" == expense ]]; then expected="w.wait_event='advisory' AND NOT l.granted"; fi
+    if [[ "$mode" != expense ]]; then
+      wait "$second_pid" || { cat "$gate/approval-prefix-writer" >&2; exit 1; }; second_pid=
+      kill -0 "$first_pid"
+      grep -Fq "$marker" "$gate/approval-prefix-writer"
+    else
     blocked=false
     for _ in $(seq 1 80); do
       if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity w
@@ -319,12 +335,11 @@ SQL
        WHERE w.datname=current_database() AND h.datname=current_database() AND w.wait_event_type='Lock'
         AND w.application_name='cba_approval_prefix_writer' AND h.application_name='cba_approval_prefix_holder'
         AND l.locktype='advisory' AND l.objsubid=1 AND l.classid::bigint=((p.key>>32)&4294967295)
-        AND l.objid::bigint=(p.key&4294967295) AND $expected)" </dev/null)" == t ]]; then blocked=true; break; fi
+        AND l.objid::bigint=(p.key&4294967295) AND w.wait_event='advisory' AND NOT l.granted)" </dev/null)" == t ]]; then blocked=true; break; fi
       kill -0 "$second_pid" 2>/dev/null || break
       sleep .1
     done
     [[ "$blocked" == true ]] || { echo "Expected account/period prefix not observed: $mode" >&2; cat "$gate/approval-prefix-writer" >&2; exit 1; }
-    if [[ "$mode" == expense ]]; then
       # Only the expense writer can hold the account here; the period
       # holder acquired no row locks.
       sql -qAt <<SQL
@@ -335,17 +350,19 @@ BEGIN
 EXCEPTION WHEN lock_not_available THEN NULL;
 END \$account_prefix\$;
 SQL
-    else
-      grep -Fxq "$account" "$gate/approval-prefix-holder"
     fi
     : >"$gate/release"
     wait "$first_pid" || { cat "$gate/approval-prefix-holder" >&2; exit 1; }; first_pid=
-    wait "$second_pid" || { cat "$gate/approval-prefix-writer" >&2; exit 1; }; second_pid=
-    grep -Fxq "$marker" "$gate/approval-prefix-writer"
+    if [[ "$mode" == expense ]]; then
+      wait "$second_pid" || { cat "$gate/approval-prefix-writer" >&2; exit 1; }; second_pid=
+      grep -Fxq "$marker" "$gate/approval-prefix-writer"
+    else
+      grep -Fxq "$account" "$gate/approval-prefix-holder"
+    fi
   done
   [[ "$(sql -qAt -c "SELECT
     (SELECT approved_by IS NULL FROM public.financial_deposit_receipt_corrections_cba WHERE operation_id='${prefix}931') AND
     (SELECT approved_by IS NULL FROM public.financial_deposit_refund_recoveries_cba WHERE operation_id='${prefix}933') AND
     NOT EXISTS(SELECT 1 FROM public.expenses WHERE tenant_id=$tenant AND site_id=$site AND reference_no='CBA-DEPOSIT-PERIOD-PREFIX')" </dev/null)" == t ]]
-  echo 'PR359_CBA_DEPOSIT_APPROVAL_ACCOUNT_PERIOD_OPPOSITE_PREFIXES observed_same_account=true approval_period_before_account=2 expense_account_before_period=true rolled_back=true deadlock_not_induced=true'
+  echo 'PR359_CBA_DEPOSIT_APPROVAL_ACCOUNT_RETRY_BOUNDARY_PASS same_account=true busy_approvals_retried_cleanly=2 expense_prefix_preserved=true rolled_back=true deadlock_not_induced=true'
 }

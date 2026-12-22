@@ -414,6 +414,17 @@ BEGIN
     AND to_char(source_payment.paid_at AT TIME ZONE 'Asia/Gaza','YYYY-MM')=original_period
    FOR SHARE;
   IF NOT FOUND THEN RAISE EXCEPTION 'CBA_CORRECTION_ORIGINAL_PERIOD_CHANGED' USING ERRCODE='40001'; END IF;
+  -- Expense writers may already own this account while waiting for our
+  -- period. Preserve both period guards but never wait back on their cash row.
+  -- The nested writer checks the account normally and reuses this row lock.
+  BEGIN
+   PERFORM 1 FROM public.company_accounts a
+    WHERE a.tenant_id=p_tenant AND a.id=(v->>'accountId')::bigint AND a.is_active=true
+    FOR UPDATE NOWAIT;
+   IF NOT FOUND THEN RAISE EXCEPTION 'COMPANY_ACCOUNT_NOT_FOUND' USING ERRCODE='P0001'; END IF;
+  EXCEPTION WHEN lock_not_available THEN
+   RAISE EXCEPTION 'CBA_DEPOSIT_APPROVAL_ACCOUNT_BUSY' USING ERRCODE='40001';
+  END;
   original_post:=public.powerhub_financial_gl_post_source(p_tenant,p_site,'payment',c.original_payment_id,p_checker);
   IF (original_post->>'alreadyPosted')::boolean IS DISTINCT FROM true
    OR (original_post->>'entryId')::bigint IS DISTINCT FROM c.original_gl_id
@@ -596,6 +607,17 @@ BEGIN
     AND to_char(source_payment.paid_at AT TIME ZONE 'Asia/Gaza','YYYY-MM')=original_period
    FOR SHARE;
   IF NOT FOUND THEN RAISE EXCEPTION 'CBA_CORRECTION_ORIGINAL_PERIOD_CHANGED' USING ERRCODE='40001'; END IF;
+  -- Expense writers may already own this account while waiting for our
+  -- period. Preserve both period guards but never wait back on their cash row.
+  -- The nested writer checks the account normally and reuses this row lock.
+  BEGIN
+   PERFORM 1 FROM public.company_accounts a
+    WHERE a.tenant_id=p_tenant AND a.id=m.account_id AND a.is_active=true
+    FOR UPDATE NOWAIT;
+   IF NOT FOUND THEN RAISE EXCEPTION 'COMPANY_ACCOUNT_NOT_FOUND' USING ERRCODE='P0001'; END IF;
+  EXCEPTION WHEN lock_not_available THEN
+   RAISE EXCEPTION 'CBA_DEPOSIT_APPROVAL_ACCOUNT_BUSY' USING ERRCODE='40001';
+  END;
   original_post:=public.powerhub_financial_gl_post_source(p_tenant,p_site,'payment',p.id,p_checker);
   IF (original_post->>'alreadyPosted')::boolean IS DISTINCT FROM true
     OR (original_post->>'entryId')::bigint IS DISTINCT FROM c.original_gl_id

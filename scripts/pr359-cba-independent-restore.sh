@@ -496,7 +496,7 @@ SQL
   clone="$runtime_clone"
   sql(){ runtime_sql "$@"; }
   source scripts/pr359-cba-composed-correction-race.sh
-  cba_correction_race
+  cba_correction_race independent-account-boundary
  )
  echo 'PR359_CBA_INDEPENDENT_CORRECTION_RACE_PASS; six commit/replay and rollback/retry pairs; no hosted authorization'
  # Use the exact locally running PostgREST image with a separate ephemeral
