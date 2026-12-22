@@ -67,13 +67,13 @@ WITH inputs AS (
     count(*) FILTER (WHERE e.claims>1) AS ambiguous_legacy_receipts,
     count(*) FILTER (WHERE p.is_refund AND EXISTS (
       SELECT 1 FROM public.notification_messages m
-      WHERE m.tenant_id=p.tenant_id AND m.automation_id=p.automation_id
-        AND (m.site_id IS NULL OR m.site_id=p.site_id)
-        AND (m.payment_id IS NULL OR m.payment_id=p.id)
-        AND m.subscriber_id=p.subscriber_id AND m.invoice_id IS NOT DISTINCT FROM p.invoice_id
-        AND m.channel='sms' AND m.event_type='payment_received'
-        AND m.operation_key=format('automation:%s:payment:%s',p.automation_id,p.id)
+      CROSS JOIN LATERAL (SELECT format('automation:%s:payment:%s',p.automation_id,p.id) AS operation_key) k
+      WHERE m.tenant_id=p.tenant_id AND m.channel='sms' AND m.event_type='payment_received'
         AND m.producer_attempt_id IS NULL
+        -- A refund claim is an anomaly, never delivery proof. Don't let a missing
+        -- indexed key or inconsistent legacy row metadata hide a payload claim.
+        AND (m.operation_key=k.operation_key
+          OR (m.payload ? 'operationKey' AND m.payload->>'operationKey'=k.operation_key))
     )) AS refund_receipt_anomalies
   FROM candidates p LEFT JOIN legacy_evidence e ON e.id=p.id
 )

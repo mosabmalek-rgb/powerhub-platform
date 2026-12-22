@@ -33,7 +33,8 @@ neither diagnostic can clear the other.
    separately approved handoff. Exact legacy terminal evidence is still
    reported for review; it never becomes a V2 event. The legacy selector
    did not filter refunds; a matching legacy SMS receipt row for a refund
-   appears separately as refund_receipt_anomalies. It never counts as a
+   appears separately as refund_receipt_anomalies, including exact keys stored only
+   in the payload. An anomaly is a claim, not delivery proof. It never counts as a
    missing receipt event or as valid delivery proof. Absence of a gap in the
    supplied window does not prove completeness outside it. Do not send,
    retry, backfill, retire, or drain as part of this procedure.

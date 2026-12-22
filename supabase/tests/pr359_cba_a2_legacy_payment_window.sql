@@ -154,7 +154,8 @@ SELECT a.tenant_id,:legacy_refund_subscriber,'sms','payment_received','000000000
  jsonb_build_object('operationKey',op,'automationId',a.id,'occurrenceKey','fixture-refund','renderedText','fixture')
 FROM public.powerhub_message_automations a
 CROSS JOIN LATERAL (SELECT format('automation:%s:payment:%s',a.id,:legacy_refund_payment) AS op) k
-WHERE a.tenant_id=:cba_legacy_tenant_id AND a.site_id=:cba_legacy_site_id AND a.id=:cba_legacy_automation_id;
+WHERE a.tenant_id=:cba_legacy_tenant_id AND a.site_id=:cba_legacy_site_id AND a.id=:cba_legacy_automation_id
+RETURNING id AS legacy_refund_message_id \gset
 ALTER TABLE public.notification_messages ENABLE TRIGGER powerhub_guard_unified_automation_insert_cba;
 DO $refund_with_notification$
 BEGIN
@@ -162,6 +163,27 @@ BEGIN
    AND refund_receipt_anomalies=1 AND disposition='LEGACY_REFUND_RECEIPT_REQUIRES_REVIEW' AND NOT cutover_authorized)
  THEN RAISE EXCEPTION 'CB_A_LEGACY_REFUND_RECEIPT_NOT_DETECTED'; END IF;
 END $refund_with_notification$;
+-- An older JSON-only claim remains reviewable even when the denormalized
+-- automation and subscriber references are absent. A similar key is not a claim.
+ALTER TABLE public.notification_messages DISABLE TRIGGER powerhub_guard_unified_automation_insert_cba;
+UPDATE public.notification_messages SET operation_key=NULL,automation_id=NULL,subscriber_id=NULL
+WHERE id=:legacy_refund_message_id;
+DO $refund_with_json_only$
+BEGIN
+ IF NOT EXISTS (SELECT 1 FROM legacy_refund_only WHERE missing_event=0 AND exact_legacy_terminal_evidence=0
+   AND refund_receipt_anomalies=1 AND disposition='LEGACY_REFUND_RECEIPT_REQUIRES_REVIEW' AND NOT cutover_authorized)
+ THEN RAISE EXCEPTION 'CB_A_LEGACY_REFUND_JSON_ONLY_CLAIM_NOT_DETECTED'; END IF;
+END $refund_with_json_only$;
+UPDATE public.notification_messages
+SET payload=jsonb_set(payload,'{operationKey}',to_jsonb((payload->>'operationKey')||':other'))
+WHERE id=:legacy_refund_message_id;
+ALTER TABLE public.notification_messages ENABLE TRIGGER powerhub_guard_unified_automation_insert_cba;
+DO $refund_with_unrelated_notification$
+BEGIN
+ IF NOT EXISTS (SELECT 1 FROM legacy_refund_only WHERE missing_event=0 AND exact_legacy_terminal_evidence=0
+   AND refund_receipt_anomalies=0 AND disposition='NO_EVENT_GAP_OBSERVED_IN_SUPPLIED_WINDOW' AND NOT cutover_authorized)
+ THEN RAISE EXCEPTION 'CB_A_LEGACY_REFUND_UNRELATED_MESSAGE_FALSE_CLAIM'; END IF;
+END $refund_with_unrelated_notification$;
 ROLLBACK TO SAVEPOINT legacy_refund_fixture;
-\echo PR359_CBA_LEGACY_REFUND_RECEIPT_ANOMALY_PASS refund_not_missing_event=true pending_legacy_row_detected=true isolated_rollback=true no_provider_call=true cutover_authorized=false
+\echo PR359_CBA_LEGACY_REFUND_RECEIPT_ANOMALY_PASS refund_not_missing_event=true pending_legacy_row_detected=true json_only_claim_detected=true unrelated_key_ignored=true isolated_rollback=true no_provider_call=true cutover_authorized=false
 ROLLBACK;
