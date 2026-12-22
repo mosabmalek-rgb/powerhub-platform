@@ -3671,7 +3671,8 @@ CREATE TRIGGER cba_d4_payroll_scope_probe BEFORE INSERT ON pg_temp.payroll_runs
 DO $combined_proof$
 DECLARE
  f record; stock pg_temp.inventory_stock_movements[]; finance pg_temp.cba_financial_source[];
- origin_id bigint; origin_month text; actual text[]; expected text[]; keys bigint[]; locks_before bigint; denied boolean:=false;
+ origin_id bigint; origin_month text; actual text[]; expected text[]; keys bigint[]; expected_keys bigint[];
+ reverse_periods text[]; reverse_keys bigint[]; locks_before bigint; denied boolean:=false;
 BEGIN
  SELECT * INTO STRICT f FROM cba_calendar_plan_fixture;
  SELECT m.id,to_char((m.occurred_at AT TIME ZONE 'Asia/Gaza')::date,'YYYY-MM') INTO STRICT origin_id,origin_month
@@ -3689,11 +3690,15 @@ BEGIN
  SELECT array_agg(DISTINCT m ORDER BY m) INTO expected FROM unnest(ARRAY['2024-01','2025-12','2026-02',origin_month]) AS x(m);
  SELECT array_agg(p.period ORDER BY p.ordinality),array_agg(p.lock_key ORDER BY p.ordinality) INTO actual,keys
  FROM pg_temp.cba_financial_period_union(f.tenant_id,f.site_id,ARRAY[f.site_id],finance,stock) WITH ORDINALITY p;
- IF actual IS DISTINCT FROM expected
-    OR EXISTS(SELECT 1 FROM pg_temp.cba_financial_period_union(
-      f.tenant_id,f.site_id,ARRAY[f.site_id],ARRAY[finance[3],finance[2],finance[1]],ARRAY[stock[2],stock[1]]) WITH ORDINALITY p
-      WHERE p.period IS DISTINCT FROM expected[p.ordinality::integer]
-       OR p.lock_key IS DISTINCT FROM hashtextextended('powerhub:accrual-period:'||f.tenant_id||':'||f.site_id||':'||p.period,0))
+ SELECT array_agg(hashtextextended('powerhub:accrual-period:'||f.tenant_id||':'||f.site_id||':'||m,0)
+                   ORDER BY ordinality) INTO expected_keys
+ FROM unnest(expected) WITH ORDINALITY AS months(m,ordinality);
+ SELECT array_agg(p.period ORDER BY p.ordinality),array_agg(p.lock_key ORDER BY p.ordinality)
+ INTO reverse_periods,reverse_keys
+ FROM pg_temp.cba_financial_period_union(
+   f.tenant_id,f.site_id,ARRAY[f.site_id],ARRAY[finance[3],finance[2],finance[1]],ARRAY[stock[2],stock[1]]) WITH ORDINALITY p;
+ IF actual IS DISTINCT FROM expected OR keys IS DISTINCT FROM expected_keys
+    OR reverse_periods IS DISTINCT FROM expected OR reverse_keys IS DISTINCT FROM expected_keys
  THEN RAISE EXCEPTION 'CBA_COMBINED_PLAN_KEYS_NOT_CANONICAL'; END IF;
  BEGIN
   PERFORM * FROM pg_temp.cba_financial_period_union(f.tenant_id,f.site_id,ARRAY[f.site_id],finance,ARRAY[stock[1],
