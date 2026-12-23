@@ -24,6 +24,7 @@ function responseRecorder() {
   response.status = (statusCode: number) => { response.statusCode = statusCode; return response; };
   response.type = (contentType: string) => { response.headers["Content-Type"] = contentType; return response; };
   response.send = (body?: unknown) => { response.body = body; return response; };
+  response.json = response.send;
   response.end = (body?: unknown) => { response.body = body; return response; };
   response.sendStatus = (statusCode: number) => { response.statusCode = statusCode; return response; };
   response.setHeader = (name: string, value: string) => { response.headers[name] = value; return response; };

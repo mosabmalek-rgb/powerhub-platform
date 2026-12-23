@@ -41,7 +41,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
-function webhook(method: "GET" | "POST") {
+function webhook(method: "GET" | "POST", deliveryStatus = "delivered") {
   const url = new URL(`/api/webhooks/whatsapp/${tenantId}`, origin);
   if (method === "GET") {
     url.search = new URLSearchParams({
@@ -52,7 +52,7 @@ function webhook(method: "GET" | "POST") {
     return fetch(url, { signal: AbortSignal.timeout(5000) });
   }
   const body = JSON.stringify({ entry: [{ changes: [{ value: {
-    statuses: [{ id: providerId, status: "delivered" }],
+    statuses: [{ id: providerId, status: deliveryStatus }],
   } }] }] });
   return fetch(url, {
     method, body, signal: AbortSignal.timeout(5000),
@@ -109,11 +109,14 @@ it("accepts fixture status only for the matching tenant, provider reference and 
     return { update: ({ status: next }: { status: string }) => {
       status(next);
       const filters = new Map<string, unknown>();
+      const allowed = new Map<string, readonly unknown[]>();
       const apply = {
         eq: (column: string, value: unknown) => { filters.set(column, value); return apply; },
+        in: (column: string, values: readonly unknown[]) => { allowed.set(column, values); return apply; },
         then: (resolve: (result: { error: null }) => void) => {
           for (const row of rows) {
-            if ([...filters].every(([column, value]) => row[column as keyof typeof row] === value)) {
+            if ([...filters].every(([column, value]) => row[column as keyof typeof row] === value) &&
+                [...allowed].every(([column, values]) => values.includes(row[column as keyof typeof row]))) {
               row.status = next;
             }
           }
@@ -141,6 +144,12 @@ it("accepts fixture status only for the matching tenant, provider reference and 
   expect(retry.status).toBe(200);
   expect(await retry.json()).toEqual({ received: true });
   expect(rows.map(row => row.status)).toEqual(["delivered","submitted","submitted","submitted"]);
+  for (const state of ["read", "sent", "failed", "unknown"]) {
+    const callback=await webhook("POST",state);
+    expect(callback.status).toBe(200);
+    expect(await callback.json()).toEqual({ received: true });
+    expect(rows.map(row => row.status)).toEqual(["read","submitted","submitted","submitted"]);
+  }
 });
 
 it("reports a temporary failure when the callback status update cannot be saved", async () => {
@@ -154,6 +163,7 @@ it("reports a temporary failure when the callback status update cannot be saved"
   };
   const write = {
     eq: vi.fn().mockReturnThis(),
+    in: vi.fn().mockReturnThis(),
     then: (resolve: (value: { error: { message: string } }) => void) =>
       resolve({ error: { message: "fixture-only status write outage" } }),
   };
@@ -163,6 +173,7 @@ it("reports a temporary failure when the callback status update cannot be saved"
   expect(response.status).toBe(503);
   expect(await response.json()).toEqual({ error: "database_unavailable" });
   expect(update).toHaveBeenCalledOnce();
+  expect(write.in).toHaveBeenCalledExactlyOnceWith("status", ["pending", "processing", "submitted", "failed"]);
   expect(write.eq.mock.calls).toEqual([
     ["tenant_id", tenantId], ["channel", "whatsapp"], ["provider_message_id", providerId],
   ]);

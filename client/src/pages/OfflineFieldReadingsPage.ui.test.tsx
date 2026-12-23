@@ -300,3 +300,23 @@ it("does not save an unsaved reading to a cycle another tab just installed",asyn
  expect((screen.getByRole("combobox") as HTMLSelectElement).value).toBe("");
  expect(mock.ack).not.toHaveBeenCalled();
 });
+
+it("clears an unsaved reading when the technician switches subscribers",async()=>{
+ vi.stubGlobal("navigator",{...navigator,locks:{},onLine:false});
+ mock.online=false;
+ mock.lease.mockResolvedValue({});
+ mock.verify.mockResolvedValue({roster:[23,24]});
+ mock.drafts.mockResolvedValue([]);
+ mock.grant.mockResolvedValue({token:"same-cycle",expiresAt:Math.floor(Date.now()/1000)+100,
+  binding:{siteId:11,cycleKey:"MONTHLY:2026-12-01"}});
+ render(<OfflineFieldReadingsPage siteId={11}/>);
+ await act(async()=>{});
+ fireEvent.change(screen.getByRole("combobox"),{target:{value:"23"}});
+ const reading=screen.getByRole("textbox") as HTMLInputElement;
+ fireEvent.change(reading,{target:{value:"112.5"}});
+ expect(reading.value).toBe("112.5");
+ fireEvent.change(screen.getByRole("combobox"),{target:{value:"24"}});
+ expect(reading.value).toBe("");
+ expect(mock.enqueue).not.toHaveBeenCalled();
+ expect(mock.ack).not.toHaveBeenCalled();
+});

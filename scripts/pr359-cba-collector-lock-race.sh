@@ -67,6 +67,7 @@ BEGIN
     OR has_function_privilege('anon',limiter,'EXECUTE')
     OR has_function_privilege('authenticated',limiter,'EXECUTE')
     OR NOT has_column_privilege('service_role',messages,'status','UPDATE')
+    OR NOT has_column_privilege('service_role',messages,'status','SELECT')
     OR NOT has_column_privilege('service_role',messages,'provider_message_id','SELECT')
     OR NOT has_column_privilege('service_role',messages,'channel','SELECT')
     OR NOT has_column_privilege('service_role',messages,'tenant_id','SELECT')
@@ -104,11 +105,20 @@ BEGIN
  INSERT INTO public.notification_messages(tenant_id,channel,event_type,recipient,status,provider_message_id)
  VALUES(other,'whatsapp','manual','fixture-only','submitted','cba-status-receipt-id') RETURNING id INTO sibling_msg;
  UPDATE public.notification_messages SET status='delivered'
- WHERE tenant_id=own AND channel='whatsapp' AND provider_message_id='cba-status-receipt-id';
+ WHERE tenant_id=own AND channel='whatsapp' AND provider_message_id='cba-status-receipt-id'
+ AND status IN ('pending','processing','submitted','failed');
  GET DIAGNOSTICS affected=ROW_COUNT;
  IF affected<>1 OR (SELECT status FROM public.notification_messages WHERE id=primary_msg) IS DISTINCT FROM 'delivered'
     OR (SELECT count(*) FROM public.notification_messages WHERE id IN (sms_msg,sibling_msg) AND status='submitted')<>2
  THEN RAISE EXCEPTION 'CB_A_WEBHOOK_FIXTURE_STATUS_SCOPE_DRIFT'; END IF;
+ UPDATE public.notification_messages SET status='submitted'
+ WHERE tenant_id=own AND channel='whatsapp' AND provider_message_id='cba-status-receipt-id'
+ AND status IN ('pending','processing');
+ GET DIAGNOSTICS affected=ROW_COUNT;
+ IF affected<>0 OR (SELECT status FROM public.notification_messages WHERE id=primary_msg) IS DISTINCT FROM 'delivered'
+    OR EXISTS(SELECT 1 FROM public.notification_messages WHERE id=primary_msg AND (lease_until IS NOT NULL OR claimed_by IS NOT NULL))
+ THEN RAISE EXCEPTION 'CB_A_WEBHOOK_STALE_STATUS_OR_SMS_LEASE_DRIFT'; END IF;
+ RAISE NOTICE 'PR359_CBA_RESTORED_WHATSAPP_STATUS_PREDICATE_PASS stale_update_zero=true whatsapp_sms_lease_untouched=true';
 END $whatsapp_rows$;
 ROLLBACK;
 DO $whatsapp_rollback$

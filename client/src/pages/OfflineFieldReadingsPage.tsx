@@ -26,7 +26,11 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
  const changeInput=(field:"subscriber"|"value",value:string)=>{
   const bindingKey=snapshot?.bindingKey;
   if(bindingKey===undefined||bindingKey===null)return;
-  setInput(prior=>({...((prior?.bindingKey===bindingKey)?prior:{bindingKey,subscriber:"",value:""}),[field]:value}));
+  setInput(prior=>{
+   const current=prior?.bindingKey===bindingKey?prior:{bindingKey,subscriber:"",value:""};
+   if(field==="subscriber")return current.subscriber===value?current:{...current,subscriber:value,value:""};
+   return {...current,value};
+  });
  };
  const [busy,setBusy]=useState(false);
  const [message,setMessage]=useState("");
@@ -69,8 +73,10 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
    if(!leaseValid){setSnapshot(null);return;}
    const valid=grantState?.state==="valid"&&observedNow()<grant.expiresAt*1000;
    const bindingKey=cycleBindingKey(grant.binding);
-   if(valid)setInput(prior=>prior?.bindingKey===bindingKey?prior:null);
-   setSnapshot({ids:valid?grantState.grant.roster:[],pending:drafts.length,expiresAt:grant.expiresAt,valid,bindingKey,
+   const ids=valid?grantState.grant.roster:[];
+   if(valid)setInput(prior=>prior&&prior.bindingKey===bindingKey&&
+    (prior.subscriber===""||ids.includes(Number(prior.subscriber)))?prior:null);
+   setSnapshot({ids,pending:drafts.length,expiresAt:grant.expiresAt,valid,bindingKey,
     expired:grantState?.state==="expired"||(grantState?.state==="valid"&&!valid)});
   }catch{
    if(current())setSnapshot(null);
