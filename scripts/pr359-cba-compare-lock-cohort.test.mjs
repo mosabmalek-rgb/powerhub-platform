@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { compareProbes, readProbe, routineDetailDigest, verifyRestoredLockCohort } from './pr359-cba-compare-lock-cohort.mjs';
+import { compareProbes, readProbe, routineDetailDigest, incomingFkDetailDigest, verifyRestoredLockCohort } from './pr359-cba-compare-lock-cohort.mjs';
 
 const hash = c => c.repeat(64);
 const rows = (pairs, aggregate = routineDetailDigest(pairs)) =>
@@ -47,12 +47,28 @@ test('restored cohort requires complete relation and routine scope', () => {
   const previous=JSON.stringify(full);
   assert.throws(()=>verifyRestoredLockCohort(previous),/Incomplete restored/);
   full.push({kind:"incoming_external_foreign_key",objects:32,digest:hash("e"),detail:null});
+  assert.throws(()=>verifyRestoredLockCohort(JSON.stringify(full)),/Incomplete restored/);
+  const pairs=Array.from({length:32},(_,i)=>[
+    "public.child.fk"+i,["public.expenses","a",i===0?"c":"r",false,false,true,hash("f")],
+  ]);
+  full.push({kind:"incoming_fk_detail",objects:32,digest:incomingFkDetailDigest(pairs),detail:pairs});
   const serialized=JSON.stringify(full);
   assert.deepEqual(compareProbes(readProbe(serialized),readProbe(previous)).catalog.at(-1),
     {kind:"incoming_external_foreign_key",referenceObjects:32,targetObjects:null,identical:false});
   const actual=verifyRestoredLockCohort(serialized);
   assert.equal(actual.routines,10);
   assert.equal(actual.incomingExternalForeignKeys,32);
+  assert.equal(actual.incomingFkWithReferentialWrites,1);
+  assert.equal(actual.incomingFkDetailDigest,incomingFkDetailDigest(pairs));
+  const edited=structuredClone(full);
+  edited.at(-1).detail[0][1][2]="n";
+  assert.throws(()=>verifyRestoredLockCohort(JSON.stringify(edited)),/Incoming FK detail digest mismatch/);
+  edited.at(-1).digest=incomingFkDetailDigest(edited.at(-1).detail);
+  assert.deepEqual(compareProbes(json(full),json(edited)).incomingForeignKeyComparison[0],
+    {identity:"public.child.fk0",status:"different"});
+  const duplicate=structuredClone(full);
+  duplicate.at(-1).detail[1][0]=duplicate.at(-1).detail[0][0];
+  assert.throws(()=>json(duplicate),/duplicate incoming FK identity/);
   assert.equal(actual.globalOrderApproved,false);
   assert.throws(()=>verifyRestoredLockCohort(JSON.stringify(full.map(r=>r.kind==='relation'?{...r,objects:13}:r))),/Incomplete restored/);
   assert.throws(()=>verifyRestoredLockCohort(JSON.stringify([...full,{kind:'missing_routine',objects:1,digest:hash('1'),detail:['fn']} ])),/Incomplete restored/);

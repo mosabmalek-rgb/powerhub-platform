@@ -6,7 +6,8 @@ import { pathToFileURL } from 'node:url';
 const digestPattern = /^[a-f0-9]{64}$/;
 const kinds = ['foreign_key', 'relation', 'routine', 'routine_detail', 'trigger'];
 const incomingKind = 'incoming_external_foreign_key';
-const allowed = new Set([...kinds, incomingKind, 'missing_routine']);
+const incomingDetailKind = 'incoming_fk_detail';
+const allowed = new Set([...kinds, incomingKind, incomingDetailKind, 'missing_routine']);
 
 // Match jsonb_agg(... ORDER BY identity COLLATE "C")::text in the probe.
 export function routineDetailDigest(pairs) {
@@ -14,6 +15,38 @@ export function routineDetailDigest(pairs) {
   const canonical = '[' + ordered.map(([signature, digest]) =>
     '[' + JSON.stringify(signature) + ', {"digest": ' + JSON.stringify(digest) + '}]').join(', ') + ']';
   return createHash('sha256').update(canonical, 'utf8').digest('hex');
+}
+
+// Array-only payload: PostgreSQL jsonb text uses a single space after commas.
+function catalogArrayText(value) {
+  return Array.isArray(value) ? '['+value.map(catalogArrayText).join(', ')+']' : JSON.stringify(value);
+}
+export function incomingFkDetailDigest(pairs) {
+  const ordered=[...pairs].sort((a,b)=>Buffer.compare(Buffer.from(a[0]),Buffer.from(b[0])));
+  return createHash('sha256').update(catalogArrayText(ordered),'utf8').digest('hex');
+}
+const fkActionCodes=new Set(['a','r','c','n','d']);
+const referentialWrite=new Set(['c','n','d']);
+function readIncomingFkDetails(summary) {
+  const row=summary.get(incomingDetailKind);
+  if (!row) return null; // older hosted snapshots remain readable
+  const count=summary.get(incomingKind)?.objects;
+  if(row.objects!==count || !Array.isArray(row.detail) || row.detail.length!==count)
+    throw new Error('Incoming FK detail does not match summary');
+  const visited=new Set();
+  for(const pair of row.detail){
+    if(!Array.isArray(pair)||pair.length!==2||typeof pair[0]!=='string'||!pair[0]||visited.has(pair[0])||
+       !Array.isArray(pair[1])||pair[1].length!==7)
+      throw new Error('Invalid or duplicate incoming FK identity');
+    const [parent,onUpdate,onDelete,deferrable,deferred,validated,digest]=pair[1];
+    if(typeof parent!=='string'||!parent||!fkActionCodes.has(onUpdate)||!fkActionCodes.has(onDelete)||
+       [deferrable,deferred,validated].some(x=>typeof x!=='boolean')||(!deferrable&&deferred)||
+       typeof digest!=='string'||!digestPattern.test(digest))
+      throw new Error('Invalid incoming FK detail');
+    visited.add(pair[0]);
+  }
+  if(incomingFkDetailDigest(row.detail)!==row.digest)throw new Error('Incoming FK detail digest mismatch');
+  return new Map(row.detail);
 }
 
 export function readProbe(input) {
@@ -50,19 +83,22 @@ export function readProbe(input) {
     definitions.set(...pair);
   }
   if (routineDetailDigest([...definitions]) !== routines.digest) throw new Error('Routine detail digest mismatch');
-  return { summary, definitions };
+  return { summary, definitions, incomingForeignKeys:readIncomingFkDetails(summary) };
 }
 
 export function verifyRestoredLockCohort(input) {
-  const {summary, definitions} = readProbe(input);
-  if (summary.size !== 6 || !summary.has(incomingKind) || summary.get('relation').objects !== 14 ||
+  const {summary, definitions,incomingForeignKeys} = readProbe(input);
+  if (summary.size !== 7 || !incomingForeignKeys || !summary.has(incomingKind) || summary.get('relation').objects !== 14 ||
       summary.get('relation').detail !== null || definitions.size < 10 ||
       ['routine','foreign_key','trigger',incomingKind].some(kind => summary.get(kind).detail !== null)) {
     throw new Error('Incomplete restored lock cohort');
   }
   return {scope:'restored catalog fingerprints only',relations:14,routines:definitions.size,
     routineDigest:summary.get('routine').digest,triggerDefinitions:summary.get('trigger').objects,
-    foreignKeys:summary.get('foreign_key').objects,incomingExternalForeignKeys:summary.get(incomingKind).objects,hostedCompatibilityApproved:false,globalOrderApproved:false};
+    foreignKeys:summary.get('foreign_key').objects,incomingExternalForeignKeys:summary.get(incomingKind).objects,
+    incomingFkDetailDigest:summary.get(incomingDetailKind).digest,
+    incomingFkWithReferentialWrites:[...incomingForeignKeys.values()].filter(([,u,d])=>referentialWrite.has(u)||referentialWrite.has(d)).length,
+    hostedCompatibilityApproved:false,globalOrderApproved:false};
 }
 
 export function compareProbes(reference, target) {
@@ -79,7 +115,13 @@ export function compareProbes(reference, target) {
     return { kind, referenceObjects: a.objects, targetObjects: b.objects,
       identical: a.objects === b.objects && a.digest === b.digest };
   });
-  return { catalog, routines, hostedCompatibilityApproved: false, globalOrderApproved: false };
+  const incomingForeignKeyComparison=reference.incomingForeignKeys&&target.incomingForeignKeys
+    ? [...new Set([...reference.incomingForeignKeys.keys(),...target.incomingForeignKeys.keys()])].sort().map(identity=>{
+        const a=reference.incomingForeignKeys.get(identity),b=target.incomingForeignKeys.get(identity);
+        return {identity,status:!a?'target_only':!b?'reference_only':JSON.stringify(a)===JSON.stringify(b)?'identical':'different'};
+      })
+    : null;
+  return { catalog, routines, incomingForeignKeyComparison, hostedCompatibilityApproved: false, globalOrderApproved: false };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

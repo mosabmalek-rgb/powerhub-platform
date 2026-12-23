@@ -756,11 +756,12 @@ SQL
     $1=="routine_detail" && $4 ~ /^\[/ {details++; detail_count=$2; detail_hash=$3}
     $1=="trigger" && $4=="" {triggers++}
     $1=="foreign_key" && $4=="" {fks++}
-    $1=="incoming_external_foreign_key" && $4=="" {incoming_fks++}
-    END {exit(bad || NR!=6 || relations!=1 || routines!=1 || details!=1 || routine_count!=detail_count || routine_hash!=detail_hash || triggers!=1 || fks!=1 || incoming_fks!=1)}
+    $1=="incoming_external_foreign_key" && $4=="" {incoming_fks++; incoming_count=$2}
+    $1=="incoming_fk_detail" && $4 ~ /^\[/ {incoming_details++; incoming_detail_count=$2}
+    END {exit(bad || NR!=7 || incoming_details!=1 || incoming_count!=incoming_detail_count || relations!=1 || routines!=1 || details!=1 || routine_count!=detail_count || routine_hash!=detail_hash || triggers!=1 || fks!=1 || incoming_fks!=1)}
  ' "$work/restored-lock-cohort.txt"
  echo 'PR359_CBA_RESTORED_LOCK_COHORT_FINGERPRINTS catalog_only=true hosted_compatibility_approved=false'
- cat "$work/restored-lock-cohort.txt"
+ awk -F'|' 'BEGIN {OFS="|"} {print $1,$2,$3}' "$work/restored-lock-cohort.txt"
  runtime_sql < supabase/tests/fixtures/pr359_cba_invoice_share_idempotency_candidate_20261216.sql
  [[ "$(runtime_sql -qAt -c "SELECT to_regprocedure('public.powerhub_create_invoice_share_link(bigint,bigint,bigint,bigint,text,text,timestamptz,text)') IS NULL;" </dev/null)" == t ]]
  echo 'PR359_CBA_SHARE_8ARG_ROLLBACK_BOUNDARY_PASS; no historical overload installed in baseline'
