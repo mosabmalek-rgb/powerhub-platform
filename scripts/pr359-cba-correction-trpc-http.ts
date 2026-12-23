@@ -11,7 +11,8 @@ import { financialDepositCorrectionCandidateRouter } from "../server/financial-d
 import { powerhubRouter } from "../server/powerhub";
 import { powerhubStaffSuspensionRuntimeRouter } from "../server/powerhub-staff-suspension-runtime";
 import { protectedProcedure, router } from "../server/_core/trpc";
-import { resolveSupabaseOfflineReadingEntitlement } from "../server/powerhub-supabase";
+import { requireSupabaseSiteRole, resolveSupabaseOfflineReadingEntitlement } from "../server/powerhub-supabase";
+import { runQuickDepositIntent } from "../server/quick-security-deposit-intent-service";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { supabaseAdmin } from "../server/supabase-admin";
@@ -177,6 +178,10 @@ async function main(){
    const now=new Date();
    profiles.set(Number(row.id),{id:Number(row.id),openId:row.auth_user_id,name:null,email:row.email,loginMethod:null,role:"user",platformRole:null,accountStatus:"active",mustChangePassword:false,temporaryPasswordIssuedAt:null,createdAt:now,updatedAt:now,lastSignedIn:now});
   }
+  let recoveryRead:Parameters<typeof runQuickDepositIntent>[4]=async()=>{throw new Error("Disposable recovery fixture unavailable");};
+  const quickRecoveryProof=router({pending:protectedProcedure.input(z.object({siteId:z.number().int().positive()}).strict()).query(async({ctx,input})=>
+   runQuickDepositIntent(ctx.user.id,input.siteId,{action:"pending"},
+    (actor,site)=>requireSupabaseSiteRole(actor,site,["owner","manager","accountant"],"collectPayments"),recoveryRead))});
   const app=express();
   // Dedicated ephemeral signing secret; never reuse the hosted JWT secret.
   process.env.JWT_SECRET=randomBytes(48).toString("hex");
@@ -191,7 +196,7 @@ async function main(){
   app.post(webhookPath,httpRateLimitMiddleware({scope:"whatsapp-webhook-delivery-ip",windowSeconds:300,maxAttempts:300}),receiveWhatsAppWebhook);
   app.use("/api/trpc",createExpressMiddleware({router:appRouter,createContext}));
 
-  // The only harness-specific route is the read-only eligibility probe.
+  // Read-only offline eligibility probe for the disposable harness.
   // Grant issuance and reconnect below use the actual application router.
   app.use("/cba-offline-proof",createExpressMiddleware({
    createContext,
@@ -203,7 +208,7 @@ async function main(){
    })}),
   }));
   app.use("/trpc",createExpressMiddleware({
-   router:router({...financialDepositCorrectionCandidateRouter._def.record,reports:powerhubRouter._def.record.reports,settlements:powerhubRouter._def.record.settlements,invoices:powerhubRouter._def.record.invoices,quickSecurityDeposits:powerhubRouter._def.record.quickSecurityDeposits,subscribers:powerhubRouter._def.record.subscribers,staff:powerhubStaffSuspensionRuntimeRouter}),
+   router:router({...financialDepositCorrectionCandidateRouter._def.record,reports:powerhubRouter._def.record.reports,settlements:powerhubRouter._def.record.settlements,invoices:powerhubRouter._def.record.invoices,quickSecurityDeposits:powerhubRouter._def.record.quickSecurityDeposits,subscribers:powerhubRouter._def.record.subscribers,staff:powerhubStaffSuspensionRuntimeRouter,quickRecoveryProof}),
    createContext:({req,res})=>({req,res,user:profiles.get(Number(req.headers["x-cba-fixture-user"]))??null}),
   }));
   appServer=createServer(app);
@@ -1092,6 +1097,50 @@ async function main(){
     accountStatus:"active",mustChangePassword:false,temporaryPasswordIssuedAt:null,createdAt:at,updatedAt:at,lastSignedIn:at});
   }
   const quickScope={siteId:quickSite};
+  const recoveryOperation=randomUUID();
+  assert.ok(strictUuid(recoveryOperation));
+  let recoveryDbReads=0;
+  // The read route relays only scope through the real policy and adapter.
+  // Each synthetic posted receipt is built and inspected inside one rollback;
+  // no supplemental schema or payment survives the loopback HTTP request.
+  recoveryRead=async args=>{
+   assert.equal(args.p_tenant_id,quickTenant);
+   assert.equal(args.p_site_id,quickSite);
+   assert.ok(args.p_user_id===quickMaker||args.p_user_id===quickChecker);
+   assert.equal(args.p_action,"pending");
+   assert.equal(args.p_operation_id,null);
+   assert.equal(args.p_receipt_input,null);
+   recoveryDbReads++;
+   const rows=await cloneSql(intentSql+`
+    SET LOCAL ROLE service_role;
+    DO $prepare_recovery$
+    BEGIN
+     PERFORM public.powerhub_cba_quick_deposit_intent(${quickTenant},${quickSite},${quickMaker},'${recoveryOperation}'::uuid,'enroll',
+      pg_catalog.jsonb_build_object('subscriberId',${quickSubscriber},'accountId',${quickCash},'amount',1.13,'method','cash'));
+     PERFORM public.powerhub_cba_quick_deposit_intent(${quickTenant},${quickSite},${quickMaker},'${recoveryOperation}'::uuid,'submit');
+    END $prepare_recovery$;
+    SELECT pg_catalog.jsonb_agg(pg_catalog.to_jsonb(p))
+    FROM public.powerhub_cba_quick_deposit_intent(${quickTenant},${quickSite},${args.p_user_id},NULL,'pending') p
+   `,{rollback:true});
+   return {data:JSON.parse(rows) as unknown,error:null};
+  };
+  const recoveryProcedure="quickRecoveryProof.pending";
+  assert.equal((await invoke(recoveryProcedure,quickScope,"GET")).error,"UNAUTHORIZED");
+  assert.equal((await invoke(recoveryProcedure,quickScope,"GET",visibilityActor)).error,"FORBIDDEN");
+  assert.equal((await invoke(recoveryProcedure,{...quickScope,userId:quickMaker},"GET",quickChecker)).error,"BAD_REQUEST");
+  assert.equal(recoveryDbReads,0,"invalid or unauthorized input cannot reach the recovery transport");
+  const recovered=await invoke(recoveryProcedure,quickScope,"GET",quickMaker);
+  assert.equal(recovered.status,200);
+  assert.deepEqual(recovered.data,{outcome:"posted",operationId:recoveryOperation,paymentId:recovered.data?.paymentId,paymentNo:"DEP-"+recoveryOperation});
+  assert.ok(Number.isSafeInteger(recovered.data?.paymentId)&&Number(recovered.data?.paymentId)>0);
+  const peerRecovery=await invoke(recoveryProcedure,quickScope,"GET",quickChecker);
+  assert.equal(peerRecovery.status,200);
+  assert.deepEqual(peerRecovery.data,{outcome:"none"});
+  assert.equal(recoveryDbReads,2);
+  assert.equal(await cloneSql(`SELECT to_regclass('private.cba_quick_deposit_intents') IS NULL
+   AND NOT EXISTS (SELECT 1 FROM public.payments WHERE tenant_id=${quickTenant})
+   AND NOT EXISTS (SELECT 1 FROM public.offline_sync_operations WHERE tenant_id=${quickTenant} AND operation_type='security_deposit_receipt')`),"t");
+  console.log("PR359_CBA_QUICK_DEPOSIT_RECOVERY_HTTP_PASS authorized_receipt=true distinct_actor_empty=true unauthorized_transport_zero=true rollback=true");
   const quickAccounts="quickSecurityDeposits.accounts",quickReceive="quickSecurityDeposits.receive";
   assert.equal((await invoke(quickAccounts,quickScope,"GET")).error,"UNAUTHORIZED");
   assert.equal((await invoke(quickAccounts,quickScope,"GET",visibilityActor)).error,"FORBIDDEN");
