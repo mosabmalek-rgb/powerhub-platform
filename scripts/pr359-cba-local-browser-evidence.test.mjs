@@ -146,7 +146,7 @@ test("mobile suspension proof rejects stale or overbroad evidence",()=>{
 
 test("requires all scoped collector races at the restored revision without global approval",()=>{
   const collector={
-    format:"powerhub-cba-local-collector-race-v5",revision,scope:"independent disposable restore only",
+    format:"powerhub-cba-local-collector-race-v6",revision,scope:"independent disposable restore only",
     closeWaitObservedInAllCases:true,
     committedReceipt:{payments:1,closingCash:17},rolledBackReceipt:{payments:0,closingCash:5},
     discountedReceipt:{payments:1,closingCash:17,appliedDiscount:2,invoiceBalance:0},
@@ -154,6 +154,7 @@ test("requires all scoped collector races at the restored revision without globa
     scopedLockChecks:{
       discountedInvoiceIndependentOfRawKey:true,readingStaleApprovalRejected:true,
       subscriberStaleEditRejected:true,accountRollbackAndExactReplay:true,
+      accountBeforeSiteLinkAndRollback:true,payrollRunBeforeAllocationAndCash:true,
       transferLowerRowFirstAndExactReplay:true,interSiteSettlementLowerScopeFirstAndExactReplay:true,
       stocktakeTransferBothStartOrders:true,
       receiptModesBothStockKeysBeforePeriod:true,

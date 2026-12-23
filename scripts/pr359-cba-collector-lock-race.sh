@@ -961,6 +961,7 @@ SQL
   grep -Fxq "$account" "$work/account-site-writer"
   [[ "$(sql -qAt -c "SELECT id FROM public.company_account_sites
     WHERE tenant_id=$tenant AND account_id=$account AND site_id=$site" </dev/null)" == "$link_before" ]]
+  accountBeforeSiteLinkAndRollback=true
   echo 'PR359_CBA_RESTORED_ACCOUNT_SITE_PARENT_BEFORE_LINK_PASS exact_blocker=true parent_already_held=true rollback_preserved_link=true' >&2
   # Destination has the lower ID. Hold its physical row and equal raw key,
   # then observe the transfer wait without already holding the source row.
@@ -2529,6 +2530,7 @@ SQL
         OR (operation_key='cba-payroll-advance:cash' AND amount=1 AND company_account_id=$advance_cash)))
     AND (SELECT count(*)=1 AND sum(amount)=0.75 FROM public.account_transactions
       WHERE tenant_id=$tenant AND account_id=$advance_cash AND reference_no='PAYROLL-$advance_run')" </dev/null)" == t ]]
+  payrollRunBeforeAllocationAndCash=true
   echo 'PR359_CBA_RESTORED_PAYROLL_RUN_BEFORE_ALLOCATION_PASS exact_blocker=true parent_already_held=true account_free=true rollback_preserved_allocation=true global_order_approved=false' >&2
   echo 'PR359_CBA_RESTORED_PAYROLL_ADVANCE_BEFORE_ACCOUNT_PASS exact_row_wait=true account_free=true rollback_clean=true cash_replay=true reconciled=true global_order_approved=false' >&2
   # A two-line receipt in reverse item order must wait on the lower stock
@@ -4040,5 +4042,7 @@ SQL
   [[ "${measuredFuelExactReplayAndClosedPeriodDenied:-false}" == true ]]
   [[ "${stockCorrectionBeforeHistoricalCloseAndExactReplay:-false}" == true ]]
   [[ "${historicalCloseWaitsOnCorrectionAndBothRollBack:-false}" == true ]]
-  printf '{"format":"powerhub-cba-local-collector-race-v5","revision":"%s","scope":"independent disposable restore only","closeWaitObservedInAllCases":true,"committedReceipt":{"payments":1,"closingCash":17},"rolledBackReceipt":{"payments":0,"closingCash":5},"discountedReceipt":{"payments":1,"closingCash":17,"appliedDiscount":2,"invoiceBalance":0},"openingCash":5,"notificationsQueued":0,"scopedLockChecks":{"discountedInvoiceIndependentOfRawKey":true,"readingStaleApprovalRejected":true,"subscriberStaleEditRejected":true,"accountRollbackAndExactReplay":true,"transferLowerRowFirstAndExactReplay":true,"interSiteSettlementLowerScopeFirstAndExactReplay":true,"stocktakeTransferBothStartOrders":true,"receiptModesBothStockKeysBeforePeriod":true,"fuelStockBothStartOrders":true,"fuelMaintenanceMonthBeforeGenerator":true,"measuredFuelExactReplayAndClosedPeriodDenied":true,"restoredGuardPeriodKeysMatchCombinedPlan":%s,"stockCorrectionBeforeHistoricalCloseAndExactReplay":%s,"historicalCloseWaitsOnCorrectionAndBothRollBack":%s},"globalLockOrderApproved":false,"releaseAuthorized":false}\n' "$revision" "$restoredGuardPeriodKeysMatchCombinedPlan" "$stockCorrectionBeforeHistoricalCloseAndExactReplay" "$historicalCloseWaitsOnCorrectionAndBothRollBack"
+  [[ "${accountBeforeSiteLinkAndRollback:-false}" == true ]]
+  [[ "${payrollRunBeforeAllocationAndCash:-false}" == true ]]
+  printf '{"format":"powerhub-cba-local-collector-race-v6","revision":"%s","scope":"independent disposable restore only","closeWaitObservedInAllCases":true,"committedReceipt":{"payments":1,"closingCash":17},"rolledBackReceipt":{"payments":0,"closingCash":5},"discountedReceipt":{"payments":1,"closingCash":17,"appliedDiscount":2,"invoiceBalance":0},"openingCash":5,"notificationsQueued":0,"scopedLockChecks":{"discountedInvoiceIndependentOfRawKey":true,"readingStaleApprovalRejected":true,"subscriberStaleEditRejected":true,"accountRollbackAndExactReplay":true,"accountBeforeSiteLinkAndRollback":%s,"payrollRunBeforeAllocationAndCash":%s,"transferLowerRowFirstAndExactReplay":true,"interSiteSettlementLowerScopeFirstAndExactReplay":true,"stocktakeTransferBothStartOrders":true,"receiptModesBothStockKeysBeforePeriod":true,"fuelStockBothStartOrders":true,"fuelMaintenanceMonthBeforeGenerator":true,"measuredFuelExactReplayAndClosedPeriodDenied":true,"restoredGuardPeriodKeysMatchCombinedPlan":%s,"stockCorrectionBeforeHistoricalCloseAndExactReplay":%s,"historicalCloseWaitsOnCorrectionAndBothRollBack":%s},"globalLockOrderApproved":false,"releaseAuthorized":false}\n' "$revision" "$accountBeforeSiteLinkAndRollback" "$payrollRunBeforeAllocationAndCash" "$restoredGuardPeriodKeysMatchCombinedPlan" "$stockCorrectionBeforeHistoricalCloseAndExactReplay" "$historicalCloseWaitsOnCorrectionAndBothRollBack"
 )

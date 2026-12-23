@@ -13,7 +13,7 @@ function fixture(){
  messaging:{committedSourceCrosswalkPassed:true,committedPaymentQueuePassed:true,independentLateDiscoveryAndBacklogPassed:true,localV2Preflight:{legacyOrActiveRunBlockers:0,unfencedMessages:0,cutoverAuthorized:false},hostedCutoverApproved:false},
  browser:{revision,verificationOnlyReconnectVerified:true,sameCycleRecoveryEvidence:{realAuthenticatedHttp:true,syntheticHistoricalGrant:true,freshCommittedGrant:true,expiredAloneDenied:true,foreignDeviceDenied:true,exactReplay:true,changedPayloadDenied:true,pendingReviewRows:1,invoiceRows:0,crossCycleApproved:false},mountedFieldQueueEvidence:{financialOrMessagingQueries:0},ownMountedFieldColdCapture:{elapsed48Hours:false},ownMountedFieldReplay:{unconfirmedCommitRetainedDraft:true,exactAuthenticatedReplay:true,acknowledgedAfterReload:true,pendingReviewRows:1,invoiceRows:0,issuanceDisabled:true},hostedBrowserApproved:false,offlineBusinessWorkflowApproved:false},
  restoredLockCohort:{scope:"restored catalog fingerprints only",relations:14,routines:10,routineDigest:"c".repeat(64),triggerDefinitions:39,foreignKeys:82,incomingExternalForeignKeys:32,incomingFkDetailDigest:"d".repeat(64),incomingFkWithReferentialWrites:4,hostedCompatibilityApproved:false,globalOrderApproved:false},
- collectorLockBoundary:{revision,closeWaitObservedInAllCases:true,notificationsQueued:0,scopedLockChecks:{stockCorrectionBeforeHistoricalCloseAndExactReplay:true,historicalCloseWaitsOnCorrectionAndBothRollBack:true},globalLockOrderApproved:false},
+ collectorLockBoundary:{revision,closeWaitObservedInAllCases:true,notificationsQueued:0,scopedLockChecks:{accountBeforeSiteLinkAndRollback:true,payrollRunBeforeAllocationAndCash:true,stockCorrectionBeforeHistoricalCloseAndExactReplay:true,historicalCloseWaitsOnCorrectionAndBothRollBack:true},globalLockOrderApproved:false},
  ownershipBoundary:{catalogCoverageVerified:true,unresolvedFrontierCount:346,dependencyClosureApproved:false},
  applicationSourceCohort:{scope:"exact source and dump provenance only",catalogRoots:1,rows:[{}],counts:{newCandidate:1,definitionOnly:0,structureOnly:0},ownershipApproved:false,dependencyClosureApproved:false,retirementApproved:false},
  disposableRuntimeBoundary:{scope:"current disposable candidate runtime restriction inventory",databaseRoutines:Array.from({length:12},(_,i)=>({signature:"fixture-"+i,disposableDatabaseOnly:true})),triggerAttachments:[{}],localServerRoutes:{depositCorrections:{localDevelopmentOnly:true},offlineReadings:{localDevelopmentOnly:true}},hostedCompatibilityApproved:false,guardRemovalAuthorized:false,releaseAuthorized:false},
@@ -35,6 +35,8 @@ test("aggregates four successful same-revision workflows without claiming final 
  assert.equal(r.batches.A5.exactOwnerReviewedSeedContent,true);
  assert.equal(r.batches.A3_A4.historicalStockCorrectionAgainstRealCloseBothStartOrders,true);
  assert.equal(r.batches.A3_A4.financeReplayWithLockedParents,true);
+ assert.equal(r.batches.A3_A4.accountBeforeSiteLinkAndRollback,true);
+ assert.equal(r.batches.A3_A4.payrollRunBeforeAllocationAndCash,true);
  assert.equal(r.batches.A1_A2.isolatedLegacyCoverageAndCustodyVerified,true);
  assert.equal(r.batches.A1_A2.hostedCutoverApproved,false);
  assert.equal(r.batches.A3_A4.mountedFieldExactReplay,true);
@@ -73,6 +75,8 @@ test("rejects stale, incomplete, failed, duplicated or widened evidence",()=>{
   x=>x[2].protectedArchiveFingerprintReview.fullExecutableDdlVerified=true,
   x=>x[2].financialCorrections.accountingDocumentClosure.liabilityDifference=1,
   x=>x[2].messaging.localV2Preflight.unfencedMessages=1,x=>x[2].browser.verificationOnlyReconnectVerified=false,
+  x=>delete x[2].collectorLockBoundary.scopedLockChecks.accountBeforeSiteLinkAndRollback,
+  x=>x[2].collectorLockBoundary.scopedLockChecks.payrollRunBeforeAllocationAndCash=false,
   x=>delete x[2].collectorLockBoundary.scopedLockChecks.stockCorrectionBeforeHistoricalCloseAndExactReplay,
   x=>x[2].collectorLockBoundary.scopedLockChecks.stockCorrectionBeforeHistoricalCloseAndExactReplay=false,
   x=>delete x[2].collectorLockBoundary.scopedLockChecks.historicalCloseWaitsOnCorrectionAndBothRollBack,
