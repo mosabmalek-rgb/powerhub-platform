@@ -42,7 +42,7 @@ done
  { echo 'PR359_CBA_INDEPENDENT_CRON_WORKER_NOT_DISABLED' >&2; exit 1; }
 echo 'PR359_CBA_INDEPENDENT_CRON_WORKER_DISABLED; disposable only'
 work="$(mktemp -d "$RUNNER_TEMP/cba-import.XXXXXX")"
-trap 'rm -f -- "$work/import.sql" "$work/catalog.json" "$work/restored.sql" "$work/baseline-public.sql" "${work}/baseline-catalog.json" "$work/reference-seed-committed-local.sql" "$work/reference-seed-committed-observed.json" "${work}/reference-seed-committed-counts.json" "$work/runtime-clone-catalog.json" "$work/runtime-clone-seed.json" "$work/provider-before.json" "$work/provider-after.json" "$work/provider-restore-evidence.json" "$work/provider-components-before.json" "$work/provider-components-after.json" "$work/local-realtime-rollback.json" "$work/local-offline-issuer-fence.json" "$work/local-offline-issuer-race.json" "$work/local-a2-legacy-window.log" "$work/local-a2-legacy-refund-proof.txt" "$work/local-v2-preflight.json" "$work/local-staff-capacity-race.json" "$work/local-accounting-document-closure.json" "$work/local-collector-race.json" "$work/restored-lock-cohort.txt" "$work/restored-target-catalog-readiness.json"; rmdir -- "$work"' EXIT
+trap 'rm -f -- "$work/import.sql" "$work/catalog.json" "$work/restored.sql" "$work/baseline-public.sql" "${work}/baseline-catalog.json" "$work/reference-seed-committed-local.sql" "$work/reference-seed-committed-observed.json" "${work}/reference-seed-committed-counts.json" "$work/runtime-clone-catalog.json" "$work/runtime-clone-seed.json" "$work/provider-before.json" "$work/provider-after.json" "$work/provider-restore-evidence.json" "$work/provider-components-before.json" "$work/provider-components-after.json" "$work/local-realtime-rollback.json" "$work/local-offline-issuer-fence.json" "$work/local-offline-issuer-race.json" "$work/local-a2-legacy-window.log" "$work/local-a2-legacy-refund-proof.txt" "$work/local-v2-preflight.json" "$work/local-staff-capacity-race.json" "$work/local-accounting-document-closure.json" "$work/local-collector-race.json" "$work/local-finance-fk-replay.log" "$work/restored-lock-cohort.txt" "$work/restored-target-catalog-readiness.json"; rmdir -- "$work"' EXIT
 # Capture fresh provider defaults without modifying them. The temporary
 # import adapter refuses any difference, and final dump parity includes them.
 docker_local exec "$container" pg_dump -w -h /var/run/postgresql -U postgres -d postgres \
@@ -788,7 +788,8 @@ SQL
  # Run the finance witness after all readers of the original single-site
  # fixture. It commits a second site so two sessions can access its rows.
  source scripts/pr359-cba-finance-fk-replay.sh
- cba_finance_fk_replay
+ cba_finance_fk_replay | tee "$work/local-finance-fk-replay.log"
+ grep -Fxq "PR359_COMPANY_TRANSFER_OFFLINE_EXPENSE_FK_PARENT_REPLAY_PASS parents=4 unchanged_ids=true postings=3 expenses=1" "$work/local-finance-fk-replay.log"
 )
 
 # Preserve the exact independently exercised import and its evidence, not a
@@ -831,7 +832,7 @@ install -m 600 supabase/tests/pr359_cba_public_url_bootstrap_local.sql "$verifie
 install -m 600 supabase/tests/pr359_cba_identity_knowledge_bootstrap_local.sql "$verified/identity-knowledge-bootstrap-local.sql"
 printf '%s\n' "commit=$(git rev-parse HEAD)" "empty_application_tables=$actual_tables" \
   'independent_restore_passed=true' 'independent_initialized_runtime_passed=true' 'local_public_url_bootstrap_passed=true' 'local_identity_knowledge_bootstrap_passed=true' 'independent_payment_visibility_passed=true' 'independent_committed_payment_queue_passed=true' 'independent_a2_committed_source_crosswalk_passed=true' 'independent_a2_late_and_backlog_passed=true' 'independent_correction_race_passed=true' 'independent_correction_http_replay_passed=true' 'independent_correction_trpc_replay_passed=true' 'independent_correction_trpc_fresh_lifecycle_passed=true' 'local_mixed_correction_concurrency_passed=true' 'local_invoice_share_8arg_trial_passed=true' 'local_mobile_session_sql_concurrency_passed=true' 'local_mobile_http_refresh_reading_delta_passed=true' 'local_mobile_password_login_single_device_passed=true' 'local_cash_wallet_report_passed=true' 'local_sms_receipt_claim_boundary_passed=true' 'independent_committed_queue_dispatch_boundary_passed=true' 'independent_settlement_source_race_passed=true' 'candidate_only=true' 'release_authorized=false' \
-  'ownership_approved=false' 'historical_replay_accepted=false' \
+  'independent_finance_fk_parent_replay_passed=true' 'ownership_approved=false' 'historical_replay_accepted=false' \
   'seed_data_accepted=false' 'identity_transfer_accepted=false' \
   'reference_seed_candidate=package catalog, feature policies, public support/SMS rows, exact disabled-AI/support-role and payment documentation/plan visibility defaults; independent rollback and committed disposable proof; public URL environment-specific and excluded' \
   'knowledge_candidate_payload=source_verified_disposable_only; authorized production author required' \

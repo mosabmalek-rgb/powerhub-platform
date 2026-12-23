@@ -6,7 +6,7 @@ const revision="a".repeat(40);
 function fixture(){
  const runs=requiredRuns.map((r,i)=>({id:i+1,name:r.name,workflow_id:r.workflowId,head_sha:revision,head_branch:"test/cba-runtime-integration-20261207",event:"push",status:"completed",conclusion:"success",jobs:r.jobs.map((name,j)=>({id:100*i+j+1,name,run_id:i+1,head_sha:revision,status:"completed",conclusion:"success"}))}));
  const manifest=new Map([["commit",revision],
- ...["independent_restore_passed","independent_payment_visibility_passed","independent_committed_payment_queue_passed","independent_a2_committed_source_crosswalk_passed","independent_a2_late_and_backlog_passed","candidate_only"].map(k=>[k,"true"]),
+ ...["independent_restore_passed","independent_payment_visibility_passed","independent_committed_payment_queue_passed","independent_a2_committed_source_crosswalk_passed","independent_a2_late_and_backlog_passed","independent_finance_fk_parent_replay_passed","candidate_only"].map(k=>[k,"true"]),
  ...["release_authorized","ownership_approved","historical_replay_accepted","seed_data_accepted","identity_transfer_accepted"].map(k=>[k,"false"])]);
  const acceptance={revision,format:"powerhub-cba-clean-build-acceptance-v1",scope:"independently restored new empty candidate only",cleanCandidateCompositionAccepted:true,
  financialCorrections:{technicalMappingAcceptance:{technicalTestsPassed:true},accountingDocumentClosure:{documentMismatches:0,orphanJournalEntries:0,liabilityDifference:0},quickDepositReceipt:{separatePostingVerified:true,automaticGL:false},operationalCutoverApproved:false},
@@ -34,6 +34,7 @@ test("aggregates four successful same-revision workflows without claiming final 
  assert.equal(r.unresolvedGates.length,8);
  assert.equal(r.batches.A5.exactOwnerReviewedSeedContent,true);
  assert.equal(r.batches.A3_A4.historicalStockCorrectionAgainstRealCloseBothStartOrders,true);
+ assert.equal(r.batches.A3_A4.financeReplayWithLockedParents,true);
  assert.equal(r.batches.A3_A4.mountedFieldExactReplay,true);
  assert.equal(r.batches.A3_A4.elapsed48HoursVerified,false);
  assert.deepEqual(r.matchedEnvironmentOperationalVerification,{status:"OWNER_DEFERRED_NOT_RUN",blocksCurrentBatch:false,verified:false});
@@ -78,6 +79,8 @@ test("rejects stale, incomplete, failed, duplicated or widened evidence",()=>{
   x=>x[2].disposableRuntimeBoundary.guardRemovalAuthorized=true,
   x=>x[2].disposableRuntimeBoundary.localServerRoutes.offlineReadings.localDevelopmentOnly=false,
   x=>x[2].ownershipBoundary.dependencyClosureApproved=true,x=>x[2].cbAFinalAccepted=true,
+  x=>x[3].delete("independent_finance_fk_parent_replay_passed"),
+  x=>x[3].set("independent_finance_fk_parent_replay_passed","false"),
   x=>x[2].destructiveAllowlist.push("public.example"),x=>x[3].set("commit","b".repeat(40))
  ]){
   const args=fixture();mutate(args);assert.throws(()=>evaluateUnifiedCandidate(...args));
