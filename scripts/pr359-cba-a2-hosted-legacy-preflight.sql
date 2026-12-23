@@ -31,18 +31,27 @@ WITH fencing AS (
    count(*) FILTER (WHERE status='processing' AND lease_until<=statement_timestamp())::int AS expired,
    count(*) FILTER (WHERE status='processing' AND lease_until IS NULL)::int AS missing_lease
  FROM public.powerhub_message_automation_runs
+), message_identities AS (
+ SELECT event_type,automation_id,operation_key,provider_request_started_at,
+   (event_type='payment_received' AND channel='sms'
+     AND NOT coalesce(operation_key LIKE 'automation:%',false) AND automation_id IS NULL
+     AND jsonb_typeof(payload->'operationKey')='string'
+     AND payload->>'operationKey' ~ '^automation:[1-9][0-9]*:payment:[1-9][0-9]*$') AS json_only_payment_claim
+ FROM public.notification_messages
 ), messages AS (
  SELECT count(*)::int AS total,
    count(*) FILTER (WHERE event_type IS DISTINCT FROM 'invoice_issued'
-     AND (automation_id IS NOT NULL OR operation_key LIKE 'automation:%'))::int AS automation_messages,
+     AND (automation_id IS NOT NULL OR operation_key LIKE 'automation:%' OR json_only_payment_claim))::int AS automation_messages,
+   count(*) FILTER (WHERE json_only_payment_claim)::int AS json_only_payment_claims,
    count(*) FILTER (WHERE provider_request_started_at IS NOT NULL)::int AS provider_started
- FROM public.notification_messages
+ FROM message_identities
 )
 SELECT jsonb_build_object(
- 'format','powerhub-cba-hosted-legacy-preflight-v1',
+ 'format','powerhub-cba-hosted-legacy-preflight-v2',
  'fencingColumnsPresent',fencing.columns_present,
  'automationRuns',runs.total,'processingRuns',runs.processing,'expiredProcessingRuns',runs.expired,'processingRunsMissingLease',runs.missing_lease,
- 'notificationMessages',messages.total,'automationMessages',messages.automation_messages,'providerStartedMessages',messages.provider_started,
+ 'notificationMessages',messages.total,'automationMessages',messages.automation_messages,
+ 'jsonOnlyPaymentReceiptClaims',messages.json_only_payment_claims,'providerStartedMessages',messages.provider_started,
  'legacySmsRows',(SELECT count(*) FROM public.sms_dispatch_queue),
  'scheduleRunRows',(SELECT count(*) FROM public.messaging_schedule_runs),
  'automations',(SELECT count(*) FROM public.powerhub_message_automations),

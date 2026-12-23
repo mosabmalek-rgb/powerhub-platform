@@ -42,7 +42,7 @@ done
  { echo 'PR359_CBA_INDEPENDENT_CRON_WORKER_NOT_DISABLED' >&2; exit 1; }
 echo 'PR359_CBA_INDEPENDENT_CRON_WORKER_DISABLED; disposable only'
 work="$(mktemp -d "$RUNNER_TEMP/cba-import.XXXXXX")"
-trap 'rm -f -- "$work/import.sql" "$work/catalog.json" "$work/restored.sql" "$work/baseline-public.sql" "${work}/baseline-catalog.json" "$work/reference-seed-committed-local.sql" "$work/reference-seed-committed-observed.json" "${work}/reference-seed-committed-counts.json" "$work/runtime-clone-catalog.json" "$work/runtime-clone-seed.json" "$work/provider-before.json" "$work/provider-after.json" "$work/provider-restore-evidence.json" "$work/provider-components-before.json" "$work/provider-components-after.json" "$work/local-realtime-rollback.json" "$work/local-offline-issuer-fence.json" "$work/local-offline-issuer-race.json" "$work/local-a2-legacy-window.log" "$work/local-a2-dispatch-boundary.log" "$work/local-a2-overdue-projected.sql" "$work/local-a2-legacy-refund-proof.txt" "$work/local-v2-preflight.json" "$work/local-staff-capacity-race.json" "$work/local-accounting-document-closure.json" "$work/local-collector-race.json" "$work/local-finance-fk-replay.log" "$work/restored-lock-cohort.txt" "$work/restored-target-catalog-readiness.json"; rmdir -- "$work"' EXIT
+trap 'rm -f -- "$work/import.sql" "$work/catalog.json" "$work/restored.sql" "$work/baseline-public.sql" "${work}/baseline-catalog.json" "$work/reference-seed-committed-local.sql" "$work/reference-seed-committed-observed.json" "${work}/reference-seed-committed-counts.json" "$work/runtime-clone-catalog.json" "$work/runtime-clone-seed.json" "$work/provider-before.json" "$work/provider-after.json" "$work/provider-restore-evidence.json" "$work/provider-components-before.json" "$work/provider-components-after.json" "$work/local-realtime-rollback.json" "$work/local-offline-issuer-fence.json" "$work/local-offline-issuer-race.json" "$work/local-a2-legacy-window.log" "$work/local-a2-dispatch-boundary.log" "$work/local-a2-overdue-projected.sql" "$work/local-a2-hosted-legacy-counts.sql" "$work/local-a2-legacy-refund-proof.txt" "$work/local-v2-preflight.json" "$work/local-staff-capacity-race.json" "$work/local-accounting-document-closure.json" "$work/local-collector-race.json" "$work/local-finance-fk-replay.log" "$work/restored-lock-cohort.txt" "$work/restored-target-catalog-readiness.json"; rmdir -- "$work"' EXIT
 # Capture fresh provider defaults without modifying them. The temporary
 # import adapter refuses any difference, and final dump parity includes them.
 docker_local exec "$container" pg_dump -w -h /var/run/postgresql -U postgres -d postgres \
@@ -727,10 +727,16 @@ SQL
  [[ "$(grep -Fc "$overdue_projection_anchor" scripts/pr359-cba-a2-cutover-preflight.sql)" == 1 ]]
  sed "s/$overdue_projection_anchor/FROM pg_temp.cba_overdue_malformed_projection m JOIN scope s/" \
   scripts/pr359-cba-a2-cutover-preflight.sql > "$work/local-a2-overdue-projected.sql"
+ # The outer disposable transaction supplies the fixtures; the hosted
+ # command's own read-only visibility guard is covered in the collector run.
+ sed -n '/^WITH fencing AS (/,/^ROLLBACK;/{ /^ROLLBACK;/!p; }' scripts/pr359-cba-a2-hosted-legacy-preflight.sql \
+  > "$work/local-a2-hosted-legacy-counts.sql"
  sed -e '/^-- @CBA_PREFLIGHT_QUERY@$/r scripts/pr359-cba-a2-cutover-preflight.sql' \
   -e "/^-- @CBA_PROJECTED_PREFLIGHT_QUERY@$/r $work/local-a2-overdue-projected.sql" \
+  -e "/^-- @CBA_HOSTED_LEGACY_COUNTS_QUERY@$/r $work/local-a2-hosted-legacy-counts.sql" \
   supabase/tests/pr359_cba_committed_queue_dispatch_boundary.sql | runtime_sql | tee "$work/local-a2-dispatch-boundary.log"
- rm -f -- "$work/local-a2-overdue-projected.sql"
+ rm -f -- "$work/local-a2-overdue-projected.sql" "$work/local-a2-hosted-legacy-counts.sql"
+ grep -Fxq 'PR359_CBA_HOSTED_LEGACY_COUNTS_JSON_ONLY_PASS exact_key_counted=true malformed_ignored=true no_provider_call=true' "$work/local-a2-dispatch-boundary.log"
  grep -Fxq 'PR359_CBA_RESTORED_PREFLIGHT_JSON_ONLY_LEGACY_RECEIPT_PASS exact_key_detected=true malformed_ignored=true isolated_rollback=true no_provider_call=true' "$work/local-a2-dispatch-boundary.log"
  sed '/^-- @CBA_LEGACY_PAYMENT_WINDOW_QUERY@$/r scripts/pr359-cba-a2-legacy-payment-window.sql' supabase/tests/pr359_cba_a2_legacy_payment_window.sql \
   | runtime_sql | tee "$work/local-a2-legacy-window.log"

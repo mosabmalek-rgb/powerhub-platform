@@ -14,7 +14,7 @@ GRANT SELECT ON cba_a2_cutover_preflight TO service_role;
 -- Exercise the persisted-drift diagnostic through a read-only projection.
 -- Never alter the fenced message or disable its immutable producer guard.
 CREATE TEMP TABLE cba_overdue_projection_keys(id bigint PRIMARY KEY);
--- The normal payout/report block switches to service_role below. Its
+-- The reminder/report block switches to service_role below. Its
 -- synthetic selector and derived report exist only in this transaction.
 GRANT SELECT, INSERT ON pg_temp.cba_overdue_projection_keys TO service_role;
 CREATE TEMP VIEW cba_overdue_malformed_projection AS
@@ -30,6 +30,10 @@ GRANT SELECT ON pg_temp.cba_a2_cutover_projected_preflight TO service_role;
 
 -- A JSON-only legacy receipt is not attributable to a trusted automation,
 -- but the tenant-wide handoff must not discard evidence of its existence.
+CREATE TEMP VIEW cba_hosted_legacy_counts(report) AS
+-- @CBA_HOSTED_LEGACY_COUNTS_QUERY@
+CREATE TEMP TABLE cba_hosted_legacy_baseline AS
+SELECT report::jsonb AS report FROM pg_temp.cba_hosted_legacy_counts;
 SAVEPOINT json_only_receipt;
 ALTER TABLE public.notification_messages DISABLE TRIGGER powerhub_guard_unified_automation_insert_cba;
 INSERT INTO public.notification_messages(tenant_id,channel,event_type,recipient,status,
@@ -48,6 +52,15 @@ BEGIN
    AND unfenced_messages=1 AND fenced_messages=0
    AND disposition='AUTOMATION_SCOPE_REQUIRES_RECONCILIATION' AND NOT cutover_authorized)
  THEN RAISE EXCEPTION 'CB_A_PREFLIGHT_MISSED_JSON_ONLY_LEGACY_RECEIPT'; END IF;
+ IF NOT EXISTS(SELECT 1 FROM pg_temp.cba_hosted_legacy_counts current_report
+    CROSS JOIN pg_temp.cba_hosted_legacy_baseline original
+    WHERE current_report.report::jsonb->>'format'='powerhub-cba-hosted-legacy-preflight-v2'
+      AND (current_report.report::jsonb->>'jsonOnlyPaymentReceiptClaims')::int
+        =(original.report->>'jsonOnlyPaymentReceiptClaims')::int+1
+      AND (current_report.report::jsonb->>'automationMessages')::int
+        =(original.report->>'automationMessages')::int+1
+      AND (current_report.report::jsonb->>'cutoverAuthorized')::boolean IS FALSE)
+ THEN RAISE EXCEPTION 'CB_A_HOSTED_INVENTORY_MISSED_JSON_ONLY_LEGACY_RECEIPT'; END IF;
 END $json_only$;
 UPDATE public.notification_messages
  SET payload=jsonb_set(payload,'{operationKey}',to_jsonb((payload->>'operationKey')||':unrelated'))
@@ -56,7 +69,14 @@ DO $nonmatching$
 BEGIN
  IF EXISTS (SELECT 1 FROM cba_a2_cutover_preflight WHERE automation_id IS NULL)
  THEN RAISE EXCEPTION 'CB_A_PREFLIGHT_FALSE_JSON_ONLY_LEGACY_CLAIM'; END IF;
+ IF NOT EXISTS(SELECT 1 FROM pg_temp.cba_hosted_legacy_counts current_report
+   CROSS JOIN pg_temp.cba_hosted_legacy_baseline original
+   WHERE current_report.report::jsonb->'jsonOnlyPaymentReceiptClaims'=original.report->'jsonOnlyPaymentReceiptClaims'
+     AND current_report.report::jsonb->'automationMessages'=original.report->'automationMessages')
+ THEN RAISE EXCEPTION 'CB_A_HOSTED_INVENTORY_FALSE_JSON_ONLY_LEGACY_CLAIM'; END IF;
 END $nonmatching$;
+\echo PR359_CBA_HOSTED_LEGACY_COUNTS_JSON_ONLY_PASS exact_key_counted=true malformed_ignored=true no_provider_call=true
+
 ROLLBACK TO SAVEPOINT json_only_receipt;
 \echo PR359_CBA_RESTORED_PREFLIGHT_JSON_ONLY_LEGACY_RECEIPT_PASS exact_key_detected=true malformed_ignored=true isolated_rollback=true no_provider_call=true
 SET LOCAL ROLE service_role;
