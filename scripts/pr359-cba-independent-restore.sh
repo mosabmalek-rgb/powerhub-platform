@@ -728,6 +728,8 @@ SQL
   | runtime_sql | tee "$work/local-a2-legacy-window.log"
  grep '^PR359_CBA_LEGACY_REFUND_RECEIPT_ANOMALY_PASS ' "$work/local-a2-legacy-window.log" > "$work/local-a2-legacy-refund-proof.txt"
  runtime_sql < supabase/tests/pr359_cba_collector_lock_boundary.sql
+ source scripts/pr359-cba-finance-fk-replay.sh
+ cba_finance_fk_replay
  # Run the exact target-readiness query against the independently restored peer.
  # Export only catalog evidence; a disposable peer cannot approve hosted pairing.
  runtime_sql -qAt < scripts/pr359-cba-target-catalog-readiness.sql > "$work/restored-target-catalog-readiness.json"
