@@ -124,6 +124,15 @@ it("reports all unattempted drafts retained when connection drops between replie
  expect(screen.getByText(/استلام 1 .*احتُفظ بـ 1 مسودة/)).toBeTruthy();
 });
 
+it("reports exact partial progress after a request loses its reply",async()=>{
+ const receipt={readingId:17};
+ mock.reconnect.mockResolvedValueOnce(receipt).mockRejectedValueOnce(new Error("transport lost"));
+ await renderSyncButton();
+ expect(mock.reconnect).toHaveBeenCalledTimes(2);
+ expect(mock.ack).toHaveBeenCalledExactlyOnceWith({siteId:11},first,receipt);
+ expect(screen.getByText(/استلام 1 .*احتُفظ بـ 1 مسودة .*توقف الإرسال/)).toBeTruthy();
+});
+
 it("does not submit a second batch on rapid same-turn clicks",async()=>{
  const receipt={readingId:17};
  mock.reconnect.mockResolvedValue(receipt);

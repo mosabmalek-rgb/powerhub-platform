@@ -744,6 +744,7 @@ SQL
  sed -e '/^-- @CBA_LEGACY_PAYMENT_WINDOW_QUERY@$/r scripts/pr359-cba-a2-legacy-payment-window.sql' \
   -e '/^-- @CBA_REFUND_EVENT_PREFLIGHT_QUERY@$/r scripts/pr359-cba-a2-cutover-preflight.sql' supabase/tests/pr359_cba_a2_legacy_payment_window.sql \
   | runtime_sql | tee "$work/local-a2-legacy-window.log"
+ grep -Fxq 'PR359_CBA_LEGACY_FUTURE_WINDOW_DENIED_PASS snapshot_cutoff=true cutover_authorized=false' "$work/local-a2-legacy-window.log"
  grep -Fxq 'PR359_CBA_REFUND_EVENT_REQUIRES_REVIEW_PASS targetless_refund_detected=true rollback_clean=true cutover_authorized=false' "$work/local-a2-legacy-window.log"
  grep '^PR359_CBA_LEGACY_REFUND_RECEIPT_ANOMALY_PASS ' "$work/local-a2-legacy-window.log" > "$work/local-a2-legacy-refund-proof.txt"
  grep -Fxq 'PR359_CBA_LEGACY_PAYMENT_AUTOMATION_TARGET_BOUNDARY_PASS event_alone_not_coverage=true other_automation_not_coverage=true no_provider_call=true cutover_authorized=false' "$work/local-a2-legacy-window.log"

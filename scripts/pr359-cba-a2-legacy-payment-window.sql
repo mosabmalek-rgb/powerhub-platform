@@ -1,6 +1,7 @@
 -- Counts only, on an authorized snapshot with the V2 schema. Supply one
 -- exact legacy automation scope and UTC [start,end) derived independently
--- from the legacy worker's coverage. Use the pinned worker 8602b155
+-- from the legacy worker's coverage. The entire window must already have
+-- elapsed when the reporting transaction began. Use the pinned worker 8602b155
 -- (server/powerhub-unified-messaging.ts): its payment branch reads created_at
 -- and matches the subscriber by site, without applying subscriber audience
 -- or archived filters. Never infer coverage from this report or backfill.
@@ -29,7 +30,7 @@ WITH inputs AS (
     p.payment_purpose IS NOT DISTINCT FROM 'security_deposit_refund' AS is_refund
   FROM scope s JOIN public.payments p ON p.tenant_id=s.tenant_id AND p.site_id=s.site_id
   JOIN public.subscribers b ON b.tenant_id=p.tenant_id AND b.site_id=p.site_id AND b.id=p.subscriber_id
-  WHERE s.known_scope AND s.starts_at<s.ends_at
+  WHERE s.known_scope AND s.starts_at<s.ends_at AND s.ends_at<=transaction_timestamp()
     AND p.created_at>=s.starts_at AND p.created_at<s.ends_at
     AND p.id>0 AND p.status='completed'
 ),
@@ -112,6 +113,7 @@ untargeted_events AS (
 SELECT s.tenant_id,s.site_id,s.automation_id,c.missing_event,c.exact_legacy_terminal_evidence,c.refund_receipt_anomalies,c.ambiguous_legacy_receipts,
   CASE WHEN NOT s.known_scope THEN 'LEGACY_PAYMENT_SCOPE_UNVERIFIED'
        WHEN s.starts_at IS NULL OR s.ends_at IS NULL OR s.starts_at>=s.ends_at
+         OR s.ends_at>transaction_timestamp()
          THEN 'LEGACY_PAYMENT_WINDOW_UNVERIFIED'
        WHEN c.refund_receipt_anomalies>0 THEN 'LEGACY_REFUND_RECEIPT_REQUIRES_REVIEW'
        WHEN c.ambiguous_legacy_receipts>0 THEN 'LEGACY_PAYMENT_DUPLICATE_RECEIPT_REQUIRES_REVIEW'

@@ -3003,11 +3003,15 @@ for filename in "${dated[@]}"; do
     exit 1
   fi
   cat "$work/dated-current.log"
+  seed_deferred=0
+  identity_deferred=0
   if grep -q 'PR359_CBA_AI_SEED_DATA_DEFERRED' "$work/dated-current.log"; then
+    seed_deferred=1
     deferred_seed_files=$((deferred_seed_files+1))
     echo "CB_A_DATED_CANDIDATE_DATA_DEBT files=$deferred_seed_files latest=$filename"
   fi
   if grep -q 'PR359_CBA_STAGING_ADMIN_TRANSFER_DEFERRED' "$work/dated-current.log"; then
+    identity_deferred=1
     deferred_identity_transfers=$((deferred_identity_transfers+1))
     echo "CB_A_DATED_CANDIDATE_IDENTITY_DEBT files=$deferred_identity_transfers latest=$filename"
   fi
@@ -3015,7 +3019,7 @@ for filename in "${dated[@]}"; do
     cron_jobs_disabled || { echo 'CB_A_CRON_WORKER_NOT_DISABLED_AFTER_MIGRATION' >&2; exit 1; }
   fi
   applied=$((applied+1))
-  printf '%s\t%s\t%s\t%s\n' "$applied" "$filename" "$source_bytes_sha" "$emitted_bytes_sha" >> "$execution_ledger"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$applied" "$filename" "$source_bytes_sha" "$emitted_bytes_sha" "$seed_deferred" "$identity_deferred" >> "$execution_ledger"
 done
 [[ "$applied" == "${#dated[@]}" ]]
 cut -f2 "$execution_ledger" | cmp "$work/dated-expected.txt" -
@@ -3049,18 +3053,20 @@ const bytes = readFileSync(ledgerPath);
 const rows = bytes.toString("utf8").trimEnd().split("\n");
 assert.equal(rows.length,624);
 for (const [i,row] of rows.entries()) {
- const [ordinal,file,source,executed,...extra] = row.split("\t");
+ const [ordinal,file,source,executed,seedDeferred,identityDeferred,...extra] = row.split("\t");
  assert.equal(Number(ordinal),i+1);
  assert.match(file,/^[0-9]{8,}_[A-Za-z0-9_.-]+\.sql$/);
  assert.match(source,/^[a-f0-9]{64}$/);
  assert.match(executed,/^[a-f0-9]{64}$/);
+ assert.match(seedDeferred,/^[01]$/);
+ assert.match(identityDeferred,/^[01]$/);
  assert.equal(extra.length,0);
 }
 assert.match(process.env.GITHUB_SHA??"",/^[a-f0-9]{40}$/);
 const flags={flag:"wx",mode:0o600};
 writeFileSync(join(process.env.RUNNER_TEMP,"cba-repaired-dated-execution.tsv"),bytes,flags);
 writeFileSync(join(process.env.RUNNER_TEMP,"cba-repaired-historical-execution.json"),JSON.stringify({
- format:"powerhub-cba-repaired-history-execution-v1",
+ format:"powerhub-cba-repaired-history-execution-v2",
  revision:process.env.GITHUB_SHA,scope:"disposable repaired candidate only",
  rawFailure:{migration:"0005_restrict_rls_event_trigger.sql",sqlstate:"42883"},
  datedFilesExecuted:rows.length,localPrefixVerifiedThrough:"0089",

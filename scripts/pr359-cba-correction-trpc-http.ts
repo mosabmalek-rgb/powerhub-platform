@@ -1186,6 +1186,7 @@ async function main(){
   // has posted the source. Replay is read-only even across that transition.
   const postedReceiptSnapshot=()=>cloneSql(`
    SELECT encode(sha256(convert_to(jsonb_build_array(
+    (SELECT jsonb_agg(to_jsonb(s) ORDER BY s.id) FROM public.subscribers s WHERE s.tenant_id=${quickTenant}),
     (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id) FROM public.payments p WHERE p.tenant_id=${quickTenant}),
     (SELECT jsonb_agg(to_jsonb(a) ORDER BY a.id) FROM public.account_transactions a WHERE a.tenant_id=${quickTenant}),
     (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM public.subscriber_balance_ledger l WHERE l.tenant_id=${quickTenant}),
@@ -1263,6 +1264,17 @@ async function main(){
    ORDER BY l.account_code;
   `);
   assert.deepEqual(signupGL.split("\n"),["1010|debit|1.13","2260|credit|1.13"]);
+  const beforeSignupPostedReplay=await postedReceiptSnapshot();
+  const signupPostedReplay=await invoke(signupRoute,signupInput,"POST",quickMaker);
+  assert.equal(signupPostedReplay.status,200,"signup retry after separate deposit posting: "+signupPostedReplay.error);
+  assert.deepEqual(signupPostedReplay.data,{...signup.data,replayed:true});
+  assert.equal(await postedReceiptSnapshot(),beforeSignupPostedReplay,
+   "signup retry after posting changed the receipt, ledger, or audit");
+  const signupDocumentReport=await invoke(documentProcedure,{...quickScope,period:quickPeriod},"GET",quickChecker);
+  assert.equal(signupDocumentReport.status,200,"combined signup and quick receipt document audit");
+  assert.deepEqual([signupDocumentReport.data?.sourceCount,signupDocumentReport.data?.mismatchCount,
+   signupDocumentReport.data?.orphanGLEntryCount],[2,0,0]);
+  console.log("PR359_CBA_RESTORED_SIGNUP_DEPOSIT_AFTER_GL_REPLAY_PASS exact_documents_unchanged=true matched_sources=2 orphan_journals=0");
   const signupReport=await invoke(glProcedure,{...quickScope,period:quickPeriod},"GET",quickChecker);
   const signupLiability=signupReport.data?.securityDepositAccounting;
   assert.equal(signupReport.status,200,"combined signup and quick receipt reconciliation");

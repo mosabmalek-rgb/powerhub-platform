@@ -143,6 +143,7 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
      recoveryRoster=new Set(verified.roster);
     }
     let confirmed=0;
+    let interrupted="";
     for(const row of rows){
      if(!alive.current||!latestOnline.current||navigator.onLine!==true)break;
      // A subscriber may have left the branch since capture. Keep that
@@ -161,15 +162,24 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
       const code=(error as {data?:{code?:unknown}}|null)?.data?.code;
       // Only explicit row errors allow continuing. A lease/device/account failure
       // or an uncertain transport result stops the batch with all unconfirmed drafts intact.
-      if(code!=="CONFLICT"&&code!=="BAD_REQUEST")throw error;
+      if(code!=="CONFLICT"&&code!=="BAD_REQUEST"){
+       interrupted=" توقف الإرسال قبل تأكيد بقية القراءات. أعد التحقق من الاتصال والجلسة.";
+       break;
+      }
       continue;
      }
-     if(!await acknowledgePendingFieldReading(prior.binding,draft,response))throw new Error("لم يتأكد إيصال الحفظ؛ احتُفظ بالمسودة.");
+     try{
+      if(!await acknowledgePendingFieldReading(prior.binding,draft,response))
+       throw new Error("Unconfirmed receipt");
+     }catch{
+      interrupted=" لم يتأكد إيصال الحفظ.";
+      break;
+     }
      confirmed++;
     }
     const retained=rows.length-confirmed;
     return "تم تأكيد استلام "+confirmed+" قراءة للمراجعة."+
-     (retained?" احتُفظ بـ "+retained+" مسودة تعذّر إرسالها.":"");
+     (retained?" احتُفظ بـ "+retained+" مسودة لم يُؤكّد استلامها.":"")+interrupted;
    });
    if(!result.acquired)throw new Error("تعمل نافذة أخرى على قراءات هذا الفرع.");
    if(alive.current)setMessage(result.value??"");

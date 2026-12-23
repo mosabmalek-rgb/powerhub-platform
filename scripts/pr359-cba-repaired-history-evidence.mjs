@@ -11,7 +11,7 @@ export function verifyRepairedHistory(revision, inventory, summary, ledger) {
   assert.equal(inventory.revision,revision);
   assert.equal(inventory.candidateOnly,true);
   assert.equal(summary.revision,revision);
-  assert.equal(summary.format,"powerhub-cba-repaired-history-execution-v1");
+  assert.equal(summary.format,"powerhub-cba-repaired-history-execution-v2");
   assert.equal(summary.scope,"disposable repaired candidate only");
   assert.deepEqual(summary.rawFailure,{migration:"0005_restrict_rls_event_trigger.sql",sqlstate:"42883"});
   assert.equal(summary.localPrefixVerifiedThrough,"0089");
@@ -34,8 +34,9 @@ export function verifyRepairedHistory(revision, inventory, summary, ledger) {
   assert.deepEqual(expected.map(x=>x.path),expected.map(x=>x.path).sort(),"dated source order differs");
 
   let transformedEmissions=0;
+  const deferredSeedMigrations=[], deferredIdentityMigrations=[];
   for(const [i,row] of rows.entries()) {
-    const [ordinal, file, source, executed, ...extra]=row.split("\t");
+    const [ordinal, file, source, executed, seedDeferred, identityDeferred, ...extra]=row.split("\t");
     const pinned=expected[i];
     assert.equal(extra.length,0);
     assert.equal(ordinal,String(i+1),"unexpected execution ordinal");
@@ -43,8 +44,14 @@ export function verifyRepairedHistory(revision, inventory, summary, ledger) {
     assert.match(source,sha256);
     assert.equal(source,pinned.sha256,"dated source bytes differ: "+file);
     assert.match(executed,sha256);
+    assert.match(seedDeferred,/^[01]$/);
+    assert.match(identityDeferred,/^[01]$/);
+    if(seedDeferred==="1") deferredSeedMigrations.push(file);
+    if(identityDeferred==="1") deferredIdentityMigrations.push(file);
     if(source!==executed) transformedEmissions++;
   }
-  return {datedFilesExecuted:624,sourceBytesAndOrderVerified:true,transformedEmissions,
+  assert.equal(deferredSeedMigrations.length,summary.deferredSeedFiles,"deferred seed count differs");
+  assert.equal(deferredIdentityMigrations.length,summary.deferredIdentityFiles,"deferred identity count differs");
+  return {deferredSeedMigrations,deferredIdentityMigrations,datedFilesExecuted:624,sourceBytesAndOrderVerified:true,transformedEmissions,
     ledgerSha256:summary.datedLedgerSha256,originalHistoryAccepted:false,releaseAuthorized:false};
 }
