@@ -2448,23 +2448,34 @@ SQL
   advance_repay="SELECT repayment_id,replayed FROM public.powerhub_repay_employee_advance($tenant,$site,$actor,$advance_id,$advance_cash,1,current_date,NULL,NULL,'cba-payroll-advance:cash')"
   [[ "$(sql -qAt -c "SELECT count(*)=1 AND sum(amount)=0.25 FROM public.payroll_adjustment_allocations
     WHERE payroll_run_id=$advance_run AND adjustment_id=$advance_id" </dev/null)" == t ]]
-  rm -f "$work/release"
-  cba_hold_until_observed "$work" ROLLBACK >"$work/payroll-advance-holder" 2>&1 <<SQL &
+  # Lock each child independently. The authorized payout must take the
+  # payroll run first and wait on its exact allocation/adjustment before cash.
+  for payroll_child in allocation adjustment; do
+    case "$payroll_child" in
+      allocation) child_lock="SELECT a.id FROM public.payroll_adjustment_allocations a
+        JOIN public.payroll_runs p ON p.id=a.payroll_run_id
+        WHERE p.tenant_id=$tenant AND p.site_id=$site AND p.id=$advance_run
+          AND a.adjustment_id=$advance_id FOR UPDATE OF a";;
+      adjustment) child_lock="SELECT id FROM public.employee_adjustments
+        WHERE tenant_id=$tenant AND site_id=$site AND id=$advance_id FOR UPDATE";;
+    esac
+    rm -f "$work/release"
+    cba_hold_until_observed "$work" ROLLBACK >"$work/payroll-advance-holder" 2>&1 <<SQL &
 BEGIN;
 SET LOCAL idle_in_transaction_session_timeout='35s';
 SET LOCAL application_name='cba_payroll_advance_holder';
-SELECT id FROM public.employee_adjustments WHERE tenant_id=$tenant AND site_id=$site AND id=$advance_id FOR UPDATE;
+$child_lock;
 SQL
-  raw_holder=$!
-  ready=false
-  for _ in $(seq 1 50); do
-    if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
-      AND application_name='cba_payroll_advance_holder' AND state='idle in transaction' AND wait_event='ClientRead')" </dev/null)" == t ]]; then ready=true; break; fi
-    kill -0 "$raw_holder" 2>/dev/null || break
-    sleep .1
-  done
-  [[ "$ready" == true ]] || { cat "$work/payroll-advance-holder" >&2; exit 1; }
-  sql -qAt >"$work/payroll-advance-writer" 2>&1 <<SQL &
+    raw_holder=$!
+    ready=false
+    for _ in $(seq 1 50); do
+      if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+        AND application_name='cba_payroll_advance_holder' AND state='idle in transaction' AND wait_event='ClientRead')" </dev/null)" == t ]]; then ready=true; break; fi
+      kill -0 "$raw_holder" 2>/dev/null || break
+      sleep .1
+    done
+    [[ "$ready" == true ]] || { cat "$work/payroll-advance-holder" >&2; exit 1; }
+    sql -qAt >"$work/payroll-advance-writer" 2>&1 <<SQL &
 BEGIN;
 SET LOCAL ROLE service_role;
 SET LOCAL application_name='cba_payroll_advance_payout';
@@ -2472,30 +2483,40 @@ SET LOCAL statement_timeout='22s';
 $advance_pay;
 ROLLBACK;
 SQL
-  writer=$!
-  blocked=false
-  for _ in $(seq 1 50); do
-    if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity w
-      JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(w.pid))
-      JOIN pg_locks l ON l.pid=w.pid AND l.locktype='transactionid' AND NOT l.granted
-      JOIN pg_locks b ON b.pid=h.pid AND b.locktype=l.locktype AND b.transactionid=l.transactionid AND b.granted
-      WHERE w.datname=current_database() AND h.datname=current_database()
-      AND w.application_name='cba_payroll_advance_payout' AND h.application_name='cba_payroll_advance_holder')" </dev/null)" == t ]]; then blocked=true; break; fi
-    kill -0 "$writer" 2>/dev/null || break
-    sleep .1
+    writer=$!
+    blocked=false
+    for _ in $(seq 1 50); do
+      if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity w
+        JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(w.pid))
+        JOIN pg_locks l ON l.pid=w.pid AND l.locktype='transactionid' AND NOT l.granted
+        JOIN pg_locks b ON b.pid=h.pid AND b.locktype=l.locktype AND b.transactionid=l.transactionid AND b.granted
+        WHERE w.datname=current_database() AND h.datname=current_database()
+        AND w.application_name='cba_payroll_advance_payout' AND h.application_name='cba_payroll_advance_holder')" </dev/null)" == t ]]; then blocked=true; break; fi
+      kill -0 "$writer" 2>/dev/null || break
+      sleep .1
+    done
+    [[ "$blocked" == true ]] || { cat "$work/payroll-advance-holder" "$work/payroll-advance-writer" >&2; exit 1; }
+    [[ "$(sql -qAt -c "BEGIN; SELECT id FROM public.company_accounts
+      WHERE tenant_id=$tenant AND id=$advance_cash FOR UPDATE NOWAIT; ROLLBACK;" </dev/null)" == "$advance_cash" ]]
+    if sql -qAt -c "\set VERBOSITY verbose" -c "BEGIN; SELECT id FROM public.payroll_runs
+      WHERE tenant_id=$tenant AND site_id=$site AND id=$advance_run FOR UPDATE NOWAIT; ROLLBACK;" </dev/null >"$work/payroll-parent-nowait" 2>&1; then
+      echo "Payout did not hold its parent run before waiting on $payroll_child" >&2
+      exit 1
+    fi
+    grep -q '55P03' "$work/payroll-parent-nowait"
+    : >"$work/release"
+    wait "$raw_holder" || { cat "$work/payroll-advance-holder" >&2; exit 1; }; raw_holder=
+    wait "$writer" || { cat "$work/payroll-advance-writer" >&2; exit 1; }; writer=
+    grep -Eq "^$advance_run[|][1-9][0-9]*[|][1-9][0-9]*$" "$work/payroll-advance-writer"
+    [[ "$(sql -qAt -c "SELECT
+      (SELECT status='approved' FROM public.payroll_runs WHERE tenant_id=$tenant AND site_id=$site AND id=$advance_run)
+      AND (SELECT count(*)=1 AND sum(amount)=0.25 FROM public.payroll_adjustment_allocations
+        WHERE payroll_run_id=$advance_run AND adjustment_id=$advance_id)
+      AND (SELECT remaining_amount=5 FROM public.employee_adjustments WHERE tenant_id=$tenant AND site_id=$site AND id=$advance_id)
+      AND NOT EXISTS(SELECT 1 FROM public.employee_adjustment_repayments WHERE tenant_id=$tenant AND adjustment_id=$advance_id)
+      AND NOT EXISTS(SELECT 1 FROM public.account_transactions WHERE tenant_id=$tenant AND reference_no='PAYROLL-$advance_run')
+      AND NOT EXISTS(SELECT 1 FROM public.expenses WHERE tenant_id=$tenant AND reference_no='PAYROLL-$advance_run')" </dev/null)" == t ]]
   done
-  [[ "$blocked" == true ]] || { cat "$work/payroll-advance-holder" "$work/payroll-advance-writer" >&2; exit 1; }
-  [[ "$(sql -qAt -c "BEGIN; SELECT id FROM public.company_accounts
-    WHERE tenant_id=$tenant AND id=$advance_cash FOR UPDATE NOWAIT; ROLLBACK;" </dev/null)" == "$advance_cash" ]]
-  : >"$work/release"
-  wait "$raw_holder" || { cat "$work/payroll-advance-holder" >&2; exit 1; }; raw_holder=
-  wait "$writer" || { cat "$work/payroll-advance-writer" >&2; exit 1; }; writer=
-  grep -Eq "^$advance_run[|][1-9][0-9]*[|][1-9][0-9]*$" "$work/payroll-advance-writer"
-  [[ "$(sql -qAt -c "SELECT
-    (SELECT remaining_amount=5 FROM public.employee_adjustments WHERE tenant_id=$tenant AND site_id=$site AND id=$advance_id)
-    AND NOT EXISTS(SELECT 1 FROM public.employee_adjustment_repayments WHERE tenant_id=$tenant AND adjustment_id=$advance_id)
-    AND NOT EXISTS(SELECT 1 FROM public.account_transactions WHERE tenant_id=$tenant AND reference_no='PAYROLL-$advance_run')
-    AND NOT EXISTS(SELECT 1 FROM public.expenses WHERE tenant_id=$tenant AND reference_no='PAYROLL-$advance_run')" </dev/null)" == t ]]
   advance_repaid="$(sql -qAt -c "SET ROLE service_role; $advance_repay" </dev/null)"
   [[ "$advance_repaid" =~ ^[1-9][0-9]*[|]f$ ]]
   [[ "$(sql -qAt -c "SET ROLE service_role; $advance_pay" </dev/null)" =~ ^$advance_run[|][1-9][0-9]*[|][1-9][0-9]*$ ]]
@@ -2508,6 +2529,7 @@ SQL
         OR (operation_key='cba-payroll-advance:cash' AND amount=1 AND company_account_id=$advance_cash)))
     AND (SELECT count(*)=1 AND sum(amount)=0.75 FROM public.account_transactions
       WHERE tenant_id=$tenant AND account_id=$advance_cash AND reference_no='PAYROLL-$advance_run')" </dev/null)" == t ]]
+  echo 'PR359_CBA_RESTORED_PAYROLL_RUN_BEFORE_ALLOCATION_PASS exact_blocker=true parent_already_held=true account_free=true rollback_preserved_allocation=true global_order_approved=false' >&2
   echo 'PR359_CBA_RESTORED_PAYROLL_ADVANCE_BEFORE_ACCOUNT_PASS exact_row_wait=true account_free=true rollback_clean=true cash_replay=true reconciled=true global_order_approved=false' >&2
   # A two-line receipt in reverse item order must wait on the lower stock
   # key first, without holding the higher key, month or receipt Delta cursor.
