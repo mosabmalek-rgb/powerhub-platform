@@ -47,6 +47,23 @@ untargeted_events AS (
         =(p.tenant_id,p.site_id,p.id,p.automation_id)
     )
   ) AS has_gap
+), targeted_legacy_receipts AS (
+  -- A matching V2 target does not dispose of an existing pre-fence SMS.
+  -- Preserve even JSON-only or inconsistent claims for manual reconciliation;
+  -- the canonical tuple scopes them without assigning delivery or custody.
+  SELECT EXISTS (
+    SELECT 1 FROM window_payments p
+    JOIN public.powerhub_payment_completion_targets_v2 t
+      ON (t.tenant_id,t.site_id,t.payment_id,t.automation_id)
+        =(p.tenant_id,p.site_id,p.id,p.automation_id)
+    CROSS JOIN LATERAL (SELECT format('automation:%s:payment:%s',p.automation_id,p.id) AS operation_key) k
+    JOIN public.notification_messages m ON m.tenant_id=p.tenant_id
+      AND m.channel='sms' AND m.event_type='payment_received'
+      AND m.producer_attempt_id IS NULL
+      AND (m.operation_key=k.operation_key
+        OR (m.payload ? 'operationKey' AND m.payload->>'operationKey'=k.operation_key))
+    WHERE NOT p.is_refund
+  ) AS has_overlap
 ), candidates AS (
   -- The pinned legacy selector did not filter payment_purpose. Inspect
   -- refunds separately even though they must never be receipt candidates.
@@ -101,7 +118,8 @@ SELECT s.tenant_id,s.site_id,s.automation_id,c.missing_event,c.exact_legacy_term
        WHEN c.missing_event>c.exact_legacy_terminal_evidence
          THEN 'LEGACY_PAYMENT_SOURCE_REQUIRES_RECONCILIATION'
        WHEN c.missing_event>0 THEN 'LEGACY_PAYMENT_TERMINAL_EVIDENCE_REQUIRES_REVIEW'
+       WHEN x.has_overlap THEN 'LEGACY_PAYMENT_V2_OVERLAP_REQUIRES_RECONCILIATION'
        WHEN u.has_gap THEN 'LEGACY_PAYMENT_AUTOMATION_TARGET_REQUIRES_REVIEW'
        ELSE 'NO_EVENT_GAP_OBSERVED_IN_SUPPLIED_WINDOW' END AS disposition,
   false AS cutover_authorized
-FROM scope s CROSS JOIN counts c CROSS JOIN untargeted_events u;
+FROM scope s CROSS JOIN counts c CROSS JOIN untargeted_events u CROSS JOIN targeted_legacy_receipts x;

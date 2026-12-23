@@ -729,6 +729,7 @@ SQL
   | runtime_sql | tee "$work/local-a2-legacy-window.log"
  grep '^PR359_CBA_LEGACY_REFUND_RECEIPT_ANOMALY_PASS ' "$work/local-a2-legacy-window.log" > "$work/local-a2-legacy-refund-proof.txt"
  grep -Fxq 'PR359_CBA_LEGACY_PAYMENT_AUTOMATION_TARGET_BOUNDARY_PASS event_alone_not_coverage=true other_automation_not_coverage=true no_provider_call=true cutover_authorized=false' "$work/local-a2-legacy-window.log"
+ grep -Fxq 'PR359_CBA_LEGACY_PAYMENT_V2_OVERLAP_PASS matching_scope_detected=true unrelated_key_ignored=true no_provider_call=true cutover_authorized=false' "$work/local-a2-legacy-window.log"
  runtime_sql < supabase/tests/pr359_cba_collector_lock_boundary.sql
  # Run the exact target-readiness query against the independently restored peer.
  # Export only catalog evidence; a disposable peer cannot approve hosted pairing.

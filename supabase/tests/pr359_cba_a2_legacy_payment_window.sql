@@ -215,6 +215,40 @@ BEGIN
      AND disposition='LEGACY_PAYMENT_AUTOMATION_TARGET_REQUIRES_REVIEW' AND NOT cutover_authorized)
  THEN RAISE EXCEPTION 'CB_A_LEGACY_PAYMENT_TARGET_SCOPE_MISMATCH'; END IF;
 END $target$;
+-- A pre-fence claim can coexist with a matching target while the legacy
+-- canonical key is present only in payload. Neither proves V2 may take over.
+SAVEPOINT legacy_overlap_fixture;
+SELECT automation_id AS overlap_automation FROM legacy_matching_target \gset
+ALTER TABLE public.notification_messages DISABLE TRIGGER powerhub_guard_unified_automation_insert_cba;
+INSERT INTO public.notification_messages(tenant_id,subscriber_id,channel,event_type,recipient,status,
+ send_type,schedule_type,template_id,payload)
+SELECT a.tenant_id,p.subscriber_id,'sms','payment_received','0000000000','pending',
+ a.send_type,a.schedule_type,a.template_id,
+ jsonb_build_object('operationKey',format('automation:%s:payment:%s',a.id,p.id))
+FROM public.powerhub_message_automations a
+JOIN public.payments p ON p.tenant_id=a.tenant_id AND p.site_id=a.site_id
+WHERE a.tenant_id=:cba_legacy_tenant_id AND a.id=:overlap_automation AND p.id=:captured_payment
+RETURNING id AS overlap_message \gset
+DO $overlap$
+BEGIN
+ IF NOT EXISTS (SELECT 1 FROM legacy_matching_target
+   WHERE missing_event=0 AND exact_legacy_terminal_evidence=0
+   AND disposition='LEGACY_PAYMENT_V2_OVERLAP_REQUIRES_RECONCILIATION' AND NOT cutover_authorized)
+ OR NOT EXISTS (SELECT 1 FROM legacy_missing_target
+   WHERE disposition='LEGACY_PAYMENT_AUTOMATION_TARGET_REQUIRES_REVIEW' AND NOT cutover_authorized)
+ THEN RAISE EXCEPTION 'CB_A_LEGACY_PAYMENT_TARGET_OVERLAP_NOT_SCOPED'; END IF;
+END $overlap$;
+UPDATE public.notification_messages SET payload=jsonb_set(payload,'{operationKey}',to_jsonb((payload->>'operationKey')||':other'))
+WHERE id=:overlap_message;
+ALTER TABLE public.notification_messages ENABLE TRIGGER powerhub_guard_unified_automation_insert_cba;
+DO $other$
+BEGIN
+ IF NOT EXISTS (SELECT 1 FROM legacy_matching_target
+   WHERE disposition='NO_EVENT_GAP_OBSERVED_IN_SUPPLIED_WINDOW' AND NOT cutover_authorized)
+ THEN RAISE EXCEPTION 'CB_A_LEGACY_PAYMENT_OTHER_KEY_FALSE_OVERLAP'; END IF;
+END $other$;
+ROLLBACK TO SAVEPOINT legacy_overlap_fixture;
+\echo PR359_CBA_LEGACY_PAYMENT_V2_OVERLAP_PASS matching_scope_detected=true unrelated_key_ignored=true no_provider_call=true cutover_authorized=false
 ROLLBACK TO SAVEPOINT legacy_target_fixture;
 \echo PR359_CBA_LEGACY_PAYMENT_AUTOMATION_TARGET_BOUNDARY_PASS event_alone_not_coverage=true other_automation_not_coverage=true no_provider_call=true cutover_authorized=false
 ROLLBACK;
