@@ -183,6 +183,39 @@ BEGIN
 END $refund_event_rollback$;
 \echo PR359_CBA_REFUND_EVENT_REQUIRES_REVIEW_PASS targetless_refund_detected=true rollback_clean=true cutover_authorized=false
 
+-- The old runs table permits a missing site. A retained completed run
+-- remains unresolved if the original branch is not known.
+SAVEPOINT legacy_run_branch_fixture;
+INSERT INTO public.powerhub_message_automations(tenant_id,site_id,template_id,name,event_type,send_type,enabled)
+SELECT tenant_id,site_id,template_id,'CB-A branchless legacy run witness','payment_received','automatic',false
+FROM public.powerhub_message_automations WHERE id=:cba_legacy_automation_id
+ AND tenant_id=:cba_legacy_tenant_id AND site_id=:cba_legacy_site_id
+RETURNING id AS legacy_branch_witness \gset
+CREATE TEMP VIEW cba_legacy_branch_witness AS
+SELECT * FROM cba_refund_event_preflight WHERE automation_id=:legacy_branch_witness;
+INSERT INTO public.powerhub_message_automation_runs
+ (tenant_id,site_id,automation_id,occurrence_key,status,started_at,finished_at,lease_until)
+VALUES (:cba_legacy_tenant_id,:cba_legacy_site_id,:legacy_branch_witness,'fixture-exact-branch','completed',
+ transaction_timestamp(),transaction_timestamp(),transaction_timestamp());
+DO $scoped_run$
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM cba_legacy_branch_witness
+   WHERE legacy_terminal=1 AND disposition='NO_BLOCKER_OBSERVED_IN_SNAPSHOT' AND NOT cutover_authorized)
+ THEN RAISE EXCEPTION 'CB_A_LEGACY_SCOPED_TERMINAL_RUN_FALSE_BLOCKER'; END IF;
+END $scoped_run$;
+INSERT INTO public.powerhub_message_automation_runs
+ (tenant_id,site_id,automation_id,occurrence_key,status,started_at,finished_at,lease_until)
+VALUES (:cba_legacy_tenant_id,NULL,:legacy_branch_witness,'fixture-missing-branch','completed',
+ transaction_timestamp(),transaction_timestamp(),transaction_timestamp());
+DO $unscoped_run$
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM cba_legacy_branch_witness
+   WHERE legacy_terminal=2 AND disposition='LEGACY_RUN_BRANCH_REQUIRES_RECONCILIATION' AND NOT cutover_authorized)
+ THEN RAISE EXCEPTION 'CB_A_LEGACY_BRANCHLESS_TERMINAL_RUN_FALSE_ACCEPTANCE'; END IF;
+END $unscoped_run$;
+ROLLBACK TO SAVEPOINT legacy_run_branch_fixture;
+\echo PR359_CBA_LEGACY_BRANCHLESS_TERMINAL_RUN_PASS matching_branch_clear=true branchless_run_unresolved=true cutover_authorized=false
+
 \set cba_legacy_start_utc '2001-02-01T00:00:00Z'
 \set cba_legacy_end_utc '2001-02-01T00:00:01Z'
 CREATE TEMP VIEW legacy_refund_only AS
