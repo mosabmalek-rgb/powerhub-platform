@@ -100,7 +100,7 @@ async function main(){
    "BEGIN; SET LOCAL statement_timeout='5s'; DO $guard$ BEGIN IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'postgres' OR current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'off' OR pg_is_in_recovery() THEN RAISE EXCEPTION 'CB_A_OFFLINE_FENCE_DISPOSABLE_ONLY'; END IF; END $guard$; "+statement+"; COMMIT;"],
    {timeout:10000,maxBuffer:4096}).catch(error=>{
     const state=typeof error?.stderr==="string"?/ERROR:\s+([0-9A-Z]{5}):/.exec(error.stderr)?.[1]:null;
-    console.error("PR359_CBA_OFFLINE_CLONE_SQL_FAILURE sqlstate="+(state??"unavailable"));
+    console.error("PR359_CBA_OFFLINE_CLONE_SQL_FAILURE sqlstate="+(state??"unavailable")+" output_limit="+(error?.code==="ERR_CHILD_PROCESS_STDIO_MAXBUFFER"));
     throw new Error("Disposable clone SQL did not commit");
    });
   return stdout.trim();
@@ -1185,7 +1185,7 @@ async function main(){
   // Simulate a lost receipt confirmation recovered only after the reviewer
   // has posted the source. Replay is read-only even across that transition.
   const postedReceiptSnapshot=()=>cloneSql(`
-   SELECT jsonb_build_array(
+   SELECT encode(sha256(convert_to(jsonb_build_array(
     (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id) FROM public.payments p WHERE p.tenant_id=${quickTenant}),
     (SELECT jsonb_agg(to_jsonb(a) ORDER BY a.id) FROM public.account_transactions a WHERE a.tenant_id=${quickTenant}),
     (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM public.subscriber_balance_ledger l WHERE l.tenant_id=${quickTenant}),
@@ -1194,9 +1194,10 @@ async function main(){
     (SELECT jsonb_agg(to_jsonb(a) ORDER BY a.id) FROM public.audit_logs a WHERE a.tenant_id=${quickTenant}),
     (SELECT count(*) FROM public.invoices WHERE tenant_id=${quickTenant}),
     (SELECT count(*) FROM public.notification_messages WHERE tenant_id=${quickTenant})
-   );
+   )::text,'UTF8')),'hex');
   `);
   const beforePostedReplay=await postedReceiptSnapshot();
+  assert.match(beforePostedReplay,/^[0-9a-f]{64}$/,"receipt snapshot must be one bounded digest");
   const afterPostingReplay=await invoke(quickReceive,quickInput,"POST",quickMaker);
   assert.equal(afterPostingReplay.status,200,"quick receipt retry after GL posting: "+afterPostingReplay.error);
   assert.deepEqual(afterPostingReplay.data,{paymentId,paymentNo,replayed:true});
