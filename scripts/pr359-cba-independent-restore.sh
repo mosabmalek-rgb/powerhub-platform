@@ -729,7 +729,10 @@ SQL
   scripts/pr359-cba-a2-cutover-preflight.sql > "$work/local-a2-overdue-projected.sql"
  # The outer disposable transaction supplies the fixtures; the hosted
  # command's own read-only visibility guard is covered in the collector run.
+ legacy_queue_count_anchor='FROM public.sms_dispatch_queue)'
+ [[ "$(grep -Fc "$legacy_queue_count_anchor" scripts/pr359-cba-a2-hosted-legacy-preflight.sql)" == 1 ]]
  sed -n '/^WITH fencing AS (/,/^ROLLBACK;/{ /^ROLLBACK;/!p; }' scripts/pr359-cba-a2-hosted-legacy-preflight.sql \
+  | sed "s/$legacy_queue_count_anchor/FROM pg_temp.cba_archived_sms_queue_count_fixture)/" \
   > "$work/local-a2-hosted-legacy-counts.sql"
  sed -e '/^-- @CBA_PREFLIGHT_QUERY@$/r scripts/pr359-cba-a2-cutover-preflight.sql' \
   -e "/^-- @CBA_PROJECTED_PREFLIGHT_QUERY@$/r $work/local-a2-overdue-projected.sql" \

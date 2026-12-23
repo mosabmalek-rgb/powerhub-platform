@@ -30,6 +30,9 @@ GRANT SELECT ON pg_temp.cba_a2_cutover_projected_preflight TO service_role;
 
 -- A JSON-only legacy receipt is not attributable to a trusted automation,
 -- but the tenant-wide handoff must not discard evidence of its existence.
+-- The candidate deliberately excludes the archived pre-V2 SMS queue.
+-- This temporary empty fixture supplies only the unrelated COUNT(*) input.
+CREATE TEMP TABLE cba_archived_sms_queue_count_fixture(id bigint);
 CREATE TEMP VIEW cba_hosted_legacy_counts(report) AS
 -- @CBA_HOSTED_LEGACY_COUNTS_QUERY@
 CREATE TEMP TABLE cba_hosted_legacy_baseline AS
@@ -59,6 +62,7 @@ BEGIN
         =(original.report->>'jsonOnlyPaymentReceiptClaims')::int+1
       AND (current_report.report::jsonb->>'automationMessages')::int
         =(original.report->>'automationMessages')::int+1
+      AND current_report.report::jsonb->>'legacySmsRows'='0'
       AND (current_report.report::jsonb->>'cutoverAuthorized')::boolean IS FALSE)
  THEN RAISE EXCEPTION 'CB_A_HOSTED_INVENTORY_MISSED_JSON_ONLY_LEGACY_RECEIPT'; END IF;
 END $json_only$;
