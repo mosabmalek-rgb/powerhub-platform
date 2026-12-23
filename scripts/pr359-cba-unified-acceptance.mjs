@@ -56,7 +56,7 @@ export function evaluateUnifiedCandidate(revision,runs,acceptance,manifest){
  assert.equal(acceptance.scope,"independently restored new empty candidate only");
  assert.equal(acceptance.cleanCandidateCompositionAccepted,true);
  assert.equal(manifest.get("commit"),revision);
- for(const k of ["independent_restore_passed","independent_payment_visibility_passed","independent_committed_payment_queue_passed","independent_a2_committed_source_crosswalk_passed","independent_a2_late_and_backlog_passed","independent_finance_fk_parent_replay_passed","candidate_only"])assert.equal(manifest.get(k),"true",k);
+ for(const k of ["independent_restore_passed","independent_payment_visibility_passed","independent_committed_payment_queue_passed","independent_a2_committed_source_crosswalk_passed","independent_a2_late_and_backlog_passed","independent_finance_fk_parent_replay_passed","independent_a2_legacy_scope_and_custody_passed","candidate_only"])assert.equal(manifest.get(k),"true",k);
  for(const k of ["release_authorized","ownership_approved","historical_replay_accepted","seed_data_accepted","identity_transfer_accepted"])assert.equal(manifest.get(k),"false",k);
  const {financialCorrections:f,messaging:m,browser:b,collectorLockBoundary:l,ownershipBoundary:o,referenceSeed:s,knowledgeSeed:k}=acceptance;
  assert.equal(f.technicalMappingAcceptance.technicalTestsPassed,true);
@@ -140,7 +140,7 @@ export function evaluateUnifiedCandidate(revision,runs,acceptance,manifest){
   batches:{
    A5:{localSchemaRestore:true,ownershipInventory:true,sequenceAclRevalidated:true,protectedRelationFingerprints:6,referenceSeedRows:150,knowledgeArticles:27,exactOwnerReviewedSeedContent:true,ownershipFrontier:o.unresolvedFrontierCount},
    A3_A4:{scopedLockEvidence:true,financeReplayWithLockedParents:true,historicalStockCorrectionAgainstRealCloseBothStartOrders:true,authenticatedBrowserProof:true,verificationOnlyReconnect:true,mountedFieldExactReplay:true,elapsed48HoursVerified:false,globalLockOrderApproved:false},
-   A1_A2:{accountingDocumentMismatches:0,liabilityDifference:0,localV2Blockers:0,hostedCutoverApproved:false}
+   A1_A2:{isolatedLegacyCoverageAndCustodyVerified:true,accountingDocumentMismatches:0,liabilityDifference:0,localV2Blockers:0,hostedCutoverApproved:false}
   },
   unresolvedGates:["HISTORICAL_REPLAY_ACCEPTANCE","FULL_SCHEMA_ACCEPTANCE","FULL_CALLER_CLOSURE_APPROVED","GLOBAL_LOCK_ORDER_APPROVED","FULL_RUNTIME_BROWSER_ACCEPTANCE","APP_OWNERSHIP_APPROVED","PAYMENT_VISIBILITY_ACCEPTANCE","SEED_DATA_ACCEPTANCE"],
   cbAFinalAccepted:false,releaseAuthorized:false,hostedDeletionAuthorized:false};
