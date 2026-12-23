@@ -40,7 +40,7 @@ for ((attempt=0; attempt<50; attempt++)); do
 done
 [[ "$(sql -qAt -c "SELECT current_setting('cron.launch_active_jobs',true)='off';" </dev/null)" == t ]] ||
  { echo 'PR359_CBA_INDEPENDENT_CRON_WORKER_NOT_DISABLED' >&2; exit 1; }
-echo 'PR359_CBA_INDEPENDENT_CRON_WORKER_DISABLED; disposable only'
+bash scripts/pr359-cba-park-cron-launcher.sh pr359-cba-independent-restore; echo 'PR359_CBA_INDEPENDENT_CRON_WORKER_DISABLED; disposable only'
 work="$(mktemp -d "$RUNNER_TEMP/cba-import.XXXXXX")"
 trap 'rm -f -- "$work/import.sql" "$work/catalog.json" "$work/restored.sql" "$work/baseline-public.sql" "${work}/baseline-catalog.json" "$work/reference-seed-committed-local.sql" "$work/reference-seed-committed-observed.json" "${work}/reference-seed-committed-counts.json" "$work/runtime-clone-catalog.json" "$work/runtime-clone-seed.json" "$work/provider-before.json" "$work/provider-after.json" "$work/provider-restore-evidence.json" "$work/provider-components-before.json" "$work/provider-components-after.json" "$work/local-realtime-rollback.json" "$work/local-offline-issuer-fence.json" "$work/local-offline-issuer-race.json" "$work/local-a2-legacy-window.log" "$work/local-a2-dispatch-boundary.log" "$work/local-a2-overdue-projected.sql" "$work/local-a2-hosted-legacy-counts.sql" "$work/local-a2-legacy-refund-proof.txt" "$work/local-v2-preflight.json" "$work/local-staff-capacity-race.json" "$work/local-accounting-document-closure.json" "$work/local-collector-race.json" "$work/local-finance-fk-replay.log" "$work/restored-lock-cohort.txt" "$work/restored-target-catalog-readiness.json"; rmdir -- "$work"' EXIT
 # Capture fresh provider defaults without modifying them. The temporary
@@ -286,7 +286,7 @@ node --input-type=module -e '
 
 
 
-bash scripts/pr359-cba-park-cron-launcher.sh pr359-cba-independent-restore
+
 
 # Exercise existing A1/A2/financial/knowledge contracts on the exact independently
 # restored and initialized baseline. The SQL guards intentionally require the
@@ -310,7 +310,7 @@ bash scripts/pr359-cba-park-cron-launcher.sh pr359-cba-independent-restore
   exit "$status"
  }
  trap runtime_cleanup EXIT
- [[ "$(admin_local -c "SELECT current_user='supabase_admin' AND EXISTS(SELECT 1 FROM pg_roles WHERE rolname=current_user AND rolsuper) AND EXISTS(SELECT 1 FROM pg_database WHERE datname='postgres' AND datallowconn) AND NOT EXISTS(SELECT 1 FROM pg_database WHERE datname='pr359_runtime_integration_test') AND current_setting('cron.launch_active_jobs',true)='off';" </dev/null)" == t ]] ||
+ [[ "$(admin_local -c "SELECT current_user='supabase_admin' AND EXISTS(SELECT 1 FROM pg_roles WHERE rolname=current_user AND rolsuper) AND EXISTS(SELECT 1 FROM pg_database WHERE datname='postgres' AND datallowconn) AND NOT EXISTS(SELECT 1 FROM pg_database WHERE datname='pr359_runtime_integration_test') AND current_setting('cron.launch_active_jobs',true)='off' AND current_setting('cron.database_name',true)='pr359_cba_cron_idle' AND current_setting('pg_net.database_name',true)='pr359_cba_cron_idle';" </dev/null)" == t ]] ||
   { echo 'PR359_CBA_INDEPENDENT_RUNTIME_CLONE_PREREQUISITES_BLOCKED' >&2; exit 1; }
  echo 'PR359_CBA_INDEPENDENT_RUNTIME_CLONE_PREREQUISITES_PASS'
  admin_local -c 'ALTER DATABASE postgres ALLOW_CONNECTIONS false;' </dev/null
@@ -741,8 +741,10 @@ SQL
  rm -f -- "$work/local-a2-overdue-projected.sql" "$work/local-a2-hosted-legacy-counts.sql"
  grep -Fxq 'PR359_CBA_HOSTED_LEGACY_COUNTS_JSON_ONLY_PASS exact_key_counted=true malformed_ignored=true no_provider_call=true' "$work/local-a2-dispatch-boundary.log"
  grep -Fxq 'PR359_CBA_RESTORED_PREFLIGHT_JSON_ONLY_LEGACY_RECEIPT_PASS exact_key_detected=true malformed_ignored=true isolated_rollback=true no_provider_call=true' "$work/local-a2-dispatch-boundary.log"
- sed '/^-- @CBA_LEGACY_PAYMENT_WINDOW_QUERY@$/r scripts/pr359-cba-a2-legacy-payment-window.sql' supabase/tests/pr359_cba_a2_legacy_payment_window.sql \
+ sed -e '/^-- @CBA_LEGACY_PAYMENT_WINDOW_QUERY@$/r scripts/pr359-cba-a2-legacy-payment-window.sql' \
+  -e '/^-- @CBA_REFUND_EVENT_PREFLIGHT_QUERY@$/r scripts/pr359-cba-a2-cutover-preflight.sql' supabase/tests/pr359_cba_a2_legacy_payment_window.sql \
   | runtime_sql | tee "$work/local-a2-legacy-window.log"
+ grep -Fxq 'PR359_CBA_REFUND_EVENT_REQUIRES_REVIEW_PASS targetless_refund_detected=true rollback_clean=true cutover_authorized=false' "$work/local-a2-legacy-window.log"
  grep '^PR359_CBA_LEGACY_REFUND_RECEIPT_ANOMALY_PASS ' "$work/local-a2-legacy-window.log" > "$work/local-a2-legacy-refund-proof.txt"
  grep -Fxq 'PR359_CBA_LEGACY_PAYMENT_AUTOMATION_TARGET_BOUNDARY_PASS event_alone_not_coverage=true other_automation_not_coverage=true no_provider_call=true cutover_authorized=false' "$work/local-a2-legacy-window.log"
  grep -Fxq 'PR359_CBA_LEGACY_PAYMENT_V2_OVERLAP_PASS matching_scope_detected=true unrelated_key_ignored=true no_provider_call=true cutover_authorized=false' "$work/local-a2-legacy-window.log"

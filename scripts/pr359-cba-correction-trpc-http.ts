@@ -1182,6 +1182,27 @@ async function main(){
    [quickEntryId,quickChecker,1,"1010","debit",37.25].join("|"),
    [quickEntryId,quickChecker,1,"2260","credit",37.25].join("|"),
   ]);
+  // Simulate a lost receipt confirmation recovered only after the reviewer
+  // has posted the source. Replay is read-only even across that transition.
+  const postedReceiptSnapshot=()=>cloneSql(`
+   SELECT jsonb_build_array(
+    (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id) FROM public.payments p WHERE p.tenant_id=${quickTenant}),
+    (SELECT jsonb_agg(to_jsonb(a) ORDER BY a.id) FROM public.account_transactions a WHERE a.tenant_id=${quickTenant}),
+    (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM public.subscriber_balance_ledger l WHERE l.tenant_id=${quickTenant}),
+    (SELECT jsonb_agg(to_jsonb(e) ORDER BY e.id) FROM public.financial_gl_entries e WHERE e.tenant_id=${quickTenant}),
+    (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM public.financial_gl_lines l WHERE l.tenant_id=${quickTenant}),
+    (SELECT jsonb_agg(to_jsonb(a) ORDER BY a.id) FROM public.audit_logs a WHERE a.tenant_id=${quickTenant}),
+    (SELECT count(*) FROM public.invoices WHERE tenant_id=${quickTenant}),
+    (SELECT count(*) FROM public.notification_messages WHERE tenant_id=${quickTenant})
+   );
+  `);
+  const beforePostedReplay=await postedReceiptSnapshot();
+  const afterPostingReplay=await invoke(quickReceive,quickInput,"POST",quickMaker);
+  assert.equal(afterPostingReplay.status,200,"quick receipt retry after GL posting: "+afterPostingReplay.error);
+  assert.deepEqual(afterPostingReplay.data,{paymentId,paymentNo,replayed:true});
+  assert.equal((await invoke(quickReceive,{...quickInput,amount:37.26},"POST",quickMaker)).error,"CONFLICT");
+  assert.equal(await postedReceiptSnapshot(),beforePostedReplay,"receipt retry after posting changed the receipt, ledger, or audit");
+  console.log("PR359_CBA_RESTORED_QUICK_DEPOSIT_AFTER_GL_REPLAY_PASS original_receipt=true changed_amount_denied=true exact_documents_unchanged=true");
   const quickReport=await invoke(glProcedure,{...quickScope,period:quickPeriod},"GET",quickChecker);
   assert.equal(quickReport.status,200,"quick receipt reconciliation: "+quickReport.error);
   const quickLiability=quickReport.data?.securityDepositAccounting;

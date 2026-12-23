@@ -348,6 +348,31 @@ $prelock$||insert_anchor);
  RAISE NOTICE 'PR359_CBA_SUPPLIER_STOCK_CALENDAR_SETTLEMENT_CANDIDATE_INSTALLED; replay path unchanged, global approval false';
 END
 $supplier_calendar_lane$;
+-- The per-site draft key does not serialize two sites using tenant-wide
+-- employees. Order that shared employee-key prefix independent of UI input.
+DO $payroll_draft_employee_lane$
+DECLARE
+ target regprocedure := 'public.powerhub_create_payroll_draft(bigint,bigint,bigint,text,jsonb)'::regprocedure;
+ original text; expected text; before_meta jsonb; after_meta jsonb;
+ anchor constant text := 'for v_item in select * from jsonb_to_recordset(p_items) as x(employee_id bigint,extra_amount numeric,advance_deduction numeric,other_deduction numeric,notes text)';
+ employee_key constant text := $key$pg_advisory_xact_lock(hashtextextended(p_tenant_id::text||':employee-payroll:'||v_item.employee_id::text,0))$key$;
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'postgres'
+ THEN RAISE EXCEPTION 'CB_A_PAYROLL_DRAFT_ORDER_DISPOSABLE_ONLY'; END IF;
+ SELECT pg_get_functiondef(oid),to_jsonb(p)-'prosrc' INTO STRICT original,before_meta FROM pg_proc p WHERE p.oid=target;
+ IF (length(original)-length(replace(original,anchor||chr(10),'')))/length(anchor||chr(10))<>1
+    OR strpos(original,'DUPLICATE_PAYROLL_EMPLOYEE') NOT BETWEEN 1 AND strpos(original,anchor)-1
+    OR strpos(original,employee_key)<=strpos(original,anchor)
+    OR strpos(original,'insert into public.payroll_runs')<=strpos(original,employee_key)
+ THEN RAISE EXCEPTION 'CB_A_PAYROLL_DRAFT_ORDER_SOURCE_DRIFT'; END IF;
+ expected:=replace(original,anchor||chr(10),anchor||' order by x.employee_id'||chr(10));
+ EXECUTE expected;
+ SELECT to_jsonb(p)-'prosrc' INTO STRICT after_meta FROM pg_proc p WHERE p.oid=target;
+ IF after_meta IS DISTINCT FROM before_meta OR pg_get_functiondef(target) IS DISTINCT FROM expected
+ THEN RAISE EXCEPTION 'CB_A_PAYROLL_DRAFT_ORDER_METADATA_DRIFT'; END IF;
+ RAISE NOTICE 'PR359_CBA_PAYROLL_DRAFT_CANONICAL_EMPLOYEE_PREFIX_INSTALLED global_order_approved=false';
+END
+$payroll_draft_employee_lane$;
 -- Keep the payroll run first. Acquire scoped allocations and advances in
 -- stable adjustment order before the cash account, then both calendar months.
 DO $payroll_calendar_lane$

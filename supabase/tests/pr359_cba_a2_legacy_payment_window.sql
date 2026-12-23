@@ -136,6 +136,29 @@ FROM public.powerhub_refund_subscriber_security_deposit(
  p_company_account_id=>:legacy_account,p_payment_method=>'cash',p_reference_no=>NULL,
  p_client_operation_id=>gen_random_uuid(),p_terminate_subscription=>false) \gset
 UPDATE public.payments SET created_at='2001-02-01T00:00:00Z' WHERE id=:legacy_refund_payment;
+-- Model an erroneously retained historical receipt event, without a target
+-- or queue message. The actual refund remains a refund and is not replayed.
+\set cba_preflight_tenant_id :cba_legacy_tenant_id
+CREATE TEMP VIEW cba_refund_event_preflight AS
+-- @CBA_REFUND_EVENT_PREFLIGHT_QUERY@
+SAVEPOINT refund_event_anomaly;
+INSERT INTO public.powerhub_payment_completion_events_v2(payment_id,tenant_id,site_id)
+ VALUES(:legacy_refund_payment,:cba_legacy_tenant_id,:cba_legacy_site_id);
+DO $refund_event_preflight$
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM cba_refund_event_preflight WHERE automation_id IS NULL
+   AND disposition='PAYMENT_EVENT_SOURCE_REQUIRES_RECONCILIATION' AND NOT cutover_authorized)
+ THEN RAISE EXCEPTION 'CB_A_PREFLIGHT_MISSED_REFUND_EVENT'; END IF;
+END $refund_event_preflight$;
+ROLLBACK TO SAVEPOINT refund_event_anomaly;
+DO $refund_event_rollback$
+BEGIN
+ IF EXISTS(SELECT 1 FROM cba_refund_event_preflight WHERE automation_id IS NULL
+   AND disposition='PAYMENT_EVENT_SOURCE_REQUIRES_RECONCILIATION')
+ THEN RAISE EXCEPTION 'CB_A_PREFLIGHT_REFUND_EVENT_ROLLBACK_MISMATCH'; END IF;
+END $refund_event_rollback$;
+\echo PR359_CBA_REFUND_EVENT_REQUIRES_REVIEW_PASS targetless_refund_detected=true rollback_clean=true cutover_authorized=false
+
 \set cba_legacy_start_utc '2001-02-01T00:00:00Z'
 \set cba_legacy_end_utc '2001-02-01T00:00:01Z'
 CREATE TEMP VIEW legacy_refund_only AS

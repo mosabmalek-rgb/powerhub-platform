@@ -171,7 +171,7 @@ WITH scope AS (
    )
 ), payment_event_scope AS (
  -- Journal identity may outlive its source. Even without an automation
- -- target, report that unresolved identity at tenant level; do not invent
+ -- target, report a missing source or an impermissible refund journal at tenant level; do not invent
  -- a target for a valid event captured while no automation was eligible.
  SELECT EXISTS (
    SELECT 1
@@ -180,6 +180,7 @@ WITH scope AS (
    WHERE NOT EXISTS (
      SELECT 1 FROM public.payments p
      WHERE p.id=e.payment_id AND p.tenant_id=e.tenant_id AND p.site_id=e.site_id
+       AND p.payment_purpose IS DISTINCT FROM 'security_deposit_refund'
    )
  ) AS source_unresolved
 ), automation_keys AS (

@@ -142,13 +142,12 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
      recoveryGrant=renewed;
      recoveryRoster=new Set(verified.roster);
     }
-    let confirmed=0, retained=0;
+    let confirmed=0;
     for(const row of rows){
      if(!alive.current||!latestOnline.current||navigator.onLine!==true)break;
      // A subscriber may have left the branch since capture. Keep that
      // historical draft locally without blocking other eligible readings.
      if(recoveryRoster&&!recoveryRoster.has(row.subscriberId)){
-      retained++;
       continue;
      }
      const draft={subscriberId:row.subscriberId,clientOperationId:row.clientOperationId,
@@ -163,12 +162,12 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
       // Only explicit row errors allow continuing. A lease/device/account failure
       // or an uncertain transport result stops the batch with all unconfirmed drafts intact.
       if(code!=="CONFLICT"&&code!=="BAD_REQUEST")throw error;
-      retained++;
       continue;
      }
      if(!await acknowledgePendingFieldReading(prior.binding,draft,response))throw new Error("لم يتأكد إيصال الحفظ؛ احتُفظ بالمسودة.");
      confirmed++;
     }
+    const retained=rows.length-confirmed;
     return "تم تأكيد استلام "+confirmed+" قراءة للمراجعة."+
      (retained?" احتُفظ بـ "+retained+" مسودة تعذّر إرسالها.":"");
    });

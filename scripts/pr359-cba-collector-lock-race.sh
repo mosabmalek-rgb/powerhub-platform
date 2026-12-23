@@ -2257,6 +2257,73 @@ SELECT
 SQL
 )" == t ]]
   echo 'PR359_CBA_RESTORED_HR_DIRECTORY_BEFORE_ATTENDANCE_PASS; directory key granted before exact attendance wait; rollback invisible; one committed journal row per feed; global order false' >&2
+  # The actual draft writer must wait for the lower tenant-wide employee
+  # key even when the UI submits two employee IDs in descending order.
+  team_pair="$(sql -qAt <<SQL
+WITH seeded AS (
+ INSERT INTO public.employees(tenant_id,site_id,full_name,job_title,employment_status,contract_type,base_wage)
+ VALUES($tenant,NULL,'Disposable draft rank one','worker','active','monthly',2),
+       ($tenant,NULL,'Disposable draft rank two','worker','active','monthly',3)
+ RETURNING id
+) SELECT min(id),max(id) FROM seeded;
+SQL
+)"
+  [[ "$team_pair" =~ ^[1-9][0-9]*[|][1-9][0-9]*$ ]]
+  IFS='|' read -r team_lo team_hi <<<"$team_pair"
+  [[ "$team_hi" -gt "$team_lo" ]]
+  rank_month="$(sql -qAt -c "SELECT to_char((now() AT TIME ZONE 'Asia/Gaza')-interval '5 months','YYYY-MM')" </dev/null)"
+  [[ "$rank_month" =~ ^[0-9]{4}-[0-9]{2}$ ]]
+  low_payroll_key="hashtextextended('$tenant:employee-payroll:$team_lo',0)"
+  high_payroll_key="hashtextextended('$tenant:employee-payroll:$team_hi',0)"
+  for item_order in "$team_hi,$team_lo" "$team_lo,$team_hi"; do
+    rm -f "$work/release"
+    cba_hold_until_observed "$work" ROLLBACK >"$work/draft-rank-holder" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL application_name='cba_draft_rank_holder';
+SET LOCAL idle_in_transaction_session_timeout='35s';
+SELECT pg_advisory_xact_lock($low_payroll_key);
+SQL
+    raw_holder=$!; ready=false
+    for _ in $(seq 1 50); do
+      if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+        AND application_name='cba_draft_rank_holder' AND state='idle in transaction' AND wait_event='ClientRead')" </dev/null)" == t ]]; then ready=true; break; fi
+      kill -0 "$raw_holder" 2>/dev/null || break
+      sleep .1
+    done
+    [[ "$ready" == true ]] || { cat "$work/draft-rank-holder" >&2; exit 1; }
+    sql -qAt >"$work/draft-rank-writer" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL application_name='cba_draft_rank_writer';
+SET LOCAL statement_timeout='22s';
+SELECT payroll_run_id,total_net FROM public.powerhub_create_payroll_draft($tenant,$site,$actor,'$rank_month',
+ (SELECT jsonb_agg(jsonb_build_object('employee_id',v.id,'extra_amount',0,'advance_deduction',0,
+    'other_deduction',0) ORDER BY v.ord) FROM unnest(ARRAY[$item_order]::bigint[]) WITH ORDINALITY AS v(id,ord)));
+ROLLBACK;
+SQL
+    writer=$!; blocked=false
+    for _ in $(seq 1 50); do
+      if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity w JOIN pg_stat_activity h
+        ON h.pid=ANY(pg_blocking_pids(w.pid)) JOIN pg_locks l ON l.pid=w.pid AND l.locktype='advisory'
+        AND l.objsubid=1 AND NOT l.granted
+        AND l.classid::bigint=(($low_payroll_key>>32)&4294967295)
+        AND l.objid::bigint=($low_payroll_key&4294967295)
+        WHERE w.datname=current_database() AND h.datname=current_database()
+          AND w.application_name='cba_draft_rank_writer' AND h.application_name='cba_draft_rank_holder')" </dev/null)" == t ]]; then blocked=true; break; fi
+      kill -0 "$writer" 2>/dev/null || break
+      sleep .1
+    done
+    [[ "$blocked" == true ]] || { cat "$work/draft-rank-holder" "$work/draft-rank-writer" >&2; exit 1; }
+    [[ "$(sql -qAt -c "SELECT pg_try_advisory_xact_lock($high_payroll_key)" </dev/null)" == t ]]
+    : >"$work/release"
+    wait "$raw_holder" || { cat "$work/draft-rank-holder" >&2; exit 1; }; raw_holder=
+    wait "$writer" || { cat "$work/draft-rank-writer" >&2; exit 1; }; writer=
+    grep -Eq '^[1-9][0-9]*[|]5([.]00)?$' "$work/draft-rank-writer"
+    [[ "$(sql -qAt -c "SELECT NOT EXISTS(SELECT 1 FROM public.payroll_runs
+      WHERE tenant_id=$tenant AND site_id=$site AND period='$rank_month')
+      AND NOT EXISTS(SELECT 1 FROM public.payroll_items WHERE employee_id IN ($team_lo,$team_hi))" </dev/null)" == t ]]
+  done
+  echo 'PR359_CBA_RESTORED_PAYROLL_DRAFT_EMPLOYEE_PREFIX_PASS both_input_orders=true exact_lower_key=true higher_key_free=true rollback_clean=true global_order_approved=false' >&2
   for payroll_outcome in COMMIT ROLLBACK; do
     payroll_case="${payroll_outcome,,}"; payroll_offset=2
     [[ "$payroll_outcome" == COMMIT ]] || payroll_offset=3

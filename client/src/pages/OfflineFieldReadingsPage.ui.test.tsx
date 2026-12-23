@@ -112,6 +112,18 @@ it("stops at an unconfirmed receipt and does not attempt the next draft",async()
  expect(screen.getByText(/لم يتأكد إيصال الحفظ/)).toBeTruthy();
 });
 
+it("reports all unattempted drafts retained when connection drops between replies",async()=>{
+ mock.reconnect.mockResolvedValueOnce({readingId:17});
+ mock.ack.mockImplementationOnce(async()=>{
+  vi.stubGlobal("navigator",{...navigator,locks:{},onLine:false});
+  return true;
+ });
+ await renderSyncButton();
+ expect(mock.reconnect).toHaveBeenCalledTimes(1);
+ expect(mock.ack).toHaveBeenCalledTimes(1);
+ expect(screen.getByText(/استلام 1 .*احتُفظ بـ 1 مسودة/)).toBeTruthy();
+});
+
 it("does not submit a second batch on rapid same-turn clicks",async()=>{
  const receipt={readingId:17};
  mock.reconnect.mockResolvedValue(receipt);
