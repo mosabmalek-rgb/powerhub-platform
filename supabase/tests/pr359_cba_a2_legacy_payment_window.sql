@@ -186,4 +186,35 @@ BEGIN
 END $refund_with_unrelated_notification$;
 ROLLBACK TO SAVEPOINT legacy_refund_fixture;
 \echo PR359_CBA_LEGACY_REFUND_RECEIPT_ANOMALY_PASS refund_not_missing_event=true pending_legacy_row_detected=true json_only_claim_detected=true unrelated_key_ignored=true isolated_rollback=true no_provider_call=true cutover_authorized=false
+
+-- A V2 event and a target for automation A do not prove coverage for B.
+-- Create B after capture; do not mutate targets or disable any guard here.
+SAVEPOINT legacy_target_fixture;
+SELECT t.payment_id AS captured_payment
+FROM public.powerhub_payment_completion_targets_v2 t
+WHERE t.tenant_id=:cba_legacy_tenant_id AND t.site_id=:cba_legacy_site_id
+  AND t.automation_id=:cba_legacy_automation_id
+ORDER BY t.payment_id LIMIT 1 \gset
+UPDATE public.payments SET created_at='2001-03-01T00:00:00Z' WHERE id=:captured_payment;
+\set cba_legacy_start_utc '2001-03-01T00:00:00Z'
+\set cba_legacy_end_utc '2001-03-01T00:00:01Z'
+CREATE TEMP VIEW legacy_matching_target AS
+-- @CBA_LEGACY_PAYMENT_WINDOW_QUERY@
+INSERT INTO public.powerhub_message_automations(tenant_id,site_id,template_id,name,event_type,send_type)
+SELECT tenant_id,site_id,template_id,'CB-A legacy other scope target witness','payment_received','automatic'
+FROM public.powerhub_message_automations
+WHERE id=:cba_legacy_automation_id AND tenant_id=:cba_legacy_tenant_id AND site_id=:cba_legacy_site_id
+RETURNING id AS cba_legacy_automation_id \gset
+CREATE TEMP VIEW legacy_missing_target AS
+-- @CBA_LEGACY_PAYMENT_WINDOW_QUERY@
+DO $target$
+BEGIN
+ IF NOT EXISTS (SELECT 1 FROM legacy_matching_target WHERE missing_event=0
+     AND disposition='NO_EVENT_GAP_OBSERVED_IN_SUPPLIED_WINDOW' AND NOT cutover_authorized)
+ OR NOT EXISTS (SELECT 1 FROM legacy_missing_target WHERE missing_event=0
+     AND disposition='LEGACY_PAYMENT_AUTOMATION_TARGET_REQUIRES_REVIEW' AND NOT cutover_authorized)
+ THEN RAISE EXCEPTION 'CB_A_LEGACY_PAYMENT_TARGET_SCOPE_MISMATCH'; END IF;
+END $target$;
+ROLLBACK TO SAVEPOINT legacy_target_fixture;
+\echo PR359_CBA_LEGACY_PAYMENT_AUTOMATION_TARGET_BOUNDARY_PASS event_alone_not_coverage=true other_automation_not_coverage=true no_provider_call=true cutover_authorized=false
 ROLLBACK;

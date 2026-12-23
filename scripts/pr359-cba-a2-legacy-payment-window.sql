@@ -32,6 +32,21 @@ WITH inputs AS (
   WHERE s.known_scope AND s.starts_at<s.ends_at
     AND p.created_at>=s.starts_at AND p.created_at<s.ends_at
     AND p.id>0 AND p.status='completed'
+),
+-- An event proves capture, not coverage for this specific automation.
+-- A missing target can be intentional, but needs an explicit disposition
+-- before the legacy window can be reconciled.
+untargeted_events AS (
+  SELECT EXISTS (
+    SELECT 1 FROM window_payments p
+    JOIN public.powerhub_payment_completion_events_v2 e
+      ON (e.tenant_id,e.site_id,e.payment_id)=(p.tenant_id,p.site_id,p.id)
+    WHERE NOT p.is_refund AND NOT EXISTS (
+      SELECT 1 FROM public.powerhub_payment_completion_targets_v2 t
+      WHERE (t.tenant_id,t.site_id,t.payment_id,t.automation_id)
+        =(p.tenant_id,p.site_id,p.id,p.automation_id)
+    )
+  ) AS has_gap
 ), candidates AS (
   -- The pinned legacy selector did not filter payment_purpose. Inspect
   -- refunds separately even though they must never be receipt candidates.
@@ -86,6 +101,7 @@ SELECT s.tenant_id,s.site_id,s.automation_id,c.missing_event,c.exact_legacy_term
        WHEN c.missing_event>c.exact_legacy_terminal_evidence
          THEN 'LEGACY_PAYMENT_SOURCE_REQUIRES_RECONCILIATION'
        WHEN c.missing_event>0 THEN 'LEGACY_PAYMENT_TERMINAL_EVIDENCE_REQUIRES_REVIEW'
+       WHEN u.has_gap THEN 'LEGACY_PAYMENT_AUTOMATION_TARGET_REQUIRES_REVIEW'
        ELSE 'NO_EVENT_GAP_OBSERVED_IN_SUPPLIED_WINDOW' END AS disposition,
   false AS cutover_authorized
-FROM scope s CROSS JOIN counts c;
+FROM scope s CROSS JOIN counts c CROSS JOIN untargeted_events u;

@@ -31,7 +31,10 @@ neither diagnostic can clear the other.
    and window evidence alongside the aggregate output.
 4. Resolve missing events and ambiguous delivery custody before any future
    separately approved handoff. Exact legacy terminal evidence is still
-   reported for review; it never becomes a V2 event. The legacy selector
+   reported for review; it never becomes a V2 event. An event without a
+   target for this exact automation is flagged for review rather than accepted
+   as coverage. Record any intentional eligibility exclusion explicitly; do
+   not create a target or resend from this report. The legacy selector
    did not filter refunds; a matching legacy SMS receipt row for a refund
    appears separately as refund_receipt_anomalies, including exact keys stored only
    in the payload. An anomaly is a claim, not delivery proof. It never counts as a
