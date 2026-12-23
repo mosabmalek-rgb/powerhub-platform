@@ -1795,6 +1795,68 @@ SQL
 )" == t ]]
   echo 'PR359_CBA_RESTORED_B416_EXPENSE_ORDER_PASS; legitimate expense blocks correction before month/site keys; rollback clean and exact approval replay' >&2
   echo 'PR359_CBA_RESTORED_B416_POSTED_REPLAY_LOCKED_PARENTS_PASS retryable_source_and_account_busy=true exact_entry_after_release=true duplicate_posting=false' >&2
+  # The transfer planner does not exercise the inter-site posting routine.
+  # The holder touches just the lower account; it never requests another lock.
+  gl_inter_source="$(sql -qAt -c "SELECT primary_transaction_id
+    FROM public.company_account_movement_operations WHERE tenant_id=$tenant AND operation_key='$inter_key'" </dev/null)"
+  [[ "$gl_inter_source" =~ ^[1-9][0-9]*$ && "$b416_checker" != "$actor" ]]
+  rm -f "$work/release"
+  cba_hold_until_observed "$work" ROLLBACK >"$work/gl-inter-account-holder" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL idle_in_transaction_session_timeout='35s';
+SET LOCAL statement_timeout='22s';
+SELECT id FROM public.company_accounts WHERE tenant_id=$tenant AND id=$account FOR UPDATE;
+SET LOCAL application_name='cba_gl_inter_low_holder';
+SQL
+  raw_holder=$!
+  holder_ready=false
+  for _ in $(seq 1 50); do
+    if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+      AND application_name='cba_gl_inter_low_holder' AND state='idle in transaction' AND wait_event='ClientRead')" </dev/null)" == t ]]; then holder_ready=true; break; fi
+    kill -0 "$raw_holder" 2>/dev/null || break
+    sleep 0.1
+  done
+  [[ "$holder_ready" == true ]] || { cat "$work/gl-inter-account-holder" >&2; exit 1; }
+  sql -qAt >"$work/gl-inter-posting" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL application_name='cba_gl_inter_posting';
+SET LOCAL statement_timeout='26s';
+SELECT public.powerhub_financial_gl_post_inter_site_source(
+ $tenant,$sibling_site,$gl_inter_source,$b416_checker) AS result \gset gl_inter_first_
+SELECT public.powerhub_financial_gl_post_inter_site_source(
+ $tenant,$sibling_site,$gl_inter_source,$b416_checker) AS result \gset gl_inter_replay_
+WITH proof AS (SELECT :'gl_inter_first_result'::jsonb first_result, :'gl_inter_replay_result'::jsonb replay_result)
+SELECT first_result->>'sourceId'='$gl_inter_source' AND first_result->>'alreadyPosted'='false'
+ AND replay_result=(first_result||'{"alreadyPosted":true}'::jsonb)
+ AND (SELECT count(*) FROM public.financial_gl_entries
+  WHERE tenant_id=$tenant AND operation_key IN ('gl:inter-site:out:$inter_key','gl:inter-site:in:$inter_key'))=2
+ AND (SELECT count(*) FROM public.financial_gl_lines
+  WHERE tenant_id=$tenant AND entry_id IN ((first_result->>'fromEntryId')::bigint,(first_result->>'toEntryId')::bigint)
+    AND amount=3)=4
+FROM proof;
+ROLLBACK;
+SQL
+  writer=$!
+  blocked=false
+  for _ in $(seq 1 50); do
+    if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity w JOIN pg_stat_activity h
+      ON h.pid=ANY(pg_blocking_pids(w.pid)) WHERE w.datname=current_database() AND h.datname=current_database()
+      AND w.application_name='cba_gl_inter_posting' AND h.application_name='cba_gl_inter_low_holder'
+      AND w.wait_event_type='Lock' AND w.wait_event <> 'advisory')" </dev/null)" == t ]]; then blocked=true; break; fi
+    kill -0 "$writer" 2>/dev/null || break
+    sleep 0.1
+  done
+  [[ "$blocked" == true ]] || { cat "$work/gl-inter-posting" >&2; exit 1; }
+  [[ "$(sql -qAt -c "SELECT id FROM public.company_accounts
+    WHERE tenant_id=$tenant AND id=$sibling_account FOR UPDATE NOWAIT" </dev/null)" == "$sibling_account" ]]
+  : >"$work/release"
+  wait "$raw_holder" || { cat "$work/gl-inter-account-holder" >&2; exit 1; }; raw_holder=
+  wait "$writer" || { cat "$work/gl-inter-posting" >&2; exit 1; }; writer=
+  [[ "$(cat "$work/gl-inter-posting")" == t ]]
+  [[ "$(sql -qAt -c "SELECT NOT EXISTS(SELECT 1 FROM public.financial_gl_entries WHERE tenant_id=$tenant
+    AND operation_key IN ('gl:inter-site:out:$inter_key','gl:inter-site:in:$inter_key'))" </dev/null)" == t ]]
+  echo 'PR359_CBA_RESTORED_INTER_SITE_GL_ACCOUNT_ORDER_PASS actual_posting=true lower_account_first=true higher_account_free=true exact_replay=true rollback_clean=true global_order_approved=false' >&2
   # D6 holds a calendar key while building a snapshot. Check whether an
   # active account row associated with that exact site is a reverse edge,
   # without treating a positive result as a proof about every close path.
