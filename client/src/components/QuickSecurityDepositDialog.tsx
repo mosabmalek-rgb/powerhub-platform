@@ -24,11 +24,13 @@ export function QuickSecurityDepositDialog({ siteId, onClose, online }: { siteId
   // Keep the financial operation and dispatch guard synchronous.
   const attemptRef = useRef<Attempt | null>(null);
   const sending = useRef(false);
+  const outcomeUnconfirmed = useRef(false);
   const [error, setError] = useState("");
   const utils = trpc.useUtils();
   const accounts = trpc.powerhub.quickSecurityDeposits.accounts.useQuery({ siteId }, { enabled: online });
   const subscribers = trpc.powerhub.subscribers.directoryPage.useQuery({ siteId, search: query || undefined, page }, { enabled: online });
   const mutation = trpc.powerhub.quickSecurityDeposits.receive.useMutation({
+    retry: false,
     onSuccess: data => {
       toast.success("تم تسجيل التأمين. رقم الإيصال: " + data.paymentNo);
       void Promise.all([utils.powerhub.payments.invalidate(), utils.powerhub.subscribers.invalidate(), utils.powerhub.companyAccounts.invalidate()]);
@@ -36,9 +38,15 @@ export function QuickSecurityDepositDialog({ siteId, onClose, online }: { siteId
     },
     onError: err => {
       setError(err.message);
-      if (["BAD_REQUEST","NOT_FOUND","FORBIDDEN"].includes(err.data?.code ?? "")) {
+      const rejected = ["BAD_REQUEST","NOT_FOUND","FORBIDDEN"].includes(err.data?.code ?? "");
+      if (rejected && !outcomeUnconfirmed.current) {
         attemptRef.current = null;
         setAttempt(null);
+      } else {
+        // A later denial cannot establish that an earlier timed-out request
+        // did not commit. Never replace that operation ID with a fresh one.
+        outcomeUnconfirmed.current = true;
+        if (rejected) setError(err.message + " لم تتأكد نتيجة المحاولة الأولى. بعد معالجة السبب، أعد محاولة نفس العملية حتى لا يُسجّل التأمين مرتين.");
       }
       sending.current = false;
     },

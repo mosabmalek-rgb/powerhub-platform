@@ -43,6 +43,27 @@ describe("quick security deposit", () => {
     });
     expect(state.mutate).toHaveBeenCalledTimes(2);
     expect(state.mutate.mock.calls[1][0]).toEqual(saved);
+    act(() => state.options!.onError({message:"الفترة المالية مقفلة",data:{code:"FORBIDDEN"}}));
+    expect(screen.getByText(/لم تتأكد نتيجة المحاولة الأولى/)).toBeInTheDocument();
+    expect(screen.getByLabelText("الحساب المستقبِل")).toBeDisabled();
+    fireEvent.submit(form);
+    expect(state.mutate).toHaveBeenCalledTimes(3);
+    expect(state.mutate.mock.calls[2][0]).toEqual(saved);
+  });
+  it("allows correcting a deterministic rejection on the first attempt", () => {
+    render(<QuickSecurityDepositDialog siteId={7} online onClose={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText("المشترك"), {target:{value:"11"}});
+    fireEvent.change(screen.getByLabelText("الحساب المستقبِل"), {target:{value:"9"}});
+    fireEvent.change(screen.getByLabelText("مبلغ التأمين"), {target:{value:"10"}});
+    const form = screen.getByRole("button", {name:"حفظ التأمين"}).closest("form")!;
+    fireEvent.submit(form);
+    act(() => state.options!.onError({message:"طريقة القبض لا تطابق نوع الحساب",data:{code:"BAD_REQUEST"}}));
+    expect(screen.getByLabelText("الحساب المستقبِل")).not.toBeDisabled();
+    fireEvent.change(screen.getByLabelText("الحساب المستقبِل"), {target:{value:"10"}});
+    fireEvent.submit(form);
+    expect(state.mutate).toHaveBeenCalledTimes(2);
+    expect(state.mutate.mock.calls[1][0]).toMatchObject({companyAccountId:10,paymentMethod:"bank_transfer"});
+    expect(state.mutate.mock.calls[1][0].clientOperationId).not.toBe(state.mutate.mock.calls[0][0].clientOperationId);
   });
   it("blocks entry when disconnected", () => {
     render(<QuickSecurityDepositDialog siteId={7} online={false} onClose={vi.fn()} />);
