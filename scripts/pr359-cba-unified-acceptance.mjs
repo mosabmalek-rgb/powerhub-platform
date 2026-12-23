@@ -93,6 +93,8 @@ export function evaluateUnifiedCandidate(revision,runs,acceptance,manifest){
  assert.equal(l.notificationsQueued,0);
  assert.equal(l.scopedLockChecks?.accountBeforeSiteLinkAndRollback,true);
  assert.equal(l.scopedLockChecks?.payrollRunBeforeAllocationAndCash,true);
+ assert.equal(l.scopedLockChecks?.interSiteGlAccountOrderAndReplay,true);
+ assert.equal(l.scopedLockChecks?.interSiteTransferAndGlBothStartOrders,true);
  assert.equal(l.scopedLockChecks?.stockCorrectionBeforeHistoricalCloseAndExactReplay,true);
  assert.equal(l.scopedLockChecks?.historicalCloseWaitsOnCorrectionAndBothRollBack,true);
  assert.equal(o.catalogCoverageVerified,true);
@@ -146,7 +148,7 @@ export function evaluateUnifiedCandidate(revision,runs,acceptance,manifest){
   matchedEnvironmentOperationalVerification:{status:"OWNER_DEFERRED_NOT_RUN",blocksCurrentBatch:false,verified:false},
   batches:{
    A5:{localSchemaRestore:true,ownershipInventory:true,sequenceAclRevalidated:true,protectedRelationFingerprints:6,referenceSeedRows:150,knowledgeArticles:27,exactOwnerReviewedSeedContent:true,ownershipFrontier:o.unresolvedFrontierCount},
-   A3_A4:{scopedLockEvidence:true,accountBeforeSiteLinkAndRollback:true,payrollRunBeforeAllocationAndCash:true,financeReplayWithLockedParents:true,historicalStockCorrectionAgainstRealCloseBothStartOrders:true,authenticatedBrowserProof:true,verificationOnlyReconnect:true,mountedFieldExactReplay:true,elapsed48HoursVerified:false,globalLockOrderApproved:false},
+   A3_A4:{scopedLockEvidence:true,accountBeforeSiteLinkAndRollback:true,payrollRunBeforeAllocationAndCash:true,financeReplayWithLockedParents:true,historicalStockCorrectionAgainstRealCloseBothStartOrders:true,interSiteGlAccountOrderAndReplay:true,interSiteTransferAndGlBothStartOrders:true,authenticatedBrowserProof:true,verificationOnlyReconnect:true,mountedFieldExactReplay:true,elapsed48HoursVerified:false,globalLockOrderApproved:false},
    A1_A2:{isolatedLegacyCoverageAndCustodyVerified:true,accountingDocumentMismatches:0,liabilityDifference:0,localV2Blockers:0,hostedCutoverApproved:false}
   },
   unresolvedGates:["HISTORICAL_REPLAY_ACCEPTANCE","FULL_SCHEMA_ACCEPTANCE","FULL_CALLER_CLOSURE_APPROVED","GLOBAL_LOCK_ORDER_APPROVED","FULL_RUNTIME_BROWSER_ACCEPTANCE","APP_OWNERSHIP_APPROVED","PAYMENT_VISIBILITY_ACCEPTANCE","SEED_DATA_ACCEPTANCE"],

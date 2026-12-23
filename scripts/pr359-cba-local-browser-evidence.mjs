@@ -108,7 +108,7 @@ export function verifyLocalMobileSuspensionEvidence(evidence,revision){
 export function verifyLocalCollectorRaceEvidence(evidence,revision){
  assert.match(revision,/^[0-9a-f]{40}$/);
  assert.deepEqual(evidence,{
-  format:"powerhub-cba-local-collector-race-v6",revision,scope:"independent disposable restore only",
+  format:"powerhub-cba-local-collector-race-v7",revision,scope:"independent disposable restore only",
   closeWaitObservedInAllCases:true,
   committedReceipt:{payments:1,closingCash:17},rolledBackReceipt:{payments:0,closingCash:5},
   discountedReceipt:{payments:1,closingCash:17,appliedDiscount:2,invoiceBalance:0},
@@ -118,6 +118,7 @@ export function verifyLocalCollectorRaceEvidence(evidence,revision){
    subscriberStaleEditRejected:true,accountRollbackAndExactReplay:true,
    accountBeforeSiteLinkAndRollback:true,payrollRunBeforeAllocationAndCash:true,
    transferLowerRowFirstAndExactReplay:true,interSiteSettlementLowerScopeFirstAndExactReplay:true,
+   interSiteGlAccountOrderAndReplay:true,interSiteTransferAndGlBothStartOrders:true,
    stocktakeTransferBothStartOrders:true,
    receiptModesBothStockKeysBeforePeriod:true,
    fuelStockBothStartOrders:true,
