@@ -18,6 +18,7 @@ import { supabaseAdmin } from "../server/supabase-admin";
 import type { SupabaseProfileUser } from "../server/supabase-profile";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { spawn, execFile } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { promisify } from "node:util";
 import { exportJWK, generateKeyPair } from "jose";
 import { signOfflineReadingGrant } from "../server/offline-reading-grant";
@@ -99,11 +100,11 @@ async function main(){
  assert.equal(dbId.length,64);
  const keys=await generateKeyPair("ES256",{extractable:true});
  let offlineBrowserGrant:{token:string;binding:OfflineReadingBinding;expiresAt:number;roster:OfflineReadingRoster}|undefined;
- const cloneSql=async(statement:string)=>{
+ const cloneSql=async(statement:string,{rollback=false}:{rollback?:boolean}={})=>{
   const {stdout}=await promisify(execFile)("docker",["--host","unix:///var/run/docker.sock","exec",dbId,
    "psql","-X","-w","-h","/var/run/postgresql","-U","postgres","-d","pr359_runtime_integration_test",
    "-qAt","-v","ON_ERROR_STOP=1","-v","VERBOSITY=verbose","-c",
-   "BEGIN; SET LOCAL statement_timeout='5s'; DO $guard$ BEGIN IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'postgres' OR current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'off' OR pg_is_in_recovery() THEN RAISE EXCEPTION 'CB_A_OFFLINE_FENCE_DISPOSABLE_ONLY'; END IF; END $guard$; "+statement+"; COMMIT;"],
+   "BEGIN; SET LOCAL statement_timeout='5s'; DO $guard$ BEGIN IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'postgres' OR current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'off' OR pg_is_in_recovery() THEN RAISE EXCEPTION 'CB_A_OFFLINE_FENCE_DISPOSABLE_ONLY'; END IF; END $guard$; "+statement+(rollback?"; ROLLBACK;":"; COMMIT;")],
    {timeout:10000,maxBuffer:4096}).catch(error=>{
     const state=typeof error?.stderr==="string"?/ERROR:\s+([0-9A-Z]{5}):/.exec(error.stderr)?.[1]:null;
     console.error("PR359_CBA_OFFLINE_CLONE_SQL_FAILURE sqlstate="+(state??"unavailable")+" output_limit="+(error?.code==="ERR_CHILD_PROCESS_STDIO_MAXBUFFER"));
@@ -1057,6 +1058,24 @@ async function main(){
   assert.equal(quickIds.length,10);
   assert.ok(quickIds.every(id=>Number.isSafeInteger(id)&&id>0));
   const [quickTenant,quickSite,quickSubscriber,otherSubscriber,quickCash,otherCash,quickWallet,inactiveCash,quickMaker,quickChecker]=quickIds;
+  // Exercise supplemental intent DDL and receipt lifecycle in the already-guarded
+  // disposable clone; the locks, inserted receipt, and DDL all roll back together.
+  const intentSql=readFileSync(new URL("./pr359-cba-quick-deposit-intent-local.sql",import.meta.url),"utf8");
+  const intentState=readFileSync(new URL("./pr359-cba-quick-deposit-intent-state-test.sql",import.meta.url),"utf8");
+  assert.match(intentSql,/^-- Experimental quick-deposit protocol/);
+  const stateBlock=/^DO \$test\$\n[\s\S]+?^\$test\$;$/m.exec(intentState)?.[0];
+  assert.ok(stateBlock,"intent rollback test block missing");
+  assert.doesNotMatch(intentSql,/^(BEGIN|COMMIT|ROLLBACK);\s*$/mi);
+  const bindings={tenant:quickTenant,site:quickSite,actor:quickMaker,other_actor:quickChecker,subscriber:quickSubscriber,account:quickCash};
+  const vars=Object.entries(bindings).map(([key,value])=>"SELECT pg_catalog.set_config('cba.fixture."+key+"','"+value+"',true);").join("\n");
+  await cloneSql(intentSql+"\n"+vars+"\n"+stateBlock,{rollback:true});
+  assert.equal(await cloneSql(`SELECT to_regclass('private.cba_quick_deposit_intents') IS NULL
+   AND to_regprocedure('public.powerhub_cba_quick_deposit_intent(bigint,bigint,bigint,uuid,text,jsonb)') IS NULL
+   AND NOT EXISTS (SELECT 1 FROM public.payments WHERE tenant_id=${quickTenant} AND site_id=${quickSite})
+   AND NOT EXISTS (SELECT 1 FROM public.account_transactions WHERE tenant_id=${quickTenant})
+   AND NOT EXISTS (SELECT 1 FROM public.subscriber_balance_ledger WHERE tenant_id=${quickTenant})
+   AND NOT EXISTS (SELECT 1 FROM public.offline_sync_operations WHERE tenant_id=${quickTenant} AND operation_type='security_deposit_receipt')`),"t");
+  console.log("PR359_CBA_QUICK_DEPOSIT_INTENT_STATE_PASS rollback=true distinct_actor=true");
   // Use separate single-tenant actors: the mutation retention guard refuses
   // ambiguous memberships before the procedure's typed input is available.
   const quickActors=await supabaseAdmin().from("users").select("id,auth_user_id,email,role,account_status,platform_role")
