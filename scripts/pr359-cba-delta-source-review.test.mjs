@@ -168,7 +168,7 @@ test("finance lock source contract retains reverse edges and fails closed on dri
   close:[root+"20261114203000_powerhub_financial_d6_versioned_accrual_fingerprint.sql","dfd656bfc0202a6ecfdec091ea2da49f87cb5610540f051fe22b38210e5e1c7c"],
   supplierDate:[root+"20261021134343_powerhub_supplier_returns_integrated.sql","155a792b4d00e636ea0f26b71cfbc3900e3b57bdaa4e6343ce819984d336b793"],
   expenseDate:[root+"0002_powerhub_operations.sql","a5c2b74b13bddb604fd349fb8845c76174d89dbf6addd4a575b191b4751f7733"],
-  overlay:["supabase/tests/fixtures/pr359_cba_collector_lock_candidate_20261218.sql","b4879fbb59b816851ef62ac95680858634a8104f80ad9ae0418ecb5c8b9d46d3"],
+  overlay:["supabase/tests/fixtures/pr359_cba_collector_lock_candidate_20261218.sql","bbb8f0f31518ed9f047259df020405393a92705595f6b16a06d5fb16e7ddd1d6"],
  };
  const bind=(text,path,sha)=>{
   assert.equal(createHash("sha256").update(text).digest("hex"),sha,"lock review binding changed: "+path);
@@ -434,7 +434,13 @@ test("supplier correction candidate acquires payment and account before its post
  const lane=overlay.split("DO $supplier_correction_approval_lane$")[1];
  assert.match(lane,/FROM public\.supplier_payments[\s\S]*?tenant_id=p_tenant_id AND site_id=p_site_id FOR UPDATE[\s\S]*?FROM public\.company_accounts[\s\S]*?tenant_id=p_tenant_id FOR UPDATE/);
  assert.match(lane,/source_and_account\|\|month_and_gl\|\|readiness_anchor/);
- assert.match(lane,/replay_anchor\|\|month_and_gl/);
+ assert.match(lane,/replay_anchor\|\|replay_lock_prefix\|\|month_and_gl/);
+ const replay=lane.split("$replay$")[1];
+ assert.match(replay,/approved_by_user_id IS DISTINCT FROM p_approver_id[\s\S]*?B416_CORRECTION_POST_REPLAY_CONFLICT/);
+ assert.match(replay,/FROM public\.supplier_payments x\s+WHERE x\.id=c\.payment_id AND x\.tenant_id=p_tenant_id AND x\.site_id=p_site_id\s+FOR SHARE NOWAIT/);
+ assert.match(replay,/FROM public\.company_accounts a\s+WHERE a\.id=p\.company_account_id AND a\.tenant_id=p_tenant_id\s+FOR SHARE NOWAIT/);
+ assert.match(replay,/EXCEPTION WHEN lock_not_available THEN\s+RAISE EXCEPTION 'B416_POSTED_REPLAY_SOURCE_BUSY' USING ERRCODE='40001'/);
+ assert.match(race,/for replay_holder_kind in supplier_payment company_account;[\s\S]*?40001: B416_POSTED_REPLAY_SOURCE_BUSY[\s\S]*?PR359_CBA_RESTORED_B416_POSTED_REPLAY_LOCKED_PARENTS_PASS/);
  assert.match(lane,/B416_MAKER_CANNOT_APPROVE_OWN_CORRECTION[\s\S]*?B416_CORRECTION_PERIOD_CHANGED_WHILE_WAITING[\s\S]*?after_meta IS DISTINCT FROM before_meta/);
  assert.match(race,/where id=p\.company_account_id and tenant_id=p_tenant_id for update;[\s\S]*?'powerhub:accrual-period:','powerhub:gl-site:'[\s\S]*?supplier_correction_account_before_period_candidate=true/);
 });
