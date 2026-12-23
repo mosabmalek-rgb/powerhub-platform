@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {evaluateUnifiedCandidate,requiredRuns} from "./pr359-cba-unified-acceptance.mjs";
+import {evaluateUnifiedCandidate,requiredRuns,verifyUnifiedA5Review} from "./pr359-cba-unified-acceptance.mjs";
 import {approvedSeedContentDigests} from "./pr359-cba-reference-seed-contract.mjs";
 const revision="a".repeat(40);
 function fixture(){
@@ -20,7 +20,7 @@ function fixture(){
  incomingCatalogReview:{ownershipFrontierUnchanged:346},sequenceAclReview:{ownerUnchanged:true,removedBrowserRoleGrants:["anon","authenticated"]},
  protectedArchiveFingerprintReview:{identities:Array.from({length:10},(_,i)=>"identity-"+i),functionDefinitionAclOwnerAndModeMatched:true,relationAclOwnerAndApplicableRlsMatched:true,relationStructureVerified:true,relationStructureCount:6,fullExecutableDdlVerified:false,ownershipApproved:false,retirementApproved:false},
  approvedSeedContent:{exactOwnerReviewedContent:true,operationalInstallAuthorized:false},
- evidenceHashes:{...approvedSeedContentDigests,...Object.fromEntries(["verified-candidate-manifest.txt","independent-parity-report.json","local-accounting-document-closure.json","local-v2-preflight.json","local-browser-evidence.json","local-collector-race.json","a5-disposition.json","historical-live-source-archive.json","reference-seed-committed-counts.json","target-readiness-probe.sql","restored-target-catalog-readiness.json","lock-cohort-probe.sql","restored-lock-cohort.txt","application-schema.sql","source-inventory.json"].map(name=>[name,"c".repeat(64)]))},
+ evidenceHashes:{...approvedSeedContentDigests,...Object.fromEntries(["verified-candidate-manifest.txt","independent-parity-report.json","local-accounting-document-closure.json","local-v2-preflight.json","local-browser-evidence.json","local-collector-race.json","a5-disposition.json","candidate-catalog.json","candidate-identity-comparison.json","historical-live-source-archive.json","reference-seed-committed-counts.json","target-readiness-probe.sql","restored-target-catalog-readiness.json","lock-cohort-probe.sql","restored-lock-cohort.txt","application-schema.sql","source-inventory.json"].map(name=>[name,"c".repeat(64)]))},
  exposedRelationBoundary:{tables:177,rlsEnabled:177,dangerousBrowserGrants:0},
  referenceSeed:{localRestorePassed:true,rows:150,releaseSeedAccepted:false},
  knowledgeSeed:{localBootstrapPassed:true,articles:27,identityTransferApproved:false},
@@ -53,6 +53,8 @@ test("rejects stale, incomplete, failed, duplicated or widened evidence",()=>{
   x=>x[1][0].jobs[0].name="replacement-success",x=>x[1][0].workflow_id=x[1][1].workflow_id,
   x=>x[1][1].jobs[0].id=x[1][0].jobs[0].id,
   x=>delete x[2].evidenceHashes["historical-live-source-archive.json"],
+  x=>delete x[2].evidenceHashes["candidate-catalog.json"],
+  x=>delete x[2].evidenceHashes["candidate-identity-comparison.json"],
   x=>delete x[2].evidenceHashes["target-readiness-probe.sql"],
   x=>delete x[2].evidenceHashes["restored-lock-cohort.txt"],
   x=>delete x[2].restoredLockCohort,
@@ -91,4 +93,11 @@ test("rejects stale, incomplete, failed, duplicated or widened evidence",()=>{
  ]){
   const args=fixture();mutate(args);assert.throws(()=>evaluateUnifiedCandidate(...args));
  }
+});
+
+test("A5 aggregation rejects substitute archive bytes before trusting summaries",()=>{
+ const reviewed=Buffer.from('{"scope":"reviewed"}');
+ const substitute=Buffer.from('{"scope":"replacement"}');
+ assert.throws(()=>verifyUnifiedA5Review(revision,fixture()[2],{},{},{},{},{},substitute,reviewed),
+  /protected archive differs from reviewed source/);
 });

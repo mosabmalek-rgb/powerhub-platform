@@ -10,8 +10,9 @@ import {verifyLocalBrowserEvidence,verifyLocalCollectorRaceEvidence,verifySameCy
 
 import {verifyRestoredLockCohort} from "./pr359-cba-compare-lock-cohort.mjs";
 import {reportDisposableRuntimeBoundary} from "./pr359-cba-disposable-runtime-boundary.mjs";
-import {verifyApplicationSourceCohort} from "./pr359-cba-a5-ownership-boundary.mjs";
+import {verifyApplicationSourceCohort,verifyOwnershipBoundary,reconcileIncomingReview,verifyProtectedArchiveFingerprints} from "./pr359-cba-a5-ownership-boundary.mjs";
 import {verifyRestoredTargetReadiness} from "./pr359-cba-compare-target-readiness.mjs";
+import {sequenceIdentity,verifySmsSequenceAclChange} from "./pr359-cba-a5-sequence-acl.mjs";
 import {approvedSeedContentDigests} from "./pr359-cba-reference-seed-contract.mjs";
 
 export const requiredRuns = [
@@ -26,7 +27,7 @@ export const requiredRuns = [
 ];
 const requiredEvidence=["verified-candidate-manifest.txt","independent-parity-report.json",
  "local-accounting-document-closure.json","local-v2-preflight.json","local-browser-evidence.json",
- "local-collector-race.json","a5-disposition.json","historical-live-source-archive.json",
+ "local-collector-race.json","a5-disposition.json","candidate-catalog.json","candidate-identity-comparison.json","historical-live-source-archive.json",
  "reference-seed-committed-counts.json","target-readiness-probe.sql","restored-target-catalog-readiness.json","lock-cohort-probe.sql","restored-lock-cohort.txt","application-schema.sql","source-inventory.json"];
 export function evaluateUnifiedCandidate(revision,runs,acceptance,manifest){
  assert.match(revision,/^[a-f0-9]{40}$/);
@@ -149,6 +150,28 @@ export function evaluateUnifiedCandidate(revision,runs,acceptance,manifest){
   unresolvedGates:["HISTORICAL_REPLAY_ACCEPTANCE","FULL_SCHEMA_ACCEPTANCE","FULL_CALLER_CLOSURE_APPROVED","GLOBAL_LOCK_ORDER_APPROVED","FULL_RUNTIME_BROWSER_ACCEPTANCE","APP_OWNERSHIP_APPROVED","PAYMENT_VISIBILITY_ACCEPTANCE","SEED_DATA_ACCEPTANCE"],
   cbAFinalAccepted:false,releaseAuthorized:false,hostedDeletionAuthorized:false};
 }
+// Recompute A5 review evidence at aggregation time, not just the booleans
+// in the producer summary. This verifies custody; it does not approve ownership.
+export function verifyUnifiedA5Review(revision, acceptance, catalog, comparison, disposition, historical, adjacency, archiveBytes, reviewedArchiveBytes){
+ assert.deepEqual(archiveBytes,reviewedArchiveBytes,"protected archive differs from reviewed source");
+ assert.deepEqual(acceptance.ownershipBoundary,
+  verifyOwnershipBoundary(catalog,comparison,disposition,revision),"ownership frontier differs from exact inputs");
+ assert.deepEqual(acceptance.incomingCatalogReview,
+  reconcileIncomingReview(catalog,disposition,adjacency),"incoming dependency review differs from exact inputs");
+ const protectedIds=comparison.historicalOnly.map(row=>row.id.replace(/,\s+/g,",").replace(/\btimestamptz\b/g,"timestamp with time zone"));
+ assert.equal(protectedIds.length,10,"unexpected protected archive scope");
+ assert.deepEqual(acceptance.protectedArchiveFingerprintReview,
+  verifyProtectedArchiveFingerprints(JSON.parse(archiveBytes),historical,protectedIds),"protected archive summary differs from exact inputs");
+ const exact=(rows,field)=>{
+  const matches=rows.filter(row=>row[field]===sequenceIdentity);
+  assert.equal(matches.length,1,"missing or ambiguous SMS sequence evidence: "+field);
+  return matches[0];
+ };
+ const acl=verifySmsSequenceAclChange(exact(historical.objects,"id"),exact(catalog.objects,"id"),
+  exact(adjacency.entries,"identity"),exact(catalog.archivedAlgorithmRootDependencies,"identity"));
+ assert.deepEqual(acl,disposition.counts.sequenceAclReview,"sequence ACL disposition differs from exact inputs");
+ assert.deepEqual(acceptance.sequenceAclReview,acl,"sequence ACL summary differs from exact inputs");
+}
 function main(){
  const [revision,runsPath,dir,ledgerDir,output]=process.argv.slice(2);
  assert.ok(output&&process.argv.length===7);
@@ -170,8 +193,13 @@ function main(){
 
  const j=name=>JSON.parse(read(name));
  const historical=JSON.parse(readFileSync(new URL("../docs/security/pr359-r4-staging-live-ownership-fingerprints-20261123.json",import.meta.url)));
+ const catalog=j("candidate-catalog.json"),disposition=j("a5-disposition.json");
+ const adjacency=JSON.parse(readFileSync(new URL("../docs/security/pr359-r4-staging-root-dependency-digests-20261123.json",import.meta.url)));
+ verifyUnifiedA5Review(revision,acceptance,catalog,j("candidate-identity-comparison.json"),disposition,historical,adjacency,
+  read("historical-live-source-archive.json"),
+  readFileSync(new URL("../docs/security/pr359-cba-historical-live-source-archive-20261216.json",import.meta.url)));
  assert.deepEqual(acceptance.applicationSourceCohort,
-  verifyApplicationSourceCohort(j("candidate-catalog.json"),j("a5-disposition.json"),historical,j("source-inventory.json"),read("application-schema.sql").toString("utf8"),readFileSync),
+  verifyApplicationSourceCohort(catalog,disposition,historical,j("source-inventory.json"),read("application-schema.sql").toString("utf8"),readFileSync),
   "application cohort provenance differs from exact inputs");
 
  assert.deepEqual(acceptance.disposableRuntimeBoundary,
