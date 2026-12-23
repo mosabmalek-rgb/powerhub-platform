@@ -178,10 +178,16 @@ async function main(){
    const now=new Date();
    profiles.set(Number(row.id),{id:Number(row.id),openId:row.auth_user_id,name:null,email:row.email,loginMethod:null,role:"user",platformRole:null,accountStatus:"active",mustChangePassword:false,temporaryPasswordIssuedAt:null,createdAt:now,updatedAt:now,lastSignedIn:now});
   }
-  let recoveryRead:Parameters<typeof runQuickDepositIntent>[4]=async()=>{throw new Error("Disposable recovery fixture unavailable");};
-  const quickRecoveryProof=router({pending:protectedProcedure.input(z.object({siteId:z.number().int().positive()}).strict()).query(async({ctx,input})=>
-   runQuickDepositIntent(ctx.user.id,input.siteId,{action:"pending"},
-    (actor,site)=>requireSupabaseSiteRole(actor,site,["owner","manager","accountant"],"collectPayments"),recoveryRead))});
+  let recoveryTransport:Parameters<typeof runQuickDepositIntent>[4]=async()=>{throw new Error("Disposable recovery fixture unavailable");};
+  const recoveryAccess=(actor:number,site:number)=>
+   requireSupabaseSiteRole(actor,site,["owner","manager","accountant"],"collectPayments");
+  const recoverySite=z.number().int().positive();
+  const quickRecoveryProof=router({
+   pending:protectedProcedure.input(z.object({siteId:recoverySite}).strict()).query(async({ctx,input})=>
+    runQuickDepositIntent(ctx.user.id,input.siteId,{action:"pending"},recoveryAccess,recoveryTransport)),
+   acknowledge:protectedProcedure.input(z.object({siteId:recoverySite,operationId:z.string().uuid()}).strict()).mutation(async({ctx,input})=>
+    runQuickDepositIntent(ctx.user.id,input.siteId,{action:"ack",operationId:input.operationId},recoveryAccess,recoveryTransport)),
+  });
   const app=express();
   // Dedicated ephemeral signing secret; never reuse the hosted JWT secret.
   process.env.JWT_SECRET=randomBytes(48).toString("hex");
@@ -1161,18 +1167,22 @@ async function main(){
   const quickScope={siteId:quickSite};
   const recoveryOperation=randomUUID();
   assert.ok(strictUuid(recoveryOperation));
-  let recoveryDbReads=0;
-  // The read route relays only scope through the real policy and adapter.
+  let recoveryDbCalls=0;
+  // Fixture-only recovery and explicit acknowledgement use the same real policy.
   // Each synthetic posted receipt is built and inspected inside one rollback;
   // no supplemental schema or payment survives the loopback HTTP request.
-  recoveryRead=async args=>{
+  recoveryTransport=async args=>{
    assert.equal(args.p_tenant_id,quickTenant);
    assert.equal(args.p_site_id,quickSite);
    assert.ok(args.p_user_id===quickMaker||args.p_user_id===quickChecker);
-   assert.equal(args.p_action,"pending");
-   assert.equal(args.p_operation_id,null);
+
    assert.equal(args.p_receipt_input,null);
-   recoveryDbReads++;
+   const ack=args.p_action==="ack";
+   if(ack)assert.equal(args.p_operation_id,recoveryOperation);
+   else {assert.equal(args.p_action,"pending");assert.equal(args.p_operation_id,null);}
+   recoveryDbCalls++;
+   const operation=ack?`'${recoveryOperation}'::uuid`:"NULL";
+   const action=ack?"ack":"pending";
    const rows=await cloneSql(intentSql+`
     SET LOCAL ROLE service_role;
     DO $prepare_recovery$
@@ -1182,15 +1192,23 @@ async function main(){
      PERFORM public.powerhub_cba_quick_deposit_intent(${quickTenant},${quickSite},${quickMaker},'${recoveryOperation}'::uuid,'submit');
     END $prepare_recovery$;
     SELECT pg_catalog.jsonb_agg(pg_catalog.to_jsonb(p))
-    FROM public.powerhub_cba_quick_deposit_intent(${quickTenant},${quickSite},${args.p_user_id},NULL,'pending') p
+    FROM public.powerhub_cba_quick_deposit_intent(${quickTenant},${quickSite},${args.p_user_id},${operation},'${action}') p;
+    ${ack?`SELECT p.outcome FROM public.powerhub_cba_quick_deposit_intent(${quickTenant},${quickSite},${args.p_user_id},NULL,'pending') p;`:""}
    `,{rollback:true});
-   return {data:JSON.parse(rows) as unknown,error:null};
+   const values=rows.split("\n");
+   assert.equal(values.length,ack?2:1);
+   if(ack) assert.equal(values[1],"none","ack frees only the exact actor's slot");
+   return {data:JSON.parse(values[0]) as unknown,error:null};
   };
   const recoveryProcedure="quickRecoveryProof.pending";
   assert.equal((await invoke(recoveryProcedure,quickScope,"GET")).error,"UNAUTHORIZED");
   assert.equal((await invoke(recoveryProcedure,quickScope,"GET",visibilityActor)).error,"FORBIDDEN");
   assert.equal((await invoke(recoveryProcedure,{...quickScope,userId:quickMaker},"GET",quickChecker)).error,"BAD_REQUEST");
-  assert.equal(recoveryDbReads,0,"invalid or unauthorized input cannot reach the recovery transport");
+  const ackProcedure="quickRecoveryProof.acknowledge",ackInput={...quickScope,operationId:recoveryOperation};
+  assert.equal((await invoke(ackProcedure,ackInput,"POST")).error,"UNAUTHORIZED");
+  assert.equal((await invoke(ackProcedure,ackInput,"POST",visibilityActor)).error,"FORBIDDEN");
+  assert.equal((await invoke(ackProcedure,{...ackInput,operationId:"bad"},"POST",quickMaker)).error,"BAD_REQUEST");
+  assert.equal(recoveryDbCalls,0,"invalid or unauthorized input cannot reach the recovery transport");
   const recovered=await invoke(recoveryProcedure,quickScope,"GET",quickMaker);
   assert.equal(recovered.status,200);
   assert.deepEqual(recovered.data,{outcome:"posted",operationId:recoveryOperation,paymentId:recovered.data?.paymentId,paymentNo:"DEP-"+recoveryOperation});
@@ -1198,11 +1216,21 @@ async function main(){
   const peerRecovery=await invoke(recoveryProcedure,quickScope,"GET",quickChecker);
   assert.equal(peerRecovery.status,200);
   assert.deepEqual(peerRecovery.data,{outcome:"none"});
-  assert.equal(recoveryDbReads,2);
+  const wrongAck=await invoke(ackProcedure,ackInput,"POST",quickChecker);
+  assert.equal(wrongAck.error,"INTERNAL_SERVER_ERROR","another actor cannot acknowledge this exact operation");
+  assert.ok(!wrongAck.data,"a rejected acknowledgement cannot expose the receipt");
+  const acknowledged=await invoke(ackProcedure,ackInput,"POST",quickMaker);
+  assert.equal(acknowledged.status,200);
+  assert.equal(acknowledged.data?.outcome,"posted");
+  assert.equal(acknowledged.data?.operationId,recoveryOperation);
+  assert.equal(acknowledged.data?.paymentNo,"DEP-"+recoveryOperation);
+  assert.ok(Number.isSafeInteger(acknowledged.data?.paymentId)&&Number(acknowledged.data?.paymentId)>0);
+  assert.equal(recoveryDbCalls,4);
   assert.equal(await cloneSql(`SELECT to_regclass('private.cba_quick_deposit_intents') IS NULL
    AND NOT EXISTS (SELECT 1 FROM public.payments WHERE tenant_id=${quickTenant})
    AND NOT EXISTS (SELECT 1 FROM public.offline_sync_operations WHERE tenant_id=${quickTenant} AND operation_type='security_deposit_receipt')`),"t");
   console.log("PR359_CBA_QUICK_DEPOSIT_RECOVERY_HTTP_PASS authorized_receipt=true distinct_actor_empty=true unauthorized_transport_zero=true rollback=true");
+  console.log("PR359_CBA_QUICK_DEPOSIT_ACK_HTTP_PASS exact_receipt=true distinct_actor_rejected=true fresh_lookup_clear=true rollback=true");
   const quickAccounts="quickSecurityDeposits.accounts",quickReceive="quickSecurityDeposits.receive";
   assert.equal((await invoke(quickAccounts,quickScope,"GET")).error,"UNAUTHORIZED");
   assert.equal((await invoke(quickAccounts,quickScope,"GET",visibilityActor)).error,"FORBIDDEN");
