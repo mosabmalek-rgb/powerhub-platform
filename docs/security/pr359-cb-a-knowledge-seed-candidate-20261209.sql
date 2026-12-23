@@ -151,15 +151,14 @@ DO $dedup$ BEGIN
  THEN RAISE EXCEPTION 'CB_A_KNOWLEDGE_SEED_PRECEDENCE_MISMATCH'; END IF;
 END $dedup$;
 
--- Transaction-local installer: the caller supplies the selected app and Auth identities.
+-- Transaction-local installer: the caller supplies an existing approved author.
 -- Existing questions are preserved; explicit content parity is checked separately.
-CREATE FUNCTION pg_temp.cba_install_knowledge_seed(p_author_id bigint,p_author_auth_id uuid)
+CREATE FUNCTION pg_temp.cba_install_knowledge_seed(p_author_id bigint)
 RETURNS integer LANGUAGE plpgsql SECURITY INVOKER AS $seed$
 DECLARE inserted_count integer;
 BEGIN
  IF current_database()<>'pr359_runtime_integration_test' THEN RAISE EXCEPTION 'disposable seed only'; END IF;
- IF NOT EXISTS(SELECT 1 FROM public.users u JOIN auth.users a ON a.id=u.auth_user_id
-  WHERE u.id=p_author_id AND a.id=p_author_auth_id AND a.aud='authenticated' AND a.role='authenticated'
+ IF NOT EXISTS(SELECT 1 FROM public.users u WHERE u.id=p_author_id
   AND u.role='admin' AND u.account_status='active' AND u.platform_role IN ('platform_owner','platform_admin'))
  THEN RAISE EXCEPTION 'CB_A_KNOWLEDGE_SEED_AUTHOR_REQUIRED'; END IF;
  INSERT INTO public.chat_knowledge_articles(title,primary_question,alternative_questions,answer,category,linked_route,related_operation,status,search_aliases,audience,source,version,published_at,created_by_user_id,updated_by_user_id)

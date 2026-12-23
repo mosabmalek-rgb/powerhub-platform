@@ -193,6 +193,7 @@ const candidatePaths=new Set([...candidateRoots, ...[
   "supabase/tests/financial_d11_supplier_refund_subledger_cash.sql",
   "supabase/tests/financial_d12_supplier_correction_subledger.sql",
   "supabase/tests/financial_d28_source_cash_gl_chain.sql",
+ "supabase/tests/fixtures/pr359_cba_knowledge_author_gate_local.sql",
   "supabase/tests/fixtures/pr359_cba_knowledge_seed_candidate_20261209.sql",
   "scripts/pr359-cba-composed-payment-visibility.sh",
   "scripts/pr359-cba-composed-correction-race.sh",

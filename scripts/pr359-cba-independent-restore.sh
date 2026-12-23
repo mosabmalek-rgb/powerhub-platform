@@ -362,7 +362,7 @@ node --input-type=module -e '
  runtime_sql < supabase/tests/pr359_cba_composed_runtime_role.sql
  {
   sed '$d' supabase/tests/pr359_cba_composed_a2_positive_run.sql
-  cat docs/security/pr359-cb-a-knowledge-seed-candidate-20261209.sql
+  cat docs/security/pr359-cb-a-knowledge-seed-candidate-20261209.sql supabase/tests/fixtures/pr359_cba_knowledge_author_gate_local.sql
   cat supabase/tests/fixtures/pr359_cba_knowledge_seed_candidate_20261209.sql
   printf '\nROLLBACK;\n'
  } | runtime_sql
@@ -383,7 +383,7 @@ SQL
  for attempt in 1 2; do
   {
    printf 'BEGIN;\n'
-   cat docs/security/pr359-cb-a-knowledge-seed-candidate-20261209.sql
+   cat docs/security/pr359-cb-a-knowledge-seed-candidate-20261209.sql supabase/tests/fixtures/pr359_cba_knowledge_author_gate_local.sql
    cat supabase/tests/pr359_cba_identity_knowledge_bootstrap_local.sql
    printf '\nCOMMIT;\n'
   } | runtime_sql
@@ -825,6 +825,7 @@ mkdir -m 700 "$verified"
 # selection and installation remain separately gated.
 node scripts/pr359-cba-knowledge-source-check.mjs
 install -m 600 docs/security/pr359-cb-a-knowledge-seed-candidate-20261209.sql "$verified/knowledge-seed-candidate.sql"
+install -m 600 supabase/tests/fixtures/pr359_cba_knowledge_author_gate_local.sql "$verified/knowledge-author-gate-local.sql"
 install -m 600 supabase/tests/fixtures/pr359_cba_knowledge_seed_candidate_20261209.sql "$verified/knowledge-seed-local-verification.sql"
 for name in application-schema.sql public-schema.sql candidate-catalog.json candidate-identity-comparison.json manifest.txt source-inventory.json reference-seed-candidate.json; do
   install -m 600 "$package/$name" "$verified/$name"
@@ -867,5 +868,5 @@ install -m 600 scripts/pr359-cba-target-lock-cohort.sql "$verified/lock-cohort-p
 install -m 600 scripts/pr359-cba-target-catalog-readiness.sql "$verified/target-readiness-probe.sql"
 install -m 600 "$work/restored-target-catalog-readiness.json" "$verified/restored-target-catalog-readiness.json"
 node scripts/pr359-cba-finalize-clean-build.mjs "$verified"
-(cd "$verified" && sha256sum application-schema.sql public-schema.sql candidate-catalog.json candidate-identity-comparison.json manifest.txt source-inventory.json reference-seed-candidate.json source-SHA256SUMS verified-import.sql fresh-provider-public.sql fresh-provider-catalog.json provider-fingerprint.sql provider-restore-evidence.json provider-components.json independent-parity-report.json a5-disposition.json historical-live-source-archive.json knowledge-seed-candidate.sql knowledge-seed-local-verification.sql reference-seed-committed-counts.json reference-seed-projection.sql reference-seed-rollback-proof.sql reference-seed-install-local.sql public-url-bootstrap-local.sql identity-knowledge-bootstrap-local.sql verified-candidate-manifest.txt local-browser-evidence.json local-financial-evidence.json local-accounting-document-closure.json local-mobile-suspension-evidence.json local-v2-preflight.json local-a2-legacy-refund-proof.txt local-realtime-rollback.json local-staff-capacity-race.json local-offline-issuer-fence.json local-offline-issuer-race.json local-collector-race.json restored-lock-cohort.txt lock-cohort-probe.sql target-readiness-probe.sql restored-target-catalog-readiness.json clean-build-acceptance.json > SHA256SUMS && sha256sum --strict -c SHA256SUMS)
+(cd "$verified" && sha256sum application-schema.sql public-schema.sql candidate-catalog.json candidate-identity-comparison.json manifest.txt source-inventory.json reference-seed-candidate.json source-SHA256SUMS verified-import.sql fresh-provider-public.sql fresh-provider-catalog.json provider-fingerprint.sql provider-restore-evidence.json provider-components.json independent-parity-report.json a5-disposition.json historical-live-source-archive.json knowledge-seed-candidate.sql knowledge-author-gate-local.sql knowledge-seed-local-verification.sql reference-seed-committed-counts.json reference-seed-projection.sql reference-seed-rollback-proof.sql reference-seed-install-local.sql public-url-bootstrap-local.sql identity-knowledge-bootstrap-local.sql verified-candidate-manifest.txt local-browser-evidence.json local-financial-evidence.json local-accounting-document-closure.json local-mobile-suspension-evidence.json local-v2-preflight.json local-a2-legacy-refund-proof.txt local-realtime-rollback.json local-staff-capacity-race.json local-offline-issuer-fence.json local-offline-issuer-race.json local-collector-race.json restored-lock-cohort.txt lock-cohort-probe.sql target-readiness-probe.sql restored-target-catalog-readiness.json clean-build-acceptance.json > SHA256SUMS && sha256sum --strict -c SHA256SUMS)
 echo 'PR359_CBA_VERIFIED_BASELINE_CANDIDATE_PACKAGE_PASS; no release authorization'

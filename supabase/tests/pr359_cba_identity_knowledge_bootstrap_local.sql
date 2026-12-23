@@ -31,11 +31,11 @@ BEGIN
  OR EXISTS(SELECT 1 FROM auth.identities)
  THEN RAISE EXCEPTION 'CB_A_IDENTITY_BOOTSTRAP_SCOPE'; END IF;
  -- Execute volatile writes in separate statements before checking table state.
- inserted:=pg_temp.cba_install_knowledge_seed(actor,auth_id);
+ inserted:=pg_temp.cba_install_linked_knowledge_seed(actor,auth_id);
  IF inserted<>expected THEN
   RAISE EXCEPTION 'CB_A_IDENTITY_KNOWLEDGE_INSERT_COUNT expected=% actual=%',expected,inserted;
  END IF;
- replayed:=pg_temp.cba_install_knowledge_seed(actor,auth_id);
+ replayed:=pg_temp.cba_install_linked_knowledge_seed(actor,auth_id);
  IF replayed<>0 THEN RAISE EXCEPTION 'CB_A_IDENTITY_KNOWLEDGE_REPLAY_COUNT actual=%',replayed; END IF;
  SELECT count(*) INTO observed FROM public.chat_knowledge_articles;
  IF observed<>27 THEN RAISE EXCEPTION 'CB_A_IDENTITY_KNOWLEDGE_TOTAL_COUNT actual=%',observed; END IF;
@@ -47,4 +47,5 @@ BEGIN
  THEN RAISE EXCEPTION 'CB_A_IDENTITY_KNOWLEDGE_BOOTSTRAP_MISMATCH'; END IF;
  RAISE NOTICE 'PR359_CBA_LOCAL_IDENTITY_KNOWLEDGE_BOOTSTRAP_PASS inserted=%; no real credentials or identity transfer',inserted;
 END $bootstrap$;
-DROP FUNCTION pg_temp.cba_install_knowledge_seed(bigint,uuid);
+DROP FUNCTION pg_temp.cba_install_linked_knowledge_seed(bigint,uuid);
+DROP FUNCTION pg_temp.cba_install_knowledge_seed(bigint);
