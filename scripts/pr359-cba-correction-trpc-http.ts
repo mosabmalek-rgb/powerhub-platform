@@ -1081,6 +1081,68 @@ async function main(){
    AND NOT EXISTS (SELECT 1 FROM public.subscriber_balance_ledger WHERE tenant_id=${quickTenant})
    AND NOT EXISTS (SELECT 1 FROM public.offline_sync_operations WHERE tenant_id=${quickTenant} AND operation_type='security_deposit_receipt')`),"t");
   console.log("PR359_CBA_QUICK_DEPOSIT_INTENT_STATE_PASS rollback=true distinct_actor=true");
+  // Hold exactly the scoped advisory lock on an independent backend. The
+  // waiter installs the supplemental DDL and runs the real RPC in its own
+  // rollback transaction, so no schema or intent is published to the clone.
+  const actorLockExpr="pg_catalog.hashtextextended('cba-quick-deposit-actor:"+
+    quickTenant+":"+quickSite+":"+quickMaker+"',0)";
+  const waiterId=randomUUID();
+  assert.ok(strictUuid(waiterId));
+  const waitTag="cba-intent-block-"+waiterId,holdTag="cba-intent-hold-"+waiterId;
+  const holder=spawn("docker",["--host","unix:///var/run/docker.sock","exec","-i",dbId,
+    "psql","-X","-w","-h","/var/run/postgresql","-U","postgres","-d","pr359_runtime_integration_test",
+    "-qAt","-v","ON_ERROR_STOP=1"],{stdio:["pipe","pipe","pipe"]});
+  let holderFailed=false;
+  holder.on("error",()=>{holderFailed=true;});
+  holder.stdin.on("error",()=>{holderFailed=true;});
+  holder.stderr.resume();
+  holder.stdout.resume();
+  const holderDone=new Promise<number|null>(resolve=>holder.once("close",resolve));
+  async function until<T>(read:()=>Promise<T|null>, label:string):Promise<T>{
+    const deadline=Date.now()+3000;
+    do {
+      const value=await read();
+      if(value!==null)return value;
+      await new Promise(resolve=>setTimeout(resolve,25));
+    } while(Date.now()<deadline);
+    throw new Error(label);
+  }
+  let waiter:Promise<{ok:boolean,value?:string}>|undefined;
+  try{
+    holder.stdin.write("BEGIN; SET LOCAL idle_in_transaction_session_timeout='9s';"+
+      "DO $guard$ BEGIN IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'postgres' OR"+
+      " current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'off' OR pg_is_in_recovery()"+
+      " THEN RAISE EXCEPTION 'CBA_INTENT_RACE_DISPOSABLE_ONLY'; END IF; END $guard$;"+
+
+      " SELECT pg_catalog.set_config('application_name','"+holdTag+"',true);"+
+      " SELECT pg_catalog.pg_advisory_xact_lock("+actorLockExpr+");\n");
+    const holderPid=await until(async()=>{
+      assert.ok(!holderFailed,"actor lock holder process failed");
+      const pid=await cloneSql("SELECT DISTINCT a.pid FROM pg_catalog.pg_stat_activity a JOIN pg_catalog.pg_locks l ON l.pid=a.pid"+
+       " WHERE a.application_name='"+holdTag+"' AND l.locktype='advisory' AND l.granted");
+      return /^[1-9][0-9]*$/.test(pid)?pid:null;
+    },"scoped actor lock holder never acquired");
+    waiter=cloneSql("SELECT pg_catalog.set_config('application_name','"+waitTag+"',true);\n"+intentSql+
+      "\nSET LOCAL ROLE service_role; SELECT outcome FROM public.powerhub_cba_quick_deposit_intent("+
+      quickTenant+","+quickSite+","+quickMaker+",'"+waiterId+"'::uuid,'enroll',"+
+      "pg_catalog.jsonb_build_object('subscriberId',"+quickSubscriber+",'accountId',"+quickCash+",'amount',1.13,'method','cash'))",
+      {rollback:true}).then(value=>({ok:true,value}),()=>({ok:false}));
+    await until(async()=>await cloneSql(
+      "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity a JOIN pg_catalog.pg_locks l ON l.pid=a.pid"+
+      " WHERE a.application_name='"+waitTag+"' AND l.locktype='advisory' AND NOT l.granted"+
+      " AND "+holderPid+"::int=ANY(pg_catalog.pg_blocking_pids(a.pid)))")==="t"?true:null,
+      "different operation UUID did not wait on the exact actor backend");
+    holder.stdin.end("ROLLBACK;\n");
+    assert.equal(await holderDone,0);
+    const result=await waiter;
+    assert.ok(result.ok&&result.value?.split("\n").at(-1)==="enrolled","intent waiter did not resume");
+    assert.equal(await cloneSql("SELECT to_regclass('private.cba_quick_deposit_intents') IS NULL"),"t");
+    console.log("PR359_CBA_QUICK_DEPOSIT_ACTOR_SCOPE_LOCK_PASS exact_backend=true rollback=true");
+  }finally{
+    if(!holder.stdin.destroyed&&!holder.stdin.writableEnded)holder.stdin.end("ROLLBACK;\n");
+    await holderDone;
+    if(waiter)await waiter;
+  }
   // Use separate single-tenant actors: the mutation retention guard refuses
   // ambiguous memberships before the procedure's typed input is available.
   const quickActors=await supabaseAdmin().from("users").select("id,auth_user_id,email,role,account_status,platform_role")
