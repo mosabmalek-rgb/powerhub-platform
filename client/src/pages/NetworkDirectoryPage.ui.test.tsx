@@ -7,7 +7,7 @@ vi.mock("@/lib/supabase", () => ({ supabase: {} }));
 
 function editor(submit = vi.fn()) {
   const view = render(<SubscriberEditor editing={undefined} pending={false} onCancel={vi.fn()}
-    onSubmit={submit} companyAccounts={[{id: 12, name:"صندوق", accountType:"cash", balance:0}]}
+    onSubmit={submit} companyAccounts={[{id: 12, name:"صندوق", accountType:"cash"}]}
     accountsLoading={false} canReceiveDeposit />);
   const form = view.container.querySelector("form")!;
   const input = (name: string) => form.querySelector<HTMLInputElement>(`input[name=${name}]`)!;

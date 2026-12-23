@@ -1077,6 +1077,14 @@ async function main(){
    {id:quickWallet,name:"CB-A Quick Shared Wallet",cash:false},
   ]);
 
+  const formAccountRoute="subscribers.securityDepositReceiptAccounts";
+  assert.equal((await invoke(formAccountRoute,quickScope,"GET")).error,"UNAUTHORIZED");
+  assert.equal((await invoke(formAccountRoute,quickScope,"GET",visibilityActor)).error,"FORBIDDEN");
+  const formAccounts=await invoke(formAccountRoute,quickScope,"GET",quickMaker);
+  assert.equal(formAccounts.status,200,"new subscriber deposit account choices");
+  assert.deepEqual(formAccounts.data,[{id:quickCash,name:"CB-A Quick Branch Cash",accountType:"cash"}]);
+  console.log("PR359_CBA_RESTORED_NEW_SUBSCRIBER_RECEIPT_ACCOUNT_LIST_PASS explicit_link_only=true balance_not_exposed=true");
+
   const quickInput={...quickScope,subscriberId:quickSubscriber,companyAccountId:quickCash,
    amount:37.25,paymentMethod:"cash",referenceNo:"CB-A-QUICK-HTTP",clientOperationId:randomUUID()};
   assert.equal((await invoke(quickReceive,quickInput,"POST")).error,"UNAUTHORIZED");

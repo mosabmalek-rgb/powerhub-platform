@@ -43,32 +43,41 @@ async function readAccountPages<T>(
   }
 }
 
+// The onboarding form keeps its existing explicit branch-link policy.
+// Quick receipts also allow active, unlinked company-wide accounts.
+export async function listSecurityDepositReceiveAccounts(
+  tenantId: number, branchId: number, allowUnlinked: boolean,
+) {
+  const admin = supabaseAdmin();
+  const accountRows = await readAccountPages(
+    (from, to) => admin.from("company_accounts").select("id,name,account_type", { count: "exact" })
+      .eq("tenant_id", tenantId).eq("is_active", true).order("id").range(from, to),
+    row => String(row.id), "تعذر تحميل الحسابات المستقبلة للتأمين.",
+  );
+  const linked = new Set<number>();
+  const local = new Set<number>();
+  for (let offset = 0; offset < accountRows.length; offset += ACCOUNT_PAGE_SIZE) {
+    const ids = accountRows.slice(offset, offset + ACCOUNT_PAGE_SIZE).map(row => Number(row.id));
+    const links = await readAccountPages(
+      (from, to) => admin.from("company_account_sites").select("account_id,site_id", { count: "exact" })
+        .eq("tenant_id", tenantId).in("account_id", ids)
+        .order("account_id").order("site_id").range(from, to),
+      row => `${row.account_id}:${row.site_id}`, "تعذر تأكيد نطاق الحسابات المستقبلة للتأمين.",
+    );
+    for (const link of links) {
+      linked.add(Number(link.account_id));
+      if (Number(link.site_id) === branchId) local.add(Number(link.account_id));
+    }
+  }
+  return accountRows.filter(row => local.has(Number(row.id)) || (allowUnlinked && !linked.has(Number(row.id))))
+    .map(row => ({ id: Number(row.id), name: String(row.name), accountType: String(row.account_type) }));
+}
+
 export const quickSecurityDepositsRouter = router({
   accounts: protectedProcedure.input(z.object({ siteId })).query(async ({ ctx, input }) => {
     const { tenantId } = await accessFor(ctx.user.id, input.siteId);
-    const admin = supabaseAdmin();
-    const accountRows = await readAccountPages(
-      (from, to) => admin.from("company_accounts").select("id,name,account_type", { count: "exact" })
-        .eq("tenant_id", tenantId).eq("is_active", true).order("id").range(from, to),
-      row => String(row.id), "تعذر تحميل الحسابات المستقبلة للتأمين.",
-    );
-    const linked = new Set<number>();
-    const local = new Set<number>();
-    for (let offset = 0; offset < accountRows.length; offset += ACCOUNT_PAGE_SIZE) {
-      const ids = accountRows.slice(offset, offset + ACCOUNT_PAGE_SIZE).map(row => Number(row.id));
-      const links = await readAccountPages(
-        (from, to) => admin.from("company_account_sites").select("account_id,site_id", { count: "exact" })
-          .eq("tenant_id", tenantId).in("account_id", ids)
-          .order("account_id").order("site_id").range(from, to),
-        row => `${row.account_id}:${row.site_id}`, "تعذر تأكيد نطاق الحسابات المستقبلة للتأمين.",
-      );
-      for (const link of links) {
-        linked.add(Number(link.account_id));
-        if (Number(link.site_id) === input.siteId) local.add(Number(link.account_id));
-      }
-    }
-    return accountRows.filter(row => !linked.has(Number(row.id)) || local.has(Number(row.id)))
-      .map(row => ({ id: Number(row.id), name: String(row.name), cash: row.account_type === "cash" }));
+    return (await listSecurityDepositReceiveAccounts(tenantId, input.siteId, true))
+      .map(({ id, name, accountType }) => ({ id, name, cash: accountType === "cash" }));
   }),
   receive: protectedProcedure.input(z.object({
     siteId, subscriberId: z.number().int().positive(), companyAccountId: z.number().int().positive(),

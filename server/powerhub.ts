@@ -1,4 +1,4 @@
-import { quickSecurityDepositsRouter } from "./quick-security-deposits";
+import { listSecurityDepositReceiveAccounts, quickSecurityDepositsRouter } from "./quick-security-deposits";
 import crypto from "node:crypto";
 import { TRPCError } from "@trpc/server";
 import { retryRolledBackRpc } from "./rolled-back-rpc-retry";
@@ -2669,6 +2669,10 @@ export const powerhubRouter = router({
     securityDepositOverview: protectedProcedure.input(siteScoped).query(async ({ ctx, input }) => {
       const access = await requireSupabaseSiteRole(ctx.user.id, input.siteId, ["owner", "manager", "accountant", "viewer"], "viewFinancialReports");
       return getSupabaseSecurityDepositOverview(access.tenantId, input.siteId);
+    }),
+    securityDepositReceiptAccounts: protectedProcedure.input(siteScoped).query(async ({ ctx, input }) => {
+      const access = await requireSupabaseSiteRole(ctx.user.id, input.siteId, ["owner", "manager", "accountant"], "collectPayments");
+      return listSecurityDepositReceiveAccounts(access.tenantId, input.siteId, false);
     }),
     securityDepositAccounts: protectedProcedure.input(siteScoped).query(async ({ ctx, input }) => {
       const access = await requireSupabaseSiteRole(ctx.user.id, input.siteId, ["owner", "manager", "accountant"], "collectPayments");

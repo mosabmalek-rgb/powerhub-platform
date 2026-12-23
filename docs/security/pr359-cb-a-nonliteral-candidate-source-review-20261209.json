@@ -45,7 +45,7 @@
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "81385853bfed6bf1605d406b75fc5f98c8eb268f",
+      "blob": "7716aba47a7330819a78ae0219930b1bd26a1cf0",
       "line": 889,
       "classification": "inline_literal_union",
       "targets": [
@@ -59,7 +59,7 @@
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "81385853bfed6bf1605d406b75fc5f98c8eb268f",
+      "blob": "7716aba47a7330819a78ae0219930b1bd26a1cf0",
       "line": 990,
       "classification": "inline_literal_union",
       "targets": [
@@ -73,7 +73,7 @@
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "81385853bfed6bf1605d406b75fc5f98c8eb268f",
+      "blob": "7716aba47a7330819a78ae0219930b1bd26a1cf0",
       "line": 1975,
       "classification": "inline_literal_union",
       "targets": [
@@ -84,8 +84,8 @@
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "81385853bfed6bf1605d406b75fc5f98c8eb268f",
-      "line": 2904,
+      "blob": "7716aba47a7330819a78ae0219930b1bd26a1cf0",
+      "line": 2908,
       "classification": "local_literal_union",
       "targets": [
         "powerhub_create_subscriber_with_opening_reading",

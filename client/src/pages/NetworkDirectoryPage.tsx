@@ -123,7 +123,7 @@ export default function NetworkDirectoryPage({ kind, embedded = false }: { kind:
   const accessQuery = trpc.powerhub.staff.myAccess.useQuery({ siteId: siteId ?? 0 }, { enabled });
   const role = accessQuery.data?.role;
   const canManageSubscriberDeposits = ["owner", "manager", "accountant"].includes(String(role)) && can(role, "collectPayments");
-  const securityDepositAccountsQuery = trpc.powerhub.subscribers.securityDepositAccounts.useQuery({ siteId: siteId ?? 0 }, {
+  const securityDepositAccountsQuery = trpc.powerhub.subscribers.securityDepositReceiptAccounts.useQuery({ siteId: siteId ?? 0 }, {
     // While offline, hydrate only a previously authorized, minimized account-option
     // snapshot. The server rechecks account activity, site scope, and permission at sync.
     enabled: enabled && kind === "subscribers" && (canManageSubscriberDeposits || !isOnline),
@@ -960,7 +960,7 @@ export function SubscriberEditor({ editing, pending, onCancel, onSubmit, company
   pending: boolean;
   onCancel: () => void;
   onSubmit: (values: Values) => unknown | Promise<unknown>;
-  companyAccounts: Array<{ id: number; name: string; accountType: string; balance: number }>;
+  companyAccounts: Array<{ id: number; name: string; accountType: string }>;
   accountsLoading: boolean;
   canReceiveDeposit: boolean;
 }) {
