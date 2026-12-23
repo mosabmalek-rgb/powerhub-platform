@@ -1,0 +1,41 @@
+DO $fence_test$
+DECLARE
+ t bigint:=pg_catalog.current_setting('cba.fixture.tenant')::bigint;
+ s bigint:=pg_catalog.current_setting('cba.fixture.site')::bigint;
+ u bigint:=pg_catalog.current_setting('cba.fixture.actor')::bigint;
+ sub bigint:=pg_catalog.current_setting('cba.fixture.subscriber')::bigint;
+ a bigint:=pg_catalog.current_setting('cba.fixture.account')::bigint;
+ prior uuid:=pg_catalog.gen_random_uuid(); dead uuid:=pg_catalog.gen_random_uuid();
+ pending uuid:=pg_catalog.gen_random_uuid(); onboarding uuid:=pg_catalog.gen_random_uuid();
+ existing_id bigint; result record;
+ body jsonb:=pg_catalog.jsonb_build_object('subscriberId',sub,'accountId',a,'amount',1.13,'method','cash');
+BEGIN
+ IF pg_catalog.has_function_privilege('service_role','private.cba_post_security_deposit_receipt(bigint,bigint,bigint,bigint,text,numeric,bigint,text,text,uuid)','EXECUTE') THEN
+  RAISE EXCEPTION 'private implementation exposed'; END IF;
+ SELECT payment_id INTO STRICT existing_id FROM private.cba_post_security_deposit_receipt(t,s,u,sub,'DEP-'||prior,1.13,a,'cash',NULL,prior);
+ SET LOCAL ROLE service_role;
+ SELECT * INTO STRICT result FROM public.powerhub_record_security_deposit_receipt(t,s,u,sub,'DEP-'||prior,1.13,a,'cash',NULL,prior);
+ IF result.payment_id<>existing_id OR result.replayed IS DISTINCT FROM true THEN RAISE EXCEPTION 'legacy exact replay failed'; END IF;
+ BEGIN
+  PERFORM public.powerhub_record_security_deposit_receipt(t,s,u,sub,'DEP-'||prior,2.13,a,'cash',NULL,prior);
+  RAISE EXCEPTION 'legacy changed replay accepted';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'SECURITY_DEPOSIT_OPERATION_CONFLICT' THEN RAISE; END IF; END;
+ PERFORM public.powerhub_cba_quick_deposit_intent(t,s,u,dead,'enroll',body);
+ PERFORM public.powerhub_cba_quick_deposit_intent(t,s,u,dead,'cancel');
+ PERFORM public.powerhub_cba_quick_deposit_intent(t,s,u,pending,'enroll',body);
+ FOR dead IN SELECT * FROM unnest(ARRAY[dead,pending,pg_catalog.gen_random_uuid()]) LOOP
+  BEGIN
+   PERFORM public.powerhub_record_security_deposit_receipt(t,s,u,sub,'DEP-'||dead,1.13,a,'cash',NULL,dead);
+   RAISE EXCEPTION 'new or cancelled direct quick receipt accepted';
+  EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'CBA_LEGACY_QUICK_DEPOSIT_REPLAY_ONLY' THEN RAISE; END IF; END;
+ END LOOP;
+ BEGIN
+  PERFORM public.powerhub_record_security_deposit_receipt(t,s,u,sub,pg_catalog.upper('DEP-'||prior),1.13,a,'cash',NULL,pending);
+  RAISE EXCEPTION 'reserved namespace with mismatched UUID accepted';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'CBA_LEGACY_QUICK_DEPOSIT_REPLAY_ONLY' THEN RAISE; END IF; END;
+ SELECT * INTO STRICT result FROM public.powerhub_cba_quick_deposit_intent(t,s,u,pending,'submit');
+ IF result.outcome<>'posted' OR result.payment_id IS NULL THEN RAISE EXCEPTION 'private submit failed'; END IF;
+ SELECT * INTO STRICT result FROM public.powerhub_record_security_deposit_receipt(t,s,u,sub,'DEP-20261223-F17E570A',1.13,a,'cash',NULL,onboarding);
+ IF result.payment_id IS NULL OR result.replayed IS DISTINCT FROM false THEN RAISE EXCEPTION 'onboarding payment number denied'; END IF;
+ RESET ROLE;
+END $fence_test$;

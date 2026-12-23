@@ -1087,6 +1087,26 @@ async function main(){
    AND NOT EXISTS (SELECT 1 FROM public.subscriber_balance_ledger WHERE tenant_id=${quickTenant})
    AND NOT EXISTS (SELECT 1 FROM public.offline_sync_operations WHERE tenant_id=${quickTenant} AND operation_type='security_deposit_receipt')`),"t");
   console.log("PR359_CBA_QUICK_DEPOSIT_INTENT_STATE_PASS rollback=true distinct_actor=true");
+  const legacyFence=readFileSync(new URL("./pr359-cba-quick-deposit-legacy-fence-local.sql",import.meta.url),"utf8");
+  const legacyFenceTest=readFileSync(new URL("./pr359-cba-quick-deposit-legacy-fence-test.sql",import.meta.url),"utf8");
+  const throughPrivate=intentSql.replace(
+    "FROM public.powerhub_record_security_deposit_receipt(",
+    "FROM private.cba_post_security_deposit_receipt(");
+  assert.notEqual(throughPrivate,intentSql,"candidate private receipt implementation pin changed");
+  assert.equal((throughPrivate.match(/FROM private\.cba_post_security_deposit_receipt\(/g)??[]).length,1);
+  const publicReceiptCatalog=`SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(pg_catalog.to_jsonb(p)::text,'UTF8')),'hex') FROM pg_catalog.pg_proc p
+    WHERE p.oid='public.powerhub_record_security_deposit_receipt(bigint,bigint,bigint,bigint,text,numeric,bigint,text,text,uuid)'::regprocedure`;
+  const originalReceiptCatalog=await cloneSql(publicReceiptCatalog);
+  assert.ok(originalReceiptCatalog);
+  await cloneSql(legacyFence+"\n"+throughPrivate+"\n"+vars+"\n"+legacyFenceTest,{rollback:true});
+  assert.equal(await cloneSql(publicReceiptCatalog),originalReceiptCatalog,"public receipt body, ACL and metadata survive overlay rollback");
+  assert.equal(await cloneSql(`SELECT to_regclass('private.cba_quick_deposit_intents') IS NULL
+    AND to_regprocedure('private.cba_post_security_deposit_receipt(bigint,bigint,bigint,bigint,text,numeric,bigint,text,text,uuid)') IS NULL
+    AND NOT EXISTS (SELECT 1 FROM public.payments WHERE tenant_id=${quickTenant})
+    AND NOT EXISTS (SELECT 1 FROM public.account_transactions WHERE tenant_id=${quickTenant})
+    AND NOT EXISTS (SELECT 1 FROM public.subscriber_balance_ledger WHERE tenant_id=${quickTenant})`),"t");
+  console.log("PR359_CBA_QUICK_DEPOSIT_LEGACY_FENCE_PASS rollback=true exact_replay=true");
+
   // Hold exactly the scoped advisory lock on an independent backend. The
   // waiter installs the supplemental DDL and runs the real RPC in its own
   // rollback transaction, so no schema or intent is published to the clone.
