@@ -907,6 +907,61 @@ SELECT (SELECT count(*) FROM public.account_transactions WHERE tenant_id=$tenant
 SQL
 )" == $'t\nt' ]]
   echo 'PR359_CBA_RESTORED_ACCOUNT_ROW_LOCK_PASS; independent of equal bigint key; distinct operation waits on account row; rollback absent; exact replay deduplicates' >&2
+  # The real account-sites writer must serialize the parent before
+  # replacing the scoped child links. Roll back the attempted update.
+  rm -f "$work/release"
+  cba_hold_until_observed "$work" ROLLBACK >"$work/account-site-child-holder" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL application_name='cba_account_site_child';
+SET LOCAL idle_in_transaction_session_timeout='35s';
+SELECT id FROM public.company_account_sites WHERE tenant_id=$tenant
+ AND account_id=$account AND site_id=$site FOR UPDATE;
+SQL
+  raw_holder=$!
+  ready=false
+  for _ in $(seq 1 45); do
+    if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+       AND application_name='cba_account_site_child' AND state='idle in transaction' AND wait_event='ClientRead')" </dev/null)" == t ]]; then ready=true; break; fi
+    kill -0 "$raw_holder" 2>/dev/null || break
+    sleep 0.1
+  done
+  [[ "$ready" == true ]] || { cat "$work/account-site-child-holder" >&2; exit 1; }
+  link_before="$(sql -qAt -c "SELECT id FROM public.company_account_sites WHERE tenant_id=$tenant AND account_id=$account AND site_id=$site" </dev/null)"
+  [[ "$link_before" =~ ^[1-9][0-9]*$ ]]
+  sql -qAt >"$work/account-site-writer" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL application_name='cba_account_site_writer';
+SET LOCAL statement_timeout='20s';
+SELECT account_id FROM public.powerhub_update_company_account_sites($tenant,$site,$actor,$account,ARRAY[$site::bigint]);
+ROLLBACK;
+SQL
+  writer=$!
+  blocked=false
+  for _ in $(seq 1 45); do
+    if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity w
+      JOIN pg_stat_activity b ON b.pid=ANY(pg_blocking_pids(w.pid))
+      WHERE w.datname=current_database() AND b.datname=current_database()
+       AND w.application_name='cba_account_site_writer' AND b.application_name='cba_account_site_child'
+       AND w.wait_event_type='Lock' AND w.wait_event<>'advisory')" </dev/null)" == t ]]; then blocked=true; break; fi
+    kill -0 "$writer" 2>/dev/null || break
+    sleep 0.1
+  done
+  [[ "$blocked" == true ]] || { cat "$work/account-site-writer" >&2; exit 1; }
+  if sql -qAt -v VERBOSITY=verbose -c "SELECT id FROM public.company_accounts
+    WHERE tenant_id=$tenant AND id=$account FOR UPDATE NOWAIT" </dev/null >"$work/account-site-parent-probe" 2>&1; then
+    echo 'CB_A_ACCOUNT_SITE_WRITER_CHILD_BEFORE_PARENT' >&2; exit 1
+  fi
+  grep -Eq 'ERROR: +55P03:' "$work/account-site-parent-probe" ||
+    { cat "$work/account-site-parent-probe" >&2; exit 1; }
+  : >"$work/release"
+  wait "$raw_holder" || { cat "$work/account-site-child-holder" >&2; exit 1; }; raw_holder=
+  wait "$writer" || { cat "$work/account-site-writer" >&2; exit 1; }; writer=
+  grep -Fxq "$link_before" "$work/account-site-child-holder"
+  grep -Fxq "$account" "$work/account-site-writer"
+  [[ "$(sql -qAt -c "SELECT id FROM public.company_account_sites
+    WHERE tenant_id=$tenant AND account_id=$account AND site_id=$site" </dev/null)" == "$link_before" ]]
+  echo 'PR359_CBA_RESTORED_ACCOUNT_SITE_PARENT_BEFORE_LINK_PASS exact_blocker=true parent_already_held=true rollback_preserved_link=true' >&2
   # Destination has the lower ID. Hold its physical row and equal raw key,
   # then observe the transfer wait without already holding the source row.
   high_account="$(sql -qAt -c "SELECT id FROM public.company_accounts

@@ -250,6 +250,16 @@ BEGIN
       RAISE EXCEPTION 'CB_A_ACCOUNT_ROW_SCOPE_DRIFT: %',target.oid::regprocedure;
     END IF;
     expected:=regexp_replace(original,raw_pattern,'','i');
+    -- The OUT parameter account_id shadows an unqualified link column.
+    -- Keep the whole scoped replacement under the same parent row lock.
+    IF target.proname='powerhub_update_company_account_sites' THEN
+      IF (SELECT count(*) FROM regexp_matches(expected,
+         'delete from public.company_account_sites where tenant_id=p_tenant_id and account_id=p_account_id;', 'g'))<>1
+      THEN RAISE EXCEPTION 'CB_A_ACCOUNT_SITE_REPLACE_SOURCE_DRIFT'; END IF;
+      expected:=replace(expected,
+        'delete from public.company_account_sites where tenant_id=p_tenant_id and account_id=p_account_id;',
+        'delete from public.company_account_sites AS link where link.tenant_id=p_tenant_id and link.account_id=p_account_id;');
+    END IF;
     IF expected ~* detect_pattern THEN
       RAISE EXCEPTION 'CB_A_RAW_ACCOUNT_LOCK_NOT_REMOVED: %',target.oid::regprocedure;
     END IF;
