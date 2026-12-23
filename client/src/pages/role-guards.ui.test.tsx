@@ -128,6 +128,7 @@ vi.mock("@/lib/trpc", () => ({
         quota: { useQuery: (input?: unknown, options?: { enabled?: boolean }) => { mocks.recordQuery("subscribers.quota", input, options); return mocks.query({ limit: 100, currentCount: mocks.subscribers.length, remaining: 100 - mocks.subscribers.length, plan: "basic" }); } },
         phoneReview: { useQuery: () => mocks.query([]) },
         securityDepositAccounts: { useQuery: (input?: unknown, options?: { enabled?: boolean }) => { mocks.recordQuery("subscribers.securityDepositAccounts", input, options); return mocks.query([{ id: 90, name: "كاش", accountType: "cash", balance: 1000 }]); } },
+        securityDepositReceiptAccounts: { useQuery: (input?: unknown, options?: { enabled?: boolean }) => { mocks.recordQuery("subscribers.securityDepositReceiptAccounts", input, options); return mocks.query([{ id: 90, name: "كاش", accountType: "cash" }]); } },
         securityDepositOverview: { useQuery: (input?: unknown, options?: { enabled?: boolean }) => { mocks.recordQuery("subscribers.securityDepositOverview", input, options); return mocks.query({ totalAmount: "0", subscriberCount: 0, items: [] }); } },
         balanceSnapshot: { useQuery: (input?: unknown, options?: { enabled?: boolean }) => { mocks.recordQuery("subscribers.balanceSnapshot", input, options); return mocks.query({ availableCredit: "0", securityDeposit: "0" }); } },
         create: { useMutation: () => ({ mutate: mocks.createSubscriberMutate, mutateAsync: mocks.createSubscriberMutate, isPending: false }) },
@@ -792,7 +793,7 @@ describe("role guards in administration UI", () => {
     mocks.activeRole = "owner";
     const subscribersView = render(<NetworkDirectoryPage kind="subscribers" />);
     let enabled = mocks.queryCalls.filter((call) => call.enabled === true).map((call) => call.key).sort();
-    expect(enabled).toEqual(["dashboard.financialOverview", "subscribers.directoryPage", "subscribers.quota", "subscribers.securityDepositAccounts", "subscribers.securityDepositOverview"].sort());
+    expect(enabled).toEqual(["dashboard.financialOverview", "subscribers.directoryPage", "subscribers.quota", "subscribers.securityDepositReceiptAccounts", "subscribers.securityDepositOverview"].sort());
     subscribersView.unmount();
     mocks.queryCalls.length = 0;
     const generatorsView = render(<NetworkDirectoryPage kind="generators" />);
