@@ -199,6 +199,14 @@
       "classification": "disposable_sql_catalog_table_alias_not_rpc",
       "targets": [],
       "observation": "Read-only SQL alias AS rpc(routine) for unnest of four fixed regprocedure identities. Only checks EXECUTE privileges in the disposable independent restore; invokes no routine in the array."
+    },
+    {
+      "file": "server/quick-security-deposit-intent-service.ts",
+      "blob": "877fc5a377a5ad40820b98b3fb3c446c83ad0ec0",
+      "line": 64,
+      "classification": "unmounted_candidate_transport_dependency",
+      "targets": [],
+      "observation": "The exact draft adapter accepts a typed transport function, calls it once after its actor/site authorization callback, and selects no SDK or HTTP endpoint. The adapter and reducer remain unmounted; no installed routine or runtime caller closure is asserted."
     }
   ],
   "full_caller_closure_approved": false,
