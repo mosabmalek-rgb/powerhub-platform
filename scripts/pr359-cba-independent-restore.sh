@@ -728,8 +728,6 @@ SQL
   | runtime_sql | tee "$work/local-a2-legacy-window.log"
  grep '^PR359_CBA_LEGACY_REFUND_RECEIPT_ANOMALY_PASS ' "$work/local-a2-legacy-window.log" > "$work/local-a2-legacy-refund-proof.txt"
  runtime_sql < supabase/tests/pr359_cba_collector_lock_boundary.sql
- source scripts/pr359-cba-finance-fk-replay.sh
- cba_finance_fk_replay
  # Run the exact target-readiness query against the independently restored peer.
  # Export only catalog evidence; a disposable peer cannot approve hosted pairing.
  runtime_sql -qAt < scripts/pr359-cba-target-catalog-readiness.sql > "$work/restored-target-catalog-readiness.json"
@@ -787,6 +785,10 @@ SQL
  # This race commits synthetic identities. Run it last, before dropping the
  # disposable clone, so earlier empty and rollback assertions stay strict.
  (kind=historical-candidate; clone="$runtime_clone"; sql(){ runtime_sql "$@"; }; source scripts/pr359-cba-staff-capacity-race.sh; cba_staff_capacity_race) > "$work/local-staff-capacity-race.json"
+ # Run the finance witness after all readers of the original single-site
+ # fixture. It commits a second site so two sessions can access its rows.
+ source scripts/pr359-cba-finance-fk-replay.sh
+ cba_finance_fk_replay
 )
 
 # Preserve the exact independently exercised import and its evidence, not a
