@@ -4,7 +4,7 @@ import { acknowledgePendingFieldReading, readPendingFieldReadings, runFieldReadi
 // of the grant. No application routes, access tokens or sync workers are loaded.
 import { verifyOfflineReadingGrant, type OfflineReadingBinding } from "../../shared/offline-reading-grant";
 import type { OfflineReadingRoster } from "../../shared/offline-reading-roster";
-import { authorizeCandidateReadingGrant, enqueueCandidateGrantReading, readCandidateGrantReadings } from "../../client/src/lib/offline-reading-grant-candidate";
+import { authorizeCandidateReadingGrant, inspectCandidateReadingGrant, enqueueCandidateGrantReading, readCandidateGrantReadings } from "../../client/src/lib/offline-reading-grant-candidate";
 import { OFFLINE_WORKSPACE_DATABASE_NAME } from "../../client/src/lib/offline-workspace-db";
 import { importFieldReadingPublicPin, readStoredFieldGrant, saveStoredFieldGrant } from "../../client/src/lib/offline-reading-runtime-store";
 
@@ -118,10 +118,18 @@ export async function inspectColdClock({
    throw new Error("Runtime grant did not persist across cold browser navigation");
   const pin = await crypto.subtle.importKey("jwk", publicKey,
     { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
-  const valid = await authorizeCandidateReadingGrant(token, {
-    publicKey: pin, binding, expiresAt, roster,
+  const pins = {publicKey: pin, binding, expiresAt, roster};
+  const state = await inspectCandidateReadingGrant(token, pins, now);
+  const unrelated = await inspectCandidateReadingGrant(token, {
+    ...pins, binding: {...binding, siteId: binding.siteId + 1},
   }, now);
-  return { allowed: valid?.expiresAt === expiresAt };
+  return {
+    allowed: state?.state === "valid" && state.grant.expiresAt === expiresAt,
+    authenticatedExpiry: state?.state === "expired" && state.observedAt >= expiresAt,
+    expiredRosterHidden: state?.state === "expired" ? !("grant" in state) : null,
+    unrelatedScopeNotTreatedAsExpired: unrelated === null,
+    draftStillPending: (await readPendingFieldReadings(binding)).length === 1,
+  };
 }
 
 // This disposable cold-shell evidence never reads an app auth session, and

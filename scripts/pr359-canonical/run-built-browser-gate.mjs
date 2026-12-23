@@ -452,19 +452,22 @@ try {
       assert.equal(coldNetworkRequests,0,"cold shell used the server");
       assert.equal(applicationCalls.length,callsAtStart,"cold shell called an application API");
       console.log("PR359_NATIVE_SIGNED_OFFLINE_COLD_RELOAD_PASS new_document=true cache_only=true pinned_scope=true exactly_one_pending=true expiry_denied=true protected_calls=0 issuance_enabled=false");
+      const expectedClockBoundary={unrelatedScopeNotTreatedAsExpired:true,draftStillPending:true};
+      const verifiedExpired={...expectedClockBoundary,allowed:false,authenticatedExpiry:true,expiredRosterHidden:true};
       assert.deepEqual(await inTab(`window.inspectColdClock(${expiresAt-1})`),
-        {allowed:true},"grant valid immediately before signed expiry");
+        {...expectedClockBoundary,allowed:true,authenticatedExpiry:false,expiredRosterHidden:null},
+        "grant valid immediately before signed expiry");
       assert.deepEqual(await inTab(`window.inspectColdClock(${expiresAt})`),
-        {allowed:false},"exact signed expiry retained before returning denial");
+        verifiedExpired,"exact authenticated expiry persists without exposing the roster");
       assert.equal(await inTab("window.cbaExpiryDocument=true"),true);
       await isolatedFixture.send("Page.reload",{},sessionId);
       await until("Expiry test did not get a fresh offline document",()=>inTab(
         'navigator.onLine===false && !window.cbaExpiryDocument && typeof window.inspectColdClock==="function"'));
       const rewound=await inTab(`window.inspectColdClock(${expiresAt-1})`);
-      assert.deepEqual(rewound,{allowed:false},"rewinding the clock cannot revive the expired grant after reload");
+      assert.deepEqual(rewound,verifiedExpired,"after reload and rewind genuine expiry remains distinguishable so drafts can be recovered without reviving the grant");
       assert.equal(coldNetworkRequests,0,"clock proof used the server");
       assert.equal(applicationCalls.length,callsAtStart,"clock proof called an application API");
-      console.log("PR359_NATIVE_SIGNED_OFFLINE_CLOCK_FLOOR_PASS pre_expiry_allowed=true exact_expiry_denied=true rewind_after_reload_denied=true protected_calls=0 issuance_enabled=false");
+      console.log("PR359_NATIVE_SIGNED_OFFLINE_CLOCK_FLOOR_PASS pre_expiry_allowed=true exact_expiry_denied=true rewind_after_reload_denied=true authenticated_expiry_retained=true expired_roster_hidden=true pending_draft_retained=true wrong_scope_not_expired=true protected_calls=0 issuance_enabled=false");
       // Same real clock and persisted draft, independent of the synthetic expiry
       // phase. No grant, roster, credential or session material crosses IPC.
       await setNetwork(false);
