@@ -6,6 +6,12 @@ import { decryptTenantCredential, hashWebhookVerifyToken } from "./tenant-crypto
 type RawRequest = Request & { rawBody?: Buffer };
 type WhatsAppCredential = { accessToken: string; appSecret?: string };
 type WhatsAppChange = { value?: { statuses?: Array<{ id?: string; status?: string }> } };
+const callbackTransitions = new Map<string, {next: string; previous: string[]}>([
+  ["sent", { next: "submitted", previous: ["pending", "processing"] }],
+  ["failed", { next: "failed", previous: ["pending", "processing", "submitted"] }],
+  ["delivered", { next: "delivered", previous: ["pending", "processing", "submitted", "failed"] }],
+  ["read", { next: "read", previous: ["pending", "processing", "submitted", "failed", "delivered"] }],
+]);
 
 function verifySignature(rawBody: Buffer | undefined, signature: string | undefined, appSecret: string | undefined) {
   if (!rawBody || !signature || !appSecret) return false;
@@ -60,13 +66,17 @@ export async function receiveWhatsAppWebhook(req: RawRequest, res: Response) {
 
   const changes = (req.body?.entry ?? []).flatMap((entry: { changes?: WhatsAppChange[] }) => entry.changes ?? []);
   for (const change of changes) for (const status of change.value?.statuses ?? []) {
-    if (!status.id) continue;
-    const nextStatus = status.status === "delivered" ? "delivered" : status.status === "read" ? "read" : status.status === "failed" ? "failed" : "submitted";
+    if (!status.id || typeof status.status !== "string") continue;
+    const transition = callbackTransitions.get(status.status);
+    if (!transition) continue;
+    // Restrict the UPDATE itself. A later callback can arrive first, so a
+    // separate read followed by a write would still allow a stale downgrade.
     const { error: updateError } = await supabaseAdmin().from("notification_messages")
-      .update({ status: nextStatus })
+      .update({ status: transition.next })
       .eq("tenant_id", tenantId)
       .eq("channel", "whatsapp")
-      .eq("provider_message_id", status.id);
+      .eq("provider_message_id", status.id)
+      .in("status", transition.previous);
     if (updateError) return res.status(503).json({ error: "database_unavailable" });
   }
   return res.status(200).json({ received: true });

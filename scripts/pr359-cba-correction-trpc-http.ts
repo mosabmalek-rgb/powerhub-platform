@@ -64,15 +64,20 @@ async function proveRestoredWhatsApp(origin:string, own:number){
   const verify=await fetch(verifyUrl,{signal:AbortSignal.timeout(10000)});
   assert.equal(verify.status,200,"restored WhatsApp GET");
   assert.equal(await verify.text(),"restored-fixture");
-  const body=JSON.stringify({entry:[{changes:[{value:{statuses:[{id:providerRef,status:"delivered"}]}}]}]});
-  for(let i=0;i<2;i++){
+  const sequence=[
+   ["delivered","delivered"],["delivered","delivered"],
+   ["failed","delivered"],["read","read"],["sent","read"],["delivered","read"],
+   ["provider_unknown","read"],["failed","read"],
+  ] as const;
+  for(const [incoming,expected] of sequence){
+   const body=JSON.stringify({entry:[{changes:[{value:{statuses:[{id:providerRef,status:incoming}]}}]}]});
    const response=await fetch(url,{method:"POST",signal:AbortSignal.timeout(10000),body,
     headers:{"content-type":"application/json","x-hub-signature-256":"sha256="+createHmac("sha256",appSecret).update(body).digest("hex")}});
    assert.equal(response.status,200,"restored WhatsApp POST / repeat");
    assert.deepEqual(await response.json(),{received:true});
    const rows=await db.from("notification_messages").select("id,status").in("id",ids);
    assert.ok(!rows.error && rows.data?.length===3,"restored WhatsApp rows after POST");
-   for(const row of rows.data) assert.equal(row.status,row.id===matching.id?"delivered":"submitted");
+   for(const row of rows.data) assert.equal(row.status,row.id===matching.id?expected:"submitted");
   }
  } finally {
   const removedRows=await db.from("notification_messages").delete().eq("provider_message_id",providerRef).in("tenant_id",[own,other]);
@@ -80,6 +85,7 @@ async function proveRestoredWhatsApp(origin:string, own:number){
   assert.ok(!removedRows.error && !removedCfg.error,"fixture-only cleanup");
  }
  console.log("PR359_CBA_RESTORED_WHATSAPP_LOOPBACK_PASS exact_replay=true no_real_provider=true external_subscription_verified=false");
+ console.log("PR359_CBA_RESTORED_WHATSAPP_STATUS_ORDER_PASS stale_callbacks_ignored=true read_preserved=true tenant_channel_scope_preserved=true no_real_provider=true");
 }
 
 
