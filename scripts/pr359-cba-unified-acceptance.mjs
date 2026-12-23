@@ -1,3 +1,4 @@
+import {verifyRepairedHistory} from "./pr359-cba-repaired-history-evidence.mjs";
 // Same-revision candidate acceptance aggregator. Never authorizes hosted
 // actions, retirement or a production release from disposable evidence.
 import assert from "node:assert/strict";
@@ -146,8 +147,8 @@ export function evaluateUnifiedCandidate(revision,runs,acceptance,manifest){
   cbAFinalAccepted:false,releaseAuthorized:false,hostedDeletionAuthorized:false};
 }
 function main(){
- const [revision,runsPath,dir,output]=process.argv.slice(2);
- assert.ok(output&&process.argv.length===6);
+ const [revision,runsPath,dir,ledgerDir,output]=process.argv.slice(2);
+ assert.ok(output&&process.argv.length===7);
  const read=name=>readFileSync(join(dir,name));
  const acceptance=JSON.parse(read("clean-build-acceptance.json"));
  const manifest=new Map();
@@ -181,6 +182,9 @@ function main(){
  const restoredCollector=verifyLocalCollectorRaceEvidence(JSON.parse(read("local-collector-race.json")),revision);
  assert.deepEqual(acceptance.collectorLockBoundary,restoredCollector,"collector summary differs from linked restored evidence");
  const result=evaluateUnifiedCandidate(revision,JSON.parse(readFileSync(runsPath,"utf8")),acceptance,manifest);
+ result.batches.A5.repairedHistoricalExecution=verifyRepairedHistory(revision,j("source-inventory.json"),
+  JSON.parse(readFileSync(join(ledgerDir,"cba-repaired-historical-execution.json"),"utf8")),
+  readFileSync(join(ledgerDir,"cba-repaired-dated-execution.tsv")));
  writeFileSync(output,JSON.stringify(result,null,2)+"\n",{flag:"wx"});
  console.log("PR359_CBA_UNIFIED_TECHNICAL_ACCEPTANCE_PASS revision="+revision+"; CB_A_FINAL_ACCEPTANCE=FALSE");
 }

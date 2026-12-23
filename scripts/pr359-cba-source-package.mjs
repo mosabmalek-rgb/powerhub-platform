@@ -125,6 +125,8 @@ const candidateRoots=[
   "supabase/tests/pr359_cba_a2_legacy_payment_window.sql",
   "scripts/pr359-cba-a2-legacy-payment-window.sql",
   "scripts/pr359-cba-unified-acceptance.mjs",
+  "scripts/pr359-cba-repaired-history-evidence.mjs",
+  "scripts/pr359-cba-repaired-history-evidence.test.mjs",
   "scripts/pr359-cba-unified-acceptance.test.mjs",
   "scripts/pr359-cba-provider-fingerprint.sql",
   "scripts/pr359-cba-provider-components.sql",
