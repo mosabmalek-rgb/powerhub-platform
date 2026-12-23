@@ -106,7 +106,7 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
     if(!prior||!pins)throw new Error("لا يوجد تصريح محفوظ.");
     const recovering=action==="recover";
     if(recovering){
-     if(!latestOnline.current||navigator.onLine!==true||Math.floor(Date.now()/1000)<prior.expiresAt)
+     if(!latestOnline.current||navigator.onLine!==true||Math.floor(observedNow()/1000)<prior.expiresAt)
       throw new Error("استرداد المسودات المنتهية يتطلب اتصالًا وتصريحًا منتهيًا.");
     }else if(!await authorizeCandidateReadingGrant(prior.token,pins,Math.floor(observedNow()/1000)))
      throw new Error("لا يوجد تصريح صالح؛ المسودات محفوظة دون إرسال.");
@@ -133,7 +133,7 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
        Object.entries(prior.binding).some(([key,v])=>renewed.binding[key as keyof typeof renewed.binding]!==v)||
        renewed.token===prior.token||renewed.expiresAt<=prior.expiresAt)
       throw new Error("تعذر الحصول على تصريح جديد لنفس الدورة والنطاق؛ المسودات محفوظة.");
-     const verified=await authorizeCandidateReadingGrant(renewed.token,{...renewed,publicKey},Math.floor(Date.now()/1000));
+     const verified=await authorizeCandidateReadingGrant(renewed.token,{...renewed,publicKey},Math.floor(observedNow()/1000));
      if(!verified)throw new Error("تعذر التحقق من التصريح الجديد؛ المسودات محفوظة.");
      recoveryGrant=renewed;
      recoveryRoster=new Set(verified.roster);
@@ -182,7 +182,7 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
   {online?<div className="flex flex-wrap gap-3">
    <button type="button" disabled={busy||Boolean(snapshot?.pending)} onClick={()=>void perform("issue")} className="rounded border px-4 py-2">إصدار أو تجديد التصريح</button>
    <button type="button" disabled={busy||!snapshot?.valid||!snapshot.pending} onClick={()=>void perform("sync")} className="rounded border px-4 py-2">إرسال القراءات للمراجعة</button>
-   {snapshot&&!snapshot.valid&&snapshot.pending>0&&Date.now()>=snapshot.expiresAt*1000?<button type="button" disabled={busy} onClick={()=>void perform("recover")} className="rounded border px-4 py-2">استرداد مسودات الدورة الحالية بتصريح جديد</button>:null}
+   {snapshot&&!snapshot.valid&&snapshot.pending>0&&observedNow()>=snapshot.expiresAt*1000?<button type="button" disabled={busy} onClick={()=>void perform("recover")} className="rounded border px-4 py-2">استرداد مسودات الدورة الحالية بتصريح جديد</button>:null}
   </div>:snapshot?.valid?<form className="space-y-3" onSubmit={event=>{event.preventDefault();void perform("capture");}}>
    <label className="block">المشترك<select aria-label="المشترك" required value={subscriber} onChange={event=>setSubscriber(event.target.value)} className="block w-full rounded border bg-[#111823] p-2"><option value="">اختر رقم المشترك</option>{snapshot.ids.map(id=><option key={id} value={id}>{id}</option>)}</select></label>
    <label className="block">قراءة العداد<input aria-label="قراءة العداد" required inputMode="decimal" value={value} onChange={event=>setValue(event.target.value)} className="block w-full rounded border bg-[#111823] p-2"/></label>

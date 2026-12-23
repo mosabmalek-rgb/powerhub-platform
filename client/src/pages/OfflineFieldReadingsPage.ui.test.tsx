@@ -144,6 +144,43 @@ it("retains expired drafts across online reconnect without issuing or writing",a
  expect(mock.ack).not.toHaveBeenCalled();
 });
 
+it("keeps same-cycle recovery available after the browser clock moves back across an observed deadline",async()=>{
+ vi.stubGlobal("navigator",{...navigator,locks:{},onLine:false});
+ vi.useFakeTimers();
+ const before=new Date("2026-12-19T05:00:00.000Z");
+ vi.setSystemTime(before);
+ mock.online=false;
+ mock.lease.mockResolvedValue({});
+ const expiresAt=Math.floor(Date.now()/1000)+1;
+ const binding={siteId:11,cycleKey:"same-cycle"};
+ const prior={token:"old",expiresAt,binding,roster:{ids:[23]}};
+ const renewed={token:"new",expiresAt:expiresAt+100,binding,roster:{ids:[23]}};
+ mock.grant.mockResolvedValue(prior);
+ mock.verify.mockImplementation(async(token,_pins,now)=>token==="new"||now<expiresAt?{roster:[23]}:null);
+ mock.drafts.mockResolvedValue([first]);
+ mock.issue.mockResolvedValue(renewed);
+ mock.reconnect.mockResolvedValue({readingId:17});
+ mock.ack.mockResolvedValue(true);
+ const {rerender}=render(<OfflineFieldReadingsPage siteId={11}/>);
+ await act(async()=>{});
+ expect(screen.getByRole("option",{name:"23"})).toBeTruthy();
+ await act(async()=>{await vi.advanceTimersByTimeAsync(1000);});
+ vi.setSystemTime(before);
+ vi.stubGlobal("navigator",{...navigator,locks:{},onLine:true});
+ mock.online=true;
+ rerender(<OfflineFieldReadingsPage siteId={11}/>);
+ await act(async()=>{});
+ expect(screen.queryByRole("combobox")).toBeNull();
+ expect((screen.getByRole("button",{name:"إرسال القراءات للمراجعة"}) as HTMLButtonElement).disabled).toBe(true);
+ expect(mock.issue).not.toHaveBeenCalled();
+ const button=screen.getByRole("button",{name:"استرداد مسودات الدورة الحالية بتصريح جديد"});
+ await act(async()=>{fireEvent.click(button);});
+ expect(mock.issue).toHaveBeenCalledExactlyOnceWith({siteId:11});
+ expect(mock.verify).toHaveBeenCalledWith("new",expect.anything(),expiresAt);
+ expect(mock.reconnect).toHaveBeenCalledExactlyOnceWith({...first,siteId:11,grant:prior,recoveryGrant:renewed});
+ expect(mock.ack).toHaveBeenCalledExactlyOnceWith(prior.binding,first,{readingId:17});
+});
+
 it.each([true,false])("explicit recovery submits only a fresh grant in the same cycle (%s)",async(sameCycle)=>{
  vi.stubGlobal("navigator",{...navigator,locks:{},onLine:true});
  vi.useFakeTimers();
