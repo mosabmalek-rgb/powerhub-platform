@@ -82,7 +82,8 @@ WITH scope AS (
          AND m.operation_key=format('automation:%s:subscriber:%s',a.id,subscriber.id)
          AND m.payload->>'operationKey'=m.operation_key AND m.payload->>'automationId'=a.id::text
      )) AS fenced_subscriber_source_unresolved,
-   -- Mirror the current reminder custody rule without claiming or sending.
+   -- Check current reminder eligibility and the exact queued identity.
+   -- Use the schedule captured on the message, not a later automation edit.
    count(*) FILTER (WHERE m.producer_attempt_id IS NOT NULL
      AND m.event_type='invoice_overdue' AND m.status IN ('pending','processing')
      AND NOT EXISTS (
@@ -90,6 +91,12 @@ WITH scope AS (
        JOIN public.invoices i ON i.tenant_id=a.tenant_id AND i.site_id=a.site_id AND i.id=m.invoice_id
        WHERE a.id=m.automation_id AND a.tenant_id=m.tenant_id AND a.event_type='invoice_overdue'
          AND (m.site_id IS NULL OR m.site_id=i.site_id) AND i.subscriber_id=m.subscriber_id
+         AND m.channel='sms' AND m.payment_id IS NULL
+         AND m.send_type IN ('automatic','scheduled')
+         AND m.operation_key=format('automation:%s:invoice:%s:%s',a.id,i.id,
+           CASE WHEN m.send_type='automatic' AND m.schedule_type='none' THEN 'eligible'
+                ELSE m.payload->>'occurrenceKey' END)
+         AND m.payload->>'operationKey'=m.operation_key AND m.payload->>'automationId'=a.id::text
          AND i.status IN ('issued','partially_paid','overdue') AND i.balance_due>0
          AND i.due_date<=statement_timestamp()
      )) AS fenced_overdue_source_unresolved

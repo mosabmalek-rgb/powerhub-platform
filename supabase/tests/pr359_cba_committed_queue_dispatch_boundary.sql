@@ -397,6 +397,23 @@ BEGIN
   THEN RAISE EXCEPTION 'CB_A_PREFLIGHT_REJECTED_ELIGIBLE_OVERDUE_SOURCE'; END IF;
   SELECT m.id,to_jsonb(m) INTO STRICT message_key,before_message FROM public.notification_messages m
    WHERE m.tenant_id=tenant_key AND m.operation_key=op;
+  -- Keep the valid invoice and fenced occurrence, but change the reminder
+  -- identity in its payload. This cannot be reported as resolved custody.
+  BEGIN
+   UPDATE public.notification_messages SET payload=jsonb_set(payload,'{operationKey}',to_jsonb(op||':wrong'))
+    WHERE id=message_key AND tenant_id=tenant_key;
+   IF NOT EXISTS(SELECT 1 FROM cba_a2_cutover_preflight q WHERE q.automation_id=automation_key
+     AND q.disposition='FENCED_OVERDUE_SOURCE_REQUIRES_RECONCILIATION'
+     AND q.fenced_messages=1 AND NOT q.cutover_authorized)
+   THEN RAISE EXCEPTION 'CB_A_PREFLIGHT_MISSED_OVERDUE_KEY_MISMATCH'; END IF;
+   RAISE EXCEPTION USING ERRCODE='ZC201', MESSAGE='ROLLBACK_OVERDUE_KEY_FIXTURE';
+  EXCEPTION WHEN SQLSTATE 'ZC201' THEN NULL;
+  END;
+  IF (SELECT to_jsonb(m) FROM public.notification_messages m WHERE m.id=message_key) IS DISTINCT FROM before_message
+    OR NOT EXISTS(SELECT 1 FROM cba_a2_cutover_preflight q WHERE q.automation_id=automation_key
+     AND q.disposition='NO_BLOCKER_OBSERVED_IN_SNAPSHOT' AND NOT q.cutover_authorized)
+  THEN RAISE EXCEPTION 'CB_A_PREFLIGHT_OVERDUE_KEY_ROLLBACK_MISMATCH'; END IF;
+  RAISE NOTICE 'PR359_CBA_RESTORED_FENCED_OVERDUE_IDENTITY_PASS mismatched_key_reported=true rollback_restored_valid_identity=true no_provider_call=true';
   UPDATE public.invoices SET status='paid',paid_amount=10,balance_due=0
    WHERE id=invoice_key AND tenant_id=tenant_key AND site_id=site_key;
   IF NOT EXISTS(SELECT 1 FROM cba_a2_cutover_preflight q WHERE q.automation_id=automation_key
