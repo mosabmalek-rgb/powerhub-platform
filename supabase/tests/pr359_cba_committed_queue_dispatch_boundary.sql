@@ -14,6 +14,9 @@ GRANT SELECT ON cba_a2_cutover_preflight TO service_role;
 -- Exercise the persisted-drift diagnostic through a read-only projection.
 -- Never alter the fenced message or disable its immutable producer guard.
 CREATE TEMP TABLE cba_overdue_projection_keys(id bigint PRIMARY KEY);
+-- The normal payout/report block switches to service_role below. Its
+-- synthetic selector and derived report exist only in this transaction.
+GRANT SELECT, INSERT ON pg_temp.cba_overdue_projection_keys TO service_role;
 CREATE TEMP VIEW cba_overdue_malformed_projection AS
 SELECT m.id,m.tenant_id,m.automation_id,m.producer_attempt_id,m.provider_request_started_at,
  m.status,m.site_id,m.event_type,m.payment_id,m.subscriber_id,m.invoice_id,m.channel,
@@ -23,6 +26,7 @@ SELECT m.id,m.tenant_id,m.automation_id,m.producer_attempt_id,m.provider_request
 FROM public.notification_messages m LEFT JOIN pg_temp.cba_overdue_projection_keys k ON k.id=m.id;
 CREATE TEMP VIEW cba_a2_cutover_projected_preflight AS
 -- @CBA_PROJECTED_PREFLIGHT_QUERY@
+GRANT SELECT ON pg_temp.cba_a2_cutover_projected_preflight TO service_role;
 
 -- A JSON-only legacy receipt is not attributable to a trusted automation,
 -- but the tenant-wide handoff must not discard evidence of its existence.
