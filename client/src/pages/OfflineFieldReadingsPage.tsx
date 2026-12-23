@@ -6,19 +6,28 @@ import { withOfflineSyncLock } from "@/lib/offline-sync-lock";
 import { authorizeCandidateReadingGrant, inspectCandidateReadingGrant, enqueueCandidateGrantReading } from "@/lib/offline-reading-grant-candidate";
 import { acknowledgePendingFieldReading, readPendingFieldReadings, type ManualReadingDraft } from "@/lib/offline-field-review-store-candidate";
 import { fieldGrantMatchesScope, importFieldReadingPublicPin, readStoredFieldGrant, saveStoredFieldGrant, type FieldReadingScope } from "@/lib/offline-reading-runtime-store";
+import type { OfflineReadingBinding } from "@shared/offline-reading-grant";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 const pinConfiguration=import.meta.env.VITE_POWERHUB_CBA_OFFLINE_PUBLIC_JWK;
 export const offlineFieldReadingUiConfigured=Boolean(pinConfiguration);
 type Scope=Omit<FieldReadingScope,"deviceId">;
-type Snapshot={ids:readonly number[];pending:number;expiresAt:number;valid:boolean;expired:boolean};
+type Snapshot={ids:readonly number[];pending:number;expiresAt:number;valid:boolean;expired:boolean;bindingKey:string|null};
+type ReadingInput={bindingKey:string;subscriber:string;value:string};
+const cycleBindingKey=(b:OfflineReadingBinding|undefined)=>b
+ ?JSON.stringify([b.userId,b.userPk,b.tenantId,b.siteId,b.deviceId,b.cycleKey,b.cycleStartAt,b.cycleEndAt]):null;
 
 function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
  const issue=trpc.powerhub.offlineReadings.issue.useMutation();
  const reconnect=trpc.powerhub.offlineReadings.reconnectReview.useMutation();
  const [snapshot,setSnapshot]=useState<Snapshot|null>(null);
- const [subscriber,setSubscriber]=useState("");
- const [value,setValue]=useState("");
+ const [input,setInput]=useState<ReadingInput|null>(null);
+ const visibleInput=input&&input.bindingKey===snapshot?.bindingKey?input:null;
+ const changeInput=(field:"subscriber"|"value",value:string)=>{
+  const bindingKey=snapshot?.bindingKey;
+  if(bindingKey===undefined||bindingKey===null)return;
+  setInput(prior=>({...((prior?.bindingKey===bindingKey)?prior:{bindingKey,subscriber:"",value:""}),[field]:value}));
+ };
  const [busy,setBusy]=useState(false);
  const [message,setMessage]=useState("");
  const alive=useRef(true);
@@ -59,7 +68,9 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
    if(!current())return;
    if(!leaseValid){setSnapshot(null);return;}
    const valid=grantState?.state==="valid"&&observedNow()<grant.expiresAt*1000;
-   setSnapshot({ids:valid?grantState.grant.roster:[],pending:drafts.length,expiresAt:grant.expiresAt,valid,
+   const bindingKey=cycleBindingKey(grant.binding);
+   if(valid)setInput(prior=>prior?.bindingKey===bindingKey?prior:null);
+   setSnapshot({ids:valid?grantState.grant.roster:[],pending:drafts.length,expiresAt:grant.expiresAt,valid,bindingKey,
     expired:grantState?.state==="expired"||(grantState?.state==="valid"&&!valid)});
   }catch{
    if(current())setSnapshot(null);
@@ -117,10 +128,13 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
     if(action==="capture"){
      if(latestOnline.current||navigator.onLine!==false||!await getValidOfflineAuthLease(scope.userId))
       throw new Error("الإدخال المحلي متاح فقط عند انقطاع الاتصال وبجلسة محلية صالحة.");
-     const draft:ManualReadingDraft={subscriberId:Number(subscriber),readingValue:value.trim(),
+     // Another tab may have saved a new cycle before this page could refresh.
+     if(!visibleInput||visibleInput.bindingKey!==cycleBindingKey(prior.binding))
+      throw new Error("تغيرت دورة القراءة. اختر المشترك وأدخل القراءة من جديد.");
+     const draft:ManualReadingDraft={subscriberId:Number(visibleInput.subscriber),readingValue:visibleInput.value.trim(),
       clientOperationId:crypto.randomUUID(),readingAt:new Date().toISOString()};
      if(!alive.current||!await enqueueCandidateGrantReading(prior.token,pins,draft))throw new Error("لم تُحفظ القراءة. تحقق من المشترك والقيمة والتصريح.");
-     if(alive.current)setValue("");
+     if(alive.current)setInput(current=>current===visibleInput?{...visibleInput,value:""}:current);
      return "تم حفظ القراءة محليًا للمراجعة فقط.";
     }
     if(!latestOnline.current||navigator.onLine!==true)throw new Error("أعد الاتصال وتسجيل الدخول قبل الإرسال.");
@@ -197,8 +211,8 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
    <button type="button" disabled={busy||!snapshot?.valid||!snapshot.pending} onClick={()=>void perform("sync")} className="rounded border px-4 py-2">إرسال القراءات للمراجعة</button>
    {snapshot?.expired&&snapshot.pending>0?<button type="button" disabled={busy} onClick={()=>void perform("recover")} className="rounded border px-4 py-2">استرداد مسودات الدورة الحالية بتصريح جديد</button>:null}
   </div>:snapshot?.valid?<form className="space-y-3" onSubmit={event=>{event.preventDefault();void perform("capture");}}>
-   <label className="block">المشترك<select aria-label="المشترك" required value={subscriber} onChange={event=>setSubscriber(event.target.value)} className="block w-full rounded border bg-[#111823] p-2"><option value="">اختر رقم المشترك</option>{snapshot.ids.map(id=><option key={id} value={id}>{id}</option>)}</select></label>
-   <label className="block">قراءة العداد<input aria-label="قراءة العداد" required inputMode="decimal" value={value} onChange={event=>setValue(event.target.value)} className="block w-full rounded border bg-[#111823] p-2"/></label>
+   <label className="block">المشترك<select aria-label="المشترك" required value={visibleInput?.subscriber??""} onChange={event=>changeInput("subscriber",event.target.value)} className="block w-full rounded border bg-[#111823] p-2"><option value="">اختر رقم المشترك</option>{snapshot.ids.map(id=><option key={id} value={id}>{id}</option>)}</select></label>
+   <label className="block">قراءة العداد<input aria-label="قراءة العداد" required inputMode="decimal" value={visibleInput?.value??""} onChange={event=>changeInput("value",event.target.value)} className="block w-full rounded border bg-[#111823] p-2"/></label>
    <button type="submit" disabled={busy} className="rounded border px-4 py-2">حفظ للمراجعة</button>
   </form>:null}
   {message&&<p role="status" className="text-amber-200">{message}</p>}

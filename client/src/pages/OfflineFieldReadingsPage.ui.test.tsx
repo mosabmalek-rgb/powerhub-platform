@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import OfflineFieldReadingsPage from "./OfflineFieldReadingsPage";
 
 vi.hoisted(()=>{vi.stubEnv("VITE_POWERHUB_CBA_OFFLINE_PUBLIC_JWK","test-pin");});
-const mock=vi.hoisted(()=>({online:true,lease:vi.fn(),verify:vi.fn(),durableFloor:0,drafts:vi.fn(),grant:vi.fn(),reconnect:vi.fn(),issue:vi.fn(),ack:vi.fn()}));
+const mock=vi.hoisted(()=>({online:true,lease:vi.fn(),verify:vi.fn(),durableFloor:0,drafts:vi.fn(),grant:vi.fn(),reconnect:vi.fn(),issue:vi.fn(),ack:vi.fn(),enqueue:vi.fn()}));
 vi.mock("@/_core/hooks/useAuth",()=>({useAuth:()=>({
  user:{id:7,openId:"user",role:"user",accountStatus:"active"},
  isAuthenticated:true,isOnlineAuthenticated:true,
@@ -14,6 +14,7 @@ vi.mock("@/lib/offline-auth",()=>({getPowerHubDeviceId:async()=>"device",getVali
 vi.mock("@/lib/offline-reading-runtime-store",()=>({importFieldReadingPublicPin:async()=>({}),readStoredFieldGrant:mock.grant,fieldGrantMatchesScope:(grant:any,scope:any)=>grant.binding.siteId===scope.siteId}));
 vi.mock("@/lib/offline-reading-grant-candidate",()=>({
  authorizeCandidateReadingGrant:mock.verify,
+ enqueueCandidateGrantReading:mock.enqueue,
  inspectCandidateReadingGrant:async(token:string,pins:{expiresAt:number},now:number)=>{
   const floor=Math.max(now,mock.durableFloor);
   const grant=await mock.verify(token,pins,floor);
@@ -270,4 +271,32 @@ it.each([true,false])("preserves excluded and unconfirmed drafts during recovery
  }else{
   expect(mock.ack).not.toHaveBeenCalled();
  }
+});
+
+it("does not save an unsaved reading to a cycle another tab just installed",async()=>{
+ vi.stubGlobal("navigator",{...navigator,locks:{},onLine:false});
+ mock.online=false;
+ mock.lease.mockResolvedValue({});
+ mock.verify.mockResolvedValue({roster:[23]});
+ mock.drafts.mockResolvedValue([]);
+ const grant={token:"cycle-a",expiresAt:Math.floor(Date.now()/1000)+100,binding:{
+  userId:"user",userPk:7,tenantId:4,siteId:11,deviceId:"device",cycleKey:"MONTHLY:2026-12-01",
+  cycleStartAt:"2026-12-01T00:00:00Z",cycleEndAt:"2027-01-01T00:00:00Z",
+ }};
+ mock.grant.mockResolvedValue(grant);
+ render(<OfflineFieldReadingsPage siteId={11}/>);
+ await act(async()=>{});
+ fireEvent.change(screen.getByRole("combobox"),{target:{value:"23"}});
+ fireEvent.change(screen.getByRole("textbox"),{target:{value:"112.5"}});
+ expect((screen.getByRole("textbox") as HTMLInputElement).value).toBe("112.5");
+ mock.grant.mockResolvedValue({...grant,token:"cycle-b",binding:{...grant.binding,
+  cycleKey:"MONTHLY:2027-01-01",cycleStartAt:"2027-01-01T00:00:00Z",cycleEndAt:"2027-02-01T00:00:00Z",
+ }});
+ // Submit before periodic or focus refresh, when the old input is still visible.
+ await act(async()=>{fireEvent.submit(screen.getByRole("textbox").closest("form")!);});
+ expect(mock.enqueue).not.toHaveBeenCalled();
+ expect(screen.getByText(/تغيرت دورة القراءة/)).toBeTruthy();
+ expect((screen.getByRole("textbox") as HTMLInputElement).value).toBe("");
+ expect((screen.getByRole("combobox") as HTMLSelectElement).value).toBe("");
+ expect(mock.ack).not.toHaveBeenCalled();
 });
