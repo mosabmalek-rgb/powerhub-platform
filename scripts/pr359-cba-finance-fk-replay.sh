@@ -5,26 +5,42 @@ cba_finance_fk_replay() (
  [[ "$(runtime_sql -qAt -c "SELECT current_database()='pr359_runtime_integration_test' AND current_user='postgres' AND current_setting('cron.launch_active_jobs',true)='off'" </dev/null)" == t ]]
  local scope tenant site actor cash wallet transfer expense t_expected e_expected response ready
  scope="$(runtime_sql -qAt <<'SQL'
-SELECT t.id,s.id,u.id
-FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id
-JOIN public.users u ON u.email='cba-correction-race-maker@example.invalid'
-WHERE t.slug='cba-correction-race-fixture';
+WITH fixture AS (
+ SELECT t.id,u.id AS actor
+ FROM public.tenants t
+ JOIN public.tenant_members tm ON tm.tenant_id=t.id AND tm.is_active AND tm.role='owner'
+ JOIN public.users u ON u.id=tm.user_id AND u.email='cba-correction-race-maker@example.invalid'
+ WHERE t.slug='cba-correction-race-fixture'
+), fresh_site AS (
+ INSERT INTO public.sites(tenant_id,name,code,status)
+ SELECT id,'CB-A finance replay isolated site','CBA-FK-REPLAY-'||id,'active' FROM fixture
+ RETURNING id,tenant_id
+)
+SELECT f.id,s.id,f.actor FROM fixture f JOIN fresh_site s ON s.tenant_id=f.id;
 SQL
  )"
  [[ "$scope" =~ ^[1-9][0-9]*\|[1-9][0-9]*\|[1-9][0-9]*$ ]]
  IFS='|' read -r tenant site actor <<<"$scope"
+ # Never open or edit an existing settlement. The correction fixture's old
+ # site has a locked settlement and rejects changes to account links.
+ [[ "$(runtime_sql -qAt -c "SELECT NOT EXISTS(SELECT 1 FROM public.financial_settlements WHERE tenant_id=$tenant AND site_id=$site);" </dev/null)" == t ]]
  local ids
  ids="$(runtime_sql -qAt <<SQL
-INSERT INTO public.company_accounts(tenant_id,name,account_type,opening_balance,color,is_active)
-VALUES ($tenant,'CB-A replay source','cash',50,'#64748b',true),
-       ($tenant,'CB-A replay destination','cash',0,'#64748b',true)
-RETURNING id;
+WITH inserted AS (
+ INSERT INTO public.company_accounts(tenant_id,name,account_type,opening_balance,color,is_active)
+ VALUES ($tenant,'CB-A replay source','cash',50,'#64748b',true),
+        ($tenant,'CB-A replay destination','cash',0,'#64748b',true)
+ RETURNING id,name
+)
+SELECT id FROM inserted ORDER BY CASE name WHEN 'CB-A replay source' THEN 1 ELSE 2 END;
 SQL
  )"
+ local -a accounts
  readarray -t accounts <<<"$ids"
  [[ "${#accounts[@]}" == 2 && "${accounts[0]}" =~ ^[1-9][0-9]*$ && "${accounts[1]}" =~ ^[1-9][0-9]*$ ]]
  cash="${accounts[0]}" wallet="${accounts[1]}"
  runtime_sql -q -c "INSERT INTO public.company_account_sites(tenant_id,account_id,site_id) VALUES($tenant,$cash,$site),($tenant,$wallet,$site);" </dev/null
+ echo 'PR359_CBA_FINANCE_FK_FIXTURE_READY fresh_site=true existing_settlements_untouched=true'
  transfer="SELECT from_transaction_id::text||'|'||to_transaction_id::text||'|'||replayed::text FROM public.powerhub_transfer_company_accounts_idempotent($tenant,$site,$actor,$cash,$wallet,3,'CB-A FK replay transfer','cba00000-0000-4000-8000-000000000961');"
  expense="SELECT expense_id::text||'|'||transaction_id::text||'|'||replayed::text FROM public.powerhub_create_expense_classified_idempotent($tenant,$site,$actor,NULL,$cash,'other','CB-A FK replay expense',4,'CBA-FK-REPLAY-EXPENSE','cba00000-0000-4000-8000-000000000962','non_operating');"
  t_expected="$(runtime_sql -qAt -c "SET ROLE service_role; $transfer" </dev/null)"
