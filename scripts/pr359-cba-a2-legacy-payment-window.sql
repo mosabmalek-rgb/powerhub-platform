@@ -84,6 +84,13 @@ untargeted_events AS (
         AND m.payload->>'operationKey'=k.operation_key AND m.payload->>'automationId'=p.automation_id::text
         AND jsonb_typeof(m.payload->'occurrenceKey')='string'
         AND btrim(m.payload->>'occurrenceKey')<>''
+        -- A provider receipt alone does not establish its legacy producer scope.
+        AND EXISTS (
+          SELECT 1 FROM public.powerhub_message_automation_runs r
+          WHERE (r.tenant_id,r.site_id,r.automation_id)=(p.tenant_id,p.site_id,p.automation_id)
+            AND r.occurrence_key=m.payload->>'occurrenceKey'
+            AND r.producer_attempt_id IS NULL
+        )
         AND m.producer_attempt_id IS NULL AND m.status IN ('delivered','read')
         AND nullif(btrim(m.provider_message_id),'') IS NOT NULL
     ) AS terminal_claims

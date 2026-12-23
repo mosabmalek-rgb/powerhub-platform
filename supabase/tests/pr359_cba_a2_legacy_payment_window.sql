@@ -77,12 +77,29 @@ CROSS JOIN LATERAL (SELECT format('automation:%s:payment:%s',a.id,:legacy_paymen
 WHERE a.tenant_id=:cba_legacy_tenant_id AND a.site_id=:cba_legacy_site_id AND a.id=:cba_legacy_automation_id
 RETURNING id AS legacy_message_id \gset
 ALTER TABLE public.notification_messages ENABLE TRIGGER powerhub_guard_unified_automation_insert_cba;
+-- A delivered row is still reviewable, but without its exact legacy
+-- occurrence it cannot establish source provenance. Another run is not enough.
+INSERT INTO public.powerhub_message_automation_runs
+ (tenant_id,site_id,automation_id,occurrence_key,status,requested,queued,started_at,finished_at,lease_until)
+VALUES (:cba_legacy_tenant_id,:cba_legacy_site_id,:cba_legacy_automation_id,
+ 'fixture-other-occurrence','completed',1,1,transaction_timestamp(),transaction_timestamp(),transaction_timestamp());
+DO $terminal_without_run$
+BEGIN
+ IF NOT EXISTS (SELECT 1 FROM legacy_gap WHERE missing_event=1 AND exact_legacy_terminal_evidence=0
+   AND disposition='LEGACY_PAYMENT_SOURCE_REQUIRES_RECONCILIATION' AND NOT cutover_authorized)
+ THEN RAISE EXCEPTION 'CB_A_LEGACY_PAYMENT_WRONG_RUN_FALSE_RECONCILIATION'; END IF;
+END $terminal_without_run$;
+INSERT INTO public.powerhub_message_automation_runs
+ (tenant_id,site_id,automation_id,occurrence_key,status,requested,queued,started_at,finished_at,lease_until)
+VALUES (:cba_legacy_tenant_id,:cba_legacy_site_id,:cba_legacy_automation_id,
+ 'fixture-occurrence','completed',1,1,transaction_timestamp(),transaction_timestamp(),transaction_timestamp());
 DO $terminal$
 BEGIN
  IF NOT EXISTS (SELECT 1 FROM legacy_gap WHERE missing_event=1 AND exact_legacy_terminal_evidence=1
    AND disposition='LEGACY_PAYMENT_TERMINAL_EVIDENCE_REQUIRES_REVIEW' AND NOT cutover_authorized)
  THEN RAISE EXCEPTION 'CB_A_LEGACY_PAYMENT_TERMINAL_EVIDENCE_MISMATCH'; END IF;
 END $terminal$;
+\echo PR359_CBA_LEGACY_TERMINAL_RUN_SCOPE_PASS wrong_occurrence_unverified=true exact_legacy_run_required=true cutover_authorized=false
 SAVEPOINT shadow_legacy_message;
 ALTER TABLE public.notification_messages DISABLE TRIGGER powerhub_guard_unified_automation_insert_cba;
 INSERT INTO public.notification_messages(tenant_id,subscriber_id,channel,event_type,recipient,status,
