@@ -47,6 +47,8 @@ const candidateRoots=[
   "supabase/tests/fixtures/pr359_cba_historical_acl_hardening_candidate_20261217.sql",
   "supabase/tests/pr359_cba_historical_acl_boundary.sql",
   "server/powerhub.ts",
+  "shared/supplier-correction-replay.ts",
+  "client/src/components/finance/FinancialSupplierPaymentCorrectionWorkspace.tsx",
   "client/src/components/BulkSubscriberImport.tsx",
   "client/src/lib/subscriber-import.ts",
   "client/src/lib/subscriber-import.test.ts",

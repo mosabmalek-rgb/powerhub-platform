@@ -23,6 +23,7 @@ import { buildFinancialCloseReadiness } from "./financial-close-readiness";
 import { financialCloseReadinessScope } from "./financial-d9-scope";
 import { isBoundGLDocumentAudit, validateGLMonthlyComparison } from "./financial-gl-comparison";
 import { validateGLTrend } from "./financial-gl-trend";
+import { isSupplierCorrectionReplayBusy, supplierCorrectionReplayBusyNotice } from "../shared/supplier-correction-replay";
 import { validDepositCorrectionEvidence, type DepositCorrectionEvidence } from "./financial-deposit-correction-evidence";
 import { buildDashboardKpiRevisions, DASHBOARD_KPI_REVISION_ENTITIES } from "./dashboard-kpi-revisions";
 import { invoiceDeliveryPolicyFromSetting, isInvoiceDeliveryChannelEnabled, resolveInvoiceNotificationChannels } from "./notification-channels";
@@ -5485,6 +5486,8 @@ export const powerhubRouter = router({
           p_tenant_id:access.tenantId,p_site_id:input.siteId,
           p_correction_id:input.correctionId,p_approver_id:ctx.user.id,
         });
+      if (isSupplierCorrectionReplayBusy(error))
+        throw new TRPCError({code:"CONFLICT",message:supplierCorrectionReplayBusyNotice});
       if(error||!data||typeof data!=="object"||Array.isArray(data))
         throw new TRPCError({code:"CONFLICT",
           message:"تعذّر الاعتماد الذري؛ مُنع النجاح الجزئي. تحقق من فصل المُعد عن المعتمد وصحة المصدر."});

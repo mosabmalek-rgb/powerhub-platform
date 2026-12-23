@@ -45,8 +45,8 @@
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "7716aba47a7330819a78ae0219930b1bd26a1cf0",
-      "line": 889,
+      "blob": "4da3f070e309b875109c01f36dc9e90033643173",
+      "line": 890,
       "classification": "inline_literal_union",
       "targets": [
         "powerhub_pull_hr_sync_delta",
@@ -59,8 +59,8 @@
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "7716aba47a7330819a78ae0219930b1bd26a1cf0",
-      "line": 990,
+      "blob": "4da3f070e309b875109c01f36dc9e90033643173",
+      "line": 991,
       "classification": "inline_literal_union",
       "targets": [
         "powerhub_get_hr_sync_snapshot",
@@ -73,8 +73,8 @@
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "7716aba47a7330819a78ae0219930b1bd26a1cf0",
-      "line": 1975,
+      "blob": "4da3f070e309b875109c01f36dc9e90033643173",
+      "line": 1976,
       "classification": "inline_literal_union",
       "targets": [
         "powerhub_assign_existing_staff",
@@ -84,8 +84,8 @@
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "7716aba47a7330819a78ae0219930b1bd26a1cf0",
-      "line": 2908,
+      "blob": "4da3f070e309b875109c01f36dc9e90033643173",
+      "line": 2909,
       "classification": "local_literal_union",
       "targets": [
         "powerhub_create_subscriber_with_opening_reading",
