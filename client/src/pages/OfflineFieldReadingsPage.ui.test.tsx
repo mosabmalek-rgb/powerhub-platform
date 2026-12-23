@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import OfflineFieldReadingsPage from "./OfflineFieldReadingsPage";
 
 vi.hoisted(()=>{vi.stubEnv("VITE_POWERHUB_CBA_OFFLINE_PUBLIC_JWK","test-pin");});
-const mock=vi.hoisted(()=>({online:true,lease:vi.fn(),verify:vi.fn(),drafts:vi.fn(),grant:vi.fn(),reconnect:vi.fn(),issue:vi.fn(),ack:vi.fn()}));
+const mock=vi.hoisted(()=>({online:true,lease:vi.fn(),verify:vi.fn(),durableFloor:0,drafts:vi.fn(),grant:vi.fn(),reconnect:vi.fn(),issue:vi.fn(),ack:vi.fn()}));
 vi.mock("@/_core/hooks/useAuth",()=>({useAuth:()=>({
  user:{id:7,openId:"user",role:"user",accountStatus:"active"},
  isAuthenticated:true,isOnlineAuthenticated:true,
@@ -12,13 +12,21 @@ vi.mock("@/_core/hooks/useAuth",()=>({useAuth:()=>({
 vi.mock("@/lib/offline-connectivity",()=>({usePowerHubConnectivity:()=>({isOnline:mock.online,isChecking:false})}));
 vi.mock("@/lib/offline-auth",()=>({getPowerHubDeviceId:async()=>"device",getValidOfflineAuthLease:mock.lease}));
 vi.mock("@/lib/offline-reading-runtime-store",()=>({importFieldReadingPublicPin:async()=>({}),readStoredFieldGrant:mock.grant,fieldGrantMatchesScope:(grant:any,scope:any)=>grant.binding.siteId===scope.siteId}));
-vi.mock("@/lib/offline-reading-grant-candidate",()=>({authorizeCandidateReadingGrant:mock.verify}));
+vi.mock("@/lib/offline-reading-grant-candidate",()=>({
+ authorizeCandidateReadingGrant:mock.verify,
+ inspectCandidateReadingGrant:async(token:string,pins:{expiresAt:number},now:number)=>{
+  const floor=Math.max(now,mock.durableFloor);
+  const grant=await mock.verify(token,pins,floor);
+  if(floor>=pins.expiresAt)return {state:"expired",observedAt:floor};
+  return grant?{state:"valid",grant}:null;
+ },
+}));
 vi.mock("@/lib/offline-field-review-store-candidate",()=>({readPendingFieldReadings:mock.drafts,acknowledgePendingFieldReading:mock.ack}));
 vi.mock("@/lib/trpc",()=>({trpc:{powerhub:{offlineReadings:{
  issue:{useMutation:()=>({mutateAsync:mock.issue})},reconnectReview:{useMutation:()=>({mutateAsync:mock.reconnect})},
 }}}}));
 vi.mock("@/lib/offline-sync-lock",()=>({withOfflineSyncLock:async(_:unknown,work:()=>Promise<unknown>)=>({acquired:true,value:await work()})}));
-afterEach(()=>{cleanup();vi.unstubAllGlobals();vi.unstubAllEnvs();vi.useRealTimers();vi.resetAllMocks();});
+afterEach(()=>{cleanup();mock.durableFloor=0;vi.unstubAllGlobals();vi.unstubAllEnvs();vi.useRealTimers();vi.resetAllMocks();});
 
 it("does not publish a stale online roster after going offline without a local lease",async()=>{
  vi.stubGlobal("navigator",{...navigator,locks:{}});
@@ -144,7 +152,7 @@ it("retains expired drafts across online reconnect without issuing or writing",a
  expect(mock.ack).not.toHaveBeenCalled();
 });
 
-it("keeps same-cycle recovery available after the browser clock moves back across an observed deadline",async()=>{
+it.each([false,true])("keeps same-cycle recovery after a clock rewind (remount: %s)",async(remount)=>{
  vi.stubGlobal("navigator",{...navigator,locks:{},onLine:false});
  vi.useFakeTimers();
  const before=new Date("2026-12-19T05:00:00.000Z");
@@ -161,14 +169,18 @@ it("keeps same-cycle recovery available after the browser clock moves back acros
  mock.issue.mockResolvedValue(renewed);
  mock.reconnect.mockResolvedValue({readingId:17});
  mock.ack.mockResolvedValue(true);
- const {rerender}=render(<OfflineFieldReadingsPage siteId={11}/>);
+ const {rerender,unmount}=render(<OfflineFieldReadingsPage siteId={11}/>);
  await act(async()=>{});
  expect(screen.getByRole("option",{name:"23"})).toBeTruthy();
  await act(async()=>{await vi.advanceTimersByTimeAsync(1000);});
  vi.setSystemTime(before);
  vi.stubGlobal("navigator",{...navigator,locks:{},onLine:true});
  mock.online=true;
- rerender(<OfflineFieldReadingsPage siteId={11}/>);
+ if(remount){
+  unmount();
+  mock.durableFloor=expiresAt; // Simulate the earlier authenticated IDB observation.
+  render(<OfflineFieldReadingsPage siteId={11}/>);
+ }else rerender(<OfflineFieldReadingsPage siteId={11}/>);
  await act(async()=>{});
  expect(screen.queryByRole("combobox")).toBeNull();
  expect((screen.getByRole("button",{name:"إرسال القراءات للمراجعة"}) as HTMLButtonElement).disabled).toBe(true);

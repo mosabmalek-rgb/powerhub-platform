@@ -36,7 +36,7 @@ async function observeGrantClock(pins: OfflineReadingPins, now: number) {
 
 /** The pinned expiry authenticates the metadata before recording observations,
  * even when an otherwise genuine grant is already expired at the current time. */
-export async function authorizeCandidateReadingGrant(
+export async function inspectCandidateReadingGrant(
   token: string, pins: OfflineReadingPins, now: number,
 ) {
   if (!Number.isSafeInteger(pins.expiresAt) || pins.expiresAt <= 1) return null;
@@ -46,11 +46,19 @@ export async function authorizeCandidateReadingGrant(
   if (matchesPin?.expiresAt !== pins.expiresAt) return null;
   try {
     const floor = await observeGrantClock(pins, now);
+    // Expiry is distinct from invalid data. Expose no roster for an expired
+    // grant, but allow UI to offer authenticated same-cycle review recovery.
+    if (floor >= pins.expiresAt) return { state: "expired", observedAt: floor } as const;
     const grant = await verifyOfflineReadingGrant(token, pins.publicKey, pins.binding, floor);
-    return grant ? { ...grant, roster } : null;
+    return grant ? { state: "valid", grant: { ...grant, roster } } as const : null;
   } catch {
     return null;
   }
+}
+
+export async function authorizeCandidateReadingGrant(token: string, pins: OfflineReadingPins, now: number) {
+  const inspected = await inspectCandidateReadingGrant(token, pins, now);
+  return inspected?.state === "valid" ? inspected.grant : null;
 }
 
 /** Read only drafts for the verified actor/device/cycle, never the financial Outbox. */

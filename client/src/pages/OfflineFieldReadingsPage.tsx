@@ -3,7 +3,7 @@ import { getPowerHubDeviceId, getValidOfflineAuthLease } from "@/lib/offline-aut
 import { usePowerHubConnectivity } from "@/lib/offline-connectivity";
 import { trpc } from "@/lib/trpc";
 import { withOfflineSyncLock } from "@/lib/offline-sync-lock";
-import { authorizeCandidateReadingGrant, enqueueCandidateGrantReading } from "@/lib/offline-reading-grant-candidate";
+import { authorizeCandidateReadingGrant, inspectCandidateReadingGrant, enqueueCandidateGrantReading } from "@/lib/offline-reading-grant-candidate";
 import { acknowledgePendingFieldReading, readPendingFieldReadings, type ManualReadingDraft } from "@/lib/offline-field-review-store-candidate";
 import { fieldGrantMatchesScope, importFieldReadingPublicPin, readStoredFieldGrant, saveStoredFieldGrant, type FieldReadingScope } from "@/lib/offline-reading-runtime-store";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -11,7 +11,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 const pinConfiguration=import.meta.env.VITE_POWERHUB_CBA_OFFLINE_PUBLIC_JWK;
 export const offlineFieldReadingUiConfigured=Boolean(pinConfiguration);
 type Scope=Omit<FieldReadingScope,"deviceId">;
-type Snapshot={ids:readonly number[];pending:number;expiresAt:number;valid:boolean};
+type Snapshot={ids:readonly number[];pending:number;expiresAt:number;valid:boolean;expired:boolean};
 
 function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
  const issue=trpc.powerhub.offlineReadings.issue.useMutation();
@@ -52,14 +52,15 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
    const grant=await readStoredFieldGrant(scope);
    if(!current())return;
    if(!grant){setSnapshot(null);return;}
-   const verified=await authorizeCandidateReadingGrant(grant.token,{...grant,publicKey},Math.floor(observedNow()/1000));
+   const grantState=await inspectCandidateReadingGrant(grant.token,{...grant,publicKey},Math.floor(observedNow()/1000));
    // Keep unsent drafts across expiry without exposing the roster.
    const drafts=await readPendingFieldReadings(grant.binding);
    const leaseValid=latestOnline.current||Boolean(await getValidOfflineAuthLease(scope.userId));
    if(!current())return;
    if(!leaseValid){setSnapshot(null);return;}
-   const valid=Boolean(verified)&&observedNow()<grant.expiresAt*1000;
-   setSnapshot({ids:valid?verified?.roster??[]:[],pending:drafts.length,expiresAt:grant.expiresAt,valid});
+   const valid=grantState?.state==="valid"&&observedNow()<grant.expiresAt*1000;
+   setSnapshot({ids:valid?grantState.grant.roster:[],pending:drafts.length,expiresAt:grant.expiresAt,valid,
+    expired:grantState?.state==="expired"||(grantState?.state==="valid"&&!valid)});
   }catch{
    if(current())setSnapshot(null);
   }
@@ -77,7 +78,7 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
   const timer=window.setTimeout(()=>{
    observedExpiryMs.current=Math.max(observedExpiryMs.current,deadline);
    setSnapshot(current=>current?.expiresAt===deadline/1000
-    ?{...current,ids:[],valid:false}:current);
+    ?{...current,ids:[],valid:false,expired:true}:current);
    void inspect(); // Persist the expiry observation in the existing grant clock store.
   },Math.max(0,deadline-Date.now()));
   return()=>window.clearTimeout(timer);
@@ -105,9 +106,12 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
     }
     if(!prior||!pins)throw new Error("لا يوجد تصريح محفوظ.");
     const recovering=action==="recover";
+    let recoveryClockFloor=0;
     if(recovering){
-     if(!latestOnline.current||navigator.onLine!==true||Math.floor(observedNow()/1000)<prior.expiresAt)
+     const state=await inspectCandidateReadingGrant(prior.token,pins,Math.floor(observedNow()/1000));
+     if(!latestOnline.current||navigator.onLine!==true||state?.state!=="expired")
       throw new Error("استرداد المسودات المنتهية يتطلب اتصالًا وتصريحًا منتهيًا.");
+     recoveryClockFloor=state.observedAt;
     }else if(!await authorizeCandidateReadingGrant(prior.token,pins,Math.floor(observedNow()/1000)))
      throw new Error("لا يوجد تصريح صالح؛ المسودات محفوظة دون إرسال.");
     if(action==="capture"){
@@ -133,7 +137,7 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
        Object.entries(prior.binding).some(([key,v])=>renewed.binding[key as keyof typeof renewed.binding]!==v)||
        renewed.token===prior.token||renewed.expiresAt<=prior.expiresAt)
       throw new Error("تعذر الحصول على تصريح جديد لنفس الدورة والنطاق؛ المسودات محفوظة.");
-     const verified=await authorizeCandidateReadingGrant(renewed.token,{...renewed,publicKey},Math.floor(observedNow()/1000));
+     const verified=await authorizeCandidateReadingGrant(renewed.token,{...renewed,publicKey},Math.max(recoveryClockFloor,Math.floor(observedNow()/1000)));
      if(!verified)throw new Error("تعذر التحقق من التصريح الجديد؛ المسودات محفوظة.");
      recoveryGrant=renewed;
      recoveryRoster=new Set(verified.roster);
@@ -176,13 +180,13 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
  return <section className="space-y-4 rounded-xl border border-white/10 p-5">
   <p className="text-sm text-slate-300">هذه المساحة للقراءات الميدانية فقط. لا تصدر فواتير ولا تعتمد أو ترحل أي عملية مالية.</p>
   {snapshot?<p role="status">{snapshot.valid?"التصريح صالح حتى "+new Date(snapshot.expiresAt*1000).toLocaleString("ar-PS"):"التصريح غير صالح؛ المسودات محفوظة"} — المسودات: {snapshot.pending}</p>:<p>لا يوجد تصريح محفوظ لهذا الفرع والجهاز.</p>}
-  {online&&snapshot&&!snapshot.valid&&snapshot.pending>0?<p role="status" className="text-amber-200">
+  {online&&snapshot?.expired&&snapshot.pending>0?<p role="status" className="text-amber-200">
    التصريح المنتهي لا يسمح بالإرسال. يمكن محاولة الاسترداد بتصريح جديد لنفس الدورة. لا تحذف بيانات المتصفح؛ تبقى المسودات على هذا الجهاز.
   </p>:null}
   {online?<div className="flex flex-wrap gap-3">
    <button type="button" disabled={busy||Boolean(snapshot?.pending)} onClick={()=>void perform("issue")} className="rounded border px-4 py-2">إصدار أو تجديد التصريح</button>
    <button type="button" disabled={busy||!snapshot?.valid||!snapshot.pending} onClick={()=>void perform("sync")} className="rounded border px-4 py-2">إرسال القراءات للمراجعة</button>
-   {snapshot&&!snapshot.valid&&snapshot.pending>0&&observedNow()>=snapshot.expiresAt*1000?<button type="button" disabled={busy} onClick={()=>void perform("recover")} className="rounded border px-4 py-2">استرداد مسودات الدورة الحالية بتصريح جديد</button>:null}
+   {snapshot?.expired&&snapshot.pending>0?<button type="button" disabled={busy} onClick={()=>void perform("recover")} className="rounded border px-4 py-2">استرداد مسودات الدورة الحالية بتصريح جديد</button>:null}
   </div>:snapshot?.valid?<form className="space-y-3" onSubmit={event=>{event.preventDefault();void perform("capture");}}>
    <label className="block">المشترك<select aria-label="المشترك" required value={subscriber} onChange={event=>setSubscriber(event.target.value)} className="block w-full rounded border bg-[#111823] p-2"><option value="">اختر رقم المشترك</option>{snapshot.ids.map(id=><option key={id} value={id}>{id}</option>)}</select></label>
    <label className="block">قراءة العداد<input aria-label="قراءة العداد" required inputMode="decimal" value={value} onChange={event=>setValue(event.target.value)} className="block w-full rounded border bg-[#111823] p-2"/></label>
