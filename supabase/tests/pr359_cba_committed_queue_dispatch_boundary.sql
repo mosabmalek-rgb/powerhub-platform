@@ -11,6 +11,18 @@ SELECT id AS cba_preflight_tenant_id FROM public.tenants WHERE slug='cba-a2-vis-
 CREATE TEMP VIEW cba_a2_cutover_preflight AS
 -- @CBA_PREFLIGHT_QUERY@
 GRANT SELECT ON cba_a2_cutover_preflight TO service_role;
+-- Exercise the persisted-drift diagnostic through a read-only projection.
+-- Never alter the fenced message or disable its immutable producer guard.
+CREATE TEMP TABLE cba_overdue_projection_keys(id bigint PRIMARY KEY);
+CREATE TEMP VIEW cba_overdue_malformed_projection AS
+SELECT m.id,m.tenant_id,m.automation_id,m.producer_attempt_id,m.provider_request_started_at,
+ m.status,m.site_id,m.event_type,m.payment_id,m.subscriber_id,m.invoice_id,m.channel,
+ m.operation_key,m.send_type,m.schedule_type,
+ CASE WHEN k.id IS NULL THEN m.payload
+      ELSE jsonb_set(m.payload,'{operationKey}',to_jsonb(m.operation_key||':wrong')) END AS payload
+FROM public.notification_messages m LEFT JOIN pg_temp.cba_overdue_projection_keys k ON k.id=m.id;
+CREATE TEMP VIEW cba_a2_cutover_projected_preflight AS
+-- @CBA_PROJECTED_PREFLIGHT_QUERY@
 
 -- A JSON-only legacy receipt is not attributable to a trusted automation,
 -- but the tenant-wide handoff must not discard evidence of its existence.
@@ -397,23 +409,33 @@ BEGIN
   THEN RAISE EXCEPTION 'CB_A_PREFLIGHT_REJECTED_ELIGIBLE_OVERDUE_SOURCE'; END IF;
   SELECT m.id,to_jsonb(m) INTO STRICT message_key,before_message FROM public.notification_messages m
    WHERE m.tenant_id=tenant_key AND m.operation_key=op;
-  -- Keep the valid invoice and fenced occurrence, but change the reminder
-  -- identity in its payload. This cannot be reported as resolved custody.
+  -- The live guard rejects these changes. A read-only projection simulates
+  -- carried-forward data drift without mutating the message.
   BEGIN
    UPDATE public.notification_messages SET payload=jsonb_set(payload,'{operationKey}',to_jsonb(op||':wrong'))
     WHERE id=message_key AND tenant_id=tenant_key;
-   IF NOT EXISTS(SELECT 1 FROM cba_a2_cutover_preflight q WHERE q.automation_id=automation_key
+   RAISE EXCEPTION 'CB_A_FENCED_OVERDUE_MUTATION_NOT_BLOCKED';
+  EXCEPTION WHEN SQLSTATE '55000' THEN
+   IF SQLERRM IS DISTINCT FROM 'AUTOMATION_PRODUCER_IDENTITY_IMMUTABLE' THEN RAISE; END IF;
+  END;
+  BEGIN
+   INSERT INTO pg_temp.cba_overdue_projection_keys VALUES(message_key);
+   IF NOT EXISTS(SELECT 1 FROM cba_a2_cutover_projected_preflight q WHERE q.automation_id=automation_key
      AND q.disposition='FENCED_OVERDUE_SOURCE_REQUIRES_RECONCILIATION'
      AND q.fenced_messages=1 AND NOT q.cutover_authorized)
    THEN RAISE EXCEPTION 'CB_A_PREFLIGHT_MISSED_OVERDUE_KEY_MISMATCH'; END IF;
+   IF NOT EXISTS(SELECT 1 FROM cba_a2_cutover_preflight q WHERE q.automation_id=automation_key
+     AND q.disposition='NO_BLOCKER_OBSERVED_IN_SNAPSHOT' AND NOT q.cutover_authorized)
+   THEN RAISE EXCEPTION 'CB_A_OVERDUE_PROJECTION_TOUCHED_ACTUAL_QUEUE'; END IF;
    RAISE EXCEPTION USING ERRCODE='ZC201', MESSAGE='ROLLBACK_OVERDUE_KEY_FIXTURE';
   EXCEPTION WHEN SQLSTATE 'ZC201' THEN NULL;
   END;
-  IF (SELECT to_jsonb(m) FROM public.notification_messages m WHERE m.id=message_key) IS DISTINCT FROM before_message
-    OR NOT EXISTS(SELECT 1 FROM cba_a2_cutover_preflight q WHERE q.automation_id=automation_key
+  IF EXISTS(SELECT 1 FROM pg_temp.cba_overdue_projection_keys)
+    OR (SELECT to_jsonb(m) FROM public.notification_messages m WHERE m.id=message_key) IS DISTINCT FROM before_message
+    OR NOT EXISTS(SELECT 1 FROM cba_a2_cutover_projected_preflight q WHERE q.automation_id=automation_key
      AND q.disposition='NO_BLOCKER_OBSERVED_IN_SNAPSHOT' AND NOT q.cutover_authorized)
   THEN RAISE EXCEPTION 'CB_A_PREFLIGHT_OVERDUE_KEY_ROLLBACK_MISMATCH'; END IF;
-  RAISE NOTICE 'PR359_CBA_RESTORED_FENCED_OVERDUE_IDENTITY_PASS mismatched_key_reported=true rollback_restored_valid_identity=true no_provider_call=true';
+  RAISE NOTICE 'PR359_CBA_RESTORED_FENCED_OVERDUE_IDENTITY_PASS mismatched_key_reported=true immutable_guard_intact=true queue_unchanged=true no_provider_call=true';
   UPDATE public.invoices SET status='paid',paid_amount=10,balance_due=0
    WHERE id=invoice_key AND tenant_id=tenant_key AND site_id=site_key;
   IF NOT EXISTS(SELECT 1 FROM cba_a2_cutover_preflight q WHERE q.automation_id=automation_key
