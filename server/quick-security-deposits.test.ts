@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { quickSecurityDepositsRouter } from "./quick-security-deposits";
 
-const state = vi.hoisted(() => ({ access: vi.fn(), rpc: vi.fn(), accountsResult: vi.fn(), linksResult: vi.fn(), accountScope: vi.fn(), linkScope: vi.fn() }));
+const state = vi.hoisted(() => ({ access: vi.fn(), rpc: vi.fn(), accountsResult: vi.fn(), linksResult: vi.fn(), accountScope: vi.fn(), linkScope: vi.fn(), linkFilter: vi.fn() }));
 vi.mock("./powerhub-supabase", () => ({ requireSupabaseSiteRole: state.access }));
 vi.mock("./supabase-admin", () => ({
   supabaseAdmin: () => ({
@@ -13,12 +13,15 @@ vi.mock("./supabase-admin", () => ({
             state.accountScope(column, value);
             return { eq: (key: string, active: boolean) => {
               state.accountScope(key, active);
-              return { order: state.accountsResult };
+              return { order: () => ({ range: state.accountsResult }) };
             } };
           }
           if (table === "company_account_sites") {
             state.linkScope(column, value);
-            return { in: state.linksResult };
+            return { in: (column: string, ids: number[]) => {
+              state.linkFilter(column, ids);
+              return { order: () => ({ order: () => ({ range: state.linksResult }) }) };
+            } };
           }
           return { maybeSingle: async () => ({ data: null, error: null }) };
         },
@@ -73,20 +76,61 @@ describe("quick deposit account choices", () => {
       {id:10,name:"Branch cash",account_type:"cash"},
       {id:11,name:"Other branch",account_type:"palpay"},
       {id:12,name:"Unrestricted bank",account_type:"bank"},
-    ],error:null});
-    state.linksResult.mockResolvedValue({data:[{account_id:10,site_id:7},{account_id:11,site_id:8}],error:null});
+    ],count:3,error:null});
+    state.linksResult.mockResolvedValue({data:[{account_id:10,site_id:7},{account_id:11,site_id:8}],count:2,error:null});
     await expect(caller().accounts({siteId:7})).resolves.toEqual([
       {id:10,name:"Branch cash",cash:true},{id:12,name:"Unrestricted bank",cash:false},
     ]);
     expect(state.accountScope.mock.calls).toEqual([["tenant_id",2],["is_active",true]]);
     expect(state.linkScope).toHaveBeenCalledWith("tenant_id",2);
-    expect(state.linksResult).toHaveBeenCalledWith("account_id",[10,11,12]);
+    expect(state.linkFilter).toHaveBeenCalledWith("account_id",[10,11,12]);
+    expect(state.linksResult).toHaveBeenCalledWith(0,99);
     expect(state.rpc).not.toHaveBeenCalled();
   });
   it("does not return account choices when their branch scope could not be read", async () => {
     state.access.mockResolvedValue({tenantId:2});
-    state.accountsResult.mockResolvedValue({data:[{id:10,name:"Cash",account_type:"cash"}],error:null});
+    state.accountsResult.mockResolvedValue({data:[{id:10,name:"Cash",account_type:"cash"}],count:1,error:null});
     state.linksResult.mockResolvedValue({data:null,error:{message:"query failed"}});
+    await expect(caller().accounts({siteId:7})).rejects.toMatchObject({code:"INTERNAL_SERVER_ERROR"});
+  });
+  it("does not mistake an account with a later-page link for an unrestricted account", async () => {
+    state.access.mockResolvedValue({tenantId:2});
+    state.accountsResult
+      .mockResolvedValueOnce({data:[{id:10,name:"Local",account_type:"cash"}],count:3,error:null})
+      .mockResolvedValueOnce({data:[{id:11,name:"Remote",account_type:"cash"},{id:12,name:"Open",account_type:"bank"}],count:3,error:null});
+    state.linksResult
+      .mockResolvedValueOnce({data:[{account_id:10,site_id:7}],count:2,error:null})
+      .mockResolvedValueOnce({data:[{account_id:11,site_id:8}],count:2,error:null});
+    await expect(caller().accounts({siteId:7})).resolves.toEqual([
+      {id:10,name:"Local",cash:true},{id:12,name:"Open",cash:false},
+    ]);
+    expect(state.accountsResult.mock.calls).toEqual([[0,99],[1,100]]);
+    expect(state.linksResult.mock.calls).toEqual([[0,99],[1,100]]);
+  });
+  it("keeps account-link filters bounded across multiple account pages", async () => {
+    state.access.mockResolvedValue({tenantId:2});
+    const rows = Array.from({length:101}, (_, i) => ({id:i+1,name:String(i+1),account_type:"cash"}));
+    state.accountsResult
+      .mockResolvedValueOnce({data:rows.slice(0,100),count:101,error:null})
+      .mockResolvedValueOnce({data:rows.slice(100),count:101,error:null});
+    state.linksResult
+      .mockResolvedValueOnce({data:[],count:0,error:null})
+      .mockResolvedValueOnce({data:[{account_id:101,site_id:8}],count:1,error:null});
+    await expect(caller().accounts({siteId:7})).resolves.toHaveLength(100);
+    expect(state.linkFilter.mock.calls).toEqual([
+      ["account_id",rows.slice(0,100).map(row => row.id)],["account_id",[101]],
+    ]);
+  });
+  it.each([
+    {data:[],count:2,error:null},
+    {data:[{account_id:10,site_id:7}],count:2,error:null},
+    {data:[{account_id:11,site_id:8}],count:3,error:null},
+  ])("fails closed if a link page is missing, repeated, or count drifted (%j)", async (secondPage) => {
+    state.access.mockResolvedValue({tenantId:2});
+    state.accountsResult.mockResolvedValue({data:[{id:10,name:"Cash",account_type:"cash"}],count:1,error:null});
+    state.linksResult
+      .mockResolvedValueOnce({data:[{account_id:10,site_id:7}],count:2,error:null})
+      .mockResolvedValueOnce(secondPage);
     await expect(caller().accounts({siteId:7})).rejects.toMatchObject({code:"INTERNAL_SERVER_ERROR"});
   });
 });

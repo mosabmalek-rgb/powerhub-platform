@@ -10,20 +10,64 @@ const siteId = z.number().int().positive();
 const accessFor = (userId: number, site: number) =>
   requireSupabaseSiteRole(userId, site, ["owner", "manager", "accountant"], "collectPayments");
 
+const ACCOUNT_PAGE_SIZE = 100;
+
+// PostgREST can cap an otherwise successful response. A truncated list of
+// account/site links must never make an account appear unrestricted.
+async function readAccountPages<T>(
+  read: (from: number, to: number) => PromiseLike<{
+    data: T[] | null; count: number | null; error: unknown;
+  }>,
+  identity: (row: T) => string,
+  message: string,
+): Promise<T[]> {
+  const rows: T[] = [];
+  const identities = new Set<string>();
+  let total: number | undefined;
+  for (;;) {
+    const { data, count, error } = await read(rows.length, rows.length + ACCOUNT_PAGE_SIZE - 1);
+    if (error || !Array.isArray(data) || count === null || !Number.isSafeInteger(count)
+      || count < 0 || (total !== undefined && total !== count)
+      || rows.length + data.length > count || data.length > ACCOUNT_PAGE_SIZE
+      || (data.length === 0 && rows.length < count)) {
+      throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message });
+    }
+    total = count;
+    for (const row of data) {
+      const key = identity(row);
+      if (identities.has(key)) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message });
+      identities.add(key);
+      rows.push(row);
+    }
+    if (rows.length === total) return rows;
+  }
+}
+
 export const quickSecurityDepositsRouter = router({
   accounts: protectedProcedure.input(z.object({ siteId })).query(async ({ ctx, input }) => {
     const { tenantId } = await accessFor(ctx.user.id, input.siteId);
     const admin = supabaseAdmin();
-    const { data, error } = await admin.from("company_accounts").select("id,name,account_type")
-      .eq("tenant_id", tenantId).eq("is_active", true).order("id");
-    if (error) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر تحميل الحسابات المستقبلة للتأمين." });
-    if (!data?.length) return [];
-    const links = await admin.from("company_account_sites").select("account_id,site_id")
-      .eq("tenant_id", tenantId).in("account_id", data.map(row => Number(row.id)));
-    if (links.error) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر تأكيد نطاق الحسابات المستقبلة للتأمين." });
-    const linked = new Set((links.data ?? []).map(row => Number(row.account_id)));
-    const local = new Set((links.data ?? []).filter(row => Number(row.site_id) === input.siteId).map(row => Number(row.account_id)));
-    return data.filter(row => !linked.has(Number(row.id)) || local.has(Number(row.id)))
+    const accountRows = await readAccountPages(
+      (from, to) => admin.from("company_accounts").select("id,name,account_type", { count: "exact" })
+        .eq("tenant_id", tenantId).eq("is_active", true).order("id").range(from, to),
+      row => String(row.id), "تعذر تحميل الحسابات المستقبلة للتأمين.",
+    );
+    const linked = new Set<number>();
+    const local = new Set<number>();
+    for (let offset = 0; offset < accountRows.length; offset += ACCOUNT_PAGE_SIZE) {
+      const ids = accountRows.slice(offset, offset + ACCOUNT_PAGE_SIZE).map(row => Number(row.id));
+      const links = await readAccountPages(
+        (from, to) => admin.from("company_account_sites").select("account_id,site_id", { count: "exact" })
+          .eq("tenant_id", tenantId).in("account_id", ids)
+          .order("account_id").order("site_id").range(from, to),
+        row => `${row.account_id}:${row.site_id}`, "تعذر تأكيد نطاق الحسابات المستقبلة للتأمين.",
+      );
+      for (const link of links) {
+        linked.add(Number(link.account_id));
+        if (Number(link.site_id) === input.siteId) local.add(Number(link.account_id));
+      }
+    }
+    return accountRows.filter(row => !linked.has(Number(row.id)) || local.has(Number(row.id)))
       .map(row => ({ id: Number(row.id), name: String(row.name), cash: row.account_type === "cash" }));
   }),
   receive: protectedProcedure.input(z.object({
