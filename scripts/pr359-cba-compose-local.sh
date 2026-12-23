@@ -529,7 +529,7 @@ if [[ "$kind" == historical-candidate ]]; then
   # has provisioned its disposable author. Both groups share the outer rollback.
   if {
     sed '$d' supabase/tests/pr359_cba_composed_a2_positive_run.sql
-    cat docs/security/pr359-cb-a-knowledge-seed-candidate-20261209.sql
+    cat docs/security/pr359-cb-a-knowledge-seed-candidate-20261209.sql supabase/tests/fixtures/pr359_cba_knowledge_author_gate_local.sql
     cat supabase/tests/fixtures/pr359_cba_knowledge_seed_candidate_20261209.sql
     printf '\nROLLBACK;\n'
   } | sql; then

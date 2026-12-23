@@ -1857,6 +1857,71 @@ SQL
   [[ "$(sql -qAt -c "SELECT NOT EXISTS(SELECT 1 FROM public.financial_gl_entries WHERE tenant_id=$tenant
     AND operation_key IN ('gl:inter-site:out:$inter_key','gl:inter-site:in:$inter_key'))" </dev/null)" == t ]]
   echo 'PR359_CBA_RESTORED_INTER_SITE_GL_ACCOUNT_ORDER_PASS actual_posting=true lower_account_first=true higher_account_free=true exact_replay=true rollback_clean=true global_order_approved=false' >&2
+  # Use two actual business operations on the same pair of accounts. Posting
+  # targets an earlier transfer, so no source-operation row is shared.
+  pair_key="$(sql -qAt -c 'SELECT gen_random_uuid()' </dev/null)"
+  [[ "$pair_key" =~ ^[0-9a-f-]{36}$ ]]
+  pair_transfer="SELECT public.powerhub_transfer_company_accounts_inter_site_idempotent(
+   $tenant,$sibling_site,$site,$actor,$sibling_account,$account,1,'Disposable paired contention','$pair_key')->>'alreadyCreated'"
+  pair_posting="SELECT public.powerhub_financial_gl_post_inter_site_source(
+   $tenant,$sibling_site,$gl_inter_source,$b416_checker)->>'alreadyPosted'"
+  for holder_lane in transfer posting; do
+    if [[ "$holder_lane" == transfer ]]; then
+      hold_call="$pair_transfer"; wait_call="$pair_posting"
+    else
+      hold_call="$pair_posting"; wait_call="$pair_transfer"
+    fi
+    rm -f "$work/release"
+    cba_hold_until_observed "$work" ROLLBACK >"$work/inter-business-holder-$holder_lane" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL idle_in_transaction_session_timeout='35s';
+SET LOCAL statement_timeout='22s';
+$hold_call;
+SET LOCAL application_name='cba_inter_business_holder';
+SQL
+    raw_holder=$!
+    holder_ready=false
+    for _ in $(seq 1 50); do
+      if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+        AND application_name='cba_inter_business_holder' AND state='idle in transaction' AND wait_event='ClientRead')" </dev/null)" == t ]]; then holder_ready=true; break; fi
+      kill -0 "$raw_holder" 2>/dev/null || break
+      sleep 0.1
+    done
+    [[ "$holder_ready" == true ]] || { cat "$work/inter-business-holder-$holder_lane" >&2; exit 1; }
+    sql -qAt >"$work/inter-business-waiter-$holder_lane" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL statement_timeout='26s';
+SET LOCAL application_name='cba_inter_business_waiter';
+$wait_call;
+ROLLBACK;
+SQL
+    writer=$!
+    blocked=false
+    for _ in $(seq 1 50); do
+      if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity w JOIN pg_stat_activity h
+        ON h.pid=ANY(pg_blocking_pids(w.pid)) WHERE w.datname=current_database() AND h.datname=current_database()
+        AND w.application_name='cba_inter_business_waiter' AND h.application_name='cba_inter_business_holder'
+        AND w.wait_event_type='Lock' AND w.wait_event <> 'advisory')" </dev/null)" == t ]]; then blocked=true; break; fi
+      kill -0 "$writer" 2>/dev/null || break
+      sleep 0.1
+    done
+    [[ "$blocked" == true ]] || { cat "$work/inter-business-waiter-$holder_lane" >&2; exit 1; }
+    : >"$work/release"
+    wait "$raw_holder" || { cat "$work/inter-business-holder-$holder_lane" >&2; exit 1; }; raw_holder=
+    wait "$writer" || { cat "$work/inter-business-waiter-$holder_lane" >&2; exit 1; }; writer=
+    grep -Fxq false "$work/inter-business-holder-$holder_lane"
+    grep -Fxq false "$work/inter-business-waiter-$holder_lane"
+    [[ "$(sql -qAt <<SQL
+SELECT NOT EXISTS(SELECT 1 FROM public.company_account_movement_operations WHERE tenant_id=$tenant AND operation_key='$pair_key')
+ AND NOT EXISTS(SELECT 1 FROM public.account_transactions WHERE tenant_id=$tenant AND description='Disposable paired contention')
+ AND NOT EXISTS(SELECT 1 FROM public.financial_gl_entries WHERE tenant_id=$tenant
+  AND operation_key IN ('gl:inter-site:out:$inter_key','gl:inter-site:in:$inter_key'));
+SQL
+)" == t ]]
+  done
+  echo 'PR359_CBA_RESTORED_INTER_SITE_TRANSFER_GL_PAIR_PASS both_start_orders=true exact_business_blocker=true both_rolled_back=true no_global_acceptance=true' >&2
   # D6 holds a calendar key while building a snapshot. Check whether an
   # active account row associated with that exact site is a reverse edge,
   # without treating a positive result as a proof about every close path.
