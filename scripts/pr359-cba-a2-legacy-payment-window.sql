@@ -90,6 +90,11 @@ untargeted_events AS (
           WHERE (r.tenant_id,r.site_id,r.automation_id)=(p.tenant_id,p.site_id,p.automation_id)
             AND r.occurrence_key=m.payload->>'occurrenceKey'
             AND r.producer_attempt_id IS NULL
+            -- A same-key placeholder or zero-queue finish cannot witness
+            -- receipt custody. A failed run can have queued an earlier page.
+            AND r.status IN ('completed','failed')
+            AND r.finished_at >= r.started_at
+            AND r.queued > 0 AND r.requested >= r.queued
         )
         AND m.producer_attempt_id IS NULL AND m.status IN ('delivered','read')
         AND nullif(btrim(m.provider_message_id),'') IS NOT NULL

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { compareProbes, readProbe, routineDetailDigest, incomingFkDetailDigest, verifyRestoredLockCohort } from './pr359-cba-compare-lock-cohort.mjs';
+import { compareProbes, readProbe, routineDetailDigest, incomingFkDetailDigest, triggerDetailDigest, verifyRestoredLockCohort } from './pr359-cba-compare-lock-cohort.mjs';
 
 const hash = c => c.repeat(64);
 const rows = (pairs, aggregate = routineDetailDigest(pairs)) =>
@@ -52,6 +52,9 @@ test('restored cohort requires complete relation and routine scope', () => {
     "public.child.fk"+i,["public.expenses","a",i===0?"c":"r",false,false,true,hash("f")],
   ]);
   full.push({kind:"incoming_fk_detail",objects:32,digest:incomingFkDetailDigest(pairs),detail:pairs});
+  assert.throws(()=>verifyRestoredLockCohort(JSON.stringify(full)),/Incomplete restored/);
+  const triggers = [["expenses.trigger",["public.guard()","O",7,hash("a"),hash("b")]]];
+  full.push({kind:"trigger_detail",objects:1,digest:triggerDetailDigest(triggers),detail:triggers});
   const serialized=JSON.stringify(full);
   assert.deepEqual(compareProbes(readProbe(serialized),readProbe(previous)).catalog.at(-1),
     {kind:"incoming_external_foreign_key",referenceObjects:32,targetObjects:null,identical:false});
@@ -61,15 +64,40 @@ test('restored cohort requires complete relation and routine scope', () => {
   assert.equal(actual.incomingFkWithReferentialWrites,1);
   assert.equal(actual.incomingFkDetailDigest,incomingFkDetailDigest(pairs));
   const edited=structuredClone(full);
-  edited.at(-1).detail[0][1][2]="n";
+  edited.at(-2).detail[0][1][2]="n";
   assert.throws(()=>verifyRestoredLockCohort(JSON.stringify(edited)),/Incoming FK detail digest mismatch/);
-  edited.at(-1).digest=incomingFkDetailDigest(edited.at(-1).detail);
+  edited.at(-2).digest=incomingFkDetailDigest(edited.at(-2).detail);
   assert.deepEqual(compareProbes(json(full),json(edited)).incomingForeignKeyComparison[0],
     {identity:"public.child.fk0",status:"different"});
   const duplicate=structuredClone(full);
-  duplicate.at(-1).detail[1][0]=duplicate.at(-1).detail[0][0];
+  duplicate.at(-2).detail[1][0]=duplicate.at(-2).detail[0][0];
   assert.throws(()=>json(duplicate),/duplicate incoming FK identity/);
   assert.equal(actual.globalOrderApproved,false);
   assert.throws(()=>verifyRestoredLockCohort(JSON.stringify(full.map(r=>r.kind==='relation'?{...r,objects:13}:r))),/Incomplete restored/);
   assert.throws(()=>verifyRestoredLockCohort(JSON.stringify([...full,{kind:'missing_routine',objects:1,digest:hash('1'),detail:['fn']} ])),/Incomplete restored/);
+});
+
+test('distinguishes installed trigger identity, enable state, and body drift without inferring a rank', () => {
+  const base = rows([['issued()',hash('1')]]);
+  const trigger = (details) => {
+    const adjusted = base.map(r => r.kind === 'trigger' ? {...r,objects:details.length} : r);
+    return [...adjusted,{kind:'trigger_detail',objects:details.length,digest:triggerDetailDigest(details),detail:details}];
+  };
+  const a=['expenses.guard',['public.guard()','O',7,hash('a'),hash('b')]];
+  const b=['expenses.delta',['public.delta()','O',5,hash('c'),hash('d')]];
+  const c=['expenses.guard',['public.guard()','D',7,hash('a'),hash('b')]];
+  const d=['expenses.new',['public.delta()','A',5,hash('c'),hash('e')]];
+  assert.deepEqual(compareProbes(psql(trigger([a,b])),json(trigger([c,d]))).triggerComparison,[
+    {identity:'expenses.delta',status:'reference_only',referenceEnabled:'O',targetEnabled:null},
+    {identity:'expenses.guard',status:'different',referenceEnabled:'O',targetEnabled:'D'},
+    {identity:'expenses.new',status:'target_only',referenceEnabled:null,targetEnabled:'A'},
+  ]);
+  assert.equal(compareProbes(json(base),json(trigger([a,b]))).triggerComparison,null);
+  assert.throws(()=>json(trigger([a,a])),/duplicate installed trigger/);
+  const tampered=trigger([a,b]);
+  tampered.at(-1).detail=[c,b];
+  assert.throws(()=>json(tampered),/Trigger detail digest mismatch/);
+  const truncated=trigger([a,b]);
+  truncated.at(-1).detail.pop();
+  assert.throws(()=>json(truncated),/Trigger detail does not match summary/);
 });

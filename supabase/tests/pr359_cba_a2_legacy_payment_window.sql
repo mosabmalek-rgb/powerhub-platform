@@ -89,6 +89,32 @@ BEGIN
    AND disposition='LEGACY_PAYMENT_SOURCE_REQUIRES_RECONCILIATION' AND NOT cutover_authorized)
  THEN RAISE EXCEPTION 'CB_A_LEGACY_PAYMENT_WRONG_RUN_FALSE_RECONCILIATION'; END IF;
 END $terminal_without_run$;
+
+SAVEPOINT unsupported_exact_run;
+INSERT INTO public.powerhub_message_automation_runs
+ (tenant_id,site_id,automation_id,occurrence_key,status,requested,queued,started_at,finished_at,lease_until)
+VALUES (:cba_legacy_tenant_id,:cba_legacy_site_id,:cba_legacy_automation_id,
+ 'fixture-occurrence','skipped',0,0,transaction_timestamp(),transaction_timestamp(),transaction_timestamp());
+DO $empty_run$
+BEGIN
+ IF NOT EXISTS (SELECT 1 FROM legacy_gap WHERE missing_event=1 AND exact_legacy_terminal_evidence=0
+   AND disposition='LEGACY_PAYMENT_SOURCE_REQUIRES_RECONCILIATION' AND NOT cutover_authorized)
+ THEN RAISE EXCEPTION 'CB_A_LEGACY_PAYMENT_EMPTY_RUN_FALSE_CUSTODY'; END IF;
+END $empty_run$;
+ROLLBACK TO SAVEPOINT unsupported_exact_run;
+SAVEPOINT partial_failed_exact_run;
+INSERT INTO public.powerhub_message_automation_runs
+ (tenant_id,site_id,automation_id,occurrence_key,status,requested,queued,failed,started_at,finished_at,lease_until)
+VALUES (:cba_legacy_tenant_id,:cba_legacy_site_id,:cba_legacy_automation_id,
+ 'fixture-occurrence','failed',2,1,1,transaction_timestamp(),transaction_timestamp(),transaction_timestamp());
+DO $partial_run$
+BEGIN
+ IF NOT EXISTS (SELECT 1 FROM legacy_gap WHERE missing_event=1 AND exact_legacy_terminal_evidence=1
+   AND disposition='LEGACY_PAYMENT_TERMINAL_EVIDENCE_REQUIRES_REVIEW' AND NOT cutover_authorized)
+ THEN RAISE EXCEPTION 'CB_A_LEGACY_PAYMENT_PARTIAL_FAILED_RUN_EVIDENCE_LOST'; END IF;
+END $partial_run$;
+ROLLBACK TO SAVEPOINT partial_failed_exact_run;
+\echo PR359_CBA_LEGACY_TERMINAL_RUN_CUSTODY_PASS skipped_exact_run_unverified=true finalized_partial_failed_run_review_only=true cutover_authorized=false
 INSERT INTO public.powerhub_message_automation_runs
  (tenant_id,site_id,automation_id,occurrence_key,status,requested,queued,started_at,finished_at,lease_until)
 VALUES (:cba_legacy_tenant_id,:cba_legacy_site_id,:cba_legacy_automation_id,

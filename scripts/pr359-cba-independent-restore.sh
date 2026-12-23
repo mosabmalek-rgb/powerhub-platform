@@ -359,7 +359,7 @@ node --input-type=module -e '
  [[ "$(runtime_sql -qAt -c "SELECT to_jsonb(p)::text FROM public.platform_settings p WHERE p.setting_key='powerhub_public_url';" </dev/null)" == "$url_before" ]]
  echo 'PR359_CBA_LOCAL_PUBLIC_URL_BOOTSTRAP_PASS; all three runtime resolvers; exact replay; no delivery'
  runtime_sql -v cba_expected_correction_tables=5 < supabase/tests/pr359_cba_clean_start_boundary.sql
- runtime_sql < supabase/tests/pr359_cba_composed_runtime_role.sql
+ runtime_sql < supabase/tests/pr359_cba_composed_runtime_role.sql; runtime_sql -qAt < supabase/tests/pr359_cba_a5_shared_frontier.sql
  {
   sed '$d' supabase/tests/pr359_cba_composed_a2_positive_run.sql
   cat docs/security/pr359-cb-a-knowledge-seed-candidate-20261209.sql supabase/tests/fixtures/pr359_cba_knowledge_author_gate_local.sql
@@ -773,11 +773,11 @@ SQL
     $1=="relation" && $2==14 && $4=="" {relations++}
     $1=="routine" && $2>=10 && $4=="" {routines++; routine_count=$2; routine_hash=$3}
     $1=="routine_detail" && $4 ~ /^\[/ {details++; detail_count=$2; detail_hash=$3}
-    $1=="trigger" && $4=="" {triggers++}
+    $1=="trigger" && $4=="" {triggers++; trigger_count=$2} $1=="trigger_detail" && $4 ~ /^\[/ {trigger_details++; trigger_detail_count=$2}
     $1=="foreign_key" && $4=="" {fks++}
     $1=="incoming_external_foreign_key" && $4=="" {incoming_fks++; incoming_count=$2}
     $1=="incoming_fk_detail" && $4 ~ /^\[/ {incoming_details++; incoming_detail_count=$2}
-    END {exit(bad || NR!=7 || incoming_details!=1 || incoming_count!=incoming_detail_count || relations!=1 || routines!=1 || details!=1 || routine_count!=detail_count || routine_hash!=detail_hash || triggers!=1 || fks!=1 || incoming_fks!=1)}
+    END {exit(bad || NR!=8 || trigger_details!=1 || trigger_detail_count!=trigger_count || incoming_details!=1 || incoming_count!=incoming_detail_count || relations!=1 || routines!=1 || details!=1 || routine_count!=detail_count || routine_hash!=detail_hash || triggers!=1 || fks!=1 || incoming_fks!=1)}
  ' "$work/restored-lock-cohort.txt"
  echo 'PR359_CBA_RESTORED_LOCK_COHORT_FINGERPRINTS catalog_only=true hosted_compatibility_approved=false'
  awk -F'|' 'BEGIN {OFS="|"} {print $1,$2,$3}' "$work/restored-lock-cohort.txt"

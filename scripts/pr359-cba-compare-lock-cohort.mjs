@@ -6,8 +6,9 @@ import { pathToFileURL } from 'node:url';
 const digestPattern = /^[a-f0-9]{64}$/;
 const kinds = ['foreign_key', 'relation', 'routine', 'routine_detail', 'trigger'];
 const incomingKind = 'incoming_external_foreign_key';
+const triggerDetailKind = 'trigger_detail';
 const incomingDetailKind = 'incoming_fk_detail';
-const allowed = new Set([...kinds, incomingKind, incomingDetailKind, 'missing_routine']);
+const allowed = new Set([...kinds, triggerDetailKind, incomingKind, incomingDetailKind, 'missing_routine']);
 
 // Match jsonb_agg(... ORDER BY identity COLLATE "C")::text in the probe.
 export function routineDetailDigest(pairs) {
@@ -24,6 +25,29 @@ function catalogArrayText(value) {
 export function incomingFkDetailDigest(pairs) {
   const ordered=[...pairs].sort((a,b)=>Buffer.compare(Buffer.from(a[0]),Buffer.from(b[0])));
   return createHash('sha256').update(catalogArrayText(ordered),'utf8').digest('hex');
+}
+export const triggerDetailDigest = incomingFkDetailDigest;
+const triggerEnabled = new Set(['O','D','R','A']);
+function readTriggerDetails(summary) {
+  const row = summary.get(triggerDetailKind);
+  if (!row) return null; // legacy hosted snapshot, no per-trigger parity
+  if (row.objects !== summary.get('trigger').objects ||
+      !Array.isArray(row.detail) || row.detail.length !== row.objects)
+    throw new Error('Trigger detail does not match summary');
+  const details = new Map();
+  for (const pair of row.detail) {
+    if (!Array.isArray(pair) || pair.length !== 2 || typeof pair[0] !== 'string' ||
+        !pair[0] || details.has(pair[0]) || !Array.isArray(pair[1]) || pair[1].length !== 5)
+      throw new Error('Invalid or duplicate installed trigger identity');
+    const [handler, enabled, type, definitionDigest, handlerDigest] = pair[1];
+    if (typeof handler !== 'string' || !handler.endsWith(')') || !triggerEnabled.has(enabled) ||
+        !Number.isInteger(type) || type < 0 || type > 127 ||
+        [definitionDigest, handlerDigest].some(d => typeof d !== 'string' || !digestPattern.test(d)))
+      throw new Error('Invalid installed trigger detail');
+    details.set(...pair);
+  }
+  if (triggerDetailDigest(row.detail) !== row.digest) throw new Error('Trigger detail digest mismatch');
+  return details;
 }
 const fkActionCodes=new Set(['a','r','c','n','d']);
 const referentialWrite=new Set(['c','n','d']);
@@ -83,18 +107,20 @@ export function readProbe(input) {
     definitions.set(...pair);
   }
   if (routineDetailDigest([...definitions]) !== routines.digest) throw new Error('Routine detail digest mismatch');
-  return { summary, definitions, incomingForeignKeys:readIncomingFkDetails(summary) };
+  return { summary, definitions, installedTriggers:readTriggerDetails(summary), incomingForeignKeys:readIncomingFkDetails(summary) };
 }
 
 export function verifyRestoredLockCohort(input) {
-  const {summary, definitions,incomingForeignKeys} = readProbe(input);
-  if (summary.size !== 7 || !incomingForeignKeys || !summary.has(incomingKind) || summary.get('relation').objects !== 14 ||
+  const {summary, definitions, installedTriggers, incomingForeignKeys} = readProbe(input);
+  if (summary.size !== 8 || !installedTriggers || !incomingForeignKeys || !summary.has(incomingKind) || summary.get('relation').objects !== 14 ||
       summary.get('relation').detail !== null || definitions.size < 10 ||
       ['routine','foreign_key','trigger',incomingKind].some(kind => summary.get(kind).detail !== null)) {
     throw new Error('Incomplete restored lock cohort');
   }
   return {scope:'restored catalog fingerprints only',relations:14,routines:definitions.size,
     routineDigest:summary.get('routine').digest,triggerDefinitions:summary.get('trigger').objects,
+    triggerDetailDigest:summary.get(triggerDetailKind).digest,
+    disabledTriggerDefinitions:[...installedTriggers.values()].filter(([,enabled])=>enabled==='D').length,
     foreignKeys:summary.get('foreign_key').objects,incomingExternalForeignKeys:summary.get(incomingKind).objects,
     incomingFkDetailDigest:summary.get(incomingDetailKind).digest,
     incomingFkWithReferentialWrites:[...incomingForeignKeys.values()].filter(([,u,d])=>referentialWrite.has(u)||referentialWrite.has(d)).length,
@@ -121,7 +147,15 @@ export function compareProbes(reference, target) {
         return {identity,status:!a?'target_only':!b?'reference_only':JSON.stringify(a)===JSON.stringify(b)?'identical':'different'};
       })
     : null;
-  return { catalog, routines, incomingForeignKeyComparison, hostedCompatibilityApproved: false, globalOrderApproved: false };
+  const triggerComparison = reference.installedTriggers && target.installedTriggers
+    ? [...new Set([...reference.installedTriggers.keys(), ...target.installedTriggers.keys()])].sort().map(identity => {
+        const a = reference.installedTriggers.get(identity), b = target.installedTriggers.get(identity);
+        return { identity, status: !a ? 'target_only' : !b ? 'reference_only'
+          : JSON.stringify(a) === JSON.stringify(b) ? 'identical' : 'different',
+          referenceEnabled: a?.[1] ?? null, targetEnabled: b?.[1] ?? null };
+      })
+    : null;
+  return { catalog, routines, triggerComparison, incomingForeignKeyComparison, hostedCompatibilityApproved: false, globalOrderApproved: false };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

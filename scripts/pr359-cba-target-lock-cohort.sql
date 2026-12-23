@@ -33,6 +33,12 @@ WITH cohort(name) AS (
    'handlerDigest',encode(sha256(convert_to(pg_get_functiondef(t.tgfoid),'UTF8')),'hex'))
  FROM relations r JOIN pg_trigger t ON t.tgrelid=r.oid WHERE NOT t.tgisinternal
  UNION ALL
+ SELECT 'trigger_detail',r.name||'.'||t.tgname,
+  jsonb_build_array(t.tgfoid::regprocedure::text,t.tgenabled::text,t.tgtype,
+   encode(sha256(convert_to(pg_get_triggerdef(t.oid,false),'UTF8')),'hex'),
+   encode(sha256(convert_to(pg_get_functiondef(t.tgfoid),'UTF8')),'hex'))
+ FROM relations r JOIN pg_trigger t ON t.tgrelid=r.oid WHERE NOT t.tgisinternal
+ UNION ALL
  SELECT CASE WHEN c.conrelid IN (SELECT oid FROM relations) THEN 'foreign_key'
              ELSE 'incoming_external_foreign_key' END,
   c.conrelid::regclass::text||'.'||c.conname,
@@ -62,7 +68,7 @@ SELECT kind,count(*) AS objects,
    ORDER BY identity COLLATE "C",detail::text COLLATE "C")::text,'UTF8')),'hex') AS digest,
  CASE WHEN kind='routine_detail' THEN
    jsonb_agg(jsonb_build_array(identity,detail->>'digest') ORDER BY identity COLLATE "C")
- WHEN kind='incoming_fk_detail' THEN
+ WHEN kind IN ('incoming_fk_detail','trigger_detail') THEN
    jsonb_agg(jsonb_build_array(identity,detail) ORDER BY identity COLLATE "C")
  ELSE jsonb_agg(identity ORDER BY identity COLLATE "C") FILTER (
    WHERE kind='missing_routine' OR (kind='relation' AND detail->>'present'='false')) END AS detail
