@@ -142,6 +142,8 @@ BEGIN
   ('public.powerhub_financial_supplier_payment_correction_approve_post(bigint,bigint,bigint,bigint)',
    ARRAY['v_current_period:=to_char(clock_timestamp() at time zone ''asia/gaza''',
     'powerhub:supplier-correction:','id=p_correction_id for update;','if c.status=''posted'' then',
+    'from public.supplier_payments x','for share nowait;',
+    'from public.company_accounts a','for share nowait;','b416_posted_replay_source_busy',
     'powerhub:accrual-period:','powerhub:gl-site:','b416_correction_state_invalid',
     'from public.supplier_payments','and site_id=p_site_id for update;',
     'from public.company_accounts','where id=p.company_account_id and tenant_id=p_tenant_id for update;',
@@ -1687,32 +1689,43 @@ SQL
 )" == t ]]
   b416_committed="$(sql -qAt -c "SET ROLE service_role; $b416_approve" </dev/null)"
   [[ "$b416_committed" =~ ^[1-9][0-9]*[|]posted[|]false$ ]]
-  # A posted replay must return the committed entry without joining the
-  # live source/account lock queue. Hold the exact two rows concurrently.
-  rm -f "$work/release"
-  cba_hold_until_observed "$work" ROLLBACK >"$work/b416-replay-holder" 2>&1 <<SQL &
+  # A posted replay may need the source-backed proof, but it must not
+  # wait on the live row queue or report a permanent conflict for contention.
+  for replay_holder_kind in supplier_payment company_account; do
+    if [[ "$replay_holder_kind" == supplier_payment ]]; then
+      replay_holder_id="$b416_payment"
+      replay_holder_sql="SELECT id FROM public.supplier_payments WHERE tenant_id=$tenant AND site_id=$site AND id=$b416_payment FOR UPDATE"
+    else
+      replay_holder_id="$account"
+      replay_holder_sql="SELECT id FROM public.company_accounts WHERE tenant_id=$tenant AND id=$account FOR UPDATE"
+    fi
+    rm -f "$work/release"
+    cba_hold_until_observed "$work" ROLLBACK >"$work/b416-replay-holder" 2>&1 <<SQL &
 BEGIN;
 SET LOCAL idle_in_transaction_session_timeout='35s';
 SET LOCAL application_name='cba_b416_replay_holder';
 SET LOCAL statement_timeout='12s';
-SELECT id FROM public.supplier_payments
- WHERE tenant_id=$tenant AND site_id=$site AND id=$b416_payment FOR UPDATE;
-SELECT id FROM public.company_accounts WHERE tenant_id=$tenant AND id=$account FOR UPDATE;
+$replay_holder_sql;
 SQL
-  raw_holder=$!
-  holder_ready=false
-  for _ in $(seq 1 45); do
-    if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
-        AND application_name='cba_b416_replay_holder' AND state='idle in transaction' AND wait_event='ClientRead')" </dev/null)" == t ]]; then holder_ready=true; break; fi
-    kill -0 "$raw_holder" 2>/dev/null || break
-    sleep 0.1
+    raw_holder=$!
+    holder_ready=false
+    for _ in $(seq 1 45); do
+      if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+          AND application_name='cba_b416_replay_holder' AND state='idle in transaction' AND wait_event='ClientRead')" </dev/null)" == t ]]; then holder_ready=true; break; fi
+      kill -0 "$raw_holder" 2>/dev/null || break
+      sleep 0.1
+    done
+    [[ "$holder_ready" == true ]] || { cat "$work/b416-replay-holder" >&2; exit 1; }
+    if sql -qAt -v VERBOSITY=verbose -c "SET ROLE service_role; SET lock_timeout='2s'; SET statement_timeout='12s'; $b416_approve" </dev/null >"$work/b416-replay-busy" 2>&1; then
+      echo 'CB_A_B416_POSTED_REPLAY_UNEXPECTED_SUCCESS_WITH_LOCKED_SOURCE' >&2; exit 1
+    fi
+    grep -Eq 'ERROR: +40001: B416_POSTED_REPLAY_SOURCE_BUSY' "$work/b416-replay-busy" ||
+      { cat "$work/b416-replay-busy" >&2; exit 1; }
+    : >"$work/release"
+    wait "$raw_holder" || { cat "$work/b416-replay-holder" >&2; exit 1; }; raw_holder=
+    [[ "$(awk '/^[1-9][0-9]*$/' "$work/b416-replay-holder")" == "$replay_holder_id" ]]
   done
-  [[ "$holder_ready" == true ]] || { cat "$work/b416-replay-holder" >&2; exit 1; }
-  replay_with_locked_parents="$(sql -qAt -c "SET ROLE service_role; SET lock_timeout='2s'; SET statement_timeout='12s'; $b416_approve" </dev/null)"
-  [[ "$replay_with_locked_parents" == "${b416_committed%|false}|true" ]]
-  : >"$work/release"
-  wait "$raw_holder" || { cat "$work/b416-replay-holder" >&2; exit 1; }; raw_holder=
-  [[ "$(awk '/^[1-9][0-9]*$/' "$work/b416-replay-holder")" == "$(printf '%s\n%s' "$b416_payment" "$account")" ]]
+  [[ "$(sql -qAt -c "SET ROLE service_role; $b416_approve" </dev/null)" == "${b416_committed%|false}|true" ]]
   [[ "$(sql -qAt <<SQL
 SELECT public.powerhub_financial_supplier_payment_correction_proof($tenant,$site,$b416_payment)='SOURCE_BACKED_REVERSAL_VALID'
  AND (SELECT count(*) FROM public.financial_gl_entries WHERE tenant_id=$tenant
@@ -1725,7 +1738,7 @@ SELECT public.powerhub_financial_supplier_payment_correction_proof($tenant,$site
 SQL
 )" == t ]]
   echo 'PR359_CBA_RESTORED_B416_EXPENSE_ORDER_PASS; legitimate expense blocks correction before month/site keys; rollback clean and exact approval replay' >&2
-  echo 'PR359_CBA_RESTORED_B416_POSTED_REPLAY_LOCKED_PARENTS_PASS exact_entry=true source_and_account_held=true duplicate_posting=false' >&2
+  echo 'PR359_CBA_RESTORED_B416_POSTED_REPLAY_LOCKED_PARENTS_PASS retryable_source_and_account_busy=true exact_entry_after_release=true duplicate_posting=false' >&2
   # D6 holds a calendar key while building a snapshot. Check whether an
   # active account row associated with that exact site is a reverse edge,
   # without treating a positive result as a proof about every close path.

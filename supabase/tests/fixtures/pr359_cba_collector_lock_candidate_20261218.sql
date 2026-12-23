@@ -514,6 +514,25 @@ $rows$;
  readiness_anchor constant text := $ready$ v_info:=public.powerhub_financial_supplier_payment_correction_readiness($ready$;
  replay_anchor constant text := $posted$ IF c.status='posted' THEN
 $posted$;
+ replay_lock_prefix constant text := $replay$
+   IF c.approved_by_user_id IS DISTINCT FROM p_approver_id THEN
+     RAISE EXCEPTION 'B416_CORRECTION_POST_REPLAY_CONFLICT' USING ERRCODE='23505';
+   END IF;
+   -- The nested GL proof takes shared row locks. Do not hold the
+   -- calendar/GL site while waiting for the payment or account.
+   BEGIN
+     SELECT x.* INTO p FROM public.supplier_payments x
+     WHERE x.id=c.payment_id AND x.tenant_id=p_tenant_id AND x.site_id=p_site_id
+     FOR SHARE NOWAIT;
+     IF FOUND THEN
+       PERFORM 1 FROM public.company_accounts a
+       WHERE a.id=p.company_account_id AND a.tenant_id=p_tenant_id
+       FOR SHARE NOWAIT;
+     END IF;
+   EXCEPTION WHEN lock_not_available THEN
+     RAISE EXCEPTION 'B416_POSTED_REPLAY_SOURCE_BUSY' USING ERRCODE='40001';
+   END;
+$replay$;
 BEGIN
  SELECT pg_get_functiondef(oid),to_jsonb(p)-'prosrc' INTO STRICT original,before_meta
  FROM pg_proc p WHERE p.oid=target;
@@ -526,9 +545,9 @@ BEGIN
  OR strpos(original,'B416_CORRECTION_PERIOD_CHANGED_WHILE_WAITING')<=strpos(original,source_and_account)
  THEN RAISE EXCEPTION 'CB_A_SUPPLIER_CORRECTION_LOCK_SOURCE_DRIFT'; END IF;
  expected:=replace(replace(original,month_and_gl,''),source_and_account,'');
- -- Posted replay continues to take the same month and site, but normally
- -- never locks a payment or account row and performs no new posting.
- expected:=replace(expected,replay_anchor,replay_anchor||month_and_gl);
+ -- Retain the existing posted proof and serialization. Start with
+ -- shared source/account locks so contention errors are retryable.
+ expected:=replace(expected,replay_anchor,replay_anchor||replay_lock_prefix||month_and_gl);
  expected:=replace(expected,readiness_anchor,source_and_account||month_and_gl||readiness_anchor);
  expected:=replace(expected,'-- Consistent advisory lock hierarchy with GL posting: period, site, then payment.',
  '-- Resolve scope before serializing the correction; acquire GL locks after the source/account rows.');

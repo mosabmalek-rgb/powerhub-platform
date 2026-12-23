@@ -194,7 +194,7 @@
     },
     {
       "file": "scripts/pr359-cba-collector-lock-race.sh",
-      "blob": "9840ef1c561722506c295c5db439e539a4477c1c",
+      "blob": "bf088a43771c5e3c0d2c91370ee0e03ad246062b",
       "line": 42,
       "classification": "disposable_sql_catalog_table_alias_not_rpc",
       "targets": [],
