@@ -95,7 +95,13 @@ WITH scope AS (
      )) AS fenced_overdue_source_unresolved
  FROM public.notification_messages m JOIN scope s ON m.tenant_id=s.tenant_id
  WHERE m.event_type IS DISTINCT FROM 'invoice_issued'
-   AND (m.automation_id IS NOT NULL OR m.producer_attempt_id IS NOT NULL OR m.operation_key LIKE 'automation:%')
+   AND (m.automation_id IS NOT NULL OR m.producer_attempt_id IS NOT NULL OR m.operation_key LIKE 'automation:%'
+     -- Some pre-fence receipts only retained the exact automation key in
+     -- their structured payload. Report unresolved custody, never infer
+     -- automation identity or a provider result from that payload.
+     OR (m.event_type='payment_received' AND m.channel='sms'
+       AND jsonb_typeof(m.payload->'operationKey')='string'
+       AND m.payload->>'operationKey' ~ '^automation:[1-9][0-9]*:payment:[1-9][0-9]*$'))
  GROUP BY m.automation_id
 ), payment_targets AS (
  SELECT t.automation_id,

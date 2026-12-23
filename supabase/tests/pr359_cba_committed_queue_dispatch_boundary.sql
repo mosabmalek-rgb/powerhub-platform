@@ -11,6 +11,38 @@ SELECT id AS cba_preflight_tenant_id FROM public.tenants WHERE slug='cba-a2-vis-
 CREATE TEMP VIEW cba_a2_cutover_preflight AS
 -- @CBA_PREFLIGHT_QUERY@
 GRANT SELECT ON cba_a2_cutover_preflight TO service_role;
+
+-- A JSON-only legacy receipt is not attributable to a trusted automation,
+-- but the tenant-wide handoff must not discard evidence of its existence.
+SAVEPOINT json_only_receipt;
+ALTER TABLE public.notification_messages DISABLE TRIGGER powerhub_guard_unified_automation_insert_cba;
+INSERT INTO public.notification_messages(tenant_id,channel,event_type,recipient,status,
+ send_type,schedule_type,template_id,payload)
+SELECT m.tenant_id,m.channel,m.event_type,'0000000000','pending',m.send_type,m.schedule_type,m.template_id,
+ jsonb_build_object('operationKey',m.operation_key,'renderedText','rollback-only legacy fixture')
+FROM public.notification_messages m
+WHERE m.tenant_id=:cba_preflight_tenant_id AND m.channel='sms' AND m.event_type='payment_received'
+ AND m.producer_attempt_id IS NOT NULL
+ORDER BY id LIMIT 1
+RETURNING id AS json_only_receipt_id \gset
+ALTER TABLE public.notification_messages ENABLE TRIGGER powerhub_guard_unified_automation_insert_cba;
+DO $json_only$
+BEGIN
+ IF NOT EXISTS (SELECT 1 FROM cba_a2_cutover_preflight WHERE automation_id IS NULL
+   AND unfenced_messages=1 AND fenced_messages=0
+   AND disposition='AUTOMATION_SCOPE_REQUIRES_RECONCILIATION' AND NOT cutover_authorized)
+ THEN RAISE EXCEPTION 'CB_A_PREFLIGHT_MISSED_JSON_ONLY_LEGACY_RECEIPT'; END IF;
+END $json_only$;
+UPDATE public.notification_messages
+ SET payload=jsonb_set(payload,'{operationKey}',to_jsonb((payload->>'operationKey')||':unrelated'))
+ WHERE id=:json_only_receipt_id AND tenant_id=:cba_preflight_tenant_id;
+DO $nonmatching$
+BEGIN
+ IF EXISTS (SELECT 1 FROM cba_a2_cutover_preflight WHERE automation_id IS NULL)
+ THEN RAISE EXCEPTION 'CB_A_PREFLIGHT_FALSE_JSON_ONLY_LEGACY_CLAIM'; END IF;
+END $nonmatching$;
+ROLLBACK TO SAVEPOINT json_only_receipt;
+\echo PR359_CBA_RESTORED_PREFLIGHT_JSON_ONLY_LEGACY_RECEIPT_PASS exact_key_detected=true malformed_ignored=true isolated_rollback=true no_provider_call=true
 SET LOCAL ROLE service_role;
 DO $test$
 DECLARE
