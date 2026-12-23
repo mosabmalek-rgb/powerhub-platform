@@ -57,9 +57,9 @@ BEGIN
  OR NOT EXISTS (SELECT 1 FROM legacy_wrong_scope WHERE missing_event=0
    AND disposition='LEGACY_PAYMENT_SCOPE_UNVERIFIED' AND NOT cutover_authorized)
  THEN RAISE EXCEPTION 'CB_A_LEGACY_PAYMENT_WINDOW_MISMATCH'; END IF;
- RAISE NOTICE 'PR359_CBA_LEGACY_FUTURE_WINDOW_DENIED_PASS snapshot_cutoff=true cutover_authorized=false';
  RAISE NOTICE 'PR359_CBA_LEGACY_PAYMENT_WINDOW_PASS source_gap=true upper_excluded=true empty_and_invalid_denied=true scope_mismatch_denied=true cutover_authorized=false';
 END $proof$;
+\echo PR359_CBA_LEGACY_FUTURE_WINDOW_DENIED_PASS snapshot_cutoff=true cutover_authorized=false
 -- Rehearse rows that predate the producer fence. These are synthetic rows
 -- in the rollback-only fixture, never messages queued through the application.
 SAVEPOINT legacy_message_fixture;
