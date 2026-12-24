@@ -7,6 +7,27 @@ BEGIN
  OR current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'off' OR pg_is_in_recovery()
  THEN RAISE EXCEPTION 'CB_A_COMMITTED_QUEUE_DISPATCH_DISPOSABLE_ONLY'; END IF;
 END $guard$;
+-- The public HTTP payment-documentation bridge uses service-side calls.
+-- The restored functions must not be executable directly by browser clients.
+DO $public_payment_documentation_acl$
+DECLARE r regprocedure;
+BEGIN
+ FOREACH r IN ARRAY ARRAY[
+  'public.powerhub_get_public_payment_documentation_status(text)'::regprocedure,
+  'public.powerhub_get_public_payment_documentation_context(text)'::regprocedure,
+  'public.powerhub_get_public_payment_documentation_target(text)'::regprocedure,
+  'public.powerhub_submit_public_payment_documentation(text,bigint,numeric,text,text,text,text,text,uuid)'::regprocedure
+ ] LOOP
+  IF NOT has_function_privilege('service_role',r,'EXECUTE')
+     OR has_function_privilege('anon',r,'EXECUTE')
+     OR has_function_privilege('authenticated',r,'EXECUTE')
+     OR EXISTS (SELECT 1 FROM pg_proc p
+       CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+       WHERE p.oid=r AND a.grantee=0 AND a.privilege_type='EXECUTE')
+  THEN RAISE EXCEPTION 'CB_A_PUBLIC_PAYMENT_DOCUMENTATION_RPC_ACL_DRIFT: %',r; END IF;
+ END LOOP;
+ RAISE NOTICE 'PR359_CBA_RESTORED_PUBLIC_PAYMENT_DOCUMENTATION_RPC_ACL_PASS exact_routes=4 hosted_verified=false';
+END $public_payment_documentation_acl$;
 SELECT id AS cba_preflight_tenant_id FROM public.tenants WHERE slug='cba-a2-vis-fixture' \gset
 CREATE TEMP VIEW cba_a2_cutover_preflight AS
 -- @CBA_PREFLIGHT_QUERY@
@@ -20,7 +41,7 @@ GRANT SELECT, INSERT ON pg_temp.cba_overdue_projection_keys TO service_role;
 CREATE TEMP VIEW cba_overdue_malformed_projection AS
 SELECT m.id,m.tenant_id,m.automation_id,m.producer_attempt_id,m.provider_request_started_at,
  m.status,m.site_id,m.event_type,m.payment_id,m.subscriber_id,m.invoice_id,m.channel,
- m.operation_key,m.send_type,m.schedule_type,
+ m.operation_key,m.send_type,m.schedule_type,m.created_at,
  CASE WHEN k.id IS NULL THEN m.payload
       ELSE jsonb_set(m.payload,'{operationKey}',to_jsonb(m.operation_key||':wrong')) END AS payload
 FROM public.notification_messages m LEFT JOIN pg_temp.cba_overdue_projection_keys k ON k.id=m.id;
@@ -294,6 +315,21 @@ BEGIN
   IF NOT EXISTS(SELECT 1 FROM cba_a2_cutover_preflight q WHERE q.automation_id=automation_key
       AND q.disposition='NO_BLOCKER_OBSERVED_IN_SNAPSHOT' AND q.fenced_messages=3 AND NOT q.cutover_authorized)
   THEN RAISE EXCEPTION 'CB_A_PREFLIGHT_REJECTED_ATTEMPT_ROTATION'; END IF;
+  BEGIN
+   UPDATE public.powerhub_message_automation_runs
+   SET started_at=(SELECT min(m.created_at)-interval '2 seconds' FROM public.notification_messages m
+      WHERE m.tenant_id=tenant_key AND m.automation_id=automation_key),
+       finished_at=(SELECT min(m.created_at)-interval '1 second' FROM public.notification_messages m
+      WHERE m.tenant_id=tenant_key AND m.automation_id=automation_key)
+   WHERE id=run_key;
+   IF NOT EXISTS(SELECT 1 FROM cba_a2_cutover_preflight q WHERE q.automation_id=automation_key
+       AND q.disposition='FENCED_MESSAGE_OCCURRENCE_REQUIRES_RECONCILIATION'
+       AND q.fenced_messages=3 AND NOT q.cutover_authorized)
+   THEN RAISE EXCEPTION 'CB_A_PREFLIGHT_MISSED_PREMATURE_V2_FINALIZATION'; END IF;
+   RAISE SQLSTATE 'A2073';
+  EXCEPTION WHEN SQLSTATE 'A2073' THEN NULL;
+  END;
+  RAISE NOTICE 'PR359_CBA_PREMATURE_V2_FINALIZATION_DENIED_PASS exact_occurrence=true no_dispatch=true cutover_authorized=false';
   UPDATE public.powerhub_message_automation_runs SET occurrence_key='cba-displaced-occurrence' WHERE id=run_key;
   IF NOT EXISTS(SELECT 1 FROM cba_a2_cutover_preflight q WHERE q.automation_id=automation_key
       AND q.disposition='FENCED_MESSAGE_OCCURRENCE_REQUIRES_RECONCILIATION'

@@ -51,6 +51,10 @@ WITH scope AS (
        AND jsonb_typeof(m.payload->'occurrenceKey')='string'
        AND btrim(m.payload->>'occurrenceKey')<>''
        AND r.occurrence_key=m.payload->>'occurrenceKey'
+       -- Still-deliverable rows cannot originate from a run already finished
+       -- when the queue row was created. Do not reclassify terminal history.
+       AND (m.status NOT IN ('pending','processing') OR r.finished_at IS NULL
+         OR r.finished_at>=m.created_at)
    )) AS fenced_occurrence_unresolved,
    -- Pending or processing payment messages must still have the exact
    -- committed source, target and subscriber/invoice binding before cutover.
