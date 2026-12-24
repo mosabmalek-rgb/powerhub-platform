@@ -50,7 +50,7 @@ BEGIN
  END;
  RESET ROLE;
  IF EXISTS (SELECT 1 FROM public.subscribers WHERE tenant_id=t AND site_id=s AND phone='0590000982')
- OR EXISTS (SELECT 1 FROM public.payments WHERE tenant_id=t AND site_id=s AND client_operation_id=signup_deposit)
+ OR EXISTS (SELECT 1 FROM public.payments WHERE tenant_id=t AND site_id=s AND client_operation_id=signup_deposit::text)
  THEN RAISE EXCEPTION 'reserved namespace rejection left signup state'; END IF;
  SET LOCAL ROLE service_role;
  -- Use the actual installed composite RPC with the server's ordinary signup namespace.
