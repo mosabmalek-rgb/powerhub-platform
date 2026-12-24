@@ -9,7 +9,9 @@ const incomingKind = 'incoming_external_foreign_key';
 const localDetailKind = 'local_fk_detail';
 const triggerDetailKind = 'trigger_detail';
 const incomingDetailKind = 'incoming_fk_detail';
-const allowed = new Set([...kinds, localDetailKind, triggerDetailKind, incomingKind, incomingDetailKind, 'missing_routine']);
+const adjacentKind = 'adjacent_relation_triggers';
+const cohortRelations = new Set(('expenses payroll_runs payroll_items supplier_purchase_returns supplier_purchases supplier_purchase_receipts inventory_stock_movements inventory_stocktakes inventory_stock_transfers generator_fuel_events account_transactions company_accounts financial_gl_entries financial_gl_lines').split(' ').map(name=>'public.'+name));
+const allowed = new Set([...kinds, localDetailKind, triggerDetailKind, incomingKind, incomingDetailKind, adjacentKind, 'missing_routine']);
 
 // Match jsonb_agg(... ORDER BY identity COLLATE "C")::text in the probe.
 export function routineDetailDigest(pairs) {
@@ -75,6 +77,42 @@ function readFkDetails(summary, detailKind, summaryKind) {
   return new Map(row.detail);
 }
 
+function readAdjacentTriggers(summary, local, incoming) {
+  const row=summary.get(adjacentKind);
+  if (!row) return null; // Hosted snapshots predating this coverage remain readable.
+  if (!local || !incoming || !Array.isArray(row.detail) || row.detail.length!==row.objects)
+    throw new Error('Incomplete adjacent FK endpoint inventory');
+  const endpoints=new Set();
+  for (const [identity,[parent]] of [...local,...incoming]) {
+    // pg_catalog search_path makes FK endpoint relations schema-qualified.
+    const match=/^((?:"(?:[^"]|"")+"|[^".]+)\.(?:"(?:[^"]|"")+"|[^".]+))\..+$/.exec(identity);
+    if (!match) throw new Error('Unrecognized FK endpoint identity: '+identity);
+    for (const relation of [match[1],parent]) {
+      if (!cohortRelations.has(relation)) endpoints.add(relation);
+    }
+  }
+  const map=new Map();
+  for (const pair of row.detail) {
+    if (!Array.isArray(pair) || pair.length!==2 || !endpoints.has(pair[0]) ||
+        map.has(pair[0]) || !Array.isArray(pair[1]))
+      throw new Error('Invalid adjacent FK endpoint');
+    const names=new Set();
+    for (const entry of pair[1]) {
+      if (!Array.isArray(entry) || entry.length!==6) throw new Error('Invalid adjacent trigger');
+      const [name,handler,enabled,type,definitionDigest,handlerDigest]=entry;
+      if (typeof name!=='string' || !name || names.has(name) || typeof handler!=='string' ||
+          !handler.endsWith(')') || !triggerEnabled.has(enabled) || !Number.isInteger(type) ||
+          type<0 || type>127 || [definitionDigest,handlerDigest].some(d=>typeof d!=='string'||!digestPattern.test(d)))
+        throw new Error('Invalid or duplicate adjacent trigger');
+      names.add(name);
+    }
+    map.set(...pair);
+  }
+  if (map.size!==endpoints.size) throw new Error('Missing adjacent FK endpoint');
+  if (incomingFkDetailDigest(row.detail)!==row.digest) throw new Error('Adjacent trigger digest mismatch');
+  return map;
+}
+
 export function readProbe(input) {
   const content = input.trim();
   const rows = content.startsWith('[') ? JSON.parse(content) : content.split(/\r?\n/).map(line => {
@@ -109,7 +147,10 @@ export function readProbe(input) {
     definitions.set(...pair);
   }
   if (routineDetailDigest([...definitions]) !== routines.digest) throw new Error('Routine detail digest mismatch');
-  return { summary, definitions, installedTriggers:readTriggerDetails(summary), localForeignKeys:readFkDetails(summary,localDetailKind,'foreign_key'), incomingForeignKeys:readFkDetails(summary,incomingDetailKind,incomingKind) };
+  const localForeignKeys=readFkDetails(summary,localDetailKind,'foreign_key');
+  const incomingForeignKeys=readFkDetails(summary,incomingDetailKind,incomingKind);
+  return { summary, definitions, installedTriggers:readTriggerDetails(summary), localForeignKeys, incomingForeignKeys,
+    adjacentRelationTriggers:readAdjacentTriggers(summary,localForeignKeys,incomingForeignKeys) };
 }
 
 // Join observed resource boundaries to eligible installed constraints. A row
@@ -160,8 +201,8 @@ export function bindObservedPayrollPayout(scopedLockChecks, definitions) {
 }
 
 export function verifyRestoredLockCohort(input) {
-  const {summary, definitions, installedTriggers, localForeignKeys, incomingForeignKeys} = readProbe(input);
-  if (summary.size !== 9 || !localForeignKeys || !installedTriggers || !incomingForeignKeys || !summary.has(incomingKind) || summary.get('relation').objects !== 14 ||
+  const {summary, definitions, installedTriggers, localForeignKeys, incomingForeignKeys, adjacentRelationTriggers} = readProbe(input);
+  if (summary.size !== 10 || !adjacentRelationTriggers || !localForeignKeys || !installedTriggers || !incomingForeignKeys || !summary.has(incomingKind) || summary.get('relation').objects !== 14 ||
       summary.get('relation').detail !== null || definitions.size < 10 ||
       ['routine','foreign_key','trigger',incomingKind].some(kind => summary.get(kind).detail !== null)) {
     throw new Error('Incomplete restored lock cohort');
@@ -175,6 +216,9 @@ export function verifyRestoredLockCohort(input) {
     localFkWithReferentialWrites:[...localForeignKeys.values()].filter(([,u,d])=>referentialWrite.has(u)||referentialWrite.has(d)).length,
     incomingFkDetailDigest:summary.get(incomingDetailKind).digest,
     incomingFkWithReferentialWrites:[...incomingForeignKeys.values()].filter(([,u,d])=>referentialWrite.has(u)||referentialWrite.has(d)).length,
+    adjacentFkEndpoints:adjacentRelationTriggers.size,
+    adjacentUserTriggers:[...adjacentRelationTriggers.values()].reduce((total,entries)=>total+entries.length,0),
+    adjacentTriggerDigest:summary.get(adjacentKind).digest,
     hostedCompatibilityApproved:false,globalOrderApproved:false};
 }
 
@@ -208,7 +252,9 @@ export function compareProbes(reference, target) {
     : null;
   return { catalog, routines, triggerComparison,
     localForeignKeyComparison:compareFks(reference.localForeignKeys,target.localForeignKeys),
-    incomingForeignKeyComparison:compareFks(reference.incomingForeignKeys,target.incomingForeignKeys), hostedCompatibilityApproved: false, globalOrderApproved: false };
+    incomingForeignKeyComparison:compareFks(reference.incomingForeignKeys,target.incomingForeignKeys),
+    adjacentFkEndpointTriggerComparison:compareFks(reference.adjacentRelationTriggers,target.adjacentRelationTriggers),
+    hostedCompatibilityApproved: false, globalOrderApproved: false };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

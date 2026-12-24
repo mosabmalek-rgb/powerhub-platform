@@ -30,6 +30,8 @@ test("inventory is complete, deterministic, and non-authorizing",()=>{
  const result=verifyOwnershipBoundary(...fixture(),revision);
  assert.deepEqual(result.unresolvedFrontier.map(r=>r.id),["b","c"]);
  assert.equal(result.unresolvedFrontierCount,2);
+ assert.deepEqual(result.historicalDispositionReview.candidateOnlyArchiveExclusions,[]);
+ assert.deepEqual(result.historicalDispositionReview.canonicalDecisionRequired.map(x=>x.id),["c"]);
  assert.equal(result.ownershipApproved,false);
  assert.equal(result.retirementApproved,false);
 });
@@ -171,7 +173,11 @@ test("requires archive-only dispositions only for the exact reviewed historical 
   Object.assign(comparison.historicalOnly[0],identity);
   Object.assign(comparison.combinedFrontier.review[1],identity);
   Object.assign(disposition.rows[2],identity,{disposition:wanted});
-  assert.equal(verifyOwnershipBoundary(catalog,comparison,disposition,revision).retirementApproved,false);
+  const review=verifyOwnershipBoundary(catalog,comparison,disposition,revision);
+  assert.equal(review.retirementApproved,false);
+  const bucket=wanted==="PRESERVE_HISTORICAL_UNTIL_CANONICAL_DECISION"?"canonicalDecisionRequired":"candidateOnlyArchiveExclusions";
+  assert.deepEqual(review.historicalDispositionReview[bucket].map(x=>[x.id,x.disposition]),[[id,wanted]]);
+  assert.equal(Object.values(review.historicalDispositionReview).flat().length,1);
   disposition.rows[2].disposition="DROP";
   assert.throws(()=>verifyOwnershipBoundary(catalog,comparison,disposition,revision),/historical disposition mismatch/);
  }

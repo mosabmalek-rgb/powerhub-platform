@@ -48,7 +48,7 @@ export function verifyOwnershipBoundary(catalog, comparison, disposition, revisi
  assert.equal(byRoot.size,comparison.counts.candidate);
  assert.equal(historical.size,comparison.counts.historicalOnly);
  assert.equal(reviewed.size,comparison.combinedFrontier.counts.total);
- const classes={}, frontierClasses={}, reviewerQueue=[];
+ const classes={}, frontierClasses={}, reviewerQueue=[], historicalReview=[];
  const direct=new Map(),child=new Map();
  for(const [groups,byIdentity] of [[catalog.managedRootDependencyEdges,direct],[catalog.managedChildDependencyEdges,child]]){
   for(const edge of groups){
@@ -89,6 +89,7 @@ export function verifyOwnershipBoundary(catalog, comparison, disposition, revisi
    assert.equal(row.stagingSourceArchived,true);
    assert.equal(row.disposition,expectedHistoricalDisposition(absent),"historical disposition mismatch: "+k);
    assert.equal(review?.category,"historical_only");
+   historicalReview.push({schema:row.schema,kind:row.kind,id:row.id,disposition:row.disposition});
   }
   assert.equal(row.classification,expected,"ownership classification mismatch: "+k);
   assert.equal(row.frontier,review?.category??null,"ownership frontier mismatch: "+k);
@@ -107,6 +108,10 @@ export function verifyOwnershipBoundary(catalog, comparison, disposition, revisi
   assert.equal(disposition.counts[k],v,k);
  return {catalogCoverageVerified:true,classificationCounts:classes,unresolvedFrontierCount:reviewerQueue.length,
   unresolvedFrontierByClass:frontierClasses,unresolvedFrontier:reviewerQueue.sort(sortByKey),
+  historicalDispositionReview:{
+   candidateOnlyArchiveExclusions:historicalReview.filter(r=>r.disposition!=="PRESERVE_HISTORICAL_UNTIL_CANONICAL_DECISION").sort(sortByKey),
+   canonicalDecisionRequired:historicalReview.filter(r=>r.disposition==="PRESERVE_HISTORICAL_UNTIL_CANONICAL_DECISION").sort(sortByKey),
+  },
   ownershipApproved:false,dependencyClosureApproved:false,retirementApproved:false};
 }
 

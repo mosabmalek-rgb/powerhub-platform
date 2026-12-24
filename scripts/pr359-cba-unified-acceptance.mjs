@@ -223,6 +223,7 @@ function main(){
  const warehouseFkEvidence=bindObservedWarehouseForeignKeys(restoredCollector.warehouseForeignKeyObservedEdges,localForeignKeys);
  const result=evaluateUnifiedCandidate(revision,JSON.parse(readFileSync(runsPath,"utf8")),acceptance,manifest);
  result.warehouseFkEvidence=warehouseFkEvidence;
+ result.batches.A5.historicalDispositionReview=acceptance.ownershipBoundary.historicalDispositionReview;
  result.payrollPayoutEvidence=bindObservedPayrollPayout(restoredCollector.scopedLockChecks,definitions);
  result.batches.A5.repairedHistoricalExecution=verifyRepairedHistory(revision,j("source-inventory.json"),
   JSON.parse(readFileSync(join(ledgerDir,"cba-repaired-historical-execution.json"),"utf8")),

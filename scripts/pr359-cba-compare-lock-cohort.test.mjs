@@ -59,19 +59,37 @@ test('restored cohort requires complete relation and routine scope', () => {
   const localPairs=[["public.child.local_fk",["public.parent","a","c",false,false,true,hash("a")]]];
   const local = {kind:"local_fk_detail",objects:1,digest:incomingFkDetailDigest(localPairs),detail:localPairs};
   full.splice(0,0,local);
+  assert.throws(()=>verifyRestoredLockCohort(JSON.stringify(full)),/Incomplete restored/);
+  const adjacentPairs = [["public.child",triggers.map(([identity,definition])=>[identity.split('.').at(-1),...definition])],
+    ["public.parent",[]]];
+  const adjacent = {kind:"adjacent_relation_triggers",objects:2,digest:incomingFkDetailDigest(adjacentPairs),detail:adjacentPairs};
+  full.unshift(adjacent);
   const serialized=JSON.stringify(full);
   assert.deepEqual(compareProbes(readProbe(serialized),readProbe(previous)).catalog.at(-1),
     {kind:"incoming_external_foreign_key",referenceObjects:32,targetObjects:null,identical:false});
   const actual=verifyRestoredLockCohort(serialized);
   assert.equal(actual.localFkWithReferentialWrites,1);
   assert.equal(actual.localFkDetailDigest,local.digest);
-  assert.equal(compareProbes(json(full),json(full.slice(1))).localForeignKeyComparison,null);
+  assert.equal(actual.adjacentFkEndpoints,2);
+  assert.equal(actual.adjacentUserTriggers,1);
+  assert.equal(compareProbes(json(full),json(full.slice(1))).adjacentFkEndpointTriggerComparison,null);
+  const missing=structuredClone(full);
+  missing[0].detail.pop();
+  missing[0].objects=1;
+  missing[0].digest=incomingFkDetailDigest(missing[0].detail);
+  assert.throws(()=>json(missing),/Missing adjacent FK endpoint/);
   const localDrift=structuredClone(full);
-  localDrift[0].detail[0][1][0]="public.other_parent";
+  localDrift[1].detail[0][1][0]="public.other_parent";
   assert.throws(()=>json(localDrift),/Local FK detail digest mismatch/);
+  localDrift[1].digest=incomingFkDetailDigest(localDrift[1].detail);
+  assert.throws(()=>json(localDrift),/Invalid adjacent FK endpoint/);
+  localDrift[0].detail[1][0]="public.other_parent";
   localDrift[0].digest=incomingFkDetailDigest(localDrift[0].detail);
   assert.deepEqual(compareProbes(json(full),json(localDrift)).localForeignKeyComparison,
     [{identity:"public.child.local_fk",status:"different"}]);
+  assert.deepEqual(compareProbes(json(full),json(localDrift)).adjacentFkEndpointTriggerComparison,
+    [{identity:"public.child",status:"identical"},{identity:"public.other_parent",status:"target_only"},
+     {identity:"public.parent",status:"reference_only"}]);
   assert.equal(actual.routines,10);
   assert.equal(actual.incomingExternalForeignKeys,32);
   assert.equal(actual.incomingFkWithReferentialWrites,1);

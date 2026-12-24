@@ -778,7 +778,8 @@ SQL
     $1=="local_fk_detail" && $4 ~ /^\[/ {local_details++; local_detail_count=$2}
     $1=="incoming_external_foreign_key" && $4=="" {incoming_fks++; incoming_count=$2}
     $1=="incoming_fk_detail" && $4 ~ /^\[/ {incoming_details++; incoming_detail_count=$2}
-    END {exit(bad || NR!=9 || local_details!=1 || local_detail_count!=fk_count || trigger_details!=1 || trigger_detail_count!=trigger_count || incoming_details!=1 || incoming_count!=incoming_detail_count || relations!=1 || routines!=1 || details!=1 || routine_count!=detail_count || routine_hash!=detail_hash || triggers!=1 || fks!=1 || incoming_fks!=1)}
+    $1=="adjacent_relation_triggers" && $4 ~ /^\[/ {adjacent_details++}
+    END {exit(bad || NR!=10 || adjacent_details!=1 || local_details!=1 || local_detail_count!=fk_count || trigger_details!=1 || trigger_detail_count!=trigger_count || incoming_details!=1 || incoming_count!=incoming_detail_count || relations!=1 || routines!=1 || details!=1 || routine_count!=detail_count || routine_hash!=detail_hash || triggers!=1 || fks!=1 || incoming_fks!=1)}
  ' "$work/restored-lock-cohort.txt"
  echo 'PR359_CBA_RESTORED_LOCK_COHORT_FINGERPRINTS catalog_only=true hosted_compatibility_approved=false'
  awk -F'|' 'BEGIN {OFS="|"} {print $1,$2,$3}' "$work/restored-lock-cohort.txt"

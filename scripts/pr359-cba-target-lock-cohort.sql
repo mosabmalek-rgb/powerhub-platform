@@ -17,6 +17,13 @@ WITH cohort(name) AS (
  ('powerhub_guard_locked_financial_settlement'),('powerhub_inventory_correct_stock_movement')
 ), relations AS (
  SELECT name,to_regclass(format('%I.%I','public',name)) AS oid FROM cohort
+), cohort_fk AS (
+ SELECT c.* FROM pg_constraint c WHERE c.contype='f' AND (
+   c.conrelid IN (SELECT oid FROM relations) OR c.confrelid IN (SELECT oid FROM relations))
+), adjacent AS (
+ SELECT DISTINCT endpoint.oid
+ FROM cohort_fk c CROSS JOIN LATERAL (VALUES(c.conrelid),(c.confrelid)) endpoint(oid)
+ WHERE NOT EXISTS (SELECT 1 FROM relations r WHERE r.oid=endpoint.oid)
 ), facts(kind,identity,detail) AS (
  SELECT 'relation',name,jsonb_build_object('present',oid IS NOT NULL) FROM relations
  UNION ALL
@@ -49,8 +56,16 @@ WITH cohort(name) AS (
         t.tgtype,t.tgenabled,t.tgdeferrable,t.tginitdeferred) AS edge
       FROM pg_trigger t WHERE t.tgconstraint=c.oid AND t.tgisinternal
     ) x))
- FROM pg_constraint c WHERE c.contype='f' AND (
-   c.conrelid IN (SELECT oid FROM relations) OR c.confrelid IN (SELECT oid FROM relations))
+ FROM cohort_fk c
+ UNION ALL
+ SELECT 'adjacent_relation_triggers',a.oid::regclass::text,
+   coalesce((SELECT jsonb_agg(jsonb_build_array(t.tgname,t.tgfoid::regprocedure::text,
+      t.tgenabled::text,t.tgtype,
+      encode(sha256(convert_to(pg_get_triggerdef(t.oid,false),'UTF8')),'hex'),
+      encode(sha256(convert_to(pg_get_functiondef(t.tgfoid),'UTF8')),'hex'))
+     ORDER BY t.tgname COLLATE "C") FROM pg_trigger t
+     WHERE t.tgrelid=a.oid AND NOT t.tgisinternal),'[]'::jsonb)
+ FROM adjacent a
 ), report AS (
  SELECT kind,identity,detail FROM facts
  UNION ALL SELECT 'routine_detail',identity,detail FROM facts WHERE kind='routine'
@@ -68,7 +83,7 @@ SELECT kind,count(*) AS objects,
    ORDER BY identity COLLATE "C",detail::text COLLATE "C")::text,'UTF8')),'hex') AS digest,
  CASE WHEN kind='routine_detail' THEN
    jsonb_agg(jsonb_build_array(identity,detail->>'digest') ORDER BY identity COLLATE "C")
- WHEN kind IN ('incoming_fk_detail','local_fk_detail','trigger_detail') THEN
+ WHEN kind IN ('incoming_fk_detail','local_fk_detail','trigger_detail','adjacent_relation_triggers') THEN
    jsonb_agg(jsonb_build_array(identity,detail) ORDER BY identity COLLATE "C")
  ELSE jsonb_agg(identity ORDER BY identity COLLATE "C") FILTER (
    WHERE kind='missing_routine' OR (kind='relation' AND detail->>'present'='false')) END AS detail
