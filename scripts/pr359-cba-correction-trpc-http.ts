@@ -1279,13 +1279,30 @@ async function main(){
    assert.equal((await cmd("cancel",first)).data?.outcome,"cancelled");
    assert.equal((await cmd("submit",first)).data?.outcome,"cancelled");
    assert.equal((await cmd("enroll",second,draft)).data?.outcome,"enrolled");
-   const posted=await cmd("submit",second);
-   assert.equal(posted.data?.outcome,"posted");
+   // Model a client losing the committed response after headers; deliberately
+   // never decode it. Recovery must locate the receipt by the enrolled intent.
+   const discarded=await fetch(origin+"/trpc/quickRecoveryProof.submit",{
+    method:"POST",headers:{"content-type":"application/json","x-powerhub-device-id":device,"x-cba-fixture-user":String(quickMaker)},
+    body:JSON.stringify({json:{...quickScope,operationId:second}}),signal:AbortSignal.timeout(15000),
+   });
+   assert.equal(discarded.status,200);
+   await discarded.body?.cancel();
+   const posted=await invoke("quickRecoveryProof.pending",quickScope,"GET",quickMaker);
+   assert.deepEqual(posted.data,{outcome:"posted",operationId:second,paymentId:posted.data?.paymentId,paymentNo:"DEP-"+second});
    assert.ok(Number.isSafeInteger(posted.data?.paymentId)&&Number(posted.data?.paymentId)>0);
+   const retainedRows=()=>lifecyclePacket(`SELECT pg_catalog.jsonb_build_object(
+    'payments',(SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id) FROM public.payments p WHERE p.tenant_id=${quickTenant}),
+    'cash',(SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM public.account_transactions t WHERE t.tenant_id=${quickTenant}),
+    'liabilities',(SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM public.subscriber_balance_ledger l WHERE l.tenant_id=${quickTenant}),
+    'journals',(SELECT count(*) FROM public.financial_gl_entries WHERE tenant_id=${quickTenant}),
+    'invoices',(SELECT count(*) FROM public.invoices WHERE tenant_id=${quickTenant}),
+    'messages',(SELECT count(*) FROM public.notification_messages WHERE tenant_id=${quickTenant}))`);
+   const beforeReplay=await retainedRows();
    assert.deepEqual((await cmd("submit",second)).data,posted.data);
    assert.deepEqual((await invoke("quickRecoveryProof.pending",quickScope,"GET",quickMaker)).data,posted.data);
    assert.deepEqual((await cmd("acknowledge",second)).data,posted.data);
    assert.deepEqual((await invoke("quickRecoveryProof.pending",quickScope,"GET",quickMaker)).data,{outcome:"none"});
+   assert.deepEqual(await retainedRows(),beforeReplay,"HTTP recovery and acknowledgement must not modify financial rows");
    const retainedPayment=Number(posted.data?.paymentId);
    assert.deepEqual(await lifecyclePacket(`SELECT pg_catalog.jsonb_build_object(
     'payments',(SELECT count(*) FROM public.payments WHERE tenant_id=${quickTenant}),
@@ -1298,8 +1315,10 @@ async function main(){
     'liability',(SELECT count(*) FROM public.subscriber_balance_ledger WHERE tenant_id=${quickTenant}
       AND payment_id=${retainedPayment} AND balance_type='security_deposit'
       AND entry_type='receipt' AND direction='credit' AND amount=1.13),
+    'journals',(SELECT count(*) FROM public.financial_gl_entries WHERE tenant_id=${quickTenant}),
+    'invoices',(SELECT count(*) FROM public.invoices WHERE tenant_id=${quickTenant}),
     'messages',(SELECT count(*) FROM public.notification_messages WHERE tenant_id=${quickTenant}))`),
-    {payments:1,exactPayment:1,cashMovement:1,liability:1,messages:0});
+    {payments:1,exactPayment:1,cashMovement:1,liability:1,journals:0,invoices:0,messages:0});
    lifecycle.stdin.end("ROLLBACK;\n");
    assert.equal(await lifecycleDone,0);
   }finally{
@@ -1309,6 +1328,7 @@ async function main(){
   assert.equal(await cloneSql(`SELECT to_regclass('private.cba_quick_deposit_intents') IS NULL AND
     NOT EXISTS (SELECT 1 FROM public.payments WHERE tenant_id=${quickTenant})`),"t");
   console.log("PR359_CBA_QUICK_DEPOSIT_HTTP_LIFECYCLE_PASS rollback=true exactly_one_receipt=true");
+  console.log("PR359_CBA_QUICK_DEPOSIT_HTTP_DISCARDED_RESPONSE_PASS exact_recovery=true financial_rows_unchanged=true invoices=0 messages=0 candidate_only=true");
   console.log("PR359_CBA_QUICK_DEPOSIT_HTTP_ADMISSION_PASS blocked_without_readiness=true transport_zero=true exactly_one_receipt=true hosted_verified=false");
   const recoveryOperation=randomUUID();
   assert.ok(strictUuid(recoveryOperation));
