@@ -54,6 +54,14 @@ export function createPowerHubApp() {
     }
     return next();
   });
+  // The clean launch can leave legacy scheduled ingress paused even if an
+  // old scheduler still has a valid bearer or reaches the new app origin.
+  // Only an absent value or explicit "false" preserves the normal behavior.
+  app.use("/api/scheduled", (_req, res, next) => {
+    const pause = process.env.POWERHUB_PAUSE_SCHEDULED_JOBS;
+    if (pause === undefined || pause === "false") return next();
+    return res.status(410).json({ error: "scheduled_jobs_disabled" });
+  });
   // Configure body parser with larger size limit for file uploads
   app.use(express.json({ limit: "15mb", verify: (req, _res, buffer) => { (req as express.Request & { rawBody?: Buffer }).rawBody = buffer; } }));
   app.use(express.urlencoded({ limit: "2mb", extended: true }));

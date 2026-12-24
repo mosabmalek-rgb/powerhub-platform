@@ -9,3 +9,16 @@ Source-only comparison of deployed production `8602b155c410749ef04b79cb072cc59d5
 | Payment-documentation retention | Same route name but worker changes from request-based receipt cleanup to a 15-day storage-age scan across receipt, reading and chat images. Produces dry-run, detachment and claim statistics; 500 error code changes to `storage_image_retention_failed`. Candidate defaults to dry-run absent an explicit opt-out environment value, and accepts a JSON boolean dry-run override. The old handler ignores that override. | Do not probe the deployed handler with a dry-run body. Confirm the candidate is bound to the isolated target before any candidate-only dry-run, and explicitly validate retention scope and monitoring response schema before a rollout. |
 
 All three require the configured bearer secret and return 401 for missing or invalid authentication, 405 for authenticated non-POST, and 500 for unexpected failure. Those source contracts are not proof of installed secrets or successful jobs. The worker SMS RPC names matching across revisions likewise does not establish semantic parity: the installed database versions define custody and eligibility behavior. Keep production/staging and provider state unchanged. Do not set operational or external-caller approval on this evidence.
+
+## Clean-launch scheduler pause
+
+A separately approved deployment can set `POWERHUB_PAUSE_SCHEDULED_JOBS=true` to return
+`410 scheduled_jobs_disabled` for the entire `/api/scheduled` namespace, before
+parsing a request or invoking any of the three prior workers. Any set value other
+than the exact string `false` leaves the receiver paused. An absent value
+preserves existing deployments. With an explicit `false`, existing bearer and
+method checks still apply. Do not unset/unpause until the receiver, credential and
+target identities have been reviewed and the old schedulers cannot reach the
+new target. This switch does not stop provider webhooks, direct SQL jobs, other
+routes, or a worker that is already running. It is a release control, not proof
+of hosted isolation or authorization to change current settings.

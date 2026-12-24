@@ -89,6 +89,24 @@ describe("external scheduler receiver over loopback HTTP (all workers stubbed)",
     expect((await scheduled(path, "POST", "Bearer "+secret)).status).toBe(401);
     assertNoWorker();
   });
+  it.each(["true", "", "unexpected"])("pauses all three known routes before any worker even with valid authorization (%j)", async pause => {
+    vi.stubEnv("POWERHUB_PAUSE_SCHEDULED_JOBS", pause);
+    for (const path of Object.values(paths)) {
+      const response = await scheduled(path, "POST", "Bearer "+secret, { dryRun: false });
+      expect(response.status).toBe(410);
+      await expect(response.json()).resolves.toEqual({ error: "scheduled_jobs_disabled" });
+    }
+    const liveness=await fetch(origin+"/api/health",{signal:AbortSignal.timeout(5000)});
+    expect(liveness.status).toBe(200);
+    assertNoWorker();
+  });
+  it("restores the scheduled path only after an explicit unpause without bypassing authorization", async () => {
+    vi.stubEnv("POWERHUB_PAUSE_SCHEDULED_JOBS", "false");
+    expect((await scheduled(paths.invoice,"POST","Bearer wrong")).status).toBe(401);
+    assertNoWorker();
+    expect((await scheduled(paths.invoice,"POST","Bearer "+secret)).status).toBe(200);
+    expect(workers.invoice).toHaveBeenCalledOnce();
+  });
   it("returns all five successful result groups and invokes each worker once", async () => {
     const response = await scheduled(paths.invoice, "POST", "Bearer "+secret);
     expect(response.status).toBe(200);
