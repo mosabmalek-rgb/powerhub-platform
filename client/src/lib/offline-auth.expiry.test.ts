@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { webcrypto } from "node:crypto";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { getValidOfflineAuthLease, OFFLINE_AUTH_LEASE_MS, renewOfflineAuthLease } from "./offline-auth";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { getValidOfflineAuthLease, OFFLINE_AUTH_LEASE_MS, renewOfflineAuthLease, revokeOfflineAuthLease } from "./offline-auth";
 
 // Limited IndexedDB adapter for the real lease module. Crypto and production
 // lease decisions remain real; this does not simulate browser startup or RLS.
@@ -56,6 +56,13 @@ function leaseStorage() {
 }
 
 describe("signed offline lease boundary", () => {
+  beforeEach(() => {
+    const values = new Map<string, string>();
+    vi.stubGlobal("window", { localStorage: {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => { values.set(key, value); },
+    } });
+  });
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
@@ -108,5 +115,20 @@ describe("signed offline lease boundary", () => {
     expect(storage.lease.has("active")).toBe(false);
     now.mockReturnValue(expiresAt - 1);
     expect(await getValidOfflineAuthLease("disposable-user")).toBeNull();
+  });
+
+  it("rejects an old signed row after logout and accepts a freshly issued lease", async () => {
+    const storage = leaseStorage();
+    vi.stubGlobal("indexedDB", storage.indexedDB);
+    vi.stubGlobal("crypto", webcrypto);
+    vi.stubGlobal("navigator", { onLine: true });
+    expect(await renewOfflineAuthLease("disposable-user")).not.toBeNull();
+    const oldRow = storage.lease.get("active");
+    await revokeOfflineAuthLease();
+    storage.lease.set("active", oldRow); // A late write of the original row.
+    expect(await getValidOfflineAuthLease("disposable-user")).toBeNull();
+    const renewed = await renewOfflineAuthLease("disposable-user");
+    expect(renewed).not.toBeNull();
+    expect(await getValidOfflineAuthLease("disposable-user")).toEqual(renewed);
   });
 });

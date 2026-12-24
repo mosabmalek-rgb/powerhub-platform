@@ -144,6 +144,29 @@ async function deleteRecord(storeName: string, key: IDBValidKey) {
   });
 }
 
+async function deleteObservedExpiredLease(observed: StoredLease) {
+  const database = await openDatabase();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const transaction = database.transaction(LEASE_STORE, "readwrite");
+      const store = transaction.objectStore(LEASE_STORE);
+      const request = store.get(LEASE_KEY);
+      request.onsuccess = () => {
+        const current = request.result as StoredLease | undefined;
+        if (current && current.userId === observed.userId &&
+          current.issuedAt === observed.issuedAt && current.expiresAt === observed.expiresAt &&
+          current.signature === observed.signature && current.revocationFence === observed.revocationFence) {
+          store.delete(LEASE_KEY);
+        }
+      };
+      transaction.oncomplete = () => resolve();
+      transaction.onabort = () => reject(transaction.error ?? new Error("تعذر إلغاء صلاحية الدخول المحلية."));
+    });
+  } finally {
+    database.close();
+  }
+}
+
 async function getDeviceId() {
   const stored = await readRecord<StoredDeviceId>(KEY_STORE, DEVICE_ID_KEY);
   if (stored?.value && /^[0-9a-f-]{36}$/i.test(stored.value)) return stored.value;
@@ -301,15 +324,22 @@ export async function getValidOfflineAuthLease(expectedUserId?: string): Promise
     const fence = readOfflineAuthRevocationFence();
     if (fence === undefined) return null;
     const stored = await readRecord<StoredLease>(LEASE_STORE, LEASE_KEY);
-    // A background stale read must not delete a concurrently renewed lease.
-    if (!stored || stored.expiresAt <= Date.now()) return null;
+    if (!stored) return null;
+    if (stored.expiresAt <= Date.now()) {
+      // An observed expired lease must not revive if the clock goes back,
+      // but its cleanup may not delete a newer row written by another tab.
+      await deleteObservedExpiredLease(stored);
+      return null;
+    }
 
     if (expectedUserId && stored.userId !== expectedUserId) {
       return null;
     }
 
     if ((stored.revocationFence ?? null) !== fence || !(await verifyLease(stored)) ||
-        readOfflineAuthRevocationFence() !== fence || stored.expiresAt <= Date.now()) {
+        readOfflineAuthRevocationFence() !== fence) return null;
+    if (stored.expiresAt <= Date.now()) {
+      await deleteObservedExpiredLease(stored);
       return null;
     }
 
