@@ -1,3 +1,4 @@
+import { getValidOfflineAuthLease } from "../../client/src/lib/offline-auth";
 import { acknowledgePendingFieldReading, readPendingFieldReadings, runFieldReadingStore, type ManualReadingDraft } from "../../client/src/lib/offline-field-review-store-candidate";
 // Bundled exclusively by the disposable browser harness, never by the app.
 // The runner pins the public key and the authenticated fixture scope independently
@@ -219,4 +220,51 @@ export async function confirmColdReconnect(binding: OfflineReadingBinding, draft
 
 export async function countColdPending(binding: OfflineReadingBinding) {
   return (await readPendingFieldReadings(binding)).length;
+}
+
+/** Disposable observation of ordered peer revocation before a queued write. */
+export async function startPeerRevocationCapture(fixture: Parameters<typeof proveOfflineOutbox>[0]) {
+  const {token,binding,roster,expiresAt,subscriberId,publicKey}=fixture;
+  const pin=await importFieldReadingPublicPin(JSON.stringify(publicKey));
+  if(!pin||navigator.onLine)throw new Error("Expected disconnected disposable fixture");
+  await readPendingFieldReadings(binding); // Ensure the real store exists.
+  const db=await new Promise<IDBDatabase>((resolve,reject)=>{
+    const req=indexedDB.open("powerhub-candidate-field-review-readings-v1");
+    req.onsuccess=()=>resolve(req.result); req.onerror=()=>reject(req.error);
+  });
+  const blocker=db.transaction("pending-review-drafts","readwrite");
+  const blockerStore=blocker.objectStore("pending-review-drafts");
+  const deadline=performance.now()+20_000;
+  let release=false,timedOut=false,ready=false,leaseSeen=false,getIssued=false;
+  const blockerDone=new Promise<void>((resolve,reject)=>{
+    blocker.oncomplete=()=>resolve(); blocker.onabort=()=>reject(blocker.error);
+  }).finally(()=>db.close());
+  const hold=()=>{
+    if(release)return;
+    if(performance.now()>deadline){timedOut=true;return;}
+    blockerStore.get("__peer_revocation_read_only__").onsuccess=()=>{ready=true;hold();};
+  };
+  hold();
+  const id=crypto.randomUUID();
+  const originalGet=IDBObjectStore.prototype.get;
+  IDBObjectStore.prototype.get=function(this:IDBObjectStore,key:IDBValidKey|IDBKeyRange) {
+    const request=originalGet.call(this,key);
+    if(this.name==="pending-review-drafts"&&key===id)getIssued=true;
+    return request;
+  };
+  const result=(async()=>{
+    try{
+      const saved=await enqueueCandidateGrantReading(token,{binding,roster,expiresAt,publicKey:pin},{
+        subscriberId,clientOperationId:id,readingValue:"12.34",readingAt:new Date().toISOString(),
+      },{stillCurrent:()=>true,leaseExpiresAt:async()=>{
+        const lease=await getValidOfflineAuthLease(binding.userId);
+        leaseSeen=Boolean(lease);
+        return lease?.expiresAt;
+      }});
+      const persisted=(await readPendingFieldReadings(binding)).some(r=>r.clientOperationId===id);
+      return {saved,persisted,timedOut};
+    }finally{IDBObjectStore.prototype.get=originalGet;}
+  })();
+  void result.catch(()=>undefined);
+  return {ready:()=>ready&&leaseSeen&&getIssued&&!timedOut,finish:async()=>{release=true;await blockerDone;return result;}};
 }

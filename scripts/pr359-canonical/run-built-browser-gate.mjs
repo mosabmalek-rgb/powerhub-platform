@@ -1,3 +1,4 @@
+import {runPeerRevocationDiagnostic} from "./run-peer-revocation-diagnostic.mjs";
 import assert from "node:assert/strict";
 import { build, transform } from "esbuild";
 import { spawn, spawnSync } from "node:child_process";
@@ -467,6 +468,7 @@ try {
     }
     if(realAuth){
       const callsAtStart=applicationCalls.length;
+      await runPeerRevocationDiagnostic({cdp:isolatedFixture,origin,fixture:offlineBrowserInput,until});
       const {targetId}=await isolatedFixture.send("Target.createTarget",{url:"about:blank",browserContextId:fixtureContext});
       const {sessionId}=await isolatedFixture.send("Target.attachToTarget",{targetId,flatten:true});
       const nav=await isolatedFixture.send("Page.navigate",{url:origin+"/__cba-offline-key-fixture"},sessionId);
