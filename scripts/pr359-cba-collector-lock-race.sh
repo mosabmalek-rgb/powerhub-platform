@@ -1878,12 +1878,26 @@ SQL
    $tenant,$sibling_site,$site,$actor,$sibling_account,$account,1,'Disposable paired contention','$pair_key')->>'alreadyCreated'"
   pair_posting="SELECT public.powerhub_financial_gl_post_inter_site_source(
    $tenant,$sibling_site,$gl_inter_source,$b416_checker)->>'alreadyPosted'"
-  for holder_lane in transfer posting; do
-    if [[ "$holder_lane" == transfer ]]; then
-      hold_call="$pair_transfer"; wait_call="$pair_posting"
-    else
-      hold_call="$pair_posting"; wait_call="$pair_transfer"
-    fi
+  # Share the low account and its site/month with a real expense. Earlier
+  # posting-only proof already checks which account row is acquired first.
+  expense_pair_key="$(sql -qAt -c 'SELECT gen_random_uuid()' </dev/null)"
+  [[ "$expense_pair_key" =~ ^[0-9a-f-]{36}$ ]]
+  pair_expense="SELECT expense_id FROM public.powerhub_create_expense_with_account_idempotent(
+   $tenant,$site,$actor,NULL,$account,'other','Disposable GL expense contention',1,'CBA-INTER-GL-EXP','$expense_pair_key')
+   \gset inter_expense_
+SELECT EXISTS(SELECT 1 FROM public.expenses e
+ JOIN public.account_transactions t ON t.id=$gl_inter_source AND t.tenant_id=e.tenant_id
+ WHERE e.id=:inter_expense_expense_id AND e.site_id=$site AND e.company_account_id=$account
+   AND to_char(e.occurred_at AT TIME ZONE 'Asia/Gaza','YYYY-MM')=to_char(t.occurred_at AT TIME ZONE 'Asia/Gaza','YYYY-MM'))"
+  for holder_lane in transfer posting expense posting_for_expense; do
+    hold_expected=false
+    wait_expected=false
+    case "$holder_lane" in
+      transfer) hold_call="$pair_transfer"; wait_call="$pair_posting";;
+      posting) hold_call="$pair_posting"; wait_call="$pair_transfer";;
+      expense) hold_call="$pair_expense"; wait_call="$pair_posting"; hold_expected=t;;
+      posting_for_expense) hold_call="$pair_posting"; wait_call="$pair_expense"; wait_expected=t;;
+    esac
     rm -f "$work/release"
     cba_hold_until_observed "$work" ROLLBACK >"$work/inter-business-holder-$holder_lane" 2>&1 <<SQL &
 BEGIN;
@@ -1924,11 +1938,13 @@ SQL
     : >"$work/release"
     wait "$raw_holder" || { cat "$work/inter-business-holder-$holder_lane" >&2; exit 1; }; raw_holder=
     wait "$writer" || { cat "$work/inter-business-waiter-$holder_lane" >&2; exit 1; }; writer=
-    grep -Fxq false "$work/inter-business-holder-$holder_lane"
-    grep -Fxq false "$work/inter-business-waiter-$holder_lane"
+    grep -Fxq "$hold_expected" "$work/inter-business-holder-$holder_lane"
+    grep -Fxq "$wait_expected" "$work/inter-business-waiter-$holder_lane"
     [[ "$(sql -qAt <<SQL
 SELECT NOT EXISTS(SELECT 1 FROM public.company_account_movement_operations WHERE tenant_id=$tenant AND operation_key='$pair_key')
- AND NOT EXISTS(SELECT 1 FROM public.account_transactions WHERE tenant_id=$tenant AND description='Disposable paired contention')
+ AND NOT EXISTS(SELECT 1 FROM public.account_transactions WHERE tenant_id=$tenant
+    AND (description='Disposable paired contention' OR reference_no='CBA-INTER-GL-EXP'))
+ AND NOT EXISTS(SELECT 1 FROM public.expenses WHERE tenant_id=$tenant AND reference_no='CBA-INTER-GL-EXP')
  AND NOT EXISTS(SELECT 1 FROM public.financial_gl_entries WHERE tenant_id=$tenant
   AND operation_key IN ('gl:inter-site:out:$inter_key','gl:inter-site:in:$inter_key'));
 SQL
@@ -1936,6 +1952,7 @@ SQL
   done
   interSiteTransferAndGlBothStartOrders=true
   echo 'PR359_CBA_RESTORED_INTER_SITE_TRANSFER_GL_PAIR_PASS both_start_orders=true exact_business_blocker=true both_rolled_back=true no_global_acceptance=true' >&2
+  echo 'PR359_CBA_RESTORED_INTER_SITE_GL_EXPENSE_PAIR_PASS both_start_orders=true shared_account_site_period=true exact_business_blocker=true both_rolled_back=true no_global_acceptance=true' >&2
   # D6 holds a calendar key while building a snapshot. Check whether an
   # active account row associated with that exact site is a reverse edge,
   # without treating a positive result as a proof about every close path.
