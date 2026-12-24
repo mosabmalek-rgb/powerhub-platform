@@ -29,6 +29,19 @@ vi.mock("@/lib/trpc",()=>({trpc:{powerhub:{offlineReadings:{
 vi.mock("@/lib/offline-sync-lock",()=>({withOfflineSyncLock:async(_:unknown,work:()=>Promise<unknown>)=>({acquired:true,value:await work()})}));
 afterEach(()=>{cleanup();mock.durableFloor=0;vi.unstubAllGlobals();vi.unstubAllEnvs();vi.useRealTimers();vi.resetAllMocks();});
 
+it("does not read drafts for a grant that failed authentication",async()=>{
+ vi.stubGlobal("navigator",{...navigator,locks:{},onLine:true});
+ mock.online=true;
+ mock.grant.mockResolvedValue({token:"invalid",expiresAt:Math.floor(Date.now()/1000)+100,binding:{siteId:11}});
+ mock.verify.mockResolvedValue(null);
+ mock.drafts.mockResolvedValue([{}]);
+ render(<OfflineFieldReadingsPage siteId={11}/>);
+ await act(async()=>{});
+ expect(mock.verify).toHaveBeenCalledOnce();
+ expect(mock.drafts).not.toHaveBeenCalled();
+ expect(screen.queryByText(/المسودات: 1/)).toBeNull();
+});
+
 it("does not publish a stale online roster after going offline without a local lease",async()=>{
  vi.stubGlobal("navigator",{...navigator,locks:{}});
  mock.online=true;

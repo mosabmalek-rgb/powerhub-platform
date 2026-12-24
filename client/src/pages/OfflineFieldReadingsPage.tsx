@@ -66,18 +66,22 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
    if(!current())return;
    if(!grant){setSnapshot(null);return;}
    const grantState=await inspectCandidateReadingGrant(grant.token,{...grant,publicKey},Math.floor(observedNow()/1000));
+   if(!current())return;
+   // Storage metadata is not authorization. Only an authenticated grant
+   // (including authenticated expiry) can select a local draft scope.
+   if(!grantState){setSnapshot(null);return;}
    // Keep unsent drafts across expiry without exposing the roster.
    const drafts=await readPendingFieldReadings(grant.binding);
    const leaseValid=latestOnline.current||Boolean(await getValidOfflineAuthLease(scope.userId));
    if(!current())return;
    if(!leaseValid){setSnapshot(null);return;}
-   const valid=grantState?.state==="valid"&&observedNow()<grant.expiresAt*1000;
+   const valid=grantState.state==="valid"&&observedNow()<grant.expiresAt*1000;
    const bindingKey=cycleBindingKey(grant.binding);
    const ids=valid?grantState.grant.roster:[];
    if(valid)setInput(prior=>prior&&prior.bindingKey===bindingKey&&
     (prior.subscriber===""||ids.includes(Number(prior.subscriber)))?prior:null);
    setSnapshot({ids,pending:drafts.length,expiresAt:grant.expiresAt,valid,bindingKey,
-    expired:grantState?.state==="expired"||(grantState?.state==="valid"&&!valid)});
+    expired:grantState.state==="expired"||(grantState.state==="valid"&&!valid)});
   }catch{
    if(current())setSnapshot(null);
   }
