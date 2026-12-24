@@ -630,8 +630,8 @@ BEGIN
 
  BEGIN
  INSERT INTO public.powerhub_message_automation_runs
-  (tenant_id,site_id,automation_id,occurrence_key,status,lease_until,producer_attempt_id)
- VALUES(tenant_key,site_key,automation_key,legacy_key,'processing',clock_timestamp()-interval '1 hour',NULL)
+  (tenant_id,site_id,automation_id,occurrence_key,status,started_at,lease_until,producer_attempt_id)
+ VALUES(tenant_key,site_key,automation_key,legacy_key,'processing',statement_timestamp()-interval '2 hours',statement_timestamp()-interval '1 hour',NULL)
  RETURNING id INTO STRICT blocker_id;
  IF NOT EXISTS (
   SELECT 1 FROM cba_a2_cutover_preflight q WHERE q.automation_id=automation_key
@@ -734,7 +734,7 @@ BEGIN
  -- Synthetic evidence of an already resolved historical run. This direct
  -- fixture write is not an operator workflow or permission to drain real work.
  UPDATE public.powerhub_message_automation_runs r
- SET status='skipped',finished_at=clock_timestamp()
+ SET status='skipped',finished_at=statement_timestamp()
  WHERE r.id=blocker_id AND r.status='processing' AND r.producer_attempt_id IS NULL
  RETURNING to_jsonb(r) INTO STRICT terminal_snapshot;
  IF NOT EXISTS (
