@@ -21,7 +21,7 @@ function fixture(){
   rows:[
    {...app,...retain,classification:"APP_OWNED_CANDIDATE",frontier:null,disposition:"RETAIN_CANDIDATE_NO_OBSERVED_DELTA",managedSourceSections:[],managedChildDependencyEdges:[]},
    {...shared,...retain,classification:"SHARED_DEPENDENCY_CANDIDATE",frontier:"candidate_only",disposition:"RETAIN_CANDIDATE_REVIEW_DELTA",managedSourceSections:[section],managedChildDependencyEdges:[edge]},
-   {...archive,...noApproval,classification:"HISTORICAL_PROTECTED",frontier:"historical_only",stagingSourceArchived:true},
+   {...archive,...noApproval,classification:"HISTORICAL_PROTECTED",frontier:"historical_only",stagingSourceArchived:true,disposition:"PRESERVE_HISTORICAL_UNTIL_CANONICAL_DECISION"},
   ]};
  return [catalog,comparison,disposition];
 }
@@ -42,6 +42,9 @@ test("rejects missing identities, stale evidence, unbound dependencies, and prem
   a=>a[2].managedSections.push({root:"missing"}),
   a=>a[2].rows[0].owner="different",
   a=>a[2].rows[2].retirementApproved=true,
+  a=>a[2].rows[2].disposition="DROP",
+  a=>a[2].rows[2].disposition="ARCHIVE_ONLY_TEST_HELPER_NEW_CANDIDATE",
+  a=>a[2].rows[2].disposition="ARCHIVE_ONLY_EMPTY_LEGACY_RELATION_NEW_CANDIDATE",
   a=>a[2].counts.frontierClassification.HISTORICAL_PROTECTED=0,
  ]){
   const args=fixture();mutate(args);assert.throws(()=>verifyOwnershipBoundary(...args,revision));
@@ -152,5 +155,24 @@ test("application source cohort binds exact source anchors and dump roots withou
  ]){
   const copy=[...structuredClone(args.slice(0,5)),args[5]];
   mutate(copy);assert.throws(()=>verifyApplicationSourceCohort(...copy));
+ }
+});
+
+test("requires archive-only dispositions only for the exact reviewed historical identities",()=>{
+ for (const [kind,id,wanted] of [
+  ["function","p6_assert_subscription_guard()","ARCHIVE_ONLY_TEST_HELPER_NEW_CANDIDATE"],
+  ["function","p6_subscription_access_status(bigint, timestamp with time zone)","ARCHIVE_ONLY_TEST_HELPER_NEW_CANDIDATE"],
+  ["relation","public.emergency_requests#r","ARCHIVE_ONLY_EMPTY_LEGACY_RELATION_NEW_CANDIDATE"],
+  ["relation","public.sms_dispatch_queue_id_seq#S","ARCHIVE_ONLY_EMPTY_LEGACY_RELATION_NEW_CANDIDATE"],
+  ["function","p6_subscription_access_status(bigint, text)","PRESERVE_HISTORICAL_UNTIL_CANONICAL_DECISION"],
+ ]) {
+  const [catalog,comparison,disposition]=fixture();
+  const identity={kind,id};
+  Object.assign(comparison.historicalOnly[0],identity);
+  Object.assign(comparison.combinedFrontier.review[1],identity);
+  Object.assign(disposition.rows[2],identity,{disposition:wanted});
+  assert.equal(verifyOwnershipBoundary(catalog,comparison,disposition,revision).retirementApproved,false);
+  disposition.rows[2].disposition="DROP";
+  assert.throws(()=>verifyOwnershipBoundary(catalog,comparison,disposition,revision),/historical disposition mismatch/);
  }
 });

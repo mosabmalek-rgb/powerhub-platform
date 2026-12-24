@@ -202,8 +202,8 @@
     },
     {
       "file": "server/quick-security-deposit-intent-service.ts",
-      "blob": "877fc5a377a5ad40820b98b3fb3c446c83ad0ec0",
-      "line": 64,
+      "blob": "444d1bec6a2f744a6b6a3c1b0447e41083104f00",
+      "line": 78,
       "classification": "unmounted_candidate_transport_dependency",
       "targets": [],
       "observation": "The exact draft adapter accepts a typed transport function, calls it once after its actor/site authorization callback, and selects no SDK or HTTP endpoint. The adapter and reducer remain unmounted; no installed routine or runtime caller closure is asserted."

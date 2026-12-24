@@ -17,6 +17,21 @@ function indexed(rows){
 const flagKeys=["ownershipApproved","dependencyClosureApproved","retirementApproved"];
 const sortByKey=(a,b)=>key(a)<key(b)?-1:key(a)>key(b)?1:0;
 
+// These are clean-candidate composition exclusions, never permission to
+// retire, delete or change ownership of any historical object.
+const archiveOnlyHelpers=new Set([
+ "p6_assert_subscription_guard()","p6_subscription_access_status(bigint,timestamp with time zone)",
+]);
+const archiveOnlyRelations=new Set(["emergency_requests","sms_dispatch_queue","tweet_sms_report_snapshots"]
+ .flatMap(name=>[`public.${name}#r`,`public.${name}_id_seq#S`]));
+function expectedHistoricalDisposition({schema,kind,id}){
+ if(schema==="public" && kind==="function" && archiveOnlyHelpers.has(id.replace(/,\s+/g,",")))
+  return "ARCHIVE_ONLY_TEST_HELPER_NEW_CANDIDATE";
+ if(schema==="public" && kind==="relation" && archiveOnlyRelations.has(id))
+  return "ARCHIVE_ONLY_EMPTY_LEGACY_RELATION_NEW_CANDIDATE";
+ return "PRESERVE_HISTORICAL_UNTIL_CANONICAL_DECISION";
+}
+
 export function verifyOwnershipBoundary(catalog, comparison, disposition, revision){
  assert.match(revision,/^[a-f0-9]{40}$/);
  assert.equal(comparison.revision,revision);
@@ -72,6 +87,7 @@ export function verifyOwnershipBoundary(catalog, comparison, disposition, revisi
   } else {
    expected="HISTORICAL_PROTECTED";
    assert.equal(row.stagingSourceArchived,true);
+   assert.equal(row.disposition,expectedHistoricalDisposition(absent),"historical disposition mismatch: "+k);
    assert.equal(review?.category,"historical_only");
   }
   assert.equal(row.classification,expected,"ownership classification mismatch: "+k);

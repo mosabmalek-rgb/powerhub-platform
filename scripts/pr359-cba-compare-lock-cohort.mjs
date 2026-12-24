@@ -144,6 +144,21 @@ export function bindObservedWarehouseForeignKeys(observed, localForeignKeys) {
   };
 }
 
+const payrollPayoutSignature='powerhub_pay_payroll(p_tenant_id bigint, p_site_id bigint, p_user_id bigint, p_payroll_run_id bigint, p_account_id bigint)';
+export function bindObservedPayrollPayout(scopedLockChecks, definitions) {
+  if (scopedLockChecks?.payrollRunBeforeAllocationAndCash !== true || !(definitions instanceof Map))
+    throw new Error('Missing payroll payout boundary witness');
+  const fingerprint=definitions.get(payrollPayoutSignature);
+  if (typeof fingerprint!=='string' || !digestPattern.test(fingerprint))
+    throw new Error('Restored payroll payout routine fingerprint missing');
+  return {
+    installedRoutine:{identity:payrollPayoutSignature,fingerprint},
+    parentRunHeldBeforeAllocationAndAdjustment:true,
+    cashAccountStillAvailableAtBothWaits:true,scopedRollbackVerified:true,
+    attributesSpecificTrigger:false,globalOrderApproved:false,
+  };
+}
+
 export function verifyRestoredLockCohort(input) {
   const {summary, definitions, installedTriggers, localForeignKeys, incomingForeignKeys} = readProbe(input);
   if (summary.size !== 9 || !localForeignKeys || !installedTriggers || !incomingForeignKeys || !summary.has(incomingKind) || summary.get('relation').objects !== 14 ||

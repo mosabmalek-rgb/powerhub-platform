@@ -40,3 +40,25 @@ test("connection loss or a mismatched receipt never creates a retry or an empty 
     data:[{...posted,operation_id:"cba00000-0000-4000-a000-000000000002"}],error:null
   })),QuickDepositIntentUnconfirmed);
 });
+
+test("validates enrollment before reserving the slot and forwards exact decimal input", async () => {
+  const valid = {subscriberId:10, accountId:11, amount:1.13, method:"cash" as const, reference:"  local  "};
+  type Command = Parameters<typeof runQuickDepositIntent>[2];
+  const commands = [
+    ...[
+      {...valid, amount:1.131}, {...valid, amount:NaN}, {...valid, amount:100000001},
+      {...valid, accountId:0}, {...valid, subscriberId:Number.MAX_SAFE_INTEGER+1},
+      {...valid, method:"unsupported"}, {...valid, reference:"x".repeat(121)},
+    ].map(input=>({action:"enroll",operationId:id,input})),
+    {action:"write",operationId:id},
+  ];
+  for (const command of commands) {
+    await assert.rejects(runQuickDepositIntent(7,9,command as Command,
+      async()=>{throw Error("invalid input checked scope");},
+      async()=>{throw Error("invalid input reached transport");}), QuickDepositIntentUnconfirmed);
+  }
+  await runQuickDepositIntent(7,9,{action:"enroll",operationId:id,input:valid},authorized,async args=>{
+    assert.deepEqual(args.p_receipt_input,{...valid,reference:"local"});
+    return {data:[{operation_id:id,payment_id:null,outcome:"enrolled"}],error:null};
+  });
+});

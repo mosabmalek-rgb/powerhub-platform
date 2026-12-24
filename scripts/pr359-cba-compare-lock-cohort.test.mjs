@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { bindObservedWarehouseForeignKeys, compareProbes, readProbe, routineDetailDigest, incomingFkDetailDigest, triggerDetailDigest, verifyRestoredLockCohort } from './pr359-cba-compare-lock-cohort.mjs';
+import { bindObservedPayrollPayout, bindObservedWarehouseForeignKeys, compareProbes, readProbe, routineDetailDigest, incomingFkDetailDigest, triggerDetailDigest, verifyRestoredLockCohort } from './pr359-cba-compare-lock-cohort.mjs';
 
 const hash = c => c.repeat(64);
 const rows = (pairs, aggregate = routineDetailDigest(pairs)) =>
@@ -134,4 +134,16 @@ test("joins only observed warehouse row boundaries to exact eligible FK facts",(
  assert.throws(()=>bindObservedWarehouseForeignKeys(observed,wrong),/destination_warehouse_fk/);
  const changed=new Map(facts);changed.set(destination,['public.inventory_warehouses','a','c',false,false,true,'e'.repeat(64)]);
  assert.throws(()=>bindObservedWarehouseForeignKeys(observed,changed),/catalog mismatch/);
+});
+
+test("links observed payroll waits only to the installed payout overload",()=>{
+ const sig="powerhub_pay_payroll(p_tenant_id bigint, p_site_id bigint, p_user_id bigint, p_payroll_run_id bigint, p_account_id bigint)";
+ const observed={payrollRunBeforeAllocationAndCash:true};
+ const known=new Map([[sig,"a".repeat(64)],[sig.replace("p_account_id bigint","p_account_id integer"),"b".repeat(64)]]);
+ const result=bindObservedPayrollPayout(observed,known);
+ assert.deepEqual(result.installedRoutine,{identity:sig,fingerprint:"a".repeat(64)});
+ assert.equal(result.globalOrderApproved,false);
+ assert.throws(()=>bindObservedPayrollPayout({},known),/Missing payroll/);
+ assert.throws(()=>bindObservedPayrollPayout(observed,new Map([...known].slice(1))),/fingerprint missing/);
+ assert.throws(()=>bindObservedPayrollPayout(observed,new Map([[sig,"bad"]])),/fingerprint missing/);
 });

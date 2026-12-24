@@ -1,3 +1,4 @@
+import { hasExactCentPrecision } from "./decimal-money.ts";
 import {
   decodeQuickDepositIntent,
   type QuickDepositIntentExpectation,
@@ -27,6 +28,8 @@ type Rpc = (args: RpcArgs) => PromiseLike<{ data: unknown; error: unknown }>;
 
 const validId = (value: number) => Number.isSafeInteger(value) && value > 0;
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const actions = new Set(["pending", "enroll", "status", "submit", "cancel", "ack"]);
+const paymentMethods = new Set(["cash", "jawwal_pay", "palpay", "bank_of_palestine", "wallet", "bank_transfer", "card"]);
 
 export class QuickDepositIntentUnconfirmed extends Error {
   constructor() {
@@ -44,9 +47,20 @@ export async function runQuickDepositIntent(
   accessFor: AccessFor,
   rpc: Rpc,
 ): Promise<QuickDepositIntentResult> {
-  if (!validId(authenticatedActorId) || !validId(siteId) ||
-      (command.action !== "pending" && !uuid.test(command.operationId))) {
+  if (!validId(authenticatedActorId) || !validId(siteId) || !command ||
+      !actions.has(command.action) || (command.action !== "pending" &&
+        (typeof command.operationId !== "string" || !uuid.test(command.operationId)))) {
     throw new QuickDepositIntentUnconfirmed();
+  }
+  // Match live receipt input validation before a future caller reserves the actor's slot.
+  if (command.action === "enroll") {
+    const input = command.input;
+    if (!input || !validId(input.subscriberId) || !validId(input.accountId) ||
+        typeof input.amount !== "number" || input.amount <= 0 || input.amount > 100000000 ||
+        !hasExactCentPrecision(input.amount) || !paymentMethods.has(input.method) ||
+        (input.reference !== undefined && (typeof input.reference !== "string" || input.reference.trim().length > 120))) {
+      throw new QuickDepositIntentUnconfirmed();
+    }
   }
   const { tenantId } = await accessFor(authenticatedActorId, siteId);
   if (!validId(tenantId)) throw new QuickDepositIntentUnconfirmed();
@@ -58,7 +72,7 @@ export async function runQuickDepositIntent(
     accountId: command.input.accountId,
     amount: command.input.amount,
     method: command.input.method,
-    reference: command.input.reference,
+    reference: command.input.reference?.trim(),
   } : null;
   try {
     const { data, error } = await rpc({
