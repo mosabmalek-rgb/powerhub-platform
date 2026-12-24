@@ -1,3 +1,4 @@
+import { normalizeArabicDecimal } from "@/lib/arabic-decimal";
 import { useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { toast } from "sonner";
@@ -63,14 +64,16 @@ export function QuickSecurityDepositDialog({ siteId, onClose, online }: { siteId
       return;
     }
     const selected = accounts.data?.find(row => row.id === Number(account));
+    const amountText = normalizeArabicDecimal(amount);
+    const amountValue = Number(amountText);
     if (accounts.isError || subscribers.isError || !selected ||
         !subscribers.data?.items.some(row => row.id === Number(subscriber)) ||
-        selected.cash !== (method === "cash") || !/^\d{1,9}(?:\.\d{1,2})?$/.test(amount) ||
-        Number(amount) <= 0 || Number(amount) > 100000000) {
+        selected.cash !== (method === "cash") || !/^\d{1,9}(?:\.\d{1,2})?$/.test(amountText) ||
+        amountValue <= 0 || amountValue > 100000000) {
       setError("اختر المشترك والحساب وطريقة القبض المطابقة وأدخل مبلغاً صحيحاً."); return;
     }
     const next = { siteId, subscriberId: Number(subscriber), companyAccountId: Number(account),
-      amount: Number(amount), paymentMethod: method, referenceNo: reference.trim() || undefined, clientOperationId: crypto.randomUUID() };
+      amount: amountValue, paymentMethod: method, referenceNo: reference.trim() || undefined, clientOperationId: crypto.randomUUID() };
     attemptRef.current = next;
     sending.current = true;
     setAttempt(next); setError(""); mutation.mutate(next);

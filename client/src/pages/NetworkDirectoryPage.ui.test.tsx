@@ -58,3 +58,14 @@ it("does not submit a reading image after leaving the subscriber form", async ()
   await new Promise(resolve => setTimeout(resolve,15));
   expect(submit).not.toHaveBeenCalled();
 });
+
+it.each(["١٫١٣","۱٫۱۳"])("accepts security deposit %s on new subscriber with the explicit account", async (amount) => {
+  const {form,input,submit}=editor();
+  fireEvent.change(input("securityDepositAmount"),{target:{value:amount}});
+  fireEvent.submit(form);
+  await waitFor(()=>expect(submit).toHaveBeenCalledTimes(1));
+  expect(submit.mock.calls[0][0]).toMatchObject({
+    securityDepositAmount:1.13,securityDepositCompanyAccountId:12,
+    securityDepositOperationId:expect.any(String),
+  });
+});

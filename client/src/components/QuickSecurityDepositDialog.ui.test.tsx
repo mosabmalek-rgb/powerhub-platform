@@ -18,12 +18,12 @@ vi.mock("@/lib/trpc", () => ({ trpc: {
 afterEach(() => { cleanup(); state.mutate.mockReset(); });
 
 describe("quick security deposit", () => {
-  it("requires explicit scoped choices and replays the identical attempt after an uncertain result", () => {
+  it.each(["70.50","٧٠٫٥٠","۷۰٫۵۰"])("requires scoped choices and replays the identical amount %s after an uncertain result", (amount) => {
     render(<QuickSecurityDepositDialog siteId={7} online onClose={vi.fn()} />);
     expect(screen.getByRole("button", { name:"حفظ التأمين" })).toBeDisabled();
     fireEvent.change(screen.getByLabelText("المشترك"), {target:{value:"11"}});
     fireEvent.change(screen.getByLabelText("الحساب المستقبِل"), {target:{value:"10"}});
-    fireEvent.change(screen.getByLabelText("مبلغ التأمين"), {target:{value:"70.50"}});
+    fireEvent.change(screen.getByLabelText("مبلغ التأمين"), {target:{value:amount}});
     const form = screen.getByRole("button", { name:"حفظ التأمين" }).closest("form")!;
     act(() => {
       fireEvent.submit(form);
@@ -64,6 +64,14 @@ describe("quick security deposit", () => {
     expect(state.mutate).toHaveBeenCalledTimes(2);
     expect(state.mutate.mock.calls[1][0]).toMatchObject({companyAccountId:10,paymentMethod:"bank_transfer"});
     expect(state.mutate.mock.calls[1][0].clientOperationId).not.toBe(state.mutate.mock.calls[0][0].clientOperationId);
+  });
+  it.each(["١٬٢٣٤٫٥٠","١٫٠٠١"])("does not submit invalid amount %s", (amount) => {
+    render(<QuickSecurityDepositDialog siteId={7} online onClose={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText("المشترك"), {target:{value:"11"}});
+    fireEvent.change(screen.getByLabelText("الحساب المستقبِل"), {target:{value:"10"}});
+    fireEvent.change(screen.getByLabelText("مبلغ التأمين"), {target:{value:amount}});
+    fireEvent.submit(screen.getByRole("button",{name:"حفظ التأمين"}).closest("form")!);
+    expect(state.mutate).not.toHaveBeenCalled();
   });
   it("blocks entry when disconnected", () => {
     render(<QuickSecurityDepositDialog siteId={7} online={false} onClose={vi.fn()} />);

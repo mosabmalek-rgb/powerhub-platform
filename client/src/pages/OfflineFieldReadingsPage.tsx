@@ -1,3 +1,4 @@
+import { normalizeArabicDecimal } from "@/lib/arabic-decimal";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { getPowerHubDeviceId, getValidOfflineAuthLease } from "@/lib/offline-auth";
 import { usePowerHubConnectivity } from "@/lib/offline-connectivity";
@@ -16,11 +17,6 @@ type Snapshot={ids:readonly number[];pending:number;expiresAt:number;valid:boole
 type ReadingInput={bindingKey:string;subscriber:string;value:string};
 const cycleBindingKey=(b:OfflineReadingBinding|undefined)=>b
  ?JSON.stringify([b.userId,b.userPk,b.tenantId,b.siteId,b.deviceId,b.cycleKey,b.cycleStartAt,b.cycleEndAt]):null;
-
-// Canonicalize the Arabic keyboard's decimal notation, not grouping or signs.
-const canonicalMeterReading=(value:string)=>value.trim()
- .replace(/[٠-٩۰-۹]/g,digit=>String(digit.charCodeAt(0)-(digit.charCodeAt(0)>=0x06f0?0x06f0:0x0660)))
- .replace(/٫/g,".");
 
 function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
  const issue=trpc.powerhub.offlineReadings.issue.useMutation();
@@ -146,7 +142,7 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
      // Another tab may have saved a new cycle before this page could refresh.
      if(!visibleInput||visibleInput.bindingKey!==cycleBindingKey(prior.binding))
       throw new Error("تغيرت دورة القراءة. اختر المشترك وأدخل القراءة من جديد.");
-     const draft:ManualReadingDraft={subscriberId:Number(visibleInput.subscriber),readingValue:canonicalMeterReading(visibleInput.value),
+     const draft:ManualReadingDraft={subscriberId:Number(visibleInput.subscriber),readingValue:normalizeArabicDecimal(visibleInput.value),
       clientOperationId:crypto.randomUUID(),readingAt:new Date().toISOString()};
      if(!alive.current||!await enqueueCandidateGrantReading(prior.token,pins,draft))throw new Error("لم تُحفظ القراءة. تحقق من المشترك والقيمة والتصريح.");
      if(alive.current)setInput(current=>current===visibleInput?{...visibleInput,value:""}:current);

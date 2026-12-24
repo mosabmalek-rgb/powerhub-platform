@@ -1,3 +1,4 @@
+import { normalizeArabicDecimal } from "@/lib/arabic-decimal";
 import { useAuth } from "@/_core/hooks/useAuth";
 import DashboardLayout from "@/components/DashboardLayout";
 import { Badge } from "@/components/ui/badge";
@@ -987,7 +988,7 @@ export function SubscriberEditor({ editing, pending, onCancel, onSubmit, company
     const image = rawImage instanceof File && rawImage.size > 0 ? rawImage : null;
     const reading = String(form.get("openingReading") || "").trim();
     const readingAt = String(form.get("openingReadingAt") || "").trim();
-    const securityDepositAmountText = depositEnabled ? String(form.get("securityDepositAmount") || "").trim() : "";
+    const securityDepositAmountText = depositEnabled ? normalizeArabicDecimal(String(form.get("securityDepositAmount") || "")) : "";
     const securityDepositAmount = securityDepositAmountText ? Number(securityDepositAmountText) : undefined;
     const securityDepositCompanyAccountId = depositEnabled ? Number(form.get("securityDepositCompanyAccountId") || 0) : undefined;
     const securityDepositReferenceNo = depositEnabled ? String(form.get("securityDepositReferenceNo") || "").trim() : "";
@@ -1136,7 +1137,7 @@ export function SubscriberEditor({ editing, pending, onCancel, onSubmit, company
               <>
                 <p className="text-xs leading-5 text-slate-400">سيُسجل التأمين كالتزام مستقل على ملف المشترك، وتُسجل حركة الإيداع في حساب الشركة المختار دون إضافته إلى التحصيل التشغيلي.</p>
                 <Field label="مبلغ التأمين">
-                  <input required name="securityDepositAmount" type="number" min="0.01" step="0.01" className={inputClass} placeholder="0.00" dir="ltr" />
+                  <input required name="securityDepositAmount" type="text" inputMode="decimal" className={inputClass} placeholder="0.00" dir="ltr" />
                 </Field>
                 <Field label="حساب إيداع التأمين">
                   <select required name="securityDepositCompanyAccountId" defaultValue="" disabled={accountsLoading || companyAccounts.length === 0} className={inputClass}>
