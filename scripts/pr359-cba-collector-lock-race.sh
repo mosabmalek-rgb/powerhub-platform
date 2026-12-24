@@ -9,7 +9,7 @@ cba_collector_lock_race() (
   [[ "$kind" == historical-candidate && "$clone" == pr359_runtime_integration_test ]]
   [[ "$GITHUB_ACTIONS" == true && "$GITHUB_REF" == refs/heads/test/cba-runtime-integration-20261207 ]]
   work="$(mktemp -d)"
-  writer= closer= raw_holder=
+  writer= closer= raw_holder=; observed_lock_witnesses=()
   stocktakeTransferBothStartOrders=false receiptModesBothStockKeysBeforePeriod=false
   fuelStockBothStartOrders=false fuelMaintenanceMonthBeforeGenerator=false
   measuredFuelExactReplayAndClosedPeriodDenied=false
@@ -1536,6 +1536,7 @@ SQL
     AND (SELECT count(*) FROM public.inventory_stock_movements WHERE tenant_id=$tenant AND site_id=$site
     AND warehouse_id=$stock_warehouse AND item_id=$stock_item AND movement_type='supplier_return')=1" </dev/null)" == t ]]
   echo 'PR359_CBA_RESTORED_SUPPLIER_CALENDAR_BEFORE_SETTLEMENT_PASS; exact month wait before site key, replay untouched, rollback clean; global order false' >&2
+  observed_lock_witnesses+=("supplier_calendar_before_settlement")
   # Use the two received purchases above to exercise both installed overloads.
   # First isolate the obsolete equal-number mutex; then prove the real account
   # row still serializes each write. Keep all activity in this disposable clone.
@@ -2361,6 +2362,7 @@ SQL
   [[ "$warehouse_parents_at_delta" == held,held,held ]]
   IFS=, read -r held_source held_destination held_item <<<"$warehouse_parents_at_delta"
   echo "PR359_CBA_RESTORED_STOCK_PARENT_UNION_AT_DELTA_PASS source=$held_source destination=$held_destination item=$held_item both_stock_keys=true rollback=true global_order_approved=false" >&2
+  observed_lock_witnesses+=("transfer_parents_at_stock_delta")
   downstream_committed="$(sql -qAt -c "SET ROLE service_role; $downstream_op" </dev/null)"
   [[ "$downstream_committed" =~ ^[1-9][0-9]*[|]f$ ]]
   [[ "$(sql -qAt -c "SET ROLE service_role; $downstream_op" </dev/null)" == "${downstream_committed%|f}|t" ]]
@@ -2695,6 +2697,7 @@ SQL
         AND NOT EXISTS(SELECT 1 FROM public.expenses WHERE tenant_id=$tenant AND site_id=$site AND reference_no='PAYROLL-$payroll_run')
         AND NOT EXISTS(SELECT 1 FROM public.account_transactions WHERE tenant_id=$tenant AND site_id=$site AND reference_no='PAYROLL-$payroll_run')" </dev/null)" == t ]]
       echo 'PR359_CBA_RESTORED_PAYROLL_MONTHS_BEFORE_SETTLEMENT_PASS; historical month first, rollback leaves approval, existing commit/duplicate checks follow; global order false' >&2
+      observed_lock_witnesses+=("payroll_calendar_before_settlement")
       sql -qAt -c "SET ROLE service_role; $payroll_pay" </dev/null >"$work/payroll-pay-$payroll_case"
     else
       wait "$writer" || { cat "$work/payroll-pay-$payroll_case" >&2; exit 1; }; writer=
@@ -2977,7 +2980,9 @@ SQL
   [[ "$(sql -qAt -c "SET ROLE service_role; $receipt_call" </dev/null)" == "${receipt_posted%|f}|t" ]]
   [[ "$(receipt_snapshot)" == "$receipt_after" ]]
   echo 'PR359_CBA_RESTORED_RECEIPT_STOCK_BEFORE_DELTA_PASS reversed_lines=true lower_key_first=true both_keys_before_delta=true rollback_clean=true posted_quantity=3 posted_cost=7 exact_replay=true global_order_approved=false' >&2
+  observed_lock_witnesses+=("receipt_stocks_before_receipt_delta")
   echo 'PR359_CBA_RESTORED_RECEIPT_PURCHASE_LINE_BEFORE_STOCK_PASS two_fk_children=true rollback_clean=true exact_replay=true global_order_approved=false' >&2
+  observed_lock_witnesses+=("manual_receipt_lines_before_stock")
   # Archived contrary-order controls ran before promotion: independent
   # 50675436139/156370487465 and 50676142248/156372489399.
   # This restore tests the packaged definitions directly, without rewriting
@@ -3179,6 +3184,7 @@ SQL
     [[ "$(sql -qAt -c "SELECT NOT EXISTS(SELECT 1 FROM public.supplier_purchases
       WHERE tenant_id=$tenant AND site_id=$site AND operation_key='cba-receipt-lane:$cash_mode')" </dev/null)" == t ]]
     echo "PR359_CBA_IMMEDIATE_RECEIPT_CASH_BEFORE_STOCK_PASS mode=$cash_mode raw_cash_key=true stock_keys_held=$observed rollback=true global_order_approved=false" >&2
+    observed_lock_witnesses+=("${cash_mode}_immediate_cash_before_stocks")
   done
   for lane_case in deferred registered walkin; do
     case "$lane_case" in
@@ -3569,6 +3575,7 @@ SQL
        "$(sql -qAt -c "$purchase_cursor" </dev/null)" == "$rank_purchase_after" ]]
   done
   echo 'PR359_CBA_RESTORED_RECEIPT_ALL_MODES_STOCK_RANK_PASS installed_candidate=true current_and_historical_invoice=true both_stock_keys_before_period=true real_transfer_holder=true no_early_purchase_cursor=true rollback_clean=true exact_replay=true immediate_registered_and_walkin=true one_withdrawal_each=true global_order_approved=false' >&2
+  observed_lock_witnesses+=("receipt_stocks_before_month")
   receiptModesBothStockKeysBeforePeriod=true
   # A stock transfer exercises current-period posting; now pair the same
   # installed receipt writer with the real accrual close of its invoice
@@ -4424,7 +4431,9 @@ SQL
   [[ "${payrollRunBeforeAllocationAndCash:-false}" == true ]]
   [[ "${interSiteGlAccountOrderAndReplay:-false}" == true ]]
   [[ "${interSiteTransferAndGlBothStartOrders:-false}" == true ]]
+  witness_json="$(printf '"%s",' "${observed_lock_witnesses[@]}")"
+  witness_json="${witness_json%,}"
   warehouse_fk_json="$(IFS=,; echo "${warehouse_fk_edges[*]}")"
   [[ "$warehouse_fk_json" == '"fk","destination_fk","item_fk"' ]]
-  printf '{"format":"powerhub-cba-local-collector-race-v9","revision":"%s","scope":"independent disposable restore only","closeWaitObservedInAllCases":true,"committedReceipt":{"payments":1,"closingCash":17},"rolledBackReceipt":{"payments":0,"closingCash":5},"discountedReceipt":{"payments":1,"closingCash":17,"appliedDiscount":2,"invoiceBalance":0},"openingCash":5,"notificationsQueued":0,"warehouseForeignKeyObservedEdges":[%s],"stockParentsHeldAtDelta":{"source":"%s","destination":"%s","item":"%s"},"scopedLockChecks":{"discountedInvoiceIndependentOfRawKey":true,"readingStaleApprovalRejected":true,"subscriberStaleEditRejected":true,"accountRollbackAndExactReplay":true,"accountBeforeSiteLinkAndRollback":%s,"payrollRunBeforeAllocationAndCash":%s,"transferLowerRowFirstAndExactReplay":true,"interSiteSettlementLowerScopeFirstAndExactReplay":true,"interSiteGlAccountOrderAndReplay":true,"interSiteTransferAndGlBothStartOrders":true,"stocktakeTransferBothStartOrders":true,"receiptModesBothStockKeysBeforePeriod":true,"fuelStockBothStartOrders":true,"fuelMaintenanceMonthBeforeGenerator":true,"measuredFuelExactReplayAndClosedPeriodDenied":true,"restoredGuardPeriodKeysMatchCombinedPlan":%s,"stockCorrectionBeforeHistoricalCloseAndExactReplay":%s,"historicalCloseWaitsOnCorrectionAndBothRollBack":%s},"globalLockOrderApproved":false,"releaseAuthorized":false}\n' "$revision" "$warehouse_fk_json" "$held_source" "$held_destination" "$held_item" "$accountBeforeSiteLinkAndRollback" "$payrollRunBeforeAllocationAndCash" "$restoredGuardPeriodKeysMatchCombinedPlan" "$stockCorrectionBeforeHistoricalCloseAndExactReplay" "$historicalCloseWaitsOnCorrectionAndBothRollBack"
+  printf '{"format":"powerhub-cba-local-collector-race-v10","revision":"%s","scope":"independent disposable restore only","closeWaitObservedInAllCases":true,"committedReceipt":{"payments":1,"closingCash":17},"rolledBackReceipt":{"payments":0,"closingCash":5},"discountedReceipt":{"payments":1,"closingCash":17,"appliedDiscount":2,"invoiceBalance":0},"openingCash":5,"notificationsQueued":0,"orderedLockWitnesses":[%s],"warehouseForeignKeyObservedEdges":[%s],"stockParentsHeldAtDelta":{"source":"%s","destination":"%s","item":"%s"},"scopedLockChecks":{"discountedInvoiceIndependentOfRawKey":true,"readingStaleApprovalRejected":true,"subscriberStaleEditRejected":true,"accountRollbackAndExactReplay":true,"accountBeforeSiteLinkAndRollback":%s,"payrollRunBeforeAllocationAndCash":%s,"transferLowerRowFirstAndExactReplay":true,"interSiteSettlementLowerScopeFirstAndExactReplay":true,"interSiteGlAccountOrderAndReplay":true,"interSiteTransferAndGlBothStartOrders":true,"stocktakeTransferBothStartOrders":true,"receiptModesBothStockKeysBeforePeriod":true,"fuelStockBothStartOrders":true,"fuelMaintenanceMonthBeforeGenerator":true,"measuredFuelExactReplayAndClosedPeriodDenied":true,"restoredGuardPeriodKeysMatchCombinedPlan":%s,"stockCorrectionBeforeHistoricalCloseAndExactReplay":%s,"historicalCloseWaitsOnCorrectionAndBothRollBack":%s},"globalLockOrderApproved":false,"releaseAuthorized":false}\n' "$revision" "$witness_json" "$warehouse_fk_json" "$held_source" "$held_destination" "$held_item" "$accountBeforeSiteLinkAndRollback" "$payrollRunBeforeAllocationAndCash" "$restoredGuardPeriodKeysMatchCombinedPlan" "$stockCorrectionBeforeHistoricalCloseAndExactReplay" "$historicalCloseWaitsOnCorrectionAndBothRollBack"
 )

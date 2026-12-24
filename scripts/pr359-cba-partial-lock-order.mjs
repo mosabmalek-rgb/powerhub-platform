@@ -1,0 +1,53 @@
+import assert from "node:assert/strict";
+
+const nodes={
+ cash_key:"advisory:raw_company_account_id",
+ cash_row:"row:company_accounts(tenant,account)",
+ stock_lo:"advisory:inventory-stock(tenant,warehouse,lower-item)",
+ stock_hi:"advisory:inventory-stock(tenant,warehouse,higher-item)",
+ stock_pair:"held-set:two_inventory-stock_keys(tenant,warehouse,ordered-items)",
+ receipt_line:"row:supplier_purchase_lines(tenant,purchase,line);manual-only",
+ month:"advisory:accrual-period(tenant,site,month)",
+ settlement:"advisory:financial-settlement-site(tenant,site)",
+ receipt_delta:"row:sync_scope_state(tenant,site,inventory_purchase_receipt_headers)",
+ stock_delta:"row:sync_scope_state(tenant,site,inventory_stock_movements)",
+ transfer_parents:"held-set:source_warehouse,destination_warehouse,item;transfer-only",
+};
+const cashEdges=[["cash_key","cash_row"],["cash_row","stock_lo"]];
+const specs={
+ supplier_calendar_before_settlement:[["month","settlement"]],
+ transfer_parents_at_stock_delta:[["stock_pair","stock_delta"],["transfer_parents","stock_delta"]],
+ payroll_calendar_before_settlement:[["month","settlement"]],
+ receipt_stocks_before_receipt_delta:[["stock_lo","stock_hi"],["stock_pair","receipt_delta"]],
+ manual_receipt_lines_before_stock:[["receipt_line","stock_lo"]],
+ registered_immediate_cash_before_stocks:cashEdges,
+ walkin_immediate_cash_before_stocks:cashEdges,
+ receipt_stocks_before_month:[["stock_pair","month"]],
+};
+export const restoredLockWitnessOrder=Object.freeze(Object.keys(specs));
+
+// Resource classes from selected disposable observations, not an exhaustive
+// wait graph, and not proof that PostgreSQL advisory key namespaces disjoin.
+export function buildObservedPartialLockOrder(ids) {
+ assert.deepEqual(ids,restoredLockWitnessOrder,"missing, duplicated, or unknown lock witnesses");
+ const edges=new Map();
+ for(const witness of ids)for(const [from,to] of specs[witness]){
+  const id=from+"->"+to;
+  if(!edges.has(id))edges.set(id,{from,to,witnesses:[]});
+  edges.get(id).witnesses.push(witness);
+ }
+ const active=new Set(Object.keys(nodes));
+ // Model membership, separately from witnessed edges. The held-set node
+ // becomes satisfied only once both ordered stock-key nodes are reached.
+ const arcs=[...edges.values(),{from:"stock_lo",to:"stock_pair"},{from:"stock_hi",to:"stock_pair"}];
+ const layers=[];
+ while(active.size){
+  const ready=[...active].filter(node=>!arcs.some(arc=>arc.to===node&&active.has(arc.from))).sort();
+  assert.ok(ready.length>0,"cycle in scoped observed lock order");
+  layers.push(ready);
+  for(const node of ready)active.delete(node);
+ }
+ return {scope:"selected restored witness resource classes only",nodes,
+  edges:[...edges.values()],heldSetDependencies:{stock_pair:["stock_lo","stock_hi"]},
+  topologicalLayers:layers,globalOrderApproved:false,hostedCompatibilityApproved:false};
+}
