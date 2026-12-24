@@ -3159,7 +3159,16 @@ SQL
       kill -0 "$writer" 2>/dev/null || break
       sleep .1
     done
-    [[ "$observed" =~ ^[012]$ ]] || { cat "$work/immediate-cash-holder" "$work/immediate-cash-writer" >&2; exit 1; }
+    [[ "$observed" == 0 ]] || { cat "$work/immediate-cash-holder" "$work/immediate-cash-writer" >&2; echo "CB_A_IMMEDIATE_RECEIPT_WAIT_BEFORE_STOCK_DRIFT:$cash_mode:$observed" >&2; exit 1; }
+    # The raw payment key must be held before the account-row wait; otherwise
+    # a later upgrade would invert the standard account-movement sequence.
+    [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity w
+      JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(w.pid))
+      JOIN pg_locks l ON l.pid=w.pid AND l.granted AND l.locktype='advisory' AND l.objsubid=1
+      WHERE w.datname=current_database() AND h.datname=current_database()
+        AND w.application_name='cba_immediate_cash_writer' AND h.application_name='cba_immediate_cash_holder'
+        AND l.classid::bigint=(($immediate_account::bigint>>32)&4294967295)
+        AND l.objid::bigint=($immediate_account::bigint&4294967295))" </dev/null)" == t ]]
     : >"$work/release"
     wait "$raw_holder" || { cat "$work/immediate-cash-holder" >&2; exit 1; }; raw_holder=
     wait "$writer" || { cat "$work/immediate-cash-writer" >&2; exit 1; }; writer=
@@ -3169,7 +3178,7 @@ SQL
     [[ "$(lane_payment_state)" == '0|0' ]]
     [[ "$(sql -qAt -c "SELECT NOT EXISTS(SELECT 1 FROM public.supplier_purchases
       WHERE tenant_id=$tenant AND site_id=$site AND operation_key='cba-receipt-lane:$cash_mode')" </dev/null)" == t ]]
-    echo "PR359_CBA_IMMEDIATE_RECEIPT_ACCOUNT_WAIT_OBSERVED mode=$cash_mode stock_keys_held=$observed rollback=true global_order_approved=false" >&2
+    echo "PR359_CBA_IMMEDIATE_RECEIPT_CASH_BEFORE_STOCK_PASS mode=$cash_mode raw_cash_key=true stock_keys_held=$observed rollback=true global_order_approved=false" >&2
   done
   for lane_case in deferred registered walkin; do
     case "$lane_case" in

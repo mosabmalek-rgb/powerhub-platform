@@ -109,7 +109,11 @@ BEGIN
    AND (p_supplier_id IS NULL OR EXISTS(SELECT 1 FROM public.suppliers s
       WHERE s.tenant_id=p_tenant_id AND s.id=p_supplier_id AND s.is_active))
    AND (v_mode='deferred' OR EXISTS(SELECT 1 FROM public.company_accounts a
-      WHERE a.tenant_id=p_tenant_id AND a.id=p_company_account_id AND a.is_active))
+      WHERE a.tenant_id=p_tenant_id AND a.id=p_company_account_id AND a.is_active
+        AND (NOT EXISTS (SELECT 1 FROM public.company_account_sites links
+                    WHERE links.tenant_id=a.tenant_id AND links.account_id=a.id)
+          OR EXISTS (SELECT 1 FROM public.company_account_sites links
+                    WHERE links.tenant_id=a.tenant_id AND links.account_id=a.id AND links.site_id=p_site_id))))
    AND EXISTS(SELECT 1 FROM public.users u WHERE u.id=p_user_id)
  THEN
    DECLARE v_ranked_items bigint[]; v_ranked_item bigint; v_all_scoped boolean;
@@ -125,6 +129,23 @@ BEGIN
      EXCEPTION WHEN data_exception THEN
        v_all_scoped:=false;
      END;
+     IF v_all_scoped IS TRUE AND v_mode='immediate' THEN
+       -- Match the supplier payment and refund order: raw cash key -> cash
+       -- row -> inventory stock. Do not acquire either cash lock on replay,
+       -- deferred purchase, an unscoped account, or an invalid item set.
+       PERFORM pg_advisory_xact_lock(p_company_account_id);
+       PERFORM 1 FROM public.company_accounts a
+        WHERE a.tenant_id=p_tenant_id AND a.id=p_company_account_id AND a.is_active
+        FOR UPDATE;
+       IF NOT FOUND OR (EXISTS (SELECT 1 FROM public.company_account_sites links
+                     WHERE links.tenant_id=p_tenant_id AND links.account_id=p_company_account_id)
+          AND NOT EXISTS (SELECT 1 FROM public.company_account_sites links
+                     WHERE links.tenant_id=p_tenant_id AND links.account_id=p_company_account_id
+                       AND links.site_id=p_site_id)) THEN
+         -- Preserve the original validation and error path for changed scope.
+         v_all_scoped:=false;
+       END IF;
+     END IF;
      IF v_all_scoped IS TRUE THEN
        FOREACH v_ranked_item IN ARRAY v_ranked_items LOOP
          PERFORM pg_advisory_xact_lock(hashtextextended(
