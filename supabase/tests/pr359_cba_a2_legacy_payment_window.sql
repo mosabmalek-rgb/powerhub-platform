@@ -65,6 +65,27 @@ END $proof$;
 SAVEPOINT legacy_message_fixture;
 SELECT tenant_id AS cba_legacy_tenant_id,site_id AS cba_legacy_site_id,
        automation_id AS cba_legacy_automation_id FROM legacy_gap \gset
+-- A role that can query every source can still see an RLS-filtered snapshot.
+-- These temporary fixture grants only live inside the guarded rollback clone.
+SAVEPOINT filtered_visibility;
+GRANT SELECT ON public.powerhub_message_automations,public.payments,public.subscribers,
+ public.powerhub_payment_completion_events_v2,public.powerhub_payment_completion_targets_v2,
+ public.notification_messages,public.powerhub_message_automation_runs TO authenticated;
+SET LOCAL ROLE authenticated;
+CREATE TEMP VIEW legacy_filtered_visibility AS
+-- @CBA_LEGACY_PAYMENT_WINDOW_QUERY@
+DO $filtered_visibility$
+BEGIN
+ IF NOT row_security_active('public.payments'::regclass)
+ OR NOT EXISTS (SELECT 1 FROM legacy_filtered_visibility
+    WHERE disposition='LEGACY_PAYMENT_SOURCE_VISIBILITY_UNVERIFIED'
+      AND missing_event IS NULL AND exact_legacy_terminal_evidence IS NULL
+      AND refund_receipt_anomalies IS NULL AND ambiguous_legacy_receipts IS NULL AND NOT cutover_authorized)
+ THEN RAISE EXCEPTION 'CB_A_LEGACY_PAYMENT_FILTERED_SNAPSHOT_FALSE_COVERAGE'; END IF;
+END $filtered_visibility$;
+RESET ROLE;
+ROLLBACK TO SAVEPOINT filtered_visibility;
+\echo PR359_CBA_LEGACY_PAYMENT_SOURCE_VISIBILITY_PASS filtered_counts_unverified=true cutover_authorized=false
 ALTER TABLE public.notification_messages DISABLE TRIGGER powerhub_guard_unified_automation_insert_cba;
 INSERT INTO public.notification_messages(tenant_id,subscriber_id,channel,event_type,recipient,status,
   send_type,schedule_type,template_id,automation_id,operation_key,payload,provider_message_id,created_at)

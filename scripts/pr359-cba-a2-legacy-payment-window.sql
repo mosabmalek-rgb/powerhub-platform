@@ -18,13 +18,24 @@ WITH inputs AS (
     CASE WHEN to_utc ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,6})?Z$'
          AND pg_input_is_valid(to_utc,'timestamp with time zone') THEN to_utc::timestamptz END AS ends_at
   FROM inputs
+), visibility AS (
+  -- This diagnostic distinguishes no observed gap from a filtered snapshot.
+  -- Missing sources or SELECT privileges still fail at query execution.
+  SELECT NOT EXISTS (
+    SELECT 1 FROM unnest(ARRAY[
+      'public.powerhub_message_automations'::regclass, 'public.payments'::regclass,
+      'public.subscribers'::regclass, 'public.powerhub_payment_completion_events_v2'::regclass,
+      'public.powerhub_payment_completion_targets_v2'::regclass,
+      'public.notification_messages'::regclass, 'public.powerhub_message_automation_runs'::regclass
+    ]) AS source(relation_oid) WHERE row_security_active(source.relation_oid)
+  ) AS full_visibility
 ), scope AS (
-  SELECT w.*, EXISTS (
+  SELECT w.*, v.full_visibility, v.full_visibility AND EXISTS (
     SELECT 1 FROM public.powerhub_message_automations a
     WHERE a.tenant_id=w.tenant_id AND a.site_id=w.site_id AND a.id=w.automation_id
       AND a.event_type='payment_received' AND a.send_type IN ('automatic','scheduled')
   ) AS known_scope
-  FROM window_bounds w
+  FROM window_bounds w CROSS JOIN visibility v
 ), window_payments AS (
   SELECT p.id,p.tenant_id,p.site_id,p.subscriber_id,p.invoice_id,s.automation_id,p.created_at,
     p.payment_purpose IS NOT DISTINCT FROM 'security_deposit_refund' AS is_refund
@@ -134,8 +145,13 @@ untargeted_events AS (
     )) AS refund_receipt_anomalies
   FROM candidates p LEFT JOIN legacy_evidence e ON e.id=p.id
 )
-SELECT s.tenant_id,s.site_id,s.automation_id,c.missing_event,c.exact_legacy_terminal_evidence,c.refund_receipt_anomalies,c.ambiguous_legacy_receipts,
-  CASE WHEN NOT s.known_scope THEN 'LEGACY_PAYMENT_SCOPE_UNVERIFIED'
+SELECT s.tenant_id,s.site_id,s.automation_id,
+  CASE WHEN s.full_visibility THEN c.missing_event END AS missing_event,
+  CASE WHEN s.full_visibility THEN c.exact_legacy_terminal_evidence END AS exact_legacy_terminal_evidence,
+  CASE WHEN s.full_visibility THEN c.refund_receipt_anomalies END AS refund_receipt_anomalies,
+  CASE WHEN s.full_visibility THEN c.ambiguous_legacy_receipts END AS ambiguous_legacy_receipts,
+  CASE WHEN NOT s.full_visibility THEN 'LEGACY_PAYMENT_SOURCE_VISIBILITY_UNVERIFIED'
+       WHEN NOT s.known_scope THEN 'LEGACY_PAYMENT_SCOPE_UNVERIFIED'
        WHEN s.starts_at IS NULL OR s.ends_at IS NULL OR s.starts_at>=s.ends_at
          OR s.ends_at>transaction_timestamp()
          THEN 'LEGACY_PAYMENT_WINDOW_UNVERIFIED'

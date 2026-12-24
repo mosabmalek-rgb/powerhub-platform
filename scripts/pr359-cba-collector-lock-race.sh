@@ -13,7 +13,7 @@ cba_collector_lock_race() (
   stocktakeTransferBothStartOrders=false receiptModesBothStockKeysBeforePeriod=false
   fuelStockBothStartOrders=false fuelMaintenanceMonthBeforeGenerator=false
   measuredFuelExactReplayAndClosedPeriodDenied=false
-  trap ': >"$work/abort"; for pid in "$writer" "$closer" "$raw_holder"; do if [[ -n "$pid" ]]; then wait "$pid" || :; fi; done; rm -rf "$work"' EXIT
+  trap ': >"$work/abort"; for lane in fuel-month fuel-generator; do if [[ -d "$work/$lane" ]]; then : >"$work/$lane/abort"; fi; done; for pid in "$writer" "$closer" "$raw_holder"; do if [[ -n "$pid" ]]; then wait "$pid" || :; fi; done; rm -rf "$work"' EXIT
   [[ "$(sql -qAt -c "SELECT current_database()='pr359_runtime_integration_test' AND current_user='postgres' AND current_setting('cron.launch_active_jobs',true)='off' AND NOT pg_is_in_recovery()" </dev/null)" == t ]]
   # Fail loudly if the restored package lacks any packaged inventory rank change.
   # This block is read-only; the same imported routines drive all races below.
@@ -3845,6 +3845,56 @@ SQL
       fuel_holder="$fill_call"; fuel_writer="$part_call"; waiter_item="$part_item"
     fi
     rm -f "$work/release"
+    month_dir="$work/fuel-month"; gen_dir="$work/fuel-generator"
+    mkdir -p "$month_dir" "$gen_dir"
+    rm -f "$month_dir/release" "$gen_dir/release"
+    cba_fuel_rank_wait() {
+      local clause="$1" attempt
+      for attempt in $(seq 1 65); do
+        [[ "$(sql -qAt -c "SELECT ($clause)" </dev/null)" != t ]] || return 0
+        sleep .1
+      done
+      cat "$work/month-only-holder" "$work/month-only-writer" "$work/month-generator-holder" >&2 || :
+      return 1
+    }
+    cba_hold_until_observed "$month_dir" ROLLBACK >"$work/month-only-holder" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL application_name='cba_fuel_month_only';
+SELECT pg_advisory_xact_lock(hashtextextended('powerhub:accrual-period:$tenant:$site:$maint_month',0));
+SQL
+    raw_holder=$!
+    cba_fuel_rank_wait "EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND application_name='cba_fuel_month_only' AND state='idle in transaction' AND wait_event='ClientRead')"
+    sql -qAt >"$work/month-only-writer" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL statement_timeout='30s';
+SET LOCAL application_name='cba_fuel_month_writer';
+$fuel_writer;
+ROLLBACK;
+SQL
+    writer=$!
+    cba_fuel_rank_wait "EXISTS(SELECT 1 FROM pg_stat_activity w JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(w.pid))
+      WHERE w.datname=current_database() AND h.datname=current_database() AND w.application_name='cba_fuel_month_writer'
+      AND h.application_name='cba_fuel_month_only' AND w.wait_event_type='Lock' AND w.wait_event='advisory')"
+    # NOWAIT conflicts with previously acquired row locks, including ones
+    # that are not represented as granted tuple entries in pg_locks.
+    cba_hold_until_observed "$gen_dir" ROLLBACK >"$work/month-generator-holder" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL application_name='cba_fuel_generator_observer';
+SELECT id FROM public.generators WHERE tenant_id=$tenant AND site_id=$site AND id=$fuel_gen FOR UPDATE NOWAIT \gset
+SQL
+    closer=$!
+    cba_fuel_rank_wait "EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND application_name='cba_fuel_generator_observer' AND state='idle in transaction' AND wait_event='ClientRead')"
+    : >"$month_dir/release"
+    wait "$raw_holder"; raw_holder=
+    cba_fuel_rank_wait "EXISTS(SELECT 1 FROM pg_stat_activity w JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(w.pid))
+      WHERE w.datname=current_database() AND h.datname=current_database() AND w.application_name='cba_fuel_month_writer'
+      AND h.application_name='cba_fuel_generator_observer' AND w.wait_event_type='Lock' AND w.wait_event IN ('transactionid','tuple'))"
+    : >"$gen_dir/release"
+    wait "$closer"; closer=
+    wait "$writer"; writer=
+    [[ "$(cat "$work/month-only-writer")" =~ ^[1-9][0-9]*[|]f$ ]]
+    echo "PR359_CBA_FUEL_GENERATOR_ROW_AFTER_MONTH_PASS paired_holder=$fuel_first free_during_month_wait=true exact_row_wait_after_month_release=true rollback=true" >&2
     cba_hold_until_observed "$work" ROLLBACK >"$work/maint-rank-holder" 2>&1 <<SQL &
 BEGIN;
 SET LOCAL ROLE service_role;
@@ -3886,8 +3936,6 @@ SELECT EXISTS(SELECT 1 FROM pair p CROSS JOIN keys k
  WHERE EXISTS(SELECT 1 FROM pg_locks l WHERE l.pid=p.waiter AND l.locktype='advisory'
    AND l.objsubid=1 AND NOT l.granted AND l.classid::bigint=((k.month>>32)&4294967295)
    AND l.objid::bigint=(k.month&4294967295))
- AND NOT EXISTS(SELECT 1 FROM pg_locks l WHERE l.pid=p.waiter AND l.locktype='tuple'
-   AND l.relation='public.generators'::regclass)
  AND EXISTS(SELECT 1 FROM pg_locks l WHERE l.pid=p.waiter AND l.locktype='advisory'
    AND l.objsubid=1 AND l.granted AND l.classid::bigint=((k.stock>>32)&4294967295)
    AND l.objid::bigint=(k.stock&4294967295))

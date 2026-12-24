@@ -19,7 +19,7 @@ const localOrigin=value=>{
   assert.ok(url.port&&!url.username&&!url.password&&url.pathname==="/"&&!url.search&&!url.hash);
   return url.origin;
 };
-let appOrigin,authOrigin,email,password,subject,revision,evidencePath,offlineBrowserInput,offlineOutboxModule;
+let appOrigin,authOrigin,email,password,subject,revision,evidencePath,offlineBrowserInput,offlineOutboxModule,receiptJournalModule;
 let offlineUiSiteId, mountedIssueDevice;
 if(realAuth){
   assert.equal(process.env.GITHUB_REF,"refs/heads/test/cba-runtime-integration-20261207");
@@ -52,6 +52,8 @@ if(realAuth){
   const bundled=await build({entryPoints:["scripts/pr359-canonical/offline-reading-browser-proof.ts"],
     bundle:true,platform:"browser",format:"esm",target:"es2022",write:false});
   offlineOutboxModule=bundled.outputFiles[0].text;
+  receiptJournalModule=(await transform(await readFile("client/src/lib/quick-receipt-journal.ts","utf8"),
+    {loader:"ts",format:"esm",target:"es2022"})).code;
 }
 const root = resolve("dist/public");
 let index;
@@ -192,6 +194,17 @@ const server = createServer(async (req, res) => {
   if(req.method==="GET"&&pathname==="/__cba-offline-key-fixture"){
     res.setHeader("Content-Type","text/html; charset=utf-8");
     return res.end("<!doctype html><title>Disposable offline key fixture</title>");
+  }
+  if(realAuth&&req.method==="GET"&&!search&&pathname==="/__cba-receipt-journal"){
+    res.setHeader("Cache-Control","no-store");
+    res.setHeader("Content-Security-Policy","default-src 'self'; object-src 'none'; base-uri 'none'");
+    res.setHeader("Content-Type","text/html; charset=utf-8");
+    return res.end("<!doctype html><title>Disposable receipt journal</title>");
+  }
+  if(realAuth&&req.method==="GET"&&!search&&pathname==="/__cba-receipt-journal.js"){
+    res.setHeader("Cache-Control","no-store");
+    res.setHeader("Content-Type","text/javascript; charset=utf-8");
+    return res.end(receiptJournalModule);
   }
   if(realAuth&&req.method==="GET"&&pathname==="/__cba-offline-outbox-proof.js"){
     res.setHeader("Content-Type","text/javascript; charset=utf-8");
@@ -394,6 +407,64 @@ try {
     for(const evaluateFixture of fixtureTabs) assert.deepEqual(
       await evaluateFixture('window.fixtureLease.getValidOfflineAuthLease("disposable-browser-key-race")'),first.lease);
     console.log("PR359_NATIVE_BUILT_PEER_FIRST_OFFLINE_KEY_PASS shared_origin=true two_key_candidates=true winner_reused=true both_verify=true; disposable only");
+    if(realAuth){
+      const initialCalls=applicationCalls.length;
+      const {targetId:journalTarget}=await isolatedFixture.send("Target.createTarget",{url:"about:blank",browserContextId:fixtureContext});
+      const {sessionId:journalSession}=await isolatedFixture.send("Target.attachToTarget",{targetId:journalTarget,flatten:true});
+      const journalTab=expression=>isolatedFixture.evalInTab(expression,journalSession);
+      const journalUrl=origin+"/__cba-receipt-journal";
+      const nav=await isolatedFixture.send("Page.navigate",{url:journalUrl},journalSession);
+      assert.ok(!nav.errorText,nav.errorText);
+      await until("Disposable receipt journal did not load",()=>journalTab('document.title==="Disposable receipt journal"'));
+      const bootJournal=async()=>assert.deepEqual(await journalTab(`(async()=>{
+        const {createQuickReceiptJournal}=await import("/__cba-receipt-journal.js");
+        window.receiptJournal=createQuickReceiptJournal(sessionStorage,41,73);
+        window.receiptJournalBoot=crypto.randomUUID();
+        return window.receiptJournal.read();
+      })()`),{state:"empty"});
+      const A="abcdef12-3456-7890-abcd-ef1234567890",B="abcdef12-3456-7890-abcd-ef1234567891";
+      const pending={state:"pending",operationId:A};
+      await bootJournal();
+      assert.equal(await journalTab(`window.receiptJournal.stage(${JSON.stringify(A)})`),true);
+      const reloadJournal=async expected=>{
+        const previous=await journalTab("window.receiptJournalBoot");
+        assert.match(previous??"",/^[a-f0-9-]{36}$/);
+        await isolatedFixture.send("Page.reload",{ignoreCache:true},journalSession);
+        await until("Receipt journal did not start a fresh document",()=>journalTab(
+          'document.title==="Disposable receipt journal" && document.readyState==="complete" && !window.receiptJournalBoot'));
+        const boot=await journalTab(`(async()=>{
+          const {createQuickReceiptJournal}=await import("/__cba-receipt-journal.js");
+          window.receiptJournal=createQuickReceiptJournal(sessionStorage,41,73);
+          window.receiptJournalBoot=crypto.randomUUID();
+          return {boot:window.receiptJournalBoot,slot:window.receiptJournal.read()};
+        })()`);
+        assert.match(boot?.boot??"",/^[a-f0-9-]{36}$/);
+        assert.notEqual(boot.boot,previous);
+        assert.deepEqual(boot.slot,expected);
+      };
+      await reloadJournal(pending);
+      assert.equal(await journalTab(`window.receiptJournal.stage(${JSON.stringify(B)})`),false);
+      const unresolved=await journalTab(`(async()=>{
+        const journal=window.receiptJournal;
+        const unknown=await journal.resolve(async()=>({state:"unresolved"}),()=>true);
+        const unavailable=await journal.resolve(async()=>{throw Error("synthetic read unavailable");},()=>true);
+        let generation=1, release;
+        const hold=new Promise(resolve=>{release=resolve;});
+        const original=generation;
+        const inflight=journal.resolve(()=>hold,()=>generation===original);
+        generation++; generation++; // Same actor and site after leaving and returning.
+        release({state:"confirmed"});
+        return {unknown,unavailable,stale:await inflight,slot:journal.read()};
+      })()`);
+      assert.deepEqual(unresolved,{unknown:"unresolved",unavailable:"unresolved",stale:"unresolved",slot:pending});
+      await reloadJournal(pending);
+      assert.equal(await journalTab(`window.receiptJournal.resolve(async(site,operation)=>
+        ({state:site===73&&operation===${JSON.stringify(A)}?"confirmed":"unresolved"}),()=>true)`),"cleared");
+      await reloadJournal({state:"empty"});
+      assert.equal(applicationCalls.length,initialCalls,"disposable journal called a production application API");
+      await isolatedFixture.send("Target.closeTarget",{targetId:journalTarget});
+      console.log("PR359_NATIVE_SAME_TAB_RECEIPT_RELOAD_FIXTURE_PASS native_session_storage=true hard_reload=true stale_and_unknown_retained=true exact_positive_cleared=true status_transport=synthetic production_ui=false");
+    }
     if(realAuth){
       const callsAtStart=applicationCalls.length;
       const {targetId}=await isolatedFixture.send("Target.createTarget",{url:"about:blank",browserContextId:fixtureContext});
