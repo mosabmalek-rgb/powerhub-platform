@@ -8,7 +8,7 @@ import {createHash} from "node:crypto";
 import {pathToFileURL} from "node:url";
 import {verifyLocalBrowserEvidence,verifyLocalCollectorRaceEvidence,verifySameCycleRecoveryEvidence} from "./pr359-cba-local-browser-evidence.mjs";
 
-import {bindObservedPayrollPayout,bindObservedWarehouseForeignKeys,readProbe,verifyRestoredLockCohort} from "./pr359-cba-compare-lock-cohort.mjs";
+import {bindObservedPayrollPayout,bindObservedWarehouseForeignKeys,bindStockParentUnionAtDelta,readProbe,verifyRestoredLockCohort} from "./pr359-cba-compare-lock-cohort.mjs";
 import {reportDisposableRuntimeBoundary} from "./pr359-cba-disposable-runtime-boundary.mjs";
 import {verifyApplicationSourceCohort,verifyOwnershipBoundary,reconcileIncomingReview,verifyProtectedArchiveFingerprints} from "./pr359-cba-a5-ownership-boundary.mjs";
 import {verifyRestoredTargetReadiness} from "./pr359-cba-compare-target-readiness.mjs";
@@ -219,10 +219,12 @@ function main(){
   "browser summary differs from linked restored evidence");
  const restoredCollector=verifyLocalCollectorRaceEvidence(JSON.parse(read("local-collector-race.json")),revision);
  assert.deepEqual(acceptance.collectorLockBoundary,restoredCollector,"collector summary differs from linked restored evidence");
- const {definitions,localForeignKeys}=readProbe(read("restored-lock-cohort.txt").toString("utf8"));
+ const {definitions,localForeignKeys,adjacentRelationTriggers}=readProbe(read("restored-lock-cohort.txt").toString("utf8"));
  const warehouseFkEvidence=bindObservedWarehouseForeignKeys(restoredCollector.warehouseForeignKeyObservedEdges,localForeignKeys);
  const result=evaluateUnifiedCandidate(revision,JSON.parse(readFileSync(runsPath,"utf8")),acceptance,manifest);
  result.warehouseFkEvidence=warehouseFkEvidence;
+ result.stockParentUnionAtDelta=bindStockParentUnionAtDelta(restoredCollector.stockParentsHeldAtDelta,
+  warehouseFkEvidence,adjacentRelationTriggers);
  result.batches.A5.historicalDispositionReview=acceptance.ownershipBoundary.historicalDispositionReview;
  result.payrollPayoutEvidence=bindObservedPayrollPayout(restoredCollector.scopedLockChecks,definitions);
  result.batches.A5.repairedHistoricalExecution=verifyRepairedHistory(revision,j("source-inventory.json"),

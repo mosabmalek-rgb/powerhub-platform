@@ -185,6 +185,31 @@ export function bindObservedWarehouseForeignKeys(observed, localForeignKeys) {
   };
 }
 
+// This joins independent evidence channels; it cannot identify the particular
+// FK trigger that acquired a row lock or establish a total hierarchy.
+export function bindStockParentUnionAtDelta(observed, parentEvidence, adjacentRelationTriggers) {
+  const keys=['source','destination','item'];
+  if (!observed || Object.keys(observed).length!==3 || keys.some(k=>observed[k]!=='held') ||
+      parentEvidence?.globalOrderApproved!==false || !(adjacentRelationTriggers instanceof Map))
+    throw new Error('Incomplete stock parent union at Delta');
+  const edges=['fk','destination_fk','item_fk'];
+  const relations=['public.inventory_warehouses','public.inventory_warehouses','public.inventory_items'];
+  const ordered=Array.isArray(parentEvidence.boundaries)?parentEvidence.boundaries:[];
+  if (ordered.length!==3) throw new Error('Incomplete stock FK boundary evidence');
+  const parents=keys.map((rowRole,i)=>{
+    const boundary=ordered[i],relation=relations[i],triggers=adjacentRelationTriggers.get(relation);
+    if (boundary.edge!==edges[i] || !Array.isArray(boundary.scopedCatalogCandidates) ||
+        boundary.scopedCatalogCandidates.length!==2 ||
+        boundary.scopedCatalogCandidates.some(fk=>fk.parent!==relation || !digestPattern.test(fk.fingerprint)) ||
+        !Array.isArray(triggers))
+      throw new Error('Stock parent or adjacent trigger proof mismatch: '+rowRole);
+    return {rowRole,relation,eligibleConstraints:boundary.scopedCatalogCandidates,
+      adjacentTriggerCount:triggers.length};
+  });
+  return {parents,bothStockKeysHeld:true,observedWaitingOnDelta:true,rollbackVerified:true,
+    attributesSpecificTrigger:false,globalOrderApproved:false};
+}
+
 const payrollPayoutSignature='powerhub_pay_payroll(p_tenant_id bigint, p_site_id bigint, p_user_id bigint, p_payroll_run_id bigint, p_account_id bigint)';
 export function bindObservedPayrollPayout(scopedLockChecks, definitions) {
   if (scopedLockChecks?.payrollRunBeforeAllocationAndCash !== true || !(definitions instanceof Map))

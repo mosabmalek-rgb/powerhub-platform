@@ -146,11 +146,12 @@ test("mobile suspension proof rejects stale or overbroad evidence",()=>{
 
 test("requires all scoped collector races at the restored revision without global approval",()=>{
   const collector={
-    format:"powerhub-cba-local-collector-race-v8",revision,scope:"independent disposable restore only",
+    format:"powerhub-cba-local-collector-race-v9",revision,scope:"independent disposable restore only",
     closeWaitObservedInAllCases:true,
     committedReceipt:{payments:1,closingCash:17},rolledBackReceipt:{payments:0,closingCash:5},
     discountedReceipt:{payments:1,closingCash:17,appliedDiscount:2,invoiceBalance:0},
     openingCash:5,notificationsQueued:0,warehouseForeignKeyObservedEdges:["fk","destination_fk","item_fk"],
+    stockParentsHeldAtDelta:{source:"held",destination:"held",item:"held"},
     scopedLockChecks:{
       discountedInvoiceIndependentOfRawKey:true,readingStaleApprovalRejected:true,
       subscriberStaleEditRejected:true,accountRollbackAndExactReplay:true,
@@ -174,6 +175,8 @@ test("requires all scoped collector races at the restored revision without globa
     {...collector,scope:"production"},{...collector,notificationsQueued:1},
     {...collector,globalLockOrderApproved:true},{...collector,releaseAuthorized:true},
     {...collector,scopedLockChecks:undefined},
+    {...collector,stockParentsHeldAtDelta:undefined},
+    {...collector,stockParentsHeldAtDelta:{source:"held",destination:"held",item:"free"}},
     {...collector,scopedLockChecks:Object.fromEntries(Object.entries(collector.scopedLockChecks).filter(([key])=>key!=="stockCorrectionBeforeHistoricalCloseAndExactReplay"))},
     {...collector,format:"powerhub-cba-local-collector-race-v6"},
     {...collector,scopedLockChecks:Object.fromEntries(Object.entries(collector.scopedLockChecks).filter(([key])=>key!=="interSiteTransferAndGlBothStartOrders"))},

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { bindObservedPayrollPayout, bindObservedWarehouseForeignKeys, compareProbes, readProbe, routineDetailDigest, incomingFkDetailDigest, triggerDetailDigest, verifyRestoredLockCohort } from './pr359-cba-compare-lock-cohort.mjs';
+import { bindObservedPayrollPayout, bindObservedWarehouseForeignKeys, bindStockParentUnionAtDelta, compareProbes, readProbe, routineDetailDigest, incomingFkDetailDigest, triggerDetailDigest, verifyRestoredLockCohort } from './pr359-cba-compare-lock-cohort.mjs';
 
 const hash = c => c.repeat(64);
 const rows = (pairs, aggregate = routineDetailDigest(pairs)) =>
@@ -164,4 +164,21 @@ test("links observed payroll waits only to the installed payout overload",()=>{
  assert.throws(()=>bindObservedPayrollPayout({},known),/Missing payroll/);
  assert.throws(()=>bindObservedPayrollPayout(observed,new Map([...known].slice(1))),/fingerprint missing/);
  assert.throws(()=>bindObservedPayrollPayout(observed,new Map([[sig,"bad"]])),/fingerprint missing/);
+});
+
+test('same transfer holds all three parents at Delta against the installed catalog',()=>{
+ const observed={source:'held',destination:'held',item:'held'};
+ const relations=['public.inventory_warehouses','public.inventory_warehouses','public.inventory_items'];
+ const boundary={globalOrderApproved:false,boundaries:['fk','destination_fk','item_fk'].map((edge,i)=>({
+   edge,scopedCatalogCandidates:[1,2].map(n=>({identity:'candidate'+n,parent:relations[i],fingerprint:hash('a')}))}))};
+ const adjacent=new Map(relations.map(r=>[r,[]]));
+ const result=bindStockParentUnionAtDelta(observed,boundary,adjacent);
+ assert.deepEqual(result.parents.map(x=>[x.rowRole,x.relation]),Object.keys(observed).map((k,i)=>[k,relations[i]]));
+ assert.equal(result.globalOrderApproved,false);
+ assert.equal(result.attributesSpecificTrigger,false);
+ assert.throws(()=>bindStockParentUnionAtDelta({...observed,item:'free'},boundary,adjacent),/Incomplete/);
+ assert.throws(()=>bindStockParentUnionAtDelta(observed,boundary,new Map(adjacent).set(relations[2],null)),/mismatch/);
+ const changed=structuredClone(boundary);
+ changed.boundaries[1].scopedCatalogCandidates[0].parent=relations[2];
+ assert.throws(()=>bindStockParentUnionAtDelta(observed,changed,adjacent),/mismatch/);
 });
