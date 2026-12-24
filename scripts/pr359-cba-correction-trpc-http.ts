@@ -1425,6 +1425,28 @@ async function main(){
    quickSite,quickSubscriber,37.25,"security_deposit","",quickMaker,quickCash,quickSite,"deposit",37.25,quickMaker,
    "security_deposit","receipt","credit",37.25,quickCash,
   ].map(String));
+  const statusSql=readFileSync(new URL("./pr359-cba-quick-deposit-status-local.sql",import.meta.url),"utf8");
+  const receiptConfirmed="public.powerhub_cba_quick_deposit_receipt_confirmed";
+  const statusSignature=receiptConfirmed+"(bigint,bigint,bigint,uuid)";
+  const neverSubmitted=randomUUID();
+  const scopedReceiptProof=()=>cloneSql(statusSql+`
+   DO $acl$
+   BEGIN
+    IF NOT has_function_privilege('service_role','${statusSignature}','EXECUTE')
+       OR has_function_privilege('anon','${statusSignature}','EXECUTE')
+       OR has_function_privilege('authenticated','${statusSignature}','EXECUTE')
+    THEN RAISE EXCEPTION 'CB_A_QUICK_DEPOSIT_STATUS_ACL_DRIFT'; END IF;
+   END $acl$;
+   SET LOCAL ROLE service_role;
+   SELECT ${receiptConfirmed}(${quickTenant},${quickSite},${quickMaker},'${quickInput.clientOperationId}'::uuid),
+    ${receiptConfirmed}(${quickTenant},${quickSite},${quickChecker},'${quickInput.clientOperationId}'::uuid),
+    ${receiptConfirmed}(${quickTenant},(SELECT s.site_id FROM public.subscribers s WHERE s.tenant_id=${quickTenant} AND s.id=${otherSubscriber}),${quickMaker},'${quickInput.clientOperationId}'::uuid),
+    ${receiptConfirmed}(${tenant},${quickSite},${quickMaker},'${quickInput.clientOperationId}'::uuid),
+    ${receiptConfirmed}(${quickTenant},${quickSite},${quickMaker},'${neverSubmitted}'::uuid);
+  `,{rollback:true});
+  assert.equal(await scopedReceiptProof(),"t|f|f|f|f","exact own committed quick receipt only");
+  assert.equal(await cloneSql(`SELECT to_regprocedure('${statusSignature}') IS NULL`),"t");
+  console.log("PR359_CBA_QUICK_DEPOSIT_STATUS_EXACT_RECEIPT_PASS own_confirmed=true wrong_scope_denied=true unknown_unresolved=true rollback=true mounted=false");
   const quickCounts=await cloneSql(`
    SELECT (SELECT count(*) FROM public.payments WHERE tenant_id=${quickTenant}),
     (SELECT count(*) FROM public.account_transactions WHERE tenant_id=${quickTenant}),
@@ -1503,6 +1525,8 @@ async function main(){
    )::text,'UTF8')),'hex');
   `);
   const beforePostedReplay=await postedReceiptSnapshot();
+  assert.equal(await scopedReceiptProof(),"t|f|f|f|f","readback remains positive after separate GL posting");
+  assert.equal(await postedReceiptSnapshot(),beforePostedReplay,"status lookup changed financial documents");
   assert.match(beforePostedReplay,/^[0-9a-f]{64}$/,"receipt snapshot must be one bounded digest");
   const afterPostingReplay=await invoke(quickReceive,quickInput,"POST",quickMaker);
   assert.equal(afterPostingReplay.status,200,"quick receipt retry after GL posting: "+afterPostingReplay.error);
