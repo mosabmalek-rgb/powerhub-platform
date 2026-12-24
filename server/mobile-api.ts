@@ -405,12 +405,17 @@ export function registerMobileApi(app: Express) {
   app.post("/api/mobile/v1/auth/login", async (req, res) => {
     const parsed = mobileLoginSchema.safeParse(req.body);
     const ip = getClientIp(req);
+    const limiterUnavailable = () => {
+      res.setHeader("Retry-After", "30");
+      return sendError(res, 503, "RATE_LIMIT_UNAVAILABLE", "تعذر التحقق من محاولات الدخول مؤقتًا. حاول لاحقًا.", true);
+    };
     const loginIpAllowed = await consumeHttpRateLimit({
       req,
       scope: "mobile-login-ip",
       windowSeconds: 600,
       maxAttempts: 20,
-    });
+    }).catch(() => null);
+    if (loginIpAllowed === null) return limiterUnavailable();
     if (!loginIpAllowed) {
       res.setHeader("Retry-After", "600");
       return sendError(res, 429, "RATE_LIMITED", "تم تجاوز عدد محاولات تسجيل الدخول المسموح بها. حاول لاحقاً.", true);
@@ -422,7 +427,8 @@ export function registerMobileApi(app: Express) {
       keyMaterial: `${parsed.data.email.trim().toLowerCase()}|${ip}`,
       windowSeconds: 900,
       maxAttempts: 8,
-    });
+    }).catch(() => null);
+    if (emailKeyAllowed === null) return limiterUnavailable();
     if (!emailKeyAllowed) {
       res.setHeader("Retry-After", "900");
       return sendError(res, 429, "RATE_LIMITED", "تم تجاوز عدد محاولات تسجيل الدخول لهذا الحساب. حاول لاحقاً.", true);
