@@ -1119,7 +1119,7 @@ async function main(){
     SELECT 1 FROM public.subscribers WHERE tenant_id=${quickTenant} AND phone='0590000982'
   )`),"t","signup composite witness leaves no subscriber");
   console.log("PR359_CBA_QUICK_DEPOSIT_LEGACY_FENCE_PASS rollback=true exact_replay=true");
-  console.log("PR359_CBA_SIGNUP_COMPOSITE_UNDER_QUICK_FENCE_PASS exact_replay=true one_receipt=true no_messages=true rollback=true");
+  console.log("PR359_CBA_SIGNUP_COMPOSITE_UNDER_QUICK_FENCE_PASS exact_replay=true one_receipt=true no_messages=true rollback=true reserved_namespace_denied=true");
 
   // Hold exactly the scoped advisory lock on an independent backend. The
   // waiter installs the supplemental DDL and runs the real RPC in its own

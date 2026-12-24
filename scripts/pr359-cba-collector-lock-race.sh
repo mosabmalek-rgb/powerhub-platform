@@ -2215,7 +2215,26 @@ WHERE c.contype='f' AND c.convalidated AND NOT c.condeferrable
    AND t.tgisinternal AND t.tgenabled='O' AND (t.tgtype & 4)=4);
 SQL
 )" == t ]]
-  for edge in fk item_fk delta; do
+  [[ "$(sql -qAt <<'SQL'
+SELECT count(*)=3
+FROM pg_constraint c
+JOIN (VALUES
+ ('public.inventory_stock_transfers'::regclass,'inventory_stock_transfers_source_warehouse_fk','source_warehouse_id'),
+ ('public.inventory_stock_transfers'::regclass,'inventory_stock_transfers_destination_warehouse_fk','destination_warehouse_id'),
+ ('public.inventory_stock_movements'::regclass,'inventory_stock_movements_warehouse_tenant_fk','warehouse_id')
+) AS expected(child,name,column_name)
+ ON c.conrelid=expected.child AND c.conname::text=expected.name
+WHERE c.contype='f' AND c.convalidated AND NOT c.condeferrable
+ AND c.confrelid='public.inventory_warehouses'::regclass
+ AND pg_get_constraintdef(c.oid) ~ (
+  '^FOREIGN KEY [(]tenant_id, '||expected.column_name||
+  '[)] REFERENCES (public[.])?inventory_warehouses[(]tenant_id, id[)] ON DELETE RESTRICT$'
+ )
+ AND EXISTS(SELECT 1 FROM pg_trigger t WHERE t.tgconstraint=c.oid AND t.tgrelid=c.conrelid
+   AND t.tgisinternal AND t.tgenabled='O' AND (t.tgtype & 4)=4);
+SQL
+)" == t ]]
+  for edge in fk destination_fk item_fk delta; do
     case "$edge" in
       item_fk) downstream_lock="SELECT id FROM public.inventory_items
           WHERE tenant_id=$tenant AND id=$warehouse_item FOR UPDATE"
@@ -2223,6 +2242,9 @@ SQL
       fk) downstream_lock="SELECT id FROM public.inventory_warehouses
           WHERE tenant_id=$tenant AND site_id=$site AND id=$warehouse_low FOR UPDATE"
           downstream_expected="$warehouse_low" ;;
+      destination_fk) downstream_lock="SELECT id FROM public.inventory_warehouses
+          WHERE tenant_id=$tenant AND site_id=$site AND id=$warehouse_high FOR UPDATE"
+          downstream_expected="$warehouse_high" ;;
       delta) downstream_lock="SELECT last_cursor FROM public.powerhub_sync_scope_state
           WHERE tenant_id=$tenant AND site_id=$site AND entity_type='inventory_stock_movements' FOR UPDATE"
           downstream_expected="$downstream_before" ;;

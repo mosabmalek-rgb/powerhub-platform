@@ -38,6 +38,21 @@ BEGIN
  IF result.outcome<>'posted' OR result.payment_id IS NULL THEN RAISE EXCEPTION 'private submit failed'; END IF;
  SELECT * INTO STRICT result FROM public.powerhub_record_security_deposit_receipt(t,s,u,sub,'DEP-20261223-F17E570A',1.13,a,'cash',NULL,onboarding);
  IF result.payment_id IS NULL OR result.replayed IS DISTINCT FROM false THEN RAISE EXCEPTION 'onboarding payment number denied'; END IF;
+ -- A stale/misrouted caller using the reserved quick namespace must
+ -- not leave a subscriber, and must be retryable with the ordinary number.
+ BEGIN
+  PERFORM public.powerhub_create_subscriber_with_security_deposit(
+   t,s,u,'CB-A Fenced Signup Deposit','0590000982','','','residential',signup,9999,NULL,NULL,NULL,NULL,false,
+   NULL,NULL,NULL,1.13,a,'cash',pg_catalog.upper('DEP-'||signup_deposit),NULL,signup_deposit);
+  RAISE EXCEPTION 'signup used the reserved quick receipt namespace';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN
+  IF SQLERRM<>'CBA_LEGACY_QUICK_DEPOSIT_REPLAY_ONLY' THEN RAISE; END IF;
+ END;
+ RESET ROLE;
+ IF EXISTS (SELECT 1 FROM public.subscribers WHERE tenant_id=t AND site_id=s AND phone='0590000982')
+ OR EXISTS (SELECT 1 FROM public.payments WHERE tenant_id=t AND site_id=s AND client_operation_id=signup_deposit)
+ THEN RAISE EXCEPTION 'reserved namespace rejection left signup state'; END IF;
+ SET LOCAL ROLE service_role;
  -- Use the actual installed composite RPC with the server's ordinary signup namespace.
  SELECT * INTO STRICT result FROM public.powerhub_create_subscriber_with_security_deposit(t,s,u,'CB-A Fenced Signup Deposit','0590000982','','','residential',signup,9999,NULL,NULL,NULL,NULL,false,NULL,NULL,NULL,1.13,a,'cash','DEP-20261224-F17E570B',NULL,signup_deposit);
  IF result.subscriber_id IS NULL OR result.security_deposit_payment_id IS NULL OR result.replayed IS DISTINCT FROM false
