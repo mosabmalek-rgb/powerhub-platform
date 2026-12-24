@@ -2198,8 +2198,28 @@ SQL
   downstream_before="$(warehouse_delta_cursor)"
   downstream_op="SELECT transfer_id,replayed FROM public.powerhub_inventory_transfer_stock(
    $tenant,$site,$actor,$warehouse_item,$warehouse_low,$warehouse_high,1,'cba-rank:downstream')"
-  for edge in fk delta; do
+  # The item FK is distinct from both warehouse FKs: the inventory
+  # classification trigger itself can later need an accrual month. Bind
+  # the real header/child relationships before observing the row boundary.
+  [[ "$(sql -qAt <<'SQL'
+SELECT count(*)=2
+FROM pg_constraint c
+WHERE c.contype='f' AND c.convalidated AND NOT c.condeferrable
+ AND c.confrelid='public.inventory_items'::regclass
+ AND (c.conrelid,c.conname::text) IN (
+   ('public.inventory_stock_transfers'::regclass,'inventory_stock_transfers_item_fk'),
+   ('public.inventory_stock_movements'::regclass,'inventory_stock_movements_item_tenant_fk')
+ )
+ AND pg_get_constraintdef(c.oid) ~ '^FOREIGN KEY [(]tenant_id, item_id[)] REFERENCES (public[.])?inventory_items[(]tenant_id, id[)]'
+ AND EXISTS(SELECT 1 FROM pg_trigger t WHERE t.tgconstraint=c.oid AND t.tgrelid=c.conrelid
+   AND t.tgisinternal AND t.tgenabled='O' AND (t.tgtype & 4)=4);
+SQL
+)" == t ]]
+  for edge in fk item_fk delta; do
     case "$edge" in
+      item_fk) downstream_lock="SELECT id FROM public.inventory_items
+          WHERE tenant_id=$tenant AND id=$warehouse_item FOR UPDATE"
+          downstream_expected="$warehouse_item" ;;
       fk) downstream_lock="SELECT id FROM public.inventory_warehouses
           WHERE tenant_id=$tenant AND site_id=$site AND id=$warehouse_low FOR UPDATE"
           downstream_expected="$warehouse_low" ;;
@@ -2280,7 +2300,7 @@ JOIN public.powerhub_sync_changes c ON c.tenant_id=t.tenant_id AND c.site_id=t.s
 WHERE t.tenant_id=$tenant AND t.site_id=$site AND t.operation_key='cba-rank:downstream';
 SQL
 )" == t ]]
-  echo 'PR359_CBA_RESTORED_STOCK_DOWNSTREAM_RETRY_PASS; exactly two ordered journal rows after both rolled-back probes; global order false' >&2
+  echo 'PR359_CBA_RESTORED_STOCK_DOWNSTREAM_RETRY_PASS; exactly two ordered journal rows after all rolled-back probes; global order false' >&2
   # Ordinary approval and payout use different operation keys but serialize
   # on the same payroll run row. The approver makes no further writes while
   # payout waits. Use completed months distinct from the cash posting month.

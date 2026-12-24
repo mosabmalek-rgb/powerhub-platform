@@ -118,7 +118,12 @@ WITH scope AS (
  GROUP BY m.automation_id
 ), payment_targets AS (
  SELECT t.automation_id,
-   count(*) FILTER (WHERE a.id IS NULL OR e.payment_id IS NULL OR p.id IS NULL) AS source_scope_unresolved,
+   -- A matched ID is not enough: a retained target for a repurposed
+   -- automation, or a refund target, lacks valid payment-message custody.
+   count(*) FILTER (WHERE a.id IS NULL OR e.payment_id IS NULL OR p.id IS NULL
+     OR a.event_type IS DISTINCT FROM 'payment_received'
+     OR a.send_type IS NULL OR a.send_type NOT IN ('automatic','scheduled')
+     OR p.payment_purpose IS NOT DISTINCT FROM 'security_deposit_refund') AS source_scope_unresolved,
    count(*) FILTER (WHERE a.id IS NOT NULL AND e.payment_id IS NOT NULL AND p.id IS NOT NULL
      AND a.enabled AND a.archived_at IS NULL AND a.event_type='payment_received'
      AND a.send_type IN ('automatic','scheduled') AND p.status='completed'

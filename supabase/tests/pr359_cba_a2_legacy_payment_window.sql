@@ -209,6 +209,33 @@ BEGIN
 END $refund_event_rollback$;
 \echo PR359_CBA_REFUND_EVENT_REQUIRES_REVIEW_PASS targetless_refund_detected=true rollback_clean=true cutover_authorized=false
 
+-- An automation can retain its ID and branch while being repurposed.
+-- That makes any retained payment target unresolved, even when disabled.
+SAVEPOINT wrong_target_kind_fixture;
+SELECT payment_id AS wrong_target_kind_payment
+FROM public.powerhub_payment_completion_targets_v2
+WHERE tenant_id=:cba_legacy_tenant_id AND site_id=:cba_legacy_site_id
+ AND automation_id=:cba_legacy_automation_id
+ORDER BY payment_id LIMIT 1 \gset
+INSERT INTO public.powerhub_message_automations(tenant_id,site_id,template_id,name,event_type,send_type,enabled)
+SELECT tenant_id,site_id,template_id,'CB-A repurposed target witness','service_alert','automatic',false
+FROM public.powerhub_message_automations WHERE id=:cba_legacy_automation_id
+ AND tenant_id=:cba_legacy_tenant_id AND site_id=:cba_legacy_site_id
+RETURNING id AS wrong_target_kind_automation \gset
+UPDATE public.powerhub_payment_completion_targets_v2 SET automation_id=:wrong_target_kind_automation
+WHERE tenant_id=:cba_legacy_tenant_id AND site_id=:cba_legacy_site_id
+ AND automation_id=:cba_legacy_automation_id AND payment_id=:wrong_target_kind_payment;
+CREATE TEMP VIEW cba_wrong_target_kind AS
+SELECT * FROM cba_refund_event_preflight WHERE automation_id=:wrong_target_kind_automation;
+DO $wrong_target_kind$
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM cba_wrong_target_kind
+   WHERE disposition='PAYMENT_TARGET_SOURCE_REQUIRES_RECONCILIATION' AND NOT cutover_authorized)
+ THEN RAISE EXCEPTION 'CB_A_PREFLIGHT_MISSED_REPURPOSED_PAYMENT_TARGET'; END IF;
+END $wrong_target_kind$;
+ROLLBACK TO SAVEPOINT wrong_target_kind_fixture;
+\echo PR359_CBA_REPURPOSED_PAYMENT_TARGET_PASS retained_target_detected=true no_provider_call=true cutover_authorized=false
+
 -- The old runs table permits a missing site. A retained completed run
 -- remains unresolved if the original branch is not known.
 SAVEPOINT legacy_run_branch_fixture;

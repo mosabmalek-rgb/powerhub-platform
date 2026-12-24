@@ -183,6 +183,16 @@ async function main(){
    requireSupabaseSiteRole(actor,site,["owner","manager","accountant"],"collectPayments");
   const recoverySite=z.number().int().positive();
   const quickRecoveryProof=router({
+   enroll:protectedProcedure.input(z.object({siteId:recoverySite,operationId:z.string().uuid(),input:z.object({
+    subscriberId:recoverySite,accountId:recoverySite,amount:z.number().positive().max(100000000),
+    method:z.enum(["cash","jawwal_pay","palpay","bank_of_palestine","wallet","bank_transfer","card"]),
+    reference:z.string().max(120).optional(),
+   }).strict()}).strict()).mutation(async({ctx,input})=>
+    runQuickDepositIntent(ctx.user.id,input.siteId,{action:"enroll",operationId:input.operationId,input:input.input},recoveryAccess,recoveryTransport)),
+   submit:protectedProcedure.input(z.object({siteId:recoverySite,operationId:z.string().uuid()}).strict()).mutation(async({ctx,input})=>
+    runQuickDepositIntent(ctx.user.id,input.siteId,{action:"submit",operationId:input.operationId},recoveryAccess,recoveryTransport)),
+   cancel:protectedProcedure.input(z.object({siteId:recoverySite,operationId:z.string().uuid()}).strict()).mutation(async({ctx,input})=>
+    runQuickDepositIntent(ctx.user.id,input.siteId,{action:"cancel",operationId:input.operationId},recoveryAccess,recoveryTransport)),
    pending:protectedProcedure.input(z.object({siteId:recoverySite}).strict()).query(async({ctx,input})=>
     runQuickDepositIntent(ctx.user.id,input.siteId,{action:"pending"},recoveryAccess,recoveryTransport)),
    acknowledge:protectedProcedure.input(z.object({siteId:recoverySite,operationId:z.string().uuid()}).strict()).mutation(async({ctx,input})=>
@@ -1185,6 +1195,90 @@ async function main(){
     accountStatus:"active",mustChangePassword:false,temporaryPasswordIssuedAt:null,createdAt:at,updatedAt:at,lastSignedIn:at});
   }
   const quickScope={siteId:quickSite};
+  // One socket-bound database transaction spans all deliberate loopback HTTP
+  // requests. Supplemental DDL and all financial writes roll back together.
+  const lifecycle=spawn("docker",["--host","unix:///var/run/docker.sock","exec","-i",dbId,
+   "psql","-X","-w","-h","/var/run/postgresql","-U","postgres","-d","pr359_runtime_integration_test","-qAt","-v","ON_ERROR_STOP=1"],
+   {stdio:["pipe","pipe","pipe"]});
+  let lifecycleOut="",lifecycleFailed=false,requestInFlight=false,lifecycleCount=0;
+  lifecycle.on("error",()=>{lifecycleFailed=true;});
+  lifecycle.stdin.on("error",()=>{lifecycleFailed=true;});
+  lifecycle.stdout.setEncoding("utf8").on("data",chunk=>{lifecycleOut+=chunk;});
+  lifecycle.stderr.resume();
+  const lifecycleDone=new Promise<number|null>(resolve=>lifecycle.once("close",resolve));
+  async function lifecyclePacket(sql:string){
+   assert.ok(!requestInFlight,"disposable lifecycle connection does not multiplex HTTP requests");
+   requestInFlight=true;
+   const tag="CBA_INTENT_HTTP_"+(++lifecycleCount)+":";
+   lifecycle.stdin.write("SELECT '"+tag+"'||("+sql+")::text;\n");
+   try{
+    return await until(async()=>{
+     assert.ok(!lifecycleFailed,"disposable lifecycle connection failed");
+     const line=lifecycleOut.split("\n").slice(0,-1).find(x=>x.startsWith(tag));
+     return line===undefined?null:JSON.parse(line.slice(tag.length)) as unknown;
+    },"disposable lifecycle SQL response missing");
+   }finally{requestInFlight=false;}
+  }
+  try{
+   lifecycle.stdin.write("BEGIN; SET LOCAL idle_in_transaction_session_timeout='25s'; SET LOCAL statement_timeout='6s';"+
+    "DO $guard$ BEGIN IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'postgres' OR"+
+    " current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'off' OR pg_is_in_recovery()"+
+    " THEN RAISE EXCEPTION 'CBA_INTENT_LIFECYCLE_DISPOSABLE_ONLY'; END IF; END $guard$;\n"+
+    legacyFence+"\n"+throughPrivate+"\nSET LOCAL ROLE service_role;\n");
+   assert.equal(await lifecyclePacket("'true'::jsonb"),true);
+   recoveryTransport=async args=>{
+    assert.equal(args.p_tenant_id,quickTenant);
+    assert.equal(args.p_site_id,quickSite);
+    assert.equal(args.p_user_id,quickMaker);
+    assert.ok(["enroll","submit","cancel","pending","ack"].includes(args.p_action));
+    assert.ok(args.p_operation_id===null||strictUuid(args.p_operation_id));
+    const operation=args.p_operation_id===null?"NULL":"'"+args.p_operation_id+"'::uuid";
+    const body=args.p_receipt_input===null?"NULL":"pg_catalog.convert_from(pg_catalog.decode('"+
+      Buffer.from(JSON.stringify(args.p_receipt_input),"utf8").toString("hex")+"','hex'),'UTF8')::jsonb";
+    const data=await lifecyclePacket("SELECT pg_catalog.jsonb_agg(pg_catalog.to_jsonb(p)) "+
+     "FROM public.powerhub_cba_quick_deposit_intent("+quickTenant+","+quickSite+","+quickMaker+","+operation+",'"+
+     args.p_action+"',"+body+") p");
+    return {data,error:null};
+   };
+   const first=randomUUID(),second=randomUUID();
+   const draft={subscriberId:quickSubscriber,accountId:quickCash,amount:1.13,method:"cash"};
+   const cmd=(action:string,operationId:string,input?:typeof draft)=>
+    invoke("quickRecoveryProof."+action,{...quickScope,operationId,...(input?{input}:{})},"POST",quickMaker);
+   assert.equal((await cmd("enroll",first,draft)).data?.outcome,"enrolled");
+   assert.deepEqual((await invoke("quickRecoveryProof.pending",quickScope,"GET",quickMaker)).data,{outcome:"enrolled",operationId:first});
+   assert.equal((await cmd("cancel",first)).data?.outcome,"cancelled");
+   assert.equal((await cmd("submit",first)).data?.outcome,"cancelled");
+   assert.equal((await cmd("enroll",second,draft)).data?.outcome,"enrolled");
+   const posted=await cmd("submit",second);
+   assert.equal(posted.data?.outcome,"posted");
+   assert.ok(Number.isSafeInteger(posted.data?.paymentId)&&Number(posted.data?.paymentId)>0);
+   assert.deepEqual((await cmd("submit",second)).data,posted.data);
+   assert.deepEqual((await invoke("quickRecoveryProof.pending",quickScope,"GET",quickMaker)).data,posted.data);
+   assert.deepEqual((await cmd("acknowledge",second)).data,posted.data);
+   assert.deepEqual((await invoke("quickRecoveryProof.pending",quickScope,"GET",quickMaker)).data,{outcome:"none"});
+   const retainedPayment=Number(posted.data?.paymentId);
+   assert.deepEqual(await lifecyclePacket(`SELECT pg_catalog.jsonb_build_object(
+    'payments',(SELECT count(*) FROM public.payments WHERE tenant_id=${quickTenant}),
+    'exactPayment',(SELECT count(*) FROM public.payments WHERE tenant_id=${quickTenant}
+      AND id=${retainedPayment} AND site_id=${quickSite} AND amount=1.13
+      AND payment_purpose='security_deposit' AND invoice_id IS NULL),
+    'cashMovement',(SELECT count(*) FROM public.account_transactions WHERE tenant_id=${quickTenant}
+      AND related_payment_id=${retainedPayment} AND account_id=${quickCash}
+      AND transaction_type='deposit' AND amount=1.13),
+    'liability',(SELECT count(*) FROM public.subscriber_balance_ledger WHERE tenant_id=${quickTenant}
+      AND payment_id=${retainedPayment} AND balance_type='security_deposit'
+      AND entry_type='receipt' AND direction='credit' AND amount=1.13),
+    'messages',(SELECT count(*) FROM public.notification_messages WHERE tenant_id=${quickTenant}))`),
+    {payments:1,exactPayment:1,cashMovement:1,liability:1,messages:0});
+   lifecycle.stdin.end("ROLLBACK;\n");
+   assert.equal(await lifecycleDone,0);
+  }finally{
+   if(!lifecycle.stdin.destroyed&&!lifecycle.stdin.writableEnded)lifecycle.stdin.end("ROLLBACK;\n");
+   await lifecycleDone;
+  }
+  assert.equal(await cloneSql(`SELECT to_regclass('private.cba_quick_deposit_intents') IS NULL AND
+    NOT EXISTS (SELECT 1 FROM public.payments WHERE tenant_id=${quickTenant})`),"t");
+  console.log("PR359_CBA_QUICK_DEPOSIT_HTTP_LIFECYCLE_PASS rollback=true exactly_one_receipt=true");
   const recoveryOperation=randomUUID();
   assert.ok(strictUuid(recoveryOperation));
   let recoveryDbCalls=0;
