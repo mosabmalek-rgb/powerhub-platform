@@ -140,6 +140,24 @@ BEGIN
  THEN RAISE EXCEPTION 'CB_A_LEGACY_PAYMENT_TERMINAL_EVIDENCE_MISMATCH'; END IF;
 END $terminal$;
 \echo PR359_CBA_LEGACY_TERMINAL_RUN_SCOPE_PASS wrong_occurrence_unverified=true exact_legacy_run_required=true cutover_authorized=false
+SAVEPOINT impossible_receipt_time;
+UPDATE public.notification_messages SET created_at='2000-12-31T23:59:59Z' WHERE id=:legacy_message_id;
+DO $receipt_before_payment$
+BEGIN
+ IF NOT EXISTS (SELECT 1 FROM legacy_gap WHERE missing_event=1 AND exact_legacy_terminal_evidence=0
+   AND disposition='LEGACY_PAYMENT_SOURCE_REQUIRES_RECONCILIATION' AND NOT cutover_authorized)
+ THEN RAISE EXCEPTION 'CB_A_LEGACY_RECEIPT_PREDATES_PAYMENT_FALSE_CUSTODY'; END IF;
+END $receipt_before_payment$;
+UPDATE public.notification_messages
+ SET created_at=transaction_timestamp()+interval '1 second' WHERE id=:legacy_message_id;
+DO $receipt_after_finish$
+BEGIN
+ IF NOT EXISTS (SELECT 1 FROM legacy_gap WHERE missing_event=1 AND exact_legacy_terminal_evidence=0
+   AND disposition='LEGACY_PAYMENT_SOURCE_REQUIRES_RECONCILIATION' AND NOT cutover_authorized)
+ THEN RAISE EXCEPTION 'CB_A_LEGACY_RECEIPT_AFTER_RUN_FALSE_CUSTODY'; END IF;
+END $receipt_after_finish$;
+ROLLBACK TO SAVEPOINT impossible_receipt_time;
+\echo PR359_CBA_LEGACY_RECEIPT_TIME_ORDER_PASS before_payment_denied=true after_run_denied=true cutover_authorized=false
 SAVEPOINT shadow_legacy_message;
 ALTER TABLE public.notification_messages DISABLE TRIGGER powerhub_guard_unified_automation_insert_cba;
 INSERT INTO public.notification_messages(tenant_id,subscriber_id,channel,event_type,recipient,status,

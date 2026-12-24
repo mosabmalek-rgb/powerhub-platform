@@ -2235,6 +2235,43 @@ WHERE c.contype='f' AND c.convalidated AND NOT c.condeferrable
 SQL
 )" == t ]]
   warehouse_fk_edges=()
+  # Observe the three parents while the same transfer is waiting at Delta.
+  # An available row is a valid observation, not a reason to guess its rank.
+  warehouse_parent_lock_state() {
+    local observed
+    observed="$(sql -qAt -v ON_ERROR_STOP=1 2>&1 <<SQL
+BEGIN;
+SET LOCAL statement_timeout='3s';
+DO \$parent_state\$
+DECLARE lo text; hi text; item text;
+BEGIN
+ BEGIN
+  PERFORM id FROM public.inventory_warehouses
+    WHERE tenant_id=$tenant AND site_id=$site AND id=$warehouse_low FOR UPDATE NOWAIT;
+  IF NOT FOUND THEN RAISE EXCEPTION 'missing source warehouse in collector probe'; END IF;
+  lo:='free';
+ EXCEPTION WHEN lock_not_available THEN lo:='held'; END;
+ BEGIN
+  PERFORM id FROM public.inventory_warehouses
+    WHERE tenant_id=$tenant AND site_id=$site AND id=$warehouse_high FOR UPDATE NOWAIT;
+  IF NOT FOUND THEN RAISE EXCEPTION 'missing destination warehouse in collector probe'; END IF;
+  hi:='free';
+ EXCEPTION WHEN lock_not_available THEN hi:='held'; END;
+ BEGIN
+  PERFORM id FROM public.inventory_items
+    WHERE tenant_id=$tenant AND id=$warehouse_item FOR UPDATE NOWAIT;
+  IF NOT FOUND THEN RAISE EXCEPTION 'missing stock item in collector probe'; END IF;
+  item:='free';
+ EXCEPTION WHEN lock_not_available THEN item:='held'; END;
+ RAISE NOTICE 'cba_parent_state=%,%,%',lo,hi,item;
+END \$parent_state\$;
+ROLLBACK;
+SQL
+)" || { printf '%s\n' "$observed" >&2; return 1; }
+    printf '%s\n' "$observed" | awk '/NOTICE: *cba_parent_state=/{sub(/^.*NOTICE: *cba_parent_state=/,""); print}'
+  }
+  [[ "$(warehouse_parent_lock_state)" == free,free,free ]]
+  warehouse_parents_at_delta=
   for edge in fk destination_fk item_fk delta; do
     case "$edge" in
       item_fk) downstream_lock="SELECT id FROM public.inventory_items
@@ -2299,6 +2336,14 @@ SQL
       sleep 0.1
     done
     [[ "$blocked" == true ]] || { cat "$work/downstream-$edge-holder" "$work/downstream-$edge-transfer" >&2; exit 1; }
+    if [[ "$edge" == delta ]]; then
+      warehouse_parents_at_delta="$(warehouse_parent_lock_state)"
+      [[ "$warehouse_parents_at_delta" =~ ^(held|free),(held|free),(held|free)$ ]]
+      [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity w
+        JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(w.pid))
+        WHERE w.datname=current_database() AND h.datname=current_database()
+          AND w.application_name='cba_stock_delta_transfer' AND h.application_name='cba_stock_delta_holder')" </dev/null)" == t ]]
+    fi
     : >"$work/release"
     wait "$raw_holder" || { cat "$work/downstream-$edge-holder" >&2; exit 1; }; raw_holder=
     wait "$writer" || { cat "$work/downstream-$edge-transfer" >&2; exit 1; }; writer=
@@ -2312,6 +2357,9 @@ SQL
       fk|destination_fk|item_fk) warehouse_fk_edges+=("\"$edge\"") ;;
     esac
   done
+  [[ "$(warehouse_parent_lock_state)" == free,free,free ]]
+  IFS=, read -r held_source held_destination held_item <<<"$warehouse_parents_at_delta"
+  echo "PR359_CBA_RESTORED_STOCK_PARENT_UNION_AT_DELTA_PASS source=$held_source destination=$held_destination item=$held_item both_stock_keys=true rollback=true global_order_approved=false" >&2
   downstream_committed="$(sql -qAt -c "SET ROLE service_role; $downstream_op" </dev/null)"
   [[ "$downstream_committed" =~ ^[1-9][0-9]*[|]f$ ]]
   [[ "$(sql -qAt -c "SET ROLE service_role; $downstream_op" </dev/null)" == "${downstream_committed%|f}|t" ]]

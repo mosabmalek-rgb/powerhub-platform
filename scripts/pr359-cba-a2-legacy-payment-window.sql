@@ -84,6 +84,8 @@ untargeted_events AS (
         AND m.payload->>'operationKey'=k.operation_key AND m.payload->>'automationId'=p.automation_id::text
         AND jsonb_typeof(m.payload->'occurrenceKey')='string'
         AND btrim(m.payload->>'occurrenceKey')<>''
+        -- A receipt predating its payment cannot witness custody of that payment.
+        AND m.created_at >= p.created_at
         -- A provider receipt alone does not establish its legacy producer scope.
         AND EXISTS (
           SELECT 1 FROM public.powerhub_message_automation_runs r
@@ -94,8 +96,8 @@ untargeted_events AS (
             -- receipt custody. A failed run can have queued an earlier page.
             AND r.status IN ('completed','failed')
             AND r.finished_at >= r.started_at
-            -- A run finalized before the source existed cannot prove custody.
-            AND r.finished_at >= p.created_at
+            -- A run finalized before creation of the queued row cannot own it.
+            AND r.finished_at >= m.created_at
             AND r.queued > 0 AND r.requested >= r.queued
         )
         AND m.producer_attempt_id IS NULL AND m.status IN ('delivered','read')
