@@ -2018,6 +2018,120 @@ SQL
       AND operation_key IN ('gl:inter-site:out:$inter_key','gl:inter-site:in:$inter_key'))" </dev/null)" == t ]]
   done
   echo 'PR359_CBA_RESTORED_INTER_SITE_GL_BOTH_CLOSE_KEYS_PASS exact_keys=true ascending_sites=true before_gl_site=true rolled_back=true actual_period_close=false global_order_approved=false' >&2
+  # Real D6 transaction versus the real B381 writer on an untouched historical
+  # lane. Copy only the already validated transfer contract into new synthetic
+  # rows; never retime existing rows or disable INSERT triggers.
+  close_period="$(sql -qAt -c "SELECT to_char((now() AT TIME ZONE 'Asia/Gaza') - interval '6 months','YYYY-MM')" </dev/null)"
+  [[ "$close_period" =~ ^[0-9]{4}-[0-9]{2}$ ]]
+  close_key="$(sql -qAt -c 'SELECT gen_random_uuid()' </dev/null)"
+  [[ "$close_key" =~ ^[0-9a-f-]{36}$ ]]
+  close_source="$(sql -qAt <<SQL
+SET ROLE service_role;
+WITH original AS (
+ SELECT * FROM public.company_account_movement_operations
+ WHERE tenant_id=$tenant AND operation_key='$inter_key'
+), dated_out AS (
+ INSERT INTO public.account_transactions(tenant_id,account_id,site_id,related_account_id,
+   transaction_type,amount,description,created_by_user_id,occurred_at)
+ SELECT t.tenant_id,t.account_id,t.site_id,t.related_account_id,t.transaction_type,
+   t.amount,t.description,t.created_by_user_id,'$close_period-15 12:00'::timestamp AT TIME ZONE 'Asia/Gaza'
+ FROM original o JOIN public.account_transactions t ON t.id=o.primary_transaction_id AND t.tenant_id=o.tenant_id
+ RETURNING id
+), dated_in AS (
+ INSERT INTO public.account_transactions(tenant_id,account_id,site_id,related_account_id,
+   transaction_type,amount,description,created_by_user_id,occurred_at)
+ SELECT t.tenant_id,t.account_id,t.site_id,t.related_account_id,t.transaction_type,
+   t.amount,t.description,t.created_by_user_id,'$close_period-15 12:00'::timestamp AT TIME ZONE 'Asia/Gaza'
+ FROM original o JOIN public.account_transactions t ON t.id=o.counterpart_transaction_id AND t.tenant_id=o.tenant_id
+ RETURNING id
+)
+INSERT INTO public.company_account_movement_operations(tenant_id,operation_key,site_id,
+ created_by_user_id,operation_type,payload_hash,primary_transaction_id,counterpart_transaction_id)
+SELECT o.tenant_id,'$close_key',o.site_id,o.created_by_user_id,o.operation_type,o.payload_hash,x.id,y.id
+FROM original o CROSS JOIN dated_out x CROSS JOIN dated_in y RETURNING primary_transaction_id;
+SQL
+)"
+  [[ "$close_source" =~ ^[1-9][0-9]*$ && "$close_source" != "$gl_inter_source" ]]
+  close_draft="$(sql -qAt <<SQL
+SET ROLE service_role;
+SELECT public.powerhub_financial_accrual_period_save_review(
+ $tenant,$sibling_site,'$close_period',$actor,jsonb_build_object(
+ 'unbilled_service','No billable activity in disposable month',
+ 'invoice_cutoff','No invoices in disposable month',
+ 'supplier_reconciliation','No supplier activity in disposable month',
+ 'inventory_reconciliation','No stock activity in disposable month',
+ 'payroll_reconciliation','No payroll in disposable month',
+ 'depreciation_register','No assets in disposable month',
+ 'provision_assessment','No provisions in disposable month',
+ 'tax_reconciliation','No tax activity in disposable month'));
+SQL
+)"
+  [[ "$close_draft" =~ ^[1-9][0-9]*$ ]]
+  for outcome in ROLLBACK COMMIT; do
+    rm -f "$work/release"
+    cba_hold_until_observed "$work" "$outcome" >"$work/gl-close-holder" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL idle_in_transaction_session_timeout='35s';
+SET LOCAL statement_timeout='22s';
+SELECT public.powerhub_financial_accrual_period_lock(
+ $tenant,$sibling_site,'$close_period',$b416_checker)->>'status';
+SET LOCAL application_name='cba_gl_actual_close_holder';
+SQL
+    raw_holder=$!
+    holder_ready=false
+    for _ in $(seq 1 50); do
+      if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+       AND application_name='cba_gl_actual_close_holder' AND state='idle in transaction' AND wait_event='ClientRead')" </dev/null)" == t ]]; then holder_ready=true; break; fi
+      kill -0 "$raw_holder" 2>/dev/null || break
+      sleep 0.1
+    done
+    [[ "$holder_ready" == true ]] || { cat "$work/gl-close-holder" >&2; exit 1; }
+    sql -qAt >"$work/gl-close-waiter" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL statement_timeout='26s';
+SET LOCAL application_name='cba_gl_actual_close_waiter';
+SELECT public.powerhub_financial_gl_post_inter_site_source(
+ $tenant,$sibling_site,$close_source,$b416_checker)->>'alreadyPosted';
+SELECT count(*) FROM public.financial_gl_entries WHERE tenant_id=$tenant
+ AND operation_key IN ('gl:inter-site:out:$close_key','gl:inter-site:in:$close_key');
+ROLLBACK;
+SQL
+    writer=$!
+    blocked=false
+    for _ in $(seq 1 50); do
+      if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity w
+       JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(w.pid))
+       JOIN pg_locks l ON l.pid=w.pid AND l.locktype='advisory' AND l.objsubid=1
+       CROSS JOIN LATERAL (SELECT hashtextextended('powerhub:accrual-period:$tenant:$sibling_site:$close_period',0) AS k) a
+       WHERE w.datname=current_database() AND w.wait_event='advisory'
+         AND w.application_name='cba_gl_actual_close_waiter' AND h.application_name='cba_gl_actual_close_holder'
+         AND NOT l.granted AND l.classid::bigint=((a.k>>32)&4294967295) AND l.objid::bigint=(a.k&4294967295))" </dev/null)" == t ]]; then blocked=true; break; fi
+      kill -0 "$writer" 2>/dev/null || break
+      sleep 0.1
+    done
+    [[ "$blocked" == true ]] || { cat "$work/gl-close-holder" "$work/gl-close-waiter" >&2; exit 1; }
+    : >"$work/release"
+    wait "$raw_holder" || { cat "$work/gl-close-holder" >&2; exit 1; }; raw_holder=
+    [[ "$(grep -cx locked "$work/gl-close-holder")" == 1 ]]
+    if [[ "$outcome" == ROLLBACK ]]; then
+      wait "$writer" || { cat "$work/gl-close-waiter" >&2; exit 1; }; writer=
+      [[ "$(cat "$work/gl-close-waiter")" == $'false\n2' ]]
+      close_status=draft
+    else
+      if wait "$writer"; then cat "$work/gl-close-waiter" >&2; exit 1; fi
+      writer=
+      grep -q 'ERROR: *GL_B38_PERIOD_LOCKED' "$work/gl-close-waiter"
+      close_status=locked
+    fi
+    [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM public.financial_accrual_period_reviews
+       WHERE id=$close_draft AND tenant_id=$tenant AND site_id=$sibling_site
+       AND period='$close_period' AND status='$close_status')
+       AND NOT EXISTS(SELECT 1 FROM public.financial_gl_entries WHERE tenant_id=$tenant
+       AND operation_key IN ('gl:inter-site:out:$close_key','gl:inter-site:in:$close_key'))" </dev/null)" == t ]]
+  done
+  echo 'PR359_CBA_RESTORED_INTER_SITE_GL_ACTUAL_CLOSE_PASS exact_blocker=true rollback_allows_two_entries=true commit_denies=true global_order_approved=false' >&2
   # D6 holds a calendar key while building a snapshot. Check whether an
   # active account row associated with that exact site is a reverse edge,
   # without treating a positive result as a proof about every close path.
