@@ -9,6 +9,7 @@ const nodes={
  stock_pair:"held-set:two_inventory-stock_keys(tenant,warehouse,ordered-items)",
  receipt_line:"row:supplier_purchase_lines(tenant,purchase,line);manual-only",
  month:"advisory:accrual-period(tenant,site,month)",
+ fuel_generator_row:"row:generators(tenant,site,generator);fuel-fill-and-maintenance-part-only",
  settlement:"advisory:financial-settlement-site(tenant,site)",
  receipt_delta:"row:sync_scope_state(tenant,site,inventory_purchase_receipt_headers)",
  stock_delta:"row:sync_scope_state(tenant,site,inventory_stock_movements)",
@@ -25,6 +26,7 @@ const specs={
  registered_immediate_cash_before_stocks:cashEdges,
  walkin_immediate_cash_before_stocks:cashEdges,
  receipt_stocks_before_month:[["stock_pair","month"]],
+ fuel_maintenance_month_before_generator:[["month","fuel_generator_row"]],
 };
 export const restoredLockWitnessOrder=Object.freeze(Object.keys(specs));
 

@@ -2,7 +2,7 @@ import {readFileSync} from "node:fs";
 import {createHash} from "node:crypto";
 import test from "node:test";
 import assert from "node:assert/strict";
-import {verifyOwnershipBoundary,reconcileIncomingReview,reviewCanonicalLegacyContracts,verifyProtectedArchiveFingerprints,verifyApplicationSourceCohort} from "./pr359-cba-a5-ownership-boundary.mjs";
+import {verifyManagedSourceSections,verifyOwnershipBoundary,reconcileIncomingReview,reviewCanonicalLegacyContracts,verifyProtectedArchiveFingerprints,verifyApplicationSourceCohort} from "./pr359-cba-a5-ownership-boundary.mjs";
 
 const revision="a".repeat(40);
 function fixture(){
@@ -203,4 +203,26 @@ test("canonical review preserves archived bytes while identifying the two instal
  assert.throws(()=>reviewCanonicalLegacyContracts({objects:catalog.objects.slice(0,-1)},archive,historyReview),/missing or ambiguous current/);
  archive.functions[0].definition="substituted definition";
  assert.throws(()=>reviewCanonicalLegacyContracts(catalog,archive,historyReview),/digest mismatch/);
+});
+
+test("independent managed lexical check rejects omission and wrong root despite self-consistent counts", () => {
+ const catalog={objects:[{schema:"public",kind:"function",id:"f()"},
+  {schema:"public",kind:"relation",id:"public.jobs#r"}]};
+ const dump='-- Name: f(); Type: FUNCTION; Schema: public; Owner: postgres\nSELECT auth.uid();\n'
+  +'-- Name: jobs_fk; Type: FK CONSTRAINT; Schema: public; Owner: postgres\n'
+  +'ALTER TABLE ONLY public.jobs ADD CONSTRAINT jobs_fk FOREIGN KEY (actor) REFERENCES auth.users(id);\n';
+ const disposition={managedSections:[{name:"f()",type:"FUNCTION",schema:"public",managedSchemas:["auth"],root:"f()"},
+  {name:"jobs_fk",type:"FK CONSTRAINT",schema:"public",managedSchemas:["auth"],root:"public.jobs#r"}],
+  counts:{managedLexicalSections:2,managedLexicalRoots:2,unboundManagedSections:0}};
+ assert.deepEqual(verifyManagedSourceSections(catalog,disposition,dump),
+  {exactDumpSections:2,catalogRoots:2,dependencyClosureApproved:false});
+ const omitted=structuredClone(disposition);
+ omitted.managedSections.pop();
+ omitted.counts.managedLexicalSections=omitted.counts.managedLexicalRoots=1;
+ assert.throws(()=>verifyManagedSourceSections(catalog,omitted,dump),/differ from exact dump/);
+ const moved=structuredClone(disposition);
+ moved.managedSections[1].root="f()";
+ assert.throws(()=>verifyManagedSourceSections(catalog,moved,dump),/differ from exact dump/);
+ assert.throws(()=>verifyManagedSourceSections(catalog,disposition,dump.replace("ALTER TABLE ONLY public.jobs","ALTER TABLE ONLY public.absent")),
+  /unbound exact-dump/);
 });

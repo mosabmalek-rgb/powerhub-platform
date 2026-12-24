@@ -9,6 +9,8 @@ test("only aggregates compatible scoped lock witnesses without merging Delta nam
  assert.ok(layer("cash_row")<layer("account_site_link"));
  assert.deepEqual(result.edges.find(e=>e.to==="account_site_link"),{from:"cash_row",to:"account_site_link",witnesses:["account_parent_before_site_link"]});
  assert.ok(layer("stock_lo")<layer("stock_hi")&&layer("stock_hi")<layer("month"));
+ assert.ok(layer("month")<layer("fuel_generator_row"));
+ assert.deepEqual(result.edges.find(e=>e.to==="fuel_generator_row"),{from:"month",to:"fuel_generator_row",witnesses:["fuel_maintenance_month_before_generator"]});
  assert.ok(layer("month")<layer("settlement"));
  assert.notEqual(result.nodes.receipt_delta,result.nodes.stock_delta);
  assert.equal(result.edges.find(e=>e.from==="month"&&e.to==="settlement").witnesses.length,2);

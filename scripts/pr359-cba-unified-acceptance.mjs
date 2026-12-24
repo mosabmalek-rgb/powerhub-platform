@@ -11,7 +11,7 @@ import {verifyLocalBrowserEvidence,verifyLocalCollectorRaceEvidence,verifySameCy
 
 import {bindObservedPayrollPayout,bindObservedWarehouseForeignKeys,bindStockParentUnionAtDelta,readProbe,verifyRestoredLockCohort} from "./pr359-cba-compare-lock-cohort.mjs";
 import {reportDisposableRuntimeBoundary} from "./pr359-cba-disposable-runtime-boundary.mjs";
-import {verifyApplicationSourceCohort,verifyOwnershipBoundary,reconcileIncomingReview,reviewCanonicalLegacyContracts,verifyProtectedArchiveFingerprints} from "./pr359-cba-a5-ownership-boundary.mjs";
+import {verifyApplicationSourceCohort,verifyManagedSourceSections,verifyOwnershipBoundary,reconcileIncomingReview,reviewCanonicalLegacyContracts,verifyProtectedArchiveFingerprints} from "./pr359-cba-a5-ownership-boundary.mjs";
 import {verifyRestoredTargetReadiness} from "./pr359-cba-compare-target-readiness.mjs";
 import {sequenceIdentity,verifySmsSequenceAclChange} from "./pr359-cba-a5-sequence-acl.mjs";
 import {approvedSeedContentDigests} from "./pr359-cba-reference-seed-contract.mjs";
@@ -227,6 +227,7 @@ function main(){
  result.observedPartialLockOrder=buildObservedPartialLockOrder(restoredCollector.orderedLockWitnesses);
  result.stockParentUnionAtDelta=bindStockParentUnionAtDelta(restoredCollector.stockParentsHeldAtDelta,
   warehouseFkEvidence,adjacentRelationTriggers);
+ result.batches.A5.managedSourceBinding=verifyManagedSourceSections(catalog,disposition,read("application-schema.sql").toString("utf8"));
  result.batches.A5.historicalDispositionReview=acceptance.ownershipBoundary.historicalDispositionReview;
  result.batches.A5.canonicalLegacyContractReview=reviewCanonicalLegacyContracts(catalog,
   j("historical-live-source-archive.json"),result.batches.A5.historicalDispositionReview);

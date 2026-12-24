@@ -412,3 +412,39 @@ export function verifyApplicationSourceCohort(catalog, disposition, fingerprints
  return {scope:"exact source and dump provenance only",counts,catalogRoots:rows.length,sourceFiles:cache.size,sourceAnchors:anchorCount,
   rows:rows.sort(sortByKey),ownershipApproved:false,dependencyClosureApproved:false,retirementApproved:false};
 }
+
+export function scanManagedSourceSections(catalog, sql) {
+ const roots=indexed(catalog.objects);
+ const headings=[...sql.matchAll(/^-- Name: (.*); Type: (.*); Schema: (.*); Owner: (.*)$/gm)];
+ assert.ok(headings.length>0,"missing dump headings");
+ const managedPattern=/(?<![\w$])"?\b(auth|storage|realtime|vault|extensions|cron|net|supabase_migrations|supabase_functions)"?\s*\./gi;
+ const rootHits=new Map(),unbound=[],sections=[];
+ for(let i=0;i<headings.length;i++){
+  const h=headings[i],body=sql.slice(h.index+h[0].length,headings[i+1]?.index??sql.length);
+  const schemas=[...new Set([...body.matchAll(managedPattern)].map(m=>m[1].toLowerCase()))].sort();
+  if(!schemas.length)continue;
+  const [,name,type,schema]=h;
+  let root=null;
+  if(type==="FUNCTION")root={schema,kind:"function",id:(schema==="public"?"":schema+".")+name.replace(/,\s*/g,",")};
+  else if(["FK CONSTRAINT","CONSTRAINT","POLICY","TRIGGER","INDEX"].includes(type)){
+   const relation=/(?:ALTER TABLE(?: ONLY)?|\bON(?: ONLY)?)\s+([a-z_][a-z0-9_]*)\.([a-z_][a-z0-9_]*)\b/i.exec(body);
+   if(relation){const matches=catalog.objects.filter(o=>o.kind==="relation"&&o.schema===relation[1]&&o.id.startsWith(relation[1]+"."+relation[2]+"#"));if(matches.length===1)root=matches[0];}
+  }
+  const k=root?key(root):null;
+  const section={name,type,schema,managedSchemas:schemas,root:k&&roots.has(k)?roots.get(k).id:null};
+  sections.push(section);
+  if(!section.root){unbound.push(section);continue;}
+  const hits=rootHits.get(k)??[];hits.push(section);rootHits.set(k,hits);
+ }
+ return {sections, unbound, rootHits};
+}
+
+export function verifyManagedSourceSections(catalog, disposition, dump) {
+ const {sections, unbound, rootHits}=scanManagedSourceSections(catalog,dump);
+ assert.deepEqual(unbound,[],"unbound exact-dump managed source section");
+ assert.deepEqual(disposition.managedSections,sections,"managed lexical sections differ from exact dump");
+ assert.equal(disposition.counts.managedLexicalSections,sections.length);
+ assert.equal(disposition.counts.managedLexicalRoots,rootHits.size);
+ assert.equal(disposition.counts.unboundManagedSections,0);
+ return {exactDumpSections:sections.length,catalogRoots:rootHits.size,dependencyClosureApproved:false};
+}
