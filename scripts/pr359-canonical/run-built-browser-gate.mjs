@@ -416,10 +416,11 @@ try {
       assert.deepEqual(result,{
         blockedStorageNoLateMutation:true,
         disconnected:true,emptyInitial:true,wrongDeviceDenied:true,wrongIdentityDenied:true,wrongNumericIdentityDenied:true,
-        wrongSiteDenied:true,expiryDenied:true,wrongSubscriberDenied:true,tamperedRosterDenied:true,deniedBeforeWrite:true,saved:true,replay:true,changedReplayDenied:true,
+        wrongSiteDenied:true,expiryDenied:true,wrongSubscriberDenied:true,tamperedRosterDenied:true,deniedBeforeWrite:true,lateCaptureScopeDenied:true,saved:true,replay:true,changedReplayDenied:true,
         oneExactReading:true,neverAttempted:true,financialOutboxUntouched:true,
       },"real signed proof may write only one local pending reading while disconnected");
       assert.equal(applicationCalls.length,callsAtStart,"isolated queue proof called a protected application API");
+      console.log("PR359_NATIVE_OFFLINE_CAPTURE_LATE_SCOPE_DENIED native_idb_get=true stale_scope_no_write=true");
       console.log("PR359_NATIVE_SIGNED_OFFLINE_OUTBOX_PASS real_committed_grant=true disconnected=true pending_only=true exact_replay_one=true identity_device_site_expiry_denied=true numeric_identity_signed=true signed_roster=true tampered_roster_denied=true financial_outbox_untouched=true protected_calls=0 issuance_enabled=false");
       // Precache a pinned, test-only shell before disconnecting. Grant storage is
       // separate and supplies neither a key nor a scope nor an access token.

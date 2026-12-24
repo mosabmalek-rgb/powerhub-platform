@@ -76,3 +76,43 @@ test('incomplete, inconsistent and elevated snapshots fail closed', () => {
   candidate.session.cronLauncherOff = false;
   assert.throws(() => compareTargetReadiness(candidate, fixture()), /isolated restore evidence required/);
 });
+
+const v2Fixture = () => ({
+  ...fixture(), format: 'powerhub-cba-target-catalog-readiness-v2',
+  extensions: { pg_net: '0.19.5', pg_trgm: '1.6' },
+  extensionSchemas: { pg_net: 'extensions', pg_trgm: 'extensions' },
+});
+
+test('equal extension versions do not hide a different managed extension namespace', () => {
+  const candidate = v2Fixture(), target = v2Fixture();
+  target.extensionSchemas.pg_trgm = 'public';
+  const result = compareTargetReadiness(candidate, target);
+  assert.deepEqual(result.differences, ['extensionSchema:pg_trgm']);
+  assert.equal(result.inspectedCatalogFieldsMatch, false);
+  assert.deepEqual(result.managedPgTrgmPlacement, { candidate: 'MATCH', target: 'MISMATCH' });
+  assert.equal(result.hostedCompatibilityApproved, false);
+});
+
+test('v2 independently restored prerequisite cannot be omitted on both sides', () => {
+  const candidate = v2Fixture(), target = v2Fixture();
+  for (const snapshot of [candidate, target]) {
+    delete snapshot.extensions.pg_trgm;
+    delete snapshot.extensionSchemas.pg_trgm;
+  }
+  assert.throws(() => compareTargetReadiness(candidate, target), /pg_trgm placement/);
+});
+
+test('legacy target placement is unverified, not presumed wrong or equal', () => {
+  const target = fixture();
+  target.extensions.pg_trgm = '1.6';
+  const result = compareTargetReadiness(v2Fixture(), target);
+  assert.deepEqual(result.differences, []);
+  assert.deepEqual(result.managedPgTrgmPlacement, { candidate: 'MATCH', target: 'UNVERIFIED' });
+  assert.equal(result.hostedCompatibilityApproved, false);
+});
+
+test('v2 namespace and version catalogs must describe exactly the same extensions', () => {
+  const target = v2Fixture();
+  delete target.extensionSchemas.pg_trgm;
+  assert.throws(() => compareTargetReadiness(v2Fixture(), target), /incomplete extensionSchemas/);
+});

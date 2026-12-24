@@ -18,7 +18,8 @@ const extensions = ['pg_net', 'pg_cron', 'pg_trgm', 'pgcrypto', 'uuid-ossp', 'su
 const roles = ['anon', 'authenticated', 'service_role'];
 const session = ['directPostgres', 'superuser', 'bypassRls', 'cronLauncherOff', 'cronLauncherSettingObserved'];
 const forbidden = ['appDatabasePairingVerified', 'hostedCompatibilityApproved', 'restoreOrReleaseAuthorized'];
-const format = 'powerhub-cba-target-catalog-readiness-v1';
+const formatV1 = 'powerhub-cba-target-catalog-readiness-v1';
+const formatV2 = 'powerhub-cba-target-catalog-readiness-v2';
 const flag = v => typeof v === 'boolean';
 const digest = v => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v);
 const object = v => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -29,9 +30,10 @@ function validate(v, label) {
   function need(ok, field) {
     if (!ok) throw new Error(`${label}: invalid or incomplete ${field}`);
   }
+  const hasExtensionSchemas = v?.format === formatV2;
   need(hasKeys(v, ['format', 'serverVersionNum', 'snapshotReadOnly', 'catalogInputsPresent',
-    'producerAttemptUuidPresent', 'relations', 'routines', 'extensions', 'managedRealtime', 'session', ...forbidden]), 'snapshot');
-  need(v.format === format && v.snapshotReadOnly === true && forbidden.every(k => v[k] === false), 'provenance flags');
+    'producerAttemptUuidPresent', 'relations', 'routines', 'extensions', ...(hasExtensionSchemas ? ['extensionSchemas'] : []), 'managedRealtime', 'session', ...forbidden]), 'snapshot');
+  need((v.format === formatV1 || hasExtensionSchemas) && v.snapshotReadOnly === true && forbidden.every(k => v[k] === false), 'provenance flags');
   need(Number.isSafeInteger(v.serverVersionNum) && v.serverVersionNum >= 100000, 'serverVersionNum');
   need(flag(v.producerAttemptUuidPresent), 'producerAttemptUuidPresent');
   need(hasKeys(v.relations, relations), 'relations');
@@ -55,6 +57,8 @@ function validate(v, label) {
     && relations.every(k => v.relations[k].present) && routines.every(k => v.routines[k].present)), 'catalogInputsPresent');
   need(object(v.extensions) && Object.entries(v.extensions)
     .every(([k, x]) => extensions.includes(k) && typeof x === 'string' && x.length > 0), 'extensions');
+  if (hasExtensionSchemas) need(hasKeys(v.extensionSchemas, Object.keys(v.extensions))
+    && Object.values(v.extensionSchemas).every(s => typeof s === 'string' && s.length > 0), 'extensionSchemas');
   const m = v.managedRealtime;
   need(hasKeys(m, ['overloads', 'definition_sha256']) && Number.isSafeInteger(m.overloads) && m.overloads >= 0
     && (m.overloads === 0 ? m.definition_sha256 === null
@@ -66,6 +70,9 @@ function validate(v, label) {
 
 export function verifyRestoredTargetReadiness(candidate) {
   validate(candidate, 'candidate');
+  if (candidate.format === formatV2 && candidate.extensionSchemas.pg_trgm !== 'extensions') {
+    throw new Error('candidate: restored pg_trgm placement in extensions required');
+  }
   if (!candidate.catalogInputsPresent || !candidate.session.cronLauncherOff) {
     throw new Error('candidate: complete isolated restore evidence required');
   }
@@ -91,11 +98,17 @@ export function compareTargetReadiness(candidate, target) {
     for (const role of roles) record(`routine:${k}:execute:${role}`, a.executeRoles[role], b.executeRoles[role]);
   }
   for (const k of extensions) record(`extension:${k}`, candidate.extensions[k], target.extensions[k]);
+  if (candidate.format === formatV2 && target.format === formatV2) {
+    for (const k of extensions) record(`extensionSchema:${k}`, candidate.extensionSchemas[k], target.extensionSchemas[k]);
+  }
+  const pgTrgmPlacement = snapshot => snapshot.format !== formatV2 ? 'UNVERIFIED'
+    : snapshot.extensionSchemas.pg_trgm === 'extensions' ? 'MATCH' : 'MISMATCH';
   record('managedRealtime.overloads', candidate.managedRealtime.overloads, target.managedRealtime.overloads);
   record('managedRealtime.definitionSha256',
     JSON.stringify(candidate.managedRealtime.definition_sha256), JSON.stringify(target.managedRealtime.definition_sha256));
   return { catalogOnly: true, inspectedCatalogFieldsMatch: differences.length === 0, differences,
     // Session privilege and scheduler settings describe observation context, not schema parity.
+    managedPgTrgmPlacement: { candidate: pgTrgmPlacement(candidate), target: pgTrgmPlacement(target) },
     observation: { candidate: candidate.session, target: target.session },
     appDatabasePairingVerified: false, hostedCompatibilityApproved: false, restoreOrReleaseAuthorized: false };
 }

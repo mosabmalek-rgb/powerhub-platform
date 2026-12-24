@@ -32,7 +32,8 @@ WITH relation_expected(name) AS (
     WHERE a.attrelid=to_regclass('public.notification_messages') AND a.attname='producer_attempt_id'
       AND a.attnum>0 AND NOT a.attisdropped AND a.atttypid='uuid'::regtype) AS exact_type
 ), extensions AS (
- SELECT e.extname,e.extversion FROM pg_extension e
+ SELECT e.extname,e.extversion,n.nspname AS extension_schema
+ FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace
  WHERE e.extname IN ('pg_net','pg_cron','pg_trgm','pgcrypto','uuid-ossp','supabase_vault')
 ), managed_realtime AS (
  SELECT count(*) AS overloads,
@@ -45,7 +46,7 @@ WITH relation_expected(name) AS (
  FROM pg_roles r WHERE r.rolname=current_user
 )
 SELECT jsonb_build_object(
- 'format','powerhub-cba-target-catalog-readiness-v1',
+ 'format','powerhub-cba-target-catalog-readiness-v2',
  'serverVersionNum',current_setting('server_version_num')::integer,
  'snapshotReadOnly',current_setting('transaction_read_only')::boolean,
  'catalogInputsPresent',(SELECT bool_and(present) FROM relation_status)
@@ -56,6 +57,7 @@ SELECT jsonb_build_object(
        'securityDefiner',security_definer,'definitionSha256',definition_sha256,
        'bodySha256',body_sha256,'executeRoles',execute_roles)) FROM routine_status),
  'extensions',coalesce((SELECT jsonb_object_agg(extname,extversion) FROM extensions),'{}'::jsonb),
+ 'extensionSchemas',coalesce((SELECT jsonb_object_agg(extname,extension_schema) FROM extensions),'{}'::jsonb),
  'managedRealtime',to_jsonb(managed_realtime),
  'session',jsonb_build_object('directPostgres',effective_role.direct_postgres,
      'superuser',effective_role.rolsuper,'bypassRls',effective_role.rolbypassrls,

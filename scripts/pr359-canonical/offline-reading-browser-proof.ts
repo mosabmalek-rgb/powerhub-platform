@@ -89,12 +89,38 @@ export async function proveOfflineOutbox(fixture: {
   const tamperedRosterDenied = !await save(binding, foreignSubscriber, "123.45",
     { ...roster, ids: [...roster.ids, foreignSubscriber] });
   const deniedBeforeWrite = (await readCandidateGrantReadings(token, pins)).length === 0;
+  // Let Chromium create the real request, then invalidate this capture
+  // before IndexedDB dispatches its success event.
+  const lateId = crypto.randomUUID();
+  let current = true;
+  let getIssued = false;
+  let invalidated = false;
+  let lateResult = false;
+  const nativeGet = IDBObjectStore.prototype.get;
+  try {
+    IDBObjectStore.prototype.get = function (this: IDBObjectStore, key: IDBValidKey | IDBKeyRange) {
+      const request = nativeGet.call(this, key);
+      if (this.name === "pending-review-drafts" && key === lateId) {
+        getIssued = true;
+        queueMicrotask(() => { current = false; invalidated = true; });
+      }
+      return request;
+    };
+    lateResult = await enqueueCandidateGrantReading(token, pins, {
+      subscriberId, clientOperationId: lateId, readingValue: "123.45",
+      readingAt: new Date(at * 1000).toISOString(),
+    }, { stillCurrent: () => current, leaseExpiresAt: async () => Date.now() + 60_000 });
+  } finally {
+    IDBObjectStore.prototype.get = nativeGet;
+  }
+  const lateCaptureScopeDenied = getIssued && invalidated && !lateResult
+    && (await readPendingFieldReadings(binding)).length === 0;
   const [saved, replay] = await Promise.all([save(binding), save(binding)]);
   const rows = await readCandidateGrantReadings(token, pins);
   return {
     blockedStorageNoLateMutation: await proveAbandonedStorageOpen(),
     disconnected: !navigator.onLine, emptyInitial, wrongDeviceDenied, wrongIdentityDenied, wrongNumericIdentityDenied, wrongSiteDenied,
-    expiryDenied, wrongSubscriberDenied, tamperedRosterDenied, deniedBeforeWrite, saved, replay,
+    expiryDenied, wrongSubscriberDenied, tamperedRosterDenied, deniedBeforeWrite, lateCaptureScopeDenied, saved, replay,
     changedReplayDenied: !await save(binding, subscriberId, "124.45"),
     oneExactReading: rows.length === 1 && rows[0].clientOperationId === operation &&
       rows[0].readingValue === "123.45" && rows[0].subscriberId === subscriberId &&

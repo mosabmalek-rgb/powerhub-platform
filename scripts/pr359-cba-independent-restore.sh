@@ -757,7 +757,9 @@ SQL
   import assert from "node:assert/strict";
   import fs from "node:fs";
   const j=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));
-  assert.equal(j.format,"powerhub-cba-target-catalog-readiness-v1");
+  assert.equal(j.format,"powerhub-cba-target-catalog-readiness-v2");
+  assert.equal(j.extensionSchemas.pg_trgm,"extensions");
+  assert.deepEqual(Object.keys(j.extensionSchemas).sort(),Object.keys(j.extensions).sort());
   assert.equal(j.snapshotReadOnly,true);
   assert.equal(j.catalogInputsPresent,true);
   assert.equal(j.producerAttemptUuidPresent,true);
