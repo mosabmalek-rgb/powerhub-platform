@@ -1,4 +1,4 @@
-import {buildObservedPartialLockOrder} from "./pr359-cba-partial-lock-order.mjs";
+import {buildValidatedCollectorLockOrder} from "./pr359-cba-partial-lock-order.mjs";
 import {verifyRepairedHistory} from "./pr359-cba-repaired-history-evidence.mjs";
 // Same-revision candidate acceptance aggregator. Never authorizes hosted
 // actions, retirement or a production release from disposable evidence.
@@ -233,7 +233,7 @@ function main(){
  const warehouseFkEvidence=bindObservedWarehouseForeignKeys(restoredCollector.warehouseForeignKeyObservedEdges,localForeignKeys);
  const result=evaluateUnifiedCandidate(revision,JSON.parse(readFileSync(runsPath,"utf8")),acceptance,manifest);
  result.warehouseFkEvidence=warehouseFkEvidence;
- result.observedPartialLockOrder=buildObservedPartialLockOrder(restoredCollector.orderedLockWitnesses);
+ result.observedPartialLockOrder=buildValidatedCollectorLockOrder(restoredCollector);
  result.stockParentUnionAtDelta=bindStockParentUnionAtDelta(restoredCollector.stockParentsHeldAtDelta,
   warehouseFkEvidence,adjacentRelationTriggers);
  result.batches.A5.managedSourceBinding=verifyManagedSourceSections(catalog,disposition,read("application-schema.sql").toString("utf8"));

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {buildObservedPartialLockOrder,restoredLockWitnessOrder} from "./pr359-cba-partial-lock-order.mjs";
+import {buildObservedPartialLockOrder,buildValidatedCollectorLockOrder,restoredLockWitnessOrder} from "./pr359-cba-partial-lock-order.mjs";
 
 test("only aggregates compatible scoped lock witnesses without merging Delta namespaces",()=>{
  const result=buildObservedPartialLockOrder([...restoredLockWitnessOrder]);
@@ -21,4 +21,19 @@ test("rejects empty, truncated, repeated or invented witnesses",()=>{
  for(const ids of [[],restoredLockWitnessOrder.slice(1),[...restoredLockWitnessOrder,restoredLockWitnessOrder[0]],
    [...restoredLockWitnessOrder.slice(0,-1),"global_order_approved"],[...restoredLockWitnessOrder].reverse()])
   assert.throws(()=>buildObservedPartialLockOrder(ids),/lock witnesses/);
+});
+
+test("inter-site row rank is bound to the actual posting witness and never certifies a global order",()=>{
+ const collector={orderedLockWitnesses:[...restoredLockWitnessOrder],scopedLockChecks:{interSiteGlAccountOrderAndReplay:true},globalLockOrderApproved:false};
+ const result=buildValidatedCollectorLockOrder(collector);
+ assert.deepEqual(result.edges.filter(e=>e.from.startsWith("inter_gl_")||e.to.startsWith("inter_gl_")),[{
+  from:"inter_gl_account_lo",to:"inter_gl_account_hi",witnesses:["inter_site_gl_lower_before_higher"]
+ }]);
+ assert.equal(result.globalOrderApproved,false);
+ assert.equal(result.hostedCompatibilityApproved,false);
+ assert.equal(buildObservedPartialLockOrder(collector.orderedLockWitnesses).nodes.inter_gl_account_lo,undefined);
+ assert.throws(()=>buildValidatedCollectorLockOrder({...collector,scopedLockChecks:{}}),/missing actual inter-site/);
+ assert.throws(()=>buildValidatedCollectorLockOrder({...collector,scopedLockChecks:{interSiteGlAccountOrderAndReplay:false}}),/missing actual inter-site/);
+ assert.throws(()=>buildValidatedCollectorLockOrder({...collector,globalLockOrderApproved:true}),/does not authorize global/);
+ assert.throws(()=>buildValidatedCollectorLockOrder({...collector,orderedLockWitnesses:[]}),/lock witnesses/);
 });

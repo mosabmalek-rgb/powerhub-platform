@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 const nodes={
  cash_key:"advisory:raw_company_account_id",
  cash_row:"row:company_accounts(tenant,account)",
+ inter_gl_account_lo:"row:company_accounts(tenant,lower_account_id);inter-site-GL-posting-only",
+ inter_gl_account_hi:"row:company_accounts(tenant,higher_account_id);inter-site-GL-posting-only",
  account_site_link:"row:company_account_sites(tenant,account,site);link-update-only",
  stock_lo:"advisory:inventory-stock(tenant,warehouse,lower-item)",
  stock_hi:"advisory:inventory-stock(tenant,warehouse,higher-item)",
@@ -34,13 +36,29 @@ export const restoredLockWitnessOrder=Object.freeze(Object.keys(specs));
 // wait graph, and not proof that PostgreSQL advisory key namespaces disjoin.
 export function buildObservedPartialLockOrder(ids) {
  assert.deepEqual(ids,restoredLockWitnessOrder,"missing, duplicated, or unknown lock witnesses");
+ return buildGraph(ids,false);
+}
+
+// The collector artifact has a separate, exact, validated witness for the
+// actual posting procedure. Do not widen its evidence to other account paths.
+export function buildValidatedCollectorLockOrder(collector) {
+ assert.deepEqual(collector?.orderedLockWitnesses,restoredLockWitnessOrder,"missing, duplicated, or unknown lock witnesses");
+ assert.equal(collector?.scopedLockChecks?.interSiteGlAccountOrderAndReplay,true,"missing actual inter-site GL account order and replay");
+ assert.equal(collector?.globalLockOrderApproved,false,"collector does not authorize global order");
+ return buildGraph(collector.orderedLockWitnesses,true);
+}
+
+function buildGraph(ids,includeInterSiteGl) {
+ const witnessed=includeInterSiteGl?{...specs,inter_site_gl_lower_before_higher:[["inter_gl_account_lo","inter_gl_account_hi"]]}:specs;
+ const included=includeInterSiteGl?[...ids,"inter_site_gl_lower_before_higher"]:ids;
  const edges=new Map();
- for(const witness of ids)for(const [from,to] of specs[witness]){
+ for(const witness of included)for(const [from,to] of witnessed[witness]){
   const id=from+"->"+to;
   if(!edges.has(id))edges.set(id,{from,to,witnesses:[]});
   edges.get(id).witnesses.push(witness);
  }
- const active=new Set(Object.keys(nodes));
+ const reportedNodes=Object.fromEntries(Object.entries(nodes).filter(([key])=>includeInterSiteGl||!key.startsWith("inter_gl_")));
+ const active=new Set(Object.keys(reportedNodes));
  // Model membership, separately from witnessed edges. The held-set node
  // becomes satisfied only once both ordered stock-key nodes are reached.
  const arcs=[...edges.values(),{from:"stock_lo",to:"stock_pair"},{from:"stock_hi",to:"stock_pair"}];
@@ -51,7 +69,7 @@ export function buildObservedPartialLockOrder(ids) {
   layers.push(ready);
   for(const node of ready)active.delete(node);
  }
- return {scope:"selected restored witness resource classes only",nodes,
+ return {scope:"selected restored witness resource classes only",nodes:reportedNodes,
   edges:[...edges.values()],heldSetDependencies:{stock_pair:["stock_lo","stock_hi"]},
   topologicalLayers:layers,globalOrderApproved:false,hostedCompatibilityApproved:false};
 }
