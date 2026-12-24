@@ -11,6 +11,10 @@ WITH scope AS (
    count(*) FILTER (WHERE r.status='processing' AND r.producer_attempt_id IS NULL
      AND r.lease_until<=statement_timestamp()) AS legacy_processing_expired,
    count(*) FILTER (WHERE r.status<>'processing' AND r.producer_attempt_id IS NULL) AS legacy_terminal,
+   -- The pinned worker requires a finished run to anchor its resume floor.
+   count(*) FILTER (WHERE r.producer_attempt_id IS NULL AND r.status<>'processing'
+     AND (r.started_at IS NULL OR r.finished_at IS NULL OR r.finished_at<r.started_at
+       OR r.finished_at>statement_timestamp())) AS legacy_terminal_time_unresolved,
    -- A historical run can lack a branch; that leaves scope unknown rather
    -- than proving delivery or confirming the retained automation's branch.
    count(*) FILTER (WHERE r.producer_attempt_id IS NULL AND NOT EXISTS (
@@ -226,6 +230,7 @@ SELECT s.tenant_id,k.automation_id,
       WHEN k.automation_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM public.powerhub_message_automations a WHERE a.id=k.automation_id AND a.tenant_id=s.tenant_id) THEN 'AUTOMATION_SCOPE_REQUIRES_RECONCILIATION'
       WHEN k.automation_id IS NULL AND pes.source_unresolved THEN 'PAYMENT_EVENT_SOURCE_REQUIRES_RECONCILIATION'
       WHEN r.legacy_scope_unresolved>0 THEN 'LEGACY_RUN_BRANCH_REQUIRES_RECONCILIATION'
+      WHEN r.legacy_terminal_time_unresolved>0 THEN 'LEGACY_RUN_TIME_REQUIRES_RECONCILIATION'
       WHEN r.legacy_processing>0 THEN 'LEGACY_RUN_REQUIRES_RECONCILIATION'
       WHEN m.unfenced_provider_started>0 THEN 'UNFENCED_PROVIDER_ATTEMPT_REQUIRES_RECONCILIATION'
       WHEN m.unfenced_messages>0 THEN 'UNFENCED_MESSAGE_REQUIRES_DISPOSITION'

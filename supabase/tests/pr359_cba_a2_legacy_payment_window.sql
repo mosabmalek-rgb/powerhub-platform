@@ -357,6 +357,18 @@ BEGIN
    WHERE legacy_terminal=1 AND disposition='NO_BLOCKER_OBSERVED_IN_SNAPSHOT' AND NOT cutover_authorized)
  THEN RAISE EXCEPTION 'CB_A_LEGACY_SCOPED_TERMINAL_RUN_FALSE_BLOCKER'; END IF;
 END $scoped_run$;
+SAVEPOINT legacy_missing_finish;
+UPDATE public.powerhub_message_automation_runs SET finished_at=NULL
+WHERE tenant_id=:cba_legacy_tenant_id AND site_id=:cba_legacy_site_id
+  AND automation_id=:legacy_branch_witness AND occurrence_key='fixture-exact-branch';
+DO $missing_finish$
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM cba_legacy_branch_witness
+   WHERE legacy_terminal=1 AND disposition='LEGACY_RUN_TIME_REQUIRES_RECONCILIATION' AND NOT cutover_authorized)
+ THEN RAISE EXCEPTION 'CB_A_LEGACY_TERMINAL_RUN_WITHOUT_FINISH_FALSE_CLEAR'; END IF;
+END $missing_finish$;
+ROLLBACK TO SAVEPOINT legacy_missing_finish;
+\echo PR359_CBA_LEGACY_TERMINAL_RUN_TIME_PASS missing_finish_unresolved=true cutover_authorized=false
 INSERT INTO public.powerhub_message_automation_runs
  (tenant_id,site_id,automation_id,occurrence_key,status,started_at,finished_at,lease_until)
 VALUES (:cba_legacy_tenant_id,NULL,:legacy_branch_witness,'fixture-missing-branch','completed',
