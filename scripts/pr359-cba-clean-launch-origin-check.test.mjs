@@ -5,7 +5,7 @@ import {checkCleanLaunchOrigins} from "./pr359-cba-clean-launch-origin-check.mjs
 const expected="https://cccccccccccccccccccc.supabase.co";
 const old1="https://ssssssssssssssssssss.supabase.co";
 const old2="https://pppppppppppppppppppp.supabase.co";
-const reviewed={approvedTargetOrigin:expected,browserBuildOrigin:expected+"/",serverRuntimeOrigin:expected,
+const reviewed={approvedTargetOrigin:expected,browserBuildOrigin:expected+"/",serverRuntimeOrigin:expected,mobileAuthRuntimeOrigin:expected,
  trialOrigins:{staging:old1,production:old2}};
 
 test("matching visibly separate origins are configuration evidence only",()=>{
@@ -23,8 +23,8 @@ test("cannot accept a reviewed trial target even if browser and server agree",()
  assert.throws(()=>checkCleanLaunchOrigins({...reviewed,trialOrigins:{staging:old1,production:old1}}),/distinct/);
 });
 test("separately checks browser build and runtime, with no missing setting fallback",()=>{
- for(const key of ["browserBuildOrigin","serverRuntimeOrigin"]){
-  assert.throws(()=>checkCleanLaunchOrigins({...reviewed,[key]:old1}),/both name the approved launch target/);
+ for(const key of ["browserBuildOrigin","serverRuntimeOrigin","mobileAuthRuntimeOrigin"]){
+  assert.throws(()=>checkCleanLaunchOrigins({...reviewed,[key]:old1}),/must name the approved launch target/);
   assert.throws(()=>checkCleanLaunchOrigins({...reviewed,[key]:undefined}),/explicit HTTPS origin/);
  }
  assert.throws(()=>checkCleanLaunchOrigins({...reviewed,trialOrigins:{staging:old1}}),/trial production/);
@@ -39,4 +39,12 @@ test("refuses credentials, paths and ambiguous origin strings without echoing th
 test("rejects a custom hostname even when its URL agrees, because it could alias a trial project",()=>{
  const alias="https://launch.example.invalid";
  assert.throws(()=>checkCleanLaunchOrigins({...reviewed,browserBuildOrigin:alias,serverRuntimeOrigin:alias,approvedTargetOrigin:alias}),/canonical Supabase project hostname/);
+});
+
+test("matching web and admin origins cannot hide a stale Android login target",()=>{
+ for(const stale of [old1,old2]){
+  assert.throws(()=>checkCleanLaunchOrigins({...reviewed,mobileAuthRuntimeOrigin:stale}),err=>
+   err.message==="Browser build, server runtime and mobile login must name the approved launch target");
+ }
+ assert.throws(()=>checkCleanLaunchOrigins({...reviewed,mobileAuthRuntimeOrigin:undefined}),/mobile login runtime/);
 });

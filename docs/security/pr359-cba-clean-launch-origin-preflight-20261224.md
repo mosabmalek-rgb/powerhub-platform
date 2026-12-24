@@ -8,12 +8,17 @@ node scripts/pr359-cba-clean-launch-origin-check.mjs inspected-origins.json
 ```
 
 The input has `approvedTargetOrigin`, `browserBuildOrigin`,
-`serverRuntimeOrigin`, and `trialOrigins` with separate `staging` and
-`production` entries. Use the canonical HTTPS Supabase origin in each.
+`serverRuntimeOrigin`, `mobileAuthRuntimeOrigin`, and `trialOrigins` with separate
+`staging` and `production` entries. Use the canonical HTTPS Supabase origin in each.
 Use the approved new project's independently obtained identity for the
 expected value, the fully built browser artifact for the browser value
 (not a VITE variable alone), and the selected deployment's effective
-runtime configuration for the server value. Take both trial values
+runtime configuration for the server value. Record the mobile login
+runtime separately: `/api/mobile/v1/auth/login` reads the running
+server’s `VITE_SUPABASE_URL`, not the compiled browser value or the
+server admin `SUPABASE_URL`. Read that setting on the selected
+deployment; do not copy either other observation into this field.
+This is not the Android API host embedded in the APK. Take both trial values
 from the reviewed project inventory. Keep the inspection snapshot out
 of Git; do not include credentials, headers or arbitrary configuration.
 

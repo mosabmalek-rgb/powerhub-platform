@@ -27,9 +27,11 @@ export function checkCleanLaunchOrigins(input){
  if(target===staging||target===production)throw new Error("Launch target cannot be either reviewed trial database");
  const browser=origin(input?.browserBuildOrigin,"built browser application");
  const server=origin(input?.serverRuntimeOrigin,"server runtime");
- if(browser!==target||server!==target)throw new Error("Browser build and server runtime must both name the approved launch target");
+ const mobileAuth=origin(input?.mobileAuthRuntimeOrigin,"mobile login runtime");
+ if(browser!==target||server!==target||mobileAuth!==target)
+  throw new Error("Browser build, server runtime and mobile login must name the approved launch target");
  return {
-  format:"powerhub-cba-clean-launch-origin-check-v1",originConfigurationMatched:true,
+  format:"powerhub-cba-clean-launch-origin-check-v2",originConfigurationMatched:true,
   operationalIsolationVerified:false,releaseAuthorized:false,
   outstandingEvidence:["target-scoped credentials","old scheduled producers and callback receivers cannot write","read-only target catalog parity"],
  };
