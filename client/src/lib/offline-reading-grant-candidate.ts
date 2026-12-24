@@ -73,6 +73,7 @@ export async function readCandidateGrantReadings(token: string, pins: OfflineRea
  * and there is no grant-based route entry, invoice creation or upload. */
 export async function enqueueCandidateGrantReading(
   token: string, pins: OfflineReadingPins, draft: ManualReadingDraft,
+  admission?: Readonly<{ stillCurrent: () => boolean; leaseExpiresAt: () => Promise<number | undefined> }>,
 ) {
   if (typeof navigator === "undefined" || navigator.onLine !== false) return false;
   const { subscriberId, clientOperationId, readingValue, readingAt } = draft;
@@ -87,11 +88,20 @@ export async function enqueueCandidateGrantReading(
   if (!Number.isFinite(captureMs) || new Date(captureMs).toISOString() !== readingAt || captureMs > nowMs) return false;
   const grant = await authorizeCandidateReadingGrant(token, pins, now);
   if (!grant?.roster.includes(subscriberId) ||
-      !await verifyOfflineReadingGrant(token, pins.publicKey, pins.binding, capture) ||
-      navigator.onLine !== false || Math.floor(Date.now() / 1000) >= pins.expiresAt) return false;
+      !await verifyOfflineReadingGrant(token, pins.publicKey, pins.binding, capture)) return false;
+  if (admission && !admission.stillCurrent()) return false;
+  const leaseExpiresAt = admission ? await admission.leaseExpiresAt() : undefined;
+  const mayWrite = () => {
+    const observed = Date.now();
+    return navigator.onLine === false && observed < pins.expiresAt * 1000 &&
+      (!admission || (typeof leaseExpiresAt === "number" && Number.isSafeInteger(leaseExpiresAt) &&
+        observed < leaseExpiresAt && admission.stillCurrent()));
+  };
+  if (!mayWrite()) return false;
   const { userId, userPk, tenantId, siteId, deviceId, cycleKey, cycleStartAt, cycleEndAt } = pins.binding;
   return retainPendingFieldReading(
     { userId, userPk, tenantId, siteId, deviceId, cycleKey, cycleStartAt, cycleEndAt },
     { subscriberId, clientOperationId, readingValue, readingAt },
+    mayWrite,
   );
 }

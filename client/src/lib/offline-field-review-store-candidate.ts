@@ -78,11 +78,15 @@ function useStore<T>(
   }, run);
 }
 
-export function retainPendingFieldReading(binding: OfflineReadingBinding, draft: ManualReadingDraft) {
+export function retainPendingFieldReading(
+  binding: OfflineReadingBinding, draft: ManualReadingDraft, mayWrite: () => boolean = () => true,
+) {
   const row: PendingFieldReading = { scope: fieldScope(binding), ...draft, status: "pending", attempts: 0 };
   return useStore<boolean>("readwrite", (store, result) => {
     const request = store.get(row.clientOperationId);
     request.onsuccess = () => {
+      // Recheck at the actual IndexedDB decision, after any queued transaction.
+      if (!mayWrite()) return result(false);
       const prior: PendingFieldReading | ConfirmedFieldReading | undefined = request.result;
       if (prior) {
         result(prior.status === "pending" && sameScope(prior.scope, row.scope) &&

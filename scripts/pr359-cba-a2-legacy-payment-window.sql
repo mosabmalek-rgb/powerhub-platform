@@ -103,6 +103,13 @@ untargeted_events AS (
         )
         AND m.producer_attempt_id IS NULL AND m.status IN ('delivered','read')
         AND nullif(btrim(m.provider_message_id),'') IS NOT NULL
+        -- Without provider-account provenance, another same-tenant SMS with
+        -- this exact provider receipt makes the attribution nonexclusive.
+        AND NOT EXISTS (
+          SELECT 1 FROM public.notification_messages receipt
+          WHERE receipt.tenant_id=m.tenant_id AND receipt.channel=m.channel
+            AND receipt.provider_message_id=m.provider_message_id AND receipt.id<>m.id
+        )
     ) AS terminal_claims
   FROM candidates p
   CROSS JOIN LATERAL (SELECT format('automation:%s:payment:%s',p.automation_id,p.id) AS operation_key) k

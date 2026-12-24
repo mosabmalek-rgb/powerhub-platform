@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 const nodes={
  cash_key:"advisory:raw_company_account_id",
  cash_row:"row:company_accounts(tenant,account)",
+ account_site_link:"row:company_account_sites(tenant,account,site);link-update-only",
  stock_lo:"advisory:inventory-stock(tenant,warehouse,lower-item)",
  stock_hi:"advisory:inventory-stock(tenant,warehouse,higher-item)",
  stock_pair:"held-set:two_inventory-stock_keys(tenant,warehouse,ordered-items)",
@@ -15,6 +16,7 @@ const nodes={
 };
 const cashEdges=[["cash_key","cash_row"],["cash_row","stock_lo"]];
 const specs={
+ account_parent_before_site_link:[["cash_row","account_site_link"]],
  supplier_calendar_before_settlement:[["month","settlement"]],
  transfer_parents_at_stock_delta:[["stock_pair","stock_delta"],["transfer_parents","stock_delta"]],
  payroll_calendar_before_settlement:[["month","settlement"]],

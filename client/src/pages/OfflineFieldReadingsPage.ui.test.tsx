@@ -382,6 +382,39 @@ it.each(["١٢٫٣٤","۱۲٫۳۴"])("captures Arabic keyboard reading %s as an 
  await act(async()=>{fireEvent.submit(reading.closest("form")!);});
  expect(mock.enqueue).toHaveBeenCalledExactlyOnceWith("same-cycle",expect.anything(),{
   subscriberId:23,readingValue:"12.34",clientOperationId:"6632d4ca-6b7a-4e8a-bbcf-36ff4f41db47",
-  readingAt:expect.any(String)});
+  readingAt:expect.any(String)},{stillCurrent:expect.any(Function),leaseExpiresAt:expect.any(Function)});
+ expect(mock.reconnect).not.toHaveBeenCalled();
+});
+
+it("invalidates a pending offline capture when the branch changes",async()=>{
+ vi.stubGlobal("navigator",{...navigator,locks:{},onLine:false});
+ vi.stubGlobal("crypto",{randomUUID:()=>"6632d4ca-6b7a-4e8a-bbcf-36ff4f41db47"});
+ mock.online=false;
+ const expiresAt=Date.now()+100_000;
+ mock.lease.mockResolvedValue({expiresAt});
+ mock.verify.mockResolvedValue({roster:[23]});
+ mock.drafts.mockResolvedValue([]);
+ let admission:{stillCurrent:()=>boolean;leaseExpiresAt:()=>Promise<number|undefined>}|undefined;
+ let release!:()=>void;
+ const held=new Promise<void>(resolve=>{release=resolve;});
+ mock.enqueue.mockImplementation(async(_token,_pins,_draft,guard)=>{
+  admission=guard;
+  await held;
+  return guard.stillCurrent();
+ });
+ mock.grant.mockResolvedValue({token:"same-cycle",expiresAt:Math.floor(expiresAt/1000),
+  binding:{siteId:11,cycleKey:"MONTHLY:2026-12-01"}});
+ const {rerender}=render(<OfflineFieldReadingsPage siteId={11}/>);
+ await act(async()=>{});
+ fireEvent.change(screen.getByRole("combobox"),{target:{value:"23"}});
+ const reading=screen.getByRole("textbox");
+ fireEvent.change(reading,{target:{value:"12.34"}});
+ await act(async()=>{fireEvent.submit(reading.closest("form")!);});
+ expect(admission?.stillCurrent()).toBe(true);
+ expect(await admission?.leaseExpiresAt()).toBe(expiresAt);
+ rerender(<OfflineFieldReadingsPage siteId={12}/>);
+ expect(admission?.stillCurrent()).toBe(false);
+ await act(async()=>{release();});
+ expect(screen.queryByText(/تم حفظ القراءة محليًا/)).toBeNull();
  expect(mock.reconnect).not.toHaveBeenCalled();
 });

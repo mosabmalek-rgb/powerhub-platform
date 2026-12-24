@@ -6,6 +6,8 @@ test("only aggregates compatible scoped lock witnesses without merging Delta nam
  const result=buildObservedPartialLockOrder([...restoredLockWitnessOrder]);
  const layer=id=>result.topologicalLayers.findIndex(group=>group.includes(id));
  assert.ok(layer("cash_key")<layer("cash_row")&&layer("cash_row")<layer("stock_lo"));
+ assert.ok(layer("cash_row")<layer("account_site_link"));
+ assert.deepEqual(result.edges.find(e=>e.to==="account_site_link"),{from:"cash_row",to:"account_site_link",witnesses:["account_parent_before_site_link"]});
  assert.ok(layer("stock_lo")<layer("stock_hi")&&layer("stock_hi")<layer("month"));
  assert.ok(layer("month")<layer("settlement"));
  assert.notEqual(result.nodes.receipt_delta,result.nodes.stock_delta);

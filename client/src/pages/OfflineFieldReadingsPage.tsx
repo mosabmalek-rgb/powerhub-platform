@@ -144,7 +144,10 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
       throw new Error("تغيرت دورة القراءة. اختر المشترك وأدخل القراءة من جديد.");
      const draft:ManualReadingDraft={subscriberId:Number(visibleInput.subscriber),readingValue:normalizeArabicDecimal(visibleInput.value),
       clientOperationId:crypto.randomUUID(),readingAt:new Date().toISOString()};
-     if(!alive.current||!await enqueueCandidateGrantReading(prior.token,pins,draft))throw new Error("لم تُحفظ القراءة. تحقق من المشترك والقيمة والتصريح.");
+     if(!alive.current||!await enqueueCandidateGrantReading(prior.token,pins,draft,{
+      stillCurrent:()=>alive.current&&!latestOnline.current,
+      leaseExpiresAt:async()=>(await getValidOfflineAuthLease(scope.userId))?.expiresAt,
+     }))throw new Error("لم تُحفظ القراءة. تحقق من المشترك والقيمة والتصريح.");
      if(alive.current)setInput(current=>current===visibleInput?{...visibleInput,value:""}:current);
      return "تم حفظ القراءة محليًا للمراجعة فقط.";
     }

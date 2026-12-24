@@ -166,6 +166,25 @@ END $receipt_after_finish$;
 ROLLBACK TO SAVEPOINT impossible_receipt_time;
 \echo PR359_CBA_LEGACY_RECEIPT_TIME_ORDER_PASS before_payment_denied=true after_run_denied=true cutover_authorized=false
 \echo PR359_CBA_LEGACY_RECEIPT_BEFORE_RUN_DENIED_PASS after_payment=true before_run_claim=true cutover_authorized=false
+SAVEPOINT shared_provider_receipt;
+INSERT INTO public.notification_messages(tenant_id,channel,event_type,recipient,status,provider_message_id)
+VALUES (:cba_legacy_tenant_id,'whatsapp','manual','fixture-only','submitted','fixture-local-only');
+DO $other_channel$
+BEGIN
+ IF NOT EXISTS (SELECT 1 FROM legacy_gap WHERE exact_legacy_terminal_evidence=1 AND NOT cutover_authorized)
+ THEN RAISE EXCEPTION 'CB_A_LEGACY_SMS_PROVIDER_EVIDENCE_CROSSED_CHANNEL'; END IF;
+END $other_channel$;
+-- A second SMS claim makes attribution uncertain even when not terminal.
+INSERT INTO public.notification_messages(tenant_id,channel,event_type,recipient,status,provider_message_id)
+VALUES (:cba_legacy_tenant_id,'sms','manual','fixture-only','submitted','fixture-local-only');
+DO $shared_provider$
+BEGIN
+ IF NOT EXISTS (SELECT 1 FROM legacy_gap WHERE missing_event=1 AND exact_legacy_terminal_evidence=0
+   AND disposition='LEGACY_PAYMENT_SOURCE_REQUIRES_RECONCILIATION' AND NOT cutover_authorized)
+ THEN RAISE EXCEPTION 'CB_A_LEGACY_SMS_PROVIDER_EVIDENCE_NONEXCLUSIVE'; END IF;
+END $shared_provider$;
+ROLLBACK TO SAVEPOINT shared_provider_receipt;
+\echo PR359_CBA_LEGACY_PROVIDER_RECEIPT_COLLISION_PASS same_channel_denied=true other_channel_unaffected=true cutover_authorized=false
 SAVEPOINT shadow_legacy_message;
 ALTER TABLE public.notification_messages DISABLE TRIGGER powerhub_guard_unified_automation_insert_cba;
 INSERT INTO public.notification_messages(tenant_id,subscriber_id,channel,event_type,recipient,status,
