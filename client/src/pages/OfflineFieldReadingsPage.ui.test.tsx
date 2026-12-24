@@ -363,3 +363,25 @@ it("clears an unsaved reading when the technician switches subscribers",async()=
  expect(mock.enqueue).not.toHaveBeenCalled();
  expect(mock.ack).not.toHaveBeenCalled();
 });
+
+it.each(["١٢٫٣٤","۱۲٫۳۴"])("captures Arabic keyboard reading %s as an exact decimal",async(value)=>{
+ vi.stubGlobal("navigator",{...navigator,locks:{},onLine:false});
+ vi.stubGlobal("crypto",{randomUUID:()=>"6632d4ca-6b7a-4e8a-bbcf-36ff4f41db47"});
+ mock.online=false;
+ mock.lease.mockResolvedValue({});
+ mock.verify.mockResolvedValue({roster:[23]});
+ mock.drafts.mockResolvedValue([]);
+ mock.enqueue.mockResolvedValue(true);
+ mock.grant.mockResolvedValue({token:"same-cycle",expiresAt:Math.floor(Date.now()/1000)+100,
+  binding:{siteId:11,cycleKey:"MONTHLY:2026-12-01"}});
+ render(<OfflineFieldReadingsPage siteId={11}/>);
+ await act(async()=>{});
+ fireEvent.change(screen.getByRole("combobox"),{target:{value:"23"}});
+ const reading=screen.getByRole("textbox");
+ fireEvent.change(reading,{target:{value}});
+ await act(async()=>{fireEvent.submit(reading.closest("form")!);});
+ expect(mock.enqueue).toHaveBeenCalledExactlyOnceWith("same-cycle",expect.anything(),{
+  subscriberId:23,readingValue:"12.34",clientOperationId:"6632d4ca-6b7a-4e8a-bbcf-36ff4f41db47",
+  readingAt:expect.any(String)});
+ expect(mock.reconnect).not.toHaveBeenCalled();
+});

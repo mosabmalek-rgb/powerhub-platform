@@ -32,6 +32,43 @@ function expectedHistoricalDisposition({schema,kind,id}){
  return "PRESERVE_HISTORICAL_UNTIL_CANONICAL_DECISION";
 }
 
+// Exact source-bound recommendation, not owner disposition or hosted readiness.
+const legacyCanonicalAlternatives=[
+ {
+  archived:"powerhub_create_invoice_share_link(bigint,bigint,bigint,bigint,text,text,timestamp with time zone,text)",
+  current:"powerhub_create_invoice_share_link(bigint,bigint,bigint,bigint,text,text,timestamp with time zone)",
+  operation:"invoice_share_current_7arg",
+ },
+ {
+  archived:"powerhub_mobile_touch_session(bigint,bigint,bigint,timestamp with time zone)",
+  current:"powerhub_mobile_create_single_device_session(bigint,bigint,text,text,timestamp with time zone,timestamp with time zone)",
+  operation:"single_device_login_and_conditional_session_table_touch",
+ },
+];
+export function reviewCanonicalLegacyContracts(catalog,archive,historyReview){
+ const normalize=id=>id.replace(/,\s+/g,",").replace(/\btimestamptz\b/g,"timestamp with time zone");
+ const proposed=historyReview.canonicalDecisionRequired;
+ assert.deepEqual(proposed.map(row=>[row.schema,row.kind,normalize(row.id),row.disposition]).sort(),
+  legacyCanonicalAlternatives.map(x=>["public","function",x.archived,"PRESERVE_HISTORICAL_UNTIL_CANONICAL_DECISION"]).sort(),
+  "unexpected legacy contract decision scope");
+ assert.equal(catalog.objects.filter(r=>r.schema==="public"&&r.kind==="relation"&&r.id==="public.mobile_api_sessions#r").length,1,
+  "restored mobile session table missing");
+ const functions=catalog.objects.filter(r=>r.schema==="public"&&r.kind==="function");
+ const contracts=legacyCanonicalAlternatives.map(({archived,current,operation})=>{
+  assert.ok(!functions.some(r=>normalize(r.id)===archived),"historical routine unexpectedly installed: "+archived);
+  const historical=archive.functions.filter(fn=>normalize(fn.proname+"("+fn.args+")")===archived);
+  assert.equal(historical.length,1,"missing reviewed legacy source: "+archived);
+  assert.equal(createHash("sha256").update(historical[0].definition).digest("hex"),historical[0].digest,"legacy source digest mismatch");
+  const installed=functions.filter(r=>normalize(r.id)===current);
+  assert.equal(installed.length,1,"missing or ambiguous current routine: "+current);
+  assert.match(installed[0].definition_sha256,/^[a-f0-9]{64}$/);
+  return {archived,archiveDefinitionSha256:historical[0].digest,installedInCandidate:false,
+   current,installedDefinitionSha256:installed[0].definition_sha256,operation};
+ });
+ return {contracts,recommendation:"PRESERVE_ARCHIVE_DO_NOT_INSTALL_IN_CLEAN_CANDIDATE",
+  ownerDecisionApproved:false,hostedChangeAuthorized:false,externalCallersCertified:false,retirementApproved:false};
+}
+
 export function verifyOwnershipBoundary(catalog, comparison, disposition, revision){
  assert.match(revision,/^[a-f0-9]{40}$/);
  assert.equal(comparison.revision,revision);

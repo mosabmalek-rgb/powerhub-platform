@@ -2,7 +2,7 @@ import {readFileSync} from "node:fs";
 import {createHash} from "node:crypto";
 import test from "node:test";
 import assert from "node:assert/strict";
-import {verifyOwnershipBoundary,reconcileIncomingReview,verifyProtectedArchiveFingerprints,verifyApplicationSourceCohort} from "./pr359-cba-a5-ownership-boundary.mjs";
+import {verifyOwnershipBoundary,reconcileIncomingReview,reviewCanonicalLegacyContracts,verifyProtectedArchiveFingerprints,verifyApplicationSourceCohort} from "./pr359-cba-a5-ownership-boundary.mjs";
 
 const revision="a".repeat(40);
 function fixture(){
@@ -181,4 +181,26 @@ test("requires archive-only dispositions only for the exact reviewed historical 
   disposition.rows[2].disposition="DROP";
   assert.throws(()=>verifyOwnershipBoundary(catalog,comparison,disposition,revision),/historical disposition mismatch/);
  }
+});
+
+test("canonical review preserves archived bytes while identifying the two installed paths",()=>{
+ const archived=["powerhub_create_invoice_share_link(bigint,bigint,bigint,bigint,text,text,timestamp with time zone,text)",
+   "powerhub_mobile_touch_session(bigint,bigint,bigint,timestamp with time zone)"];
+ const current=[archived[0].replace(",text)",")"),
+   "powerhub_mobile_create_single_device_session(bigint,bigint,text,text,timestamp with time zone,timestamp with time zone)"];
+ const historyReview={canonicalDecisionRequired:archived.map(id=>({schema:"public",kind:"function",id,
+   disposition:"PRESERVE_HISTORICAL_UNTIL_CANONICAL_DECISION"}))};
+ const definition="synthetic archived definition";
+ const archive={functions:archived.map(id=>({proname:id.split("(")[0],args:id.split("(")[1].slice(0,-1),
+   definition,digest:createHash("sha256").update(definition).digest("hex")}))};
+ const catalog={objects:[{schema:"public",kind:"relation",id:"public.mobile_api_sessions#r"},
+   ...current.map(id=>({schema:"public",kind:"function",id,definition_sha256:"a".repeat(64)}))]};
+ const report=reviewCanonicalLegacyContracts(catalog,archive,historyReview);
+ assert.deepEqual(report.contracts.map(r=>r.current),current);
+ assert.equal(report.ownerDecisionApproved,false);
+ assert.equal(report.hostedChangeAuthorized,false);
+ assert.throws(()=>reviewCanonicalLegacyContracts({objects:[...catalog.objects,{schema:"public",kind:"function",id:archived[0]}]},archive,historyReview),/unexpectedly installed/);
+ assert.throws(()=>reviewCanonicalLegacyContracts({objects:catalog.objects.slice(0,-1)},archive,historyReview),/missing or ambiguous current/);
+ archive.functions[0].definition="substituted definition";
+ assert.throws(()=>reviewCanonicalLegacyContracts(catalog,archive,historyReview),/digest mismatch/);
 });
