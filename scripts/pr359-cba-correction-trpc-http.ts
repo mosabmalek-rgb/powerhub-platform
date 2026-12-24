@@ -13,6 +13,7 @@ import { powerhubStaffSuspensionRuntimeRouter } from "../server/powerhub-staff-s
 import { protectedProcedure, router } from "../server/_core/trpc";
 import { requireSupabaseSiteRole, resolveSupabaseOfflineReadingEntitlement } from "../server/powerhub-supabase";
 import { runQuickDepositIntent } from "../server/quick-security-deposit-intent-service";
+import { readQuickDepositReceiptStatus } from "../server/quick-security-deposit-status-service";
 import { chooseQuickDepositWriter, runSelectedQuickDepositWriter } from "../server/quick-security-deposit-writer-admission";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
@@ -183,7 +184,10 @@ async function main(){
   const recoveryAccess=(actor:number,site:number)=>
    requireSupabaseSiteRole(actor,site,["owner","manager","accountant"],"collectPayments");
   const recoverySite=z.number().int().positive();
+  let statusTransport:Parameters<typeof readQuickDepositReceiptStatus>[4]=async()=>{throw new Error("Disposable status fixture unavailable");};
   const quickRecoveryProof=router({
+   receiptStatus:protectedProcedure.input(z.object({siteId:recoverySite,operationId:z.string().uuid()}).strict()).query(async({ctx,input})=>
+    readQuickDepositReceiptStatus(ctx.user.id,input.siteId,input.operationId,recoveryAccess,statusTransport)),
    enroll:protectedProcedure.input(z.object({siteId:recoverySite,operationId:z.string().uuid(),input:z.object({
     subscriberId:recoverySite,accountId:recoverySite,amount:z.number().positive().max(100000000),
     method:z.enum(["cash","jawwal_pay","palpay","bank_of_palestine","wallet","bank_transfer","card"]),
@@ -1429,6 +1433,34 @@ async function main(){
   const receiptConfirmed="public.powerhub_cba_quick_deposit_receipt_confirmed";
   const statusSignature=receiptConfirmed+"(bigint,bigint,bigint,uuid)";
   const neverSubmitted=randomUUID();
+  const statusProcedure="quickRecoveryProof.receiptStatus";
+  const statusInput={...quickScope,operationId:quickInput.clientOperationId};
+  let statusCalls=0;
+  statusTransport=async (name,{p_tenant_id,p_site_id,p_actor_id,p_operation_id})=>{
+   statusCalls++;
+   assert.equal(name,"powerhub_cba_quick_deposit_receipt_confirmed");
+   const row=await cloneSql(statusSql+`
+     SET LOCAL ROLE service_role;
+     SELECT ${receiptConfirmed}(${p_tenant_id},${p_site_id},${p_actor_id},'${p_operation_id}'::uuid);
+   `,{rollback:true});
+   assert.match(row,/^[tf]$/);
+   return {data:row==="t",error:null};
+  };
+  assert.equal((await invoke(statusProcedure,statusInput,"GET")).error,"UNAUTHORIZED");
+  assert.equal((await invoke(statusProcedure,statusInput,"GET",visibilityActor)).error,"FORBIDDEN");
+  assert.equal((await invoke(statusProcedure,{...statusInput,actorId:quickMaker},"GET",quickChecker)).error,"BAD_REQUEST");
+  assert.equal(statusCalls,0);
+  assert.deepEqual((await invoke(statusProcedure,statusInput,"GET",quickMaker)).data,{state:"confirmed"});
+  assert.deepEqual((await invoke(statusProcedure,statusInput,"GET",quickChecker)).data,{state:"unresolved"});
+  assert.deepEqual((await invoke(statusProcedure,{...statusInput,operationId:neverSubmitted},"GET",quickMaker)).data,{state:"unresolved"});
+  assert.equal(statusCalls,3);
+  const sqlStatusTransport=statusTransport;
+  statusTransport=async()=>({data:"true",error:null});
+  assert.deepEqual((await invoke(statusProcedure,statusInput,"GET",quickMaker)).data,{state:"unresolved"});
+  statusTransport=async()=>{throw new Error("synthetic unavailable status transport");};
+  assert.deepEqual((await invoke(statusProcedure,statusInput,"GET",quickMaker)).data,{state:"unresolved"});
+  statusTransport=sqlStatusTransport;
+  console.log("PR359_CBA_QUICK_DEPOSIT_STATUS_PROTECTED_HTTP_PASS authorized_exact=true unauthorized_transport_zero=true ambiguous_unresolved=true rollback=true production_router=false");
   const scopedReceiptProof=()=>cloneSql(statusSql+`
    DO $acl$
    BEGIN

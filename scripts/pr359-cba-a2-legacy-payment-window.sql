@@ -96,8 +96,9 @@ untargeted_events AS (
             -- receipt custody. A failed run can have queued an earlier page.
             AND r.status IN ('completed','failed')
             AND r.finished_at >= r.started_at
-            -- A run finalized before creation of the queued row cannot own it.
-            AND r.finished_at >= m.created_at
+            -- The producer claims the occurrence before inserting the message.
+            -- A reused occurrence key cannot prove custody outside this run's interval.
+            AND m.created_at BETWEEN r.started_at AND r.finished_at
             AND r.queued > 0 AND r.requested >= r.queued
         )
         AND m.producer_attempt_id IS NULL AND m.status IN ('delivered','read')
