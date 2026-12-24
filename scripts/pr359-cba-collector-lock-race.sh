@@ -1954,6 +1954,70 @@ SQL
   echo 'PR359_CBA_RESTORED_INTER_SITE_TRANSFER_GL_PAIR_PASS both_start_orders=true exact_business_blocker=true both_rolled_back=true no_global_acceptance=true' >&2
   interSiteGlExpenseBothStartOrders=true
   echo 'PR359_CBA_RESTORED_INTER_SITE_GL_EXPENSE_PAIR_PASS both_start_orders=true shared_account_site_period=true exact_business_blocker=true both_rolled_back=true no_global_acceptance=true' >&2
+  # Use the real inter-site posting routine, but hold only one of the exact
+  # D6 period keys at a time. The scoped proof does not close an actual period.
+  gl_period="$(sql -qAt -c "SELECT to_char(occurred_at AT TIME ZONE 'Asia/Gaza','YYYY-MM')
+    FROM public.account_transactions WHERE tenant_id=$tenant AND id=$gl_inter_source" </dev/null)"
+  [[ "$gl_period" =~ ^[0-9]{4}-[0-9]{2}$ ]]
+  gl_low_site=$site; gl_high_site=$sibling_site
+  if (( gl_low_site > gl_high_site )); then gl_low_site=$sibling_site; gl_high_site=$site; fi
+  [[ "$gl_low_site" != "$gl_high_site" ]]
+  for period_site in "$gl_low_site" "$gl_high_site"; do
+    rm -f "$work/release"
+    cba_hold_until_observed "$work" ROLLBACK >"$work/gl-d6-holder" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL idle_in_transaction_session_timeout='35s';
+SET LOCAL statement_timeout='22s';
+SELECT pg_advisory_xact_lock(hashtextextended('powerhub:accrual-period:$tenant:$period_site:$gl_period',0));
+SET LOCAL application_name='cba_gl_d6_period_holder';
+SQL
+    raw_holder=$!
+    holder_ready=false
+    for _ in $(seq 1 50); do
+      if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+       AND application_name='cba_gl_d6_period_holder' AND state='idle in transaction' AND wait_event='ClientRead')" </dev/null)" == t ]]; then holder_ready=true; break; fi
+      kill -0 "$raw_holder" 2>/dev/null || break
+      sleep 0.1
+    done
+    [[ "$holder_ready" == true ]] || { cat "$work/gl-d6-holder" >&2; exit 1; }
+    sql -qAt >"$work/gl-d6-waiter" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL statement_timeout='26s';
+SET LOCAL application_name='cba_gl_d6_posting_waiter';
+$pair_posting;
+ROLLBACK;
+SQL
+    writer=$!
+    blocked=false
+    for _ in $(seq 1 50); do
+      if [[ "$(sql -qAt -c "WITH observed_keys AS (
+       SELECT 'period_wait' AS kind, hashtextextended('powerhub:accrual-period:$tenant:$period_site:$gl_period',0) AS key
+       UNION ALL SELECT 'period_low', hashtextextended('powerhub:accrual-period:$tenant:$gl_low_site:$gl_period',0)
+       UNION ALL SELECT 'period_high',hashtextextended('powerhub:accrual-period:$tenant:$gl_high_site:$gl_period',0)
+       UNION ALL SELECT 'gl_low',hashtextextended('powerhub:gl-site:$tenant:$gl_low_site',0)
+       UNION ALL SELECT 'gl_high',hashtextextended('powerhub:gl-site:$tenant:$gl_high_site',0)
+      ), observed AS (
+       SELECT k.kind,l.granted FROM pg_stat_activity w JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(w.pid))
+       JOIN pg_locks l ON l.pid=w.pid AND l.locktype='advisory' AND l.objsubid=1
+       JOIN observed_keys k ON l.classid::bigint=((k.key>>32)&4294967295) AND l.objid::bigint=(k.key&4294967295)
+       WHERE w.datname=current_database() AND w.wait_event='advisory'
+        AND w.application_name='cba_gl_d6_posting_waiter' AND h.application_name='cba_gl_d6_period_holder'
+      ) SELECT EXISTS(SELECT 1 FROM observed WHERE kind='period_wait' AND NOT granted)
+        AND EXISTS(SELECT 1 FROM observed WHERE kind='period_low' AND granted)=($period_site=$gl_high_site)
+        AND NOT EXISTS(SELECT 1 FROM observed WHERE kind IN ('period_high','gl_low','gl_high') AND granted)" </dev/null)" == t ]]; then blocked=true; break; fi
+      kill -0 "$writer" 2>/dev/null || break
+      sleep 0.1
+    done
+    [[ "$blocked" == true ]] || { cat "$work/gl-d6-holder" "$work/gl-d6-waiter" >&2; exit 1; }
+    : >"$work/release"
+    wait "$raw_holder" || { cat "$work/gl-d6-holder" >&2; exit 1; }; raw_holder=
+    wait "$writer" || { cat "$work/gl-d6-waiter" >&2; exit 1; }; writer=
+    [[ "$(cat "$work/gl-d6-waiter")" == false ]]
+    [[ "$(sql -qAt -c "SELECT NOT EXISTS(SELECT 1 FROM public.financial_gl_entries WHERE tenant_id=$tenant
+      AND operation_key IN ('gl:inter-site:out:$inter_key','gl:inter-site:in:$inter_key'))" </dev/null)" == t ]]
+  done
+  echo 'PR359_CBA_RESTORED_INTER_SITE_GL_BOTH_CLOSE_KEYS_PASS exact_keys=true ascending_sites=true before_gl_site=true rolled_back=true actual_period_close=false global_order_approved=false' >&2
   # D6 holds a calendar key while building a snapshot. Check whether an
   # active account row associated with that exact site is a reverse edge,
   # without treating a positive result as a proof about every close path.

@@ -527,6 +527,32 @@ $sorted$,lane.ids);
  RAISE NOTICE 'PR359_CBA_GL_TRANSFER_SHARE_ORDER_CANDIDATE_INSTALLED; both readers; no global acceptance';
 END
 $gl_transfer_account_lane$;
+-- Serialize inter-site posting against both exact accrual close keys.
+-- The check for locked reviews must run after waiting on both months.
+DO $gl_inter_site_period_lane$
+DECLARE
+ target regprocedure := 'public.powerhub_financial_gl_post_inter_site_source(bigint,bigint,bigint,bigint)'::regprocedure;
+ original text; expected text; before_meta jsonb; after_meta jsonb;
+ anchor constant text := $anchor$ v_period:=to_char(v_src.occurred_at AT TIME ZONE 'Asia/Gaza','YYYY-MM');
+ IF EXISTS(SELECT 1 FROM public.financial_accrual_period_reviews r$anchor$;
+ replacement constant text := $rank$ v_period:=to_char(v_src.occurred_at AT TIME ZONE 'Asia/Gaza','YYYY-MM');
+ PERFORM pg_advisory_xact_lock(hashtextextended(
+   'powerhub:accrual-period:'||p_tenant_id||':'||least(v_from_site,v_to_site)||':'||v_period,0));
+ PERFORM pg_advisory_xact_lock(hashtextextended(
+   'powerhub:accrual-period:'||p_tenant_id||':'||greatest(v_from_site,v_to_site)||':'||v_period,0));
+ IF EXISTS(SELECT 1 FROM public.financial_accrual_period_reviews r$rank$;
+BEGIN
+ SELECT pg_get_functiondef(oid),to_jsonb(p)-'prosrc' INTO STRICT original,before_meta FROM pg_proc p WHERE oid=target;
+ IF (length(original)-length(replace(original,anchor,'')))/length(anchor)<>1
+    OR strpos(original,anchor)>=strpos(original,'''powerhub:gl-site:''')
+ THEN RAISE EXCEPTION 'CB_A_GL_INTER_SITE_PERIOD_ORDER_SOURCE_DRIFT'; END IF;
+ expected:=replace(original,anchor,replacement);
+ EXECUTE expected;
+ SELECT to_jsonb(p)-'prosrc' INTO STRICT after_meta FROM pg_proc p WHERE oid=target;
+ IF after_meta IS DISTINCT FROM before_meta OR pg_get_functiondef(target) IS DISTINCT FROM expected
+ THEN RAISE EXCEPTION 'CB_A_GL_INTER_SITE_PERIOD_ORDER_METADATA_DRIFT'; END IF;
+END
+$gl_inter_site_period_lane$;
 -- Disposable candidate: preserve the payment -> account ordering used by
 -- supplier reversals; acquire the posting month and GL site only afterward.
 -- The same correction key still serializes request/approve/replay.

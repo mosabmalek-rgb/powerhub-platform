@@ -47,10 +47,12 @@ async function proveRestoredWhatsApp(origin:string, own:number){
  const other=Number(peer.data?.id);
  assert.ok(!peer.error && Number.isSafeInteger(other) && other>0 && own!==other);
  const token=randomUUID(), providerRef=randomUUID(), appSecret=randomBytes(32).toString("hex");
+ const retiredToken=randomUUID(), retiredAppSecret=randomBytes(32).toString("hex");
  const credentials=encryptTenantCredential(JSON.stringify({accessToken:"fixture-not-a-provider-token",appSecret}));
+ const retiredCredentials=encryptTenantCredential(JSON.stringify({accessToken:"fixture-not-a-provider-token",appSecret:retiredAppSecret}));
  const cfg=await db.from("tenant_messaging_configurations").insert({
   tenant_id:own,channel:"whatsapp",provider:"meta_whatsapp_cloud",is_active:true,auto_send_after_approval:false,
-  credential_ciphertext:credentials.ciphertext,credential_iv:credentials.iv,webhook_verify_token_hash:hashWebhookVerifyToken(token),
+  credential_ciphertext:retiredCredentials.ciphertext,credential_iv:retiredCredentials.iv,webhook_verify_token_hash:hashWebhookVerifyToken(retiredToken),
  }).select("id").single();
  assert.ok(!cfg.error && cfg.data?.id,"fixture WhatsApp configuration insert");
  try {
@@ -65,6 +67,25 @@ async function proveRestoredWhatsApp(origin:string, own:number){
   const url=new URL("/api/webhooks/whatsapp/"+own,origin);
   const verifyUrl=new URL(url);
   verifyUrl.search=new URLSearchParams({"hub.mode":"subscribe","hub.verify_token":token,"hub.challenge":"restored-fixture"}).toString();
+  const retiredVerifyUrl=new URL(verifyUrl);
+  retiredVerifyUrl.searchParams.set("hub.verify_token",retiredToken);
+  const oldWasActive=await fetch(retiredVerifyUrl,{signal:AbortSignal.timeout(10000)});
+  assert.equal(oldWasActive.status,200);
+  assert.equal(await oldWasActive.text(),"restored-fixture");
+  const retiredBody=JSON.stringify({entry:[{changes:[{value:{statuses:[{id:providerRef,status:"delivered"}]}}}]}]});
+  const retiredSignature="sha256="+createHmac("sha256",retiredAppSecret).update(retiredBody).digest("hex");
+  const rotated=await db.from("tenant_messaging_configurations").update({
+   credential_ciphertext:credentials.ciphertext,credential_iv:credentials.iv,webhook_verify_token_hash:hashWebhookVerifyToken(token),
+  }).eq("id",cfg.data.id).eq("tenant_id",own).eq("channel","whatsapp").select("id").single();
+  assert.ok(!rotated.error && rotated.data?.id===cfg.data.id,"fixture-only credential rotation");
+  const oldGet=await fetch(retiredVerifyUrl,{signal:AbortSignal.timeout(10000)});
+  assert.equal(oldGet.status,403,"retired verification token must fail");
+  const oldPost=await fetch(url,{method:"POST",signal:AbortSignal.timeout(10000),body:retiredBody,
+   headers:{"content-type":"application/json","x-hub-signature-256":retiredSignature}});
+  assert.equal(oldPost.status,403,"retired delivery signature must fail");
+  const unchanged=await db.from("notification_messages").select("id,status").in("id",ids);
+  assert.ok(!unchanged.error && unchanged.data?.length===3,"fixture statuses after retired callbacks");
+  for(const row of unchanged.data) assert.equal(row.status,"submitted");
   const verify=await fetch(verifyUrl,{signal:AbortSignal.timeout(10000)});
   assert.equal(verify.status,200,"restored WhatsApp GET");
   assert.equal(await verify.text(),"restored-fixture");
@@ -90,6 +111,7 @@ async function proveRestoredWhatsApp(origin:string, own:number){
  }
  console.log("PR359_CBA_RESTORED_WHATSAPP_LOOPBACK_PASS exact_replay=true no_real_provider=true external_subscription_verified=false");
  console.log("PR359_CBA_RESTORED_WHATSAPP_STATUS_ORDER_PASS stale_callbacks_ignored=true read_preserved=true tenant_channel_scope_preserved=true no_real_provider=true");
+ console.log("PR359_CBA_RESTORED_WHATSAPP_CREDENTIAL_ROTATION_PASS old_post_denied=true old_get_denied=true new_credential_accepted=true statuses_untouched_on_denial=true external_subscription_verified=false");
 }
 
 
