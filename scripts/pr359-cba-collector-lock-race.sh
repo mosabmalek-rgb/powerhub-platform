@@ -3103,6 +3103,74 @@ SQL
   }
   registered_immediate_call="$(immediate_receipt_call "$auto_supplier" registered)"
   walkin_immediate_call="$(immediate_receipt_call NULL walkin)"
+  # Separate exact account/stock probe. Hold only the cash row while a fresh
+  # real purchase runs, and observe both stock keys on that very waiter.
+  # An isolated contrary-order witness is not a concurrent deadlock test.
+  for cash_mode in registered walkin; do
+    case "$cash_mode" in
+      registered) cash_receipt="$registered_immediate_call" ;;
+      walkin) cash_receipt="$walkin_immediate_call" ;;
+    esac
+    rm -f "$work/release"
+    cba_hold_until_observed "$work" ROLLBACK >"$work/immediate-cash-holder" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL idle_in_transaction_session_timeout='35s';
+SET LOCAL application_name='cba_immediate_cash_holder';
+SELECT id FROM public.company_accounts WHERE tenant_id=$tenant AND id=$immediate_account FOR UPDATE;
+SQL
+    raw_holder=$!
+    ready=false
+    for _ in $(seq 1 60); do
+      if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+          AND application_name='cba_immediate_cash_holder' AND state='idle in transaction'
+          AND wait_event='ClientRead')" </dev/null)" == t ]]; then ready=true; break; fi
+      kill -0 "$raw_holder" 2>/dev/null || break
+      sleep .1
+    done
+    [[ "$ready" == true ]] || { cat "$work/immediate-cash-holder" >&2; exit 1; }
+    sql -qAt >"$work/immediate-cash-writer" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL statement_timeout='20s';
+SET LOCAL application_name='cba_immediate_cash_writer';
+$cash_receipt;
+ROLLBACK;
+SQL
+    writer=$!
+    observed=
+    for _ in $(seq 1 60); do
+      observed="$(sql -qAt <<SQL
+WITH keys AS (
+ SELECT hashtextextended('$tenant:inventory-stock:$receipt_wh:'||x.id,0) AS key
+ FROM (VALUES ($receipt_lo),($receipt_hi)) x(id)
+)
+SELECT count(DISTINCT k.key)
+ FROM pg_stat_activity w JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(w.pid))
+ JOIN pg_locks pending ON pending.pid=w.pid AND NOT pending.granted
+      AND pending.locktype IN ('transactionid','tuple')
+ LEFT JOIN pg_locks held ON held.pid=w.pid AND held.granted AND held.locktype='advisory' AND held.objsubid=1
+ LEFT JOIN keys k ON held.classid::bigint=((k.key>>32)&4294967295) AND held.objid::bigint=(k.key&4294967295)
+ WHERE w.datname=current_database() AND h.datname=current_database()
+  AND w.application_name='cba_immediate_cash_writer' AND h.application_name='cba_immediate_cash_holder'
+ GROUP BY w.pid;
+SQL
+)"
+      [[ "$observed" =~ ^[012]$ ]] && break
+      kill -0 "$writer" 2>/dev/null || break
+      sleep .1
+    done
+    [[ "$observed" =~ ^[012]$ ]] || { cat "$work/immediate-cash-holder" "$work/immediate-cash-writer" >&2; exit 1; }
+    : >"$work/release"
+    wait "$raw_holder" || { cat "$work/immediate-cash-holder" >&2; exit 1; }; raw_holder=
+    wait "$writer" || { cat "$work/immediate-cash-writer" >&2; exit 1; }; writer=
+    [[ "$(grep -E '^[1-9][0-9]*$' "$work/immediate-cash-holder")" == "$immediate_account" ]]
+    [[ "$(cat "$work/immediate-cash-writer")" =~ ^[1-9][0-9]*[|][1-9][0-9]*[|]f$ ]]
+    [[ "$(receipt_snapshot)" == "$receipt_after" && "$(sql -qAt -c "$purchase_cursor" </dev/null)" == "$cursor_before" ]]
+    [[ "$(lane_payment_state)" == '0|0' ]]
+    [[ "$(sql -qAt -c "SELECT NOT EXISTS(SELECT 1 FROM public.supplier_purchases
+      WHERE tenant_id=$tenant AND site_id=$site AND operation_key='cba-receipt-lane:$cash_mode')" </dev/null)" == t ]]
+    echo "PR359_CBA_IMMEDIATE_RECEIPT_ACCOUNT_WAIT_OBSERVED mode=$cash_mode stock_keys_held=$observed rollback=true global_order_approved=false" >&2
+  done
   for lane_case in deferred registered walkin; do
     case "$lane_case" in
       deferred) mode_auto_call="$auto_call"; mode_operation_key="$auto_key" ;;
