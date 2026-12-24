@@ -2234,6 +2234,7 @@ WHERE c.contype='f' AND c.convalidated AND NOT c.condeferrable
    AND t.tgisinternal AND t.tgenabled='O' AND (t.tgtype & 4)=4);
 SQL
 )" == t ]]
+  warehouse_fk_edges=()
   for edge in fk destination_fk item_fk delta; do
     case "$edge" in
       item_fk) downstream_lock="SELECT id FROM public.inventory_items
@@ -2307,6 +2308,9 @@ SQL
     [[ "$(sql -qAt -c "SELECT NOT EXISTS(SELECT 1 FROM public.inventory_stock_transfers
       WHERE tenant_id=$tenant AND site_id=$site AND operation_key='cba-rank:downstream')" </dev/null)" == t ]]
     echo "PR359_CBA_RESTORED_STOCK_DOWNSTREAM_WAIT_PASS edge=$edge; exact holder blocked real transfer after both stock keys; rollback left cursor intact" >&2
+    case "$edge" in
+      fk|destination_fk|item_fk) warehouse_fk_edges+=("\"$edge\"") ;;
+    esac
   done
   downstream_committed="$(sql -qAt -c "SET ROLE service_role; $downstream_op" </dev/null)"
   [[ "$downstream_committed" =~ ^[1-9][0-9]*[|]f$ ]]
@@ -4294,5 +4298,7 @@ SQL
   [[ "${payrollRunBeforeAllocationAndCash:-false}" == true ]]
   [[ "${interSiteGlAccountOrderAndReplay:-false}" == true ]]
   [[ "${interSiteTransferAndGlBothStartOrders:-false}" == true ]]
-  printf '{"format":"powerhub-cba-local-collector-race-v7","revision":"%s","scope":"independent disposable restore only","closeWaitObservedInAllCases":true,"committedReceipt":{"payments":1,"closingCash":17},"rolledBackReceipt":{"payments":0,"closingCash":5},"discountedReceipt":{"payments":1,"closingCash":17,"appliedDiscount":2,"invoiceBalance":0},"openingCash":5,"notificationsQueued":0,"scopedLockChecks":{"discountedInvoiceIndependentOfRawKey":true,"readingStaleApprovalRejected":true,"subscriberStaleEditRejected":true,"accountRollbackAndExactReplay":true,"accountBeforeSiteLinkAndRollback":%s,"payrollRunBeforeAllocationAndCash":%s,"transferLowerRowFirstAndExactReplay":true,"interSiteSettlementLowerScopeFirstAndExactReplay":true,"interSiteGlAccountOrderAndReplay":true,"interSiteTransferAndGlBothStartOrders":true,"stocktakeTransferBothStartOrders":true,"receiptModesBothStockKeysBeforePeriod":true,"fuelStockBothStartOrders":true,"fuelMaintenanceMonthBeforeGenerator":true,"measuredFuelExactReplayAndClosedPeriodDenied":true,"restoredGuardPeriodKeysMatchCombinedPlan":%s,"stockCorrectionBeforeHistoricalCloseAndExactReplay":%s,"historicalCloseWaitsOnCorrectionAndBothRollBack":%s},"globalLockOrderApproved":false,"releaseAuthorized":false}\n' "$revision" "$accountBeforeSiteLinkAndRollback" "$payrollRunBeforeAllocationAndCash" "$restoredGuardPeriodKeysMatchCombinedPlan" "$stockCorrectionBeforeHistoricalCloseAndExactReplay" "$historicalCloseWaitsOnCorrectionAndBothRollBack"
+  warehouse_fk_json="$(IFS=,; echo "${warehouse_fk_edges[*]}")"
+  [[ "$warehouse_fk_json" == '"fk","destination_fk","item_fk"' ]]
+  printf '{"format":"powerhub-cba-local-collector-race-v8","revision":"%s","scope":"independent disposable restore only","closeWaitObservedInAllCases":true,"committedReceipt":{"payments":1,"closingCash":17},"rolledBackReceipt":{"payments":0,"closingCash":5},"discountedReceipt":{"payments":1,"closingCash":17,"appliedDiscount":2,"invoiceBalance":0},"openingCash":5,"notificationsQueued":0,"warehouseForeignKeyObservedEdges":[%s],"scopedLockChecks":{"discountedInvoiceIndependentOfRawKey":true,"readingStaleApprovalRejected":true,"subscriberStaleEditRejected":true,"accountRollbackAndExactReplay":true,"accountBeforeSiteLinkAndRollback":%s,"payrollRunBeforeAllocationAndCash":%s,"transferLowerRowFirstAndExactReplay":true,"interSiteSettlementLowerScopeFirstAndExactReplay":true,"interSiteGlAccountOrderAndReplay":true,"interSiteTransferAndGlBothStartOrders":true,"stocktakeTransferBothStartOrders":true,"receiptModesBothStockKeysBeforePeriod":true,"fuelStockBothStartOrders":true,"fuelMaintenanceMonthBeforeGenerator":true,"measuredFuelExactReplayAndClosedPeriodDenied":true,"restoredGuardPeriodKeysMatchCombinedPlan":%s,"stockCorrectionBeforeHistoricalCloseAndExactReplay":%s,"historicalCloseWaitsOnCorrectionAndBothRollBack":%s},"globalLockOrderApproved":false,"releaseAuthorized":false}\n' "$revision" "$warehouse_fk_json" "$accountBeforeSiteLinkAndRollback" "$payrollRunBeforeAllocationAndCash" "$restoredGuardPeriodKeysMatchCombinedPlan" "$stockCorrectionBeforeHistoricalCloseAndExactReplay" "$historicalCloseWaitsOnCorrectionAndBothRollBack"
 )

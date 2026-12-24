@@ -112,6 +112,38 @@ export function readProbe(input) {
   return { summary, definitions, installedTriggers:readTriggerDetails(summary), localForeignKeys:readFkDetails(summary,localDetailKind,'foreign_key'), incomingForeignKeys:readFkDetails(summary,incomingDetailKind,incomingKind) };
 }
 
+// Join observed resource boundaries to eligible installed constraints. A row
+// wait does not distinguish a transfer header FK from a movement child FK.
+export function bindObservedWarehouseForeignKeys(observed, localForeignKeys) {
+  const expected = [
+    ['fk','source_warehouse','warehouse_tenant','inventory_warehouses'],
+    ['destination_fk','destination_warehouse','warehouse_tenant','inventory_warehouses'],
+    ['item_fk','item','item_tenant','inventory_items'],
+  ];
+  if (!Array.isArray(observed) || observed.length !== expected.length ||
+      expected.some(([edge],i)=>observed[i]!==edge) || !(localForeignKeys instanceof Map)) {
+    throw new Error('Incomplete warehouse FK boundary observations');
+  }
+  return {
+    boundaries:expected.map(([edge,header,child,parent])=>({
+      edge,
+      scopedCatalogCandidates:[
+        `public.inventory_stock_transfers.inventory_stock_transfers_${header}_fk`,
+        `public.inventory_stock_movements.inventory_stock_movements_${child}_fk`,
+      ].map(identity=>{
+        const d=localForeignKeys.get(identity);
+        if (!d || d.length!==7 || d[0]!==`public.${parent}` || d[1]!=='a' || d[2]!=='r' ||
+            d[3]!==false || d[4]!==false || d[5]!==true || !digestPattern.test(d[6])) {
+          throw new Error('Warehouse FK catalog mismatch: '+identity);
+        }
+        return {identity,parent:d[0],fingerprint:d[6]};
+      }),
+    })),
+    attributesSpecificTrigger:false,
+    globalOrderApproved:false,
+  };
+}
+
 export function verifyRestoredLockCohort(input) {
   const {summary, definitions, installedTriggers, localForeignKeys, incomingForeignKeys} = readProbe(input);
   if (summary.size !== 9 || !localForeignKeys || !installedTriggers || !incomingForeignKeys || !summary.has(incomingKind) || summary.get('relation').objects !== 14 ||

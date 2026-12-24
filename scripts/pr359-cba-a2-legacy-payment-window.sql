@@ -26,7 +26,7 @@ WITH inputs AS (
   ) AS known_scope
   FROM window_bounds w
 ), window_payments AS (
-  SELECT p.id,p.tenant_id,p.site_id,p.subscriber_id,p.invoice_id,s.automation_id,
+  SELECT p.id,p.tenant_id,p.site_id,p.subscriber_id,p.invoice_id,s.automation_id,p.created_at,
     p.payment_purpose IS NOT DISTINCT FROM 'security_deposit_refund' AS is_refund
   FROM scope s JOIN public.payments p ON p.tenant_id=s.tenant_id AND p.site_id=s.site_id
   JOIN public.subscribers b ON b.tenant_id=p.tenant_id AND b.site_id=p.site_id AND b.id=p.subscriber_id
@@ -94,6 +94,8 @@ untargeted_events AS (
             -- receipt custody. A failed run can have queued an earlier page.
             AND r.status IN ('completed','failed')
             AND r.finished_at >= r.started_at
+            -- A run finalized before the source existed cannot prove custody.
+            AND r.finished_at >= p.created_at
             AND r.queued > 0 AND r.requested >= r.queued
         )
         AND m.producer_attempt_id IS NULL AND m.status IN ('delivered','read')

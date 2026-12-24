@@ -90,6 +90,20 @@ BEGIN
  THEN RAISE EXCEPTION 'CB_A_LEGACY_PAYMENT_WRONG_RUN_FALSE_RECONCILIATION'; END IF;
 END $terminal_without_run$;
 
+SAVEPOINT premature_exact_run;
+INSERT INTO public.powerhub_message_automation_runs
+ (tenant_id,site_id,automation_id,occurrence_key,status,requested,queued,started_at,finished_at,lease_until)
+VALUES (:cba_legacy_tenant_id,:cba_legacy_site_id,:cba_legacy_automation_id,
+ 'fixture-occurrence','completed',1,1,'2000-12-31T23:59:58Z','2000-12-31T23:59:59Z','2000-12-31T23:59:59Z');
+DO $premature_run$
+BEGIN
+ IF NOT EXISTS (SELECT 1 FROM legacy_gap WHERE missing_event=1 AND exact_legacy_terminal_evidence=0
+   AND disposition='LEGACY_PAYMENT_SOURCE_REQUIRES_RECONCILIATION' AND NOT cutover_authorized)
+ THEN RAISE EXCEPTION 'CB_A_LEGACY_PAYMENT_PREMATURE_RUN_FALSE_CUSTODY'; END IF;
+END $premature_run$;
+ROLLBACK TO SAVEPOINT premature_exact_run;
+\echo PR359_CBA_LEGACY_PREMATURE_RUN_DENIED_PASS exact_occurrence_finished_before_payment=true cutover_authorized=false
+
 SAVEPOINT unsupported_exact_run;
 INSERT INTO public.powerhub_message_automation_runs
  (tenant_id,site_id,automation_id,occurrence_key,status,requested,queued,started_at,finished_at,lease_until)

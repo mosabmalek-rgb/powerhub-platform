@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { compareProbes, readProbe, routineDetailDigest, incomingFkDetailDigest, triggerDetailDigest, verifyRestoredLockCohort } from './pr359-cba-compare-lock-cohort.mjs';
+import { bindObservedWarehouseForeignKeys, compareProbes, readProbe, routineDetailDigest, incomingFkDetailDigest, triggerDetailDigest, verifyRestoredLockCohort } from './pr359-cba-compare-lock-cohort.mjs';
 
 const hash = c => c.repeat(64);
 const rows = (pairs, aggregate = routineDetailDigest(pairs)) =>
@@ -113,4 +113,25 @@ test('distinguishes installed trigger identity, enable state, and body drift wit
   const truncated=trigger([a,b]);
   truncated.at(-1).detail.pop();
   assert.throws(()=>json(truncated),/Trigger detail does not match summary/);
+});
+
+test("joins only observed warehouse row boundaries to exact eligible FK facts",()=>{
+ const observed=['fk','destination_fk','item_fk'];
+ const facts=new Map([
+  ['public.inventory_stock_transfers.inventory_stock_transfers_source_warehouse_fk','inventory_warehouses'],
+  ['public.inventory_stock_transfers.inventory_stock_transfers_destination_warehouse_fk','inventory_warehouses'],
+  ['public.inventory_stock_movements.inventory_stock_movements_warehouse_tenant_fk','inventory_warehouses'],
+  ['public.inventory_stock_transfers.inventory_stock_transfers_item_fk','inventory_items'],
+  ['public.inventory_stock_movements.inventory_stock_movements_item_tenant_fk','inventory_items'],
+ ].map(([id,parent])=>[id,['public.'+parent,'a','r',false,false,true,'e'.repeat(64)]]));
+ const r=bindObservedWarehouseForeignKeys(observed,facts);
+ assert.deepEqual(r.boundaries.map(b=>[b.edge,b.scopedCatalogCandidates.length]),observed.map(e=>[e,2]));
+ assert.equal(r.attributesSpecificTrigger,false);
+ assert.equal(r.globalOrderApproved,false);
+ assert.throws(()=>bindObservedWarehouseForeignKeys(['fk','fk','item_fk'],facts),/Incomplete warehouse/);
+ const destination='public.inventory_stock_transfers.inventory_stock_transfers_destination_warehouse_fk';
+ const wrong=new Map(facts);wrong.delete(destination);
+ assert.throws(()=>bindObservedWarehouseForeignKeys(observed,wrong),/destination_warehouse_fk/);
+ const changed=new Map(facts);changed.set(destination,['public.inventory_warehouses','a','c',false,false,true,'e'.repeat(64)]);
+ assert.throws(()=>bindObservedWarehouseForeignKeys(observed,changed),/catalog mismatch/);
 });
