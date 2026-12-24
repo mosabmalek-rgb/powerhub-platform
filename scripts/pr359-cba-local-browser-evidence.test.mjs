@@ -146,7 +146,7 @@ test("mobile suspension proof rejects stale or overbroad evidence",()=>{
 
 test("requires all scoped collector races at the restored revision without global approval",()=>{
   const collector={
-    format:"powerhub-cba-local-collector-race-v12",revision,scope:"independent disposable restore only",
+    format:"powerhub-cba-local-collector-race-v13",revision,scope:"independent disposable restore only",
     closeWaitObservedInAllCases:true,
     committedReceipt:{payments:1,closingCash:17},rolledBackReceipt:{payments:0,closingCash:5},
     discountedReceipt:{payments:1,closingCash:17,appliedDiscount:2,invoiceBalance:0},
@@ -157,7 +157,7 @@ test("requires all scoped collector races at the restored revision without globa
       subscriberStaleEditRejected:true,accountRollbackAndExactReplay:true,
       accountBeforeSiteLinkAndRollback:true,payrollRunBeforeAllocationAndCash:true,
       transferLowerRowFirstAndExactReplay:true,interSiteSettlementLowerScopeFirstAndExactReplay:true,
-   interSiteGlAccountOrderAndReplay:true,interSiteTransferAndGlBothStartOrders:true,
+   interSiteGlAccountOrderAndReplay:true,interSiteTransferAndGlBothStartOrders:true,interSiteGlExpenseBothStartOrders:true,
       stocktakeTransferBothStartOrders:true,
       receiptModesBothStockKeysBeforePeriod:true,
       fuelStockBothStartOrders:true,
@@ -181,6 +181,8 @@ test("requires all scoped collector races at the restored revision without globa
     {...collector,scopedLockChecks:Object.fromEntries(Object.entries(collector.scopedLockChecks).filter(([key])=>key!=="stockCorrectionBeforeHistoricalCloseAndExactReplay"))},
     {...collector,format:"powerhub-cba-local-collector-race-v6"},
     {...collector,scopedLockChecks:Object.fromEntries(Object.entries(collector.scopedLockChecks).filter(([key])=>key!=="interSiteTransferAndGlBothStartOrders"))},
+    {...collector,scopedLockChecks:Object.fromEntries(Object.entries(collector.scopedLockChecks).filter(([key])=>key!=="interSiteGlExpenseBothStartOrders"))},
+    {...collector,scopedLockChecks:{...collector.scopedLockChecks,interSiteGlExpenseBothStartOrders:false}},
     ...Object.keys(collector.scopedLockChecks).map(key=>({
       ...collector,scopedLockChecks:{...collector.scopedLockChecks,[key]:false},
     })),

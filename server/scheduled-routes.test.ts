@@ -107,6 +107,21 @@ describe("external scheduler receiver over loopback HTTP (all workers stubbed)",
     expect((await scheduled(paths.invoice,"POST","Bearer "+secret)).status).toBe(200);
     expect(workers.invoice).toHaveBeenCalledOnce();
   });
+  it("rejects the retired credential after unpause on every legacy scheduled path", async () => {
+    vi.stubEnv("POWERHUB_PAUSE_SCHEDULED_JOBS", "false");
+    const launchSecret = "new-disposable-schedule-contract";
+    vi.stubEnv("CRON_SECRET", launchSecret);
+    for (const path of Object.values(paths)) {
+      const denied = await scheduled(path, "POST", "Bearer "+secret, { dryRun: false });
+      expect(denied.status).toBe(401);
+      await expect(denied.json()).resolves.toEqual({ error: "unauthorized" });
+    }
+    assertNoWorker();
+    expect((await scheduled(paths.invoice,"POST","Bearer "+launchSecret)).status).toBe(200);
+    expect(workers.invoice).toHaveBeenCalledOnce();
+    expect(workers.subscriber).not.toHaveBeenCalled();
+    expect(workers.images).not.toHaveBeenCalled();
+  });
   it("returns all five successful result groups and invokes each worker once", async () => {
     const response = await scheduled(paths.invoice, "POST", "Bearer "+secret);
     expect(response.status).toBe(200);

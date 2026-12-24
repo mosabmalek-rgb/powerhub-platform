@@ -19,8 +19,9 @@ migration=supabase/migrations/0005_restrict_rls_event_trigger.sql
 
 # Reuse the genuine, pinned upstream Studio template as an experiment;
 # it is NOT authenticated evidence of the original PowerHub object.
+# Retry only the pinned read on transient HTTP failures, never the SQL probe.
 curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-  --connect-timeout 15 --max-time 90 \
+  --retry 2 --retry-delay 1 --retry-max-time 30 --connect-timeout 10 --max-time 20 \
   'https://raw.githubusercontent.com/supabase/supabase/390048592eb092b5616c9800a0d1cb2efd69deb2/apps/studio/components/interfaces/Database/Triggers/EventTriggersList/EventTriggers.constants.ts' \
   -o "$work/upstream.ts"
 [[ "$(git hash-object "$work/upstream.ts")" == e42e7d981bf4ea45ffc11a2e96d82065a9cb13fa ]] || exit 2
