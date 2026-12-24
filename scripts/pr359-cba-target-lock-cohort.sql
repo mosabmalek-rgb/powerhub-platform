@@ -55,20 +55,20 @@ WITH cohort(name) AS (
  SELECT kind,identity,detail FROM facts
  UNION ALL SELECT 'routine_detail',identity,detail FROM facts WHERE kind='routine'
  UNION ALL
- SELECT 'incoming_fk_detail',f.identity,
+ SELECT CASE WHEN f.kind='foreign_key' THEN 'local_fk_detail' ELSE 'incoming_fk_detail' END,f.identity,
    jsonb_build_array(f.detail->>'parent',c.confupdtype::text,c.confdeltype::text,
       c.condeferrable,c.condeferred,c.convalidated,
       encode(sha256(convert_to(f.detail::text,'UTF8')),'hex'))
  FROM facts f JOIN pg_constraint c
    ON f.identity=c.conrelid::regclass::text||'.'||c.conname AND c.contype='f'
- WHERE f.kind='incoming_external_foreign_key'
+ WHERE f.kind IN ('foreign_key','incoming_external_foreign_key')
 )
 SELECT kind,count(*) AS objects,
  encode(sha256(convert_to(jsonb_agg(jsonb_build_array(identity,detail)
    ORDER BY identity COLLATE "C",detail::text COLLATE "C")::text,'UTF8')),'hex') AS digest,
  CASE WHEN kind='routine_detail' THEN
    jsonb_agg(jsonb_build_array(identity,detail->>'digest') ORDER BY identity COLLATE "C")
- WHEN kind IN ('incoming_fk_detail','trigger_detail') THEN
+ WHEN kind IN ('incoming_fk_detail','local_fk_detail','trigger_detail') THEN
    jsonb_agg(jsonb_build_array(identity,detail) ORDER BY identity COLLATE "C")
  ELSE jsonb_agg(identity ORDER BY identity COLLATE "C") FILTER (
    WHERE kind='missing_routine' OR (kind='relation' AND detail->>'present'='false')) END AS detail

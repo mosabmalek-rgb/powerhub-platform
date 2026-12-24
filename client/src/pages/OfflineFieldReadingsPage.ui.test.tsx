@@ -134,6 +134,36 @@ it("reports exact partial progress after a request loses its reply",async()=>{
  expect(screen.getByText(/استلام 1 .*احتُفظ بـ 1 مسودة .*توقف الإرسال/)).toBeTruthy();
 });
 
+it("confines an in-flight receipt to the original branch after switching branches",async()=>{
+ vi.stubGlobal("navigator",{...navigator,locks:{},onLine:true});
+ mock.online=true;
+ const branchDraft={...next,clientOperationId:"branch-12"};
+ const receipt={readingId:17};
+ mock.grant.mockImplementation(async(scope)=>({token:"site-"+scope.siteId,expiresAt:Math.floor(Date.now()/1000)+100,
+  roster:{ids:[23,24]},binding:{siteId:scope.siteId}}));
+ mock.verify.mockResolvedValue({roster:[23,24]});
+ mock.drafts.mockImplementation(async(binding)=>binding.siteId===11?[first,next]:[branchDraft]);
+ mock.ack.mockResolvedValue(true);
+ let finish!:(value:typeof receipt)=>void;
+ mock.reconnect.mockImplementationOnce(()=>new Promise<typeof receipt>(resolve=>{finish=resolve;}));
+ const {rerender}=render(<OfflineFieldReadingsPage siteId={11}/>);
+ await act(async()=>{});
+ const send=()=>screen.getByRole("button",{name:"إرسال القراءات للمراجعة"});
+ await act(async()=>{fireEvent.click(send());});
+ expect(mock.reconnect).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({siteId:11,clientOperationId:first.clientOperationId}));
+ rerender(<OfflineFieldReadingsPage siteId={12}/>);
+ await act(async()=>{finish(receipt);});
+ expect(mock.reconnect).toHaveBeenCalledTimes(1);
+ expect(mock.ack).toHaveBeenCalledExactlyOnceWith({siteId:11},first,receipt);
+ expect(screen.queryByText(/تم تأكيد استلام/)).toBeNull();
+ mock.reconnect.mockResolvedValueOnce({readingId:18});
+ await act(async()=>{fireEvent.click(send());});
+ expect(mock.reconnect).toHaveBeenCalledTimes(2);
+ expect(mock.reconnect).toHaveBeenLastCalledWith(expect.objectContaining({siteId:12,clientOperationId:branchDraft.clientOperationId}));
+ expect(mock.ack).toHaveBeenLastCalledWith({siteId:12},branchDraft,{readingId:18});
+ expect(screen.getByText(/تم تأكيد استلام 1/)).toBeTruthy();
+});
+
 it("does not submit a second batch on rapid same-turn clicks",async()=>{
  const receipt={readingId:17};
  mock.reconnect.mockResolvedValue(receipt);

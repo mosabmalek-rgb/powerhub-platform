@@ -84,6 +84,9 @@ export function evaluateUnifiedCandidate(revision,runs,acceptance,manifest){
  assert.ok(Number.isSafeInteger(catalog.routines)&&catalog.routines>=10);
  for(const field of ["triggerDefinitions","foreignKeys","incomingExternalForeignKeys"])assert.ok(Number.isSafeInteger(catalog[field])&&catalog[field]>0);
  assert.match(catalog.routineDigest,/^[a-f0-9]{64}$/);
+ assert.match(catalog.localFkDetailDigest,/^[a-f0-9]{64}$/);
+ assert.ok(Number.isSafeInteger(catalog.localFkWithReferentialWrites)&&catalog.localFkWithReferentialWrites>=0
+   &&catalog.localFkWithReferentialWrites<=catalog.foreignKeys);
  assert.match(catalog.incomingFkDetailDigest,/^[a-f0-9]{64}$/);
  assert.ok(Number.isSafeInteger(catalog.incomingFkWithReferentialWrites)&&catalog.incomingFkWithReferentialWrites>=0
    &&catalog.incomingFkWithReferentialWrites<=catalog.incomingExternalForeignKeys);

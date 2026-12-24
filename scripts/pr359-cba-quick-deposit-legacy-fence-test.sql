@@ -7,7 +7,8 @@ DECLARE
  a bigint:=pg_catalog.current_setting('cba.fixture.account')::bigint;
  prior uuid:=pg_catalog.gen_random_uuid(); dead uuid:=pg_catalog.gen_random_uuid();
  pending uuid:=pg_catalog.gen_random_uuid(); onboarding uuid:=pg_catalog.gen_random_uuid();
- existing_id bigint; result record;
+ signup uuid:=pg_catalog.gen_random_uuid(); signup_deposit uuid:=pg_catalog.gen_random_uuid();
+ existing_id bigint; signup_id bigint; signup_payment_id bigint; result record;
  body jsonb:=pg_catalog.jsonb_build_object('subscriberId',sub,'accountId',a,'amount',1.13,'method','cash');
 BEGIN
  IF pg_catalog.has_function_privilege('service_role','private.cba_post_security_deposit_receipt(bigint,bigint,bigint,bigint,text,numeric,bigint,text,text,uuid)','EXECUTE') THEN
@@ -37,5 +38,21 @@ BEGIN
  IF result.outcome<>'posted' OR result.payment_id IS NULL THEN RAISE EXCEPTION 'private submit failed'; END IF;
  SELECT * INTO STRICT result FROM public.powerhub_record_security_deposit_receipt(t,s,u,sub,'DEP-20261223-F17E570A',1.13,a,'cash',NULL,onboarding);
  IF result.payment_id IS NULL OR result.replayed IS DISTINCT FROM false THEN RAISE EXCEPTION 'onboarding payment number denied'; END IF;
+ -- Use the actual installed composite RPC with the server's ordinary signup namespace.
+ SELECT * INTO STRICT result FROM public.powerhub_create_subscriber_with_security_deposit(t,s,u,'CB-A Fenced Signup Deposit','0590000982','','','residential',signup,9999,NULL,NULL,NULL,NULL,false,NULL,NULL,NULL,1.13,a,'cash','DEP-20261224-F17E570B',NULL,signup_deposit);
+ IF result.subscriber_id IS NULL OR result.security_deposit_payment_id IS NULL OR result.replayed IS DISTINCT FROM false
+ THEN RAISE EXCEPTION 'signup composite failed under quick replay fence'; END IF;
+ signup_id:=result.subscriber_id; signup_payment_id:=result.security_deposit_payment_id;
+ SELECT * INTO STRICT result FROM public.powerhub_create_subscriber_with_security_deposit(t,s,u,'CB-A Fenced Signup Deposit','0590000982','','','residential',signup,9999,NULL,NULL,NULL,NULL,false,NULL,NULL,NULL,1.13,a,'cash','DEP-20261224-F17E570B',NULL,signup_deposit);
+ IF result.subscriber_id IS DISTINCT FROM signup_id OR result.security_deposit_payment_id IS DISTINCT FROM signup_payment_id OR result.replayed IS DISTINCT FROM true
+ THEN RAISE EXCEPTION 'signup composite replay failed under quick replay fence'; END IF;
  RESET ROLE;
+ IF (SELECT count(*) FROM public.subscribers WHERE tenant_id=t AND site_id=s AND phone='0590000982')<>1
+ OR (SELECT count(*) FROM public.payments WHERE tenant_id=t AND site_id=s AND subscriber_id=signup_id AND payment_purpose='security_deposit' AND id=signup_payment_id AND amount=1.13 AND invoice_id IS NULL)<>1
+ OR (SELECT count(*) FROM public.payments WHERE tenant_id=t AND site_id=s AND subscriber_id=signup_id)<>1
+ OR (SELECT count(*) FROM public.account_transactions WHERE tenant_id=t AND related_payment_id=signup_payment_id)<>1
+ OR (SELECT count(*) FROM public.account_transactions WHERE tenant_id=t AND site_id=s AND related_payment_id=signup_payment_id AND account_id=a AND amount=1.13 AND transaction_type='deposit')<>1
+ OR (SELECT count(*) FROM public.subscriber_balance_ledger WHERE tenant_id=t AND site_id=s AND subscriber_id=signup_id AND payment_id=signup_payment_id AND balance_type='security_deposit' AND entry_type='receipt' AND amount=1.13)<>1
+ OR EXISTS (SELECT 1 FROM public.notification_messages WHERE tenant_id=t AND subscriber_id=signup_id)
+ THEN RAISE EXCEPTION 'signup fence witness accounting mismatch'; END IF;
 END $fence_test$;

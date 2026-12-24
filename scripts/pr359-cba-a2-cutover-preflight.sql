@@ -123,6 +123,7 @@ WITH scope AS (
    count(*) FILTER (WHERE a.id IS NULL OR e.payment_id IS NULL OR p.id IS NULL
      OR a.event_type IS DISTINCT FROM 'payment_received'
      OR a.send_type IS NULL OR a.send_type NOT IN ('automatic','scheduled')
+     OR p.status='pending'
      OR p.payment_purpose IS NOT DISTINCT FROM 'security_deposit_refund') AS source_scope_unresolved,
    count(*) FILTER (WHERE a.id IS NOT NULL AND e.payment_id IS NOT NULL AND p.id IS NOT NULL
      AND a.enabled AND a.archived_at IS NULL AND a.event_type='payment_received'
@@ -182,8 +183,8 @@ WITH scope AS (
    )
 ), payment_event_scope AS (
  -- Journal identity may outlive its source. Even without an automation
- -- target, report a missing source or an impermissible refund journal at tenant level; do not invent
- -- a target for a valid event captured while no automation was eligible.
+ -- target, report a missing, pending, or impermissible refund source at tenant level.
+ -- Do not invent a target for a valid event captured while no automation was eligible.
  SELECT EXISTS (
    SELECT 1
    FROM public.powerhub_payment_completion_events_v2 e
@@ -191,6 +192,7 @@ WITH scope AS (
    WHERE NOT EXISTS (
      SELECT 1 FROM public.payments p
      WHERE p.id=e.payment_id AND p.tenant_id=e.tenant_id AND p.site_id=e.site_id
+       AND p.status IS DISTINCT FROM 'pending'
        AND p.payment_purpose IS DISTINCT FROM 'security_deposit_refund'
    )
  ) AS source_unresolved

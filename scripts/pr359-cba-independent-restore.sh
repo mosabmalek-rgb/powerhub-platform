@@ -774,10 +774,11 @@ SQL
     $1=="routine" && $2>=10 && $4=="" {routines++; routine_count=$2; routine_hash=$3}
     $1=="routine_detail" && $4 ~ /^\[/ {details++; detail_count=$2; detail_hash=$3}
     $1=="trigger" && $4=="" {triggers++; trigger_count=$2} $1=="trigger_detail" && $4 ~ /^\[/ {trigger_details++; trigger_detail_count=$2}
-    $1=="foreign_key" && $4=="" {fks++}
+    $1=="foreign_key" && $4=="" {fks++; fk_count=$2}
+    $1=="local_fk_detail" && $4 ~ /^\[/ {local_details++; local_detail_count=$2}
     $1=="incoming_external_foreign_key" && $4=="" {incoming_fks++; incoming_count=$2}
     $1=="incoming_fk_detail" && $4 ~ /^\[/ {incoming_details++; incoming_detail_count=$2}
-    END {exit(bad || NR!=8 || trigger_details!=1 || trigger_detail_count!=trigger_count || incoming_details!=1 || incoming_count!=incoming_detail_count || relations!=1 || routines!=1 || details!=1 || routine_count!=detail_count || routine_hash!=detail_hash || triggers!=1 || fks!=1 || incoming_fks!=1)}
+    END {exit(bad || NR!=9 || local_details!=1 || local_detail_count!=fk_count || trigger_details!=1 || trigger_detail_count!=trigger_count || incoming_details!=1 || incoming_count!=incoming_detail_count || relations!=1 || routines!=1 || details!=1 || routine_count!=detail_count || routine_hash!=detail_hash || triggers!=1 || fks!=1 || incoming_fks!=1)}
  ' "$work/restored-lock-cohort.txt"
  echo 'PR359_CBA_RESTORED_LOCK_COHORT_FINGERPRINTS catalog_only=true hosted_compatibility_approved=false'
  awk -F'|' 'BEGIN {OFS="|"} {print $1,$2,$3}' "$work/restored-lock-cohort.txt"

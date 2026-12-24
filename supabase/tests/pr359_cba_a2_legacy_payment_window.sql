@@ -209,6 +209,27 @@ BEGIN
 END $refund_event_rollback$;
 \echo PR359_CBA_REFUND_EVENT_REQUIRES_REVIEW_PASS targetless_refund_detected=true rollback_clean=true cutover_authorized=false
 
+SAVEPOINT pending_event_fixture;
+INSERT INTO public.payments(tenant_id,site_id,subscriber_id,payment_no,amount,payment_method,status,collected_by_user_id,paid_at,created_at,payment_purpose,invoice_applied_amount,subscriber_credit_amount)
+VALUES(:cba_legacy_tenant_id,:cba_legacy_site_id,:legacy_subscriber,'CBA-LEGACY-PENDING-CAPTURE',25,'cash','pending',:legacy_actor,now(),now(),'subscriber_credit',0,25)
+RETURNING id AS pending_capture_payment \gset
+INSERT INTO public.powerhub_payment_completion_events_v2(payment_id,tenant_id,site_id)
+VALUES(:pending_capture_payment,:cba_legacy_tenant_id,:cba_legacy_site_id);
+DO $pending_event$
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM cba_refund_event_preflight WHERE automation_id IS NULL
+   AND disposition='PAYMENT_EVENT_SOURCE_REQUIRES_RECONCILIATION' AND NOT cutover_authorized)
+ THEN RAISE EXCEPTION 'CB_A_PREFLIGHT_MISSED_PENDING_PAYMENT_EVENT'; END IF;
+END $pending_event$;
+ROLLBACK TO SAVEPOINT pending_event_fixture;
+DO $pending_event_rollback$
+BEGIN
+ IF EXISTS(SELECT 1 FROM cba_refund_event_preflight WHERE automation_id IS NULL
+   AND disposition='PAYMENT_EVENT_SOURCE_REQUIRES_RECONCILIATION')
+ THEN RAISE EXCEPTION 'CB_A_PREFLIGHT_PENDING_PAYMENT_EVENT_ROLLBACK_MISMATCH'; END IF;
+END $pending_event_rollback$;
+\echo PR359_CBA_PENDING_PAYMENT_EVENT_PASS targetless_pending_detected=true rollback_clean=true cutover_authorized=false
+
 -- An automation can retain its ID and branch while being repurposed.
 -- That makes any retained payment target unresolved, even when disabled.
 SAVEPOINT wrong_target_kind_fixture;

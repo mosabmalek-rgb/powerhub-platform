@@ -55,10 +55,23 @@ test('restored cohort requires complete relation and routine scope', () => {
   assert.throws(()=>verifyRestoredLockCohort(JSON.stringify(full)),/Incomplete restored/);
   const triggers = [["expenses.trigger",["public.guard()","O",7,hash("a"),hash("b")]]];
   full.push({kind:"trigger_detail",objects:1,digest:triggerDetailDigest(triggers),detail:triggers});
+  assert.throws(()=>verifyRestoredLockCohort(JSON.stringify(full)),/Incomplete restored/);
+  const localPairs=[["public.child.local_fk",["public.parent","a","c",false,false,true,hash("a")]]];
+  const local = {kind:"local_fk_detail",objects:1,digest:incomingFkDetailDigest(localPairs),detail:localPairs};
+  full.splice(0,0,local);
   const serialized=JSON.stringify(full);
   assert.deepEqual(compareProbes(readProbe(serialized),readProbe(previous)).catalog.at(-1),
     {kind:"incoming_external_foreign_key",referenceObjects:32,targetObjects:null,identical:false});
   const actual=verifyRestoredLockCohort(serialized);
+  assert.equal(actual.localFkWithReferentialWrites,1);
+  assert.equal(actual.localFkDetailDigest,local.digest);
+  assert.equal(compareProbes(json(full),json(full.slice(1))).localForeignKeyComparison,null);
+  const localDrift=structuredClone(full);
+  localDrift[0].detail[0][1][0]="public.other_parent";
+  assert.throws(()=>json(localDrift),/Local FK detail digest mismatch/);
+  localDrift[0].digest=incomingFkDetailDigest(localDrift[0].detail);
+  assert.deepEqual(compareProbes(json(full),json(localDrift)).localForeignKeyComparison,
+    [{identity:"public.child.local_fk",status:"different"}]);
   assert.equal(actual.routines,10);
   assert.equal(actual.incomingExternalForeignKeys,32);
   assert.equal(actual.incomingFkWithReferentialWrites,1);

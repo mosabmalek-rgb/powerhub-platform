@@ -6,9 +6,10 @@ import { pathToFileURL } from 'node:url';
 const digestPattern = /^[a-f0-9]{64}$/;
 const kinds = ['foreign_key', 'relation', 'routine', 'routine_detail', 'trigger'];
 const incomingKind = 'incoming_external_foreign_key';
+const localDetailKind = 'local_fk_detail';
 const triggerDetailKind = 'trigger_detail';
 const incomingDetailKind = 'incoming_fk_detail';
-const allowed = new Set([...kinds, triggerDetailKind, incomingKind, incomingDetailKind, 'missing_routine']);
+const allowed = new Set([...kinds, localDetailKind, triggerDetailKind, incomingKind, incomingDetailKind, 'missing_routine']);
 
 // Match jsonb_agg(... ORDER BY identity COLLATE "C")::text in the probe.
 export function routineDetailDigest(pairs) {
@@ -51,25 +52,26 @@ function readTriggerDetails(summary) {
 }
 const fkActionCodes=new Set(['a','r','c','n','d']);
 const referentialWrite=new Set(['c','n','d']);
-function readIncomingFkDetails(summary) {
-  const row=summary.get(incomingDetailKind);
+function readFkDetails(summary, detailKind, summaryKind) {
+  const label = detailKind===localDetailKind ? 'Local' : 'Incoming';
+  const row=summary.get(detailKind);
   if (!row) return null; // older hosted snapshots remain readable
-  const count=summary.get(incomingKind)?.objects;
+  const count=summary.get(summaryKind)?.objects;
   if(row.objects!==count || !Array.isArray(row.detail) || row.detail.length!==count)
-    throw new Error('Incoming FK detail does not match summary');
+    throw new Error(label+" FK detail does not match summary");
   const visited=new Set();
   for(const pair of row.detail){
     if(!Array.isArray(pair)||pair.length!==2||typeof pair[0]!=='string'||!pair[0]||visited.has(pair[0])||
        !Array.isArray(pair[1])||pair[1].length!==7)
-      throw new Error('Invalid or duplicate incoming FK identity');
+      throw new Error("Invalid or duplicate "+label.toLowerCase()+" FK identity");
     const [parent,onUpdate,onDelete,deferrable,deferred,validated,digest]=pair[1];
     if(typeof parent!=='string'||!parent||!fkActionCodes.has(onUpdate)||!fkActionCodes.has(onDelete)||
        [deferrable,deferred,validated].some(x=>typeof x!=='boolean')||(!deferrable&&deferred)||
        typeof digest!=='string'||!digestPattern.test(digest))
-      throw new Error('Invalid incoming FK detail');
+      throw new Error("Invalid "+label.toLowerCase()+" FK detail");
     visited.add(pair[0]);
   }
-  if(incomingFkDetailDigest(row.detail)!==row.digest)throw new Error('Incoming FK detail digest mismatch');
+  if(incomingFkDetailDigest(row.detail)!==row.digest)throw new Error(label+" FK detail digest mismatch");
   return new Map(row.detail);
 }
 
@@ -107,12 +109,12 @@ export function readProbe(input) {
     definitions.set(...pair);
   }
   if (routineDetailDigest([...definitions]) !== routines.digest) throw new Error('Routine detail digest mismatch');
-  return { summary, definitions, installedTriggers:readTriggerDetails(summary), incomingForeignKeys:readIncomingFkDetails(summary) };
+  return { summary, definitions, installedTriggers:readTriggerDetails(summary), localForeignKeys:readFkDetails(summary,localDetailKind,'foreign_key'), incomingForeignKeys:readFkDetails(summary,incomingDetailKind,incomingKind) };
 }
 
 export function verifyRestoredLockCohort(input) {
-  const {summary, definitions, installedTriggers, incomingForeignKeys} = readProbe(input);
-  if (summary.size !== 8 || !installedTriggers || !incomingForeignKeys || !summary.has(incomingKind) || summary.get('relation').objects !== 14 ||
+  const {summary, definitions, installedTriggers, localForeignKeys, incomingForeignKeys} = readProbe(input);
+  if (summary.size !== 9 || !localForeignKeys || !installedTriggers || !incomingForeignKeys || !summary.has(incomingKind) || summary.get('relation').objects !== 14 ||
       summary.get('relation').detail !== null || definitions.size < 10 ||
       ['routine','foreign_key','trigger',incomingKind].some(kind => summary.get(kind).detail !== null)) {
     throw new Error('Incomplete restored lock cohort');
@@ -122,6 +124,8 @@ export function verifyRestoredLockCohort(input) {
     triggerDetailDigest:summary.get(triggerDetailKind).digest,
     disabledTriggerDefinitions:[...installedTriggers.values()].filter(([,enabled])=>enabled==='D').length,
     foreignKeys:summary.get('foreign_key').objects,incomingExternalForeignKeys:summary.get(incomingKind).objects,
+    localFkDetailDigest:summary.get(localDetailKind).digest,
+    localFkWithReferentialWrites:[...localForeignKeys.values()].filter(([,u,d])=>referentialWrite.has(u)||referentialWrite.has(d)).length,
     incomingFkDetailDigest:summary.get(incomingDetailKind).digest,
     incomingFkWithReferentialWrites:[...incomingForeignKeys.values()].filter(([,u,d])=>referentialWrite.has(u)||referentialWrite.has(d)).length,
     hostedCompatibilityApproved:false,globalOrderApproved:false};
@@ -141,9 +145,9 @@ export function compareProbes(reference, target) {
     return { kind, referenceObjects: a.objects, targetObjects: b.objects,
       identical: a.objects === b.objects && a.digest === b.digest };
   });
-  const incomingForeignKeyComparison=reference.incomingForeignKeys&&target.incomingForeignKeys
-    ? [...new Set([...reference.incomingForeignKeys.keys(),...target.incomingForeignKeys.keys()])].sort().map(identity=>{
-        const a=reference.incomingForeignKeys.get(identity),b=target.incomingForeignKeys.get(identity);
+  const compareFks=(left,right)=>left&&right
+    ? [...new Set([...left.keys(),...right.keys()])].sort().map(identity=>{
+        const a=left.get(identity),b=right.get(identity);
         return {identity,status:!a?'target_only':!b?'reference_only':JSON.stringify(a)===JSON.stringify(b)?'identical':'different'};
       })
     : null;
@@ -155,7 +159,9 @@ export function compareProbes(reference, target) {
           referenceEnabled: a?.[1] ?? null, targetEnabled: b?.[1] ?? null };
       })
     : null;
-  return { catalog, routines, triggerComparison, incomingForeignKeyComparison, hostedCompatibilityApproved: false, globalOrderApproved: false };
+  return { catalog, routines, triggerComparison,
+    localForeignKeyComparison:compareFks(reference.localForeignKeys,target.localForeignKeys),
+    incomingForeignKeyComparison:compareFks(reference.incomingForeignKeys,target.incomingForeignKeys), hostedCompatibilityApproved: false, globalOrderApproved: false };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
