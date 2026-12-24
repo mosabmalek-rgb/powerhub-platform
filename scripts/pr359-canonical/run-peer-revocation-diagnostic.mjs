@@ -48,11 +48,15 @@ export async function runPeerRevocationDiagnostic({cdp,origin,fixture,until}) {
       return result;
     };
     assert.deepEqual(await capture(false),{saved:true,persisted:true,timedOut:false},"unrevoked positive control");
-    observation=(await capture(true)).persisted?"STALE_CAPTURE_OBSERVED":"DENIED_BEFORE_LOCAL_WRITE";
+    assert.deepEqual(await capture(true),{saved:false,persisted:false,timedOut:false},"committed peer logout blocks a queued native add");
+    assert.equal(await b.evaluate(`(async()=>Boolean(await window.probeAuth.renewOfflineAuthLease(${user})))()`),true,
+      "a fresh online lease can bind the new revocation generation");
+    assert.deepEqual(await capture(false),{saved:true,persisted:true,timedOut:false},"fresh lease restores offline capture");
+    observation="DENIED_BEFORE_LOCAL_WRITE";
   }finally{
     await cdp.send("Target.disposeBrowserContext",{browserContextId});
     const contexts=await cdp.send("Target.getBrowserContexts",{});
     assert.ok(!contexts.browserContextIds.includes(browserContextId),"disposable reading and lease storage context removed");
   }
-  console.log("PR359_NATIVE_PEER_LOCAL_LEASE_REVOCATION_OBSERVATION outcome="+observation+" positive_control=true context_disposed=true acceptance_authorized=false");
+  console.log("PR359_NATIVE_PEER_LOCAL_LEASE_REVOCATION_OBSERVATION outcome="+observation+" positive_control=true fresh_lease_recovers=true context_disposed=true acceptance_authorized=false");
 }

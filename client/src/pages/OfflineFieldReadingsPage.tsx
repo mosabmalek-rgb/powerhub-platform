@@ -1,6 +1,7 @@
 import { normalizeArabicDecimal } from "@/lib/arabic-decimal";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { getPowerHubDeviceId, getValidOfflineAuthLease } from "@/lib/offline-auth";
+import { createOfflineCaptureLeaseAdmission } from "@/lib/offline-capture-lease-admission";
 import { usePowerHubConnectivity } from "@/lib/offline-connectivity";
 import { trpc } from "@/lib/trpc";
 import { withOfflineSyncLock } from "@/lib/offline-sync-lock";
@@ -144,10 +145,8 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
       throw new Error("تغيرت دورة القراءة. اختر المشترك وأدخل القراءة من جديد.");
      const draft:ManualReadingDraft={subscriberId:Number(visibleInput.subscriber),readingValue:normalizeArabicDecimal(visibleInput.value),
       clientOperationId:crypto.randomUUID(),readingAt:new Date().toISOString()};
-     if(!alive.current||!await enqueueCandidateGrantReading(prior.token,pins,draft,{
-      stillCurrent:()=>alive.current&&!latestOnline.current,
-      leaseExpiresAt:async()=>(await getValidOfflineAuthLease(scope.userId))?.expiresAt,
-     }))throw new Error("لم تُحفظ القراءة. تحقق من المشترك والقيمة والتصريح.");
+     const admission=createOfflineCaptureLeaseAdmission(scope.userId,()=>alive.current&&!latestOnline.current);
+     if(!alive.current||!await enqueueCandidateGrantReading(prior.token,pins,draft,admission))throw new Error("لم تُحفظ القراءة. تحقق من المشترك والقيمة والتصريح.");
      if(alive.current)setInput(current=>current===visibleInput?{...visibleInput,value:""}:current);
      return "تم حفظ القراءة محليًا للمراجعة فقط.";
     }

@@ -1,4 +1,4 @@
-import { getValidOfflineAuthLease } from "../../client/src/lib/offline-auth";
+import { createOfflineCaptureLeaseAdmission } from "../../client/src/lib/offline-capture-lease-admission";
 import { acknowledgePendingFieldReading, readPendingFieldReadings, runFieldReadingStore, type ManualReadingDraft } from "../../client/src/lib/offline-field-review-store-candidate";
 // Bundled exclusively by the disposable browser harness, never by the app.
 // The runner pins the public key and the authenticated fixture scope independently
@@ -252,14 +252,15 @@ export async function startPeerRevocationCapture(fixture: Parameters<typeof prov
     if(this.name==="pending-review-drafts"&&key===id)getIssued=true;
     return request;
   };
+  const admission=createOfflineCaptureLeaseAdmission(binding.userId,()=>true);
   const result=(async()=>{
     try{
       const saved=await enqueueCandidateGrantReading(token,{binding,roster,expiresAt,publicKey:pin},{
         subscriberId,clientOperationId:id,readingValue:"12.34",readingAt:new Date().toISOString(),
-      },{stillCurrent:()=>true,leaseExpiresAt:async()=>{
-        const lease=await getValidOfflineAuthLease(binding.userId);
-        leaseSeen=Boolean(lease);
-        return lease?.expiresAt;
+      },{stillCurrent:admission.stillCurrent,leaseExpiresAt:async()=>{
+        const expiry=await admission.leaseExpiresAt();
+        leaseSeen=expiry!==undefined;
+        return expiry;
       }});
       const persisted=(await readPendingFieldReadings(binding)).some(r=>r.clientOperationId===id);
       return {saved,persisted,timedOut};

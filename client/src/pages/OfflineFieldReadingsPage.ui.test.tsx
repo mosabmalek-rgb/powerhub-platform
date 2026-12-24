@@ -10,7 +10,7 @@ vi.mock("@/_core/hooks/useAuth",()=>({useAuth:()=>({
  isAuthenticated:true,isOnlineAuthenticated:true,
 })}));
 vi.mock("@/lib/offline-connectivity",()=>({usePowerHubConnectivity:()=>({isOnline:mock.online,isChecking:false})}));
-vi.mock("@/lib/offline-auth",()=>({getPowerHubDeviceId:async()=>"device",getValidOfflineAuthLease:mock.lease}));
+vi.mock("@/lib/offline-auth",()=>({getPowerHubDeviceId:async()=>"device",getValidOfflineAuthLease:mock.lease,readOfflineAuthRevocationFence:()=>null}));
 vi.mock("@/lib/offline-reading-runtime-store",()=>({importFieldReadingPublicPin:async()=>({}),readStoredFieldGrant:mock.grant,fieldGrantMatchesScope:(grant:any,scope:any)=>grant.binding.siteId===scope.siteId}));
 vi.mock("@/lib/offline-reading-grant-candidate",()=>({
  authorizeCandidateReadingGrant:mock.verify,
