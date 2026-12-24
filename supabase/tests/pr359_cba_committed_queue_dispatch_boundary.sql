@@ -466,6 +466,39 @@ BEGIN
   IF after_links<>before_links+1 OR (SELECT count(*) FROM public.notification_messages m
       WHERE m.tenant_id=tenant_key AND m.operation_key=op AND m.status='pending' AND m.provider_request_started_at IS NULL)<>1
   THEN RAISE EXCEPTION 'CB_A_OVERDUE_ELIGIBLE_REMINDER_REPLAY_MISMATCH'; END IF;
+  DECLARE link_before jsonb; ctx jsonb; target jsonb; public_status jsonb;
+  BEGIN
+   SELECT to_jsonb(l) INTO STRICT link_before FROM public.invoice_share_links l
+    WHERE l.tenant_id=tenant_key AND l.invoice_id=invoice_key AND l.token_hash=repeat('e',64);
+   SET LOCAL ROLE service_role;
+   ctx:=public.powerhub_get_public_payment_documentation_context(repeat('e',64));
+   target:=public.powerhub_get_public_payment_documentation_target(repeat('e',64));
+   public_status:=public.powerhub_get_public_payment_documentation_status(repeat('e',64));
+   RESET ROLE;
+   IF (ctx#>>'{invoice,id}')::bigint IS DISTINCT FROM invoice_key
+    OR (ctx#>>'{invoice,subscriberId}')::bigint IS DISTINCT FROM subscriber_key
+    OR (ctx->>'siteId')::bigint IS DISTINCT FROM site_key
+    OR (target#>>'{invoice,id}')::bigint IS DISTINCT FROM invoice_key
+    OR (target->>'siteId')::bigint IS DISTINCT FROM site_key
+    OR (target#>>'{invoice,balanceDue}')::numeric IS DISTINCT FROM 5::numeric
+    OR (public_status->>'hasPendingSubmission')::boolean IS DISTINCT FROM false
+    OR (SELECT to_jsonb(l) FROM public.invoice_share_links l WHERE l.tenant_id=tenant_key
+        AND l.invoice_id=invoice_key AND l.token_hash=repeat('e',64)) IS DISTINCT FROM link_before
+   THEN RAISE EXCEPTION 'CB_A_RESTORED_PUBLIC_DOCUMENTATION_LINK_SCOPE_MISMATCH'; END IF;
+   BEGIN
+    UPDATE public.invoice_share_links SET revoked_at=clock_timestamp()
+     WHERE tenant_id=tenant_key AND invoice_id=invoice_key AND token_hash=repeat('e',64);
+    SET LOCAL ROLE service_role;
+    PERFORM public.powerhub_get_public_payment_documentation_target(repeat('e',64));
+    RAISE EXCEPTION 'CB_A_RESTORED_REVOKED_PUBLIC_DOCUMENTATION_TARGET_RETURNED';
+   EXCEPTION WHEN SQLSTATE 'P0001' THEN
+    IF SQLERRM IS DISTINCT FROM 'SHARE_LINK_NOT_FOUND' THEN RAISE; END IF;
+   END;
+   IF (SELECT to_jsonb(l) FROM public.invoice_share_links l WHERE l.tenant_id=tenant_key
+        AND l.invoice_id=invoice_key AND l.token_hash=repeat('e',64)) IS DISTINCT FROM link_before
+   THEN RAISE EXCEPTION 'CB_A_RESTORED_PUBLIC_DOCUMENTATION_REVOKE_ROLLBACK_MISMATCH'; END IF;
+  END;
+  RAISE NOTICE 'PR359_CBA_RESTORED_PUBLIC_PAYMENT_DOCUMENTATION_READ_SCOPE_PASS installed_reads=3 revoked_target_denied=true rollback=true';
   PERFORM public.powerhub_finish_unified_automation_run_v2(tenant_key,site_key,automation_key,occurrence,attempt,
      'completed',1,1,0,0,NULL);
   IF NOT EXISTS(SELECT 1 FROM cba_a2_cutover_preflight q WHERE q.automation_id=automation_key

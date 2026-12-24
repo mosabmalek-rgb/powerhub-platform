@@ -8,6 +8,7 @@ BEGIN
  THEN RAISE EXCEPTION 'CB_A_KNOWLEDGE_AUTHOR_DISPOSABLE_ONLY'; END IF;
  IF NOT EXISTS(SELECT 1 FROM public.users u JOIN auth.users a ON a.id=u.auth_user_id
   WHERE u.id=p_author_id AND a.id=p_author_auth_id AND a.aud='authenticated' AND a.role='authenticated'
+  AND (a.banned_until IS NULL OR a.banned_until<=statement_timestamp()) AND a.deleted_at IS NULL
   AND u.role='admin' AND u.account_status='active' AND u.platform_role IN ('platform_owner','platform_admin'))
  THEN RAISE EXCEPTION 'CB_A_KNOWLEDGE_SEED_AUTHOR_REQUIRED'; END IF;
  RETURN pg_temp.cba_install_knowledge_seed(p_author_id);

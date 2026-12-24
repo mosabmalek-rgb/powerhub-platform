@@ -21,6 +21,21 @@ BEGIN
  EXCEPTION WHEN raise_exception THEN
   IF SQLERRM IS DISTINCT FROM 'CB_A_KNOWLEDGE_SEED_AUTHOR_REQUIRED' THEN RAISE; END IF;
  END;
+ BEGIN
+  UPDATE auth.users SET banned_until=statement_timestamp()+interval '1 day' WHERE id=author_auth_id;
+  PERFORM pg_temp.cba_install_linked_knowledge_seed(author_id,author_auth_id);
+  RAISE EXCEPTION 'CB_A_KNOWLEDGE_SEED_BANNED_AUTH_ACCEPTED';
+ EXCEPTION WHEN raise_exception THEN
+  IF SQLERRM IS DISTINCT FROM 'CB_A_KNOWLEDGE_SEED_AUTHOR_REQUIRED' THEN RAISE; END IF;
+ END;
+ BEGIN
+  UPDATE auth.users SET deleted_at=statement_timestamp() WHERE id=author_auth_id;
+  PERFORM pg_temp.cba_install_linked_knowledge_seed(author_id,author_auth_id);
+  RAISE EXCEPTION 'CB_A_KNOWLEDGE_SEED_DELETED_AUTH_ACCEPTED';
+ EXCEPTION WHEN raise_exception THEN
+  IF SQLERRM IS DISTINCT FROM 'CB_A_KNOWLEDGE_SEED_AUTHOR_REQUIRED' THEN RAISE; END IF;
+ END;
+ RAISE NOTICE 'PR359_CBA_KNOWLEDGE_AUTH_INACTIVE_DENIED_PASS banned=true soft_deleted=true hosted_approved=false';
  IF EXISTS(SELECT 1 FROM public.chat_knowledge_articles a JOIN pg_temp.cba_knowledge_seed_effective p
   ON a.primary_question=p.primary_question)
  THEN RAISE EXCEPTION 'CB_A_KNOWLEDGE_SEED_INVALID_AUTHOR_MUTATED_DATA'; END IF;

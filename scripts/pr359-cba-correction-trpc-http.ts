@@ -13,6 +13,7 @@ import { powerhubStaffSuspensionRuntimeRouter } from "../server/powerhub-staff-s
 import { protectedProcedure, router } from "../server/_core/trpc";
 import { requireSupabaseSiteRole, resolveSupabaseOfflineReadingEntitlement } from "../server/powerhub-supabase";
 import { runQuickDepositIntent } from "../server/quick-security-deposit-intent-service";
+import { chooseQuickDepositWriter, runSelectedQuickDepositWriter } from "../server/quick-security-deposit-writer-admission";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { supabaseAdmin } from "../server/supabase-admin";
@@ -1230,6 +1231,10 @@ async function main(){
     " THEN RAISE EXCEPTION 'CBA_INTENT_LIFECYCLE_DISPOSABLE_ONLY'; END IF; END $guard$;\n"+
     legacyFence+"\n"+throughPrivate+"\nSET LOCAL ROLE service_role;\n");
    assert.equal(await lifecyclePacket("'true'::jsonb"),true);
+   const lifecycleRevision=process.env.GITHUB_SHA;
+   assert.ok(lifecycleRevision&&/^[a-f0-9]{40}$/.test(lifecycleRevision));
+   const readyScope={tenantId:quickTenant,siteId:quickSite};
+   let readiness:Parameters<typeof chooseQuickDepositWriter>[3]=null;
    recoveryTransport=async args=>{
     assert.equal(args.p_tenant_id,quickTenant);
     assert.equal(args.p_site_id,quickSite);
@@ -1239,15 +1244,32 @@ async function main(){
     const operation=args.p_operation_id===null?"NULL":"'"+args.p_operation_id+"'::uuid";
     const body=args.p_receipt_input===null?"NULL":"pg_catalog.convert_from(pg_catalog.decode('"+
       Buffer.from(JSON.stringify(args.p_receipt_input),"utf8").toString("hex")+"','hex'),'UTF8')::jsonb";
-    const data=await lifecyclePacket("SELECT pg_catalog.jsonb_agg(pg_catalog.to_jsonb(p)) "+
-     "FROM public.powerhub_cba_quick_deposit_intent("+quickTenant+","+quickSite+","+quickMaker+","+operation+",'"+
-     args.p_action+"',"+body+") p");
-    return {data,error:null};
+    const mode=chooseQuickDepositWriter("intent",{tenantId:args.p_tenant_id,siteId:args.p_site_id},lifecycleRevision,readiness);
+    return runSelectedQuickDepositWriter(mode,async()=>{throw Error("Legacy writer is unavailable in the intent fixture");},async()=>{
+     const data=await lifecyclePacket("SELECT pg_catalog.jsonb_agg(pg_catalog.to_jsonb(p)) "+
+      "FROM public.powerhub_cba_quick_deposit_intent("+quickTenant+","+quickSite+","+quickMaker+","+operation+",'"+
+      args.p_action+"',"+body+") p");
+     return {data,error:null};
+    });
    };
    const first=randomUUID(),second=randomUUID();
    const draft={subscriberId:quickSubscriber,accountId:quickCash,amount:1.13,method:"cash"};
    const cmd=(action:string,operationId:string,input?:typeof draft)=>
     invoke("quickRecoveryProof."+action,{...quickScope,operationId,...(input?{input}:{})},"POST",quickMaker);
+   const beforeAdmission=lifecycleCount;
+   assert.ok((await cmd("enroll",first,draft)).error,"missing readiness must reject enrollment");
+   assert.equal(lifecycleCount,beforeAdmission,"blocked HTTP request must not reach either writer");
+   // The sealed one-socket fixture has no other writer. Verify the local
+   // installed overlay and no legacy payment before admitting intent here.
+   assert.equal(await lifecyclePacket(`SELECT to_jsonb(
+    current_user='service_role'
+    AND to_regprocedure('private.cba_post_security_deposit_receipt(bigint,bigint,bigint,bigint,text,numeric,bigint,text,text,uuid)') IS NOT NULL
+    AND position('CBA_LEGACY_QUICK_DEPOSIT_REPLAY_ONLY' IN pg_get_functiondef(
+      'public.powerhub_record_security_deposit_receipt(bigint,bigint,bigint,bigint,text,numeric,bigint,text,text,uuid)'::regprocedure))>0
+    AND NOT EXISTS (SELECT 1 FROM public.payments WHERE tenant_id=${quickTenant})
+   )`),true);
+   readiness={...readyScope,fenceRevision:lifecycleRevision,legacyReplayOnly:true,
+    legacyWritersDrained:true,unresolvedLegacyReceipts:0}; // This disposable fixture, not a production probe.
    assert.equal((await cmd("enroll",first,draft)).data?.outcome,"enrolled");
    assert.deepEqual((await invoke("quickRecoveryProof.pending",quickScope,"GET",quickMaker)).data,{outcome:"enrolled",operationId:first});
    assert.equal((await cmd("cancel",first)).data?.outcome,"cancelled");
@@ -1283,6 +1305,7 @@ async function main(){
   assert.equal(await cloneSql(`SELECT to_regclass('private.cba_quick_deposit_intents') IS NULL AND
     NOT EXISTS (SELECT 1 FROM public.payments WHERE tenant_id=${quickTenant})`),"t");
   console.log("PR359_CBA_QUICK_DEPOSIT_HTTP_LIFECYCLE_PASS rollback=true exactly_one_receipt=true");
+  console.log("PR359_CBA_QUICK_DEPOSIT_HTTP_ADMISSION_PASS blocked_without_readiness=true transport_zero=true exactly_one_receipt=true hosted_verified=false");
   const recoveryOperation=randomUUID();
   assert.ok(strictUuid(recoveryOperation));
   let recoveryDbCalls=0;
