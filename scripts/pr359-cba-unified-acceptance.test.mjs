@@ -31,7 +31,11 @@ test("aggregates four successful same-revision workflows without claiming final 
  const r=evaluateUnifiedCandidate(...fixture());
  assert.equal(r.technicalCandidatePassed,true);assert.equal(r.cbAFinalAccepted,false);
  assert.equal(r.runs.reduce((sum,x)=>sum+x.jobCount,0),25);
- assert.equal(r.unresolvedGates.length,8);
+ assert.equal(r.unresolvedGates.length,7);
+ assert.equal(r.unresolvedGates.includes("HISTORICAL_REPLAY_ACCEPTANCE"),false);
+ assert.equal(r.unresolvedGates.includes("FULL_RUNTIME_BROWSER_ACCEPTANCE"),true);
+ assert.deepEqual(r.cleanStartBaseline,{status:"CLEAN_START_ROUTE_OWNER_APPROVED",
+  originalHistoricalReplay:{status:"ARCHIVED_NOT_ACCEPTED",historicalReplayAccepted:false,blocksCleanStart:false}});
  assert.equal(r.batches.A5.exactOwnerReviewedSeedContent,true);
  assert.equal(r.batches.A3_A4.historicalStockCorrectionAgainstRealCloseBothStartOrders,true);
  assert.equal(r.batches.A3_A4.financeReplayWithLockedParents,true);

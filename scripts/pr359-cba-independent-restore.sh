@@ -378,8 +378,7 @@ SQL
  runtime_sql -qAt < scripts/pr359-cba-reference-seed-payload.sql > "$work/runtime-clone-seed.json"
  cmp -s "$work/reference-seed-committed-observed.json" "$work/runtime-clone-seed.json"
  echo 'PR359_CBA_INDEPENDENT_INITIALIZED_RUNTIME_PASS; A1/A2/financial/knowledge rollback fixtures; no hosted acceptance'
- # Initialize identity/knowledge on the same restored clone AFTER the clean
- # rollback proof. The committed clone is destroyed by the existing trap.
+ # Bootstrap in the same restored clone after rollback proof; the trap destroys it.
  for attempt in 1 2; do
   {
    printf 'BEGIN;\n'
@@ -389,10 +388,11 @@ SQL
   } | runtime_sql
   observed="$(runtime_sql -qAt -c "SELECT (SELECT count(*) FROM auth.users),(SELECT count(*) FROM public.users),(SELECT count(*) FROM public.chat_knowledge_articles),(SELECT count(*) FROM auth.identities),(SELECT count(*) FROM public.tenants),(SELECT count(*) FROM public.tenant_members),(SELECT count(*) FROM public.chat_knowledge_articles k JOIN public.users u ON u.id=k.created_by_user_id AND u.id=k.updated_by_user_id JOIN auth.users a ON a.id=u.auth_user_id WHERE a.email='cba-baseline-author@example.invalid' AND u.platform_role='platform_admin');" </dev/null)"
   [[ "$observed" == '1|1|27|0|0|0|27' ]] || { echo 'PR359_CBA_COMMITTED_IDENTITY_KNOWLEDGE_BOUNDARY_MISMATCH' >&2; exit 1; }
+  runtime_sql -v cba_expected_correction_tables=5 < supabase/tests/pr359_cba_clean_start_boundary.sql
  done
  echo 'PR359_CBA_COMMITTED_IDENTITY_KNOWLEDGE_PASS; one synthetic author; 27 articles; replay=0; no tenant or historical identity transfer'
- # Reuse the proven multi-session visibility protocol on this independently
- # restored database. The protocol retains its own branch/role/name guards.
+ echo 'PR359_CBA_COMMITTED_BOOTSTRAP_EMPTY_RUNTIME_PASS; initial and replay; hosted_egress_verified=false'
+ # Independent multi-session protocol retains its branch, role and database guards.
  (
   kind=historical-candidate
   clone="$runtime_clone"

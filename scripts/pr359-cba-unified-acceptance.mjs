@@ -30,6 +30,14 @@ const requiredEvidence=["verified-candidate-manifest.txt","independent-parity-re
  "local-accounting-document-closure.json","local-v2-preflight.json","local-browser-evidence.json",
  "local-collector-race.json","a5-disposition.json","candidate-catalog.json","candidate-identity-comparison.json","historical-live-source-archive.json",
  "reference-seed-committed-counts.json","target-readiness-probe.sql","restored-target-catalog-readiness.json","lock-cohort-probe.sql","restored-lock-cohort.txt","application-schema.sql","source-inventory.json"];
+// Bind the reported scope decision to the exact reviewed repository record.
+function classifyCleanStartDecision(){
+ const bytes=readFileSync(new URL("../docs/security/powerhub-cba-clean-start-owner-decision-20261224.md",import.meta.url));
+ const identity=createHash("sha1").update("blob "+bytes.length+"\0").update(bytes).digest("hex");
+ assert.equal(identity,"c1f6aa717482195d603ed3638b4bbd9b0ad31a60","clean-start decision differs from reviewed Git blob");
+ return {status:"CLEAN_START_ROUTE_OWNER_APPROVED",
+  originalHistoricalReplay:{status:"ARCHIVED_NOT_ACCEPTED",historicalReplayAccepted:false,blocksCleanStart:false}};
+}
 export function evaluateUnifiedCandidate(revision,runs,acceptance,manifest){
  assert.match(revision,/^[a-f0-9]{40}$/);
  assert.equal(runs.length,requiredRuns.length);
@@ -148,6 +156,7 @@ export function evaluateUnifiedCandidate(revision,runs,acceptance,manifest){
   scope:"same-revision disposable technical evidence only",
   runs:requiredRuns.map(x=>({name:x.name,...byName.get(x.name)})),
   technicalCandidatePassed:true,
+  cleanStartBaseline:classifyCleanStartDecision(),
   // Owner decision, 22 Dec 2026 (Gaza): a scope deferral, not evidence or release approval.
   matchedEnvironmentOperationalVerification:{status:"OWNER_DEFERRED_NOT_RUN",blocksCurrentBatch:false,verified:false},
   batches:{
@@ -155,7 +164,7 @@ export function evaluateUnifiedCandidate(revision,runs,acceptance,manifest){
    A3_A4:{scopedLockEvidence:true,accountBeforeSiteLinkAndRollback:true,payrollRunBeforeAllocationAndCash:true,financeReplayWithLockedParents:true,historicalStockCorrectionAgainstRealCloseBothStartOrders:true,interSiteGlAccountOrderAndReplay:true,interSiteTransferAndGlBothStartOrders:true,authenticatedBrowserProof:true,verificationOnlyReconnect:true,mountedFieldExactReplay:true,elapsed48HoursVerified:false,globalLockOrderApproved:false},
    A1_A2:{isolatedLegacyCoverageAndCustodyVerified:true,accountingDocumentMismatches:0,liabilityDifference:0,localV2Blockers:0,hostedCutoverApproved:false}
   },
-  unresolvedGates:["HISTORICAL_REPLAY_ACCEPTANCE","FULL_SCHEMA_ACCEPTANCE","FULL_CALLER_CLOSURE_APPROVED","GLOBAL_LOCK_ORDER_APPROVED","FULL_RUNTIME_BROWSER_ACCEPTANCE","APP_OWNERSHIP_APPROVED","PAYMENT_VISIBILITY_ACCEPTANCE","SEED_DATA_ACCEPTANCE"],
+  unresolvedGates:["FULL_SCHEMA_ACCEPTANCE","FULL_CALLER_CLOSURE_APPROVED","GLOBAL_LOCK_ORDER_APPROVED","FULL_RUNTIME_BROWSER_ACCEPTANCE","APP_OWNERSHIP_APPROVED","PAYMENT_VISIBILITY_ACCEPTANCE","SEED_DATA_ACCEPTANCE"],
   cbAFinalAccepted:false,releaseAuthorized:false,hostedDeletionAuthorized:false};
 }
 // Recompute A5 review evidence at aggregation time, not just the booleans
