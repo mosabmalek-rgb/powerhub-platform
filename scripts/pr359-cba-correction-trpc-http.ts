@@ -72,7 +72,9 @@ async function proveRestoredWhatsApp(origin:string, own:number){
   const oldWasActive=await fetch(retiredVerifyUrl,{signal:AbortSignal.timeout(10000)});
   assert.equal(oldWasActive.status,200);
   assert.equal(await oldWasActive.text(),"restored-fixture");
-  const retiredBody=JSON.stringify({entry:[{changes:[{value:{statuses:[{id:providerRef,status:"delivered"}]}}}]}]});
+  const retiredStatus={id:providerRef,status:"delivered"};
+  const retiredChange={value:{statuses:[retiredStatus]}};
+  const retiredBody=JSON.stringify({entry:[{changes:[retiredChange]}]});
   const retiredSignature="sha256="+createHmac("sha256",retiredAppSecret).update(retiredBody).digest("hex");
   const rotated=await db.from("tenant_messaging_configurations").update({
    credential_ciphertext:credentials.ciphertext,credential_iv:credentials.iv,webhook_verify_token_hash:hashWebhookVerifyToken(token),

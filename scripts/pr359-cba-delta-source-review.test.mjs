@@ -168,7 +168,7 @@ test("finance lock source contract retains reverse edges and fails closed on dri
   close:[root+"20261114203000_powerhub_financial_d6_versioned_accrual_fingerprint.sql","dfd656bfc0202a6ecfdec091ea2da49f87cb5610540f051fe22b38210e5e1c7c"],
   supplierDate:[root+"20261021134343_powerhub_supplier_returns_integrated.sql","155a792b4d00e636ea0f26b71cfbc3900e3b57bdaa4e6343ce819984d336b793"],
   expenseDate:[root+"0002_powerhub_operations.sql","a5c2b74b13bddb604fd349fb8845c76174d89dbf6addd4a575b191b4751f7733"],
-  overlay:["supabase/tests/fixtures/pr359_cba_collector_lock_candidate_20261218.sql","a88f2443f1192f1e4729fec1e5bedd654c9490f563b40a30c39bc19d3260375c"],
+  overlay:["supabase/tests/fixtures/pr359_cba_collector_lock_candidate_20261218.sql","fde3bac20be311c99f4eb1540ffd6e920a83749a16d661232a3a9b01f1bc89cf"],
  };
  const bind=(text,path,sha)=>{
   assert.equal(createHash("sha256").update(text).digest("hex"),sha,"lock review binding changed: "+path);
@@ -218,6 +218,12 @@ test("finance lock source contract retains reverse edges and fails closed on dri
   "where id=p.company_account_id and tenant_id=p_tenant_id for update;",
   "b416_correction_period_changed_while_waiting","insert into public.account_transactions");
  ordered("overlay","'powerhub_create_expense_with_account'","expected:=regexp_replace(original,raw_pattern,'','i')","inter_site_settlement_locks");
+ // Read each installed calendar key anchor in the exact replacement body.
+ // This is a static review of scoped rank, not runtime or global approval.
+ const postingRank=bodies.overlay.split("replacement constant text := $rank$")[1]?.split("$rank$")[0]??"";
+ assert.deepEqual([...postingRank.matchAll(/'powerhub:accrual-period:'\|\|p_tenant_id\|\|':'\|\|(least|greatest)\(v_from_site,v_to_site\)\|\|':'\|\|v_period/g)].map(m=>m[1]),["least","greatest"]);
+ assert.ok(postingRank.lastIndexOf("perform pg_advisory_xact_lock")<postingRank.indexOf("if exists(select 1 from public.financial_accrual_period_reviews"));
+ assert.match(bodies.overlay,/strpos\(original,anchor\)>=strpos\(original,'''powerhub:gl-site:'''\)/);
  const contract={
   expense:["account","currentPeriod","settlement"],
   supplierCashReturn:["account","settlement","currentPeriod"],
