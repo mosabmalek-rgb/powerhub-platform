@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
+import { resolveSupabaseAuthProjectConfig } from "../server/supabase-project-config.ts";
 
 const source = readFileSync(new URL("../server/mobile-api.ts", import.meta.url), "utf8");
 const start = source.indexOf('  app.post("/api/mobile/v1/auth/login",');
@@ -10,7 +11,8 @@ const end = source.indexOf('  app.post("/api/mobile/v1/auth/change-password",', 
 assert.ok(start >= 0 && end > start, "production login registration must be present");
 const registration = stripTypeScriptTypes(source.slice(start, end));
 
-async function attempt(gates) {
+const project = "https://fixture.example.invalid";
+async function attempt(gates, env = {}) {
   const calls = [];
   const headers = {};
   let handler;
@@ -25,7 +27,10 @@ async function attempt(gates) {
       if (next === "unavailable") throw new Error("internal-db-diagnostic");
       return next;
     },
-    process: { env: { VITE_SUPABASE_URL: "https://fixture.example.invalid", VITE_SUPABASE_PUBLISHABLE_KEY: "synthetic" } },
+    process: { env: {
+      VITE_SUPABASE_URL: project, SUPABASE_URL: project, VITE_SUPABASE_PUBLISHABLE_KEY: "synthetic", ...env,
+    } },
+    resolveSupabaseAuthProjectConfig,
     createClient: () => { authCalls++; return { auth: { signInWithPassword: async () => ({ data: {}, error: true }) } }; },
     sendError: (_res, status, code, message, retryable) => ({ status, code, message, retryable }),
   });
@@ -56,4 +61,12 @@ test("true rate limit remains 429, and accepted limits still reach Auth", async 
   const accepted = await attempt([true, true]);
   assert.equal(accepted.authCalls, 1);
   assert.equal(accepted.response.code, "INVALID_CREDENTIALS");
+});
+
+test("accepted rate limits never send credentials across mismatched Auth and database projects", async () => {
+  const result = await attempt([true, true], { SUPABASE_URL: "https://different.example.invalid" });
+  assert.deepEqual(result.calls, ["mobile-login-ip", "mobile-login-email-ip"]);
+  assert.equal(result.authCalls, 0);
+  assert.equal(result.response.status, 503);
+  assert.equal(result.response.code, "AUTH_NOT_CONFIGURED");
 });
