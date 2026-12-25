@@ -159,7 +159,7 @@ test("requires all scoped collector races at the restored revision without globa
       subscriberStaleEditRejected:true,accountRollbackAndExactReplay:true,
       accountBeforeSiteLinkAndRollback:true,payrollRunBeforeAllocationAndCash:true,
       transferLowerRowFirstAndExactReplay:true,interSiteSettlementLowerScopeFirstAndExactReplay:true,
-   interSiteGlAccountOrderAndReplay:true,interSiteTransferAndGlBothStartOrders:true,interSiteGlExpenseBothStartOrders:true,interSiteGlAgainstActualMonthClose:true,interSiteTransferCalendarBeforeSettlement:true,
+   interSiteGlAccountOrderAndReplay:true,interSiteTransferAndGlBothStartOrders:true,interSiteGlExpenseBothStartOrders:true,interSiteGlAgainstActualMonthClose:true,interSiteTransferCalendarBeforeSettlement:true,interSiteGlBothCloseKeysBeforeGlSites:true,currentCloseWaitsOnInterSiteTransferThenRejects:true,
       stocktakeTransferBothStartOrders:true,
       receiptModesBothStockKeysBeforePeriod:true,
       fuelStockBothStartOrders:true,
@@ -187,6 +187,9 @@ test("requires all scoped collector races at the restored revision without globa
     {...collector,scopedLockChecks:{...collector.scopedLockChecks,interSiteGlExpenseBothStartOrders:false}},
     {...collector,scopedLockChecks:Object.fromEntries(Object.entries(collector.scopedLockChecks).filter(([key])=>key!=="interSiteGlAgainstActualMonthClose"))},
     {...collector,scopedLockChecks:Object.fromEntries(Object.entries(collector.scopedLockChecks).filter(([key])=>key!=="interSiteTransferCalendarBeforeSettlement"))},
+    ...["interSiteGlBothCloseKeysBeforeGlSites","currentCloseWaitsOnInterSiteTransferThenRejects"].map(missing=>({
+      ...collector,scopedLockChecks:Object.fromEntries(Object.entries(collector.scopedLockChecks).filter(([key])=>key!==missing)),
+    })),
     ...Object.keys(collector.scopedLockChecks).map(key=>({
       ...collector,scopedLockChecks:{...collector.scopedLockChecks,[key]:false},
     })),
