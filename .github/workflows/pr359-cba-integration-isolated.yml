@@ -132,6 +132,27 @@ jobs:
             sudo apt-get -o Acquire::Retries=3 update
             sudo apt-get -o Acquire::Retries=3 install --yes postgresql-client
           fi
+      - name: Rehearse atomic preservation of managed Staging policies on disposable PostgreSQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker exec cba-sql-fixture-postgres createdb -U postgres ph_policy_guard_test
+          fixture() { node scripts/pr359-cba-staging-policy-atomic.fixture.mjs "$1"; }
+          db() { docker exec -i cba-sql-fixture-postgres psql -X -w -U postgres -d ph_policy_guard_test -qAt -v ON_ERROR_STOP=1; }
+          fixture seed | db
+          fixture positive | db
+          for rejected in removed replaced altered disabled missing; do
+            log="$RUNNER_TEMP/ph-policy-guard-$rejected.log"
+            if fixture "$rejected" | db >"$log" 2>&1; then
+              echo "Unexpected acceptance: $rejected" >&2
+              exit 1
+            fi
+            marker=POWERHUB_STAGING_POLICY_CHANGED
+            if [[ "$rejected" == missing ]]; then marker=POWERHUB_STAGING_POLICY_BASELINE_MISSING; fi
+            grep -F "ERROR:  $marker" "$log"
+            test "$(fixture verify | db)" = t
+          done
+          echo 'POWERHUB_STAGING_POLICY_ATOMIC_REHEARSAL_PASS synthetic_only=true installation_authorized=false'
       - name: Run candidate A2 bodies on isolated invoice fixture, not full schema
         run: bash scripts/pr359-runtime-a2-isolated-check.sh
       - name: Verify actual A2 draft across independent local PostgreSQL sessions
