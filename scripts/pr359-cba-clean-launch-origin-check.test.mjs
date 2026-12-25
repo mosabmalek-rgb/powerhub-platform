@@ -3,8 +3,8 @@ import test from "node:test";
 import {checkCleanLaunchOrigins} from "./pr359-cba-clean-launch-origin-check.mjs";
 
 const expected="https://cccccccccccccccccccc.supabase.co";
-const old1="https://ssssssssssssssssssss.supabase.co";
-const old2="https://pppppppppppppppppppp.supabase.co";
+const old1="https://iyuryuhaylhisjfcrwkz.supabase.co";
+const old2="https://vvcdiqcyhaloxesvpppc.supabase.co";
 const reviewed={approvedTargetOrigin:expected,browserBuildOrigin:expected+"/",serverRuntimeOrigin:expected,mobileAuthRuntimeOrigin:expected,
  trialOrigins:{staging:old1,production:old2}};
 
@@ -47,4 +47,18 @@ test("matching web and admin origins cannot hide a stale Android login target",(
    err.message==="Browser build, server runtime and mobile login must name the approved launch target");
  }
  assert.throws(()=>checkCleanLaunchOrigins({...reviewed,mobileAuthRuntimeOrigin:undefined}),/mobile login runtime/);
+});
+
+
+test("mistyped or swapped trial inventory cannot reclassify a historical target as new",()=>{
+ for(const trialOrigins of [
+  {staging:old2,production:old1},
+  {staging:"https://ssssssssssssssssssss.supabase.co",production:"https://pppppppppppppppppppp.supabase.co"},
+ ]){
+  for(const target of [expected,old1,old2]){
+   assert.throws(()=>checkCleanLaunchOrigins({...reviewed,trialOrigins,approvedTargetOrigin:target,
+    browserBuildOrigin:target,serverRuntimeOrigin:target,mobileAuthRuntimeOrigin:target}),err=>
+     err.message==="Inspected trial origins do not match the reviewed trial project inventory");
+  }
+ }
 });

@@ -19,7 +19,9 @@ server’s `VITE_SUPABASE_URL`, not the compiled browser value or the
 server admin `SUPABASE_URL`. Read that setting on the selected
 deployment; do not copy either other observation into this field.
 This is not the Android API host embedded in the APK. Take both trial values
-from the reviewed project inventory. Keep the inspection snapshot out
+from the reviewed project inventory. The checker also pins both historical
+trial origins so a swapped or mistyped snapshot cannot reclassify either
+as a new launch target. Keep the inspection snapshot out
 of Git; do not include credentials, headers or arbitrary configuration.
 
 This tool does not provision, call or change a target. A matched origin

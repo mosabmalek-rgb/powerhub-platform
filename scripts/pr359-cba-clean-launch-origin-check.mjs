@@ -1,6 +1,12 @@
 import {readFileSync} from "node:fs";
 import {pathToFileURL} from "node:url";
 
+// Historical trial projects remain excluded even if an inspection snapshot is wrong.
+const reviewedTrialOrigins = Object.freeze({
+ staging: "https://iyuryuhaylhisjfcrwkz.supabase.co",
+ production: "https://vvcdiqcyhaloxesvpppc.supabase.co",
+});
+
 function origin(value,label){
  let parsed;
  try {
@@ -23,6 +29,8 @@ export function checkCleanLaunchOrigins(input){
  const staging=origin(input?.trialOrigins?.staging,"trial staging");
  const production=origin(input?.trialOrigins?.production,"trial production");
  if(staging===production)throw new Error("The two reviewed trial origins must be distinct");
+ if(staging!==reviewedTrialOrigins.staging||production!==reviewedTrialOrigins.production)
+  throw new Error("Inspected trial origins do not match the reviewed trial project inventory");
  const target=origin(input?.approvedTargetOrigin,"approved launch target");
  if(target===staging||target===production)throw new Error("Launch target cannot be either reviewed trial database");
  const browser=origin(input?.browserBuildOrigin,"built browser application");
@@ -31,7 +39,7 @@ export function checkCleanLaunchOrigins(input){
  if(browser!==target||server!==target||mobileAuth!==target)
   throw new Error("Browser build, server runtime and mobile login must name the approved launch target");
  return {
-  format:"powerhub-cba-clean-launch-origin-check-v2",originConfigurationMatched:true,
+  format:"powerhub-cba-clean-launch-origin-check-v3",originConfigurationMatched:true,
   operationalIsolationVerified:false,releaseAuthorized:false,
   outstandingEvidence:["target-scoped credentials","old scheduled producers and callback receivers cannot write","read-only target catalog parity"],
  };
