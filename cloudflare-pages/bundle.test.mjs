@@ -1,17 +1,48 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
+import { once } from "node:events";
+import { request as httpRequest } from "node:http";
 import test from "node:test";
 import { gzipSync } from "node:zlib";
 
 const bundle = new URL("../dist/public/_worker.js", import.meta.url);
 const bytes = readFileSync(bundle);
+const bridgeName="powerhub-pages-offline-test-bridge";
+let bridgeStarts=0;
+globalThis[Symbol.for(bridgeName)]=server=>{
+ bridgeStarts+=1;
+ return {async fetch(request){
+  const path=new URL(request.url).pathname;
+  assert.equal(path,"/api/scheduled/process-invoice-notifications");
+  assert.equal(request.method,"POST");
+  server.listen(0,"127.0.0.1");
+  try{
+   await once(server,"listening");
+   const port=server.address().port;
+   return await new Promise((resolve,reject)=>{
+    const req=httpRequest({host:"127.0.0.1",port,path,method:"POST",timeout:3000},res=>{
+     const chunks=[];
+     res.on("data",chunk=>chunks.push(chunk));
+     res.once("end",()=>resolve(new Response(Buffer.concat(chunks),{status:res.statusCode,
+      headers:Object.entries(res.headers).filter(([,value])=>typeof value==="string")})));
+     res.once("error",reject);
+    });
+    req.once("timeout",()=>req.destroy(new Error("offline fixture timed out")));
+    req.once("error",reject);
+    req.end();
+   });
+  }finally{
+   await new Promise(resolve=>{server.close(resolve);server.closeAllConnections();});
+  }
+ }};
+};
 const hook = registerHooks({
  resolve(specifier, context, nextResolve) {
   if (specifier === "cloudflare:node") {
    return {
     url: "data:text/javascript," + encodeURIComponent(
-     'export function httpServerHandler() { throw new Error("Express must not start during this offline smoke test"); }'
+     'export function httpServerHandler(server) { return globalThis[Symbol.for("powerhub-pages-offline-test-bridge")](server); }'
     ),
     shortCircuit: true,
    };
@@ -53,6 +84,7 @@ test("built Pages adapter routes offline HTML and rejects API work before starti
   assert.equal(hasNoStore(denied),true);
  }
  assert.deepEqual(assetPaths,[]);
+ assert.equal(bridgeStarts,0);
  const home=await worker.fetch(new Request(host+"/"),env,{});
  assert.equal(home.status,200);
  assert.equal(home.headers.get("X-Frame-Options"),"DENY");
@@ -67,4 +99,33 @@ test("built Pages adapter routes offline HTML and rejects API work before starti
  const staticPost=await worker.fetch(new Request(host+"/",{method:"POST"}),env,{});
  assert.equal(staticPost.status,405);
  assert.deepEqual(assetPaths,["/","/invoice"]);
+});
+
+test("the compiled worker boots actual Express on loopback and keeps scheduled sends paused", async t=>{
+ t.mock.method(globalThis,"fetch",()=>{throw new Error("Outbound fetch is forbidden in this fixture");});
+ const target="https://cccccccccccccccccccc.supabase.co";
+ const local={
+  NODE_ENV:"production",
+  POWERHUB_CLOUDFLARE_PAGES:"1",
+  POWERHUB_PAUSE_SCHEDULED_JOBS:"true",
+  POWERHUB_APPROVED_SUPABASE_ORIGIN:target,
+  SUPABASE_URL:target,VITE_SUPABASE_URL:target,
+  VITE_SUPABASE_PUBLISHABLE_KEY:"sb_publishable_isolated_fixture",
+  SUPABASE_SERVICE_ROLE_KEY:"fixture-only-service-role",JWT_SECRET:"fixture-only-synthetic-session-secret",
+ };
+ const original=Object.fromEntries(Object.keys(local).map(key=>[key,process.env[key]]));
+ try {
+  Object.assign(process.env,local);
+  const env={...local,ASSETS:{fetch(){throw new Error("An API request must never fall back to static assets");}}};
+  const denied=await worker.fetch(new Request(host+"/api/scheduled/process-invoice-notifications",{method:"POST"}),env,{});
+  assert.equal(denied.status,410,"request must reach Express and stop at the scheduler pause");
+  assert.deepEqual(await denied.json(),{error:"scheduled_jobs_disabled"});
+  assert.equal(hasNoStore(denied),true);
+  assert.equal(bridgeStarts,1);
+ }finally{
+  for(const [key,value] of Object.entries(original)){
+   if(value===undefined) delete process.env[key]; else process.env[key]=value;
+  }
+  delete globalThis[Symbol.for(bridgeName)];
+ }
 });
