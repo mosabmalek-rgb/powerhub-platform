@@ -1522,6 +1522,18 @@ async function main(){
     ${receiptConfirmed}(${quickTenant},${quickSite},${quickMaker},'${neverSubmitted}'::uuid);
   `,{rollback:true});
   assert.equal(await scopedReceiptProof(),"t|f|f|f|f","exact own committed quick receipt only");
+  const mismatchedRegistry=await cloneSql(statusSql+`
+   WITH affected AS (
+    UPDATE public.offline_sync_operations SET response=pg_catalog.jsonb_build_object('paymentId',0)
+    WHERE tenant_id=${quickTenant} AND site_id=${quickSite}
+      AND client_operation_id='${quickInput.clientOperationId}' AND operation_type='security_deposit_receipt'
+    RETURNING 1
+   ) SELECT count(*) FROM affected;
+   SET LOCAL ROLE service_role;
+   SELECT ${receiptConfirmed}(${quickTenant},${quickSite},${quickMaker},'${quickInput.clientOperationId}'::uuid);
+  `,{rollback:true});
+  assert.equal(mismatchedRegistry,"1\nf","inconsistent writer registry must never confirm a receipt");
+  assert.equal(await scopedReceiptProof(),"t|f|f|f|f","registry correction probe rolled back");
   assert.equal(await cloneSql(`SELECT to_regprocedure('${statusSignature}') IS NULL`),"t");
   console.log("PR359_CBA_QUICK_DEPOSIT_STATUS_EXACT_RECEIPT_PASS own_confirmed=true wrong_scope_denied=true unknown_unresolved=true rollback=true mounted=false");
   const quickCounts=await cloneSql(`

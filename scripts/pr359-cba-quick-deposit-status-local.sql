@@ -26,21 +26,38 @@ SET search_path=pg_catalog AS $receipt$
   FROM candidates p JOIN public.account_transactions a
     ON a.tenant_id=p_tenant_id AND a.related_payment_id=p.id
  ), liability AS MATERIALIZED (
-  SELECT l.site_id,l.subscriber_id,l.balance_type,l.entry_type,l.direction,l.amount,l.metadata
+  SELECT l.site_id,l.subscriber_id,l.balance_type,l.entry_type,l.direction,l.amount,l.metadata,
+    l.created_by_user_id,l.idempotency_key
   FROM candidates p JOIN public.subscriber_balance_ledger l
     ON l.tenant_id=p_tenant_id AND l.payment_id=p.id
+ ), receipts AS MATERIALIZED (
+  SELECT o.site_id,o.user_id,o.operation_type,o.entity_type,o.entity_id,o.response,o.request_fingerprint
+  FROM public.offline_sync_operations o
+  WHERE o.tenant_id=p_tenant_id AND o.client_operation_id=p_operation_id::text
  )
- SELECT (SELECT count(*) FROM candidates)=1
+ SELECT NOT (row_security_active('public.payments'::regclass)
+   OR row_security_active('public.account_transactions'::regclass)
+   OR row_security_active('public.subscriber_balance_ledger'::regclass)
+   OR row_security_active('public.offline_sync_operations'::regclass))
+   AND (SELECT count(*) FROM candidates)=1
+   AND (SELECT count(*) FROM receipts)=1
    AND (SELECT count(*) FROM movements)=1
    AND (SELECT count(*) FROM liability)=1
    AND EXISTS (
-    SELECT 1 FROM candidates p CROSS JOIN movements a CROSS JOIN liability l
+    SELECT 1 FROM candidates p CROSS JOIN movements a CROSS JOIN liability l CROSS JOIN receipts o
     WHERE a.site_id=p_site_id AND a.created_by_user_id=p_actor_id
       AND a.transaction_type='deposit' AND a.amount=p.amount AND a.account_id>0
       AND l.site_id=p_site_id AND l.subscriber_id=p.subscriber_id
       AND l.balance_type='security_deposit' AND l.entry_type='receipt'
       AND l.direction='credit' AND l.amount=p.amount
       AND l.metadata->>'companyAccountId'=a.account_id::text
+      AND l.created_by_user_id=p_actor_id
+      AND l.idempotency_key='security-deposit:receipt:'||p_operation_id::text
+      AND l.metadata->>'paymentNo'='DEP-'||p_operation_id::text
+      AND o.site_id=p_site_id AND o.user_id=p_actor_id
+      AND o.operation_type='security_deposit_receipt' AND o.entity_type='subscriber_balance'
+      AND o.entity_id=p.subscriber_id AND o.response->'paymentId'=to_jsonb(p.id)
+      AND NULLIF(o.request_fingerprint,'') IS NOT NULL
    );
 $receipt$;
 REVOKE ALL ON FUNCTION public.powerhub_cba_quick_deposit_receipt_confirmed(bigint,bigint,bigint,uuid)
