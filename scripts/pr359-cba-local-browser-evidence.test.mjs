@@ -103,13 +103,14 @@ test("rejects stale, incomplete or broader claims rather than finalizing them", 
 });
 
 const finance = {
-  format:"powerhub-cba-local-financial-evidence-v2",revision,scope:"independent disposable restore only",
+  format:"powerhub-cba-local-financial-evidence-v3",revision,scope:"independent disposable restore only",
   cash:181,electronic:42,receivables:240,refundableDepositLiability:223,operatingCollections:0,
   unappliedCreditControl:75,accountingCertification:"NOT_CERTIFIED",accountingMappingApproved:false,
   staleSettlementApprovalDenied:true,staleSettlementAuditRows:2,currentSettlementStatus:"locked",
   currentSettlementVariance:-1,currentSettlementAuditRows:4,concurrentTransitionStages:3,lockedSourceWritesDenied:2,
     correctionAuditFamilies:["application","receipt","refund"],
     documentSourceCount:27,documentMismatchCount:0,documentOrphanCount:0,
+    signupDepositMountedRetryVerified:true,
     quickDepositReceipt:{
       selectedAccount:true,concurrentExactReplay:true,automaticGL:false,
       separatePostingVerified:true,numericalLiabilityDifference:0,
@@ -130,6 +131,7 @@ test("requires same-revision finance proof without certifying the candidate", ()
     {...finance,correctionFamilyPostings:{...finance.correctionFamilyPostings,application:{...finance.correctionFamilyPostings.application,restoredDepositLot:42}}},
     {...finance,format:"powerhub-cba-local-financial-evidence-v1"},
     {...finance,quickDepositReceipt:undefined},
+    {...finance,signupDepositMountedRetryVerified:undefined},{...finance,signupDepositMountedRetryVerified:false},
     ...Object.entries({selectedAccount:false,concurrentExactReplay:false,automaticGL:true,
       separatePostingVerified:false,numericalLiabilityDifference:0.01,releaseAuthorized:true}).map(([key,value])=>({
       ...finance,quickDepositReceipt:{...finance.quickDepositReceipt,[key]:value},

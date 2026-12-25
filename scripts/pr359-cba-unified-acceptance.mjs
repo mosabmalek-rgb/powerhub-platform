@@ -76,6 +76,7 @@ export function evaluateUnifiedCandidate(revision,runs,acceptance,manifest){
  assert.equal(f.accountingDocumentClosure.liabilityDifference,0);
  assert.equal(f.quickDepositReceipt.separatePostingVerified,true);
  assert.equal(f.quickDepositReceipt.automaticGL,false);
+ assert.equal(f.signupDepositMountedRetryVerified,true);
  assert.equal(m.committedSourceCrosswalkPassed,true);assert.equal(m.committedPaymentQueuePassed,true);
  assert.equal(m.independentLateDiscoveryAndBacklogPassed,true);
  assert.equal(m.localV2Preflight.legacyOrActiveRunBlockers,0);

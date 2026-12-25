@@ -9,7 +9,7 @@ function fixture(){
  ...["independent_restore_passed","independent_payment_visibility_passed","independent_committed_payment_queue_passed","independent_a2_committed_source_crosswalk_passed","independent_a2_late_and_backlog_passed","independent_finance_fk_parent_replay_passed","independent_a2_legacy_scope_and_custody_passed","candidate_only"].map(k=>[k,"true"]),
  ...["release_authorized","ownership_approved","historical_replay_accepted","seed_data_accepted","identity_transfer_accepted"].map(k=>[k,"false"])]);
  const acceptance={revision,format:"powerhub-cba-clean-build-acceptance-v1",scope:"independently restored new empty candidate only",cleanCandidateCompositionAccepted:true,
- financialCorrections:{technicalMappingAcceptance:{technicalTestsPassed:true},accountingDocumentClosure:{documentMismatches:0,orphanJournalEntries:0,liabilityDifference:0},quickDepositReceipt:{separatePostingVerified:true,automaticGL:false},operationalCutoverApproved:false},
+ financialCorrections:{signupDepositMountedRetryVerified:true,technicalMappingAcceptance:{technicalTestsPassed:true},accountingDocumentClosure:{documentMismatches:0,orphanJournalEntries:0,liabilityDifference:0},quickDepositReceipt:{separatePostingVerified:true,automaticGL:false},operationalCutoverApproved:false},
  messaging:{committedSourceCrosswalkPassed:true,committedPaymentQueuePassed:true,independentLateDiscoveryAndBacklogPassed:true,localV2Preflight:{legacyOrActiveRunBlockers:0,unfencedMessages:0,cutoverAuthorized:false},hostedCutoverApproved:false},
  browser:{revision,verificationOnlyReconnectVerified:true,sameCycleRecoveryEvidence:{realAuthenticatedHttp:true,syntheticHistoricalGrant:true,freshCommittedGrant:true,expiredAloneDenied:true,foreignDeviceDenied:true,exactReplay:true,changedPayloadDenied:true,pendingReviewRows:1,invoiceRows:0,crossCycleApproved:false},mountedFieldQueueEvidence:{financialOrMessagingQueries:0},ownMountedFieldColdCapture:{elapsed48Hours:false},ownMountedFieldReplay:{unconfirmedCommitRetainedDraft:true,exactAuthenticatedReplay:true,acknowledgedAfterReload:true,pendingReviewRows:1,invoiceRows:0,issuanceDisabled:true},hostedBrowserApproved:false,offlineBusinessWorkflowApproved:false},
  restoredLockCohort:{scope:"restored catalog fingerprints only",relations:14,routines:10,routineDigest:"c".repeat(64),triggerDefinitions:39,foreignKeys:82,localFkDetailDigest:"e".repeat(64),localFkWithReferentialWrites:2,incomingExternalForeignKeys:32,incomingFkDetailDigest:"d".repeat(64),incomingFkWithReferentialWrites:4,hostedCompatibilityApproved:false,globalOrderApproved:false},
@@ -82,6 +82,8 @@ test("rejects stale, incomplete, failed, duplicated or widened evidence",()=>{
   x=>x[2].protectedArchiveFingerprintReview.relationStructureVerified=false,
   x=>x[2].protectedArchiveFingerprintReview.fullExecutableDdlVerified=true,
   x=>x[2].financialCorrections.accountingDocumentClosure.liabilityDifference=1,
+  x=>delete x[2].financialCorrections.signupDepositMountedRetryVerified,
+  x=>x[2].financialCorrections.signupDepositMountedRetryVerified=false,
   x=>x[2].messaging.localV2Preflight.unfencedMessages=1,x=>x[2].browser.verificationOnlyReconnectVerified=false,
   x=>delete x[2].collectorLockBoundary.scopedLockChecks.accountBeforeSiteLinkAndRollback,
   x=>delete x[2].collectorLockBoundary.scopedLockChecks.interSiteGlAccountOrderAndReplay,
