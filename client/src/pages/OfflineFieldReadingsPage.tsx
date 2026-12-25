@@ -120,7 +120,12 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
     if(!alive.current)throw new Error("تغير نطاق الحساب.");
     if(action==="issue"){
      if(!latestOnline.current||navigator.onLine!==true)throw new Error("يجب الاتصال بالخادم لإصدار التصريح.");
-     if(prior&&(await readPendingFieldReadings(prior.binding)).length)throw new Error("أرسل المسودات القائمة قبل تجديد التصريح.");
+     if(prior&&pins){
+      const priorState=await inspectCandidateReadingGrant(prior.token,pins,Math.floor(observedNow()/1000));
+      if(!priorState)throw new Error("تعذر التحقق من التصريح المحفوظ؛ لم يُستبدل التصريح أو تُحذف المسودات.");
+      if(!alive.current||!latestOnline.current||navigator.onLine!==true)throw new Error("تغير نطاق الحساب أو الاتصال.");
+      if((await readPendingFieldReadings(prior.binding)).length)throw new Error("أرسل المسودات القائمة قبل تجديد التصريح.");
+     }
      if(!alive.current||!latestOnline.current||navigator.onLine!==true)throw new Error("تغير نطاق الحساب أو الاتصال.");
      const grant=await issue.mutateAsync({siteId:scope.siteId});
      if(!alive.current||!fieldGrantMatchesScope(grant,scope)||

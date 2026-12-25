@@ -108,6 +108,8 @@ test('legacy target placement is unverified, not presumed wrong or equal', () =>
   const result = compareTargetReadiness(v2Fixture(), target);
   assert.deepEqual(result.differences, []);
   assert.deepEqual(result.managedPgTrgmPlacement, { candidate: 'MATCH', target: 'UNVERIFIED' });
+  assert.equal(result.extensionSchemaComparisonComplete, false);
+  assert.equal(compareTargetReadiness(v2Fixture(), v2Fixture()).extensionSchemaComparisonComplete, true);
   assert.equal(result.hostedCompatibilityApproved, false);
 });
 

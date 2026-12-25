@@ -42,6 +42,20 @@ it("does not read drafts for a grant that failed authentication",async()=>{
  expect(screen.queryByText(/المسودات: 1/)).toBeNull();
 });
 
+it("does not read drafts or replace an unauthenticated stored grant on renew",async()=>{
+ vi.stubGlobal("navigator",{...navigator,locks:{},onLine:true});
+ mock.online=true;
+ mock.grant.mockResolvedValue({token:"invalid",expiresAt:Math.floor(Date.now()/1000)+100,binding:{siteId:11}});
+ mock.verify.mockResolvedValue(null);
+ render(<OfflineFieldReadingsPage siteId={11}/>);
+ await act(async()=>{});
+ await act(async()=>{fireEvent.click(screen.getByRole("button",{name:"إصدار أو تجديد التصريح"}));});
+ expect(mock.verify.mock.calls.length).toBeGreaterThanOrEqual(2);
+ expect(mock.drafts).not.toHaveBeenCalled();
+ expect(mock.issue).not.toHaveBeenCalled();
+ expect(screen.getByText(/تعذر التحقق من التصريح المحفوظ/)).toBeTruthy();
+});
+
 it("does not publish a stale online roster after going offline without a local lease",async()=>{
  vi.stubGlobal("navigator",{...navigator,locks:{}});
  mock.online=true;

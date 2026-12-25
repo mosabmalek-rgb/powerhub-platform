@@ -21,7 +21,7 @@ jobs:
         with:
           node-version: 24
       - name: Verify acceptance aggregator rejects incomplete or stale evidence
-        run: node --test scripts/pr359-cba-unified-acceptance.test.mjs scripts/pr359-cba-repaired-history-evidence.test.mjs scripts/pr359-cba-partial-lock-order.test.mjs
+        run: node --test scripts/pr359-cba-unified-acceptance.test.mjs scripts/pr359-cba-repaired-history-evidence.test.mjs scripts/pr359-cba-partial-lock-order.test.mjs scripts/pr359-cba-compare-target-readiness.test.mjs
       - name: Join the three independent workflow results for this exact commit
         env:
           GH_TOKEN: ${{ github.token }}

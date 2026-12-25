@@ -2,9 +2,24 @@
 -- schema, with psql -v cba_preflight_tenant_id=<id>. This does not retire,
 -- drain, acknowledge, retry, or send anything and is not a cutover decision.
 -- No message bodies, recipients, operation keys or provider identifiers.
-WITH scope AS (
+WITH visibility AS (
+ SELECT NOT EXISTS (
+   SELECT 1 FROM unnest(ARRAY[
+     'public.tenants'::regclass,
+     'public.powerhub_message_automations'::regclass,
+     'public.powerhub_message_automation_runs'::regclass,
+     'public.powerhub_payment_completion_targets_v2'::regclass,
+     'public.powerhub_payment_completion_events_v2'::regclass,
+     'public.payments'::regclass,
+     'public.subscribers'::regclass,
+     'public.invoices'::regclass,
+     'public.notification_messages'::regclass
+   ]) AS source(relation_oid) WHERE row_security_active(source.relation_oid)
+ ) AS full_visibility
+), scope AS (
  SELECT requested.tenant_id,EXISTS(SELECT 1 FROM public.tenants t WHERE t.id=requested.tenant_id) AS tenant_exists
  FROM (SELECT :'cba_preflight_tenant_id'::bigint AS tenant_id) requested
+ CROSS JOIN visibility v WHERE v.full_visibility
 ), runs AS (
  SELECT r.automation_id,
    count(*) FILTER (WHERE r.status='processing' AND r.producer_attempt_id IS NULL) AS legacy_processing,
@@ -253,4 +268,9 @@ LEFT JOIN runs r ON r.automation_id IS NOT DISTINCT FROM k.automation_id
 LEFT JOIN messages m ON m.automation_id IS NOT DISTINCT FROM k.automation_id
 LEFT JOIN payment_targets pt ON pt.automation_id=k.automation_id
 LEFT JOIN subscriber_backlog sb ON sb.automation_id=k.automation_id
-ORDER BY k.automation_id NULLS LAST;
+UNION ALL
+SELECT :'cba_preflight_tenant_id'::bigint, NULL::bigint,
+ NULL::bigint, NULL::bigint, NULL::bigint, NULL::bigint, NULL::bigint, NULL::bigint, NULL::bigint, NULL::bigint, NULL::bigint,
+ 'PREFLIGHT_SOURCE_VISIBILITY_UNVERIFIED', false
+FROM visibility WHERE NOT full_visibility
+ORDER BY automation_id NULLS LAST;

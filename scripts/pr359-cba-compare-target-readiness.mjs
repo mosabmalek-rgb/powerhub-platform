@@ -98,7 +98,8 @@ export function compareTargetReadiness(candidate, target) {
     for (const role of roles) record(`routine:${k}:execute:${role}`, a.executeRoles[role], b.executeRoles[role]);
   }
   for (const k of extensions) record(`extension:${k}`, candidate.extensions[k], target.extensions[k]);
-  if (candidate.format === formatV2 && target.format === formatV2) {
+  const extensionSchemaComparisonComplete = candidate.format === formatV2 && target.format === formatV2;
+  if (extensionSchemaComparisonComplete) {
     for (const k of extensions) record(`extensionSchema:${k}`, candidate.extensionSchemas[k], target.extensionSchemas[k]);
   }
   const pgTrgmPlacement = snapshot => snapshot.format !== formatV2 ? 'UNVERIFIED'
@@ -108,6 +109,7 @@ export function compareTargetReadiness(candidate, target) {
     JSON.stringify(candidate.managedRealtime.definition_sha256), JSON.stringify(target.managedRealtime.definition_sha256));
   return { catalogOnly: true, inspectedCatalogFieldsMatch: differences.length === 0, differences,
     // Session privilege and scheduler settings describe observation context, not schema parity.
+    extensionSchemaComparisonComplete,
     managedPgTrgmPlacement: { candidate: pgTrgmPlacement(candidate), target: pgTrgmPlacement(target) },
     observation: { candidate: candidate.session, target: target.session },
     appDatabasePairingVerified: false, hostedCompatibilityApproved: false, restoreOrReleaseAuthorized: false };
@@ -119,7 +121,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const [candidate, target] = process.argv.slice(2).map(file => JSON.parse(readFileSync(file, 'utf8')));
     const report = compareTargetReadiness(candidate, target);
     console.log(JSON.stringify(report, null, 2));
-    if (!report.inspectedCatalogFieldsMatch) process.exitCode = 2;
+    if (!report.inspectedCatalogFieldsMatch || !report.extensionSchemaComparisonComplete) process.exitCode = 2;
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

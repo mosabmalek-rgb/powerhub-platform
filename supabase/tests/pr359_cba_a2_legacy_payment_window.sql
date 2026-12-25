@@ -71,7 +71,23 @@ SAVEPOINT filtered_visibility;
 GRANT SELECT ON public.powerhub_message_automations,public.payments,public.subscribers,
  public.powerhub_payment_completion_events_v2,public.powerhub_payment_completion_targets_v2,
  public.notification_messages,public.powerhub_message_automation_runs TO authenticated;
+GRANT SELECT ON public.tenants,public.invoices TO authenticated;
+\set cba_preflight_tenant_id :cba_legacy_tenant_id
 SET LOCAL ROLE authenticated;
+CREATE TEMP VIEW cutover_filtered_visibility AS
+-- @CBA_REFUND_EVENT_PREFLIGHT_QUERY@
+DO $filtered_cutover_visibility$
+BEGIN
+ IF (SELECT count(*) FROM cutover_filtered_visibility) <> 1
+ OR NOT EXISTS (SELECT 1 FROM cutover_filtered_visibility
+    WHERE disposition='PREFLIGHT_SOURCE_VISIBILITY_UNVERIFIED'
+      AND automation_id IS NULL AND legacy_processing IS NULL
+      AND legacy_processing_expired IS NULL AND legacy_terminal IS NULL
+      AND v2_processing IS NULL AND v2_processing_expired IS NULL
+      AND v2_processing_missing_lease IS NULL AND unfenced_messages IS NULL
+      AND unfenced_provider_started IS NULL AND fenced_messages IS NULL AND NOT cutover_authorized)
+ THEN RAISE EXCEPTION 'CB_A_CUTOVER_PREFLIGHT_FILTERED_SNAPSHOT_FALSE_COVERAGE'; END IF;
+END $filtered_cutover_visibility$;
 CREATE TEMP VIEW legacy_filtered_visibility AS
 -- @CBA_LEGACY_PAYMENT_WINDOW_QUERY@
 DO $filtered_visibility$
