@@ -17,20 +17,23 @@ BEGIN
 END
 $reuse_visibility$;
 SELECT jsonb_build_object(
- 'format','powerhub-staging-reuse-worker-inventory-v1',
+ 'format','powerhub-staging-reuse-worker-inventory-v2',
  'snapshot_at',transaction_timestamp(),
  'read_only',current_setting('transaction_read_only')::boolean,
  'cron_active_or_unknown',(SELECT count(*) FROM cron.job WHERE active IS DISTINCT FROM false),
  'cron_inflight_or_open',(SELECT count(*) FROM cron.job_run_details WHERE end_time IS NULL OR status IN ('starting','connecting','sending','running')),
  'net_requests_still_queued',(SELECT count(*) FROM net.http_request_queue),
  'legacy_automation_status_counts',(SELECT coalesce(jsonb_object_agg(status,rows),'{}'::jsonb)
-   FROM (SELECT CASE WHEN status::text IN ('pending','processing','queued','running','completed','skipped','needs_review','sent','delivered','read','failed','cancelled') THEN status::text ELSE '(other)' END AS status,count(*) AS rows FROM public.powerhub_message_automation_runs GROUP BY 1)s),
+   FROM (SELECT CASE WHEN status::text IN ('pending','processing','queued','running','completed','skipped','needs_review','submitted','sent','delivered','read','failed','cancelled') THEN status::text ELSE '(other)' END AS status,count(*) AS rows FROM public.powerhub_message_automation_runs GROUP BY 1)s),
  'notification_status_counts',(SELECT coalesce(jsonb_object_agg(status,rows),'{}'::jsonb)
-   FROM (SELECT CASE WHEN status::text IN ('pending','processing','queued','running','completed','skipped','needs_review','sent','delivered','read','failed','cancelled') THEN status::text ELSE '(other)' END AS status,count(*) AS rows FROM public.notification_messages GROUP BY 1)s),
+   FROM (SELECT CASE WHEN status::text IN ('pending','processing','queued','running','completed','skipped','needs_review','submitted','sent','delivered','read','failed','cancelled') THEN status::text ELSE '(other)' END AS status,count(*) AS rows FROM public.notification_messages GROUP BY 1)s),
  'sms_legacy_status_counts',(SELECT coalesce(jsonb_object_agg(status,rows),'{}'::jsonb)
-   FROM (SELECT CASE WHEN status::text IN ('pending','processing','queued','running','completed','skipped','needs_review','sent','delivered','read','failed','cancelled') THEN status::text ELSE '(other)' END AS status,count(*) AS rows FROM public.sms_dispatch_queue GROUP BY 1)s),
+   FROM (SELECT CASE WHEN status::text IN ('pending','processing','queued','running','completed','skipped','needs_review','submitted','sent','delivered','read','failed','cancelled') THEN status::text ELSE '(other)' END AS status,count(*) AS rows FROM public.sms_dispatch_queue GROUP BY 1)s),
  'open_or_unclear_provider_requests',(SELECT count(*) FROM public.notification_messages WHERE provider_request_started_at IS NOT NULL
-   AND (status IS NULL OR status::text NOT IN ('sent','delivered','read','failed','cancelled'))),
+   -- A local failure/cancellation cannot by itself settle a started request.
+   -- A positive status without a correlation ID is also not a resolved local record.
+   AND (status IS NULL OR status::text NOT IN ('submitted','sent','delivered','read')
+     OR provider_message_id IS NULL OR btrim(provider_message_id::text)='')),
  'external_receivers_verified',false,'external_workers_drained',false,
  'message_dispatch_authorized',false,'release_authorized',false);
 ROLLBACK;

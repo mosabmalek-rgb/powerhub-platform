@@ -4,13 +4,16 @@ CREATE SCHEMA net;
 CREATE TABLE cron.job(active boolean);
 CREATE TABLE cron.job_run_details(end_time timestamptz,status text);
 CREATE TABLE net.http_request_queue(id integer);
-CREATE TABLE public.notification_messages(status text, provider_request_started_at timestamptz);
+CREATE TABLE public.notification_messages(status text, provider_request_started_at timestamptz, provider_message_id text);
 CREATE TABLE public.powerhub_message_automation_runs(status text);
 CREATE TABLE public.sms_dispatch_queue(status text);
 INSERT INTO cron.job VALUES(false),(true),(NULL);
 INSERT INTO cron.job_run_details VALUES (NULL,'running'),(now(),'failed');
 INSERT INTO net.http_request_queue VALUES (1);
-INSERT INTO public.notification_messages VALUES ('needs_review',now()),('delivered',now()),('unrecognized-fixture-text',now());
+INSERT INTO public.notification_messages VALUES
+ ('needs_review',now(),NULL),('delivered',now(),'fixture-delivered'),('unrecognized-fixture-text',now(),NULL),
+ ('submitted',now(),'fixture-submitted'),('failed',now(),NULL),('cancelled',now(),'fixture-cancelled'),
+ ('sent',now(),NULL),('read',now(),' '),('failed',NULL,NULL);
 INSERT INTO public.powerhub_message_automation_runs VALUES ('processing'),('completed');
 INSERT INTO public.sms_dispatch_queue VALUES ('pending');
 CREATE ROLE ph_reuse_worker_scoped;
