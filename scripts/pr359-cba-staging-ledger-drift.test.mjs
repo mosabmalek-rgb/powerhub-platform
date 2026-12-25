@@ -1,0 +1,39 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { inspectStagingLedger as inspect } from './pr359-cba-staging-ledger-drift.mjs';
+
+const v1='20260101000000', v2='20260102000000', v3='20260103000000';
+const row=(version,name)=>({version,name});
+
+test('append-only shapes still do not prove content equality or authorize install', () => {
+  const result=inspect([v1+'_base.sql',v2+'_new.sql'],[row(v1,'base')]);
+  assert.equal(result.appendOnlyShape,true);
+  assert.deepEqual(result.unverifiedNewerVersions,[v2]);
+  assert.equal(result.sqlContentVerified,false);
+  assert.equal(result.installationAuthorized,false);
+});
+test('aliases, unmatched versions and historical gaps block append-only recipes', () => {
+  const result=inspect(['0001_base.sql','20250904_owner.sql',v1+'_first.sql',v3+'_last.sql'],[row(v2,'base'),row(v3,'last')]);
+  assert.equal(result.appendOnlyShape,false);
+  assert.deepEqual(result.sameNameDifferentVersion,[{version:v2,name:'base',localFiles:['0001_base.sql']}]);
+  assert.deepEqual(result.missingNotAfterWatermark,['0001','20250904',v1]);
+  assert.deepEqual(result.remoteOnlyVersions,[v2]);
+  assert.deepEqual(result.unverifiedNewerVersions,[]);
+});
+test('same-version different name and multiple files at one version are distinguished', () => {
+  const files=[v1+'_one.sql',v1+'_two.sql',v2+'_three.sql'];
+  const result=inspect(files,[row(v1,'one'),row(v2,'other')]);
+  assert.deepEqual(result.ambiguousLocalVersions,[v1]);
+  assert.deepEqual(result.sameVersionDifferentName,[v2]);
+  assert.equal(result.appendOnlyShape,false);
+});
+test('duplicate ledger name cannot masquerade as matched history', () => {
+  const result=inspect([v1+'_base.sql',v2+'_base.sql'],[row(v1,'base'),row(v2,'base')]);
+  assert.deepEqual(result.ambiguousRemoteNames,['base']);
+  assert.deepEqual(result.ambiguousLocalNames,['base']);
+  assert.equal(result.appendOnlyShape,false);
+});
+test('empty, malformed and duplicate ledger versions fail closed', () => {
+  for (const invalid of [[],[row(v1,'base'),row(v1,'base')],[row(20260101000000,'base')],[row(v1,null)]])
+    assert.throws(()=>inspect([v1+'_base.sql'],invalid), /required|invalid/i);
+});
