@@ -117,7 +117,14 @@ test("the compiled worker boots actual Express on loopback and keeps scheduled s
  try {
   Object.assign(process.env,local);
   const env={...local,ASSETS:{fetch(){throw new Error("An API request must never fall back to static assets");}}};
-  const denied=await worker.fetch(new Request(host+"/api/scheduled/process-invoice-notifications",{method:"POST"}),env,{});
+  const scheduled=()=>new Request(host+"/api/scheduled/process-invoice-notifications",{method:"POST"});
+  const missingMode={...env};
+  delete missingMode.POWERHUB_PAUSE_SCHEDULED_JOBS;
+  const edgeDenied=await worker.fetch(scheduled(),missingMode,{});
+  assert.equal(edgeDenied.status,410);
+  assert.deepEqual(await edgeDenied.json(),{error:"scheduled_jobs_disabled"});
+  assert.equal(bridgeStarts,0,"an implicit or disagreeing mode must stop at Pages, without invoking Express");
+  const denied=await worker.fetch(scheduled(),env,{});
   assert.equal(denied.status,410,"request must reach Express and stop at the scheduler pause");
   assert.deepEqual(await denied.json(),{error:"scheduled_jobs_disabled"});
   assert.equal(hasNoStore(denied),true);

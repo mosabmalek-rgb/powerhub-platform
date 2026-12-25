@@ -23,3 +23,13 @@ export function pagesRuntimeReady(env, runtime, buildTarget, buildPublishableKey
   && runtime.SUPABASE_SERVICE_ROLE_KEY === env.SUPABASE_SERVICE_ROLE_KEY
   && runtime.JWT_SECRET === env.JWT_SECRET;
 }
+
+/** Pages must not inherit an implicit enabled default from the legacy Express routes. */
+export function pagesSchedulerConfigAllowsHandoff(env, runtime) {
+ const pause = env.POWERHUB_PAUSE_SCHEDULED_JOBS;
+ if (pause !== runtime.POWERHUB_PAUSE_SCHEDULED_JOBS) return false;
+ if (pause === "true") return true; // Express must still enforce the pause.
+ if (pause !== "false") return false;
+ const secret = env.CRON_SECRET;
+ return typeof secret === "string" && secret.trim().length > 0 && secret === runtime.CRON_SECRET;
+}

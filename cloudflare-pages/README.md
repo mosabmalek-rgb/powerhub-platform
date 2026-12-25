@@ -17,6 +17,11 @@ For any later approved deployment, set the same target/public values plus
 `SUPABASE_SERVICE_ROLE_KEY` and `JWT_SECRET` only as target-authorized runtime
 secrets, never build inputs. A build-origin mismatch blocks Express before
 initialization. Preserve the existing Express route, role, and scheduler checks.
+For Pages preparation explicitly configure `POWERHUB_PAUSE_SCHEDULED_JOBS=true`.
+Pages blocks legacy scheduled routes when the value is missing, malformed, or
+different in the runtime. An explicit `false` would also require a matching
+runtime `CRON_SECRET` and separate cutover authorization; this guard is not
+evidence of producer isolation or permission to enable it.
 The Pages liveness route does not attest to app readiness, actual credential
 scope, Android cutover or provider/cron isolation. Keep scheduled jobs and
 provider egress disabled during isolated acceptance. No hosted sender test or

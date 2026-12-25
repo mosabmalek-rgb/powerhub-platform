@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { resolvePagesBuildTarget, pagesRuntimeReady } from "./target.mjs";
+import { resolvePagesBuildTarget, pagesRuntimeReady, pagesSchedulerConfigAllowsHandoff } from "./target.mjs";
 import { reviewedTrialOrigins } from "../scripts/pr359-cba-supabase-origins.mjs";
 const target="https://cccccccccccccccccccc.supabase.co";
 const key="sb_publishable_isolated_fixture";
@@ -33,4 +33,22 @@ test("rejects both trial projects even when browser, server and inspected target
  }
  assert.throws(()=>resolvePagesBuildTarget({...env,POWERHUB_APPROVED_SUPABASE_ORIGIN:undefined}),/explicit HTTPS origin/);
  assert.throws(()=>resolvePagesBuildTarget({...env,VITE_SUPABASE_PUBLISHABLE_KEY:"sb_secret_fixture"}),/Browser build/);
+});
+
+test("Pages legacy schedule requires an explicit consistent mode and credential to enable",()=>{
+ const allowed=pagesSchedulerConfigAllowsHandoff;
+ assert.equal(allowed({},{}),false);
+ for(const mode of ["","TRUE","0","invalid",undefined]){
+  assert.equal(allowed({POWERHUB_PAUSE_SCHEDULED_JOBS:mode},{POWERHUB_PAUSE_SCHEDULED_JOBS:mode}),false);
+ }
+ const paused={POWERHUB_PAUSE_SCHEDULED_JOBS:"true"};
+ const enabled={POWERHUB_PAUSE_SCHEDULED_JOBS:"false",CRON_SECRET:"only-test-secret"};
+ assert.equal(allowed(paused,paused),true);
+ assert.equal(allowed(paused,enabled),false);
+ assert.equal(allowed(enabled,paused),false);
+ assert.equal(allowed(enabled,{...enabled,CRON_SECRET:undefined}),false);
+ assert.equal(allowed(enabled,{...enabled,CRON_SECRET:"not-the-same"}),false);
+ const blank={...enabled,CRON_SECRET:"  "};
+ assert.equal(allowed(blank,blank),false);
+ assert.equal(allowed(enabled,enabled),true);
 });

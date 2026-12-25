@@ -5,7 +5,7 @@
  */
 import { createServer } from "node:http";
 import { httpServerHandler } from "cloudflare:node";
-import { pagesRuntimeReady } from "./target.mjs";
+import { pagesRuntimeReady, pagesSchedulerConfigAllowsHandoff } from "./target.mjs";
 declare const __POWERHUB_PAGES_TARGET__: string;
 declare const __POWERHUB_PAGES_PUBLIC_KEY__: string;
 
@@ -18,6 +18,8 @@ interface PagesEnv {
   JWT_SECRET?: string;
   POWERHUB_CLOUDFLARE_PAGES?: string;
   POWERHUB_APPROVED_SUPABASE_ORIGIN?: string;
+  POWERHUB_PAUSE_SCHEDULED_JOBS?: string;
+  CRON_SECRET?: string;
 }
 
 const commonHeaders = {
@@ -63,6 +65,9 @@ export default {
     }
     if (api) {
       if (!pagesRuntimeReady(env, process.env, __POWERHUB_PAGES_TARGET__, __POWERHUB_PAGES_PUBLIC_KEY__)) return json(503, { status: "not_ready", service: "powerhub-platform", error: "server_configuration_required" });
+      if (/^\/api\/scheduled(?:\/|$)/.test(pathname) && !pagesSchedulerConfigAllowsHandoff(env, process.env)) {
+        return json(410, { error: "scheduled_jobs_disabled" });
+      }
       // The existing Express server handles all API routes, including auth and
       // authorization. No direct database access is added by this adapter.
       try {
