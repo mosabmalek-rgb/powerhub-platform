@@ -24,7 +24,7 @@ test("rejects empty, truncated, repeated or invented witnesses",()=>{
 });
 
 test("inter-site row rank is bound to the actual posting witness and never certifies a global order",()=>{
- const collector={orderedLockWitnesses:[...restoredLockWitnessOrder],scopedLockChecks:{interSiteGlAccountOrderAndReplay:true},globalLockOrderApproved:false};
+ const collector={orderedLockWitnesses:[...restoredLockWitnessOrder],scopedLockChecks:{interSiteGlAccountOrderAndReplay:true,interSiteTransferCalendarBeforeSettlement:true},globalLockOrderApproved:false};
  const result=buildValidatedCollectorLockOrder(collector);
  assert.deepEqual(result.edges.filter(e=>e.from.startsWith("inter_gl_")||e.to.startsWith("inter_gl_")),[{
   from:"inter_gl_account_lo",to:"inter_gl_account_hi",witnesses:["inter_site_gl_lower_before_higher"]
@@ -36,4 +36,25 @@ test("inter-site row rank is bound to the actual posting witness and never certi
  assert.throws(()=>buildValidatedCollectorLockOrder({...collector,scopedLockChecks:{interSiteGlAccountOrderAndReplay:false}}),/missing actual inter-site/);
  assert.throws(()=>buildValidatedCollectorLockOrder({...collector,globalLockOrderApproved:true}),/does not authorize global/);
  assert.throws(()=>buildValidatedCollectorLockOrder({...collector,orderedLockWitnesses:[]}),/lock witnesses/);
+});
+
+test("both transfer calendar locks precede either settlement lock without asserting settlement or GL rank",()=>{
+ const scopedLockChecks={interSiteGlAccountOrderAndReplay:true,interSiteTransferCalendarBeforeSettlement:true};
+ const collector={orderedLockWitnesses:[...restoredLockWitnessOrder],scopedLockChecks,globalLockOrderApproved:false};
+ const r=buildValidatedCollectorLockOrder(collector);
+ const witness="inter_site_transfer_calendar_before_settlement";
+ assert.deepEqual(r.edges.filter(e=>e.witnesses.includes(witness)),[
+  {from:"inter_transfer_calendar_lo",to:"inter_transfer_calendar_hi",witnesses:[witness]},
+  {from:"inter_transfer_calendar_pair",to:"inter_transfer_settlement_lo",witnesses:[witness]},
+  {from:"inter_transfer_calendar_pair",to:"inter_transfer_settlement_hi",witnesses:[witness]},
+ ]);
+ assert.deepEqual(r.heldSetDependencies.inter_transfer_calendar_pair,["inter_transfer_calendar_lo","inter_transfer_calendar_hi"]);
+ assert.ok(!r.edges.some(e=>e.from.startsWith("inter_transfer_")&&e.to.startsWith("inter_gl_")));
+ assert.equal(buildObservedPartialLockOrder(collector.orderedLockWitnesses).nodes.inter_transfer_calendar_lo,undefined);
+ for(const value of [undefined,false]){
+  assert.throws(()=>buildValidatedCollectorLockOrder({...collector,scopedLockChecks:{
+   ...scopedLockChecks,interSiteTransferCalendarBeforeSettlement:value
+  }}),/missing actual inter-site transfer calendar order/);
+ }
+ assert.equal(r.globalOrderApproved,false);
 });

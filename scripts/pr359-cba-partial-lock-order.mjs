@@ -5,6 +5,11 @@ const nodes={
  cash_row:"row:company_accounts(tenant,account)",
  inter_gl_account_lo:"row:company_accounts(tenant,lower_account_id);inter-site-GL-posting-only",
  inter_gl_account_hi:"row:company_accounts(tenant,higher_account_id);inter-site-GL-posting-only",
+ inter_transfer_calendar_lo:"advisory:accrual-period(tenant,lower_site_id,month);inter-site-transfer-creation-only",
+ inter_transfer_calendar_hi:"advisory:accrual-period(tenant,higher_site_id,month);inter-site-transfer-creation-only",
+ inter_transfer_calendar_pair:"held-set:two_accrual-period_keys(tenant,ordered-sites,month);inter-site-transfer-creation-only",
+ inter_transfer_settlement_lo:"advisory:financial-settlement-site(tenant,lower_site_id);inter-site-transfer-creation-only",
+ inter_transfer_settlement_hi:"advisory:financial-settlement-site(tenant,higher_site_id);inter-site-transfer-creation-only",
  account_site_link:"row:company_account_sites(tenant,account,site);link-update-only",
  stock_lo:"advisory:inventory-stock(tenant,warehouse,lower-item)",
  stock_hi:"advisory:inventory-stock(tenant,warehouse,higher-item)",
@@ -39,29 +44,42 @@ export function buildObservedPartialLockOrder(ids) {
  return buildGraph(ids,false);
 }
 
-// The collector artifact has a separate, exact, validated witness for the
-// actual posting procedure. Do not widen its evidence to other account paths.
+// Collector-only edges come from exact, distinct witnessed procedures.
+// Do not infer a universal order or conflate transfer creation and GL posting.
 export function buildValidatedCollectorLockOrder(collector) {
  assert.deepEqual(collector?.orderedLockWitnesses,restoredLockWitnessOrder,"missing, duplicated, or unknown lock witnesses");
  assert.equal(collector?.scopedLockChecks?.interSiteGlAccountOrderAndReplay,true,"missing actual inter-site GL account order and replay");
+ assert.equal(collector?.scopedLockChecks?.interSiteTransferCalendarBeforeSettlement,true,"missing actual inter-site transfer calendar order");
  assert.equal(collector?.globalLockOrderApproved,false,"collector does not authorize global order");
  return buildGraph(collector.orderedLockWitnesses,true);
 }
 
-function buildGraph(ids,includeInterSiteGl) {
- const witnessed=includeInterSiteGl?{...specs,inter_site_gl_lower_before_higher:[["inter_gl_account_lo","inter_gl_account_hi"]]}:specs;
- const included=includeInterSiteGl?[...ids,"inter_site_gl_lower_before_higher"]:ids;
+const collectorSpecs={
+ inter_site_gl_lower_before_higher:[["inter_gl_account_lo","inter_gl_account_hi"]],
+ inter_site_transfer_calendar_before_settlement:[
+  ["inter_transfer_calendar_lo","inter_transfer_calendar_hi"],
+  ["inter_transfer_calendar_pair","inter_transfer_settlement_lo"],
+  ["inter_transfer_calendar_pair","inter_transfer_settlement_hi"],
+ ],
+};
+const baseHeldSets={stock_pair:["stock_lo","stock_hi"]};
+const collectorHeldSets={inter_transfer_calendar_pair:["inter_transfer_calendar_lo","inter_transfer_calendar_hi"]};
+
+function buildGraph(ids,includeCollector) {
+ const witnessed=includeCollector?{...specs,...collectorSpecs}:specs;
+ const included=includeCollector?[...ids,...Object.keys(collectorSpecs)]:ids;
  const edges=new Map();
  for(const witness of included)for(const [from,to] of witnessed[witness]){
   const id=from+"->"+to;
   if(!edges.has(id))edges.set(id,{from,to,witnesses:[]});
   edges.get(id).witnesses.push(witness);
  }
- const reportedNodes=Object.fromEntries(Object.entries(nodes).filter(([key])=>includeInterSiteGl||!key.startsWith("inter_gl_")));
+ const reportedNodes=Object.fromEntries(Object.entries(nodes).filter(([key])=>includeCollector||(!key.startsWith("inter_gl_")&&!key.startsWith("inter_transfer_"))));
  const active=new Set(Object.keys(reportedNodes));
  // Model membership, separately from witnessed edges. The held-set node
- // becomes satisfied only once both ordered stock-key nodes are reached.
- const arcs=[...edges.values(),{from:"stock_lo",to:"stock_pair"},{from:"stock_hi",to:"stock_pair"}];
+ // becomes satisfied only once both component keys are reached.
+ const heldSets=includeCollector?{...baseHeldSets,...collectorHeldSets}:baseHeldSets;
+ const arcs=[...edges.values(),...Object.entries(heldSets).flatMap(([to,members])=>members.map(from=>({from,to})))];
  const layers=[];
  while(active.size){
   const ready=[...active].filter(node=>!arcs.some(arc=>arc.to===node&&active.has(arc.from))).sort();
@@ -70,6 +88,6 @@ function buildGraph(ids,includeInterSiteGl) {
   for(const node of ready)active.delete(node);
  }
  return {scope:"selected restored witness resource classes only",nodes:reportedNodes,
-  edges:[...edges.values()],heldSetDependencies:{stock_pair:["stock_lo","stock_hi"]},
+  edges:[...edges.values()],heldSetDependencies:heldSets,
   topologicalLayers:layers,globalOrderApproved:false,hostedCompatibilityApproved:false};
 }
