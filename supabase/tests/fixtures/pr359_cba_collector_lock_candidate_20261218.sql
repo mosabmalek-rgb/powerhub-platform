@@ -444,6 +444,17 @@ DECLARE
    WHERE a.tenant_id=p_tenant_id AND a.id IN (p_from_account_id,p_to_account_id)
    ORDER BY a.id FOR UPDATE;$new$;
   inter_site_period_anchor constant text:=$period$v_period:=to_char(clock_timestamp() AT TIME ZONE 'Asia/Gaza','YYYY-MM');$period$;
+  inter_site_calendar_locks constant text:=$calendar_locks$PERFORM pg_advisory_xact_lock(hashtextextended(
+   'powerhub:accrual-period:'||p_tenant_id||':'||least(p_from_site_id,p_to_site_id)||':'||v_period,0));
+ PERFORM pg_advisory_xact_lock(hashtextextended(
+   'powerhub:accrual-period:'||p_tenant_id||':'||greatest(p_from_site_id,p_to_site_id)||':'||v_period,0));
+ $calendar_locks$;
+  inter_site_transaction_period constant text:=$tx_month$v_period:=to_char(now() AT TIME ZONE 'Asia/Gaza','YYYY-MM');
+ $tx_month$;
+  inter_site_period_still_current constant text:=$period_check$IF v_period IS DISTINCT FROM to_char(clock_timestamp() AT TIME ZONE 'Asia/Gaza','YYYY-MM') THEN
+   RAISE EXCEPTION 'B310_TRANSFER_PERIOD_CHANGED_WHILE_WAITING' USING ERRCODE='40001';
+ END IF;
+ $period_check$;
   inter_site_settlement_locks constant text:=$site_locks$PERFORM pg_advisory_xact_lock(hashtextextended(
    'powerhub-financial-settlement-site:'||p_tenant_id::text||':'||least(p_from_site_id,p_to_site_id)::text,0));
  PERFORM pg_advisory_xact_lock(hashtextextended(
@@ -473,10 +484,16 @@ BEGIN
       IF (length(expected)-length(replace(expected,inter_site_period_anchor,'')))/length(inter_site_period_anchor)<>1
          OR strpos(expected,inter_site_period_anchor)<=strpos(expected,replacement)
          OR strpos(expected,inter_site_period_anchor)>=strpos(expected,'INSERT INTO public.account_transactions')
+         OR strpos(expected,'powerhub:accrual-period:')<>0
+         OR (SELECT pg_get_expr(d.adbin,d.adrelid) FROM pg_attrdef d JOIN pg_attribute a
+             ON a.attrelid=d.adrelid AND a.attnum=d.adnum
+             WHERE d.adrelid='public.account_transactions'::regclass AND a.attname='occurred_at')
+            IS DISTINCT FROM 'now()'
          OR strpos(expected,'powerhub-financial-settlement-site:')<>0 THEN
         RAISE EXCEPTION 'CB_A_INTER_SITE_SETTLEMENT_PRELOCK_SOURCE_DRIFT';
       END IF;
-      expected:=replace(expected,inter_site_period_anchor,inter_site_settlement_locks||inter_site_period_anchor);
+      expected:=replace(expected,inter_site_period_anchor,inter_site_transaction_period||
+        inter_site_calendar_locks||inter_site_settlement_locks||inter_site_period_still_current);
     END IF;
     IF expected ~* raw_pattern THEN RAISE EXCEPTION 'CB_A_TRANSFER_RAW_LOCK_NOT_REMOVED: %',sig; END IF;
     EXECUTE expected;

@@ -148,7 +148,9 @@ test("inter-site transfer prelocks the settlement trigger's scopes before its so
  assert.ok(transfer.indexOf("B310_SITE_ACCOUNT_MAPPING_INVALID")<transfer.indexOf(period));
  assert.match(trigger,/ORDER BY s\.tenant_id,s\.site_id,s\.guard_mode[\s\S]*?'powerhub-financial-settlement-site:'/);
  assert.deepEqual([...prelocks.matchAll(/'powerhub-financial-settlement-site:'\|\|p_tenant_id::text\|\|':'\|\|(least|greatest)\(p_from_site_id,p_to_site_id\)::text,0/g)].map(m=>m[1]),["least","greatest"]);
- assert.match(overlay,/replace\(expected,inter_site_period_anchor,inter_site_settlement_locks\|\|inter_site_period_anchor\)/);
+ assert.match(overlay,/replace\(expected,inter_site_period_anchor,inter_site_transaction_period\|\|\s*inter_site_calendar_locks\|\|inter_site_settlement_locks\|\|inter_site_period_still_current\)/);
+ assert.match(overlay,/inter_site_calendar_locks[\s\S]*least\(p_from_site_id,p_to_site_id\)[\s\S]*greatest\(p_from_site_id,p_to_site_id\)/);
+ assert.match(overlay,/B310_TRANSFER_PERIOD_CHANGED_WHILE_WAITING/);
 });
 
 // This source contract records reviewed lock edges, including conflicts; it
@@ -168,7 +170,7 @@ test("finance lock source contract retains reverse edges and fails closed on dri
   close:[root+"20261114203000_powerhub_financial_d6_versioned_accrual_fingerprint.sql","dfd656bfc0202a6ecfdec091ea2da49f87cb5610540f051fe22b38210e5e1c7c"],
   supplierDate:[root+"20261021134343_powerhub_supplier_returns_integrated.sql","155a792b4d00e636ea0f26b71cfbc3900e3b57bdaa4e6343ce819984d336b793"],
   expenseDate:[root+"0002_powerhub_operations.sql","a5c2b74b13bddb604fd349fb8845c76174d89dbf6addd4a575b191b4751f7733"],
-  overlay:["supabase/tests/fixtures/pr359_cba_collector_lock_candidate_20261218.sql","fde3bac20be311c99f4eb1540ffd6e920a83749a16d661232a3a9b01f1bc89cf"],
+  overlay:["supabase/tests/fixtures/pr359_cba_collector_lock_candidate_20261218.sql","0bb161a05911a0fe6f28a76e6f27477b2963dfb655c4879bd41e5290ab3c591d"],
  };
  const bind=(text,path,sha)=>{
   assert.equal(createHash("sha256").update(text).digest("hex"),sha,"lock review binding changed: "+path);
