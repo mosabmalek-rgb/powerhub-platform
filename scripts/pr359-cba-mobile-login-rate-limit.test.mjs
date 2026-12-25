@@ -70,3 +70,24 @@ test("accepted rate limits never send credentials across mismatched Auth and dat
   assert.equal(result.response.status, 503);
   assert.equal(result.response.code, "AUTH_NOT_CONFIGURED");
 });
+
+test("same-host non-root Supabase settings stop mobile login before creating the Auth client", async () => {
+  for (const field of ["SUPABASE_URL", "VITE_SUPABASE_URL"]) {
+    for (const url of [project + "/legacy", project + "?", project + "#", project + "/temporary/..",
+      "https://placeholder:fixture@" + new URL(project).host, project + "\\legacy"]) {
+      const result = await attempt([true, true], { [field]: url });
+      assert.equal(result.authCalls, 0, field + " must never reach Auth");
+      assert.equal(result.response.status, 503);
+      assert.equal(result.response.code, "AUTH_NOT_CONFIGURED");
+    }
+  }
+  const valid = await attempt([true, true], { SUPABASE_URL: project + "/" });
+  assert.equal(valid.authCalls, 1);
+});
+
+test("the shared resolver preserves an explicit local root and strips one optional trailing slash", () => {
+  const url = "http://127.0.0.1:54321";
+  assert.equal(resolveSupabaseAuthProjectConfig({
+    VITE_SUPABASE_URL: url + "/", VITE_SUPABASE_PUBLISHABLE_KEY: "synthetic",
+  }).url, url);
+});

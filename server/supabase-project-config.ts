@@ -6,7 +6,14 @@ function getProjectOrigin(value: string, variableName: string): string {
     throw new Error(`${variableName} is not a valid Supabase project URL.`);
   }
 
-  if ((parsed.protocol !== "https:" && parsed.protocol !== "http:") || !parsed.hostname) {
+  // The SDK appends service paths to the supplied base. Merely comparing
+  // URL.origin would accept separate routes on the same host.
+  if (
+    !/^https?:\/\/[^/?#@\\\s]+\/?$/i.test(value) ||
+    (parsed.protocol !== "https:" && parsed.protocol !== "http:") ||
+    !parsed.hostname || parsed.username || parsed.password ||
+    parsed.pathname !== "/" || parsed.search || parsed.hash
+  ) {
     throw new Error(`${variableName} is not a valid Supabase project URL.`);
   }
   return parsed.origin;
@@ -42,8 +49,7 @@ export function resolveSupabaseAdminProjectUrl(
   if (!projectUrl) {
     throw new Error("Supabase server project URL is not configured.");
   }
-  getProjectOrigin(projectUrl, "SUPABASE_URL");
-  return projectUrl;
+  return getProjectOrigin(projectUrl, "SUPABASE_URL");
 }
 
 
