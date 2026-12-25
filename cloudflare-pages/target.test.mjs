@@ -52,3 +52,15 @@ test("Pages legacy schedule requires an explicit consistent mode and credential 
  assert.equal(allowed(blank,blank),false);
  assert.equal(allowed(enabled,enabled),true);
 });
+
+test("the worker checks its actual public key and rejects empty runtime secrets",()=>{
+ for (const mismatch of [undefined, "sb_publishable_different_fixture", "", " "]) {
+  assert.equal(pagesRuntimeReady(env,{...env,VITE_SUPABASE_PUBLISHABLE_KEY:mismatch},target,key),false);
+ }
+ for (const field of ["SUPABASE_SERVICE_ROLE_KEY","JWT_SECRET"]) {
+  for (const value of [" ", " padded-fixture ", 1]) {
+   const invalid={...env,[field]:value};
+   assert.equal(pagesRuntimeReady(invalid,invalid,target,key),false);
+  }
+ }
+});

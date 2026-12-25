@@ -118,6 +118,12 @@ test("the compiled worker boots actual Express on loopback and keeps scheduled s
   Object.assign(process.env,local);
   const env={...local,ASSETS:{fetch(){throw new Error("An API request must never fall back to static assets");}}};
   const scheduled=()=>new Request(host+"/api/scheduled/process-invoice-notifications",{method:"POST"});
+  process.env.VITE_SUPABASE_PUBLISHABLE_KEY="sb_publishable_other_fixture";
+  const badKey=await worker.fetch(scheduled(),env,{});
+  assert.equal(badKey.status,503);
+  assert.deepEqual(await badKey.json(),{error:"server_configuration_required"});
+  assert.equal(bridgeStarts,0,"a different Express Auth key must stop before application boot");
+  process.env.VITE_SUPABASE_PUBLISHABLE_KEY=local.VITE_SUPABASE_PUBLISHABLE_KEY;
   const missingMode={...env};
   delete missingMode.POWERHUB_PAUSE_SCHEDULED_JOBS;
   const edgeDenied=await worker.fetch(scheduled(),missingMode,{});

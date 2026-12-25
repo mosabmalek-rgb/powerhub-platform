@@ -2,6 +2,8 @@ import { cleanSupabaseOrigin } from "../scripts/pr359-cba-supabase-origins.mjs";
 
 const isPublishable = value => typeof value === "string" && /^sb_publishable_[A-Za-z0-9_-]+$/.test(value);
 
+const isRuntimeSecret = value => typeof value === "string" && value.length > 0 && value === value.trim();
+
 export function resolvePagesBuildTarget(env) {
  const target = cleanSupabaseOrigin(env.POWERHUB_APPROVED_SUPABASE_ORIGIN);
  if (env.VITE_SUPABASE_URL !== target || !isPublishable(env.VITE_SUPABASE_PUBLISHABLE_KEY)) {
@@ -19,7 +21,8 @@ export function pagesRuntimeReady(env, runtime, buildTarget, buildPublishableKey
   && env.SUPABASE_URL === target && runtime.SUPABASE_URL === target
   && env.VITE_SUPABASE_URL === target && runtime.VITE_SUPABASE_URL === target
   && isPublishable(buildPublishableKey) && env.VITE_SUPABASE_PUBLISHABLE_KEY === buildPublishableKey
-  && Boolean(env.SUPABASE_SERVICE_ROLE_KEY && env.JWT_SECRET)
+  && runtime.VITE_SUPABASE_PUBLISHABLE_KEY === buildPublishableKey
+  && isRuntimeSecret(env.SUPABASE_SERVICE_ROLE_KEY) && isRuntimeSecret(env.JWT_SECRET)
   && runtime.SUPABASE_SERVICE_ROLE_KEY === env.SUPABASE_SERVICE_ROLE_KEY
   && runtime.JWT_SECRET === env.JWT_SECRET;
 }
