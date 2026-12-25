@@ -145,6 +145,7 @@ for(const id of [
  "powerhub_mobile_rotate_refresh_session(text,text,timestamp with time zone)"
 ])assert.ok(currentIds.has(id),"mobile replacement missing: "+id);
 const required=[
+ "server/supabase-project-config.ts", "server/supabase-admin.ts","server/_core/supabase-auth.ts",
  "server/mobile-api.ts","server/mobile-delta-service.ts","server/mobile-delta-protocol.ts",
  "scripts/pr359-cba-mobile-session-race.sh","scripts/pr359-cba-mobile-http.ts",
  ownerPolicyDecisionPath,"supabase/tests/pr359_cba_a2_committed_source_crosswalk.sql","supabase/tests/pr359_cba_composed_late_payment.sql",

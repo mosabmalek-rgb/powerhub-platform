@@ -4,6 +4,7 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type { Request } from "express";
 import { syncSupabaseProfile, type SupabaseProfileUser } from "../supabase-profile";
 import { measureB5Stage } from "../b5-request-trace";
+import { resolveSupabaseAuthProjectConfig } from "../supabase-project-config";
 
 let cachedAuthClient: { url: string; publishableKey: string; client: SupabaseClient<any, "public", "public", any, any> } | null = null;
 
@@ -16,18 +17,6 @@ function getSupabaseAuthClient(url: string, publishableKey: string) {
   });
   cachedAuthClient = { url, publishableKey, client };
   return client;
-}
-
-function getSupabasePublicConfig() {
-  const url = process.env.SUPABASE_URL ?? process.env.VITE_SUPABASE_URL;
-  const publishableKey = process.env.VITE_SUPABASE_PUBLISHABLE_KEY;
-
-  // Configuration failures are server faults, not evidence that a user session is invalid.
-  if (!url || !publishableKey) {
-    throw new Error("Supabase Auth is not configured");
-  }
-
-  return { url, publishableKey };
 }
 
 const RETRYABLE_AUTH_ERROR_CODES = new Set([
@@ -204,7 +193,7 @@ export async function authenticateSupabaseRequest(
     throw ForbiddenError("Invalid Supabase access token");
   }
 
-  const { url, publishableKey } = getSupabasePublicConfig();
+  const { url, publishableKey } = resolveSupabaseAuthProjectConfig();
   const supabase = getSupabaseAuthClient(url, publishableKey);
   const authStartedAt = performance.now();
   // getClaims verifies the token's signature and expiry. In legacy HS256

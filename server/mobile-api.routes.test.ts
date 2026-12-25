@@ -656,3 +656,33 @@ describe("Mobile API subscribers route", () => {
   });
 
 });
+
+describe("Mobile Auth target pairing", () => {
+  it("returns a configuration fault before sending passwords to a different project", async () => {
+    let login: RouteHandler | undefined;
+    const app = {
+      get: (_path: string, ..._handlers: RouteHandler[]) => {},
+      post: (path: string, ...handlers: RouteHandler[]) => { if (path === "/api/mobile/v1/auth/login") login = handlers.at(-1); },
+    };
+    registerMobileApi(app as unknown as Express);
+    const fetch = vi.fn(() => { throw new Error("unexpected outgoing Auth request"); });
+    vi.stubGlobal("fetch", fetch);
+    vi.stubEnv("SUPABASE_URL", "https://server-example.supabase.co");
+    vi.stubEnv("VITE_SUPABASE_URL", "https://browser-example.supabase.co");
+    vi.stubEnv("VITE_SUPABASE_PUBLISHABLE_KEY", "sb_publishable_test");
+    vi.mocked(consumeHttpRateLimit).mockResolvedValue(true);
+    try {
+      expect(login).toBeTypeOf("function");
+      const res = responseRecorder();
+      await login!({
+        body: { email: "example@example.test", password: "synthetic-password", deviceLabel: "fixture" }, headers: {},
+      } as Request, res as Response);
+      expect(res.statusCode).toBe(503);
+      expect(res.body?.error?.code).toBe("AUTH_NOT_CONFIGURED");
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+    }
+  });
+});

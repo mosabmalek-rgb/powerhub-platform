@@ -2,6 +2,7 @@ import { parseCanonicalReadingCycle } from "../shared/reading-cycle-instant";
 import type { Express, Request, Response } from "express";
 import { rateLimit } from "express-rate-limit";
 import { createClient } from "@supabase/supabase-js";
+import { resolveSupabaseAuthProjectConfig } from "./supabase-project-config";
 import { SignJWT, jwtVerify } from "jose";
 import { z } from "zod";
 import crypto from "node:crypto";
@@ -434,10 +435,13 @@ export function registerMobileApi(app: Express) {
       return sendError(res, 429, "RATE_LIMITED", "تم تجاوز عدد محاولات تسجيل الدخول لهذا الحساب. حاول لاحقاً.", true);
     }
     if (!parsed.success) return sendError(res, 400, "INVALID_LOGIN_INPUT", "بيانات الدخول غير صالحة.");
-    const url = process.env.VITE_SUPABASE_URL;
-    const key = process.env.VITE_SUPABASE_PUBLISHABLE_KEY;
-    if (!url || !key) return sendError(res, 503, "AUTH_NOT_CONFIGURED", "مصادقة الموبايل غير مهيأة.");
-    const supabase = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
+    let authConfig: ReturnType<typeof resolveSupabaseAuthProjectConfig>;
+    try {
+      authConfig = resolveSupabaseAuthProjectConfig(process.env, { requireBrowserUrl: true });
+    } catch {
+      return sendError(res, 503, "AUTH_NOT_CONFIGURED", "مصادقة الموبايل غير مهيأة.");
+    }
+    const supabase = createClient(authConfig.url, authConfig.publishableKey, { auth: { persistSession: false, autoRefreshToken: false } });
     const { data, error } = await supabase.auth.signInWithPassword({ email: parsed.data.email.trim().toLowerCase(), password: parsed.data.password });
     if (error || !data.user?.email) return sendError(res, 401, "INVALID_CREDENTIALS", "بيانات الدخول غير صحيحة.");
     try {
