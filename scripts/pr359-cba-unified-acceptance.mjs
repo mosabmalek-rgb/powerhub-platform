@@ -109,6 +109,7 @@ export function evaluateUnifiedCandidate(revision,runs,acceptance,manifest){
  assert.equal(l.scopedLockChecks?.interSiteTransferAndGlBothStartOrders,true);
  assert.equal(l.scopedLockChecks?.interSiteGlExpenseBothStartOrders,true);
  assert.equal(l.scopedLockChecks?.interSiteGlAgainstActualMonthClose,true,"missing actual inter-site GL against committed and rolled-back month close");
+ assert.equal(l.scopedLockChecks?.interSiteTransferCalendarBeforeSettlement,true,"missing both site/month keys before inter-site transfer settlement");
  assert.equal(l.scopedLockChecks?.stockCorrectionBeforeHistoricalCloseAndExactReplay,true);
  assert.equal(l.scopedLockChecks?.historicalCloseWaitsOnCorrectionAndBothRollBack,true);
  assert.equal(o.catalogCoverageVerified,true);
@@ -163,7 +164,7 @@ export function evaluateUnifiedCandidate(revision,runs,acceptance,manifest){
   matchedEnvironmentOperationalVerification:{status:"OWNER_DEFERRED_NOT_RUN",blocksCurrentBatch:false,verified:false},
   batches:{
    A5:{localSchemaRestore:true,ownershipInventory:true,sequenceAclRevalidated:true,protectedRelationFingerprints:6,referenceSeedRows:150,knowledgeArticles:27,exactOwnerReviewedSeedContent:true,ownershipFrontier:o.unresolvedFrontierCount},
-   A3_A4:{scopedLockEvidence:true,accountBeforeSiteLinkAndRollback:true,payrollRunBeforeAllocationAndCash:true,financeReplayWithLockedParents:true,historicalStockCorrectionAgainstRealCloseBothStartOrders:true,interSiteGlAccountOrderAndReplay:true,interSiteTransferAndGlBothStartOrders:true,interSiteGlExpenseBothStartOrders:true,interSiteGlAgainstActualMonthClose:true,authenticatedBrowserProof:true,verificationOnlyReconnect:true,mountedFieldExactReplay:true,elapsed48HoursVerified:false,globalLockOrderApproved:false},
+   A3_A4:{scopedLockEvidence:true,accountBeforeSiteLinkAndRollback:true,payrollRunBeforeAllocationAndCash:true,financeReplayWithLockedParents:true,historicalStockCorrectionAgainstRealCloseBothStartOrders:true,interSiteGlAccountOrderAndReplay:true,interSiteTransferAndGlBothStartOrders:true,interSiteGlExpenseBothStartOrders:true,interSiteGlAgainstActualMonthClose:true,interSiteTransferCalendarBeforeSettlement:true,authenticatedBrowserProof:true,verificationOnlyReconnect:true,mountedFieldExactReplay:true,elapsed48HoursVerified:false,globalLockOrderApproved:false},
    A1_A2:{isolatedLegacyCoverageAndCustodyVerified:true,accountingDocumentMismatches:0,liabilityDifference:0,localV2Blockers:0,hostedCutoverApproved:false}
   },
   unresolvedGates:["FULL_SCHEMA_ACCEPTANCE","FULL_CALLER_CLOSURE_APPROVED","GLOBAL_LOCK_ORDER_APPROVED","FULL_RUNTIME_BROWSER_ACCEPTANCE","APP_OWNERSHIP_APPROVED","PAYMENT_VISIBILITY_ACCEPTANCE","SEED_DATA_ACCEPTANCE"],

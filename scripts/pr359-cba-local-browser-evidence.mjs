@@ -120,7 +120,7 @@ export function verifyLocalCollectorRaceEvidence(evidence,revision){
    subscriberStaleEditRejected:true,accountRollbackAndExactReplay:true,
    accountBeforeSiteLinkAndRollback:true,payrollRunBeforeAllocationAndCash:true,
    transferLowerRowFirstAndExactReplay:true,interSiteSettlementLowerScopeFirstAndExactReplay:true,
-   interSiteGlAccountOrderAndReplay:true,interSiteTransferAndGlBothStartOrders:true,interSiteGlExpenseBothStartOrders:true,interSiteGlAgainstActualMonthClose:true,
+   interSiteGlAccountOrderAndReplay:true,interSiteTransferAndGlBothStartOrders:true,interSiteGlExpenseBothStartOrders:true,interSiteGlAgainstActualMonthClose:true,interSiteTransferCalendarBeforeSettlement:true,
    stocktakeTransferBothStartOrders:true,
    receiptModesBothStockKeysBeforePeriod:true,
    fuelStockBothStartOrders:true,
