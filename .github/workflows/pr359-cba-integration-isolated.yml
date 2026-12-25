@@ -68,7 +68,9 @@ jobs:
           POWERHUB_APPROVED_SUPABASE_ORIGIN: https://cccccccccccccccccccc.supabase.co
           VITE_SUPABASE_URL: https://cccccccccccccccccccc.supabase.co
           VITE_SUPABASE_PUBLISHABLE_KEY: sb_publishable_isolated_fixture
-        run: node cloudflare-pages/build.mjs
+        run: |
+          node cloudflare-pages/build.mjs
+          node --test cloudflare-pages/bundle.test.mjs
       - name: Verify exact historical knowledge payload and precedence
         run: node scripts/pr359-cba-knowledge-source-check.mjs
       - name: Full TypeScript check
