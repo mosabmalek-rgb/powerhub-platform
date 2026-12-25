@@ -2067,6 +2067,62 @@ SELECT public.powerhub_financial_accrual_period_save_review(
 SQL
 )"
   [[ "$close_draft" =~ ^[1-9][0-9]*$ ]]
+  # The reverse direction must wait on the same physical key before D6 can close.
+  rm -f "$work/release"
+  cba_hold_until_observed "$work" ROLLBACK >"$work/gl-post-first-holder" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL idle_in_transaction_session_timeout='35s';
+SET LOCAL statement_timeout='22s';
+SELECT public.powerhub_financial_gl_post_inter_site_source(
+ $tenant,$sibling_site,$close_source,$b416_checker)->>'alreadyPosted';
+SELECT count(*) FROM public.financial_gl_entries WHERE tenant_id=$tenant
+ AND operation_key IN ('gl:inter-site:out:$close_key','gl:inter-site:in:$close_key');
+SET LOCAL application_name='cba_gl_post_first_holder';
+SQL
+  raw_holder=$!
+  holder_ready=false
+  for _ in $(seq 1 50); do
+    if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+     AND application_name='cba_gl_post_first_holder' AND state='idle in transaction' AND wait_event='ClientRead')" </dev/null)" == t ]]; then holder_ready=true; break; fi
+    kill -0 "$raw_holder" 2>/dev/null || break
+    sleep 0.1
+  done
+  [[ "$holder_ready" == true ]] || { cat "$work/gl-post-first-holder" >&2; exit 1; }
+  sql -qAt >"$work/gl-post-first-waiter" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL statement_timeout='26s';
+SET LOCAL application_name='cba_gl_post_first_close_waiter';
+SELECT public.powerhub_financial_accrual_period_lock(
+ $tenant,$sibling_site,'$close_period',$b416_checker)->>'status';
+ROLLBACK;
+SQL
+  closer=$!
+  blocked=false
+  for _ in $(seq 1 50); do
+    if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity w
+     JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(w.pid))
+     JOIN pg_locks l ON l.pid=w.pid AND l.locktype='advisory' AND l.objsubid=1
+     CROSS JOIN LATERAL (SELECT hashtextextended('powerhub:accrual-period:$tenant:$sibling_site:$close_period',0) AS k) a
+     WHERE w.datname=current_database() AND w.wait_event='advisory'
+       AND w.application_name='cba_gl_post_first_close_waiter' AND h.application_name='cba_gl_post_first_holder'
+       AND NOT l.granted AND l.classid::bigint=((a.k>>32)&4294967295) AND l.objid::bigint=(a.k&4294967295))" </dev/null)" == t ]]; then blocked=true; break; fi
+    kill -0 "$closer" 2>/dev/null || break
+    sleep 0.1
+  done
+  [[ "$blocked" == true ]] || { cat "$work/gl-post-first-holder" "$work/gl-post-first-waiter" >&2; exit 1; }
+  : >"$work/release"
+  wait "$raw_holder" || { cat "$work/gl-post-first-holder" >&2; exit 1; }; raw_holder=
+  wait "$closer" || { cat "$work/gl-post-first-waiter" >&2; exit 1; }; closer=
+  [[ "$(cat "$work/gl-post-first-holder")" == $'false\n2' ]]
+  [[ "$(cat "$work/gl-post-first-waiter")" == locked ]]
+  [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM public.financial_accrual_period_reviews
+       WHERE id=$close_draft AND tenant_id=$tenant AND site_id=$sibling_site
+       AND period='$close_period' AND status='draft')
+       AND NOT EXISTS(SELECT 1 FROM public.financial_gl_entries WHERE tenant_id=$tenant
+       AND operation_key IN ('gl:inter-site:out:$close_key','gl:inter-site:in:$close_key'))" </dev/null)" == t ]]
+  echo 'PR359_CBA_RESTORED_ACTUAL_CLOSE_WAITS_ON_INTER_SITE_GL_PASS exact_blocker=true both_rolled_back=true global_order_approved=false' >&2
   for outcome in ROLLBACK COMMIT; do
     rm -f "$work/release"
     cba_hold_until_observed "$work" "$outcome" >"$work/gl-close-holder" 2>&1 <<SQL &
