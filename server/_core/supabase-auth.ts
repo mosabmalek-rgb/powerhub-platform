@@ -81,8 +81,13 @@ type VerifiedAuthClaims = {
   sub?: unknown; email?: unknown; role?: unknown; exp?: unknown;
   user_metadata?: unknown;
 };
-const verifiedClaimsCache = new Map<string, { expiresAt: number; claims: VerifiedAuthClaims }>();
-const pendingClaimsChecks = new Map<string, Promise<VerifiedAuthClaims>>();
+type AuthClaimsState = {
+  verified: Map<string, { expiresAt: number; claims: VerifiedAuthClaims }>;
+  pending: Map<string, Promise<VerifiedAuthClaims>>;
+};
+// The cached SDK client is replaced when either the project or key changes.
+// Never reuse a successful or pending verification across those clients.
+const authClaimsByClient = new WeakMap<ReturnType<typeof getSupabaseAuthClient>, AuthClaimsState>();
 function claimsCacheKey(token: string) {
   return createHash("sha256").update(token).digest("hex");
 }
@@ -94,6 +99,12 @@ async function getVerifiedSupabaseClaims(
   authClient: ReturnType<typeof getSupabaseAuthClient>,
   token: string,
 ): Promise<VerifiedAuthClaims> {
+  let state = authClaimsByClient.get(authClient);
+  if (!state) {
+    state = { verified: new Map(), pending: new Map() };
+    authClaimsByClient.set(authClient, state);
+  }
+  const { verified: verifiedClaimsCache, pending: pendingClaimsChecks } = state;
   const key = claimsCacheKey(token);
   const now = Date.now();
   const cached = verifiedClaimsCache.get(key);
@@ -228,6 +239,12 @@ export async function authenticateSupabaseRequest(
   const metadataName = metadata && typeof metadata === "object" && "name" in metadata &&
     typeof metadata.name === "string" ? metadata.name : undefined;
 
+  // Auth verification is asynchronous. If a warm runtime switched its
+  // configuration in the meantime, do not sync this subject on the new DB.
+  const current = resolveSupabaseAuthProjectConfig();
+  if (current.url !== url || current.publishableKey !== publishableKey) {
+    throw new Error("Supabase Auth configuration changed during authentication.");
+  }
   const profileStartedAt = performance.now();
   const user = await measureB5Stage("profileRead", () => withAuthUpstreamDeadline("auth.profileSync", syncSupabaseProfile({
     id: verifiedSubject,
