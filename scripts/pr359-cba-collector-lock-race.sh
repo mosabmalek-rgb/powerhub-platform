@@ -2018,6 +2018,73 @@ SQL
       AND operation_key IN ('gl:inter-site:out:$inter_key','gl:inter-site:in:$inter_key'))" </dev/null)" == t ]]
   done
   echo 'PR359_CBA_RESTORED_INTER_SITE_GL_BOTH_CLOSE_KEYS_PASS exact_keys=true ascending_sites=true before_gl_site=true rolled_back=true actual_period_close=false global_order_approved=false' >&2
+  # B310 source creation takes both calendar keys before either settlement
+  # key. Hold one exact key at a time; this does not close the current month.
+  transfer_period="$(sql -qAt -c "SELECT to_char(now() AT TIME ZONE 'Asia/Gaza','YYYY-MM')" </dev/null)"
+  [[ "$transfer_period" =~ ^[0-9]{4}-[0-9]{2}$ ]]
+  calendar_transfer_key="$(sql -qAt -c 'SELECT gen_random_uuid()' </dev/null)"
+  [[ "$calendar_transfer_key" =~ ^[0-9a-f-]{36}$ ]]
+  calendar_transfer="SELECT public.powerhub_transfer_company_accounts_inter_site_idempotent(
+   $tenant,$sibling_site,$site,$actor,$sibling_account,$account,1,
+   'CBA calendar transfer $calendar_transfer_key','$calendar_transfer_key')->>'alreadyCreated'"
+  for period_site in "$gl_low_site" "$gl_high_site"; do
+    rm -f "$work/release"
+    cba_hold_until_observed "$work" ROLLBACK >"$work/transfer-calendar-holder" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL idle_in_transaction_session_timeout='35s';
+SET LOCAL statement_timeout='22s';
+SELECT pg_advisory_xact_lock(hashtextextended('powerhub:accrual-period:$tenant:$period_site:$transfer_period',0));
+SET LOCAL application_name='cba_inter_transfer_calendar_holder';
+SQL
+    raw_holder=$!
+    holder_ready=false
+    for _ in $(seq 1 50); do
+      if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+       AND application_name='cba_inter_transfer_calendar_holder' AND state='idle in transaction' AND wait_event='ClientRead')" </dev/null)" == t ]]; then holder_ready=true; break; fi
+      kill -0 "$raw_holder" 2>/dev/null || break
+      sleep 0.1
+    done
+    [[ "$holder_ready" == true ]] || { cat "$work/transfer-calendar-holder" >&2; exit 1; }
+    sql -qAt >"$work/transfer-calendar-waiter" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL statement_timeout='26s';
+SET LOCAL application_name='cba_inter_transfer_calendar_waiter';
+$calendar_transfer;
+ROLLBACK;
+SQL
+    writer=$!
+    blocked=false
+    for _ in $(seq 1 50); do
+      if [[ "$(sql -qAt -c "WITH observed_keys AS (
+       SELECT 'period_wait' AS kind, hashtextextended('powerhub:accrual-period:$tenant:$period_site:$transfer_period',0) AS key
+       UNION ALL SELECT 'period_low', hashtextextended('powerhub:accrual-period:$tenant:$gl_low_site:$transfer_period',0)
+       UNION ALL SELECT 'period_high',hashtextextended('powerhub:accrual-period:$tenant:$gl_high_site:$transfer_period',0)
+       UNION ALL SELECT 'settlement_low',hashtextextended('powerhub-financial-settlement-site:$tenant:$gl_low_site',0)
+       UNION ALL SELECT 'settlement_high',hashtextextended('powerhub-financial-settlement-site:$tenant:$gl_high_site',0)
+      ), observed AS (
+       SELECT k.kind,l.granted FROM pg_stat_activity w JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(w.pid))
+       JOIN pg_locks l ON l.pid=w.pid AND l.locktype='advisory' AND l.objsubid=1
+       JOIN observed_keys k ON l.classid::bigint=((k.key>>32)&4294967295) AND l.objid::bigint=(k.key&4294967295)
+       WHERE w.datname=current_database() AND w.wait_event='advisory'
+        AND w.application_name='cba_inter_transfer_calendar_waiter' AND h.application_name='cba_inter_transfer_calendar_holder'
+      ) SELECT EXISTS(SELECT 1 FROM observed WHERE kind='period_wait' AND NOT granted)
+        AND EXISTS(SELECT 1 FROM observed WHERE kind='period_low' AND granted)=($period_site=$gl_high_site)
+        AND NOT EXISTS(SELECT 1 FROM observed WHERE kind IN ('period_high','settlement_low','settlement_high') AND granted)" </dev/null)" == t ]]; then blocked=true; break; fi
+      kill -0 "$writer" 2>/dev/null || break
+      sleep 0.1
+    done
+    [[ "$blocked" == true ]] || { cat "$work/transfer-calendar-holder" "$work/transfer-calendar-waiter" >&2; exit 1; }
+    : >"$work/release"
+    wait "$raw_holder" || { cat "$work/transfer-calendar-holder" >&2; exit 1; }; raw_holder=
+    wait "$writer" || { cat "$work/transfer-calendar-waiter" >&2; exit 1; }; writer=
+    [[ "$(cat "$work/transfer-calendar-waiter")" == false ]]
+    [[ "$(sql -qAt -c "SELECT NOT EXISTS(SELECT 1 FROM public.company_account_movement_operations
+      WHERE tenant_id=$tenant AND operation_key='$calendar_transfer_key')
+      AND NOT EXISTS(SELECT 1 FROM public.account_transactions WHERE tenant_id=$tenant
+        AND description='CBA calendar transfer $calendar_transfer_key')" </dev/null)" == t ]]
+  done
+  echo 'PR359_CBA_RESTORED_INTER_SITE_TRANSFER_CALENDAR_KEYS_PASS exact_keys=true ascending_sites=true before_settlement=true rolled_back=true actual_period_close=false global_order_approved=false' >&2
   # Real D6 transaction versus the real B381 writer on an untouched historical
   # lane. Copy only the already validated transfer contract into new synthetic
   # rows; never retime existing rows or disable INSERT triggers.
