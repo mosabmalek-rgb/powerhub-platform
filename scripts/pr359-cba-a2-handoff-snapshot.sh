@@ -27,6 +27,9 @@ BEGIN
     END IF;
   END LOOP;
 END $visibility$;
+SQL
+cat -- "$here/pr359-cba-a2-handoff-catalog-gate.sql"
+cat <<'SQL'
 -- Derive the V2 tenant from the same input as the legacy diagnostic.
 \set cba_preflight_tenant_id :cba_legacy_tenant_id
 SELECT transaction_timestamp() AS snapshot_utc,

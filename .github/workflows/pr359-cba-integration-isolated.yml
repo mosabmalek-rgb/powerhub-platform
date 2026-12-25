@@ -228,6 +228,26 @@ jobs:
           test "$(fixture verifyA2 | db)" = t
           test "$(fixture verifyOffline | db)" = t
           echo 'POWERHUB_STAGING_A2_A4_ATOMIC_STORAGE_PASS synthetic_only=true installation_authorized=false'
+      - name: Reject misleading A2 handoff counts without enabled runtime attachments
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker exec cba-sql-fixture-postgres createdb -U postgres ph_a2_handoff_gate_test
+          fixture() { node scripts/pr359-cba-a2-handoff-catalog.fixture.mjs "$1"; }
+          db() { docker exec -i cba-sql-fixture-postgres psql -X -w -U postgres -d ph_a2_handoff_gate_test -qAt -v ON_ERROR_STOP=1; }
+          reject() {
+            if fixture "$1" | db >"$RUNNER_TEMP/ph-a2-handoff-gate.log" 2>&1; then
+              echo "Unexpected acceptance: $1" >&2
+              exit 1
+            fi
+            grep -F CB_A_A2_SNAPSHOT_RUNTIME_ATTACHMENTS_UNVERIFIED "$RUNNER_TEMP/ph-a2-handoff-gate.log"
+          }
+          fixture seed | db
+          reject dormant
+          fixture hooks | db
+          fixture attached | db
+          for invalid in disabled replica truncated elevated; do reject "$invalid"; done
+          echo 'POWERHUB_STAGING_A2_HANDOFF_STRUCTURAL_GATE_PASS synthetic_only=true release_authorized=false'
       - name: Remove disposable PostgreSQL fixture
         if: always()
         run: |
