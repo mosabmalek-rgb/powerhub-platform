@@ -121,7 +121,7 @@ test("the compiled worker boots actual Express on loopback and keeps scheduled s
   process.env.VITE_SUPABASE_PUBLISHABLE_KEY="sb_publishable_other_fixture";
   const badKey=await worker.fetch(scheduled(),env,{});
   assert.equal(badKey.status,503);
-  assert.deepEqual(await badKey.json(),{error:"server_configuration_required"});
+  assert.deepEqual(await badKey.json(),{status:"not_ready",service:"powerhub-platform",error:"server_configuration_required"});
   assert.equal(bridgeStarts,0,"a different Express Auth key must stop before application boot");
   process.env.VITE_SUPABASE_PUBLISHABLE_KEY=local.VITE_SUPABASE_PUBLISHABLE_KEY;
   const missingMode={...env};
