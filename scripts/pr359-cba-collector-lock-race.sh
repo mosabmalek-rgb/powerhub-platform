@@ -2086,6 +2086,84 @@ SQL
   done
   interSiteTransferCalendarBeforeSettlement=true
   echo 'PR359_CBA_RESTORED_INTER_SITE_TRANSFER_CALENDAR_KEYS_PASS exact_keys=true ascending_sites=true before_settlement=true rolled_back=true actual_period_close=false global_order_approved=false' >&2
+  # Real D6 waits for B310, then refuses the still-open current Gaza month.
+  current_close_draft="$(sql -qAt <<SQL
+SET ROLE service_role;
+SELECT public.powerhub_financial_accrual_period_save_review(
+ $tenant,$sibling_site,'$transfer_period',$actor,jsonb_build_object(
+ 'unbilled_service','No billable activity in disposable month',
+ 'invoice_cutoff','No invoices in disposable month',
+ 'supplier_reconciliation','No supplier activity in disposable month',
+ 'inventory_reconciliation','No stock activity in disposable month',
+ 'payroll_reconciliation','No payroll in disposable month',
+ 'depreciation_register','No assets in disposable month',
+ 'provision_assessment','No provisions in disposable month',
+ 'tax_reconciliation','No tax activity in disposable month'));
+SQL
+)"
+  [[ "$current_close_draft" =~ ^[1-9][0-9]*$ ]]
+  rm -f "$work/release"
+  cba_hold_until_observed "$work" ROLLBACK >"$work/transfer-first-holder" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL idle_in_transaction_session_timeout='35s';
+SET LOCAL statement_timeout='22s';
+$calendar_transfer;
+SET LOCAL application_name='cba_transfer_first_holder';
+SQL
+  raw_holder=$!
+  holder_ready=false
+  for _ in $(seq 1 50); do
+    if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+     AND application_name='cba_transfer_first_holder' AND state='idle in transaction' AND wait_event='ClientRead')" </dev/null)" == t ]]; then holder_ready=true; break; fi
+    kill -0 "$raw_holder" 2>/dev/null || break
+    sleep 0.1
+  done
+  [[ "$holder_ready" == true ]] || { cat "$work/transfer-first-holder" >&2; exit 1; }
+  sql -qAt >"$work/transfer-first-waiter" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL statement_timeout='26s';
+SET LOCAL application_name='cba_transfer_first_close_waiter';
+DO \$proof\$
+BEGIN
+ PERFORM public.powerhub_financial_accrual_period_lock(
+   $tenant,$sibling_site,'$transfer_period',$b416_checker);
+ RAISE EXCEPTION 'Expected D6 to reject the current month';
+EXCEPTION WHEN SQLSTATE '22023' THEN
+ IF SQLERRM <> 'ACCRUAL_PERIOD_NOT_FINISHED' THEN RAISE; END IF;
+END
+\$proof\$;
+SELECT 'ACCRUAL_PERIOD_NOT_FINISHED';
+ROLLBACK;
+SQL
+  closer=$!
+  blocked=false
+  for _ in $(seq 1 50); do
+    if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity w
+     JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(w.pid))
+     JOIN pg_locks l ON l.pid=w.pid AND l.locktype='advisory' AND l.objsubid=1
+     CROSS JOIN LATERAL (SELECT hashtextextended('powerhub:accrual-period:$tenant:$sibling_site:$transfer_period',0) AS k) a
+     WHERE w.datname=current_database() AND w.wait_event='advisory'
+       AND w.application_name='cba_transfer_first_close_waiter' AND h.application_name='cba_transfer_first_holder'
+       AND NOT l.granted AND l.classid::bigint=((a.k>>32)&4294967295) AND l.objid::bigint=(a.k&4294967295))" </dev/null)" == t ]]; then blocked=true; break; fi
+    kill -0 "$closer" 2>/dev/null || break
+    sleep 0.1
+  done
+  [[ "$blocked" == true ]] || { cat "$work/transfer-first-holder" "$work/transfer-first-waiter" >&2; exit 1; }
+  : >"$work/release"
+  wait "$raw_holder" || { cat "$work/transfer-first-holder" >&2; exit 1; }; raw_holder=
+  wait "$closer" || { cat "$work/transfer-first-waiter" >&2; exit 1; }; closer=
+  [[ "$(cat "$work/transfer-first-holder")" == false ]]
+  [[ "$(cat "$work/transfer-first-waiter")" == ACCRUAL_PERIOD_NOT_FINISHED ]]
+  [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM public.financial_accrual_period_reviews
+       WHERE id=$current_close_draft AND tenant_id=$tenant AND site_id=$sibling_site
+       AND period='$transfer_period' AND status='draft')
+       AND NOT EXISTS(SELECT 1 FROM public.company_account_movement_operations
+       WHERE tenant_id=$tenant AND operation_key='$calendar_transfer_key')
+       AND NOT EXISTS(SELECT 1 FROM public.account_transactions WHERE tenant_id=$tenant
+       AND description='CBA calendar transfer $calendar_transfer_key')" </dev/null)" == t ]]
+  echo 'PR359_CBA_RESTORED_CURRENT_CLOSE_WAITS_ON_TRANSFER_PASS exact_blocker=true close_rejected=true transfer_rolled_back=true global_order_approved=false' >&2
   # Real D6 transaction versus the real B381 writer on an untouched historical
   # lane. Copy only the already validated transfer contract into new synthetic
   # rows; never retime existing rows or disable INSERT triggers.
