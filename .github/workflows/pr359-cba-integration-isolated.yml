@@ -248,6 +248,35 @@ jobs:
           fixture attached | db
           for invalid in disabled replica truncated elevated; do reject "$invalid"; done
           echo 'POWERHUB_STAGING_A2_HANDOFF_STRUCTURAL_GATE_PASS synthetic_only=true release_authorized=false'
+      - name: Rehearse retiring only the pinned historical Staging admin initializer
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker exec cba-sql-fixture-postgres createdb -U postgres ph_staging_admin_retirement_test
+          db() { docker exec -i cba-sql-fixture-postgres psql -X -w -U postgres -d ph_staging_admin_retirement_test -qAt -v ON_ERROR_STOP=1; }
+          db < scripts/pr359-cba-staging-retire-trial-bootstrap.fixture.sql
+          signature='public.powerhub_staging_bootstrap_first_platform_admin()'
+          digest="$(db <<< "SET search_path=pg_catalog; SELECT encode(sha256(convert_to(pg_get_functiondef('$signature'::regprocedure),'UTF8')),'hex');")"
+          [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+          real=scripts/pr359-cba-staging-retire-trial-bootstrap.sql
+          patch="$RUNNER_TEMP/staging-admin-retire-fixture.sql"
+          sed -E "s/'[0-9a-f]{64}'/'$digest'/" "$real" > "$patch"
+          reject() {
+            if { printf 'BEGIN;\n%s\n' "$1"; cat "$2"; printf '\nCOMMIT;\n'; } | db >"$RUNNER_TEMP/staging-admin-retire.log" 2>&1; then
+              echo "Unexpected acceptance: $3" >&2
+              exit 1
+            fi
+            grep -F "$3" "$RUNNER_TEMP/staging-admin-retire.log"
+            test "$(db <<< "SELECT has_function_privilege('service_role','$signature','EXECUTE') AND NOT EXISTS(SELECT FROM public.ph_trial_bootstrap_marker);")" = t
+          }
+          reject 'INSERT INTO public.ph_trial_bootstrap_marker VALUES(1);' "$real" POWERHUB_STAGING_TRIAL_BOOTSTRAP_DEFINITION_CHANGED
+          reject "GRANT EXECUTE ON FUNCTION $signature TO ph_legacy_unreviewed;" "$patch" POWERHUB_STAGING_TRIAL_BOOTSTRAP_UNEXPECTED_GRANTEE
+          reject 'SET LOCAL ROLE service_role;' "$patch" POWERHUB_STAGING_TRIAL_BOOTSTRAP_ADMIN_REQUIRED
+          for attempt in 1 2; do
+            { printf 'BEGIN;\n'; cat "$patch"; printf '\nCOMMIT;\n'; } | db
+          done
+          test "$(db <<< "SELECT to_regprocedure('$signature') IS NOT NULL AND NOT has_function_privilege('service_role','$signature','EXECUTE');")" = t
+          echo 'POWERHUB_STAGING_PINNED_TRIAL_ADMIN_RETIREMENT_PASS synthetic_only=true release_authorized=false'
       - name: Remove disposable PostgreSQL fixture
         if: always()
         run: |
