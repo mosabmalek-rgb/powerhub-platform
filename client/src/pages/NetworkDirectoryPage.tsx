@@ -1,4 +1,5 @@
 import { normalizeArabicDecimal } from "@/lib/arabic-decimal";
+import { createSubscriberDepositSubmitGuard } from "@/lib/subscriber-deposit-submit-guard";
 import { useAuth } from "@/_core/hooks/useAuth";
 import DashboardLayout from "@/components/DashboardLayout";
 import { Badge } from "@/components/ui/badge";
@@ -76,6 +77,7 @@ export default function NetworkDirectoryPage({ kind, embedded = false }: { kind:
   }, [routeBranchApplied, requestedSiteId, setSiteId, siteId, sitesQuery.data]);
   const [editing, setEditing] = useState<any>(null);
   const [subscriberFormResetKey, setSubscriberFormResetKey] = useState(0);
+  const [subscriberDepositGuard] = useState(createSubscriberDepositSubmitGuard);
   const [subscriberSearch, setSubscriberSearch] = useState("");
   const [debouncedSubscriberSearch, setDebouncedSubscriberSearch] = useState("");
   const [subscriberTypeFilter, setSubscriberTypeFilter] = useState<SubscriberTypeFilter>("all");
@@ -371,7 +373,11 @@ export default function NetworkDirectoryPage({ kind, embedded = false }: { kind:
         clientOperationId: String(values.clientOperationId),
       } : {}),
     };
+    const depositScope = JSON.stringify([user?.id, activeTenantId, siteId]);
+    const trackedDeposit = !editing && subscriberDepositGuard.pending(depositScope);
+    const preserveDeposit = "لم تتأكد نتيجة إضافة المشترك مع التأمين. أعد المحاولة بنفس البيانات عند الاتصال لتجنب تكرار الإيصال.";
     if (!isOnline) {
+      if (trackedDeposit) return toast.error(preserveDeposit);
       if (!user?.id) return toast.error("تعذر معرفة المستخدم الحالي لحفظ المسودة محلياً.");
       if (!editing && (!Number.isSafeInteger(activeTenantId) || activeTenantId <= 0)) {
         return toast.error("تعذر تحديد المستأجر الحالي؛ لم تُحفظ مسودة المشترك.");
@@ -426,8 +432,17 @@ export default function NetworkDirectoryPage({ kind, embedded = false }: { kind:
     // Mutation-level onError already reports the error without clearing the form.
     try {
       if (editing) await updateSubscriber.mutateAsync({ siteId: base.siteId, fullName: base.fullName, phone: base.phone, address: base.address, subscriptionType: base.subscriptionType, serviceStatus: base.serviceStatus, id: editing.id });
-      else await createSubscriber.mutateAsync(base);
-    } catch { /* Keep the same operation available for an unchanged retry. */ }
+      else if (trackedDeposit || securityDepositAmount !== undefined) {
+        const attempt = subscriberDepositGuard.begin(depositScope, base);
+        if (attempt.blocked) { toast.error(preserveDeposit); return; }
+        try {
+          await createSubscriber.mutateAsync(attempt.draft);
+          attempt.settle();
+        } catch (error) {
+          attempt.settle(error);
+        }
+      } else await createSubscriber.mutateAsync(base);
+    } catch { /* The mutation has already reported the error. */ }
   };
   const submitGenerator = async (values: Values) => {
     if (typeof navigator !== "undefined" && !navigator.onLine) {

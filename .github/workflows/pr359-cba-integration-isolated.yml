@@ -60,7 +60,7 @@ jobs:
       - run: node --experimental-strip-types scripts/pr359-quota-v2-local-check.mjs
       - run: node scripts/pr359-cba-writer-signature-check.mjs
       - name: Check launch origin and mobile login error contracts
-        run: node --experimental-strip-types --test scripts/pr359-cba-clean-launch-origin-check.test.mjs scripts/pr359-cba-mobile-login-rate-limit.test.mjs
+        run: node --experimental-strip-types --test scripts/pr359-cba-clean-launch-origin-check.test.mjs scripts/pr359-cba-mobile-login-rate-limit.test.mjs scripts/pr359-cba-subscriber-deposit-submit-guard.test.mjs
       - run: npm install --global pnpm@10.34.5
       - run: pnpm install --frozen-lockfile
       - name: Verify exact historical knowledge payload and precedence
