@@ -1,0 +1,55 @@
+import { readFileSync } from 'node:fs';
+import { captureManagedPolicies, assertManagedPoliciesUnchanged } from './pr359-cba-staging-policy-atomic.mjs';
+import { seed as managedSeed } from './pr359-cba-staging-policy-atomic.fixture.mjs';
+
+const patch=readFileSync(new URL('./pr359-cba-a2-inert-staging-foundation.sql',import.meta.url),'utf8');
+const legacy=`
+DO $roles$
+BEGIN
+ IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='anon') THEN CREATE ROLE anon; END IF;
+ IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='authenticated') THEN CREATE ROLE authenticated; END IF;
+ IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='service_role') THEN CREATE ROLE service_role; END IF;
+END
+$roles$;
+CREATE ROLE ph_a2_foundation_out_of_scope;
+CREATE TABLE payments(id bigint,tenant_id bigint,site_id bigint,status text,payment_purpose text);
+CREATE TABLE notification_messages(id bigint,tenant_id bigint,site_id bigint,status text);
+CREATE TABLE powerhub_message_automation_runs(id bigint,tenant_id bigint,site_id bigint,status text);
+CREATE TABLE powerhub_message_automations(id bigint,tenant_id bigint,site_id bigint,event_type text,
+ send_type text,enabled boolean,archived_at timestamptz);
+ALTER TABLE payments ENABLE ROW LEVEL SECURITY; ALTER TABLE notification_messages ENABLE ROW LEVEL SECURITY;
+ALTER TABLE powerhub_message_automation_runs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE powerhub_message_automations ENABLE ROW LEVEL SECURITY;
+INSERT INTO payments VALUES(2,1,1,'completed','invoice');
+INSERT INTO notification_messages VALUES(3,1,1,'queued');
+INSERT INTO powerhub_message_automation_runs VALUES(4,1,1,'completed');
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO service_role,authenticated,anon;
+`;
+const batch=(first='',last='')=>`BEGIN; ${captureManagedPolicies} ${first} ${patch} ${last} ${assertManagedPoliciesUnchanged} COMMIT;`;
+export const cases={
+  seed:managedSeed+legacy,
+  install:batch(),
+  wrong:batch('ALTER TABLE payments ALTER COLUMN payment_purpose TYPE bigint USING NULL;'),
+  partial:batch('ALTER TABLE notification_messages ADD COLUMN payment_id bigint;'),
+  grant:batch('ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT INSERT ON TABLES TO ph_a2_foundation_out_of_scope;'),
+  policy:batch('', 'DROP POLICY chat_conversation_receive ON realtime.messages;'),
+  verifyRolledBack:`SELECT to_regclass('public.powerhub_payment_completion_events_v2') IS NULL
+    AND to_regclass('public.powerhub_payment_completion_targets_v2') IS NULL AND
+    EXISTS(SELECT 1 FROM notification_messages WHERE id=3);`,
+  verifyInstalled:`SELECT
+ (SELECT count(*)=1 FROM payments) AND
+ (SELECT count(*)=1 FROM notification_messages WHERE payment_id IS NULL AND producer_attempt_id IS NULL) AND
+ (SELECT count(*)=1 FROM powerhub_message_automation_runs WHERE producer_attempt_id IS NULL) AND
+ NOT EXISTS(SELECT FROM powerhub_payment_completion_events_v2) AND NOT EXISTS(SELECT FROM powerhub_payment_completion_targets_v2)
+ AND NOT EXISTS(SELECT FROM pg_trigger WHERE tgrelid='public.payments'::regclass AND NOT tgisinternal)
+ AND NOT EXISTS(
+   SELECT 1 FROM unnest(ARRAY['service_role','authenticated','anon']) AS roles(role_name)
+   WHERE has_table_privilege(role_name,'public.powerhub_payment_completion_targets_v2','SELECT,INSERT,UPDATE,DELETE'))
+ AND NOT has_table_privilege('service_role','public.powerhub_payment_completion_events_v2','SELECT,INSERT')
+ AND NOT has_table_privilege('authenticated','public.powerhub_payment_completion_events_v2','SELECT,INSERT')
+ AND NOT has_table_privilege('anon','public.powerhub_payment_completion_events_v2','SELECT,INSERT') AS ok;`,
+};
+if (process.argv[2]) {
+  if (!Object.hasOwn(cases,process.argv[2])) throw new Error('Unknown inert A2 rehearsal fixture');
+  process.stdout.write(cases[process.argv[2]]+'\n');
+}

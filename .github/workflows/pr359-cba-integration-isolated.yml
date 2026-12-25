@@ -173,6 +173,35 @@ jobs:
           createdb field_reading_distribution_test
           psql -X -w -d field_reading_distribution_test -v ON_ERROR_STOP=1 -v cba_order_candidate=1 -f supabase/tests/field_reading_distribution.sql
           bash supabase/tests/pr359_cba_field_reader_lock_race.sh
+      - name: Rehearse inert A2 staging schema without activating any writer
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker exec cba-sql-fixture-postgres createdb -U postgres ph_a2_foundation_test
+          fixture() { node scripts/pr359-cba-a2-inert-staging-foundation.fixture.mjs "$1"; }
+          db() { docker exec -i cba-sql-fixture-postgres psql -X -w -U postgres -d ph_a2_foundation_test -qAt -v ON_ERROR_STOP=1; }
+          fixture seed | db
+          reject() {
+            log="$RUNNER_TEMP/ph-a2-foundation-$1.log"
+            if fixture "$1" | db >"$log" 2>&1; then
+              echo "Unexpected acceptance: $1" >&2
+              exit 1
+            fi
+            grep -F "$2" "$log"
+          }
+          reject wrong POWERHUB_A2_FOUNDATION_LEGACY_SHAPE_CHANGED
+          test "$(fixture verifyRolledBack | db)" = t
+          reject partial POWERHUB_A2_FOUNDATION_ALREADY_OR_PARTIALLY_INSTALLED
+          test "$(fixture verifyRolledBack | db)" = t
+          reject grant POWERHUB_A2_FOUNDATION_UNEXPECTED_GRANT
+          test "$(fixture verifyRolledBack | db)" = t
+          reject policy POWERHUB_STAGING_POLICY_CHANGED
+          test "$(fixture verifyRolledBack | db)" = t
+          fixture install | db
+          test "$(fixture verifyInstalled | db)" = t
+          reject install POWERHUB_A2_FOUNDATION_ALREADY_OR_PARTIALLY_INSTALLED
+          test "$(fixture verifyInstalled | db)" = t
+          echo 'POWERHUB_STAGING_A2_INERT_FOUNDATION_PASS synthetic_only=true installation_authorized=false'
       - name: Remove disposable PostgreSQL fixture
         if: always()
         run: |
