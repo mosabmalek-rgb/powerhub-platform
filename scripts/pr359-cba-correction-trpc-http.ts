@@ -8,6 +8,7 @@ import type { AddressInfo } from "node:net";
 import express from "express";
 import { createExpressMiddleware } from "@trpc/server/adapters/express";
 import { financialDepositCorrectionCandidateRouter } from "../server/financial-deposit-correction-candidate-router";
+import { createSubscriberDepositSubmitGuard } from "../client/src/lib/subscriber-deposit-submit-guard";
 import { powerhubRouter } from "../server/powerhub";
 import { powerhubStaffSuspensionRuntimeRouter } from "../server/powerhub-staff-suspension-runtime";
 import { protectedProcedure, router } from "../server/_core/trpc";
@@ -1629,16 +1630,37 @@ async function main(){
    securityDepositAmount:1.13,securityDepositCompanyAccountId:quickCash,securityDepositPaymentMethod:"cash",
    securityDepositPaymentNo:"DEP-"+signupDepositOp,securityDepositOperationId:signupDepositOp};
   assert.equal((await invoke(signupRoute,{...signupInput,securityDepositAmount:1.131},"POST",quickMaker)).error,"BAD_REQUEST");
-  const signup=await invoke(signupRoute,signupInput,"POST",quickMaker);
-  assert.equal(signup.status,200,"subscriber signup with decimal deposit: "+signup.error);
+  const submitGuard=createSubscriberDepositSubmitGuard();
+  const signupScope=JSON.stringify([quickMaker,quickTenant,quickSite]);
+  const original=submitGuard.begin(signupScope,signupInput);
+  if(original.blocked) throw new Error("fresh signup draft unexpectedly blocked");
+  const signupResponse=await fetch(origin+"/trpc/"+signupRoute,{
+   method:"POST",headers:{"content-type":"application/json","x-powerhub-device-id":device,"x-cba-fixture-user":String(quickMaker)},
+   body:JSON.stringify({json:original.draft}),signal:AbortSignal.timeout(15000),
+  });
+  assert.equal(signupResponse.status,200,"signup should succeed before discarding the confirmation");
+  await signupResponse.body?.cancel();
+  original.settle(new TypeError("modeled connection loss before reading the confirmation"));
+  const committedSignup=await postedReceiptSnapshot();
+  assert.match(committedSignup,/^[0-9a-f]{64}$/);
+  const freshDepositId=randomUUID();
+  const remountedEditorDraft={...signupInput,clientOperationId:randomUUID(),
+   securityDepositOperationId:freshDepositId,securityDepositPaymentNo:"DEP-"+freshDepositId};
+  assert.equal(submitGuard.begin(signupScope,{...remountedEditorDraft,securityDepositAmount:1.14}).blocked,true);
+  assert.equal(submitGuard.begin(signupScope,{...remountedEditorDraft,securityDepositCompanyAccountId:quickCash+1}).blocked,true);
+  const retrySignup=submitGuard.begin(signupScope,remountedEditorDraft);
+  if(retrySignup.blocked) throw new Error("exact economic intent must permit retry");
+  assert.deepEqual(retrySignup.draft,signupInput,"retry must reuse original operation identifiers");
+  const signup=await invoke(signupRoute,retrySignup.draft,"POST",quickMaker);
+  assert.equal(signup.status,200,"signup retry after discarded confirmation: "+signup.error);
+  assert.equal(signup.data?.replayed,true,"discarded signup must have committed before the retry");
+  assert.equal(await postedReceiptSnapshot(),committedSignup,"signup replay changed a subscriber, financial, or audit row");
+  retrySignup.settle();
+  assert.equal(submitGuard.pending(signupScope),false);
   const signupId=Number(signup.data?.id), signupPaymentId=Number(signup.data?.securityDepositPaymentId);
   assert.ok([signupId,signupPaymentId].every(n=>Number.isSafeInteger(n)&&n>0));
   assert.notEqual(signupId,quickSubscriber);
   assert.notEqual(signupPaymentId,paymentId);
-  assert.equal(signup.data?.replayed,false);
-  const signupReplay=await invoke(signupRoute,signupInput,"POST",quickMaker);
-  assert.equal(signupReplay.status,200,"subscriber signup deposit replay: "+signupReplay.error);
-  assert.deepEqual(signupReplay.data,{...signup.data,replayed:true});
   const signupCounts=await cloneSql(`
    SELECT
     (SELECT count(*) FROM public.payments WHERE tenant_id=${quickTenant} AND subscriber_id=${signupId}
@@ -1652,6 +1674,7 @@ async function main(){
     (SELECT count(*) FROM public.notification_messages WHERE tenant_id=${quickTenant})
    `);
   assert.equal(signupCounts,"1|1|1|1|0|0");
+  console.log("PR359_CBA_RESTORED_SIGNUP_LOST_CONFIRMATION_PASS same_mounted_directory=true original_ids=true changed_intent_blocked=true exact_rows_unchanged=true");
   const signupPost={...quickScope,sourceType:"payment",sourceId:signupPaymentId};
   const signupJournal=await invoke(postSourceProcedure,signupPost,"POST",quickChecker);
   assert.equal(signupJournal.status,200,"signup deposit journal: "+signupJournal.error);
