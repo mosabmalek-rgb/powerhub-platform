@@ -1,3 +1,4 @@
+import { pathToFileURL } from 'node:url';
 import { readFileSync } from 'node:fs';
 import { captureManagedPolicies, assertManagedPoliciesUnchanged } from './pr359-cba-staging-policy-atomic.mjs';
 import { seed as managedSeed } from './pr359-cba-staging-policy-atomic.fixture.mjs';
@@ -9,9 +10,9 @@ BEGIN
  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='anon') THEN CREATE ROLE anon; END IF;
  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='authenticated') THEN CREATE ROLE authenticated; END IF;
  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='service_role') THEN CREATE ROLE service_role; END IF;
+ IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='ph_a2_foundation_out_of_scope') THEN CREATE ROLE ph_a2_foundation_out_of_scope; END IF;
 END
 $roles$;
-CREATE ROLE ph_a2_foundation_out_of_scope;
 CREATE TABLE payments(id bigint,tenant_id bigint,site_id bigint,status text,payment_purpose text);
 CREATE TABLE notification_messages(id bigint,tenant_id bigint,site_id bigint,status text);
 CREATE TABLE powerhub_message_automation_runs(id bigint,tenant_id bigint,site_id bigint,status text);
@@ -49,7 +50,7 @@ export const cases={
  AND NOT has_table_privilege('authenticated','public.powerhub_payment_completion_events_v2','SELECT,INSERT')
  AND NOT has_table_privilege('anon','public.powerhub_payment_completion_events_v2','SELECT,INSERT') AS ok;`,
 };
-if (process.argv[2]) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   if (!Object.hasOwn(cases,process.argv[2])) throw new Error('Unknown inert A2 rehearsal fixture');
   process.stdout.write(cases[process.argv[2]]+'\n');
 }

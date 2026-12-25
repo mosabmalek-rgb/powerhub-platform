@@ -202,6 +202,32 @@ jobs:
           reject install POWERHUB_A2_FOUNDATION_ALREADY_OR_PARTIALLY_INSTALLED
           test "$(fixture verifyInstalled | db)" = t
           echo 'POWERHUB_STAGING_A2_INERT_FOUNDATION_PASS synthetic_only=true installation_authorized=false'
+      - name: Rehearse A2 and A4 together with atomic rollback on pinned PostgreSQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker exec cba-sql-fixture-postgres createdb -U postgres ph_a2_a4_staging_test
+          fixture() { node scripts/pr359-cba-a2-a4-inert-staging.fixture.mjs "$1"; }
+          db() { docker exec -i cba-sql-fixture-postgres psql -X -w -U postgres -d ph_a2_a4_staging_test -qAt -v ON_ERROR_STOP=1; }
+          fixture seed | db
+          reject() {
+            log="$RUNNER_TEMP/ph-a2-a4-staging-$1.log"
+            if fixture "$1" | db >"$log" 2>&1; then
+              echo "Unexpected acceptance: $1" >&2
+              exit 1
+            fi
+            grep -F "$2" "$log"
+            test "$(fixture verifyRolledBack | db)" = t
+          }
+          reject namespace POWERHUB_A4_STORAGE_LEGACY_SHAPE_CHANGED
+          reject lease POWERHUB_A4_STORAGE_LEGACY_SHAPE_CHANGED
+          reject grant POWERHUB_A4_STORAGE_ACL_NOT_PRIVATE
+          reject partial POWERHUB_A4_STORAGE_ALREADY_OR_PARTIALLY_INSTALLED
+          reject policy POWERHUB_STAGING_POLICY_CHANGED
+          fixture install | db
+          test "$(fixture verifyA2 | db)" = t
+          test "$(fixture verifyOffline | db)" = t
+          echo 'POWERHUB_STAGING_A2_A4_ATOMIC_STORAGE_PASS synthetic_only=true installation_authorized=false'
       - name: Remove disposable PostgreSQL fixture
         if: always()
         run: |

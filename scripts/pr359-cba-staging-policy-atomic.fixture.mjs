@@ -1,3 +1,4 @@
+import { pathToFileURL } from 'node:url';
 // Synthetic PostgreSQL fixtures only. No hosted connection information.
 import { captureManagedPolicies, assertManagedPoliciesUnchanged } from './pr359-cba-staging-policy-atomic.mjs';
 
@@ -32,7 +33,7 @@ export const cases = {
     (SELECT count(*) FROM pg_catalog.pg_policy WHERE polrelid IN ('realtime.messages'::regclass,'storage.objects'::regclass))=7
     AND (SELECT count(*) FROM pg_class WHERE oid IN ('realtime.messages'::regclass,'storage.objects'::regclass) AND relrowsecurity)=2;`,
 };
-if (process.argv[2]) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   if (!Object.hasOwn(cases, process.argv[2])) throw new Error('Unknown policy rehearsal fixture');
   process.stdout.write(cases[process.argv[2]] + '\n');
 }
