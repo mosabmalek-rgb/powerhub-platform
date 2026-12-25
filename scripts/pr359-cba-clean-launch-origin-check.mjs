@@ -1,27 +1,7 @@
 import {readFileSync} from "node:fs";
 import {pathToFileURL} from "node:url";
 
-// Historical trial projects remain excluded even if an inspection snapshot is wrong.
-const reviewedTrialOrigins = Object.freeze({
- staging: "https://iyuryuhaylhisjfcrwkz.supabase.co",
- production: "https://vvcdiqcyhaloxesvpppc.supabase.co",
-});
-
-function origin(value,label){
- let parsed;
- try {
-  if(typeof value!=="string"||value!==value.trim()||!value)throw new Error();
-  parsed=new URL(value);
- } catch {
-  throw new Error(label+" must be an explicit HTTPS origin");
- }
- if(parsed.protocol!=="https:"||parsed.username||parsed.password||parsed.pathname!=="/"||parsed.search||parsed.hash||
-  (value!==parsed.origin&&value!==parsed.origin+"/"))
-  throw new Error(label+" must be an explicit HTTPS origin");
- if(!/^[a-z0-9]{20}\.supabase\.co$/.test(parsed.hostname)||parsed.port)
-  throw new Error(label+" must use the canonical Supabase project hostname");
- return parsed.origin;
-}
+import { cleanSupabaseOrigin, origin, reviewedTrialOrigins } from "./pr359-cba-supabase-origins.mjs";
 
 // Values must come from individually observed build and server settings;
 // environment agreement is not proof of credential or caller isolation.
@@ -31,8 +11,7 @@ export function checkCleanLaunchOrigins(input){
  if(staging===production)throw new Error("The two reviewed trial origins must be distinct");
  if(staging!==reviewedTrialOrigins.staging||production!==reviewedTrialOrigins.production)
   throw new Error("Inspected trial origins do not match the reviewed trial project inventory");
- const target=origin(input?.approvedTargetOrigin,"approved launch target");
- if(target===staging||target===production)throw new Error("Launch target cannot be either reviewed trial database");
+ const target=cleanSupabaseOrigin(input?.approvedTargetOrigin);
  const browser=origin(input?.browserBuildOrigin,"built browser application");
  const server=origin(input?.serverRuntimeOrigin,"server runtime");
  const mobileAuth=origin(input?.mobileAuthRuntimeOrigin,"mobile login runtime");

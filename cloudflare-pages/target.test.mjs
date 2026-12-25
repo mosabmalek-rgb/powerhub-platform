@@ -1,0 +1,36 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { resolvePagesBuildTarget, pagesRuntimeReady } from "./target.mjs";
+import { reviewedTrialOrigins } from "../scripts/pr359-cba-supabase-origins.mjs";
+const target="https://cccccccccccccccccccc.supabase.co";
+const key="sb_publishable_isolated_fixture";
+const env={POWERHUB_APPROVED_SUPABASE_ORIGIN:target,POWERHUB_CLOUDFLARE_PAGES:"1",
+ VITE_SUPABASE_URL:target,SUPABASE_URL:target,VITE_SUPABASE_PUBLISHABLE_KEY:key,
+ SUPABASE_SERVICE_ROLE_KEY:"fixture-admin",JWT_SECRET:"fixture-only"};
+
+test("Pages pins one clean origin and closes mismatched build and runtime routes",()=>{
+ assert.deepEqual(resolvePagesBuildTarget(env),{target,publishableKey:key});
+ assert.equal(pagesRuntimeReady(env,{...env},target,key),true);
+ for(const field of ["POWERHUB_APPROVED_SUPABASE_ORIGIN","VITE_SUPABASE_URL","SUPABASE_URL"]){
+  for(const obsolete of Object.values(reviewedTrialOrigins)){
+   assert.equal(pagesRuntimeReady({...env,[field]:obsolete},env,target,key),false);
+   assert.equal(pagesRuntimeReady(env,{...env,[field]:obsolete},target,key),false);
+  }
+ }
+ for(const field of ["JWT_SECRET","SUPABASE_SERVICE_ROLE_KEY","POWERHUB_CLOUDFLARE_PAGES"]){
+  assert.equal(pagesRuntimeReady(env,{...env,[field]:undefined},target,key),false);
+  assert.equal(pagesRuntimeReady({...env,[field]:"wrong"},env,target,key),false);
+ }
+ assert.equal(pagesRuntimeReady(env,env,target,undefined),false);
+ assert.equal(pagesRuntimeReady(env,env,target,"sb_publishable_different"),false);
+});
+
+test("rejects both trial projects even when browser, server and inspected target agree",()=>{
+ for(const old of Object.values(reviewedTrialOrigins)){
+  const supplied={...env,POWERHUB_APPROVED_SUPABASE_ORIGIN:old,VITE_SUPABASE_URL:old,SUPABASE_URL:old};
+  assert.throws(()=>resolvePagesBuildTarget(supplied),/reviewed trial database/);
+  assert.equal(pagesRuntimeReady(supplied,supplied,old,key),false);
+ }
+ assert.throws(()=>resolvePagesBuildTarget({...env,POWERHUB_APPROVED_SUPABASE_ORIGIN:undefined}),/explicit HTTPS origin/);
+ assert.throws(()=>resolvePagesBuildTarget({...env,VITE_SUPABASE_PUBLISHABLE_KEY:"sb_secret_fixture"}),/Browser build/);
+});

@@ -1,0 +1,23 @@
+# PowerHub CB-A working candidate — Cloudflare Pages
+
+This preparation includes the existing Pages adapter, not its old trial-project
+pin. It makes no changes to hosted Pages, Vercel, Android, or the database.
+Only a separately approved clean Supabase origin is eligible. Both historical
+trial projects are denied even if all runtime values agree.
+
+Build on the authorized candidate, using Node 24 and `pnpm install --frozen-lockfile`.
+Set `POWERHUB_APPROVED_SUPABASE_ORIGIN` and `VITE_SUPABASE_URL` to the same
+independently verified canonical clean project origin, and use that project's
+public `VITE_SUPABASE_PUBLISHABLE_KEY`. Run `node cloudflare-pages/build.mjs`.
+The command emits `dist/public` with the worker, headers and routes; it does not deploy.
+The worker binds the exact build origin and public key.
+
+For any later approved deployment, set the same target/public values plus
+`SUPABASE_URL` and `POWERHUB_CLOUDFLARE_PAGES=1` in Pages. Keep
+`SUPABASE_SERVICE_ROLE_KEY` and `JWT_SECRET` only as target-authorized runtime
+secrets, never build inputs. A build-origin mismatch blocks Express before
+initialization. Preserve the existing Express route, role, and scheduler checks.
+The Pages liveness route does not attest to app readiness, actual credential
+scope, Android cutover or provider/cron isolation. Keep scheduled jobs and
+provider egress disabled during isolated acceptance. No hosted sender test or
+rollout is authorized by this adapter.
