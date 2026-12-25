@@ -117,6 +117,12 @@ BEGIN
    END IF;
   END LOOP;
   RAISE NOTICE 'PR359_CBA_MIGRATION_SEED_POPULATED_RELATIONS %',seed_inventory;
+  -- Fail closed if raw migration replay unexpectedly carries other data, or
+  -- drops/duplicates rows in the exact baseline seed relation inventory.
+  -- This compares identities and counts only, never row contents.
+  IF seed_inventory IS DISTINCT FROM '[{"schema":"private","table":"chat_ai_settings","rows":1},{"schema":"private","table":"platform_capability_policies","rows":1},{"schema":"public","table":"chat_support_categories","rows":8},{"schema":"public","table":"chat_support_quick_replies","rows":5},{"schema":"public","table":"chat_support_settings","rows":1},{"schema":"public","table":"chat_support_sla_policies","rows":4},{"schema":"public","table":"chat_support_tags","rows":6},{"schema":"public","table":"feature_catalog","rows":17},{"schema":"public","table":"package_feature_policies","rows":100},{"schema":"public","table":"platform_settings","rows":4},{"schema":"public","table":"platform_sms_plans","rows":4}]'::jsonb THEN
+   RAISE EXCEPTION 'CB_A_CLEAN_START_MIGRATION_SEED_INVENTORY_MISMATCH';
+  END IF;
   -- Expose only names/types of remaining global settings, never their values,
   -- message contents or actor IDs. This binds the next disposition to actual keys.
   RAISE NOTICE 'PR359_CBA_PLATFORM_SETTING_KEY_INVENTORY %',

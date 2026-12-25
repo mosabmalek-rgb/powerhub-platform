@@ -13,7 +13,7 @@ function fixture(){
  messaging:{committedSourceCrosswalkPassed:true,committedPaymentQueuePassed:true,independentLateDiscoveryAndBacklogPassed:true,localV2Preflight:{legacyOrActiveRunBlockers:0,unfencedMessages:0,cutoverAuthorized:false},hostedCutoverApproved:false},
  browser:{revision,verificationOnlyReconnectVerified:true,sameCycleRecoveryEvidence:{realAuthenticatedHttp:true,syntheticHistoricalGrant:true,freshCommittedGrant:true,expiredAloneDenied:true,foreignDeviceDenied:true,exactReplay:true,changedPayloadDenied:true,pendingReviewRows:1,invoiceRows:0,crossCycleApproved:false},mountedFieldQueueEvidence:{financialOrMessagingQueries:0},ownMountedFieldColdCapture:{elapsed48Hours:false},ownMountedFieldReplay:{unconfirmedCommitRetainedDraft:true,exactAuthenticatedReplay:true,acknowledgedAfterReload:true,pendingReviewRows:1,invoiceRows:0,issuanceDisabled:true},hostedBrowserApproved:false,offlineBusinessWorkflowApproved:false},
  restoredLockCohort:{scope:"restored catalog fingerprints only",relations:14,routines:10,routineDigest:"c".repeat(64),triggerDefinitions:39,foreignKeys:82,localFkDetailDigest:"e".repeat(64),localFkWithReferentialWrites:2,incomingExternalForeignKeys:32,incomingFkDetailDigest:"d".repeat(64),incomingFkWithReferentialWrites:4,hostedCompatibilityApproved:false,globalOrderApproved:false},
- collectorLockBoundary:{revision,closeWaitObservedInAllCases:true,notificationsQueued:0,scopedLockChecks:{interSiteGlAccountOrderAndReplay:true,interSiteTransferAndGlBothStartOrders:true,interSiteGlExpenseBothStartOrders:true,interSiteGlAgainstActualMonthClose:true,interSiteTransferCalendarBeforeSettlement:true,accountBeforeSiteLinkAndRollback:true,payrollRunBeforeAllocationAndCash:true,stockCorrectionBeforeHistoricalCloseAndExactReplay:true,historicalCloseWaitsOnCorrectionAndBothRollBack:true},globalLockOrderApproved:false},
+ collectorLockBoundary:{revision,closeWaitObservedInAllCases:true,notificationsQueued:0,scopedLockChecks:{interSiteGlAccountOrderAndReplay:true,interSiteTransferAndGlBothStartOrders:true,interSiteGlExpenseBothStartOrders:true,interSiteGlAgainstActualMonthClose:true,interSiteTransferCalendarBeforeSettlement:true,interSiteGlBothCloseKeysBeforeGlSites:true,currentCloseWaitsOnInterSiteTransferThenRejects:true,accountBeforeSiteLinkAndRollback:true,payrollRunBeforeAllocationAndCash:true,stockCorrectionBeforeHistoricalCloseAndExactReplay:true,historicalCloseWaitsOnCorrectionAndBothRollBack:true},globalLockOrderApproved:false},
  ownershipBoundary:{catalogCoverageVerified:true,unresolvedFrontierCount:346,dependencyClosureApproved:false},
  applicationSourceCohort:{scope:"exact source and dump provenance only",catalogRoots:1,rows:[{}],counts:{newCandidate:1,definitionOnly:0,structureOnly:0},ownershipApproved:false,dependencyClosureApproved:false,retirementApproved:false},
  disposableRuntimeBoundary:{scope:"current disposable candidate runtime restriction inventory",databaseRoutines:Array.from({length:12},(_,i)=>({signature:"fixture-"+i,disposableDatabaseOnly:true})),triggerAttachments:[{}],localServerRoutes:{depositCorrections:{localDevelopmentOnly:true},offlineReadings:{localDevelopmentOnly:true}},hostedCompatibilityApproved:false,guardRemovalAuthorized:false,releaseAuthorized:false},
@@ -41,6 +41,8 @@ test("aggregates four successful same-revision workflows without claiming final 
  assert.equal(r.batches.A3_A4.financeReplayWithLockedParents,true);
  assert.equal(r.batches.A3_A4.interSiteGlAgainstActualMonthClose,true);
  assert.equal(r.batches.A3_A4.interSiteTransferCalendarBeforeSettlement,true);
+ assert.equal(r.batches.A3_A4.interSiteGlBothCloseKeysBeforeGlSites,true);
+ assert.equal(r.batches.A3_A4.currentCloseWaitsOnInterSiteTransferThenRejects,true);
  assert.equal(r.batches.A3_A4.accountBeforeSiteLinkAndRollback,true);
  assert.equal(r.batches.A3_A4.payrollRunBeforeAllocationAndCash,true);
  assert.equal(r.batches.A1_A2.isolatedLegacyCoverageAndCustodyVerified,true);
@@ -94,6 +96,10 @@ test("rejects stale, incomplete, failed, duplicated or widened evidence",()=>{
   x=>delete x[2].collectorLockBoundary.scopedLockChecks.interSiteGlAgainstActualMonthClose,
   x=>x[2].collectorLockBoundary.scopedLockChecks.interSiteTransferCalendarBeforeSettlement=false,
   x=>delete x[2].collectorLockBoundary.scopedLockChecks.interSiteTransferCalendarBeforeSettlement,
+  x=>x[2].collectorLockBoundary.scopedLockChecks.interSiteGlBothCloseKeysBeforeGlSites=false,
+  x=>delete x[2].collectorLockBoundary.scopedLockChecks.interSiteGlBothCloseKeysBeforeGlSites,
+  x=>x[2].collectorLockBoundary.scopedLockChecks.currentCloseWaitsOnInterSiteTransferThenRejects=false,
+  x=>delete x[2].collectorLockBoundary.scopedLockChecks.currentCloseWaitsOnInterSiteTransferThenRejects,
   x=>x[2].collectorLockBoundary.scopedLockChecks.payrollRunBeforeAllocationAndCash=false,
   x=>delete x[2].collectorLockBoundary.scopedLockChecks.stockCorrectionBeforeHistoricalCloseAndExactReplay,
   x=>x[2].collectorLockBoundary.scopedLockChecks.stockCorrectionBeforeHistoricalCloseAndExactReplay=false,
