@@ -277,6 +277,24 @@ jobs:
           done
           test "$(db <<< "SELECT to_regprocedure('$signature') IS NOT NULL AND NOT has_function_privilege('service_role','$signature','EXECUTE');")" = t
           echo 'POWERHUB_STAGING_PINNED_TRIAL_ADMIN_RETIREMENT_PASS synthetic_only=true release_authorized=false'
+      - name: Verify Staging worker inventory cannot certify an empty queue or filtered view
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker exec cba-sql-fixture-postgres createdb -U postgres ph_reuse_worker_inventory
+          db() { docker exec -i cba-sql-fixture-postgres psql -X -w -U postgres -d ph_reuse_worker_inventory -qAt -v ON_ERROR_STOP=1; }
+          db < scripts/pr359-cba-staging-reuse-worker-inventory.fixture.sql
+          sql=scripts/pr359-cba-staging-reuse-worker-inventory.sql
+          db < "$sql" | jq -e '.cron_active_or_unknown==2 and .cron_inflight_or_open==1 and .net_requests_still_queued==1 and .open_or_unclear_provider_requests==2 and .notification_status_counts["(other)"]==1 and .release_authorized==false and .external_receivers_verified==false' >/dev/null
+          if { printf 'SET ROLE ph_reuse_worker_scoped;\n'; cat "$sql"; } |
+            db >"$RUNNER_TEMP/reuse-worker-scoped.out" 2>"$RUNNER_TEMP/reuse-worker-scoped.err"; then
+            echo 'Unexpected worker inventory under row filtering' >&2
+            exit 1
+          fi
+          test ! -s "$RUNNER_TEMP/reuse-worker-scoped.out"
+          grep -F POWERHUB_REUSE_WORKER_VISIBILITY_UNVERIFIED "$RUNNER_TEMP/reuse-worker-scoped.err"
+          db <<< 'TRUNCATE cron.job,cron.job_run_details,net.http_request_queue,public.notification_messages,public.powerhub_message_automation_runs,public.sms_dispatch_queue;'
+          db < "$sql" | jq -e '.cron_active_or_unknown==0 and .net_requests_still_queued==0 and .external_workers_drained==false and .message_dispatch_authorized==false and .release_authorized==false' >/dev/null
       - name: Remove disposable PostgreSQL fixture
         if: always()
         run: |
