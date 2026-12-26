@@ -1,7 +1,7 @@
 import { startLogin } from "@/const";
 import { trpc } from "@/lib/trpc";
 import { clearOfflineQueryCacheForUser, getOfflineAuthUser, persistOfflineAuthUser, removeOfflineAuthUser } from "@/lib/offline-query-cache";
-import { getValidOfflineAuthLease, renewOfflineAuthLease, revokeOfflineAuthLease } from "@/lib/offline-auth";
+import { getValidOfflineAuthLease, readOfflineAuthRevocationFence, renewOfflineAuthLease, revokeOfflineAuthLease } from "@/lib/offline-auth";
 import { isNonAuthoritativeInitialNullSessionEvent, resolveOfflineAuthTransition, shouldClearQueryCacheForAuthTransition, shouldValidateOnlineSession } from "@/lib/offline-auth-state";
 import { verifyPowerHubClockForRetry, usePowerHubConnectivity } from "@/lib/offline-connectivity";
 import { getSupabaseSession, resetSupabaseSessionReadBackoff, subscribeSupabaseAuthState } from "@/lib/supabase";
@@ -371,21 +371,25 @@ function useAuthController() {
   }, [authDataRevision, utils.auth.me]);
 
   useEffect(() => {
-    if (!meQuery.data) return;
-    setCachedUser(meQuery.data);
+    const profile = meQuery.data;
+    if (!profile) return;
+    setCachedUser(profile);
+    const fence = readOfflineAuthRevocationFence();
+    if (fence === undefined) return;
+    let current = true;
+    // Tie the confirmed online profile to the exact session and to the
+    // revocation fence observed before the asynchronous session read.
     void getSupabaseSession().then((session) => {
       const userId = session?.user.id;
-      if (userId) void persistOfflineAuthUser(userId, meQuery.data);
-    });
-    // meQuery.data is returned by the authenticated PowerHub API, so this is
-    // the point at which the browser has actually completed an online check.
-    // Only this confirmed online response may renew the 48-hour offline lease.
-    void getSupabaseSession().then((session) => {
-      const userId = session?.user.id;
-      if (userId && typeof navigator !== "undefined" && navigator.onLine) {
+      if (!current || !userId || userId !== profile.openId ||
+          userId !== observedUserIdRef.current || explicitLogoutInProgress.current ||
+          readOfflineAuthRevocationFence() !== fence) return;
+      void persistOfflineAuthUser(userId, profile);
+      if (typeof navigator !== "undefined" && navigator.onLine) {
         void renewOfflineAuthLease(userId);
       }
-    });
+    }).catch(() => undefined);
+    return () => { current = false; };
   }, [meQuery.data]);
 
   const logout = useCallback(async () => {

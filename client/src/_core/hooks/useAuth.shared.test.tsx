@@ -60,6 +60,7 @@ vi.mock("@/lib/supabase", () => ({
 vi.mock("@/lib/offline-auth", () => ({
   getValidOfflineAuthLease: mocks.getLease,
   renewOfflineAuthLease: mocks.renewLease,
+  readOfflineAuthRevocationFence: () => localStorage.getItem("powerhub:offline-auth:revocation-fence"),
   revokeOfflineAuthLease: mocks.revokeLease,
 }));
 vi.mock("@/lib/offline-query-cache", () => ({
@@ -581,4 +582,41 @@ describe("shared AuthProvider", () => {
     queryClient.clear();
   });
 
+});
+
+it.each(["identity replaced", "lease revoked in a peer tab", "same identity and fence"])("publishes the offline profile only for the confirmed scope: %s", async (scenario) => {
+  let queryData: { id: number; openId: string; role: string } | undefined;
+  mocks.useQuery.mockImplementation(() => ({
+    data: queryData, isPending: false, isSuccess: Boolean(queryData), error: null, refetch: vi.fn(),
+  }));
+  const first = { user: { id: "auth-first" } };
+  mocks.getSession.mockResolvedValue(first);
+  mocks.subscribe.mockReturnValue(vi.fn());
+  mocks.getLease.mockResolvedValue(null);
+  mocks.getOfflineUser.mockResolvedValue(null);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const content = <QueryClientProvider client={queryClient}><AuthProvider><Consumer label="current" /></AuthProvider></QueryClientProvider>;
+  const { rerender } = render(content);
+  await waitFor(() => expect(mocks.getOfflineUser).toHaveBeenCalledWith("auth-first"));
+  let complete!: (value: { user: { id: string } }) => void;
+  const pause = new Promise<typeof first>(resolve => { complete = resolve; });
+  mocks.getSession.mockClear().mockReturnValue(pause);
+  queryData = { id: 1, openId: "auth-first", role: "user" };
+  rerender(<QueryClientProvider client={queryClient}><AuthProvider><Consumer label="current" /></AuthProvider></QueryClientProvider>);
+  await waitFor(() => expect(mocks.getSession).toHaveBeenCalled());
+  const key = "powerhub:offline-auth:revocation-fence";
+  try {
+    if (scenario === "lease revoked in a peer tab") localStorage.setItem(key,"11111111-1111-4111-8111-111111111111");
+    await act(async () => { complete(scenario === "identity replaced" ? { user: { id: "auth-second" } } : first); });
+    if (scenario === "same identity and fence") {
+      expect(mocks.persistOfflineUser).toHaveBeenCalledExactlyOnceWith("auth-first",queryData);
+      expect(mocks.renewLease).toHaveBeenCalledExactlyOnceWith("auth-first");
+    } else {
+      expect(mocks.persistOfflineUser).not.toHaveBeenCalled();
+      expect(mocks.renewLease).not.toHaveBeenCalled();
+    }
+  } finally {
+    localStorage.removeItem(key);
+    queryClient.clear();
+  }
 });
