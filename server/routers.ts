@@ -24,6 +24,14 @@ const adminRuntimeRouter = router({
   ...adminRolePolicyRouter._def.record,
   ...adminFeatureControlsRouter._def.record,
   ...adminPerformanceRouter._def.record,
+  // Clean-start login acceptance needs to distinguish the owner from a
+  // platform admin. This checks only the authenticated caller's current role.
+  ownerAccessCheck: authenticatedProcedure.query(({ ctx }) => {
+    if (ctx.user.role !== "admin" || ctx.user.platformRole !== "platform_owner" || ctx.user.accountStatus !== "active") {
+      throw new TRPCError({ code: "FORBIDDEN", message: "هذا التحقق مخصص لمالك المنصة النشط." });
+    }
+    return { ownerAccess: true } as const;
+  }),
 });
 
 const powerhubAppRouter = mergeRouters(powerhubRuntimeRouter, router({ performance: powerhubDashboardRouter, depositCorrectionsCandidate: financialDepositCorrectionCandidateRouter, offlineReadings: offlineReadingRuntimeRouter }));
