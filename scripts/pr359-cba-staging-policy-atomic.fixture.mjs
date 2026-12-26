@@ -3,10 +3,6 @@ import { pathToFileURL } from 'node:url';
 import { captureManagedPolicies, assertManagedPoliciesUnchanged } from './pr359-cba-staging-policy-atomic.mjs';
 
 export const seed = `
-CREATE ROLE ph_fixture_policy_user NOLOGIN;
-CREATE ROLE ph_fixture_policy_parent NOLOGIN;
-CREATE ROLE ph_fixture_policy_unrelated NOLOGIN;
-GRANT ph_fixture_policy_parent TO ph_fixture_policy_user WITH INHERIT FALSE;
 CREATE SCHEMA realtime;
 CREATE SCHEMA storage;
 CREATE TABLE realtime.messages(id integer);
@@ -20,7 +16,16 @@ CREATE FUNCTION public.ph_scope(integer) RETURNS boolean LANGUAGE sql AS 'SELECT
 ${['chat_conversation_receive','chat_conversation_send','chat_support_receive_conversation',
 'chat_support_send_conversation','chat_user_notification_receive','powerhub_delta_revision_receive']
 .map(id => `CREATE POLICY ${id} ON realtime.messages USING (public.ph_scope(id));`).join('\n')}
-CREATE POLICY chat_storage_select_conversation_access ON storage.objects TO ph_fixture_policy_user USING (public.ph_scope(id) AND EXISTS (SELECT 1 FROM public.ph_member m WHERE m.id=objects.id AND m.enabled));
+CREATE POLICY chat_storage_select_conversation_access ON storage.objects USING (public.ph_scope(id) AND EXISTS (SELECT 1 FROM public.ph_member m WHERE m.id=objects.id AND m.enabled));
+`;
+// PostgreSQL roles are cluster-wide. Only the dedicated role rehearsal uses
+// this augmentation; A2/A4 reuse the role-free seed in other databases.
+const roleSeed = seed + `
+CREATE ROLE ph_fixture_policy_user NOLOGIN;
+CREATE ROLE ph_fixture_policy_parent NOLOGIN;
+CREATE ROLE ph_fixture_policy_unrelated NOLOGIN;
+GRANT ph_fixture_policy_parent TO ph_fixture_policy_user WITH INHERIT FALSE;
+ALTER POLICY chat_storage_select_conversation_access ON storage.objects TO ph_fixture_policy_user;
 `;
 const name = 'chat_conversation_receive';
 const relation = 'realtime.messages';
@@ -28,6 +33,7 @@ const original = `CREATE POLICY ${name} ON ${relation} USING (public.ph_scope(id
 const batch = sql => `BEGIN;\n${captureManagedPolicies}\n${sql}\n${assertManagedPoliciesUnchanged}\nCOMMIT;`;
 export const cases = {
   seed,
+  roleSeed,
   positive: batch(`CREATE TABLE public.ph_positive_marker(id integer);
     ALTER TABLE public.ph_member ADD COLUMN unused text;
     ALTER ROLE ph_fixture_policy_unrelated NOINHERIT;

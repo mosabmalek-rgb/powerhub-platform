@@ -144,7 +144,7 @@ jobs:
           docker exec cba-sql-fixture-postgres createdb -U postgres ph_policy_guard_test
           fixture() { node scripts/pr359-cba-staging-policy-atomic.fixture.mjs "$1"; }
           db() { docker exec -i cba-sql-fixture-postgres psql -X -w -U postgres -d ph_policy_guard_test -qAt -v ON_ERROR_STOP=1; }
-          fixture seed | db
+          fixture roleSeed | db
           fixture positive | db
           for rejected in removed replaced altered disabled helperBody helperConfig helperAcl relationAcl columnAcl referencedPolicy roleMembershipOption roleInheritedEdge roleInheritedAttribute missing; do
             log="$RUNNER_TEMP/ph-policy-guard-$rejected.log"
@@ -158,6 +158,9 @@ jobs:
             grep -F "ERROR:  $marker" "$log"
             test "$(fixture verify | db)" = t
           done
+          docker exec cba-sql-fixture-postgres dropdb -U postgres ph_policy_guard_test
+          printf '%s\n' 'DROP ROLE ph_fixture_policy_user, ph_fixture_policy_parent, ph_fixture_policy_unrelated;' |
+            docker exec -i cba-sql-fixture-postgres psql -X -w -U postgres -d postgres -qAt -v ON_ERROR_STOP=1
           echo 'POWERHUB_STAGING_POLICY_ATOMIC_REHEARSAL_PASS synthetic_only=true installation_authorized=false'
       - name: Inventory pending Auth continuations without exposing credentials
         shell: bash
