@@ -8,6 +8,10 @@ DECLARE
   expected text;
   metadata_before jsonb;
   metadata_after jsonb;
+  -- The legacy digest was observed on Staging in the read-only catalog,
+  -- and the new digest comes from the independently restored package.
+  old_digest constant text:='3cec9832f31b1efd08b1050dfb0a7b8417493a8e82d1a618a950344e22cd145f';
+  new_digest constant text:='edeb1973b92bbde5f1b071d2b803907cab83ae1c854d825170410b57119028bc';
   old_lock text:='PERFORM pg_advisory_xact_lock(NEW.site_id);';
   new_lock text:=$n$PERFORM pg_catalog.pg_advisory_xact_lock(
       ((NEW.site_id >> 32) - 2147483648)::integer,
@@ -35,6 +39,9 @@ BEGIN
   ) THEN RAISE EXCEPTION 'CB_A_SETTLEMENT_NAMESPACE_TRIGGER_DRIFT'; END IF;
   SELECT pg_get_functiondef(oid),to_jsonb(p)-'prosrc' INTO STRICT original,metadata_before
     FROM pg_catalog.pg_proc p WHERE oid=routine;
+  IF encode(sha256(convert_to(original,'UTF8')),'hex') IS DISTINCT FROM old_digest THEN
+    RAISE EXCEPTION 'CB_A_SETTLEMENT_NAMESPACE_LEGACY_DIGEST_DRIFT';
+  END IF;
   IF (length(original)-length(replace(original,old_lock,'')))/length(old_lock)<>1
      OR strpos(original,new_lock)>0 THEN
     RAISE EXCEPTION 'CB_A_SETTLEMENT_NAMESPACE_SOURCE_DRIFT';
@@ -42,6 +49,9 @@ BEGIN
   -- Positive bigint site IDs map without truncation into the negative-first
   -- two-int lane. PostgreSQL separates all two-int keys from bigint keys.
   expected:=replace(original,old_lock,new_lock);
+  IF encode(sha256(convert_to(expected,'UTF8')),'hex') IS DISTINCT FROM new_digest THEN
+    RAISE EXCEPTION 'CB_A_SETTLEMENT_NAMESPACE_CANDIDATE_DIGEST_DRIFT';
+  END IF;
   EXECUTE expected;
   SELECT to_jsonb(p)-'prosrc' INTO STRICT metadata_after FROM pg_catalog.pg_proc p WHERE oid=routine;
   IF metadata_after IS DISTINCT FROM metadata_before OR pg_get_functiondef(routine) IS DISTINCT FROM expected THEN
