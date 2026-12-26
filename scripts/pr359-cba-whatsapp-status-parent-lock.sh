@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Status-only WhatsApp UPDATE vs five exact foreign-key parent row locks. Disposable restore only.
+# Status-only WhatsApp UPDATE vs exact foreign-key parent row locks. Disposable restore only.
 cba_whatsapp_status_parent_lock() (
  set -euo pipefail
  [[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_REF:-}" == refs/heads/test/cba-runtime-integration-20261207 ]]
  [[ "$(sql -qAt -c "SELECT current_database()='pr359_runtime_integration_test' AND current_user='postgres' AND current_setting('cron.launch_active_jobs', true)='off' AND NOT pg_is_in_recovery()" </dev/null)" == t ]]
- local row tenant site subscriber template actor parent_table parent_id parent_pid='' ready=false work
+ local row invoice_row invoice automation invoice_template fixture_row tenant site subscriber template actor parent_table parent_id parent_pid='' ready=false work
  row="$(sql -qAt <<'SQL'
 INSERT INTO public.notification_messages(tenant_id,site_id,subscriber_id,template_id,claimed_by,channel,event_type,recipient,status,provider_message_id)
  SELECT t.id,s.id,sub.id,a.template_id,u.id,'whatsapp','manual','fixture-only','submitted','cba-lane-parent-row-20261225'
@@ -26,16 +26,63 @@ SQL
   : >"$work/release"
   if [[ -n "$parent_pid" ]]; then wait "$parent_pid" || :; fi
   rm -rf "$work"
+  if [[ "${invoice:-}" =~ ^[1-9][0-9]*$ && "${automation:-}" =~ ^[1-9][0-9]*$ ]]; then cleanup_invoice || :; fi
   sql -qAt -c "DELETE FROM public.notification_messages WHERE id=$row AND provider_message_id='cba-lane-parent-row-20261225'" </dev/null >/dev/null || :
  }
+ cleanup_invoice() {
+  sql -qAt <<SQL
+BEGIN;
+DELETE FROM public.notification_messages WHERE tenant_id=$tenant
+ AND provider_message_id='cba-invoice-parent-row-20261226';
+DELETE FROM public.powerhub_message_automations WHERE id=$automation AND tenant_id=$tenant
+ AND name='CB-A WhatsApp invoice lock witness';
+DELETE FROM public.invoices WHERE id=$invoice AND tenant_id=$tenant
+ AND invoice_no='CBA-WHATSAPP-PARENT-LOCK';
+DELETE FROM public.powerhub_message_templates WHERE id=$invoice_template AND tenant_id=$tenant
+ AND name='CB-A WhatsApp invoice lock witness';
+COMMIT;
+SQL
+ }
  trap cleanup EXIT
- for parent_table in tenants sites subscribers powerhub_message_templates users; do
+ # Create a disabled, properly scoped invoice-issued producer and a separate
+ # notification. Never attach an unrelated payment automation to a manual row.
+ IFS='|' read -r invoice automation invoice_template <<<"$(sql -qAt <<'SQL'
+WITH scope AS (
+ SELECT tenant_id,site_id,subscriber_id,claimed_by
+ FROM public.notification_messages WHERE provider_message_id='cba-lane-parent-row-20261225'
+), fixture_template AS (
+ INSERT INTO public.powerhub_message_templates(tenant_id,name,channel,event_type,body)
+ SELECT tenant_id,'CB-A WhatsApp invoice lock witness','whatsapp','invoice_issued','Disposable fixture'
+ FROM scope RETURNING id
+), fixture_automation AS (
+ INSERT INTO public.powerhub_message_automations(tenant_id,site_id,template_id,name,event_type,send_type,schedule_type,enabled)
+ SELECT tenant_id,site_id,fixture_template.id,'CB-A WhatsApp invoice lock witness','invoice_issued','automatic','none',false
+ FROM scope CROSS JOIN fixture_template RETURNING id
+), fixture_invoice AS (
+ INSERT INTO public.invoices(tenant_id,site_id,subscriber_id,invoice_no,billing_period,due_date,
+  previous_reading,current_reading,consumption_kwh,price_per_kwh,total_amount,paid_amount,balance_due,status,created_by_user_id)
+ SELECT tenant_id,site_id,subscriber_id,'CBA-WHATSAPP-PARENT-LOCK',to_char(now(),'YYYY-MM'),now()+interval '3 days',
+  0,10,10,1,10,0,10,'issued',claimed_by FROM scope RETURNING id
+)
+SELECT fixture_invoice.id,fixture_automation.id,fixture_template.id
+FROM fixture_invoice CROSS JOIN fixture_automation CROSS JOIN fixture_template;
+SQL
+ )"
+ [[ "$invoice" =~ ^[1-9][0-9]*$ && "$automation" =~ ^[1-9][0-9]*$ && "$invoice_template" =~ ^[1-9][0-9]*$ ]]
+ # Insertion is in a separate statement: the ordinary producer trigger must
+ # be able to see the automation, not a sibling data-modifying CTE snapshot.
+ invoice_row="$(sql -qAt -c "INSERT INTO public.notification_messages(tenant_id,site_id,subscriber_id,template_id,claimed_by,invoice_id,automation_id,channel,event_type,recipient,status,provider_message_id) VALUES($tenant,$site,$subscriber,$invoice_template,$actor,$invoice,$automation,'whatsapp','invoice_issued','fixture-only','submitted','cba-invoice-parent-row-20261226') RETURNING id" </dev/null)"
+ [[ "$invoice_row" =~ ^[1-9][0-9]*$ ]]
+ for parent_table in tenants sites subscribers powerhub_message_templates users invoices powerhub_message_automations; do
+ fixture_row="$row"
  case "$parent_table" in
   tenants) parent_id="$tenant" ;;
   sites) parent_id="$site" ;;
   subscribers) parent_id="$subscriber" ;;
   powerhub_message_templates) parent_id="$template" ;;
   users) parent_id="$actor" ;;
+  invoices) parent_id="$invoice"; fixture_row="$invoice_row" ;;
+  powerhub_message_automations) parent_id="$automation"; fixture_row="$invoice_row" ;;
  esac
  rm -f "$work/release"
  ready=false
@@ -64,7 +111,7 @@ SQL
   sleep 0.15
  done
  [[ "$ready" == true ]]
- sql -qAt -v "row=$row" -v "tenant=$tenant" -v "site=$site" >&2 <<'SQL'
+ sql -qAt -v "row=$fixture_row" -v "tenant=$tenant" -v "site=$site" >&2 <<'SQL'
 BEGIN;
 SET LOCAL statement_timeout='5s';
 SET LOCAL lock_timeout='750ms';
@@ -83,16 +130,16 @@ DECLARE
 BEGIN
  SELECT * INTO STRICT original FROM public.notification_messages WHERE id=fixture_id;
  UPDATE public.notification_messages SET status='delivered'
- WHERE tenant_id=fixture_tenant AND channel='whatsapp' AND provider_message_id='cba-lane-parent-row-20261225'
+ WHERE tenant_id=fixture_tenant AND channel='whatsapp' AND provider_message_id=original.provider_message_id
   AND status IN ('pending','processing','submitted','failed') RETURNING * INTO STRICT updated;
  IF updated.id<>fixture_id OR updated.status<>'delivered'
-    OR ROW(updated.tenant_id,updated.site_id,updated.subscriber_id,updated.template_id,updated.claimed_by)
-       IS DISTINCT FROM ROW(original.tenant_id,fixture_site,original.subscriber_id,original.template_id,original.claimed_by)
+    OR ROW(updated.tenant_id,updated.site_id,updated.subscriber_id,updated.template_id,updated.claimed_by,updated.invoice_id,updated.automation_id)
+       IS DISTINCT FROM ROW(original.tenant_id,fixture_site,original.subscriber_id,original.template_id,original.claimed_by,original.invoice_id,original.automation_id)
  THEN RAISE EXCEPTION 'CB_A_WHATSAPP_WRONG_NOTIFICATION_OR_PARENT_CHANGED'; END IF;
  BEGIN
-  INSERT INTO public.notification_messages(tenant_id,site_id,subscriber_id,template_id,claimed_by,channel,event_type,recipient,status,provider_message_id)
+  INSERT INTO public.notification_messages(tenant_id,site_id,subscriber_id,template_id,claimed_by,invoice_id,automation_id,channel,event_type,recipient,status,provider_message_id)
   VALUES(original.tenant_id,original.site_id,original.subscriber_id,original.template_id,original.claimed_by,
-         'whatsapp','manual','fixture-only','submitted','cba-lane-parent-row-control-20261225');
+         original.invoice_id,original.automation_id,'whatsapp',original.event_type,'fixture-only','submitted','cba-lane-parent-row-control-20261225');
  EXCEPTION WHEN lock_not_available THEN blocked := true;
  END;
  IF NOT blocked THEN RAISE EXCEPTION 'CB_A_WHATSAPP_PARENT_CONTROL_DID_NOT_BLOCK'; END IF;
@@ -102,12 +149,13 @@ SQL
  : >"$work/release"
  wait "$parent_pid"
  parent_pid=''
- [[ "$(sql -qAt -c "SELECT status FROM public.notification_messages WHERE id=$row" </dev/null)" == submitted ]]
+ [[ "$(sql -qAt -c "SELECT status FROM public.notification_messages WHERE id=$fixture_row" </dev/null)" == submitted ]]
  echo "PR359_CBA_RESTORED_WHATSAPP_STATUS_PARENT_PASS parent=$parent_table status_update_completed=true fresh_insert_blocked=true rolled_back=true no_real_provider=true global_order_approved=false"
  done
+ cleanup_invoice
  sql -qAt -c "DELETE FROM public.notification_messages WHERE id=$row AND provider_message_id='cba-lane-parent-row-20261225'" </dev/null
  rm -rf "$work"
  trap - EXIT
  echo 'PR359_CBA_RESTORED_WHATSAPP_STATUS_TENANT_PARENT_PASS status_update_completed=true fresh_insert_blocked=true rolled_back=true no_real_provider=true global_order_approved=false'
- echo 'PR359_CBA_RESTORED_WHATSAPP_STATUS_LINKED_PARENT_SET_PASS parents=5 status_only=true rollback=true global_order_approved=false'
+ echo 'PR359_CBA_RESTORED_WHATSAPP_STATUS_LINKED_PARENT_SET_PASS parents=7 status_only=true rollback=true global_order_approved=false'
 )
