@@ -11,3 +11,9 @@ Bind the report to the exact Supabase project and observation time separately. D
 In `powerhub-staging-dr`, the service role had effective status UPDATE and predicate SELECT; the anonymous and authenticated roles had no status UPDATE. Ten attached UPDATE triggers were catalogued in origin mode: eight internal constraint triggers and two application triggers. No UPDATE rewrite rule was installed. Eight neighboring FK constraints still need lock-path review where relevant.
 
 The installed application routine fingerprints matched definitions loaded in a disposable database from `0001_powerhub_core.sql` and `20260927112000_powerhub_sms_lease_recovery.sql` at revision `9d1cff4b2602627ef2f7f8d039c1619e5b1b0514`. The first routine sets `updated_at`; the second has only in-row assignments gated to the SMS channel. This narrows the two observed application roots, not the internal FK work, deployed receiver, provider subscription, or global lock order. No hosted writes and no provider traffic occurred.
+
+### Foreign-key scope for the rolled-back witness
+
+The Staging catalog shows seven outbound keys to tenants, sites, subscribers, invoice, template, automation, and the user in `claimed_by`, plus the incoming campaign-recipient key. No key directly names the `status` column. That catalog fact alone does not prove the absence of locking or trigger-induced changes.
+
+The disposable witness now gives the notification five non-null outbound keys (tenant, branch, subscriber, template, claiming user), locks their actual parent tuples one at a time, and verifies an exact-scope status update with all five keys unchanged. A fresh insert with those same keys must block while each holder is present; each writer rolls back. This proves nothing about the still-unexercised invoice/automation or campaign-recipient keys, provider route, or complete lock order.
