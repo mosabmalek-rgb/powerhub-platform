@@ -402,6 +402,8 @@ DO $payroll_calendar_lane$
 DECLARE
  target regprocedure := 'public.powerhub_pay_payroll(bigint,bigint,bigint,bigint,bigint)'::regprocedure;
  original text; expected text; before_meta jsonb; after_meta jsonb;
+ staging_digest constant text := '8cd186ccc77f2657f419d25470dc3fd33668f69ecef929c33fbd0333aaeb0587';
+ restored_digest constant text := '809a9e972cc240e9f17bfb2503b26c5e2878891421745c490fe9e95908acd8b8';
  insert_anchor constant text := '  insert into public.expenses(';
  account_anchor constant text := '  select * into v_account from public.company_accounts';
  allocation_lock constant text := 'for update of a,e';
@@ -414,7 +416,15 @@ DECLARE
 $allocations$;
 
 BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'postgres'
+    OR current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'off' OR pg_is_in_recovery()
+ THEN RAISE EXCEPTION 'CB_A_PAYROLL_PIN_NOT_DISPOSABLE'; END IF;
+ IF (SELECT count(*) FROM pg_proc WHERE pronamespace='public'::regnamespace
+      AND proname='powerhub_pay_payroll' AND prokind='f')<>1
+ THEN RAISE EXCEPTION 'CB_A_PAYROLL_PAYOUT_OVERLOAD_DRIFT'; END IF;
  SELECT pg_get_functiondef(oid),to_jsonb(p)-'prosrc' INTO STRICT original,before_meta FROM pg_proc p WHERE oid=target;
+ IF pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(original,'UTF8')),'hex') IS DISTINCT FROM staging_digest
+ THEN RAISE EXCEPTION 'CB_A_PAYROLL_PAYOUT_LEGACY_DIGEST_DRIFT'; END IF;
  IF (length(original)-length(replace(original,insert_anchor,'')))/length(insert_anchor)<>1
     OR (length(original)-length(replace(original,'v_expected_recovery numeric(14,2);','')))/length('v_expected_recovery numeric(14,2);')<>1
     OR strpos(original,$state$v_run.status <> 'approved'$state$)=0
@@ -448,6 +458,8 @@ $prelock$||insert_anchor);
  -- same locks. A writer without allocations takes no extra row locks.
  expected:=replace(expected,account_anchor,prelock||account_anchor);
 
+ IF pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(expected,'UTF8')),'hex') IS DISTINCT FROM restored_digest
+ THEN RAISE EXCEPTION 'CB_A_PAYROLL_PAYOUT_CANDIDATE_DIGEST_DRIFT'; END IF;
  EXECUTE expected;
  SELECT to_jsonb(p)-'prosrc' INTO STRICT after_meta FROM pg_proc p WHERE oid=target;
  IF after_meta IS DISTINCT FROM before_meta OR pg_get_functiondef(target) IS DISTINCT FROM expected

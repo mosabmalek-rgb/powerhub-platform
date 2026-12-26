@@ -170,7 +170,7 @@ test("finance lock source contract retains reverse edges and fails closed on dri
   close:[root+"20261114203000_powerhub_financial_d6_versioned_accrual_fingerprint.sql","dfd656bfc0202a6ecfdec091ea2da49f87cb5610540f051fe22b38210e5e1c7c"],
   supplierDate:[root+"20261021134343_powerhub_supplier_returns_integrated.sql","155a792b4d00e636ea0f26b71cfbc3900e3b57bdaa4e6343ce819984d336b793"],
   expenseDate:[root+"0002_powerhub_operations.sql","a5c2b74b13bddb604fd349fb8845c76174d89dbf6addd4a575b191b4751f7733"],
-  overlay:["supabase/tests/fixtures/pr359_cba_collector_lock_candidate_20261218.sql","9e99fde0172fcbe4c9e1a2629ded1e1dc574ec7cbd80d33fcbb6a4d8658b33bd"],
+  overlay:["supabase/tests/fixtures/pr359_cba_collector_lock_candidate_20261218.sql","ec6bf2df49b0c38fb5070d40b50b586cb2da6f1636c442e5bafe81b2fb843f4c"],
  };
  const bind=(text,path,sha)=>{
   assert.equal(createHash("sha256").update(text).digest("hex"),sha,"lock review binding changed: "+path);
