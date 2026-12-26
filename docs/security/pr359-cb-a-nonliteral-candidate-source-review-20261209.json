@@ -1,6 +1,6 @@
 {
   "format": "PR359_CB_A_NONLITERAL_CANDIDATE_SOURCE_REVIEW_V1",
-  "reviewed_commit": "1e75f0626974b9db4c2ad8432444c81670474211",
+  "reviewed_commit": "cd768a10cc1f1e1d72f4c43d0df1982a035b8031",
   "historical_reference_blob": "47476cee7da4e4ab78cf6f43f215b5aa49c1beec",
   "scope": "Exact lexical sites and bounded targets; financial rollback retry and disposable HTTP replay. Non-authorizing.",
   "review": [
@@ -202,11 +202,11 @@
     },
     {
       "file": "server/quick-security-deposit-intent-service.ts",
-      "blob": "444d1bec6a2f744a6b6a3c1b0447e41083104f00",
-      "line": 78,
+      "blob": "d2dba7bc903789a8d450ca17504ec3e8a2a07f04",
+      "line": 80,
       "classification": "unmounted_candidate_transport_dependency",
       "targets": [],
-      "observation": "The exact draft adapter accepts a typed transport function, calls it once after its actor/site authorization callback, and selects no SDK or HTTP endpoint. The adapter and reducer remain unmounted; no installed routine or runtime caller closure is asserted."
+      "observation": "The exact draft adapter accepts a typed transport function, calls it once after its actor/site authorization callback, and selects no SDK or HTTP endpoint. It snapshots the validated primitive command before awaiting authorization and requires an explicit successful transport result. The adapter and reducer remain unmounted; no installed routine or runtime caller closure is asserted."
     }
   ],
   "full_caller_closure_approved": false,
