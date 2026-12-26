@@ -264,9 +264,13 @@ jobs:
         run: |
           set -euo pipefail
           docker exec cba-sql-fixture-postgres createdb -U postgres ph_a2_a4_staging_test
-          fixture() { node scripts/pr359-cba-a2-a4-inert-staging.fixture.mjs "$1"; }
+          fixture() { node scripts/pr359-cba-a2-a4-inert-staging.fixture.mjs "$@"; }
           db() { docker exec -i cba-sql-fixture-postgres psql -X -w -U postgres -d ph_a2_a4_staging_test -qAt -v ON_ERROR_STOP=1; }
           fixture seed | db
+          db < scripts/pr359-cba-staging-retire-trial-bootstrap.fixture.sql
+          signature='public.powerhub_staging_bootstrap_first_platform_admin()'
+          digest="$(db <<< "SET search_path=pg_catalog; SELECT encode(sha256(convert_to(pg_get_functiondef('$signature'::regprocedure),'UTF8')),'hex');")"
+          [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
           reject() {
             log="$RUNNER_TEMP/ph-a2-a4-staging-$1.log"
             if fixture "$1" | db >"$log" 2>&1; then
@@ -326,14 +330,21 @@ jobs:
           wait_for_lease_lock ph-a2-a4-lease-writer RowExclusiveLock
           reject serializedInstall POWERHUB_CBA_STORAGE_LEGACY_LEASE_WRITER_BUSY
           wait "$holder"
+          late="$RUNNER_TEMP/ph-a2-a4-retirement-rollback.log"
+          if fixture composeRetirementLateFailure "$digest" | db >"$late" 2>&1; then exit 1; fi
+          grep -F 'POWERHUB_STAGING_POLICY_CHANGED' "$late"
+          test "$(fixture verifyRolledBack | db)" = t
+          test "$(db <<< "SELECT has_function_privilege('service_role','$signature','EXECUTE') AND NOT EXISTS (SELECT FROM public.ph_trial_bootstrap_marker);")" = t
           fixture holdLeaseReader | db >"$RUNNER_TEMP/ph-a2-a4-lease-reader.log" 2>&1 &
           holder=$!
           wait_for_lease_lock ph-a2-a4-lease-reader AccessShareLock
-          fixture serializedInstall | db
+          fixture composeRetirement "$digest" | db
           # Confirm the holder is still reading after install, not merely before.
           wait_for_lease_lock ph-a2-a4-lease-reader AccessShareLock
           wait "$holder"
           echo 'POWERHUB_INERT_STORAGE_LEGACY_LEASE_LOCK_PASS synthetic_only=true installation_authorized=false'
+          test "$(db <<< "SELECT to_regprocedure('$signature') IS NOT NULL AND NOT has_function_privilege('service_role','$signature','EXECUTE') AND NOT EXISTS (SELECT FROM public.ph_trial_bootstrap_marker);")" = t
+          echo 'POWERHUB_INERT_STORAGE_TRIAL_BOOTSTRAP_RETIREMENT_ATOMIC_PASS synthetic_only=true installation_authorized=false'
           stalled="$RUNNER_TEMP/ph-a2-a4-repeat.log"
           if fixture serializedInstall | db >"$stalled" 2>&1; then exit 1; fi
           grep -F 'POWERHUB_A2_FOUNDATION_ALREADY_OR_PARTIALLY_INSTALLED' "$stalled"
@@ -368,6 +379,7 @@ jobs:
           docker exec cba-sql-fixture-postgres createdb -U postgres ph_staging_admin_retirement_test
           db() { docker exec -i cba-sql-fixture-postgres psql -X -w -U postgres -d ph_staging_admin_retirement_test -qAt -v ON_ERROR_STOP=1; }
           db < scripts/pr359-cba-staging-retire-trial-bootstrap.fixture.sql
+          db <<< 'CREATE ROLE ph_legacy_unreviewed;'
           signature='public.powerhub_staging_bootstrap_first_platform_admin()'
           digest="$(db <<< "SET search_path=pg_catalog; SELECT encode(sha256(convert_to(pg_get_functiondef('$signature'::regprocedure),'UTF8')),'hex');")"
           [[ "$digest" =~ ^[0-9a-f]{64}$ ]]

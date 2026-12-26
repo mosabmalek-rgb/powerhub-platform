@@ -38,7 +38,7 @@ BEGIN
  THEN RAISE EXCEPTION 'POWERHUB_CBA_STORAGE_INSTALLER_BUSY'; END IF;
 END $serialize$;
 `;
-const serializedInstall=`BEGIN; ${serialize}
+const serialized=(before='',after='')=>`BEGIN; ${serialize}
  LOCK TABLE public.notification_messages,public.powerhub_message_automation_runs IN ACCESS EXCLUSIVE MODE NOWAIT;
  -- Preserve legacy device leases while inspecting and installing inert storage.
  -- This guard blocks lease writers but does not lock out ordinary lease readers.
@@ -48,7 +48,16 @@ const serializedInstall=`BEGIN; ${serialize}
  EXCEPTION WHEN lock_not_available THEN
   RAISE EXCEPTION 'POWERHUB_CBA_STORAGE_LEGACY_LEASE_WRITER_BUSY';
  END $lease_lock$;
- ${captureManagedPolicies} ${a2Storage} ${a4Storage} ${assertManagedPoliciesUnchanged} COMMIT;`;
+ ${captureManagedPolicies} ${before} ${a2Storage} ${a4Storage} ${after} ${assertManagedPoliciesUnchanged} COMMIT;`;
+const serializedInstall=serialized();
+const retirement=sql('./pr359-cba-staging-retire-trial-bootstrap.sql');
+export function composeRetirement(syntheticDigest, forceLateFailure=false) {
+ if (!/^[0-9a-f]{64}$/.test(syntheticDigest??'')) throw new Error('Invalid synthetic definition digest');
+ const pins=[...retirement.matchAll(/'[0-9a-f]{64}'/g)];
+ if(pins.length!==1) throw new Error('Expected exactly one retirement digest');
+ return serialized(retirement.replace(pins[0][0],`'${syntheticDigest}'`),
+  forceLateFailure?'DROP POLICY chat_conversation_receive ON realtime.messages;':'');
+}
 
 export const cases={
  seed:a2.seed+online,
@@ -80,6 +89,10 @@ export const cases={
  verifyA2:a2.verifyInstalled,
 };
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+ if (process.argv[2]==='composeRetirement' || process.argv[2]==='composeRetirementLateFailure') {
+  process.stdout.write(composeRetirement(process.argv[3],process.argv[2]==='composeRetirementLateFailure')+'\n');
+ } else {
  if (!Object.hasOwn(cases,process.argv[2])) throw new Error('Unknown combined Staging rehearsal fixture');
  process.stdout.write(cases[process.argv[2]]+'\n');
+ }
 }

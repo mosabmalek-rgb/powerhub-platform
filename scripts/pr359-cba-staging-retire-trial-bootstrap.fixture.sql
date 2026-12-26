@@ -6,7 +6,6 @@ BEGIN
  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='authenticated') THEN CREATE ROLE authenticated; END IF;
 END
 $roles$;
-CREATE ROLE ph_legacy_unreviewed;
 CREATE TABLE public.ph_trial_bootstrap_marker(n integer);
 CREATE FUNCTION public.powerhub_staging_bootstrap_first_platform_admin()
  RETURNS integer LANGUAGE plpgsql SECURITY DEFINER AS $fn$
