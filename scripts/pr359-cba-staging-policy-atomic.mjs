@@ -83,8 +83,33 @@ SELECT r.oid, r.rolname, r.rolsuper, r.rolinherit, r.rolcreaterole, r.rolcreated
              FROM pg_catalog.pg_auth_members a WHERE a.member=r.oid ORDER BY a.roleid,a.grantor) AS memberships
 FROM role_scope s JOIN pg_catalog.pg_roles r ON r.oid=s.oid;`;
 }
+// A table/routine grant alone cannot describe access: the containing schema
+// can change USAGE or owner without changing the referenced object or policy.
+function snapshotNamespaces(phase) {
+  return `
+CREATE TEMP TABLE ph_managed_policy_namespaces_${phase} ON COMMIT DROP AS
+WITH managed AS (
+  SELECT p.oid, c.relnamespace
+  FROM pg_catalog.pg_policy p JOIN pg_catalog.pg_class c ON c.oid=p.polrelid
+  JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+  WHERE n.nspname IN ('auth','storage','realtime','vault','cron','net','extensions','supabase_migrations')
+), direct_dep AS (
+  SELECT d.refclassid,d.refobjid FROM managed m JOIN pg_catalog.pg_depend d ON d.objid=m.oid
+  WHERE d.classid='pg_catalog.pg_policy'::pg_catalog.regclass
+), namespaces(oid) AS (
+  SELECT relnamespace FROM managed
+  UNION SELECT r.pronamespace FROM direct_dep d JOIN pg_catalog.pg_proc r ON r.oid=d.refobjid
+    WHERE d.refclassid='pg_catalog.pg_proc'::pg_catalog.regclass
+  UNION SELECT c.relnamespace FROM direct_dep d JOIN pg_catalog.pg_class c ON c.oid=d.refobjid
+    WHERE d.refclassid='pg_catalog.pg_class'::pg_catalog.regclass
+)
+SELECT n.oid,n.nspname,n.nspowner,n.nspacl,
+       r.rolname AS owner_name,r.rolsuper,r.rolinherit,r.rolcanlogin,r.rolbypassrls
+FROM namespaces d JOIN pg_catalog.pg_namespace n ON n.oid=d.oid
+JOIN pg_catalog.pg_roles r ON r.oid=n.nspowner;`;
+}
 const rows = required.map(parts => `(${parts.map(x => `'${x}'`).join(',')})`).join(',');
-export const captureManagedPolicies = snapshot('before') + snapshotRoles('before') + `
+export const captureManagedPolicies = snapshot('before') + snapshotRoles('before') + snapshotNamespaces('before') + `
 DO $ph_managed_policies$
 BEGIN
  IF EXISTS (
@@ -96,7 +121,7 @@ BEGIN
 END
 $ph_managed_policies$;`;
 
-export const assertManagedPoliciesUnchanged = snapshot('after') + snapshotRoles('after') + `
+export const assertManagedPoliciesUnchanged = snapshot('after') + snapshotRoles('after') + snapshotNamespaces('after') + `
 DO $ph_managed_policies$
 BEGIN
  IF EXISTS (
@@ -110,6 +135,12 @@ BEGIN
    UNION ALL
    (SELECT * FROM pg_temp.ph_managed_policy_roles_after EXCEPT SELECT * FROM pg_temp.ph_managed_policy_roles_before)
  ) THEN RAISE EXCEPTION 'POWERHUB_STAGING_POLICY_ROLE_CHANGED';
+ END IF;
+ IF EXISTS (
+   (SELECT * FROM pg_temp.ph_managed_policy_namespaces_before EXCEPT SELECT * FROM pg_temp.ph_managed_policy_namespaces_after)
+   UNION ALL
+   (SELECT * FROM pg_temp.ph_managed_policy_namespaces_after EXCEPT SELECT * FROM pg_temp.ph_managed_policy_namespaces_before)
+ ) THEN RAISE EXCEPTION 'POWERHUB_STAGING_POLICY_NAMESPACE_CHANGED';
  END IF;
 END
 $ph_managed_policies$;`;

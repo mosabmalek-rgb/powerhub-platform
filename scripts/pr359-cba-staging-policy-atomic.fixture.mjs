@@ -26,6 +26,12 @@ CREATE ROLE ph_fixture_policy_parent NOLOGIN;
 CREATE ROLE ph_fixture_policy_unrelated NOLOGIN;
 GRANT ph_fixture_policy_parent TO ph_fixture_policy_user WITH INHERIT FALSE;
 ALTER POLICY chat_storage_select_conversation_access ON storage.objects TO ph_fixture_policy_user;
+CREATE SCHEMA ph_policy_routine_schema;
+CREATE SCHEMA ph_policy_unrelated_schema;
+CREATE FUNCTION ph_policy_routine_schema.ph_guard(integer) RETURNS boolean LANGUAGE sql AS 'SELECT $1 >= 0';
+ALTER POLICY chat_storage_select_conversation_access ON storage.objects
+  USING (ph_policy_routine_schema.ph_guard(id) AND EXISTS (SELECT 1 FROM public.ph_member m WHERE m.id=objects.id AND m.enabled));
+
 `;
 const name = 'chat_conversation_receive';
 const relation = 'realtime.messages';
@@ -37,6 +43,7 @@ export const cases = {
   positive: batch(`CREATE TABLE public.ph_positive_marker(id integer);
     ALTER TABLE public.ph_member ADD COLUMN unused text;
     ALTER ROLE ph_fixture_policy_unrelated NOINHERIT;
+    GRANT USAGE ON SCHEMA ph_policy_unrelated_schema TO ph_fixture_policy_user;
     CREATE OR REPLACE FUNCTION public.ph_scope(integer) RETURNS boolean LANGUAGE sql AS 'SELECT $1 > 0';`),
   removed: batch(`CREATE TABLE public.ph_rejected_marker(id integer); DROP POLICY ${name} ON ${relation};`),
   replaced: batch(`CREATE TABLE public.ph_rejected_marker(id integer); DROP POLICY ${name} ON ${relation}; ${original}`),
@@ -60,6 +67,14 @@ export const cases = {
     GRANT ph_fixture_policy_unrelated TO ph_fixture_policy_parent;`),
   roleInheritedAttribute: batch(`CREATE TABLE public.ph_rejected_marker(id integer);
     ALTER ROLE ph_fixture_policy_parent BYPASSRLS;`),
+  namespaceManaged: batch(`CREATE TABLE public.ph_rejected_marker(id integer);
+    GRANT USAGE ON SCHEMA storage TO ph_fixture_policy_user;`),
+  namespaceDirectRelation: batch(`CREATE TABLE public.ph_rejected_marker(id integer);
+    REVOKE USAGE ON SCHEMA public FROM PUBLIC;`),
+  namespaceDirectRoutine: batch(`CREATE TABLE public.ph_rejected_marker(id integer);
+    GRANT USAGE ON SCHEMA ph_policy_routine_schema TO ph_fixture_policy_user;`),
+  namespaceOwner: batch(`CREATE TABLE public.ph_rejected_marker(id integer);
+    ALTER SCHEMA ph_policy_routine_schema OWNER TO ph_fixture_policy_parent;`),
   missing: `BEGIN; DROP POLICY ${name} ON ${relation}; ${captureManagedPolicies} COMMIT;`,
   verify: `SELECT to_regclass('public.ph_positive_marker') IS NOT NULL AND
     to_regclass('public.ph_rejected_marker') IS NULL AND
@@ -67,6 +82,11 @@ export const cases = {
     AND EXISTS (SELECT 1 FROM pg_auth_members WHERE member='ph_fixture_policy_user'::regrole AND roleid='ph_fixture_policy_parent'::regrole AND NOT inherit_option)
     AND NOT EXISTS (SELECT 1 FROM pg_auth_members WHERE member='ph_fixture_policy_parent'::regrole AND roleid='ph_fixture_policy_unrelated'::regrole)
     AND NOT (SELECT rolbypassrls FROM pg_roles WHERE oid='ph_fixture_policy_parent'::regrole)
+    AND NOT has_schema_privilege('ph_fixture_policy_user','storage','USAGE')
+    AND has_schema_privilege('ph_fixture_policy_user','public','USAGE')
+    AND NOT has_schema_privilege('ph_fixture_policy_user','ph_policy_routine_schema','USAGE')
+    AND has_schema_privilege('ph_fixture_policy_user','ph_policy_unrelated_schema','USAGE')
+    AND (SELECT nspowner FROM pg_namespace WHERE nspname='ph_policy_routine_schema')='postgres'::regrole
     AND (SELECT count(*) FROM pg_class WHERE oid IN ('realtime.messages'::regclass,'storage.objects'::regclass) AND relrowsecurity)=2;`,
 };
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
