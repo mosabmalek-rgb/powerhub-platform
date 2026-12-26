@@ -16,3 +16,20 @@ The checked-in probes and disposable suites are non-authorizing. A blank queue, 
 The five missing incoming GL constraints belong to three absent deposit-correction tables (receipt, application, and refund recovery). Staging already has the referenced GL table and its composite unique key. Do not add standalone constraints or rerun the historical ledger. Rehearse the whole correction storage dependency group, with its reviewed grants and parent-key checks, before wiring or activating any writer. Compare the six differing routine definitions separately; the five dependency checks do not settle those routine differences.
 
 The unified restored report now checks all five exact constraint definitions and rejects an unexpected extra relationship to the GL table in the three tables. This tests catalog shape, not an installed Staging writer, global order, or authorization.
+
+## Isolated deposit storage rehearsal and observed routine-body drift
+
+The dependency group includes five tables (the three above, lot restorations, and execution approvals) and 22 foreign keys. On exact revision `67d782e447e5203560a535583b14d6beb517fd56`, native PostgreSQL CI job 160794863746 verified no partial install on a busy GL parent, a missing composite parent key, a late managed-policy change, or an unexpected late application grant. All five tables and 22 validated keys installed together in the synthetic database, with RLS and no new application-role privileges. This is not a Staging migration.
+
+The Dec 26 21:05 UTC read-only Staging comparison used `scripts/pr359-cba-staging-routine-delta.sql` and candidate artifact 17930784466 (SHA-256 `21458f2f928fa68210476579c7aecc42f90a2a68b1e6fc3b730e14d8b8ac0e53`). For all six routines, the identity and return signatures, owner, SECURITY DEFINER state, and observed anon/authenticated/service-role execution agree; the function bodies differ. A count is a lexical occurrence, not a dynamic lock acquisition.
+
+| Public routine suffix | Exclusive/shared advisory markers and UPDATE-row markers: Staging → candidate |
+| --- | --- |
+| `guard_locked_financial_settlement` | 1/0/0 → 1/0/0, but only the candidate has the two-integer bigint site split |
+| `inventory_post_stocktake` | 1/0/3 → 1/0/3; matching counts do not resolve its body drift |
+| `inventory_purchase_auto_receive` | 1/0/1 → 4/0/2 |
+| `inventory_receive_purchase` | 2/0/3 → 2/1/4 |
+| `inventory_record_fuel_fill` | 2/0/1 → 3/0/1 |
+| `pay_payroll` | 1/0/3 → 2/0/4 |
+
+The settlement guard is a concrete example of why matching counts are insufficient: a different lock-key representation can have a different coordination boundary. The manual-receipt restored witness likewise cannot be reused as proof for Staging, which lacks its shared-advisory marker. Keep routine replacement and caller/trigger/lock-key compatibility separate from the inert-table installation. These observations neither certify a global lock order nor authorize hosted changes.
