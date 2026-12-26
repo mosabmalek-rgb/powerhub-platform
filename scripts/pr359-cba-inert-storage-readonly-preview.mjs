@@ -3,7 +3,7 @@ import {readFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 
 const checks=[
- ['pr359-cba-a2-inert-staging-foundation.sql','inert_a2_preflight','09fc8b4995605b1dbaeb0e3c735b6d04a7e000db4db8955ca77bb4c4bce9405a'],
+ ['pr359-cba-a2-inert-staging-foundation.sql','inert_a2_preflight','ec85e0a45fc8d1ac068bfa07e3c27390b6fb16101eb9bac3863e63a60d09833e'],
  ['pr359-cba-a4-inert-staging-storage.sql','a4_storage_preflight','2bc0aca9ee4cb651df2e2b2e4d1fa943b36891477b4228e035e08ef93eb21fc8'],
 ];
 const read=name=>readFileSync(new URL(name,import.meta.url),'utf8');

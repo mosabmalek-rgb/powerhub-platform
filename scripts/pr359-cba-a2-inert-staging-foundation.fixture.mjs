@@ -26,12 +26,23 @@ INSERT INTO notification_messages VALUES(3,1,1,'queued');
 INSERT INTO powerhub_message_automation_runs VALUES(4,1,1,'completed');
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO service_role,authenticated,anon;
 `;
+const renamedPaymentCapture = `
+CREATE FUNCTION public.ph_renamed_payment_capture() RETURNS trigger LANGUAGE plpgsql AS $body$
+BEGIN
+ INSERT INTO public.powerhub_payment_completion_events_v2(payment_id) VALUES(NEW.id);
+ RETURN NEW;
+END $body$;
+CREATE TRIGGER ph_renamed_payment_capture AFTER UPDATE ON public.payments
+ FOR EACH ROW EXECUTE FUNCTION public.ph_renamed_payment_capture();
+`;
 const batch=(first='',last='')=>`BEGIN; ${captureManagedPolicies} ${first} ${patch} ${last} ${assertManagedPoliciesUnchanged} COMMIT;`;
 export const cases={
   seed:managedSeed+legacy,
   install:batch(),
   wrong:batch('ALTER TABLE payments ALTER COLUMN payment_purpose TYPE bigint USING NULL;'),
   partial:batch('ALTER TABLE notification_messages ADD COLUMN payment_id bigint;'),
+  latentEnabled:batch(renamedPaymentCapture),
+  latentDisabled:batch(renamedPaymentCapture+'ALTER TABLE public.payments DISABLE TRIGGER ph_renamed_payment_capture;'),
   grant:batch('ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT INSERT ON TABLES TO ph_a2_foundation_out_of_scope;'),
   policy:batch('', 'DROP POLICY chat_conversation_receive ON realtime.messages;'),
   verifyRolledBack:`SELECT to_regclass('public.powerhub_payment_completion_events_v2') IS NULL

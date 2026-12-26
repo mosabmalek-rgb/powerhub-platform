@@ -250,6 +250,10 @@ jobs:
           test "$(fixture verifyRolledBack | db)" = t
           reject partial POWERHUB_A2_FOUNDATION_ALREADY_OR_PARTIALLY_INSTALLED
           test "$(fixture verifyRolledBack | db)" = t
+          reject latentEnabled POWERHUB_A2_FOUNDATION_V2_PAYMENT_ATTACHMENT_PRESENT
+          test "$(fixture verifyRolledBack | db)" = t
+          reject latentDisabled POWERHUB_A2_FOUNDATION_V2_PAYMENT_ATTACHMENT_PRESENT
+          test "$(fixture verifyRolledBack | db)" = t
           reject grant POWERHUB_A2_FOUNDATION_UNEXPECTED_GRANT
           test "$(fixture verifyRolledBack | db)" = t
           reject policy POWERHUB_STAGING_POLICY_CHANGED

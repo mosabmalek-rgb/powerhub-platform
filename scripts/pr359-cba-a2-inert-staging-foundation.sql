@@ -1,6 +1,9 @@
 -- Forward-only schema candidate for isolated rehearsal, not a cutover or hosted migration.
 -- The caller must hold the release lock and own the transaction, with the managed policy
 -- snapshots on both sides. No active writer, trigger, queue, grants or legacy adoption.
+-- Fence concurrent trigger DDL before testing the payment parent. NOWAIT
+-- preserves the legacy path if a writer is already active.
+LOCK TABLE public.payments IN SHARE ROW EXCLUSIVE MODE NOWAIT;
 DO $inert_a2_preflight$
 DECLARE missing jsonb;
 BEGIN
@@ -25,6 +28,14 @@ BEGIN
      AND pg_catalog.format_type(a.atttypid,a.atttypmod)=r.column_type
  );
  IF missing IS NOT NULL THEN RAISE EXCEPTION 'POWERHUB_A2_FOUNDATION_LEGACY_SHAPE_CHANGED'; END IF;
+ -- Direct attachment check, not a claim about indirect or dynamic callers.
+ IF EXISTS (
+   SELECT 1 FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_proc p ON p.oid=t.tgfoid
+   WHERE t.tgrelid='public.payments'::regclass AND NOT t.tgisinternal
+     AND (t.tgname='powerhub_capture_payment_completion_v2'
+       OR p.proname='powerhub_capture_payment_completion_v2'
+       OR p.prosrc ~* '\m(powerhub_payment_completion_(events|targets)_v2|powerhub_capture_payment_completion_v2)\M')
+ ) THEN RAISE EXCEPTION 'POWERHUB_A2_FOUNDATION_V2_PAYMENT_ATTACHMENT_PRESENT'; END IF;
  IF pg_catalog.to_regclass('public.powerhub_payment_completion_events_v2') IS NOT NULL
  OR pg_catalog.to_regclass('public.powerhub_payment_completion_targets_v2') IS NOT NULL
  OR EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a
