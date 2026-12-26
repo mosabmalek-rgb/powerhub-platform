@@ -36,8 +36,6 @@ DELETE FROM public.notification_messages WHERE tenant_id=$tenant
  AND provider_message_id='cba-invoice-parent-row-20261226';
 DELETE FROM public.powerhub_message_automations WHERE id=$automation AND tenant_id=$tenant
  AND name='CB-A WhatsApp invoice lock witness';
-DELETE FROM public.invoices WHERE id=$invoice AND tenant_id=$tenant
- AND invoice_no='CBA-WHATSAPP-PARENT-LOCK';
 DELETE FROM public.powerhub_message_templates WHERE id=$invoice_template AND tenant_id=$tenant
  AND name='CB-A WhatsApp invoice lock witness';
 COMMIT;
@@ -45,24 +43,25 @@ SQL
  }
  trap cleanup EXIT
  # Create a disabled, properly scoped invoice-issued producer and a separate
- # notification. Never attach an unrelated payment automation to a manual row.
+ # notification. Reuse a committed invoice from this exact synthetic
+ # subscriber/site: inserting another invoice for its cycle is disallowed.
+ # No existing invoice may be deleted or modified by this witness.
  IFS='|' read -r invoice automation invoice_template <<<"$(sql -qAt <<'SQL'
 WITH scope AS (
  SELECT tenant_id,site_id,subscriber_id,claimed_by
  FROM public.notification_messages WHERE provider_message_id='cba-lane-parent-row-20261225'
+), fixture_invoice AS (
+ SELECT i.id FROM public.invoices i JOIN scope s
+ ON i.tenant_id=s.tenant_id AND i.site_id=s.site_id AND i.subscriber_id=s.subscriber_id
+ ORDER BY i.id LIMIT 1
 ), fixture_template AS (
  INSERT INTO public.powerhub_message_templates(tenant_id,name,channel,event_type,body)
  SELECT tenant_id,'CB-A WhatsApp invoice lock witness','whatsapp','invoice_issued','Disposable fixture'
- FROM scope RETURNING id
+ FROM scope CROSS JOIN fixture_invoice RETURNING id
 ), fixture_automation AS (
  INSERT INTO public.powerhub_message_automations(tenant_id,site_id,template_id,name,event_type,send_type,schedule_type,enabled)
  SELECT tenant_id,site_id,fixture_template.id,'CB-A WhatsApp invoice lock witness','invoice_issued','automatic','none',false
  FROM scope CROSS JOIN fixture_template RETURNING id
-), fixture_invoice AS (
- INSERT INTO public.invoices(tenant_id,site_id,subscriber_id,invoice_no,billing_period,due_date,
-  previous_reading,current_reading,consumption_kwh,price_per_kwh,total_amount,paid_amount,balance_due,status,created_by_user_id)
- SELECT tenant_id,site_id,subscriber_id,'CBA-WHATSAPP-PARENT-LOCK',to_char(now(),'YYYY-MM'),now()+interval '3 days',
-  0,10,10,1,10,0,10,'issued',claimed_by FROM scope RETURNING id
 )
 SELECT fixture_invoice.id,fixture_automation.id,fixture_template.id
 FROM fixture_invoice CROSS JOIN fixture_automation CROSS JOIN fixture_template;
@@ -73,6 +72,19 @@ SQL
  # be able to see the automation, not a sibling data-modifying CTE snapshot.
  invoice_row="$(sql -qAt -c "INSERT INTO public.notification_messages(tenant_id,site_id,subscriber_id,template_id,claimed_by,invoice_id,automation_id,channel,event_type,recipient,status,provider_message_id) VALUES($tenant,$site,$subscriber,$invoice_template,$actor,$invoice,$automation,'whatsapp','invoice_issued','fixture-only','submitted','cba-invoice-parent-row-20261226') RETURNING id" </dev/null)"
  [[ "$invoice_row" =~ ^[1-9][0-9]*$ ]]
+ # Prove the same control insert is valid without a row holder, so a lock
+ # timeout below cannot hide a later unique or other integrity violation.
+ sql -qAt -v "row=$invoice_row" >&2 <<'SQL'
+BEGIN;
+SET LOCAL ROLE service_role;
+INSERT INTO public.notification_messages(tenant_id,site_id,subscriber_id,template_id,claimed_by,
+  invoice_id,automation_id,channel,event_type,recipient,status,provider_message_id)
+SELECT tenant_id,site_id,subscriber_id,template_id,claimed_by,invoice_id,automation_id,
+       'whatsapp',event_type,'fixture-only','submitted','cba-lane-parent-row-control-20261225'
+FROM public.notification_messages WHERE id=:'row'::bigint
+RETURNING id AS unlocked_control_id \gset
+ROLLBACK;
+SQL
  for parent_table in tenants sites subscribers powerhub_message_templates users invoices powerhub_message_automations; do
  fixture_row="$row"
  case "$parent_table" in
