@@ -25,8 +25,8 @@
     },
     {
       "file": "server/powerhub-maintenance-router.ts",
-      "blob": "0071cfab43b16a3a1c691b6bfa5d0dc601e0f8bf",
-      "line": 147,
+      "blob": "70480957461628e453d8118b4f8da65d72c0795a",
+      "line": 148,
       "classification": "local_wrapper_literal_callers",
       "targets": [
         "powerhub_maintenance_report_by_generator",
@@ -41,11 +41,11 @@
         "powerhub_maintenance_transition_work_order",
         "powerhub_maintenance_create_preventive_plan"
       ],
-      "observation": "Exact historical blob retained; current source inspected."
+      "observation": "Rebound after pinning the wrapper client across retries. The same dynamic argument and reviewed targets remain. No full closure approval."
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "4da3f070e309b875109c01f36dc9e90033643173",
+      "blob": "5684d136863ab86b97b661d5dec628b6b1787e26",
       "line": 890,
       "classification": "inline_literal_union",
       "targets": [
@@ -55,11 +55,11 @@
         "powerhub_pull_inventory_sync_delta",
         "powerhub_pull_sync_delta"
       ],
-      "observation": "Rebound after isolated SMS retry reporting changes; all four surrounding RPC call sites and bounded target sets are unchanged. No full closure approval."
+      "observation": "Rebound after pinning the database client for payment and refund retries; these four unchanged nonliteral targets were reviewed. No full closure approval."
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "4da3f070e309b875109c01f36dc9e90033643173",
+      "blob": "5684d136863ab86b97b661d5dec628b6b1787e26",
       "line": 991,
       "classification": "inline_literal_union",
       "targets": [
@@ -69,29 +69,29 @@
         "powerhub_get_inventory_sync_snapshot",
         "powerhub_get_sync_snapshot"
       ],
-      "observation": "Rebound after isolated SMS retry reporting changes; all four surrounding RPC call sites and bounded target sets are unchanged. No full closure approval."
+      "observation": "Rebound after pinning the database client for payment and refund retries; these four unchanged nonliteral targets were reviewed. No full closure approval."
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "4da3f070e309b875109c01f36dc9e90033643173",
+      "blob": "5684d136863ab86b97b661d5dec628b6b1787e26",
       "line": 1976,
       "classification": "inline_literal_union",
       "targets": [
         "powerhub_assign_existing_staff",
         "powerhub_assign_existing_staff_with_permissions"
       ],
-      "observation": "Rebound after isolated SMS retry reporting changes; all four surrounding RPC call sites and bounded target sets are unchanged. No full closure approval."
+      "observation": "Rebound after pinning the database client for payment and refund retries; these four unchanged nonliteral targets were reviewed. No full closure approval."
     },
     {
       "file": "server/powerhub.ts",
-      "blob": "4da3f070e309b875109c01f36dc9e90033643173",
+      "blob": "5684d136863ab86b97b661d5dec628b6b1787e26",
       "line": 2909,
       "classification": "local_literal_union",
       "targets": [
         "powerhub_create_subscriber_with_opening_reading",
         "powerhub_create_subscriber"
       ],
-      "observation": "Rebound after isolated SMS retry reporting changes; all four surrounding RPC call sites and bounded target sets are unchanged. No full closure approval."
+      "observation": "Rebound after pinning the database client for payment and refund retries; these four unchanged nonliteral targets were reviewed. No full closure approval."
     },
     {
       "file": "server/staff-auth-provisioning.ts",

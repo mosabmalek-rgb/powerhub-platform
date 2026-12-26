@@ -3605,9 +3605,10 @@ export const powerhubRouter = router({
         // Retry only a confirmed whole-transaction rollback, never a transport
         // exception or an unconfirmed acknowledgement. Retain the same image,
         // operation identity and financial request throughout the attempts.
+        const admin = supabaseAdmin();
         const rpcResult = await retryRolledBackRpc(input.clientOperationId, () => input.manualDiscountAmount > 0
-          ? supabaseAdmin().rpc("powerhub_create_payment_with_discount", { ...rpcArgs, p_manual_discount_amount: input.manualDiscountAmount, p_manual_discount_reason: input.manualDiscountReason })
-          : supabaseAdmin().rpc("powerhub_create_payment", rpcArgs));
+          ? admin.rpc("powerhub_create_payment_with_discount", { ...rpcArgs, p_manual_discount_amount: input.manualDiscountAmount, p_manual_discount_reason: input.manualDiscountReason })
+          : admin.rpc("powerhub_create_payment", rpcArgs));
         data = rpcResult.data as unknown[] | null;
         error = rpcResult.error;
       } catch (rpcFailure) {
@@ -3663,7 +3664,8 @@ export const powerhubRouter = router({
       terminateSubscription: z.boolean().default(false),
     })).mutation(async ({ ctx, input }) => {
       const access = await requireSupabaseSiteRole(ctx.user.id, input.siteId, ["owner", "manager", "accountant"], "collectPayments");
-      const { data, error } = await retryRolledBackRpc(input.clientOperationId, () => supabaseAdmin().rpc("powerhub_refund_subscriber_security_deposit", {
+      const admin = supabaseAdmin();
+      const { data, error } = await retryRolledBackRpc(input.clientOperationId, () => admin.rpc("powerhub_refund_subscriber_security_deposit", {
         p_tenant_id: access.tenantId, p_site_id: input.siteId, p_user_id: ctx.user.id,
         p_subscriber_id: input.subscriberId, p_amount: input.amount, p_payment_no: input.paymentNo,
         p_company_account_id: input.companyAccountId, p_payment_method: input.paymentMethod,
