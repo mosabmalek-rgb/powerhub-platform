@@ -58,3 +58,17 @@ test('ambiguous aliases and partial or malformed digests do not imply equivalenc
   assert.throws(()=>inspectContent(local,{...valid,record_count:2}));
   assert.throws(()=>inspectContent(local,snapshot([[v1,'same','<not a digest>']])));
 });
+
+test('exact pairs resolve label collisions only when unique across both corpora', () => {
+  const local = new Map([['0001_same.sql','SELECT 1;'],['0002_same.sql','SELECT 2;'],['0003_label.sql','SELECT 3;']]);
+  const got=inspectContent(local,snapshot([[v1,'same',sha('SELECT 1;')],[v2,'same',sha('SELECT 2;')],[v3,'renamed',sha('SELECT 3;')]]));
+  assert.deepEqual(got.aliases.map(a=>a.uniqueRecordedContentFile),['0001_same.sql','0002_same.sql']);
+  assert.deepEqual(got.uniqueContentPairs.map(r=>r.identity),['SAME_NAME_OTHER_VERSION','SAME_NAME_OTHER_VERSION','OTHER_NAME_AND_VERSION']);
+  assert.equal(got.ledgerRepairAuthorized,false);
+});
+test('repeated content at another name or registered version is not paired', () => {
+  const local = new Map([['0001_same.sql','SELECT 1;'],['0002_other.sql','SELECT 2;'],['0003_copy.sql','SELECT 2;']]);
+  const got=inspectContent(local,snapshot([['0001','same',sha('SELECT 1;')],[v1,'same',sha('SELECT 1;')],[v2,'other',sha('SELECT 2;')]]));
+  assert.equal(got.uniqueContentPairs.length,0);
+  assert.ok(got.aliases.every(a=>a.uniqueRecordedContentFile===null));
+});

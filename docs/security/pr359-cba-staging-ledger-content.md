@@ -16,3 +16,12 @@ narrows the manual review; it does not mark any file safe to run or change any
 migration identity. Exact text evidence does not establish physical catalog
 equivalence. Recheck a fresh target snapshot, independently prove schema
 effects, and preserve the source ledger; no automatic repair is authorized.
+
+A second census at 13:06 UTC (553 records, exact revision
+`011b8cd34af807ab1b1f663b214eec1524fb8b12`) required a statement digest to
+occur exactly once in each full inventory. It found 180 same-identity pairs,
+60 pairs with a common label and different version, and 47 pairs with both
+label and version changed. One previously label-ambiguous record now has a
+unique text pairing. These independent groups must not be added to the
+previous name-only counts as though all were new matches. Repeated digests
+remain unresolved; the pairs do not authorize ledger repair or replay.

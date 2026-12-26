@@ -84,15 +84,37 @@ export function inspectStagingLedgerAliasContent(local, snapshot) {
   });
   const base = inspectStagingLedger([...local.keys()], ledger);
   const byVersion = new Map(ledger.map(r => [r.version, r]));
+  const localByDigest = new Map(), remoteByDigest = new Map(), digestByFile = new Map();
+  for (const [file,sql] of [...local].sort(([a],[b])=>a<b?-1:a>b?1:0)) {
+    const digest = contentDigest(sql);
+    append(localByDigest,digest,file);
+    digestByFile.set(file,digest);
+  }
+  for (const row of ledger) if (row.digest !== null) append(remoteByDigest,row.digest,row.version);
+  // A corpus-wide pair cannot reuse a local file already matched (including
+  // under its original version), or turn repeated identical remote entries
+  // into independent evidence. Names and version proximity never break ties.
+  const uniqueContentPairs = [...ledger].sort((a,b)=>a.version<b.version?-1:a.version>b.version?1:0).flatMap(row => {
+    if (row.digest === null || remoteByDigest.get(row.digest)?.length !== 1 ||
+        localByDigest.get(row.digest)?.length !== 1) return [];
+    const [file] = localByDigest.get(row.digest);
+    const [,localVersion,localName] = file.match(filePattern);
+    const identity = localName === row.name ? (localVersion === row.version ? 'SAME_IDENTITY' : 'SAME_NAME_OTHER_VERSION') :
+      (localVersion === row.version ? 'SAME_VERSION_OTHER_NAME' : 'OTHER_NAME_AND_VERSION');
+    return [{recordedVersion:row.version,recordedName:row.name,localFile:file,identity}];
+  });
+  const uniqueByVersion = new Map(uniqueContentPairs.map(row=>[row.recordedVersion,row]));
   const aliases = base.sameNameDifferentVersion.map(({version,name,localFiles}) => {
     const remote = byVersion.get(version);
-    const matches = remote.digest === null ? [] : localFiles.filter(f => contentDigest(local.get(f)) === remote.digest);
+    const matches = remote.digest === null ? [] : localFiles.filter(f => digestByFile.get(f) === remote.digest);
+    const pair = uniqueByVersion.get(version);
     const unique = localFiles.length === 1 && !base.ambiguousLocalNames.includes(name) && !base.ambiguousRemoteNames.includes(name);
     return {version,name,localFiles,exactContentMatches:matches,
+      uniqueRecordedContentFile:pair?.localFile??null,
       disposition:!unique ? 'AMBIGUOUS_ALIAS' : remote.digest === null ? 'RECORDED_CONTENT_UNAVAILABLE' :
         matches.length === 1 ? 'EXACT_RECORDED_CONTENT_MATCH' : 'NO_EXACT_RECORDED_CONTENT_MATCH'};
   });
-  return {format:'powerhub-staging-ledger-alias-content-v1', snapshotAt:snapshot.snapshot_at, aliases,
+  return {format:'powerhub-staging-ledger-alias-content-v1', snapshotAt:snapshot.snapshot_at, aliases,uniqueContentPairs,
     schemaEquivalenceVerified:false, ledgerRepairAuthorized:false, installationAuthorized:false};
 }
 
