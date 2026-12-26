@@ -23,7 +23,7 @@ it("starts blocked after mount, waits for deliberate ack, and ignores an old sco
     .mockResolvedValueOnce(receipt)
     .mockRejectedValueOnce(new Error("lost acknowledgement"))
     .mockReturnValueOnce(prior.promise)
-    .mockResolvedValueOnce(none);
+    .mockResolvedValue(none);
   const mounted=async(active:typeof scope)=>act(async()=>{
     root.render(<QuickDepositRecoveryGate active={active} transport={transport} openNew={openNew}/>);
   });
@@ -46,8 +46,15 @@ it("starts blocked after mount, waits for deliberate ack, and ignores an old sco
     await click("تحقّق من العملية السابقة");
     expect(transport.mock.calls[3]?.[0].scope).toEqual({...scope,userId:4,siteId:5});
     expect(button("إيصال تأمين جديد").disabled).toBe(false);
-    await click("إيصال تأمين جديد");
+    await act(async()=>{
+      button("إيصال تأمين جديد").click();
+      button("إيصال تأمين جديد").click();
+    });
     expect(openNew).toHaveBeenCalledTimes(1);
+    expect(button("إيصال تأمين جديد").disabled).toBe(true);
+    await click("تحقّق من العملية السابقة");
+    await click("إيصال تأمين جديد");
+    expect(openNew).toHaveBeenCalledTimes(2);
   }finally{
     await act(async()=>root.unmount());
     container.remove();

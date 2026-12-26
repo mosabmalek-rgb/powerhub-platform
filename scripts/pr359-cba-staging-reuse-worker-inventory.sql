@@ -17,9 +17,12 @@ BEGIN
 END
 $reuse_visibility$;
 SELECT jsonb_build_object(
- 'format','powerhub-staging-reuse-worker-inventory-v3',
+ 'format','powerhub-staging-reuse-worker-inventory-v4',
  'snapshot_at',transaction_timestamp(),
  'read_only',current_setting('transaction_read_only')::boolean,
+ -- Zero active rows alone does not stop the launcher on this target.
+ 'cron_launcher_disabled',current_setting('cron.launch_active_jobs',true) IS NOT DISTINCT FROM 'off',
+ 'local_scheduler_quiescence_proved',false,
  'cron_active_or_unknown',(SELECT count(*) FROM cron.job WHERE active IS DISTINCT FROM false),
  'cron_inflight_or_open',(SELECT count(*) FROM cron.job_run_details WHERE end_time IS NULL OR status IN ('starting','connecting','sending','running')),
  'net_requests_still_queued',(SELECT count(*) FROM net.http_request_queue),

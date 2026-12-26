@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { canStartNewQuickDeposit, finishRecovery, recoveryState, requestAcknowledgement, requestPending,
+import { canStartNewQuickDeposit, consumeNewQuickDeposit, finishRecovery, recoveryState, requestAcknowledgement, requestPending,
   type PendingResult, type RecoveryRequest } from "../lib/quick-deposit-recovery-state-candidate";
 
 type Props = Readonly<{
@@ -39,7 +39,11 @@ function ScopedRecoveryGate({active,transport,openNew}:Props){
     {state.view==="posted"&&state.entry?.outcome==="posted"&&
       <button type="button" onClick={()=>void send("ack")}>تأكيد الاطلاع على الإيصال</button>}
     <button type="button" disabled={!canStartNewQuickDeposit(state)} onClick={()=>{
-      if(activeMount.current&&canStartNewQuickDeposit(current.current))openNew();
+      if(!activeMount.current)return;
+      const next=consumeNewQuickDeposit(current.current);
+      if(!next)return;
+      set(next);
+      openNew();
     }}>إيصال تأمين جديد</button>
     <p role="status">
       {state.view==="posted"&&state.entry?.outcome==="posted"? "عُثر على إيصال مسجّل: "+state.entry.paymentId:

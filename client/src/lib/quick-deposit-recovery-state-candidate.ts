@@ -51,3 +51,9 @@ export function finishRecovery(state: State, request: RecoveryRequest, raw: unkn
   return {...state,view:result.outcome,entry:{...result}};
 }
 export const canStartNewQuickDeposit = (state: State) => state.view==="clear";
+
+// One confirmed empty slot permits opening one form, not writing a receipt.
+export function consumeNewQuickDeposit(state: State): State | null {
+  if (!canStartNewQuickDeposit(state)) return null;
+  return {scope:state.scope,generation:state.generation+1,view:"blocked"};
+}
