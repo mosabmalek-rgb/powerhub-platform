@@ -1,0 +1,66 @@
+-- Non-authorizing, aggregate-only inspection. Bind the exact target outside SQL.
+-- Never invokes an initializer or promotes an account. Re-run after reset.
+BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SET LOCAL search_path=pg_catalog;
+SET LOCAL statement_timeout='12s';
+SET LOCAL lock_timeout='2s';
+DO $visibility$
+DECLARE relation_oid regclass;
+BEGIN
+  FOREACH relation_oid IN ARRAY ARRAY['public.users'::regclass,'auth.users'::regclass] LOOP
+    IF NOT has_table_privilege(relation_oid,'SELECT') OR row_security_active(relation_oid) THEN
+      RAISE EXCEPTION 'POWERHUB_FIRST_OWNER_VISIBILITY_UNVERIFIED';
+    END IF;
+  END LOOP;
+  IF (SELECT count(*) FROM pg_roles WHERE rolname IN ('anon','authenticated','service_role'))<>3 THEN
+    RAISE EXCEPTION 'POWERHUB_FIRST_OWNER_RUNTIME_ROLES_UNVERIFIED';
+  END IF;
+END
+$visibility$;
+WITH privileged AS (
+  SELECT p.role,p.platform_role,p.account_status,p.auth_user_id,
+         a.email_confirmed_at,a.deleted_at,a.banned_until,
+         (SELECT count(*) FROM public.users other WHERE other.auth_user_id=p.auth_user_id) AS auth_profile_count
+  FROM public.users p LEFT JOIN auth.users a ON a.id=p.auth_user_id
+  WHERE p.role='admin' OR p.platform_role IN ('platform_owner','platform_admin','finance_admin','platform_support')
+), profiles AS (
+  SELECT count(*) AS privileged_total,
+         count(*) FILTER (WHERE role='admin' AND platform_role='platform_owner'
+           AND account_status='active' AND auth_profile_count=1 AND email_confirmed_at IS NOT NULL
+           AND deleted_at IS NULL AND (banned_until IS NULL OR banned_until<=transaction_timestamp())) AS eligible_owner_shape
+  FROM privileged
+), historical AS (
+  SELECT p.oid,p.proowner,p.proacl
+  FROM pg_proc p
+  WHERE p.oid IN (
+    to_regprocedure('public.powerhub_staging_bootstrap_first_platform_admin()'),
+    to_regprocedure('public.powerhub_staging_transfer_platform_admin_to_known_e2e_account()')
+  )
+), legacy AS (
+  SELECT count(*) AS historical_present,
+         count(*) FILTER (WHERE EXISTS(
+           SELECT FROM aclexplode(coalesce(h.proacl,acldefault('f',h.proowner))) acl
+           WHERE acl.privilege_type='EXECUTE' AND acl.grantee<>h.proowner
+         ) OR EXISTS(
+           SELECT FROM pg_roles r WHERE r.rolname IN ('anon','authenticated','service_role')
+             AND has_function_privilege(r.oid,h.oid,'EXECUTE')
+         )) AS historical_callable
+  FROM historical h
+)
+SELECT jsonb_build_object(
+ 'format','powerhub-first-owner-inventory-v1',
+ 'snapshot_at',transaction_timestamp(),
+ 'read_only',current_setting('transaction_read_only')::boolean,
+ 'retained_privileged_profiles',privileged_total,
+ 'eligible_owner_profile_shape',eligible_owner_shape,
+ 'historical_trial_admin_routines',historical_present,
+ 'historical_trial_admin_routines_with_nonowner_access',historical_callable,
+ 'result', CASE
+   WHEN historical_callable<>0 THEN 'TRIAL_ADMIN_ROUTINES_EXPOSED'
+   WHEN privileged_total=0 THEN 'NO_PRIVILEGED_PROFILE'
+   WHEN privileged_total=1 AND eligible_owner_shape=1 THEN 'ONE_OWNER_REQUIRES_IDENTITY_AND_LOGIN_PROOF'
+   ELSE 'PRIVILEGED_PROFILES_REQUIRE_RECONCILIATION'
+ END,
+ 'designated_owner_verified',false,'authenticated_owner_path_verified',false,'release_authorized',false
+) FROM profiles CROSS JOIN legacy;
+ROLLBACK;

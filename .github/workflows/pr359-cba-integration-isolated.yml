@@ -277,6 +277,38 @@ jobs:
           done
           test "$(db <<< "SELECT to_regprocedure('$signature') IS NOT NULL AND NOT has_function_privilege('service_role','$signature','EXECUTE');")" = t
           echo 'POWERHUB_STAGING_PINNED_TRIAL_ADMIN_RETIREMENT_PASS synthetic_only=true release_authorized=false'
+      - name: Check clean-start first-owner structural prerequisites without changing identities
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker exec cba-sql-fixture-postgres createdb -U postgres ph_first_owner_test
+          db() { docker exec -i cba-sql-fixture-postgres psql -X -w -U postgres -d ph_first_owner_test -qAt -v ON_ERROR_STOP=1; }
+          db < scripts/pr359-cba-staging-retire-trial-bootstrap.fixture.sql
+          db < scripts/pr359-cba-first-owner-inventory.fixture.sql
+          sql=scripts/pr359-cba-first-owner-inventory.sql
+          check() {
+            db < "$sql" | jq -e --arg result "$1" --argjson eligible "$2" --argjson callable "$3" '.result==$result and .eligible_owner_profile_shape==$eligible and .historical_trial_admin_routines_with_nonowner_access==$callable and .read_only and (.designated_owner_verified or .authenticated_owner_path_verified or .release_authorized | not)' >/dev/null
+          }
+          check TRIAL_ADMIN_ROUTINES_EXPOSED 0 1
+          db <<< 'REVOKE EXECUTE ON FUNCTION public.powerhub_staging_bootstrap_first_platform_admin() FROM service_role;'
+          check NO_PRIVILEGED_PROFILE 0 0
+          db <<< "INSERT INTO public.users VALUES(2,'admin','platform_owner','active','00000000-0000-4000-8000-000000000001');"
+          check ONE_OWNER_REQUIRES_IDENTITY_AND_LOGIN_PROOF 1 0
+          db <<< 'UPDATE auth.users SET banned_until=now()+interval $q$1 day$q$;'
+          check PRIVILEGED_PROFILES_REQUIRE_RECONCILIATION 0 0
+          db <<< "UPDATE auth.users SET banned_until=NULL, deleted_at=now();"
+          check PRIVILEGED_PROFILES_REQUIRE_RECONCILIATION 0 0
+          db <<< "UPDATE auth.users SET deleted_at=NULL; UPDATE public.users SET auth_user_id=(SELECT id FROM auth.users) WHERE id=1;"
+          check PRIVILEGED_PROFILES_REQUIRE_RECONCILIATION 0 0
+          db <<< "GRANT EXECUTE ON FUNCTION public.powerhub_staging_transfer_platform_admin_to_known_e2e_account() TO ph_legacy_unreviewed;"
+          check TRIAL_ADMIN_ROUTINES_EXPOSED 0 1
+          if { printf 'SET ROLE ph_first_owner_filtered;\n'; cat "$sql"; } |
+            db >"$RUNNER_TEMP/first-owner-filtered.out" 2>"$RUNNER_TEMP/first-owner-filtered.err"; then
+            echo 'Unexpected first-owner inventory under row filtering' >&2
+            exit 1
+          fi
+          test ! -s "$RUNNER_TEMP/first-owner-filtered.out"
+          grep -F POWERHUB_FIRST_OWNER_VISIBILITY_UNVERIFIED "$RUNNER_TEMP/first-owner-filtered.err"
       - name: Verify Staging worker inventory cannot certify an empty queue or filtered view
         shell: bash
         run: |
