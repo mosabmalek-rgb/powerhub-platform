@@ -24,7 +24,7 @@ import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { spawn, execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { promisify } from "node:util";
-import { exportJWK, generateKeyPair } from "jose";
+import { decodeJwt, exportJWK, generateKeyPair } from "jose";
 import { signOfflineReadingGrant } from "../server/offline-reading-grant";
 import { signOfflineReadingRoster } from "../shared/offline-reading-roster";
 import type { OfflineReadingRoster } from "../shared/offline-reading-roster";
@@ -1763,6 +1763,53 @@ async function main(){
   assert.deepEqual([signupLiability?.ledgerNet,signupLiability?.glLiabilityNet,signupLiability?.liabilityDifference,
    signupLiability?.candidateNumericallyMatched,signupReport.data?.accountingCertification],[38.38,38.38,0,true,"NOT_CERTIFIED"]);
   console.log("PR359_CBA_RESTORED_TRPC_SIGNUP_DEPOSIT_GL_PASS amount=1.13 signup_and_quick_liability=38.38 difference=0 exact_replay=true not_certified=true");
+  // Disposable GoTrue logout boundary: use fresh sessions of the same
+  // synthetic reader after all other browser/mobile assertions have finished.
+  // A local logout must not prevent the sibling session from refreshing.
+  // Do not infer access-token/key retirement from refresh rejection.
+  const goTruePost=async(path:string,body?:Record<string,string>,bearer?:string)=>
+   fetch(new URL(path,authUpstream),{method:"POST",redirect:"error",signal:AbortSignal.timeout(15000),
+    headers:{apikey:publicAuthKey,"content-type":"application/json",...(bearer?{authorization:"Bearer "+bearer}:{})},
+    ...(body?{body:JSON.stringify(body)}:{})});
+  const freshSession=async()=>{
+   const response=await goTruePost("/auth/v1/token?grant_type=password",{email:fixtureEmail,password:offlinePassword});
+   assert.equal(response.status,200,"disposable logout witness sign-in");
+   const session=await response.json();
+   assert.ok(session.user?.id===browserFixture.auth_user_id&&typeof session.access_token==="string"&&
+    typeof session.refresh_token==="string"&&session.refresh_token.length>0,"invalid disposable sign-in response");
+   const sessionId=decodeJwt(session.access_token).session_id;
+   assert.ok(typeof sessionId==="string"&&strictUuid(sessionId),"GoTrue session claim missing");
+   return {sessionId,access:session.access_token as string,refresh:session.refresh_token as string};
+  };
+  const ended=await freshSession(),sibling=await freshSession();
+  assert.ok(ended.sessionId!==sibling.sessionId&&ended.refresh!==sibling.refresh,"sign-ins must create distinct sessions");
+  assert.equal((await readMounted(firstOwnerProfile,ended.access)).data?.openId,browserFixture.auth_user_id,
+   "pre-logout application identity not established");
+  const retained=()=>cloneSql(`
+   SELECT
+    (SELECT count(*) FROM auth.sessions WHERE id='${ended.sessionId}'::uuid),
+    (SELECT count(*) FROM auth.refresh_tokens WHERE session_id='${ended.sessionId}'::uuid AND revoked IS DISTINCT FROM true),
+    (SELECT count(*) FROM auth.sessions WHERE id='${sibling.sessionId}'::uuid),
+    (SELECT count(*) FROM auth.refresh_tokens WHERE session_id='${sibling.sessionId}'::uuid AND revoked IS DISTINCT FROM true)
+  `);
+  assert.equal(await retained(),"1|1|1|1","pre-logout sessions and refresh links not established");
+  const logout=await goTruePost("/auth/v1/logout?scope=local",undefined,ended.access);
+  assert.equal(logout.status,204,"scoped disposable GoTrue logout");
+  assert.equal(await retained(),"0|0|1|1","logout did not retire exactly the selected session");
+  const declined=await goTruePost("/auth/v1/token?grant_type=refresh_token",{refresh_token:ended.refresh});
+  assert.ok([400,401,403].includes(declined.status),"retired session refresh was not rejected");
+  const siblingRefresh=await goTruePost("/auth/v1/token?grant_type=refresh_token",{refresh_token:sibling.refresh});
+  assert.equal(siblingRefresh.status,200,"sibling session should remain refreshable");
+  const refreshed=await siblingRefresh.json();
+  assert.ok(refreshed.user?.id===browserFixture.auth_user_id&&typeof refreshed.access_token==="string"&&
+   decodeJwt(refreshed.access_token).session_id===sibling.sessionId,"successful refresh must retain the expected session");
+  const afterLogout=await readMounted(firstOwnerProfile,ended.access);
+  assert.ok(afterLogout.data==null||afterLogout.data.openId===browserFixture.auth_user_id,
+   "post-logout application identity must not cross accounts");
+  assert.equal((await readMounted(adminRead,ended.access)).data,undefined,"retired ordinary session cannot access admin");
+  console.log("PR359_CBA_RESTORED_GOTRUE_LOCAL_LOGOUT_PASS selected_session_retired=true refresh_denied=true sibling_refresh_ok=true app_identity_still_visible="+
+   (afterLogout.data?.openId===browserFixture.auth_user_id)+" legacy_credentials_retired=false release_authorized=false");
+
   const runnerTemp=process.env.RUNNER_TEMP;
   assert.ok(runnerTemp&&resolve(runnerTemp)===runnerTemp);
   const revision=process.env.GITHUB_SHA;
