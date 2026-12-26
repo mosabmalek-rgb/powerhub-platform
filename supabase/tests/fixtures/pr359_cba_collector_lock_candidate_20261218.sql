@@ -4,6 +4,29 @@
 -- The scoped invoice row is the common payment lock. Do not also lock the
 -- raw invoice ID: that key overlaps the legacy bigint account/subscriber keys.
 BEGIN;
+-- Bind the four original Staging-matching inventory routines before any overlay.
+DO $inventory_legacy_pins$
+DECLARE expected record; installed text[];
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'postgres'
+    OR current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'off' OR pg_is_in_recovery()
+ THEN RAISE EXCEPTION 'CB_A_INVENTORY_PIN_NOT_DISPOSABLE'; END IF;
+ FOR expected IN SELECT * FROM (VALUES
+   ('powerhub_inventory_post_stocktake','d28af33875312d97199abd2cbe30e3c09aba6222f4aef4db1d13b47084fb9f58'),
+   ('powerhub_inventory_purchase_auto_receive','99f2a095e3273a79755e90d77fbe8fbb4589e820af6f13a17c0fac7b3298798b'),
+   ('powerhub_inventory_receive_purchase','b6e29d458d800ad8720382897a37b553e501dcf6c93d1c226075453c23c13095'),
+   ('powerhub_inventory_record_fuel_fill','7c7a4e45ffe66ee720c7a69ef2c16cc86d18175738f6cd72083d4cb208cfb36f')
+ ) AS x(name,digest) LOOP
+   SELECT array_agg(pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(pg_get_functiondef(p.oid),'UTF8')),'hex'))
+   INTO installed FROM pg_proc p
+   WHERE p.proname=expected.name AND p.pronamespace='public'::regnamespace AND p.prokind='f';
+   IF installed IS DISTINCT FROM ARRAY[expected.digest] THEN
+     RAISE EXCEPTION 'CB_A_INVENTORY_LEGACY_DIGEST_DRIFT: %',expected.name;
+   END IF;
+ END LOOP;
+ RAISE NOTICE 'PR359_CBA_INVENTORY_LEGACY_PINS_PASS routines=4 hosted_install_authorized=false';
+END
+$inventory_legacy_pins$;
 DO $collector_lane$
 DECLARE
   target record;

@@ -170,7 +170,7 @@ test("finance lock source contract retains reverse edges and fails closed on dri
   close:[root+"20261114203000_powerhub_financial_d6_versioned_accrual_fingerprint.sql","dfd656bfc0202a6ecfdec091ea2da49f87cb5610540f051fe22b38210e5e1c7c"],
   supplierDate:[root+"20261021134343_powerhub_supplier_returns_integrated.sql","155a792b4d00e636ea0f26b71cfbc3900e3b57bdaa4e6343ce819984d336b793"],
   expenseDate:[root+"0002_powerhub_operations.sql","a5c2b74b13bddb604fd349fb8845c76174d89dbf6addd4a575b191b4751f7733"],
-  overlay:["supabase/tests/fixtures/pr359_cba_collector_lock_candidate_20261218.sql","0bb161a05911a0fe6f28a76e6f27477b2963dfb655c4879bd41e5290ab3c591d"],
+  overlay:["supabase/tests/fixtures/pr359_cba_collector_lock_candidate_20261218.sql","9e99fde0172fcbe4c9e1a2629ded1e1dc574ec7cbd80d33fcbb6a4d8658b33bd"],
  };
  const bind=(text,path,sha)=>{
   assert.equal(createHash("sha256").update(text).digest("hex"),sha,"lock review binding changed: "+path);
@@ -484,7 +484,7 @@ test("promoted inventory ranks are composed and restored without rewriting runti
  assert.ok(compose.indexOf("if sql < "+path)>compose.indexOf("pr359_cba_collector_lock_candidate_20261218.sql"));
  assert.match(sql,/^BEGIN;\nDO \$receipt_branch_lane\$/m);
  assert.match(sql,/DO \$stocktake_rank\$[\s\S]*DO \$receipt_stock_rank\$[\s\S]*\nCOMMIT;\s*$/);
- assert.equal([...sql.matchAll(/cron\.launch_active_jobs/g)].length,4);
+ assert.equal([...sql.matchAll(/cron\.launch_active_jobs/g)].length,5);
  assert.match(sql,/DO \$fuel_stock_rank\$[\s\S]*' for update;',';'[\s\S]*chr\(10\)\|\|generator_lock/);
  assert.match(sql,/CB_A_FUEL_STOCK_RANK_D4_SOURCE_DRIFT[\s\S]*chr\(10\)\|\|calendar_lock\|\|chr\(10\)\|\|generator_lock/);
  assert.match(runtime,/FUEL_MAINT_RANK_PASS different_items=true exact_month_wait=true both_start_orders=true no_early_generator_wait=true/);

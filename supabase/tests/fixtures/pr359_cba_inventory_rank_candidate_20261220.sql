@@ -218,4 +218,27 @@ BEGIN
  THEN RAISE EXCEPTION 'CB_A_FUEL_STOCK_RANK_METADATA_DRIFT'; END IF;
 END
 $fuel_stock_rank$;
+-- Fail the rank transaction if any of the four restored outputs differs.
+DO $inventory_candidate_pins$
+DECLARE expected record; installed text[];
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'postgres'
+    OR current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'off' OR pg_is_in_recovery()
+ THEN RAISE EXCEPTION 'CB_A_INVENTORY_PIN_NOT_DISPOSABLE'; END IF;
+ FOR expected IN SELECT * FROM (VALUES
+   ('powerhub_inventory_post_stocktake','7f9e2b22badf84684480a70247c966e2fda42c2c9818bba0b4216c4553753eea'),
+   ('powerhub_inventory_purchase_auto_receive','d7bf27c29d878123edbfc50e45bdd98cb7b655dec568596957ab96b1ac97bbfa'),
+   ('powerhub_inventory_receive_purchase','71c7016760959b8770bd1a3de0584b87e6d5319e953d86615a1e5d21203f0853'),
+   ('powerhub_inventory_record_fuel_fill','54e9b2441ea8f5a47ccf7f842fed10acff8db721ac9c45fe075242ecbd2d94c5')
+ ) AS x(name,digest) LOOP
+   SELECT array_agg(pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(pg_get_functiondef(p.oid),'UTF8')),'hex'))
+   INTO installed FROM pg_proc p
+   WHERE p.proname=expected.name AND p.pronamespace='public'::regnamespace AND p.prokind='f';
+   IF installed IS DISTINCT FROM ARRAY[expected.digest] THEN
+     RAISE EXCEPTION 'CB_A_INVENTORY_CANDIDATE_DIGEST_DRIFT: %',expected.name;
+   END IF;
+ END LOOP;
+ RAISE NOTICE 'PR359_CBA_INVENTORY_CANDIDATE_PINS_PASS routines=4 hosted_install_authorized=false';
+END
+$inventory_candidate_pins$;
 COMMIT;
