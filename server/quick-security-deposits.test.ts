@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { quickSecurityDepositsRouter } from "./quick-security-deposits";
 
-const state = vi.hoisted(() => ({ access: vi.fn(), rpc: vi.fn(), accountsResult: vi.fn(), linksResult: vi.fn(), accountScope: vi.fn(), linkScope: vi.fn(), linkFilter: vi.fn() }));
+const state = vi.hoisted(() => ({ access: vi.fn(), rpc: vi.fn(), target: vi.fn(), accountsResult: vi.fn(), linksResult: vi.fn(), accountScope: vi.fn(), linkScope: vi.fn(), linkFilter: vi.fn() }));
 vi.mock("./powerhub-supabase", () => ({ requireSupabaseSiteRole: state.access }));
 vi.mock("./supabase-admin", () => ({
   supabaseAdmin: () => ({
-    rpc: state.rpc,
+    rpc: state.target() ?? state.rpc,
     from: (table: string) => ({
       select: () => ({
         eq: (column: string, value: number) => {
@@ -55,6 +55,18 @@ describe("quick deposit receipt", () => {
   it.each([1e-10, 37.251, 100_000_000.01])("rejects invalid amount %s before calling the RPC", async (amount) => {
     await expect(caller().receive({ ...input, amount })).rejects.toMatchObject({code:"BAD_REQUEST"});
     expect(state.rpc).not.toHaveBeenCalled();
+  });
+  it("uses the original database client for a confirmed transaction rollback retry", async () => {
+    const original = vi.fn()
+      .mockResolvedValueOnce({ data: null, error: { code: "40001" } })
+      .mockResolvedValueOnce({data:[{payment_id:91,replayed:false}],error:null});
+    const other = vi.fn().mockResolvedValue({data:[{payment_id:92,replayed:false}],error:null});
+    state.access.mockResolvedValue({tenantId:2});
+    state.target.mockReturnValueOnce(original).mockReturnValue(other);
+    await expect(caller().receive(input)).resolves.toMatchObject({paymentId:91});
+    expect(original).toHaveBeenCalledTimes(2);
+    expect(original.mock.calls[1]).toEqual(original.mock.calls[0]);
+    expect(other).not.toHaveBeenCalled();
   });
   it("does not write without authorization", async () => {
     state.access.mockRejectedValue(new Error("not authorised"));

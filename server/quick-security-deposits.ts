@@ -87,7 +87,10 @@ export const quickSecurityDepositsRouter = router({
   })).mutation(async ({ ctx, input }) => {
     const { tenantId } = await accessFor(ctx.user.id, input.siteId);
     const paymentNo = "DEP-" + input.clientOperationId;
-    const { data, error } = await retryRolledBackRpc(input.clientOperationId, () => supabaseAdmin().rpc("powerhub_record_security_deposit_receipt", {
+    // Retry the same financial request on the same database client. A
+    // runtime binding change during the backoff must not retarget the receipt.
+    const admin = supabaseAdmin();
+    const { data, error } = await retryRolledBackRpc(input.clientOperationId, () => admin.rpc("powerhub_record_security_deposit_receipt", {
       p_tenant_id: tenantId, p_site_id: input.siteId, p_user_id: ctx.user.id,
       p_subscriber_id: input.subscriberId, p_payment_no: paymentNo, p_amount: input.amount,
       p_company_account_id: input.companyAccountId, p_payment_method: input.paymentMethod,
