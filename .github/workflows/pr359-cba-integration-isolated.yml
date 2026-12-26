@@ -273,6 +273,22 @@ jobs:
           reject policy POWERHUB_STAGING_POLICY_CHANGED
           reject policyHelper POWERHUB_STAGING_POLICY_CHANGED
           reject policyReference POWERHUB_STAGING_POLICY_CHANGED
+          node --test scripts/pr359-cba-inert-storage-readonly-preview.test.mjs
+          preview() { node scripts/pr359-cba-inert-storage-readonly-preview.mjs; }
+          verify_preview() {
+            node -e '
+              const status=JSON.parse(require("fs").readFileSync(0,"utf8"));
+              if(status.readonly!==true || status.a2_legacy_preflight_pass!==true || status.a4_legacy_preflight_pass!==true ||
+                status.a2_default_acl_candidate_compatible!==(process.argv[1]==="true") ||
+                status.a4_default_acl_candidate_compatible!==(process.argv[2]==="true") || status.install_authorized!==false ||
+                status.managed_policy_preservation_verified!==false || status.writer_activation_authorized!==false) process.exit(1);
+            ' "$@"
+          }
+          preview | db | verify_preview true true
+          { echo 'ALTER DEFAULT PRIVILEGES IN SCHEMA powerhub_private GRANT SELECT ON TABLES TO authenticated;'; preview; } | db | verify_preview true false
+          printf '%s\n' 'ALTER DEFAULT PRIVILEGES IN SCHEMA powerhub_private REVOKE SELECT ON TABLES FROM authenticated;' | db
+          { echo 'ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO ph_a2_foundation_out_of_scope;'; preview; } | db | verify_preview false true
+          printf '%s\n' 'ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE SELECT ON TABLES FROM ph_a2_foundation_out_of_scope;' | db
           fixture install | db
           test "$(fixture verifyA2 | db)" = t
           test "$(fixture verifyOffline | db)" = t
