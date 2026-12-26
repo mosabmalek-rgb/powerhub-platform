@@ -1,6 +1,7 @@
+import {createHash} from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { inspectStagingLedger as inspect } from './pr359-cba-staging-ledger-drift.mjs';
+import { inspectStagingLedger as inspect, inspectStagingLedgerAliasContent as inspectContent } from './pr359-cba-staging-ledger-drift.mjs';
 
 const v1='20260101000000', v2='20260102000000', v3='20260103000000';
 const row=(version,name)=>({version,name});
@@ -36,4 +37,24 @@ test('duplicate ledger name cannot masquerade as matched history', () => {
 test('empty, malformed and duplicate ledger versions fail closed', () => {
   for (const invalid of [[],[row(v1,'base'),row(v1,'base')],[row(20260101000000,'base')],[row(v1,null)]])
     assert.throws(()=>inspect([v1+'_base.sql'],invalid), /required|invalid/i);
+});
+
+const sha = s => createHash('sha256').update(s).digest('hex');
+const snapshot = rows => ({format:'powerhub-staging-ledger-content-v1',read_only:true,snapshot_at:'2026-12-26T12:35:00Z',record_count:rows.length,rows});
+test('same-name aliases require exact recorded content, not SQL similarity', () => {
+  const got=inspectContent(new Map([['0001_exact.sql',' SELECT 1;\r\n'],['0002_changed.sql','SELECT 2;'],['0003_unknown.sql','SELECT 3;']]),
+    snapshot([[v1,'exact',sha('SELECT 1;')],[v2,'changed',sha('SELECT  2;')],[v3,'unknown',null]]));
+  assert.deepEqual(got.aliases.map(r=>r.disposition),['EXACT_RECORDED_CONTENT_MATCH','NO_EXACT_RECORDED_CONTENT_MATCH','RECORDED_CONTENT_UNAVAILABLE']);
+  assert.equal(got.schemaEquivalenceVerified,false);
+  assert.equal(got.ledgerRepairAuthorized,false);
+  assert.equal(got.installationAuthorized,false);
+});
+test('ambiguous aliases and partial or malformed digests do not imply equivalence', () => {
+  const local=new Map([['0001_same.sql','SELECT 1;'],['0002_same.sql','SELECT 1;']]);
+  const valid=snapshot([[v1,'same',sha('SELECT 1;')]]);
+  const got=inspectContent(local,valid);
+  assert.equal(got.aliases[0].disposition,'AMBIGUOUS_ALIAS');
+  assert.equal(got.aliases[0].exactContentMatches.length,2);
+  assert.throws(()=>inspectContent(local,{...valid,record_count:2}));
+  assert.throws(()=>inspectContent(local,snapshot([[v1,'same','<not a digest>']])));
 });

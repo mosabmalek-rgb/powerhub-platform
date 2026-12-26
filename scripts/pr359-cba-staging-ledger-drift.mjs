@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const namePattern = /^[a-z0-9_]+$/i;
@@ -60,6 +62,40 @@ export function inspectStagingLedger(files, ledger) {
   };
 }
 
+// Intentionally not a SQL parser. Normalize only outer
+// ASCII whitespace; comments, statement boundaries and literals remain exact.
+function contentDigest(sql) {
+  if (typeof sql !== 'string') throw new Error('Local SQL text required');
+  const normalized = sql.replace(/^[ \t\n\r]+|[ \t\n\r]+$/g, '');
+  if (!normalized) throw new Error('Missing local migration SQL');
+  return createHash('sha256').update(normalized).digest('hex');
+}
+
+export function inspectStagingLedgerAliasContent(local, snapshot) {
+  if (!(local instanceof Map) || snapshot?.format !== 'powerhub-staging-ledger-content-v1' ||
+      snapshot.read_only !== true || typeof snapshot.snapshot_at !== 'string' ||
+      !Number.isFinite(Date.parse(snapshot.snapshot_at)) || !Array.isArray(snapshot.rows) ||
+      snapshot.record_count !== snapshot.rows.length)
+    throw new Error('Complete read-only Staging ledger digests required');
+  const ledger = snapshot.rows.map(row => {
+    if (!Array.isArray(row) || row.length !== 3 || (row[2] !== null && (typeof row[2] !== 'string' || !/^[a-f0-9]{64}$/.test(row[2]))))
+      throw new Error('Invalid Staging statement digest');
+    return {version:row[0], name:row[1], digest:row[2]};
+  });
+  const base = inspectStagingLedger([...local.keys()], ledger);
+  const byVersion = new Map(ledger.map(r => [r.version, r]));
+  const aliases = base.sameNameDifferentVersion.map(({version,name,localFiles}) => {
+    const remote = byVersion.get(version);
+    const matches = remote.digest === null ? [] : localFiles.filter(f => contentDigest(local.get(f)) === remote.digest);
+    const unique = localFiles.length === 1 && !base.ambiguousLocalNames.includes(name) && !base.ambiguousRemoteNames.includes(name);
+    return {version,name,localFiles,exactContentMatches:matches,
+      disposition:!unique ? 'AMBIGUOUS_ALIAS' : remote.digest === null ? 'RECORDED_CONTENT_UNAVAILABLE' :
+        matches.length === 1 ? 'EXACT_RECORDED_CONTENT_MATCH' : 'NO_EXACT_RECORDED_CONTENT_MATCH'};
+  });
+  return {format:'powerhub-staging-ledger-alias-content-v1', snapshotAt:snapshot.snapshot_at, aliases,
+    schemaEquivalenceVerified:false, ledgerRepairAuthorized:false, installationAuthorized:false};
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [, , dir, ledgerPath, ...rest] = process.argv;
   try {
@@ -67,9 +103,15 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const files = readdirSync(dir, { withFileTypes:true }).filter(f => f.name.endsWith('.sql'));
     if (files.some(f => !f.isFile())) throw new Error('Migration inventory must contain regular SQL files');
     const snapshot = JSON.parse(readFileSync(ledgerPath, 'utf8'));
-    const result = inspectStagingLedger(files.map(f => f.name), Array.isArray(snapshot) ? snapshot : snapshot.migrations);
-    console.log(JSON.stringify(result, null, 2));
-    if (!result.appendOnlyShape) process.exitCode = 2;
+    if (snapshot?.format === 'powerhub-staging-ledger-content-v1') {
+      const local = new Map(files.map(f => [f.name, readFileSync(join(dir,f.name), 'utf8')]));
+      console.log(JSON.stringify(inspectStagingLedgerAliasContent(local, snapshot), null, 2));
+      process.exitCode = 2;
+    } else {
+      const result = inspectStagingLedger(files.map(f => f.name), Array.isArray(snapshot) ? snapshot : snapshot.migrations);
+      console.log(JSON.stringify(result, null, 2));
+      if (!result.appendOnlyShape) process.exitCode = 2;
+    }
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;
