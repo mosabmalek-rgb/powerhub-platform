@@ -2,6 +2,22 @@ import { describe, expect, it, vi } from "vitest";
 import { probeMessagingConnection } from "./messaging-connection";
 
 describe("messaging connection probes", () => {
+  it.each([
+    ["whatsapp", "meta_whatsapp_cloud"],
+    ["sms", "twilio"],
+  ] as const)("does not contact %s providers during Pages preparation", async (channel, provider) => {
+    vi.stubEnv("POWERHUB_CLOUDFLARE_PAGES", "1");
+    vi.stubEnv("POWERHUB_PAGES_MESSAGING_PROBES", undefined);
+    try {
+      const fetcher = vi.fn();
+      const result = await probeMessagingConnection({ channel, provider, credential: "fixture-only", phoneNumberId: "123" }, fetcher);
+      expect(result).toMatchObject({ ok: false, mode: "configuration" });
+      expect(fetcher).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("verifies a Meta WhatsApp credential without persisting it", async () => {
     const fetcher = vi.fn().mockResolvedValue(new Response(JSON.stringify({ id: "123" }), { status: 200 }));
     const result = await probeMessagingConnection({ channel: "whatsapp", provider: "meta_whatsapp_cloud", credential: "test-token", phoneNumberId: "123" }, fetcher);

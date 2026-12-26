@@ -36,8 +36,12 @@ Keep `POWERHUB_PAGES_SMS_DISPATCH` unset during preparation. The current
 TweetSMS delivery worker, including manual and invoice retry paths, skips a
 message before claiming it or contacting the provider. An exact `enabled`
 is needed for later approved activation and does not bypass the explicit
-real-SMS block or the existing preview check. This does not cover provider
-configuration probes, old schedulers, or unrelated outbound integrations.
+real-SMS block or the existing preview check. Before any authorized provider
+connection check, also opt in separately with
+`POWERHUB_PAGES_MESSAGING_PROBES=enabled`. While disabled, Meta/Twilio
+configuration checks do not contact the provider and both TweetSMS account
+checks stop before reading credentials or updating account status. These
+controls do not cover old schedulers or unrelated outbound integrations.
 
 The Pages liveness route does not attest to app readiness, actual credential
 scope, Android cutover or provider/cron isolation. Keep scheduled jobs and
