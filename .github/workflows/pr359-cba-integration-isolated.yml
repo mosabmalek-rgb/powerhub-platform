@@ -71,6 +71,11 @@ jobs:
         run: |
           node cloudflare-pages/build.mjs
           node --test cloudflare-pages/bundle.test.mjs
+      - name: Exercise compiled Pages worker under native offline workerd
+        run: |
+          runtime_dir="$(mktemp -d)"
+          npm install --prefix "$runtime_dir" --ignore-scripts --no-audit --no-fund @cloudflare/workerd-linux-64@1.20261223.1
+          node cloudflare-pages/workerd-smoke.mjs "$runtime_dir/node_modules/@cloudflare/workerd-linux-64/bin/workerd"
       - name: Verify exact historical knowledge payload and precedence
         run: node scripts/pr359-cba-knowledge-source-check.mjs
       - name: Full TypeScript check
