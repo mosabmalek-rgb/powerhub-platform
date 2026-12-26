@@ -126,7 +126,7 @@ describe("shared AuthProvider", () => {
 
   it("updates all consumers together when a real session sign-in event arrives", async () => {
     let authListener: ((event: string, session: { user: { id: string } } | null) => void) | undefined;
-    let queryData: { id: string; role: string } | undefined;
+    let queryData: { id: string; openId: string; role: string } | undefined;
     mocks.useQuery.mockImplementation(() => ({
       data: queryData,
       isPending: false,
@@ -157,7 +157,7 @@ describe("shared AuthProvider", () => {
       expect(screen.getByText("dashboard-layout: anonymous")).toBeInTheDocument();
       expect(mocks.subscribe).toHaveBeenCalledTimes(1);
     });
-    queryData = { id: "user-1", role: "user" };
+    queryData = { id: "user-1", openId: "user-1", role: "user" };
     authListener?.("SIGNED_IN", { user: { id: "user-1" } });
     await waitFor(() => {
       expect(screen.getByText("workspace: authenticated")).toBeInTheDocument();
@@ -204,12 +204,12 @@ describe("shared AuthProvider", () => {
     };
     let sessionRead: typeof liveSession | null = liveSession;
     mocks.useQuery.mockReturnValue({
-      data: { id: "user-1", role: "owner" },
+      data: { id: "user-1", openId: "user-1", role: "owner" },
       isPending: false,
       isSuccess: true,
       isError: false,
       error: null,
-      refetch: vi.fn().mockResolvedValue({ data: { id: "user-1", role: "owner" } }),
+      refetch: vi.fn().mockResolvedValue({ data: { id: "user-1", openId: "user-1", role: "owner" } }),
     });
     mocks.getSession.mockImplementation(() => Promise.resolve(sessionRead));
     mocks.subscribe.mockImplementation((listener: typeof authListener) => {
@@ -217,7 +217,7 @@ describe("shared AuthProvider", () => {
       return vi.fn();
     });
     mocks.getLease.mockResolvedValue(null);
-    mocks.getOfflineUser.mockResolvedValue({ id: "user-1", role: "owner" });
+    mocks.getOfflineUser.mockResolvedValue({ id: "user-1", openId: "user-1", role: "owner" });
 
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
@@ -274,12 +274,12 @@ describe("shared AuthProvider", () => {
     };
     let sessionRead: typeof liveSession | null = liveSession;
     mocks.useQuery.mockReturnValue({
-      data: { id: "user-1", role: "owner" },
+      data: { id: "user-1", openId: "user-1", role: "owner" },
       isPending: false,
       isSuccess: true,
       isError: false,
       error: null,
-      refetch: vi.fn().mockResolvedValue({ data: { id: "user-1", role: "owner" } }),
+      refetch: vi.fn().mockResolvedValue({ data: { id: "user-1", openId: "user-1", role: "owner" } }),
     });
     mocks.getSession.mockImplementation(() => Promise.resolve(sessionRead));
     mocks.subscribe.mockImplementation((listener: typeof authListener) => {
@@ -287,7 +287,7 @@ describe("shared AuthProvider", () => {
       return vi.fn();
     });
     mocks.getLease.mockResolvedValue(null);
-    mocks.getOfflineUser.mockResolvedValue({ id: "user-1", role: "owner" });
+    mocks.getOfflineUser.mockResolvedValue({ id: "user-1", openId: "user-1", role: "owner" });
 
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
@@ -351,7 +351,7 @@ describe("shared AuthProvider", () => {
       issuedAt: Date.now() - 60_000,
       expiresAt: Date.now() + 60_000,
     });
-    mocks.getOfflineUser.mockResolvedValue({ id: "user-1", role: "owner" });
+    mocks.getOfflineUser.mockResolvedValue({ id: "user-1", openId: "user-1", role: "owner" });
 
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const view = render(
@@ -396,7 +396,7 @@ describe("shared AuthProvider", () => {
       expires_at: Math.floor(Date.now() / 1000) + 300,
     };
     mocks.useQuery.mockReturnValue({
-      data: { id: "user-1", role: "owner" },
+      data: { id: "user-1", openId: "user-1", role: "owner" },
       isPending: false,
       isSuccess: true,
       isError: false,
@@ -409,7 +409,7 @@ describe("shared AuthProvider", () => {
       return vi.fn();
     });
     mocks.getLease.mockResolvedValue({ userId: "user-1", issuedAt: 1, expiresAt: Date.now() + 60_000 });
-    mocks.getOfflineUser.mockResolvedValue({ id: "user-1", role: "owner" });
+    mocks.getOfflineUser.mockResolvedValue({ id: "user-1", openId: "user-1", role: "owner" });
     mocks.releaseDevice.mockResolvedValue(undefined);
     mocks.signOut.mockImplementation(async () => {
       authListener?.("SIGNED_OUT", null);
@@ -619,4 +619,50 @@ it.each(["identity replaced", "lease revoked in a peer tab", "same identity and 
     localStorage.removeItem(key);
     queryClient.clear();
   }
+});
+
+function IdentityConsumer() {
+  const auth = useAuth();
+  return <p data-testid="auth-scope">{auth.user?.openId ?? "none"}:{String(auth.isAuthenticated)}</p>;
+}
+
+it("does not publish a late auth.me response from a previous session", async () => {
+  let queryData: { id: number; openId: string; role: string } | undefined;
+  let listener: ((event: string, session: { user: { id: string } }) => void) | undefined;
+  mocks.useQuery.mockImplementation(() => ({
+    data: queryData, isPending: false, isSuccess: Boolean(queryData), error: null, refetch: vi.fn(),
+  }));
+  const oldSession = { user: { id: "old-owner" } };
+  const newSession = { user: { id: "new-member" } };
+  mocks.getSession.mockResolvedValue(oldSession);
+  mocks.subscribe.mockImplementation(callback => { listener = callback; return vi.fn(); });
+  mocks.getLease.mockResolvedValue(null);
+  mocks.getOfflineUser.mockResolvedValue(null);
+  const client = new QueryClient();
+  const content = () => <QueryClientProvider client={client}><AuthProvider><IdentityConsumer /></AuthProvider></QueryClientProvider>;
+  const view = render(content());
+  await waitFor(() => expect(mocks.getOfflineUser).toHaveBeenCalledWith("old-owner"));
+  mocks.getSession.mockResolvedValue(newSession);
+  await act(async () => { listener?.("SIGNED_IN",newSession); });
+  queryData={id:1,openId:"old-owner",role:"admin"};
+  view.rerender(content());
+  expect(screen.getByTestId("auth-scope")).toHaveTextContent("none:false");
+  queryData={id:2,openId:"new-member",role:"user"};
+  view.rerender(content());
+  expect(screen.getByTestId("auth-scope")).toHaveTextContent("new-member:true");
+  client.clear();
+});
+
+it("does not expose a cached profile that does not belong to the restored offline lease", async () => {
+  mocks.powerHubReachable=false;
+  mocks.useQuery.mockReturnValue({data:undefined,isPending:false,isSuccess:false,error:null,refetch:vi.fn()});
+  mocks.getSession.mockResolvedValue(null);
+  mocks.subscribe.mockReturnValue(vi.fn());
+  mocks.getLease.mockResolvedValue({userId:"lease-member"});
+  mocks.getOfflineUser.mockResolvedValue({id:1,openId:"other-owner",role:"admin"});
+  const client=new QueryClient();
+  render(<QueryClientProvider client={client}><AuthProvider><IdentityConsumer /></AuthProvider></QueryClientProvider>);
+  await waitFor(() => expect(mocks.getOfflineUser).toHaveBeenCalledWith("lease-member"));
+  expect(screen.getByTestId("auth-scope")).toHaveTextContent("none:false");
+  client.clear();
 });

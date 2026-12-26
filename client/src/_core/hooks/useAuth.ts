@@ -62,6 +62,10 @@ const SESSION_RECOVERY_FAILED_ERROR = Object.assign(new Error(
   "تعذر استعادة جلسة صالحة من Supabase. أعد المحاولة أو افتح تسجيل الدخول.",
 ), { name: "PowerHubSessionRecoveryFailedError" });
 
+const AUTH_PROFILE_SCOPE_MISMATCH_ERROR = Object.assign(new Error(
+  "لا يطابق ملف المستخدم جلسة الدخول الحالية. أعد محاولة التحقق.",
+), { name: "PowerHubAuthProfileScopeMismatchError" });
+
 function withTimeoutFallback<T>(promise: Promise<T>, fallback: T, timeoutMs: number): Promise<T> {
   return new Promise<T>((resolve) => {
     let settled = false;
@@ -372,8 +376,7 @@ function useAuthController() {
 
   useEffect(() => {
     const profile = meQuery.data;
-    if (!profile) return;
-    setCachedUser(profile);
+    if (!profile || !offlineLeaseUserId || profile.openId !== offlineLeaseUserId) return;
     const fence = readOfflineAuthRevocationFence();
     if (fence === undefined) return;
     let current = true;
@@ -384,13 +387,14 @@ function useAuthController() {
       if (!current || !userId || userId !== profile.openId ||
           userId !== observedUserIdRef.current || explicitLogoutInProgress.current ||
           readOfflineAuthRevocationFence() !== fence) return;
+      setCachedUser(profile);
       void persistOfflineAuthUser(userId, profile);
       if (typeof navigator !== "undefined" && navigator.onLine) {
         void renewOfflineAuthLease(userId);
       }
     }).catch(() => undefined);
     return () => { current = false; };
-  }, [meQuery.data]);
+  }, [meQuery.data, offlineLeaseUserId]);
 
   const logout = useCallback(async () => {
     const cachedUserId = cachedUser && typeof cachedUser === "object" &&
@@ -459,23 +463,31 @@ function useAuthController() {
     (meQuery.error && !meQueryAuthorizationDenied) ||
     (hasSession && meQuery.isPending && authProfileCheckTimedOut),
   );
+  // A query can briefly outlive a session transition. Match the Auth
+  // subject before exposing any profile (including an IndexedDB snapshot).
+  const scopedOnlineUser = hasSession && offlineLeaseUserId &&
+    meQuery.data?.openId === offlineLeaseUserId ? meQuery.data : null;
+  const scopedCachedUser = offlineLeaseUserId &&
+    cachedUser?.openId === offlineLeaseUserId ? cachedUser : null;
+  const onlineProfileScopeMismatch = Boolean(
+    canValidateOnlineSession && meQuery.data && !scopedOnlineUser && !scopedCachedUser,
+  );
   const isOnlineAuthenticated = Boolean(
     canValidateOnlineSession &&
-      !meQueryAuthorizationDenied &&
-      (meQuery.isSuccess && meQuery.data || cachedUser || meQueryTemporarilyUnavailable),
+      !meQueryAuthorizationDenied && !onlineProfileScopeMismatch &&
+      (meQuery.isSuccess && scopedOnlineUser || scopedCachedUser || meQueryTemporarilyUnavailable),
   );
   const offlineAuthenticated = Boolean(
-    offlineLeaseUserId &&
-      cachedUser &&
+    scopedCachedUser &&
       !powerHubReachable &&
       !powerHubConnectivityChecking,
   );
   // Keep the last confirmed profile during a transient auth.me failure/refetch.
   // The server remains the authority for every protected operation; this prevents
   // a temporary profile/API error from looking like a real logout in the UI.
-  const user = (sessionRecoveryTimedOut || sessionRecoveryFailed) && !offlineAuthenticated
+  const user = isLoggingOut || ((sessionRecoveryTimedOut || sessionRecoveryFailed) && !offlineAuthenticated)
     ? null
-    : meQuery.data ?? cachedUser ?? (offlineAuthenticated ? cachedUser : null);
+    : scopedOnlineUser ?? scopedCachedUser;
   const state = {
     user,
     // Expose only whether the browser has a Supabase session snapshot so the
@@ -497,6 +509,8 @@ function useAuthController() {
       ? SESSION_RECOVERY_FAILED_ERROR
       : sessionRecoveryTimedOut
       ? SESSION_RECOVERY_TIMEOUT_ERROR
+      : onlineProfileScopeMismatch
+      ? AUTH_PROFILE_SCOPE_MISMATCH_ERROR
       : meQuery.error ?? (authProfileCheckTimedOut ? AUTH_PROFILE_CHECK_TIMEOUT_ERROR : null)),
     isAuthenticated: !isLoggingOut && Boolean(isOnlineAuthenticated || offlineAuthenticated),
     isOnlineAuthenticated: !isLoggingOut && isOnlineAuthenticated,
