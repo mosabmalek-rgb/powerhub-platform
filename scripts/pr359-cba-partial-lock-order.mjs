@@ -3,6 +3,15 @@ import assert from "node:assert/strict";
 const nodes={
  cash_key:"advisory:raw_company_account_id",
  cash_row:"row:company_accounts(tenant,account)",
+ inter_gl_period_lo:"advisory:accrual-period(tenant,lower_site_id,posting_month);inter-site-GL-only",
+ inter_gl_period_hi:"advisory:accrual-period(tenant,higher_site_id,posting_month);inter-site-GL-only",
+ inter_gl_period_pair:"held-set:both_inter_site_GL_close_keys",
+ inter_gl_site_lo:"advisory:gl-site(tenant,lower_site_id);inter-site-GL-only",
+ inter_gl_site_hi:"advisory:gl-site(tenant,higher_site_id);inter-site-GL-only",
+ payroll_payout_run:"row:payroll_runs(tenant,site,run);payout-only",
+ payroll_payout_allocation:"row:payroll_adjustment_allocations(tenant,run,adjustment);payout-only",
+ payroll_payout_adjustment:"row:employee_adjustments(tenant,site,adjustment);payout-only",
+ payroll_payout_cash:"row:company_accounts(tenant,account);payroll-payout-only",
  inter_gl_account_lo:"row:company_accounts(tenant,lower_account_id);inter-site-GL-posting-only",
  inter_gl_account_hi:"row:company_accounts(tenant,higher_account_id);inter-site-GL-posting-only",
  inter_transfer_calendar_lo:"advisory:accrual-period(tenant,lower_site_id,month);inter-site-transfer-creation-only",
@@ -50,11 +59,24 @@ export function buildValidatedCollectorLockOrder(collector) {
  assert.deepEqual(collector?.orderedLockWitnesses,restoredLockWitnessOrder,"missing, duplicated, or unknown lock witnesses");
  assert.equal(collector?.scopedLockChecks?.interSiteGlAccountOrderAndReplay,true,"missing actual inter-site GL account order and replay");
  assert.equal(collector?.scopedLockChecks?.interSiteTransferCalendarBeforeSettlement,true,"missing actual inter-site transfer calendar order");
+ assert.equal(collector?.scopedLockChecks?.interSiteGlBothCloseKeysBeforeGlSites,true,"missing actual inter-site GL close-key boundary");
+ assert.equal(collector?.scopedLockChecks?.payrollRunBeforeAllocationAndCash,true,"missing actual payroll payout boundary");
  assert.equal(collector?.globalLockOrderApproved,false,"collector does not authorize global order");
  return buildGraph(collector.orderedLockWitnesses,true);
 }
 
 const collectorSpecs={
+ inter_site_gl_close_keys_before_site_locks:[
+  ["inter_gl_period_lo","inter_gl_period_hi"],
+  ["inter_gl_period_pair","inter_gl_site_lo"],
+  ["inter_gl_period_pair","inter_gl_site_hi"],
+ ],
+ payroll_run_before_children_and_cash:[
+  ["payroll_payout_run","payroll_payout_allocation"],
+  ["payroll_payout_run","payroll_payout_adjustment"],
+  ["payroll_payout_allocation","payroll_payout_cash"],
+  ["payroll_payout_adjustment","payroll_payout_cash"],
+ ],
  inter_site_gl_lower_before_higher:[["inter_gl_account_lo","inter_gl_account_hi"]],
  inter_site_transfer_calendar_before_settlement:[
   ["inter_transfer_calendar_lo","inter_transfer_calendar_hi"],
@@ -63,7 +85,10 @@ const collectorSpecs={
  ],
 };
 const baseHeldSets={stock_pair:["stock_lo","stock_hi"]};
-const collectorHeldSets={inter_transfer_calendar_pair:["inter_transfer_calendar_lo","inter_transfer_calendar_hi"]};
+const collectorHeldSets={
+ inter_transfer_calendar_pair:["inter_transfer_calendar_lo","inter_transfer_calendar_hi"],
+ inter_gl_period_pair:["inter_gl_period_lo","inter_gl_period_hi"],
+};
 
 function buildGraph(ids,includeCollector) {
  const witnessed=includeCollector?{...specs,...collectorSpecs}:specs;
@@ -74,7 +99,7 @@ function buildGraph(ids,includeCollector) {
   if(!edges.has(id))edges.set(id,{from,to,witnesses:[]});
   edges.get(id).witnesses.push(witness);
  }
- const reportedNodes=Object.fromEntries(Object.entries(nodes).filter(([key])=>includeCollector||(!key.startsWith("inter_gl_")&&!key.startsWith("inter_transfer_"))));
+ const reportedNodes=Object.fromEntries(Object.entries(nodes).filter(([key])=>includeCollector||(!key.startsWith("inter_gl_")&&!key.startsWith("inter_transfer_")&&!key.startsWith("payroll_payout_"))));
  const active=new Set(Object.keys(reportedNodes));
  // Model membership, separately from witnessed edges. The held-set node
  // becomes satisfied only once both component keys are reached.

@@ -24,9 +24,9 @@ test("rejects empty, truncated, repeated or invented witnesses",()=>{
 });
 
 test("inter-site row rank is bound to the actual posting witness and never certifies a global order",()=>{
- const collector={orderedLockWitnesses:[...restoredLockWitnessOrder],scopedLockChecks:{interSiteGlAccountOrderAndReplay:true,interSiteTransferCalendarBeforeSettlement:true},globalLockOrderApproved:false};
+ const collector={orderedLockWitnesses:[...restoredLockWitnessOrder],scopedLockChecks:{interSiteGlAccountOrderAndReplay:true,interSiteTransferCalendarBeforeSettlement:true,interSiteGlBothCloseKeysBeforeGlSites:true,payrollRunBeforeAllocationAndCash:true},globalLockOrderApproved:false};
  const result=buildValidatedCollectorLockOrder(collector);
- assert.deepEqual(result.edges.filter(e=>e.from.startsWith("inter_gl_")||e.to.startsWith("inter_gl_")),[{
+ assert.deepEqual(result.edges.filter(e=>e.from.startsWith("inter_gl_account_")||e.to.startsWith("inter_gl_account_")),[{
   from:"inter_gl_account_lo",to:"inter_gl_account_hi",witnesses:["inter_site_gl_lower_before_higher"]
  }]);
  assert.equal(result.globalOrderApproved,false);
@@ -39,7 +39,7 @@ test("inter-site row rank is bound to the actual posting witness and never certi
 });
 
 test("both transfer calendar locks precede either settlement lock without asserting settlement or GL rank",()=>{
- const scopedLockChecks={interSiteGlAccountOrderAndReplay:true,interSiteTransferCalendarBeforeSettlement:true};
+ const scopedLockChecks={interSiteGlAccountOrderAndReplay:true,interSiteTransferCalendarBeforeSettlement:true,interSiteGlBothCloseKeysBeforeGlSites:true,payrollRunBeforeAllocationAndCash:true};
  const collector={orderedLockWitnesses:[...restoredLockWitnessOrder],scopedLockChecks,globalLockOrderApproved:false};
  const r=buildValidatedCollectorLockOrder(collector);
  const witness="inter_site_transfer_calendar_before_settlement";
@@ -57,4 +57,24 @@ test("both transfer calendar locks precede either settlement lock without assert
   }}),/missing actual inter-site transfer calendar order/);
  }
  assert.equal(r.globalOrderApproved,false);
+});
+
+
+test("binds GL close keys and payroll waits without inferring unobserved relative ranks",()=>{
+ const scopedLockChecks={interSiteGlAccountOrderAndReplay:true,interSiteTransferCalendarBeforeSettlement:true,
+  interSiteGlBothCloseKeysBeforeGlSites:true,payrollRunBeforeAllocationAndCash:true};
+ const collector={orderedLockWitnesses:[...restoredLockWitnessOrder],scopedLockChecks,globalLockOrderApproved:false};
+ const r=buildValidatedCollectorLockOrder(collector);
+ const edges=r.edges.map(e=>[e.from,e.to]);
+ for(const pair of [
+  ["inter_gl_period_lo","inter_gl_period_hi"],["inter_gl_period_pair","inter_gl_site_lo"],["inter_gl_period_pair","inter_gl_site_hi"],
+  ["payroll_payout_run","payroll_payout_allocation"],["payroll_payout_run","payroll_payout_adjustment"],
+  ["payroll_payout_allocation","payroll_payout_cash"],["payroll_payout_adjustment","payroll_payout_cash"],
+ ]) assert.ok(edges.some(edge=>edge[0]===pair[0]&&edge[1]===pair[1]));
+ assert.deepEqual(r.heldSetDependencies.inter_gl_period_pair,["inter_gl_period_lo","inter_gl_period_hi"]);
+ assert.ok(!edges.some(([a,b])=>a.startsWith("inter_gl_site_")&&b.startsWith("inter_gl_site_")));
+ assert.ok(!edges.some(([a,b])=>[a,b].includes("payroll_payout_allocation")&&[a,b].includes("payroll_payout_adjustment")));
+ assert.equal(r.globalOrderApproved,false);
+ for(const [key,message] of [["interSiteGlBothCloseKeysBeforeGlSites",/GL close-key/],["payrollRunBeforeAllocationAndCash",/payroll payout/]])
+   assert.throws(()=>buildValidatedCollectorLockOrder({...collector,scopedLockChecks:{...scopedLockChecks,[key]:false}}),message);
 });
