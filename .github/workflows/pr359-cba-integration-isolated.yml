@@ -352,6 +352,41 @@ jobs:
           test "$(fixture verifyA2 | db)" = t
           test "$(fixture verifyOffline | db)" = t
           echo 'POWERHUB_STAGING_A2_A4_ATOMIC_STORAGE_PASS synthetic_only=true installation_authorized=false'
+      - name: Rehearse inert deposit correction storage with preserved policies
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker exec cba-sql-fixture-postgres createdb -U postgres ph_cba_deposit_storage_test
+          fixture() { node scripts/pr359-cba-deposit-storage.fixture.mjs "$1"; }
+          db() { docker exec -i cba-sql-fixture-postgres psql -X -w -U postgres -d ph_cba_deposit_storage_test -qAt -v ON_ERROR_STOP=1; }
+          reject() {
+            log="$RUNNER_TEMP/ph-deposit-storage-$1.log"
+            if fixture "$1" | db >"$log" 2>&1; then exit 1; fi
+            grep -F "$2" "$log"
+            test "$(fixture verifyRolledBack | db)" = t
+          }
+          fixture seed | db
+          fixture holdParentWriter | db >"$RUNNER_TEMP/ph-deposit-parent-holder.log" 2>&1 &
+          holder=$!
+          locked=false
+          for _ in {1..24}; do
+            if [[ "$(db <<< "SELECT EXISTS(SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid WHERE a.application_name='ph-deposit-parent-writer' AND a.datname=current_database() AND l.relation='public.financial_gl_entries'::regclass AND l.mode='RowExclusiveLock' AND l.granted);")" == t ]]; then
+              locked=true
+              break
+            fi
+            sleep 0.15
+          done
+          test "$locked" = true
+          reject install 'could not obtain lock on relation'
+          wait "$holder"
+          fixture removeParentKey | db
+          reject install 'there is no unique constraint matching given keys'
+          fixture restoreParentKey | db
+          reject latePolicy POWERHUB_STAGING_POLICY_CHANGED
+          reject lateAcl POWERHUB_DEPOSIT_STORAGE_NOT_INERT
+          fixture install | db
+          test "$(fixture verifyInstalled | db)" = t
+          echo 'POWERHUB_CBA_DEPOSIT_STORAGE_ATOMIC_PASS tables=5 validated_fks=22 synthetic_only=true installation_authorized=false'
       - name: Reject misleading A2 handoff counts without enabled runtime attachments
         shell: bash
         run: |
