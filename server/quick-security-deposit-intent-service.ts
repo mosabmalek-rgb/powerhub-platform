@@ -49,7 +49,7 @@ export async function runQuickDepositIntent(
 ): Promise<QuickDepositIntentResult> {
   if (!validId(authenticatedActorId) || !validId(siteId) || !command ||
       !actions.has(command.action) || (command.action !== "pending" &&
-        (typeof command.operationId !== "string" || !uuid.test(command.operationId)))) {
+        (typeof command.operationId !== "string" || command.operationId.length !== 36 || !uuid.test(command.operationId)))) {
     throw new QuickDepositIntentUnconfirmed();
   }
   // Match live receipt input validation before a future caller reserves the actor's slot.
@@ -62,9 +62,8 @@ export async function runQuickDepositIntent(
       throw new QuickDepositIntentUnconfirmed();
     }
   }
-  const { tenantId } = await accessFor(authenticatedActorId, siteId);
-  if (!validId(tenantId)) throw new QuickDepositIntentUnconfirmed();
-
+  // Bind the validated command before the async scope check. The caller may
+  // still hold its original object; only an immutable snapshot may reach RPC.
   const expectation: QuickDepositIntentExpectation = command.action === "pending" ?
     { action: "pending" } : { action: command.action, operationId: command.operationId };
   const p_receipt_input = command.action === "enroll" ? {
@@ -74,6 +73,9 @@ export async function runQuickDepositIntent(
     method: command.input.method,
     reference: command.input.reference?.trim(),
   } : null;
+  const { tenantId } = await accessFor(authenticatedActorId, siteId);
+  if (!validId(tenantId)) throw new QuickDepositIntentUnconfirmed();
+
   try {
     const { data, error } = await rpc({
       p_tenant_id: tenantId,
@@ -83,7 +85,7 @@ export async function runQuickDepositIntent(
       p_action: expectation.action,
       p_receipt_input,
     });
-    if (!error) {
+    if (error === null) {
       const outcome = decodeQuickDepositIntent(data, expectation);
       if (outcome) return outcome;
     }

@@ -51,6 +51,7 @@ test("validates enrollment before reserving the slot and forwards exact decimal 
       {...valid, method:"unsupported"}, {...valid, reference:"x".repeat(121)},
     ].map(input=>({action:"enroll",operationId:id,input})),
     {action:"write",operationId:id},
+    {action:"submit",operationId:id+"\n"},
   ];
   for (const command of commands) {
     await assert.rejects(runQuickDepositIntent(7,9,command as Command,
@@ -61,4 +62,26 @@ test("validates enrollment before reserving the slot and forwards exact decimal 
     assert.deepEqual(args.p_receipt_input,{...valid,reference:"local"});
     return {data:[{operation_id:id,payment_id:null,outcome:"enrolled"}],error:null};
   });
+});
+
+test("binds the validated intent and amount before waiting on site authorization", async () => {
+  const command = {action:"enroll" as const, operationId:id,
+    input:{subscriberId:10, accountId:11, amount:1.13, method:"cash" as const, reference:"  original  "}};
+  let authorize!: (value:{tenantId:number})=>void;
+  const scope = new Promise<{tenantId:number}>(resolve=>{ authorize=resolve; });
+  const work = runQuickDepositIntent(7,9,command,()=>scope,async args=>{
+    assert.equal(args.p_action,"enroll");
+    assert.equal(args.p_operation_id,id);
+    assert.deepEqual(args.p_receipt_input,{subscriberId:10,accountId:11,amount:1.13,method:"cash",reference:"original"});
+    return {data:[{operation_id:id,payment_id:null,outcome:"enrolled"}],error:null};
+  });
+  Object.assign(command,{action:"submit",operationId:"cba00000-0000-4000-a000-000000000002"});
+  Object.assign(command.input,{amount:1000,accountId:12});
+  authorize({tenantId:12});
+  assert.equal((await work).outcome,"enrolled");
+});
+
+test("does not trust an SDK response missing the explicit successful error field", async () => {
+  await assert.rejects(runQuickDepositIntent(7,9,{action:"status",operationId:id},authorized,
+    async()=>({data:[posted],error:undefined})),QuickDepositIntentUnconfirmed);
 });
