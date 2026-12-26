@@ -28,11 +28,14 @@ export function createSubscriberDepositSubmitGuard() {
     const attempt = prior ?? { draft: { ...draft }, sending: false };
     attempt.sending = true;
     attempts.set(scope, attempt);
+    let settled = false;
     return {
       blocked: false,
-      draft: attempt.draft as T,
+      // The writer receives a copy, never the preserved retry snapshot.
+      draft: { ...attempt.draft } as T,
       settle(error?: unknown) {
-        if (attempts.get(scope) !== attempt) return;
+        if (settled || attempts.get(scope) !== attempt) return;
+        settled = true;
         if (arguments.length === 0 || (!prior && isDefinitiveRejection(error))) {
           attempts.delete(scope);
         } else {

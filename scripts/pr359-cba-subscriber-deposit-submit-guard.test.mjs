@@ -35,3 +35,31 @@ test("a first definitive rejection clears the attempt and a different scope cann
  assert.equal(next.blocked,false);
  assert.equal(next.draft.securityDepositAmount,99);
 });
+
+test("a repeated settlement from a prior send cannot clear or unlock its pending retry",()=>{
+ const scope="owner:tenant:site";
+ const guard=createSubscriberDepositSubmitGuard();
+ const first=guard.begin(scope,original);
+ first.settle(new Error("transport lost"));
+ const retry=guard.begin(scope,changedIds);
+ assert.equal(retry.blocked,false);
+ first.settle();
+ assert.equal(guard.pending(scope),true);
+ assert.equal(guard.begin(scope,changedIds).blocked,true);
+ retry.settle();
+ assert.equal(guard.pending(scope),false);
+});
+
+test("mutation input edits do not rewrite the retained amount or operation IDs",()=>{
+ const scope="owner:tenant:site";
+ const guard=createSubscriberDepositSubmitGuard();
+ const first=guard.begin(scope,original);
+ first.draft.securityDepositAmount=99;
+ first.draft.securityDepositOperationId="changed-by-caller";
+ first.settle(new Error("transport lost"));
+ assert.equal(guard.begin(scope,{...changedIds,securityDepositAmount:99}).blocked,true);
+ const retry=guard.begin(scope,changedIds);
+ assert.equal(retry.blocked,false);
+ assert.deepEqual(retry.draft,original);
+ retry.settle();
+});
