@@ -146,7 +146,7 @@ jobs:
           db() { docker exec -i cba-sql-fixture-postgres psql -X -w -U postgres -d ph_policy_guard_test -qAt -v ON_ERROR_STOP=1; }
           fixture seed | db
           fixture positive | db
-          for rejected in removed replaced altered disabled helperBody helperConfig helperAcl relationAcl columnAcl referencedPolicy missing; do
+          for rejected in removed replaced altered disabled helperBody helperConfig helperAcl relationAcl columnAcl referencedPolicy roleMembershipOption roleInheritedEdge roleInheritedAttribute missing; do
             log="$RUNNER_TEMP/ph-policy-guard-$rejected.log"
             if fixture "$rejected" | db >"$log" 2>&1; then
               echo "Unexpected acceptance: $rejected" >&2
@@ -154,6 +154,7 @@ jobs:
             fi
             marker=POWERHUB_STAGING_POLICY_CHANGED
             if [[ "$rejected" == missing ]]; then marker=POWERHUB_STAGING_POLICY_BASELINE_MISSING; fi
+            if [[ "$rejected" == role* ]]; then marker=POWERHUB_STAGING_POLICY_ROLE_CHANGED; fi
             grep -F "ERROR:  $marker" "$log"
             test "$(fixture verify | db)" = t
           done

@@ -4,7 +4,8 @@
 // change access with the same OID and the same policy dependency rows.
 // Pin effective catalog inputs to direct relation/column references without
 // blocking unrelated additive columns or tracking table data/physical stats.
-// This is not a census of transitive routine calls or role memberships.
+// Pin upstream memberships and effective role inputs for the scoped principals.
+// This is not a census of transitive routine calls, all login roles, or runtime configuration.
 // Keep the release runner's transaction and migration lock around both fragments.
 const required = [
   ['realtime', 'messages', 'chat_conversation_receive'],
@@ -52,8 +53,38 @@ SELECT n.nspname AS schema_name, c.relname AS table_name, p.polname AS policy_na
  WHERE n.nspname IN ('auth','storage','realtime','vault','cron','net','extensions','supabase_migrations');
 `;
 }
+// Record explicit role fields only: do not read passwords or role config.
+function snapshotRoles(phase) {
+  return `
+CREATE TEMP TABLE ph_managed_policy_roles_${phase} ON COMMIT DROP AS
+WITH RECURSIVE managed AS (
+  SELECT p.oid, p.polroles, c.relowner
+  FROM pg_catalog.pg_policy p JOIN pg_catalog.pg_class c ON c.oid=p.polrelid
+  JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+  WHERE n.nspname IN ('auth','storage','realtime','vault','cron','net','extensions','supabase_migrations')
+), roots(oid) AS (
+  SELECT relowner FROM managed
+  UNION SELECT role_id FROM managed CROSS JOIN LATERAL pg_catalog.unnest(polroles) AS roles(role_id) WHERE role_id <> 0
+  UNION SELECT oid FROM pg_catalog.pg_roles WHERE rolname IN ('postgres','anon','authenticated','service_role','authenticator')
+  UNION SELECT r.proowner FROM managed m JOIN pg_catalog.pg_depend d ON d.objid=m.oid
+    JOIN pg_catalog.pg_proc r ON r.oid=d.refobjid
+    WHERE d.classid='pg_catalog.pg_policy'::pg_catalog.regclass AND d.refclassid='pg_catalog.pg_proc'::pg_catalog.regclass
+  UNION SELECT c.relowner FROM managed m JOIN pg_catalog.pg_depend d ON d.objid=m.oid
+    JOIN pg_catalog.pg_class c ON c.oid=d.refobjid
+    WHERE d.classid='pg_catalog.pg_policy'::pg_catalog.regclass AND d.refclassid='pg_catalog.pg_class'::pg_catalog.regclass
+), role_scope(oid) AS (
+  SELECT oid FROM roots
+  UNION
+  SELECT a.roleid FROM role_scope s JOIN pg_catalog.pg_auth_members a ON a.member=s.oid
+)
+SELECT r.oid, r.rolname, r.rolsuper, r.rolinherit, r.rolcreaterole, r.rolcreatedb,
+       r.rolcanlogin, r.rolreplication, r.rolbypassrls,
+       ARRAY(SELECT pg_catalog.jsonb_build_array(a.roleid,a.grantor,a.admin_option,a.inherit_option,a.set_option)::text
+             FROM pg_catalog.pg_auth_members a WHERE a.member=r.oid ORDER BY a.roleid,a.grantor) AS memberships
+FROM role_scope s JOIN pg_catalog.pg_roles r ON r.oid=s.oid;`;
+}
 const rows = required.map(parts => `(${parts.map(x => `'${x}'`).join(',')})`).join(',');
-export const captureManagedPolicies = snapshot('before') + `
+export const captureManagedPolicies = snapshot('before') + snapshotRoles('before') + `
 DO $ph_managed_policies$
 BEGIN
  IF EXISTS (
@@ -65,7 +96,7 @@ BEGIN
 END
 $ph_managed_policies$;`;
 
-export const assertManagedPoliciesUnchanged = snapshot('after') + `
+export const assertManagedPoliciesUnchanged = snapshot('after') + snapshotRoles('after') + `
 DO $ph_managed_policies$
 BEGIN
  IF EXISTS (
@@ -73,6 +104,12 @@ BEGIN
    UNION ALL
    (SELECT * FROM pg_temp.ph_managed_policy_after EXCEPT SELECT * FROM pg_temp.ph_managed_policy_before)
  ) THEN RAISE EXCEPTION 'POWERHUB_STAGING_POLICY_CHANGED';
+ END IF;
+ IF EXISTS (
+   (SELECT * FROM pg_temp.ph_managed_policy_roles_before EXCEPT SELECT * FROM pg_temp.ph_managed_policy_roles_after)
+   UNION ALL
+   (SELECT * FROM pg_temp.ph_managed_policy_roles_after EXCEPT SELECT * FROM pg_temp.ph_managed_policy_roles_before)
+ ) THEN RAISE EXCEPTION 'POWERHUB_STAGING_POLICY_ROLE_CHANGED';
  END IF;
 END
 $ph_managed_policies$;`;
