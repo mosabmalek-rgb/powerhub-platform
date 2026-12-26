@@ -32,14 +32,22 @@ vi.mock("./supabase-admin", () => ({
 
 const operation = "11111111-1111-4111-8111-111111111111";
 const input = { siteId:7, subscriberId:11, companyAccountId:10, amount:70.5, paymentMethod:"bank_transfer" as const, clientOperationId:operation };
-const caller = () => quickSecurityDepositsRouter.createCaller({ user:{id:3,role:"admin",platform_role:"platform_admin",account_status:"active",platformRole:"platform_admin",accountStatus:"active"} as never, req:{} as never, res:{} as never });
+const authSubject = "22222222-2222-4222-8222-222222222222";
+const caller = () => quickSecurityDepositsRouter.createCaller({ user:{id:3,openId:authSubject,role:"admin",platform_role:"platform_admin",account_status:"active",platformRole:"platform_admin",accountStatus:"active"} as never, req:{} as never, res:{} as never });
 afterEach(() => { for (const mock of Object.values(state)) mock.mockReset(); });
 
 describe("quick deposit receipt", () => {
+  it("rejects a queued receipt from a different authenticated account before the writer", async () => {
+    state.access.mockResolvedValue({tenantId:2});
+    state.rpc.mockResolvedValue({data:[{payment_id:91,replayed:false}],error:null});
+    await expect(caller().receive({ ...input, expectedAuthUserId:operation })).rejects.toMatchObject({code:"CONFLICT"});
+    expect(state.access).not.toHaveBeenCalled();
+    expect(state.rpc).not.toHaveBeenCalled();
+  });
   it("requires financial permission and passes the scoped idempotent operation to the atomic receipt RPC", async () => {
     state.access.mockResolvedValue({tenantId:2});
     state.rpc.mockResolvedValue({data:[{payment_id:"91",replayed:true}],error:null});
-    await expect(caller().receive(input)).resolves.toEqual({paymentId:91,paymentNo:"DEP-"+operation,replayed:true});
+    await expect(caller().receive({...input,expectedAuthUserId:authSubject})).resolves.toEqual({paymentId:91,paymentNo:"DEP-"+operation,replayed:true});
     expect(state.access).toHaveBeenCalledWith(3,7,["owner","manager","accountant"],"collectPayments");
     expect(state.rpc).toHaveBeenCalledWith("powerhub_record_security_deposit_receipt", {
       p_tenant_id:2,p_site_id:7,p_user_id:3,p_subscriber_id:11,p_company_account_id:10,p_amount:70.5,

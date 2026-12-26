@@ -1,5 +1,5 @@
 import { normalizeArabicDecimal } from "@/lib/arabic-decimal";
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { toast } from "sonner";
 import { trpc } from "@/lib/trpc";
@@ -9,9 +9,9 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 
 const methods = [["cash","نقداً"],["jawwal_pay","جوال باي"],["palpay","بال باي"],["bank_of_palestine","بنك فلسطين"],["wallet","محفظة"],["bank_transfer","تحويل بنكي"],["card","بطاقة"]] as const;
 type Method = typeof methods[number][0];
-type Attempt = { siteId: number; subscriberId: number; companyAccountId: number; amount: number; paymentMethod: Method; referenceNo?: string; clientOperationId: string };
+type Attempt = { siteId: number; subscriberId: number; companyAccountId: number; amount: number; paymentMethod: Method; referenceNo?: string; clientOperationId: string; expectedAuthUserId: string };
 
-export function QuickSecurityDepositDialog({ siteId, onClose, online }: { siteId: number; onClose: () => void; online: boolean }) {
+export function QuickSecurityDepositDialog({ siteId, authUserId, scopeActive, onClose, online }: { siteId: number; authUserId: string; scopeActive: boolean; onClose: () => void; online: boolean }) {
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(1);
@@ -27,13 +27,16 @@ export function QuickSecurityDepositDialog({ siteId, onClose, online }: { siteId
   const sending = useRef(false);
   const outcomeUnconfirmed = useRef(false);
   const [error, setError] = useState("");
+  const ready = online && scopeActive;
+  const activeScopeRef = useRef(scopeActive);
+  useLayoutEffect(() => { activeScopeRef.current = scopeActive; }, [scopeActive]);
   const utils = trpc.useUtils();
-  const accounts = trpc.powerhub.quickSecurityDeposits.accounts.useQuery({ siteId }, { enabled: online });
-  const subscribers = trpc.powerhub.subscribers.directoryPage.useQuery({ siteId, search: query || undefined, page }, { enabled: online });
+  const accounts = trpc.powerhub.quickSecurityDeposits.accounts.useQuery({ siteId }, { enabled: ready });
+  const subscribers = trpc.powerhub.subscribers.directoryPage.useQuery({ siteId, search: query || undefined, page }, { enabled: ready });
   const mutation = trpc.powerhub.quickSecurityDeposits.receive.useMutation({
     retry: false,
     onSuccess: data => {
-      toast.success("تم تسجيل التأمين. رقم الإيصال: " + data.paymentNo);
+      if (activeScopeRef.current) toast.success("تم تسجيل التأمين. رقم الإيصال: " + data.paymentNo);
       void Promise.all([utils.powerhub.payments.invalidate(), utils.powerhub.subscribers.invalidate(), utils.powerhub.companyAccounts.invalidate()]);
       onClose();
     },
@@ -54,10 +57,10 @@ export function QuickSecurityDepositDialog({ siteId, onClose, online }: { siteId
   });
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (!online || mutation.isPending || sending.current) return;
+    if (!ready || mutation.isPending || sending.current) return;
     const previous = attemptRef.current;
     if (previous) {
-      if (previous.siteId !== siteId) return;
+      if (previous.siteId !== siteId || previous.expectedAuthUserId !== authUserId) return;
       sending.current = true;
       setError("");
       mutation.mutate(previous);
@@ -73,7 +76,7 @@ export function QuickSecurityDepositDialog({ siteId, onClose, online }: { siteId
       setError("اختر المشترك والحساب وطريقة القبض المطابقة وأدخل مبلغاً صحيحاً."); return;
     }
     const next = { siteId, subscriberId: Number(subscriber), companyAccountId: Number(account),
-      amount: amountValue, paymentMethod: method, referenceNo: reference.trim() || undefined, clientOperationId: crypto.randomUUID() };
+      amount: amountValue, paymentMethod: method, referenceNo: reference.trim() || undefined, clientOperationId: crypto.randomUUID(), expectedAuthUserId: authUserId };
     attemptRef.current = next;
     sending.current = true;
     setAttempt(next); setError(""); mutation.mutate(next);
@@ -83,7 +86,9 @@ export function QuickSecurityDepositDialog({ siteId, onClose, online }: { siteId
     <DialogContent dir="rtl">
       <DialogHeader><DialogTitle>تسجيل تأمين لمشترك</DialogTitle>
         <DialogDescription>هذه العملية تسجل تأميناً مقبوضاً فعلياً في الحساب المحدد، لا سداد فاتورة.</DialogDescription></DialogHeader>
-      <form className="space-y-3" onSubmit={submit}>
+      {!scopeActive ? <p role="status">
+        {attempt ? "عُد إلى الحساب والفرع اللذين بدأت منهما لتأكيد المحاولة نفسها." : "تغيّر الحساب أو الفرع. أغلق النموذج وافتحه من جديد."}
+      </p> : <form className="space-y-3" onSubmit={submit}>
         <fieldset className="space-y-3" disabled={Boolean(attempt) || mutation.isPending}>
           <div className="flex gap-2"><Input aria-label="البحث عن المشترك" value={search} maxLength={160} onChange={e => setSearch(e.target.value)} />
             <Button type="button" variant="outline" disabled={!online} onClick={() => { setSubscriber(""); setQuery(search.trim()); setPage(1); }}>بحث</Button></div>
@@ -113,7 +118,7 @@ export function QuickSecurityDepositDialog({ siteId, onClose, online }: { siteId
         <Button type="submit" disabled={!online || mutation.isPending || (!attempt && (!subscriber || !account || !amount))}>
           {mutation.isPending ? "جارٍ التسجيل…" : attempt ? "إعادة محاولة نفس العملية" : "حفظ التأمين"}
         </Button>
-      </form>
+      </form>}
     </DialogContent>
   </Dialog>;
 }

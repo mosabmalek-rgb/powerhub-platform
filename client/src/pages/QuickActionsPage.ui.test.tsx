@@ -20,9 +20,14 @@ const state = vi.hoisted(() => ({
   accessDenied: false,
   isOnline: true,
   isChecking: false,
+  authSubject: "22222222-2222-4222-8222-222222222222",
 }));
 
-vi.mock("@/_core/hooks/useAuth", () => ({ useAuth: () => ({ user: { id: 9, role: "user" } }) }));
+vi.mock("@/_core/hooks/useAuth", () => ({ useAuth: () => ({ user: { id: 9, openId:state.authSubject, role: "user" } }) }));
+vi.mock("@/components/QuickSecurityDepositDialog", () => ({
+  QuickSecurityDepositDialog: ({authUserId,scopeActive}:{authUserId:string;scopeActive:boolean}) =>
+    <p data-testid="deposit-scope">{authUserId}:{String(scopeActive)}</p>,
+}));
 vi.mock("@/components/DashboardLayout", () => ({ default: ({ children }: { children: React.ReactNode }) => <>{children}</> }));
 vi.mock("@/hooks/useBranchFilter", () => ({ useBranchFilter: () => ({ branchId: 1, setBranchId: vi.fn() }) }));
 vi.mock("wouter", () => ({ useLocation: () => ["/quick-actions", state.setLocation] }));
@@ -38,7 +43,7 @@ vi.mock("@/lib/trpc", () => ({
   },
 }));
 
-afterEach(() => { state.access = { role: "owner", permissions: [] }; state.preferences = []; state.sitesError = false; state.accessError = false; state.preferencesError = false; state.preservePreferencesOnError = false; state.accessDenied = false; state.isOnline = true; state.isChecking = false; state.setLocation.mockReset(); state.savePreferences.mockReset(); state.refetchPreferences.mockReset(); state.refetchSites.mockReset(); state.refetchAccess.mockReset(); document.body.innerHTML = ""; });
+afterEach(() => { state.authSubject = "22222222-2222-4222-8222-222222222222"; state.access = { role: "owner", permissions: [] }; state.preferences = []; state.sitesError = false; state.accessError = false; state.preferencesError = false; state.preservePreferencesOnError = false; state.accessDenied = false; state.isOnline = true; state.isChecking = false; state.setLocation.mockReset(); state.savePreferences.mockReset(); state.refetchPreferences.mockReset(); state.refetchSites.mockReset(); state.refetchAccess.mockReset(); document.body.innerHTML = ""; });
 
 describe("شاشة الإجراءات السريعة", () => {
   it("shows deposit receipt only with the authorised role and live connection", () => {
@@ -253,4 +258,16 @@ describe("شاشة الإجراءات السريعة", () => {
     expect(screen.queryByRole("heading", { name: "مسارات آمنة أثناء انقطاع الاتصال" })).not.toBeInTheDocument();
     expect(screen.queryByText("إضافة مشترك", { exact: true })).not.toBeInTheDocument();
   });
+});
+
+
+it("keeps the opened deposit bound to its original account when the session changes", () => {
+  const original=state.authSubject;
+  const view=render(<QuickActionsPage />);
+  fireEvent.click(screen.getByRole("button",{name:"تسجيل تأمين"}));
+  expect(screen.getByTestId("deposit-scope")).toHaveTextContent(original+":true");
+  state.authSubject="33333333-3333-4333-8333-333333333333";
+  view.rerender(<QuickActionsPage />);
+  expect(screen.getByTestId("deposit-scope")).toHaveTextContent(original+":false");
+  expect(screen.queryByRole("button",{name:"تسجيل تأمين"})).not.toBeInTheDocument();
 });

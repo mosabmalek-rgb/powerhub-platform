@@ -15,11 +15,12 @@ vi.mock("@/lib/trpc", () => ({ trpc: {
     subscribers: { directoryPage: { useQuery: () => ({ data: {items:[{id:11,fullName:"مشترك",subscriberNo:"SUB-11"}],totalPages:1} }) } },
   },
 } }));
+const authUserId = "22222222-2222-4222-8222-222222222222";
 afterEach(() => { cleanup(); state.mutate.mockReset(); });
 
 describe("quick security deposit", () => {
   it.each(["70.50","٧٠٫٥٠","۷۰٫۵۰"])("requires scoped choices and replays the identical amount %s after an uncertain result", (amount) => {
-    render(<QuickSecurityDepositDialog siteId={7} online onClose={vi.fn()} />);
+    render(<QuickSecurityDepositDialog siteId={7} authUserId={authUserId} scopeActive online onClose={vi.fn()} />);
     expect(screen.getByRole("button", { name:"حفظ التأمين" })).toBeDisabled();
     fireEvent.change(screen.getByLabelText("المشترك"), {target:{value:"11"}});
     fireEvent.change(screen.getByLabelText("الحساب المستقبِل"), {target:{value:"10"}});
@@ -31,7 +32,7 @@ describe("quick security deposit", () => {
     });
     expect(state.mutate).toHaveBeenCalledTimes(1);
     const saved = state.mutate.mock.calls[0][0];
-    expect(saved).toEqual({ siteId:7, subscriberId:11, companyAccountId:10, amount:70.5, paymentMethod:"bank_transfer", referenceNo:undefined, clientOperationId:expect.any(String) });
+    expect(saved).toEqual({ siteId:7, subscriberId:11, companyAccountId:10, amount:70.5, paymentMethod:"bank_transfer", referenceNo:undefined, clientOperationId:expect.any(String), expectedAuthUserId:authUserId });
     expect(screen.getByLabelText("الحساب المستقبِل")).toBeDisabled();
     // A retry cannot be dispatched while the initial request is still in flight.
     fireEvent.submit(form);
@@ -51,7 +52,7 @@ describe("quick security deposit", () => {
     expect(state.mutate.mock.calls[2][0]).toEqual(saved);
   });
   it("allows correcting a deterministic rejection on the first attempt", () => {
-    render(<QuickSecurityDepositDialog siteId={7} online onClose={vi.fn()} />);
+    render(<QuickSecurityDepositDialog siteId={7} authUserId={authUserId} scopeActive online onClose={vi.fn()} />);
     fireEvent.change(screen.getByLabelText("المشترك"), {target:{value:"11"}});
     fireEvent.change(screen.getByLabelText("الحساب المستقبِل"), {target:{value:"9"}});
     fireEvent.change(screen.getByLabelText("مبلغ التأمين"), {target:{value:"10"}});
@@ -66,7 +67,7 @@ describe("quick security deposit", () => {
     expect(state.mutate.mock.calls[1][0].clientOperationId).not.toBe(state.mutate.mock.calls[0][0].clientOperationId);
   });
   it.each(["١٬٢٣٤٫٥٠","١٫٠٠١"])("does not submit invalid amount %s", (amount) => {
-    render(<QuickSecurityDepositDialog siteId={7} online onClose={vi.fn()} />);
+    render(<QuickSecurityDepositDialog siteId={7} authUserId={authUserId} scopeActive online onClose={vi.fn()} />);
     fireEvent.change(screen.getByLabelText("المشترك"), {target:{value:"11"}});
     fireEvent.change(screen.getByLabelText("الحساب المستقبِل"), {target:{value:"10"}});
     fireEvent.change(screen.getByLabelText("مبلغ التأمين"), {target:{value:amount}});
@@ -74,9 +75,29 @@ describe("quick security deposit", () => {
     expect(state.mutate).not.toHaveBeenCalled();
   });
   it("blocks entry when disconnected", () => {
-    render(<QuickSecurityDepositDialog siteId={7} online={false} onClose={vi.fn()} />);
+    render(<QuickSecurityDepositDialog siteId={7} authUserId={authUserId} scopeActive online={false} onClose={vi.fn()} />);
     expect(screen.getByText(/يلزم الاتصال/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name:"حفظ التأمين" })).toBeDisabled();
     expect(state.mutate).not.toHaveBeenCalled();
   });
+});
+
+
+it("retains an uncertain attempt without exposing or resending it under a different session", () => {
+  const onClose = vi.fn();
+  const dialog = (scopeActive:boolean) => <QuickSecurityDepositDialog siteId={7} authUserId={authUserId} scopeActive={scopeActive} online onClose={onClose} />;
+  const view=render(dialog(true));
+  fireEvent.change(screen.getByLabelText("المشترك"), {target:{value:"11"}});
+  fireEvent.change(screen.getByLabelText("الحساب المستقبِل"), {target:{value:"9"}});
+  fireEvent.change(screen.getByLabelText("مبلغ التأمين"), {target:{value:"10"}});
+  fireEvent.submit(screen.getByRole("button", {name:"حفظ التأمين"}).closest("form")!);
+  act(() => state.options!.onError({message:"نتيجة غير مؤكدة"}));
+  view.rerender(dialog(false));
+  expect(screen.queryByLabelText("المشترك")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", {name:"إعادة محاولة نفس العملية"})).not.toBeInTheDocument();
+  expect(state.mutate).toHaveBeenCalledTimes(1);
+  view.rerender(dialog(true));
+  fireEvent.submit(screen.getByRole("button",{name:"إعادة محاولة نفس العملية"}).closest("form")!);
+  expect(state.mutate).toHaveBeenCalledTimes(2);
+  expect(state.mutate.mock.calls[1][0]).toEqual(state.mutate.mock.calls[0][0]);
 });

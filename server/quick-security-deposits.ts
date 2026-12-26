@@ -84,7 +84,12 @@ export const quickSecurityDepositsRouter = router({
     amount: z.number().positive().max(100000000).refine(hasExactCentPrecision, "مبلغ التأمين يجب ألا يتجاوز منزلتين عشريتين."),
     paymentMethod: z.enum(["cash", "jawwal_pay", "palpay", "bank_of_palestine", "wallet", "bank_transfer", "card"]),
     referenceNo: z.string().trim().max(120).optional(), clientOperationId: z.string().uuid(),
+    expectedAuthUserId: z.string().uuid().optional(),
   })).mutation(async ({ ctx, input }) => {
+    // Older clients omit the binding, but a bound request can never be
+    // reassigned to the account that acquired a later browser token.
+    if (input.expectedAuthUserId !== undefined && input.expectedAuthUserId !== ctx.user.openId)
+      throw new TRPCError({ code: "CONFLICT", message: "هذه المحاولة مرتبطة بالحساب الذي بدأها. تحقّق من الجلسة قبل إعادة المحاولة." });
     const { tenantId } = await accessFor(ctx.user.id, input.siteId);
     const paymentNo = "DEP-" + input.clientOperationId;
     // Retry the same financial request on the same database client. A
