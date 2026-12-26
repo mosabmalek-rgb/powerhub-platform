@@ -27,6 +27,12 @@ export const cases = {
   replaced: batch(`CREATE TABLE public.ph_rejected_marker(id integer); DROP POLICY ${name} ON ${relation}; ${original}`),
   altered: batch(`CREATE TABLE public.ph_rejected_marker(id integer); ALTER POLICY ${name} ON ${relation} USING (id<5);`),
   disabled: batch(`CREATE TABLE public.ph_rejected_marker(id integer); ALTER TABLE ${relation} DISABLE ROW LEVEL SECURITY;`),
+  helperBody: batch(`CREATE TABLE public.ph_rejected_marker(id integer);
+    CREATE OR REPLACE FUNCTION public.ph_scope(integer) RETURNS boolean LANGUAGE sql AS 'SELECT true';`),
+  helperConfig: batch(`CREATE TABLE public.ph_rejected_marker(id integer);
+    ALTER FUNCTION public.ph_scope(integer) SET search_path TO pg_catalog;`),
+  helperAcl: batch(`CREATE TABLE public.ph_rejected_marker(id integer);
+    REVOKE EXECUTE ON FUNCTION public.ph_scope(integer) FROM PUBLIC;`),
   missing: `BEGIN; DROP POLICY ${name} ON ${relation}; ${captureManagedPolicies} COMMIT;`,
   verify: `SELECT to_regclass('public.ph_positive_marker') IS NOT NULL AND
     to_regclass('public.ph_rejected_marker') IS NULL AND

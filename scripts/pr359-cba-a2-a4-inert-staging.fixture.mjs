@@ -27,6 +27,7 @@ export const cases={
  grant:batch('ALTER DEFAULT PRIVILEGES IN SCHEMA powerhub_private GRANT SELECT ON TABLES TO authenticated;'),
  partial:batch('CREATE TABLE powerhub_private.cba_offline_reading_device_fences(unexpected bigint);'),
  policy:batch('', 'DROP POLICY chat_conversation_receive ON realtime.messages;'),
+ policyHelper:batch('', "CREATE OR REPLACE FUNCTION public.ph_scope(integer) RETURNS boolean LANGUAGE sql AS 'SELECT true';"),
  verifyRolledBack:`SELECT
   to_regclass('public.powerhub_payment_completion_events_v2') IS NULL
   AND to_regclass('public.powerhub_payment_completion_targets_v2') IS NULL

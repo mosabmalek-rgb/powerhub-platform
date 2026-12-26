@@ -1,5 +1,8 @@
 // SQL fragments for a reviewed single-session in-place migration rehearsal.
 // This is not a migration runner, does not connect, and must not select targets.
+// Pin the direct routines as well as the policy: CREATE OR REPLACE can
+// change access with the same OID and the same policy dependency rows.
+// This is not a census of transitive routine calls or role memberships.
 // Keep the release runner's transaction and migration lock around both fragments.
 const required = [
   ['realtime', 'messages', 'chat_conversation_receive'],
@@ -23,7 +26,13 @@ SELECT n.nspname AS schema_name, c.relname AS table_name, p.polname AS policy_na
        ARRAY(SELECT pg_catalog.to_jsonb(d)::text FROM pg_catalog.pg_depend d
              WHERE d.classid='pg_catalog.pg_policy'::pg_catalog.regclass
                AND d.objid=p.oid ORDER BY d.refclassid,d.refobjid,d.refobjsubid,d.deptype,d.objsubid)
-         AS dependency_rows
+         AS dependency_rows,
+       ARRAY(SELECT pg_catalog.to_jsonb(proc)::text FROM pg_catalog.pg_depend d
+             JOIN pg_catalog.pg_proc proc ON proc.oid=d.refobjid
+             WHERE d.classid='pg_catalog.pg_policy'::pg_catalog.regclass
+               AND d.objid=p.oid AND d.refclassid='pg_catalog.pg_proc'::pg_catalog.regclass
+             ORDER BY proc.oid,d.deptype,d.refobjsubid,d.objsubid)
+         AS direct_routine_rows
   FROM pg_catalog.pg_policy p JOIN pg_catalog.pg_class c ON c.oid=p.polrelid
   JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
  WHERE n.nspname IN ('auth','storage','realtime','vault','cron','net','extensions','supabase_migrations');
