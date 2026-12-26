@@ -45,6 +45,20 @@ try {
   const paused = await request("/api/scheduled/process-invoice-notifications", "POST");
   assert.equal(paused.status, 410);
   assert.deepEqual(await paused.json(), { error: "scheduled_jobs_disabled" });
+  for (const [method, path] of [
+    ["GET", "/api/webhooks/whatsapp/fixture"],
+    ["POST", "/api/webhooks/whatsapp/fixture"],
+    ["POST", "/api/WEBHOOKS/WHATSAPP/fixture/"],
+  ]) {
+    // Malformed JSON proves the disabled ingress is handled before parsing.
+    const response = await fetch(origin + path, {
+      method, signal: AbortSignal.timeout(5000),
+      ...(method === "POST" ? { headers: { "Content-Type": "application/json" }, body: "{" } : {}),
+    });
+    assert.equal(response.status, 410);
+    assert.deepEqual(await response.json(), { error: "whatsapp_ingress_disabled" });
+  }
+  console.log("POWERHUB_PAGES_WHATSAPP_INGRESS_DISABLED_PASS synthetic_only=true provider_custody_verified=false");
   console.log("POWERHUB_PAGES_WORKERD_BRIDGE_PASS synthetic_only=true hosted_connectivity_verified=false release_authorized=false");
 } finally {
   if (child) {

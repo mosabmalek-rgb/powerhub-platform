@@ -22,6 +22,16 @@ Pages blocks legacy scheduled routes when the value is missing, malformed, or
 different in the runtime. An explicit `false` would also require a matching
 runtime `CRON_SECRET` and separate cutover authorization; this guard is not
 evidence of producer isolation or permission to enable it.
+The Pages candidate also refuses inbound WhatsApp verification and delivery
+callbacks by default, before parsing the request or invoking the existing
+handler. Keep `POWERHUB_PAGES_WHATSAPP_INGRESS` unset during preparation.
+Only the exact value `enabled` admits the existing handler, with its normal
+verification and authorization intact. Set that value only during a separately
+approved provider handoff after proving old receiver isolation and reconciling
+outstanding deliveries. This gate is independent of scheduler pause and does
+not block outbound sends or prove old credentials have been retired. Non-Pages
+runtimes keep their existing behavior.
+
 The Pages liveness route does not attest to app readiness, actual credential
 scope, Android cutover or provider/cron isolation. Keep scheduled jobs and
 provider egress disabled during isolated acceptance. No hosted sender test or

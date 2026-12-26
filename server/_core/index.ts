@@ -62,6 +62,15 @@ export function createPowerHubApp() {
     if (pause === undefined || pause === "false") return next();
     return res.status(410).json({ error: "scheduled_jobs_disabled" });
   });
+  // Keep the same Express route for admission and both existing handlers.
+  const whatsappWebhookPath = "/api/webhooks/whatsapp/:tenantId";
+  app.all(whatsappWebhookPath, (_req, res, next) => {
+    if (process.env.POWERHUB_CLOUDFLARE_PAGES === "1" &&
+        process.env.POWERHUB_PAGES_WHATSAPP_INGRESS !== "enabled") {
+      return res.status(410).json({ error: "whatsapp_ingress_disabled" });
+    }
+    return next();
+  });
   // Configure body parser with larger size limit for file uploads
   app.use(express.json({ limit: "15mb", verify: (req, _res, buffer) => { (req as express.Request & { rawBody?: Buffer }).rawBody = buffer; } }));
   app.use(express.urlencoded({ limit: "2mb", extended: true }));
@@ -69,12 +78,12 @@ export function createPowerHubApp() {
   app.get("/api/ready", readinessHandler);
   registerBrandAssetProxy(app);
   registerMobileApi(app);
-  app.get("/api/webhooks/whatsapp/:tenantId", rateLimit({
+  app.get(whatsappWebhookPath, rateLimit({
     windowMs: 300_000, limit: 60, standardHeaders: "draft-8", legacyHeaders: false,
   }), httpRateLimitMiddleware({
     scope: "whatsapp-webhook-verify-ip", windowSeconds: 300, maxAttempts: 30,
   }), verifyWhatsAppWebhook);
-  app.post("/api/webhooks/whatsapp/:tenantId", rateLimit({
+  app.post(whatsappWebhookPath, rateLimit({
     windowMs: 300_000, limit: 600, standardHeaders: "draft-8", legacyHeaders: false,
   }), httpRateLimitMiddleware({
     scope: "whatsapp-webhook-delivery-ip", windowSeconds: 300, maxAttempts: 300,
