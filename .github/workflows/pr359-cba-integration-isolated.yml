@@ -153,6 +153,34 @@ jobs:
             test "$(fixture verify | db)" = t
           done
           echo 'POWERHUB_STAGING_POLICY_ATOMIC_REHEARSAL_PASS synthetic_only=true installation_authorized=false'
+      - name: Inventory pending Auth continuations without exposing credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker exec cba-sql-fixture-postgres createdb -U postgres ph_pending_auth_inventory_test
+          db() { docker exec -i cba-sql-fixture-postgres psql -X -w -U postgres -d ph_pending_auth_inventory_test -qAt -v ON_ERROR_STOP=1; }
+          db < scripts/pr359-cba-staging-pending-auth-inventory.fixture.sql
+          sql=scripts/pr359-cba-staging-pending-auth-inventory.sql
+          db < "$sql" | node -e '
+            const r=JSON.parse(require("fs").readFileSync(0,"utf8"));
+            const expected={retained_auth_flows:1,retained_one_time_records:3,one_time_records_without_elapsed_expiry:2,
+              retained_mfa_challenges:2,retained_oauth_authorizations:2,oauth_authorizations_without_elapsed_expiry:1,
+              retained_oauth_consents:2,oauth_consents_without_revocation:1,retained_saml_relay_states:1};
+            if (Object.entries(expected).some(([k,v])=>r[k]!==v) || r.read_only!==true ||
+                r.format!=="powerhub-staging-pending-auth-inventory-v1" ||
+                r.credential_validity_verified!==false || r.legacy_credentials_retired!==false || r.release_authorized!==false) process.exit(1);'
+          rejected() {
+            local log
+            log="$(mktemp)"
+            if { printf '%s\n' "$1"; cat "$sql"; } | db >"$log" 2>&1; then
+              echo "Unexpected pending Auth inventory acceptance" >&2
+              exit 1
+            fi
+            grep -F 'POWERHUB_PENDING_AUTH_INVENTORY_VISIBILITY_UNVERIFIED' "$log"
+          }
+          rejected 'SET ROLE ph_pending_inventory_read;'
+          rejected 'DROP TABLE auth.saml_relay_states;'
+          echo 'POWERHUB_PENDING_AUTH_INVENTORY_PASS counts_only=true release_authorized=false'
       - name: Run candidate A2 bodies on isolated invoice fixture, not full schema
         run: bash scripts/pr359-runtime-a2-isolated-check.sh
       - name: Verify actual A2 draft across independent local PostgreSQL sessions
