@@ -283,7 +283,6 @@ jobs:
           set -euo pipefail
           docker exec cba-sql-fixture-postgres createdb -U postgres ph_first_owner_test
           db() { docker exec -i cba-sql-fixture-postgres psql -X -w -U postgres -d ph_first_owner_test -qAt -v ON_ERROR_STOP=1; }
-          db < scripts/pr359-cba-staging-retire-trial-bootstrap.fixture.sql
           db < scripts/pr359-cba-first-owner-inventory.fixture.sql
           sql=scripts/pr359-cba-first-owner-inventory.sql
           check() {
@@ -300,7 +299,7 @@ jobs:
           check PRIVILEGED_PROFILES_REQUIRE_RECONCILIATION 0 0
           db <<< "UPDATE auth.users SET deleted_at=NULL; UPDATE public.users SET auth_user_id=(SELECT id FROM auth.users) WHERE id=1;"
           check PRIVILEGED_PROFILES_REQUIRE_RECONCILIATION 0 0
-          db <<< "GRANT EXECUTE ON FUNCTION public.powerhub_staging_transfer_platform_admin_to_known_e2e_account() TO ph_legacy_unreviewed;"
+          db <<< "GRANT EXECUTE ON FUNCTION public.powerhub_staging_transfer_platform_admin_to_known_e2e_account() TO ph_first_owner_historical_grantee;"
           check TRIAL_ADMIN_ROUTINES_EXPOSED 0 1
           if { printf 'SET ROLE ph_first_owner_filtered;\n'; cat "$sql"; } |
             db >"$RUNNER_TEMP/first-owner-filtered.out" 2>"$RUNNER_TEMP/first-owner-filtered.err"; then
