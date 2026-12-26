@@ -715,17 +715,33 @@ async function main(){
   const beforeLogout=await readMounted(firstOwnerProfile,ended.access);
   assert.equal(beforeLogout.status,200,"pre-logout application identity: "+beforeLogout.error);
   assert.equal(beforeLogout.data?.openId,browserFixture.auth_user_id,"pre-logout application identity not established");
-  const retained=()=>cloneSql(`
-   SELECT
-    (SELECT count(*) FROM auth.sessions WHERE id='${ended.sessionId}'::uuid),
-    (SELECT count(*) FROM auth.refresh_tokens WHERE session_id='${ended.sessionId}'::uuid AND revoked IS DISTINCT FROM true),
-    (SELECT count(*) FROM auth.sessions WHERE id='${sibling.sessionId}'::uuid),
-    (SELECT count(*) FROM auth.refresh_tokens WHERE session_id='${sibling.sessionId}'::uuid AND revoked IS DISTINCT FROM true)
-  `);
-  assert.equal(await retained(),"1|1|1|1","pre-logout sessions and refresh links not established");
+  // The GoTrue sidecar uses this unlinked stack's postgres database;
+  // the app restoration is a different database with mirrored users only.
+  // Never query/write hosted state or infer GoTrue session state from the app clone.
+  const authSubject=String(browserFixture.auth_user_id);
+  assert.ok(strictUuid(authSubject),"disposable Auth subject required");
+  const retained=async()=>{
+   const {stdout}=await promisify(execFile)("docker",["--host","unix:///var/run/docker.sock","exec",dbId,
+    "psql","-X","-w","-h","/var/run/postgresql","-U","postgres","-d","postgres","-qAt","-v","ON_ERROR_STOP=1","-c",`
+    BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='5s';
+    SELECT
+     (SELECT count(*) FROM auth.sessions WHERE id='${ended.sessionId}'::uuid AND user_id='${authSubject}'::uuid),
+     (SELECT count(*) FROM auth.refresh_tokens WHERE session_id='${ended.sessionId}'::uuid AND revoked IS DISTINCT FROM true),
+     (SELECT count(*) FROM auth.sessions WHERE id='${sibling.sessionId}'::uuid AND user_id='${authSubject}'::uuid),
+     (SELECT count(*) FROM auth.refresh_tokens WHERE session_id='${sibling.sessionId}'::uuid AND revoked IS DISTINCT FROM true)
+    WHERE current_database()='postgres' AND current_user='postgres' AND current_setting('transaction_read_only')='on';
+    ROLLBACK;`],{timeout:10000,maxBuffer:4096}).catch(()=>{throw new Error("Disposable GoTrue session census failed");});
+   const counts=stdout.trim().split("|");
+   assert.ok(counts.length===4&&counts.every(v=>/^\d+$/.test(v)),"GoTrue session census incomplete");
+   return counts;
+  };
+  const before=await retained();
+  assert.ok(before[0]==="1"&&before[2]==="1","two GoTrue session rows not established; aggregate counts="+before.join("|"));
+  // A client may use new session-backed refresh or legacy persisted rows.
+  // In either case require denial at the real refresh endpoint after logout.
   const logout=await goTruePost("/auth/v1/logout?scope=local",undefined,ended.access);
   assert.equal(logout.status,204,"scoped disposable GoTrue logout");
-  assert.equal(await retained(),"0|0|1|1","logout did not retire exactly the selected session");
+  assert.deepEqual(await retained(),["0","0","1",before[3]],"logout did not retire exactly the selected session");
   const declined=await goTruePost("/auth/v1/token?grant_type=refresh_token",{refresh_token:ended.refresh});
   assert.ok([400,401,403].includes(declined.status),"retired session refresh was not rejected");
   const siblingRefresh=await goTruePost("/auth/v1/token?grant_type=refresh_token",{refresh_token:sibling.refresh});
