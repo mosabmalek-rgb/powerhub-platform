@@ -161,6 +161,51 @@ describe("عامل TweetSMS عبر Supabase", () => {
     },
   );
 
+  it.each([undefined, "", "true", "enabled "])(
+    "keeps scoped retry and ordinary SMS dispatch inert during Pages preparation (%s)",
+    async mode => {
+      vi.stubEnv("POWERHUB_CLOUDFLARE_PAGES", "1");
+      vi.stubEnv("POWERHUB_PAGES_SMS_DISPATCH", mode);
+      vi.stubEnv("VERCEL_ENV", "production");
+      vi.stubEnv("POWERHUB_BLOCK_REAL_SMS", undefined);
+      try {
+        await expect(processNotificationById(12, 7)).resolves.toMatchObject({ status: "skipped" });
+        const retry = await processScopedFailedInvoiceSmsRetries([12, 13], 7);
+        expect(retry).toMatchObject({ submitted: 0, failed: 0, skipped: 2 });
+        expect(state.rpc).not.toHaveBeenCalled();
+        expect(state.from).not.toHaveBeenCalled();
+        expect(provider.send).not.toHaveBeenCalled();
+        expect(provider.balance).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it.each([
+    { hardBlock: undefined, vercel: "production", expectedClaims: 1 },
+    { hardBlock: "true", vercel: "production", expectedClaims: 0 },
+    { hardBlock: undefined, vercel: "preview", expectedClaims: 0 },
+  ])("Pages opt-in preserves independent send admission: %o", async ({ hardBlock, vercel, expectedClaims }) => {
+    vi.stubEnv("POWERHUB_CLOUDFLARE_PAGES", "1");
+    vi.stubEnv("POWERHUB_PAGES_SMS_DISPATCH", "enabled");
+    vi.stubEnv("POWERHUB_BLOCK_REAL_SMS", hardBlock);
+    vi.stubEnv("VERCEL_ENV", vercel);
+    vi.stubEnv("POWERHUB_ALLOW_PREVIEW_SMS", undefined);
+    state.rpc.mockResolvedValueOnce({ data: [], error: null });
+    try {
+      await expect(processNotificationById(12, 7)).resolves.toMatchObject({ status: "skipped" });
+      expect(state.rpc).toHaveBeenCalledTimes(expectedClaims);
+      if (expectedClaims) expect(state.rpc).toHaveBeenCalledWith(
+        "powerhub_claim_sms_notification", { p_user_id: 7, p_notification_id: 12 },
+      );
+      expect(provider.send).not.toHaveBeenCalled();
+      expect(provider.balance).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("preserves actual mixed bulk retry outcomes and continues after an error", async () => {
     const dispatch = vi.fn<typeof processNotificationById>()
       .mockResolvedValueOnce({ status: "submitted" })

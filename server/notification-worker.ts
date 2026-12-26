@@ -165,6 +165,12 @@ export async function processNotificationById(notificationId: number, actorUserI
   if (process.env.POWERHUB_BLOCK_REAL_SMS === "true") {
     return { status: "skipped", error: "إرسال SMS الحقيقي معطل في بيئة الاختبار؛ لم يُحجز سجل الرسالة ولم يُتصل بمزود الرسائل." };
   }
+  // A Pages preparation deployment may be marked as production; its
+  // send admission must not rely on the Vercel preview classification.
+  if (process.env.POWERHUB_CLOUDFLARE_PAGES === "1" &&
+      process.env.POWERHUB_PAGES_SMS_DISPATCH !== "enabled") {
+    return { status: "skipped", error: "إرسال SMS غير مفعّل على Cloudflare Pages؛ لم تُحجز الرسالة ولم يُتصل بالمزوّد." };
+  }
   // Never reach the database claim or external provider from a Preview deployment
   // unless a dedicated, explicitly opted-in test is intended.
   if (process.env.VERCEL_ENV === "preview" && process.env.POWERHUB_ALLOW_PREVIEW_SMS !== "true") {

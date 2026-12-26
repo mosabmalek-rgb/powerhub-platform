@@ -32,6 +32,13 @@ outstanding deliveries. This gate is independent of scheduler pause and does
 not block outbound sends or prove old credentials have been retired. Non-Pages
 runtimes keep their existing behavior.
 
+Keep `POWERHUB_PAGES_SMS_DISPATCH` unset during preparation. The current
+TweetSMS delivery worker, including manual and invoice retry paths, skips a
+message before claiming it or contacting the provider. An exact `enabled`
+is needed for later approved activation and does not bypass the explicit
+real-SMS block or the existing preview check. This does not cover provider
+configuration probes, old schedulers, or unrelated outbound integrations.
+
 The Pages liveness route does not attest to app readiness, actual credential
 scope, Android cutover or provider/cron isolation. Keep scheduled jobs and
 provider egress disabled during isolated acceptance. No hosted sender test or
