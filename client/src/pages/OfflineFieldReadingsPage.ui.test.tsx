@@ -163,6 +163,26 @@ it("does not upload another draft when its grant expires between replies",async(
  expect(mock.ack).toHaveBeenCalledExactlyOnceWith({siteId:11},first,receipt);
  expect(screen.getByText(/استلام 1 .*احتُفظ بـ 1 مسودة .*انتهت صلاحية/)).toBeTruthy();
 });
+it("preserves unsent drafts when elapsed time reaches expiry despite a wall-clock rewind",async()=>{
+ vi.useFakeTimers();
+ vi.setSystemTime(new Date("2026-12-19T05:00:00.000Z"));
+ const receipt={readingId:17};
+ const monotonic=vi.spyOn(performance,"now").mockReturnValue(0);
+ try{
+  mock.reconnect.mockResolvedValueOnce(receipt);
+  mock.ack.mockImplementationOnce(async()=>{
+   vi.setSystemTime(new Date("2026-12-19T04:55:00.000Z"));
+   monotonic.mockReturnValue(100_000);
+   return true;
+  });
+  await renderSyncButton();
+  expect(mock.reconnect).toHaveBeenCalledTimes(1);
+  expect(mock.ack).toHaveBeenCalledExactlyOnceWith({siteId:11},first,receipt);
+  expect(screen.getByText(/استلام 1 .*احتُفظ بـ 1 مسودة .*انتهت صلاحية/)).toBeTruthy();
+ }finally{
+  monotonic.mockRestore();
+ }
+});
 it("reports exact partial progress after a request loses its reply",async()=>{
  const receipt={readingId:17};
  mock.reconnect.mockResolvedValueOnce(receipt).mockRejectedValueOnce(new Error("transport lost"));
@@ -281,6 +301,38 @@ it.each([false,true])("keeps same-cycle recovery after a clock rewind (remount: 
  expect(mock.verify).toHaveBeenCalledWith("new",expect.anything(),expiresAt);
  expect(mock.reconnect).toHaveBeenCalledExactlyOnceWith({...first,siteId:11,grant:prior,recoveryGrant:renewed});
  expect(mock.ack).toHaveBeenCalledExactlyOnceWith(prior.binding,first,{readingId:17});
+});
+
+it("advances recovered upload time from the previously authenticated durable clock",async()=>{
+ vi.stubGlobal("navigator",{...navigator,locks:{},onLine:true});
+ vi.useFakeTimers();
+ vi.setSystemTime(new Date("2026-12-19T05:00:00.000Z"));
+ mock.online=true;
+ const now=Math.floor(Date.now()/1000);
+ const binding={siteId:11,cycleKey:"same-cycle"};
+ const prior={token:"old",expiresAt:now+20,binding,roster:{ids:[23]}};
+ const renewed={token:"new",expiresAt:now+100,binding,roster:{ids:[23]}};
+ mock.durableFloor=now+90;
+ mock.grant.mockResolvedValue(prior);
+ mock.verify.mockResolvedValue({roster:[23]});
+ mock.drafts.mockResolvedValue([first,{...next,subscriberId:23}]);
+ mock.issue.mockResolvedValue(renewed);
+ const receipt={readingId:17};
+ mock.reconnect.mockResolvedValue(receipt);
+ const monotonic=vi.spyOn(performance,"now").mockReturnValue(0);
+ try{
+  mock.ack.mockImplementationOnce(async()=>{monotonic.mockReturnValue(10_000);return true;});
+  render(<OfflineFieldReadingsPage siteId={11}/>);
+  await act(async()=>{});
+  const button=screen.getByRole("button",{name:"استرداد مسودات الدورة الحالية بتصريح جديد"});
+  await act(async()=>{fireEvent.click(button);});
+  expect(mock.verify).toHaveBeenCalledWith("new",expect.anything(),now+90);
+  expect(mock.reconnect).toHaveBeenCalledExactlyOnceWith({...first,siteId:11,grant:prior,recoveryGrant:renewed});
+  expect(mock.ack).toHaveBeenCalledExactlyOnceWith(binding,first,receipt);
+  expect(screen.getByText(/استلام 1 .*احتُفظ بـ 1 مسودة .*انتهت صلاحية/)).toBeTruthy();
+ }finally{
+  monotonic.mockRestore();
+ }
 });
 
 it.each([true,false])("explicit recovery submits only a fresh grant in the same cycle (%s)",async(sameCycle)=>{

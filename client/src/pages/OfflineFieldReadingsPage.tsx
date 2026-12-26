@@ -44,7 +44,17 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
  // Remember a deadline observed by this document while its durable clock
  // update is in progress. A delayed inspection must not show the old roster.
  const observedExpiryMs=useRef(0);
- const observedNow=()=>Math.max(Date.now(),observedExpiryMs.current);
+ // Keep advancing from the last trusted-in-this-document time sample even
+ // if the wall clock is moved back while the network request is in flight.
+ const clockSample=useRef<{wall:number; monotonic:number}|null>(null);
+ const observedNow=(authenticatedFloorMs=0)=>{
+  const monotonic=performance.now();
+  const last=clockSample.current;
+  const elapsed=last?Math.max(0,monotonic-last.monotonic):0;
+  const wall=Math.max(Date.now(),observedExpiryMs.current,authenticatedFloorMs,last?last.wall+elapsed:0);
+  clockSample.current={wall,monotonic};
+  return wall;
+ };
  useLayoutEffect(()=>{
   latestOnline.current=online;
   setSnapshot(null);
@@ -103,7 +113,7 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
    setSnapshot(current=>current?.expiresAt===deadline/1000
     ?{...current,ids:[],valid:false,expired:true}:current);
    void inspect(); // Persist the expiry observation in the existing grant clock store.
-  },Math.max(0,deadline-Date.now()));
+  },Math.max(0,deadline-observedNow()));
   return()=>window.clearTimeout(timer);
  },[deadline]);
  const perform=async(action:"issue"|"capture"|"sync"|"recover")=>{
@@ -134,12 +144,11 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
     }
     if(!prior||!pins)throw new Error("لا يوجد تصريح محفوظ.");
     const recovering=action==="recover";
-    let recoveryClockFloor=0;
     if(recovering){
      const state=await inspectCandidateReadingGrant(prior.token,pins,Math.floor(observedNow()/1000));
      if(!latestOnline.current||navigator.onLine!==true||state?.state!=="expired")
       throw new Error("استرداد المسودات المنتهية يتطلب اتصالًا وتصريحًا منتهيًا.");
-     recoveryClockFloor=state.observedAt;
+     observedNow(state.observedAt*1000);
     }else if(!await authorizeCandidateReadingGrant(prior.token,pins,Math.floor(observedNow()/1000)))
      throw new Error("لا يوجد تصريح صالح؛ المسودات محفوظة دون إرسال.");
     if(action==="capture"){
@@ -169,7 +178,7 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
        Object.entries(prior.binding).some(([key,v])=>renewed.binding[key as keyof typeof renewed.binding]!==v)||
        renewed.token===prior.token||renewed.expiresAt<=prior.expiresAt)
       throw new Error("تعذر الحصول على تصريح جديد لنفس الدورة والنطاق؛ المسودات محفوظة.");
-     const verified=await authorizeCandidateReadingGrant(renewed.token,{...renewed,publicKey},Math.max(recoveryClockFloor,Math.floor(observedNow()/1000)));
+     const verified=await authorizeCandidateReadingGrant(renewed.token,{...renewed,publicKey},Math.floor(observedNow()/1000));
      if(!verified)throw new Error("تعذر التحقق من التصريح الجديد؛ المسودات محفوظة.");
      recoveryGrant=renewed;
      recoveryRoster=new Set(verified.roster);
