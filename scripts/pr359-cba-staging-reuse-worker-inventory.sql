@@ -8,7 +8,7 @@ DO $reuse_visibility$
 DECLARE r regclass;
 BEGIN
  FOREACH r IN ARRAY ARRAY['cron.job'::regclass,'cron.job_run_details'::regclass,
-  'net.http_request_queue'::regclass,'public.notification_messages'::regclass,
+  'net.http_request_queue'::regclass,'net._http_response'::regclass,'public.notification_messages'::regclass,
   'public.powerhub_message_automation_runs'::regclass,'public.sms_dispatch_queue'::regclass] LOOP
   IF NOT has_table_privilege(r,'SELECT') OR row_security_active(r) THEN
    RAISE EXCEPTION 'POWERHUB_REUSE_WORKER_VISIBILITY_UNVERIFIED' USING ERRCODE='42501';
@@ -17,12 +17,19 @@ BEGIN
 END
 $reuse_visibility$;
 SELECT jsonb_build_object(
- 'format','powerhub-staging-reuse-worker-inventory-v2',
+ 'format','powerhub-staging-reuse-worker-inventory-v3',
  'snapshot_at',transaction_timestamp(),
  'read_only',current_setting('transaction_read_only')::boolean,
  'cron_active_or_unknown',(SELECT count(*) FROM cron.job WHERE active IS DISTINCT FROM false),
  'cron_inflight_or_open',(SELECT count(*) FROM cron.job_run_details WHERE end_time IS NULL OR status IN ('starting','connecting','sending','running')),
  'net_requests_still_queued',(SELECT count(*) FROM net.http_request_queue),
+ -- Responses are retained metadata, unlinked to workers and not delivery evidence.
+ 'net_responses_retained',(SELECT count(*) FROM net._http_response),
+ 'net_responses_last_hour',(SELECT count(*) FROM net._http_response
+   WHERE created BETWEEN transaction_timestamp()-interval '1 hour' AND transaction_timestamp()),
+ 'net_responses_transport_unconfirmed',(SELECT count(*) FROM net._http_response
+   WHERE (status_code BETWEEN 200 AND 299 AND timed_out IS FALSE) IS DISTINCT FROM true),
+ 'net_responses_linked_to_worker',false,
  'legacy_automation_status_counts',(SELECT coalesce(jsonb_object_agg(status,rows),'{}'::jsonb)
    FROM (SELECT CASE WHEN status::text IN ('pending','processing','queued','running','completed','skipped','needs_review','submitted','sent','delivered','read','failed','cancelled') THEN status::text ELSE '(other)' END AS status,count(*) AS rows FROM public.powerhub_message_automation_runs GROUP BY 1)s),
  'notification_status_counts',(SELECT coalesce(jsonb_object_agg(status,rows),'{}'::jsonb)

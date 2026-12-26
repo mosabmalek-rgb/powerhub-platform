@@ -6,7 +6,7 @@ SET LOCAL row_security=off;
 SELECT set_config('powerhub.cba_expected_correction_tables', :'cba_expected_correction_tables', true);
 DO $clean_start$
 DECLARE relation_name text; installed_count integer:=0; populated boolean;
- seed_relation record; seed_count bigint; seed_inventory jsonb:='[]'::jsonb;
+ managed_relation regclass; seed_relation record; seed_count bigint; seed_inventory jsonb:='[]'::jsonb;
 BEGIN
  IF current_database()<>'pr359_runtime_integration_test' THEN
   RAISE EXCEPTION 'disposable clean-start boundary only';
@@ -14,6 +14,18 @@ BEGIN
  IF current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'off' THEN
   RAISE EXCEPTION 'CB_A_CLEAN_START_CRON_LAUNCHER_NOT_DISABLED';
  END IF;
+ -- Managed tables are intentionally outside the application-schema row census.
+ -- A launch copy must not carry trial sessions/tokens, identity providers or files.
+ -- The synthetic local seed may create an Auth account but no login/identity rows.
+ FOREACH relation_name IN ARRAY ARRAY['auth.sessions','auth.refresh_tokens','auth.identities','storage.objects'] LOOP
+  managed_relation:=to_regclass(relation_name);
+  IF managed_relation IS NULL OR NOT has_table_privilege(managed_relation,'SELECT')
+    OR row_security_active(managed_relation)
+  THEN RAISE EXCEPTION 'CB_A_CLEAN_START_MANAGED_STATE_UNVERIFIED: %',relation_name; END IF;
+  EXECUTE format('SELECT EXISTS(SELECT 1 FROM %s)',managed_relation) INTO populated;
+  IF populated THEN RAISE EXCEPTION 'CB_A_CLEAN_START_MANAGED_ROWS_PRESENT: %',relation_name; END IF;
+ END LOOP;
+ RAISE NOTICE 'PR359_CBA_CLEAN_START_MANAGED_STATE_EMPTY_PASS; sessions=0; refresh_tokens=0; identities=0; objects=0; disposable_only=true';
  IF EXISTS(SELECT 1 FROM public.subscribers)
  OR EXISTS(SELECT 1 FROM public.meter_readings)
  OR EXISTS(SELECT 1 FROM public.invoices)
