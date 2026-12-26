@@ -19,9 +19,34 @@ INSERT INTO public.powerhub_user_device_locks VALUES(
  '2026-12-25 20:00:00Z','2026-12-25 19:45:00Z');
 `;
 const batch=(prior='',after='')=>`BEGIN; ${captureManagedPolicies} ${a2Storage} ${prior} ${a4Storage} ${after} ${assertManagedPoliciesUnchanged} COMMIT;`;
+// Fixture only. This packet is never emitted as a deployable Staging bundle.
+// Acquire the common installer lock before taking catalog snapshots or DDL.
+const installLock="SELECT pg_catalog.pg_advisory_xact_lock(735130358,34821);";
+const serialize=`
+SET LOCAL statement_timeout='15s';
+SET LOCAL lock_timeout='2s';
+DO $serialize$
+BEGIN
+ IF current_database()<>'ph_a2_a4_staging_test' OR current_user<>'postgres'
+     OR pg_is_in_recovery() OR NOT EXISTS(
+       SELECT FROM public.powerhub_user_device_locks
+        WHERE user_id='00000000-0000-4000-8000-000000000001'
+          AND device_id='00000000-0000-4000-8000-000000000002'
+     )
+ THEN RAISE EXCEPTION 'POWERHUB_CBA_STORAGE_SERIALIZE_FIXTURE_ONLY'; END IF;
+ IF NOT pg_catalog.pg_try_advisory_xact_lock(735130358,34821)
+ THEN RAISE EXCEPTION 'POWERHUB_CBA_STORAGE_INSTALLER_BUSY'; END IF;
+END $serialize$;
+`;
+const serializedInstall=`BEGIN; ${serialize}
+ LOCK TABLE public.notification_messages,public.powerhub_message_automation_runs IN ACCESS EXCLUSIVE MODE NOWAIT;
+ ${captureManagedPolicies} ${a2Storage} ${a4Storage} ${assertManagedPoliciesUnchanged} COMMIT;`;
+
 export const cases={
  seed:a2.seed+online,
  install:batch(),
+ serializedInstall,
+ holdInstaller: "BEGIN; SET LOCAL application_name='ph-a2-a4-installer-holder'; "+installLock+" SELECT pg_sleep(8); ROLLBACK;",
  namespace:batch('GRANT CREATE ON SCHEMA powerhub_private TO authenticated;'),
  lease:batch('ALTER TABLE public.powerhub_user_device_locks ALTER COLUMN last_seen_at DROP NOT NULL;'),
  grant:batch('ALTER DEFAULT PRIVILEGES IN SCHEMA powerhub_private GRANT SELECT ON TABLES TO authenticated;'),

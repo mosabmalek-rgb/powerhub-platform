@@ -289,7 +289,24 @@ jobs:
           printf '%s\n' 'ALTER DEFAULT PRIVILEGES IN SCHEMA powerhub_private REVOKE SELECT ON TABLES FROM authenticated;' | db
           { echo 'ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO ph_a2_foundation_out_of_scope;'; preview; } | db | verify_preview false true
           printf '%s\n' 'ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE SELECT ON TABLES FROM ph_a2_foundation_out_of_scope;' | db
-          fixture install | db
+          fixture holdInstaller | db >"$RUNNER_TEMP/ph-a2-a4-installer-holder.log" 2>&1 &
+          holder=$!
+          locked=false
+          for _ in {1..20}; do
+            if [[ "$(printf '%s\n' "SELECT EXISTS(SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid WHERE a.application_name='ph-a2-a4-installer-holder' AND a.datname=current_database() AND l.locktype='advisory' AND l.classid=735130358 AND l.objid=34821 AND l.granted);" | db)" == t ]]; then
+              locked=true
+              break
+            fi
+            sleep 0.15
+          done
+          test "$locked" = true
+          reject serializedInstall POWERHUB_CBA_STORAGE_INSTALLER_BUSY
+          wait "$holder"
+          fixture serializedInstall | db
+          stalled="$RUNNER_TEMP/ph-a2-a4-repeat.log"
+          if fixture serializedInstall | db >"$stalled" 2>&1; then exit 1; fi
+          grep -F 'POWERHUB_A2_FOUNDATION_ALREADY_OR_PARTIALLY_INSTALLED' "$stalled"
+          echo 'POWERHUB_INERT_STORAGE_INSTALLER_SERIALIZATION_PASS synthetic_only=true installation_authorized=false'
           test "$(fixture verifyA2 | db)" = t
           test "$(fixture verifyOffline | db)" = t
           echo 'POWERHUB_STAGING_A2_A4_ATOMIC_STORAGE_PASS synthetic_only=true installation_authorized=false'
