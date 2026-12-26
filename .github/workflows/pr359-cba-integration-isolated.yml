@@ -181,6 +181,25 @@ jobs:
           rejected 'SET ROLE ph_pending_inventory_read;'
           rejected 'DROP TABLE auth.saml_relay_states;'
           echo 'POWERHUB_PENDING_AUTH_INVENTORY_PASS counts_only=true release_authorized=false'
+      - name: Reconcile retained refresh record links using aggregate counts only
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker exec cba-sql-fixture-postgres createdb -U postgres ph_refresh_link_test
+          db() { docker exec -i cba-sql-fixture-postgres psql -X -w -U postgres -d ph_refresh_link_test -qAt -v ON_ERROR_STOP=1; }
+          db < scripts/pr359-cba-staging-refresh-link-inventory.fixture.sql
+          sql=scripts/pr359-cba-staging-refresh-link-inventory.sql
+          db < "$sql" | node -e '
+            const r=JSON.parse(require("fs").readFileSync(0,"utf8"));
+            const expected={retained_refresh_records:6,retained_refresh_records_without_matching_session:2,refresh_records_not_marked_revoked:5,not_revoked_matching_session_and_user:1,
+              not_revoked_missing_session_link:1,not_revoked_session_row_missing:1,not_revoked_user_mismatch_or_unknown:1,
+              not_revoked_user_row_missing:1,retained_webauthn_challenges:1,retained_webauthn_credentials:2,retained_scim_users:1};
+            if(Object.entries(expected).some(([k,v])=>r[k]!==v) || r.read_only!==true ||
+                r.credential_validity_verified!==false || r.deletion_authorized!==false || r.release_authorized!==false) process.exit(1);'
+          log="$(mktemp)"
+          if { printf '%s\n' 'SET ROLE ph_refresh_inventory_reader;'; cat "$sql"; } | db > "$log" 2>&1; then exit 1; fi
+          grep -F 'POWERHUB_REFRESH_LINK_INVENTORY_VISIBILITY_UNVERIFIED' "$log"
+          echo 'POWERHUB_REFRESH_LINK_INVENTORY_PASS counts_only=true release_authorized=false'
       - name: Run candidate A2 bodies on isolated invoice fixture, not full schema
         run: bash scripts/pr359-runtime-a2-isolated-check.sh
       - name: Verify actual A2 draft across independent local PostgreSQL sessions
