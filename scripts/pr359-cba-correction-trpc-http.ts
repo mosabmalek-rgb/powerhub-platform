@@ -649,6 +649,48 @@ async function main(){
   const access=authBody.access_token;
   assert.ok(typeof access==="string"&&access.length>20,"disposable GoTrue access token missing");
   const offlineDevice=randomUUID();
+  // This is a reversible disposable fixture role change, not first-owner
+  // provisioning. Exercise the mounted GoTrue/profile/admin boundary and
+  // ensure the already issued token does not retain admin access after reset.
+  const adminRead=new URL("/api/trpc/admin.rolePolicies",origin);
+  const firstOwnerProfile=new URL("/api/trpc/auth.me",origin);
+  const readMounted=async(url:URL,credential?:string)=>{
+   const response=await fetch(url,{
+    headers:{"x-powerhub-device-id":offlineDevice,...(credential?{authorization:"Bearer "+credential}:{})},
+    signal:AbortSignal.timeout(15000),
+   });
+   const payload=await response.json();
+   return {status:response.status,data:payload.result?.data?.json,error:payload.error?.json?.data?.code};
+  };
+  assert.equal((await readMounted(adminRead)).error,"UNAUTHORIZED");
+  const ordinaryProfile=await readMounted(firstOwnerProfile,access);
+  assert.equal(ordinaryProfile.status,200);
+  assert.deepEqual([ordinaryProfile.data?.openId,ordinaryProfile.data?.role,ordinaryProfile.data?.platformRole],
+   [browserFixture.auth_user_id,"user",null]);
+  assert.equal((await readMounted(adminRead,access)).error,"FORBIDDEN");
+  const profilesDb=supabaseAdmin();
+  const promoted=await profilesDb.from("users").update({role:"admin",platform_role:"platform_owner"})
+   .eq("auth_user_id",browserFixture.auth_user_id).eq("email",fixtureEmail).eq("role","user")
+   .is("platform_role",null).eq("account_status","active").select("id").single();
+  assert.ok(!promoted.error&&promoted.data,"disposable owner fixture transition failed");
+  try {
+   assert.equal(Number(promoted.data.id),Number(ordinaryProfile.data.id));
+   const ownerProfile=await readMounted(firstOwnerProfile,access);
+   assert.equal(ownerProfile.status,200);
+   assert.deepEqual([ownerProfile.data?.openId,ownerProfile.data?.role,ownerProfile.data?.platformRole,ownerProfile.data?.accountStatus],
+    [browserFixture.auth_user_id,"admin","platform_owner","active"]);
+   const ownerPolicies=await readMounted(adminRead,access);
+   assert.equal(ownerPolicies.status,200,"owner-scoped policy read: "+ownerPolicies.error);
+   assert.ok(Array.isArray(ownerPolicies.data),"owner policy response must be an array");
+  } finally {
+   const restored=await profilesDb.from("users").update({role:"user",platform_role:null})
+    .eq("id",promoted.data.id).eq("auth_user_id",browserFixture.auth_user_id).eq("email",fixtureEmail)
+    .eq("role","admin").eq("platform_role","platform_owner").select("id").single();
+   assert.ok(!restored.error&&restored.data?.id===promoted.data.id,"disposable owner fixture restoration failed");
+  }
+  assert.equal((await readMounted(adminRead,access)).error,"FORBIDDEN","previous owner token must not retain admin access");
+  console.log("PR359_CBA_RESTORED_GOTRUE_PLATFORM_OWNER_READ_PASS disposable_profile_transition=true actual_first_owner_verified=false release_authorized=false");
+
   const recoverySubscriberResult=await supabaseAdmin().rpc("powerhub_create_subscriber",{
    p_tenant_id:tenant,p_site_id:site,p_user_id:maker,p_full_name:"CB-A expired review recovery fixture",
    p_phone:"0000000995",p_whatsapp_number:null,p_address:null,p_subscription_type:"residential",
