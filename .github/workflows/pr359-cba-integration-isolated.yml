@@ -312,7 +312,28 @@ jobs:
           test "$locked" = true
           reject serializedInstall POWERHUB_CBA_STORAGE_INSTALLER_BUSY
           wait "$holder"
+          wait_for_lease_lock() {
+            for _ in {1..24}; do
+              if [[ "$(printf '%s\n' "SELECT EXISTS(SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid WHERE a.application_name='$1' AND a.datname=current_database() AND l.locktype='relation' AND l.relation='public.powerhub_user_device_locks'::regclass AND l.mode='$2' AND l.granted);" | db)" == t ]]; then
+                return 0
+              fi
+              sleep 0.15
+            done
+            return 1
+          }
+          fixture holdLeaseWriter | db >"$RUNNER_TEMP/ph-a2-a4-lease-writer.log" 2>&1 &
+          holder=$!
+          wait_for_lease_lock ph-a2-a4-lease-writer RowExclusiveLock
+          reject serializedInstall POWERHUB_CBA_STORAGE_LEGACY_LEASE_WRITER_BUSY
+          wait "$holder"
+          fixture holdLeaseReader | db >"$RUNNER_TEMP/ph-a2-a4-lease-reader.log" 2>&1 &
+          holder=$!
+          wait_for_lease_lock ph-a2-a4-lease-reader AccessShareLock
           fixture serializedInstall | db
+          # Confirm the holder is still reading after install, not merely before.
+          wait_for_lease_lock ph-a2-a4-lease-reader AccessShareLock
+          wait "$holder"
+          echo 'POWERHUB_INERT_STORAGE_LEGACY_LEASE_LOCK_PASS synthetic_only=true installation_authorized=false'
           stalled="$RUNNER_TEMP/ph-a2-a4-repeat.log"
           if fixture serializedInstall | db >"$stalled" 2>&1; then exit 1; fi
           grep -F 'POWERHUB_A2_FOUNDATION_ALREADY_OR_PARTIALLY_INSTALLED' "$stalled"

@@ -40,12 +40,22 @@ END $serialize$;
 `;
 const serializedInstall=`BEGIN; ${serialize}
  LOCK TABLE public.notification_messages,public.powerhub_message_automation_runs IN ACCESS EXCLUSIVE MODE NOWAIT;
+ -- Preserve legacy device leases while inspecting and installing inert storage.
+ -- This guard blocks lease writers but does not lock out ordinary lease readers.
+ DO $lease_lock$
+ BEGIN
+  LOCK TABLE public.powerhub_user_device_locks IN SHARE MODE NOWAIT;
+ EXCEPTION WHEN lock_not_available THEN
+  RAISE EXCEPTION 'POWERHUB_CBA_STORAGE_LEGACY_LEASE_WRITER_BUSY';
+ END $lease_lock$;
  ${captureManagedPolicies} ${a2Storage} ${a4Storage} ${assertManagedPoliciesUnchanged} COMMIT;`;
 
 export const cases={
  seed:a2.seed+online,
  install:batch(),
  serializedInstall,
+ holdLeaseWriter: "BEGIN; SET LOCAL application_name='ph-a2-a4-lease-writer'; LOCK TABLE public.powerhub_user_device_locks IN ROW EXCLUSIVE MODE; SELECT pg_sleep(6); ROLLBACK;",
+ holdLeaseReader: "BEGIN; SET LOCAL application_name='ph-a2-a4-lease-reader'; LOCK TABLE public.powerhub_user_device_locks IN ACCESS SHARE MODE; SELECT pg_sleep(6); ROLLBACK;",
  holdInstaller: "BEGIN; SET LOCAL application_name='ph-a2-a4-installer-holder'; "+installLock+" SELECT pg_sleep(8); ROLLBACK;",
  namespace:batch('GRANT CREATE ON SCHEMA powerhub_private TO authenticated;'),
  lease:batch('ALTER TABLE public.powerhub_user_device_locks ALTER COLUMN last_seen_at DROP NOT NULL;'),
