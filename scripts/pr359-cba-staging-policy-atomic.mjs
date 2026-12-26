@@ -2,6 +2,8 @@
 // This is not a migration runner, does not connect, and must not select targets.
 // Pin the direct routines as well as the policy: CREATE OR REPLACE can
 // change access with the same OID and the same policy dependency rows.
+// Pin effective catalog inputs to direct relation/column references without
+// blocking unrelated additive columns or tracking table data/physical stats.
 // This is not a census of transitive routine calls or role memberships.
 // Keep the release runner's transaction and migration lock around both fragments.
 const required = [
@@ -19,7 +21,7 @@ function snapshot(phase) {
 CREATE TEMP TABLE ph_managed_policy_${phase} ON COMMIT DROP AS
 SELECT n.nspname AS schema_name, c.relname AS table_name, p.polname AS policy_name,
        c.relowner, pg_catalog.pg_get_userbyid(c.relowner) AS table_owner_name,
-       c.relrowsecurity, c.relforcerowsecurity,
+       c.relrowsecurity, c.relforcerowsecurity, c.relacl,
        ARRAY(SELECT CASE WHEN id=0 THEN 'PUBLIC' ELSE pg_catalog.pg_get_userbyid(id)::text END
              FROM pg_catalog.unnest(p.polroles) AS roles(id) ORDER BY id) AS role_names,
        pg_catalog.to_jsonb(p) AS policy_row,
@@ -32,7 +34,19 @@ SELECT n.nspname AS schema_name, c.relname AS table_name, p.polname AS policy_na
              WHERE d.classid='pg_catalog.pg_policy'::pg_catalog.regclass
                AND d.objid=p.oid AND d.refclassid='pg_catalog.pg_proc'::pg_catalog.regclass
              ORDER BY proc.oid,d.deptype,d.refobjsubid,d.objsubid)
-         AS direct_routine_rows
+         AS direct_routine_rows,
+       ARRAY(SELECT pg_catalog.jsonb_build_array(ref.oid,ref.relnamespace,ref.relname,ref.relkind,
+               ref.relowner,ref.relrowsecurity,ref.relforcerowsecurity,ref.relacl,
+               att.attnum,att.attname,att.atttypid,att.atttypmod,att.attcollation,att.attacl,att.attisdropped,
+               (SELECT pg_catalog.jsonb_agg(pg_catalog.to_jsonb(rp) ORDER BY rp.oid)
+                  FROM pg_catalog.pg_policy rp WHERE rp.polrelid=ref.oid))::text
+             FROM pg_catalog.pg_depend d
+             JOIN pg_catalog.pg_class ref ON ref.oid=d.refobjid
+             LEFT JOIN pg_catalog.pg_attribute att ON att.attrelid=ref.oid AND att.attnum=d.refobjsubid
+             WHERE d.classid='pg_catalog.pg_policy'::pg_catalog.regclass AND d.objid=p.oid
+               AND d.refclassid='pg_catalog.pg_class'::pg_catalog.regclass
+             ORDER BY ref.oid,d.refobjsubid,d.deptype,d.objsubid)
+         AS direct_relation_rows
   FROM pg_catalog.pg_policy p JOIN pg_catalog.pg_class c ON c.oid=p.polrelid
   JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
  WHERE n.nspname IN ('auth','storage','realtime','vault','cron','net','extensions','supabase_migrations');
