@@ -84,6 +84,7 @@ export async function enqueueCandidateGrantReading(
   const captureMs = Date.parse(readingAt);
   const capture = Math.floor(captureMs / 1000);
   const nowMs = Date.now();
+  const captureMonotonicMs = performance.now();
   const now = Math.floor(nowMs / 1000);
   if (!Number.isFinite(captureMs) || new Date(captureMs).toISOString() !== readingAt || captureMs > nowMs) return false;
   const grant = await authorizeCandidateReadingGrant(token, pins, now);
@@ -92,7 +93,11 @@ export async function enqueueCandidateGrantReading(
   if (admission && !admission.stillCurrent()) return false;
   const leaseExpiresAt = admission ? await admission.leaseExpiresAt() : undefined;
   const mayWrite = () => {
-    const observed = Date.now();
+    // The device wall clock can move backward while the signed grant,
+    // local session or IndexedDB write is being checked. Never extend
+    // this capture beyond either originally observed deadline.
+    const elapsed = Math.max(0, performance.now() - captureMonotonicMs);
+    const observed = Math.max(Date.now(), nowMs + elapsed);
     return navigator.onLine === false && observed < pins.expiresAt * 1000 &&
       (!admission || (typeof leaseExpiresAt === "number" && Number.isSafeInteger(leaseExpiresAt) &&
         observed < leaseExpiresAt && admission.stillCurrent()));
