@@ -51,6 +51,8 @@ SELECT jsonb_build_object(
  'statusUpdateTriggers',(SELECT coalesce(jsonb_agg(value ORDER BY tgname),'[]'::jsonb) FROM attachments),
  'updateRewriteRuleCount',(SELECT count(*) FROM pg_rewrite r WHERE r.ev_class=rel.oid AND r.ev_type='2'),
  'neighborForeignKeyCount',(SELECT count(*) FROM pg_constraint c WHERE c.contype='f' AND rel.oid IN(c.conrelid,c.confrelid)),
+ 'updateRewriteRules',(SELECT coalesce(jsonb_agg(jsonb_build_object('name',r.rulename,'enabledMode',r.ev_enabled,'instead',r.is_instead,'definitionSha256',encode(sha256(convert_to(pg_get_ruledef(r.oid,false),'UTF8')),'hex')) ORDER BY r.rulename),'[]'::jsonb) FROM pg_rewrite r WHERE r.ev_class=rel.oid AND r.ev_type='2'),
+ 'neighborForeignKeys',(SELECT coalesce(jsonb_agg(jsonb_build_object('name',c.conname,'direction',CASE WHEN c.conrelid=rel.oid AND c.confrelid=rel.oid THEN 'self' WHEN c.conrelid=rel.oid THEN 'outbound' ELSE 'incoming' END,'referencing',c.conrelid::regclass::text,'referenced',c.confrelid::regclass::text,'updateAction',c.confupdtype,'deleteAction',c.confdeltype,'validated',c.convalidated,'deferrable',c.condeferrable,'initiallyDeferred',c.condeferred,'definitionSha256',encode(sha256(convert_to(pg_get_constraintdef(c.oid,false),'UTF8')),'hex')) ORDER BY c.conrelid::regclass::text,c.conname),'[]'::jsonb) FROM pg_constraint c WHERE c.contype='f' AND rel.oid IN(c.conrelid,c.confrelid)),
  'deployedReceiverVerified',false,'providerSubscriptionVerified',false,'transitiveLocksVerified',false,
  'externalCallerClosed',false,'releaseAuthorized',false
 ) FROM rel CROSS JOIN access;

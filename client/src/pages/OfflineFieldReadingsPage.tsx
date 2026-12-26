@@ -174,10 +174,12 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
      recoveryGrant=renewed;
      recoveryRoster=new Set(verified.roster);
     }
+    const uploadDeadline=(recoveryGrant?.expiresAt??prior.expiresAt)*1000;
     let confirmed=0;
     let interrupted="";
     for(const row of rows){
      if(!alive.current||!latestOnline.current||navigator.onLine!==true)break;
+     if(observedNow()>=uploadDeadline){ interrupted=" انتهت صلاحية تصريح الإرسال. أعد التحقق لاسترداد المسودات المتبقية."; break; }
      // A subscriber may have left the branch since capture. Keep that
      // historical draft locally without blocking other eligible readings.
      if(recoveryRoster&&!recoveryRoster.has(row.subscriberId)){

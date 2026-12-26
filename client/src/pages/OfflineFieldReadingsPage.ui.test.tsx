@@ -152,6 +152,17 @@ it("reports all unattempted drafts retained when connection drops between replie
  expect(screen.getByText(/استلام 1 .*احتُفظ بـ 1 مسودة/)).toBeTruthy();
 });
 
+it("does not upload another draft when its grant expires between replies",async()=>{
+ vi.useFakeTimers();
+ vi.setSystemTime(new Date("2026-12-19T05:00:00.000Z"));
+ const receipt={readingId:17};
+ mock.reconnect.mockResolvedValueOnce(receipt);
+ mock.ack.mockImplementationOnce(async()=>{vi.setSystemTime(new Date("2026-12-19T05:01:40.000Z"));return true;});
+ await renderSyncButton();
+ expect(mock.reconnect).toHaveBeenCalledTimes(1);
+ expect(mock.ack).toHaveBeenCalledExactlyOnceWith({siteId:11},first,receipt);
+ expect(screen.getByText(/استلام 1 .*احتُفظ بـ 1 مسودة .*انتهت صلاحية/)).toBeTruthy();
+});
 it("reports exact partial progress after a request loses its reply",async()=>{
  const receipt={readingId:17};
  mock.reconnect.mockResolvedValueOnce(receipt).mockRejectedValueOnce(new Error("transport lost"));

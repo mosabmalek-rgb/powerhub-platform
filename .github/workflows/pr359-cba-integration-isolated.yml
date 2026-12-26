@@ -82,7 +82,7 @@ jobs:
         run: pnpm check
       - name: Focused contract and UI tests
         if: always()
-        run: pnpm exec vitest run --maxWorkers=1 server/tenant-subscriber-quota-v2.test.ts client/src/components/SubscriberQuotaDashboardCard.test.tsx client/src/lib/reading-cycle-bounds.test.ts shared/reading-cycle-instant.test.ts server/mobile-api.routes.test.ts server/_core/supabase-auth.test.ts server/_core/supabase-auth-project-cache.test.ts server/supabase-admin-url-contract.test.ts server/supabase-profile.test.ts server/messaging-webhooks.routes.test.ts server/messaging-connection.test.ts server/admin.messaging-config-supabase.test.ts server/quick-security-deposits.test.ts server/rolled-back-rpc-retry.test.ts server/notification-worker.supabase.test.ts client/src/lib/quick-receipt-journal.test.ts client/src/lib/offline-auth.expiry.test.ts client/src/_core/hooks/useAuth.shared.test.tsx client/src/components/QuickSecurityDepositDialog.ui.test.tsx client/src/pages/QuickActionsPage.ui.test.tsx client/src/pages/OfflineFieldReadingsPage.ui.test.tsx client/src/pages/role-guards.ui.test.tsx client/src/pages/NetworkDirectoryPage.ui.test.tsx
+        run: pnpm exec vitest run --maxWorkers=1 server/tenant-subscriber-quota-v2.test.ts client/src/components/SubscriberQuotaDashboardCard.test.tsx client/src/lib/reading-cycle-bounds.test.ts shared/reading-cycle-instant.test.ts server/mobile-api.routes.test.ts server/_core/supabase-auth.test.ts server/_core/supabase-auth-project-cache.test.ts server/supabase-admin-url-contract.test.ts server/supabase-profile.test.ts server/messaging-webhooks.routes.test.ts server/messaging-connection.test.ts server/admin.messaging-config-supabase.test.ts server/quick-security-deposits.test.ts server/rolled-back-rpc-retry.test.ts server/notification-worker.supabase.test.ts client/src/lib/quick-deposit-recovery-state-candidate.test.ts client/src/lib/quick-receipt-journal.test.ts client/src/lib/offline-auth.expiry.test.ts client/src/_core/hooks/useAuth.shared.test.tsx client/src/components/QuickSecurityDepositDialog.ui.test.tsx client/src/pages/QuickActionsPage.ui.test.tsx client/src/pages/OfflineFieldReadingsPage.ui.test.tsx client/src/pages/role-guards.ui.test.tsx client/src/pages/NetworkDirectoryPage.ui.test.tsx
   sql-fixture-check:
     if: github.ref == 'refs/heads/test/cba-runtime-integration-20261207'
     runs-on: ubuntu-latest
@@ -370,7 +370,7 @@ jobs:
           reject dormant
           fixture hooks | db
           fixture attached | db
-          for invalid in disabled replica truncated elevated; do reject "$invalid"; done
+          for invalid in disabled replica truncated wrongBody elevated; do reject "$invalid"; done
           echo 'POWERHUB_STAGING_A2_HANDOFF_STRUCTURAL_GATE_PASS synthetic_only=true release_authorized=false'
       - name: Rehearse retiring only the pinned historical Staging admin initializer
         shell: bash
@@ -418,12 +418,16 @@ jobs:
           check NO_PRIVILEGED_PROFILE 0 0
           db <<< "INSERT INTO public.users VALUES(2,'admin','platform_owner','active','00000000-0000-4000-8000-000000000001');"
           check ONE_OWNER_REQUIRES_IDENTITY_AND_LOGIN_PROOF 1 0
+          db < "$sql" | jq -e '[.privileged_profile_blockers[]] | all(.==0)' >/dev/null
           db <<< 'UPDATE auth.users SET banned_until=now()+interval $q$1 day$q$;'
           check PRIVILEGED_PROFILES_REQUIRE_RECONCILIATION 0 0
+          db < "$sql" | jq -e '.privileged_profile_blockers.banned_auth==1' >/dev/null
           db <<< "UPDATE auth.users SET banned_until=NULL, deleted_at=now();"
           check PRIVILEGED_PROFILES_REQUIRE_RECONCILIATION 0 0
+          db < "$sql" | jq -e '.privileged_profile_blockers.deleted_auth==1' >/dev/null
           db <<< "UPDATE auth.users SET deleted_at=NULL; UPDATE public.users SET auth_user_id=(SELECT id FROM auth.users) WHERE id=1;"
           check PRIVILEGED_PROFILES_REQUIRE_RECONCILIATION 0 0
+          db < "$sql" | jq -e '.privileged_profile_blockers.shared_auth_link==1' >/dev/null
           db <<< "GRANT EXECUTE ON FUNCTION public.powerhub_staging_transfer_platform_admin_to_known_e2e_account() TO ph_first_owner_historical_grantee;"
           check TRIAL_ADMIN_ROUTINES_EXPOSED 0 1
           if { printf 'SET ROLE ph_first_owner_filtered;\n'; cat "$sql"; } |
@@ -468,6 +472,15 @@ jobs:
            .rolePrivileges.service_role.statusUpdate and .rolePrivileges.service_role.predicateSelect and
            (.rolePrivileges.service_role.tableUpdate or .rolePrivileges.authenticated.statusUpdate or .externalCallerClosed or .transitiveLocksVerified or .releaseAuthorized | not) and
            .updateRewriteRuleCount==1 and .neighborForeignKeyCount==1' >/dev/null
+          before=$(db < scripts/pr359-cba-whatsapp-status-catalog.sql)
+          db <<< 'ALTER TABLE public.ph_whatsapp_child DROP CONSTRAINT ph_whatsapp_child_notification_id_fkey; ALTER TABLE public.ph_whatsapp_child ADD CONSTRAINT ph_whatsapp_child_notification_id_fkey FOREIGN KEY(notification_id) REFERENCES public.notification_messages(id) ON DELETE CASCADE; ALTER TABLE public.notification_messages DISABLE RULE preserve_note;'
+          db < scripts/pr359-cba-whatsapp-status-catalog.sql | jq -e --argjson before "$before" '
+            .updateRewriteRuleCount==1 and .neighborForeignKeyCount==1 and
+            $before.neighborForeignKeys[0].deleteAction=="a" and
+            (.neighborForeignKeys[0] | .direction=="incoming" and .deleteAction=="c" and .validated) and
+            (.neighborForeignKeys[0].definitionSha256 != $before.neighborForeignKeys[0].definitionSha256) and
+            $before.updateRewriteRules[0].enabledMode=="O" and .updateRewriteRules[0].enabledMode=="D" and
+            (.externalCallerClosed or .transitiveLocksVerified or .releaseAuthorized | not)' >/dev/null
           db <<< 'ALTER TABLE public.notification_messages RENAME COLUMN status TO unexpected;'
           if db < scripts/pr359-cba-whatsapp-status-catalog.sql >"$RUNNER_TEMP/status-catalog-drift.log" 2>&1; then
             echo 'Unexpected catalog admission after status column drift' >&2

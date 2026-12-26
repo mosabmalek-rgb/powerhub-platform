@@ -6,6 +6,16 @@ const posted={outcome:"posted",operationId:"48e09b83-161e-4520-aa06-ea66c23424c0
 const none={outcome:"none",operationId:null,paymentId:null} as const;
 const enrolled={...posted,outcome:"enrolled",paymentId:null} as const;
 describe("candidate quick-deposit recovery",()=>{
+  it("keeps new receipts blocked on unrecognized or inconsistent recovery results",()=>{
+    const [waiting,request]=requestPending(recoveryState(scope));
+    for (const result of [{outcome:"clear"},{outcome:"none",operationId:posted.operationId},
+      {outcome:"none",paymentId:1},{...enrolled,paymentId:1},{...posted,paymentId:"1"},
+      {...posted,operationId:posted.operationId+"\n"},{...posted,paymentId:0},[],null]) {
+      const next=finishRecovery(waiting,request,result);
+      expect(next.view).toBe("blocked");
+      expect(canStartNewQuickDeposit(next)).toBe(false);
+    }
+  });
   it("ignores prior actor and site responses even after returning to original scope",()=>{
     const [waiting,oldRequest]=requestPending(recoveryState(scope));
     const changed=changeRecoveryScope(waiting,{...scope,siteId:4,userId:6});

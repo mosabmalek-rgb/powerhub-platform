@@ -25,8 +25,20 @@ function isCurrent(state: State, request: RecoveryRequest) {
     request.scope.userId===state.scope.userId &&
     (request.kind==="pending"?state.view==="loading":state.view==="acknowledging");
 }
-export function finishRecovery(state: State, request: RecoveryRequest, result: PendingResult | null): State {
+const recoveryUuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+function confirmRecoveryResult(raw: unknown): PendingResult | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const {outcome,operationId,paymentId}=raw as Record<string, unknown>;
+  if (outcome==="none") return operationId==null && paymentId==null ? {outcome} : null;
+  if (typeof operationId!=="string" || operationId.length!==36 || !recoveryUuid.test(operationId)) return null;
+  if (outcome==="enrolled") return paymentId==null ? {outcome,operationId} : null;
+  if (outcome==="posted" && typeof paymentId==="number" && Number.isSafeInteger(paymentId) && paymentId>0)
+    return {outcome,operationId,paymentId};
+  return null;
+}
+export function finishRecovery(state: State, request: RecoveryRequest, raw: unknown): State {
   if(!isCurrent(state,request)) return state;
+  const result=confirmRecoveryResult(raw);
   if(request.kind==="ack"){
     // A null, pending, or mismatched success isn't evidence of acknowledgement.
     return result?.outcome==="posted" && result.operationId===request.receipt?.operationId &&
