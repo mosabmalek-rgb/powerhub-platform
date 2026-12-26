@@ -12,13 +12,16 @@ const scopeId = (n:number) => Number.isSafeInteger(n) && n>0;
 export function chooseQuickDepositWriter(
   mode:string|undefined, scope:Scope, expectedFenceRevision:string, readiness:Readiness|null,
 ):"legacy"|"intent"|"blocked" {
-  if (!scopeId(scope.tenantId) || !scopeId(scope.siteId)) return "blocked";
-  if (mode===undefined) return "legacy";
-  if (mode!=="intent" || !/^[a-f0-9]{40}$/.test(expectedFenceRevision) || !readiness ||
-      readiness.tenantId!==scope.tenantId || readiness.siteId!==scope.siteId ||
-      readiness.fenceRevision!==expectedFenceRevision || readiness.legacyReplayOnly!==true ||
-      readiness.legacyWritersDrained!==true || readiness.unresolvedLegacyReceipts!==0) return "blocked";
-  return "intent";
+  if (!scopeId(scope.tenantId) || !scopeId(scope.siteId) ||
+      typeof expectedFenceRevision!=="string" || expectedFenceRevision.length!==40 ||
+      !/^[a-f0-9]{40}$/.test(expectedFenceRevision) ||
+      !readiness || readiness.tenantId!==scope.tenantId || readiness.siteId!==scope.siteId ||
+      readiness.fenceRevision!==expectedFenceRevision || readiness.unresolvedLegacyReceipts!==0) return "blocked";
+  // A missing flag, failed probe, or rollback of one application's config
+  // cannot re-enable fresh writes after the database has fenced the old path.
+  if (mode==="legacy" && readiness.legacyReplayOnly===false && readiness.legacyWritersDrained===false) return "legacy";
+  if (mode==="intent" && readiness.legacyReplayOnly===true && readiness.legacyWritersDrained===true) return "intent";
+  return "blocked";
 }
 
 // Use the selected route once. Rejection or ambiguity belongs to that route;

@@ -6,7 +6,7 @@ const scope={tenantId:1,siteId:2};
 const revision="a".repeat(40);
 const readiness={...scope,fenceRevision:revision,legacyReplayOnly:true,legacyWritersDrained:true,unresolvedLegacyReceipts:0};
 test("admits only configured intent with exact server-side scope and readiness",()=>{
-  assert.equal(chooseQuickDepositWriter(undefined,scope,revision,null),"legacy");
+  assert.equal(chooseQuickDepositWriter(undefined,scope,revision,null),"blocked");
   assert.equal(chooseQuickDepositWriter("intent",scope,revision,readiness),"intent");
   for(const mode of ["legacy","", "other"])
     assert.equal(chooseQuickDepositWriter(mode,scope,revision,readiness),"blocked");
@@ -15,6 +15,21 @@ test("admits only configured intent with exact server-side scope and readiness",
     {...readiness,legacyWritersDrained:false},{...readiness,unresolvedLegacyReceipts:1}])
     assert.equal(chooseQuickDepositWriter("intent",scope,revision,evidence),"blocked");
   assert.equal(chooseQuickDepositWriter(undefined,{...scope,siteId:0},revision,null),"blocked");
+});
+test("cannot reopen the old writer when configuration is missing, stale, or rolled back",()=>{
+  const beforeFence={...readiness,legacyReplayOnly:false,legacyWritersDrained:false};
+  assert.equal(chooseQuickDepositWriter("legacy",scope,revision,beforeFence),"legacy");
+  for(const mode of [undefined,"legacy"]){
+    assert.equal(chooseQuickDepositWriter(mode,scope,revision,null),"blocked");
+    assert.equal(chooseQuickDepositWriter(mode,scope,revision,readiness),"blocked");
+  }
+  assert.equal(chooseQuickDepositWriter(undefined,scope,revision,beforeFence),"blocked");
+  for(const snapshot of [
+    {...beforeFence,legacyReplayOnly:true}, {...beforeFence,legacyWritersDrained:true},
+    {...beforeFence,unresolvedLegacyReceipts:1}, {...beforeFence,siteId:3},
+  ]) assert.equal(chooseQuickDepositWriter("legacy",scope,revision,snapshot),"blocked");
+  const malformedRevision=revision+"\n";
+  assert.equal(chooseQuickDepositWriter("intent",scope,malformedRevision,{...readiness,fenceRevision:malformedRevision}),"blocked");
 });
 test("never falls back to the other writer after an ambiguous outcome",async()=>{
   const unknown=new Error("receipt unconfirmed");
