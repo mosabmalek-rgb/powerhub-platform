@@ -326,6 +326,29 @@ jobs:
           grep -F POWERHUB_REUSE_WORKER_VISIBILITY_UNVERIFIED "$RUNNER_TEMP/reuse-worker-scoped.err"
           db <<< 'TRUNCATE cron.job,cron.job_run_details,net.http_request_queue,public.notification_messages,public.powerhub_message_automation_runs,public.sms_dispatch_queue;'
           db < "$sql" | jq -e '.cron_active_or_unknown==0 and .net_requests_still_queued==0 and .open_or_unclear_provider_requests==0 and .external_workers_drained==false and .message_dispatch_authorized==false and .release_authorized==false' >/dev/null
+      - name: Inventory installed status-only webhook write attachments without executing them
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker exec cba-sql-fixture-postgres createdb -U postgres ph_whatsapp_status_catalog
+          db() { docker exec -i cba-sql-fixture-postgres psql -X -w -U postgres -d ph_whatsapp_status_catalog -qAt -v ON_ERROR_STOP=1; }
+          db < scripts/pr359-cba-whatsapp-status-catalog.fixture.sql
+          db < scripts/pr359-cba-whatsapp-status-catalog.sql | jq -e '
+           .readOnly and .rlsEnabled and .statusUpdateTriggerCount==5 and .originStatusUpdateTriggerCount==3 and
+           (.statusUpdateTriggers|map(.name)|index("unrelated")|not) and
+           (.statusUpdateTriggers|any(.name=="defer_upd" and .constraintAttachment)) and
+           (.statusUpdateTriggers|any(.name=="statement_upd" and .securityDefiner and .enabledMode=="R" and (.rowLevel|not))) and
+           (.statusUpdateTriggers|any(.name=="status_only" and .scope=="status-column" and .enabledMode=="D")) and
+           (.statusUpdateTriggers|all((.routineSha256|test("^[a-f0-9]{64}$")) and (.attachmentSha256|test("^[a-f0-9]{64}$")))) and
+           .rolePrivileges.service_role.statusUpdate and .rolePrivileges.service_role.predicateSelect and
+           (.rolePrivileges.service_role.tableUpdate or .rolePrivileges.authenticated.statusUpdate or .externalCallerClosed or .transitiveLocksVerified or .releaseAuthorized | not) and
+           .updateRewriteRuleCount==1 and .neighborForeignKeyCount==1' >/dev/null
+          db <<< 'ALTER TABLE public.notification_messages RENAME COLUMN status TO unexpected;'
+          if db < scripts/pr359-cba-whatsapp-status-catalog.sql >"$RUNNER_TEMP/status-catalog-drift.log" 2>&1; then
+            echo 'Unexpected catalog admission after status column drift' >&2
+            exit 1
+          fi
+          grep -F POWERHUB_WHATSAPP_WRITER_CATALOG_INCOMPLETE "$RUNNER_TEMP/status-catalog-drift.log"
       - name: Remove disposable PostgreSQL fixture
         if: always()
         run: |
