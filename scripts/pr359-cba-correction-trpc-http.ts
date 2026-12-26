@@ -760,6 +760,37 @@ async function main(){
    (afterLogout.data?.openId===browserFixture.auth_user_id)+" legacy_credentials_retired=false release_authorized=false");
 
 
+  // Account disable is a separate application control from Auth logout.
+  // Exercise the actual shared authorization middleware with a read-only
+  // protected fixture route, and show the same JWT cannot outlive that gate.
+  const protectedRead=new URL("/cba-offline-proof/eligibility",origin);
+  protectedRead.searchParams.set("input",JSON.stringify({json:{siteId:site}}));
+  const activeProtected=await readMounted(protectedRead,refreshed.access_token);
+  assert.equal(activeProtected.status,200,"active reader before account disable: "+activeProtected.error);
+  assert.equal(activeProtected.data?.entitlement?.tenantId,tenant);
+  const disabled=await profilesDb.from("users").update({account_status:"disabled"})
+   .eq("id",ordinaryProfile.data.id).eq("auth_user_id",authSubject).eq("email",fixtureEmail)
+   .eq("account_status","active").select("id").single();
+  assert.ok(!disabled.error&&Number(disabled.data?.id)===ordinaryProfile.data.id,"disable exact disposable reader");
+  try {
+   const disabledRead=await readMounted(protectedRead,refreshed.access_token);
+   assert.deepEqual([disabledRead.status,disabledRead.error],[403,"FORBIDDEN"],
+    "current signed-in session cannot reach a protected read when its account is disabled");
+   const endedDisabledRead=await readMounted(protectedRead,ended.access);
+   assert.ok([401,403].includes(endedDisabledRead.status)&&
+    ["UNAUTHORIZED","FORBIDDEN"].includes(endedDisabledRead.error),
+    "the older access credential cannot reach the protected read");
+  } finally {
+   const enabled=await profilesDb.from("users").update({account_status:"active"})
+    .eq("id",ordinaryProfile.data.id).eq("auth_user_id",authSubject).eq("email",fixtureEmail)
+    .eq("account_status","disabled").select("id").single();
+   assert.ok(!enabled.error&&Number(enabled.data?.id)===ordinaryProfile.data.id,"restore disposable reader status");
+  }
+  const enabledRead=await readMounted(protectedRead,refreshed.access_token);
+  assert.equal(enabledRead.status,200,"re-enabled fixture reader protected read: "+enabledRead.error);
+  assert.equal(enabledRead.data?.entitlement?.siteId,site);
+  console.log("PR359_CBA_RESTORED_DISABLED_ACCOUNT_PROTECTED_READ_PASS current_and_ended_access_denied=true restoration_verified=true all_routes_verified=false release_authorized=false");
+
   const recoverySubscriberResult=await supabaseAdmin().rpc("powerhub_create_subscriber",{
    p_tenant_id:tenant,p_site_id:site,p_user_id:maker,p_full_name:"CB-A expired review recovery fixture",
    p_phone:"0000000995",p_whatsapp_number:null,p_address:null,p_subscription_type:"residential",
