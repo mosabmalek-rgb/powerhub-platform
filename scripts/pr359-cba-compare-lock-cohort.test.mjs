@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { bindObservedPayrollPayout, bindObservedWarehouseForeignKeys, bindStockParentUnionAtDelta, compareProbes, readProbe, routineDetailDigest, incomingFkDetailDigest, triggerDetailDigest, verifyRestoredLockCohort } from './pr359-cba-compare-lock-cohort.mjs';
+import { bindDepositGlDependencies, bindObservedPayrollPayout, bindObservedWarehouseForeignKeys, bindStockParentUnionAtDelta, compareProbes, readProbe, routineDetailDigest, incomingFkDetailDigest, triggerDetailDigest, verifyRestoredLockCohort } from './pr359-cba-compare-lock-cohort.mjs';
 
 const hash = c => c.repeat(64);
 const rows = (pairs, aggregate = routineDetailDigest(pairs)) =>
@@ -181,4 +181,36 @@ test('same transfer holds all three parents at Delta against the installed catal
  const changed=structuredClone(boundary);
  changed.boundaries[1].scopedCatalogCandidates[0].parent=relations[2];
  assert.throws(()=>bindStockParentUnionAtDelta(observed,changed,adjacent),/mismatch/);
+});
+
+
+test("binds the five validated deposit-correction dependencies to three exact child tables",()=>{
+ const ids=[
+  "financial_deposit_application_corrections_cba.financial_deposit_application_original_gl_id_tenant_id_sit_fkey",
+  "financial_deposit_receipt_corrections_cba.financial_deposit_receipt_cor_original_gl_id_tenant_id_sit_fkey",
+  "financial_deposit_receipt_corrections_cba.financial_deposit_receipt_cor_refund_gl_id_tenant_id_site__fkey",
+  "financial_deposit_refund_recoveries_cba.financial_deposit_refund_reco_original_gl_id_tenant_id_sit_fkey",
+  "financial_deposit_refund_recoveries_cba.financial_deposit_refund_reco_recovery_gl_id_tenant_id_sit_fkey",
+ ].map(id=>"public."+id);
+ const row=["public.financial_gl_entries","a","a",false,false,true,"b".repeat(64)];
+ const digests=[
+  "0993456679df51fb52d273d7f2aadcda5f39d7e5f319b4d6269af55881244e5b",
+  "45f313c0d1a87903ac9dbabce0d3a0fec85718a8b6a9f806c141fd453d9dcb47",
+  "25dff7c6caced25550b22041b748d664cc768aaca41f3f76b96924cf881dd4c0",
+  "2f6d37d155cfc0de54bbbe70a63d7aa446070c5b17609ee25e49927f9c811ba5",
+  "2980d0bd4e45b6e8a5a45c18a81c92f50f293cf9dfe854fcb1838f13b2f4a1a1",
+ ];
+ const m=new Map(ids.map((id,i)=>[id,[...row.slice(0,6),digests[i]]]));
+
+ const out=bindDepositGlDependencies(m);
+ assert.equal(out.childRelations.length,3);
+ assert.equal(out.constraints.length,5);
+ assert.equal(out.releaseAuthorized,false);
+ assert.equal(out.hostedCompatibilityApproved,false);
+ assert.throws(()=>bindDepositGlDependencies(new Map([...m].slice(1))),/Missing or changed/);
+ const original=m.get(ids[0]);
+ for(const value of [["public.account_transactions",...original.slice(1)],[original[0],"c",...original.slice(2)],
+   [...original.slice(0,5),false,original[6]], [...original.slice(0,6),"f".repeat(64)]])
+   assert.throws(()=>bindDepositGlDependencies(new Map(m).set(ids[0],value)),/Missing or changed/);
+ assert.throws(()=>bindDepositGlDependencies(new Map(m).set(ids[0]+".unexpected",row)),/Unexpected/);
 });

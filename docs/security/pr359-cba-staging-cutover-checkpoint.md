@@ -10,3 +10,9 @@ The approved target is Supabase `powerhub-staging-dr` (`iyuryuhaylhisjfcrwkz`) o
 | Keep the published apps separate | Pages and the released Android app have not been moved to the prepared launch pairing. Do not repoint either application until its exact build and data source are approved, and keep nonfinancial Android readings separate. |
 
 The checked-in probes and disposable suites are non-authorizing. A blank queue, paused job rows, the owner login witness, or a successful GitHub run does not authorize reinitialization or release by itself. No hosted modification has been performed by this checkpoint.
+
+## Lock-cohort difference requiring installation, not loose constraints
+
+The five missing incoming GL constraints belong to three absent deposit-correction tables (receipt, application, and refund recovery). Staging already has the referenced GL table and its composite unique key. Do not add standalone constraints or rerun the historical ledger. Rehearse the whole correction storage dependency group, with its reviewed grants and parent-key checks, before wiring or activating any writer. Compare the six differing routine definitions separately; the five dependency checks do not settle those routine differences.
+
+The unified restored report now checks all five exact constraint definitions and rejects an unexpected extra relationship to the GL table in the three tables. This tests catalog shape, not an installed Staging writer, global order, or authorization.

@@ -225,6 +225,41 @@ export function bindObservedPayrollPayout(scopedLockChecks, definitions) {
   };
 }
 
+// These child tables belong to the candidate's deposit-correction surface.
+// Do not repair a missing child by adding a stand-alone FK to another table.
+const depositGlConstraintIds=Object.freeze([
+ 'public.financial_deposit_application_corrections_cba.financial_deposit_application_original_gl_id_tenant_id_sit_fkey',
+ 'public.financial_deposit_receipt_corrections_cba.financial_deposit_receipt_cor_original_gl_id_tenant_id_sit_fkey',
+ 'public.financial_deposit_receipt_corrections_cba.financial_deposit_receipt_cor_refund_gl_id_tenant_id_site__fkey',
+ 'public.financial_deposit_refund_recoveries_cba.financial_deposit_refund_reco_original_gl_id_tenant_id_sit_fkey',
+ 'public.financial_deposit_refund_recoveries_cba.financial_deposit_refund_reco_recovery_gl_id_tenant_id_sit_fkey',
+]);
+// Definition digests from independently restored run 51998194430.
+const depositGlConstraintDigests=Object.freeze([
+ '0993456679df51fb52d273d7f2aadcda5f39d7e5f319b4d6269af55881244e5b',
+ '45f313c0d1a87903ac9dbabce0d3a0fec85718a8b6a9f806c141fd453d9dcb47',
+ '25dff7c6caced25550b22041b748d664cc768aaca41f3f76b96924cf881dd4c0',
+ '2f6d37d155cfc0de54bbbe70a63d7aa446070c5b17609ee25e49927f9c811ba5',
+ '2980d0bd4e45b6e8a5a45c18a81c92f50f293cf9dfe854fcb1838f13b2f4a1a1',
+]);
+export function bindDepositGlDependencies(incoming) {
+  if (!(incoming instanceof Map)) throw new Error('Missing deposit GL dependency details');
+  const childRelations=[...new Set(depositGlConstraintIds.map(id=>id.slice(0,id.lastIndexOf('.'))))];
+  const constraints=depositGlConstraintIds.map((identity,index)=>{
+    const d=incoming.get(identity);
+    if (!Array.isArray(d) || d.length!==7 || d[0]!=='public.financial_gl_entries' ||
+        d[1]!=='a' || d[2]!=='a' || d[3]!==false || d[4]!==false || d[5]!==true ||
+        d[6]!==depositGlConstraintDigests[index])
+      throw new Error('Missing or changed deposit GL dependency: '+identity);
+    return {identity,fingerprint:d[6]};
+  });
+  if ([...incoming.keys()].some(id=>childRelations.some(table=>id.startsWith(table+'.')) &&
+      incoming.get(id)?.[0]==='public.financial_gl_entries' && !depositGlConstraintIds.includes(id)))
+    throw new Error('Unexpected deposit GL dependency');
+  return {childRelations,constraints,exactRestoredDependencyBoundary:true,
+    hostedCompatibilityApproved:false,globalOrderApproved:false,releaseAuthorized:false};
+}
+
 export function verifyRestoredLockCohort(input) {
   const {summary, definitions, installedTriggers, localForeignKeys, incomingForeignKeys, adjacentRelationTriggers} = readProbe(input);
   if (summary.size !== 10 || !adjacentRelationTriggers || !localForeignKeys || !installedTriggers || !incomingForeignKeys || !summary.has(incomingKind) || summary.get('relation').objects !== 14 ||
