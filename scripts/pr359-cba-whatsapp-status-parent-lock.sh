@@ -4,6 +4,7 @@ cba_whatsapp_status_parent_lock() (
  set -euo pipefail
  [[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_REF:-}" == refs/heads/test/cba-runtime-integration-20261207 ]]
  [[ "$(sql -qAt -c "SELECT current_database()='pr359_runtime_integration_test' AND current_user='postgres' AND current_setting('cron.launch_active_jobs', true)='off' AND NOT pg_is_in_recovery()" </dev/null)" == t ]]
+ local campaign_id='' campaign_recipient='' expected_child
  local row invoice_row invoice automation invoice_template fixture_row tenant site subscriber template actor parent_table parent_id parent_pid='' ready=false work
  row="$(sql -qAt <<'SQL'
 INSERT INTO public.notification_messages(tenant_id,site_id,subscriber_id,template_id,claimed_by,channel,event_type,recipient,status,provider_message_id)
@@ -26,6 +27,7 @@ SQL
   : >"$work/release"
   if [[ -n "$parent_pid" ]]; then wait "$parent_pid" || :; fi
   rm -rf "$work"
+  cleanup_campaign || :
   if [[ "${invoice:-}" =~ ^[1-9][0-9]*$ && "${automation:-}" =~ ^[1-9][0-9]*$ ]]; then cleanup_invoice || :; fi
   sql -qAt -c "DELETE FROM public.notification_messages WHERE id=$row AND provider_message_id='cba-lane-parent-row-20261225'" </dev/null >/dev/null || :
  }
@@ -40,6 +42,11 @@ DELETE FROM public.powerhub_message_templates WHERE id=$invoice_template AND ten
  AND name='CB-A WhatsApp invoice lock witness';
 COMMIT;
 SQL
+ }
+ cleanup_campaign() {
+  if [[ "$campaign_id" =~ ^[1-9][0-9]*$ ]]; then
+   sql -qAt -c "DELETE FROM public.powerhub_message_campaigns WHERE id=$campaign_id AND tenant_id=$tenant AND operation_id='70512000-4a38-4cc0-8df1-eacbc53a3445'" </dev/null >/dev/null
+  fi
  }
  trap cleanup EXIT
  # Create a disabled, properly scoped invoice-issued producer and a separate
@@ -85,8 +92,42 @@ FROM public.notification_messages WHERE id=:'row'::bigint
 RETURNING id AS unlocked_control_id \gset
 ROLLBACK;
 SQL
- for parent_table in tenants sites subscribers powerhub_message_templates users invoices powerhub_message_automations; do
+ # The incoming FK is a different direction: the campaign recipient owns
+ # the FK, and deleting its notification cascades to it. Attach an exact
+ # synthetic link to the manual message; no campaign worker may run here.
+ IFS='|' read -r campaign_id campaign_recipient <<<"$(sql -qAt <<SQL
+WITH created_campaign AS (
+ INSERT INTO public.powerhub_message_campaigns(tenant_id,site_id,template_id,operation_id,status,
+  requested,queued,submitted,created_by,completed_at)
+ VALUES($tenant,$site,$template,'70512000-4a38-4cc0-8df1-eacbc53a3445','completed',1,1,1,$actor,now())
+ RETURNING id
+), created_recipient AS (
+ INSERT INTO public.powerhub_message_campaign_recipients(campaign_id,subscriber_id,notification_id)
+ SELECT id,$subscriber,$row FROM created_campaign RETURNING id,campaign_id
+)
+SELECT campaign_id,id FROM created_recipient;
+SQL
+ )"
+ [[ "$campaign_id" =~ ^[1-9][0-9]*$ && "$campaign_recipient" =~ ^[1-9][0-9]*$ ]]
+ # Without the holder, verify this exact parent DELETE really cascades,
+ # then roll back the positive control before the concurrent case.
+ sql -qAt -v "row=$row" -v "recipient=$campaign_recipient" >&2 <<'SQL'
+BEGIN;
+SET LOCAL ROLE service_role;
+SELECT set_config('cba.test.whatsapp_campaign_recipient', :'recipient', true);
+DELETE FROM public.notification_messages WHERE id=:'row'::bigint RETURNING id AS unlocked_delete_id \gset
+DO $cascade$
+BEGIN
+ IF EXISTS(SELECT 1 FROM public.powerhub_message_campaign_recipients
+     WHERE id=current_setting('cba.test.whatsapp_campaign_recipient')::bigint)
+ THEN RAISE EXCEPTION 'CB_A_WHATSAPP_UNHELD_CASCADE_DID_NOT_DELETE_LINK'; END IF;
+END $cascade$;
+ROLLBACK;
+SQL
+ [[ "$(sql -qAt -c "SELECT notification_id FROM public.powerhub_message_campaign_recipients WHERE id=$campaign_recipient AND campaign_id=$campaign_id" </dev/null)" == "$row" ]]
+ for parent_table in tenants sites subscribers powerhub_message_templates users invoices powerhub_message_automations powerhub_message_campaign_recipients; do
  fixture_row="$row"
+ expected_child=0
  case "$parent_table" in
   tenants) parent_id="$tenant" ;;
   sites) parent_id="$site" ;;
@@ -95,6 +136,7 @@ SQL
   users) parent_id="$actor" ;;
   invoices) parent_id="$invoice"; fixture_row="$invoice_row" ;;
   powerhub_message_automations) parent_id="$automation"; fixture_row="$invoice_row" ;;
+  powerhub_message_campaign_recipients) parent_id="$campaign_recipient"; expected_child="$campaign_recipient" ;;
  esac
  rm -f "$work/release"
  ready=false
@@ -123,7 +165,7 @@ SQL
   sleep 0.15
  done
  [[ "$ready" == true ]]
- sql -qAt -v "row=$fixture_row" -v "tenant=$tenant" -v "site=$site" >&2 <<'SQL'
+ sql -qAt -v "row=$fixture_row" -v "tenant=$tenant" -v "site=$site" -v "child=$expected_child" >&2 <<'SQL'
 BEGIN;
 SET LOCAL statement_timeout='5s';
 SET LOCAL lock_timeout='750ms';
@@ -131,11 +173,13 @@ SET LOCAL ROLE service_role;
 SELECT set_config('cba.test.whatsapp_fixture', :'row', true);
 SELECT set_config('cba.test.whatsapp_tenant', :'tenant', true);
 SELECT set_config('cba.test.whatsapp_site', :'site', true);
+SELECT set_config('cba.test.whatsapp_child', :'child', true);
 DO $probe$
 DECLARE
   fixture_id bigint := current_setting('cba.test.whatsapp_fixture')::bigint;
   fixture_tenant bigint := current_setting('cba.test.whatsapp_tenant')::bigint;
   fixture_site bigint := current_setting('cba.test.whatsapp_site')::bigint;
+  child_id bigint := current_setting('cba.test.whatsapp_child')::bigint;
   original public.notification_messages%ROWTYPE;
   updated public.notification_messages%ROWTYPE;
   blocked boolean := false;
@@ -148,6 +192,17 @@ BEGIN
     OR ROW(updated.tenant_id,updated.site_id,updated.subscriber_id,updated.template_id,updated.claimed_by,updated.invoice_id,updated.automation_id)
        IS DISTINCT FROM ROW(original.tenant_id,fixture_site,original.subscriber_id,original.template_id,original.claimed_by,original.invoice_id,original.automation_id)
  THEN RAISE EXCEPTION 'CB_A_WHATSAPP_WRONG_NOTIFICATION_OR_PARENT_CHANGED'; END IF;
+ IF child_id>0 THEN
+  IF NOT EXISTS(SELECT 1 FROM public.powerhub_message_campaign_recipients
+     WHERE id=child_id AND subscriber_id=original.subscriber_id AND notification_id=fixture_id)
+  THEN RAISE EXCEPTION 'CB_A_WHATSAPP_INCOMING_LINK_CHANGED'; END IF;
+  BEGIN
+   DELETE FROM public.notification_messages WHERE id=fixture_id;
+  EXCEPTION WHEN lock_not_available THEN blocked := true;
+  END;
+  IF NOT blocked THEN RAISE EXCEPTION 'CB_A_WHATSAPP_CAMPAIGN_CASCADE_DID_NOT_BLOCK'; END IF;
+  RETURN;
+ END IF;
  BEGIN
   INSERT INTO public.notification_messages(tenant_id,site_id,subscriber_id,template_id,claimed_by,invoice_id,automation_id,channel,event_type,recipient,status,provider_message_id)
   VALUES(original.tenant_id,original.site_id,original.subscriber_id,original.template_id,original.claimed_by,
@@ -162,8 +217,14 @@ SQL
  wait "$parent_pid"
  parent_pid=''
  [[ "$(sql -qAt -c "SELECT status FROM public.notification_messages WHERE id=$fixture_row" </dev/null)" == submitted ]]
+ if [[ "$expected_child" != 0 ]]; then
+  [[ "$(sql -qAt -c "SELECT notification_id FROM public.powerhub_message_campaign_recipients WHERE id=$campaign_recipient AND campaign_id=$campaign_id" </dev/null)" == "$row" ]]
+  echo 'PR359_CBA_RESTORED_WHATSAPP_STATUS_CAMPAIGN_REFERENCE_PASS status_update_completed=true delete_cascade_blocked=true link_preserved=true rolled_back=true no_real_provider=true global_order_approved=false'
+  continue
+ fi
  echo "PR359_CBA_RESTORED_WHATSAPP_STATUS_PARENT_PASS parent=$parent_table status_update_completed=true fresh_insert_blocked=true rolled_back=true no_real_provider=true global_order_approved=false"
  done
+ cleanup_campaign
  cleanup_invoice
  sql -qAt -c "DELETE FROM public.notification_messages WHERE id=$row AND provider_message_id='cba-lane-parent-row-20261225'" </dev/null
  rm -rf "$work"
