@@ -1,0 +1,677 @@
+name: CB-A integration candidate isolated checks
+on:
+  push:
+    branches: [test/cba-runtime-integration-20261207]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: cba-isolated-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  compose-protocol-check:
+    if: github.ref == 'refs/heads/test/cba-runtime-integration-20261207'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test disposable composition protocol without database access
+        run: bash scripts/pr359-cba-compose-local.test.sh
+  source-package:
+    if: github.ref == 'refs/heads/test/cba-runtime-integration-20261207'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Check schema extraction comparison protocol
+        run: |
+          bash -n scripts/pr359-cba-prepare-local-project.sh
+          bash -n scripts/pr359-cba-independent-restore.sh
+          node --test scripts/pr359-cba-compare-lock-cohort.test.mjs scripts/pr359-cba-compare-schema-packages.test.mjs scripts/pr359-cba-prepare-independent-restore.test.mjs scripts/pr359-cba-compare-catalog-fingerprints.test.mjs scripts/pr359-cba-delta-source-review.test.mjs scripts/pr359-cba-restore-parity.test.mjs scripts/pr359-cba-compare-target-readiness.test.mjs scripts/pr359-cba-provider-fingerprint.test.mjs scripts/pr359-cba-reference-seed-contract.test.mjs scripts/pr359-cba-local-browser-evidence.test.mjs scripts/pr359-cba-a5-ownership-boundary.test.mjs scripts/pr359-cba-disposable-runtime-boundary.test.mjs
+      - name: Emit exact revision candidate source inventory
+        run: node scripts/pr359-cba-source-package.mjs "$RUNNER_TEMP/cba-source-inventory.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cba-source-inventory
+          path: ${{ runner.temp }}/cba-source-inventory.json
+          if-no-files-found: error
+  caller-check:
+    if: github.ref == 'refs/heads/test/cba-runtime-integration-20261207'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      NODE_OPTIONS: --max-old-space-size=12288
+      VITE_SUPABASE_URL: https://powerhub-ci.supabase.co
+      VITE_SUPABASE_PUBLISHABLE_KEY: ci-public-key
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: node --experimental-strip-types scripts/pr359-quota-v2-local-check.mjs
+      - run: node scripts/pr359-cba-writer-signature-check.mjs
+      - name: Check launch origin and mobile login error contracts
+        run: node --experimental-strip-types --test scripts/pr359-cba-clean-launch-origin-check.test.mjs scripts/pr359-cba-mobile-login-rate-limit.test.mjs scripts/pr359-cba-subscriber-deposit-submit-guard.test.mjs cloudflare-pages/target.test.mjs
+      - run: npm install --global pnpm@10.34.5
+      - run: pnpm install --frozen-lockfile
+      - name: Build isolated Cloudflare Pages candidate without deployment
+        env:
+          POWERHUB_APPROVED_SUPABASE_ORIGIN: https://cccccccccccccccccccc.supabase.co
+          VITE_SUPABASE_URL: https://cccccccccccccccccccc.supabase.co
+          VITE_SUPABASE_PUBLISHABLE_KEY: sb_publishable_isolated_fixture
+        run: |
+          node cloudflare-pages/build.mjs
+          node --test cloudflare-pages/bundle.test.mjs
+      - name: Exercise compiled Pages worker under native offline workerd
+        run: |
+          runtime_dir="$(mktemp -d)"
+          npm install --prefix "$runtime_dir" --ignore-scripts --no-audit --no-fund @cloudflare/workerd-linux-64@1.20261223.1
+          node cloudflare-pages/workerd-smoke.mjs "$runtime_dir/node_modules/@cloudflare/workerd-linux-64/bin/workerd"
+      - name: Verify exact historical knowledge payload and precedence
+        run: node scripts/pr359-cba-knowledge-source-check.mjs
+      - name: Full TypeScript check
+        run: pnpm check
+      - name: Focused contract and UI tests
+        if: always()
+        run: pnpm exec vitest run --maxWorkers=1 server/tenant-subscriber-quota-v2.test.ts client/src/components/SubscriberQuotaDashboardCard.test.tsx client/src/lib/reading-cycle-bounds.test.ts shared/reading-cycle-instant.test.ts server/mobile-api.routes.test.ts server/_core/supabase-auth.test.ts server/_core/supabase-auth-project-cache.test.ts server/supabase-admin-url-contract.test.ts server/supabase-profile.test.ts server/messaging-webhooks.routes.test.ts server/messaging-connection.test.ts server/admin.messaging-config-supabase.test.ts server/quick-security-deposits.test.ts server/quick-security-deposit-intent-service.test.ts server/quick-security-deposit-intent-result.test.ts server/quick-security-deposit-writer-admission.test.ts server/rolled-back-rpc-retry.test.ts server/notification-worker.supabase.test.ts client/src/lib/quick-deposit-recovery-state-candidate.test.ts client/src/lib/quick-deposit-recovery-state-candidate.mounted.test.tsx client/src/lib/quick-receipt-journal.test.ts client/src/lib/offline-auth.expiry.test.ts client/src/lib/offline-reading-grant-candidate.test.ts client/src/_core/hooks/useAuth.shared.test.tsx client/src/components/QuickSecurityDepositDialog.ui.test.tsx client/src/pages/QuickActionsPage.ui.test.tsx client/src/pages/OfflineFieldReadingsPage.ui.test.tsx client/src/pages/role-guards.ui.test.tsx client/src/pages/NetworkDirectoryPage.ui.test.tsx
+  sql-fixture-check:
+    if: github.ref == 'refs/heads/test/cba-runtime-integration-20261207'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PGDATABASE: pr359_runtime_integration_test
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Start pinned PostgreSQL fixture on loopback
+        shell: bash
+        run: |
+          set -euo pipefail
+          digest=sha256:453e9d90d9d4b57b9d83871a4dcbf0e1f54e1e5b86d7fbe88164610933e64d66
+          mirror="public.ecr.aws/docker/library/postgres:17@$digest"
+          upstream="docker.io/library/postgres:17@$digest"
+          image=
+          # Both references require the same official Linux/amd64 manifest.
+          # Registry quota or connectivity never permits an unpinned image.
+          for candidate in "$mirror" "$upstream"; do
+            if timeout 55s docker pull --platform linux/amd64 "$candidate"; then
+              image="$candidate"
+              break
+            fi
+          done
+          [[ -n "$image" ]]
+          docker run --pull=never --rm --detach --name cba-sql-fixture-postgres \
+            --publish 127.0.0.1:5432:5432 --env POSTGRES_USER=postgres \
+            --env POSTGRES_PASSWORD=postgres --env POSTGRES_DB=pr359_runtime_integration_test "$image"
+          for attempt in {1..45}; do
+            if docker exec cba-sql-fixture-postgres pg_isready -h 127.0.0.1 -U postgres -d pr359_runtime_integration_test; then
+              echo 'CB_A_SQL_FIXTURE_IMAGE_READY same_digest_required=true loopback_only=true'
+              exit 0
+            fi
+            sleep 2
+          done
+          echo 'Pinned PostgreSQL SQL fixture did not become ready' >&2
+          docker logs --tail 30 cba-sql-fixture-postgres >&2 || true
+          exit 1
+      - name: Ensure PostgreSQL client is available
+        shell: bash
+        run: |
+          set -euo pipefail
+          if command -v psql >/dev/null && command -v createdb >/dev/null; then
+            psql --version
+          else
+            sudo apt-get -o Acquire::Retries=3 update
+            sudo apt-get -o Acquire::Retries=3 install --yes postgresql-client
+          fi
+      - name: Rehearse atomic preservation of managed Staging policies on disposable PostgreSQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker exec cba-sql-fixture-postgres createdb -U postgres ph_policy_guard_test
+          fixture() { node scripts/pr359-cba-staging-policy-atomic.fixture.mjs "$1"; }
+          db() { docker exec -i cba-sql-fixture-postgres psql -X -w -U postgres -d ph_policy_guard_test -qAt -v ON_ERROR_STOP=1; }
+          fixture roleSeed | db
+          fixture positive | db
+          for rejected in removed replaced altered disabled helperBody helperConfig helperAcl relationAcl columnAcl referencedPolicy roleMembershipOption roleInheritedEdge roleInheritedAttribute namespaceManaged namespaceDirectRelation namespaceDirectRoutine namespaceOwner missing; do
+            log="$RUNNER_TEMP/ph-policy-guard-$rejected.log"
+            if fixture "$rejected" | db >"$log" 2>&1; then
+              echo "Unexpected acceptance: $rejected" >&2
+              exit 1
+            fi
+            marker=POWERHUB_STAGING_POLICY_CHANGED
+            if [[ "$rejected" == missing ]]; then marker=POWERHUB_STAGING_POLICY_BASELINE_MISSING; fi
+            if [[ "$rejected" == role* ]]; then marker=POWERHUB_STAGING_POLICY_ROLE_CHANGED; fi
+            if [[ "$rejected" == namespace* ]]; then marker=POWERHUB_STAGING_POLICY_NAMESPACE_CHANGED; fi
+            grep -F "ERROR:  $marker" "$log"
+            test "$(fixture verify | db)" = t
+          done
+          docker exec cba-sql-fixture-postgres dropdb -U postgres ph_policy_guard_test
+          printf '%s\n' 'DROP ROLE ph_fixture_policy_user, ph_fixture_policy_parent, ph_fixture_policy_unrelated;' |
+            docker exec -i cba-sql-fixture-postgres psql -X -w -U postgres -d postgres -qAt -v ON_ERROR_STOP=1
+          echo 'POWERHUB_STAGING_POLICY_ATOMIC_REHEARSAL_PASS synthetic_only=true installation_authorized=false'
+      - name: Inventory pending Auth continuations without exposing credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker exec cba-sql-fixture-postgres createdb -U postgres ph_pending_auth_inventory_test
+          db() { docker exec -i cba-sql-fixture-postgres psql -X -w -U postgres -d ph_pending_auth_inventory_test -qAt -v ON_ERROR_STOP=1; }
+          db < scripts/pr359-cba-staging-pending-auth-inventory.fixture.sql
+          sql=scripts/pr359-cba-staging-pending-auth-inventory.sql
+          db < "$sql" | node -e '
+            const r=JSON.parse(require("fs").readFileSync(0,"utf8"));
+            const expected={retained_auth_flows:1,retained_one_time_records:3,one_time_records_without_elapsed_expiry:2,
+              retained_mfa_challenges:2,retained_oauth_authorizations:2,oauth_authorizations_without_elapsed_expiry:1,
+              retained_oauth_consents:2,oauth_consents_without_revocation:1,retained_saml_relay_states:1};
+            if (Object.entries(expected).some(([k,v])=>r[k]!==v) || r.read_only!==true ||
+                r.format!=="powerhub-staging-pending-auth-inventory-v1" ||
+                r.credential_validity_verified!==false || r.legacy_credentials_retired!==false || r.release_authorized!==false) process.exit(1);'
+          rejected() {
+            local log
+            log="$(mktemp)"
+            if { printf '%s\n' "$1"; cat "$sql"; } | db >"$log" 2>&1; then
+              echo "Unexpected pending Auth inventory acceptance" >&2
+              exit 1
+            fi
+            grep -F 'POWERHUB_PENDING_AUTH_INVENTORY_VISIBILITY_UNVERIFIED' "$log"
+          }
+          rejected 'SET ROLE ph_pending_inventory_read;'
+          rejected 'DROP TABLE auth.saml_relay_states;'
+          echo 'POWERHUB_PENDING_AUTH_INVENTORY_PASS counts_only=true release_authorized=false'
+      - name: Reconcile retained refresh record links using aggregate counts only
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker exec cba-sql-fixture-postgres createdb -U postgres ph_refresh_link_test
+          db() { docker exec -i cba-sql-fixture-postgres psql -X -w -U postgres -d ph_refresh_link_test -qAt -v ON_ERROR_STOP=1; }
+          db < scripts/pr359-cba-staging-refresh-link-inventory.fixture.sql
+          sql=scripts/pr359-cba-staging-refresh-link-inventory.sql
+          db < "$sql" | node -e '
+            const r=JSON.parse(require("fs").readFileSync(0,"utf8"));
+            const expected={retained_refresh_records:6,retained_refresh_records_without_matching_session:2,refresh_records_not_marked_revoked:5,not_revoked_matching_session_and_user:1,
+              not_revoked_missing_session_link:1,not_revoked_session_row_missing:1,not_revoked_user_mismatch_or_unknown:1,
+              not_revoked_user_row_missing:1,retained_webauthn_challenges:1,retained_webauthn_credentials:2,retained_scim_users:1};
+            if(Object.entries(expected).some(([k,v])=>r[k]!==v) || r.read_only!==true ||
+                r.credential_validity_verified!==false || r.deletion_authorized!==false || r.release_authorized!==false) process.exit(1);'
+          log="$(mktemp)"
+          if { printf '%s\n' 'SET ROLE ph_refresh_inventory_reader;'; cat "$sql"; } | db > "$log" 2>&1; then exit 1; fi
+          grep -F 'POWERHUB_REFRESH_LINK_INVENTORY_VISIBILITY_UNVERIFIED' "$log"
+          echo 'POWERHUB_REFRESH_LINK_INVENTORY_PASS counts_only=true release_authorized=false'
+      - name: Run candidate A2 bodies on isolated invoice fixture, not full schema
+        run: bash scripts/pr359-runtime-a2-isolated-check.sh
+      - name: Verify actual A2 draft across independent local PostgreSQL sessions
+        run: bash scripts/pr359-cba-a2-draft-concurrency-check.sh
+      - name: Test historical lifecycle recovery with A1 resolver on separate synthetic database
+        run: |
+          set -euo pipefail
+          test "$PGHOST" = 127.0.0.1
+          test "$PGPORT" = 5432
+          node scripts/pr359-cba-lifecycle-fixture-check.mjs
+          createdb pr359_cba_lifecycle_test
+          psql -X -w -d pr359_cba_lifecycle_test -v ON_ERROR_STOP=1 -f supabase/tests/pr359_cba_lifecycle_recovery_fixture.sql
+      - name: Verify A3 deterministic field reader reconciliation on dedicated local fixture
+        run: |
+          set -euo pipefail
+          test "$PGHOST" = 127.0.0.1
+          test "$PGPORT" = 5432
+          createdb field_reading_distribution_test
+          psql -X -w -d field_reading_distribution_test -v ON_ERROR_STOP=1 -v cba_order_candidate=1 -f supabase/tests/field_reading_distribution.sql
+          bash supabase/tests/pr359_cba_field_reader_lock_race.sh
+      - name: Rehearse inert A2 staging schema without activating any writer
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker exec cba-sql-fixture-postgres createdb -U postgres ph_a2_foundation_test
+          fixture() { node scripts/pr359-cba-a2-inert-staging-foundation.fixture.mjs "$1"; }
+          db() { docker exec -i cba-sql-fixture-postgres psql -X -w -U postgres -d ph_a2_foundation_test -qAt -v ON_ERROR_STOP=1; }
+          fixture seed | db
+          reject() {
+            log="$RUNNER_TEMP/ph-a2-foundation-$1.log"
+            if fixture "$1" | db >"$log" 2>&1; then
+              echo "Unexpected acceptance: $1" >&2
+              exit 1
+            fi
+            grep -F "$2" "$log"
+          }
+          reject wrong POWERHUB_A2_FOUNDATION_LEGACY_SHAPE_CHANGED
+          test "$(fixture verifyRolledBack | db)" = t
+          reject partial POWERHUB_A2_FOUNDATION_ALREADY_OR_PARTIALLY_INSTALLED
+          test "$(fixture verifyRolledBack | db)" = t
+          reject latentEnabled POWERHUB_A2_FOUNDATION_V2_PAYMENT_ATTACHMENT_PRESENT
+          test "$(fixture verifyRolledBack | db)" = t
+          reject latentDisabled POWERHUB_A2_FOUNDATION_V2_PAYMENT_ATTACHMENT_PRESENT
+          test "$(fixture verifyRolledBack | db)" = t
+          reject grant POWERHUB_A2_FOUNDATION_UNEXPECTED_GRANT
+          test "$(fixture verifyRolledBack | db)" = t
+          reject policy POWERHUB_STAGING_POLICY_CHANGED
+          test "$(fixture verifyRolledBack | db)" = t
+          fixture install | db
+          test "$(fixture verifyInstalled | db)" = t
+          reject install POWERHUB_A2_FOUNDATION_ALREADY_OR_PARTIALLY_INSTALLED
+          test "$(fixture verifyInstalled | db)" = t
+          echo 'POWERHUB_STAGING_A2_INERT_FOUNDATION_PASS synthetic_only=true installation_authorized=false'
+      - name: Rehearse A2 and A4 together with atomic rollback on pinned PostgreSQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker exec cba-sql-fixture-postgres createdb -U postgres ph_a2_a4_staging_test
+          fixture() { node scripts/pr359-cba-a2-a4-inert-staging.fixture.mjs "$@"; }
+          db() { docker exec -i cba-sql-fixture-postgres psql -X -w -U postgres -d ph_a2_a4_staging_test -qAt -v ON_ERROR_STOP=1; }
+          fixture seed | db
+          db < scripts/pr359-cba-staging-retire-trial-bootstrap.fixture.sql
+          signature='public.powerhub_staging_bootstrap_first_platform_admin()'
+          digest="$(db <<< "SET search_path=pg_catalog; SELECT encode(sha256(convert_to(pg_get_functiondef('$signature'::regprocedure),'UTF8')),'hex');")"
+          [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+          reject() {
+            log="$RUNNER_TEMP/ph-a2-a4-staging-$1.log"
+            if fixture "$1" | db >"$log" 2>&1; then
+              echo "Unexpected acceptance: $1" >&2
+              exit 1
+            fi
+            grep -F "$2" "$log"
+            test "$(fixture verifyRolledBack | db)" = t
+          }
+          reject namespace POWERHUB_A4_STORAGE_LEGACY_SHAPE_CHANGED
+          reject lease POWERHUB_A4_STORAGE_LEGACY_SHAPE_CHANGED
+          reject grant POWERHUB_A4_STORAGE_ACL_NOT_PRIVATE
+          reject partial POWERHUB_A4_STORAGE_ALREADY_OR_PARTIALLY_INSTALLED
+          reject policy POWERHUB_STAGING_POLICY_CHANGED
+          reject policyHelper POWERHUB_STAGING_POLICY_CHANGED
+          reject policyReference POWERHUB_STAGING_POLICY_CHANGED
+          node --test scripts/pr359-cba-inert-storage-readonly-preview.test.mjs
+          preview() { node scripts/pr359-cba-inert-storage-readonly-preview.mjs; }
+          verify_preview() {
+            node -e '
+              const status=JSON.parse(require("fs").readFileSync(0,"utf8"));
+              if(status.readonly!==true || status.a2_legacy_preflight_pass!==true || status.a4_legacy_preflight_pass!==true ||
+                status.a2_default_acl_candidate_compatible!==(process.argv[1]==="true") ||
+                status.a4_default_acl_candidate_compatible!==(process.argv[2]==="true") || status.install_authorized!==false ||
+                status.managed_policy_preservation_verified!==false || status.writer_activation_authorized!==false) process.exit(1);
+            ' "$@"
+          }
+          preview | db | verify_preview true true
+          { echo 'ALTER DEFAULT PRIVILEGES IN SCHEMA powerhub_private GRANT SELECT ON TABLES TO authenticated;'; preview; } | db | verify_preview true false
+          printf '%s\n' 'ALTER DEFAULT PRIVILEGES IN SCHEMA powerhub_private REVOKE SELECT ON TABLES FROM authenticated;' | db
+          { echo 'ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO ph_a2_foundation_out_of_scope;'; preview; } | db | verify_preview false true
+          printf '%s\n' 'ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE SELECT ON TABLES FROM ph_a2_foundation_out_of_scope;' | db
+          fixture holdInstaller | db >"$RUNNER_TEMP/ph-a2-a4-installer-holder.log" 2>&1 &
+          holder=$!
+          locked=false
+          for _ in {1..20}; do
+            if [[ "$(printf '%s\n' "SELECT EXISTS(SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid WHERE a.application_name='ph-a2-a4-installer-holder' AND a.datname=current_database() AND l.locktype='advisory' AND l.classid=735130358 AND l.objid=34821 AND l.granted);" | db)" == t ]]; then
+              locked=true
+              break
+            fi
+            sleep 0.15
+          done
+          test "$locked" = true
+          reject serializedInstall POWERHUB_CBA_STORAGE_INSTALLER_BUSY
+          wait "$holder"
+          wait_for_lease_lock() {
+            for _ in {1..24}; do
+              if [[ "$(printf '%s\n' "SELECT EXISTS(SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid WHERE a.application_name='$1' AND a.datname=current_database() AND l.locktype='relation' AND l.relation='public.powerhub_user_device_locks'::regclass AND l.mode='$2' AND l.granted);" | db)" == t ]]; then
+                return 0
+              fi
+              sleep 0.15
+            done
+            return 1
+          }
+          fixture holdLeaseWriter | db >"$RUNNER_TEMP/ph-a2-a4-lease-writer.log" 2>&1 &
+          holder=$!
+          wait_for_lease_lock ph-a2-a4-lease-writer RowExclusiveLock
+          reject serializedInstall POWERHUB_CBA_STORAGE_LEGACY_LEASE_WRITER_BUSY
+          wait "$holder"
+          late="$RUNNER_TEMP/ph-a2-a4-retirement-rollback.log"
+          if fixture composeRetirementLateFailure "$digest" | db >"$late" 2>&1; then exit 1; fi
+          grep -F 'POWERHUB_STAGING_POLICY_CHANGED' "$late"
+          test "$(fixture verifyRolledBack | db)" = t
+          test "$(db <<< "SELECT has_function_privilege('service_role','$signature','EXECUTE') AND NOT EXISTS (SELECT FROM public.ph_trial_bootstrap_marker);")" = t
+          fixture holdLeaseReader | db >"$RUNNER_TEMP/ph-a2-a4-lease-reader.log" 2>&1 &
+          holder=$!
+          wait_for_lease_lock ph-a2-a4-lease-reader AccessShareLock
+          fixture composeRetirement "$digest" | db
+          # Confirm the holder is still reading after install, not merely before.
+          wait_for_lease_lock ph-a2-a4-lease-reader AccessShareLock
+          wait "$holder"
+          echo 'POWERHUB_INERT_STORAGE_LEGACY_LEASE_LOCK_PASS synthetic_only=true installation_authorized=false'
+          test "$(db <<< "SELECT to_regprocedure('$signature') IS NOT NULL AND NOT has_function_privilege('service_role','$signature','EXECUTE') AND NOT EXISTS (SELECT FROM public.ph_trial_bootstrap_marker);")" = t
+          echo 'POWERHUB_INERT_STORAGE_TRIAL_BOOTSTRAP_RETIREMENT_ATOMIC_PASS synthetic_only=true installation_authorized=false'
+          stalled="$RUNNER_TEMP/ph-a2-a4-repeat.log"
+          if fixture serializedInstall | db >"$stalled" 2>&1; then exit 1; fi
+          grep -F 'POWERHUB_A2_FOUNDATION_ALREADY_OR_PARTIALLY_INSTALLED' "$stalled"
+          echo 'POWERHUB_INERT_STORAGE_INSTALLER_SERIALIZATION_PASS synthetic_only=true installation_authorized=false'
+          test "$(fixture verifyA2 | db)" = t
+          test "$(fixture verifyOffline | db)" = t
+          echo 'POWERHUB_STAGING_A2_A4_ATOMIC_STORAGE_PASS synthetic_only=true installation_authorized=false'
+      - name: Rehearse inert deposit correction storage with preserved policies
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker exec cba-sql-fixture-postgres createdb -U postgres ph_cba_deposit_storage_test
+          fixture() { node scripts/pr359-cba-deposit-storage.fixture.mjs "$1"; }
+          db() { docker exec -i cba-sql-fixture-postgres psql -X -w -U postgres -d ph_cba_deposit_storage_test -qAt -v ON_ERROR_STOP=1; }
+          reject() {
+            log="$RUNNER_TEMP/ph-deposit-storage-$1.log"
+            if fixture "$1" | db >"$log" 2>&1; then exit 1; fi
+            grep -F "$2" "$log"
+            test "$(fixture verifyRolledBack | db)" = t
+          }
+          fixture seed | db
+          fixture holdParentWriter | db >"$RUNNER_TEMP/ph-deposit-parent-holder.log" 2>&1 &
+          holder=$!
+          locked=false
+          for _ in {1..24}; do
+            if [[ "$(db <<< "SELECT EXISTS(SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid WHERE a.application_name='ph-deposit-parent-writer' AND a.datname=current_database() AND l.relation='public.financial_gl_entries'::regclass AND l.mode='RowExclusiveLock' AND l.granted);")" == t ]]; then
+              locked=true
+              break
+            fi
+            sleep 0.15
+          done
+          test "$locked" = true
+          reject install 'could not obtain lock on relation'
+          wait "$holder"
+          fixture removeParentKey | db
+          reject install 'there is no unique constraint matching given keys'
+          fixture restoreParentKey | db
+          reject latePolicy POWERHUB_STAGING_POLICY_CHANGED
+          reject lateAcl POWERHUB_DEPOSIT_STORAGE_NOT_INERT
+          fixture install | db
+          test "$(fixture verifyInstalled | db)" = t
+          echo 'POWERHUB_CBA_DEPOSIT_STORAGE_ATOMIC_PASS tables=5 validated_fks=22 synthetic_only=true installation_authorized=false'
+      - name: Reject misleading A2 handoff counts without enabled runtime attachments
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker exec cba-sql-fixture-postgres createdb -U postgres ph_a2_handoff_gate_test
+          fixture() { node scripts/pr359-cba-a2-handoff-catalog.fixture.mjs "$1"; }
+          db() { docker exec -i cba-sql-fixture-postgres psql -X -w -U postgres -d ph_a2_handoff_gate_test -qAt -v ON_ERROR_STOP=1; }
+          reject() {
+            if fixture "$1" | db >"$RUNNER_TEMP/ph-a2-handoff-gate.log" 2>&1; then
+              echo "Unexpected acceptance: $1" >&2
+              exit 1
+            fi
+            grep -F CB_A_A2_SNAPSHOT_RUNTIME_ATTACHMENTS_UNVERIFIED "$RUNNER_TEMP/ph-a2-handoff-gate.log"
+          }
+          fixture seed | db
+          reject dormant
+          fixture hooks | db
+          fixture attached | db
+          for invalid in disabled replica truncated wrongBody elevated; do reject "$invalid"; done
+          echo 'POWERHUB_STAGING_A2_HANDOFF_STRUCTURAL_GATE_PASS synthetic_only=true release_authorized=false'
+      - name: Rehearse retiring only the pinned historical Staging admin initializer
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker exec cba-sql-fixture-postgres createdb -U postgres ph_staging_admin_retirement_test
+          db() { docker exec -i cba-sql-fixture-postgres psql -X -w -U postgres -d ph_staging_admin_retirement_test -qAt -v ON_ERROR_STOP=1; }
+          db < scripts/pr359-cba-staging-retire-trial-bootstrap.fixture.sql
+          db <<< 'CREATE ROLE ph_legacy_unreviewed;'
+          signature='public.powerhub_staging_bootstrap_first_platform_admin()'
+          digest="$(db <<< "SET search_path=pg_catalog; SELECT encode(sha256(convert_to(pg_get_functiondef('$signature'::regprocedure),'UTF8')),'hex');")"
+          [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+          real=scripts/pr359-cba-staging-retire-trial-bootstrap.sql
+          patch="$RUNNER_TEMP/staging-admin-retire-fixture.sql"
+          sed -E "s/'[0-9a-f]{64}'/'$digest'/" "$real" > "$patch"
+          reject() {
+            if { printf 'BEGIN;\n%s\n' "$1"; cat "$2"; printf '\nCOMMIT;\n'; } | db >"$RUNNER_TEMP/staging-admin-retire.log" 2>&1; then
+              echo "Unexpected acceptance: $3" >&2
+              exit 1
+            fi
+            grep -F "$3" "$RUNNER_TEMP/staging-admin-retire.log"
+            test "$(db <<< "SELECT has_function_privilege('service_role','$signature','EXECUTE') AND NOT EXISTS(SELECT FROM public.ph_trial_bootstrap_marker);")" = t
+          }
+          reject 'INSERT INTO public.ph_trial_bootstrap_marker VALUES(1);' "$real" POWERHUB_STAGING_TRIAL_BOOTSTRAP_DEFINITION_CHANGED
+          reject "GRANT EXECUTE ON FUNCTION $signature TO ph_legacy_unreviewed;" "$patch" POWERHUB_STAGING_TRIAL_BOOTSTRAP_UNEXPECTED_GRANTEE
+          reject 'SET LOCAL ROLE service_role;' "$patch" POWERHUB_STAGING_TRIAL_BOOTSTRAP_ADMIN_REQUIRED
+          for attempt in 1 2; do
+            { printf 'BEGIN;\n'; cat "$patch"; printf '\nCOMMIT;\n'; } | db
+          done
+          test "$(db <<< "SELECT to_regprocedure('$signature') IS NOT NULL AND NOT has_function_privilege('service_role','$signature','EXECUTE');")" = t
+          echo 'POWERHUB_STAGING_PINNED_TRIAL_ADMIN_RETIREMENT_PASS synthetic_only=true release_authorized=false'
+      - name: Check clean-start first-owner structural prerequisites without changing identities
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker exec cba-sql-fixture-postgres createdb -U postgres ph_first_owner_test
+          db() { docker exec -i cba-sql-fixture-postgres psql -X -w -U postgres -d ph_first_owner_test -qAt -v ON_ERROR_STOP=1; }
+          db < scripts/pr359-cba-first-owner-inventory.fixture.sql
+          sql=scripts/pr359-cba-first-owner-inventory.sql
+          check() {
+            db < "$sql" | jq -e --arg result "$1" --argjson eligible "$2" --argjson callable "$3" '.result==$result and .eligible_owner_profile_shape==$eligible and .historical_trial_admin_routines_with_nonowner_access==$callable and .read_only and (.designated_owner_verified or .authenticated_owner_path_verified or .release_authorized | not)' >/dev/null
+          }
+          check TRIAL_ADMIN_ROUTINES_EXPOSED 0 1
+          db <<< 'REVOKE EXECUTE ON FUNCTION public.powerhub_staging_bootstrap_first_platform_admin() FROM service_role;'
+          check NO_PRIVILEGED_PROFILE 0 0
+          db <<< "INSERT INTO public.users VALUES(2,'admin','platform_owner','active','00000000-0000-4000-8000-000000000001');"
+          check ONE_OWNER_REQUIRES_IDENTITY_AND_LOGIN_PROOF 1 0
+          db < "$sql" | jq -e '[.privileged_profile_blockers[]] | all(.==0)' >/dev/null
+          db <<< 'UPDATE auth.users SET banned_until=now()+interval $q$1 day$q$;'
+          check PRIVILEGED_PROFILES_REQUIRE_RECONCILIATION 0 0
+          db < "$sql" | jq -e '.privileged_profile_blockers.banned_auth==1' >/dev/null
+          db <<< "UPDATE auth.users SET banned_until=NULL, deleted_at=now();"
+          check PRIVILEGED_PROFILES_REQUIRE_RECONCILIATION 0 0
+          db < "$sql" | jq -e '.privileged_profile_blockers.deleted_auth==1' >/dev/null
+          db <<< "UPDATE auth.users SET deleted_at=NULL; UPDATE public.users SET auth_user_id=(SELECT id FROM auth.users) WHERE id=1;"
+          check PRIVILEGED_PROFILES_REQUIRE_RECONCILIATION 0 0
+          db < "$sql" | jq -e '.privileged_profile_blockers.shared_auth_link==1' >/dev/null
+          db <<< "GRANT EXECUTE ON FUNCTION public.powerhub_staging_transfer_platform_admin_to_known_e2e_account() TO ph_first_owner_historical_grantee;"
+          check TRIAL_ADMIN_ROUTINES_EXPOSED 0 1
+          if { printf 'SET ROLE ph_first_owner_filtered;\n'; cat "$sql"; } |
+            db >"$RUNNER_TEMP/first-owner-filtered.out" 2>"$RUNNER_TEMP/first-owner-filtered.err"; then
+            echo 'Unexpected first-owner inventory under row filtering' >&2
+            exit 1
+          fi
+          test ! -s "$RUNNER_TEMP/first-owner-filtered.out"
+          grep -F POWERHUB_FIRST_OWNER_VISIBILITY_UNVERIFIED "$RUNNER_TEMP/first-owner-filtered.err"
+      - name: Verify Staging worker inventory cannot certify an empty queue or filtered view
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker exec cba-sql-fixture-postgres createdb -U postgres ph_reuse_worker_inventory
+          db() { docker exec -i cba-sql-fixture-postgres psql -X -w -U postgres -d ph_reuse_worker_inventory -qAt -v ON_ERROR_STOP=1; }
+          db < scripts/pr359-cba-staging-reuse-worker-inventory.fixture.sql
+          sql=scripts/pr359-cba-staging-reuse-worker-inventory.sql
+          db < "$sql" > "$RUNNER_TEMP/reuse-worker-positive.out"
+          jq -e '.format=="powerhub-staging-reuse-worker-inventory-v5" and .cron_active_or_unknown==2 and .cron_inflight_or_open==1 and .net_requests_still_queued==1 and .open_or_unclear_provider_requests==6 and .notification_status_counts.submitted==1 and .notification_status_counts["(other)"]==1 and .net_responses_retained==4 and .net_responses_last_hour==3 and .net_responses_transport_unconfirmed==3 and .net_responses_linked_to_worker==false and .cron_launcher_disabled==false and .local_scheduler_quiescence_proved==false and .external_workers_drained==false and .release_authorized==false and .external_receivers_verified==false' "$RUNNER_TEMP/reuse-worker-positive.out" >/dev/null
+          if grep -Fq 'fixture-sensitive-' "$RUNNER_TEMP/reuse-worker-positive.out"; then
+            echo 'Unexpected response content in aggregate inventory' >&2
+            exit 1
+          fi
+          reject_filtered_inventory() {
+            if { printf 'SET ROLE ph_reuse_worker_scoped;\n'; cat "$sql"; } |
+              db >"$RUNNER_TEMP/reuse-worker-scoped.out" 2>"$RUNNER_TEMP/reuse-worker-scoped.err"; then
+              echo 'Unexpected worker inventory under row filtering' >&2
+              exit 1
+            fi
+            test ! -s "$RUNNER_TEMP/reuse-worker-scoped.out"
+            grep -F POWERHUB_REUSE_WORKER_VISIBILITY_UNVERIFIED "$RUNNER_TEMP/reuse-worker-scoped.err"
+          }
+          reject_filtered_inventory
+          db <<< 'ALTER TABLE public.notification_messages DISABLE ROW LEVEL SECURITY; ALTER TABLE net._http_response ENABLE ROW LEVEL SECURITY;'
+          reject_filtered_inventory
+          db <<< 'ALTER TABLE net._http_response DISABLE ROW LEVEL SECURITY;'
+          db <<< 'TRUNCATE cron.job,cron.job_run_details,net.http_request_queue,net._http_response,public.notification_messages,public.powerhub_message_automation_runs,public.sms_dispatch_queue;'
+          db < "$sql" | jq -e '.cron_active_or_unknown==0 and .net_requests_still_queued==0 and .open_or_unclear_provider_requests==0 and .net_responses_retained==0 and .net_responses_last_hour==0 and .net_responses_transport_unconfirmed==0 and .net_responses_linked_to_worker==false and .cron_launcher_disabled==false and .local_scheduler_quiescence_proved==false and .external_workers_drained==false and .message_dispatch_authorized==false and .release_authorized==false' >/dev/null
+          # An unregistered session placeholder must not certify the real launcher.
+          { printf "SET cron.launch_active_jobs='off';\n"; cat "$sql"; } |
+            db | jq -e '.cron_launcher_setting_verified==false and .cron_launcher_disabled==false and .local_scheduler_quiescence_proved==false and .external_workers_drained==false and .release_authorized==false' >/dev/null
+      - name: Inventory installed status-only webhook write attachments without executing them
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker exec cba-sql-fixture-postgres createdb -U postgres ph_whatsapp_status_catalog
+          db() { docker exec -i cba-sql-fixture-postgres psql -X -w -U postgres -d ph_whatsapp_status_catalog -qAt -v ON_ERROR_STOP=1; }
+          db < scripts/pr359-cba-whatsapp-status-catalog.fixture.sql
+          db < scripts/pr359-cba-whatsapp-status-catalog.sql | jq -e '
+           .readOnly and .rlsEnabled and .statusUpdateTriggerCount==5 and .originStatusUpdateTriggerCount==3 and
+           (.statusUpdateTriggers|map(.name)|index("unrelated")|not) and
+           (.statusUpdateTriggers|any(.name=="defer_upd" and .constraintAttachment)) and
+           (.statusUpdateTriggers|any(.name=="statement_upd" and .securityDefiner and .enabledMode=="R" and (.rowLevel|not))) and
+           (.statusUpdateTriggers|any(.name=="status_only" and .scope=="status-column" and .enabledMode=="D")) and
+           (.statusUpdateTriggers|all((.routineSha256|test("^[a-f0-9]{64}$")) and (.attachmentSha256|test("^[a-f0-9]{64}$")))) and
+           .rolePrivileges.service_role.statusUpdate and .rolePrivileges.service_role.predicateSelect and
+           (.rolePrivileges.service_role.tableUpdate or .rolePrivileges.authenticated.statusUpdate or .externalCallerClosed or .transitiveLocksVerified or .releaseAuthorized | not) and
+           .updateRewriteRuleCount==1 and .neighborForeignKeyCount==1' >/dev/null
+          before=$(db < scripts/pr359-cba-whatsapp-status-catalog.sql)
+          db <<< 'ALTER TABLE public.ph_whatsapp_child DROP CONSTRAINT ph_whatsapp_child_notification_id_fkey; ALTER TABLE public.ph_whatsapp_child ADD CONSTRAINT ph_whatsapp_child_notification_id_fkey FOREIGN KEY(notification_id) REFERENCES public.notification_messages(id) ON DELETE CASCADE; ALTER TABLE public.notification_messages DISABLE RULE preserve_note;'
+          db < scripts/pr359-cba-whatsapp-status-catalog.sql | jq -e --argjson before "$before" '
+            .updateRewriteRuleCount==1 and .neighborForeignKeyCount==1 and
+            $before.neighborForeignKeys[0].deleteAction=="a" and
+            (.neighborForeignKeys[0] | .direction=="incoming" and .deleteAction=="c" and .validated) and
+            (.neighborForeignKeys[0].definitionSha256 != $before.neighborForeignKeys[0].definitionSha256) and
+            $before.updateRewriteRules[0].enabledMode=="O" and .updateRewriteRules[0].enabledMode=="D" and
+            (.externalCallerClosed or .transitiveLocksVerified or .releaseAuthorized | not)' >/dev/null
+          db <<< 'ALTER TABLE public.notification_messages RENAME COLUMN status TO unexpected;'
+          if db < scripts/pr359-cba-whatsapp-status-catalog.sql >"$RUNNER_TEMP/status-catalog-drift.log" 2>&1; then
+            echo 'Unexpected catalog admission after status column drift' >&2
+            exit 1
+          fi
+          grep -F POWERHUB_WHATSAPP_WRITER_CATALOG_INCOMPLETE "$RUNNER_TEMP/status-catalog-drift.log"
+      - name: Remove disposable PostgreSQL fixture
+        if: always()
+        run: |
+          if docker container inspect cba-sql-fixture-postgres >/dev/null 2>&1; then
+            docker rm -f cba-sql-fixture-postgres
+          fi
+      - name: Non-authorizing result
+        if: always()
+        run: echo 'CB_A_FINAL_APPROVED=FALSE; FULL_RUNTIME_BROWSER_ACCEPTANCE=FALSE; FULL_SCHEMA_ACCEPTANCE=FALSE'
+
+  native-browser-integration:
+    if: github.ref == 'refs/heads/test/cba-runtime-integration-20261207'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm install --global pnpm@10.34.5
+      - run: pnpm install --frozen-lockfile
+      - name: Run original native Chromium fixture against integration revision
+        run: node scripts/pr359-canonical/run-browser-repair.mjs
+      - name: Build the production bundle with a non-routable fixture credential
+        env:
+          VITE_SUPABASE_URL: http://127.0.0.1:1
+          VITE_SUPABASE_PUBLISHABLE_KEY: fixture-not-a-credential
+        run: pnpm build
+      - name: Verify the built workspace requires sign-in during origin loss
+        run: node scripts/pr359-canonical/run-built-browser-gate.mjs
+      - name: Preserve runtime acceptance boundary
+        if: always()
+        run: echo 'FULL_RUNTIME_BROWSER_ACCEPTANCE=FALSE; CB_A_FINAL_APPROVED=FALSE'
+
+  # Reuse established operational fixtures on the exact integration revision.
+  # Independent PostgreSQL services allow all domains to finish in parallel.
+  # These source-level fixtures do not certify global transaction ordering or
+  # the fully composed schema; the historical composition workflow remains required.
+  operational-domain-regressions:
+    if: github.ref == 'refs/heads/test/cba-runtime-integration-20261207'
+    name: operational (${{ matrix.domain }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      max-parallel: 11
+      matrix:
+        domain: [account-delta, account-movement, inventory-receipt, maintenance-fuel, hr-delta, invoice-delta, payment-delta, expense-delta, supplier-refund, supplier-correction, source-cash-gl]
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      DOMAIN: ${{ matrix.domain }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Start digest-pinned disposable PostgreSQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          digest=sha256:453e9d90d9d4b57b9d83871a4dcbf0e1f54e1e5b86d7fbe88164610933e64d66
+          image=
+          # Both registries must satisfy the same linux/amd64 manifest digest.
+          # Service containers cannot fall back when the primary mirror limits pulls.
+          for repository in public.ecr.aws/docker/library/postgres docker.io/library/postgres; do
+            ref="$repository@$digest"
+            if timeout 90s docker pull --platform linux/amd64 "$ref"; then
+              image="$ref"
+              break
+            fi
+          done
+          if [[ -z "$image" ]]; then
+            echo 'PostgreSQL digest unavailable from either registry; no tests ran' >&2
+            exit 1
+          fi
+          docker run -d --pull never --platform linux/amd64 --name cba-operational-postgres \
+            --publish 127.0.0.1:5432:5432 \
+            -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=postgres "$image"
+          for attempt in {1..20}; do
+            if docker exec cba-operational-postgres pg_isready -q -h 127.0.0.1 -U postgres -d postgres; then
+              exit 0
+            fi
+            sleep 3
+          done
+          echo 'Disposable PostgreSQL did not become ready' >&2
+          exit 1
+      - name: Ensure PostgreSQL client is available
+        shell: bash
+        run: |
+          set -euo pipefail
+          if command -v psql >/dev/null && command -v createdb >/dev/null; then
+            psql --version
+          else
+            sudo apt-get -o Acquire::Retries=3 update
+            sudo apt-get -o Acquire::Retries=3 install --yes postgresql-client
+          fi
+      - name: Run established local operational SQL contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$PGHOST" = 127.0.0.1
+          test "$PGPORT" = 5432
+          case "$DOMAIN" in
+            account-delta) db=company_account_delta_sync_test; files=(company_account_delta_sync_history.sql);;
+            account-movement) db=company_account_movement_idempotency_test; files=(company_account_movement_idempotency.sql);;
+            inventory-receipt) db=inventory_purchase_receiving_test; files=(inventory_purchase_receiving_workflow.sql inventory_stocktake_post_movement_race.sql inventory_purchase_auto_receipt.sql);;
+            maintenance-fuel) db=maintenance_phase_c_test; files=(inventory_maintenance_phase_c.sql);;
+            hr-delta) db=hr_delta_sync_test; files=(hr_delta_sync.sql);;
+            invoice-delta) db=invoice_delta_sync_test; files=(invoice_delta_sync_history.sql);;
+            payment-delta) db=payment_delta_sync_test; files=(payment_delta_sync_history.sql);;
+            expense-delta) db=expense_delta_sync_test; files=(expense_delta_sync_history.sql);;
+            supplier-refund) db=financial_d11_supplier_cash_test; files=(financial_d11_supplier_refund_subledger_cash.sql);;
+            supplier-correction) db=financial_d12_supplier_correction_test; files=(financial_d12_supplier_correction_subledger.sql);;
+            source-cash-gl) db=financial_d28_source_gl_test; files=(financial_d28_source_cash_gl_chain.sql);;
+            *) echo 'Unrecognized fixture domain' >&2; exit 1;;
+          esac
+          createdb "$db"
+          for fixture in "${files[@]}"; do
+            psql -X -w -d "$db" -v ON_ERROR_STOP=1 -f "supabase/tests/$fixture"
+          done
+          printf 'PR359_CBA_OPERATIONAL_DOMAIN_PASS domain=%s revision=%s fixtures=%s; local source-level only\n' "$DOMAIN" "$GITHUB_SHA" "${#files[@]}"
+      - name: Remove disposable PostgreSQL
+        if: always()
+        shell: bash
+        run: |
+          if docker container inspect cba-operational-postgres >/dev/null 2>&1; then
+            docker rm -f cba-operational-postgres
+          fi
+      - name: Preserve final acceptance boundaries
+        if: always()
+        run: echo 'FULL_CALLER_CLOSURE_APPROVED=FALSE; GLOBAL_LOCK_ORDER_APPROVED=FALSE; CB_A_FINAL_APPROVED=FALSE'

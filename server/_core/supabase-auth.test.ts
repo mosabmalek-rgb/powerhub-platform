@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { authenticateSupabaseRequest, isDefinitiveSupabaseAccessTokenRejection, isInvalidSupabaseJwtEnvelope } from "./supabase-auth";
 
 describe("Supabase access-token error classification", () => {
@@ -50,5 +50,28 @@ describe("Supabase JWT local rejection-only preflight", () => {
   it("does not convert genuine upstream transport/throttling into credential denial", () => {
     expect(isDefinitiveSupabaseAccessTokenRejection({ name: "AuthApiError", status: 429, code: "over_request_rate_limit" })).toBe(false);
     expect(isDefinitiveSupabaseAccessTokenRejection({ name: "AuthRetryableFetchError" })).toBe(false);
+  });
+});
+
+describe("Browser Auth target pairing", () => {
+  it("does not send a bearer token when browser and server target different projects", async () => {
+    const fetch = vi.fn(() => { throw new Error("unexpected outgoing Auth request"); });
+    vi.stubGlobal("fetch", fetch);
+    vi.stubEnv("SUPABASE_URL", "https://server-example.supabase.co");
+    vi.stubEnv("VITE_SUPABASE_URL", "https://browser-example.supabase.co");
+    vi.stubEnv("VITE_SUPABASE_PUBLISHABLE_KEY", "sb_publishable_test");
+    try {
+      const token = [
+        Buffer.from('{"alg":"HS256"}').toString("base64url"),
+        Buffer.from(JSON.stringify({ sub: "synthetic-user", exp: Math.floor(Date.now() / 1000) + 300 })).toString("base64url"),
+        Buffer.alloc(32, 7).toString("base64url"),
+      ].join(".");
+      await expect(authenticateSupabaseRequest({ headers: { authorization: `Bearer ${token}` } }))
+        .rejects.toThrow("Server and client Supabase URLs must target the same project.");
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+    }
   });
 });

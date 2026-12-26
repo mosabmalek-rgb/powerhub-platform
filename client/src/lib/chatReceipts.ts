@@ -1,4 +1,5 @@
 import { supabase } from "./supabase";
+import { decodeChatConversationEvent, decodeChatNotificationEvent, type ChatConversationEvent, type ChatNotificationEvent } from "./chat-realtime-event";
 
 export type ChatReceipt = {
   id: number;
@@ -73,30 +74,6 @@ export async function listChatMessageReceipts(messageId: number): Promise<ChatRe
   return (data ?? []) as ChatReceipt[];
 }
 
-type ChatConversationEvent =
-  | {
-      event: "chat_message";
-      message_id: number;
-      conversation_id: number;
-      created_at: string;
-    }
-  | {
-      event: "chat_receipt";
-      message_id: number;
-      conversation_id: number;
-      user_id: number;
-      delivered_at: string | null;
-      read_at: string | null;
-    };
-
-type ChatNotificationEvent = {
-  event: "chat_notification";
-  notification_id: number;
-  conversation_id: number;
-  message_id: number | null;
-  created_at: string;
-};
-
 export function subscribeToChatConversation(
   conversationId: number,
   onEvent: (payload: ChatConversationEvent) => void,
@@ -106,11 +83,13 @@ export function subscribeToChatConversation(
   });
 
   channel.on("broadcast", { event: "chat_message" }, ({ payload }) => {
-    onEvent({ event: "chat_message", ...(payload as Omit<Extract<ChatConversationEvent, { event: "chat_message" }>, "event">) });
+    const event = decodeChatConversationEvent("chat_message", conversationId, payload);
+    if (event) onEvent(event);
   });
 
   channel.on("broadcast", { event: "chat_receipt" }, ({ payload }) => {
-    onEvent({ event: "chat_receipt", ...(payload as Omit<Extract<ChatConversationEvent, { event: "chat_receipt" }>, "event">) });
+    const event = decodeChatConversationEvent("chat_receipt", conversationId, payload);
+    if (event) onEvent(event);
   });
 
   void channel.subscribe();
@@ -126,7 +105,8 @@ export function subscribeToChatNotifications(
   });
 
   channel.on("broadcast", { event: "chat_notification" }, ({ payload }) => {
-    onNotification({ event: "chat_notification", ...(payload as Omit<ChatNotificationEvent, "event">) });
+    const event = decodeChatNotificationEvent(userId, payload);
+    if (event) onNotification(event);
   });
 
   void channel.subscribe();

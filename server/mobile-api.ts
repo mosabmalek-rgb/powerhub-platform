@@ -1,11 +1,13 @@
+import { parseCanonicalReadingCycle } from "../shared/reading-cycle-instant";
 import type { Express, Request, Response } from "express";
 import { rateLimit } from "express-rate-limit";
 import { createClient } from "@supabase/supabase-js";
+import { resolveSupabaseAuthProjectConfig } from "./supabase-project-config";
 import { SignJWT, jwtVerify } from "jose";
 import { z } from "zod";
 import crypto from "node:crypto";
 import { can, applyStaffCapabilityOverrides, defaultCapabilitiesForRole, type PowerCapability, type PowerRole } from "../shared/powerhub-rbac";
-import { storagePut, storageRemove } from "./storage";
+import { storagePutPrivate, storageRemove } from "./storage";
 import { supabaseAdmin } from "./supabase-admin";
 import { consumeHttpRateLimit, getClientIp } from "./http-rate-limit";
 import { activeTenantMembershipOrFilter, isTenantMembershipUnexpired } from "./tenant-membership-expiry";
@@ -169,7 +171,7 @@ async function resolveMobileFieldReadingDistributionEnabled(tenantId: number, si
   return { enabled: data?.is_enabled === true, error };
 }
 
-async function resolveMobileReadingCycle(tenantId: number, siteId: number, readingAt: Date | string) {
+export async function resolveMobileReadingCycle(tenantId: number, siteId: number, readingAt: Date | string) {
   const at = readingAt instanceof Date ? readingAt.toISOString() : readingAt;
   const { data, error } = await supabaseAdmin().rpc("powerhub_cycle_for_reading", {
     p_tenant_id: tenantId,
@@ -177,25 +179,11 @@ async function resolveMobileReadingCycle(tenantId: number, siteId: number, readi
     p_reading_at: at,
   });
   if (error) return { cycle: null, error };
-  const row = ((Array.isArray(data) ? data[0] : data) ?? null) as {
-    cycle_key?: string | null;
-    cycle_start_at?: string | null;
-    cycle_end_at?: string | null;
-    cycle_label?: string | null;
-  } | null;
-  if (!row?.cycle_key || !row.cycle_start_at || !row.cycle_end_at) {
-    return { cycle: null, error: { message: "Canonical reading-cycle boundaries were not returned." } };
+  const cycle = parseCanonicalReadingCycle(data, at);
+  if (!cycle) {
+    return { cycle: null, error: { message: "Canonical reading-cycle boundaries were not returned or were invalid." } };
   }
-  return {
-    cycle: {
-      key: row.cycle_key,
-      startAt: row.cycle_start_at,
-      endAt: row.cycle_end_at,
-      label: row.cycle_label ?? row.cycle_key,
-      asOf: at,
-    },
-    error: null,
-  };
+  return { cycle, error: null };
 }
 
 
@@ -335,7 +323,7 @@ async function authenticateMobile(req: Request, allowPasswordChange = false): Pr
     const { payload } = await jwtVerify(token, jwtSecret(), { algorithms: ["HS256"] });
     if (payload.tokenUse !== "mobile_access" || !payload.sub || typeof payload.sessionId !== "number" || typeof payload.tenantId !== "number") return null;
     const userId = Number(payload.sub);
-    if (!Number.isInteger(userId)) return null;
+    if (![userId, payload.tenantId, payload.sessionId].every(id => Number.isSafeInteger(id) && id > 0)) return null;
     const scope = await resolveMobileScope(userId, payload.tenantId, allowPasswordChange);
     if (!scope) return null;
 
@@ -355,7 +343,7 @@ async function authenticateMobile(req: Request, allowPasswordChange = false): Pr
       .gt("expires_at", touchedAt)
       .select("id")
       .maybeSingle();
-    if (touchError || !activeSession) return null;
+    if (touchError || !activeSession || String(activeSession.id) !== String(payload.sessionId)) return null;
     return { scope, sessionId: payload.sessionId };
   } catch {
     return null;
@@ -418,12 +406,17 @@ export function registerMobileApi(app: Express) {
   app.post("/api/mobile/v1/auth/login", async (req, res) => {
     const parsed = mobileLoginSchema.safeParse(req.body);
     const ip = getClientIp(req);
+    const limiterUnavailable = () => {
+      res.setHeader("Retry-After", "30");
+      return sendError(res, 503, "RATE_LIMIT_UNAVAILABLE", "تعذر التحقق من محاولات الدخول مؤقتًا. حاول لاحقًا.", true);
+    };
     const loginIpAllowed = await consumeHttpRateLimit({
       req,
       scope: "mobile-login-ip",
       windowSeconds: 600,
       maxAttempts: 20,
-    });
+    }).catch(() => null);
+    if (loginIpAllowed === null) return limiterUnavailable();
     if (!loginIpAllowed) {
       res.setHeader("Retry-After", "600");
       return sendError(res, 429, "RATE_LIMITED", "تم تجاوز عدد محاولات تسجيل الدخول المسموح بها. حاول لاحقاً.", true);
@@ -435,16 +428,20 @@ export function registerMobileApi(app: Express) {
       keyMaterial: `${parsed.data.email.trim().toLowerCase()}|${ip}`,
       windowSeconds: 900,
       maxAttempts: 8,
-    });
+    }).catch(() => null);
+    if (emailKeyAllowed === null) return limiterUnavailable();
     if (!emailKeyAllowed) {
       res.setHeader("Retry-After", "900");
       return sendError(res, 429, "RATE_LIMITED", "تم تجاوز عدد محاولات تسجيل الدخول لهذا الحساب. حاول لاحقاً.", true);
     }
     if (!parsed.success) return sendError(res, 400, "INVALID_LOGIN_INPUT", "بيانات الدخول غير صالحة.");
-    const url = process.env.VITE_SUPABASE_URL;
-    const key = process.env.VITE_SUPABASE_PUBLISHABLE_KEY;
-    if (!url || !key) return sendError(res, 503, "AUTH_NOT_CONFIGURED", "مصادقة الموبايل غير مهيأة.");
-    const supabase = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
+    let authConfig: ReturnType<typeof resolveSupabaseAuthProjectConfig>;
+    try {
+      authConfig = resolveSupabaseAuthProjectConfig(process.env, { requireBrowserUrl: true });
+    } catch {
+      return sendError(res, 503, "AUTH_NOT_CONFIGURED", "مصادقة الموبايل غير مهيأة.");
+    }
+    const supabase = createClient(authConfig.url, authConfig.publishableKey, { auth: { persistSession: false, autoRefreshToken: false } });
     const { data, error } = await supabase.auth.signInWithPassword({ email: parsed.data.email.trim().toLowerCase(), password: parsed.data.password });
     if (error || !data.user?.email) return sendError(res, 401, "INVALID_CREDENTIALS", "بيانات الدخول غير صحيحة.");
     try {
@@ -507,7 +504,8 @@ export function registerMobileApi(app: Express) {
     if (authError) return sendError(res, 400, "PASSWORD_CHANGE_FAILED", "تعذر تغيير كلمة المرور.");
     const { error: profileError } = await admin.from("users").update({ must_change_password: false, temporary_password_issued_at: null, updated_at: isoNow() }).eq("id", context.scope.userId);
     if (profileError) return sendSupabaseError(res, profileError, "تم تغيير كلمة المرور لكن تعذر تحديث حالة الحساب.");
-    await admin.from("mobile_api_sessions").update({ last_used_at: isoNow() }).eq("id", context.sessionId);
+    // authenticateMobile already performed the scoped active-session touch.
+    // Do not refresh a possibly revoked session after the external Auth call.
     return res.json({ success: true });
   });
 
@@ -564,7 +562,13 @@ export function registerMobileApi(app: Express) {
       res.setHeader("Retry-After", "60");
       return sendError(res, 429, "RATE_LIMITED", "تم تجاوز محاولات تسجيل الخروج. حاول لاحقاً.", true);
     }
-    const { error } = await supabaseAdmin().from("mobile_api_sessions").update({ revoked_at: isoNow(), last_used_at: isoNow() }).eq("id", context.sessionId);
+    const revokedAt = isoNow();
+    const { error } = await supabaseAdmin().from("mobile_api_sessions")
+      .update({ revoked_at: revokedAt })
+      .eq("id", context.sessionId)
+      .eq("user_id", context.scope.userId)
+      .eq("tenant_id", context.scope.tenantId)
+      .is("revoked_at", null);
     if (error) return sendSupabaseError(res, error);
     return res.status(204).send();
   });
@@ -1015,8 +1019,8 @@ export function registerMobileApi(app: Express) {
     if (!context.scope.branchIds.includes(input.branchId)) return sendError(res, 403, "BRANCH_ACCESS_DENIED", "لا تملك صلاحية تسجيل قراءة لهذا الفرع.");
 
     const admin = supabaseAdmin();
-    // Fast-path an already committed operation before uploading its image again.
-    // The database RPC repeats this check under an operation-key lock to cover races.
+    // Avoid duplicate uploads for committed operations. The RPC proves exact
+    // original intent under the operation-key lock, including concurrent retries.
     const { data: prior, error: priorError } = await admin.from("meter_readings")
       .select("id,status,consumption_kwh,subscriber_id,entered_by_user_id")
       .eq("tenant_id", context.scope.tenantId)
@@ -1027,7 +1031,8 @@ export function registerMobileApi(app: Express) {
       if (Number(prior.subscriber_id) !== input.subscriberId || Number(prior.entered_by_user_id) !== context.scope.userId) {
         return sendError(res, 409, "IDEMPOTENCY_KEY_REUSED", "معرف العملية مستخدم لعملية أخرى.");
       }
-      return res.status(200).json({ id: toNumber(prior.id), status: prior.status, consumptionKwh: prior.consumption_kwh, replayed: true });
+      // Existing row is only an upload optimization, never proof of equivalent
+      // intent. The atomic RPC checks the original request fingerprint.
     }
 
     let imageKey: string | undefined;
@@ -1038,14 +1043,18 @@ export function registerMobileApi(app: Express) {
       if (!imageBytes.byteLength || imageBytes.byteLength > 7 * 1024 * 1024) return sendError(res, 413, "IMAGE_TOO_LARGE", "يجب ألا يتجاوز حجم صورة القراءة 7 ميغابايت.");
       imageHash = crypto.createHash("sha256").update(imageBytes).digest("hex");
       const extension = input.imageMime === "image/png" ? "png" : input.imageMime === "image/webp" ? "webp" : "jpg";
-      try {
-        imageKey = (await storagePut(`subscriber-readings/mobile/${context.scope.userId}/${input.subscriberId}-${input.clientOperationId}.${extension}`, imageBytes, input.imageMime)).key;
-      } catch (storageError) {
-        return sendSupabaseError(res, storageError instanceof Error ? storageError : null, "تعذر حفظ صورة القراءة.");
+      if (!prior) {
+        try {
+          imageKey = (await storagePutPrivate(`subscriber-readings/mobile/${context.scope.userId}/${input.subscriberId}-${input.clientOperationId}.${extension}`, imageBytes, input.imageMime)).key;
+        } catch (storageError) {
+          return sendSupabaseError(res, storageError instanceof Error ? storageError : null, "تعذر حفظ صورة القراءة.");
+        }
       }
     }
 
-    const { data, error } = await admin.rpc("powerhub_mobile_create_field_reading", {
+    const outcome = await (async () => {
+      try {
+        return await admin.rpc("powerhub_mobile_create_field_reading", {
       p_tenant_id: context.scope.tenantId,
       p_site_id: input.branchId,
       p_user_id: context.scope.userId,
@@ -1062,11 +1071,34 @@ export function registerMobileApi(app: Express) {
       p_actor_tenant_role: context.scope.role,
       p_latitude: input.latitude ?? null,
       p_longitude: input.longitude ?? null,
-    });
-    const row = Array.isArray(data) ? data[0] : data;
+        });
+      } catch {
+        return null;
+      }
+    })();
+    if (!outcome) {
+      // A rejected request is not proof of rollback. Retain the original
+      // photo and let the client retry the same operation identifier.
+      return sendError(res, 503, "READING_OUTCOME_UNCONFIRMED", "لم يتأكد حفظ القراءة. أعد المزامنة بنفس العملية.", true);
+    }
+    const { data, error } = outcome;
+    const row = Array.isArray(data) ? (data.length === 1 ? data[0] : null) : data;
+    if (!error && (!row || !(typeof row.reading_id === "number" || (typeof row.reading_id === "string" && /^[1-9][0-9]*$/.test(row.reading_id))) ||
+        !Number.isSafeInteger(Number(row.reading_id)) ||
+        Number(row.reading_id) <= 0 || !["draft", "pending_review", "approved", "rejected"].includes(row.status) ||
+        typeof row.replayed !== "boolean")) {
+      return sendError(res, 503, "READING_OUTCOME_UNCONFIRMED", "لم يتأكد حفظ القراءة. أعد المزامنة بنفس العملية.", true);
+    }
     if (error || !row) {
-      if (imageKey) {
+      // A transport or schema-cache failure does not prove the write rolled back.
+      // Preserve the uploaded evidence unless PostgreSQL explicitly rejected the statement.
+      const code = typeof error?.code === "string" ? error.code : "";
+      const definitiveFailure = /^[0-9A-Z]{5}$/.test(code) &&
+        !new Set(["08", "40", "57", "58", "XX"]).has(code.slice(0, 2));
+      if (imageKey && definitiveFailure) {
         try { await storageRemove(imageKey); } catch (cleanupError) { console.error("[Mobile API] rejected reading image cleanup failed", cleanupError); }
+      } else if (imageKey) {
+        console.warn("[Mobile API] reading outcome unconfirmed; preserving uploaded evidence");
       }
       const message = String(error?.message ?? "");
       if (message.includes("FIELD_READER_ASSIGNMENT_CHANGED") || message.includes("MOBILE_FIELD_READER_NOT_ELIGIBLE")) {
@@ -1088,7 +1120,7 @@ export function registerMobileApi(app: Express) {
     return res.status(row.replayed ? 200 : 201).json({
       id: toNumber(row.reading_id),
       status: row.status,
-      consumptionKwh: row.consumption_kwh,
+      consumptionKwh: row.consumption_kwh == null ? null : String(row.consumption_kwh),
       replayed: Boolean(row.replayed),
     });
   });
@@ -1125,19 +1157,47 @@ export function registerMobileApi(app: Express) {
     const input = parsed.data;
     if (!context.scope.branchIds.includes(input.branchId)) return sendError(res, 403, "BRANCH_ACCESS_DENIED", "لا تملك صلاحية تسجيل حدث لهذا الفرع.");
     const admin = supabaseAdmin();
-    const { data: existing, error: existingError } = await admin.from("mobile_sync_events").select("id")
+    const confirmedEventId = (value: unknown) => {
+      if (typeof value !== "number" && !(typeof value === "string" && /^[1-9][0-9]*$/.test(value))) return null;
+      const id = Number(value);
+      return Number.isSafeInteger(id) && id > 0 ? id : null;
+    };
+    const findExisting = () => admin.from("mobile_sync_events")
+      .select("id,tenant_id,site_id,user_id,event_type,status,synced_count,retryable_count,needs_review_count,error_code,error_message,occurred_at")
       .eq("tenant_id", context.scope.tenantId).eq("event_key", input.eventKey).maybeSingle();
+    const confirmExisting = (row: NonNullable<Awaited<ReturnType<typeof findExisting>>["data"]>) => {
+      const id = confirmedEventId(row.id);
+      if (id === null) return sendError(res, 503, "SYNC_EVENT_OUTCOME_UNCONFIRMED", "لم يتأكد حفظ حدث المزامنة؛ أعد المحاولة بنفس المعرف.", true);
+      if (confirmedEventId(row.tenant_id) !== context.scope.tenantId ||
+          confirmedEventId(row.site_id) !== input.branchId || confirmedEventId(row.user_id) !== context.scope.userId ||
+          row.event_type !== input.eventType || row.status !== input.status ||
+          row.synced_count !== input.syncedCount || row.retryable_count !== input.retryableCount || row.needs_review_count !== input.needsReviewCount ||
+          (row.error_code ?? null) !== (input.errorCode ?? null) || (row.error_message ?? null) !== (input.errorMessage ?? null) ||
+          (input.occurredAt !== undefined && new Date(row.occurred_at).getTime() !== new Date(input.occurredAt).getTime())) {
+        return sendError(res, 409, "SYNC_EVENT_OPERATION_CONFLICT", "بيانات الحدث لا تطابق عملية المزامنة الأصلية.");
+      }
+      return res.status(200).json({ id, replayed: true });
+    };
+    const { data: existing, error: existingError } = await findExisting();
     if (existingError) return sendSupabaseError(res, existingError);
-    if (existing) return res.status(200).json({ id: toNumber(existing.id), replayed: true });
+    if (existing) return confirmExisting(existing);
     const { data: inserted, error: insertError } = await admin.from("mobile_sync_events").insert({
       tenant_id: context.scope.tenantId, site_id: input.branchId, user_id: context.scope.userId, session_id: context.sessionId, event_key: input.eventKey, event_type: input.eventType, status: input.status,
       synced_count: input.syncedCount, retryable_count: input.retryableCount, needs_review_count: input.needsReviewCount, error_code: input.errorCode, error_message: input.errorMessage,
       app_version: input.appVersion, device_label: input.deviceLabel, metadata: input.metadata, occurred_at: input.occurredAt ?? isoNow(),
     }).select("id").single();
-    if (insertError || !inserted) return sendSupabaseError(res, insertError, "تعذر تسجيل حدث المزامنة.");
+    if (insertError?.code === "23505") {
+      // A competing attempt can commit between lookup and insert. Only the
+      // exact existing event in the same scope may acknowledge that replay.
+      const { data: concurrent, error: concurrentError } = await findExisting();
+      if (!concurrentError && concurrent) return confirmExisting(concurrent);
+    }
+    if (insertError) return sendSupabaseError(res, insertError, "تعذر تسجيل حدث المزامنة.");
+    const eventId = confirmedEventId(inserted?.id);
+    if (eventId === null) return sendError(res, 503, "SYNC_EVENT_OUTCOME_UNCONFIRMED", "لم يتأكد حفظ حدث المزامنة؛ أعد المحاولة بنفس المعرف.", true);
     try {
-      await writeAudit({ tenantId: context.scope.tenantId, branchId: input.branchId, userId: context.scope.userId, role: context.scope.role, entityType: "mobile_sync_event", entityId: String(inserted.id), action: input.eventType, afterData: { status: input.status, syncedCount: input.syncedCount, retryableCount: input.retryableCount, needsReviewCount: input.needsReviewCount, errorCode: input.errorCode } });
-      return res.status(201).json({ id: toNumber(inserted.id), replayed: false });
+      await writeAudit({ tenantId: context.scope.tenantId, branchId: input.branchId, userId: context.scope.userId, role: context.scope.role, entityType: "mobile_sync_event", entityId: String(eventId), action: input.eventType, afterData: { status: input.status, syncedCount: input.syncedCount, retryableCount: input.retryableCount, needsReviewCount: input.needsReviewCount, errorCode: input.errorCode } });
+      return res.status(201).json({ id: eventId, replayed: false });
     } catch (auditError) {
       return sendSupabaseError(res, auditError instanceof Error ? auditError : null, "تم تسجيل الحدث لكن تعذر تسجيل التدقيق.");
     }

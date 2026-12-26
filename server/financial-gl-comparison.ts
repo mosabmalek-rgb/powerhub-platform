@@ -150,3 +150,23 @@ export function validateGLMonthlyComparison(
     metrics,accountRows,
   };
 }
+
+/** Do not turn missing, coerced, or contradictory audit evidence into a match. */
+export function isBoundGLDocumentAudit(
+  raw: unknown, scope: {tenantId:number;siteId:number;period:string},
+): raw is Data {
+  if (!raw || typeof raw!=="object" || Array.isArray(raw)) return false;
+  const v=raw as Data;
+  if (v.tenantId!==scope.tenantId || v.siteId!==scope.siteId || v.period!==scope.period ||
+      v.accountingCertification!=="NOT_CERTIFIED" || v.isApproved!==false || v.isFinalBalanceSheet!==false)
+    return false;
+  const counts=[v.sourceCount,v.mismatchCount,v.orphanGLEntryCount,v.aggregateUnresolvedCount];
+  if (!counts.every(n=>typeof n==="number" && Number.isSafeInteger(n) && n>=0)) return false;
+  const [sources,mismatches,orphans,unresolved]=counts as number[];
+  return mismatches<=sources &&
+    Array.isArray(v.mismatchExamples) && v.mismatchExamples.length===Math.min(mismatches,20) &&
+    v.examplesTruncated===(mismatches>20) &&
+    Array.isArray(v.limitations) &&
+    v.status===(mismatches===0 && orphans===0 && unresolved===0
+      ? "DOCUMENT_SOURCES_MATCHED_NOT_CERTIFIED" : "BLOCKED_DOCUMENT_RECONCILIATION");
+}

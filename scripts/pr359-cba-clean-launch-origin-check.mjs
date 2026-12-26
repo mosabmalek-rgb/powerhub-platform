@@ -1,0 +1,38 @@
+import {readFileSync} from "node:fs";
+import {pathToFileURL} from "node:url";
+
+import { cleanSupabaseOrigin, origin, reviewedTrialOrigins } from "./pr359-cba-supabase-origins.mjs";
+
+// Values must come from individually observed build and server settings;
+// environment agreement is not proof of credential or caller isolation.
+export function checkCleanLaunchOrigins(input){
+ const staging=origin(input?.trialOrigins?.staging,"trial staging");
+ const production=origin(input?.trialOrigins?.production,"trial production");
+ if(staging===production)throw new Error("The two reviewed trial origins must be distinct");
+ if(staging!==reviewedTrialOrigins.staging||production!==reviewedTrialOrigins.production)
+  throw new Error("Inspected trial origins do not match the reviewed trial project inventory");
+ const target=cleanSupabaseOrigin(input?.approvedTargetOrigin);
+ const browser=origin(input?.browserBuildOrigin,"built browser application");
+ const server=origin(input?.serverRuntimeOrigin,"server runtime");
+ const mobileAuth=origin(input?.mobileAuthRuntimeOrigin,"mobile login runtime");
+ if(browser!==target||server!==target||mobileAuth!==target)
+  throw new Error("Browser build, server runtime and mobile login must name the approved launch target");
+ return {
+  format:"powerhub-cba-clean-launch-origin-check-v3",originConfigurationMatched:true,
+  operationalIsolationVerified:false,releaseAuthorized:false,
+  outstandingEvidence:["target-scoped credentials","old scheduled producers and callback receivers cannot write","read-only target catalog parity"],
+ };
+}
+
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
+ try{
+  if(process.argv.length!==3)throw new Error("Provide one inspected origin snapshot file");
+  const input=JSON.parse(readFileSync(process.argv[2],"utf8"));
+  process.stdout.write(JSON.stringify(checkCleanLaunchOrigins(input),null,2)+"\n");
+ } catch(error) {
+  // No URLs, configuration bytes, credential values, or filenames in output.
+  const reported=error instanceof SyntaxError||error?.code?"Could not read the inspected origin snapshot":error?.message;
+  process.stderr.write("Clean launch origin check failed: "+reported+"\n");
+  process.exitCode=1;
+ }
+}

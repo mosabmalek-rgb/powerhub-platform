@@ -1,0 +1,49 @@
+# PowerHub CB-A working candidate — Cloudflare Pages
+
+This preparation includes the existing Pages adapter, not its old trial-project
+pin. It makes no changes to hosted Pages, Vercel, Android, or the database.
+Only a separately approved clean Supabase origin is eligible. Both historical
+trial projects are denied even if all runtime values agree.
+
+Build on the authorized candidate, using Node 24 and `pnpm install --frozen-lockfile`.
+Set `POWERHUB_APPROVED_SUPABASE_ORIGIN` and `VITE_SUPABASE_URL` to the same
+independently verified canonical clean project origin, and use that project's
+public `VITE_SUPABASE_PUBLISHABLE_KEY`. Run `node cloudflare-pages/build.mjs`.
+The command emits `dist/public` with the worker, headers and routes; it does not deploy.
+The worker binds the exact build origin and public key.
+
+For any later approved deployment, set the same target/public values plus
+`SUPABASE_URL` and `POWERHUB_CLOUDFLARE_PAGES=1` in Pages. Keep
+`SUPABASE_SERVICE_ROLE_KEY` and `JWT_SECRET` only as target-authorized runtime
+secrets, never build inputs. A build-origin mismatch blocks Express before
+initialization. Preserve the existing Express route, role, and scheduler checks.
+For Pages preparation explicitly configure `POWERHUB_PAUSE_SCHEDULED_JOBS=true`.
+Pages blocks legacy scheduled routes when the value is missing, malformed, or
+different in the runtime. An explicit `false` would also require a matching
+runtime `CRON_SECRET` and separate cutover authorization; this guard is not
+evidence of producer isolation or permission to enable it.
+The Pages candidate also refuses inbound WhatsApp verification and delivery
+callbacks by default, before parsing the request or invoking the existing
+handler. Keep `POWERHUB_PAGES_WHATSAPP_INGRESS` unset during preparation.
+Only the exact value `enabled` admits the existing handler, with its normal
+verification and authorization intact. Set that value only during a separately
+approved provider handoff after proving old receiver isolation and reconciling
+outstanding deliveries. This gate is independent of scheduler pause and does
+not block outbound sends or prove old credentials have been retired. Non-Pages
+runtimes keep their existing behavior.
+
+Keep `POWERHUB_PAGES_SMS_DISPATCH` unset during preparation. The current
+TweetSMS delivery worker, including manual and invoice retry paths, skips a
+message before claiming it or contacting the provider. An exact `enabled`
+is needed for later approved activation and does not bypass the explicit
+real-SMS block or the existing preview check. Before any authorized provider
+connection check, also opt in separately with
+`POWERHUB_PAGES_MESSAGING_PROBES=enabled`. While disabled, Meta/Twilio
+configuration checks do not contact the provider and both TweetSMS account
+checks stop before reading credentials or updating account status. These
+controls do not cover old schedulers or unrelated outbound integrations.
+
+The Pages liveness route does not attest to app readiness, actual credential
+scope, Android cutover or provider/cron isolation. Keep scheduled jobs and
+provider egress disabled during isolated acceptance. No hosted sender test or
+rollout is authorized by this adapter.

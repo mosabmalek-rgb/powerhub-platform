@@ -92,6 +92,22 @@ const adminContext = (platformRole: PlatformRole = "platform_admin") => ({
   res: {} as never,
 });
 
+it.each([undefined, "true", "enabled "])("does not access or change TweetSMS accounts before Pages provider checks are enabled (%s)", async mode => {
+  vi.stubEnv("POWERHUB_CLOUDFLARE_PAGES", "1");
+  vi.stubEnv("POWERHUB_PAGES_MESSAGING_PROBES", mode);
+  const callsBefore = state.calls.length;
+  const smsCallsBefore = [tweetSms.checkAccount, tweetSms.checkSender, tweetSms.checkBalance].map(fn => fn.mock.calls.length);
+  try {
+    const caller = adminRouter.createCaller(adminContext());
+    await expect(caller.testPlatformTweetSmsAccount()).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    await expect(caller.testTweetSmsAccount({ tenantId: 20 })).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    expect(state.calls).toHaveLength(callsBefore);
+    expect([tweetSms.checkAccount, tweetSms.checkSender, tweetSms.checkBalance].map(fn => fn.mock.calls.length)).toEqual(smsCallsBefore);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
 describe("إحصاءات البحث المركزي دون حفظ نص البحث", () => {
   it("يسجل أعداد النتائج حسب الفئة فقط ولا يرسل عبارة البحث إلى RPC القياس", async () => {
     state.calls.splice(0);

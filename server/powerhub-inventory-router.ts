@@ -2453,8 +2453,9 @@ export const powerhubInventoryRouter = router({
         p_operating_hours: input.operatingHours ?? null, p_reference_no: input.referenceNo || null,
         p_notes: input.notes || null, p_operation_key: input.operationKey,
       };
+      const admin = supabaseAdmin();
       const { data, error } = await retryRolledBackRpc(args.p_operation_key,
-        () => supabaseAdmin().rpc("powerhub_inventory_record_fuel_fill", args));
+        () => admin.rpc("powerhub_inventory_record_fuel_fill", args));
       if (error || !data?.[0]) mapFuelDatabaseError(error, "تعذر تسجيل تعبئة الوقود واحتساب تكلفة الصرف للمولد.");
       if (access.allowedCapabilities.includes("viewInventoryReports")) return data[0];
       const { total_cost_amount: _totalCost, ...withoutCost } = data[0];

@@ -1,0 +1,34 @@
+# Clean launch origin preflight
+
+Run locally, before wiring a clean target and without calling any receiver:
+
+```sh
+node --test scripts/pr359-cba-clean-launch-origin-check.test.mjs
+node scripts/pr359-cba-clean-launch-origin-check.mjs inspected-origins.json
+```
+
+The input has `approvedTargetOrigin`, `browserBuildOrigin`,
+`serverRuntimeOrigin`, `mobileAuthRuntimeOrigin`, and `trialOrigins` with separate
+`staging` and `production` entries. Use the canonical HTTPS Supabase origin in each.
+Use the approved new project's independently obtained identity for the
+expected value, the fully built browser artifact for the browser value
+(not a VITE variable alone), and the selected deployment's effective
+runtime configuration for the server value. Record the mobile login
+runtime separately: `/api/mobile/v1/auth/login` reads the running
+server’s `VITE_SUPABASE_URL`, not the compiled browser value or the
+server admin `SUPABASE_URL`. Read that setting on the selected
+deployment; do not copy either other observation into this field.
+This is not the Android API host embedded in the APK. Take both trial values
+from the reviewed project inventory. The checker also pins both historical
+trial origins so a swapped or mistyped snapshot cannot reclassify either
+as a new launch target. Keep the inspection snapshot out
+of Git; do not include credentials, headers or arbitrary configuration.
+
+This tool does not provision, call or change a target. A matched origin
+is only configuration evidence: continue to verify target-scoped
+credentials, catalog parity, and that the three known old scheduled
+HTTP callers and third-party callbacks cannot write to the new target.
+The old and new deployments must not share those credentials. Observe
+this by scope and configuration, not by firing a retention or send job.
+No original-history, global-caller, payment, deployment or release
+approval follows from a successful run.

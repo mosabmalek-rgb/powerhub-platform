@@ -1,3 +1,4 @@
+import { resolveSupabaseAdminProjectUrl } from "./supabase-project-config";
 import { supabaseAdmin } from "./supabase-admin";
 import { measureSlowStage } from "./performance-telemetry";
 
@@ -56,12 +57,18 @@ const INVITATION_CHECK_TTL_MS = 30_000;
 const SIGN_IN_WRITE_INTERVAL_MS = 5 * 60_000;
 const pendingInvitationChecks = new Map<string, { expiresAt: number; promise: Promise<boolean>; completed: boolean }>();
 
-async function acceptPendingInvitations(input: { id: string; email: string | null }, admin: ReturnType<typeof supabaseAdmin>) {
+async function acceptPendingInvitations(
+  input: { id: string; email: string | null },
+  admin: ReturnType<typeof supabaseAdmin>,
+  projectOrigin: string,
+) {
   const now = Date.now();
-  const cacheKey = `${input.id}:${input.email ?? ""}`;
+  // A warm process may serve a different target after a configuration change.
+  // Neither an in-flight nor a completed check carries over to that target.
+  const cacheKey = JSON.stringify([projectOrigin, input.id, input.email]);
   const cached = pendingInvitationChecks.get(cacheKey);
   if (cached && cached.expiresAt > now) return cached.completed ? false : cached.promise;
-  if (cached) pendingInvitationChecks.delete(input.id);
+  if (cached) pendingInvitationChecks.delete(cacheKey);
 
   // Keep invitation processing off the hot path for every UI/API request.
   // Membership and account profile data are still fetched fresh on every request.
@@ -89,7 +96,7 @@ async function acceptPendingInvitations(input: { id: string; email: string | nul
     })(),
   };
   pendingInvitationChecks.set(cacheKey, entry);
-  // Bound the per-instance cache and remove expired entries without timers.
+  // Prune expired entries opportunistically without timers.
   if (pendingInvitationChecks.size > 2_000) {
     for (const [key, value] of pendingInvitationChecks) {
       if (value.expiresAt <= now) pendingInvitationChecks.delete(key);
@@ -118,6 +125,8 @@ export async function syncSupabaseProfile(
 ) {
   const email = input.email?.trim().toLowerCase() ?? null;
   const name = input.name?.trim() || email?.split("@")[0] || null;
+  // Capture the normalized origin synchronously with constructing this client.
+  const projectOrigin = options.bootstrap ? resolveSupabaseAdminProjectUrl() : null;
   const admin = supabaseAdmin();
   const { data: existing, error: lookupError } = await measureSlowStage("auth.profileSync", "lookup_user_profile", async () =>
     admin.from("users")
@@ -132,6 +141,7 @@ export async function syncSupabaseProfile(
     return mapSupabaseProfile(existing as UserRow);
   }
 
+  if (projectOrigin === null) throw new Error("Supabase profile bootstrap requires a project origin");
   const now = Date.now();
   const previousSignIn = existing?.last_signed_in ? new Date(existing.last_signed_in).getTime() : 0;
   const signInWriteDue = !Number.isFinite(previousSignIn) || now - previousSignIn >= SIGN_IN_WRITE_INTERVAL_MS;
@@ -159,7 +169,7 @@ export async function syncSupabaseProfile(
   }
 
   const platformInvitationAccepted = await measureSlowStage("auth.profileSync", "process_pending_invitations", async () =>
-    acceptPendingInvitations({ id: input.id, email }, admin));
+    acceptPendingInvitations({ id: input.id, email }, admin, projectOrigin));
   if (!platformInvitationAccepted) return mapSupabaseProfile(profileRow);
 
   // Platform invitations may change the user's platform role, so return a fresh profile

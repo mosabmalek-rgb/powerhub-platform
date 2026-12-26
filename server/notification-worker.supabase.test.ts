@@ -10,7 +10,7 @@ vi.mock("./tweetsms-client", () => ({ sendTweetSms: provider.send, checkTweetSms
 
 import { encryptTenantCredential } from "./tenant-crypto";
 import { writeSupabaseAudit } from "./powerhub-supabase";
-import { countUnconfirmedNeedsReviewPersistence, countUnpersistedNeedsReview, effectiveNeedsReviewCount, processAutomaticInvoiceNotifications, processAutomaticMaintenanceAlertEvaluation, processAutomaticUnifiedNotifications, processNotificationById } from "./notification-worker";
+import { countUnconfirmedNeedsReviewPersistence, countUnpersistedNeedsReview, effectiveNeedsReviewCount, processAutomaticInvoiceNotifications, processAutomaticMaintenanceAlertEvaluation, processAutomaticUnifiedNotifications, processNotificationById, processScopedFailedInvoiceSmsRetries } from "./notification-worker";
 
 
 describe("Periodic preventive-maintenance alert evaluation", () => {
@@ -139,9 +139,106 @@ describe("عامل TweetSMS عبر Supabase", () => {
     }
   });
 
+  it.each([undefined, "preview", "production"])(
+    "blocks real SMS in isolated mode before claim or provider access (%s)",
+    async (hostEnv) => {
+      vi.stubEnv("VERCEL_ENV", hostEnv);
+      vi.stubEnv("POWERHUB_ALLOW_PREVIEW_SMS", "true");
+      vi.stubEnv("POWERHUB_BLOCK_REAL_SMS", "true");
+      try {
+        const retry = await processScopedFailedInvoiceSmsRetries([12, 13], 7);
+        expect(retry).toMatchObject({
+          submitted: 0, failed: 0, skipped: 2, needsReview: 0,
+          results: [{ notificationId: 12, status: "skipped" }, { notificationId: 13, status: "skipped" }],
+        });
+        expect(state.rpc).not.toHaveBeenCalled();
+        expect(state.from).not.toHaveBeenCalled();
+        expect(provider.send).not.toHaveBeenCalled();
+        expect(provider.balance).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it.each([undefined, "", "true", "enabled "])(
+    "keeps scoped retry and ordinary SMS dispatch inert during Pages preparation (%s)",
+    async mode => {
+      vi.stubEnv("POWERHUB_CLOUDFLARE_PAGES", "1");
+      vi.stubEnv("POWERHUB_PAGES_SMS_DISPATCH", mode);
+      vi.stubEnv("VERCEL_ENV", "production");
+      vi.stubEnv("POWERHUB_BLOCK_REAL_SMS", undefined);
+      try {
+        await expect(processNotificationById(12, 7)).resolves.toMatchObject({ status: "skipped" });
+        const retry = await processScopedFailedInvoiceSmsRetries([12, 13], 7);
+        expect(retry).toMatchObject({ submitted: 0, failed: 0, skipped: 2 });
+        expect(state.rpc).not.toHaveBeenCalled();
+        expect(state.from).not.toHaveBeenCalled();
+        expect(provider.send).not.toHaveBeenCalled();
+        expect(provider.balance).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it.each([
+    { hardBlock: undefined, vercel: "production", expectedClaims: 1 },
+    { hardBlock: "true", vercel: "production", expectedClaims: 0 },
+    { hardBlock: undefined, vercel: "preview", expectedClaims: 0 },
+  ])("Pages opt-in preserves independent send admission: %o", async ({ hardBlock, vercel, expectedClaims }) => {
+    vi.stubEnv("POWERHUB_CLOUDFLARE_PAGES", "1");
+    vi.stubEnv("POWERHUB_PAGES_SMS_DISPATCH", "enabled");
+    vi.stubEnv("POWERHUB_BLOCK_REAL_SMS", hardBlock);
+    vi.stubEnv("VERCEL_ENV", vercel);
+    vi.stubEnv("POWERHUB_ALLOW_PREVIEW_SMS", undefined);
+    state.rpc.mockResolvedValueOnce({ data: [], error: null });
+    try {
+      await expect(processNotificationById(12, 7)).resolves.toMatchObject({ status: "skipped" });
+      expect(state.rpc).toHaveBeenCalledTimes(expectedClaims);
+      if (expectedClaims) expect(state.rpc).toHaveBeenCalledWith(
+        "powerhub_claim_sms_notification", { p_user_id: 7, p_notification_id: 12 },
+      );
+      expect(provider.send).not.toHaveBeenCalled();
+      expect(provider.balance).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("preserves actual mixed bulk retry outcomes and continues after an error", async () => {
+    const dispatch = vi.fn<typeof processNotificationById>()
+      .mockResolvedValueOnce({ status: "submitted" })
+      .mockRejectedValueOnce(new Error("internal details"))
+      .mockResolvedValueOnce({ status: "needs_review" })
+      .mockResolvedValueOnce({ status: "failed" })
+      .mockResolvedValueOnce({ status: "skipped" });
+    const result = await processScopedFailedInvoiceSmsRetries([1, 2, 3, 4, 5], 7, dispatch);
+    expect(dispatch.mock.calls).toEqual([[1, 7], [2, 7], [3, 7], [4, 7], [5, 7]]);
+    expect(result).toMatchObject({ submitted: 1, failed: 2, needsReview: 1, skipped: 1 });
+    expect(result.results.map(({ status }) => status)).toEqual(["submitted", "failed", "needs_review", "failed", "skipped"]);
+    expect(JSON.stringify(result)).not.toContain("internal details");
+  });
+
   it("يرفض المعالجة من دون منفذ مصادق عليه ولا يستدعي قاعدة البيانات أو المزود", async () => {
     await expect(processNotificationById(11)).resolves.toMatchObject({ status: "skipped" });
     expect(state.rpc).not.toHaveBeenCalled();
+    expect(provider.send).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["SMS_PAYMENT_RECEIPT_SOURCE_INVALID", "لم يُرسل الإيصال لأن مصدر الدفعة غير صالح. راجع سجل الدفعة قبل المحاولة مجدداً."],
+    ["SMS_OVERDUE_INVOICE_NO_LONGER_ELIGIBLE", "لم يُرسل تذكير التأخر لأن الفاتورة لم تعد مستحقة."],
+    ["SMS_FEATURE_DISABLED", "قناة SMS غير مفعّلة لهذا المولد؛ لم تُرسل الرسالة."],
+    ["TWEETSMS_ACCOUNT_NOT_ACTIVE", "حساب TweetSMS لهذا المولد غير مفعل أو لم يجتز فحص الجاهزية."],
+    ["unexpected database details", "تعذر حجز رسالة SMS للإرسال."],
+  ])("keeps denied receipts out of provider custody (%s)", async (message, expected) => {
+    // A contradictory partial claim must never override the authoritative error.
+    state.rpc.mockResolvedValueOnce({ data: [{ notification_id: 11 }], error: { code: "P0001", message } });
+    await expect(processNotificationById(11, 7)).resolves.toEqual({ status: "skipped", error: expected });
+    expect(state.rpc.mock.calls).toEqual([["powerhub_claim_sms_notification", { p_user_id: 7, p_notification_id: 11 }]]);
+    expect(state.from).not.toHaveBeenCalled();
+    expect(provider.balance).not.toHaveBeenCalled();
     expect(provider.send).not.toHaveBeenCalled();
   });
 
@@ -158,6 +255,21 @@ describe("عامل TweetSMS عبر Supabase", () => {
     expect(state.rpc).toHaveBeenNthCalledWith(1, "powerhub_claim_sms_notification", { p_user_id: 7, p_notification_id: 11 });
     expect(provider.send).toHaveBeenCalledTimes(1);
     expect(state.rpc).toHaveBeenNthCalledWith(3, "powerhub_finish_sms_notification", expect.objectContaining({ p_success: true, p_attempt_number: 1 }));
+  });
+
+  it("does not send if the invoice settled after the reminder was claimed", async () => {
+    const encrypted = encryptTenantCredential(JSON.stringify({ apiKey: "fixture-only" }));
+    state.rpc
+      .mockResolvedValueOnce({ data: [{ notification_id: 12, tenant_id: 20, recipient: "+970599000000", rendered_text: "تذكير", api_endpoint: "https://sms.invalid", credential_ciphertext: encrypted.ciphertext, credential_iv: encrypted.iv, sender_name: "PowerHub", attempt_number: 3 }], error: null })
+      .mockResolvedValueOnce({ data: null, error: { code: "P0001", message: "SMS_OVERDUE_INVOICE_NO_LONGER_ELIGIBLE" } })
+      .mockResolvedValueOnce({ data: [{ notification_id: 12, status: "failed" }], error: null });
+    provider.balance.mockResolvedValueOnce({ ok: true, balance: 100 });
+
+    const reason = "لم يُرسل تذكير التأخر لأن الفاتورة لم تعد مستحقة.";
+    await expect(processNotificationById(12, 7)).resolves.toEqual({ status: "failed", error: reason });
+    expect(provider.send).not.toHaveBeenCalled();
+    expect(state.rpc).toHaveBeenNthCalledWith(3, "powerhub_finish_sms_notification",
+      expect.objectContaining({ p_success: false, p_attempt_number: 3, p_error: reason }));
   });
 
   it("يثبت الفشل بعد رفض المزود ولا يعاود محاولة الإرسال تلقائياً", async () => {
@@ -370,6 +482,47 @@ describe("عامل TweetSMS عبر Supabase", () => {
       audit.mockReset();
       errorLog.mockRestore();
     }
+  });
+
+  it.each([
+    {mode:"duplicate", rows:[{id:21,subscriber_id:301},{id:21,subscriber_id:301}]},
+    {mode:"unexpected", rows:[{id:99,subscriber_id:301}]},
+    {mode:"changed-subscriber", rows:[{id:21,subscriber_id:302}]},
+    {mode:"malformed", rows:[{id:"021",subscriber_id:301}]},
+    {mode:"missing-response", rows:null},
+  ])("blocks an unconfirmed unified recheck without sending: $mode", async ({rows}) => {
+    state.rpc.mockImplementation(async (name: string) => {
+      if(name==="powerhub_reclaim_stale_sms_notifications") return {data:0,error:null};
+      throw new Error("Unexpected RPC "+name);
+    });
+    state.from.mockImplementation((table: string) => {
+      const query: any = {
+        selection:"", select(value:string){query.selection=value;return query;},
+        eq(){return query;}, in(){return query;}, neq(){return query;}, not(){return query;},
+        lte(){return query;}, order(){return query;}, limit(){return query;},
+        maybeSingle:async()=>({data:{id:7},error:null}),
+        then(resolve:(value:unknown)=>unknown){
+          const data=table==="subscribers"?[{id:301,tenant_id:20,site_id:30}]
+            :query.selection.includes("tenant_id")?[{id:21,tenant_id:20,subscriber_id:301}]:rows;
+          return Promise.resolve({data,error:null}).then(resolve);
+        },
+      };return query;
+    });
+    await expect(processAutomaticUnifiedNotifications()).resolves.toMatchObject({blockedScopes:1,scanned:0,submitted:0});
+    expect(state.rpc.mock.calls.map(call=>call[0])).toEqual(["powerhub_reclaim_stale_sms_notifications"]);
+    expect(provider.send).not.toHaveBeenCalled();
+  });
+
+  it.each([{rows:null},{rows:[{id:true,tenant_id:20}]},{rows:[{id:21,tenant_id:20},{id:21,tenant_id:21}]}])("rejects unconfirmed legacy invoice page %j", async ({rows}) => {
+    state.rpc.mockResolvedValue({data:0,error:null});
+    state.from.mockImplementation(() => {
+      const query:any={select(){return query;},eq(){return query;},or(){return query;},in(){return query;},order(){return query;},limit(){return query;},
+        maybeSingle:async()=>({data:{id:7},error:null}),then(resolve:(value:unknown)=>unknown){return Promise.resolve({data:rows,error:null}).then(resolve);}};
+      return query;
+    });
+    await expect(processAutomaticInvoiceNotifications()).rejects.toThrow("تعذر تأكيد هويات طابور فواتير SMS.");
+    expect(state.rpc.mock.calls.map(call=>call[0])).toEqual(["powerhub_reclaim_stale_sms_notifications"]);
+    expect(provider.send).not.toHaveBeenCalled();
   });
 
   it("يعالج الدفعات الداخلية بحد 50 دون Promise.all غير محدود", async () => {

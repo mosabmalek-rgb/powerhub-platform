@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mapSupabaseProfile, syncSupabaseProfile } from "./supabase-profile";
 
 const state = vi.hoisted(() => ({
@@ -20,7 +20,12 @@ vi.mock("./supabase-admin", () => ({
 }));
 
 describe("ملف مستخدم Supabase", () => {
+  beforeEach(() => {
+    vi.stubEnv("VITE_SUPABASE_URL", "https://first.fixture.invalid");
+    vi.stubEnv("SUPABASE_URL", "https://first.fixture.invalid");
+  });
   afterEach(() => {
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
   });
 
@@ -158,4 +163,25 @@ describe("ملف مستخدم Supabase", () => {
 
     await expect(syncSupabaseProfile({ id: "auth-user-44", email: "user44@example.com", name: "User" }, { bootstrap: true })).rejects.toThrow("permission denied");
   });
+  it("does not share a completed invitation check between two configured projects", async () => {
+    const now = new Date().toISOString();
+    state.lookup.mockResolvedValue({ data: {
+      id: 52, auth_user_id: "synthetic-shared-subject", email: "subject@example.invalid",
+      name: "Subject", login_method: "supabase", role: "user", platform_role: null,
+      account_status: "active", must_change_password: false, temporary_password_issued_at: null,
+      created_at: now, updated_at: now, last_signed_in: now,
+    }, error: null });
+    state.rpc.mockReset().mockResolvedValue({ data: [], error: null });
+    const subject = { id: "synthetic-shared-subject", email: "subject@example.invalid", name: "Subject" };
+    const bootstrap = () => syncSupabaseProfile(subject, { bootstrap: true });
+    await bootstrap();
+    await bootstrap();
+    expect(state.rpc).toHaveBeenCalledTimes(2);
+    vi.stubEnv("VITE_SUPABASE_URL", "https://second.fixture.invalid");
+    vi.stubEnv("SUPABASE_URL", "https://second.fixture.invalid");
+    await bootstrap();
+    await bootstrap();
+    expect(state.rpc).toHaveBeenCalledTimes(4);
+  });
+
 });

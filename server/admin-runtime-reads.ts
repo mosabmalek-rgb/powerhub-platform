@@ -6,6 +6,7 @@ import { decryptTenantCredential, encryptTenantCredential } from "./tenant-crypt
 import { checkTweetSmsAccount, checkTweetSmsBalance, checkTweetSmsSender, type TweetSmsCredentials } from "./tweetsms-client";
 import { adminRouter } from "./admin-runtime";
 import { isPlatformRole } from "./platform-admin";
+import { messagingProviderProbePaused, messagingProviderProbesAllowed } from "./messaging-connection";
 
 const legacyRecord = (adminRouter as any)._def.record as Record<string, any>;
 const platformAdminProcedure = authenticatedProcedure.use(({ ctx, next }) => {
@@ -186,6 +187,9 @@ export const adminRouterWithSupabaseReadContracts = router({
     return { id: Number(row?.account_id), isActive: Boolean(row?.is_active), activationRequired: Boolean(row?.activation_required) };
   }),
   testPlatformTweetSmsAccount: platformAdminProcedure.input(emptyInput.optional()).mutation(async ({ ctx }) => {
+    if (!messagingProviderProbesAllowed()) {
+      throw new TRPCError({ code: "PRECONDITION_FAILED", message: messagingProviderProbePaused });
+    }
     const admin = supabaseAdmin();
     const { data: account, error: accountError } = await admin.from("platform_tweetsms_accounts").select("api_endpoint,sender_name,credential_ciphertext,credential_iv").order("updated_at", { ascending: false }).limit(1).maybeSingle();
     if (accountError) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر تحميل حساب TweetSMS المركزي من Supabase." });
@@ -588,6 +592,9 @@ export const adminRouterWithSupabaseReadContracts = router({
   }),
 
   testTweetSmsAccount: platformAdminProcedure.input(testTweetSmsInput).mutation(async ({ ctx, input }) => {
+    if (!messagingProviderProbesAllowed()) {
+      throw new TRPCError({ code: "PRECONDITION_FAILED", message: messagingProviderProbePaused });
+    }
     const admin = supabaseAdmin();
     const { data: account, error: accountError } = await admin.from("tenant_tweetsms_accounts").select("tenant_id,api_endpoint,credential_ciphertext,credential_iv,sender_name,updated_at").eq("tenant_id", input.tenantId).maybeSingle();
     if (accountError) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر تحميل حساب TweetSMS من Supabase." });

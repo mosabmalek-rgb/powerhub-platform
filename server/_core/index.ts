@@ -54,6 +54,23 @@ export function createPowerHubApp() {
     }
     return next();
   });
+  // The clean launch can leave legacy scheduled ingress paused even if an
+  // old scheduler still has a valid bearer or reaches the new app origin.
+  // Only an absent value or explicit "false" preserves the normal behavior.
+  app.use("/api/scheduled", (_req, res, next) => {
+    const pause = process.env.POWERHUB_PAUSE_SCHEDULED_JOBS;
+    if (pause === undefined || pause === "false") return next();
+    return res.status(410).json({ error: "scheduled_jobs_disabled" });
+  });
+  // Keep the same Express route for admission and both existing handlers.
+  const whatsappWebhookPath = "/api/webhooks/whatsapp/:tenantId";
+  app.all(whatsappWebhookPath, (_req, res, next) => {
+    if (process.env.POWERHUB_CLOUDFLARE_PAGES === "1" &&
+        process.env.POWERHUB_PAGES_WHATSAPP_INGRESS !== "enabled") {
+      return res.status(410).json({ error: "whatsapp_ingress_disabled" });
+    }
+    return next();
+  });
   // Configure body parser with larger size limit for file uploads
   app.use(express.json({ limit: "15mb", verify: (req, _res, buffer) => { (req as express.Request & { rawBody?: Buffer }).rawBody = buffer; } }));
   app.use(express.urlencoded({ limit: "2mb", extended: true }));
@@ -61,12 +78,12 @@ export function createPowerHubApp() {
   app.get("/api/ready", readinessHandler);
   registerBrandAssetProxy(app);
   registerMobileApi(app);
-  app.get("/api/webhooks/whatsapp/:tenantId", rateLimit({
+  app.get(whatsappWebhookPath, rateLimit({
     windowMs: 300_000, limit: 60, standardHeaders: "draft-8", legacyHeaders: false,
   }), httpRateLimitMiddleware({
     scope: "whatsapp-webhook-verify-ip", windowSeconds: 300, maxAttempts: 30,
   }), verifyWhatsAppWebhook);
-  app.post("/api/webhooks/whatsapp/:tenantId", rateLimit({
+  app.post(whatsappWebhookPath, rateLimit({
     windowMs: 300_000, limit: 600, standardHeaders: "draft-8", legacyHeaders: false,
   }), httpRateLimitMiddleware({
     scope: "whatsapp-webhook-delivery-ip", windowSeconds: 300, maxAttempts: 300,
@@ -93,7 +110,27 @@ export function createPowerHubApp() {
         fuelAlerts: fuelAlertEvaluationResult,
         maintenanceAlerts: maintenanceAlertEvaluationResult,
       };
-      return res.status(200).json({ ok: true, ...result });
+      // A completed scheduler invocation is not proof that every automation,
+      // dispatch, or audit succeeded. Preserve the completed work and avoid
+      // treating an ambiguous delivery as a request to resend it.
+      const requiresReview =
+        invoiceResult.failed > 0 || invoiceResult.needsReview > 0 ||
+        invoiceResult.unconfirmedAudits > 0 ||
+        unifiedAutomationResult.blockedScopes > 0 ||
+        unifiedAutomationResult.unconfirmedAudits > 0 ||
+        unifiedAutomationResult.unconfirmedClaims > 0 ||
+        unifiedAutomationResult.unconfirmedFinalizations > 0 ||
+        unifiedAutomationResult.results.some(row =>
+          row.status === "failed" || row.status === "unconfirmed" ||
+          (typeof row.failed === "number" && row.failed > 0)) ||
+        unifiedDispatchResult.blockedScopes > 0 ||
+        unifiedDispatchResult.failed > 0 || unifiedDispatchResult.needsReview > 0 ||
+        unifiedDispatchResult.unconfirmedAudits > 0;
+      return res.status(200).json({
+        ok: !requiresReview,
+        status: requiresReview ? "completed_with_unresolved" : "completed",
+        ...result,
+      });
     } catch (error) {
       console.error("[process-invoice-notifications] scheduled run failed", error);
       return res.status(500).json({ ok: false, error: "invoice_notification_schedule_failed" });
@@ -200,6 +237,6 @@ async function startServer() {
   });
 }
 
-if (!isVercelRuntime()) {
+if (!isVercelRuntime() && process.env.POWERHUB_CLOUDFLARE_PAGES !== "1") {
   startServer().catch(console.error);
 }

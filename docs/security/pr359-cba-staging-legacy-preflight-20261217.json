@@ -1,0 +1,21 @@
+{
+  "environment": "powerhub-staging-dr",
+  "observedDate": "2026-12-17",
+  "scope": "read-only point-in-time staging inventory; not a post-install V2 check",
+  "snapshot": {
+    "format": "powerhub-cba-hosted-legacy-preflight-v1",
+    "automations": 0,
+    "legacySmsRows": 0,
+    "automationRuns": 0,
+    "processingRuns": 0,
+    "scheduleRunRows": 0,
+    "cutoverAuthorized": false,
+    "automationMessages": 0,
+    "enabledAutomations": 0,
+    "notificationMessages": 0,
+    "expiredProcessingRuns": 0,
+    "fencingColumnsPresent": 0,
+    "providerStartedMessages": 0,
+    "processingRunsMissingLease": 0
+  }
+}

@@ -4,6 +4,7 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type { Request } from "express";
 import { syncSupabaseProfile, type SupabaseProfileUser } from "../supabase-profile";
 import { measureB5Stage } from "../b5-request-trace";
+import { resolveSupabaseAuthProjectConfig } from "../supabase-project-config";
 
 let cachedAuthClient: { url: string; publishableKey: string; client: SupabaseClient<any, "public", "public", any, any> } | null = null;
 
@@ -16,18 +17,6 @@ function getSupabaseAuthClient(url: string, publishableKey: string) {
   });
   cachedAuthClient = { url, publishableKey, client };
   return client;
-}
-
-function getSupabasePublicConfig() {
-  const url = process.env.SUPABASE_URL ?? process.env.VITE_SUPABASE_URL;
-  const publishableKey = process.env.VITE_SUPABASE_PUBLISHABLE_KEY;
-
-  // Configuration failures are server faults, not evidence that a user session is invalid.
-  if (!url || !publishableKey) {
-    throw new Error("Supabase Auth is not configured");
-  }
-
-  return { url, publishableKey };
 }
 
 const RETRYABLE_AUTH_ERROR_CODES = new Set([
@@ -92,8 +81,13 @@ type VerifiedAuthClaims = {
   sub?: unknown; email?: unknown; role?: unknown; exp?: unknown;
   user_metadata?: unknown;
 };
-const verifiedClaimsCache = new Map<string, { expiresAt: number; claims: VerifiedAuthClaims }>();
-const pendingClaimsChecks = new Map<string, Promise<VerifiedAuthClaims>>();
+type AuthClaimsState = {
+  verified: Map<string, { expiresAt: number; claims: VerifiedAuthClaims }>;
+  pending: Map<string, Promise<VerifiedAuthClaims>>;
+};
+// The cached SDK client is replaced when either the project or key changes.
+// Never reuse a successful or pending verification across those clients.
+const authClaimsByClient = new WeakMap<ReturnType<typeof getSupabaseAuthClient>, AuthClaimsState>();
 function claimsCacheKey(token: string) {
   return createHash("sha256").update(token).digest("hex");
 }
@@ -105,6 +99,12 @@ async function getVerifiedSupabaseClaims(
   authClient: ReturnType<typeof getSupabaseAuthClient>,
   token: string,
 ): Promise<VerifiedAuthClaims> {
+  let state = authClaimsByClient.get(authClient);
+  if (!state) {
+    state = { verified: new Map(), pending: new Map() };
+    authClaimsByClient.set(authClient, state);
+  }
+  const { verified: verifiedClaimsCache, pending: pendingClaimsChecks } = state;
   const key = claimsCacheKey(token);
   const now = Date.now();
   const cached = verifiedClaimsCache.get(key);
@@ -204,7 +204,7 @@ export async function authenticateSupabaseRequest(
     throw ForbiddenError("Invalid Supabase access token");
   }
 
-  const { url, publishableKey } = getSupabasePublicConfig();
+  const { url, publishableKey } = resolveSupabaseAuthProjectConfig();
   const supabase = getSupabaseAuthClient(url, publishableKey);
   const authStartedAt = performance.now();
   // getClaims verifies the token's signature and expiry. In legacy HS256
@@ -239,6 +239,12 @@ export async function authenticateSupabaseRequest(
   const metadataName = metadata && typeof metadata === "object" && "name" in metadata &&
     typeof metadata.name === "string" ? metadata.name : undefined;
 
+  // Auth verification is asynchronous. If a warm runtime switched its
+  // configuration in the meantime, do not sync this subject on the new DB.
+  const current = resolveSupabaseAuthProjectConfig();
+  if (current.url !== url || current.publishableKey !== publishableKey) {
+    throw new Error("Supabase Auth configuration changed during authentication.");
+  }
   const profileStartedAt = performance.now();
   const user = await measureB5Stage("profileRead", () => withAuthUpstreamDeadline("auth.profileSync", syncSupabaseProfile({
     id: verifiedSubject,

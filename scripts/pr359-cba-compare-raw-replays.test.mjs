@@ -1,0 +1,10 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {compareRawReplays} from "./pr359-cba-compare-raw-replays.mjs";
+const scopes=["powerhub_private","private","public"];
+const row=(id,owner="postgres")=>({schema:"public",kind:"function",id,owner});
+const cat=(objects,creationDefaults=[])=>({schemas:scopes,objects,creationDefaults});
+test("exact match is non-authorizing",()=>{const r=compareRawReplays(cat([row("f()")]),cat([row("f()")]));assert.equal(r.exactCatalogEqual,true);assert.equal(r.releaseAuthorized,false);});
+test("changed and both absent directions are distinct",()=>{const r=compareRawReplays(cat([row("f()"),row("g()"),row("h()")]),cat([row("f()"),row("g()","other"),row("i()")]));assert.deepEqual(r.counts,{cli:3,probe:3,exact:1,changed:1,cliOnly:1,probeOnly:1});assert.deepEqual(r.rows.find(x=>x.status==="CHANGED").fields,["owner"]);assert.equal(r.exactCatalogEqual,false);});
+test("global metadata differences cannot be hidden by matching roots",()=>{const r=compareRawReplays(cat([row("f()")]),cat([row("f()")],[{role:"postgres"}]));assert.equal(r.globalMetadataEqual.creationDefaults,false);assert.equal(r.exactCatalogEqual,false);});
+test("duplicate roots fail closed",()=>assert.throws(()=>compareRawReplays(cat([row("f()"),row("f()")]),cat([row("f()")]))));

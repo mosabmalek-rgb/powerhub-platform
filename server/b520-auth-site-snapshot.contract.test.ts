@@ -24,7 +24,8 @@ describe("B5.20 profile and immediate authorization read contracts", () => {
     expect(site).toContain('.rpc("powerhub_site_access_snapshot"');
     expect(site).toContain('account_status !== "active"');
     expect(site).toContain("!isTenantMembershipUnexpired(member)");
-    expect(site).toContain("deniedCapabilities: policyDeny(role)");
+    expect(site).toContain("const deniedCapabilities = policyDeny(role)");
+    expect(site).toContain("isPlatformAdmin: false, deniedCapabilities,");
     expect(site).toContain("access.deniedCapabilities.includes(capability)");
     expect(site).not.toContain('supabaseAdmin().from("platform_role_policies")');
     expect(sql).toContain("SECURITY INVOKER");

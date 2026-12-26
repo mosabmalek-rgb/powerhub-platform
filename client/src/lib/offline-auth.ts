@@ -6,6 +6,15 @@ const LEASE_KEY = "active";
 const DEVICE_KEY = "device-hmac";
 const DEVICE_ID_KEY = "device-id";
 const DEVICE_ID_FALLBACK_KEY = "powerhub:device-id";
+const LEASE_REVOCATION_FENCE_KEY = "powerhub:offline-auth:revocation-fence";
+
+// null is the legacy never-revoked origin; undefined is unavailable/invalid.
+export function readOfflineAuthRevocationFence(): string | null | undefined {
+  try {
+    const fence = window.localStorage.getItem(LEASE_REVOCATION_FENCE_KEY);
+    return fence === null || (fence.length === 36 && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(fence)) ? fence : undefined;
+  } catch { return undefined; }
+}
 
 let memoryDeviceId: string | null = null;
 let deviceIdPromise: Promise<string> | null = null;
@@ -21,6 +30,7 @@ export type OfflineAuthLease = {
 type StoredLease = OfflineAuthLease & {
   id: typeof LEASE_KEY;
   signature: string;
+  revocationFence?: string;
 };
 
 type StoredKey = {
@@ -94,6 +104,30 @@ async function writeRecord(storeName: string, value: unknown) {
   });
 }
 
+// Two tabs can bootstrap together. Never overwrite the device identity or
+// the non-extractable key that another tab already started using.
+async function installDeviceRecord<T extends { id: string }>(record: T): Promise<T> {
+  const database = await openDatabase();
+  try {
+    const installed = await new Promise<T>((resolve, reject) => {
+      const transaction = database.transaction(KEY_STORE, "readwrite");
+      const store = transaction.objectStore(KEY_STORE);
+      let winner: T;
+      const request = store.get(record.id);
+      request.onsuccess = () => {
+        const existing = request.result as T | undefined;
+        winner = existing ?? record;
+        if (existing === undefined) store.add(record);
+      };
+      transaction.oncomplete = () => resolve(winner);
+      transaction.onabort = () => reject(transaction.error ?? new Error("تعذر حفظ هوية الجهاز."));
+    });
+    return installed;
+  } finally {
+    database.close();
+  }
+}
+
 async function deleteRecord(storeName: string, key: IDBValidKey) {
   const database = await openDatabase();
   return new Promise<void>((resolve, reject) => {
@@ -110,12 +144,34 @@ async function deleteRecord(storeName: string, key: IDBValidKey) {
   });
 }
 
+async function deleteObservedExpiredLease(observed: StoredLease) {
+  const database = await openDatabase();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const transaction = database.transaction(LEASE_STORE, "readwrite");
+      const store = transaction.objectStore(LEASE_STORE);
+      const request = store.get(LEASE_KEY);
+      request.onsuccess = () => {
+        const current = request.result as StoredLease | undefined;
+        if (current && current.userId === observed.userId &&
+          current.issuedAt === observed.issuedAt && current.expiresAt === observed.expiresAt &&
+          current.signature === observed.signature && current.revocationFence === observed.revocationFence) {
+          store.delete(LEASE_KEY);
+        }
+      };
+      transaction.oncomplete = () => resolve();
+      transaction.onabort = () => reject(transaction.error ?? new Error("تعذر إلغاء صلاحية الدخول المحلية."));
+    });
+  } finally {
+    database.close();
+  }
+}
+
 async function getDeviceId() {
   const stored = await readRecord<StoredDeviceId>(KEY_STORE, DEVICE_ID_KEY);
   if (stored?.value && /^[0-9a-f-]{36}$/i.test(stored.value)) return stored.value;
   const value = crypto.randomUUID();
-  await writeRecord(KEY_STORE, { id: DEVICE_ID_KEY, value } satisfies StoredDeviceId);
-  return value;
+  return (await installDeviceRecord({ id: DEVICE_ID_KEY, value } satisfies StoredDeviceId)).value;
 }
 
 function readLocalStorageDeviceId() {
@@ -190,16 +246,16 @@ async function getDeviceKey() {
     ["sign", "verify"],
   ) as CryptoKey;
 
-  await writeRecord(KEY_STORE, { id: DEVICE_KEY, key } satisfies StoredKey);
-  return key;
+  return (await installDeviceRecord({ id: DEVICE_KEY, key } satisfies StoredKey)).key;
 }
 
-function leasePayload(lease: OfflineAuthLease) {
+function leasePayload(lease: OfflineAuthLease & { revocationFence?: string }) {
   return JSON.stringify([
-    "powerhub-offline-auth-v1",
+    lease.revocationFence === undefined ? "powerhub-offline-auth-v1" : "powerhub-offline-auth-v2",
     lease.userId,
     lease.issuedAt,
     lease.expiresAt,
+    ...(lease.revocationFence === undefined ? [] : [lease.revocationFence]),
   ]);
 }
 
@@ -216,7 +272,7 @@ function base64UrlToBytes(value: string) {
   return Uint8Array.from(binary, (character) => character.charCodeAt(0));
 }
 
-async function signLease(lease: OfflineAuthLease) {
+async function signLease(lease: OfflineAuthLease & { revocationFence?: string }) {
   const key = await getDeviceKey();
   const data = new TextEncoder().encode(leasePayload(lease));
   const signature = await crypto.subtle.sign("HMAC", key, data);
@@ -245,15 +301,19 @@ export async function renewOfflineAuthLease(userId: string): Promise<OfflineAuth
   }
 
   try {
+    const fence = readOfflineAuthRevocationFence();
+    if (fence === undefined) return null;
     const issuedAt = Date.now();
     const lease: OfflineAuthLease = {
       userId,
       issuedAt,
       expiresAt: issuedAt + OFFLINE_AUTH_LEASE_MS,
     };
-    const signature = await signLease(lease);
-    await writeRecord(LEASE_STORE, { id: LEASE_KEY, ...lease, signature } satisfies StoredLease);
-    return lease;
+    const bound = { ...lease, ...(fence === null ? {} : { revocationFence: fence }) };
+    const signature = await signLease(bound);
+    if (readOfflineAuthRevocationFence() !== fence) return null;
+    await writeRecord(LEASE_STORE, { id: LEASE_KEY, ...bound, signature } satisfies StoredLease);
+    return readOfflineAuthRevocationFence() === fence ? lease : null;
   } catch {
     return null;
   }
@@ -261,11 +321,16 @@ export async function renewOfflineAuthLease(userId: string): Promise<OfflineAuth
 
 export async function getValidOfflineAuthLease(expectedUserId?: string): Promise<OfflineAuthLease | null> {
   try {
+    const fence = readOfflineAuthRevocationFence();
+    if (fence === undefined) return null;
     const stored = await readRecord<StoredLease>(LEASE_STORE, LEASE_KEY);
-    if (!stored || stored.expiresAt <= Date.now()) {
-      if (stored?.expiresAt !== undefined && stored.expiresAt <= Date.now()) {
-        await deleteRecord(LEASE_STORE, LEASE_KEY);
-      }
+    if (!stored) return null;
+    const observedAt = Date.now();
+    if (observedAt < stored.issuedAt) return null;
+    if (stored.expiresAt <= observedAt) {
+      // An observed expired lease must not revive if the clock goes back,
+      // but its cleanup may not delete a newer row written by another tab.
+      await deleteObservedExpiredLease(stored);
       return null;
     }
 
@@ -273,7 +338,12 @@ export async function getValidOfflineAuthLease(expectedUserId?: string): Promise
       return null;
     }
 
-    if (!(await verifyLease(stored))) {
+    if ((stored.revocationFence ?? null) !== fence || !(await verifyLease(stored)) ||
+        readOfflineAuthRevocationFence() !== fence) return null;
+    const verifiedAt = Date.now();
+    if (verifiedAt < stored.issuedAt) return null;
+    if (stored.expiresAt <= verifiedAt) {
+      await deleteObservedExpiredLease(stored);
       return null;
     }
 
@@ -288,6 +358,8 @@ export async function getValidOfflineAuthLease(expectedUserId?: string): Promise
 }
 
 export async function revokeOfflineAuthLease() {
+  // Publish the new fence before awaiting the separate IndexedDB deletion.
+  try { window.localStorage.setItem(LEASE_REVOCATION_FENCE_KEY, crypto.randomUUID()); } catch { /* still delete lease */ }
   try {
     await deleteRecord(LEASE_STORE, LEASE_KEY);
   } catch {

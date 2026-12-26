@@ -1,0 +1,216 @@
+{
+  "format": "PR359_CB_A_NONLITERAL_CANDIDATE_SOURCE_REVIEW_V1",
+  "reviewed_commit": "cd768a10cc1f1e1d72f4c43d0df1982a035b8031",
+  "historical_reference_blob": "47476cee7da4e4ab78cf6f43f215b5aa49c1beec",
+  "scope": "Exact lexical sites and bounded targets; financial rollback retry and disposable HTTP replay. Non-authorizing.",
+  "review": [
+    {
+      "file": "client/src/pages/SupportCenterPage.tsx",
+      "blob": "af2dd538c89d5a8fbe7a51af895f678ad87af507",
+      "line": 405,
+      "classification": "unused_local_helper_candidate",
+      "targets": [],
+      "observation": "Only declaration of saveAdminRpc found in exact file; not proof of global dead code."
+    },
+    {
+      "file": "client/src/pages/SupportCenterPage.tsx",
+      "blob": "af2dd538c89d5a8fbe7a51af895f678ad87af507",
+      "line": 452,
+      "classification": "local_literal_union",
+      "targets": [
+        "chat_send_internal_note",
+        "chat_send_message"
+      ],
+      "observation": "Exact historical blob retained; current source inspected."
+    },
+    {
+      "file": "server/powerhub-maintenance-router.ts",
+      "blob": "70480957461628e453d8118b4f8da65d72c0795a",
+      "line": 148,
+      "classification": "local_wrapper_literal_callers",
+      "targets": [
+        "powerhub_maintenance_report_by_generator",
+        "powerhub_maintenance_assign_supplier",
+        "powerhub_maintenance_list_work_orders",
+        "powerhub_maintenance_list_preventive_plans",
+        "powerhub_maintenance_evaluate_due_plans",
+        "powerhub_maintenance_list_parts",
+        "powerhub_maintenance_create_work_order",
+        "powerhub_maintenance_add_part",
+        "powerhub_maintenance_reopen_completed_work_order",
+        "powerhub_maintenance_transition_work_order",
+        "powerhub_maintenance_create_preventive_plan"
+      ],
+      "observation": "Rebound after pinning the wrapper client across retries. The same dynamic argument and reviewed targets remain. No full closure approval."
+    },
+    {
+      "file": "server/powerhub.ts",
+      "blob": "5684d136863ab86b97b661d5dec628b6b1787e26",
+      "line": 890,
+      "classification": "inline_literal_union",
+      "targets": [
+        "powerhub_pull_hr_sync_delta",
+        "powerhub_pull_fuel_maintenance_sync_delta",
+        "powerhub_pull_operational_sync_delta",
+        "powerhub_pull_inventory_sync_delta",
+        "powerhub_pull_sync_delta"
+      ],
+      "observation": "Rebound after pinning the database client for payment and refund retries; these four unchanged nonliteral targets were reviewed. No full closure approval."
+    },
+    {
+      "file": "server/powerhub.ts",
+      "blob": "5684d136863ab86b97b661d5dec628b6b1787e26",
+      "line": 991,
+      "classification": "inline_literal_union",
+      "targets": [
+        "powerhub_get_hr_sync_snapshot",
+        "powerhub_get_fuel_maintenance_sync_snapshot",
+        "powerhub_get_operational_sync_snapshot",
+        "powerhub_get_inventory_sync_snapshot",
+        "powerhub_get_sync_snapshot"
+      ],
+      "observation": "Rebound after pinning the database client for payment and refund retries; these four unchanged nonliteral targets were reviewed. No full closure approval."
+    },
+    {
+      "file": "server/powerhub.ts",
+      "blob": "5684d136863ab86b97b661d5dec628b6b1787e26",
+      "line": 1976,
+      "classification": "inline_literal_union",
+      "targets": [
+        "powerhub_assign_existing_staff",
+        "powerhub_assign_existing_staff_with_permissions"
+      ],
+      "observation": "Rebound after pinning the database client for payment and refund retries; these four unchanged nonliteral targets were reviewed. No full closure approval."
+    },
+    {
+      "file": "server/powerhub.ts",
+      "blob": "5684d136863ab86b97b661d5dec628b6b1787e26",
+      "line": 2909,
+      "classification": "local_literal_union",
+      "targets": [
+        "powerhub_create_subscriber_with_opening_reading",
+        "powerhub_create_subscriber"
+      ],
+      "observation": "Rebound after pinning the database client for payment and refund retries; these four unchanged nonliteral targets were reviewed. No full closure approval."
+    },
+    {
+      "file": "server/staff-auth-provisioning.ts",
+      "blob": "3a9bc8b4799f0edbcb81ee6926e43349ef7c9a9a",
+      "line": 17,
+      "classification": "inline_literal_union",
+      "targets": [
+        "powerhub_assign_existing_staff",
+        "powerhub_assign_existing_staff_with_permissions"
+      ],
+      "observation": "Exact historical blob retained; current source inspected."
+    },
+    {
+      "file": "server/storage-image-retention.ts",
+      "blob": "1ac4f879163a530976461b3ef749422d952059ef",
+      "line": 9,
+      "classification": "type_declaration_not_invocation",
+      "targets": [],
+      "observation": "Type member declaration, not an invocation."
+    },
+    {
+      "file": "scripts/pr359-cba-composed-correction-race.sh",
+      "blob": "70670a244de72de879264ba16d3786b054f1b89a",
+      "line": 68,
+      "classification": "disposable_shell_literal_union",
+      "targets": [
+        "powerhub_cba_deposit_receipt_correction_approve",
+        "powerhub_cba_deposit_refund_recovery_approve",
+        "powerhub_cba_deposit_application_correction_approve"
+      ],
+      "observation": "The heredoc calls public.$rpc, bound only by the three literal case arms over receipt/recovery/application in the preceding loop. Disposable CI database and service_role only; six real concurrent pairs passed. Not an HTTP application entrypoint or global lock closure. Reviewed after changing the disposable race wait protocol. Endpoint targets, exact call text, and disposable restrictions are unchanged."
+    },
+    {
+      "file": "scripts/pr359-cba-composed-correction-race.sh",
+      "blob": "70670a244de72de879264ba16d3786b054f1b89a",
+      "line": 213,
+      "classification": "disposable_shell_literal_union",
+      "targets": [
+        "powerhub_cba_deposit_receipt_correction_request",
+        "powerhub_cba_deposit_refund_recovery_request",
+        "powerhub_cba_deposit_application_correction_request"
+      ],
+      "observation": "Literal three-family case arms immediately above select request signatures only. Exact independent disposable restore, validated numeric scope, service_role, rollback in both row-lock modes. Does not approve or post a correction and is not an application entrypoint."
+    },
+    {
+      "file": "scripts/pr359-cba-independent-restore.sh",
+      "blob": "b2c9a5443489f1dd82ec64748beb3a880917c790",
+      "line": 558,
+      "classification": "disposable_python_http_helper_declaration",
+      "targets": [],
+      "observation": "Python helper declaration, not a call. Constructs loopback RPC URL; only called in the three-family finite loop. Reviewed after changing the disposable race wait protocol. Endpoint targets, exact call text, and disposable restrictions are unchanged."
+    },
+    {
+      "file": "scripts/pr359-cba-independent-restore.sh",
+      "blob": "b2c9a5443489f1dd82ec64748beb3a880917c790",
+      "line": 664,
+      "classification": "disposable_http_literal_union",
+      "targets": [
+        "powerhub_cba_deposit_receipt_correction_approve",
+        "powerhub_cba_deposit_refund_recovery_approve",
+        "powerhub_cba_deposit_application_correction_approve"
+      ],
+      "observation": "Finite correction approval family loop, fixed RPC suffix, disposable restored clone only. Anonymous and authenticated ACL rejection. No hosted or global caller approval. Reviewed after changing the disposable race wait protocol. Endpoint targets, exact call text, and disposable restrictions are unchanged."
+    },
+    {
+      "file": "scripts/pr359-cba-independent-restore.sh",
+      "blob": "b2c9a5443489f1dd82ec64748beb3a880917c790",
+      "line": 666,
+      "classification": "disposable_http_literal_union",
+      "targets": [
+        "powerhub_cba_deposit_receipt_correction_approve",
+        "powerhub_cba_deposit_refund_recovery_approve",
+        "powerhub_cba_deposit_application_correction_approve"
+      ],
+      "observation": "Finite correction approval family loop, fixed RPC suffix, disposable restored clone only. Cross-site denial. No hosted or global caller approval. Reviewed after changing the disposable race wait protocol. Endpoint targets, exact call text, and disposable restrictions are unchanged."
+    },
+    {
+      "file": "scripts/pr359-cba-independent-restore.sh",
+      "blob": "b2c9a5443489f1dd82ec64748beb3a880917c790",
+      "line": 668,
+      "classification": "disposable_http_literal_union",
+      "targets": [
+        "powerhub_cba_deposit_receipt_correction_approve",
+        "powerhub_cba_deposit_refund_recovery_approve",
+        "powerhub_cba_deposit_application_correction_approve"
+      ],
+      "observation": "Finite correction approval family loop, fixed RPC suffix, disposable restored clone only. Self-approval denial. No hosted or global caller approval. Reviewed after changing the disposable race wait protocol. Endpoint targets, exact call text, and disposable restrictions are unchanged."
+    },
+    {
+      "file": "scripts/pr359-cba-independent-restore.sh",
+      "blob": "b2c9a5443489f1dd82ec64748beb3a880917c790",
+      "line": 670,
+      "classification": "disposable_http_literal_union",
+      "targets": [
+        "powerhub_cba_deposit_receipt_correction_approve",
+        "powerhub_cba_deposit_refund_recovery_approve",
+        "powerhub_cba_deposit_application_correction_approve"
+      ],
+      "observation": "Finite correction approval family loop, fixed RPC suffix, disposable restored clone only. Exact service-role replay. No hosted or global caller approval. Reviewed after changing the disposable race wait protocol. Endpoint targets, exact call text, and disposable restrictions are unchanged."
+    },
+    {
+      "file": "scripts/pr359-cba-collector-lock-race.sh",
+      "blob": "29b633ea36f4c78f8fee860df05ba8ac849bbb20",
+      "line": 42,
+      "classification": "disposable_sql_catalog_table_alias_not_rpc",
+      "targets": [],
+      "observation": "Read-only SQL alias AS rpc(routine) for unnest of four fixed regprocedure identities. Only checks EXECUTE privileges in the disposable independent restore; invokes no routine in the array."
+    },
+    {
+      "file": "server/quick-security-deposit-intent-service.ts",
+      "blob": "d2dba7bc903789a8d450ca17504ec3e8a2a07f04",
+      "line": 80,
+      "classification": "unmounted_candidate_transport_dependency",
+      "targets": [],
+      "observation": "The exact draft adapter accepts a typed transport function, calls it once after its actor/site authorization callback, and selects no SDK or HTTP endpoint. It snapshots the validated primitive command before awaiting authorization and requires an explicit successful transport result. The adapter and reducer remain unmounted; no installed routine or runtime caller closure is asserted."
+    }
+  ],
+  "full_caller_closure_approved": false,
+  "global_lock_order_approved": false,
+  "ownership_approved": false,
+  "destructive_allowlist": []
+}

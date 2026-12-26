@@ -1,7 +1,7 @@
 import { startLogin } from "@/const";
 import { trpc } from "@/lib/trpc";
 import { clearOfflineQueryCacheForUser, getOfflineAuthUser, persistOfflineAuthUser, removeOfflineAuthUser } from "@/lib/offline-query-cache";
-import { getValidOfflineAuthLease, renewOfflineAuthLease, revokeOfflineAuthLease } from "@/lib/offline-auth";
+import { getValidOfflineAuthLease, readOfflineAuthRevocationFence, renewOfflineAuthLease, revokeOfflineAuthLease } from "@/lib/offline-auth";
 import { isNonAuthoritativeInitialNullSessionEvent, resolveOfflineAuthTransition, shouldClearQueryCacheForAuthTransition, shouldValidateOnlineSession } from "@/lib/offline-auth-state";
 import { verifyPowerHubClockForRetry, usePowerHubConnectivity } from "@/lib/offline-connectivity";
 import { getSupabaseSession, resetSupabaseSessionReadBackoff, subscribeSupabaseAuthState } from "@/lib/supabase";
@@ -61,6 +61,10 @@ const SESSION_RECOVERY_TIMEOUT_ERROR = Object.assign(new Error(
 const SESSION_RECOVERY_FAILED_ERROR = Object.assign(new Error(
   "تعذر استعادة جلسة صالحة من Supabase. أعد المحاولة أو افتح تسجيل الدخول.",
 ), { name: "PowerHubSessionRecoveryFailedError" });
+
+const AUTH_PROFILE_SCOPE_MISMATCH_ERROR = Object.assign(new Error(
+  "لا يطابق ملف المستخدم جلسة الدخول الحالية. أعد محاولة التحقق.",
+), { name: "PowerHubAuthProfileScopeMismatchError" });
 
 function withTimeoutFallback<T>(promise: Promise<T>, fallback: T, timeoutMs: number): Promise<T> {
   return new Promise<T>((resolve) => {
@@ -371,22 +375,26 @@ function useAuthController() {
   }, [authDataRevision, utils.auth.me]);
 
   useEffect(() => {
-    if (!meQuery.data) return;
-    setCachedUser(meQuery.data);
+    const profile = meQuery.data;
+    if (!profile || !offlineLeaseUserId || profile.openId !== offlineLeaseUserId) return;
+    const fence = readOfflineAuthRevocationFence();
+    if (fence === undefined) return;
+    let current = true;
+    // Tie the confirmed online profile to the exact session and to the
+    // revocation fence observed before the asynchronous session read.
     void getSupabaseSession().then((session) => {
       const userId = session?.user.id;
-      if (userId) void persistOfflineAuthUser(userId, meQuery.data);
-    });
-    // meQuery.data is returned by the authenticated PowerHub API, so this is
-    // the point at which the browser has actually completed an online check.
-    // Only this confirmed online response may renew the 48-hour offline lease.
-    void getSupabaseSession().then((session) => {
-      const userId = session?.user.id;
-      if (userId && typeof navigator !== "undefined" && navigator.onLine) {
+      if (!current || !userId || userId !== profile.openId ||
+          userId !== observedUserIdRef.current || explicitLogoutInProgress.current ||
+          readOfflineAuthRevocationFence() !== fence) return;
+      setCachedUser(profile);
+      void persistOfflineAuthUser(userId, profile);
+      if (typeof navigator !== "undefined" && navigator.onLine) {
         void renewOfflineAuthLease(userId);
       }
-    });
-  }, [meQuery.data]);
+    }).catch(() => undefined);
+    return () => { current = false; };
+  }, [meQuery.data, offlineLeaseUserId]);
 
   const logout = useCallback(async () => {
     const cachedUserId = cachedUser && typeof cachedUser === "object" &&
@@ -455,23 +463,31 @@ function useAuthController() {
     (meQuery.error && !meQueryAuthorizationDenied) ||
     (hasSession && meQuery.isPending && authProfileCheckTimedOut),
   );
+  // A query can briefly outlive a session transition. Match the Auth
+  // subject before exposing any profile (including an IndexedDB snapshot).
+  const scopedOnlineUser = hasSession && offlineLeaseUserId &&
+    meQuery.data?.openId === offlineLeaseUserId ? meQuery.data : null;
+  const scopedCachedUser = offlineLeaseUserId &&
+    cachedUser?.openId === offlineLeaseUserId ? cachedUser : null;
+  const onlineProfileScopeMismatch = Boolean(
+    canValidateOnlineSession && meQuery.data && !scopedOnlineUser && !scopedCachedUser,
+  );
   const isOnlineAuthenticated = Boolean(
     canValidateOnlineSession &&
-      !meQueryAuthorizationDenied &&
-      (meQuery.isSuccess && meQuery.data || cachedUser || meQueryTemporarilyUnavailable),
+      !meQueryAuthorizationDenied && !onlineProfileScopeMismatch &&
+      (meQuery.isSuccess && scopedOnlineUser || scopedCachedUser || meQueryTemporarilyUnavailable),
   );
   const offlineAuthenticated = Boolean(
-    offlineLeaseUserId &&
-      cachedUser &&
+    scopedCachedUser &&
       !powerHubReachable &&
       !powerHubConnectivityChecking,
   );
   // Keep the last confirmed profile during a transient auth.me failure/refetch.
   // The server remains the authority for every protected operation; this prevents
   // a temporary profile/API error from looking like a real logout in the UI.
-  const user = (sessionRecoveryTimedOut || sessionRecoveryFailed) && !offlineAuthenticated
+  const user = isLoggingOut || ((sessionRecoveryTimedOut || sessionRecoveryFailed) && !offlineAuthenticated)
     ? null
-    : meQuery.data ?? cachedUser ?? (offlineAuthenticated ? cachedUser : null);
+    : scopedOnlineUser ?? scopedCachedUser;
   const state = {
     user,
     // Expose only whether the browser has a Supabase session snapshot so the
@@ -493,6 +509,8 @@ function useAuthController() {
       ? SESSION_RECOVERY_FAILED_ERROR
       : sessionRecoveryTimedOut
       ? SESSION_RECOVERY_TIMEOUT_ERROR
+      : onlineProfileScopeMismatch
+      ? AUTH_PROFILE_SCOPE_MISMATCH_ERROR
       : meQuery.error ?? (authProfileCheckTimedOut ? AUTH_PROFILE_CHECK_TIMEOUT_ERROR : null)),
     isAuthenticated: !isLoggingOut && Boolean(isOnlineAuthenticated || offlineAuthenticated),
     isOnlineAuthenticated: !isLoggingOut && isOnlineAuthenticated,

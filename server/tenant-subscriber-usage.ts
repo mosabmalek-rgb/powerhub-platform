@@ -32,3 +32,26 @@ export async function countTenantSubscriberUsage(
   }
   return counts;
 }
+
+export function parseSubscriberQuotaSummary(data: unknown) {
+  if (!Array.isArray(data) || data.length !== 1 || !data[0] || typeof data[0] !== "object") {
+    throw new Error("Unable to obtain exact subscriber quota summary");
+  }
+  const row = data[0] as Record<string, unknown>;
+  const { eligible, enabled, limit_source: source, can_create: canCreate } = row;
+  if (typeof eligible !== "boolean" || typeof enabled !== "boolean" || typeof canCreate !== "boolean" ||
+      (source !== "unlimited" && source !== "manual" && source !== "catalog_and_approved_addons")) {
+    throw new Error("Invalid subscriber quota policy");
+  }
+  const currentCount = parseSubscriberUsageCount(row.current_count);
+  const limit = source === "unlimited" && row.quota_limit === null ? null : parseSubscriberUsageCount(row.quota_limit);
+  if ((source === "unlimited") !== (limit === null)) throw new Error("Invalid unlimited quota");
+  const remaining = limit === null ? null : Math.max(0, limit - currentCount);
+  if (remaining === null ? row.remaining !== null : parseSubscriberUsageCount(row.remaining) !== remaining) {
+    throw new Error("Inconsistent subscriber quota remaining");
+  }
+  if (canCreate !== (eligible && enabled && (limit === null || currentCount < limit))) {
+    throw new Error("Inconsistent subscriber quota admission");
+  }
+  return { currentCount, limit, remaining, eligible, enabled, canCreate, limitSource: source };
+}

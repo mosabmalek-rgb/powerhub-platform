@@ -133,3 +133,35 @@ describe("setOwnerCapabilityOverride — Supabase runtime", () => {
     expect(state.getDb).not.toHaveBeenCalled();
   });
 });
+
+describe("clean-start owner access check", () => {
+  const deviceId = "10000000-0000-4000-8000-000000000001";
+  const owner = { id: 11, openId: "fixture-owner", role: "admin", platformRole: "platform_owner", accountStatus: "active" };
+  const caller = (user: unknown, headers = { "x-powerhub-device-id": deviceId }) =>
+    appRouter.createCaller({ user: user as never, req: { headers } as never, res: {} as never });
+
+  it("returns only the caller's owner check and uses the existing device-session claim", async () => {
+    state.rpc.mockClear();
+    state.rpc.mockResolvedValueOnce({ data: [{ allowed: true }], error: null });
+    await expect(caller(owner).admin.ownerAccessCheck()).resolves.toEqual({ ownerAccess: true });
+    expect(state.rpc).toHaveBeenCalledExactlyOnceWith("powerhub_claim_user_device", {
+      p_user_id: owner.openId, p_device_id: deviceId, p_lease_until: expect.any(String),
+    });
+  });
+
+  it.each([
+    { ...owner, platformRole: "platform_admin" },
+    { ...owner, platformRole: "finance_admin" },
+    { ...owner, accountStatus: "locked" },
+    { ...owner, role: "user", platformRole: null },
+  ])("denies roles and statuses outside active platform owner", async user => {
+    state.rpc.mockResolvedValueOnce({ data: [{ allowed: true }], error: null });
+    await expect(caller(user).admin.ownerAccessCheck()).rejects.toMatchObject({ code: "FORBIDDEN" });
+  });
+
+  it("does not bypass authentication or a conflicting device lease", async () => {
+    await expect(caller(null).admin.ownerAccessCheck()).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    state.rpc.mockResolvedValueOnce({ data: [{ allowed: false }], error: null });
+    await expect(caller(owner).admin.ownerAccessCheck()).rejects.toMatchObject({ code: "FORBIDDEN" });
+  });
+});

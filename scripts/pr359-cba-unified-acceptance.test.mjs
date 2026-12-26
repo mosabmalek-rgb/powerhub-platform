@@ -1,0 +1,131 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {evaluateUnifiedCandidate,requiredRuns,verifyUnifiedA5Review} from "./pr359-cba-unified-acceptance.mjs";
+import {approvedSeedContentDigests} from "./pr359-cba-reference-seed-contract.mjs";
+const revision="a".repeat(40);
+function fixture(){
+ const runs=requiredRuns.map((r,i)=>({id:i+1,name:r.name,workflow_id:r.workflowId,head_sha:revision,head_branch:"test/cba-runtime-integration-20261207",event:"push",status:"completed",conclusion:"success",jobs:r.jobs.map((name,j)=>({id:100*i+j+1,name,run_id:i+1,head_sha:revision,status:"completed",conclusion:"success"}))}));
+ const manifest=new Map([["commit",revision],
+ ...["independent_restore_passed","independent_payment_visibility_passed","independent_committed_payment_queue_passed","independent_a2_committed_source_crosswalk_passed","independent_a2_late_and_backlog_passed","independent_finance_fk_parent_replay_passed","independent_a2_legacy_scope_and_custody_passed","candidate_only"].map(k=>[k,"true"]),
+ ...["release_authorized","ownership_approved","historical_replay_accepted","seed_data_accepted","identity_transfer_accepted"].map(k=>[k,"false"])]);
+ const acceptance={revision,format:"powerhub-cba-clean-build-acceptance-v1",scope:"independently restored new empty candidate only",cleanCandidateCompositionAccepted:true,
+ financialCorrections:{signupDepositMountedRetryVerified:true,technicalMappingAcceptance:{technicalTestsPassed:true},accountingDocumentClosure:{documentMismatches:0,orphanJournalEntries:0,liabilityDifference:0},quickDepositReceipt:{separatePostingVerified:true,automaticGL:false},operationalCutoverApproved:false},
+ messaging:{committedSourceCrosswalkPassed:true,committedPaymentQueuePassed:true,independentLateDiscoveryAndBacklogPassed:true,localV2Preflight:{legacyOrActiveRunBlockers:0,unfencedMessages:0,cutoverAuthorized:false},hostedCutoverApproved:false},
+ browser:{revision,verificationOnlyReconnectVerified:true,sameCycleRecoveryEvidence:{realAuthenticatedHttp:true,syntheticHistoricalGrant:true,freshCommittedGrant:true,expiredAloneDenied:true,foreignDeviceDenied:true,exactReplay:true,changedPayloadDenied:true,pendingReviewRows:1,invoiceRows:0,crossCycleApproved:false},mountedFieldQueueEvidence:{financialOrMessagingQueries:0},ownMountedFieldColdCapture:{elapsed48Hours:false},ownMountedFieldReplay:{unconfirmedCommitRetainedDraft:true,exactAuthenticatedReplay:true,acknowledgedAfterReload:true,pendingReviewRows:1,invoiceRows:0,issuanceDisabled:true},hostedBrowserApproved:false,offlineBusinessWorkflowApproved:false},
+ restoredLockCohort:{scope:"restored catalog fingerprints only",relations:14,routines:10,routineDigest:"c".repeat(64),triggerDefinitions:39,foreignKeys:82,localFkDetailDigest:"e".repeat(64),localFkWithReferentialWrites:2,incomingExternalForeignKeys:32,incomingFkDetailDigest:"d".repeat(64),incomingFkWithReferentialWrites:4,hostedCompatibilityApproved:false,globalOrderApproved:false},
+ collectorLockBoundary:{revision,closeWaitObservedInAllCases:true,notificationsQueued:0,scopedLockChecks:{interSiteGlAccountOrderAndReplay:true,interSiteTransferAndGlBothStartOrders:true,interSiteGlExpenseBothStartOrders:true,interSiteGlAgainstActualMonthClose:true,interSiteTransferCalendarBeforeSettlement:true,interSiteGlBothCloseKeysBeforeGlSites:true,currentCloseWaitsOnInterSiteTransferThenRejects:true,accountBeforeSiteLinkAndRollback:true,payrollRunBeforeAllocationAndCash:true,stockCorrectionBeforeHistoricalCloseAndExactReplay:true,historicalCloseWaitsOnCorrectionAndBothRollBack:true},globalLockOrderApproved:false},
+ ownershipBoundary:{catalogCoverageVerified:true,unresolvedFrontierCount:346,dependencyClosureApproved:false},
+ applicationSourceCohort:{scope:"exact source and dump provenance only",catalogRoots:1,rows:[{}],counts:{newCandidate:1,definitionOnly:0,structureOnly:0},ownershipApproved:false,dependencyClosureApproved:false,retirementApproved:false},
+ disposableRuntimeBoundary:{scope:"current disposable candidate runtime restriction inventory",databaseRoutines:Array.from({length:12},(_,i)=>({signature:"fixture-"+i,disposableDatabaseOnly:true})),triggerAttachments:[{}],localServerRoutes:{depositCorrections:{localDevelopmentOnly:true},offlineReadings:{localDevelopmentOnly:true}},hostedCompatibilityApproved:false,guardRemovalAuthorized:false,releaseAuthorized:false},
+ incomingCatalogReview:{ownershipFrontierUnchanged:346},sequenceAclReview:{ownerUnchanged:true,removedBrowserRoleGrants:["anon","authenticated"]},
+ protectedArchiveFingerprintReview:{identities:Array.from({length:10},(_,i)=>"identity-"+i),functionDefinitionAclOwnerAndModeMatched:true,relationAclOwnerAndApplicableRlsMatched:true,relationStructureVerified:true,relationStructureCount:6,fullExecutableDdlVerified:false,ownershipApproved:false,retirementApproved:false},
+ approvedSeedContent:{exactOwnerReviewedContent:true,operationalInstallAuthorized:false},
+ evidenceHashes:{...approvedSeedContentDigests,...Object.fromEntries(["verified-candidate-manifest.txt","independent-parity-report.json","local-accounting-document-closure.json","local-v2-preflight.json","local-browser-evidence.json","local-collector-race.json","a5-disposition.json","candidate-catalog.json","candidate-identity-comparison.json","historical-live-source-archive.json","reference-seed-committed-counts.json","target-readiness-probe.sql","restored-target-catalog-readiness.json","lock-cohort-probe.sql","restored-lock-cohort.txt","application-schema.sql","source-inventory.json"].map(name=>[name,"c".repeat(64)]))},
+ exposedRelationBoundary:{tables:177,rlsEnabled:177,dangerousBrowserGrants:0},
+ referenceSeed:{localRestorePassed:true,rows:150,releaseSeedAccepted:false},
+ knowledgeSeed:{localBootstrapPassed:true,articles:27,identityTransferApproved:false},
+ historicalReplayAccepted:false,ownershipApproved:false,globalCallerClosureApproved:false,globalLockOrderApproved:false,hostedDeletionAuthorized:false,releaseAuthorized:false,cbAFinalAccepted:false,destructiveAllowlist:[]};
+ return [revision,runs,acceptance,manifest];
+}
+test("aggregates four successful same-revision workflows without claiming final acceptance",()=>{
+ const r=evaluateUnifiedCandidate(...fixture());
+ assert.equal(r.technicalCandidatePassed,true);assert.equal(r.cbAFinalAccepted,false);
+ assert.equal(r.runs.reduce((sum,x)=>sum+x.jobCount,0),25);
+ assert.equal(r.unresolvedGates.length,7);
+ assert.equal(r.unresolvedGates.includes("HISTORICAL_REPLAY_ACCEPTANCE"),false);
+ assert.equal(r.unresolvedGates.includes("FULL_RUNTIME_BROWSER_ACCEPTANCE"),true);
+ assert.deepEqual(r.cleanStartBaseline,{status:"CLEAN_START_ROUTE_OWNER_APPROVED",
+  originalHistoricalReplay:{status:"ARCHIVED_NOT_ACCEPTED",historicalReplayAccepted:false,blocksCleanStart:false}});
+ assert.equal(r.batches.A5.exactOwnerReviewedSeedContent,true);
+ assert.equal(r.batches.A3_A4.historicalStockCorrectionAgainstRealCloseBothStartOrders,true);
+ assert.equal(r.batches.A3_A4.financeReplayWithLockedParents,true);
+ assert.equal(r.batches.A3_A4.interSiteGlAgainstActualMonthClose,true);
+ assert.equal(r.batches.A3_A4.interSiteTransferCalendarBeforeSettlement,true);
+ assert.equal(r.batches.A3_A4.interSiteGlBothCloseKeysBeforeGlSites,true);
+ assert.equal(r.batches.A3_A4.currentCloseWaitsOnInterSiteTransferThenRejects,true);
+ assert.equal(r.batches.A3_A4.accountBeforeSiteLinkAndRollback,true);
+ assert.equal(r.batches.A3_A4.payrollRunBeforeAllocationAndCash,true);
+ assert.equal(r.batches.A1_A2.isolatedLegacyCoverageAndCustodyVerified,true);
+ assert.equal(r.batches.A1_A2.hostedCutoverApproved,false);
+ assert.equal(r.batches.A3_A4.mountedFieldExactReplay,true);
+ assert.equal(r.batches.A3_A4.elapsed48HoursVerified,false);
+ assert.deepEqual(r.matchedEnvironmentOperationalVerification,{status:"OWNER_DEFERRED_NOT_RUN",blocksCurrentBatch:false,verified:false});
+ assert.equal(r.releaseAuthorized,false);
+});
+test("rejects stale, incomplete, failed, duplicated or widened evidence",()=>{
+ for(const mutate of [
+  x=>x[1][0].head_sha="b".repeat(40),x=>x[1][0].jobs[0].head_sha="b".repeat(40),
+  x=>x[2].browser.sameCycleRecoveryEvidence=undefined,x=>x[2].browser.sameCycleRecoveryEvidence.pendingReviewRows=2,
+  x=>delete x[2].browser.ownMountedFieldReplay,x=>x[2].browser.ownMountedFieldReplay.invoiceRows=1,
+  x=>x[2].browser.ownMountedFieldColdCapture.elapsed48Hours=true,x=>x[2].browser.hostedBrowserApproved=true,
+  x=>x[1][0].jobs.pop(),x=>x[1][0].jobs[1].id=x[1][0].jobs[0].id,x=>x[1][0].conclusion="failure",
+  x=>x[1][0].jobs[0].conclusion="skipped",x=>x[1][1].name=x[1][0].name,
+  x=>x[1][0].jobs[0].name="replacement-success",x=>x[1][0].workflow_id=x[1][1].workflow_id,
+  x=>x[1][1].jobs[0].id=x[1][0].jobs[0].id,
+  x=>delete x[2].evidenceHashes["historical-live-source-archive.json"],
+  x=>delete x[2].evidenceHashes["candidate-catalog.json"],
+  x=>delete x[2].evidenceHashes["candidate-identity-comparison.json"],
+  x=>delete x[2].evidenceHashes["target-readiness-probe.sql"],
+  x=>delete x[2].evidenceHashes["restored-lock-cohort.txt"],
+  x=>delete x[2].restoredLockCohort,
+  x=>x[2].restoredLockCohort.routines=9,
+ x=>x[2].restoredLockCohort.incomingFkWithReferentialWrites=33,
+ x=>delete x[2].restoredLockCohort.localFkDetailDigest,
+ x=>x[2].restoredLockCohort.localFkWithReferentialWrites=83,
+ x=>delete x[2].restoredLockCohort.incomingFkDetailDigest,
+  x=>x[2].restoredLockCohort.globalOrderApproved=true,
+  x=>delete x[2].evidenceHashes["restored-target-catalog-readiness.json"],
+  x=>delete x[2].evidenceHashes["reference-seed-projection.sql"],
+  x=>x[2].evidenceHashes["knowledge-seed-candidate.sql"]="e".repeat(64),
+  x=>x[2].approvedSeedContent.operationalInstallAuthorized=true,
+  x=>x[2].protectedArchiveFingerprintReview.identities[0]=x[2].protectedArchiveFingerprintReview.identities[1],
+  x=>x[2].protectedArchiveFingerprintReview.retirementApproved=true,
+  x=>x[2].protectedArchiveFingerprintReview.relationStructureCount=5,
+  x=>x[2].protectedArchiveFingerprintReview.relationStructureVerified=false,
+  x=>x[2].protectedArchiveFingerprintReview.fullExecutableDdlVerified=true,
+  x=>x[2].financialCorrections.accountingDocumentClosure.liabilityDifference=1,
+  x=>delete x[2].financialCorrections.signupDepositMountedRetryVerified,
+  x=>x[2].financialCorrections.signupDepositMountedRetryVerified=false,
+  x=>x[2].messaging.localV2Preflight.unfencedMessages=1,x=>x[2].browser.verificationOnlyReconnectVerified=false,
+  x=>delete x[2].collectorLockBoundary.scopedLockChecks.accountBeforeSiteLinkAndRollback,
+  x=>delete x[2].collectorLockBoundary.scopedLockChecks.interSiteGlAccountOrderAndReplay,
+  x=>x[2].collectorLockBoundary.scopedLockChecks.interSiteTransferAndGlBothStartOrders=false,
+  x=>x[2].collectorLockBoundary.scopedLockChecks.interSiteGlExpenseBothStartOrders=false,
+  x=>delete x[2].collectorLockBoundary.scopedLockChecks.interSiteGlExpenseBothStartOrders,
+  x=>x[2].collectorLockBoundary.scopedLockChecks.interSiteGlAgainstActualMonthClose=false,
+  x=>delete x[2].collectorLockBoundary.scopedLockChecks.interSiteGlAgainstActualMonthClose,
+  x=>x[2].collectorLockBoundary.scopedLockChecks.interSiteTransferCalendarBeforeSettlement=false,
+  x=>delete x[2].collectorLockBoundary.scopedLockChecks.interSiteTransferCalendarBeforeSettlement,
+  x=>x[2].collectorLockBoundary.scopedLockChecks.interSiteGlBothCloseKeysBeforeGlSites=false,
+  x=>delete x[2].collectorLockBoundary.scopedLockChecks.interSiteGlBothCloseKeysBeforeGlSites,
+  x=>x[2].collectorLockBoundary.scopedLockChecks.currentCloseWaitsOnInterSiteTransferThenRejects=false,
+  x=>delete x[2].collectorLockBoundary.scopedLockChecks.currentCloseWaitsOnInterSiteTransferThenRejects,
+  x=>x[2].collectorLockBoundary.scopedLockChecks.payrollRunBeforeAllocationAndCash=false,
+  x=>delete x[2].collectorLockBoundary.scopedLockChecks.stockCorrectionBeforeHistoricalCloseAndExactReplay,
+  x=>x[2].collectorLockBoundary.scopedLockChecks.stockCorrectionBeforeHistoricalCloseAndExactReplay=false,
+  x=>delete x[2].collectorLockBoundary.scopedLockChecks.historicalCloseWaitsOnCorrectionAndBothRollBack,
+  x=>x[2].collectorLockBoundary.revision="b".repeat(40),x=>x[2].sequenceAclReview.ownerUnchanged=false,
+  x=>x[2].applicationSourceCohort.ownershipApproved=true,
+  x=>x[2].applicationSourceCohort.catalogRoots=2,
+  x=>delete x[2].disposableRuntimeBoundary,
+  x=>x[2].disposableRuntimeBoundary.databaseRoutines.pop(),
+  x=>x[2].disposableRuntimeBoundary.hostedCompatibilityApproved=true,
+  x=>x[2].disposableRuntimeBoundary.guardRemovalAuthorized=true,
+  x=>x[2].disposableRuntimeBoundary.localServerRoutes.offlineReadings.localDevelopmentOnly=false,
+  x=>x[2].ownershipBoundary.dependencyClosureApproved=true,x=>x[2].cbAFinalAccepted=true,
+  x=>x[3].delete("independent_a2_legacy_scope_and_custody_passed"),
+  x=>x[3].set("independent_a2_legacy_scope_and_custody_passed","false"),
+  x=>x[3].delete("independent_finance_fk_parent_replay_passed"),
+  x=>x[3].set("independent_finance_fk_parent_replay_passed","false"),
+  x=>x[2].destructiveAllowlist.push("public.example"),x=>x[3].set("commit","b".repeat(40))
+ ]){
+  const args=fixture();mutate(args);assert.throws(()=>evaluateUnifiedCandidate(...args));
+ }
+});
+
+test("A5 aggregation rejects substitute archive bytes before trusting summaries",()=>{
+ const reviewed=Buffer.from('{"scope":"reviewed"}');
+ const substitute=Buffer.from('{"scope":"replacement"}');
+ assert.throws(()=>verifyUnifiedA5Review(revision,fixture()[2],{},{},{},{},{},substitute,reviewed),
+  /protected archive differs from reviewed source/);
+});

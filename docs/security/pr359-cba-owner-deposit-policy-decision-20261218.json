@@ -1,0 +1,15 @@
+{
+  "format": "powerhub-cba-owner-deposit-policy-decision-v1",
+  "decision": "APPROVED",
+  "approvedBy": "Mosab Abdelmalek",
+  "authority": "PowerHub project owner",
+  "recordedAt": "2026-12-18T18:34:39+02:00",
+  "policyPath": "docs/security/pr359-cba-refundable-deposit-accounting-mapping-20261218.md",
+  "policySha256": "ab4cdae3fd0a2152927c35d9553dac4e0685263e402a48a6fcbeab4925c84c0c",
+  "scope": "PowerHub default policy for refundable subscriber deposits and source-backed corrections",
+  "bulkImportedDepositAmounts": "STATISTICS_ONLY_NO_FINANCIAL_POSTING",
+  "realOpeningBalancesApproved": false,
+  "professionalCertification": false,
+  "hostedCutoverAuthorized": false,
+  "releaseAuthorized": false
+}

@@ -2,11 +2,18 @@
  * Exact decimal conversion helpers for amounts stored as PostgreSQL numeric(…, 2).
  * Use integer minor units for arithmetic to avoid IEEE-754 rounding errors.
  */
+const exactDecimalMoney = /^([+-]?)(\d+)(?:\.(\d{1,2}))?$/;
+
+/** Check the decimal representation sent to PostgreSQL, not value * 100. */
+export function hasExactCentPrecision(value: number): boolean {
+  return exactDecimalMoney.test(String(value));
+}
+
 export function decimalAmountToMinorUnits(value: string | number | bigint | null | undefined): bigint {
   if (value == null) return 0n;
 
   const raw = String(value).trim();
-  const match = /^([+-]?)(\d+)(?:\.(\d{1,2}))?$/.exec(raw);
+  const match = exactDecimalMoney.exec(raw);
   if (!match) {
     throw new Error("Invalid monetary amount; expected a decimal with at most two fractional digits.");
   }

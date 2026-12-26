@@ -17,7 +17,17 @@ function providerError(response: Response, body: unknown) {
   return `رفض المزود طلب الاختبار (${response.status}).`;
 }
 
+export function messagingProviderProbesAllowed() {
+  return process.env.POWERHUB_CLOUDFLARE_PAGES !== "1" ||
+    process.env.POWERHUB_PAGES_MESSAGING_PROBES === "enabled";
+}
+
+export const messagingProviderProbePaused = "فحص الاتصال بمزوّد المراسلات غير مفعّل أثناء تجهيز Cloudflare Pages.";
+
 export async function probeMessagingConnection(input: MessagingConnectionInput, fetcher: FetchLike = fetch): Promise<ConnectionProbeResult> {
+  if (!messagingProviderProbesAllowed()) {
+    return { ok: false, mode: "configuration", message: messagingProviderProbePaused };
+  }
   if (input.channel === "whatsapp") {
     if (input.provider !== "meta_whatsapp_cloud") return { ok: false, mode: "configuration", message: "اختبار WhatsApp الحي متاح حالياً لمزود Meta WhatsApp Cloud فقط." };
     if (!input.phoneNumberId) return { ok: false, mode: "configuration", message: "أدخل Phone Number ID لاختبار اتصال WhatsApp." };

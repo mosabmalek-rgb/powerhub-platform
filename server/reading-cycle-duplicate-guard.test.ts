@@ -34,7 +34,7 @@ describe("single operational reading per configured cycle", () => {
 
   it("checks saved mobile operations before upload and delegates race-safe duplicate handling to the atomic RPC", () => {
     const priorLookup = mobileApi.indexOf('.eq("client_operation_id", input.clientOperationId)');
-    const upload = mobileApi.indexOf("storagePut(");
+    const upload = mobileApi.indexOf("storagePutPrivate(");
     const atomicWrite = mobileApi.indexOf('rpc("powerhub_mobile_create_field_reading"');
     expect(priorLookup).toBeGreaterThan(-1);
     expect(upload).toBeGreaterThan(priorLookup);

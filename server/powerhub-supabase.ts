@@ -1,7 +1,8 @@
+import { parseReadingCycleInstant } from "../shared/reading-cycle-instant";
 import { TRPCError } from "@trpc/server";
 import { applyStaffCapabilityOverrides, defaultCapabilitiesForRole, powerCapabilityLabels, type PowerCapability, type PowerRole } from "../shared/powerhub-rbac";
 import { supabaseAdmin } from "./supabase-admin";
-import { parseSubscriberUsageCount } from "./tenant-subscriber-usage";
+import { parseSubscriberUsageCount, parseSubscriberQuotaSummary } from "./tenant-subscriber-usage";
 import { measureB5Stage } from "./b5-request-trace";
 import { recordTenantSearchMetric } from "./tenant-search-telemetry";
 import { requireTenantSubscription } from "./subscription-access";
@@ -109,6 +110,7 @@ type ResolvedSupabaseSiteAccess = {
   usesPermissionOverride: boolean;
   isPlatformAdmin: boolean;
   deniedCapabilities: PowerCapability[];
+  offlineReadingEntitlementUntil?: number;
 };
 
 // B5.20: one database-fresh snapshot per authorization decision. No permission
@@ -125,7 +127,11 @@ type SiteAccessSnapshot = {
   role_policies: { role: string; capability: string; is_allowed: boolean }[];
 };
 
-async function resolveSupabaseSiteAccessDetails(userId: number, siteId: number): Promise<ResolvedSupabaseSiteAccess> {
+function denyOfflineReadingEntitlement(): never {
+  throw new TRPCError({ code: "FORBIDDEN", message: "الفرع أو الصلاحية لا يسمحان بتسجيل القراءات دون اتصال." });
+}
+
+async function resolveSupabaseSiteAccessDetails(userId: number, siteId: number, offlineReadingOnly = false): Promise<ResolvedSupabaseSiteAccess> {
   const startedAt = performance.now();
   const { data, error } = await measureB5Stage("siteAccessRpc", () =>
     supabaseAdmin().rpc("powerhub_site_access_snapshot", {
@@ -156,6 +162,9 @@ async function resolveSupabaseSiteAccessDetails(userId: number, siteId: number):
       stage: "powerhub_site_access_snapshot", outcome, totalMs,
     });
   };
+  if (offlineReadingOnly && (user.role !== "user" || user.platform_role !== null || site.status !== "active")) {
+    denyOfflineReadingEntitlement();
+  }
   if (platformAdmin) {
     reportLatency("platform_admin");
     return {
@@ -186,6 +195,7 @@ async function resolveSupabaseSiteAccessDetails(userId: number, siteId: number):
     .filter((x) => x.role === role && x.is_allowed === false)
     .map((x) => x.capability)
     .filter((cap): cap is PowerCapability => allCapabilities.includes(cap as PowerCapability));
+  if (offlineReadingOnly && (!activeSubscription || member.role === "owner")) denyOfflineReadingEntitlement();
   if (member.role === "owner") {
     const ownerOverrides = asList(snapshot.member_overrides);
     const permissions = applyStaffCapabilityOverrides(allCapabilities, ownerOverrides);
@@ -197,8 +207,9 @@ async function resolveSupabaseSiteAccessDetails(userId: number, siteId: number):
     };
   }
   const profiles = asList(snapshot.staff_profiles);
-  const profile = profiles.find((p) => Number(p.site_id) === siteId) ??
-    profiles.find((p) => p.site_id === null);
+  const directProfiles = profiles.filter((p) => Number(p.site_id) === siteId);
+  if (offlineReadingOnly && directProfiles.length !== 1) denyOfflineReadingEntitlement();
+  const profile = directProfiles[0] ?? profiles.find((p) => p.site_id === null);
   if (!profile) throw new TRPCError({ code: "FORBIDDEN", message: "لا يوجد تعيين فعال لك في هذه المحطة." });
   if (isSuspended(now, dateOrNull(profile.suspension_started_at), dateOrNull(profile.suspension_ends_at))) {
     throw new TRPCError({ code: "FORBIDDEN", message: "هذا التعيين موقوف مؤقتًا." });
@@ -212,12 +223,55 @@ async function resolveSupabaseSiteAccessDetails(userId: number, siteId: number):
   }
   const overrides = asList(snapshot.staff_overrides).filter((o) => Number(o.profile_id) === Number(profile.id));
   permissions = applyStaffCapabilityOverrides(permissions, overrides);
+  const deniedCapabilities = policyDeny(role);
+  let offlineReadingEntitlementUntil: number | undefined;
+  if (offlineReadingOnly) {
+    if (role !== "technician" || !Array.isArray(snapshot.role_policies) ||
+        !Array.isArray(snapshot.staff_overrides) || !Array.isArray(snapshot.custom_roles) ||
+        (["recordReadings", "accessFieldApp"] as const).some((cap) =>
+          !permissions.includes(cap) || deniedCapabilities.includes(cap))) denyOfflineReadingEntitlement();
+
+    const expiry = (value: string | null): number | null => {
+      if (value === null) return null;
+      const parsed = parseReadingCycleInstant(value);
+      if (!parsed) denyOfflineReadingEntitlement();
+      return parsed.millis;
+    };
+    const subscriptionEnd = expiry(subscription?.ends_at ?? null);
+    const membershipEnd = expiry(member.expires_at);
+    const suspensionStart = expiry(profile.suspension_started_at);
+    const suspensionEnd = expiry(profile.suspension_ends_at);
+    if (subscriptionEnd === null ||
+        (suspensionStart === null) !== (suspensionEnd === null) ||
+        (suspensionStart !== null && suspensionEnd !== null && suspensionStart >= suspensionEnd)) {
+      denyOfflineReadingEntitlement();
+    }
+    const deadline = Math.min(subscriptionEnd, membershipEnd ?? Infinity,
+      suspensionStart !== null && suspensionStart > now.getTime() ? suspensionStart : Infinity);
+    offlineReadingEntitlementUntil = Math.floor(deadline / 1000);
+    if (offlineReadingEntitlementUntil <= Math.floor(now.getTime() / 1000)) denyOfflineReadingEntitlement();
+  }
   reportLatency("staff");
   return {
     role, permissions, tenantId, invoiceDueDays, invoiceDueHours,
     usesPermissionOverride: explicit || Boolean(profile.custom_role_id) || overrides.length > 0,
-    isPlatformAdmin: false, deniedCapabilities: policyDeny(role),
+    isPlatformAdmin: false, deniedCapabilities,
+    ...(offlineReadingEntitlementUntil === undefined ? {} : { offlineReadingEntitlementUntil }),
   };
+}
+
+/** Fresh branch entitlement only. The caller still needs current Supabase
+ * authentication, an authoritative device reservation, and the real cycle. */
+export async function resolveSupabaseOfflineReadingEntitlement(userId: number, siteId: number) {
+  if (![userId, siteId].every((id) => Number.isSafeInteger(id) && id > 0)) denyOfflineReadingEntitlement();
+  const access = await resolveSupabaseSiteAccessDetails(userId, siteId, true);
+  if (access.offlineReadingEntitlementUntil === undefined) denyOfflineReadingEntitlement();
+  const { data, error } = await supabaseAdmin().from("tenants").select("id,status")
+    .eq("id", access.tenantId).maybeSingle();
+  if (error) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر التحقق من حالة المؤسسة في Supabase." });
+  if (Number(data?.id) !== access.tenantId || data?.status !== "active" ||
+      access.offlineReadingEntitlementUntil <= Math.floor(Date.now() / 1000)) denyOfflineReadingEntitlement();
+  return { tenantId: access.tenantId, siteId, entitlementUntil: access.offlineReadingEntitlementUntil };
 }
 
 export async function resolveSupabaseSiteAccess(userId: number, siteId: number): Promise<{ role: PowerRole; permissions: PowerCapability[]; tenantId: number; usesPermissionOverride: boolean }> {
@@ -1640,27 +1694,6 @@ function objectValue(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 }
 
-function configuredSubscriberLimit(plan: string, value: unknown) {
-  const defaults: Record<string, number> = { basic: 150, advanced: 300, professional: 500, business: 750, vip: 900 };
-  const limits = objectValue(objectValue(value).limits);
-  const candidate = limits[plan];
-  const parsed = typeof candidate === "number" ? candidate : typeof candidate === "string" ? Number(candidate) : NaN;
-  return Number.isInteger(parsed) && parsed >= 0 && parsed <= 100000 ? parsed : (defaults[plan] ?? defaults.basic);
-}
-
-function subscriberOverride(tenantId: number, value: unknown) {
-  const override = objectValue(objectValue(objectValue(value).overrides)[String(tenantId)]);
-  const candidate = override.subscriberLimit;
-  return typeof candidate === "number" && Number.isInteger(candidate) && candidate >= 0 ? candidate : undefined;
-}
-
-function isMissingSubscriberQuotaSummaryRpc(error: { code?: string; message?: string } | null | undefined) {
-  if (!error) return false;
-  return error.code === "PGRST202"
-    || error.code === "42883"
-    || /could not find .*powerhub_subscriber_quota_summary.*schema cache|function .*powerhub_subscriber_quota_summary.*does not exist/i.test(error.message ?? "");
-}
-
 function requireSubscriberUsageCount(value: unknown): number {
   try {
     return parseSubscriberUsageCount(value);
@@ -1671,55 +1704,19 @@ function requireSubscriberUsageCount(value: unknown): number {
 
 export async function getSupabaseOwnerSubscriberQuota(tenantId: number) {
   const admin = supabaseAdmin();
-  // The legacy summary counts archived rows. Keep its package and limit metadata
-  // while obtaining the agreed nonarchived count independently, in parallel.
-  // The atomic writer is authoritative; these separate reads are advisory.
-  const [summary, countResult] = await Promise.all([
-    admin.rpc("powerhub_subscriber_quota_summary", { p_tenant_id: tenantId }),
-    admin.from("subscribers").select("id", { count: "exact", head: true })
-      .eq("tenant_id", tenantId).is("archived_at", null),
+  const [summary, subscription] = await Promise.all([
+    admin.rpc("powerhub_subscriber_quota_summary_v2", { p_tenant_id: tenantId }),
+    admin.from("tenant_subscriptions").select("package_code").eq("tenant_id", tenantId)
+      .order("created_at", { ascending: false }).limit(1).maybeSingle(),
   ]);
-  if (countResult.error) {
-    throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر احتساب استهلاك المشتركين." });
-  }
-  const currentCount = requireSubscriberUsageCount(countResult.count);
-  if (!summary.error) {
-    const row = Array.isArray(summary.data) ? summary.data[0] : null;
-    if (!row) throw new TRPCError({ code: "NOT_FOUND", message: "مساحة صاحب المولد غير موجودة." });
-    const plan = String(row.package_code ?? "");
-    const rawLimit = row.quota_limit;
-    const parsedLimit = typeof rawLimit === "number" || typeof rawLimit === "string" ? Number(rawLimit) : NaN;
-    const limit = Number.isFinite(parsedLimit) ? Math.max(0, parsedLimit) : configuredSubscriberLimit(plan, null);
-    return { limit, currentCount, remaining: Math.max(0, limit - currentCount), plan };
-  }
-
-  if (!isMissingSubscriberQuotaSummaryRpc(summary.error)) {
+  if (summary.error || subscription.error) {
     throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر تحميل حصة المشتركين من Supabase." });
   }
-
-  // Only missing-function errors select the legacy metadata fallback.
-  // Reuse the same validated usage count; do not count a second time.
-  const [tenantResult, quotaResult] = await Promise.all([
-    admin.from("tenant_subscriptions")
-      .select("package_code")
-      .eq("tenant_id", tenantId)
-      .order("created_at", { ascending: false })
-      .limit(1)
-      .maybeSingle(),
-    admin.rpc("powerhub_effective_tenant_quota", { p_tenant_id: tenantId, p_resource: "subscribers" }),
-  ]);
-  if (tenantResult.error || quotaResult.error) {
-    throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر تحميل حصة المشتركين من Supabase." });
+  try {
+    return { ...parseSubscriberQuotaSummary(summary.data), plan: String(subscription.data?.package_code ?? "") };
+  } catch {
+    throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر تأكيد عقد حصة المشتركين." });
   }
-  if (!tenantResult.data) throw new TRPCError({ code: "NOT_FOUND", message: "مساحة صاحب المولد غير موجودة." });
-  const plan = String(tenantResult.data.package_code ?? "");
-  const quotaData = Array.isArray(quotaResult.data) ? quotaResult.data[0] : quotaResult.data;
-  const rawLimit = typeof quotaData === "object" && quotaData !== null && "quota_limit" in quotaData
-    ? (quotaData as { quota_limit?: unknown }).quota_limit
-    : quotaData;
-  const parsedLimit = typeof rawLimit === "number" || typeof rawLimit === "string" ? Number(rawLimit) : NaN;
-  const limit = Number.isFinite(parsedLimit) ? Math.max(0, parsedLimit) : configuredSubscriberLimit(plan, null);
-  return { limit, currentCount, remaining: Math.max(0, limit - currentCount), plan };
 }
 
 export type SupabaseQuotaResource = "subscribers" | "platformUser" | "fieldUser" | "branch" | "sms";
@@ -1797,9 +1794,12 @@ export async function recordSupabaseSubscriberQuotaAlert(input: {
   tenantId: number;
   siteId: number;
   userId: number;
-  quota: { limit: number; currentCount: number; remaining: number; plan: string };
+  quota: { limit: number | null; currentCount: number; remaining: number | null; plan: string };
   blockedAttempt?: boolean;
 }) {
+  // Unlimited is not a numeric zero quota. Refresh policy and count together.
+  const fresh = await getSupabaseOwnerSubscriberQuota(input.tenantId);
+  if (fresh.limit === null || !fresh.eligible || !fresh.enabled) return { recorded: false, alertId: null };
   return recordSupabaseQuotaAlert({
     tenantId: input.tenantId,
     siteId: input.siteId,
@@ -1809,7 +1809,8 @@ export async function recordSupabaseSubscriberQuotaAlert(input: {
     // The caller snapshot predates the mutation and may be stale under concurrency.
     // Resolve an exact, tenant-wide nonarchived count at alert time instead.
     // Keep the existing numeric limit contract until writer entitlement parity is approved.
-    quotaLimit: input.quota.limit,
+    currentCount: fresh.currentCount,
+    quotaLimit: fresh.limit,
   });
 }
 

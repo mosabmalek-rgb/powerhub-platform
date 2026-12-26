@@ -23,7 +23,8 @@ const addonLabels: Record<string, string> = {
   sms: "رسائل",
 };
 
-function LimitCard({ label, used, limit }: { label: string; used: number; limit: number }) {
+function LimitCard({ label, used, limit }: { label: string; used: number; limit: number | null }) {
+  if (limit === null) return <div className="rounded-2xl border border-white/8 p-4"><p>{label}</p><p>غير محدودة</p><p>المستخدم {number(used)}</p></div>;
   const pct = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0;
   return (
     <div className="rounded-2xl border border-white/8 bg-white/[.018] p-4">
@@ -107,7 +108,7 @@ export default function AdminOwnerSubscriptionProfilePage() {
                 <CardContent className="p-5">
                   <UsersRound className="h-5 w-5 text-[#F5B800]" />
                   <p className="mt-3 text-xs text-slate-500">المشتركون</p>
-                  <p className="mt-1 text-2xl font-extrabold text-white">{number(row.usage.subscribers)} / {number(row.limits.subscribers)}</p>
+                  <p className="mt-1 text-2xl font-extrabold text-white">{number(row.usage.subscribers)} / {row.limits.subscribers===null?"غير محدودة":number(row.limits.subscribers)}</p>
                 </CardContent>
               </Card>
             </div>

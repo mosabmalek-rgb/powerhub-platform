@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { mobileSyncApproveInput, mobileSyncBulkApprovalInput, mobileSyncReadingDetailInput, mobileSyncReadingsInput, mobileSyncSummaryInput } from "./powerhub";
+import { readFileSync } from "node:fs";
+import { mobileSyncPageIds, mobileSyncApproveInput, mobileSyncBulkApprovalInput, mobileSyncReadingDetailInput, mobileSyncReadingsInput, mobileSyncSummaryInput } from "./powerhub";
 
 describe("mobile sync reading details input", () => {
   it("accepts a scoped reading-details request and supplies safe pagination defaults", () => {
@@ -49,5 +50,39 @@ describe("mobile sync summary filter contract", () => {
 
   it("rejects invalid technician filters", () => {
     expect(mobileSyncSummaryInput.safeParse({ siteId: 16, userId: 0 }).success).toBe(false);
+  });
+});
+
+
+describe("mobile sync page subscriber lookup IDs", () => {
+  it("deduplicates numeric and canonical string IDs without limiting them to the first thousand subscribers", () => {
+    expect(mobileSyncPageIds([10001, "10002", 10001, "10001", 10003])).toEqual([10001, 10002, 10003]);
+  });
+  it("preserves the first occurrence order for a full bounded page", () => {
+    const ids = Array.from({ length: 100 }, (_, i) => 12000 - i);
+    expect(mobileSyncPageIds(ids.flatMap(id => [String(id), id]))).toEqual(ids);
+  });
+  it("returns no lookup IDs for an empty page", () => {
+    expect(mobileSyncPageIds([])).toEqual([]);
+  });
+  it("ignores invalid or imprecise identifiers", () => {
+    expect(mobileSyncPageIds([null, undefined, true, false, "", "001", "1e3", "1.2", -1, 0, 1.2, Number.MAX_SAFE_INTEGER + 1, "9007199254740992", 4])).toEqual([4]);
+  });
+});
+
+
+describe("mobile sync bulk approval paging contract", () => {
+  it("uses deterministic audit ordering and canonical reading IDs", () => {
+    const source = readFileSync("server/powerhub.ts", "utf8");
+    const bulk = source.split("approveAllAndIssue: protectedProcedure.input(mobileSyncBulkApprovalInput)")[1];
+    expect(bulk).toBeDefined();
+    expect(bulk).toContain('.order("created_at", { ascending: false })\n          .order("id", { ascending: false })');
+    expect(bulk).toContain("mobileSyncPageIds([audit.entity_id])");
+  });
+  it("distinguishes unavailable audit and reading results from genuinely empty pages", () => {
+    const bulk = readFileSync("server/powerhub.ts", "utf8").split("approveAllAndIssue: protectedProcedure.input(mobileSyncBulkApprovalInput)")[1];
+    expect(bulk).toContain("auditError || !Array.isArray(pageRows)");
+    expect(bulk).toContain("candidateError || !Array.isArray(candidateReadings)");
+    expect(bulk).toContain("readingsError || !Array.isArray(readingRows)");
   });
 });

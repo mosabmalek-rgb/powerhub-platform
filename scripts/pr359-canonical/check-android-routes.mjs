@@ -8,9 +8,55 @@ import path from 'node:path';
 // This is path/method-only verification, NOT HTTP payload, auth or behavior.
 const ANDROID_SOURCE='scripts/pr359-canonical/fixtures/android-field-reading-api.kt';
 export const ANDROID_SOURCE_BLOB='8a4da94bfabe14839f1cce9aec60cf06879479d6';
-export const ANDROID_HEAD='a4e8c2d077022146e71e8a47d2fc6377e92d8b9c';
+export const ANDROID_HEAD='a54f299c55a0424a84ff7e4e852e69aad8bcc18b';
+export const ANDROID_CI_RUN=49597581992;
+export const ANDROID_PR=18;
 export const SERVER_DELTA='/api/mobile/v1/subscribers/delta';
 const hashGitBlob=b=>createHash('sha1').update('blob '+b.length+'\0').update(b).digest('hex');
+// Restrict this checker to the pinned Retrofit DTO grammar. Do not infer
+// Gson behavior, application logic, or deployed compatibility from JSON shape.
+export function androidResponseChecker(source, expectedBlob) {
+ assert.equal(hashGitBlob(Buffer.from(source,'utf8')),expectedBlob,'unreviewed Android Retrofit source drift');
+ const classes=new Map();
+ for(const m of source.matchAll(/\bdata class (\w+)\s*\(([^()]*)\)/g)){
+  assert.ok(!classes.has(m[1]),'duplicate Android DTO '+m[1]);
+  const fields=m[2].split(',').map(field=>{
+   const part=field.trim().match(/^val (\w+): (\w+(?:<\w+>)?)(\?)?(?:\s*=\s*(null|true|false|[0-9]+))?$/);
+   assert.ok(part,'unsupported Android DTO syntax in '+m[1]);
+   return {name:part[1],type:part[2],nullable:!!part[3],defaulted:!!part[4]};
+  });
+  assert.equal(new Set(fields.map(f=>f.name)).size,fields.length,'duplicate Android DTO field');
+  classes.set(m[1],fields);
+ }
+ function check(type,value,at){
+  const list=type.match(/^List<(\w+)>$/);
+  if(list){
+   assert.ok(Array.isArray(value),at+' must be an array');
+   return value.forEach((item,i)=>check(list[1],item,at+'['+i+']'));
+  }
+  if(type==='String'||type==='Boolean'){
+   assert.ok(typeof value===type.toLowerCase(),at+' must be '+type);
+   return;
+  }
+  if(type==='Int'||type==='Long'){
+   assert.ok(Number.isSafeInteger(value) && (type!=='Int'||Math.abs(value+(value<0?1:0))<=2147483647),at+' must be a wire-safe '+type);
+   return;
+  }
+  if(type==='Double'){
+   assert.ok(Number.isFinite(value),at+' must be a finite Double');return;
+  }
+  const fields=classes.get(type);
+  assert.ok(fields,'unrecognized Android DTO '+type);
+  assert.ok(value&&typeof value==='object'&&!Array.isArray(value),at+' must be an object');
+  for(const f of fields){
+   const loc=at+'.'+f.name;
+   if(!Object.hasOwn(value,f.name)){assert.ok(f.defaulted||f.nullable,loc+' is missing');continue;}
+   if(value[f.name]===null&&f.nullable)continue;
+   check(f.type,value[f.name],loc);
+  }
+ }
+ return (type,value)=>check(type,value,type);
+}
 function uniqueRoutes(matches,kind){
  const entries=new Map();
  for(const x of matches){
@@ -53,7 +99,7 @@ export function compareMobileRoutes(androidSource,serverSource,expectedAndroidBl
  assert.deepEqual(serverOnly,[],'unexpected server-only endpoints; review contract');
  assert.ok(serverMap.has('GET '+SERVER_DELTA));
  assert.ok(androidMap.has('GET /api/mobile/v1/subscribers'));
- assert.ok(androidMap.has('GET '+SERVER_DELTA),'merged Android must declare the E51 Delta route');
+ assert.ok(androidMap.has('GET '+SERVER_DELTA),'pinned Android source must declare the E51 Delta route');
  const paths=android.map(x=>x.path);
  assert.ok(paths.every(x=>x.startsWith('/api/mobile/v1/')));
  return {
@@ -70,7 +116,10 @@ export function compareMobileRoutes(androidSource,serverSource,expectedAndroidBl
   android_delta_end_to_end_verified:false,
   android_payload_and_error_contracts_verified:false,
   android_runtime_http_verified:false,
-  android_app_code_ci_verified_on_merged_source:true,
+  android_pull_request:ANDROID_PR,
+  android_ci_run:ANDROID_CI_RUN,
+  android_app_code_ci_verified_on_pinned_pr_head:true,
+  android_app_code_ci_verified_on_merged_source:false,
   runtime_call_graph_complete:false,
   app_owned_approved:false,canonical_baseline_approved:false,
   staging_inplace_go:false,production_inplace_go:false,pr359_merge_go:false,
@@ -86,7 +135,8 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(path.resolve(process.argv[1]
  const result=compareMobileRoutes(android,server,ANDROID_SOURCE_BLOB);
  if(args.length)writeFileSync(args[1],JSON.stringify(result,null,2)+'\n');
  console.log(JSON.stringify({
-  format:result.format,android_routes:result.android_methods_and_paths_verified,
+  format:result.format,android_head:result.android_head,android_ci_run:result.android_ci_run,
+  android_routes:result.android_methods_and_paths_verified,
   matched:result.matched_android_routes,server_only:result.server_only_routes.map(x=>x.path),
   android_delta_implemented:result.android_delta_endpoint_declared,
   delta_accepted:result.android_delta_end_to_end_verified,
