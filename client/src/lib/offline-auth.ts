@@ -325,7 +325,9 @@ export async function getValidOfflineAuthLease(expectedUserId?: string): Promise
     if (fence === undefined) return null;
     const stored = await readRecord<StoredLease>(LEASE_STORE, LEASE_KEY);
     if (!stored) return null;
-    if (stored.expiresAt <= Date.now()) {
+    const observedAt = Date.now();
+    if (observedAt < stored.issuedAt) return null;
+    if (stored.expiresAt <= observedAt) {
       // An observed expired lease must not revive if the clock goes back,
       // but its cleanup may not delete a newer row written by another tab.
       await deleteObservedExpiredLease(stored);
@@ -338,7 +340,9 @@ export async function getValidOfflineAuthLease(expectedUserId?: string): Promise
 
     if ((stored.revocationFence ?? null) !== fence || !(await verifyLease(stored)) ||
         readOfflineAuthRevocationFence() !== fence) return null;
-    if (stored.expiresAt <= Date.now()) {
+    const verifiedAt = Date.now();
+    if (verifiedAt < stored.issuedAt) return null;
+    if (stored.expiresAt <= verifiedAt) {
       await deleteObservedExpiredLease(stored);
       return null;
     }

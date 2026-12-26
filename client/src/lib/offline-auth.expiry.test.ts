@@ -132,3 +132,26 @@ describe("signed offline lease boundary", () => {
     expect(await getValidOfflineAuthLease("disposable-user")).toEqual(renewed);
   });
 });
+
+it("denies a signed lease if the clock goes before its issuance", async () => {
+  const storage = leaseStorage();
+  vi.stubGlobal("indexedDB", storage.indexedDB);
+  vi.stubGlobal("crypto", webcrypto);
+  vi.stubGlobal("navigator", { onLine: true });
+  const values = new Map<string,string>();
+  vi.stubGlobal("window", { localStorage: { getItem: (key: string) => values.get(key) ?? null } });
+  const issued = 1_820_000_000_000;
+  const clock = vi.spyOn(Date,"now").mockReturnValue(issued);
+  try {
+    const lease = await renewOfflineAuthLease("disposable-user");
+    expect(lease?.issuedAt).toBe(issued);
+    expect(await getValidOfflineAuthLease("disposable-user")).toEqual(lease);
+    clock.mockReturnValue(issued-1);
+    expect(await getValidOfflineAuthLease("disposable-user")).toBeNull();
+    clock.mockReturnValue(issued);
+    expect(await getValidOfflineAuthLease("disposable-user")).toEqual(lease);
+  } finally {
+    clock.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
