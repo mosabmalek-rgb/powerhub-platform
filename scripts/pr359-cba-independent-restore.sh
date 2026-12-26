@@ -359,6 +359,7 @@ node --input-type=module -e '
  [[ "$(runtime_sql -qAt -c "SELECT to_jsonb(p)::text FROM public.platform_settings p WHERE p.setting_key='powerhub_public_url';" </dev/null)" == "$url_before" ]]
  echo 'PR359_CBA_LOCAL_PUBLIC_URL_BOOTSTRAP_PASS; all three runtime resolvers; exact replay; no delivery'
  runtime_sql -v cba_expected_correction_tables=5 < supabase/tests/pr359_cba_clean_start_boundary.sql
+ runtime_sql < supabase/tests/pr359_cba_first_company_package_rollback.sql
  runtime_sql < supabase/tests/pr359_cba_composed_runtime_role.sql; runtime_sql -qAt < supabase/tests/pr359_cba_a5_shared_frontier.sql
  {
   sed '$d' supabase/tests/pr359_cba_composed_a2_positive_run.sql

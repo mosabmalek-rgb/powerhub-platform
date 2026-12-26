@@ -63,6 +63,7 @@ const candidateRoots=[
   "docs/security/pr359-cb-a-knowledge-seed-candidate-20261209.sql",
   "docs/security/pr359-cba-owner-baseline-direction-20261219.md",
   "supabase/tests/pr359_cba_clean_start_boundary.sql",
+  "supabase/tests/pr359_cba_first_company_package_rollback.sql",
   "scripts/pr359-cba-knowledge-source-check.mjs",
   "scripts/pr359-cba-source-package.mjs",
   "scripts/pr359-cba-reference-seed-payload.sql",
