@@ -77,6 +77,10 @@ INSERT INTO public.powerhub_message_automation_runs(tenant_id,site_id,automation
  FROM unnest(ARRAY[20,30]) a CROSS JOIN unnest(ARRAY['expired','finished']) occ;
 INSERT INTO public.powerhub_message_automation_runs(tenant_id,site_id,automation_id,occurrence_key,status,lease_until)
  VALUES(1,21,40,'legacy','processing',clock_timestamp()-interval '1 day');
+INSERT INTO public.powerhub_message_automations(id,tenant_id,event_type,template_id,site_id,send_type,schedule_type)
+ VALUES(50,1,'payment_received',50,21,'automatic','none');
+INSERT INTO public.powerhub_message_automation_runs(tenant_id,site_id,automation_id,occurrence_key,status,lease_until,producer_attempt_id)
+ VALUES(1,21,50,'recover','processing',clock_timestamp()-interval '1 day','cba00000-0000-4000-8000-000000000001');
 INSERT INTO public.subscribers VALUES(100,1,21,'5550100');
 INSERT INTO public.powerhub_message_templates VALUES(50,1,true,'sms');
 INSERT INTO public.invoices VALUES
@@ -88,7 +92,7 @@ INSERT INTO public.payments VALUES
  (303,1,21,100,200,'completed','invoice_payment'),
  (304,1,21,100,200,'pending','invoice_payment');
 INSERT INTO public.powerhub_payment_completion_targets_v2 VALUES
- (301,1,21,20),(302,1,21,20),(303,1,22,20),(304,1,21,20);
+ (301,1,21,20),(302,1,21,20),(303,1,22,20),(304,1,21,20),(301,1,21,50);
 ${trigger}
 SET LOCAL ROLE cba_queue_fixture_writer;
 DO $$ BEGIN
@@ -203,6 +207,44 @@ BEGIN
  OR EXISTS(SELECT FROM public.powerhub_message_automation_runs WHERE automation_id=40 AND occurrence_key='new')
  THEN RAISE EXCEPTION 'FIXTURE_FINISH_EFFECT_MISMATCH'; END IF;
 END $finalize$;
+DO $takeover$
+DECLARE stale uuid:='cba00000-0000-4000-8000-000000000001';
+DECLARE current_attempt uuid:='cba00000-0000-4000-8000-000000000002';
+DECLARE original_id bigint;
+BEGIN
+ SELECT id INTO STRICT original_id FROM public.powerhub_message_automation_runs
+ WHERE automation_id=50 AND occurrence_key='recover';
+ IF public.powerhub_claim_unified_automation_run_v2(1,21,50,'recover',stale) IS DISTINCT FROM false
+ OR public.powerhub_claim_unified_automation_run_v2(1,21,50,'recover',current_attempt) IS DISTINCT FROM true
+ OR public.powerhub_touch_unified_automation_run_v2(1,21,50,'recover',current_attempt) IS DISTINCT FROM true
+ THEN RAISE EXCEPTION 'FIXTURE_TAKEOVER_LEASE_MISMATCH'; END IF;
+ BEGIN
+  PERFORM public.powerhub_touch_unified_automation_run_v2(1,21,50,'recover',stale);
+  RAISE EXCEPTION 'DISPLACED_ATTEMPT_RENEWED';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN
+  IF SQLERRM <> 'AUTOMATION_RUN_LEASE_LOST' THEN RAISE; END IF;
+ END;
+ BEGIN
+  INSERT INTO public.notification_messages
+   (id,event_type,automation_id,invoice_id,payment_id,operation_key,payload,subscriber_id,recipient,template_id,send_type,schedule_type,producer_attempt_id)
+  VALUES(10,'payment_received',50,200,301,'automation:50:payment:301',
+   '{"occurrenceKey":"recover","operationKey":"automation:50:payment:301","automationId":"50","renderedText":"synthetic"}',
+   100,'5550100',50,'automatic','none',stale);
+  RAISE EXCEPTION 'DISPLACED_ATTEMPT_ENQUEUED';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN
+  IF SQLERRM <> 'AUTOMATION_RUN_LEASE_LOST' THEN RAISE; END IF;
+ END;
+ INSERT INTO public.notification_messages
+  (id,event_type,automation_id,invoice_id,payment_id,operation_key,payload,subscriber_id,recipient,template_id,send_type,schedule_type,producer_attempt_id)
+ VALUES(10,'payment_received',50,200,301,'automation:50:payment:301',
+  '{"occurrenceKey":"recover","operationKey":"automation:50:payment:301","automationId":"50","renderedText":"synthetic"}',
+  100,'5550100',50,'automatic','none',current_attempt);
+ PERFORM public.powerhub_finish_unified_automation_run_v2(1,21,50,'recover',current_attempt,'completed',1,1,0,0);
+ IF (SELECT count(*) FROM public.notification_messages WHERE automation_id=50)<>1
+ OR NOT EXISTS(SELECT FROM public.powerhub_message_automation_runs WHERE id=original_id
+  AND producer_attempt_id=current_attempt AND status='completed' AND queued=1)
+ THEN RAISE EXCEPTION 'FIXTURE_TAKEOVER_EFFECT_MISMATCH'; END IF;
+END $takeover$;
 ROLLBACK;
 DO $$ BEGIN
  IF to_regclass('public.notification_messages') IS NOT NULL OR
@@ -211,4 +253,5 @@ DO $$ BEGIN
 END $$;
 SELECT 'CB_A_CLEAN_EPOCH_QUEUE_PASS prepared_denied=true manual_invoice_preserved=true status_update_preserved=true legacy_insert_denied=true cross_tenant_denied=true provenance_immutable=true rollback=true sends=0';
 SELECT 'CB_A_CLEAN_EPOCH_QUEUE_SOURCE_PASS completed_payment=true overdue_invoice=true refund_denied=true wrong_site_denied=true pending_payment_denied=true paid_invoice_denied=true exact_lease_checker=true expired_finished_unknown_stale_attempts_denied=true real_claim_touch_finish=true expired_legacy_blocks_claim=true terminal_reclaim_denied=true sends=0';
+SELECT 'CB_A_CLEAN_EPOCH_QUEUE_TAKEOVER_PASS expired_v2_reassigned=true same_attempt_denied=true stale_touch_denied=true stale_enqueue_denied=true exact_run_preserved=true sends=0';
 `);
