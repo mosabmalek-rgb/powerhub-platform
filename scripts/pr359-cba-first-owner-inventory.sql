@@ -40,14 +40,17 @@ WITH privileged AS (
          ) AS privileged_profile_blockers
   FROM privileged
 ), historical AS (
-  SELECT p.oid,p.proowner,p.proacl
-  FROM pg_proc p
-  WHERE p.oid IN (
-    to_regprocedure('public.powerhub_staging_bootstrap_first_platform_admin()'),
-    to_regprocedure('public.powerhub_staging_transfer_platform_admin_to_known_e2e_account()')
-  )
+  -- Include same-name overloads: a default argument may leave the old
+  -- zero-argument call usable after EXECUTE was revoked on the original.
+  SELECT p.oid,p.proowner,p.proacl,
+    p.prokind<>'f' OR p.pronargs<>0 AS nonoriginal_signature
+  FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+  WHERE n.nspname='public' AND p.prokind IN ('f','p')
+    AND p.proname IN ('powerhub_staging_bootstrap_first_platform_admin',
+      'powerhub_staging_transfer_platform_admin_to_known_e2e_account')
 ), legacy AS (
   SELECT count(*) AS historical_present,
+         count(*) FILTER (WHERE nonoriginal_signature) AS additional_signatures,
          count(*) FILTER (WHERE EXISTS(
            SELECT FROM aclexplode(coalesce(h.proacl,acldefault('f',h.proowner))) acl
            WHERE acl.privilege_type='EXECUTE' AND acl.grantee<>h.proowner
@@ -58,7 +61,7 @@ WITH privileged AS (
   FROM historical h
 )
 SELECT jsonb_build_object(
- 'format','powerhub-first-owner-inventory-v1',
+ 'format','powerhub-first-owner-inventory-v2',
  'snapshot_at',transaction_timestamp(),
  'read_only',current_setting('transaction_read_only')::boolean,
  'retained_privileged_profiles',privileged_total,
@@ -66,8 +69,10 @@ SELECT jsonb_build_object(
  'privileged_profile_blockers',privileged_profile_blockers,
  'historical_trial_admin_routines',historical_present,
  'historical_trial_admin_routines_with_nonowner_access',historical_callable,
+ 'historical_trial_admin_additional_signatures',additional_signatures,
  'result', CASE
    WHEN historical_callable<>0 THEN 'TRIAL_ADMIN_ROUTINES_EXPOSED'
+   WHEN additional_signatures<>0 THEN 'TRIAL_ADMIN_SIGNATURES_REQUIRE_RECONCILIATION'
    WHEN privileged_total=0 THEN 'NO_PRIVILEGED_PROFILE'
    WHEN privileged_total=1 AND eligible_owner_shape=1 THEN 'ONE_OWNER_REQUIRES_IDENTITY_AND_LOGIN_PROOF'
    ELSE 'PRIVILEGED_PROFILES_REQUIRE_RECONCILIATION'

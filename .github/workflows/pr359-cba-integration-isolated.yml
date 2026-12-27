@@ -496,6 +496,18 @@ jobs:
           check TRIAL_ADMIN_ROUTINES_EXPOSED 0 1
           db <<< 'REVOKE EXECUTE ON FUNCTION public.powerhub_staging_bootstrap_first_platform_admin() FROM service_role;'
           check NO_PRIVILEGED_PROFILE 0 0
+          db <<'SQL'
+          CREATE FUNCTION public.powerhub_staging_bootstrap_first_platform_admin(p_unused integer DEFAULT 0)
+          RETURNS integer LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'NEVER_CALL_FIXTURE'; END $$;
+          REVOKE ALL ON FUNCTION public.powerhub_staging_bootstrap_first_platform_admin(integer) FROM PUBLIC;
+          GRANT EXECUTE ON FUNCTION public.powerhub_staging_bootstrap_first_platform_admin(integer) TO service_role;
+          SQL
+          check TRIAL_ADMIN_ROUTINES_EXPOSED 0 1
+          db < "$sql" | jq -e '.historical_trial_admin_routines==3 and .historical_trial_admin_additional_signatures==1' >/dev/null
+          db <<< 'REVOKE EXECUTE ON FUNCTION public.powerhub_staging_bootstrap_first_platform_admin(integer) FROM service_role;'
+          check TRIAL_ADMIN_SIGNATURES_REQUIRE_RECONCILIATION 0 0
+          db <<< 'DROP FUNCTION public.powerhub_staging_bootstrap_first_platform_admin(integer);'
+          check NO_PRIVILEGED_PROFILE 0 0
           db <<< "INSERT INTO public.users VALUES(2,'admin','platform_owner','active','00000000-0000-4000-8000-000000000001');"
           check ONE_OWNER_REQUIRES_IDENTITY_AND_LOGIN_PROOF 1 0
           db < "$sql" | jq -e '[.privileged_profile_blockers[]] | all(.==0)' >/dev/null
