@@ -65,6 +65,7 @@ const candidateRoots=[
   "supabase/tests/pr359_cba_clean_start_boundary.sql",
   "supabase/tests/pr359_cba_first_company_package_rollback.sql",
   "scripts/pr359-cba-whatsapp-status-trigger-probe.sql",
+  "supabase/tests/pr359_cba_whatsapp_provider_identity_rollback.sql",
   "scripts/pr359-cba-knowledge-source-check.mjs",
   "scripts/pr359-cba-source-package.mjs",
   "scripts/pr359-cba-reference-seed-payload.sql",

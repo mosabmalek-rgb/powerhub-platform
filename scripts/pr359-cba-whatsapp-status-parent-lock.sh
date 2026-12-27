@@ -233,6 +233,7 @@ SQL
  fi
  echo "PR359_CBA_RESTORED_WHATSAPP_STATUS_PARENT_PASS parent=$parent_table status_update_completed=true fresh_insert_blocked=true rolled_back=true no_real_provider=true global_order_approved=false"
  done
+ sql -qAt -v "callback_row=$row" < supabase/tests/pr359_cba_whatsapp_provider_identity_rollback.sql
  cleanup_campaign
  cleanup_invoice
  sql -qAt -c "DELETE FROM public.notification_messages WHERE id=$row AND provider_message_id='cba-lane-parent-row-20261225'" </dev/null
