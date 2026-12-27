@@ -84,11 +84,56 @@ BEGIN
  RETURNING package_code INTO STRICT observed;
  IF observed IS DISTINCT FROM code THEN RAISE EXCEPTION 'CB_A_FIRST_SUBSCRIPTION_STATUS_CHANGED_PACKAGE'; END IF;
 END $exercise$;
+-- Inspect effective runtime policy for every active seeded package without
+-- selecting a commercial offer or granting features to an actual company.
+DO $offer_inventory$
+DECLARE
+ pkg_code text;
+ pay record;
+ logo record;
+ package_count integer:=0;
+ payment_enabled integer:=0;
+ logo_enabled integer:=0;
+ credited_segments bigint;
+ company_id constant bigint:=80000000000000;
+ subscription_id constant bigint:=80000000000001;
+BEGIN
+ FOR pkg_code IN
+  SELECT DISTINCT pkg->>'code'
+  FROM public.platform_settings ps
+  CROSS JOIN LATERAL jsonb_array_elements(ps.value->'packages') pkg
+  WHERE ps.setting_key='subscription_package_catalog' AND ps.is_enabled
+    AND coalesce((pkg->>'active')::boolean,true)
+  ORDER BY 1
+ LOOP
+  UPDATE public.tenant_subscriptions SET package_code=pkg_code,status='active'
+  WHERE id=subscription_id AND tenant_id=company_id;
+  IF NOT FOUND THEN RAISE EXCEPTION 'CB_A_FIRST_COMPANY_SUBSCRIPTION_MISSING'; END IF;
+  SELECT * INTO STRICT pay FROM public.powerhub_payment_documentation_access(company_id);
+  SELECT * INTO STRICT logo FROM public.powerhub_subscriber_portal_logo_access(company_id);
+  IF pay.package_code IS DISTINCT FROM pkg_code OR logo.package_code IS DISTINCT FROM pkg_code
+     OR pay.allowed IS NULL OR logo.allowed IS NULL
+  THEN RAISE EXCEPTION 'CB_A_FIRST_COMPANY_EFFECTIVE_POLICY_UNVERIFIED'; END IF;
+  package_count:=package_count+1;
+  payment_enabled:=payment_enabled+pay.allowed::integer;
+  logo_enabled:=logo_enabled+logo.allowed::integer;
+ END LOOP;
+ IF package_count=0 THEN RAISE EXCEPTION 'CB_A_FIRST_COMPANY_NO_ACTIVE_SEEDED_PACKAGES'; END IF;
+ IF NOT EXISTS(SELECT FROM public.tenant_sms_wallets WHERE tenant_id=company_id)
+ THEN RAISE EXCEPTION 'CB_A_FIRST_COMPANY_SMS_WALLET_NOT_INITIALIZED'; END IF;
+ SELECT coalesce(sum(credited_messages),0) INTO credited_segments
+ FROM public.tenant_sms_recharge_ledger WHERE tenant_id=company_id
+   AND status IN ('provider_confirmed','manual_confirmed') AND confirmed_at IS NOT NULL;
+ IF credited_segments<>0 THEN RAISE EXCEPTION 'CB_A_FIRST_COMPANY_UNEXPECTED_SMS_CREDITS'; END IF;
+ RAISE NOTICE 'PR359_CBA_FIRST_COMPANY_SEEDED_OFFER_INVENTORY; packages=%; payment_documentation_enabled=%; portal_logo_enabled=%; wallet_initialized=true; credited_segments=0; provider_verified=false; offer_selected=false; release_authorized=false',
+   package_count,payment_enabled,logo_enabled;
+END $offer_inventory$;
 ROLLBACK;
 DO $rolled_back$
 BEGIN
  IF EXISTS(SELECT FROM public.tenants) OR EXISTS(SELECT FROM public.notification_messages)
  OR EXISTS(SELECT FROM public.tenant_members) OR EXISTS(SELECT FROM public.tenant_subscriptions)
+ OR EXISTS(SELECT FROM public.tenant_sms_wallets) OR EXISTS(SELECT FROM public.tenant_sms_recharge_ledger)
  THEN RAISE EXCEPTION 'CB_A_FIRST_COMPANY_PACKAGE_ROLLBACK_FAILED'; END IF;
  RAISE NOTICE 'PR359_CBA_FIRST_COMPANY_PACKAGE_ROLLBACK_PASS; invalid_create=3; invalid_update=1; canonical=true; subscription_invalid_create=3; subscription_invalid_update=1; no_tenant_or_message_retained=true';
 END $rolled_back$;
