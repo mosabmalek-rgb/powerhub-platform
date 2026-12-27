@@ -60,10 +60,29 @@ export async function proveOfflineOutbox(fixture: {
   if(!runtimePin)throw new Error("Mounted runtime rejected the independent public pin");
   const scope={userId:binding.userId,userPk:binding.userPk,deviceId:binding.deviceId,siteId:binding.siteId};
   const stored={token,binding,expiresAt,roster};
+  // This fixture pre-provisions a signed grant in a deliberately disconnected
+  // document. Its independent fixture scope (not a live login) is revocable.
+  const fixtureScopeCurrent=()=>navigator.onLine===false;
+  const initialGet=IDBObjectStore.prototype.get;
+  let grantScopeCurrent=fixtureScopeCurrent();
+  let grantReadStarted=false;
+  let delayedGrantSaved=false;
+  try{
+    IDBObjectStore.prototype.get=function(this:IDBObjectStore,key:IDBValidKey|IDBKeyRange){
+      const request=initialGet.call(this,key);
+      if(this.name==="grants"){
+        grantReadStarted=true;
+        queueMicrotask(()=>{grantScopeCurrent=false;});
+      }
+      return request;
+    };
+    delayedGrantSaved=await saveStoredFieldGrant(scope,stored,runtimePin,null,()=>grantScopeCurrent&&fixtureScopeCurrent());
+  }finally{IDBObjectStore.prototype.get=initialGet;}
+  const lateGrantScopeDenied=grantReadStarted&&!grantScopeCurrent&&!delayedGrantSaved&&await readStoredFieldGrant(scope)===null;
   if(await readStoredFieldGrant(scope)!==null||
-     await saveStoredFieldGrant({...scope,userPk:scope.userPk+1},stored,runtimePin,null)||
-     !await saveStoredFieldGrant(scope,stored,runtimePin,null)||
-     await saveStoredFieldGrant(scope,stored,runtimePin,null)||
+     await saveStoredFieldGrant({...scope,userPk:scope.userPk+1},stored,runtimePin,null,fixtureScopeCurrent)||
+     !await saveStoredFieldGrant(scope,stored,runtimePin,null,fixtureScopeCurrent)||
+     await saveStoredFieldGrant(scope,stored,runtimePin,null,fixtureScopeCurrent)||
      await readStoredFieldGrant({...scope,deviceId:crypto.randomUUID()})!==null||
      JSON.stringify(await readStoredFieldGrant(scope))!==JSON.stringify(stored))
     throw new Error("Runtime grant storage scope or compare-and-set failure");
@@ -119,6 +138,7 @@ export async function proveOfflineOutbox(fixture: {
   const [saved, replay] = await Promise.all([save(binding), save(binding)]);
   const rows = await readCandidateGrantReadings(token, pins);
   return {
+    lateGrantScopeDenied,
     blockedStorageNoLateMutation: await proveAbandonedStorageOpen(),
     disconnected: !navigator.onLine, emptyInitial, wrongDeviceDenied, wrongIdentityDenied, wrongNumericIdentityDenied, wrongSiteDenied,
     expiryDenied, wrongSubscriberDenied, tamperedRosterDenied, deniedBeforeWrite, lateCaptureScopeDenied, saved, replay,
