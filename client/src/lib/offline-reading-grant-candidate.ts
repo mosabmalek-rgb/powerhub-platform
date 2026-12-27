@@ -50,7 +50,7 @@ export async function inspectCandidateReadingGrant(
     // grant, but allow UI to offer authenticated same-cycle review recovery.
     if (floor >= pins.expiresAt) return { state: "expired", observedAt: floor } as const;
     const grant = await verifyOfflineReadingGrant(token, pins.publicKey, pins.binding, floor);
-    return grant ? { state: "valid", grant: { ...grant, roster } } as const : null;
+    return grant ? { state: "valid", observedAt: floor, grant: { ...grant, roster } } as const : null;
   } catch {
     return null;
   }
@@ -87,8 +87,8 @@ export async function enqueueCandidateGrantReading(
   const captureMonotonicMs = performance.now();
   const now = Math.floor(nowMs / 1000);
   if (!Number.isFinite(captureMs) || new Date(captureMs).toISOString() !== readingAt || captureMs > nowMs) return false;
-  const grant = await authorizeCandidateReadingGrant(token, pins, now);
-  if (!grant?.roster.includes(subscriberId) ||
+  const inspection = await inspectCandidateReadingGrant(token, pins, now);
+  if (inspection?.state !== "valid" || !inspection.grant.roster.includes(subscriberId) ||
       !await verifyOfflineReadingGrant(token, pins.publicKey, pins.binding, capture)) return false;
   if (admission && !admission.stillCurrent()) return false;
   const leaseExpiresAt = admission ? await admission.leaseExpiresAt() : undefined;
@@ -97,7 +97,7 @@ export async function enqueueCandidateGrantReading(
     // local session or IndexedDB write is being checked. Never extend
     // this capture beyond either originally observed deadline.
     const elapsed = Math.max(0, performance.now() - captureMonotonicMs);
-    const observed = Math.max(Date.now(), nowMs + elapsed);
+    const observed = Math.max(Date.now(), Math.max(nowMs, inspection.observedAt * 1000) + elapsed);
     return navigator.onLine === false && observed < pins.expiresAt * 1000 &&
       (!admission || (typeof leaseExpiresAt === "number" && Number.isSafeInteger(leaseExpiresAt) &&
         observed < leaseExpiresAt && admission.stillCurrent()));

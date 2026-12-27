@@ -19,7 +19,7 @@ vi.mock("@/lib/offline-reading-grant-candidate",()=>({
   const floor=Math.max(now,mock.durableFloor);
   const grant=await mock.verify(token,pins,floor);
   if(floor>=pins.expiresAt)return {state:"expired",observedAt:floor};
-  return grant?{state:"valid",grant}:null;
+  return grant?{state:"valid",grant,observedAt:floor}:null;
  },
 }));
 vi.mock("@/lib/offline-field-review-store-candidate",()=>({readPendingFieldReadings:mock.drafts,acknowledgePendingFieldReading:mock.ack}));

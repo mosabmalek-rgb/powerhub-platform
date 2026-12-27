@@ -5,7 +5,7 @@ import { createOfflineCaptureLeaseAdmission } from "@/lib/offline-capture-lease-
 import { usePowerHubConnectivity } from "@/lib/offline-connectivity";
 import { trpc } from "@/lib/trpc";
 import { withOfflineSyncLock } from "@/lib/offline-sync-lock";
-import { authorizeCandidateReadingGrant, inspectCandidateReadingGrant, enqueueCandidateGrantReading } from "@/lib/offline-reading-grant-candidate";
+import { inspectCandidateReadingGrant, enqueueCandidateGrantReading } from "@/lib/offline-reading-grant-candidate";
 import { acknowledgePendingFieldReading, readPendingFieldReadings, type ManualReadingDraft } from "@/lib/offline-field-review-store-candidate";
 import { fieldGrantMatchesScope, importFieldReadingPublicPin, readStoredFieldGrant, saveStoredFieldGrant, type FieldReadingScope } from "@/lib/offline-reading-runtime-store";
 import type { OfflineReadingBinding } from "@shared/offline-reading-grant";
@@ -87,7 +87,7 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
    const leaseValid=latestOnline.current||Boolean(await getValidOfflineAuthLease(scope.userId));
    if(!current())return;
    if(!leaseValid){setSnapshot(null);return;}
-   const valid=grantState.state==="valid"&&observedNow()<grant.expiresAt*1000;
+   const valid=grantState.state==="valid"&&observedNow(grantState.observedAt*1000)<grant.expiresAt*1000;
    const bindingKey=cycleBindingKey(grant.binding);
    const ids=valid?grantState.grant.roster:[];
    if(valid)setInput(prior=>prior&&prior.bindingKey===bindingKey&&
@@ -149,8 +149,11 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
      if(!latestOnline.current||navigator.onLine!==true||state?.state!=="expired")
       throw new Error("استرداد المسودات المنتهية يتطلب اتصالًا وتصريحًا منتهيًا.");
      observedNow(state.observedAt*1000);
-    }else if(!await authorizeCandidateReadingGrant(prior.token,pins,Math.floor(observedNow()/1000)))
-     throw new Error("لا يوجد تصريح صالح؛ المسودات محفوظة دون إرسال.");
+    }else{
+     const state=await inspectCandidateReadingGrant(prior.token,pins,Math.floor(observedNow()/1000));
+     if(state?.state!=="valid"||observedNow(state.observedAt*1000)>=prior.expiresAt*1000)
+      throw new Error("لا يوجد تصريح صالح؛ المسودات محفوظة دون إرسال.");
+    }
     if(action==="capture"){
      if(latestOnline.current||navigator.onLine!==false||!await getValidOfflineAuthLease(scope.userId))
       throw new Error("الإدخال المحلي متاح فقط عند انقطاع الاتصال وبجلسة محلية صالحة.");
@@ -178,10 +181,10 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
        Object.entries(prior.binding).some(([key,v])=>renewed.binding[key as keyof typeof renewed.binding]!==v)||
        renewed.token===prior.token||renewed.expiresAt<=prior.expiresAt)
       throw new Error("تعذر الحصول على تصريح جديد لنفس الدورة والنطاق؛ المسودات محفوظة.");
-     const verified=await authorizeCandidateReadingGrant(renewed.token,{...renewed,publicKey},Math.floor(observedNow()/1000));
-     if(!verified)throw new Error("تعذر التحقق من التصريح الجديد؛ المسودات محفوظة.");
+     const verified=await inspectCandidateReadingGrant(renewed.token,{...renewed,publicKey},Math.floor(observedNow()/1000));
+     if(verified?.state!=="valid"||observedNow(verified.observedAt*1000)>=renewed.expiresAt*1000)throw new Error("تعذر التحقق من التصريح الجديد؛ المسودات محفوظة.");
      recoveryGrant=renewed;
-     recoveryRoster=new Set(verified.roster);
+     recoveryRoster=new Set(verified.grant.roster);
     }
     const uploadDeadline=(recoveryGrant?.expiresAt??prior.expiresAt)*1000;
     let confirmed=0;
