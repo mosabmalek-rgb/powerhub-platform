@@ -19,6 +19,9 @@ const nodes={
  inter_transfer_calendar_pair:"held-set:two_accrual-period_keys(tenant,ordered-sites,month);inter-site-transfer-creation-only",
  inter_transfer_settlement_lo:"advisory:financial-settlement-site(tenant,lower_site_id);inter-site-transfer-creation-only",
  inter_transfer_settlement_hi:"advisory:financial-settlement-site(tenant,higher_site_id);inter-site-transfer-creation-only",
+ stock_correction_inventory:"advisory:inventory-stock(tenant,warehouse,item);historical-correction-only",
+ stock_correction_historical:"advisory:accrual-period(tenant,site,source_month);historical-correction-only",
+ stock_correction_posting:"advisory:accrual-period(tenant,site,posting_month);historical-correction-only",
  account_site_link:"row:company_account_sites(tenant,account,site);link-update-only",
  stock_lo:"advisory:inventory-stock(tenant,warehouse,lower-item)",
  stock_hi:"advisory:inventory-stock(tenant,warehouse,higher-item)",
@@ -61,6 +64,9 @@ export function buildValidatedCollectorLockOrder(collector) {
  assert.equal(collector?.scopedLockChecks?.interSiteTransferCalendarBeforeSettlement,true,"missing actual inter-site transfer calendar order");
  assert.equal(collector?.scopedLockChecks?.interSiteGlBothCloseKeysBeforeGlSites,true,"missing actual inter-site GL close-key boundary");
  assert.equal(collector?.scopedLockChecks?.payrollRunBeforeAllocationAndCash,true,"missing actual payroll payout boundary");
+ assert.equal(collector?.scopedLockChecks?.interSiteSettlementLowerScopeFirstAndExactReplay,true,"missing actual inter-site settlement site rank");
+ assert.equal(collector?.scopedLockChecks?.stockCorrectionBeforeHistoricalCloseAndExactReplay,true,"missing actual stock correction wait and replay");
+ assert.equal(collector?.scopedLockChecks?.historicalCloseWaitsOnCorrectionAndBothRollBack,true,"missing reverse close-versus-correction witness");
  assert.equal(collector?.globalLockOrderApproved,false,"collector does not authorize global order");
  return buildGraph(collector.orderedLockWitnesses,true);
 }
@@ -78,6 +84,11 @@ const collectorSpecs={
   ["payroll_payout_adjustment","payroll_payout_cash"],
  ],
  inter_site_gl_lower_before_higher:[["inter_gl_account_lo","inter_gl_account_hi"]],
+ inter_site_transfer_settlement_lower_before_higher:[["inter_transfer_settlement_lo","inter_transfer_settlement_hi"]],
+ stock_correction_stock_before_historical_before_posting:[
+  ["stock_correction_inventory","stock_correction_historical"],
+  ["stock_correction_historical","stock_correction_posting"],
+ ],
  inter_site_transfer_calendar_before_settlement:[
   ["inter_transfer_calendar_lo","inter_transfer_calendar_hi"],
   ["inter_transfer_calendar_pair","inter_transfer_settlement_lo"],
@@ -99,7 +110,7 @@ function buildGraph(ids,includeCollector) {
   if(!edges.has(id))edges.set(id,{from,to,witnesses:[]});
   edges.get(id).witnesses.push(witness);
  }
- const reportedNodes=Object.fromEntries(Object.entries(nodes).filter(([key])=>includeCollector||(!key.startsWith("inter_gl_")&&!key.startsWith("inter_transfer_")&&!key.startsWith("payroll_payout_"))));
+ const reportedNodes=Object.fromEntries(Object.entries(nodes).filter(([key])=>includeCollector||(!key.startsWith("inter_gl_")&&!key.startsWith("inter_transfer_")&&!key.startsWith("payroll_payout_")&&!key.startsWith("stock_correction_"))));
  const active=new Set(Object.keys(reportedNodes));
  // Model membership, separately from witnessed edges. The held-set node
  // becomes satisfied only once both component keys are reached.

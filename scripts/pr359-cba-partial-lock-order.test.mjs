@@ -24,7 +24,7 @@ test("rejects empty, truncated, repeated or invented witnesses",()=>{
 });
 
 test("inter-site row rank is bound to the actual posting witness and never certifies a global order",()=>{
- const collector={orderedLockWitnesses:[...restoredLockWitnessOrder],scopedLockChecks:{interSiteGlAccountOrderAndReplay:true,interSiteTransferCalendarBeforeSettlement:true,interSiteGlBothCloseKeysBeforeGlSites:true,payrollRunBeforeAllocationAndCash:true},globalLockOrderApproved:false};
+ const collector={orderedLockWitnesses:[...restoredLockWitnessOrder],scopedLockChecks:{interSiteGlAccountOrderAndReplay:true,interSiteTransferCalendarBeforeSettlement:true,interSiteGlBothCloseKeysBeforeGlSites:true,payrollRunBeforeAllocationAndCash:true,interSiteSettlementLowerScopeFirstAndExactReplay:true,stockCorrectionBeforeHistoricalCloseAndExactReplay:true,historicalCloseWaitsOnCorrectionAndBothRollBack:true},globalLockOrderApproved:false};
  const result=buildValidatedCollectorLockOrder(collector);
  assert.deepEqual(result.edges.filter(e=>e.from.startsWith("inter_gl_account_")||e.to.startsWith("inter_gl_account_")),[{
   from:"inter_gl_account_lo",to:"inter_gl_account_hi",witnesses:["inter_site_gl_lower_before_higher"]
@@ -38,8 +38,8 @@ test("inter-site row rank is bound to the actual posting witness and never certi
  assert.throws(()=>buildValidatedCollectorLockOrder({...collector,orderedLockWitnesses:[]}),/lock witnesses/);
 });
 
-test("both transfer calendar locks precede either settlement lock without asserting settlement or GL rank",()=>{
- const scopedLockChecks={interSiteGlAccountOrderAndReplay:true,interSiteTransferCalendarBeforeSettlement:true,interSiteGlBothCloseKeysBeforeGlSites:true,payrollRunBeforeAllocationAndCash:true};
+test("both transfer calendar locks precede either settlement lock without asserting a GL rank",()=>{
+ const scopedLockChecks={interSiteGlAccountOrderAndReplay:true,interSiteTransferCalendarBeforeSettlement:true,interSiteGlBothCloseKeysBeforeGlSites:true,payrollRunBeforeAllocationAndCash:true,interSiteSettlementLowerScopeFirstAndExactReplay:true,stockCorrectionBeforeHistoricalCloseAndExactReplay:true,historicalCloseWaitsOnCorrectionAndBothRollBack:true};
  const collector={orderedLockWitnesses:[...restoredLockWitnessOrder],scopedLockChecks,globalLockOrderApproved:false};
  const r=buildValidatedCollectorLockOrder(collector);
  const witness="inter_site_transfer_calendar_before_settlement";
@@ -62,7 +62,7 @@ test("both transfer calendar locks precede either settlement lock without assert
 
 test("binds GL close keys and payroll waits without inferring unobserved relative ranks",()=>{
  const scopedLockChecks={interSiteGlAccountOrderAndReplay:true,interSiteTransferCalendarBeforeSettlement:true,
-  interSiteGlBothCloseKeysBeforeGlSites:true,payrollRunBeforeAllocationAndCash:true};
+  interSiteGlBothCloseKeysBeforeGlSites:true,payrollRunBeforeAllocationAndCash:true,interSiteSettlementLowerScopeFirstAndExactReplay:true,stockCorrectionBeforeHistoricalCloseAndExactReplay:true,historicalCloseWaitsOnCorrectionAndBothRollBack:true};
  const collector={orderedLockWitnesses:[...restoredLockWitnessOrder],scopedLockChecks,globalLockOrderApproved:false};
  const r=buildValidatedCollectorLockOrder(collector);
  const edges=r.edges.map(e=>[e.from,e.to]);
@@ -77,4 +77,26 @@ test("binds GL close keys and payroll waits without inferring unobserved relativ
  assert.equal(r.globalOrderApproved,false);
  for(const [key,message] of [["interSiteGlBothCloseKeysBeforeGlSites",/GL close-key/],["payrollRunBeforeAllocationAndCash",/payroll payout/]])
    assert.throws(()=>buildValidatedCollectorLockOrder({...collector,scopedLockChecks:{...scopedLockChecks,[key]:false}}),message);
+});
+
+test("adds only the exact witnessed settlement site and historical correction order",()=>{
+ const scopedLockChecks={interSiteGlAccountOrderAndReplay:true,interSiteTransferCalendarBeforeSettlement:true,
+  interSiteGlBothCloseKeysBeforeGlSites:true,payrollRunBeforeAllocationAndCash:true,
+  interSiteSettlementLowerScopeFirstAndExactReplay:true,stockCorrectionBeforeHistoricalCloseAndExactReplay:true,
+  historicalCloseWaitsOnCorrectionAndBothRollBack:true};
+ const collector={orderedLockWitnesses:[...restoredLockWitnessOrder],scopedLockChecks,globalLockOrderApproved:false};
+ const r=buildValidatedCollectorLockOrder(collector);
+ const layer=id=>r.topologicalLayers.findIndex(group=>group.includes(id));
+ assert.ok(layer("inter_transfer_settlement_lo")<layer("inter_transfer_settlement_hi"));
+ assert.ok(layer("stock_correction_inventory")<layer("stock_correction_historical"));
+ assert.ok(layer("stock_correction_historical")<layer("stock_correction_posting"));
+ assert.ok(!r.edges.some(e=>e.witnesses.some(w=>w.startsWith("stock_correction"))&&
+  (!e.from.startsWith("stock_correction")||!e.to.startsWith("stock_correction"))));
+ assert.equal(buildObservedPartialLockOrder(collector.orderedLockWitnesses).nodes.stock_correction_inventory,undefined);
+ for(const [key,message] of [
+  ["interSiteSettlementLowerScopeFirstAndExactReplay",/settlement site rank/],
+  ["stockCorrectionBeforeHistoricalCloseAndExactReplay",/stock correction wait/],
+  ["historicalCloseWaitsOnCorrectionAndBothRollBack",/reverse close-versus-correction/],
+ ])assert.throws(()=>buildValidatedCollectorLockOrder({...collector,scopedLockChecks:{...scopedLockChecks,[key]:false}}),message);
+ assert.equal(r.globalOrderApproved,false);
 });
