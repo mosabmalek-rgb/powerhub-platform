@@ -1,3 +1,4 @@
+import {reviewWhatsAppOutboundReadiness} from "./pr359-cba-whatsapp-outbound-readiness.mjs";
 import {buildValidatedCollectorLockOrder} from "./pr359-cba-partial-lock-order.mjs";
 import {verifyRepairedHistory} from "./pr359-cba-repaired-history-evidence.mjs";
 // Same-revision candidate acceptance aggregator. Never authorizes hosted
@@ -162,6 +163,7 @@ export function evaluateUnifiedCandidate(revision,runs,acceptance,manifest){
   scope:"same-revision disposable technical evidence only",
   runs:requiredRuns.map(x=>({name:x.name,...byName.get(x.name)})),
   technicalCandidatePassed:true,
+  launchMessagingCapability:reviewWhatsAppOutboundReadiness(),
   cleanStartBaseline:classifyCleanStartDecision(),
   // Owner decision, 22 Dec 2026 (Gaza): a scope deferral, not evidence or release approval.
   matchedEnvironmentOperationalVerification:{status:"OWNER_DEFERRED_NOT_RUN",blocksCurrentBatch:false,verified:false},

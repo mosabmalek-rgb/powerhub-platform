@@ -1,3 +1,4 @@
+import {reviewWhatsAppOutboundReadiness} from "./pr359-cba-whatsapp-outbound-readiness.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {evaluateUnifiedCandidate,requiredRuns,verifyUnifiedA5Review} from "./pr359-cba-unified-acceptance.mjs";
@@ -47,6 +48,8 @@ test("aggregates four successful same-revision workflows without claiming final 
  assert.equal(r.batches.A3_A4.payrollRunBeforeAllocationAndCash,true);
  assert.equal(r.batches.A1_A2.isolatedLegacyCoverageAndCustodyVerified,true);
  assert.equal(r.batches.A1_A2.hostedCutoverApproved,false);
+ assert.equal(r.launchMessagingCapability.outboundWhatsAppVerified,false);
+ assert.equal(r.launchMessagingCapability.hostedProviderCustodyVerified,false);
  assert.equal(r.batches.A3_A4.mountedFieldExactReplay,true);
  assert.equal(r.batches.A3_A4.elapsed48HoursVerified,false);
  assert.deepEqual(r.matchedEnvironmentOperationalVerification,{status:"OWNER_DEFERRED_NOT_RUN",blocksCurrentBatch:false,verified:false});
@@ -128,4 +131,17 @@ test("A5 aggregation rejects substitute archive bytes before trusting summaries"
  const substitute=Buffer.from('{"scope":"replacement"}');
  assert.throws(()=>verifyUnifiedA5Review(revision,fixture()[2],{},{},{},{},{},substitute,reviewed),
   /protected archive differs from reviewed source/);
+});
+
+test("a callback or a changed worker never proves outbound WhatsApp readiness",()=>{
+ const current=reviewWhatsAppOutboundReadiness();
+ if(current.reviewedSourcesExact){
+  assert.deepEqual(current.automaticDispatchChannels,["sms"]);
+  assert.equal(current.whatsappPaymentReceiptRouteAvailable,false);
+ }
+ const unreviewed=reviewWhatsAppOutboundReadiness(()=>Buffer.from("synthetic changed source"));
+ assert.equal(unreviewed.status,"SOURCE_CHANGED_REVIEW_REQUIRED");
+ assert.equal(unreviewed.automaticDispatchChannels,null);
+ assert.equal(unreviewed.outboundWhatsAppVerified,false);
+ assert.equal(unreviewed.releaseAuthorized,false);
 });
