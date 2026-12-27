@@ -11,7 +11,8 @@ BEGIN
   'public.tenants'::regclass,'public.users'::regclass,'auth.users'::regclass,
   'auth.sessions'::regclass,'auth.refresh_tokens'::regclass,'public.mobile_api_sessions'::regclass,
   'public.powerhub_user_device_locks'::regclass,'cron.job'::regclass,
-  'public.platform_access_invitations'::regclass,'public.access_invitations'::regclass
+  'public.platform_access_invitations'::regclass,'public.access_invitations'::regclass,
+  'net.http_request_queue'::regclass,'net._http_response'::regclass
  ] LOOP
   IF NOT has_table_privilege(table_oid,'SELECT') OR row_security_active(table_oid) THEN
    RAISE EXCEPTION 'POWERHUB_REUSE_INVENTORY_VISIBILITY_UNVERIFIED';
@@ -19,8 +20,12 @@ BEGIN
  END LOOP;
 END
 $visibility$;
+WITH observed AS (
+ SELECT pg_has_role(current_user,'pg_read_all_stats','USAGE') AS worker_stats_visible,
+   current_setting('cron.launch_active_jobs',true) AS launcher_setting
+)
 SELECT jsonb_build_object(
- 'format','powerhub-staging-reuse-session-inventory-v2',
+ 'format','powerhub-staging-reuse-session-inventory-v3',
  'snapshot_at',transaction_timestamp(),
  'read_only',current_setting('transaction_read_only')::boolean,
  'trial_tenants',(SELECT count(*) FROM public.tenants),
@@ -39,5 +44,14 @@ SELECT jsonb_build_object(
    WHERE status::text='invited' AND (expires_at IS NULL OR expires_at>=transaction_timestamp())),
  'cron_jobs',(SELECT count(*) FROM cron.job),
  'cron_jobs_not_marked_inactive',(SELECT count(*) FROM cron.job WHERE active IS DISTINCT FROM false),
- 'legacy_credentials_retired',false,'target_pairing_verified',false,'release_authorized',false);
+ 'cron_launch_active_jobs',CASE launcher_setting WHEN 'on' THEN true WHEN 'off' THEN false ELSE NULL END,
+ -- Only labelled backends are counted; other sessions and external workers are not excluded.
+ 'cron_execution_workers_observed',CASE WHEN worker_stats_visible THEN (
+   SELECT count(*) FROM pg_stat_activity
+   WHERE backend_type LIKE 'pg_cron%' AND backend_type<>'pg_cron launcher'
+ ) ELSE NULL END,
+ 'pending_net_requests',(SELECT count(*) FROM net.http_request_queue),
+ 'retained_net_responses',(SELECT count(*) FROM net._http_response),
+ 'legacy_credentials_retired',false,'target_pairing_verified',false,'external_workers_drained',false,'release_authorized',false)
+FROM observed;
 ROLLBACK;
