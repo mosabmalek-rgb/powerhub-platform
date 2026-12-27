@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { classifyWhatsAppTemplateResponse, previewWhatsAppTemplate } from "./pr359-cba-whatsapp-template-preview.mjs";
+import { classifyWhatsAppTemplateResponse, previewWhatsAppInvoice, previewWhatsAppTemplate } from "./pr359-cba-whatsapp-template-preview.mjs";
 
 const fixture = () => ({
   route: { scope: "10:20", graphVersion: "v27.0", phoneNumberId: "123456789" },
@@ -53,3 +53,42 @@ test("timeouts, errors, unexpected provider state or unusable IDs never authoriz
     });
   }
 });
+
+const invoiceFixture = () => {
+  const { route, template, job } = fixture();
+  return {
+    route: { ...route, invoiceOrigin: "https://billing.example.test" },
+    template: { ...template, kind: "invoice_link_template", buttonIndex: 0, approvedUrlPattern: "https://billing.example.test/invoice/{{1}}" },
+    job: { ...job, purpose: "invoice_issued", invoiceId: "45", subscriberId: "63" },
+    share: { scope: job.scope, purpose: "invoice_issued", invoiceId: "45", subscriberId: "63", active: true, expiresAt: 20, token: "a".repeat(32) },
+    now: 10,
+  };
+};
+
+test("invoice URL template emits only the approved path suffix", () => {
+  const input = invoiceFixture();
+  const p = previewWhatsAppInvoice(input);
+  assert.equal(p.executionAuthorized, false);
+  assert.deepEqual(p.body.template.components, [{
+    type: "button", sub_type: "url", index: "0",
+    parameters: [{ type: "text", text: input.share.token }],
+  }]);
+  assert.equal(JSON.stringify(p).includes(input.route.invoiceOrigin), false);
+  assert.equal(previewWhatsAppTemplate(input), null);
+});
+
+for (const [part, field, value] of [
+  ["job", "purpose", "security_deposit_refund"], ["share", "purpose", "payment"],
+  ["share", "scope", "10:21"], ["share", "subscriberId", "64"], ["share", "invoiceId", "46"],
+  ["share", "active", false], ["share", "expiresAt", 10], ["share", "expiresAt", NaN],
+  ["share", "token", "../invoice/elsewhere"], ["share", "token", "a".repeat(31) + "/"],
+  ["template", "buttonIndex", 1], ["template", "approvedUrlPattern", "https://other.example.test/invoice/{{1}}"],
+  ["template", "approvedUrlPattern", "https://billing.example.test/invoice/?token={{1}}"],
+  ["route", "invoiceOrigin", "http://billing.example.test"], ["route", "invoiceOrigin", "https://billing.example.test/path"],
+]) {
+  test(`invoice rejects mismatched or invalid ${part}.${field}`, () => {
+    const input = invoiceFixture();
+    input[part][field] = value;
+    assert.equal(previewWhatsAppInvoice(input), null);
+  });
+}

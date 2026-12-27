@@ -30,6 +30,38 @@ export function previewWhatsAppTemplate({ route, template, job }) {
   };
 }
 
+// Invoice URL buttons use only a suffix. The approved provider template owns
+// the prefix. Bind it to the separately approved application origin and to the
+// exact delivered invoice's existing share record, never to arbitrary job text.
+export function previewWhatsAppInvoice({ route, template, job, share, now }) {
+  if (!route || !template || !job || !share || job.purpose !== "invoice_issued" ||
+      template.kind !== "invoice_link_template" || template.buttonIndex !== 0 ||
+      job.scope !== share.scope || share.purpose !== job.purpose ||
+      !whole(job.invoiceId, /^[1-9]\d*$/, 20) || share.invoiceId !== job.invoiceId ||
+      !whole(job.subscriberId, /^[1-9]\d*$/, 20) || share.subscriberId !== job.subscriberId ||
+      share.active !== true || !Number.isSafeInteger(now) || now <= 0 ||
+      !Number.isSafeInteger(share.expiresAt) || share.expiresAt <= now ||
+      !whole(share.token, /^[A-Za-z0-9_-]{32}$/, 32) ||
+      !whole(route.invoiceOrigin, /^https:\/\/[a-z0-9.-]+\.[a-z]{2,63}$/, 261) ||
+      template.approvedUrlPattern !== route.invoiceOrigin + "/invoice/{{1}}") return null;
+
+  try {
+    if (new URL(route.invoiceOrigin).origin !== route.invoiceOrigin) return null;
+  } catch {
+    return null;
+  }
+
+  const preview = previewWhatsAppTemplate({
+    route, template: { ...template, kind: "static_template" }, job,
+  });
+  if (!preview) return null;
+  preview.body.template.components = [{
+    type: "button", sub_type: "url", index: "0",
+    parameters: [{ type: "text", text: share.token }],
+  }];
+  return preview;
+}
+
 // Only classifies evidence of provider submission, never delivery. When there
 // is any ambiguity, preserve custody and prohibit automatic resubmission.
 export function classifyWhatsAppTemplateResponse(status, payload) {

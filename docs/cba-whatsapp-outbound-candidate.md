@@ -2,12 +2,17 @@
 
 The exact-branch readiness audit identifies SMS-only automatic dispatch. A
 WhatsApp status callback is not outbound capability. This detached preview
-renders the static-template request shape published by
+renders a static-template request shape published by
 [Meta](https://developers.facebook.com/documentation/business-messaging/whatsapp/overview)
 and classifies a synthetic provider response, without network code or
 credentials. It does not establish that any template, phone ID or API version
-is available to a PowerHub company. Dynamic templates remain out of scope
-for the preview; invoice or payment links cannot be sent by it.
+is available to a PowerHub company. A separate invoice-button preview constructs only the dynamic path suffix
+for an already-issued invoice and a matching, unexpired share record. It checks
+the precise approved URL pattern and does not generate a new invoice token,
+resolve a template, deliver traffic or support payment templates. The button
+component follows the
+[Meta template components example](https://developers.facebook.com/docs/whatsapp/api/messages/message-templates/interactive-message-templates);
+that example is archived and does not substitute for Cloud API verification.
 
 Before adding a live dispatcher, require all of the following:
 
