@@ -12,6 +12,22 @@ const accessFor = (userId: number, site: number) =>
 
 const ACCOUNT_PAGE_SIZE = 100;
 
+// Accept bigint JSON text only when it survives the JS boundary exactly.
+function exactPositiveId(value: unknown): number | null {
+  if (typeof value !== "number" && typeof value !== "string") return null;
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) return null;
+  if (typeof value === "string" && String(parsed) !== value) return null;
+  return parsed;
+}
+
+function requireScopeId(value: unknown, message: string): number {
+  const id = exactPositiveId(value);
+  if (id === null) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message });
+  return id;
+}
+
+
 // PostgREST can cap an otherwise successful response. A truncated list of
 // account/site links must never make an account appear unrestricted.
 async function readAccountPages<T>(
@@ -49,10 +65,12 @@ export async function listSecurityDepositReceiveAccounts(
   tenantId: number, branchId: number, allowUnlinked: boolean,
 ) {
   const admin = supabaseAdmin();
+  const accountMessage = "تعذر تحميل الحسابات المستقبلة للتأمين.";
+  const linkMessage = "تعذر تأكيد نطاق الحسابات المستقبلة للتأمين.";
   const accountRows = await readAccountPages(
     (from, to) => admin.from("company_accounts").select("id,name,account_type", { count: "exact" })
       .eq("tenant_id", tenantId).eq("is_active", true).order("id").range(from, to),
-    row => String(row.id), "تعذر تحميل الحسابات المستقبلة للتأمين.",
+    row => String(requireScopeId(row?.id, accountMessage)), accountMessage,
   );
   const linked = new Set<number>();
   const local = new Set<number>();
@@ -62,11 +80,13 @@ export async function listSecurityDepositReceiveAccounts(
       (from, to) => admin.from("company_account_sites").select("account_id,site_id", { count: "exact" })
         .eq("tenant_id", tenantId).in("account_id", ids)
         .order("account_id").order("site_id").range(from, to),
-      row => `${row.account_id}:${row.site_id}`, "تعذر تأكيد نطاق الحسابات المستقبلة للتأمين.",
+      row => requireScopeId(row?.account_id, linkMessage) + ":" + requireScopeId(row?.site_id, linkMessage), linkMessage,
     );
     for (const link of links) {
-      linked.add(Number(link.account_id));
-      if (Number(link.site_id) === branchId) local.add(Number(link.account_id));
+      const accountId = Number(link.account_id);
+      if (!ids.includes(accountId)) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: linkMessage });
+      linked.add(accountId);
+      if (Number(link.site_id) === branchId) local.add(accountId);
     }
   }
   return accountRows.filter(row => local.has(Number(row.id)) || (allowUnlinked && !linked.has(Number(row.id))))
@@ -106,8 +126,8 @@ export const quickSecurityDepositsRouter = router({
     }));
     if (!error && Array.isArray(data) && data.length === 1) {
       const row = data[0];
-      const id = Number(row?.payment_id);
-      if ((typeof row?.payment_id === "number" || (typeof row?.payment_id === "string" && /^[1-9][0-9]*$/.test(row.payment_id))) && Number.isSafeInteger(id) && id > 0 && typeof row?.replayed === "boolean") {
+      const id = exactPositiveId(row?.payment_id);
+      if (id !== null && typeof row?.replayed === "boolean") {
         return { paymentId: id, paymentNo, replayed: row.replayed };
       }
     }

@@ -131,6 +131,25 @@ describe("quick deposit account choices", () => {
     expect(state.linksResult).toHaveBeenCalledWith(0,99);
     expect(state.rpc).not.toHaveBeenCalled();
   });
+  it("accepts canonical bigint text from PostgREST", async () => {
+    state.access.mockResolvedValue({tenantId:2});
+    state.accountsResult.mockResolvedValue({data:[{id:"10",name:"Branch cash",account_type:"cash"}],count:1,error:null});
+    state.linksResult.mockResolvedValue({data:[{account_id:"10",site_id:"7"}],count:1,error:null});
+    await expect(caller().accounts({siteId:7})).resolves.toEqual([{id:10,name:"Branch cash",cash:true}]);
+  });
+  it.each(["1e1","010","10\n","9007199254740993",true,null])("rejects unusable account identity %j", async (id) => {
+    state.access.mockResolvedValue({tenantId:2});
+    state.accountsResult.mockResolvedValue({data:[{id,name:"Cash",account_type:"cash"}],count:1,error:null});
+    await expect(caller().accounts({siteId:7})).rejects.toMatchObject({code:"INTERNAL_SERVER_ERROR"});
+    expect(state.linksResult).not.toHaveBeenCalled();
+  });
+  it.each([{account_id:"010",site_id:8},{account_id:10,site_id:"7e0"},{account_id:99,site_id:8},null])
+  ("rejects a branch-link result outside the requested account batch or with unusable IDs: %j", async (row) => {
+    state.access.mockResolvedValue({tenantId:2});
+    state.accountsResult.mockResolvedValue({data:[{id:10,name:"Cash",account_type:"cash"}],count:1,error:null});
+    state.linksResult.mockResolvedValue({data:[row],count:1,error:null});
+    await expect(caller().accounts({siteId:7})).rejects.toMatchObject({code:"INTERNAL_SERVER_ERROR"});
+  });
   it("does not return account choices when their branch scope could not be read", async () => {
     state.access.mockResolvedValue({tenantId:2});
     state.accountsResult.mockResolvedValue({data:[{id:10,name:"Cash",account_type:"cash"}],count:1,error:null});
