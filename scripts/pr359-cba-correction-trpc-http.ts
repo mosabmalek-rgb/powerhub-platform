@@ -34,6 +34,7 @@ import { once } from "node:events";
 import {writeFile} from "node:fs/promises";
 import {join,resolve} from "node:path";
 import { registerMobileApi, resolveMobileReadingCycle } from "../server/mobile-api";
+import { previewWhatsAppInvoice } from "./pr359-cba-whatsapp-template-preview.mjs";
 import { proveMobileHttp } from "./pr359-cba-mobile-http";
 import { createContext } from "../server/_core/context";
 import { appRouter } from "../server/routers";
@@ -590,11 +591,11 @@ async function main(){
   // A3: prove the actually adopted seven-argument writer via the app's
   // HTTP router, independently of the rollback-only eight-argument SQL trial.
   const {data:shareInvoice,error:shareInvoiceError}=await supabaseAdmin().from("invoices")
-   .select("id,invoice_no").eq("tenant_id",tenant).eq("site_id",site).eq("invoice_no","CBA-HTTP-FRESH-INVOICE-943").single();
+   .select("id,invoice_no,subscriber_id").eq("tenant_id",tenant).eq("site_id",site).eq("invoice_no","CBA-HTTP-FRESH-INVOICE-943").single();
   assert.ok(!shareInvoiceError&&shareInvoice,"invoice share fixture missing");
   const invoiceId=Number(shareInvoice.id);
   const shareInput={siteId:site,invoiceId};
-  const observeShares=()=>supabaseAdmin().from("invoice_share_links").select("id,token_hash,token_preview,view_count")
+  const observeShares=()=>supabaseAdmin().from("invoice_share_links").select("id,token_hash,token_preview,view_count,expires_at,revoked_at")
    .eq("tenant_id",tenant).eq("invoice_id",invoiceId).order("id",{ascending:true});
   const {data:beforeShares,error:beforeShareError}=await observeShares();
   assert.ok(!beforeShareError&&beforeShares?.length===0,"unexpected prior shares on fixture invoice");
@@ -620,11 +621,53 @@ async function main(){
   assert.deepEqual([Number(shareAudits[0].user_id),Number(shareAudits[0].metadata?.invoiceId)],[maker,invoiceId]);
   const unauthorizedToken=randomBytes(24).toString("base64url");
   assert.equal((await invoke("invoices.publicByToken",{token:unauthorizedToken},"GET")).error,"NOT_FOUND");
-  const publicInvoice=await invoke("invoices.publicByToken",{token},"GET");
+  // Install a finite lifetime on the synthetic share row, then re-read it
+  // from PostgREST before composing. No provider transport is wired.
+  const changeFixtureShare=(patch:{expires_at?:string;revoked_at?:string})=>supabaseAdmin()
+   .from("invoice_share_links").update(patch).eq("id",issued[0].id).eq("tenant_id",tenant).select("id").single();
+  const {error:expiryFixtureError}=await changeFixtureShare({expires_at:new Date(Date.now()+600_000).toISOString()});
+  assert.ok(!expiryFixtureError,"fixture share expiry setup");
+  const {data:stored,error:storedError}=await observeShares();
+  assert.ok(!storedError&&stored?.length===1,"committed share lookup");
+  const scope=tenant+":"+site;
+  const subscriberId=String(shareInvoice.subscriber_id);
+  const destination="+12025550101";
+  const invoiceOrigin="https://billing.example.test";
+  const invoiceButton={
+   route:{scope,invoiceOrigin,phoneNumberId:"123456789",graphVersion:"v27.0"},
+   template:{scope,phoneNumberId:"123456789",status:"APPROVED",kind:"invoice_link_template",name:"invoice_ready",locale:"ar",buttonIndex:0,approvedUrlPattern:invoiceOrigin+"/invoice/{{1}}"},
+   job:{scope,purpose:"invoice_issued",invoiceId:String(invoiceId),subscriberId,recipient:destination},
+   recipient:{scope,subscriberId,whatsappNumber:destination,ordinaryPhone:destination,eligibleForWhatsApp:true},
+   share:{scope,purpose:"invoice_issued",invoiceId:String(invoiceId),subscriberId,token,tokenHash:stored[0].token_hash,active:stored[0].revoked_at===null,expiresAt:Date.parse(stored[0].expires_at)},
+   now:Date.now(),
+  };
+  const button=previewWhatsAppInvoice(invoiceButton);
+  assert.ok(button&&button.executionAuthorized===false,"committed link produces preview only");
+  const suffix=button.body.template.components[0].parameters[0].text;
+  assert.ok(suffix===token,"button must carry the exact committed suffix");
+  assert.ok(previewWhatsAppInvoice({...invoiceButton,share:{...invoiceButton.share,token:unauthorizedToken}})===null,"unrelated suffix cannot compose");
+  assert.ok(previewWhatsAppInvoice({...invoiceButton,recipient:{...invoiceButton.recipient,whatsappNumber:null}})===null,"ordinary number cannot substitute for WhatsApp");
+  assert.ok(previewWhatsAppInvoice({...invoiceButton,recipient:{...invoiceButton.recipient,eligibleForWhatsApp:false}})===null,"withdrawn eligibility cannot compose");
+  const publicInvoice=await invoke("invoices.publicByToken",{token:suffix},"GET");
   assert.equal(publicInvoice.status,200,"valid share resolves invoice: "+publicInvoice.error);
   assert.deepEqual([Number(publicInvoice.data?.invoice?.id),publicInvoice.data?.invoice?.invoiceNo],[invoiceId,shareInvoice.invoice_no]);
   const {data:viewed,error:viewError}=await observeShares();
   assert.ok(!viewError&&viewed?.length===1&&Number(viewed[0].view_count)===1,"only valid token may register a view");
+  assert.equal(String(publicInvoice.data?.invoice?.subscriberId),subscriberId,"button resolved the intended subscriber");
+  const rejectedFixtureTime=new Date(Date.now()-60_000).toISOString();
+  const {error:expireError}=await changeFixtureShare({expires_at:rejectedFixtureTime});
+  assert.ok(!expireError,"expire only the synthetic link");
+  const {data:expired,error:expiredReadError}=await observeShares();
+  assert.ok(!expiredReadError&&expired?.length===1,"read the expired committed link");
+  assert.ok(previewWhatsAppInvoice({...invoiceButton,now:Date.now(),share:{...invoiceButton.share,expiresAt:Date.parse(expired[0].expires_at)}})===null,"expired link cannot compose");
+  assert.equal((await invoke("invoices.publicByToken",{token:suffix},"GET")).error,"NOT_FOUND");
+  const {error:revokeError}=await changeFixtureShare({expires_at:stored[0].expires_at,revoked_at:rejectedFixtureTime});
+  assert.ok(!revokeError,"revoke only the synthetic link");
+  const {data:revoked,error:revokedReadError}=await observeShares();
+  assert.ok(!revokedReadError&&revoked?.length===1&&revoked[0].revoked_at&&Number(revoked[0].view_count)===1,"expired link was not counted as a view");
+  assert.ok(previewWhatsAppInvoice({...invoiceButton,share:{...invoiceButton.share,active:revoked[0].revoked_at===null}})===null,"revoked link cannot compose");
+  assert.equal((await invoke("invoices.publicByToken",{token:suffix},"GET")).error,"NOT_FOUND");
+  console.log("PR359_CBA_RESTORED_WHATSAPP_INVOICE_BUTTON_PASS exact_invoice_subscriber=true unrelated_suffix_denied=true missing_whatsapp_denied=true eligibility_denied=true expired_denied=true revoked_denied=true provider_calls=0");
   console.log("PR359_CBA_RESTORED_INVOICE_SHARE_HTTP_PASS adopted_writer=true denied_callers=3 creation_audits=1 valid_views=1; disposable and no delivery");
   await proveMobileHttp(origin,tenant,site,otherSite,async(profileId,window)=>{
    const result=window

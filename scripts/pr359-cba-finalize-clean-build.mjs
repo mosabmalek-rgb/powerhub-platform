@@ -149,7 +149,7 @@ const required=[
  "server/mobile-api.ts","server/mobile-delta-service.ts","server/mobile-delta-protocol.ts",
  "scripts/pr359-cba-mobile-session-race.sh","scripts/pr359-cba-mobile-http.ts",
  ownerPolicyDecisionPath,"supabase/tests/pr359_cba_a2_committed_source_crosswalk.sql","supabase/tests/pr359_cba_composed_late_payment.sql",
- "supabase/tests/pr359_cba_mobile_http_fixture.sql","scripts/pr359-cba-correction-trpc-http.ts","supabase/tests/pr359_cba_accounting_document_closure.sql","docs/security/pr359-cba-refundable-deposit-accounting-mapping-20261218.md",
+ "supabase/tests/pr359_cba_mobile_http_fixture.sql","scripts/pr359-cba-correction-trpc-http.ts","scripts/pr359-cba-whatsapp-template-preview.mjs","supabase/tests/pr359_cba_accounting_document_closure.sql","docs/security/pr359-cba-refundable-deposit-accounting-mapping-20261218.md",
  "supabase/tests/fixtures/pr359_cba_mobile_reading_intent_candidate_20261216.sql",
  "supabase/tests/fixtures/pr359_cba_sms_receipt_claim_candidate_20261216.sql","supabase/tests/pr359_cba_sms_receipt_claim_boundary.sql",
  "scripts/pr359-cba-independent-restore.sh","scripts/pr359-cba-finalize-clean-build.mjs","scripts/pr359-cba-reference-seed-contract.mjs","scripts/pr359-cba-reference-seed-contract.test.mjs",

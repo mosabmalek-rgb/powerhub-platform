@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { classifyWhatsAppTemplateResponse, previewWhatsAppInvoice, previewWhatsAppTemplate } from "./pr359-cba-whatsapp-template-preview.mjs";
 
@@ -60,7 +61,8 @@ const invoiceFixture = () => {
     route: { ...route, invoiceOrigin: "https://billing.example.test" },
     template: { ...template, kind: "invoice_link_template", buttonIndex: 0, approvedUrlPattern: "https://billing.example.test/invoice/{{1}}" },
     job: { ...job, purpose: "invoice_issued", invoiceId: "45", subscriberId: "63" },
-    share: { scope: job.scope, purpose: "invoice_issued", invoiceId: "45", subscriberId: "63", active: true, expiresAt: 20, token: "a".repeat(32) },
+    share: { scope: job.scope, purpose: "invoice_issued", invoiceId: "45", subscriberId: "63", active: true, expiresAt: 20, token: "a".repeat(32), tokenHash: createHash("sha256").update("a".repeat(32)).digest("hex") },
+    recipient: { scope: job.scope, subscriberId: "63", whatsappNumber: job.recipient, ordinaryPhone: job.recipient, eligibleForWhatsApp: true },
     now: 10,
   };
 };
@@ -81,6 +83,14 @@ for (const [part, field, value] of [
   ["job", "purpose", "security_deposit_refund"], ["share", "purpose", "payment"],
   ["share", "scope", "10:21"], ["share", "subscriberId", "64"], ["share", "invoiceId", "46"],
   ["share", "active", false], ["share", "expiresAt", 10], ["share", "expiresAt", NaN],
+  ["share", "token", "b".repeat(32)],
+  ["share", "tokenHash", null],
+  ["recipient", "whatsappNumber", null],
+  ["recipient", "whatsappNumber", "+12025550102"],
+  ["recipient", "eligibleForWhatsApp", false],
+  ["recipient", "eligibleForWhatsApp", undefined],
+  ["recipient", "scope", "10:21"],
+  ["recipient", "subscriberId", "64"],
   ["share", "token", "../invoice/elsewhere"], ["share", "token", "a".repeat(31) + "/"],
   ["template", "buttonIndex", 1], ["template", "approvedUrlPattern", "https://other.example.test/invoice/{{1}}"],
   ["template", "approvedUrlPattern", "https://billing.example.test/invoice/?token={{1}}"],

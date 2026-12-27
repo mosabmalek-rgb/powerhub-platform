@@ -161,7 +161,7 @@ const candidateRoots=[
  "server/mobile-api.ts",
   "server/mobile-delta-service.ts",
   "server/mobile-delta-protocol.ts",
-  "scripts/pr359-cba-correction-trpc-http.ts",
+  "scripts/pr359-cba-correction-trpc-http.ts","scripts/pr359-cba-whatsapp-template-preview.mjs",
   "server/offline-field-review-reconnect-candidate.ts",
   "server/offline-field-review-reconnect-candidate.test.ts",
   "shared/offline-reading-roster.ts",

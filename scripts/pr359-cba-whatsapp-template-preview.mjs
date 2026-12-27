@@ -1,5 +1,7 @@
 // Detached candidate. No token, global fetch, queue, worker or hosted wiring.
 // Wire shape: https://developers.facebook.com/documentation/business-messaging/whatsapp/overview
+import { createHash } from "node:crypto";
+
 function whole(value, pattern, maximum) {
   return typeof value === "string" && value.length <= maximum &&
     (pattern.exec(value)?.[0] === value);
@@ -33,15 +35,19 @@ export function previewWhatsAppTemplate({ route, template, job }) {
 // Invoice URL buttons use only a suffix. The approved provider template owns
 // the prefix. Bind it to the separately approved application origin and to the
 // exact delivered invoice's existing share record, never to arbitrary job text.
-export function previewWhatsAppInvoice({ route, template, job, share, now }) {
+export function previewWhatsAppInvoice({ route, template, job, share, recipient, now }) {
   if (!route || !template || !job || !share || job.purpose !== "invoice_issued" ||
       template.kind !== "invoice_link_template" || template.buttonIndex !== 0 ||
       job.scope !== share.scope || share.purpose !== job.purpose ||
       !whole(job.invoiceId, /^[1-9]\d*$/, 20) || share.invoiceId !== job.invoiceId ||
       !whole(job.subscriberId, /^[1-9]\d*$/, 20) || share.subscriberId !== job.subscriberId ||
+      recipient?.eligibleForWhatsApp !== true || recipient.scope !== job.scope ||
+      recipient.subscriberId !== job.subscriberId || recipient.whatsappNumber !== job.recipient ||
       share.active !== true || !Number.isSafeInteger(now) || now <= 0 ||
       !Number.isSafeInteger(share.expiresAt) || share.expiresAt <= now ||
       !whole(share.token, /^[A-Za-z0-9_-]{32}$/, 32) ||
+      !whole(share.tokenHash, /^[0-9a-f]{64}$/, 64) ||
+      createHash("sha256").update(share.token).digest("hex") !== share.tokenHash ||
       !whole(route.invoiceOrigin, /^https:\/\/[a-z0-9.-]+\.[a-z]{2,63}$/, 261) ||
       template.approvedUrlPattern !== route.invoiceOrigin + "/invoice/{{1}}") return null;
 
