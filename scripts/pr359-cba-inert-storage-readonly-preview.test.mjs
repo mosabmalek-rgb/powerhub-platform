@@ -7,6 +7,8 @@ test('preview emits only pinned preflights, not installation',()=>{
  const report=render();
  assert.match(report,/BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;/);
  assert.match(report,/install_authorized',false/);
+ assert.match(report,/a1_deposit_catalog_preflight_pass',usable_keys=6 AND installed_children=0/);
+ assert.match(report,/i.indisvalid AND i.indisready AND i.indislive AND i.indimmediate AND i.indisunique/);
  assert.doesNotMatch(report,/\bALTER TABLE\b|\bCREATE TABLE\b|\bREVOKE ALL\b/);
  assert.match(report,/ROLLBACK;\s*$/);
 });

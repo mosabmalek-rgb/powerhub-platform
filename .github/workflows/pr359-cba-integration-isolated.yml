@@ -298,11 +298,20 @@ jobs:
               const status=JSON.parse(require("fs").readFileSync(0,"utf8"));
               if(status.readonly!==true || status.a2_legacy_preflight_pass!==true || status.a4_legacy_preflight_pass!==true ||
                 status.a2_default_acl_candidate_compatible!==(process.argv[1]==="true") ||
-                status.a4_default_acl_candidate_compatible!==(process.argv[2]==="true") || status.install_authorized!==false ||
+                status.a4_default_acl_candidate_compatible!==(process.argv[2]==="true") ||
+                status.a1_deposit_parent_keys_usable!==Number(process.argv[3] ?? 6) ||
+                status.a1_deposit_storage_relations_present!==Number(process.argv[4] ?? 0) ||
+                status.a1_deposit_catalog_preflight_pass!==(status.a1_deposit_parent_keys_usable===6 && status.a1_deposit_storage_relations_present===0) ||
+                status.install_authorized!==false ||
                 status.managed_policy_preservation_verified!==false || status.writer_activation_authorized!==false) process.exit(1);
             ' "$@"
           }
           preview | db | verify_preview true true
+          fixture breakDepositParent | db
+          preview | db | verify_preview true true 5 0
+          fixture restoreDepositParent | db
+          { echo 'CREATE TABLE public.financial_deposit_application_executions_cba(id bigint);'; preview; } | db | verify_preview true true 6 1
+          printf '%s\n' 'DROP TABLE public.financial_deposit_application_executions_cba;' | db
           { echo 'ALTER DEFAULT PRIVILEGES IN SCHEMA powerhub_private GRANT SELECT ON TABLES TO authenticated;'; preview; } | db | verify_preview true false
           printf '%s\n' 'ALTER DEFAULT PRIVILEGES IN SCHEMA powerhub_private REVOKE SELECT ON TABLES FROM authenticated;' | db
           { echo 'ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO ph_a2_foundation_out_of_scope;'; preview; } | db | verify_preview false true

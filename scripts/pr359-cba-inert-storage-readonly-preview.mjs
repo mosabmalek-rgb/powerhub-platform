@@ -21,7 +21,37 @@ SET LOCAL statement_timeout='10s';
 SET LOCAL lock_timeout='2s';
 SET LOCAL search_path=pg_catalog;
 ${preflight}
-WITH rules AS (
+WITH deposit_parents(relation,columns) AS (
+ VALUES ('public.billing_adjustments',ARRAY['id']::text[]),
+   ('public.financial_gl_entries',ARRAY['id','tenant_id','site_id']),
+   ('public.invoices',ARRAY['id']),('public.payments',ARRAY['id']),
+   ('public.subscriber_balance_ledger',ARRAY['id']),('public.users',ARRAY['id'])
+), deposit_parent_keys AS (
+ SELECT expected.relation, EXISTS (
+   SELECT FROM pg_constraint k
+   JOIN pg_class c ON c.oid=k.conrelid
+   JOIN pg_index i ON i.indexrelid=k.conindid
+   WHERE c.oid=to_regclass(expected.relation) AND c.relkind='r'
+     AND k.contype IN ('p','u') AND k.convalidated AND NOT k.condeferrable AND NOT k.condeferred
+     AND i.indisvalid AND i.indisready AND i.indislive AND i.indimmediate AND i.indisunique
+     AND i.indpred IS NULL AND i.indexprs IS NULL
+     AND array_length(k.conkey,1)=cardinality(expected.columns)
+     AND (SELECT array_agg(a.attname::text ORDER BY cols.pos)
+          FROM unnest(k.conkey) WITH ORDINALITY AS cols(attnum,pos)
+          JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum=cols.attnum
+          WHERE NOT a.attisdropped AND a.atttypid='pg_catalog.int8'::regtype) = expected.columns
+ ) AS usable
+ FROM deposit_parents expected
+), deposit_state AS (
+ SELECT (SELECT count(*) FROM deposit_parent_keys WHERE usable) AS usable_keys,
+   (SELECT count(*) FROM (VALUES
+     ('public.financial_deposit_receipt_corrections_cba'),
+     ('public.financial_deposit_refund_recoveries_cba'),
+     ('public.financial_deposit_application_corrections_cba'),
+     ('public.financial_deposit_application_lot_restorations_cba'),
+     ('public.financial_deposit_application_executions_cba')
+   ) AS children(relation) WHERE to_regclass(children.relation) IS NOT NULL) AS installed_children
+), rules AS (
  SELECT d.*,n.nspname
  FROM pg_default_acl d LEFT JOIN pg_namespace n ON n.oid=d.defaclnamespace
  WHERE d.defaclrole='postgres'::regrole AND d.defaclobjtype='r'
@@ -37,9 +67,12 @@ SELECT jsonb_build_object(
  'format','powerhub-inert-storage-readonly-preview-v1','snapshot_at',transaction_timestamp(),
  'readonly',current_setting('transaction_read_only')::boolean,'owner_matches_postgres',current_user='postgres',
  'a2_legacy_preflight_pass',true,'a4_legacy_preflight_pass',true,'a2_default_acl_candidate_compatible',a2_acl,
- 'a4_default_acl_candidate_compatible',a4_acl,'managed_policy_preservation_verified',false,
+ 'a4_default_acl_candidate_compatible',a4_acl,
+ 'a1_deposit_parent_keys_usable',usable_keys,'a1_deposit_storage_relations_present',installed_children,
+ 'a1_deposit_catalog_preflight_pass',usable_keys=6 AND installed_children=0,
+ 'managed_policy_preservation_verified',false,
  'install_authorized',false,'writer_activation_authorized',false)
-FROM grant_scopes;
+FROM grant_scopes CROSS JOIN deposit_state;
 ROLLBACK;
 `;
 }
