@@ -477,10 +477,16 @@ jobs:
           reject 'INSERT INTO public.ph_trial_bootstrap_marker VALUES(1);' "$real" POWERHUB_STAGING_TRIAL_BOOTSTRAP_DEFINITION_CHANGED
           reject "GRANT EXECUTE ON FUNCTION $signature TO ph_legacy_unreviewed;" "$patch" POWERHUB_STAGING_TRIAL_BOOTSTRAP_UNEXPECTED_GRANTEE
           reject 'SET LOCAL ROLE service_role;' "$patch" POWERHUB_STAGING_TRIAL_BOOTSTRAP_ADMIN_REQUIRED
+          reject 'CREATE FUNCTION public.powerhub_staging_bootstrap_first_platform_admin(integer) RETURNS integer LANGUAGE sql AS $$ SELECT NULL::integer $$;' "$patch" POWERHUB_STAGING_TRIAL_BOOTSTRAP_UNREVIEWED_SIGNATURE
+          alternate='public.powerhub_staging_transfer_platform_admin_to_known_e2e_account()'
+          db <<< "CREATE FUNCTION $alternate RETURNS integer LANGUAGE plpgsql AS \$\$ BEGIN RAISE EXCEPTION 'NEVER_CALL_FIXTURE'; END \$\$; REVOKE ALL ON FUNCTION $alternate FROM PUBLIC;"
+          reject "GRANT EXECUTE ON FUNCTION $alternate TO ph_legacy_unreviewed;" "$patch" POWERHUB_STAGING_TRIAL_ADMIN_TRANSFER_NOT_PRIVATE
+          reject "GRANT EXECUTE ON FUNCTION $alternate TO service_role;" "$patch" POWERHUB_STAGING_TRIAL_ADMIN_TRANSFER_NOT_PRIVATE
           for attempt in 1 2; do
             { printf 'BEGIN;\n'; cat "$patch"; printf '\nCOMMIT;\n'; } | db
           done
           test "$(db <<< "SELECT to_regprocedure('$signature') IS NOT NULL AND NOT has_function_privilege('service_role','$signature','EXECUTE');")" = t
+          test "$(db <<< "SELECT to_regprocedure('$alternate') IS NOT NULL AND NOT has_function_privilege('service_role','$alternate','EXECUTE');")" = t
           echo 'POWERHUB_STAGING_PINNED_TRIAL_ADMIN_RETIREMENT_PASS synthetic_only=true release_authorized=false'
       - name: Check clean-start first-owner structural prerequisites without changing identities
         shell: bash
