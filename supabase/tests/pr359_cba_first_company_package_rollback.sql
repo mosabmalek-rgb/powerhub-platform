@@ -128,6 +128,65 @@ BEGIN
  RAISE NOTICE 'PR359_CBA_FIRST_COMPANY_SEEDED_OFFER_INVENTORY; packages=%; payment_documentation_enabled=%; portal_logo_enabled=%; wallet_initialized=true; credited_segments=0; provider_verified=false; offer_selected=false; release_authorized=false',
    package_count,payment_enabled,logo_enabled;
 END $offer_inventory$;
+-- Demonstrate the policy configuration required for a full offer, without
+-- choosing a commercial package or persisting edits to the seeded catalog.
+RESET ROLE;
+CREATE TEMP TABLE cba_first_offer_catalog_before ON COMMIT DROP AS
+ SELECT setting_key,is_enabled,value FROM public.platform_settings
+ WHERE setting_key='subscription_package_catalog';
+SAVEPOINT synthetic_offer;
+DO $synthetic_offer_catalog$
+BEGIN
+ IF (SELECT count(*) FROM public.platform_settings ps
+     CROSS JOIN LATERAL jsonb_array_elements(ps.value->'packages') pkg
+     WHERE ps.setting_key='subscription_package_catalog' AND ps.is_enabled
+       AND pkg->>'code'='basic' AND coalesce((pkg->>'active')::boolean,true))<>1
+ THEN RAISE EXCEPTION 'CB_A_SYNTHETIC_OFFER_PACKAGE_NOT_UNIQUE'; END IF;
+ UPDATE public.platform_settings ps
+ SET value=jsonb_set(ps.value,'{packages}',(
+   SELECT jsonb_agg(CASE WHEN p.pkg->>'code'='basic'
+     THEN p.pkg || '{"paymentDocumentationPolicy":"included","logoPolicy":"included"}'::jsonb
+     ELSE p.pkg END ORDER BY p.ord)
+   FROM jsonb_array_elements(ps.value->'packages') WITH ORDINALITY p(pkg,ord)
+ ),false)
+ WHERE ps.setting_key='subscription_package_catalog' AND ps.is_enabled;
+END $synthetic_offer_catalog$;
+SET LOCAL ROLE service_role;
+DO $synthetic_offer_policy$
+DECLARE
+ company_id constant bigint:=80000000000000;
+ subscription_id constant bigint:=80000000000001;
+ pay record;
+ logo record;
+BEGIN
+ UPDATE public.tenant_subscriptions SET package_code='basic',status='active'
+ WHERE id=subscription_id AND tenant_id=company_id;
+ IF NOT FOUND THEN RAISE EXCEPTION 'CB_A_SYNTHETIC_OFFER_SUBSCRIPTION_MISSING'; END IF;
+ SELECT * INTO STRICT pay FROM public.powerhub_payment_documentation_access(company_id);
+ SELECT * INTO STRICT logo FROM public.powerhub_subscriber_portal_logo_access(company_id);
+ IF pay.package_code IS DISTINCT FROM 'basic' OR logo.package_code IS DISTINCT FROM 'basic'
+   OR pay.allowed IS DISTINCT FROM true OR logo.allowed IS DISTINCT FROM true
+   OR pay.policy IS DISTINCT FROM 'included' OR logo.policy IS DISTINCT FROM 'included'
+ THEN RAISE EXCEPTION 'CB_A_SYNTHETIC_OFFER_INCLUDED_FEATURES_NOT_EFFECTIVE'; END IF;
+ UPDATE public.tenant_subscriptions SET status='suspended' WHERE id=subscription_id AND tenant_id=company_id;
+ SELECT * INTO STRICT pay FROM public.powerhub_payment_documentation_access(company_id);
+ SELECT * INTO STRICT logo FROM public.powerhub_subscriber_portal_logo_access(company_id);
+ IF pay.allowed IS DISTINCT FROM false OR logo.allowed IS DISTINCT FROM false
+ THEN RAISE EXCEPTION 'CB_A_SYNTHETIC_OFFER_SUSPENSION_NOT_ENFORCED'; END IF;
+END $synthetic_offer_policy$;
+ROLLBACK TO SAVEPOINT synthetic_offer;
+DO $synthetic_offer_rolled_back$
+BEGIN
+ IF EXISTS(
+   (SELECT setting_key,is_enabled,value FROM public.platform_settings WHERE setting_key='subscription_package_catalog'
+    EXCEPT ALL SELECT setting_key,is_enabled,value FROM pg_temp.cba_first_offer_catalog_before)
+   UNION ALL
+   (SELECT setting_key,is_enabled,value FROM pg_temp.cba_first_offer_catalog_before
+    EXCEPT ALL SELECT setting_key,is_enabled,value FROM public.platform_settings WHERE setting_key='subscription_package_catalog')
+ )
+ THEN RAISE EXCEPTION 'CB_A_SYNTHETIC_OFFER_CHANGED_REFERENCE_SEED'; END IF;
+ RAISE NOTICE 'PR359_CBA_FIRST_COMPANY_SYNTHETIC_INCLUDED_OFFER_PASS; payment_documentation=true; portal_logo=true; suspended_denied=true; catalog_rollback=true; real_offer_selected=false; provider_verified=false; release_authorized=false';
+END $synthetic_offer_rolled_back$;
 ROLLBACK;
 DO $rolled_back$
 BEGIN
