@@ -143,6 +143,13 @@ jobs:
           set -euo pipefail
           docker exec cba-sql-fixture-postgres createdb -U postgres ph_whatsapp_custody_fixture
           PGDATABASE=ph_whatsapp_custody_fixture bash scripts/pr359-cba-whatsapp-custody-fixture.sh
+      - name: Rehearse clean epoch scope and rollback on disposable PostgreSQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker exec cba-sql-fixture-postgres createdb -U postgres ph_cba_epoch_fixture
+          docker exec -i -e PGPASSWORD cba-sql-fixture-postgres psql -X -qAt -v ON_ERROR_STOP=1 \
+            -h 127.0.0.1 -U postgres -d ph_cba_epoch_fixture < scripts/pr359-cba-clean-epoch-boundary-fixture.sql
       - name: Rehearse atomic preservation of managed Staging policies on disposable PostgreSQL
         shell: bash
         run: |
