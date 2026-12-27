@@ -196,3 +196,64 @@ BEGIN
  THEN RAISE EXCEPTION 'CB_A_FIRST_COMPANY_PACKAGE_ROLLBACK_FAILED'; END IF;
  RAISE NOTICE 'PR359_CBA_FIRST_COMPANY_PACKAGE_ROLLBACK_PASS; invalid_create=3; invalid_update=1; canonical=true; subscription_invalid_create=3; subscription_invalid_update=1; no_tenant_or_message_retained=true';
 END $rolled_back$;
+
+-- Baseline witness: the actual onboarding finalizer, unlike the successful
+-- hand-written inserts above, may omit the tenant package on a clean restore.
+-- This proves the SQL boundary only; there is no GoTrue call or real owner.
+BEGIN;
+DO $provisioning_boundary$
+BEGIN
+ IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'postgres'
+    OR current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'off'
+    OR pg_is_in_recovery() OR EXISTS(SELECT FROM public.tenants)
+ THEN RAISE EXCEPTION 'CB_A_FIRST_COMPANY_PROVISIONING_DISPOSABLE_EMPTY_ONLY'; END IF;
+ INSERT INTO auth.users(id,email,aud,role) VALUES
+ ('cba00000-0000-4000-8000-000000009201','cba-provision-admin@example.invalid','authenticated','authenticated'),
+ ('cba00000-0000-4000-8000-000000009202','cba-provision-owner@example.invalid','authenticated','authenticated');
+ INSERT INTO public.users(id,auth_user_id,role,platform_role,account_status)
+ VALUES(80000000000002,'cba00000-0000-4000-8000-000000009201','admin','platform_owner','active');
+END $provisioning_boundary$;
+SET LOCAL ROLE service_role;
+DO $provisioning_contract$
+DECLARE
+ actor constant bigint:=80000000000002;
+ candidate_auth constant uuid:='cba00000-0000-4000-8000-000000009202';
+ op constant uuid:='cba00000-0000-4000-8000-000000009203';
+ owner_email constant text:='cba-provision-owner@example.invalid';
+ fingerprint constant text:=repeat('a',64);
+ pending record; attached record;
+BEGIN
+ IF public.powerhub_catalog_package('basic') IS NULL
+ THEN RAISE EXCEPTION 'CB_A_FIRST_COMPANY_PROVISIONING_FIXTURE_PACKAGE_MISSING'; END IF;
+ SELECT * INTO STRICT pending FROM public.powerhub_admin_begin_generator_owner_provisioning(actor,op,owner_email,fingerprint);
+ IF pending.operation_status IS DISTINCT FROM 'pending' OR pending.can_create_auth IS DISTINCT FROM true
+ THEN RAISE EXCEPTION 'CB_A_FIRST_COMPANY_PROVISIONING_NOT_RESERVED'; END IF;
+ SELECT * INTO STRICT attached FROM public.powerhub_admin_attach_generator_owner_provisioning_auth(actor,op,candidate_auth,fingerprint);
+ IF attached.attached IS DISTINCT FROM true OR attached.auth_user_id IS DISTINCT FROM candidate_auth
+ THEN RAISE EXCEPTION 'CB_A_FIRST_COMPANY_PROVISIONING_AUTH_LINK_FAILED'; END IF;
+ BEGIN
+  PERFORM * FROM public.powerhub_admin_complete_generator_owner_provisioning(
+    p_actor_user_id=>actor,p_client_operation_id=>op,p_auth_user_id=>candidate_auth,
+    p_tenant_name=>'CB-A Provisioning Fixture',p_slug=>'cba-provisioning-fixture',
+    p_company_name=>'CB-A Provisioning Fixture',p_owner_name=>'Synthetic Owner',
+    p_identity_ciphertext=>'fixture-only',p_identity_iv=>'fixture-only',p_identity_last4=>'0021',
+    p_owner_phone=>'0000000921',p_owner_whatsapp=>NULL,p_owner_email=>owner_email,
+    p_site_name=>'Fixture Site',p_site_code=>'CBA-PROV-01',p_subscription_duration=>1,
+    p_package_code=>'basic',p_billing_cycle=>'monthly',p_subscription_status=>'active',
+    p_ends_at=>transaction_timestamp()+interval '30 days',p_trial_duration_days=>8);
+  RAISE EXCEPTION 'CB_A_FIRST_COMPANY_PROVISIONING_BASELINE_CHANGED';
+ EXCEPTION WHEN SQLSTATE '22023' THEN
+  IF SQLERRM<>'INVALID_PACKAGE_CODE' THEN RAISE; END IF;
+ END;
+ IF EXISTS(SELECT FROM public.tenants) OR EXISTS(SELECT FROM public.tenant_subscriptions)
+ OR EXISTS(SELECT FROM public.notification_messages) OR EXISTS(SELECT FROM public.users WHERE auth_user_id=candidate_auth)
+ THEN RAISE EXCEPTION 'CB_A_FIRST_COMPANY_PROVISIONING_PARTIAL_EFFECTS'; END IF;
+ RAISE NOTICE 'PR359_CBA_FIRST_COMPANY_PROVISIONING_BASELINE_BLOCKER; catalog_package_valid=true; completing_rpc_rejected=true; no_partial_company=true; live_auth_created=false; release_authorized=false';
+END $provisioning_contract$;
+ROLLBACK;
+DO $provisioning_rolled_back$
+BEGIN
+ IF EXISTS(SELECT FROM auth.users WHERE id IN ('cba00000-0000-4000-8000-000000009201','cba00000-0000-4000-8000-000000009202'))
+ OR EXISTS(SELECT FROM public.generator_owner_provisioning_operations WHERE client_operation_id='cba00000-0000-4000-8000-000000009203')
+ THEN RAISE EXCEPTION 'CB_A_FIRST_COMPANY_PROVISIONING_FIXTURE_LEAK'; END IF;
+END $provisioning_rolled_back$;
