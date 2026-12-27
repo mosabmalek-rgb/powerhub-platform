@@ -18,7 +18,16 @@ runtime separately: `/api/mobile/v1/auth/login` reads the running
 server’s `VITE_SUPABASE_URL`, not the compiled browser value or the
 server admin `SUPABASE_URL`. Read that setting on the selected
 deployment; do not copy either other observation into this field.
-This is not the Android API host embedded in the APK. Take both trial values
+These Supabase values do not prove where the Android client sends its
+application requests. Also supply `approvedApiOrigin` from the release
+configuration, `browserApiOrigin` from the built browser artifact (resolved
+against its hosting origin for relative URLs), `androidReleaseApiOrigin`
+from the actual release APK's effective configuration, and
+`observedApiIngressOrigin` from the selected deployment's API ingress.
+If a runtime override makes the effective Android origin indeterminate,
+do not substitute the Gradle default. Matching origin strings still do
+not verify live HTTP routing or deployment identity.
+Take both trial values
 from the reviewed project inventory. The checker also pins both historical
 trial origins so a swapped or mistyped snapshot cannot reclassify either
 as a new launch target. Keep the inspection snapshot out

@@ -5,12 +5,14 @@ import {checkCleanLaunchOrigins} from "./pr359-cba-clean-launch-origin-check.mjs
 const expected="https://cccccccccccccccccccc.supabase.co";
 const old1="https://iyuryuhaylhisjfcrwkz.supabase.co";
 const old2="https://vvcdiqcyhaloxesvpppc.supabase.co";
-const reviewed={approvedTargetOrigin:expected,browserBuildOrigin:expected+"/",serverRuntimeOrigin:expected,mobileAuthRuntimeOrigin:expected,
+const api="https://clean-release.example.com";
+const reviewed={approvedApiOrigin:api,browserApiOrigin:api+"/",androidReleaseApiOrigin:api,observedApiIngressOrigin:api,approvedTargetOrigin:expected,browserBuildOrigin:expected+"/",serverRuntimeOrigin:expected,mobileAuthRuntimeOrigin:expected,
  trialOrigins:{staging:old1,production:old2}};
 
 test("matching visibly separate origins are configuration evidence only",()=>{
  const result=checkCleanLaunchOrigins(reviewed);
  assert.equal(result.originConfigurationMatched,true);
+ assert.equal(result.applicationApiOriginsMatched,true);
  assert.equal(result.operationalIsolationVerified,false);
  assert.equal(result.releaseAuthorized,false);
  assert.ok(result.outstandingEvidence.some(x=>x.includes("old scheduled producers")));
@@ -61,4 +63,21 @@ test("mistyped or swapped trial inventory cannot reclassify a historical target 
      err.message==="Inspected trial origins do not match the reviewed trial project inventory");
   }
  }
+});
+
+test("a matching Supabase configuration cannot hide an APK pinned to an older application API",()=>{
+ const stale="https://older-release.vercel.app";
+ for(const key of ["browserApiOrigin","androidReleaseApiOrigin","observedApiIngressOrigin"]){
+  assert.throws(()=>checkCleanLaunchOrigins({...reviewed,[key]:stale}),/must name the approved application origin/);
+ }
+});
+test("API entries require independent explicit application origins and do not echo values",()=>{
+ for(const key of ["approvedApiOrigin","browserApiOrigin","androidReleaseApiOrigin","observedApiIngressOrigin"]){
+  for(const bad of [undefined,expected,"http://clean-release.example.com",api+"/api",api+"/?",api+":443",api+"/#",
+   "https://user:secret@clean-release.example.com","https://127.0.0.1","https://localhost"]){
+   assert.throws(()=>checkCleanLaunchOrigins({...reviewed,[key]:bad}),
+    error=>/must be an explicit HTTPS application origin$/.test(error.message)&&!error.message.includes("secret"));
+  }
+ }
+ assert.doesNotMatch(JSON.stringify(checkCleanLaunchOrigins(reviewed)),/clean-release/);
 });

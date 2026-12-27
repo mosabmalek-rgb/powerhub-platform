@@ -3,6 +3,21 @@ import {pathToFileURL} from "node:url";
 
 import { cleanSupabaseOrigin, origin, reviewedTrialOrigins } from "./pr359-cba-supabase-origins.mjs";
 
+function apiOrigin(value,label){
+ let parsed;
+ try {
+  if(typeof value!=="string"||!value)throw new Error();
+  parsed=new URL(value);
+  if(parsed.protocol!=="https:"||parsed.username||parsed.password||parsed.port||
+   (value!==parsed.origin&&value!==parsed.origin+"/")||
+   !/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/.test(parsed.hostname)||
+   /(?:^|\.)supabase\.co$/.test(parsed.hostname))throw new Error();
+ } catch {
+  throw new Error(label+" must be an explicit HTTPS application origin");
+ }
+ return parsed.origin;
+}
+
 // Values must come from individually observed build and server settings;
 // environment agreement is not proof of credential or caller isolation.
 export function checkCleanLaunchOrigins(input){
@@ -17,10 +32,16 @@ export function checkCleanLaunchOrigins(input){
  const mobileAuth=origin(input?.mobileAuthRuntimeOrigin,"mobile login runtime");
  if(browser!==target||server!==target||mobileAuth!==target)
   throw new Error("Browser build, server runtime and mobile login must name the approved launch target");
+ const api=apiOrigin(input?.approvedApiOrigin,"approved application API");
+ const browserApi=apiOrigin(input?.browserApiOrigin,"built browser API");
+ const mobileApi=apiOrigin(input?.androidReleaseApiOrigin,"Android release API");
+ const ingress=apiOrigin(input?.observedApiIngressOrigin,"deployment API ingress");
+ if(browserApi!==api||mobileApi!==api||ingress!==api)
+  throw new Error("Browser API, Android release API and deployment ingress must name the approved application origin");
  return {
-  format:"powerhub-cba-clean-launch-origin-check-v3",originConfigurationMatched:true,
+  format:"powerhub-cba-clean-launch-origin-check-v4",originConfigurationMatched:true,applicationApiOriginsMatched:true,
   operationalIsolationVerified:false,releaseAuthorized:false,
-  outstandingEvidence:["target-scoped credentials","old scheduled producers and callback receivers cannot write","read-only target catalog parity"],
+  outstandingEvidence:["target-scoped credentials","old scheduled producers and callback receivers cannot write","read-only target catalog parity","runtime browser and Android API routing"],
  };
 }
 
