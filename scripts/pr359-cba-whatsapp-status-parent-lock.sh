@@ -4,6 +4,15 @@ cba_whatsapp_status_parent_lock() (
  set -euo pipefail
  [[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_REF:-}" == refs/heads/test/cba-runtime-integration-20261207 ]]
  [[ "$(sql -qAt -c "SELECT current_database()='pr359_runtime_integration_test' AND current_user='postgres' AND current_setting('cron.launch_active_jobs', true)='off' AND NOT pg_is_in_recovery()" </dev/null)" == t ]]
+ local attachment_probe
+ attachment_probe="$(sql -qAt < scripts/pr359-cba-whatsapp-status-trigger-probe.sql)"
+ node -e '
+  const r=JSON.parse(process.argv[1]);
+  if(r.status_update_catalog_match!==true || r.reachable_direct_handlers!==2 ||
+     r.exact_direct_handlers!==2 || r.provider_custody_verified!==false ||
+     r.global_lock_order_approved!==false) process.exit(1);
+ ' "$attachment_probe"
+ echo 'PR359_CBA_WHATSAPP_STATUS_TRIGGER_CATALOG_PASS direct_handlers=2 provider_custody_verified=false'
  local campaign_id='' campaign_recipient='' expected_child
  local row invoice_row invoice automation invoice_template fixture_row tenant site subscriber template actor parent_table parent_id parent_pid='' ready=false work
  row="$(sql -qAt <<'SQL'
