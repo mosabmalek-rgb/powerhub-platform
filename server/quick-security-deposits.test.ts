@@ -64,6 +64,30 @@ describe("quick deposit receipt", () => {
     await expect(caller().receive({ ...input, amount })).rejects.toMatchObject({code:"BAD_REQUEST"});
     expect(state.rpc).not.toHaveBeenCalled();
   });
+  it("keeps the receipt fingerprint stable across UUID case after a lost confirmation", async () => {
+    const canonical = "acbd1290-aabb-4cdd-8eef-001122334455";
+    const committed = new Map<string, string>();
+    state.access.mockResolvedValue({tenantId:2});
+    state.rpc.mockImplementation(async (_name, args) => {
+      const uuid = String(args.p_client_operation_id).toLowerCase();
+      const existing = committed.get(uuid);
+      if (existing === undefined) {
+        committed.set(uuid, args.p_payment_no);
+        return {data:null,error:{message:"confirmation lost"}};
+      }
+      if (existing !== args.p_payment_no)
+        return {data:null,error:{message:"SECURITY_DEPOSIT_OPERATION_CONFLICT"}};
+      return {data:[{payment_id:91,replayed:true}],error:null};
+    });
+    await expect(caller().receive({...input,clientOperationId:canonical.toUpperCase()}))
+      .rejects.toMatchObject({code:"INTERNAL_SERVER_ERROR"});
+    await expect(caller().receive({...input,clientOperationId:canonical}))
+      .resolves.toEqual({paymentId:91,paymentNo:"DEP-"+canonical,replayed:true});
+    expect([...committed]).toEqual([[canonical,"DEP-"+canonical]]);
+    expect(state.rpc).toHaveBeenCalledTimes(2);
+    expect(state.rpc.mock.calls[1]).toEqual(state.rpc.mock.calls[0]);
+  });
+
   it("uses the original database client for a confirmed transaction rollback retry", async () => {
     const original = vi.fn()
       .mockResolvedValueOnce({ data: null, error: { code: "40001" } })

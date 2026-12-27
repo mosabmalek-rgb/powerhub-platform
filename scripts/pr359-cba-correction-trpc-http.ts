@@ -1597,7 +1597,7 @@ async function main(){
   console.log("PR359_CBA_RESTORED_NEW_SUBSCRIBER_RECEIPT_ACCOUNT_LIST_PASS explicit_link_only=true balance_not_exposed=true");
 
   const quickInput={...quickScope,subscriberId:quickSubscriber,companyAccountId:quickCash,
-   amount:37.25,paymentMethod:"cash",referenceNo:"CB-A-QUICK-HTTP",clientOperationId:randomUUID()};
+   amount:37.25,paymentMethod:"cash",referenceNo:"CB-A-QUICK-HTTP",clientOperationId:"a"+randomUUID().slice(1)};
   assert.equal((await invoke(quickReceive,quickInput,"POST")).error,"UNAUTHORIZED");
   assert.equal((await invoke(quickReceive,quickInput,"POST",visibilityActor)).error,"FORBIDDEN");
   const crossBranchSubscriber=await invoke(quickReceive,{...quickInput,subscriberId:otherSubscriber},"POST",quickMaker);
@@ -1607,7 +1607,7 @@ async function main(){
   }
   assert.equal((await invoke(quickReceive,{...quickInput,paymentMethod:"jawwal_pay"},"POST",quickMaker)).error,"BAD_REQUEST");
   assert.equal((await invoke(quickReceive,{...quickInput,amount:37.251},"POST",quickMaker)).error,"BAD_REQUEST");
-  const quickResponses=await Promise.all([invoke(quickReceive,quickInput,"POST",quickMaker),invoke(quickReceive,quickInput,"POST",quickMaker)]);
+  const quickResponses=await Promise.all([invoke(quickReceive,{...quickInput,clientOperationId:quickInput.clientOperationId.toUpperCase()},"POST",quickMaker),invoke(quickReceive,quickInput,"POST",quickMaker)]);
   for(const response of quickResponses) assert.equal(response.status,200,"quick receipt commit/replay: "+response.error);
   const paymentId=quickResponses[0].data?.paymentId,paymentNo="DEP-"+quickInput.clientOperationId;
   assert.ok(Number.isSafeInteger(paymentId)&&paymentId>0);
