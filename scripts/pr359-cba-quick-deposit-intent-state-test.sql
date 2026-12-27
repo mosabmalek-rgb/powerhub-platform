@@ -67,8 +67,8 @@ BEGIN
   -- Inject duplicate original evidence in nested savepoints. Exception
   -- rollback leaves the valid receipt and its original rows untouched.
   BEGIN
-    INSERT INTO public.account_transactions (tenant_id,site_id,account_id,transaction_type,amount,related_payment_id,created_by_user_id)
-     SELECT t.tenant_id,t.site_id,t.account_id,t.transaction_type,t.amount,t.related_payment_id,t.created_by_user_id
+    INSERT INTO public.account_transactions (tenant_id,site_id,account_id,transaction_type,amount,description,reference_no,related_payment_id,created_by_user_id,occurred_at)
+     SELECT t.tenant_id,t.site_id,t.account_id,t.transaction_type,t.amount,t.description,t.reference_no,t.related_payment_id,t.created_by_user_id,t.occurred_at
      FROM public.account_transactions t WHERE t.related_payment_id=expected AND t.transaction_type='deposit';
     PERFORM public.powerhub_cba_quick_deposit_intent(tenant,site,actor,second_op,'ack');
     RAISE EXCEPTION 'duplicate cash movement acknowledged';
