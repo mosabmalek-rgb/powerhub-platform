@@ -47,3 +47,6 @@ finish="UPDATE wa_fixture.attempt SET state='provider_received',provider_id='wam
  FROM wa_fixture.attempt a JOIN wa_fixture.status_evidence s USING (tenant_id,sender_id,provider_id)
  WHERE a.tenant_id=1 AND a.site_id=2 AND a.operation_id='$op' AND s.sender_id=200")" == read ]]
 echo 'CB_A_WHATSAPP_CUSTODY_FIXTURE_PASS native_claims=8 admitted=1 early_status_retained=true real_sends=0 acceptance=false'
+node scripts/pr359-cba-whatsapp-native-attempt-rehearsal.mjs \
+  docker exec -i -e PGPASSWORD -e 'PGOPTIONS=-c statement_timeout=15000 -c lock_timeout=10000' \
+  cba-sql-fixture-postgres psql -h 127.0.0.1 -U postgres -d "$PGDATABASE" -X -qAt -v ON_ERROR_STOP=1
