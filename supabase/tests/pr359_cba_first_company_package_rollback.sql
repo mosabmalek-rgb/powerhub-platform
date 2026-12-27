@@ -253,37 +253,8 @@ END $provisioning_contract$;
 -- Rehearse a scoped repair in this disposable transaction only. Do not
 -- change either archived function in the canonical dump or a hosted project.
 RESET ROLE;
-DO $provisioning_package_repair$
-DECLARE
- fn record;
- n integer:=0;
- old_fragment constant text:=$old$insert into public.tenants(name,slug,status)
- values(p_tenant_name,p_slug,case when p_subscription_status='cancelled' then 'suspended' else 'active' end)$old$;
- new_fragment constant text:=$new$insert into public.tenants(name,slug,status,package_code)
- values(p_tenant_name,p_slug,case when p_subscription_status='cancelled' then 'suspended' else 'active' end,v_package_code)$new$;
-BEGIN
- FOR fn IN SELECT p.* FROM pg_proc p JOIN pg_namespace ns ON ns.oid=p.pronamespace
-   WHERE ns.nspname='public' AND p.proname='powerhub_admin_complete_generator_owner_provisioning' ORDER BY p.oid
- LOOP
-  n:=n+1;
-  IF encode(sha256(convert_to(fn.prosrc,'UTF8')),'hex') NOT IN (
-    'f322b06a33c39361810522145735fa4347aa2c41c675b479507daece30365c4e',
-    '521975a67f051c088bdc4633619274fbcce1d44f3040e8ee0682d3e8d545f812')
-    OR pg_get_userbyid(fn.proowner)<>'postgres' OR NOT fn.prosecdef
-    OR NOT has_function_privilege('service_role',fn.oid,'EXECUTE')
-    OR has_function_privilege('anon',fn.oid,'EXECUTE')
-    OR has_function_privilege('authenticated',fn.oid,'EXECUTE')
-    OR length(fn.prosrc)-length(replace(fn.prosrc,old_fragment,''))<>length(old_fragment)
-  THEN RAISE EXCEPTION 'CB_A_FIRST_COMPANY_PROVISIONING_UNREVIEWED_ROUTINE'; END IF;
-  EXECUTE replace(pg_get_functiondef(fn.oid),old_fragment,new_fragment);
-  IF NOT EXISTS(SELECT FROM pg_proc p WHERE p.oid=fn.oid AND p.proowner=fn.proowner
-     AND p.proacl IS NOT DISTINCT FROM fn.proacl AND p.proconfig IS NOT DISTINCT FROM fn.proconfig
-     AND p.proargtypes=fn.proargtypes AND p.prorettype=fn.prorettype AND p.prosecdef
-     AND p.prosrc=replace(fn.prosrc,old_fragment,new_fragment))
-  THEN RAISE EXCEPTION 'CB_A_FIRST_COMPANY_PROVISIONING_ROUTINE_DRIFT'; END IF;
- END LOOP;
- IF n<>2 THEN RAISE EXCEPTION 'CB_A_FIRST_COMPANY_PROVISIONING_SIGNATURE_SET_DRIFT'; END IF;
-END $provisioning_package_repair$;
+\i scripts/pr359-cba-provisioning-package-repair-rehearsal.sql
+\i scripts/pr359-cba-provisioning-package-repair-rehearsal.sql
 SET LOCAL ROLE service_role;
 DO $provisioning_repair_result$
 DECLARE

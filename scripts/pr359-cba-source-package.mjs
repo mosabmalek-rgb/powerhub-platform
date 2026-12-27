@@ -64,6 +64,7 @@ const candidateRoots=[
   "docs/security/pr359-cba-owner-baseline-direction-20261219.md",
   "supabase/tests/pr359_cba_clean_start_boundary.sql",
   "supabase/tests/pr359_cba_first_company_package_rollback.sql",
+  "scripts/pr359-cba-provisioning-package-repair-rehearsal.sql",
   "scripts/pr359-cba-whatsapp-status-trigger-probe.sql",
   "supabase/tests/pr359_cba_whatsapp_provider_identity_rollback.sql",
   "scripts/pr359-cba-knowledge-source-check.mjs",
