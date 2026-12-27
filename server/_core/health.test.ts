@@ -34,6 +34,8 @@ afterEach(() => {
 
 function selectFixtureOrigin() {
   vi.stubEnv("SUPABASE_URL","https://example.invalid");
+  vi.stubEnv("VITE_SUPABASE_URL","https://example.invalid");
+  vi.stubEnv("VERCEL_ENV",undefined);
   vi.stubEnv("VITE_SUPABASE_PUBLISHABLE_KEY","sb_publishable_fixture");
 }
 
@@ -122,5 +124,42 @@ describe("Supabase Auth readiness evidence", () => {
     await readinessHandler({},response as never);
     expect(response.statusCode).toBe(503);
     expect(response.body).toMatchObject({status:"not_ready",checks:{supabaseConnectivity:false}});
+  });
+});
+
+
+describe("readiness uses the same Supabase project pairing as application Auth", () => {
+  it.each([
+    { SUPABASE_URL: "https://other.invalid" },
+    { SUPABASE_URL: "https://example.invalid/database" },
+    { VITE_SUPABASE_URL: "https://example.invalid/auth" },
+    { VITE_SUPABASE_PUBLISHABLE_KEY: "   " },
+    { VERCEL_ENV: "preview", SUPABASE_URL: undefined },
+    { VERCEL_ENV: "preview", VITE_SUPABASE_URL: undefined },
+  ])("rejects an unusable pairing before any network request (%j)", async (env) => {
+    selectFixtureOrigin();
+    for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const response = createResponse();
+    await readinessHandler({}, response as never);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(response.statusCode).toBe(503);
+    expect(response.body).toMatchObject({status:"not_ready",checks:{supabaseConfig:false,supabaseConnectivity:false}});
+    expect(JSON.stringify(response.body)).not.toMatch(/example\.invalid|other\.invalid|sb_publishable_fixture/);
+  });
+
+  it.each([
+    { SUPABASE_URL: undefined, VITE_SUPABASE_URL: "https://example.invalid/" },
+    { VERCEL_ENV: "preview", SUPABASE_URL: "https://example.invalid/", VITE_SUPABASE_URL: "https://example.invalid" },
+  ])("checks a normalized valid origin (%j)", async (env) => {
+    selectFixtureOrigin();
+    for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({disable_signup:true,external:{email:true}}));
+    vi.stubGlobal("fetch", fetchMock);
+    const response = createResponse();
+    await readinessHandler({}, response as never);
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith("https://example.invalid/auth/v1/settings",expect.objectContaining({redirect:"error"}));
+    expect(response.statusCode).toBe(200);
   });
 });
