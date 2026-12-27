@@ -558,6 +558,23 @@ jobs:
           # An unregistered session placeholder must not certify the real launcher.
           { printf "SET cron.launch_active_jobs='off';\n"; cat "$sql"; } |
             db | jq -e '.cron_launcher_setting_verified==false and .cron_launcher_disabled==false and .local_scheduler_quiescence_proved==false and .external_workers_drained==false and .release_authorized==false' >/dev/null
+      - name: Reconcile legacy quick-deposit evidence without certifying writer drain
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker exec cba-sql-fixture-postgres createdb -U postgres ph_quick_deposit_inventory
+          db() { docker exec -i cba-sql-fixture-postgres psql -X -w -U postgres -d ph_quick_deposit_inventory -qAt -v ON_ERROR_STOP=1; }
+          db < scripts/pr359-cba-quick-deposit-legacy-inventory.fixture.sql
+          sql=scripts/pr359-cba-quick-deposit-legacy-inventory.sql
+          db < "$sql" > "$RUNNER_TEMP/quick-inventory.out"
+          jq -e '.quick_like_payments==4 and .noncanonical_quick_keys==1 and .quick_missing_exact_operation==3 and .quick_missing_exact_effects==3 and .deposit_operations_unmatched==2 and .legacy_writer_drain_verified==false and .candidate_activation_authorized==false' "$RUNNER_TEMP/quick-inventory.out" >/dev/null
+          if grep -Fq 'fixture-sensitive-' "$RUNNER_TEMP/quick-inventory.out"; then exit 1; fi
+          if { printf 'SET ROLE ph_quick_deposit_legacy_scoped;\n'; cat "$sql"; } |
+            db > "$RUNNER_TEMP/quick-inventory-scoped.out" 2> "$RUNNER_TEMP/quick-inventory-scoped.err"; then exit 1; fi
+          test ! -s "$RUNNER_TEMP/quick-inventory-scoped.out"
+          grep -F QUICK_DEPOSIT_LEGACY_VISIBILITY_UNVERIFIED "$RUNNER_TEMP/quick-inventory-scoped.err"
+          db <<< 'TRUNCATE public.payments,public.offline_sync_operations,public.account_transactions,public.subscriber_balance_ledger;'
+          db < "$sql" | jq -e '.quick_like_payments==0 and .deposit_operations_unmatched==0 and .legacy_writer_drain_verified==false and .candidate_activation_authorized==false' >/dev/null
       - name: Inventory installed status-only webhook write attachments without executing them
         shell: bash
         run: |
