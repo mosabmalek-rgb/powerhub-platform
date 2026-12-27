@@ -359,7 +359,19 @@ node --input-type=module -e '
  [[ "$(runtime_sql -qAt -c "SELECT to_jsonb(p)::text FROM public.platform_settings p WHERE p.setting_key='powerhub_public_url';" </dev/null)" == "$url_before" ]]
  echo 'PR359_CBA_LOCAL_PUBLIC_URL_BOOTSTRAP_PASS; all three runtime resolvers; exact replay; no delivery'
  runtime_sql -v cba_expected_correction_tables=5 < supabase/tests/pr359_cba_clean_start_boundary.sql
- runtime_sql < supabase/tests/pr359_cba_first_company_package_rollback.sql
+ # The host checkout is not mounted in the PostgreSQL container. Expand
+ # exactly the two known includes on the host before opening the SQL session.
+ node --input-type=module - <<'JS' > "$work/first-company-package-rehearsal.sql"
+ import {readFileSync} from "node:fs";
+ const fixture=readFileSync("supabase/tests/pr359_cba_first_company_package_rollback.sql","utf8");
+ const repair=readFileSync("scripts/pr359-cba-provisioning-package-repair-rehearsal.sql","utf8");
+ const include="\\i scripts/pr359-cba-provisioning-package-repair-rehearsal.sql";
+ const lines=fixture.split("\n");
+ if(lines.filter(line=>line===include).length!==2 || !repair.trim() || /^\s*\\/m.test(repair))
+   throw new Error("First-company rehearsal include contract changed");
+ process.stdout.write(lines.map(line=>line===include?repair.trimEnd():line).join("\n"));
+JS
+ runtime_sql < "$work/first-company-package-rehearsal.sql"
  runtime_sql < supabase/tests/pr359_cba_composed_runtime_role.sql; runtime_sql -qAt < supabase/tests/pr359_cba_a5_shared_frontier.sql
  {
   sed '$d' supabase/tests/pr359_cba_composed_a2_positive_run.sql
