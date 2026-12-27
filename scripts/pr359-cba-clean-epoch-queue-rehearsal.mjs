@@ -11,11 +11,12 @@ const rehearsalCheck = `IF NOT cba_epoch_fixture.matches_clean_seal(repeat('c',2
  THEN RAISE EXCEPTION 'CBA_QUEUE_EPOCH_NOT_CLEAN' USING ERRCODE='55000'; END IF;`;
 const trigger = body.replace(oldCheck,rehearsalCheck);
 const runtime = readFileSync(new URL("../docs/security/pr359-cb-a-runtime-integration-draft-20261207.sql",import.meta.url),"utf8");
-const helperStart=runtime.indexOf("CREATE FUNCTION public.powerhub_require_automation_attempt_v2(");
-const helperEnd=runtime.indexOf("\nCREATE FUNCTION public.powerhub_touch_unified_automation_run_v2(",helperStart);
-const requireAttempt=runtime.slice(helperStart,helperEnd);
-if(helperStart<0||helperEnd<0||!requireAttempt.endsWith("END $fn$;")||
- !requireAttempt.includes("r.lease_until>clock_timestamp() FOR UPDATE")) throw new Error("QUEUE_ATTEMPT_SOURCE_DRIFT");
+const helperStart=runtime.indexOf("CREATE FUNCTION public.powerhub_claim_unified_automation_run_v2(");
+const helperEnd=runtime.indexOf("\nREVOKE ALL ON FUNCTION public.powerhub_claim_unified_automation_run_v2(",helperStart);
+const runRoutines=runtime.slice(helperStart,helperEnd);
+if(helperStart<0||helperEnd<0||!runRoutines.endsWith("END $fn$;")||
+ !runRoutines.includes("r.lease_until>clock_timestamp() FOR UPDATE")||
+ !runRoutines.includes("ON CONFLICT(automation_id,occurrence_key)")) throw new Error("QUEUE_ATTEMPT_SOURCE_DRIFT");
 
 process.stdout.write(`BEGIN;
 SET LOCAL statement_timeout='8s';
@@ -44,9 +45,17 @@ CREATE TABLE public.powerhub_message_templates(id bigint, tenant_id bigint, is_a
 CREATE TABLE public.invoices(id bigint, tenant_id bigint, site_id bigint, subscriber_id bigint, status text, balance_due numeric, due_date timestamptz);
 CREATE TABLE public.payments(id bigint, tenant_id bigint, site_id bigint, subscriber_id bigint, invoice_id bigint, status text, payment_purpose text);
 CREATE TABLE public.powerhub_payment_completion_targets_v2(payment_id bigint, tenant_id bigint, site_id bigint, automation_id bigint);
-CREATE TABLE public.powerhub_message_automation_runs(tenant_id bigint,site_id bigint,automation_id bigint,
- occurrence_key text,producer_attempt_id uuid,status text,lease_until timestamptz);
-${requireAttempt}
+CREATE TABLE public.powerhub_message_automation_runs(id bigint GENERATED ALWAYS AS IDENTITY,
+ tenant_id bigint,site_id bigint,automation_id bigint,occurrence_key text,producer_attempt_id uuid,status text,lease_until timestamptz,
+ started_at timestamptz DEFAULT clock_timestamp(),finished_at timestamptz,error text,
+ requested integer,queued integer,skipped integer,failed integer,UNIQUE(automation_id,occurrence_key));
+${runRoutines}
+REVOKE ALL ON FUNCTION public.powerhub_claim_unified_automation_run_v2(bigint,bigint,bigint,text,uuid),
+ public.powerhub_touch_unified_automation_run_v2(bigint,bigint,bigint,text,uuid),
+ public.powerhub_finish_unified_automation_run_v2(bigint,bigint,bigint,text,uuid,text,integer,integer,integer,integer,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.powerhub_claim_unified_automation_run_v2(bigint,bigint,bigint,text,uuid),
+ public.powerhub_touch_unified_automation_run_v2(bigint,bigint,bigint,text,uuid),
+ public.powerhub_finish_unified_automation_run_v2(bigint,bigint,bigint,text,uuid,text,integer,integer,integer,integer,text) TO cba_queue_fixture_writer;
 REVOKE ALL ON FUNCTION public.powerhub_require_automation_attempt_v2(bigint,bigint,bigint,text,uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.powerhub_require_automation_attempt_v2(bigint,bigint,bigint,text,uuid) TO cba_queue_fixture_writer;
 GRANT USAGE ON SCHEMA public,cba_epoch_fixture TO cba_queue_fixture_writer;
@@ -58,14 +67,16 @@ GRANT SELECT ON public.powerhub_message_automations,public.subscribers,public.po
 -- on at least one column. This is fixture-only and rolls back with the roles.
 GRANT UPDATE(status) ON public.invoices,public.payments TO cba_queue_fixture_writer;
 GRANT UPDATE(enabled) ON public.powerhub_message_automations TO cba_queue_fixture_writer;
-GRANT SELECT,UPDATE(status) ON public.powerhub_message_automation_runs TO cba_queue_fixture_writer;
+GRANT SELECT,INSERT,UPDATE ON public.powerhub_message_automation_runs TO cba_queue_fixture_writer;
 INSERT INTO public.powerhub_message_automations(id,tenant_id,event_type) VALUES(10,1,'invoice_issued'),(12,2,'invoice_issued');
-INSERT INTO public.powerhub_message_automations(id,tenant_id,event_type,template_id,site_id,send_type,schedule_type) VALUES (20,1,'payment_received',50,21,'automatic','none'),(30,1,'invoice_overdue',50,21,'automatic','none');
-INSERT INTO public.powerhub_message_automation_runs
+INSERT INTO public.powerhub_message_automations(id,tenant_id,event_type,template_id,site_id,send_type,schedule_type) VALUES (20,1,'payment_received',50,21,'automatic','none'),(30,1,'invoice_overdue',50,21,'automatic','none'),(40,1,'payment_received',50,21,'automatic','none');
+INSERT INTO public.powerhub_message_automation_runs(tenant_id,site_id,automation_id,occurrence_key,producer_attempt_id,status,lease_until)
  SELECT 1,21,a,occ,'cba00000-0000-4000-8000-000000000001',
         CASE WHEN occ='finished' THEN 'completed' ELSE 'processing' END,
         clock_timestamp()+CASE WHEN occ='expired' THEN interval '-5 minutes' ELSE interval '15 minutes' END
- FROM unnest(ARRAY[20,30]) a CROSS JOIN unnest(ARRAY['fixture','expired','finished']) occ;
+ FROM unnest(ARRAY[20,30]) a CROSS JOIN unnest(ARRAY['expired','finished']) occ;
+INSERT INTO public.powerhub_message_automation_runs(tenant_id,site_id,automation_id,occurrence_key,status,lease_until)
+ VALUES(1,21,40,'legacy','processing',clock_timestamp()-interval '1 day');
 INSERT INTO public.subscribers VALUES(100,1,21,'5550100');
 INSERT INTO public.powerhub_message_templates VALUES(50,1,true,'sms');
 INSERT INTO public.invoices VALUES
@@ -117,6 +128,18 @@ DO $$ BEGIN
     (SELECT status FROM public.notification_messages WHERE id=2)<>'delivered'
  THEN RAISE EXCEPTION 'QUEUE_FIXTURE_EFFECT_MISMATCH'; END IF;
 END $$;
+DO $claims$
+DECLARE first_id uuid:='cba00000-0000-4000-8000-000000000001';
+DECLARE second_id uuid:='cba00000-0000-4000-8000-000000000002';
+BEGIN
+ IF public.powerhub_claim_unified_automation_run_v2(1,21,40,'new',first_id) IS DISTINCT FROM false
+ OR public.powerhub_claim_unified_automation_run_v2(1,21,20,'fixture',first_id) IS DISTINCT FROM true
+ OR public.powerhub_claim_unified_automation_run_v2(1,21,30,'fixture',first_id) IS DISTINCT FROM true
+ OR public.powerhub_claim_unified_automation_run_v2(1,21,20,'fixture',second_id) IS DISTINCT FROM false
+ OR public.powerhub_claim_unified_automation_run_v2(1,21,20,'competing_occurrence',second_id) IS DISTINCT FROM false
+ OR public.powerhub_touch_unified_automation_run_v2(1,21,20,'fixture',first_id) IS DISTINCT FROM true
+ THEN RAISE EXCEPTION 'FIXTURE_CLAIM_EFFECT_MISMATCH'; END IF;
+END $claims$;
 DO $lease$
 DECLARE c record;
 BEGIN
@@ -163,6 +186,23 @@ BEGIN
  IF ARRAY(SELECT id FROM public.notification_messages ORDER BY id) IS DISTINCT FROM ARRAY[1,2,3,7]
  THEN RAISE EXCEPTION 'QUEUE_SOURCE_EFFECT_MISMATCH'; END IF;
 END $sources$;
+DO $finalize$
+DECLARE first_id uuid:='cba00000-0000-4000-8000-000000000001';
+DECLARE second_id uuid:='cba00000-0000-4000-8000-000000000002';
+BEGIN
+ BEGIN
+  PERFORM public.powerhub_finish_unified_automation_run_v2(1,21,20,'fixture',second_id,'completed',1,1,0,0);
+  RAISE EXCEPTION 'WRONG_ATTEMPT_FINALIZED';
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN
+  IF SQLERRM <> 'AUTOMATION_RUN_LEASE_LOST' THEN RAISE; END IF;
+ END;
+ PERFORM public.powerhub_finish_unified_automation_run_v2(1,21,20,'fixture',first_id,'completed',1,1,0,0);
+ IF public.powerhub_claim_unified_automation_run_v2(1,21,20,'fixture',second_id) IS DISTINCT FROM false
+ OR NOT EXISTS(SELECT FROM public.powerhub_message_automation_runs WHERE automation_id=20
+  AND occurrence_key='fixture' AND status='completed' AND requested=1 AND queued=1 AND producer_attempt_id=first_id)
+ OR EXISTS(SELECT FROM public.powerhub_message_automation_runs WHERE automation_id=40 AND occurrence_key='new')
+ THEN RAISE EXCEPTION 'FIXTURE_FINISH_EFFECT_MISMATCH'; END IF;
+END $finalize$;
 ROLLBACK;
 DO $$ BEGIN
  IF to_regclass('public.notification_messages') IS NOT NULL OR
@@ -170,5 +210,5 @@ DO $$ BEGIN
  THEN RAISE EXCEPTION 'QUEUE_FIXTURE_LEFT_SIDE_EFFECTS'; END IF;
 END $$;
 SELECT 'CB_A_CLEAN_EPOCH_QUEUE_PASS prepared_denied=true manual_invoice_preserved=true status_update_preserved=true legacy_insert_denied=true cross_tenant_denied=true provenance_immutable=true rollback=true sends=0';
-SELECT 'CB_A_CLEAN_EPOCH_QUEUE_SOURCE_PASS completed_payment=true overdue_invoice=true refund_denied=true wrong_site_denied=true pending_payment_denied=true paid_invoice_denied=true exact_lease_checker=true expired_finished_unknown_stale_attempts_denied=true claim_creation_not_tested=true sends=0';
+SELECT 'CB_A_CLEAN_EPOCH_QUEUE_SOURCE_PASS completed_payment=true overdue_invoice=true refund_denied=true wrong_site_denied=true pending_payment_denied=true paid_invoice_denied=true exact_lease_checker=true expired_finished_unknown_stale_attempts_denied=true real_claim_touch_finish=true expired_legacy_blocks_claim=true terminal_reclaim_denied=true sends=0';
 `);
