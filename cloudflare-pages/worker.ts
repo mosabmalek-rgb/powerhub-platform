@@ -65,7 +65,8 @@ export default {
     }
     if (api) {
       if (!pagesRuntimeReady(env, process.env, __POWERHUB_PAGES_TARGET__, __POWERHUB_PAGES_PUBLIC_KEY__)) return json(503, { status: "not_ready", service: "powerhub-platform", error: "server_configuration_required" });
-      if (/^\/api\/scheduled(?:\/|$)/.test(pathname) && !pagesSchedulerConfigAllowsHandoff(env, process.env)) {
+      // Express routes are case-insensitive by default; match its scheduler namespace.
+      if (/^\/api\/scheduled(?:\/|$)/i.test(pathname) && !pagesSchedulerConfigAllowsHandoff(env, process.env)) {
         return json(410, { error: "scheduled_jobs_disabled" });
       }
       // The existing Express server handles all API routes, including auth and

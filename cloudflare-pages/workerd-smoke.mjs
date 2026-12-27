@@ -42,9 +42,11 @@ try {
   assert.deepEqual((await ready.json()).checks, {
     application: true, supabaseConfig: true, supabaseConnectivity: false,
   });
-  const paused = await request("/api/scheduled/process-invoice-notifications", "POST");
-  assert.equal(paused.status, 410);
-  assert.deepEqual(await paused.json(), { error: "scheduled_jobs_disabled" });
+  for (const path of ["/api/scheduled/process-invoice-notifications", "/api/Scheduled/fixture"]) {
+    const paused = await request(path, "POST");
+    assert.equal(paused.status, 410);
+    assert.deepEqual(await paused.json(), { error: "scheduled_jobs_disabled" });
+  }
   for (const [method, path] of [
     ["GET", "/api/webhooks/whatsapp/fixture"],
     ["POST", "/api/webhooks/whatsapp/fixture"],

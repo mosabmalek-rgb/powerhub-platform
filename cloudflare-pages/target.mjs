@@ -34,5 +34,5 @@ export function pagesSchedulerConfigAllowsHandoff(env, runtime) {
  if (pause === "true") return true; // Express must still enforce the pause.
  if (pause !== "false") return false;
  const secret = env.CRON_SECRET;
- return typeof secret === "string" && secret.trim().length > 0 && secret === runtime.CRON_SECRET;
+ return isRuntimeSecret(secret) && secret === runtime.CRON_SECRET;
 }

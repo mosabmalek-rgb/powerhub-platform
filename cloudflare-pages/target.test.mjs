@@ -50,6 +50,8 @@ test("Pages legacy schedule requires an explicit consistent mode and credential 
  assert.equal(allowed(enabled,{...enabled,CRON_SECRET:"not-the-same"}),false);
  const blank={...enabled,CRON_SECRET:"  "};
  assert.equal(allowed(blank,blank),false);
+ const padded={...enabled,CRON_SECRET:" test-secret "};
+ assert.equal(allowed(padded,padded),false);
  assert.equal(allowed(enabled,enabled),true);
 });
 

@@ -56,10 +56,10 @@ export function createPowerHubApp() {
   });
   // The clean launch can leave legacy scheduled ingress paused even if an
   // old scheduler still has a valid bearer or reaches the new app origin.
-  // Only an absent value or explicit "false" preserves the normal behavior.
+  // Only non-Pages deployments retain the legacy unset default.
   app.use("/api/scheduled", (_req, res, next) => {
     const pause = process.env.POWERHUB_PAUSE_SCHEDULED_JOBS;
-    if (pause === undefined || pause === "false") return next();
+    if (pause === "false" || (pause === undefined && process.env.POWERHUB_CLOUDFLARE_PAGES !== "1")) return next();
     return res.status(410).json({ error: "scheduled_jobs_disabled" });
   });
   // Keep the same Express route for admission and both existing handlers.

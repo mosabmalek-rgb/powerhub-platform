@@ -129,6 +129,9 @@ test("the compiled worker boots actual Express on loopback and keeps scheduled s
   const edgeDenied=await worker.fetch(scheduled(),missingMode,{});
   assert.equal(edgeDenied.status,410);
   assert.deepEqual(await edgeDenied.json(),{error:"scheduled_jobs_disabled"});
+  const alternateCase=await worker.fetch(new Request(host+"/api/Scheduled/fixture",{method:"POST"}),missingMode,{});
+  assert.equal(alternateCase.status,410);
+  assert.deepEqual(await alternateCase.json(),{error:"scheduled_jobs_disabled"});
   assert.equal(bridgeStarts,0,"an implicit or disagreeing mode must stop at Pages, without invoking Express");
   const denied=await worker.fetch(scheduled(),env,{});
   assert.equal(denied.status,410,"request must reach Express and stop at the scheduler pause");
