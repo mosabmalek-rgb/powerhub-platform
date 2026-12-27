@@ -88,12 +88,18 @@ BEGIN
        OR payment.payment_method::text IS DISTINCT FROM intent.receipt_input->>'method'
        OR payment.reference_no IS DISTINCT FROM intent.receipt_input->>'reference'
        OR payment.payment_purpose IS DISTINCT FROM 'security_deposit'
-       OR NOT EXISTS (SELECT 1 FROM public.account_transactions t WHERE t.tenant_id=p_tenant_id
-         AND t.created_by_user_id=p_user_id AND t.related_payment_id=payment.id
-         AND t.account_id=(intent.receipt_input->>'accountId')::bigint AND t.transaction_type='deposit' AND t.amount=payment.amount)
-       OR NOT EXISTS (SELECT 1 FROM public.subscriber_balance_ledger l WHERE l.tenant_id=p_tenant_id
-         AND l.site_id=p_site_id AND l.payment_id=payment.id AND l.subscriber_id=payment.subscriber_id
-         AND l.balance_type='security_deposit' AND l.entry_type='receipt' AND l.direction='credit' AND l.amount=payment.amount)
+       -- Check the whole original receipt evidence set, not merely that one
+       -- matching row exists. Legitimate later correction types are separate.
+       OR NOT (SELECT count(*)=1 AND coalesce(bool_and((
+          t.tenant_id=p_tenant_id AND t.site_id=p_site_id AND t.created_by_user_id=p_user_id
+          AND t.account_id=(intent.receipt_input->>'accountId')::bigint AND t.amount=payment.amount
+        ) IS TRUE),false) FROM public.account_transactions t
+        WHERE t.related_payment_id=payment.id AND t.transaction_type='deposit')
+       OR NOT (SELECT count(*)=1 AND coalesce(bool_and((
+          l.tenant_id=p_tenant_id AND l.site_id=p_site_id AND l.subscriber_id=payment.subscriber_id
+          AND l.created_by_user_id=p_user_id AND l.direction='credit' AND l.amount=payment.amount
+        ) IS TRUE),false) FROM public.subscriber_balance_ledger l
+        WHERE l.payment_id=payment.id AND l.balance_type='security_deposit' AND l.entry_type='receipt')
     THEN RAISE EXCEPTION 'QUICK_DEPOSIT_INTENT_INCONSISTENT'; END IF;
     IF p_action='ack' THEN
       UPDATE private.cba_quick_deposit_intents q SET acknowledged=true WHERE q.operation_id=selected_id;

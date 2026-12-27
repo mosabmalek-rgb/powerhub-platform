@@ -64,6 +64,30 @@ BEGIN
   END;
   SELECT * INTO STRICT r FROM public.powerhub_cba_quick_deposit_intent(tenant,site,actor,second_op,'cancel');
   IF r.outcome <> 'posted' OR r.payment_id <> expected THEN RAISE EXCEPTION 'cancel replaced a receipt'; END IF;
+  -- Inject duplicate original evidence in nested savepoints. Exception
+  -- rollback leaves the valid receipt and its original rows untouched.
+  BEGIN
+    INSERT INTO public.account_transactions (tenant_id,site_id,account_id,transaction_type,amount,related_payment_id,created_by_user_id)
+     SELECT t.tenant_id,t.site_id,t.account_id,t.transaction_type,t.amount,t.related_payment_id,t.created_by_user_id
+     FROM public.account_transactions t WHERE t.related_payment_id=expected AND t.transaction_type='deposit';
+    PERFORM public.powerhub_cba_quick_deposit_intent(tenant,site,actor,second_op,'ack');
+    RAISE EXCEPTION 'duplicate cash movement acknowledged';
+  EXCEPTION WHEN SQLSTATE 'P0001' THEN
+    IF SQLERRM <> 'QUICK_DEPOSIT_INTENT_INCONSISTENT' THEN RAISE; END IF;
+  END;
+  BEGIN
+    INSERT INTO public.subscriber_balance_ledger (tenant_id,site_id,subscriber_id,balance_type,entry_type,direction,amount,payment_id,idempotency_key,created_by_user_id,metadata)
+     SELECT l.tenant_id,l.site_id,l.subscriber_id,l.balance_type,l.entry_type,l.direction,l.amount,l.payment_id,
+            'fixture-duplicate:'||second_op::text,l.created_by_user_id,l.metadata
+     FROM public.subscriber_balance_ledger l WHERE l.payment_id=expected AND l.balance_type='security_deposit' AND l.entry_type='receipt';
+    PERFORM public.powerhub_cba_quick_deposit_intent(tenant,site,actor,second_op,'status');
+    RAISE EXCEPTION 'duplicate liability reported confirmed';
+  EXCEPTION WHEN SQLSTATE 'P0001' THEN
+    IF SQLERRM <> 'QUICK_DEPOSIT_INTENT_INCONSISTENT' THEN RAISE; END IF;
+  END;
+  SELECT * INTO STRICT r FROM public.powerhub_cba_quick_deposit_intent(tenant,site,actor,NULL,'pending');
+  IF r.outcome <> 'posted' OR r.payment_id <> expected
+  THEN RAISE EXCEPTION 'duplicate witness changed the original receipt or freed the scope'; END IF;
   PERFORM public.powerhub_cba_quick_deposit_intent(tenant,site,actor,second_op,'ack');
   SELECT * INTO STRICT r FROM public.powerhub_cba_quick_deposit_intent(tenant,site,actor,NULL,'pending');
   IF r.outcome <> 'none' THEN RAISE EXCEPTION 'receipt acknowledgement did not free scope'; END IF;
