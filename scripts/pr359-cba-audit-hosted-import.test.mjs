@@ -23,3 +23,22 @@ test("does not confuse a non-routine section with an installed guard",()=>{
 test("rejects a missing routine inventory rather than returning clean",()=>{
  assert.throws(()=>inspectHostedImport(""),/no pg_dump routine inventory/);
 });
+
+test("finds multiline fixture binding and direct trigger attachments",()=>{
+ const report=inspectHostedImport(routine("reserve", "IF current_database() NOT IN (\n'field_reading_distribution_test'\n) THEN RETURN NULL; END IF;")+
+  "-- Name: demo fixture_trigger; Type: TRIGGER; Schema: public; Owner: postgres\n"+
+  'CREATE CONSTRAINT TRIGGER fixture_trigger AFTER UPDATE ON public.demo DEFERRABLE FOR EACH ROW\nEXECUTE FUNCTION public.reserve();\n'+
+  "-- Name: demo ordinary_trigger; Type: TRIGGER; Schema: public; Owner: postgres\n"+
+  "CREATE TRIGGER ordinary_trigger AFTER INSERT ON public.demo FOR EACH ROW EXECUTE FUNCTION other.reserve();\n");
+ assert.equal(report.triggerCount,2);
+ assert.equal(report.unclassifiedTriggerCount,0);
+ assert.deepEqual(report.directFixtureTriggerBindings,[{name:"fixture_trigger",tableSchema:"public",tableName:"demo",handlerSchema:"public",handlerName:"reserve"}]);
+ assert.equal(report.transitiveConsumersVerified,false);
+});
+
+test("reports an unidentified attachment rather than asserting complete classification",()=>{
+ const report=inspectHostedImport(routine("ordinary","SELECT 1;")+
+  "-- Name: demo incomplete; Type: TRIGGER; Schema: public; Owner: postgres\n-- missing definition\n");
+ assert.equal(report.unclassifiedTriggerCount,1);
+ assert.equal(report.hostedInstallApproved,false);
+});
