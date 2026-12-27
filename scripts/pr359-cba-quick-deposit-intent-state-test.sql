@@ -64,6 +64,22 @@ BEGIN
   END;
   SELECT * INTO STRICT r FROM public.powerhub_cba_quick_deposit_intent(tenant,site,actor,second_op,'cancel');
   IF r.outcome <> 'posted' OR r.payment_id <> expected THEN RAISE EXCEPTION 'cancel replaced a receipt'; END IF;
+  BEGIN
+    UPDATE public.offline_sync_operations SET request_fingerprint='fixture-wrong-request'
+    WHERE client_operation_id=second_op::text AND tenant_id=tenant AND user_id=actor;
+    PERFORM public.powerhub_cba_quick_deposit_intent(tenant,site,actor,second_op,'ack');
+    RAISE EXCEPTION 'different request fingerprint acknowledged';
+  EXCEPTION WHEN SQLSTATE 'P0001' THEN
+    IF SQLERRM <> 'QUICK_DEPOSIT_INTENT_INCONSISTENT' THEN RAISE; END IF;
+  END;
+  BEGIN
+    UPDATE public.offline_sync_operations SET response=pg_catalog.jsonb_build_object('paymentId',expected::text)
+    WHERE client_operation_id=second_op::text AND tenant_id=tenant AND user_id=actor;
+    PERFORM public.powerhub_cba_quick_deposit_intent(tenant,site,actor,second_op,'status');
+    RAISE EXCEPTION 'string-typed payment reference confirmed';
+  EXCEPTION WHEN SQLSTATE 'P0001' THEN
+    IF SQLERRM <> 'QUICK_DEPOSIT_INTENT_INCONSISTENT' THEN RAISE; END IF;
+  END;
   -- Inject duplicate original evidence in nested savepoints. Exception
   -- rollback leaves the valid receipt and its original rows untouched.
   BEGIN

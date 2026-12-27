@@ -76,7 +76,17 @@ BEGIN
        OR prior.operation_type IS DISTINCT FROM 'security_deposit_receipt'
        OR prior.entity_type IS DISTINCT FROM 'subscriber_balance'
        OR prior.entity_id IS DISTINCT FROM (intent.receipt_input->>'subscriberId')::bigint
+       OR pg_catalog.jsonb_typeof(prior.response->'paymentId') IS DISTINCT FROM 'number'
        OR COALESCE(prior.response->>'paymentId','') !~ '^[1-9][0-9]{0,18}$'
+       -- Match the existing writer's request checksum format; this is not an
+       -- authentication primitive or a new checksum format.
+       OR prior.request_fingerprint IS DISTINCT FROM pg_catalog.md5(pg_catalog.jsonb_build_object(
+          'tenantId',p_tenant_id,'siteId',p_site_id,'userId',p_user_id,
+          'subscriberId',(intent.receipt_input->>'subscriberId')::bigint,'paymentNo',receipt_number,
+          'amount',pg_catalog.round((intent.receipt_input->>'amount')::numeric,2),
+          'companyAccountId',(intent.receipt_input->>'accountId')::bigint,
+          'paymentMethod',intent.receipt_input->>'method','referenceNo',intent.receipt_input->>'reference'
+        )::text)
     THEN RAISE EXCEPTION 'QUICK_DEPOSIT_INTENT_INCONSISTENT'; END IF;
     SELECT * INTO payment FROM public.payments p WHERE p.id=(prior.response->>'paymentId')::bigint;
     IF NOT FOUND OR (payment.tenant_id,payment.site_id,payment.collected_by_user_id)
@@ -88,6 +98,9 @@ BEGIN
        OR payment.payment_method::text IS DISTINCT FROM intent.receipt_input->>'method'
        OR payment.reference_no IS DISTINCT FROM intent.receipt_input->>'reference'
        OR payment.payment_purpose IS DISTINCT FROM 'security_deposit'
+       OR payment.status::text IS DISTINCT FROM 'completed'
+       OR payment.invoice_id IS NOT NULL OR payment.invoice_applied_amount IS DISTINCT FROM 0
+       OR payment.subscriber_credit_amount IS DISTINCT FROM 0
        -- Check the whole original receipt evidence set, not merely that one
        -- matching row exists. Legitimate later correction types are separate.
        OR NOT (SELECT count(*)=1 AND coalesce(bool_and((
