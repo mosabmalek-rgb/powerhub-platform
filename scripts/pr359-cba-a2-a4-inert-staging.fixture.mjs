@@ -1,6 +1,7 @@
 import { pathToFileURL } from 'node:url';
 import { readFileSync } from 'node:fs';
 import { cases as a2 } from './pr359-cba-a2-inert-staging-foundation.fixture.mjs';
+import { cases as deposit, depositParentSeed, combinedDepositStorage, noDepositStorage } from './pr359-cba-deposit-storage.fixture.mjs';
 import { captureManagedPolicies, assertManagedPoliciesUnchanged } from './pr359-cba-staging-policy-atomic.mjs';
 
 const sql=name=>readFileSync(new URL(name,import.meta.url),'utf8');
@@ -56,11 +57,11 @@ export function composeRetirement(syntheticDigest, forceLateFailure=false) {
  const pins=[...retirement.matchAll(/'[0-9a-f]{64}'/g)];
  if(pins.length!==1) throw new Error('Expected exactly one retirement digest');
  return serialized(retirement.replace(pins[0][0],`'${syntheticDigest}'`),
-  forceLateFailure?'DROP POLICY chat_conversation_receive ON realtime.messages;':'');
+  combinedDepositStorage+(forceLateFailure?'DROP POLICY chat_conversation_receive ON realtime.messages;':''));
 }
 
 export const cases={
- seed:a2.seed+online,
+ seed:a2.seed+online+depositParentSeed,
  install:batch(),
  serializedInstall,
  holdLeaseWriter: "BEGIN; SET LOCAL application_name='ph-a2-a4-lease-writer'; LOCK TABLE public.powerhub_user_device_locks IN ROW EXCLUSIVE MODE; SELECT pg_sleep(6); ROLLBACK;",
@@ -73,7 +74,11 @@ export const cases={
  policy:batch('', 'DROP POLICY chat_conversation_receive ON realtime.messages;'),
  policyHelper:batch('', "CREATE OR REPLACE FUNCTION public.ph_scope(integer) RETURNS boolean LANGUAGE sql AS 'SELECT true';"),
  policyReference:batch('', 'GRANT SELECT (enabled) ON public.ph_member TO PUBLIC;'),
+ breakDepositParent:deposit.removeParentKey,
+ restoreDepositParent:deposit.restoreParentKey,
+ verifyDeposits:deposit.verifyInstalled,
  verifyRolledBack:`SELECT
+  ${noDepositStorage} AND
   to_regclass('public.powerhub_payment_completion_events_v2') IS NULL
   AND to_regclass('public.powerhub_payment_completion_targets_v2') IS NULL
   AND to_regclass('powerhub_private.cba_offline_reading_device_fences') IS NULL

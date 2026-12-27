@@ -46,13 +46,12 @@ SELECT bool_and(c.oid IS NOT NULL AND c.relkind='r' AND c.relrowsecurity
                       OR fk.confupdtype<>'a' OR fk.confdeltype<>'a')))
 FROM (VALUES ${values}) v(name,fks)
 LEFT JOIN pg_class c ON c.oid=to_regclass(v.name)`;
-const install = (late = '') => `BEGIN;
-SET LOCAL search_path=pg_catalog;
-SET LOCAL statement_timeout='15s';
-SET LOCAL lock_timeout='2s';
+function fragment(database, late = '') {
+ if (!['ph_cba_deposit_storage_test','ph_a2_a4_staging_test'].includes(database)) throw new Error('Invalid disposable fixture database');
+ return `
 DO $fixture_guard$
 BEGIN
-  IF current_database()<>'ph_cba_deposit_storage_test' OR current_user<>'postgres'
+  IF current_database()<>'${database}' OR current_user<>'postgres'
      OR to_regclass('public.ph_synthetic_deposit_storage_marker') IS NULL
   THEN RAISE EXCEPTION 'POWERHUB_DEPOSIT_STORAGE_FIXTURE_ONLY'; END IF;
   IF NOT pg_try_advisory_xact_lock(735130358,34821)
@@ -60,29 +59,38 @@ BEGIN
   -- All FK parents locked before the first child is created. Busy writers fail closed.
   LOCK TABLE ${parents.join(', ')} IN SHARE ROW EXCLUSIVE MODE NOWAIT;
 END $fixture_guard$;
-${captureManagedPolicies}
 ${ddl}
 ${late}
 DO $verify$ BEGIN
  IF (${verify}) IS DISTINCT FROM true THEN RAISE EXCEPTION 'POWERHUB_DEPOSIT_STORAGE_NOT_INERT'; END IF;
-END $verify$;
+END $verify$;`;
+}
+const install = (late = '') => `BEGIN;
+SET LOCAL search_path=pg_catalog;
+SET LOCAL statement_timeout='15s';
+SET LOCAL lock_timeout='2s';
+${captureManagedPolicies}
+${fragment('ph_cba_deposit_storage_test', late)}
 ${assertManagedPoliciesUnchanged}
 COMMIT;`;
-
-export const cases = {
-  seed: a2.seed + `
+export const combinedDepositStorage = fragment('ph_a2_a4_staging_test');
+export const depositParentSeed = `
 CREATE TABLE public.ph_synthetic_deposit_storage_marker(id integer PRIMARY KEY);
 ALTER TABLE public.payments ADD PRIMARY KEY (id);
 CREATE TABLE public.financial_gl_entries(id bigint, tenant_id bigint, site_id bigint, UNIQUE(id,tenant_id,site_id));
 ${parents.filter(n=>!n.endsWith('.payments')&&!n.endsWith('.financial_gl_entries')).map(n=>`CREATE TABLE ${n}(id bigint PRIMARY KEY);`).join('\n')}
-`,
+`;
+export const noDepositStorage = `NOT EXISTS(SELECT FROM (VALUES ${values}) v(name,fks) WHERE to_regclass(v.name) IS NOT NULL)`;
+
+export const cases = {
+  seed: a2.seed + depositParentSeed,
   install: install(),
   latePolicy: install('DROP POLICY chat_conversation_receive ON realtime.messages;'),
   lateAcl: install('GRANT SELECT ON public.financial_deposit_application_executions_cba TO service_role;'),
   removeParentKey: 'ALTER TABLE public.financial_gl_entries DROP CONSTRAINT financial_gl_entries_id_tenant_id_site_id_key;',
   restoreParentKey: 'ALTER TABLE public.financial_gl_entries ADD UNIQUE(id,tenant_id,site_id);',
   verifyInstalled: verify + ';',
-  verifyRolledBack: `SELECT NOT EXISTS(SELECT FROM (VALUES ${values}) v(name,fks) WHERE to_regclass(v.name) IS NOT NULL)
+  verifyRolledBack: `SELECT ${noDepositStorage}
     AND EXISTS(SELECT FROM pg_policy WHERE polrelid='realtime.messages'::regclass AND polname='chat_conversation_receive')
     AND EXISTS(SELECT FROM public.payments WHERE id=2);`,
   holdParentWriter: "BEGIN; SET LOCAL application_name='ph-deposit-parent-writer'; LOCK TABLE public.financial_gl_entries IN ROW EXCLUSIVE MODE; SELECT pg_sleep(5); ROLLBACK;",

@@ -339,6 +339,13 @@ jobs:
           grep -F 'POWERHUB_STAGING_POLICY_CHANGED' "$late"
           test "$(fixture verifyRolledBack | db)" = t
           test "$(db <<< "SELECT has_function_privilege('service_role','$signature','EXECUTE') AND NOT EXISTS (SELECT FROM public.ph_trial_bootstrap_marker);")" = t
+          fixture breakDepositParent | db
+          no_parent="$RUNNER_TEMP/ph-a1-a2-a4-missing-parent.log"
+          if fixture composeRetirement "$digest" | db >"$no_parent" 2>&1; then exit 1; fi
+          grep -F 'there is no unique constraint matching given keys' "$no_parent"
+          test "$(fixture verifyRolledBack | db)" = t
+          test "$(db <<< "SELECT has_function_privilege('service_role','$signature','EXECUTE');")" = t
+          fixture restoreDepositParent | db
           fixture holdLeaseReader | db >"$RUNNER_TEMP/ph-a2-a4-lease-reader.log" 2>&1 &
           holder=$!
           wait_for_lease_lock ph-a2-a4-lease-reader AccessShareLock
@@ -356,6 +363,8 @@ jobs:
           test "$(fixture verifyA2 | db)" = t
           test "$(fixture verifyOffline | db)" = t
           echo 'POWERHUB_STAGING_A2_A4_ATOMIC_STORAGE_PASS synthetic_only=true installation_authorized=false'
+          test "$(fixture verifyDeposits | db)" = t
+          echo 'POWERHUB_STAGING_A1_A2_A4_ATOMIC_STORAGE_PASS deposit_tables=5 validated_deposit_fks=22 synthetic_only=true installation_authorized=false'
       - name: Rehearse inert deposit correction storage with preserved policies
         shell: bash
         run: |
