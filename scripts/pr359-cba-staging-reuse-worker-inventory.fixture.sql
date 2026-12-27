@@ -24,4 +24,13 @@ INSERT INTO public.sms_dispatch_queue VALUES ('pending');
 CREATE ROLE ph_reuse_worker_scoped;
 GRANT USAGE ON SCHEMA public,cron,net TO ph_reuse_worker_scoped;
 GRANT SELECT ON ALL TABLES IN SCHEMA public,cron,net TO ph_reuse_worker_scoped;
+ALTER TABLE public.notification_messages ADD COLUMN tenant_id bigint,
+ ADD COLUMN channel text;
+INSERT INTO public.notification_messages(status,provider_request_started_at,provider_message_id,tenant_id,channel) VALUES
+ ('sent',now(),'fixture-sensitive-correlated-id',1,'whatsapp'),
+ ('delivered',NULL,'fixture-sensitive-correlated-id',1,'whatsapp'),
+ ('delivered',now(),'fixture-sensitive-correlated-id',2,'whatsapp'),
+ ('delivered',now(),'fixture-sensitive-correlated-id',1,'sms'),
+ ('delivered',now()+interval '1 hour','fixture-sensitive-future-id',1,'whatsapp'),
+ ('delivered',now(),'fixture-sensitive-unscoped-id',NULL,'whatsapp');
 ALTER TABLE public.notification_messages ENABLE ROW LEVEL SECURITY;
