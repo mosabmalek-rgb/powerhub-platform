@@ -1,27 +1,34 @@
 -- Seeded, independently restored database only. Do not create a hosted tenant.
 BEGIN;
 DO $package_boundary$
-DECLARE package_column smallint;
+DECLARE package_column smallint; target record;
 BEGIN
  IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'postgres'
     OR current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'off'
     OR pg_is_in_recovery() OR EXISTS(SELECT FROM public.tenants)
+    OR EXISTS(SELECT FROM public.tenant_subscriptions)
  THEN RAISE EXCEPTION 'CB_A_FIRST_COMPANY_PACKAGE_DISPOSABLE_EMPTY_ONLY'; END IF;
- SELECT attnum INTO STRICT package_column
- FROM pg_attribute WHERE attrelid='public.tenants'::regclass AND attname='package_code' AND NOT attisdropped;
- IF NOT EXISTS (
-   SELECT FROM pg_trigger t WHERE t.tgrelid='public.tenants'::regclass
-     AND t.tgname='trg_powerhub_validate_tenant_package' AND t.tgtype=23 AND t.tgenabled='O'
-     AND cardinality(t.tgattr::smallint[])=1 AND t.tgattr[0]=package_column
-     AND t.tgfoid='public.powerhub_validate_tenant_package()'::regprocedure
-     AND NOT t.tgisinternal
- ) THEN RAISE EXCEPTION 'CB_A_FIRST_COMPANY_PACKAGE_ATTACHMENT_DRIFT'; END IF;
+ FOR target IN SELECT * FROM (VALUES
+   ('public.tenants'::regclass,'trg_powerhub_validate_tenant_package'),
+   ('public.tenant_subscriptions'::regclass,'trg_powerhub_validate_subscription_package')
+ ) AS expected(relation_oid,trigger_name) LOOP
+  SELECT attnum INTO STRICT package_column
+  FROM pg_attribute WHERE attrelid=target.relation_oid AND attname='package_code' AND NOT attisdropped;
+  IF NOT EXISTS (
+    SELECT FROM pg_trigger t WHERE t.tgrelid=target.relation_oid
+      AND t.tgname=target.trigger_name AND t.tgtype=23 AND t.tgenabled='O'
+      AND cardinality(t.tgattr::smallint[])=1 AND t.tgattr[0]=package_column
+      AND t.tgfoid='public.powerhub_validate_tenant_package()'::regprocedure
+      AND t.tgqual IS NULL AND t.tgnargs=0 AND NOT t.tgisinternal
+  ) THEN RAISE EXCEPTION 'CB_A_FIRST_COMPANY_PACKAGE_ATTACHMENT_DRIFT'; END IF;
+ END LOOP;
 END $package_boundary$;
 SET LOCAL ROLE service_role;
 DO $exercise$
 DECLARE
  code text; observed text; invalid text;
- tenant_id constant bigint:=80000000000000;
+ company_id constant bigint:=80000000000000;
+ subscription_id constant bigint:=80000000000001;
 BEGIN
  SELECT lower(trim(pkg->>'code')) INTO STRICT code
  FROM public.platform_settings ps
@@ -35,30 +42,53 @@ BEGIN
  FOREACH invalid IN ARRAY ARRAY[NULL::text,'  ','cba-synthetic-no-such-package-2412'] LOOP
   BEGIN
    INSERT INTO public.tenants(id,name,slug,package_code)
-   VALUES(tenant_id,'CB-A Package Fixture','cba-first-company-package',invalid);
+   VALUES(company_id,'CB-A Package Fixture','cba-first-company-package',invalid);
    RAISE EXCEPTION 'CB_A_FIRST_COMPANY_INVALID_PACKAGE_WAS_STORED';
   EXCEPTION WHEN SQLSTATE '22023' THEN
    IF SQLERRM<>'INVALID_PACKAGE_CODE' THEN RAISE; END IF;
   END;
  END LOOP;
  INSERT INTO public.tenants(id,name,slug,package_code)
- VALUES(tenant_id,'CB-A Package Fixture','cba-first-company-package',' '||upper(code)||' ')
+ VALUES(company_id,'CB-A Package Fixture','cba-first-company-package',' '||upper(code)||' ')
  RETURNING package_code INTO STRICT observed;
  IF observed IS DISTINCT FROM code THEN RAISE EXCEPTION 'CB_A_FIRST_COMPANY_PACKAGE_NOT_CANONICAL'; END IF;
  BEGIN
-  UPDATE public.tenants SET package_code='cba-synthetic-no-such-package-2412' WHERE id=tenant_id;
+  UPDATE public.tenants SET package_code='cba-synthetic-no-such-package-2412' WHERE id=company_id;
   RAISE EXCEPTION 'CB_A_FIRST_COMPANY_INVALID_PACKAGE_UPDATE_WAS_STORED';
  EXCEPTION WHEN SQLSTATE '22023' THEN
   IF SQLERRM<>'INVALID_PACKAGE_CODE' THEN RAISE; END IF;
  END;
- UPDATE public.tenants SET status='suspended' WHERE id=tenant_id RETURNING package_code INTO STRICT observed;
+ UPDATE public.tenants SET status='suspended' WHERE id=company_id RETURNING package_code INTO STRICT observed;
  IF observed IS DISTINCT FROM code THEN RAISE EXCEPTION 'CB_A_FIRST_COMPANY_STATUS_UPDATE_CHANGED_PACKAGE'; END IF;
+ FOREACH invalid IN ARRAY ARRAY[NULL::text,'  ','cba-synthetic-no-such-package-2412'] LOOP
+  BEGIN
+   INSERT INTO public.tenant_subscriptions(id,tenant_id,package_code,status,ends_at)
+   VALUES(subscription_id,company_id,invalid,'active',transaction_timestamp()+interval '30 days');
+   RAISE EXCEPTION 'CB_A_FIRST_SUBSCRIPTION_INVALID_PACKAGE_WAS_STORED';
+  EXCEPTION WHEN SQLSTATE '22023' THEN
+   IF SQLERRM<>'INVALID_PACKAGE_CODE' THEN RAISE; END IF;
+  END;
+ END LOOP;
+ INSERT INTO public.tenant_subscriptions(id,tenant_id,package_code,status,ends_at)
+ VALUES(subscription_id,company_id,' '||upper(code)||' ','active',transaction_timestamp()+interval '30 days')
+ RETURNING package_code INTO STRICT observed;
+ IF observed IS DISTINCT FROM code THEN RAISE EXCEPTION 'CB_A_FIRST_SUBSCRIPTION_PACKAGE_NOT_CANONICAL'; END IF;
+ BEGIN
+  UPDATE public.tenant_subscriptions SET package_code='cba-synthetic-no-such-package-2412'
+  WHERE id=subscription_id;
+  RAISE EXCEPTION 'CB_A_FIRST_SUBSCRIPTION_INVALID_PACKAGE_UPDATE_WAS_STORED';
+ EXCEPTION WHEN SQLSTATE '22023' THEN
+  IF SQLERRM<>'INVALID_PACKAGE_CODE' THEN RAISE; END IF;
+ END;
+ UPDATE public.tenant_subscriptions SET status='suspended' WHERE id=subscription_id
+ RETURNING package_code INTO STRICT observed;
+ IF observed IS DISTINCT FROM code THEN RAISE EXCEPTION 'CB_A_FIRST_SUBSCRIPTION_STATUS_CHANGED_PACKAGE'; END IF;
 END $exercise$;
 ROLLBACK;
 DO $rolled_back$
 BEGIN
  IF EXISTS(SELECT FROM public.tenants) OR EXISTS(SELECT FROM public.notification_messages)
- OR EXISTS(SELECT FROM public.tenant_members)
+ OR EXISTS(SELECT FROM public.tenant_members) OR EXISTS(SELECT FROM public.tenant_subscriptions)
  THEN RAISE EXCEPTION 'CB_A_FIRST_COMPANY_PACKAGE_ROLLBACK_FAILED'; END IF;
- RAISE NOTICE 'PR359_CBA_FIRST_COMPANY_PACKAGE_ROLLBACK_PASS; invalid_create=3; invalid_update=1; canonical=true; no_tenant_or_message_retained=true';
+ RAISE NOTICE 'PR359_CBA_FIRST_COMPANY_PACKAGE_ROLLBACK_PASS; invalid_create=3; invalid_update=1; canonical=true; subscription_invalid_create=3; subscription_invalid_update=1; no_tenant_or_message_retained=true';
 END $rolled_back$;
