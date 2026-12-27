@@ -546,7 +546,15 @@ jobs:
           db <<< 'ALTER TABLE net._http_response DISABLE ROW LEVEL SECURITY;'
           db <<< 'TRUNCATE cron.job,cron.job_run_details,net.http_request_queue,net._http_response,public.notification_messages,public.powerhub_message_automation_runs,public.sms_dispatch_queue;'
           db < "$sql" | jq -e '.cron_active_or_unknown==0 and .net_requests_still_queued==0 and .open_or_unclear_provider_requests==0 and .whatsapp_ambiguous_provider_keys==0 and .whatsapp_rows_with_ambiguous_provider_keys==0 and .provider_requests_with_future_start==0 and .net_responses_retained==0 and .net_responses_last_hour==0 and .net_responses_transport_unconfirmed==0 and .net_responses_linked_to_worker==false and .cron_launcher_disabled==false and .local_scheduler_quiescence_proved==false and .external_workers_drained==false and .message_dispatch_authorized==false and .release_authorized==false' >/dev/null
-          db < scripts/pr359-cba-whatsapp-provider-uniqueness.fixture.sql
+          fixture=scripts/pr359-cba-whatsapp-provider-uniqueness.fixture.sql
+          # Use the same TCP loopback boundary as the other disposable epoch fixtures.
+          fixture_db() { docker exec -i -e PGPASSWORD cba-sql-fixture-postgres psql -X -w -h 127.0.0.1 -U postgres -qAt -v ON_ERROR_STOP=1 -d "$1"; }
+          if fixture_db postgres < "$fixture" >"$RUNNER_TEMP/whatsapp-mismatched-target.out" 2>&1; then
+            echo 'WhatsApp fixture accepted the wrong database' >&2
+            exit 1
+          fi
+          grep -F WHATSAPP_PROVIDER_UNIQUENESS_FIXTURE_REQUIRED "$RUNNER_TEMP/whatsapp-mismatched-target.out"
+          fixture_db ph_reuse_worker_inventory < "$fixture"
           # An unregistered session placeholder must not certify the real launcher.
           { printf "SET cron.launch_active_jobs='off';\n"; cat "$sql"; } |
             db | jq -e '.cron_launcher_setting_verified==false and .cron_launcher_disabled==false and .local_scheduler_quiescence_proved==false and .external_workers_drained==false and .release_authorized==false' >/dev/null
