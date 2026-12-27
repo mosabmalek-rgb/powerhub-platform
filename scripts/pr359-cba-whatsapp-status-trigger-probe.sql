@@ -38,6 +38,37 @@ WITH relation AS (
       SELECT FROM pg_attribute a WHERE a.attrelid=q.oid AND a.attnum=ANY(t.tgattr)
         AND NOT a.attisdropped AND a.attname='status'
    ))
+), expected_ri(constraint_name,child_table,child_column,parent_table,parent_column,routine,delete_action) AS (
+ VALUES
+ ('notification_messages_automation_fk','notification_messages','automation_id','powerhub_message_automations','id','RI_FKey_check_upd','n'),
+ ('notification_messages_claimed_by_fkey','notification_messages','claimed_by','users','id','RI_FKey_check_upd','n'),
+ ('notification_messages_invoice_id_fkey','notification_messages','invoice_id','invoices','id','RI_FKey_check_upd','n'),
+ ('notification_messages_site_id_fkey','notification_messages','site_id','sites','id','RI_FKey_check_upd','c'),
+ ('notification_messages_subscriber_id_fkey','notification_messages','subscriber_id','subscribers','id','RI_FKey_check_upd','n'),
+ ('notification_messages_template_fk','notification_messages','template_id','powerhub_message_templates','id','RI_FKey_check_upd','n'),
+ ('notification_messages_tenant_id_fkey','notification_messages','tenant_id','tenants','id','RI_FKey_check_upd','c'),
+ ('powerhub_message_campaign_recipients_notification_id_fkey','powerhub_message_campaign_recipients','notification_id',
+  'notification_messages','id','RI_FKey_noaction_upd','c')
+), matched_ri AS (
+ SELECT t.oid,w.constraint_name
+ FROM relation q JOIN pg_trigger t ON t.tgrelid=q.oid
+ JOIN pg_constraint c ON c.oid=t.tgconstraint
+ JOIN pg_proc p ON p.oid=t.tgfoid
+ JOIN expected_ri w ON w.constraint_name=c.conname::text AND w.routine=p.proname::text
+ JOIN pg_attribute ca ON ca.attrelid=c.conrelid AND c.conkey=ARRAY[ca.attnum]
+ JOIN pg_attribute pa ON pa.attrelid=c.confrelid AND c.confkey=ARRAY[pa.attnum]
+ WHERE t.tgisinternal AND t.tgtype=17 AND t.tgenabled='O' AND t.tgnargs=0
+   AND t.tgqual IS NULL AND cardinality(t.tgattr::smallint[])=0
+   AND NOT t.tgdeferrable AND NOT t.tginitdeferred
+   AND p.pronamespace='pg_catalog'::regnamespace AND p.pronargs=0 AND p.prorettype='trigger'::regtype
+   AND c.contype='f' AND c.convalidated AND NOT c.condeferrable AND NOT c.condeferred
+   AND c.confupdtype='a' AND c.confdeltype::text=w.delete_action AND c.confmatchtype='s'
+   AND c.conparentid=0
+   AND c.conrelid=to_regclass('public.'||w.child_table) AND ca.attname::text=w.child_column AND NOT ca.attisdropped
+   AND c.confrelid=to_regclass('public.'||w.parent_table) AND pa.attname::text=w.parent_column AND NOT pa.attisdropped
+), ri_facts AS (
+ SELECT count(*) AS matched_ri_triggers,count(DISTINCT constraint_name) AS matched_ri_constraints
+ FROM matched_ri
 ), wanted(name,routine,digest) AS (
  VALUES ('notification_messages_set_updated_at','public.powerhub_set_updated_at',
          '9db76b8d59b0c9846087ae31ab1410f714f7901ee64f1b9f3354a3bea2f210a9'),
@@ -50,10 +81,13 @@ WITH relation AS (
      AND NOT h.is_constraint AND h.arguments=0 AND h.all_columns) AS exact
 )
 SELECT jsonb_build_object('status_update_catalog_match',reachable=2 AND exact=2 AND predicate_access
-   AND plain_relation AND origin_update_rules=0 AND origin_session,
+   AND plain_relation AND origin_update_rules=0 AND origin_session
+   AND matched_ri_constraints=8 AND matched_ri_triggers=8 AND internal_update_triggers=8,
+ 'status_update_ri_catalog_match',matched_ri_constraints=8 AND matched_ri_triggers=8 AND internal_update_triggers=8,
+ 'matched_ri_triggers',matched_ri_triggers,
  'plain_relation_without_inheritance',plain_relation,'origin_update_rules',origin_update_rules,
- 'origin_session',origin_session,'internal_update_triggers_not_certified',internal_update_triggers,
+ 'origin_session',origin_session,'internal_update_triggers',internal_update_triggers,
  'reachable_direct_handlers',reachable,'exact_direct_handlers',exact,'service_predicate_access',predicate_access,
  'provider_custody_verified',false,'global_lock_order_approved',false)
-FROM facts CROSS JOIN role_visibility CROSS JOIN relation_shape;
+FROM facts CROSS JOIN role_visibility CROSS JOIN relation_shape CROSS JOIN ri_facts;
 ROLLBACK;
