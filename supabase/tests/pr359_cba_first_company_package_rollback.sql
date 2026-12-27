@@ -223,7 +223,7 @@ DECLARE
  fingerprint constant text:=repeat('a',64);
  pending record; attached record;
 BEGIN
- IF public.powerhub_catalog_package('basic') IS NULL
+ IF public.powerhub_catalog_package('advanced') IS NULL
  THEN RAISE EXCEPTION 'CB_A_FIRST_COMPANY_PROVISIONING_FIXTURE_PACKAGE_MISSING'; END IF;
  SELECT * INTO STRICT pending FROM public.powerhub_admin_begin_generator_owner_provisioning(actor,op,owner_email,fingerprint);
  IF pending.operation_status IS DISTINCT FROM 'pending' OR pending.can_create_auth IS DISTINCT FROM true
@@ -239,7 +239,7 @@ BEGIN
     p_identity_ciphertext=>'fixture-only',p_identity_iv=>'fixture-only',p_identity_last4=>'0021',
     p_owner_phone=>'0000000921',p_owner_whatsapp=>NULL,p_owner_email=>owner_email,
     p_site_name=>'Fixture Site',p_site_code=>'CBA-PROV-01',p_subscription_duration=>1,
-    p_package_code=>'basic',p_billing_cycle=>'monthly',p_subscription_status=>'active',
+    p_package_code=>' ADVANCED ',p_billing_cycle=>'monthly',p_subscription_status=>'active',
     p_ends_at=>transaction_timestamp()+interval '30 days',p_trial_duration_days=>8);
   RAISE EXCEPTION 'CB_A_FIRST_COMPANY_PROVISIONING_BASELINE_CHANGED';
  EXCEPTION WHEN SQLSTATE '22023' THEN
@@ -250,6 +250,82 @@ BEGIN
  THEN RAISE EXCEPTION 'CB_A_FIRST_COMPANY_PROVISIONING_PARTIAL_EFFECTS'; END IF;
  RAISE NOTICE 'PR359_CBA_FIRST_COMPANY_PROVISIONING_BASELINE_BLOCKER; catalog_package_valid=true; completing_rpc_rejected=true; no_partial_company=true; live_auth_created=false; release_authorized=false';
 END $provisioning_contract$;
+-- Rehearse a scoped repair in this disposable transaction only. Do not
+-- change either archived function in the canonical dump or a hosted project.
+RESET ROLE;
+DO $provisioning_package_repair$
+DECLARE
+ fn record;
+ n integer:=0;
+ old_fragment constant text:=$old$insert into public.tenants(name,slug,status)
+ values(p_tenant_name,p_slug,case when p_subscription_status='cancelled' then 'suspended' else 'active' end)$old$;
+ new_fragment constant text:=$new$insert into public.tenants(name,slug,status,package_code)
+ values(p_tenant_name,p_slug,case when p_subscription_status='cancelled' then 'suspended' else 'active' end,v_package_code)$new$;
+BEGIN
+ FOR fn IN SELECT p.* FROM pg_proc p JOIN pg_namespace ns ON ns.oid=p.pronamespace
+   WHERE ns.nspname='public' AND p.proname='powerhub_admin_complete_generator_owner_provisioning' ORDER BY p.oid
+ LOOP
+  n:=n+1;
+  IF encode(sha256(convert_to(fn.prosrc,'UTF8')),'hex') NOT IN (
+    'f322b06a33c39361810522145735fa4347aa2c41c675b479507daece30365c4e',
+    '521975a67f051c088bdc4633619274fbcce1d44f3040e8ee0682d3e8d545f812')
+    OR pg_get_userbyid(fn.proowner)<>'postgres' OR NOT fn.prosecdef
+    OR NOT has_function_privilege('service_role',fn.oid,'EXECUTE')
+    OR has_function_privilege('anon',fn.oid,'EXECUTE')
+    OR has_function_privilege('authenticated',fn.oid,'EXECUTE')
+    OR length(fn.prosrc)-length(replace(fn.prosrc,old_fragment,''))<>length(old_fragment)
+  THEN RAISE EXCEPTION 'CB_A_FIRST_COMPANY_PROVISIONING_UNREVIEWED_ROUTINE'; END IF;
+  EXECUTE replace(pg_get_functiondef(fn.oid),old_fragment,new_fragment);
+  IF NOT EXISTS(SELECT FROM pg_proc p WHERE p.oid=fn.oid AND p.proowner=fn.proowner
+     AND p.proacl IS NOT DISTINCT FROM fn.proacl AND p.proconfig IS NOT DISTINCT FROM fn.proconfig
+     AND p.proargtypes=fn.proargtypes AND p.prorettype=fn.prorettype AND p.prosecdef
+     AND p.prosrc=replace(fn.prosrc,old_fragment,new_fragment))
+  THEN RAISE EXCEPTION 'CB_A_FIRST_COMPANY_PROVISIONING_ROUTINE_DRIFT'; END IF;
+ END LOOP;
+ IF n<>2 THEN RAISE EXCEPTION 'CB_A_FIRST_COMPANY_PROVISIONING_SIGNATURE_SET_DRIFT'; END IF;
+END $provisioning_package_repair$;
+SET LOCAL ROLE service_role;
+DO $provisioning_repair_result$
+DECLARE
+ actor constant bigint:=80000000000002;
+ candidate_auth constant uuid:='cba00000-0000-4000-8000-000000009202';
+ op constant uuid:='cba00000-0000-4000-8000-000000009203';
+ owner_email constant text:='cba-provision-owner@example.invalid';
+ completed record; replay record;
+BEGIN
+ SELECT * INTO STRICT completed FROM public.powerhub_admin_complete_generator_owner_provisioning(
+   p_actor_user_id=>actor,p_client_operation_id=>op,p_auth_user_id=>candidate_auth,
+   p_tenant_name=>'CB-A Provisioning Fixture',p_slug=>'cba-provisioning-fixture',
+   p_company_name=>'CB-A Provisioning Fixture',p_owner_name=>'Synthetic Owner',
+   p_identity_ciphertext=>'fixture-only',p_identity_iv=>'fixture-only',p_identity_last4=>'0021',
+   p_owner_phone=>'0000000921',p_owner_whatsapp=>NULL,p_owner_email=>owner_email,
+   p_site_name=>'Fixture Site',p_site_code=>'CBA-PROV-01',p_subscription_duration=>1,
+   p_package_code=>' ADVANCED ',p_billing_cycle=>'monthly',p_subscription_status=>'active',
+   p_ends_at=>transaction_timestamp()+interval '30 days',p_trial_duration_days=>8);
+ IF completed.success IS DISTINCT FROM true OR completed.replayed IS DISTINCT FROM false
+ OR NOT EXISTS (
+  SELECT FROM public.tenants t
+  JOIN public.tenant_subscriptions sub ON sub.tenant_id=t.id AND sub.id=completed.subscription_id
+  JOIN public.sites s ON s.tenant_id=t.id AND s.id=completed.site_id
+  JOIN public.tenant_members tm ON tm.tenant_id=t.id AND tm.user_id=completed.owner_user_id
+  JOIN public.users u ON u.id=tm.user_id
+  JOIN public.tenant_sms_wallets w ON w.tenant_id=t.id
+  WHERE t.id=completed.tenant_id AND t.package_code='advanced' AND sub.package_code='advanced'
+    AND sub.status='active' AND tm.role='owner' AND tm.is_active AND tm.membership_status='active'
+    AND u.auth_user_id=candidate_auth AND u.must_change_password
+ )
+ THEN RAISE EXCEPTION 'CB_A_FIRST_COMPANY_PROVISIONING_REPAIR_NOT_EFFECTIVE'; END IF;
+ SELECT * INTO STRICT replay FROM public.powerhub_admin_begin_generator_owner_provisioning(actor,op,owner_email,repeat('a',64));
+ IF replay.replayed IS DISTINCT FROM true OR replay.can_create_auth IS DISTINCT FROM false
+    OR (replay.tenant_id,replay.owner_user_id,replay.site_id,replay.subscription_id)
+       IS DISTINCT FROM (completed.tenant_id,completed.owner_user_id,completed.site_id,completed.subscription_id)
+    OR (SELECT count(*) FROM public.tenants)<>1 OR (SELECT count(*) FROM public.tenant_subscriptions)<>1
+    OR (SELECT count(*) FROM public.audit_logs WHERE tenant_id=completed.tenant_id
+         AND action='platform_admin_create_generator_owner_subscription')<>1
+    OR EXISTS(SELECT FROM public.notification_messages)
+ THEN RAISE EXCEPTION 'CB_A_FIRST_COMPANY_PROVISIONING_REPAIR_REPLAY_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_FIRST_COMPANY_PROVISIONING_REPAIR_PASS; nondefault_package_matches=true; owner_site_wallet=true; exact_replay=true; no_notifications=true; release_authorized=false';
+END $provisioning_repair_result$;
 ROLLBACK;
 DO $provisioning_rolled_back$
 BEGIN
