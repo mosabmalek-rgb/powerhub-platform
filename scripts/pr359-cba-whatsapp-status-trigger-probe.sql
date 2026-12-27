@@ -1,9 +1,20 @@
 -- Catalog only. Binds the direct status-only UPDATE path, not webhook delivery,
--- provider custody, indirect SQL writers, or broad service-role capabilities.
+-- provider custody, internal constraint effects, or broad service-role capabilities.
+-- See https://www.postgresql.org/docs/17/catalog-pg-rewrite.html for rewrite flags.
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SET LOCAL search_path=pg_catalog;
 WITH relation AS (
  SELECT to_regclass('public.notification_messages') AS oid
+), relation_shape AS (
+ SELECT coalesce(c.relkind='r' AND NOT c.relispartition
+   AND NOT EXISTS (SELECT FROM pg_inherits i WHERE i.inhrelid=q.oid OR i.inhparent=q.oid),false) AS plain_relation,
+  (SELECT count(*) FROM pg_rewrite r
+   WHERE r.ev_class=q.oid AND r.ev_type='2' AND r.ev_enabled IN ('O','A')) AS origin_update_rules,
+  (SELECT count(*) FROM pg_trigger t
+   WHERE t.tgrelid=q.oid AND t.tgisinternal AND t.tgtype & 16 <> 0
+     AND t.tgenabled IN ('O','A')) AS internal_update_triggers,
+  current_setting('session_replication_role')='origin' AS origin_session
+ FROM relation q LEFT JOIN pg_class c ON c.oid=q.oid
 ), required_columns(name,needs_update) AS (
  VALUES ('status',true),('tenant_id',false),('channel',false),('provider_message_id',false)
 ), role_visibility AS (
@@ -38,8 +49,11 @@ WITH relation AS (
    WHERE h.enabled='O' AND h.kind=19 AND NOT h.has_when
      AND NOT h.is_constraint AND h.arguments=0 AND h.all_columns) AS exact
 )
-SELECT jsonb_build_object('status_update_catalog_match',reachable=2 AND exact=2 AND predicate_access,
+SELECT jsonb_build_object('status_update_catalog_match',reachable=2 AND exact=2 AND predicate_access
+   AND plain_relation AND origin_update_rules=0 AND origin_session,
+ 'plain_relation_without_inheritance',plain_relation,'origin_update_rules',origin_update_rules,
+ 'origin_session',origin_session,'internal_update_triggers_not_certified',internal_update_triggers,
  'reachable_direct_handlers',reachable,'exact_direct_handlers',exact,'service_predicate_access',predicate_access,
  'provider_custody_verified',false,'global_lock_order_approved',false)
-FROM facts CROSS JOIN role_visibility;
+FROM facts CROSS JOIN role_visibility CROSS JOIN relation_shape;
 ROLLBACK;
