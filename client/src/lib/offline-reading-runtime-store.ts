@@ -1,6 +1,6 @@
 import type { OfflineReadingBinding } from "@shared/offline-reading-grant";
 import type { OfflineReadingRoster } from "@shared/offline-reading-roster";
-import { authorizeCandidateReadingGrant } from "./offline-reading-grant-candidate";
+import { inspectCandidateReadingGrant } from "./offline-reading-grant-candidate";
 import { runFieldReadingStore } from "./offline-field-review-store-candidate";
 
 export type FieldReadingGrant = {token:string;binding:OfflineReadingBinding;expiresAt:number;roster:OfflineReadingRoster};
@@ -41,15 +41,19 @@ export function readStoredFieldGrant(scope:FieldReadingScope):Promise<FieldReadi
 // Compare-and-set prevents two tabs from silently replacing each other's
 // active grant. A caller must first ensure there are no unresolved drafts.
 export async function saveStoredFieldGrant(scope:FieldReadingScope,grant:FieldReadingGrant,
- publicKey:CryptoKey,previousToken:string|null){
- if(!fieldGrantMatchesScope(grant,scope))return false;
- const verified=await authorizeCandidateReadingGrant(grant.token,{...grant,publicKey},Math.floor(Date.now()/1000));
- if(!verified)return false;
+ publicKey:CryptoKey,previousToken:string|null,stillCurrent:()=>boolean){
+ if(!fieldGrantMatchesScope(grant,scope)||!stillCurrent())return false;
+ const startedAt=Date.now(),startMonotonic=performance.now();
+ const verified=await inspectCandidateReadingGrant(grant.token,{...grant,publicKey},Math.floor(startedAt/1000));
+ if(verified?.state!=="valid")return false;
+ const mayWrite=()=>stillCurrent()&&Math.max(Date.now(),
+  Math.max(startedAt,verified.observedAt*1000)+Math.max(0,performance.now()-startMonotonic))<grant.expiresAt*1000;
+ if(!mayWrite())return false;
  return useGrantStore<boolean>("readwrite",(store,set)=>{
   const key=scopeKey(scope),request=store.get(key);
   request.onsuccess=()=>{
    const prior=request.result as FieldReadingGrant|undefined;
-   if((prior?.token??null)!==previousToken){set(false);return;}
+   if(!mayWrite()||(prior?.token??null)!==previousToken){set(false);return;}
    store.put(grant,key);set(true);
   };
  });

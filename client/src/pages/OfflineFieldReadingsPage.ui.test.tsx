@@ -4,14 +4,14 @@ import { afterEach, expect, it, vi } from "vitest";
 import OfflineFieldReadingsPage from "./OfflineFieldReadingsPage";
 
 vi.hoisted(()=>{vi.stubEnv("VITE_POWERHUB_CBA_OFFLINE_PUBLIC_JWK","test-pin");});
-const mock=vi.hoisted(()=>({online:true,lease:vi.fn(),verify:vi.fn(),durableFloor:0,drafts:vi.fn(),grant:vi.fn(),reconnect:vi.fn(),issue:vi.fn(),ack:vi.fn(),enqueue:vi.fn()}));
+const mock=vi.hoisted(()=>({online:true,lease:vi.fn(),verify:vi.fn(),durableFloor:0,drafts:vi.fn(),grant:vi.fn(),reconnect:vi.fn(),issue:vi.fn(),ack:vi.fn(),enqueue:vi.fn(),save:vi.fn(),fence:vi.fn()}));
 vi.mock("@/_core/hooks/useAuth",()=>({useAuth:()=>({
  user:{id:7,openId:"user",role:"user",accountStatus:"active"},
  isAuthenticated:true,isOnlineAuthenticated:true,
 })}));
 vi.mock("@/lib/offline-connectivity",()=>({usePowerHubConnectivity:()=>({isOnline:mock.online,isChecking:false})}));
-vi.mock("@/lib/offline-auth",()=>({getPowerHubDeviceId:async()=>"device",getValidOfflineAuthLease:mock.lease,readOfflineAuthRevocationFence:()=>null}));
-vi.mock("@/lib/offline-reading-runtime-store",()=>({importFieldReadingPublicPin:async()=>({}),readStoredFieldGrant:mock.grant,fieldGrantMatchesScope:(grant:any,scope:any)=>grant.binding.siteId===scope.siteId}));
+vi.mock("@/lib/offline-auth",()=>({getPowerHubDeviceId:async()=>"device",getValidOfflineAuthLease:mock.lease,readOfflineAuthRevocationFence:()=>mock.fence()??null}));
+vi.mock("@/lib/offline-reading-runtime-store",()=>({importFieldReadingPublicPin:async()=>({}),readStoredFieldGrant:mock.grant,saveStoredFieldGrant:mock.save,fieldGrantMatchesScope:(grant:any,scope:any)=>grant.binding.siteId===scope.siteId}));
 vi.mock("@/lib/offline-reading-grant-candidate",()=>({
  authorizeCandidateReadingGrant:mock.verify,
  enqueueCandidateGrantReading:mock.enqueue,
@@ -494,4 +494,20 @@ it("invalidates a pending offline capture when the branch changes",async()=>{
  await act(async()=>{release();});
  expect(screen.queryByText(/تم حفظ القراءة محليًا/)).toBeNull();
  expect(mock.reconnect).not.toHaveBeenCalled();
+});
+
+
+it("refuses a grant returned after a peer-tab logout",async()=>{
+ vi.stubGlobal("navigator",{...navigator,locks:{},onLine:true});
+ mock.online=true;
+ mock.grant.mockResolvedValue(null);
+ let finish!:(grant:unknown)=>void;
+ mock.issue.mockReturnValue(new Promise(resolve=>{finish=resolve;}));
+ render(<OfflineFieldReadingsPage siteId={11}/>);
+ await act(async()=>{fireEvent.click(screen.getByRole("button",{name:"إصدار أو تجديد التصريح"}));});
+ expect(mock.issue).toHaveBeenCalledExactlyOnceWith({siteId:11});
+ mock.fence.mockReturnValue("6632d4ca-6b7a-4e8a-bbcf-36ff4f41db47");
+ await act(async()=>{finish({token:"new",binding:{siteId:11}});});
+ expect(mock.save).not.toHaveBeenCalled();
+ expect(screen.queryByText(/تم حفظ تصريح القراءات/)).toBeNull();
 });

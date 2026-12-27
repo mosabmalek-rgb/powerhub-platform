@@ -1,6 +1,6 @@
 import { normalizeArabicDecimal } from "@/lib/arabic-decimal";
 import { useAuth } from "@/_core/hooks/useAuth";
-import { getPowerHubDeviceId, getValidOfflineAuthLease } from "@/lib/offline-auth";
+import { getPowerHubDeviceId, getValidOfflineAuthLease, readOfflineAuthRevocationFence } from "@/lib/offline-auth";
 import { createOfflineCaptureLeaseAdmission } from "@/lib/offline-capture-lease-admission";
 import { usePowerHubConnectivity } from "@/lib/offline-connectivity";
 import { trpc } from "@/lib/trpc";
@@ -119,6 +119,7 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
  const perform=async(action:"issue"|"capture"|"sync"|"recover")=>{
   if(operationInFlight.current||!alive.current)return;
   operationInFlight.current=true;
+  const issueFence=action==="issue"?readOfflineAuthRevocationFence():undefined;
   setBusy(true);setMessage("");
   try{
    const {scope,publicKey}=await context();
@@ -129,17 +130,19 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
     const pins=prior?{...prior,publicKey}:null;
     if(!alive.current)throw new Error("تغير نطاق الحساب.");
     if(action==="issue"){
-     if(!latestOnline.current||navigator.onLine!==true)throw new Error("يجب الاتصال بالخادم لإصدار التصريح.");
+     const stillCurrent=()=>alive.current&&latestOnline.current&&navigator.onLine===true&&
+      issueFence!==undefined&&readOfflineAuthRevocationFence()===issueFence;
+     if(!stillCurrent())throw new Error("يجب الاتصال بالخادم بجلسة صالحة لإصدار التصريح.");
      if(prior&&pins){
       const priorState=await inspectCandidateReadingGrant(prior.token,pins,Math.floor(observedNow()/1000));
       if(!priorState)throw new Error("تعذر التحقق من التصريح المحفوظ؛ لم يُستبدل التصريح أو تُحذف المسودات.");
-      if(!alive.current||!latestOnline.current||navigator.onLine!==true)throw new Error("تغير نطاق الحساب أو الاتصال.");
+      if(!stillCurrent())throw new Error("تغير نطاق الحساب أو الاتصال.");
       if((await readPendingFieldReadings(prior.binding)).length)throw new Error("أرسل المسودات القائمة قبل تجديد التصريح.");
      }
-     if(!alive.current||!latestOnline.current||navigator.onLine!==true)throw new Error("تغير نطاق الحساب أو الاتصال.");
+     if(!stillCurrent())throw new Error("تغير نطاق الحساب أو الاتصال.");
      const grant=await issue.mutateAsync({siteId:scope.siteId});
-     if(!alive.current||!fieldGrantMatchesScope(grant,scope)||
-       !await saveStoredFieldGrant(scope,grant,publicKey,prior?.token??null))throw new Error("لم يُحفظ تصريح مطابق. أعد التحقق.");
+     if(!stillCurrent()||!fieldGrantMatchesScope(grant,scope)||
+       !await saveStoredFieldGrant(scope,grant,publicKey,prior?.token??null,stillCurrent))throw new Error("لم يُحفظ تصريح مطابق. أعد التحقق.");
      return "تم حفظ تصريح القراءات لهذا الجهاز والفرع.";
     }
     if(!prior||!pins)throw new Error("لا يوجد تصريح محفوظ.");
