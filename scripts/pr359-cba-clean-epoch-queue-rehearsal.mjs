@@ -32,11 +32,45 @@ CREATE TABLE public.notification_messages(
  id int PRIMARY KEY, tenant_id bigint DEFAULT 1, automation_id bigint, event_type text, operation_key text, channel text DEFAULT 'sms',
  template_id bigint, payload jsonb, recipient text, subscriber_id bigint, invoice_id bigint, payment_id bigint,
  send_type text,schedule_type text,producer_attempt_id uuid,status text DEFAULT 'pending');
+CREATE TABLE public.subscribers(id bigint, tenant_id bigint, site_id bigint, phone text);
+CREATE TABLE public.powerhub_message_templates(id bigint, tenant_id bigint, is_active boolean, channel text);
+CREATE TABLE public.invoices(id bigint, tenant_id bigint, site_id bigint, subscriber_id bigint, status text, balance_due numeric, due_date timestamptz);
+CREATE TABLE public.payments(id bigint, tenant_id bigint, site_id bigint, subscriber_id bigint, invoice_id bigint, status text, payment_purpose text);
+CREATE TABLE public.powerhub_payment_completion_targets_v2(payment_id bigint, tenant_id bigint, site_id bigint, automation_id bigint);
+-- Synthetic active-attempt lookup. The actual claim/expiry boundary is tested
+-- independently; this fixture targets only the queue guard's source checks.
+CREATE FUNCTION public.powerhub_require_automation_attempt_v2(bigint,bigint,bigint,text,uuid)
+RETURNS void LANGUAGE plpgsql SECURITY INVOKER AS $attempt$
+BEGIN
+ IF $1 IS DISTINCT FROM 1::bigint OR $2 IS DISTINCT FROM 21::bigint
+ OR $3 NOT IN (20,30) OR $4 IS DISTINCT FROM 'fixture'
+ OR $5 IS DISTINCT FROM 'cba00000-0000-4000-8000-000000000001'::uuid
+ THEN RAISE EXCEPTION 'FIXTURE_ATTEMPT_SCOPE_MISMATCH' USING ERRCODE='55000'; END IF;
+END $attempt$;
+REVOKE ALL ON FUNCTION public.powerhub_require_automation_attempt_v2(bigint,bigint,bigint,text,uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.powerhub_require_automation_attempt_v2(bigint,bigint,bigint,text,uuid) TO cba_queue_fixture_writer;
 GRANT USAGE ON SCHEMA public,cba_epoch_fixture TO cba_queue_fixture_writer;
 GRANT EXECUTE ON FUNCTION cba_epoch_fixture.matches_clean_seal(text,integer,text,text) TO cba_queue_fixture_writer;
 GRANT SELECT,INSERT,UPDATE ON public.notification_messages TO cba_queue_fixture_writer;
-GRANT SELECT ON public.powerhub_message_automations TO cba_queue_fixture_writer;
+GRANT SELECT ON public.powerhub_message_automations,public.subscribers,public.powerhub_message_templates,
+ public.invoices,public.payments,public.powerhub_payment_completion_targets_v2 TO cba_queue_fixture_writer;
+-- PostgreSQL row-locking clauses on source records require UPDATE privilege
+-- on at least one column. This is fixture-only and rolls back with the roles.
+GRANT UPDATE(status) ON public.invoices,public.payments TO cba_queue_fixture_writer;
 INSERT INTO public.powerhub_message_automations(id,tenant_id,event_type) VALUES(10,1,'invoice_issued'),(12,2,'invoice_issued');
+INSERT INTO public.powerhub_message_automations VALUES (20,1,'payment_received',50,21,'automatic','none'),(30,1,'invoice_overdue',50,21,'automatic','none');
+INSERT INTO public.subscribers VALUES(100,1,21,'5550100');
+INSERT INTO public.powerhub_message_templates VALUES(50,1,true,'sms');
+INSERT INTO public.invoices VALUES
+ (200,1,21,100,'overdue',25,statement_timestamp()-interval '1 day'),
+ (201,1,21,100,'paid',0,statement_timestamp()-interval '1 day');
+INSERT INTO public.payments VALUES
+ (301,1,21,100,200,'completed','invoice_payment'),
+ (302,1,21,100,200,'completed','security_deposit_refund'),
+ (303,1,21,100,200,'completed','invoice_payment'),
+ (304,1,21,100,200,'pending','invoice_payment');
+INSERT INTO public.powerhub_payment_completion_targets_v2 VALUES
+ (301,1,21,20),(302,1,21,20),(303,1,22,20),(304,1,21,20);
 ${trigger}
 SET LOCAL ROLE cba_queue_fixture_writer;
 DO $$ BEGIN
@@ -76,6 +110,31 @@ DO $$ BEGIN
     (SELECT status FROM public.notification_messages WHERE id=2)<>'delivered'
  THEN RAISE EXCEPTION 'QUEUE_FIXTURE_EFFECT_MISMATCH'; END IF;
 END $$;
+DO $sources$
+DECLARE c record;
+BEGIN
+ FOR c IN SELECT * FROM (VALUES
+   (3,20,'payment_received',200,301,'automation:20:payment:301',NULL),
+   (4,20,'payment_received',200,302,'automation:20:payment:302','AUTOMATION_DIRECT_PAYMENT_SOURCE_MISMATCH'),
+   (5,20,'payment_received',200,303,'automation:20:payment:303','AUTOMATION_DIRECT_PAYMENT_SOURCE_MISMATCH'),
+   (6,20,'payment_received',200,304,'automation:20:payment:304','AUTOMATION_DIRECT_PAYMENT_SOURCE_MISMATCH'),
+   (7,30,'invoice_overdue',200,NULL,'automation:30:invoice:200:eligible',NULL),
+   (8,30,'invoice_overdue',201,NULL,'automation:30:invoice:201:eligible','OVERDUE_INVOICE_NO_LONGER_ELIGIBLE')
+ ) x(id,automation_id,event_type,invoice_id,payment_id,key,error) LOOP
+  BEGIN
+   INSERT INTO public.notification_messages
+    (id,event_type,automation_id,invoice_id,payment_id,operation_key,payload,subscriber_id,recipient,template_id,send_type,schedule_type,producer_attempt_id)
+   VALUES(c.id,c.event_type,c.automation_id,c.invoice_id,c.payment_id,c.key,
+    jsonb_build_object('occurrenceKey','fixture','operationKey',c.key,'automationId',c.automation_id::text,'renderedText','synthetic'),
+    100,'5550100',50,'automatic','none','cba00000-0000-4000-8000-000000000001');
+   IF c.error IS NOT NULL THEN RAISE EXCEPTION 'INVALID_SOURCE_ENQUEUED'; END IF;
+  EXCEPTION WHEN SQLSTATE '55000' THEN
+   IF SQLERRM IS DISTINCT FROM c.error THEN RAISE; END IF;
+  END;
+ END LOOP;
+ IF ARRAY(SELECT id FROM public.notification_messages ORDER BY id) IS DISTINCT FROM ARRAY[1,2,3,7]
+ THEN RAISE EXCEPTION 'QUEUE_SOURCE_EFFECT_MISMATCH'; END IF;
+END $sources$;
 ROLLBACK;
 DO $$ BEGIN
  IF to_regclass('public.notification_messages') IS NOT NULL OR
@@ -83,4 +142,5 @@ DO $$ BEGIN
  THEN RAISE EXCEPTION 'QUEUE_FIXTURE_LEFT_SIDE_EFFECTS'; END IF;
 END $$;
 SELECT 'CB_A_CLEAN_EPOCH_QUEUE_PASS prepared_denied=true manual_invoice_preserved=true status_update_preserved=true legacy_insert_denied=true cross_tenant_denied=true provenance_immutable=true rollback=true sends=0';
+SELECT 'CB_A_CLEAN_EPOCH_QUEUE_SOURCE_PASS completed_payment=true overdue_invoice=true refund_denied=true wrong_site_denied=true pending_payment_denied=true paid_invoice_denied=true real_claim_not_tested=true sends=0';
 `);
