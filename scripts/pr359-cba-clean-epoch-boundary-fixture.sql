@@ -61,6 +61,9 @@ BEGIN
 END
 $empty_authorization$;
 RESET ROLE;
+\if :{?commit_prepared_for_visibility_fixture}
+COMMIT;
+\else
 
 SAVEPOINT uncommitted_install;
 UPDATE cba_epoch_fixture.seal SET mode='clean';
@@ -96,3 +99,4 @@ BEGIN
 END
 $no_residual$;
 SELECT 'CB_A_CLEAN_EPOCH_BOUNDARY_PASS synthetic_only=true hosted_install=false release_authorized=false';
+\endif

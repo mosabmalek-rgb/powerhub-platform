@@ -19,3 +19,11 @@ does not prove provider delivery, first-owner eligibility or release approval.
 The fixture deliberately does not change the reviewed trial-origin denylist,
 mount a live handler, or expose any hosted credential. A paused cron task
 or matching application URL alone is not evidence of a clean target.
+
+The disposable visibility rehearsal uses separate PostgreSQL sessions for the
+installer, a current runtime reader, and a runtime reader holding a repeatable
+read snapshot. The runtime denies a prepared or uncommitted seal, continues to
+deny after rollback, and accepts the exact tuple only from a snapshot taken
+after commit. A different application revision is still denied. The disposable
+objects and roles are dropped afterward. This does not activate or approve a
+hosted project.
