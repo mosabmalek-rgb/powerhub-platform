@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { healthHandler, readinessHandler } from "./health";
 
 type MockResponse = {
@@ -27,6 +27,16 @@ function createResponse(): MockResponse {
   return response;
 }
 
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+});
+
+function selectFixtureOrigin() {
+  vi.stubEnv("SUPABASE_URL","https://example.invalid");
+  vi.stubEnv("VITE_SUPABASE_PUBLISHABLE_KEY","sb_publishable_fixture");
+}
+
 describe("PowerHub health endpoints", () => {
   it("returns a cache-disabled liveness response", () => {
     const response = createResponse();
@@ -37,7 +47,8 @@ describe("PowerHub health endpoints", () => {
     expect(response.body).toMatchObject({ status: "ok", service: "powerhub-platform" });
   });
 
-  it("reports not_ready when required Supabase runtime config is absent", () => {
+  it("reports not_ready when required Supabase runtime config is absent", async () => {
+    vi.stubEnv("SUPABASE_URL",undefined);
     const previousUrl = process.env.VITE_SUPABASE_URL;
     const previousKey = process.env.VITE_SUPABASE_PUBLISHABLE_KEY;
     delete process.env.VITE_SUPABASE_URL;
@@ -45,7 +56,7 @@ describe("PowerHub health endpoints", () => {
 
     try {
       const response = createResponse();
-      readinessHandler({}, response as never);
+      await readinessHandler({}, response as never);
       expect(response.statusCode).toBe(503);
       expect(response.body).toMatchObject({ status: "not_ready", checks: { application: true, supabaseConfig: false } });
     } finally {
@@ -75,5 +86,41 @@ describe("PowerHub health endpoints", () => {
       if (previousGoogle === undefined) delete process.env.GOOGLE_API_KEY;
       else process.env.GOOGLE_API_KEY = previousGoogle;
     }
+  });
+});
+
+describe("Supabase Auth readiness evidence", () => {
+  it("uses only the configured GoTrue endpoint and hides its returned settings", async () => {
+    selectFixtureOrigin();
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({
+      disable_signup: true, external: { email: true }, unpublished_fixture_marker: "private-fixture",
+    }));
+    vi.stubGlobal("fetch",fetchMock);
+    const response = createResponse();
+    await readinessHandler({},response as never);
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith("https://example.invalid/auth/v1/settings",expect.objectContaining({
+      method:"GET", redirect:"error", headers:{apikey:"sb_publishable_fixture"},
+    }));
+    expect(response.statusCode).toBe(200);
+    expect(response.body).toMatchObject({checks:{supabaseConfig:true,supabaseConnectivity:true}});
+    expect(JSON.stringify(response.body)).not.toMatch(/private-fixture|sb_publishable_fixture|disable_signup/);
+  });
+
+  it.each([
+    () => new Response("<html>Available</html>",{headers:{"Content-Type":"text/html"}}),
+    () => Response.json({status:"ok"}),
+    () => Response.json({disable_signup:false,external:[]}),
+    () => Response.json({disable_signup:false,external:{email:"true"}}),
+    () => new Response("{",{headers:{"Content-Type":"application/json"}}),
+    () => new Response(null,{status:302,headers:{location:"https://other.invalid"}}),
+    () => Response.json({disable_signup:false,external:{email:true}},{status:403}),
+    () => { const r=Response.json({disable_signup:false,external:{email:true}}); Object.defineProperty(r,"redirected",{value:true}); return r; },
+  ])("refuses to mark an unexpected upstream response ready",async (makeResponse) => {
+    selectFixtureOrigin();
+    vi.stubGlobal("fetch",vi.fn().mockResolvedValue(makeResponse()));
+    const response = createResponse();
+    await readinessHandler({},response as never);
+    expect(response.statusCode).toBe(503);
+    expect(response.body).toMatchObject({status:"not_ready",checks:{supabaseConnectivity:false}});
   });
 });
