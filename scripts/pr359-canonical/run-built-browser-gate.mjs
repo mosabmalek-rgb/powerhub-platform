@@ -70,6 +70,9 @@ const coldRoot="/__cba-offline-cold/";
 const coldAssets=[coldRoot,coldRoot+"bootstrap.js",coldRoot+"queue.js"];
 let coldNetworkClosed=false;
 let coldNetworkRequests=0;
+let coldReceiptReconnect=false;
+let blockedWorkerUpdateChecks=0;
+const unexpectedColdResources=new Set();
 let unavailable = false;
 // Armed only after the real disposable mounted browser captures its own draft.
 let mountedReview;
@@ -85,7 +88,17 @@ const server = createServer(async (req, res) => {
   if (pathname.startsWith("/api/trpc/")) applicationCalls.push(pathname);
   if(realAuth&&pathname.startsWith(coldRoot)){
     if(coldNetworkClosed){
+      // Chromium may check the service worker script once the test returns
+      // online. Deny the update without serving any cached shell material.
+      if(coldReceiptReconnect && req.method==="GET" && !search &&
+        pathname===coldRoot+"worker.js" && req.headers["service-worker"]==="script"){
+        blockedWorkerUpdateChecks++;
+        res.writeHead(503,{"Cache-Control":"no-store"});
+        return res.end();
+      }
       coldNetworkRequests++;
+      const resource=pathname.slice(coldRoot.length);
+      unexpectedColdResources.add(["", "worker.js", "bootstrap.js", "queue.js"].includes(resource) ? resource || "document" : "other");
       req.socket.destroy();
       return;
     }
@@ -543,11 +556,11 @@ try {
       assert.equal(coldNetworkRequests,0,"clock proof used the server");
       assert.equal(applicationCalls.length,callsAtStart,"clock proof called an application API");
       console.log("PR359_NATIVE_SIGNED_OFFLINE_CLOCK_FLOOR_PASS pre_expiry_allowed=true exact_expiry_denied=true rewind_after_reload_denied=true authenticated_expiry_retained=true expired_roster_hidden=true pending_draft_retained=true wrong_scope_not_expired=true protected_calls=0 issuance_enabled=false");
-      // The parent process submits the persisted draft against the real local
-      // service. Keep Chromium offline for the distinct cache/receipt proof:
-      // an online navigation can schedule a service-worker update request.
-      // The separate mounted reading test verifies browser reconnection.
-      assert.equal(await inTab("navigator.onLine"),false,"cold receipt fixture must remain offline");
+      // Receipt application has a real online-state gate. Resume connectivity
+      // without making shell files available or permitting application requests.
+      coldReceiptReconnect=true;
+      await setNetwork(false);
+      await until("Cold browser connectivity did not recover",()=>inTab("navigator.onLine===true"));
       assert.ok(process.connected&&typeof process.send==="function","disposable reconnect harness unavailable");
       const receipt=once(process,"message",{signal:AbortSignal.timeout(60_000)});
       process.send({type:"cba-cached-review-draft",draft:cachedDraft});
@@ -557,7 +570,6 @@ try {
       assert.equal(acknowledgement.verificationOnlyReconnectVerified,true,"missing authenticated key-withdrawal proof");
       verificationOnlyReconnectVerified=true;
       sameCycleRecoveryEvidence=verifySameCycleRecoveryEvidence(acknowledgement.sameCycleRecoveryEvidence);
-      assert.equal(await inTab("navigator.onLine"),false,"receipt must arrive without reconnecting the cold document");
       const appliedReceipt=await inTab(`window.confirmColdReconnect(${JSON.stringify(cachedDraft)},${JSON.stringify(acknowledgement.receipt)})`);
       assert.deepEqual(appliedReceipt,
         {wasPending:true,malformed:true,wrongOperation:true,wrongDevice:true,kept:true,committed:true,retry:true,pending:0,financialOutboxUntouched:true});
@@ -568,9 +580,9 @@ try {
         'navigator.onLine===false && !window.cbaReceiptDocument && typeof window.countColdPending==="function"'));
       const pendingAfterReload=await inTab("window.countColdPending()");
       assert.equal(pendingAfterReload,0,"a committed receipt survives Chromium reload");
-      assert.equal(coldNetworkRequests,0,"receipt proof used the server from the cold shell");
-      console.log("PR359_NATIVE_READING_REVIEW_DURABLE_ACK_PASS missing_response_preserves=true wrong_receipt_preserves=true wrong_device_preserves=true exact_replay_ack=true pending_after_reload=0 browser_offline_during_receipt=true");
+      assert.equal(coldNetworkRequests,0,"receipt proof requested a cold resource: "+[...unexpectedColdResources].sort().join(","));
       assert.equal(applicationCalls.length,callsAtStart,"offline browser used a general application endpoint");
+      console.log("PR359_NATIVE_READING_REVIEW_DURABLE_ACK_PASS missing_response_preserves=true wrong_receipt_preserves=true wrong_device_preserves=true exact_replay_ack=true pending_after_reload=0 blocked_worker_updates="+blockedWorkerUpdateChecks+" shell_requests=0");
       durableReviewAcknowledgement={pendingBeforeAcknowledgement:appliedReceipt.wasPending?1:0,
         missingAndMismatchedReceiptsRetainedDraft:appliedReceipt.malformed&&appliedReceipt.wrongOperation&&appliedReceipt.kept,
         wrongDeviceRetainedDraft:appliedReceipt.wrongDevice&&appliedReceipt.kept,
