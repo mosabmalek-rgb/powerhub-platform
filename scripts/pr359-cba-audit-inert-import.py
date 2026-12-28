@@ -164,12 +164,29 @@ def census(content, expected):
             "worker_or_provider_runtime_verified":False,"hosted_import_authorized":False,"release_authorized":False}
 
 
+def compare_repaired_frame(original, original_sha, repaired, repaired_sha):
+    """Check the two reviewed byte streams; this does not inspect routine bodies."""
+    before = census(original, original_sha)
+    after = census(repaired, repaired_sha)
+    original_shape = [classify(tokens) for tokens in tokenize(original.decode("utf-8"))]
+    repaired_shape = [classify(tokens) for tokens in tokenize(repaired.decode("utf-8"))]
+    if not all(before[k] == after[k] for k in before if k != "source_sha256") or original_shape != repaired_shape:
+        raise ValueError("repaired top-level command frame differs from archive")
+    return {"archive_sha256": original_sha, "draft_sha256": repaired_sha,
+            "total_top_level_statements": len(repaired_shape), "ordered_classes_equal": True,
+            "hosted_import_authorized": False, "release_authorized": False}
+
+
 if __name__=="__main__":
     p=argparse.ArgumentParser()
     p.add_argument("archive",type=Path)
     p.add_argument("expected_sha")
+    p.add_argument("--repaired", nargs=2, metavar=("PATH", "EXPECTED_SHA"))
     a=p.parse_args()
     try:
-        print(json.dumps(census(a.archive.read_bytes(),a.expected_sha),sort_keys=True))
+        original = a.archive.read_bytes()
+        result = (compare_repaired_frame(original, a.expected_sha, Path(a.repaired[0]).read_bytes(), a.repaired[1])
+                  if a.repaired else census(original, a.expected_sha))
+        print(json.dumps(result, sort_keys=True))
     except ValueError as e:
         p.exit(1,str(e)+"\n")

@@ -49,6 +49,15 @@ const {draftSql,...evidence}=composePackageRepairs(bytes,createHash("sha256").up
 writeFileSync(draft,draftSql,{mode:0o600});
 writeFileSync(work+"/repaired-source.json",JSON.stringify(evidence),{flag:"wx",mode:0o600});
 JS
+# Audit the exact draft bytes before allowing any draft SQL into PostgreSQL.
+# Composition separately pins the exact changed function bodies; this only
+# proves the ordered top-level statement classes did not change.
+read -r archive_sha repaired_sha < <(node -e '
+ const j=JSON.parse(require("node:fs").readFileSync(process.argv[1]));
+ process.stdout.write(j.inputSha256+" "+j.draftSha256+"\n");
+' "$work/repaired-source.json")
+[[ "$archive_sha" =~ ^[0-9a-f]{64}$ && "$repaired_sha" =~ ^[0-9a-f]{64}$ ]]
+python3 scripts/pr359-cba-audit-inert-import.py "$work/import.sql" "$archive_sha" --repaired "$draft" "$repaired_sha"
 admin -c 'ALTER DATABASE postgres ALLOW_CONNECTIONS false;'
 fenced=true
 # No background worker signals. If a worker won't leave, abort the experiment.
@@ -102,7 +111,6 @@ printf '%s\n' "$offline_proof"
 grep -Fxq 'PR359_CBA_REPAIRED_PEER_OFFLINE_EPOCH_PASS prepared_denied=true wrong_revision_denied=true window_48h=true nonshortening=true second_device_denied=true online_unchanged=true no_grant_issued=true hosted=false' <<< "$offline_proof"
 # Prove all twelve reviewed boundaries are default-closed and lane-scoped
 # simultaneously, against the exact already restored SHA, never a live project.
-repaired_sha="$(node -e 'const j=JSON.parse(require("node:fs").readFileSync(process.argv[1]));process.stdout.write(j.draftSha256)' "$work/repaired-source.json")"
 [[ "$repaired_sha" =~ ^[0-9a-f]{64}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
 combined_proof="$(sql -qAt -v cba_observed_revision="$GITHUB_SHA" -v cba_observed_repaired_sha="$repaired_sha" < supabase/tests/pr359_cba_repaired_peer_combined_admission.sql)"
 printf '%s\n' "$combined_proof"
