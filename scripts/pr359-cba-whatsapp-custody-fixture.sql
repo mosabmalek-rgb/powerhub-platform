@@ -26,3 +26,20 @@ CREATE TABLE wa_fixture.status_evidence (
   status text NOT NULL CHECK (status IN ('sent','failed','delivered','read')),
   PRIMARY KEY (tenant_id, sender_id, provider_id, status)
 );
+
+-- Separate key from the transport attempt UUID: sender or operation rotation
+-- cannot re-submit the same scoped invoice-issued notification.
+CREATE TABLE wa_fixture.invoice_attempt (
+  tenant_id bigint NOT NULL,
+  site_id bigint NOT NULL,
+  operation_id uuid NOT NULL,
+  sender_id bigint NOT NULL,
+  invoice_id bigint NOT NULL,
+  purpose text NOT NULL CHECK (purpose='invoice_issued'),
+  provider_id text,
+  state text NOT NULL CHECK (state IN ('started','provider_received')),
+  CHECK ((state='provider_received')=(provider_id IS NOT NULL)),
+  PRIMARY KEY (tenant_id,site_id,operation_id),
+  UNIQUE (tenant_id,site_id,invoice_id,purpose),
+  UNIQUE (tenant_id,provider_id)
+);

@@ -20,15 +20,15 @@ function input(){
 function adapters({reply,loseWrite=false,loseClaim=false,wrongClaim=false}={}){
  const attempts=new Map(),order=[];
  let submitted=0, recorded=0, observation;
- const key=s=>s.scope+":"+s.operationId;
+ const key=s=>s.scope+":"+s.invoiceId+":"+s.purpose;
  return {
   counts:()=>({submitted,recorded,attempts:attempts.size,order,observation}),
   commitAttempt:async s=>{
    const k=key(s);
-   if(attempts.has(k))return {state:"already_exists"};
+   if(attempts.has(k)||[...attempts.values()].some(a=>a.scope===s.scope&&a.operationId===s.operationId))return {state:"already_exists"};
    attempts.set(k,s);order.push("commit");
    if(loseClaim)throw Error("ambiguous commit response");
-   return {state:"committed",...s,...(wrongClaim?{senderId:"201"}:{})};
+   return {state:"committed",...s,...(wrongClaim?{invoiceId:"999"}:{})};
   },
   simulateSubmission:async draft=>{
    assert.equal(attempts.size,1);
@@ -79,4 +79,14 @@ test("scope, opt-in and expiry are checked before claiming",async()=>{
   assert.equal((await rehearseWhatsAppInvoice(x,fixture)).state,"invalid_invoice");
   assert.equal(fixture.counts().attempts,0);
  }
+});
+
+test("a regenerated operation and reconfigured sender cannot submit the same invoice again",async()=>{
+ const fixture=adapters();
+ assert.equal((await rehearseWhatsAppInvoice(input(),fixture)).state,"provider_received");
+ const replay=input();
+ replay.job.operationId="c90da1dc-3d7f-41ec-9865-bd4c13388850";
+ replay.route.phoneNumberId=replay.template.phoneNumberId="201";
+ assert.equal((await rehearseWhatsAppInvoice(replay,fixture)).state,"already_claimed");
+ assert.equal(fixture.counts().submitted,1);
 });

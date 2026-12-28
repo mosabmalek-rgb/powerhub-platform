@@ -9,7 +9,7 @@ export async function rehearseWhatsAppInvoice(input,fixture) {
  const {job,route}=input;
  if(!preview||!exact(job.operationId,/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/))
   return result("invalid_invoice");
- const scope=Object.freeze({scope:job.scope,operationId:job.operationId,senderId:route.phoneNumberId});
+ const scope=Object.freeze({scope:job.scope,operationId:job.operationId,senderId:route.phoneNumberId,invoiceId:job.invoiceId,purpose:job.purpose});
  let claim;
  try {
   // A claim result is usable only after the adapter commits it. A thrown or
@@ -20,7 +20,8 @@ export async function rehearseWhatsAppInvoice(input,fixture) {
  }
  if(claim?.state==="already_exists")return result("already_claimed");
  if(claim?.state!=="committed" || claim.scope!==scope.scope ||
-    claim.operationId!==scope.operationId || claim.senderId!==scope.senderId)
+    claim.operationId!==scope.operationId || claim.senderId!==scope.senderId ||
+    claim.invoiceId!==scope.invoiceId || claim.purpose!==scope.purpose)
   return result("claim_unverified");
 
  let observed;
