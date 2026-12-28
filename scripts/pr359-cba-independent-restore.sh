@@ -544,6 +544,7 @@ SQL
   grep -Fq "$marker" <<<"$late_evidence"
  done
  echo PR359_CBA_INDEPENDENT_A2_LATE_AND_BACKLOG_PASS
+ runtime_sql -v cba_finance_restore=false < supabase/tests/pr359_cba_financial_family_epoch_rehearsal.sql
  # Exercise all three financial correction families on this independently
  # restored baseline, with real concurrent commits and exact retries.
  (
@@ -916,6 +917,7 @@ JS
    throw new Error("Support inbox rehearsal include contract changed");
  process.stdout.write(fixture.replace(marker,()=>candidate+"\n"+candidate));
 JS
+ runtime_sql -v cba_finance_restore=true < supabase/tests/pr359_cba_financial_family_epoch_rehearsal.sql
  # Repeat the same ordinary refund contract on the very same disposable DB
  # after a name-only change. Rename is last; cleanup drops the renamed clone.
  runtime_sql < supabase/tests/pr359_cba_refund_database_name_boundary.sql
