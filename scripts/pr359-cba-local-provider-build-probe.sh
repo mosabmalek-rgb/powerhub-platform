@@ -49,6 +49,9 @@ assert.deepEqual(before.hooks,after.hooks);
 for(const x of [before,after])assert.equal(x.targetAppAbsent,true);
 for(const k of ["extensions","networkQueueRelation","cronJobsRelation"])assert.deepEqual(before.workers[k],after.workers[k]);
 assert.equal(provider.postgresMajor,17);
+assert.equal(sample.trigramVersion,"1.6");
+assert.equal(sample.trigramGinVerified,true);
+assert.equal(sample.workerExtensionsOrRelationsCreated,false);
 for(const k of ["rolledBack","sampleChecksPassed"])assert.equal(sample[k],true);
 writeFileSync(out+"/receipt.json",JSON.stringify({format:"powerhub-cba-local-provider-build-probe-v1",
  revision:process.env.GITHUB_SHA,build,imageId,hosted:false,hostedCompatibilityApproved:false,hostedInstallAuthorized:false},null,2)+"\n");
