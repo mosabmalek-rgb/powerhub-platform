@@ -39,6 +39,11 @@ try {
   assert.equal((await live.json()).runtime, "cloudflare-pages");
   const ready = await request("/api/ready");
   assert.equal(ready.status, 503);
+  const policy=ready.headers.get("Content-Security-Policy");
+  const connect=policy?.split(";").find(part=>part.trimStart().startsWith("connect-src "));
+  assert.equal(connect?.trim(),
+    "connect-src 'self' https://cccccccccccccccccccc.supabase.co wss://cccccccccccccccccccc.supabase.co");
+  console.log("POWERHUB_PAGES_SINGLE_PROJECT_REALTIME_CSP_PASS hosted_connectivity_verified=false");
   assert.deepEqual((await ready.json()).checks, {
     application: true, supabaseConfig: true, supabaseConnectivity: false,
   });

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { resolvePagesBuildTarget, pagesRuntimeReady, pagesSchedulerConfigAllowsHandoff } from "./target.mjs";
+import { resolvePagesBuildTarget, pagesRuntimeReady, pagesSchedulerConfigAllowsHandoff, pagesSupabaseConnectSources } from "./target.mjs";
 import { reviewedTrialOrigins } from "../scripts/pr359-cba-supabase-origins.mjs";
 const target="https://cccccccccccccccccccc.supabase.co";
 const key="sb_publishable_isolated_fixture";
@@ -64,5 +64,14 @@ test("the worker checks its actual public key and rejects empty runtime secrets"
    const invalid={...env,[field]:value};
    assert.equal(pagesRuntimeReady(invalid,invalid,target,key),false);
   }
+ }
+});
+
+test("CSP admits REST and Realtime on only the clean build target",()=>{
+ assert.equal(pagesSupabaseConnectSources(target),
+  "https://cccccccccccccccccccc.supabase.co wss://cccccccccccccccccccc.supabase.co");
+ for(const bad of [...Object.values(reviewedTrialOrigins),target+"/",target+"; connect-src *",
+  "wss://cccccccccccccccccccc.supabase.co","https://*.supabase.co","https://cccccccccccccccccccc.supabase.co:444"]) {
+  assert.throws(()=>pagesSupabaseConnectSources(bad));
  }
 });

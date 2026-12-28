@@ -10,7 +10,9 @@ Set `POWERHUB_APPROVED_SUPABASE_ORIGIN` and `VITE_SUPABASE_URL` to the same
 independently verified canonical clean project origin, and use that project's
 public `VITE_SUPABASE_PUBLISHABLE_KEY`. Run `node cloudflare-pages/build.mjs`.
 The command emits `dist/public` with the worker, headers and routes; it does not deploy.
-The worker binds the exact build origin and public key.
+The worker binds the exact build origin and public key. Its Content Security Policy permits HTTPS
+and secure Realtime WebSockets only to that exact Supabase project, not the
+provider wildcard. This does not prove a hosted Realtime subscription.
 
 For any later approved deployment, set the same target/public values plus
 `SUPABASE_URL` and `POWERHUB_CLOUDFLARE_PAGES=1` in Pages. Keep

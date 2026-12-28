@@ -62,6 +62,12 @@ console.log("POWERHUB_PAGES_BUNDLE_BYTES raw=%d gzip=%d",bytes.length,gzipSync(b
 
 const host = "https://pages-offline.invalid";
 const hasNoStore = response => /no-store/.test(response.headers.get("Cache-Control") ?? "");
+const assertPinnedRealtime = response => {
+ const policy=response.headers.get("Content-Security-Policy");
+ const connect=policy?.split(";").find(part=>part.trimStart().startsWith("connect-src "));
+ assert.equal(connect?.trim(),
+  "connect-src 'self' https://cccccccccccccccccccc.supabase.co wss://cccccccccccccccccccc.supabase.co");
+};
 test("built Pages adapter routes offline HTML and rejects API work before starting Express", async t => {
  t.mock.method(globalThis,"fetch",() => {throw new Error("Network requests are forbidden in this fixture");});
  const assetPaths=[];
@@ -90,11 +96,13 @@ test("built Pages adapter routes offline HTML and rejects API work before starti
  assert.equal(home.headers.get("X-Frame-Options"),"DENY");
  assert.match(home.headers.get("Content-Security-Policy"),/frame-ancestors 'none'/);
  assert.equal(hasNoStore(home),true);
+ assertPinnedRealtime(home);
  const invoice=await worker.fetch(new Request(host+"/invoice/fixture-token"),env,{});
  assert.equal(invoice.status,200);
  assert.equal(invoice.headers.get("X-Frame-Options"),"SAMEORIGIN");
  assert.match(invoice.headers.get("Content-Security-Policy"),/frame-ancestors 'self'/);
  assert.equal(hasNoStore(invoice),true);
+ assertPinnedRealtime(invoice);
  assert.deepEqual(assetPaths,["/","/invoice"]);
  const staticPost=await worker.fetch(new Request(host+"/",{method:"POST"}),env,{});
  assert.equal(staticPost.status,405);

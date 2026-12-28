@@ -4,6 +4,14 @@ const isPublishable = value => typeof value === "string" && /^sb_publishable_[A-
 
 const isRuntimeSecret = value => typeof value === "string" && value.length > 0 && value === value.trim();
 
+// Auth/API traffic and Realtime must use the same approved project. HTTPS
+// does not grant cross-origin WSS in CSP, so list the secure socket explicitly.
+export function pagesSupabaseConnectSources(buildTarget) {
+ const target=cleanSupabaseOrigin(buildTarget);
+ if (buildTarget!==target) throw new Error("Pages CSP requires the canonical build target");
+ return target+" "+target.replace(/^https:\/\//,"wss://");
+}
+
 export function resolvePagesBuildTarget(env) {
  const target = cleanSupabaseOrigin(env.POWERHUB_APPROVED_SUPABASE_ORIGIN);
  if (env.VITE_SUPABASE_URL !== target || !isPublishable(env.VITE_SUPABASE_PUBLISHABLE_KEY)) {

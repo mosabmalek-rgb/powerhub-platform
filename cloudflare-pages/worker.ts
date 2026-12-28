@@ -5,7 +5,7 @@
  */
 import { createServer } from "node:http";
 import { httpServerHandler } from "cloudflare:node";
-import { pagesRuntimeReady, pagesSchedulerConfigAllowsHandoff } from "./target.mjs";
+import { pagesRuntimeReady, pagesSchedulerConfigAllowsHandoff, pagesSupabaseConnectSources } from "./target.mjs";
 declare const __POWERHUB_PAGES_TARGET__: string;
 declare const __POWERHUB_PAGES_PUBLIC_KEY__: string;
 
@@ -31,7 +31,7 @@ const commonHeaders = {
   "Cross-Origin-Resource-Policy": "same-origin",
   "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
 };
-const csp = "default-src 'self'; base-uri 'self'; object-src 'none'; FRAME_ANCESTORS; form-action 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' https://*.supabase.co; worker-src 'self' blob:";
+const csp = "default-src 'self'; base-uri 'self'; object-src 'none'; FRAME_ANCESTORS; form-action 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' " + pagesSupabaseConnectSources(__POWERHUB_PAGES_TARGET__) + "; worker-src 'self' blob:";
 function json(status: number, data: Record<string, unknown>) {
   return new Response(JSON.stringify(data), { status, headers: { ...commonHeaders, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Frame-Options": "DENY" } });
 }
