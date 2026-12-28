@@ -872,7 +872,16 @@ SQL
  source scripts/pr359-cba-finance-fk-replay.sh
  cba_finance_fk_replay | tee "$work/local-finance-fk-replay.log"
  grep -Fxq "PR359_COMPANY_TRANSFER_OFFLINE_EXPENSE_FK_PARENT_REPLAY_PASS parents=4 unchanged_ids=true postings=3 expenses=1" "$work/local-finance-fk-replay.log"
- runtime_sql < supabase/tests/pr359_cba_owner_support_handoff.sql
+ # Exercise the exact scoped repair twice inside the rollback-only support fixture.
+ node --input-type=module - <<'JS' | runtime_sql
+ import {readFileSync} from "node:fs";
+ const fixture=readFileSync("supabase/tests/pr359_cba_owner_support_handoff.sql","utf8");
+ const candidate=readFileSync("scripts/pr359-cba-support-inbox-repair.sql","utf8");
+ const marker="-- CBA_SUPPORT_INBOX_REPAIR_IN_TRANSACTION";
+ if(fixture.split(marker).length!==2 || !candidate.trim() || /^\s*\\/m.test(candidate))
+   throw new Error("Support inbox rehearsal include contract changed");
+ process.stdout.write(fixture.replace(marker,()=>candidate+"\n"+candidate));
+JS
  # Repeat the same ordinary refund contract on the very same disposable DB
  # after a name-only change. Rename is last; cleanup drops the renamed clone.
  runtime_sql < supabase/tests/pr359_cba_refund_database_name_boundary.sql

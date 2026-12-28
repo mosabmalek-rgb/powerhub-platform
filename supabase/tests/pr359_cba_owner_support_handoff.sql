@@ -28,6 +28,7 @@ BEGIN
  PERFORM set_config('powerhub.cba_support_outsider',outsider_subject::text,true);
 END
 $setup$;
+-- CBA_SUPPORT_INBOX_REPAIR_IN_TRANSACTION
 SET LOCAL ROLE authenticated;
 DO $round_trip$
 DECLARE tenant bigint:=current_setting('powerhub.cba_support_tenant')::bigint;
@@ -62,6 +63,8 @@ BEGIN
  IF (SELECT count(*) FROM public.chat_support_queue(p_search=>'cba-synthetic-support-handoff') q
   WHERE q.conversation_id=ticket.id AND q.tenant_id=tenant AND q.status='SUPPORT_PENDING' AND q.first_response_at IS NULL)<>1
  THEN RAISE EXCEPTION 'CB_A_SUPPORT_QUEUE_NOT_VISIBLE'; END IF;
+ IF (SELECT count(*) FROM public.chat_inbox_notifications WHERE message_id=customer_message.id AND conversation_id=ticket.id)<>1
+ THEN RAISE EXCEPTION 'CB_A_SUPPORT_OPERATOR_INBOX'; END IF;
  note:=public.chat_send_internal_note(ticket.id,'Synthetic internal note',gen_random_uuid());
  reply:=public.chat_send_message(ticket.id,'Synthetic support answer',reply_key,customer_message.id);
  same_reply:=public.chat_send_message(ticket.id,'Synthetic support answer',reply_key,customer_message.id);
@@ -74,6 +77,8 @@ BEGIN
  IF EXISTS(SELECT 1 FROM public.chat_messages WHERE id=note.id)
  OR (SELECT count(*) FROM public.chat_messages WHERE conversation_id=ticket.id AND id IN (customer_message.id,reply.id))<>2
  OR (SELECT count(*) FROM public.chat_messages WHERE conversation_id=ticket.id)<>2
+ OR (SELECT count(*) FROM public.chat_inbox_notifications WHERE message_id=reply.id AND conversation_id=ticket.id)<>1
+ OR EXISTS(SELECT 1 FROM public.chat_inbox_notifications WHERE message_id=note.id AND conversation_id=ticket.id)
  THEN RAISE EXCEPTION 'CB_A_SUPPORT_OWNER_VISIBILITY'; END IF;
  RAISE NOTICE 'PR359_CBA_SYNTHETIC_OWNER_SUPPORT_REPLY_PASS customer=true operator_queue=true first_response=true reply_replay=true internal_note_hidden=true outsider_denied=true hosted=false';
 END
