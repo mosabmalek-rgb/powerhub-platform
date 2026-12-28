@@ -47,6 +47,16 @@ try {
   assert.deepEqual((await ready.json()).checks, {
     application: true, supabaseConfig: true, supabaseConnectivity: false,
   });
+  const alternateHealth = await request("/API/health");
+  assert.equal(alternateHealth.status, 200);
+  assert.equal((await alternateHealth.json()).runtime, "cloudflare-pages");
+  const alternateReady = await request("/API/Ready");
+  assert.equal(alternateReady.status, 503);
+  assert.equal(alternateReady.headers.get("Content-Security-Policy"), policy);
+  assert.deepEqual((await alternateReady.json()).checks, {
+    application: true, supabaseConfig: true, supabaseConnectivity: false,
+  });
+  console.log("POWERHUB_PAGES_API_CASE_PARITY_PASS hosted_connectivity_verified=false");
   for (const path of ["/api/scheduled/process-invoice-notifications", "/api/Scheduled/fixture"]) {
     const paused = await request(path, "POST");
     assert.equal(paused.status, 410);

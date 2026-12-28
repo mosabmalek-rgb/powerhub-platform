@@ -58,9 +58,10 @@ export default {
   async fetch(request: Request, env: PagesEnv, ctx: unknown): Promise<Response> {
     const url = new URL(request.url);
     const pathname = url.pathname;
-    const api = /^\/(?:api|brand-assets|manus-storage)(?:\/|$)/.test(pathname);
+    // Match the default Express route casing rather than falling through to SPA assets.
+    const api = /^\/(?:api|brand-assets|manus-storage)(?:\/|$)/i.test(pathname);
     const invoice = /^\/invoice(?:\.html|\/[^/]+\/?)?$/.test(pathname);
-    if (pathname === "/api/health" && request.method === "GET") {
+    if (pathname.toLowerCase() === "/api/health" && request.method === "GET") {
       return json(200, { status: "ok", service: "powerhub-platform", runtime: "cloudflare-pages" });
     }
     if (api) {
