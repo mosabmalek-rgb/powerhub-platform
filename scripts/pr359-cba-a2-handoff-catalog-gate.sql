@@ -24,8 +24,10 @@ BEGIN
       AND p.pronargs=0 AND p.prorettype='pg_catalog.trigger'::regtype AND NOT p.prosecdef
       AND p.proconfig=expected.routine_config
       AND pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(p.prosrc,'UTF8')),'hex')=expected.body_sha
-      AND t.tgenabled IN ('O','A') AND t.tgtype=expected.kind
+      AND t.tgenabled='O' AND t.tgtype=expected.kind
       AND NOT t.tgisinternal AND t.tgqual IS NULL AND t.tgnargs=0 AND t.tgconstraint=0
+      AND t.tgoldtable IS NULL AND t.tgnewtable IS NULL
+      AND (SELECT count(*) FROM pg_catalog.pg_trigger sibling WHERE sibling.tgfoid=p.oid)=1
       AND ARRAY(SELECT a.attname::text FROM pg_catalog.pg_attribute a WHERE a.attrelid=t.tgrelid
                 AND a.attnum=ANY(t.tgattr::smallint[]) AND NOT a.attisdropped ORDER BY a.attname COLLATE "C")=expected.columns
    )

@@ -450,7 +450,7 @@ jobs:
           reject dormant
           fixture hooks | db
           fixture attached | db
-          for invalid in disabled replica truncated wrongBody elevated; do reject "$invalid"; done
+          for invalid in disabled replica always duplicate extraTable truncated wrongBody elevated; do reject "$invalid"; done
           echo 'POWERHUB_STAGING_A2_HANDOFF_STRUCTURAL_GATE_PASS synthetic_only=true release_authorized=false'
       - name: Rehearse retiring only the pinned historical Staging admin initializer
         shell: bash
