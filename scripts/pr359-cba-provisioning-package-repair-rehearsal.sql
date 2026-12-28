@@ -3,6 +3,7 @@
 DO $provisioning_package_repair$
 DECLARE
  fn record;
+ target record;
  n integer:=0;
  changed integer:=0;
  current_body text;
@@ -18,14 +19,22 @@ BEGIN
     OR pg_is_in_recovery() OR EXISTS(SELECT FROM public.tenants)
     OR EXISTS(SELECT FROM public.tenant_subscriptions)
  THEN RAISE EXCEPTION 'CB_A_FIRST_COMPANY_REPAIR_DISPOSABLE_EMPTY_ONLY'; END IF;
- IF NOT EXISTS(SELECT FROM pg_attribute a
+ -- A working tenant trigger alone is not a package contract. The
+ -- independently restored subscription column is nullable by design;
+ -- its exact enabled trigger is therefore also required.
+ FOR target IN SELECT * FROM (VALUES
+   ('public.tenants'::regclass,'trg_powerhub_validate_tenant_package',true),
+   ('public.tenant_subscriptions'::regclass,'trg_powerhub_validate_subscription_package',false)
+ ) AS expected(relation_oid,trigger_name,not_null) LOOP
+  IF NOT EXISTS(SELECT FROM pg_attribute a
     JOIN pg_trigger t ON t.tgrelid=a.attrelid
-    WHERE a.attrelid='public.tenants'::regclass AND a.attname='package_code'
-      AND a.atttypid='text'::regtype AND a.attnotnull AND NOT a.attisdropped
-      AND t.tgname='trg_powerhub_validate_tenant_package' AND t.tgfoid=to_regprocedure('public.powerhub_validate_tenant_package()')
+    WHERE a.attrelid=target.relation_oid AND a.attname='package_code'
+      AND a.atttypid='text'::regtype AND a.attnotnull=target.not_null AND NOT a.attisdropped
+      AND t.tgname=target.trigger_name AND t.tgfoid=to_regprocedure('public.powerhub_validate_tenant_package()')
       AND t.tgenabled='O' AND t.tgtype=23 AND t.tgattr[0]=a.attnum AND cardinality(t.tgattr::smallint[])=1
       AND t.tgqual IS NULL AND t.tgnargs=0 AND NOT t.tgisinternal)
- THEN RAISE EXCEPTION 'CB_A_FIRST_COMPANY_REPAIR_TARGET_CONTRACT_DRIFT'; END IF;
+  THEN RAISE EXCEPTION 'CB_A_FIRST_COMPANY_REPAIR_TARGET_CONTRACT_DRIFT: %',target.trigger_name; END IF;
+ END LOOP;
  FOR fn IN SELECT p.* FROM pg_proc p JOIN pg_namespace ns ON ns.oid=p.pronamespace
    WHERE ns.nspname='public' AND p.proname='powerhub_admin_complete_generator_owner_provisioning' ORDER BY p.oid
  LOOP
