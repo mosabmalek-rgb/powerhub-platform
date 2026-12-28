@@ -242,6 +242,12 @@ function main(){
  const warehouseFkEvidence=bindObservedWarehouseForeignKeys(restoredCollector.warehouseForeignKeyObservedEdges,localForeignKeys);
  const result=evaluateUnifiedCandidate(revision,JSON.parse(readFileSync(runsPath,"utf8")),acceptance,manifest);
  assert.ok(acceptance.evidenceHashes["local-company-evidence.json"],"missing exact company evidence digest");
+ const supportRepairFile="support-inbox-repair-candidate.sql";
+ assert.ok(acceptance.evidenceHashes[supportRepairFile],"missing exact support inbox repair digest");
+ assert.deepEqual(read(supportRepairFile),readFileSync(new URL("./pr359-cba-support-inbox-repair.sql",import.meta.url)));
+ assert.deepEqual(acceptance.supportInboxRepair,{rollbackRehearsalPassed:true,overlayIncludedInOriginalImport:false,
+  hostedInstallAuthorized:false,operatorCoverageVerified:false});
+ result.supportInboxRepair=acceptance.supportInboxRepair;
  result.localCompany=verifyLocalCompanyEvidence(j("local-company-evidence.json"),revision);
  assert.deepEqual(acceptance.localCompany,result.localCompany,"company summary differs from exact restored evidence");
  result.warehouseFkEvidence=warehouseFkEvidence;

@@ -44,6 +44,13 @@ for(const {id,before,after,...rest} of provisioning.changes){
  assert.match(before,/^[a-f0-9]{64}$/);assert.match(after,/^[a-f0-9]{64}$/);
  assert.notEqual(before,after);
 }
+const supportRepairFile="support-inbox-repair-candidate.sql";
+assert.deepEqual(read(supportRepairFile),readFileSync("scripts/pr359-cba-support-inbox-repair.sql"));
+assert.equal(manifest.get("support_inbox_repair_evidence"),"rollback_only; original_import_does_not_include_overlay");
+assert.ok(!read("verified-import.sql").includes(Buffer.from("FROM private.chat_support_user_ids() AS support_user(id)")),
+ "support inbox overlay must not be included in the independently restored original import");
+const supportInboxRepair={rollbackRehearsalPassed:true,overlayIncludedInOriginalImport:false,
+ hostedInstallAuthorized:false,operatorCoverageVerified:false};
 const browser=verifyLocalBrowserEvidence(json("local-browser-evidence.json"),revision);
 const localCompany=verifyLocalCompanyEvidence(json("local-company-evidence.json"),revision);
 const provider=verifyLocalProviderRestore(json("provider-restore-evidence.json"),revision);
@@ -262,7 +269,8 @@ const result={
  localStaffCapacityRace,
  sourceBindings:bindings,
  localCompany,
- evidenceHashes:Object.fromEntries([...Object.keys(approvedSeedContentDigests),legacyRefundProof,provisioningFile,provisioningEvidence,"a5-disposition.json","candidate-catalog.json","candidate-identity-comparison.json","independent-parity-report.json","historical-live-source-archive.json","verified-candidate-manifest.txt","reference-seed-committed-counts.json","reference-seed-candidate.json","local-browser-evidence.json","local-company-evidence.json","local-financial-evidence.json","local-accounting-document-closure.json","provider-restore-evidence.json","provider-fingerprint.sql","provider-components.json","local-mobile-suspension-evidence.json","local-v2-preflight.json","local-realtime-rollback.json","local-staff-capacity-race.json","local-offline-issuer-fence.json","local-offline-issuer-race.json","local-collector-race.json","target-readiness-probe.sql","restored-target-catalog-readiness.json","lock-cohort-probe.sql","restored-lock-cohort.txt","application-schema.sql","source-inventory.json"].map(name=>[name,digest(read(name))])),
+ supportInboxRepair,
+ evidenceHashes:Object.fromEntries([...Object.keys(approvedSeedContentDigests),legacyRefundProof,provisioningFile,provisioningEvidence,supportRepairFile,"a5-disposition.json","candidate-catalog.json","candidate-identity-comparison.json","independent-parity-report.json","historical-live-source-archive.json","verified-candidate-manifest.txt","reference-seed-committed-counts.json","reference-seed-candidate.json","local-browser-evidence.json","local-company-evidence.json","local-financial-evidence.json","local-accounting-document-closure.json","provider-restore-evidence.json","provider-fingerprint.sql","provider-components.json","local-mobile-suspension-evidence.json","local-v2-preflight.json","local-realtime-rollback.json","local-staff-capacity-race.json","local-offline-issuer-fence.json","local-offline-issuer-race.json","local-collector-race.json","target-readiness-probe.sql","restored-target-catalog-readiness.json","lock-cohort-probe.sql","restored-lock-cohort.txt","application-schema.sql","source-inventory.json"].map(name=>[name,digest(read(name))])),
  historicalReplayAccepted:false,ownershipApproved:false,globalCallerClosureApproved:false,globalLockOrderApproved:false,
  hostedDeletionAuthorized:false,destructiveAllowlist:[],releaseAuthorized:false,cbAFinalAccepted:false
 };
