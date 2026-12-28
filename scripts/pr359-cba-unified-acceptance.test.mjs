@@ -170,3 +170,21 @@ test("legacy queued WhatsApp is not outbound evidence or authorization to replay
   assert.equal(drift.releaseAuthorized,false);
  }
 });
+
+test("restored onboarding and add-on evidence cannot certify a hosted launch",async()=>{
+ const {verifyLocalCompanyEvidence}=await import("./pr359-cba-local-company-evidence.mjs");
+ const evidence={
+  format:"powerhub-cba-local-company-evidence-v1",revision,scope:"independent disposable restore only",
+  onboarding:{mountedAdminRoute:true,realLocalAuth:true,packageMatches:true,exactReplay:true},
+  handoff:{temporaryPasswordGate:true,oldPasswordDenied:true,ownBranchOnly:true},
+  offer:{paymentDocumentation:true,subscriberPortalLogo:true,scopedAddons:true,
+   otherTenantDenied:true,capabilityGate:true,catalogRestored:true,smsCredits:0,providerSends:0},
+  realOfferSelected:false,hostedOwnerVerified:false,hostedDeploymentVerified:false,releaseAuthorized:false,
+ };
+ assert.deepEqual(verifyLocalCompanyEvidence(evidence,revision),evidence);
+ for(const altered of [{...evidence,revision:"b".repeat(40)},{...evidence,realOfferSelected:true},
+  {...evidence,hostedOwnerVerified:true},{...evidence,releaseAuthorized:true},
+  {...evidence,offer:{...evidence.offer,capabilityGate:false}},
+  {...evidence,offer:{...evidence.offer,providerSends:1}}])
+  assert.throws(()=>verifyLocalCompanyEvidence(altered,revision));
+});

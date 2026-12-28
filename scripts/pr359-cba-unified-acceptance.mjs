@@ -1,3 +1,4 @@
+import {verifyLocalCompanyEvidence} from "./pr359-cba-local-company-evidence.mjs";
 import {reviewWhatsAppOutboundReadiness} from "./pr359-cba-whatsapp-outbound-readiness.mjs";
 import {buildValidatedCollectorLockOrder} from "./pr359-cba-partial-lock-order.mjs";
 import {verifyRepairedHistory} from "./pr359-cba-repaired-history-evidence.mjs";
@@ -240,6 +241,9 @@ function main(){
  const {definitions,localForeignKeys,incomingForeignKeys,adjacentRelationTriggers}=readProbe(read("restored-lock-cohort.txt").toString("utf8"));
  const warehouseFkEvidence=bindObservedWarehouseForeignKeys(restoredCollector.warehouseForeignKeyObservedEdges,localForeignKeys);
  const result=evaluateUnifiedCandidate(revision,JSON.parse(readFileSync(runsPath,"utf8")),acceptance,manifest);
+ assert.ok(acceptance.evidenceHashes["local-company-evidence.json"],"missing exact company evidence digest");
+ result.localCompany=verifyLocalCompanyEvidence(j("local-company-evidence.json"),revision);
+ assert.deepEqual(acceptance.localCompany,result.localCompany,"company summary differs from exact restored evidence");
  result.warehouseFkEvidence=warehouseFkEvidence;
  result.depositGlDependencyEvidence=bindDepositGlDependencies(incomingForeignKeys);
  result.observedPartialLockOrder=buildValidatedCollectorLockOrder(restoredCollector);

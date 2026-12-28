@@ -987,6 +987,18 @@ async function main(){
       WHERE setting_key='subscription_package_catalog' AND is_enabled`),catalogBefore);
    assert.deepEqual(offerShape(await readOffer()),offerShape(beforeOffer));
    console.log("PR359_CBA_FIRST_COMPANY_OWNER_OFFER_PASS mounted_owner=true payment_documentation=true portal_logo=true tenant_scoped_addons=true static_custom_package_rejected=true capability_gate=true cross_tenant_denied=true catalog_restored=true sms_credits=0 provider_sends=0 real_offer_selected=false hosted=false");
+   const companyEvidenceDir=process.env.RUNNER_TEMP, companyEvidenceRevision=process.env.GITHUB_SHA??"";
+   assert.ok(companyEvidenceDir&&resolve(companyEvidenceDir)===companyEvidenceDir);
+   assert.match(companyEvidenceRevision,/^[a-f0-9]{40}$/);
+   await writeFile(join(companyEvidenceDir,"cba-local-company-evidence.json"),JSON.stringify({
+    format:"powerhub-cba-local-company-evidence-v1",revision:companyEvidenceRevision,
+    scope:"independent disposable restore only",
+    onboarding:{mountedAdminRoute:true,realLocalAuth:true,packageMatches:true,exactReplay:true},
+    handoff:{temporaryPasswordGate:true,oldPasswordDenied:true,ownBranchOnly:true},
+    offer:{paymentDocumentation:true,subscriberPortalLogo:true,scopedAddons:true,
+     otherTenantDenied:true,capabilityGate:true,catalogRestored:true,smsCredits:0,providerSends:0},
+    realOfferSelected:false,hostedOwnerVerified:false,hostedDeploymentVerified:false,releaseAuthorized:false,
+   },null,2)+"\n",{flag:"wx",mode:0o600});
 
   } finally {
    const restored=await profilesDb.from("users").update({role:"user",platform_role:null})
