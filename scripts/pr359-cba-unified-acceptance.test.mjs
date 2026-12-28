@@ -1,3 +1,4 @@
+import {readFileSync} from "node:fs";
 import {reviewWhatsAppOutboundReadiness} from "./pr359-cba-whatsapp-outbound-readiness.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -144,4 +145,28 @@ test("a callback or a changed worker never proves outbound WhatsApp readiness",(
  assert.equal(unreviewed.automaticDispatchChannels,null);
  assert.equal(unreviewed.outboundWhatsAppVerified,false);
  assert.equal(unreviewed.releaseAuthorized,false);
+});
+
+test("legacy queued WhatsApp is not outbound evidence or authorization to replay",()=>{
+ const current=reviewWhatsAppOutboundReadiness();
+ assert.equal(current.legacyProducerSourcesExact,true);
+ assert.deepEqual(current.legacyQueueHandoff,{
+  status:"LEGACY_WHATSAPP_QUEUE_REQUIRES_RECONCILIATION",
+  mobileInvoiceCanFallBackToOrdinaryPhone:true,
+  tariffAlertCanQueueWithoutActiveChannel:true,
+  historicalQueueReplayAuthorized:false,
+  hostedProducerDrainVerified:false,
+ });
+ for(const name of ["20260926190000","20261020123000","20261025101753"]){
+  const drift=reviewWhatsAppOutboundReadiness(path=>path.includes(name)
+   ? Buffer.from("changed producer") : readFileSync(new URL("../"+path,import.meta.url)));
+  assert.equal(drift.reviewedSourcesExact,true);
+  assert.equal(drift.legacyProducerSourcesExact,false);
+  assert.equal(drift.legacyQueueHandoff.status,"LEGACY_PRODUCER_SOURCE_REVIEW_REQUIRED");
+  assert.equal(drift.legacyQueueHandoff.mobileInvoiceCanFallBackToOrdinaryPhone,null);
+  assert.equal(drift.legacyQueueHandoff.tariffAlertCanQueueWithoutActiveChannel,null);
+  assert.equal(drift.legacyQueueHandoff.historicalQueueReplayAuthorized,false);
+  assert.equal(drift.outboundWhatsAppVerified,false);
+  assert.equal(drift.releaseAuthorized,false);
+ }
 });
