@@ -23,6 +23,8 @@ const localOrigin=value=>{
 };
 let appOrigin,authOrigin,email,password,subject,revision,evidencePath,offlineBrowserInput,offlineOutboxModule,receiptJournalModule;
 let offlineUiSiteId, mountedIssueDevice;
+// Both disposable modules read the same signed lease from one browser origin.
+const isolatedLeaseBuildDefines = {"import.meta.env":JSON.stringify({VITE_SUPABASE_URL:"https://offline-key-fixture.invalid"})};
 if(realAuth){
   assert.equal(process.env.GITHUB_REF,"refs/heads/test/cba-runtime-integration-20261207");
   appOrigin=localOrigin(process.env.CBA_BROWSER_APP_ORIGIN);
@@ -52,7 +54,7 @@ if(realAuth){
     &&offlineBrowserInput.publicKey.crv==="P-256"&&!Object.hasOwn(offlineBrowserInput.publicKey,"d"),
     "disposable grant and public verification pin");
   const bundled=await build({entryPoints:["scripts/pr359-canonical/offline-reading-browser-proof.ts"],
-    bundle:true,platform:"browser",format:"esm",target:"es2022",write:false});
+    bundle:true,platform:"browser",format:"esm",target:"es2022",write:false,define:isolatedLeaseBuildDefines});
   offlineOutboxModule=bundled.outputFiles[0].text;
   receiptJournalModule=(await transform(await readFile("client/src/lib/quick-receipt-journal.ts","utf8"),
     {loader:"ts",format:"esm",target:"es2022"})).code;
@@ -62,7 +64,7 @@ let index;
 const offlineAuthFixtureModule = (await transform(
   await readFile("client/src/lib/offline-auth.ts","utf8"),
   {loader:"ts",format:"esm",target:"es2022",
-    define:{"import.meta.env":JSON.stringify({VITE_SUPABASE_URL:"https://offline-key-fixture.invalid"})}},
+    define:isolatedLeaseBuildDefines},
 )).code;
 const chrome = ["google-chrome", "chromium", "chromium-browser"].find(name =>
   spawnSync("which", [name], { stdio: "ignore" }).status === 0);
