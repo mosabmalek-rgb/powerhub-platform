@@ -12,6 +12,44 @@ const unquote = name => name.startsWith('"') ? name.slice(1,-1).replaceAll('""',
 const key = (schema,name) => JSON.stringify([schema,name]);
 const disposableError = /\bRAISE\s+EXCEPTION\s+'([A-Z0-9_]+DISPOSABLE_ONLY)'/gi;
 
+// A bounded review queue, not dependency or lock-order proof. pg_dump omits
+// many PL/pgSQL execution dependencies from its catalog graph. Match names
+// conservatively across schemas/overloads rather than silently treating a
+// reference as absent. Dynamic assembly, external callers and SQL comments can
+// yield omissions or false positives; this output never signs off on them.
+function routineName(object) {
+ const name=object.name.slice(0,object.name.indexOf("("));
+ return new RegExp("^"+identifier+"$","i").test(name)?unquote(name):null;
+}
+function staticConsumerFrontiers(routines, blocked) {
+ const names=new Set(), seen=new Set(blocked);
+ for(const r of routines) if(seen.has(r.schema+"."+r.name) && routineName(r)) names.add(routineName(r).toLowerCase());
+ const inventory=routines.map(r=>({
+  identity:r.schema+"."+r.name,name:routineName(r),
+  // Skip CREATE's declaration; it is not a call. A malformed or missing
+  // declaration remains conservatively scannable.
+  references:new Set([...r.text.replace(/^[\t ]*CREATE (?:OR REPLACE )?(?:FUNCTION|PROCEDURE)[\t ]+[^\r\n]+/im,"")
+   .matchAll(new RegExp("("+identifier+")\\s*\\(","gi"))].map(m=>unquote(m[1]).toLowerCase()))
+ }));
+ const frontiers=[];
+ while(names.size) {
+  const next=new Set(), members=[];
+  for(const r of inventory) {
+   if(seen.has(r.identity)) continue;
+   const matches=[...names].filter(name=>r.references.has(name)).sort();
+   if(!matches.length) continue;
+   seen.add(r.identity);
+   members.push({identity:r.identity,matchedRoutineNames:matches});
+   if(r.name) next.add(r.name.toLowerCase());
+  }
+  if(!members.length) break;
+  frontiers.push(members.sort((a,b)=>a.identity<b.identity?-1:a.identity>b.identity?1:0));
+  names.clear();
+  for(const name of next) names.add(name);
+ }
+ return frontiers;
+}
+
 // Static admission evidence for a verified pg_dump import; never an installer.
 export function inspectHostedImport(sql) {
  const headers = [...sql.matchAll(section)];
@@ -43,6 +81,7 @@ export function inspectHostedImport(sql) {
  }
  return {format:"powerhub-cba-hosted-import-audit-v2",routineCount:routines.length,
   triggerCount:triggers.length,unclassifiedTriggerCount,directFixtureTriggerBindings,
+  staticRoutineConsumerFrontiers:staticConsumerFrontiers(routines,isolatedIdentities),
   transitiveConsumersVerified:false,
   isolatedRoutineCount:isolated.length,isolatedRoutines:isolated,
   disposableGuardsAbsent:isolated.length===0, hostedInstallApproved:false};

@@ -42,3 +42,18 @@ test("reports an unidentified attachment rather than asserting complete classifi
  assert.equal(report.unclassifiedTriggerCount,1);
  assert.equal(report.hostedInstallApproved,false);
 });
+
+test("surfaces direct and transitive routine consumers without signing them off",()=>{
+ const report=inspectHostedImport(routine("fixture_api","RAISE EXCEPTION 'A_DISPOSABLE_ONLY';")+
+  routine("inner_bridge",'SELECT public."fixture_api" ();')+
+  routine("outer_bridge","SELECT inner_bridge();")+
+  routine("cycle_bridge","SELECT outer_bridge(); SELECT cycle_bridge();")+
+  routine("unrelated","SELECT not_fixture_api();"));
+ assert.deepEqual(report.staticRoutineConsumerFrontiers,[
+  [{identity:"public.inner_bridge()",matchedRoutineNames:["fixture_api"]}],
+  [{identity:"public.outer_bridge()",matchedRoutineNames:["inner_bridge"]}],
+  [{identity:"public.cycle_bridge()",matchedRoutineNames:["outer_bridge"]}],
+ ]);
+ assert.equal(report.transitiveConsumersVerified,false);
+ assert.equal(report.hostedInstallApproved,false);
+});
