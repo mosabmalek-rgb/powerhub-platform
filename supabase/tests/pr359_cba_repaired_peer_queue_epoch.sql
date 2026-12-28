@@ -67,6 +67,13 @@ BEGIN
  THEN RAISE EXCEPTION 'CB_A_REPAIRED_QUEUE_GUARD_METADATA_DRIFT'; END IF;
 END $replace_exact$;
 
+-- The catalog trigger inserts policy rows synchronously; create their
+-- feature parents from the same checked reference artifact first.
+INSERT INTO public.feature_catalog(feature_key,name,description,category,feature_type,limit_type,enforcement_mode,is_active,sort_order)
+ SELECT f.feature_key,f.name,f.description,f.category,f.feature_type,f.limit_type,f.enforcement_mode,f.is_active,f.sort_order
+ FROM jsonb_to_recordset((:'cba_reference_seed_json'::jsonb)->'features')
+ AS f(feature_key text,name text,description text,category text,feature_type text,
+      limit_type text,enforcement_mode text,is_active boolean,sort_order integer);
 INSERT INTO public.platform_settings(setting_key,is_enabled,value,message)
  SELECT x.setting_key,x.is_enabled,x.value,x.message
  FROM jsonb_to_record((:'cba_reference_seed_json'::jsonb)->'catalog')
