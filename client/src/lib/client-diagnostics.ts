@@ -1,3 +1,4 @@
+import { projectScopedOfflineDatabase } from "./offline-auth";
 type StorageAccess = {
   storage: Storage | null;
   propertyAccessible: boolean;
@@ -75,7 +76,7 @@ async function inspectKnownIndexedDatabases() {
       available: true,
       inventory: "available",
       offlineAuth: names.has("powerhub-offline-auth"),
-      offlineCache: names.has("powerhub-offline-cache"),
+      offlineCache: names.has(projectScopedOfflineDatabase("powerhub-offline-cache")),
       offlineWorkspace: names.has("powerhub-offline-workspace"),
     };
   } catch (error) {

@@ -1008,6 +1008,7 @@ describe("offline query cache persistence failure policy", () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
     transactionOutcome = "commit";
     putCount = 0;
   });
@@ -1053,7 +1054,9 @@ describe("offline query cache persistence failure policy", () => {
         return request;
       }),
     };
+    vi.stubEnv("VITE_SUPABASE_URL", "https://trial-cache.invalid");
     vi.stubGlobal("indexedDB", indexedDb as unknown as IDBFactory);
+    return indexedDb;
   }
 
   const successfulQuery = {
@@ -1064,6 +1067,18 @@ describe("offline query cache persistence failure policy", () => {
       dataUpdatedAt: 1_000,
     },
   };
+
+  it("opens separate cache databases for different backend projects on the same browser", async () => {
+    const indexedDb = installIndexedDbMock();
+    await persistOfflineQuery(successfulQuery as never, "same-user");
+    const first = indexedDb.open.mock.calls.length;
+    expect(first).toBeGreaterThan(0);
+    vi.stubEnv("VITE_SUPABASE_URL", "https://clean-cache.invalid/");
+    await persistOfflineQuery(successfulQuery as never, "same-user");
+    const names = (indexedDb.open.mock.calls as unknown[][]).map(call => call[0]);
+    expect(names.slice(0, first).every(name => name === "powerhub-offline-cache:project:https%3A%2F%2Ftrial-cache.invalid")).toBe(true);
+    expect(names.slice(first)).toContain("powerhub-offline-cache:project:https%3A%2F%2Fclean-cache.invalid");
+  });
 
   it("keeps ordinary query-cache persistence best-effort after an IndexedDB transaction abort", async () => {
     installIndexedDbMock();

@@ -872,7 +872,39 @@ SQL
  source scripts/pr359-cba-finance-fk-replay.sh
  cba_finance_fk_replay | tee "$work/local-finance-fk-replay.log"
  grep -Fxq "PR359_COMPANY_TRANSFER_OFFLINE_EXPENSE_FK_PARENT_REPLAY_PASS parents=4 unchanged_ids=true postings=3 expenses=1" "$work/local-finance-fk-replay.log"
- # Exercise the exact scoped repair twice inside the rollback-only support fixture.
+ # Commit the support repair only on the disposable runtime peer. The
+ # original import and its previously collected parity evidence stay untouched.
+ (
+  [[ "$(runtime_sql -qAt -c "SELECT current_database()='pr359_runtime_integration_test' AND current_user='postgres' AND session_user='postgres' AND inet_server_addr() IS NULL AND NOT pg_is_in_recovery() AND current_setting('cron.launch_active_jobs',true) IS NOT DISTINCT FROM 'off' AND current_setting('cron.database_name',true) IS NOT DISTINCT FROM 'pr359_cba_cron_idle' AND current_setting('pg_net.database_name',true) IS NOT DISTINCT FROM 'pr359_cba_cron_idle';")" == t ]]
+  support_catalog="$(mktemp -d)"
+  trap 'rm -f "$support_catalog/before.json" "$support_catalog/after.json"; rmdir "$support_catalog"' EXIT
+  runtime_sql -qAt < scripts/pr359-cba-candidate-catalog.sql > "$support_catalog/before.json"
+  {
+   printf 'BEGIN;\n'
+   cat scripts/pr359-cba-support-inbox-repair.sql
+   printf '\nCOMMIT;\n'
+  } | runtime_sql
+  runtime_sql -qAt < scripts/pr359-cba-candidate-catalog.sql > "$support_catalog/after.json"
+  node --input-type=module - "$support_catalog/before.json" "$support_catalog/after.json" <<'JS'
+  import assert from "node:assert/strict";
+  import {readFileSync} from "node:fs";
+  const [before,after]=process.argv.slice(2).map(path=>JSON.parse(readFileSync(path,"utf8")));
+  const exact=x=>x.kind==="function" && x.schema==="private" && x.id==="private.chat_create_inbox_notification_for_message()";
+  const [oldFn,...otherOld]=before.objects.filter(exact);
+  const [newFn,...otherNew]=after.objects.filter(exact);
+  assert.ok(oldFn && newFn && !otherOld.length && !otherNew.length,"exactly one support trigger routine");
+  const {definition_sha256:oldDigest,...oldMetadata}=oldFn;
+  const {definition_sha256:newDigest,...newMetadata}=newFn;
+  for(const digest of [oldDigest,newDigest]) assert.match(digest,/^[0-9a-f]{64}$/);
+  assert.notEqual(oldDigest,newDigest,"support function must change from the archive");
+  assert.deepEqual(oldMetadata,newMetadata,"support function owner/ACL/metadata drift");
+  const withoutSupport=catalog=>({...catalog,objects:catalog.objects.filter(x=>!exact(x))});
+  assert.deepEqual(withoutSupport(before),withoutSupport(after),"unrelated support overlay catalog drift");
+  console.log("PR359_CBA_SUPPORT_INBOX_COMMITTED_PEER_PASS definition_deltas=1 metadata_unchanged=true other_catalog_unchanged=true hosted=false");
+JS
+ )
+ # Exercise the exact scoped repair twice as an idempotent replay inside the
+ # rollback-only support fixture, then verify customer and operator behavior.
  node --input-type=module - <<'JS' | runtime_sql
  import {readFileSync} from "node:fs";
  const fixture=readFileSync("supabase/tests/pr359_cba_owner_support_handoff.sql","utf8");

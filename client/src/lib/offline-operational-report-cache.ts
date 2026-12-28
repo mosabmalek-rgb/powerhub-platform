@@ -1,3 +1,4 @@
+import { projectScopedOfflineDatabase } from "./offline-auth";
 export type OperationalReportType = "fuel-consumption" | "fuel-consumption-cost" | "maintenance";
 export type OperationalReportFilters = Record<string, string | number | null>;
 export type OperationalReportSnapshot = {
@@ -57,7 +58,7 @@ function makeKey(input: Pick<OperationalReportSnapshot, "userId" | "siteId" | "r
 function openDatabase() {
   return new Promise<IDBDatabase>((resolve, reject) => {
     if (typeof indexedDB === "undefined") return reject(new Error("لا يدعم هذا المتصفح تخزين التقارير التشغيلية محليًا."));
-    const request = indexedDB.open(DATABASE_NAME, DATABASE_VERSION);
+    const request = indexedDB.open(projectScopedOfflineDatabase(DATABASE_NAME), DATABASE_VERSION);
     request.onupgradeneeded = () => {
       if (!request.result.objectStoreNames.contains(STORE_NAME)) {
         request.result.createObjectStore(STORE_NAME, { keyPath: "key" });

@@ -29,8 +29,7 @@ export type OfflineAuthLease = {
 
 type ProjectLease = OfflineAuthLease & { projectOrigin: string; revocationFence?: string };
 
-function currentOfflineAuthProjectOrigin(): string | null {
-  const value = import.meta.env?.VITE_SUPABASE_URL;
+function currentOfflineAuthProjectOrigin(value: unknown = import.meta.env?.VITE_SUPABASE_URL): string | null {
   if (typeof value !== "string" || !value ||
       !/^https?:\/\/[^/?#@\\\s]+\/?$/i.test(value)) return null;
   try {
@@ -39,6 +38,12 @@ function currentOfflineAuthProjectOrigin(): string | null {
         url.search || url.hash) return null;
     return url.origin;
   } catch { return null; }
+}
+
+export function projectScopedOfflineDatabase(baseName: string, configuredUrl?: string): string {
+  const origin = currentOfflineAuthProjectOrigin(configuredUrl);
+  if (!origin) throw new Error("Offline storage requires a valid Supabase project origin.");
+  return baseName + ":project:" + encodeURIComponent(origin);
 }
 
 type StoredLease = ProjectLease & {

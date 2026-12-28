@@ -8,6 +8,7 @@ import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import {projectScopedOfflineDatabase} from "../../client/src/lib/offline-auth.ts";
 import {verifySameCycleRecoveryEvidence} from "../pr359-cba-local-browser-evidence.mjs";
 
 assert.equal(process.env.GITHUB_ACTIONS, "true", "disposable CI only");
@@ -60,7 +61,8 @@ const root = resolve("dist/public");
 let index;
 const offlineAuthFixtureModule = (await transform(
   await readFile("client/src/lib/offline-auth.ts","utf8"),
-  {loader:"ts",format:"esm",target:"es2022"},
+  {loader:"ts",format:"esm",target:"es2022",
+    define:{"import.meta.env":JSON.stringify({VITE_SUPABASE_URL:"https://offline-key-fixture.invalid"})}},
 )).code;
 const chrome = ["google-chrome", "chromium", "chromium-browser"].find(name =>
   spawnSync("which", [name], { stdio: "ignore" }).status === 0);
@@ -619,7 +621,7 @@ try {
     })()`;
     const cachedProfileState=`(async()=>{
       const subject=${JSON.stringify(subject)};
-      const name="powerhub-offline-cache";
+      const name=${JSON.stringify(projectScopedOfflineDatabase("powerhub-offline-cache",origin))};
       if(!(await indexedDB.databases()).some(d=>d.name===name)) return "missing";
       return new Promise(resolve=>{
         const opening=indexedDB.open(name);

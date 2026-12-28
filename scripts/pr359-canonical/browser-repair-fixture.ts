@@ -6,7 +6,7 @@ import { hydrateOfflineQueryCache, offlineQueryCacheKey, persistOfflineQueryForD
 import { openOfflineWorkspaceDatabase } from "../../client/src/lib/offline-workspace-db";
 import { commitDeltaPage, replaceDeltaSnapshot, getDeltaRepairCheckpoint, listDeltaEntities, pullDeltaPages, withDeltaSyncLock, saveDeltaSyncStatus, getDeltaSyncStatus, type DeltaCursorScope, type DeltaPage } from "../../client/src/lib/offline-delta-sync";
 
-import { getPowerHubDeviceId, getValidOfflineAuthLease, renewOfflineAuthLease, revokeOfflineAuthLease } from "../../client/src/lib/offline-auth";
+import { getPowerHubDeviceId, getValidOfflineAuthLease, renewOfflineAuthLease, revokeOfflineAuthLease, projectScopedOfflineDatabase } from "../../client/src/lib/offline-auth";
 
 const scope: DeltaCursorScope = { userId: 1, tenantId: 2, siteId: 3, entityType: "maintenance_work_order_parts:42" };
 const other = { ...scope, userId: 9 };
@@ -171,7 +171,7 @@ async function hydrationRaceAcceptance() {
     const userId = mode === "live" ? "101" : "102";
     const client = new QueryClient();
     const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const req = indexedDB.open("powerhub-offline-cache", 2);
+      const req = indexedDB.open(projectScopedOfflineDatabase("powerhub-offline-cache"), 2);
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
     });
@@ -225,7 +225,7 @@ async function pruneRaceAcceptance() {
   const unchanged = { ...stale, key: "104:" + serializedQueryKey, userId: "104" };
   const refreshed = { ...stale, serializedData: superjson.stringify(cacheData("fresh")), updatedAt: now, expiresAt: null };
   const db = await new Promise<IDBDatabase>((resolve, reject) => {
-    const req = indexedDB.open("powerhub-offline-cache", 2);
+    const req = indexedDB.open(projectScopedOfflineDatabase("powerhub-offline-cache"), 2);
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
   });

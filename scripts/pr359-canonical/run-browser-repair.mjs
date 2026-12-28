@@ -14,7 +14,8 @@ const chrome = ["google-chrome", "chromium", "chromium-browser"].find(name =>
   spawnSync("which", [name], { stdio: "ignore" }).status === 0);
 assert.ok(chrome, "Chrome/Chromium unavailable");
 const bundle = await build({ entryPoints: ["scripts/pr359-canonical/browser-repair-fixture.ts"], bundle: true,
-  platform: "browser", format: "esm", target: "chrome120", write: false });
+  platform: "browser", format: "esm", target: "chrome120", write: false,
+  define: {"import.meta.env": JSON.stringify({VITE_SUPABASE_URL:"https://offline-repair-fixture.invalid"})} });
 assert.equal(bundle.outputFiles.length, 1);
 const profile = await mkdtemp(join(tmpdir(), "pr359-browser-"));
 const workerSource = await readFile("client/public/sw.js");
