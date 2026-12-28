@@ -139,22 +139,10 @@
     {
       "file": "scripts/pr359-cba-independent-restore.sh",
       "blob": "d264ea89c17a5a3ad21b038d19cb4d598a72dffe",
-      "line": 611,
+      "line": 613,
       "classification": "disposable_python_http_helper_declaration",
       "targets": [],
       "observation": "Python helper declaration, not a call. Constructs loopback RPC URL; only called in the three-family finite loop. Reviewed after changing the disposable race wait protocol. Endpoint targets, exact call text, and disposable restrictions are unchanged."
-    },
-    {
-      "file": "scripts/pr359-cba-independent-restore.sh",
-      "blob": "d264ea89c17a5a3ad21b038d19cb4d598a72dffe",
-      "line": 717,
-      "classification": "disposable_http_literal_union",
-      "targets": [
-        "powerhub_cba_deposit_receipt_correction_approve",
-        "powerhub_cba_deposit_refund_recovery_approve",
-        "powerhub_cba_deposit_application_correction_approve"
-      ],
-      "observation": "Finite correction approval family loop, fixed RPC suffix, disposable restored clone only. Anonymous and authenticated ACL rejection. No hosted or global caller approval. Reviewed after changing the disposable race wait protocol. Endpoint targets, exact call text, and disposable restrictions are unchanged."
     },
     {
       "file": "scripts/pr359-cba-independent-restore.sh",
@@ -166,7 +154,7 @@
         "powerhub_cba_deposit_refund_recovery_approve",
         "powerhub_cba_deposit_application_correction_approve"
       ],
-      "observation": "Finite correction approval family loop, fixed RPC suffix, disposable restored clone only. Cross-site denial. No hosted or global caller approval. Reviewed after changing the disposable race wait protocol. Endpoint targets, exact call text, and disposable restrictions are unchanged."
+      "observation": "Finite correction approval family loop, fixed RPC suffix, disposable restored clone only. Anonymous and authenticated ACL rejection. No hosted or global caller approval. Reviewed after changing the disposable race wait protocol. Endpoint targets, exact call text, and disposable restrictions are unchanged."
     },
     {
       "file": "scripts/pr359-cba-independent-restore.sh",
@@ -178,12 +166,24 @@
         "powerhub_cba_deposit_refund_recovery_approve",
         "powerhub_cba_deposit_application_correction_approve"
       ],
-      "observation": "Finite correction approval family loop, fixed RPC suffix, disposable restored clone only. Self-approval denial. No hosted or global caller approval. Reviewed after changing the disposable race wait protocol. Endpoint targets, exact call text, and disposable restrictions are unchanged."
+      "observation": "Finite correction approval family loop, fixed RPC suffix, disposable restored clone only. Cross-site denial. No hosted or global caller approval. Reviewed after changing the disposable race wait protocol. Endpoint targets, exact call text, and disposable restrictions are unchanged."
     },
     {
       "file": "scripts/pr359-cba-independent-restore.sh",
       "blob": "d264ea89c17a5a3ad21b038d19cb4d598a72dffe",
       "line": 723,
+      "classification": "disposable_http_literal_union",
+      "targets": [
+        "powerhub_cba_deposit_receipt_correction_approve",
+        "powerhub_cba_deposit_refund_recovery_approve",
+        "powerhub_cba_deposit_application_correction_approve"
+      ],
+      "observation": "Finite correction approval family loop, fixed RPC suffix, disposable restored clone only. Self-approval denial. No hosted or global caller approval. Reviewed after changing the disposable race wait protocol. Endpoint targets, exact call text, and disposable restrictions are unchanged."
+    },
+    {
+      "file": "scripts/pr359-cba-independent-restore.sh",
+      "blob": "d264ea89c17a5a3ad21b038d19cb4d598a72dffe",
+      "line": 725,
       "classification": "disposable_http_literal_union",
       "targets": [
         "powerhub_cba_deposit_receipt_correction_approve",

@@ -13,6 +13,41 @@ const family=o=>o.kind==="function" && (
  (o.schema==="public"&&o.id.startsWith("powerhub_admin_complete_generator_owner_provisioning(") &&
  [20,21].includes(o.id.split(",").length)));
 
+// An independently restored table gets a newly allocated, internally owned
+// TOAST table name. Keep all edges and verify the original PostgreSQL bytes
+// against their raw digest before canonicalizing that one physical identity.
+function catalogGraph(catalog){
+ const {objects,incomingRelationEdgePayloads,archivedAlgorithmRootDependencies,...unchanged}=catalog;
+ const roots=new Map(archivedAlgorithmRootDependencies.map(r=>[r.identity,r]));
+ assert.equal(roots.size,archivedAlgorithmRootDependencies.length,"duplicate catalog root");
+ const payloads=new Map();
+ for (const {identity,payload} of incomingRelationEdgePayloads){
+  const root=roots.get(identity);
+  assert.ok(root?.kind==="relation"&&!payloads.has(identity),"unexpected incoming edge payload");
+  assert.equal(hash(payload),root.incoming_sha256,"unverifiable raw incoming edge digest");
+  const lines=payload.split("\n");
+  assert.equal(lines.length,root.incoming_edges,"incomplete raw incoming edges");
+  let toast=0;
+  const normalized=lines.map(line=>{
+   const edge=JSON.parse(line);
+   if(edge.peer_catalog!=="pg_class"||edge.peer_type!=="toast table"||
+     edge.peer_schema!=="pg_toast"||edge.dependency!=="i"||
+     edge.peer_subid!==0||edge.root_subid!==0||
+     !/^pg_toast\.pg_toast_[1-9][0-9]*$/.test(edge.peer_identity))return line;
+   toast++;
+   return line.replace(JSON.stringify(edge.peer_identity),'"<parent-owned-toast>"');
+  });
+  assert.ok(toast<=1,"ambiguous parent-owned TOAST edges");
+  payloads.set(identity,normalized.sort().join("\n"));
+ }
+ for(const root of roots.values()){
+  if(root.kind==="relation")assert.equal(payloads.has(root.identity),root.incoming_edges>0,"missing relation edge evidence");
+ }
+ return {...unchanged,
+  incomingRelationEdgePayloads:[...payloads],
+  archivedAlgorithmRootDependencies:[...roots.values()].map(r=>payloads.has(r.identity)
+   ?{...r,incoming_sha256:hash(payloads.get(r.identity))}:r)};
+}
 export function verifyPeerCatalog(original,repaired) {
  const expected=new Map(original.objects.map(o=>[identity(o),o]));
  assert.equal(expected.size,original.objects.length,"duplicate archived catalog identity");
@@ -32,9 +67,10 @@ export function verifyPeerCatalog(original,repaired) {
  }
  assert.equal(expected.size,0,"missing repaired identity");
  assert.equal(deltas.length,3,"expected exactly three verified definition deltas");
- const {objects:oldObjects,...oldGraph}=original;
- const {objects:newObjects,...newGraph}=repaired;
- assert.equal(hash(JSON.stringify(oldGraph)),hash(JSON.stringify(newGraph)),"catalog graph/default ACL drift");
+ const oldGraph=catalogGraph(original),newGraph=catalogGraph(repaired);
+ assert.deepEqual(Object.keys(oldGraph).sort(),Object.keys(newGraph).sort(),"catalog graph field coverage drift");
+ for(const [field,value] of Object.entries(oldGraph))
+  assert.equal(hash(JSON.stringify(value)),hash(JSON.stringify(newGraph[field])),"catalog graph/metadata drift: "+field);
  return deltas;
 }
 
@@ -59,8 +95,8 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
  assert.equal(source.remainingFixtureOnlyRoutines,12);
  assert.equal(source.disposableRestoreVerified,false);
  const evidence={...source,format:"powerhub-cba-package-repair-disposable-restore-v1",disposableRestoreVerified:true,
-  catalogDefinitionDeltas:deltas,otherCatalogUnchanged:true,ddlParityWithExpectedRepair:true,providerPrerequisitesUnchanged:true,
+  catalogDefinitionDeltas:deltas,otherCatalogUnchanged:true,physicalToastNamesNormalized:true,ddlParityWithExpectedRepair:true,providerPrerequisitesUnchanged:true,
   emptyTables,hostedInstallAuthorized:false,releaseAuthorized:false};
  writeFileSync(out,JSON.stringify(evidence)+"\n",{flag:"wx",mode:0o600});
- console.log("PR359_CBA_REPAIRED_PACKAGE_PEER_PASS deltas=3 ddl_acl_graph_unchanged=true hosted=false empty_tables="+emptyTables);
+ console.log("PR359_CBA_REPAIRED_PACKAGE_PEER_PASS deltas=3 ddl_acl_graph_unchanged=true physical_toast_names_normalized=true hosted=false empty_tables="+emptyTables);
 }

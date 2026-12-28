@@ -1,7 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
 import {verifyPeerCatalog} from "./pr359-cba-verify-repaired-peer.mjs";
 
+function physicalToast(catalog,oid,override={}){
+ const payload=JSON.stringify({peer_type:"toast table",dependency:"i",peer_subid:0,root_subid:0,
+  peer_schema:"pg_toast",peer_catalog:"pg_class",peer_identity:"pg_toast.pg_toast_"+oid,...override});
+ const identity="public.tenants#r";
+ catalog.incomingRelationEdgePayloads=[{identity,payload}];
+ catalog.archivedAlgorithmRootDependencies=[{identity,kind:"relation",incoming_edges:1,
+  incoming_sha256:createHash("sha256").update(payload).digest("hex")}];
+}
 function fixture(){
  const signature=n=>"powerhub_admin_complete_generator_owner_provisioning("+Array(n).fill("text").join(",")+")";
  const objects=[
@@ -10,7 +19,9 @@ function fixture(){
   ["public","function","unrelated()"],["public","relation","public.tenants#r"]
  ].map(([schema,kind,id],i)=>({schema,kind,id,definition_sha256:"a".repeat(64),owner:"postgres",acl_grants:[["service_role","EXECUTE"]]}));
  const original={objects,creationDefaults:[{role:"postgres"}],managedRootDependencyEdges:[{identity:"public.tenants#r"}]};
+ physicalToast(original,100);
  const repaired=structuredClone(original);
+ physicalToast(repaired,999);
  for(const o of repaired.objects.slice(0,3))o.definition_sha256="b".repeat(64);
  return {original,repaired};
 }
@@ -29,4 +40,12 @@ test("rejects unchanged body, extra body, owner, ACL and dependency drift",()=>{
   mutate(repaired);
   assert.throws(()=>verifyPeerCatalog(original,repaired));
  }
+});
+
+test("requires raw edge integrity and does not mask non-TOAST dependency drift",()=>{
+ const {original,repaired}=fixture();
+ repaired.archivedAlgorithmRootDependencies[0].incoming_sha256="0".repeat(64);
+ assert.throws(()=>verifyPeerCatalog(original,repaired),/raw incoming edge digest/);
+ physicalToast(repaired,999,{dependency:"a"});
+ assert.throws(()=>verifyPeerCatalog(original,repaired),/catalog graph/);
 });
