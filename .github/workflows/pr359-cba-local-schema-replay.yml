@@ -228,6 +228,37 @@ jobs:
           echo "POWERHUB_CBA_LOCAL_STACK_START profile=independent seconds=$SECONDS"
       - name: Import and compare expanded schema independently
         run: bash scripts/pr359-cba-independent-restore.sh
+      - name: Record exact pgcrypto managed custody from the disposable provider
+        run: |
+          set -euo pipefail
+          project=pr359-cba-independent-restore
+          [[ "$LOCAL_PROJECT" == "$RUNNER_TEMP/$project" ]]
+          test ! -e "$LOCAL_PROJECT/supabase/.temp/project-ref"
+          test ! -L "$LOCAL_PROJECT/supabase/.temp/project-ref"
+          docker_local() { docker --host unix:///var/run/docker.sock "$@"; }
+          name="supabase_db_$project"
+          id="$(docker_local inspect -f '{{.Id}}' "$name")"
+          [[ "$id" =~ ^[a-f0-9]{64}$ && "$(docker_local inspect -f '{{.Name}}|{{.State.Running}}' "$id")" == "/$name|true" ]]
+          sql() { docker_local exec -i "$id" psql -X -w -h /var/run/postgresql -U postgres -d postgres -v ON_ERROR_STOP=1 -qAt "$@"; }
+          [[ "$(sql -c "SELECT current_database()='postgres' AND current_user='postgres' AND inet_server_addr() IS NULL AND NOT pg_is_in_recovery() AND current_setting('cron.launch_active_jobs',true)='off' AND current_setting('pg_net.database_name',true)='pr359_cba_cron_idle';" </dev/null)" == t ]]
+          node --test scripts/pr359-cba-pgcrypto-custody.test.mjs
+          evidence="$RUNNER_TEMP/cba-pgcrypto-custody-disposable.json"
+          sql < scripts/pr359-cba-pgcrypto-custody.sql > "$evidence"
+          node --input-type=module - "$evidence" <<'JS'
+          import assert from "node:assert/strict";
+          import {readFileSync} from "node:fs";
+          const j=JSON.parse(readFileSync(process.argv[2]));
+          assert.equal(j.format,"powerhub-cba-pgcrypto-custody-v1");
+          assert.deepEqual(j.rows.map(r=>r.arguments),["bytea, text","text, text"]);
+          console.log("PR359_CBA_PGCRYPTO_CUSTODY_CAPTURED hosted_compatibility=false");
+          JS
+      - name: Upload pgcrypto custody metadata only
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-pgcrypto-custody-disposable
+          path: ${{ runner.temp }}/cba-pgcrypto-custody-disposable.json
+          if-no-files-found: error
+          retention-days: 14
       - name: Verify package repair composition on the exact restored archive
         run: |
           set -euo pipefail
