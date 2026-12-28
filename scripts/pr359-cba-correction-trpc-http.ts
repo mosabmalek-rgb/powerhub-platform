@@ -165,7 +165,8 @@ async function main(){
  const provisioningEmail="cba-trpc-provision-owner@example.invalid";
  const provisioningOp=randomUUID();
  const provisioningPassword=randomBytes(36).toString("base64url");
- let fixtureAuthCalls=0, provisionedSubject:string|undefined;
+ const replacementPassword=randomBytes(36).toString("base64url");
+ let fixtureAuthCalls=0, fixturePasswordChanges=0, provisionedSubject:string|undefined;
  const listen=async(server:Server)=>{
   await new Promise<void>((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
   return "http://127.0.0.1:"+ (server.address() as AddressInfo).port;
@@ -207,6 +208,38 @@ async function main(){
       ('${identity.id}','${provisioningEmail}','authenticated','authenticated')`);
     provisionedSubject=identity.id;
     res.writeHead(response.status,{"content-type":"application/json"}).end(JSON.stringify(identity));
+   })().catch(()=>{if(!res.headersSent)res.writeHead(502);res.end();});
+   return;
+  }
+  // Only the just-created fixture subject can exercise the application
+  // password handoff. No other admin update is proxied.
+  if(req.method==="PUT"&&provisionedSubject&&parsed.pathname==="/auth/v1/admin/users/"+provisionedSubject&&!parsed.search){
+   if(req.headers.authorization!=="Bearer "+key||req.headers.apikey!==key){
+    res.writeHead(403).end();return;
+   }
+   void (async()=>{
+    let data="", bytes=0;
+    for await(const chunk of req){
+     bytes+=chunk.length;
+     if(bytes>1024){res.writeHead(413).end();return;}
+     data+=chunk.toString("utf8");
+    }
+    const update=JSON.parse(data);
+    if(fixturePasswordChanges!==0||Object.keys(update).length!==1||update.password!==replacementPassword){
+     res.writeHead(403).end();return;
+    }
+    fixturePasswordChanges++;
+    const response=await fetch(new URL(parsed.pathname,authUpstream),{
+     method:"PUT",redirect:"error",signal:AbortSignal.timeout(10000),
+     headers:{"content-type":"application/json",apikey:authAdminKey,authorization:"Bearer "+authAdminKey},
+     body:data,
+    });
+    if(!response.ok){res.writeHead(502).end();return;}
+    const updatedIdentity=await response.json();
+    if(updatedIdentity.id!==provisionedSubject||updatedIdentity.email!==provisioningEmail){
+     res.writeHead(502).end();return;
+    }
+    res.writeHead(response.status,{"content-type":"application/json"}).end(JSON.stringify(updatedIdentity));
    })().catch(()=>{if(!res.headersSent)res.writeHead(502);res.end();});
    return;
   }
@@ -817,6 +850,51 @@ async function main(){
     (SELECT count(*) FROM public.notification_messages WHERE tenant_id=${tenantId})
    )`),"1|1|1|1|1|1|0");
    console.log("PR359_CBA_FIRST_COMPANY_MOUNTED_TRPC_PASS real_local_gotrue=true package_on_both=true exact_replay=true one_auth_creation=true ordinary_user_denied=true notifications=0 hosted=false");
+   const ownerDevice=randomUUID();
+   const ownerSignIn=(password:string)=>fetch(new URL("/auth/v1/token?grant_type=password",authUpstream),{
+    method:"POST",redirect:"error",signal:AbortSignal.timeout(10000),
+    headers:{"content-type":"application/json",apikey:publicAuthKey},
+    body:JSON.stringify({email:provisioningEmail,password}),
+   });
+   const ownerCall=async(route:string,bearer:string,input?:object,mutation=false)=>{
+    const target=new URL("/api/trpc/"+route,origin);
+    if(input&&!mutation)target.searchParams.set("input",JSON.stringify({json:input}));
+    const response=await fetch(target,{
+     method:mutation?"POST":"GET",signal:AbortSignal.timeout(15000),
+     headers:{"content-type":"application/json","x-powerhub-device-id":ownerDevice,authorization:"Bearer "+bearer},
+     ...(mutation?{body:JSON.stringify({json:input})}:{}),
+    });
+    const payload=await response.json();
+    return {status:response.status,data:payload.result?.data?.json,error:payload.error?.json?.data?.code};
+   };
+   const initial=await ownerSignIn(provisioningPassword);
+   assert.equal(initial.status,200);
+   const temporarySession=await initial.json();
+   assert.equal(temporarySession.user?.id,provisionedSubject);
+   assert.equal(typeof temporarySession.access_token,"string");
+   const pendingOwner=await ownerCall("auth.me",temporarySession.access_token);
+   assert.equal(pendingOwner.data?.mustChangePassword,true);
+   assert.equal((await ownerCall("powerhub.sites.list",temporarySession.access_token)).error,"PRECONDITION_FAILED");
+   const changed=await ownerCall("auth.updatePassword",temporarySession.access_token,{password:replacementPassword},true);
+   assert.equal(changed.status,200,"mounted owner password handoff: "+changed.error);
+   assert.deepEqual(changed.data,{success:true});
+   assert.equal(fixturePasswordChanges,1);
+   const older=await ownerSignIn(provisioningPassword);
+   assert.equal(older.status,400);
+   await older.body?.cancel();
+   const newLogin=await ownerSignIn(replacementPassword);
+   assert.equal(newLogin.status,200);
+   const readySession=await newLogin.json();
+   assert.equal(readySession.user?.id,provisionedSubject);
+   assert.equal(typeof readySession.access_token,"string");
+   const readyOwner=await ownerCall("auth.me",readySession.access_token);
+   assert.equal(readyOwner.data?.mustChangePassword,false);
+   const sites=await ownerCall("powerhub.sites.list",readySession.access_token);
+   assert.equal(sites.status,200);
+   assert.deepEqual(sites.data.map((branch:{id:number;tenantId:number})=>[branch.id,branch.tenantId]),[[siteId,tenantId]]);
+   const denied=await ownerCall("powerhub.sites.branchPolicy",readySession.access_token,{siteId:otherSite});
+   assert.equal(denied.error,"FORBIDDEN");
+   console.log("PR359_CBA_FIRST_COMPANY_OWNER_HANDOFF_PASS temporary_password_gate=true real_password_change=true old_password_denied=true only_own_site=true other_tenant_denied=true hosted=false");
   } finally {
    const restored=await profilesDb.from("users").update({role:"user",platform_role:null})
     .eq("id",promoted.data.id).eq("auth_user_id",browserFixture.auth_user_id).eq("email",fixtureEmail)
