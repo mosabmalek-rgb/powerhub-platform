@@ -96,3 +96,7 @@ reference="$RUNNER_TEMP/cba-independent-input/reference-seed-candidate.json"
 queue_proof="$(sql -qAt -v cba_reference_seed_json="$(cat "$reference")" < supabase/tests/pr359_cba_repaired_peer_queue_epoch.sql)"
 printf '%s\n' "$queue_proof"
 grep -Fxq 'PR359_CBA_REPAIRED_PEER_QUEUE_EPOCH_PASS prepared_denied=true runtime_seal_read_only=true wrong_project_denied=true manual_and_invoice=true old_writer_denied=true no_provider_attempt=true hosted=false' <<< "$queue_proof"
+# Use the actual restored reservation RPC and a separate rollback transaction.
+offline_proof="$(sql -qAt < supabase/tests/pr359_cba_repaired_peer_offline_epoch.sql)"
+printf '%s\n' "$offline_proof"
+grep -Fxq 'PR359_CBA_REPAIRED_PEER_OFFLINE_EPOCH_PASS prepared_denied=true wrong_revision_denied=true window_48h=true nonshortening=true second_device_denied=true online_unchanged=true no_grant_issued=true hosted=false' <<< "$offline_proof"
