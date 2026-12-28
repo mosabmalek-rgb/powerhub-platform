@@ -1,5 +1,5 @@
 -- Real reservation RPC on the repaired disposable DB. No issuer is exposed,
--- no client grant is issued, and all SQL changes roll back.
+-- no client grant is issued. Default rollback or committed disposable race.
 BEGIN;
 SET LOCAL lock_timeout='3s';
 SET LOCAL statement_timeout='10s';
@@ -24,12 +24,14 @@ REVOKE ALL ON TABLE cba_offline_repaired_probe.seal FROM PUBLIC,anon,authenticat
 INSERT INTO cba_offline_repaired_probe.seal
  SELECT true,oid,repeat('c',20),2,repeat('b',40),repeat('d',64),false FROM pg_database WHERE datname=current_database();
 CREATE FUNCTION cba_offline_repaired_probe.matches_target() RETURNS boolean
-LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $seal$
- SELECT EXISTS(
-  SELECT FROM cba_offline_repaired_probe.seal s JOIN pg_database d ON d.oid=s.db_oid
+LANGUAGE plpgsql VOLATILE SET search_path=pg_catalog,pg_temp AS $seal$
+BEGIN
+  PERFORM 1 FROM cba_offline_repaired_probe.seal s JOIN pg_database d ON d.oid=s.db_oid
   WHERE s.singleton AND s.is_clean AND d.datname=current_database()
   AND (s.project_ref,s.epoch,s.app_revision,s.baseline_sha256)=(repeat('c',20),2,repeat('b',40),repeat('d',64))
- );
+  FOR SHARE OF s;
+  RETURN FOUND;
+END;
 $seal$;
 REVOKE ALL ON FUNCTION cba_offline_repaired_probe.matches_target() FROM PUBLIC,anon,authenticated,service_role;
 
@@ -85,6 +87,11 @@ EXCEPTION WHEN insufficient_privilege THEN
 END $denied$;
 RESET ROLE;
 UPDATE cba_offline_repaired_probe.seal SET app_revision=repeat('b',40);
+\if :{?cba_commit_race_preparation}
+COMMIT;
+\echo PR359_CBA_OFFLINE_REAL_RACE_PREPARED
+\quit
+\endif
 
 SET LOCAL ROLE service_role;
 DO $reservation$

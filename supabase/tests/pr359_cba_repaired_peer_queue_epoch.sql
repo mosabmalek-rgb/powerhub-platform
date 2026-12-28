@@ -208,10 +208,41 @@ RESET ROLE;
 -- A separately authorized, bound queue-only phase is not activation.
 -- Inserts still traverse the unchanged tenant-scope guard. Every update
 -- (including worker reservation or callback) stays denied in this phase.
+-- Give the real DB claim all positive prerequisites with synthetic records.
+-- No dispatcher or provider callback is called.
+DO $claim_fixture$
+DECLARE company bigint; branch bigint; package text; actor bigint;
+ uid constant uuid:='cba00000-0000-4000-8000-000000000207';
+BEGIN
+ SELECT t.id,s.id,t.package_code INTO STRICT company,branch,package
+ FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id WHERE t.slug='cba-queue-peer-first';
+ INSERT INTO public.tenant_subscriptions(tenant_id,package_code,status,billing_cycle,started_at,ends_at,
+ auto_renew,renewal_count,trial_duration_days,trial_enabled,trial_ends_at)
+ VALUES(company,package,'active','monthly',now()-interval '1 day',now()+interval '20 days',false,0,NULL,false,NULL);
+ INSERT INTO public.tenant_feature_controls(tenant_id,feature_key,status,limit_mode,manual_limit)
+ VALUES(company,'sms','enabled','manual',100);
+ INSERT INTO auth.users(id,email,aud,role)
+ VALUES(uid,'cba-queue-real-claim@example.invalid','authenticated','authenticated');
+ INSERT INTO public.users(auth_user_id,name,email,role,account_status)
+ VALUES(uid,'Synthetic SMS actor','cba-queue-real-claim@example.invalid','user','active') ON CONFLICT(auth_user_id) DO NOTHING;
+ SELECT id INTO STRICT actor FROM public.users WHERE auth_user_id=uid AND account_status='active';
+ INSERT INTO public.tenant_members(tenant_id,user_id,role,is_active,membership_status)
+ VALUES(company,actor,'owner',true,'active');
+ INSERT INTO public.staff_profiles(tenant_id,site_id,user_id,role,is_active)
+ VALUES(company,branch,actor,'owner',true);
+ INSERT INTO public.subscribers(tenant_id,site_id,full_name,subscriber_no,phone,service_status)
+ VALUES(company,branch,'Synthetic SMS subscriber','CBA-QUEUE-CLAIM','+970599000015','active');
+ INSERT INTO public.tenant_tweetsms_accounts(tenant_id,monthly_limit,is_active,api_endpoint,credential_ciphertext,credential_iv,sender_name)
+ VALUES(company,100,true,'https://invalid.example.test/sms','fake-ciphertext','fake-iv','TEST');
+ INSERT INTO public.tenant_sms_recharge_ledger(tenant_id,provider_mode,status,requested_messages,credited_messages,idempotency_key,
+ requested_by_user_id,processed_by_user_id,confirmed_at,note)
+ VALUES(company,'manual','manual_confirmed',20,20,'cba00000-0000-4000-8000-000000000208',actor,actor,now(),'Synthetic claim fixture');
+END $claim_fixture$;
 UPDATE cba_repaired_queue_probe.seal SET state='queue_ready';
 SET LOCAL ROLE service_role;
 DO $queue_only$
 DECLARE company bigint; foreign_auto bigint; invoice_auto bigint; queued bigint; v text;
+ subscriber bigint; branch bigint; actor bigint; m_before jsonb; a_before jsonb; w_before jsonb;
 BEGIN
  SELECT a.tenant_id,a.id INTO STRICT company,invoice_auto
  FROM public.powerhub_message_automations a JOIN public.tenants t ON t.id=a.tenant_id
@@ -219,8 +250,24 @@ BEGIN
  SELECT a.id INTO STRICT foreign_auto
  FROM public.powerhub_message_automations a JOIN public.tenants t ON t.id=a.tenant_id
  WHERE t.slug='cba-queue-peer-other';
- INSERT INTO public.notification_messages(tenant_id,channel,event_type,recipient,status,attempts)
-  VALUES(company,'sms','manual','0000000000','pending',0) RETURNING id INTO queued;
+ SELECT id,site_id INTO STRICT subscriber,branch FROM public.subscribers WHERE tenant_id=company AND subscriber_no='CBA-QUEUE-CLAIM';
+ SELECT id INTO STRICT actor FROM public.users WHERE email='cba-queue-real-claim@example.invalid';
+ INSERT INTO public.notification_messages(tenant_id,site_id,subscriber_id,channel,event_type,recipient,status,attempts,payload)
+  VALUES(company,branch,subscriber,'sms','manual','+970599000015','pending',0,jsonb_build_object('renderedText','Synthetic claim'))
+  RETURNING id INTO queued;
+ SELECT to_jsonb(m) INTO STRICT m_before FROM public.notification_messages m WHERE m.id=queued;
+ SELECT to_jsonb(a) INTO STRICT a_before FROM public.tenant_tweetsms_accounts a WHERE a.tenant_id=company;
+ SELECT to_jsonb(w) INTO w_before FROM public.tenant_sms_wallets w WHERE w.tenant_id=company;
+ BEGIN
+  PERFORM 1 FROM public.powerhub_claim_sms_notification(actor,queued);
+  RAISE EXCEPTION 'CBA_QUEUE_ACTUAL_CLAIM_NOT_DENIED';
+ EXCEPTION WHEN SQLSTATE '55000' THEN
+  IF SQLERRM<>'CB_A_REPAIRED_QUEUE_SEAL_NOT_CLEAN' THEN RAISE; END IF;
+ END;
+ IF (SELECT to_jsonb(m) FROM public.notification_messages m WHERE m.id=queued) IS DISTINCT FROM m_before
+ OR (SELECT to_jsonb(a) FROM public.tenant_tweetsms_accounts a WHERE a.tenant_id=company) IS DISTINCT FROM a_before
+ OR (SELECT to_jsonb(w) FROM public.tenant_sms_wallets w WHERE w.tenant_id=company) IS DISTINCT FROM w_before
+ THEN RAISE EXCEPTION 'CBA_QUEUE_REAL_CLAIM_MUTATED_STATE'; END IF;
  INSERT INTO public.notification_messages(tenant_id,channel,event_type,recipient,status,attempts,automation_id)
   VALUES(company,'sms','invoice_issued','0000000000','pending',0,invoice_auto);
  FOREACH v IN ARRAY ARRAY['legacy','forged','terminal','foreign','attempt_update','status_update','source_update'] LOOP
@@ -250,6 +297,7 @@ BEGIN
  THEN RAISE EXCEPTION 'CB_A_QUEUE_ONLY_STATE_DRIFT'; END IF;
 END $queue_only$;
 RESET ROLE;
+SELECT 'PR359_CBA_QUEUE_REAL_CLAIM_DENIED_PASS actual_rpc=true queue_unchanged=true hosted=false';
 SELECT 'PR359_CBA_REPAIRED_PEER_QUEUE_READY_PASS manual_and_invoice=true provider_state_denied=true hosted=false';
 ROLLBACK;
 

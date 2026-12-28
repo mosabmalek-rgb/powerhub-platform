@@ -104,6 +104,7 @@ reference="$RUNNER_TEMP/cba-independent-input/reference-seed-candidate.json"
 [[ -s "$reference" && ! -L "$reference" && "$(wc -c < "$reference")" -le 100000 ]]
 queue_proof="$(sql -qAt -v cba_reference_seed_json="$(cat "$reference")" < supabase/tests/pr359_cba_repaired_peer_queue_epoch.sql)"
 printf '%s\n' "$queue_proof"
+grep -Fxq 'PR359_CBA_QUEUE_REAL_CLAIM_DENIED_PASS actual_rpc=true queue_unchanged=true hosted=false' <<< "$queue_proof"
 grep -Fxq 'PR359_CBA_REPAIRED_PEER_QUEUE_READY_PASS manual_and_invoice=true provider_state_denied=true hosted=false' <<< "$queue_proof"
 grep -Fxq 'PR359_CBA_REPAIRED_PEER_QUEUE_EPOCH_PASS prepared_denied=true runtime_seal_read_only=true wrong_project_denied=true manual_and_invoice=true old_writer_denied=true no_provider_attempt=true hosted=false' <<< "$queue_proof"
 # Use the actual restored reservation RPC and a separate rollback transaction.
@@ -122,6 +123,9 @@ cba_offline_revocation_race
 sql -qAt < scripts/pr359-cba-candidate-catalog.sql | cmp -s "$work/repaired-peer-catalog.json" -
 echo 'PR359_CBA_REPAIRED_PEER_POST_REHEARSAL_PARITY_PASS catalog_unchanged=true hosted=false'
 
+# Keep the verified original definition for the final isolated real RPC race.
+archived_offline="$(sql -qAt -c "SELECT pg_get_functiondef('public.powerhub_cba_reserve_offline_reading_device(uuid,uuid,timestamptz,timestamptz)'::regprocedure);" </dev/null)"
+[[ -n "$archived_offline" ]]
 # After catalog parity, commit only the default-closed preparation on the same
 # disposable peer. Every sql call below uses a fresh connection; the EXIT trap
 # drops the entire peer. No prepared registry or modified routine is exported.
@@ -172,3 +176,48 @@ COMMIT;
 SQL
 [[ "$(sql -qAt -c "SET ROLE service_role; SELECT cba_combined_admission_probe.admits('finance') AND NOT cba_combined_admission_probe.admits('offline') AND NOT cba_combined_admission_probe.admits('queue');")" == t ]]
 echo 'PR359_CBA_FINANCE_COMMITTED_PREPARATION_PASS prepared_denied=true wrong_package_denied=true separate_owner_commit=true other_lanes_closed=true hosted=false'
+
+# A real readonly balance call, not only a Boolean lane check.
+sql -qAt -v cba_reference_seed_json="$(cat "$reference")" < supabase/tests/pr359_cba_repaired_peer_finance_approval_sample.sql
+lot_snapshot() {
+ sql -qAt -c "SELECT jsonb_agg(to_jsonb(l) ORDER BY id) FROM public.subscriber_balance_ledger l;" </dev/null
+}
+finance_rows="$(lot_snapshot)"
+[[ -n "$finance_rows" ]]
+sql -qAt <<'SQL'
+BEGIN READ ONLY;
+SET LOCAL ROLE service_role;
+DO $approved$
+DECLARE r public.subscriber_balance_ledger%ROWTYPE;
+BEGIN
+ SELECT * INTO STRICT r FROM public.subscriber_balance_ledger WHERE idempotency_key='cba-finance-activation-receipt';
+ IF public.powerhub_cba_deposit_receipt_lot_balance(r.tenant_id,r.site_id,r.subscriber_id,r.id,'infinity') IS DISTINCT FROM 27.50
+ THEN RAISE EXCEPTION 'CB_A_FINANCE_APPROVED_BALANCE_MISMATCH'; END IF;
+END $approved$;
+ROLLBACK;
+SQL
+sql -qAt -c "UPDATE cba_combined_admission_probe.decision SET approved=false WHERE lane='finance';" </dev/null
+sql -qAt <<'SQL'
+BEGIN READ ONLY;
+SET LOCAL ROLE service_role;
+DO $revoked$
+DECLARE r public.subscriber_balance_ledger%ROWTYPE;
+BEGIN
+ SELECT * INTO STRICT r FROM public.subscriber_balance_ledger WHERE idempotency_key='cba-finance-activation-receipt';
+ BEGIN
+  PERFORM public.powerhub_cba_deposit_receipt_lot_balance(r.tenant_id,r.site_id,r.subscriber_id,r.id,'infinity');
+  RAISE EXCEPTION 'CB_A_FINANCE_REVOKED_BALANCE_ADMITTED';
+ EXCEPTION WHEN insufficient_privilege THEN
+  IF SQLERRM<>'CB_A_COMBINED_LANE_NOT_APPROVED' THEN RAISE; END IF;
+ END;
+END $revoked$;
+ROLLBACK;
+SQL
+[[ "$finance_rows" == "$(lot_snapshot)" ]]
+echo 'PR359_CBA_FINANCE_REAL_APPROVAL_PASS balance=27.50 revoked_denied=true ledger_unchanged=true hosted=false'
+
+# The finance preparation overlaid all lane boundaries; restore this archived
+# function body on the disposable peer, then prove the A4 real RPC boundary.
+printf '%s;\n' "$archived_offline" | sql -qAt
+source scripts/pr359-cba-offline-real-revocation-race.sh
+cba_offline_real_revocation_race
