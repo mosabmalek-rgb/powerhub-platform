@@ -25,6 +25,24 @@ for(const line of read("verified-candidate-manifest.txt").toString("utf8").trimE
 }
 const revision=execFileSync("git",["rev-parse","HEAD"],{encoding:"utf8"}).trim();
 assert.equal(manifest.get("commit"),revision);
+const provisioningFile="disposable-provisioning-overlay.sql", provisioningEvidence="local-provisioning-overlay-evidence.json";
+const provisioning=json(provisioningEvidence);
+assert.deepEqual(read(provisioningFile),readFileSync("scripts/pr359-cba-provisioning-package-repair-rehearsal.sql"));
+assert.deepEqual(provisioning,{
+ format:"powerhub-cba-local-provisioning-overlay-v1",revision,
+ originalImportSha256:digest(read("verified-import.sql")),overlaySha256:digest(read(provisioningFile)),
+ changes:provisioning.changes,committedDisposablePeer:true,metadataUnchanged:true,otherCatalogUnchanged:true,
+ overlayIncludedInOriginalImport:false,hostedInstallAuthorized:false,releaseAuthorized:false,
+});
+assert.equal(provisioning.changes.length,2);
+assert.equal(new Set(provisioning.changes.map(x=>x.id)).size,2);
+assert.deepEqual(provisioning.changes.map(x=>x.id.split(",").length).sort((a,b)=>a-b),[20,21]);
+for(const {id,before,after,...rest} of provisioning.changes){
+ assert.deepEqual(rest,{});
+ assert.match(id,/^(?:public[.])?powerhub_admin_complete_generator_owner_provisioning[(].+[)]$/);
+ assert.match(before,/^[a-f0-9]{64}$/);assert.match(after,/^[a-f0-9]{64}$/);
+ assert.notEqual(before,after);
+}
 const browser=verifyLocalBrowserEvidence(json("local-browser-evidence.json"),revision);
 const provider=verifyLocalProviderRestore(json("provider-restore-evidence.json"),revision);
 assert.deepEqual(read("provider-fingerprint.sql"),readFileSync("scripts/pr359-cba-provider-fingerprint.sql"));
@@ -216,6 +234,7 @@ const result={
  format:"powerhub-cba-clean-build-acceptance-v1",revision,
  scope:"independently restored new empty candidate only",
  cleanCandidateCompositionAccepted:true,
+ localProvisioningOverlay:provisioning,
  archivedIdentities:archived,archivedIdentitiesCount:10,
  invoiceShare:{selected:build.invoiceShare.selectedContract,legacy:"ARCHIVE_ONLY_NEW_CANDIDATE",externalClosureApproved:false},
  mobileSession:{legacy:"ARCHIVE_ONLY_NEW_CANDIDATE",archivedContract:build.mobileSession.historicalContract,
@@ -240,7 +259,7 @@ const result={
  exposedRelationBoundary,
  localStaffCapacityRace,
  sourceBindings:bindings,
- evidenceHashes:Object.fromEntries([...Object.keys(approvedSeedContentDigests),legacyRefundProof,"a5-disposition.json","candidate-catalog.json","candidate-identity-comparison.json","independent-parity-report.json","historical-live-source-archive.json","verified-candidate-manifest.txt","reference-seed-committed-counts.json","reference-seed-candidate.json","local-browser-evidence.json","local-financial-evidence.json","local-accounting-document-closure.json","provider-restore-evidence.json","provider-fingerprint.sql","provider-components.json","local-mobile-suspension-evidence.json","local-v2-preflight.json","local-realtime-rollback.json","local-staff-capacity-race.json","local-offline-issuer-fence.json","local-offline-issuer-race.json","local-collector-race.json","target-readiness-probe.sql","restored-target-catalog-readiness.json","lock-cohort-probe.sql","restored-lock-cohort.txt","application-schema.sql","source-inventory.json"].map(name=>[name,digest(read(name))])),
+ evidenceHashes:Object.fromEntries([...Object.keys(approvedSeedContentDigests),legacyRefundProof,provisioningFile,provisioningEvidence,"a5-disposition.json","candidate-catalog.json","candidate-identity-comparison.json","independent-parity-report.json","historical-live-source-archive.json","verified-candidate-manifest.txt","reference-seed-committed-counts.json","reference-seed-candidate.json","local-browser-evidence.json","local-financial-evidence.json","local-accounting-document-closure.json","provider-restore-evidence.json","provider-fingerprint.sql","provider-components.json","local-mobile-suspension-evidence.json","local-v2-preflight.json","local-realtime-rollback.json","local-staff-capacity-race.json","local-offline-issuer-fence.json","local-offline-issuer-race.json","local-collector-race.json","target-readiness-probe.sql","restored-target-catalog-readiness.json","lock-cohort-probe.sql","restored-lock-cohort.txt","application-schema.sql","source-inventory.json"].map(name=>[name,digest(read(name))])),
  historicalReplayAccepted:false,ownershipApproved:false,globalCallerClosureApproved:false,globalLockOrderApproved:false,
  hostedDeletionAuthorized:false,destructiveAllowlist:[],releaseAuthorized:false,cbAFinalAccepted:false
 };

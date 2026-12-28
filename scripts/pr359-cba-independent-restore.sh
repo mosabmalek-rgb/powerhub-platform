@@ -42,7 +42,7 @@ done
  { echo 'PR359_CBA_INDEPENDENT_CRON_WORKER_NOT_DISABLED' >&2; exit 1; }
 bash scripts/pr359-cba-park-cron-launcher.sh pr359-cba-independent-restore; echo 'PR359_CBA_INDEPENDENT_CRON_WORKER_DISABLED; disposable only'
 work="$(mktemp -d "$RUNNER_TEMP/cba-import.XXXXXX")"
-trap 'rm -f -- "$work/import.sql" "$work/catalog.json" "$work/restored.sql" "$work/baseline-public.sql" "${work}/baseline-catalog.json" "$work/reference-seed-committed-local.sql" "$work/reference-seed-committed-observed.json" "${work}/reference-seed-committed-counts.json" "$work/runtime-clone-catalog.json" "$work/runtime-clone-seed.json" "$work/provisioning-overlay-before.json" "$work/provisioning-overlay-after.json" "$work/provider-before.json" "$work/provider-after.json" "$work/provider-restore-evidence.json" "$work/provider-components-before.json" "$work/provider-components-after.json" "$work/local-realtime-rollback.json" "$work/local-offline-issuer-fence.json" "$work/local-offline-issuer-race.json" "$work/local-a2-legacy-window.log" "$work/local-a2-dispatch-boundary.log" "$work/local-a2-overdue-projected.sql" "$work/local-a2-hosted-legacy-counts.sql" "$work/local-a2-legacy-refund-proof.txt" "$work/local-v2-preflight.json" "$work/local-staff-capacity-race.json" "$work/local-accounting-document-closure.json" "$work/local-collector-race.json" "$work/local-finance-fk-replay.log" "$work/restored-lock-cohort.txt" "$work/restored-target-catalog-readiness.json"; rmdir -- "$work"' EXIT
+trap 'rm -f -- "$work/import.sql" "$work/catalog.json" "$work/restored.sql" "$work/baseline-public.sql" "${work}/baseline-catalog.json" "$work/reference-seed-committed-local.sql" "$work/reference-seed-committed-observed.json" "${work}/reference-seed-committed-counts.json" "$work/runtime-clone-catalog.json" "$work/runtime-clone-seed.json" "$work/provisioning-overlay-before.json" "$work/provisioning-overlay-after.json" "$work/provisioning-overlay-evidence.json" "$work/provider-before.json" "$work/provider-after.json" "$work/provider-restore-evidence.json" "$work/provider-components-before.json" "$work/provider-components-after.json" "$work/local-realtime-rollback.json" "$work/local-offline-issuer-fence.json" "$work/local-offline-issuer-race.json" "$work/local-a2-legacy-window.log" "$work/local-a2-dispatch-boundary.log" "$work/local-a2-overdue-projected.sql" "$work/local-a2-hosted-legacy-counts.sql" "$work/local-a2-legacy-refund-proof.txt" "$work/local-v2-preflight.json" "$work/local-staff-capacity-race.json" "$work/local-accounting-document-closure.json" "$work/local-collector-race.json" "$work/local-finance-fk-replay.log" "$work/restored-lock-cohort.txt" "$work/restored-target-catalog-readiness.json"; rmdir -- "$work"' EXIT
 # Capture fresh provider defaults without modifying them. The temporary
 # import adapter refuses any difference, and final dump parity includes them.
 docker_local exec "$container" pg_dump -w -h /var/run/postgresql -U postgres -d postgres \
@@ -383,9 +383,11 @@ JS
   printf '\nCOMMIT;\n'
  } | runtime_sql
  runtime_sql -qAt < scripts/pr359-cba-candidate-catalog.sql > "$work/provisioning-overlay-after.json"
- node --input-type=module - "$work/provisioning-overlay-before.json" "$work/provisioning-overlay-after.json" <<'JS'
+ node --input-type=module - "$work/provisioning-overlay-before.json" "$work/provisioning-overlay-after.json" "$work/import.sql" > "$work/provisioning-overlay-evidence.json" <<'JS'
  import assert from "node:assert/strict";
  import {readFileSync} from "node:fs";
+ import {createHash} from "node:crypto";
+ import {execFileSync} from "node:child_process";
  const load=p=>JSON.parse(readFileSync(p,"utf8")).objects;
  const before=load(process.argv[2]), after=load(process.argv[3]);
  const scoped=x=>x.kind==="function"&&x.schema==="public"&&x.name==="powerhub_admin_complete_generator_owner_provisioning";
@@ -398,6 +400,16 @@ JS
  assert.deepEqual(order(a.map(metadata)),order(b.map(metadata)));
  const newDigests=new Map(b.map(x=>[x.id,x.definition_sha256]));
  assert.ok(a.every(x=>/^[0-9a-f]{64}$/.test(newDigests.get(x.id)??"")&&x.definition_sha256!==newDigests.get(x.id)));
+ const hash=p=>createHash("sha256").update(readFileSync(p)).digest("hex");
+ process.stdout.write(JSON.stringify({
+  format:"powerhub-cba-local-provisioning-overlay-v1",
+  revision:execFileSync("git",["rev-parse","HEAD"],{encoding:"utf8"}).trim(),
+  originalImportSha256:hash(process.argv[4]),
+  overlaySha256:hash("scripts/pr359-cba-provisioning-package-repair-rehearsal.sql"),
+  changes:a.map(({id,definition_sha256})=>({id,before:definition_sha256,after:newDigests.get(id)})).sort((x,y)=>x.id.localeCompare(y.id)),
+  committedDisposablePeer:true, metadataUnchanged:true, otherCatalogUnchanged:true,
+  overlayIncludedInOriginalImport:false, hostedInstallAuthorized:false, releaseAuthorized:false,
+ },null,2)+"\n");
 JS
  echo 'PR359_CBA_PROVISIONING_OVERLAY_COMMITTED_PEER_PASS exact_definition_deltas=2 metadata_unchanged=true other_catalog_unchanged=true original_import_unchanged=true release_authorized=false'
  runtime_sql < supabase/tests/pr359_cba_composed_runtime_role.sql; runtime_sql -qAt < supabase/tests/pr359_cba_a5_shared_frontier.sql
@@ -878,6 +890,8 @@ for name in application-schema.sql public-schema.sql candidate-catalog.json cand
 done
 install -m 600 "$package/SHA256SUMS" "$verified/source-SHA256SUMS"
 install -m 600 "$work/import.sql" "$verified/verified-import.sql"
+install -m 600 scripts/pr359-cba-provisioning-package-repair-rehearsal.sql "$verified/disposable-provisioning-overlay.sql"
+install -m 600 "$work/provisioning-overlay-evidence.json" "$verified/local-provisioning-overlay-evidence.json"
 install -m 600 "$work/baseline-public.sql" "$verified/fresh-provider-public.sql"
 install -m 600 "$work/baseline-catalog.json" "$verified/fresh-provider-catalog.json"
 install -m 600 scripts/pr359-cba-provider-fingerprint.sql "$verified/provider-fingerprint.sql"
@@ -915,5 +929,5 @@ install -m 600 scripts/pr359-cba-target-lock-cohort.sql "$verified/lock-cohort-p
 install -m 600 scripts/pr359-cba-target-catalog-readiness.sql "$verified/target-readiness-probe.sql"
 install -m 600 "$work/restored-target-catalog-readiness.json" "$verified/restored-target-catalog-readiness.json"
 node scripts/pr359-cba-finalize-clean-build.mjs "$verified"
-(cd "$verified" && sha256sum application-schema.sql public-schema.sql candidate-catalog.json candidate-identity-comparison.json manifest.txt source-inventory.json reference-seed-candidate.json source-SHA256SUMS verified-import.sql fresh-provider-public.sql fresh-provider-catalog.json provider-fingerprint.sql provider-restore-evidence.json provider-components.json independent-parity-report.json a5-disposition.json historical-live-source-archive.json knowledge-seed-candidate.sql knowledge-author-gate-local.sql knowledge-seed-local-verification.sql reference-seed-committed-counts.json reference-seed-projection.sql reference-seed-rollback-proof.sql reference-seed-install-local.sql public-url-bootstrap-local.sql identity-knowledge-bootstrap-local.sql verified-candidate-manifest.txt local-browser-evidence.json local-financial-evidence.json local-accounting-document-closure.json local-mobile-suspension-evidence.json local-v2-preflight.json local-a2-legacy-refund-proof.txt local-realtime-rollback.json local-staff-capacity-race.json local-offline-issuer-fence.json local-offline-issuer-race.json local-collector-race.json restored-lock-cohort.txt lock-cohort-probe.sql target-readiness-probe.sql restored-target-catalog-readiness.json clean-build-acceptance.json > SHA256SUMS && sha256sum --strict -c SHA256SUMS)
+(cd "$verified" && sha256sum application-schema.sql public-schema.sql candidate-catalog.json candidate-identity-comparison.json manifest.txt source-inventory.json reference-seed-candidate.json source-SHA256SUMS verified-import.sql disposable-provisioning-overlay.sql local-provisioning-overlay-evidence.json fresh-provider-public.sql fresh-provider-catalog.json provider-fingerprint.sql provider-restore-evidence.json provider-components.json independent-parity-report.json a5-disposition.json historical-live-source-archive.json knowledge-seed-candidate.sql knowledge-author-gate-local.sql knowledge-seed-local-verification.sql reference-seed-committed-counts.json reference-seed-projection.sql reference-seed-rollback-proof.sql reference-seed-install-local.sql public-url-bootstrap-local.sql identity-knowledge-bootstrap-local.sql verified-candidate-manifest.txt local-browser-evidence.json local-financial-evidence.json local-accounting-document-closure.json local-mobile-suspension-evidence.json local-v2-preflight.json local-a2-legacy-refund-proof.txt local-realtime-rollback.json local-staff-capacity-race.json local-offline-issuer-fence.json local-offline-issuer-race.json local-collector-race.json restored-lock-cohort.txt lock-cohort-probe.sql target-readiness-probe.sql restored-target-catalog-readiness.json clean-build-acceptance.json > SHA256SUMS && sha256sum --strict -c SHA256SUMS)
 echo 'PR359_CBA_VERIFIED_BASELINE_CANDIDATE_PACKAGE_PASS; no release authorization'
