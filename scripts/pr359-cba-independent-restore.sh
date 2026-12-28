@@ -923,6 +923,7 @@ JS
  admin_local -c 'ALTER DATABASE pr359_runtime_integration_test RENAME TO pr359_cba_refund_name_only;' </dev/null
  runtime_clone=pr359_cba_refund_name_only
  runtime_sql < supabase/tests/pr359_cba_refund_database_name_boundary.sql
+ runtime_sql -v cba_refund_local_overlay=true -v cba_refund_epoch_match=false < supabase/tests/pr359_cba_refund_database_name_boundary.sql
  runtime_sql -v cba_refund_local_overlay=true < supabase/tests/pr359_cba_refund_database_name_boundary.sql
  runtime_sql < supabase/tests/pr359_cba_refund_database_name_boundary.sql
 )

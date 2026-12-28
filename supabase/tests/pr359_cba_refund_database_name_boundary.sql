@@ -16,6 +16,24 @@ END
 $only_clone$;
 \if :{?cba_refund_local_overlay}
   \if :cba_refund_local_overlay
+    \if :{?cba_refund_epoch_match}
+    \else
+      \set cba_refund_epoch_match true
+    \endif
+-- The actual refund guard relies on protected target metadata, not a session
+-- flag. This schema, all evidence rows, and the body change roll back.
+CREATE SCHEMA cba_refund_epoch_probe;
+REVOKE ALL ON SCHEMA cba_refund_epoch_probe FROM PUBLIC,anon,authenticated,service_role;
+CREATE TABLE cba_refund_epoch_probe.seal(
+ singleton bool PRIMARY KEY CHECK(singleton),db_oid oid NOT NULL,epoch int NOT NULL,
+ project_ref text NOT NULL,app_revision text NOT NULL,baseline_sha256 text NOT NULL,is_clean bool NOT NULL);
+REVOKE ALL ON TABLE cba_refund_epoch_probe.seal FROM PUBLIC,anon,authenticated,service_role;
+INSERT INTO cba_refund_epoch_probe.seal
+ SELECT true,oid,2,repeat('c',20),CASE WHEN :'cba_refund_epoch_match'::boolean
+  THEN repeat('b',40) ELSE repeat('e',40) END,repeat('d',64),true
+ FROM pg_database WHERE datname=current_database();
+-- The binding expectation is used to assert the test state, never to admit a refund.
+SELECT set_config('powerhub.cba_refund_fixture_expect_match', :'cba_refund_epoch_match', true);
 -- Observe exactly three protected worker settings without granting any runtime
 -- role pg_read_all_settings. The Boolean helper has no arguments, discloses no
 -- settings, and is rolled back with the experiment.
@@ -27,6 +45,9 @@ AS $worker_check$
  AND current_setting('cron.launch_active_jobs',true) IS NOT DISTINCT FROM 'off'
  AND current_setting('cron.database_name',true) IS NOT DISTINCT FROM 'pr359_cba_cron_idle'
  AND current_setting('pg_net.database_name',true) IS NOT DISTINCT FROM 'pr359_cba_cron_idle'
+ AND EXISTS (SELECT FROM cba_refund_epoch_probe.seal s JOIN pg_catalog.pg_database d ON d.oid=s.db_oid
+  WHERE s.singleton AND s.is_clean AND d.datname=current_database()
+  AND (s.epoch,s.project_ref,s.app_revision,s.baseline_sha256)=(2,repeat('c',20),repeat('b',40),repeat('d',64)))
 $worker_check$;
 REVOKE ALL ON FUNCTION public.cba_refund_disposable_workers_parked() FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.cba_refund_disposable_workers_parked() TO service_role;
@@ -37,7 +58,11 @@ DECLARE target regprocedure:='public.powerhub_cba_deposit_receipt_lot_balance(bi
  test_guard constant text:=$guard$IF public.cba_refund_disposable_workers_parked() IS DISTINCT FROM true
  THEN RAISE EXCEPTION 'CBA_DISPOSABLE_ONLY'; END IF;$guard$;
 BEGIN
- IF public.cba_refund_disposable_workers_parked() IS DISTINCT FROM true
+ IF public.cba_refund_disposable_workers_parked() IS DISTINCT FROM
+    current_setting('powerhub.cba_refund_fixture_expect_match')::boolean
+  OR has_schema_privilege('service_role','cba_refund_epoch_probe','USAGE')
+  OR EXISTS(SELECT FROM unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER']) AS v(priv)
+    WHERE has_table_privilege('service_role','cba_refund_epoch_probe.seal',v.priv))
   OR has_function_privilege('anon','public.cba_refund_disposable_workers_parked()','EXECUTE')
   OR has_function_privilege('authenticated','public.cba_refund_disposable_workers_parked()','EXECUTE')
   THEN RAISE EXCEPTION 'CB_A_REFUND_OVERLAY_WORKER_PROOF_OR_ACL'; END IF;
@@ -94,13 +119,14 @@ DECLARE tenant bigint; site bigint; maker bigint; account bigint; movements_befo
  cutoff date:=(now() AT TIME ZONE 'Asia/Gaza')::date-1;
  op uuid:=gen_random_uuid(); balance numeric; outside boolean:=current_database()='pr359_cba_refund_name_only';
  local_overlay boolean:=current_setting('powerhub.cba_refund_test_only_overlay',true) IS NOT DISTINCT FROM 'true';
- deny_refund boolean:=outside AND NOT local_overlay;
+ wrong_epoch boolean:=current_setting('powerhub.cba_refund_fixture_expect_match',true)='false';
+ deny_refund boolean:=outside AND (NOT local_overlay OR coalesce(wrong_epoch,false));
 BEGIN
  SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id
  WHERE t.slug='cba-isolated-refund-name' AND s.code='CBA-REFUND-NAME';
  SELECT id INTO STRICT maker FROM public.users WHERE email='cba-correction-race-maker@example.invalid';
  SELECT id INTO STRICT account FROM public.company_accounts WHERE tenant_id=tenant AND name='CB-A refund name cash';
- IF local_overlay THEN
+ IF local_overlay AND NOT deny_refund THEN
   SELECT id INTO STRICT checker FROM public.users WHERE email='cba-correction-race-checker@example.invalid';
   IF public.powerhub_financial_gl_zero_opening_preflight(tenant,site,cutoff) IS DISTINCT FROM true
    THEN RAISE EXCEPTION 'CB_A_REFUND_OVERLAY_GL_NONEMPTY'; END IF;
@@ -116,7 +142,7 @@ BEGIN
  SELECT * INTO STRICT receipt FROM public.powerhub_record_security_deposit_receipt(tenant,site,maker,sub.subscriber_id,
  'CBA-REFUND-NAME-PROOF-RECEIPT',19.25,account,'cash',NULL,gen_random_uuid());
  IF receipt.payment_id IS NULL THEN RAISE EXCEPTION 'CB_A_REFUND_NAME_RECEIPT_MISSING'; END IF;
- IF local_overlay THEN
+ IF local_overlay AND NOT deny_refund THEN
   posted:=public.powerhub_financial_gl_post_source(tenant,site,'payment',receipt.payment_id,checker);
   receipt_entry:=(posted->>'entryId')::bigint;
   IF posted->>'status' IS DISTINCT FROM 'posted'
@@ -146,6 +172,9 @@ BEGIN
    OR (SELECT count(*) FROM public.account_transactions a WHERE a.tenant_id=tenant AND a.account_id=account)<>movements_before
    THEN RAISE EXCEPTION 'CB_A_REFUND_NAME_DENIED_SIDE_EFFECT'; END IF;
   RAISE NOTICE 'PR359_CBA_REFUND_ALTERNATE_DATABASE_BLOCKED receipt_preserved=true payment=false movement=false operation=false hosted=false';
+  IF wrong_epoch THEN
+   RAISE NOTICE 'PR359_CBA_REFUND_WRONG_EPOCH_NO_EFFECT_PASS receipt_preserved=true payment=false movement=false operation=false hosted=false';
+  END IF;
  ELSE
   IF balance IS DISTINCT FROM 0::numeric OR
    NOT EXISTS(SELECT 1 FROM public.account_transactions a WHERE a.tenant_id=tenant AND a.account_id=account
@@ -193,6 +222,7 @@ BEGIN
      'unallocatableCompanyOpeningAccounts',report->'diagnostics'->'unallocatableCompanyOpeningAccounts',
      'accountingCertification',report->'accountingCertification')::text;
    END IF;
+   RAISE NOTICE 'PR359_CBA_REFUND_BOUND_EPOCH_GL_PASS exact_binding=true original_acl_preserved=true accounting_certified=false hosted=false';
    RAISE NOTICE 'PR359_CBA_REFUND_ALTERNATE_LOCAL_GL_PASS receipt=19.25 refund=19.25 cash=0 liability=0 replayed=true messages=0 certified=false hosted=false';
    RAISE NOTICE 'PR359_CBA_REFUND_ALTERNATE_LOCAL_REPAIR_PASS replayed=true one_movement=true original_acl_preserved=true hosted=false';
   ELSE
@@ -204,7 +234,8 @@ $proof$;
 ROLLBACK;
 DO $worker_helper_rolled_back$
 BEGIN
- IF to_regprocedure('public.cba_refund_disposable_workers_parked()') IS NOT NULL
+ IF to_regnamespace('cba_refund_epoch_probe') IS NOT NULL
+ OR to_regprocedure('public.cba_refund_disposable_workers_parked()') IS NOT NULL
  THEN RAISE EXCEPTION 'CB_A_REFUND_OVERLAY_HELPER_PERSISTED'; END IF;
 END
 $worker_helper_rolled_back$;
