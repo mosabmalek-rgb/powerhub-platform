@@ -42,7 +42,7 @@ done
  { echo 'PR359_CBA_INDEPENDENT_CRON_WORKER_NOT_DISABLED' >&2; exit 1; }
 bash scripts/pr359-cba-park-cron-launcher.sh pr359-cba-independent-restore; echo 'PR359_CBA_INDEPENDENT_CRON_WORKER_DISABLED; disposable only'
 work="$(mktemp -d "$RUNNER_TEMP/cba-import.XXXXXX")"
-trap 'rm -f -- "$work/import.sql" "$work/catalog.json" "$work/restored.sql" "$work/baseline-public.sql" "${work}/baseline-catalog.json" "$work/reference-seed-committed-local.sql" "$work/reference-seed-committed-observed.json" "${work}/reference-seed-committed-counts.json" "$work/runtime-clone-catalog.json" "$work/runtime-clone-seed.json" "$work/provider-before.json" "$work/provider-after.json" "$work/provider-restore-evidence.json" "$work/provider-components-before.json" "$work/provider-components-after.json" "$work/local-realtime-rollback.json" "$work/local-offline-issuer-fence.json" "$work/local-offline-issuer-race.json" "$work/local-a2-legacy-window.log" "$work/local-a2-dispatch-boundary.log" "$work/local-a2-overdue-projected.sql" "$work/local-a2-hosted-legacy-counts.sql" "$work/local-a2-legacy-refund-proof.txt" "$work/local-v2-preflight.json" "$work/local-staff-capacity-race.json" "$work/local-accounting-document-closure.json" "$work/local-collector-race.json" "$work/local-finance-fk-replay.log" "$work/restored-lock-cohort.txt" "$work/restored-target-catalog-readiness.json"; rmdir -- "$work"' EXIT
+trap 'rm -f -- "$work/import.sql" "$work/catalog.json" "$work/restored.sql" "$work/baseline-public.sql" "${work}/baseline-catalog.json" "$work/reference-seed-committed-local.sql" "$work/reference-seed-committed-observed.json" "${work}/reference-seed-committed-counts.json" "$work/runtime-clone-catalog.json" "$work/runtime-clone-seed.json" "$work/provisioning-overlay-before.json" "$work/provisioning-overlay-after.json" "$work/provider-before.json" "$work/provider-after.json" "$work/provider-restore-evidence.json" "$work/provider-components-before.json" "$work/provider-components-after.json" "$work/local-realtime-rollback.json" "$work/local-offline-issuer-fence.json" "$work/local-offline-issuer-race.json" "$work/local-a2-legacy-window.log" "$work/local-a2-dispatch-boundary.log" "$work/local-a2-overdue-projected.sql" "$work/local-a2-hosted-legacy-counts.sql" "$work/local-a2-legacy-refund-proof.txt" "$work/local-v2-preflight.json" "$work/local-staff-capacity-race.json" "$work/local-accounting-document-closure.json" "$work/local-collector-race.json" "$work/local-finance-fk-replay.log" "$work/restored-lock-cohort.txt" "$work/restored-target-catalog-readiness.json"; rmdir -- "$work"' EXIT
 # Capture fresh provider defaults without modifying them. The temporary
 # import adapter refuses any difference, and final dump parity includes them.
 docker_local exec "$container" pg_dump -w -h /var/run/postgresql -U postgres -d postgres \
@@ -374,6 +374,32 @@ JS
  )"
  runtime_sql <<< "$first_company_sql"
  unset first_company_sql
+ # Keep the original import and its exact parity evidence unchanged. Commit
+ # only the two scoped definitions to the disposable peer used by runtime tests.
+ runtime_sql -qAt < scripts/pr359-cba-candidate-catalog.sql > "$work/provisioning-overlay-before.json"
+ {
+  printf 'BEGIN;\n'
+  cat scripts/pr359-cba-provisioning-package-repair-rehearsal.sql
+  printf '\nCOMMIT;\n'
+ } | runtime_sql
+ runtime_sql -qAt < scripts/pr359-cba-candidate-catalog.sql > "$work/provisioning-overlay-after.json"
+ node --input-type=module - "$work/provisioning-overlay-before.json" "$work/provisioning-overlay-after.json" <<'JS'
+ import assert from "node:assert/strict";
+ import {readFileSync} from "node:fs";
+ const load=p=>JSON.parse(readFileSync(p,"utf8")).objects;
+ const before=load(process.argv[2]), after=load(process.argv[3]);
+ const scoped=x=>x.kind==="function"&&x.schema==="public"&&x.name==="powerhub_admin_complete_generator_owner_provisioning";
+ const order=xs=>xs.map(x=>JSON.stringify(x)).sort();
+ const a=before.filter(scoped), b=after.filter(scoped);
+ assert.equal(a.length,2);assert.equal(b.length,2);
+ assert.equal(new Set(a.map(x=>x.id)).size,2);
+ assert.deepEqual(order(before.filter(x=>!scoped(x))),order(after.filter(x=>!scoped(x))));
+ const metadata=({definition_sha256,...rest})=>rest;
+ assert.deepEqual(order(a.map(metadata)),order(b.map(metadata)));
+ const newDigests=new Map(b.map(x=>[x.id,x.definition_sha256]));
+ assert.ok(a.every(x=>/^[0-9a-f]{64}$/.test(newDigests.get(x.id)??"")&&x.definition_sha256!==newDigests.get(x.id)));
+JS
+ echo 'PR359_CBA_PROVISIONING_OVERLAY_COMMITTED_PEER_PASS exact_definition_deltas=2 metadata_unchanged=true other_catalog_unchanged=true original_import_unchanged=true release_authorized=false'
  runtime_sql < supabase/tests/pr359_cba_composed_runtime_role.sql; runtime_sql -qAt < supabase/tests/pr359_cba_a5_shared_frontier.sql
  {
   sed '$d' supabase/tests/pr359_cba_composed_a2_positive_run.sql
@@ -880,6 +906,7 @@ printf '%s\n' "commit=$(git rev-parse HEAD)" "empty_application_tables=$actual_t
   'seed_data_accepted=false' 'identity_transfer_accepted=false' \
   'reference_seed_candidate=package catalog, feature policies, public support/SMS rows, exact disabled-AI/support-role and payment documentation/plan visibility defaults; independent rollback and committed disposable proof; public URL environment-specific and excluded' \
   'knowledge_candidate_payload=source_verified_disposable_only; authorized production author required' \
+  'provisioning_repair_evidence=committed_disposable_peer_only; original_import_does_not_include_overlay' \
   'provider_prerequisite=pg_trgm_in_extensions; exact fresh provider defaults required' \
   > "$verified/verified-candidate-manifest.txt"
 install -m 600 "$work/local-collector-race.json" "$verified/local-collector-race.json"
