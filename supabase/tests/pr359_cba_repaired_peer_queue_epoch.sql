@@ -231,7 +231,7 @@ BEGIN
  INSERT INTO public.staff_profiles(tenant_id,site_id,user_id,role,is_active)
  VALUES(company,branch,actor,'owner',true);
  INSERT INTO public.subscribers(tenant_id,site_id,full_name,subscriber_no,phone,service_status)
- VALUES(company,branch,'Synthetic SMS subscriber','CBA-QUEUE-CLAIM','+970599000015','active');
+ VALUES(company,branch,'Synthetic SMS subscriber','SUB-000207','+970599000015','active');
  INSERT INTO public.tenant_tweetsms_accounts(tenant_id,monthly_limit,is_active,api_endpoint,credential_ciphertext,credential_iv,sender_name)
  VALUES(company,100,true,'https://invalid.example.test/sms','fake-ciphertext','fake-iv','TEST');
  INSERT INTO public.tenant_sms_recharge_ledger(tenant_id,provider_mode,status,requested_messages,credited_messages,idempotency_key,
@@ -250,7 +250,7 @@ BEGIN
  SELECT a.id INTO STRICT foreign_auto
  FROM public.powerhub_message_automations a JOIN public.tenants t ON t.id=a.tenant_id
  WHERE t.slug='cba-queue-peer-other';
- SELECT id,site_id INTO STRICT subscriber,branch FROM public.subscribers WHERE tenant_id=company AND subscriber_no='CBA-QUEUE-CLAIM';
+ SELECT id,site_id INTO STRICT subscriber,branch FROM public.subscribers WHERE tenant_id=company AND subscriber_no='SUB-000207';
  SELECT id INTO STRICT actor FROM public.users WHERE email='cba-queue-real-claim@example.invalid';
  INSERT INTO public.notification_messages(tenant_id,site_id,subscriber_id,channel,event_type,recipient,status,attempts,payload)
   VALUES(company,branch,subscriber,'sms','manual','+970599000015','pending',0,jsonb_build_object('renderedText','Synthetic claim'))

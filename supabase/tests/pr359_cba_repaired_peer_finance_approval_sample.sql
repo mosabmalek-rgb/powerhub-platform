@@ -35,7 +35,7 @@ BEGIN
  INSERT INTO public.sites(tenant_id,name,code,status)
  VALUES(company,'Synthetic finance site','CBA-FINANCE-EPOCH','active') RETURNING id INTO site;
  INSERT INTO public.subscribers(tenant_id,site_id,full_name,subscriber_no,phone,service_status)
- VALUES(company,site,'Synthetic subscriber','CBA-FIN-SUB','0000000000','active') RETURNING id INTO subscriber;
+ VALUES(company,site,'Synthetic subscriber','SUB-000307','0000000000','active') RETURNING id INTO subscriber;
  INSERT INTO public.subscriber_balance_ledger(tenant_id,site_id,subscriber_id,balance_type,entry_type,direction,amount,idempotency_key)
  VALUES(company,site,subscriber,'security_deposit','receipt','credit',40,'cba-finance-activation-receipt') RETURNING id INTO receipt;
  INSERT INTO public.subscriber_balance_ledger(tenant_id,site_id,subscriber_id,balance_type,entry_type,direction,amount,idempotency_key,source_ledger_id)
