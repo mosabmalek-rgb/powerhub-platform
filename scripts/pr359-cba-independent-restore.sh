@@ -728,7 +728,7 @@ try:
     # Retain the same verified gateway while exercising the real application adapter.
     child_env = {**os.environ, "CBA_TRPC_GATEWAY": base, "CBA_TRPC_SCOPE": scope,
                  "CBA_TRPC_LOCAL_JWT": token("service_role"), "CBA_TRPC_FRESH_SOURCES": fresh_sources, "CBA_OFFLINE_PROOF_DB_ID": db_id,
-                 "CBA_LOCAL_AUTH_URL": auth_base, "CBA_LOCAL_AUTH_PUBLIC_KEY": auth_public, "CBA_MOBILE_AUTH_PASSWORD": password,
+                 "CBA_LOCAL_AUTH_URL": auth_base, "CBA_LOCAL_AUTH_PUBLIC_KEY": auth_public, "CBA_LOCAL_AUTH_ADMIN_KEY": auth_admin, "CBA_MOBILE_AUTH_PASSWORD": password,
                  "CBA_MOUNTED_FIELD_AUTH_PASSWORD": field_password}
     subprocess.run(["pnpm", "exec", "tsx", "scripts/pr359-cba-correction-trpc-http.ts"],
                    env=child_env, check=True, timeout=240)

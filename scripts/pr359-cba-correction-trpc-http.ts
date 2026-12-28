@@ -160,6 +160,12 @@ async function main(){
  assert.ok(publicAuthKey&&publicAuthKey.length>20);
  const key=process.env.CBA_TRPC_LOCAL_JWT;
  assert.ok(key&&key.split(".").length===3);
+ const authAdminKey=process.env.CBA_LOCAL_AUTH_ADMIN_KEY;
+ assert.ok(authAdminKey&&authAdminKey!==publicAuthKey&&authAdminKey!==key);
+ const provisioningEmail="cba-trpc-provision-owner@example.invalid";
+ const provisioningOp=randomUUID();
+ const provisioningPassword=randomBytes(36).toString("base64url");
+ let fixtureAuthCalls=0, provisionedSubject:string|undefined;
  const listen=async(server:Server)=>{
   await new Promise<void>((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
   return "http://127.0.0.1:"+ (server.address() as AddressInfo).port;
@@ -168,6 +174,42 @@ async function main(){
  // Supabase JS adds /rest/v1; the standalone PostgREST gateway uses /.
  const proxy=createServer((req,res)=>{
   const parsed=new URL(req.url??"/","http://127.0.0.1");
+  // Permit only the exact disposable owner fixture, from the in-process
+  // service client. Mirror the real local Auth subject for clone FK checks.
+  if(req.method==="POST"&&parsed.pathname==="/auth/v1/admin/users"&&!parsed.search){
+   if(req.headers.authorization!=="Bearer "+key||req.headers.apikey!==key){
+    res.writeHead(403).end();return;
+   }
+   void (async()=>{
+    let data="", bytes=0;
+    for await(const chunk of req){
+     bytes+=chunk.length;
+     if(bytes>8192){res.writeHead(413).end();return;}
+     data+=chunk.toString("utf8");
+    }
+    const user=JSON.parse(data);
+    if(fixtureAuthCalls!==0||user.email!==provisioningEmail||user.password!==provisioningPassword
+       ||user.email_confirm!==true||user.app_metadata?.powerhub_owner_provisioning_operation_id!==provisioningOp){
+     res.writeHead(403).end();return;
+    }
+    fixtureAuthCalls++;
+    const response=await fetch(new URL("/auth/v1/admin/users",authUpstream),{
+     method:"POST",redirect:"error",signal:AbortSignal.timeout(10000),
+     headers:{"content-type":"application/json",apikey:authAdminKey,authorization:"Bearer "+authAdminKey},
+     body:data,
+    });
+    if(!response.ok){res.writeHead(502).end();return;}
+    const identity=await response.json();
+    if(identity.email!==provisioningEmail||typeof identity.id!=="string"||!strictUuid(identity.id)){
+     res.writeHead(502).end();return;
+    }
+    await cloneSql(`INSERT INTO auth.users(id,email,aud,role) VALUES
+      ('${identity.id}','${provisioningEmail}','authenticated','authenticated')`);
+    provisionedSubject=identity.id;
+    res.writeHead(response.status,{"content-type":"application/json"}).end(JSON.stringify(identity));
+   })().catch(()=>{if(!res.headersSent)res.writeHead(502);res.end();});
+   return;
+  }
   const restPath=parsed.pathname.startsWith("/rest/v1/");
   const authPath=(req.method==="POST"&&parsed.pathname==="/auth/v1/token"&&
    ["password","refresh_token"].includes(parsed.searchParams.get("grant_type")??""))
@@ -714,6 +756,20 @@ async function main(){
    [browserFixture.auth_user_id,"user",null]);
   assert.equal((await readMounted(adminRead,access)).error,"FORBIDDEN");
   assert.equal((await readMounted(ownerRead,access)).error,"FORBIDDEN");
+  const createCompany=async()=>{
+   const response=await fetch(new URL("/api/trpc/admin.createGeneratorOwnerSubscription",origin),{
+    method:"POST",headers:{"content-type":"application/json","x-powerhub-device-id":offlineDevice,authorization:"Bearer "+access},
+    body:JSON.stringify({json:{
+     clientOperationId:provisioningOp,companyName:"CB-A Mounted Provisioning",ownerName:"Synthetic Mounted Owner",
+     identityNumber:"0000923",ownerPhone:"0000000923",ownerEmail:provisioningEmail,temporaryPassword:provisioningPassword,
+     packageCode:"advanced",billingCycle:"monthly",subscriptionDuration:1,trialEnabled:false,
+    }}),signal:AbortSignal.timeout(20000),
+   });
+   const payload=await response.json();
+   return {status:response.status,data:payload.result?.data?.json,error:payload.error?.json?.data?.code};
+  };
+  assert.equal((await createCompany()).error,"FORBIDDEN");
+  assert.equal(fixtureAuthCalls,0);
   const profilesDb=supabaseAdmin();
   const promoted=await profilesDb.from("users").update({role:"admin",platform_role:"platform_admin"})
    .eq("auth_user_id",browserFixture.auth_user_id).eq("email",fixtureEmail).eq("role","user")
@@ -739,6 +795,28 @@ async function main(){
    const exactOwnerRead=await readMounted(ownerRead,access);
    assert.equal(exactOwnerRead.status,200,"exact-owner read: "+exactOwnerRead.error);
    assert.deepEqual(exactOwnerRead.data,{ownerAccess:true});
+   const created=await createCompany();
+   assert.equal(created.status,200,"mounted company provisioning: "+created.error);
+   assert.equal(created.data?.replayed,false);
+   const ids=["tenant_id","owner_user_id","site_id","subscription_id"] as const;
+   assert.ok(ids.every(k=>Number.isSafeInteger(created.data[k])&&created.data[k]>0));
+   const replay=await createCompany();
+   assert.equal(replay.status,200);
+   assert.equal(replay.data?.replayed,true);
+   assert.deepEqual(ids.map(k=>replay.data[k]),ids.map(k=>created.data[k]));
+   assert.equal(fixtureAuthCalls,1);
+   assert.ok(provisionedSubject&&strictUuid(provisionedSubject));
+   const [tenantId,ownerId,siteId,subId]=ids.map(k=>Number(created.data[k]));
+   assert.equal(await cloneSql(`SELECT concat_ws('|',
+    (SELECT count(*) FROM public.tenants WHERE id=${tenantId} AND package_code='advanced'),
+    (SELECT count(*) FROM public.tenant_subscriptions WHERE id=${subId} AND tenant_id=${tenantId} AND package_code='advanced'),
+    (SELECT count(*) FROM public.tenant_members WHERE user_id=${ownerId} AND tenant_id=${tenantId} AND role='owner'),
+    (SELECT count(*) FROM public.sites WHERE id=${siteId} AND tenant_id=${tenantId}),
+    (SELECT count(*) FROM public.users WHERE id=${ownerId} AND auth_user_id='${provisionedSubject}' AND must_change_password),
+    (SELECT count(*) FROM public.audit_logs WHERE tenant_id=${tenantId} AND action='platform_admin_create_generator_owner_subscription'),
+    (SELECT count(*) FROM public.notification_messages WHERE tenant_id=${tenantId})
+   )`),"1|1|1|1|1|1|0");
+   console.log("PR359_CBA_FIRST_COMPANY_MOUNTED_TRPC_PASS real_local_gotrue=true package_on_both=true exact_replay=true one_auth_creation=true ordinary_user_denied=true notifications=0 hosted=false");
   } finally {
    const restored=await profilesDb.from("users").update({role:"user",platform_role:null})
     .eq("id",promoted.data.id).eq("auth_user_id",browserFixture.auth_user_id).eq("email",fixtureEmail)
