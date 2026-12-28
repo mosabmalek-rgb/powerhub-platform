@@ -3775,7 +3775,11 @@ export const powerhubRouter = router({
       throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر إرسال طلب توثيق الدفع." });
     }),
     access: protectedProcedure.input(siteScoped).query(async ({ ctx, input }) => {
-      const access = await requireSupabaseSiteRole(ctx.user.id, input.siteId, []);
+      // Match the submission and review feature entry points. An empty
+      // role list without a capability denies every tenant account.
+      const access = await requireSupabaseSiteAnyCapability(ctx.user.id, input.siteId, [
+        "collectPayments", "approvePaymentDocumentation",
+      ]);
       const [featureResult, adminControlResult] = await Promise.all([
         supabaseAdmin().rpc("powerhub_payment_documentation_access", { p_tenant_id: access.tenantId }),
         supabaseAdmin().from("tenant_feature_controls").select("status").eq("tenant_id", access.tenantId).eq("feature_key", "payment_documentation").maybeSingle(),

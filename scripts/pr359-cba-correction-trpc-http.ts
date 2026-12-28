@@ -930,6 +930,25 @@ async function main(){
       WHERE tenant_id=${tenantId} AND id=${subId} AND package_code='advanced'`);
    try {
     assert.deepEqual(offerShape(await readOffer()),[offerCode,true,offerCode,true]);
+    const foreignOffer=await ownerCall("powerhub.paymentDocumentation.access",readySession.access_token,{siteId:otherSite});
+    assert.equal(foreignOffer.error,"FORBIDDEN","payment eligibility cannot use a foreign branch");
+    const featureRead=()=>ownerCall("powerhub.paymentDocumentation.access",readySession.access_token,{siteId});
+    const ownerScope=`tenant_id=${tenantId} AND user_id=${ownerId}`;
+    await cloneSql(`INSERT INTO public.tenant_member_capability_overrides(tenant_id,user_id,capability,is_allowed)
+      VALUES (${tenantId},${ownerId},'collectPayments',false)`);
+    try {
+     assert.equal((await featureRead()).data?.allowed,true,"review capability alone can read eligibility");
+     await cloneSql(`INSERT INTO public.tenant_member_capability_overrides(tenant_id,user_id,capability,is_allowed)
+       VALUES (${tenantId},${ownerId},'approvePaymentDocumentation',false)`);
+     assert.equal((await featureRead()).error,"FORBIDDEN","enabled offer grants no user permission");
+     await cloneSql(`DELETE FROM public.tenant_member_capability_overrides
+       WHERE ${ownerScope} AND capability='collectPayments'`);
+     assert.equal((await featureRead()).data?.allowed,true,"collection capability alone can read eligibility");
+    } finally {
+     await cloneSql(`DELETE FROM public.tenant_member_capability_overrides WHERE ${ownerScope}
+       AND capability IN ('collectPayments','approvePaymentDocumentation')`);
+    }
+
     assert.equal(await cloneSql(`SELECT concat_ws('|',
       (SELECT count(*) FROM public.tenants WHERE package_code='${offerCode}'),
       (SELECT count(*) FROM public.tenant_subscriptions WHERE package_code='${offerCode}'),
@@ -960,7 +979,7 @@ async function main(){
    assert.equal(await cloneSql(`SELECT md5(value::text) FROM public.platform_settings
       WHERE setting_key='subscription_package_catalog' AND is_enabled`),catalogBefore);
    assert.deepEqual(offerShape(await readOffer()),offerShape(beforeOffer));
-   console.log("PR359_CBA_FIRST_COMPANY_OWNER_OFFER_PASS mounted_owner=true payment_documentation=true portal_logo=true exactly_one_synthetic_tenant=true catalog_restored=true sms_credits=0 provider_sends=0 real_offer_selected=false hosted=false");
+   console.log("PR359_CBA_FIRST_COMPANY_OWNER_OFFER_PASS mounted_owner=true payment_documentation=true portal_logo=true exactly_one_synthetic_tenant=true capability_gate=true cross_tenant_denied=true catalog_restored=true sms_credits=0 provider_sends=0 real_offer_selected=false hosted=false");
 
   } finally {
    const restored=await profilesDb.from("users").update({role:"user",platform_role:null})

@@ -7,7 +7,7 @@ const sources = {
  "server/notification-worker.ts":"1331a487869f79d0d64fe00dfa1e0baf990227e5f4f193743914127f3a5d7701",
  "server/messaging-connection.ts":"5edb39f9a2ef301ce8c6cf161f3fc2982eb581cfbe32a1d56cd5b07825f6051b",
  "server/messaging-webhooks.ts":"25b50e817e11eecdba198b51614498660b6833f1123cdcb15e203d94f643555e",
- "server/powerhub.ts":"55146c5716d6d0661a4e26be4e5816098c1ff6a15340ad973e6fc2fb3a3fe4cb",
+ "server/powerhub.ts":"96fa1c72f23c38514ae455f02519cd4ba31201e8200eefc615e612a20914cda8",
 };
 const legacyQueueSources = {
  "supabase/migrations/20260926190000_powerhub_bigint_invoice_allocator.sql":"56cfbee868d16af128a9a4c92c1cf26274bc758d9e0e3bd00ce5c08a3539dcbe",
