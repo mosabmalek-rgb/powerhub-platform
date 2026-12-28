@@ -38,10 +38,10 @@ jobs:
           set -euo pipefail
           cd "$LOCAL_PROJECT"
           test ! -e supabase/.temp/project-ref
-          # Schema replay needs PostgreSQL and managed Auth/Realtime/Storage,
-          # not dashboards or the analytics/log collection containers.
+          # Use the same managed-schema services as the isolated local stack
+          # probe. Keep the independent application/runtime stack separate.
           SECONDS=0
-          supabase start --exclude studio,logflare,vector
+          supabase start --exclude studio,imgproxy,mailpit,edge-runtime,logflare,vector,supavisor,postgres-meta
           test "$(docker --host unix:///var/run/docker.sock inspect -f '{{.State.Running}}' supabase_db_pr359-cba-local-schema)" = true
           echo "POWERHUB_CBA_LOCAL_STACK_START profile=history seconds=$SECONDS"
       - name: Verify immutable raw history negative control (0005 / 42883)
