@@ -14,6 +14,22 @@ BEGIN
  THEN RAISE EXCEPTION 'CB_A_REFUND_NAME_DISPOSABLE_ONLY'; END IF;
 END
 $only_clone$;
+-- Earlier witnesses close this tenant's original site for the period.
+-- Use a fresh site so neither control changes or circumvents a period lock.
+DO $scope$
+DECLARE tenant bigint; site bigint; maker bigint; account bigint;
+BEGIN
+ SELECT id INTO STRICT tenant FROM public.tenants WHERE slug='cba-correction-race-fixture';
+ SELECT id INTO STRICT maker FROM public.users WHERE email='cba-correction-race-maker@example.invalid';
+ INSERT INTO public.sites(tenant_id,name,code,status)
+ VALUES(tenant,'CB-A refund database name site','CBA-REFUND-NAME','active') RETURNING id INTO site;
+ INSERT INTO public.staff_profiles(tenant_id,site_id,user_id,role,is_active)
+ VALUES(tenant,site,maker,'owner',true);
+ INSERT INTO public.company_accounts(tenant_id,name,account_type,opening_balance,color,is_active)
+ VALUES(tenant,'CB-A refund name cash','cash',0,'#64748b',true) RETURNING id INTO account;
+ INSERT INTO public.company_account_sites(tenant_id,account_id,site_id) VALUES(tenant,account,site);
+END
+$scope$;
 SET LOCAL ROLE service_role;
 DO $proof$
 DECLARE tenant bigint; site bigint; maker bigint; account bigint; movements_before bigint;
@@ -21,9 +37,9 @@ DECLARE tenant bigint; site bigint; maker bigint; account bigint; movements_befo
  op uuid:=gen_random_uuid(); balance numeric; outside boolean:=current_database()='pr359_cba_refund_name_only';
 BEGIN
  SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id
- WHERE t.slug='cba-correction-race-fixture' AND s.code='CBA-CR-'||t.id::text;
+ WHERE t.slug='cba-correction-race-fixture' AND s.code='CBA-REFUND-NAME';
  SELECT id INTO STRICT maker FROM public.users WHERE email='cba-correction-race-maker@example.invalid';
- SELECT id INTO STRICT account FROM public.company_accounts WHERE tenant_id=tenant AND name='CB-A receipt cash';
+ SELECT id INTO STRICT account FROM public.company_accounts WHERE tenant_id=tenant AND name='CB-A refund name cash';
  SELECT * INTO STRICT sub FROM public.powerhub_create_subscriber(tenant,site,maker,'CB-A refund name witness',
  '0000000987',NULL,NULL,'residential',gen_random_uuid(),9999);
  IF sub.subscriber_id IS NULL OR sub.replayed IS DISTINCT FROM false THEN RAISE EXCEPTION 'CB_A_REFUND_NAME_FIXTURE_DRIFT'; END IF;
