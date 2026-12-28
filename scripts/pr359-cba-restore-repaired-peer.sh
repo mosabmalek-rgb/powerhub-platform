@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# Restore the exact composed draft into a fresh provider peer on unlinked CI.
+# Never replaces the archived import; deliberately leaves all 12 guards intact.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+project=pr359-cba-independent-restore
+[[ $# -eq 1 && "${GITHUB_ACTIONS:-}" == true &&
+ "${GITHUB_REF:-}" == refs/heads/test/cba-runtime-integration-20261207 &&
+ -n "${RUNNER_TEMP:-}" && "${LOCAL_PROJECT:-}" == "$RUNNER_TEMP/$project" &&
+ -f "$LOCAL_PROJECT/supabase/config.toml" &&
+ ! -e "$LOCAL_PROJECT/supabase/.temp/project-ref" &&
+ ! -L "$LOCAL_PROJECT/supabase/.temp/project-ref" ]] || exit 2
+grep -Fxq "project_id = \"$project\"" "$LOCAL_PROJECT/supabase/config.toml"
+work="$1"
+[[ "$work" == "$RUNNER_TEMP"/cba-import.* && "${work#"$RUNNER_TEMP/"}" != */* &&
+ -d "$work" && ! -L "$work" && -s "$work/import.sql" && ! -L "$work/import.sql" ]] || exit 2
+docker_local() { docker --host unix:///var/run/docker.sock "$@"; }
+name="supabase_db_$project"
+container="$(docker_local inspect -f '{{.Id}}' "$name")"
+[[ "$container" =~ ^[a-f0-9]{64}$ &&
+ "$(docker_local inspect -f '{{.Name}}|{{.State.Running}}' "$container")" == "/$name|true" ]] || exit 2
+admin() { docker_local exec -i "$container" psql -X -w -h /var/run/postgresql -U supabase_admin -d template1 -v ON_ERROR_STOP=1 -qAt "$@" </dev/null; }
+peer=pr359_cba_repaired_package_peer
+sql() { docker_local exec -i "$container" psql -X -w -h /var/run/postgresql -U postgres -d "$peer" -v ON_ERROR_STOP=1 "$@"; }
+[[ "$(admin -c "SELECT current_user='supabase_admin' AND session_user=current_user AND inet_server_addr() IS NULL AND NOT pg_is_in_recovery()
+  AND current_setting('cron.launch_active_jobs',true)='off' AND current_setting('cron.database_name',true)='pr359_cba_cron_idle'
+  AND current_setting('pg_net.database_name',true)='pr359_cba_cron_idle'
+  AND EXISTS(SELECT 1 FROM pg_database WHERE datname='postgres' AND datallowconn)
+  AND NOT EXISTS(SELECT 1 FROM pg_database WHERE datname='$peer');")" == t ]] || exit 2
+draft="$(mktemp "$work/repaired-draft.XXXXXX")"
+fenced=false
+created=false
+cleanup() {
+ local status=$?
+ trap - EXIT
+ if [[ "$fenced" == true ]]; then admin -c 'ALTER DATABASE postgres ALLOW_CONNECTIONS true;' || status=1; fi
+ if [[ "$created" == true ]]; then admin -c "DROP DATABASE $peer;" || status=1; fi
+ rm -f -- "$draft" || status=1
+ exit "$status"
+}
+trap cleanup EXIT
+node --input-type=module - "$work" "$draft" <<'JS'
+import {readFileSync,writeFileSync} from "node:fs";
+import {createHash} from "node:crypto";
+import {composePackageRepairs} from "./scripts/pr359-cba-compose-package-repairs.mjs";
+const [work,draft]=process.argv.slice(2);
+const bytes=readFileSync(work+"/import.sql");
+const {draftSql,...evidence}=composePackageRepairs(bytes,createHash("sha256").update(bytes).digest("hex"));
+writeFileSync(draft,draftSql,{mode:0o600});
+writeFileSync(work+"/repaired-source.json",JSON.stringify(evidence),{flag:"wx",mode:0o600});
+JS
+admin -c 'ALTER DATABASE postgres ALLOW_CONNECTIONS false;'
+fenced=true
+# No background worker signals. If a worker won't leave, abort the experiment.
+drained="$(admin -c "SELECT coalesce(bool_and(pg_terminate_backend(pid,5000)),true) FROM pg_stat_activity WHERE datname='postgres' AND backend_type='client backend';")"
+[[ "$drained" == t || "$drained" == f ]]
+for ((i=0;i<100;i++)); do
+ remaining="$(admin -c "SELECT count(*) FROM pg_stat_activity WHERE datname='postgres';")"
+ [[ "$remaining" =~ ^[0-9]+$ ]]
+ [[ "$remaining" != 0 ]] || break
+ sleep .2
+done
+[[ "$remaining" == 0 ]] || { echo 'PR359_CBA_REPAIRED_PEER_TEMPLATE_BUSY' >&2; exit 1; }
+admin -c "CREATE DATABASE $peer WITH TEMPLATE postgres OWNER postgres;"
+created=true
+admin -c 'ALTER DATABASE postgres ALLOW_CONNECTIONS true;'
+fenced=false
+[[ "$(sql -qAt -c "SELECT current_database()='$peer' AND inet_server_addr() IS NULL AND NOT pg_is_in_recovery()
+  AND to_regclass('auth.users') IS NOT NULL AND to_regclass('public.tenants') IS NULL
+  AND NOT EXISTS(SELECT 1 FROM pg_namespace WHERE nspname IN ('private','powerhub_private'));" </dev/null)" == t ]]
+sql -qAt < scripts/pr359-cba-provider-fingerprint.sql | cmp -s "$work/provider-before.json" -
+cat scripts/pr359-cba-import-role-observation.sql "$draft" | sql --single-transaction -q -f -
+# These queries run on fresh connections, proving the candidate DDL committed.
+sql -qAt < scripts/pr359-cba-provider-fingerprint.sql | cmp -s "$work/provider-before.json" -
+sql -qAt < scripts/pr359-cba-candidate-catalog.sql > "$work/repaired-peer-catalog.json"
+docker_local exec "$container" pg_dump -w -h /var/run/postgresql -U postgres -d "$peer" \
+ --schema-only --schema=public --schema=private --schema=powerhub_private --strict-names --format=plain --no-comments --no-security-labels > "$work/repaired-peer-dump.sql"
+sql -qAt <<'SQL' > "$work/repaired-peer-empty.txt"
+BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SELECT format('SELECT %L WHERE EXISTS(SELECT 1 FROM %I.%I LIMIT 1);',n.nspname||'.'||c.relname,n.nspname,c.relname)
+ FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+ WHERE n.nspname IN ('public','private','powerhub_private') AND c.relkind IN ('r','p')
+ AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_class'::regclass AND d.objid=c.oid AND d.deptype='e')
+\gexec
+SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+ WHERE n.nspname IN ('public','private','powerhub_private') AND c.relkind IN ('r','p')
+ AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_class'::regclass AND d.objid=c.oid AND d.deptype='e');
+ROLLBACK;
+SQL
+[[ "$(cat "$work/repaired-peer-empty.txt")" =~ ^[1-9][0-9]*$ ]]
+echo 'PR359_CBA_REPAIRED_PEER_COMMIT_OBSERVED disposable=true hosted=false'

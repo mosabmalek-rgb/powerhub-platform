@@ -42,7 +42,7 @@ done
  { echo 'PR359_CBA_INDEPENDENT_CRON_WORKER_NOT_DISABLED' >&2; exit 1; }
 bash scripts/pr359-cba-park-cron-launcher.sh pr359-cba-independent-restore; echo 'PR359_CBA_INDEPENDENT_CRON_WORKER_DISABLED; disposable only'
 work="$(mktemp -d "$RUNNER_TEMP/cba-import.XXXXXX")"
-trap 'rm -f -- "$work/import.sql" "$work/catalog.json" "$work/restored.sql" "$work/baseline-public.sql" "${work}/baseline-catalog.json" "$work/reference-seed-committed-local.sql" "$work/reference-seed-committed-observed.json" "${work}/reference-seed-committed-counts.json" "$work/runtime-clone-catalog.json" "$work/runtime-clone-seed.json" "$work/provisioning-overlay-before.json" "$work/provisioning-overlay-after.json" "$work/provisioning-overlay-evidence.json" "$work/provider-before.json" "$work/provider-after.json" "$work/provider-restore-evidence.json" "$work/provider-components-before.json" "$work/provider-components-after.json" "$work/local-realtime-rollback.json" "$work/local-offline-issuer-fence.json" "$work/local-offline-issuer-race.json" "$work/local-a2-legacy-window.log" "$work/local-a2-dispatch-boundary.log" "$work/local-a2-overdue-projected.sql" "$work/local-a2-hosted-legacy-counts.sql" "$work/local-a2-legacy-refund-proof.txt" "$work/local-v2-preflight.json" "$work/local-staff-capacity-race.json" "$work/local-accounting-document-closure.json" "$work/local-collector-race.json" "$work/local-finance-fk-replay.log" "$work/restored-lock-cohort.txt" "$work/restored-target-catalog-readiness.json"; rmdir -- "$work"' EXIT
+trap 'rm -f -- "$work/repaired-source.json" "$work/repaired-peer-catalog.json" "$work/repaired-peer-dump.sql" "$work/repaired-peer-empty.txt" "$work/import.sql" "$work/catalog.json" "$work/restored.sql" "$work/baseline-public.sql" "${work}/baseline-catalog.json" "$work/reference-seed-committed-local.sql" "$work/reference-seed-committed-observed.json" "${work}/reference-seed-committed-counts.json" "$work/runtime-clone-catalog.json" "$work/runtime-clone-seed.json" "$work/provisioning-overlay-before.json" "$work/provisioning-overlay-after.json" "$work/provisioning-overlay-evidence.json" "$work/provider-before.json" "$work/provider-after.json" "$work/provider-restore-evidence.json" "$work/provider-components-before.json" "$work/provider-components-after.json" "$work/local-realtime-rollback.json" "$work/local-offline-issuer-fence.json" "$work/local-offline-issuer-race.json" "$work/local-a2-legacy-window.log" "$work/local-a2-dispatch-boundary.log" "$work/local-a2-overdue-projected.sql" "$work/local-a2-hosted-legacy-counts.sql" "$work/local-a2-legacy-refund-proof.txt" "$work/local-v2-preflight.json" "$work/local-staff-capacity-race.json" "$work/local-accounting-document-closure.json" "$work/local-collector-race.json" "$work/local-finance-fk-replay.log" "$work/restored-lock-cohort.txt" "$work/restored-target-catalog-readiness.json"; rmdir -- "$work"' EXIT
 # Capture fresh provider defaults without modifying them. The temporary
 # import adapter refuses any difference, and final dump parity includes them.
 docker_local exec "$container" pg_dump -w -h /var/run/postgresql -U postgres -d postgres \
@@ -82,6 +82,7 @@ echo PR359_CBA_INDEPENDENT_RESTORE_PG_TRGM_PREREQUISITE_PASS
 # across the disposable application import.
 sql -qAt < scripts/pr359-cba-provider-fingerprint.sql > "$work/provider-before.json"; sql -qAt < scripts/pr359-cba-provider-components.sql > "$work/provider-components-before.json"
 node scripts/pr359-cba-provider-fingerprint.mjs "$work/provider-before.json" "$work/provider-before.json" >/dev/null
+bash scripts/pr359-cba-restore-repaired-peer.sh "$work"
 echo PR359_CBA_INDEPENDENT_RESTORE_BEGIN
 # Use the existing owner context, no escalation or error suppression. If any
 # dependency, owner, ACL, or schema definition fails, rollback the entire import.
@@ -172,6 +173,7 @@ ROLLBACK;
 SQL
 echo 'PR359_CBA_INDEPENDENT_RESTORE_EMPTY_BOUNDARY_PASS relations=49; FULL_SCHEMA_ACCEPTANCE=FALSE; CB_A_FINAL_APPROVED=FALSE'
 node scripts/pr359-cba-restore-parity.mjs "$package" "$work" "$RUNNER_TEMP/cba-independent-parity-report.json"
+node scripts/pr359-cba-verify-repaired-peer.mjs "$work" "$RUNNER_TEMP/cba-package-repair-disposable-restore.json"
 # A schema-only baseline must contain no rows in any application table, not
 # just the previously selected operational boundary. Use the verified catalog
 # identity list and a read-only transaction; never inspect managed schemas.
