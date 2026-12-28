@@ -14,6 +14,38 @@ BEGIN
  THEN RAISE EXCEPTION 'CB_A_REFUND_NAME_DISPOSABLE_ONLY'; END IF;
 END
 $only_clone$;
+\if :{?cba_refund_local_overlay}
+  \if :cba_refund_local_overlay
+DO $overlay$
+DECLARE target regprocedure:='public.powerhub_cba_deposit_receipt_lot_balance(bigint,bigint,bigint,bigint,timestamp with time zone)'::regprocedure;
+ source_definition text; body text; metadata jsonb;
+ old_guard constant text:=$guard$IF current_database()<>'pr359_runtime_integration_test' THEN RAISE EXCEPTION 'CBA_DISPOSABLE_ONLY'; END IF;$guard$;
+ test_guard constant text:=$guard$IF NOT (current_database()='pr359_cba_refund_name_only' AND inet_server_addr() IS NULL
+ AND NOT pg_is_in_recovery()
+ AND current_setting('cron.launch_active_jobs',true) IS NOT DISTINCT FROM 'off'
+ AND current_setting('cron.database_name',true) IS NOT DISTINCT FROM 'pr359_cba_cron_idle'
+ AND current_setting('pg_net.database_name',true) IS NOT DISTINCT FROM 'pr359_cba_cron_idle')
+ THEN RAISE EXCEPTION 'CBA_DISPOSABLE_ONLY'; END IF;$guard$;
+BEGIN
+ IF current_database()<>'pr359_cba_refund_name_only' THEN RAISE EXCEPTION 'CB_A_REFUND_OVERLAY_WRONG_CLONE'; END IF;
+ SELECT pg_get_functiondef(p.oid),p.prosrc,to_jsonb(p)-'prosrc' INTO STRICT source_definition,body,metadata
+ FROM pg_proc p WHERE p.oid=target::oid AND p.provolatile='s' AND NOT p.prosecdef
+  AND has_function_privilege('service_role',p.oid,'EXECUTE')
+  AND NOT has_function_privilege('anon',p.oid,'EXECUTE')
+  AND NOT has_function_privilege('authenticated',p.oid,'EXECUTE');
+ IF encode(sha256(convert_to(body,'UTF8')),'hex')<>'b7b56db212214a54b3021e109ab1dbcaf10d77cc6d71b3d0360b1ecf0da3cd08'
+ OR cardinality(string_to_array(source_definition,old_guard))<>2 THEN
+  RAISE EXCEPTION 'CB_A_REFUND_OVERLAY_SOURCE_DRIFT';
+ END IF;
+ EXECUTE replace(source_definition,old_guard,test_guard);
+ IF NOT EXISTS(SELECT 1 FROM pg_proc p WHERE p.oid=target::oid
+  AND to_jsonb(p)-'prosrc'=metadata AND p.prosrc=replace(body,old_guard,test_guard))
+ THEN RAISE EXCEPTION 'CB_A_REFUND_OVERLAY_METADATA_DRIFT'; END IF;
+END
+$overlay$;
+SELECT set_config('powerhub.cba_refund_test_only_overlay','true',true);
+  \endif
+\endif
 -- Earlier witnesses close this tenant's original site for the period.
 -- Use a fresh site so neither control changes or circumvents a period lock.
 DO $scope$
@@ -33,8 +65,10 @@ $scope$;
 SET LOCAL ROLE service_role;
 DO $proof$
 DECLARE tenant bigint; site bigint; maker bigint; account bigint; movements_before bigint;
- sub record; receipt record; refund record; message text;
+ sub record; receipt record; refund record; replay record; message text;
  op uuid:=gen_random_uuid(); balance numeric; outside boolean:=current_database()='pr359_cba_refund_name_only';
+ local_overlay boolean:=current_setting('powerhub.cba_refund_test_only_overlay',true) IS NOT DISTINCT FROM 'true';
+ deny_refund boolean:=outside AND NOT local_overlay;
 BEGIN
  SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id
  WHERE t.slug='cba-correction-race-fixture' AND s.code='CBA-REFUND-NAME';
@@ -50,17 +84,17 @@ BEGIN
  BEGIN
   SELECT * INTO STRICT refund FROM public.powerhub_refund_subscriber_security_deposit(tenant,site,maker,sub.subscriber_id,19.25,
    'CBA-REFUND-NAME-PROOF-REFUND',account,'cash',NULL,op,false);
-  IF outside OR refund.payment_id IS NULL OR refund.refunded_amount IS DISTINCT FROM 19.25::numeric
+  IF deny_refund OR refund.payment_id IS NULL OR refund.refunded_amount IS DISTINCT FROM 19.25::numeric
    OR refund.applied_to_invoices IS DISTINCT FROM 0::numeric
    THEN RAISE EXCEPTION 'CB_A_REFUND_NAME_UNEXPECTED_OUTCOME'; END IF;
  EXCEPTION WHEN raise_exception THEN
   GET STACKED DIAGNOSTICS message=MESSAGE_TEXT;
-  IF NOT outside OR message IS DISTINCT FROM 'CBA_DISPOSABLE_ONLY' THEN RAISE; END IF;
+  IF NOT deny_refund OR message IS DISTINCT FROM 'CBA_DISPOSABLE_ONLY' THEN RAISE; END IF;
  END;
  SELECT sum(CASE l.direction WHEN 'credit' THEN l.amount ELSE -l.amount END) INTO balance
  FROM public.subscriber_balance_ledger l WHERE l.tenant_id=tenant AND l.site_id=site AND l.subscriber_id=sub.subscriber_id
  AND l.balance_type='security_deposit';
- IF outside THEN
+ IF deny_refund THEN
   IF balance IS DISTINCT FROM 19.25::numeric
    OR (SELECT count(*) FROM public.payments p WHERE p.tenant_id=tenant AND p.site_id=site AND p.subscriber_id=sub.subscriber_id)<>1
    OR EXISTS(SELECT 1 FROM public.offline_sync_operations o WHERE o.client_operation_id=op::text)
@@ -72,7 +106,18 @@ BEGIN
    NOT EXISTS(SELECT 1 FROM public.account_transactions a WHERE a.tenant_id=tenant AND a.account_id=account
     AND a.related_payment_id=refund.payment_id AND a.transaction_type='withdrawal' AND a.amount=19.25)
    THEN RAISE EXCEPTION 'CB_A_REFUND_NAME_POSITIVE_CONTROL_LEDGER_MISMATCH'; END IF;
+  IF local_overlay THEN
+   SELECT * INTO STRICT replay FROM public.powerhub_refund_subscriber_security_deposit(tenant,site,maker,sub.subscriber_id,19.25,
+    'CBA-REFUND-NAME-PROOF-REFUND',account,'cash',NULL,op,false);
+   IF refund.replayed IS DISTINCT FROM false OR replay.replayed IS DISTINCT FROM true
+    OR replay.payment_id IS DISTINCT FROM refund.payment_id
+    OR (SELECT count(*) FROM public.account_transactions a WHERE a.tenant_id=tenant AND a.account_id=account)<>movements_before+1
+    OR (SELECT count(*) FROM public.offline_sync_operations o WHERE o.client_operation_id=op::text)<>1
+   THEN RAISE EXCEPTION 'CB_A_REFUND_OVERLAY_REPLAY_DUPLICATED'; END IF;
+   RAISE NOTICE 'PR359_CBA_REFUND_ALTERNATE_LOCAL_REPAIR_PASS replayed=true one_movement=true original_acl_preserved=true hosted=false';
+  ELSE
   RAISE NOTICE 'PR359_CBA_REFUND_ORIGINAL_DATABASE_POSITIVE_CONTROL_PASS amount=19.25 hosted=false';
+  END IF;
  END IF;
 END
 $proof$;
