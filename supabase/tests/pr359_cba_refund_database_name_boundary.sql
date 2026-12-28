@@ -66,6 +66,9 @@ SET LOCAL ROLE service_role;
 DO $proof$
 DECLARE tenant bigint; site bigint; maker bigint; account bigint; movements_before bigint;
  sub record; receipt record; refund record; replay record; message text;
+ checker bigint; opening jsonb; posted jsonb; posted_again jsonb; report jsonb;
+ receipt_entry bigint; refund_entry bigint; period_key text:=to_char(now() AT TIME ZONE 'Asia/Gaza','YYYY-MM');
+ cutoff date:=(now() AT TIME ZONE 'Asia/Gaza')::date-1;
  op uuid:=gen_random_uuid(); balance numeric; outside boolean:=current_database()='pr359_cba_refund_name_only';
  local_overlay boolean:=current_setting('powerhub.cba_refund_test_only_overlay',true) IS NOT DISTINCT FROM 'true';
  deny_refund boolean:=outside AND NOT local_overlay;
@@ -74,12 +77,31 @@ BEGIN
  WHERE t.slug='cba-correction-race-fixture' AND s.code='CBA-REFUND-NAME';
  SELECT id INTO STRICT maker FROM public.users WHERE email='cba-correction-race-maker@example.invalid';
  SELECT id INTO STRICT account FROM public.company_accounts WHERE tenant_id=tenant AND name='CB-A refund name cash';
+ IF local_overlay THEN
+  SELECT id INTO STRICT checker FROM public.users WHERE email='cba-correction-race-checker@example.invalid';
+  IF public.powerhub_financial_gl_zero_opening_preflight(tenant,site,cutoff) IS DISTINCT FROM true
+   THEN RAISE EXCEPTION 'CB_A_REFUND_OVERLAY_GL_NONEMPTY'; END IF;
+  opening:=public.powerhub_financial_gl_opening_create(tenant,site,maker,cutoff,
+   'ZERO-OPENING:CB-A-REFUND-NAME','Synthetic refund name opening','cba-refund-name-opening','[]'::jsonb);
+  posted:=public.powerhub_financial_gl_opening_post(tenant,site,(opening->>'openingId')::bigint,checker);
+  IF posted->>'status' IS DISTINCT FROM 'posted' OR (posted->>'zeroOpening')::boolean IS DISTINCT FROM true
+   THEN RAISE EXCEPTION 'CB_A_REFUND_OVERLAY_GL_OPENING'; END IF;
+ END IF;
  SELECT * INTO STRICT sub FROM public.powerhub_create_subscriber(tenant,site,maker,'CB-A refund name witness',
  '0000000987',NULL,NULL,'residential',gen_random_uuid(),9999);
  IF sub.subscriber_id IS NULL OR sub.replayed IS DISTINCT FROM false THEN RAISE EXCEPTION 'CB_A_REFUND_NAME_FIXTURE_DRIFT'; END IF;
  SELECT * INTO STRICT receipt FROM public.powerhub_record_security_deposit_receipt(tenant,site,maker,sub.subscriber_id,
  'CBA-REFUND-NAME-PROOF-RECEIPT',19.25,account,'cash',NULL,gen_random_uuid());
  IF receipt.payment_id IS NULL THEN RAISE EXCEPTION 'CB_A_REFUND_NAME_RECEIPT_MISSING'; END IF;
+ IF local_overlay THEN
+  posted:=public.powerhub_financial_gl_post_source(tenant,site,'payment',receipt.payment_id,checker);
+  receipt_entry:=(posted->>'entryId')::bigint;
+  IF posted->>'status' IS DISTINCT FROM 'posted'
+   OR (SELECT count(*) FROM public.financial_gl_lines l WHERE l.entry_id=receipt_entry)<>2
+   OR (SELECT count(*) FROM public.financial_gl_lines l WHERE l.entry_id=receipt_entry AND l.amount=19.25
+    AND ((l.account_code='1010' AND l.side='debit') OR (l.account_code='2260' AND l.side='credit')))<>2
+  THEN RAISE EXCEPTION 'CB_A_REFUND_OVERLAY_GL_RECEIPT'; END IF;
+ END IF;
  SELECT count(*) INTO movements_before FROM public.account_transactions a WHERE a.tenant_id=tenant AND a.account_id=account;
  BEGIN
   SELECT * INTO STRICT refund FROM public.powerhub_refund_subscriber_security_deposit(tenant,site,maker,sub.subscriber_id,19.25,
@@ -114,6 +136,29 @@ BEGIN
     OR (SELECT count(*) FROM public.account_transactions a WHERE a.tenant_id=tenant AND a.account_id=account)<>movements_before+1
     OR (SELECT count(*) FROM public.offline_sync_operations o WHERE o.client_operation_id=op::text)<>1
    THEN RAISE EXCEPTION 'CB_A_REFUND_OVERLAY_REPLAY_DUPLICATED'; END IF;
+   posted:=public.powerhub_financial_gl_post_source(tenant,site,'payment',refund.payment_id,checker);
+   refund_entry:=(posted->>'entryId')::bigint;
+   IF posted->>'status' IS DISTINCT FROM 'posted' OR refund_entry IS NOT DISTINCT FROM receipt_entry
+    OR (SELECT count(*) FROM public.financial_gl_lines l WHERE l.entry_id=refund_entry)<>2
+    OR (SELECT count(*) FROM public.financial_gl_lines l WHERE l.entry_id=refund_entry AND l.amount=19.25
+     AND ((l.account_code='2260' AND l.side='debit') OR (l.account_code='1010' AND l.side='credit')))<>2
+   THEN RAISE EXCEPTION 'CB_A_REFUND_OVERLAY_GL_REFUND'; END IF;
+   posted_again:=public.powerhub_financial_gl_post_source(tenant,site,'payment',refund.payment_id,checker);
+   IF (posted_again->>'alreadyPosted')::boolean IS DISTINCT FROM true
+    OR (posted_again->>'entryId')::bigint IS DISTINCT FROM refund_entry
+    OR (SELECT count(*) FROM public.financial_gl_entries e WHERE e.tenant_id=tenant AND e.site_id=site
+     AND e.source_type='payment' AND e.source_id IN (receipt.payment_id::text,refund.payment_id::text))<>2
+    OR EXISTS(SELECT 1 FROM public.notification_messages n WHERE n.tenant_id=tenant AND n.payment_id=refund.payment_id)
+   THEN RAISE EXCEPTION 'CB_A_REFUND_OVERLAY_GL_REPLAY_OR_MESSAGE'; END IF;
+   report:=public.powerhub_financial_gl_subledger_reconciliation(tenant,site,period_key);
+   IF (report->'securityDepositAccounting'->>'ledgerNet')::numeric IS DISTINCT FROM 0::numeric
+    OR (report->'securityDepositAccounting'->>'glLiabilityNet')::numeric IS DISTINCT FROM 0::numeric
+    OR (report->'securityDepositAccounting'->>'candidateNumericallyMatched')::boolean IS DISTINCT FROM true
+    OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements(report->'checks') c WHERE c->>'code'='1010'
+     AND (c->>'glBalance')::numeric=0 AND (c->>'subledgerBalance')::numeric=0 AND c->>'status'='MATCHED')
+    OR report->>'accountingCertification' IS DISTINCT FROM 'NOT_CERTIFIED'
+   THEN RAISE EXCEPTION 'CB_A_REFUND_OVERLAY_GL_RECONCILIATION'; END IF;
+   RAISE NOTICE 'PR359_CBA_REFUND_ALTERNATE_LOCAL_GL_PASS receipt=19.25 refund=19.25 cash=0 liability=0 replayed=true messages=0 certified=false hosted=false';
    RAISE NOTICE 'PR359_CBA_REFUND_ALTERNATE_LOCAL_REPAIR_PASS replayed=true one_movement=true original_acl_preserved=true hosted=false';
   ELSE
   RAISE NOTICE 'PR359_CBA_REFUND_ORIGINAL_DATABASE_POSITIVE_CONTROL_PASS amount=19.25 hosted=false';
