@@ -32,7 +32,8 @@ function fixture(){
 test("aggregates four successful same-revision workflows without claiming final acceptance",()=>{
  const r=evaluateUnifiedCandidate(...fixture());
  assert.equal(r.technicalCandidatePassed,true);assert.equal(r.cbAFinalAccepted,false);
- assert.equal(r.runs.reduce((sum,x)=>sum+x.jobCount,0),25);
+ assert.equal(r.runs.reduce((sum,x)=>sum+x.jobCount,0),26);
+ assert.equal(requiredRuns.at(-1).jobs.includes("disposable-provider-build-probe"),true);
  assert.equal(r.unresolvedGates.length,7);
  assert.equal(r.unresolvedGates.includes("HISTORICAL_REPLAY_ACCEPTANCE"),false);
  assert.equal(r.unresolvedGates.includes("FULL_RUNTIME_BROWSER_ACCEPTANCE"),true);

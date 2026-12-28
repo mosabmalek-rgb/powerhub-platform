@@ -27,7 +27,7 @@ export const requiredRuns = [
   "accrual-lock-boundary","caller-inventory",
   ...["shared","server","pages","client-libs","components"].map(area=>`regression (${area})`)]},
  {name:"CB-A local historical schema replay and draft composition",workflowId:444438027,jobs:[
-  "historical-schema","independent-schema-restore"]},
+  "historical-schema","independent-schema-restore","disposable-provider-build-probe"]},
 ];
 const requiredEvidence=["verified-candidate-manifest.txt","independent-parity-report.json",
  "local-accounting-document-closure.json","local-v2-preflight.json","local-browser-evidence.json",

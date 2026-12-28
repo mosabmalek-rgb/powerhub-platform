@@ -214,18 +214,29 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Prepare second fresh unlinked project on independent runner
         run: bash scripts/pr359-cba-prepare-local-project.sh pr359-cba-independent-restore
-      - name: Start second disposable local stack without application migrations
+      - name: Start independent disposable stack on the exact reviewed build
         run: |
           set -euo pipefail
+          [[ "$LOCAL_PROJECT" == "$RUNNER_TEMP/pr359-cba-independent-restore" ]]
           cd "$LOCAL_PROJECT"
           test ! -e supabase/.temp/project-ref
+          test ! -L supabase/.temp/project-ref
           test -z "$(find supabase/migrations -maxdepth 1 -name '*.sql' -print)"
+          docker_local() { docker --host unix:///var/run/docker.sock "$@"; }
+          name=supabase_db_pr359-cba-independent-restore
+          if docker_local inspect "$name" >/dev/null 2>&1; then exit 2; fi
+          mkdir -p supabase/.temp
+          test ! -e supabase/.temp/postgres-version
+          test ! -L supabase/.temp/postgres-version
+          printf '%s\n' 17.12.0.012 > supabase/.temp/postgres-version
           # Preserve Auth, REST, Realtime, Storage and browser checks on
           # the independent runner; omit dashboard and log collection only.
           SECONDS=0
           supabase start --exclude studio,logflare,vector
-          test "$(docker --host unix:///var/run/docker.sock inspect -f '{{.State.Running}}' supabase_db_pr359-cba-independent-restore)" = true
-          echo "POWERHUB_CBA_LOCAL_STACK_START profile=independent seconds=$SECONDS"
+          test "$(docker_local inspect -f '{{.State.Running}}' "$name")" = true
+          observed="$(docker_local inspect -f '{{.Config.Image}}' "$name")"
+          [[ "$observed" =~ ^(public\.ecr\.aws/|docker\.io/)?supabase/postgres:17\.12\.0\.012$ ]]
+          echo "POWERHUB_CBA_LOCAL_STACK_START profile=independent build=17.12.0.012 seconds=$SECONDS"
       - name: Import and compare expanded schema independently
         run: bash scripts/pr359-cba-independent-restore.sh
       - name: Record exact pgcrypto managed custody from the disposable provider
