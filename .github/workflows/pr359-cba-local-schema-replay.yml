@@ -289,6 +289,23 @@ jobs:
           path: ${{ runner.temp }}/cba-package-repair-disposable-restore.json
           if-no-files-found: error
           retention-days: 14
+      - name: Verify schema-only top-level commands on the exact restored archive
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/cba-verified-baseline-candidate"
+          checksum="$(awk '$2=="verified-import.sql" {print $1}' "$dir/SHA256SUMS")"
+          [[ "$checksum" =~ ^[0-9a-f]{64}$ ]]
+          python3 scripts/pr359-cba-audit-inert-import.test.py
+          report="$RUNNER_TEMP/cba-inert-import-static-evidence.json"
+          python3 scripts/pr359-cba-audit-inert-import.py "$dir/verified-import.sql" "$checksum" > "$report"
+          cat "$report"
+      - name: Upload schema-only command census
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-inert-import-static-evidence
+          path: ${{ runner.temp }}/cba-inert-import-static-evidence.json
+          if-no-files-found: error
+          retention-days: 14
       - name: Upload exact independently restored baseline candidate
         uses: actions/upload-artifact@v4
         with:

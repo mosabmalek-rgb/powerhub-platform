@@ -15,6 +15,7 @@ test("identical custody is a functional check but never release approval",()=>{
 });
 test("reports changed custody and additional raw grants even with unchanged effective access",()=>{
  const source=make("supabase_admin"),target=make("postgres");
+ source.rows.forEach(r=>r.acl.push(["supabase_admin","postgres","EXECUTE",true]));
  target.rows[0].acl.push(["postgres","dashboard_user","EXECUTE",false]);
  const r=comparePgcryptoCustody(source,target);
  assert.equal(r.runtimeContractMatched,true);assert.equal(r.needsCustodyReview,true);

@@ -28,7 +28,10 @@ function validate(input){
    assert.equal(grantor,r.owner,"unexpected delegated grantor");
    assert.ok(["PUBLIC",...roles].includes(grantee),"unknown managed grant recipient");
    assert.equal(privilege,"EXECUTE");
-   assert.ok(typeof grantable==="boolean"&&(!grantable||grantee===r.owner),"non-owner grant option");
+   // The exact archived provider explicitly delegates EXECUTE WITH GRANT OPTION
+   // to postgres; the fresh provider makes postgres the owner instead.
+   const archivedPostgresGrant=r.owner==="supabase_admin"&&grantor==="supabase_admin"&&grantee==="postgres";
+   assert.ok(typeof grantable==="boolean"&&(!grantable||grantee===r.owner||archivedPostgresGrant),"unreviewed non-owner grant option");
    assert.ok(!ids.has(grantee),"duplicate grant recipient");ids.add(grantee);
   }
   assert.ok(r.acl.some(x=>x[1]==="PUBLIC"&&!x[3]),"changed public execute grant");
