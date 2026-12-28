@@ -579,7 +579,7 @@ async function verifyProductionWorkerOriginLoss() {
   const controlled = new Promise<void>(resolve => {
     navigator.serviceWorker.addEventListener("controllerchange", () => resolve(), { once: true });
   });
-  const registration = await navigator.serviceWorker.register("/sw.js?v=8");
+  const registration = await navigator.serviceWorker.register("/sw.js?v=9");
   await navigator.serviceWorker.ready;
   if (!navigator.serviceWorker.controller) await controlled;
   check(navigator.serviceWorker.controller?.scriptURL === registration.active?.scriptURL,

@@ -597,7 +597,7 @@ try {
 
   await navigate("cold");
   await until("Production service worker did not claim the document", () =>
-    evaluate('navigator.serviceWorker.controller?.scriptURL.endsWith("/sw.js?v=8")'));
+    evaluate('navigator.serviceWorker.controller?.scriptURL.endsWith("/sw.js?v=9")'));
   if(realAuth){
     const readLease=`(async()=>{
       if(!(await indexedDB.databases()).some(d=>d.name==="powerhub-offline-auth")) return null;
@@ -1031,7 +1031,7 @@ try {
         const fieldButton='[...document.querySelectorAll("button")].find(b=>b.textContent.trim()==="إصدار أو تجديد التصريح"&&!b.disabled)';
         await tabGo(fieldPath+"?authorized-mounted-online");
         await until("Authorized field app is not ready on the second device",()=>
-          inTab(`Boolean((${fieldButton}) && navigator.serviceWorker.controller?.scriptURL.endsWith("/sw.js?v=8"))`));
+          inTab(`Boolean((${fieldButton}) && navigator.serviceWorker.controller?.scriptURL.endsWith("/sw.js?v=9"))`));
         await askMountedParent({type:"cba-mounted-field-arm"});
         assert.equal(await inTab(`(()=>{(${fieldButton}).click();return true;})()`),true);
         await until("Real field UI did not issue and store a matching grant",()=>inTab(
@@ -1049,7 +1049,7 @@ try {
         await tabGo(coldPath);
         const rosterOption=`document.querySelector('select[aria-label="المشترك"] option[value="${mountedSubscriber}"]')`;
         await until("Cold mounted field did not restore its own signed roster without network",()=>inTab(
-          `navigator.onLine===false && navigator.serviceWorker.controller?.scriptURL.endsWith("/sw.js?v=8") &&
+          `navigator.onLine===false && navigator.serviceWorker.controller?.scriptURL.endsWith("/sw.js?v=9") &&
           location.search==="?authorized-mounted-cold" && !globalThis.cbaOriginalMountedDocument &&
           Boolean(${rosterOption})`));
         assert.equal(await inTab(`(()=>{
