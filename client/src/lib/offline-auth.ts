@@ -27,10 +27,23 @@ export type OfflineAuthLease = {
   expiresAt: number;
 };
 
-type StoredLease = OfflineAuthLease & {
+type ProjectLease = OfflineAuthLease & { projectOrigin: string; revocationFence?: string };
+
+function currentOfflineAuthProjectOrigin(): string | null {
+  const value = import.meta.env?.VITE_SUPABASE_URL;
+  if (typeof value !== "string" || !value ||
+      !/^https?:\/\/[^/?#@\\\s]+\/?$/i.test(value)) return null;
+  try {
+    const url = new URL(value);
+    if (!url.hostname || url.username || url.password || url.pathname !== "/" ||
+        url.search || url.hash) return null;
+    return url.origin;
+  } catch { return null; }
+}
+
+type StoredLease = ProjectLease & {
   id: typeof LEASE_KEY;
   signature: string;
-  revocationFence?: string;
 };
 
 type StoredKey = {
@@ -155,7 +168,8 @@ async function deleteObservedExpiredLease(observed: StoredLease) {
         const current = request.result as StoredLease | undefined;
         if (current && current.userId === observed.userId &&
           current.issuedAt === observed.issuedAt && current.expiresAt === observed.expiresAt &&
-          current.signature === observed.signature && current.revocationFence === observed.revocationFence) {
+          current.signature === observed.signature && current.revocationFence === observed.revocationFence &&
+          current.projectOrigin === observed.projectOrigin) {
           store.delete(LEASE_KEY);
         }
       };
@@ -249,13 +263,10 @@ async function getDeviceKey() {
   return (await installDeviceRecord({ id: DEVICE_KEY, key } satisfies StoredKey)).key;
 }
 
-function leasePayload(lease: OfflineAuthLease & { revocationFence?: string }) {
+function leasePayload(lease: ProjectLease) {
   return JSON.stringify([
-    lease.revocationFence === undefined ? "powerhub-offline-auth-v1" : "powerhub-offline-auth-v2",
-    lease.userId,
-    lease.issuedAt,
-    lease.expiresAt,
-    ...(lease.revocationFence === undefined ? [] : [lease.revocationFence]),
+    "powerhub-offline-auth-v3", lease.projectOrigin, lease.userId,
+    lease.issuedAt, lease.expiresAt, lease.revocationFence ?? null,
   ]);
 }
 
@@ -272,7 +283,7 @@ function base64UrlToBytes(value: string) {
   return Uint8Array.from(binary, (character) => character.charCodeAt(0));
 }
 
-async function signLease(lease: OfflineAuthLease & { revocationFence?: string }) {
+async function signLease(lease: ProjectLease) {
   const key = await getDeviceKey();
   const data = new TextEncoder().encode(leasePayload(lease));
   const signature = await crypto.subtle.sign("HMAC", key, data);
@@ -303,13 +314,15 @@ export async function renewOfflineAuthLease(userId: string): Promise<OfflineAuth
   try {
     const fence = readOfflineAuthRevocationFence();
     if (fence === undefined) return null;
+    const projectOrigin = currentOfflineAuthProjectOrigin();
+    if (!projectOrigin) return null;
     const issuedAt = Date.now();
     const lease: OfflineAuthLease = {
       userId,
       issuedAt,
       expiresAt: issuedAt + OFFLINE_AUTH_LEASE_MS,
     };
-    const bound = { ...lease, ...(fence === null ? {} : { revocationFence: fence }) };
+    const bound: ProjectLease = { ...lease, projectOrigin, ...(fence === null ? {} : { revocationFence: fence }) };
     const signature = await signLease(bound);
     if (readOfflineAuthRevocationFence() !== fence) return null;
     await writeRecord(LEASE_STORE, { id: LEASE_KEY, ...bound, signature } satisfies StoredLease);
@@ -323,8 +336,12 @@ export async function getValidOfflineAuthLease(expectedUserId?: string): Promise
   try {
     const fence = readOfflineAuthRevocationFence();
     if (fence === undefined) return null;
+    const projectOrigin = currentOfflineAuthProjectOrigin();
+    if (!projectOrigin) return null;
     const stored = await readRecord<StoredLease>(LEASE_STORE, LEASE_KEY);
-    if (!stored) return null;
+    // Legacy leases cannot prove which project authenticated them. Do not
+    // hydrate them on a clean launch; leave storage and pending drafts intact.
+    if (!stored || stored.projectOrigin !== projectOrigin) return null;
     const observedAt = Date.now();
     if (observedAt < stored.issuedAt) return null;
     if (stored.expiresAt <= observedAt) {

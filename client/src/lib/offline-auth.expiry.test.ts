@@ -57,6 +57,7 @@ function leaseStorage() {
 
 describe("signed offline lease boundary", () => {
   beforeEach(() => {
+    vi.stubEnv("VITE_SUPABASE_URL", "https://trial-auth.invalid");
     const values = new Map<string, string>();
     vi.stubGlobal("window", { localStorage: {
       getItem: (key: string) => values.get(key) ?? null,
@@ -66,6 +67,7 @@ describe("signed offline lease boundary", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
   });
 
   it("keeps one authoritative signing key when two first renewals overlap", async () => {
@@ -117,6 +119,33 @@ describe("signed offline lease boundary", () => {
     expect(await getValidOfflineAuthLease("disposable-user")).toBeNull();
   });
 
+  it("requires a fresh online lease when the same web origin switches projects", async () => {
+    const storage = leaseStorage();
+    vi.stubGlobal("indexedDB", storage.indexedDB);
+    vi.stubGlobal("crypto", webcrypto);
+    const connectivity = { onLine: true };
+    vi.stubGlobal("navigator", connectivity);
+    const prior = await renewOfflineAuthLease("same-user");
+    expect(prior).not.toBeNull();
+    const row = storage.lease.get("active") as Record<string, unknown>;
+    expect(row.projectOrigin).toBe("https://trial-auth.invalid");
+    connectivity.onLine = false;
+    vi.stubEnv("VITE_SUPABASE_URL", "https://clean-auth.invalid/");
+    expect(await getValidOfflineAuthLease("same-user")).toBeNull();
+    expect(storage.lease.get("active")).toEqual(row);
+    expect(await renewOfflineAuthLease("same-user")).toBeNull();
+    storage.lease.set("active", { ...row, projectOrigin: "https://clean-auth.invalid" });
+    expect(await getValidOfflineAuthLease("same-user")).toBeNull();
+    delete row.projectOrigin;
+    storage.lease.set("active", row);
+    expect(await getValidOfflineAuthLease("same-user")).toBeNull();
+    connectivity.onLine = true;
+    const renewed = await renewOfflineAuthLease("same-user");
+    expect(renewed).not.toBeNull();
+    connectivity.onLine = false;
+    expect(await getValidOfflineAuthLease("same-user")).toEqual(renewed);
+  });
+
   it("rejects an old signed row after logout and accepts a freshly issued lease", async () => {
     const storage = leaseStorage();
     vi.stubGlobal("indexedDB", storage.indexedDB);
@@ -140,6 +169,7 @@ it("denies a signed lease if the clock goes before its issuance", async () => {
   vi.stubGlobal("navigator", { onLine: true });
   const values = new Map<string,string>();
   vi.stubGlobal("window", { localStorage: { getItem: (key: string) => values.get(key) ?? null } });
+  vi.stubEnv("VITE_SUPABASE_URL", "http://127.0.0.1:54321");
   const issued = 1_820_000_000_000;
   const clock = vi.spyOn(Date,"now").mockReturnValue(issued);
   try {
@@ -153,5 +183,6 @@ it("denies a signed lease if the clock goes before its issuance", async () => {
   } finally {
     clock.mockRestore();
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
   }
 });
