@@ -1,3 +1,4 @@
+import {inspectHostedImport} from "./pr359-cba-audit-hosted-import.mjs";
 import {verifyLocalCompanyEvidence} from "./pr359-cba-local-company-evidence.mjs";
 import {reviewWhatsAppOutboundReadiness} from "./pr359-cba-whatsapp-outbound-readiness.mjs";
 import {buildValidatedCollectorLockOrder} from "./pr359-cba-partial-lock-order.mjs";
@@ -243,9 +244,11 @@ function main(){
  const result=evaluateUnifiedCandidate(revision,JSON.parse(readFileSync(runsPath,"utf8")),acceptance,manifest);
  assert.ok(acceptance.evidenceHashes["local-company-evidence.json"],"missing exact company evidence digest");
  const supportRepairFile="support-inbox-repair-candidate.sql";
+ const originalImportState=inspectHostedImport(read("verified-import.sql").toString("utf8")).supportInbox;
+ assert.equal(originalImportState.result,"SUPPORT_INBOX_REPAIR_REQUIRED");
  assert.ok(acceptance.evidenceHashes[supportRepairFile],"missing exact support inbox repair digest");
  assert.deepEqual(read(supportRepairFile),readFileSync(new URL("./pr359-cba-support-inbox-repair.sql",import.meta.url)));
- assert.deepEqual(acceptance.supportInboxRepair,{rollbackRehearsalPassed:true,overlayIncludedInOriginalImport:false,
+ assert.deepEqual(acceptance.supportInboxRepair,{rollbackRehearsalPassed:true,overlayIncludedInOriginalImport:false,originalImportState,
   hostedInstallAuthorized:false,operatorCoverageVerified:false});
  result.supportInboxRepair=acceptance.supportInboxRepair;
  result.localCompany=verifyLocalCompanyEvidence(j("local-company-evidence.json"),revision);

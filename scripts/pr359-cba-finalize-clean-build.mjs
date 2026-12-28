@@ -1,3 +1,4 @@
+import {inspectHostedImport} from "./pr359-cba-audit-hosted-import.mjs";
 import {verifyLocalCompanyEvidence} from "./pr359-cba-local-company-evidence.mjs";
 // Finalize the *new empty candidate composition* only after independent restore.
 // This is not historical replay acceptance, global caller closure, or release authorization.
@@ -45,11 +46,13 @@ for(const {id,before,after,...rest} of provisioning.changes){
  assert.notEqual(before,after);
 }
 const supportRepairFile="support-inbox-repair-candidate.sql";
+ const originalImportState=inspectHostedImport(read("verified-import.sql").toString("utf8")).supportInbox;
+ assert.equal(originalImportState.result,"SUPPORT_INBOX_REPAIR_REQUIRED");
 assert.deepEqual(read(supportRepairFile),readFileSync("scripts/pr359-cba-support-inbox-repair.sql"));
 assert.equal(manifest.get("support_inbox_repair_evidence"),"rollback_only; original_import_does_not_include_overlay");
 assert.ok(!read("verified-import.sql").includes(Buffer.from("FROM private.chat_support_user_ids() AS support_user(id)")),
  "support inbox overlay must not be included in the independently restored original import");
-const supportInboxRepair={rollbackRehearsalPassed:true,overlayIncludedInOriginalImport:false,
+const supportInboxRepair={rollbackRehearsalPassed:true,overlayIncludedInOriginalImport:false,originalImportState,
  hostedInstallAuthorized:false,operatorCoverageVerified:false};
 const browser=verifyLocalBrowserEvidence(json("local-browser-evidence.json"),revision);
 const localCompany=verifyLocalCompanyEvidence(json("local-company-evidence.json"),revision);

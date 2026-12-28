@@ -1,3 +1,4 @@
+import {readFileSync} from "node:fs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {inspectHostedImport} from "./pr359-cba-audit-hosted-import.mjs";
@@ -56,4 +57,28 @@ test("surfaces direct and transitive routine consumers without signing them off"
  ]);
  assert.equal(report.transitiveConsumersVerified,false);
  assert.equal(report.hostedInstallApproved,false);
+});
+
+test("blocks the archived support failure, and accepts only the exact corrected shape",()=>{
+ const archive=readFileSync(new URL("../supabase/migrations/20261101223000_powerhub_chat_feature_entitlements.sql",import.meta.url),"utf8");
+ const original=archive.match(/CREATE OR REPLACE FUNCTION private\.chat_create_inbox_notification_for_message\(\)[\s\S]*?\$function\$([\s\S]*?)\$function\$;/)?.[1];
+ assert.ok(original);
+ const data=(body=original,helperType="SETOF bigint",table="chat_messages")=>
+  "-- Name: chat_create_inbox_notification_for_message(); Type: FUNCTION; Schema: private; Owner: postgres\n"+
+  "CREATE FUNCTION private.chat_create_inbox_notification_for_message() RETURNS trigger AS $$"+body+"$$;\n"+
+  "-- Name: chat_support_user_ids(); Type: FUNCTION; Schema: private; Owner: postgres\n"+
+  "CREATE FUNCTION private.chat_support_user_ids() RETURNS "+helperType+"\n"+
+  "-- Name: chat_messages chat_create_inbox_notification_after_message; Type: TRIGGER; Schema: public; Owner: postgres\n"+
+  "CREATE TRIGGER chat_create_inbox_notification_after_message AFTER INSERT ON public."+table+
+  " FOR EACH ROW EXECUTE FUNCTION private.chat_create_inbox_notification_for_message();\n";
+ const repaired=original.replace("FROM private.chat_support_user_ids() AS support_user","FROM private.chat_support_user_ids() AS support_user(id)");
+ assert.equal(inspectHostedImport(data()).supportInbox.result,"SUPPORT_INBOX_REPAIR_REQUIRED");
+ assert.equal(inspectHostedImport(data(repaired)).supportInbox.result,"SUPPORT_INBOX_CORRECTED_IN_IMPORT");
+ for(const dump of [data(repaired+"-- drift"),data(repaired,"bigint"),data(repaired,"another_table"),
+  data(repaired).replace("AFTER INSERT","AFTER UPDATE"),
+  data(repaired)+"ALTER TABLE public.chat_messages DISABLE TRIGGER chat_create_inbox_notification_after_message;\n"]){
+  const results=inspectHostedImport(dump);
+  assert.equal(results.supportInbox.result,"SUPPORT_INBOX_SOURCE_UNVERIFIED");
+  assert.equal(results.hostedInstallApproved,false);
+ }
 });
