@@ -296,6 +296,7 @@ jobs:
           checksum="$(awk '$2=="verified-import.sql" {print $1}' "$dir/SHA256SUMS")"
           [[ "$checksum" =~ ^[0-9a-f]{64}$ ]]
           python3 scripts/pr359-cba-audit-inert-import.test.py
+          node --test scripts/pr359-cba-managed-ddl-hooks.test.mjs
           report="$RUNNER_TEMP/cba-inert-import-static-evidence.json"
           python3 scripts/pr359-cba-audit-inert-import.py "$dir/verified-import.sql" "$checksum" > "$report"
           cat "$report"
