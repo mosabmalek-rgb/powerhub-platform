@@ -59,13 +59,23 @@ $overlay$;
 SELECT set_config('powerhub.cba_refund_test_only_overlay','true',true);
   \endif
 \endif
--- Earlier witnesses close this tenant's original site for the period.
--- Use a fresh site so neither control changes or circumvents a period lock.
+-- Use a fresh synthetic tenant and site. Cash reconciliation examines all
+-- opening balances in the tenant, not only accounts linked to the new site.
 DO $scope$
-DECLARE tenant bigint; site bigint; maker bigint; account bigint;
+DECLARE tenant bigint; site bigint; maker bigint; checker bigint; account bigint; package text;
 BEGIN
- SELECT id INTO STRICT tenant FROM public.tenants WHERE slug='cba-correction-race-fixture';
+ SELECT package_code INTO STRICT package FROM public.tenants WHERE slug='cba-correction-race-fixture';
  SELECT id INTO STRICT maker FROM public.users WHERE email='cba-correction-race-maker@example.invalid';
+ SELECT id INTO STRICT checker FROM public.users WHERE email='cba-correction-race-checker@example.invalid';
+ INSERT INTO public.tenants(name,slug,status,package_code)
+ VALUES('CB-A isolated refund name tenant','cba-isolated-refund-name','active',package) RETURNING id INTO tenant;
+ INSERT INTO public.tenant_subscriptions(tenant_id,package_code,status,billing_cycle,started_at,ends_at,
+  auto_renew,renewal_count,trial_duration_days,trial_enabled,trial_ends_at)
+ VALUES(tenant,package,'active','monthly',now()-interval '1 day',now()+interval '20 days',false,0,NULL,false,NULL);
+ INSERT INTO public.tenant_feature_controls(tenant_id,feature_key,status,limit_mode,manual_limit)
+ VALUES(tenant,'subscriber_management','enabled','unlimited',NULL);
+ INSERT INTO public.tenant_members(tenant_id,user_id,role,is_active,membership_status)
+ VALUES(tenant,maker,'owner',true,'active'),(tenant,checker,'owner',true,'active');
  INSERT INTO public.sites(tenant_id,name,code,status)
  VALUES(tenant,'CB-A refund database name site','CBA-REFUND-NAME','active') RETURNING id INTO site;
  INSERT INTO public.staff_profiles(tenant_id,site_id,user_id,role,is_active)
@@ -87,7 +97,7 @@ DECLARE tenant bigint; site bigint; maker bigint; account bigint; movements_befo
  deny_refund boolean:=outside AND NOT local_overlay;
 BEGIN
  SELECT t.id,s.id INTO STRICT tenant,site FROM public.tenants t JOIN public.sites s ON s.tenant_id=t.id
- WHERE t.slug='cba-correction-race-fixture' AND s.code='CBA-REFUND-NAME';
+ WHERE t.slug='cba-isolated-refund-name' AND s.code='CBA-REFUND-NAME';
  SELECT id INTO STRICT maker FROM public.users WHERE email='cba-correction-race-maker@example.invalid';
  SELECT id INTO STRICT account FROM public.company_accounts WHERE tenant_id=tenant AND name='CB-A refund name cash';
  IF local_overlay THEN
@@ -170,7 +180,19 @@ BEGIN
     OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements(report->'checks') c WHERE c->>'code'='1010'
      AND (c->>'glBalance')::numeric=0 AND (c->>'subledgerBalance')::numeric=0 AND c->>'status'='MATCHED')
     OR report->>'accountingCertification' IS DISTINCT FROM 'NOT_CERTIFIED'
-   THEN RAISE EXCEPTION 'CB_A_REFUND_OVERLAY_GL_RECONCILIATION'; END IF;
+   THEN
+    RAISE EXCEPTION 'CB_A_REFUND_OVERLAY_GL_RECONCILIATION' USING DETAIL=jsonb_build_object(
+     'deposit',report->'securityDepositAccounting',
+     'cash',(SELECT jsonb_build_object('status',c->'status','glBalance',c->'glBalance',
+      'subledgerBalance',c->'subledgerBalance','blockers',c->'blockers')
+      FROM jsonb_array_elements(report->'checks') c WHERE c->>'code'='1010'),
+     'scopedCashMovements',(SELECT count(*) FROM public.account_transactions a
+      WHERE a.tenant_id=tenant AND a.site_id=site AND a.account_id=account),
+     'unscopedCashMovements',(SELECT count(*) FROM public.account_transactions a
+      WHERE a.tenant_id=tenant AND a.site_id IS NULL AND a.account_id=account),
+     'unallocatableCompanyOpeningAccounts',report->'diagnostics'->'unallocatableCompanyOpeningAccounts',
+     'accountingCertification',report->'accountingCertification')::text;
+   END IF;
    RAISE NOTICE 'PR359_CBA_REFUND_ALTERNATE_LOCAL_GL_PASS receipt=19.25 refund=19.25 cash=0 liability=0 replayed=true messages=0 certified=false hosted=false';
    RAISE NOTICE 'PR359_CBA_REFUND_ALTERNATE_LOCAL_REPAIR_PASS replayed=true one_movement=true original_acl_preserved=true hosted=false';
   ELSE
