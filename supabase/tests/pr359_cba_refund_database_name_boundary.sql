@@ -16,18 +16,31 @@ END
 $only_clone$;
 \if :{?cba_refund_local_overlay}
   \if :cba_refund_local_overlay
+-- Observe exactly three protected worker settings without granting any runtime
+-- role pg_read_all_settings. The Boolean helper has no arguments, discloses no
+-- settings, and is rolled back with the experiment.
+CREATE FUNCTION public.cba_refund_disposable_workers_parked() RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path TO pg_catalog
+AS $worker_check$
+ SELECT current_database()='pr359_cba_refund_name_only' AND inet_server_addr() IS NULL
+ AND session_user='postgres' AND NOT pg_is_in_recovery()
+ AND current_setting('cron.launch_active_jobs',true) IS NOT DISTINCT FROM 'off'
+ AND current_setting('cron.database_name',true) IS NOT DISTINCT FROM 'pr359_cba_cron_idle'
+ AND current_setting('pg_net.database_name',true) IS NOT DISTINCT FROM 'pr359_cba_cron_idle'
+$worker_check$;
+REVOKE ALL ON FUNCTION public.cba_refund_disposable_workers_parked() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.cba_refund_disposable_workers_parked() TO service_role;
 DO $overlay$
 DECLARE target regprocedure:='public.powerhub_cba_deposit_receipt_lot_balance(bigint,bigint,bigint,bigint,timestamp with time zone)'::regprocedure;
  source_definition text; body text; metadata jsonb;
  old_guard constant text:=$guard$IF current_database()<>'pr359_runtime_integration_test' THEN RAISE EXCEPTION 'CBA_DISPOSABLE_ONLY'; END IF;$guard$;
- test_guard constant text:=$guard$IF NOT (current_database()='pr359_cba_refund_name_only' AND inet_server_addr() IS NULL
- AND NOT pg_is_in_recovery()
- AND current_setting('cron.launch_active_jobs',true) IS NOT DISTINCT FROM 'off'
- AND current_setting('cron.database_name',true) IS NOT DISTINCT FROM 'pr359_cba_cron_idle'
- AND current_setting('pg_net.database_name',true) IS NOT DISTINCT FROM 'pr359_cba_cron_idle')
+ test_guard constant text:=$guard$IF public.cba_refund_disposable_workers_parked() IS DISTINCT FROM true
  THEN RAISE EXCEPTION 'CBA_DISPOSABLE_ONLY'; END IF;$guard$;
 BEGIN
- IF current_database()<>'pr359_cba_refund_name_only' THEN RAISE EXCEPTION 'CB_A_REFUND_OVERLAY_WRONG_CLONE'; END IF;
+ IF public.cba_refund_disposable_workers_parked() IS DISTINCT FROM true
+  OR has_function_privilege('anon','public.cba_refund_disposable_workers_parked()','EXECUTE')
+  OR has_function_privilege('authenticated','public.cba_refund_disposable_workers_parked()','EXECUTE')
+  THEN RAISE EXCEPTION 'CB_A_REFUND_OVERLAY_WORKER_PROOF_OR_ACL'; END IF;
  SELECT pg_get_functiondef(p.oid),p.prosrc,to_jsonb(p)-'prosrc' INTO STRICT source_definition,body,metadata
  FROM pg_proc p WHERE p.oid=target::oid AND p.provolatile='s' AND NOT p.prosecdef
   AND has_function_privilege('service_role',p.oid,'EXECUTE')
@@ -167,3 +180,9 @@ BEGIN
 END
 $proof$;
 ROLLBACK;
+DO $worker_helper_rolled_back$
+BEGIN
+ IF to_regprocedure('public.cba_refund_disposable_workers_parked()') IS NOT NULL
+ THEN RAISE EXCEPTION 'CB_A_REFUND_OVERLAY_HELPER_PERSISTED'; END IF;
+END
+$worker_helper_rolled_back$;
