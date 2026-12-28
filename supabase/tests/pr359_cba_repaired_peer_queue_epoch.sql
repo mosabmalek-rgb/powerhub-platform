@@ -21,20 +21,34 @@ CREATE TABLE cba_repaired_queue_probe.seal(
  singleton boolean PRIMARY KEY CHECK(singleton),
  db_oid oid NOT NULL, project_ref text NOT NULL, schema_epoch int NOT NULL,
  revision text NOT NULL, baseline_sha256 text NOT NULL,
- state text NOT NULL CHECK(state IN ('prepared','clean'))
+ state text NOT NULL CHECK(state IN ('prepared','queue_ready','clean'))
 );
 REVOKE ALL ON TABLE cba_repaired_queue_probe.seal FROM PUBLIC,anon,authenticated,service_role;
-CREATE FUNCTION cba_repaired_queue_probe.is_bound_clean() RETURNS boolean
+CREATE FUNCTION cba_repaired_queue_probe.is_bound_clean(expected_state text DEFAULT 'clean') RETURNS boolean
  LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp
 AS $seal$
  SELECT EXISTS (
   SELECT FROM cba_repaired_queue_probe.seal s JOIN pg_database d ON d.oid=s.db_oid
-  WHERE d.datname=current_database() AND s.singleton AND s.state='clean'
+  WHERE d.datname=current_database() AND s.singleton AND s.state=expected_state
   AND (s.project_ref,s.schema_epoch,s.revision,s.baseline_sha256)=(repeat('c',20),2,repeat('b',40),repeat('d',64))
  );
 $seal$;
-REVOKE ALL ON FUNCTION cba_repaired_queue_probe.is_bound_clean() FROM PUBLIC,anon,authenticated,service_role;
-GRANT EXECUTE ON FUNCTION cba_repaired_queue_probe.is_bound_clean() TO service_role;
+REVOKE ALL ON FUNCTION cba_repaired_queue_probe.is_bound_clean(text) FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION cba_repaired_queue_probe.is_bound_clean(text) TO service_role;
+-- The stock provenance trigger is UPDATE OF a limited column list. It
+-- cannot fence the claim RPC's status/attempt changes by itself.
+CREATE FUNCTION cba_repaired_queue_probe.deny_unactivated_queue_update() RETURNS trigger
+ LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $update_guard$
+BEGIN
+ IF cba_repaired_queue_probe.is_bound_clean() IS DISTINCT FROM true THEN
+  RAISE EXCEPTION 'CB_A_REPAIRED_QUEUE_SEAL_NOT_CLEAN' USING ERRCODE='55000';
+ END IF;
+ RETURN NEW;
+END
+$update_guard$;
+REVOKE ALL ON FUNCTION cba_repaired_queue_probe.deny_unactivated_queue_update() FROM PUBLIC,anon,authenticated,service_role;
+CREATE TRIGGER cba_queue_probe_dispatch_fence BEFORE UPDATE ON public.notification_messages
+ FOR EACH ROW EXECUTE FUNCTION cba_repaired_queue_probe.deny_unactivated_queue_update();
 INSERT INTO cba_repaired_queue_probe.seal
  SELECT true,d.oid,repeat('c',20),2,repeat('b',40),repeat('d',64),'prepared'
  FROM pg_database d WHERE d.datname=current_database();
@@ -43,7 +57,13 @@ DO $replace_exact$
 DECLARE fn pg_proc; original_trigger jsonb;
  sig constant regprocedure:='public.powerhub_guard_unified_automation_insert_cba()'::regprocedure;
  old_check constant text:=$f$IF current_database()<>'pr359_runtime_integration_test' THEN RAISE EXCEPTION 'CBA_DISPOSABLE_ONLY'; END IF;$f$;
- new_check constant text:=$f$IF cba_repaired_queue_probe.is_bound_clean() IS DISTINCT FROM true THEN
+ new_check constant text:=$f$IF cba_repaired_queue_probe.is_bound_clean() IS DISTINCT FROM true
+  AND (TG_OP<>'INSERT' OR cba_repaired_queue_probe.is_bound_clean('queue_ready') IS DISTINCT FROM true
+   OR NEW.status IS DISTINCT FROM 'pending' OR NEW.attempts IS DISTINCT FROM 0
+   OR NEW.provider_message_id IS NOT NULL OR NEW.provider_request_started_at IS NOT NULL
+   OR NEW.producer_attempt_id IS NOT NULL OR coalesce(NEW.operation_key,'') LIKE 'automation:%'
+   OR ((NEW.event_type='manual' AND NEW.automation_id IS NULL) OR NEW.event_type='invoice_issued') IS DISTINCT FROM true)
+ THEN
    RAISE EXCEPTION 'CB_A_REPAIRED_QUEUE_SEAL_NOT_CLEAN' USING ERRCODE='55000'; END IF;$f$;
  ddl text;
 BEGIN
@@ -104,8 +124,8 @@ DO $prepared$
 DECLARE company bigint;
 BEGIN
  IF cba_repaired_queue_probe.is_bound_clean() OR
- has_function_privilege('authenticated','cba_repaired_queue_probe.is_bound_clean()','EXECUTE')
- OR has_function_privilege('anon','cba_repaired_queue_probe.is_bound_clean()','EXECUTE')
+ has_function_privilege('authenticated','cba_repaired_queue_probe.is_bound_clean(text)','EXECUTE')
+ OR has_function_privilege('anon','cba_repaired_queue_probe.is_bound_clean(text)','EXECUTE')
  OR has_schema_privilege('service_role','cba_repaired_queue_probe','CREATE')
  OR EXISTS(SELECT FROM unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER']) AS p(priv)
     WHERE has_table_privilege('service_role','cba_repaired_queue_probe.seal',p.priv))
@@ -185,11 +205,58 @@ BEGIN
  THEN RAISE EXCEPTION 'CB_A_REPAIRED_QUEUE_MISMATCH_OR_PROVIDER_ATTEMPT'; END IF;
 END $clean$;
 RESET ROLE;
+-- A separately authorized, bound queue-only phase is not activation.
+-- Inserts still traverse the unchanged tenant-scope guard. Every update
+-- (including worker reservation or callback) stays denied in this phase.
+UPDATE cba_repaired_queue_probe.seal SET state='queue_ready';
+SET LOCAL ROLE service_role;
+DO $queue_only$
+DECLARE company bigint; foreign_auto bigint; invoice_auto bigint; queued bigint; v text;
+BEGIN
+ SELECT a.tenant_id,a.id INTO STRICT company,invoice_auto
+ FROM public.powerhub_message_automations a JOIN public.tenants t ON t.id=a.tenant_id
+ WHERE t.slug='cba-queue-peer-first';
+ SELECT a.id INTO STRICT foreign_auto
+ FROM public.powerhub_message_automations a JOIN public.tenants t ON t.id=a.tenant_id
+ WHERE t.slug='cba-queue-peer-other';
+ INSERT INTO public.notification_messages(tenant_id,channel,event_type,recipient,status,attempts)
+  VALUES(company,'sms','manual','0000000000','pending',0) RETURNING id INTO queued;
+ INSERT INTO public.notification_messages(tenant_id,channel,event_type,recipient,status,attempts,automation_id)
+  VALUES(company,'sms','invoice_issued','0000000000','pending',0,invoice_auto);
+ FOREACH v IN ARRAY ARRAY['legacy','forged','terminal','foreign','attempt_update','status_update','source_update'] LOOP
+  BEGIN
+   IF v='attempt_update' THEN
+    UPDATE public.notification_messages SET attempts=1,status='processing' WHERE id=queued;
+   ELSIF v='status_update' THEN
+    UPDATE public.notification_messages SET status='delivered' WHERE id=queued;
+   ELSIF v='source_update' THEN
+    UPDATE public.notification_messages SET operation_key='manual:changed' WHERE id=queued;
+   ELSE
+    INSERT INTO public.notification_messages(tenant_id,channel,event_type,recipient,status,attempts,automation_id,operation_key)
+    VALUES(company,'sms',CASE WHEN v='legacy' THEN 'payment_received' WHEN v='foreign' THEN 'invoice_issued' ELSE 'manual' END,
+     '0000000000',CASE WHEN v='terminal' THEN 'delivered' ELSE 'pending' END,0,
+     CASE WHEN v='legacy' THEN invoice_auto WHEN v='foreign' THEN foreign_auto END,
+     CASE WHEN v='forged' THEN 'automation:999:forged' END);
+   END IF;
+   RAISE EXCEPTION 'CB_A_QUEUE_ONLY_INVALID_ADMISSION: %',v;
+  EXCEPTION WHEN SQLSTATE '55000' THEN
+   IF SQLERRM IS DISTINCT FROM (CASE WHEN v='foreign' THEN 'AUTOMATION_INVOICE_PRODUCER_SCOPE_MISMATCH'
+      ELSE 'CB_A_REPAIRED_QUEUE_SEAL_NOT_CLEAN' END) THEN RAISE; END IF;
+  END;
+ END LOOP;
+ IF (SELECT count(*) FROM public.notification_messages)<>4
+ OR (SELECT attempts FROM public.notification_messages WHERE id=queued)<>0
+ OR EXISTS(SELECT FROM public.notification_messages WHERE provider_message_id IS NOT NULL OR provider_request_started_at IS NOT NULL)
+ THEN RAISE EXCEPTION 'CB_A_QUEUE_ONLY_STATE_DRIFT'; END IF;
+END $queue_only$;
+RESET ROLE;
+SELECT 'PR359_CBA_REPAIRED_PEER_QUEUE_READY_PASS manual_and_invoice=true provider_state_denied=true hosted=false';
 ROLLBACK;
 
 DO $rollback$
 BEGIN
  IF to_regnamespace('cba_repaired_queue_probe') IS NOT NULL
+ OR EXISTS(SELECT FROM pg_trigger WHERE tgrelid='public.notification_messages'::regclass AND tgname='cba_queue_probe_dispatch_fence')
  OR EXISTS(SELECT FROM public.tenants)
  OR EXISTS(SELECT FROM public.notification_messages)
  OR encode(sha256(convert_to((SELECT prosrc FROM pg_proc WHERE oid='public.powerhub_guard_unified_automation_insert_cba()'::regprocedure),'UTF8')),'hex')

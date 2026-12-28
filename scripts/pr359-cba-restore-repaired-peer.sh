@@ -104,6 +104,7 @@ reference="$RUNNER_TEMP/cba-independent-input/reference-seed-candidate.json"
 [[ -s "$reference" && ! -L "$reference" && "$(wc -c < "$reference")" -le 100000 ]]
 queue_proof="$(sql -qAt -v cba_reference_seed_json="$(cat "$reference")" < supabase/tests/pr359_cba_repaired_peer_queue_epoch.sql)"
 printf '%s\n' "$queue_proof"
+grep -Fxq 'PR359_CBA_REPAIRED_PEER_QUEUE_READY_PASS manual_and_invoice=true provider_state_denied=true hosted=false' <<< "$queue_proof"
 grep -Fxq 'PR359_CBA_REPAIRED_PEER_QUEUE_EPOCH_PASS prepared_denied=true runtime_seal_read_only=true wrong_project_denied=true manual_and_invoice=true old_writer_denied=true no_provider_attempt=true hosted=false' <<< "$queue_proof"
 # Use the actual restored reservation RPC and a separate rollback transaction.
 offline_proof="$(sql -qAt < supabase/tests/pr359_cba_repaired_peer_offline_epoch.sql)"
@@ -115,5 +116,59 @@ grep -Fxq 'PR359_CBA_REPAIRED_PEER_OFFLINE_EPOCH_PASS prepared_denied=true wrong
 combined_proof="$(sql -qAt -v cba_observed_revision="$GITHUB_SHA" -v cba_observed_repaired_sha="$repaired_sha" < supabase/tests/pr359_cba_repaired_peer_combined_admission.sql)"
 printf '%s\n' "$combined_proof"
 grep -Fxq 'PR359_CBA_REPAIRED_PEER_COMBINED_ADMISSION_PASS default_denied=12 lane_isolated=true wrong_package_denied=true revoked_denied=true acl_preserved=true rolled_back=true hosted=false' <<< "$combined_proof"
+# Prove committed revocation ordering and restore catalog parity before finance preparation.
+source scripts/pr359-cba-offline-revocation-race.sh
+cba_offline_revocation_race
 sql -qAt < scripts/pr359-cba-candidate-catalog.sql | cmp -s "$work/repaired-peer-catalog.json" -
 echo 'PR359_CBA_REPAIRED_PEER_POST_REHEARSAL_PARITY_PASS catalog_unchanged=true hosted=false'
+
+# After catalog parity, commit only the default-closed preparation on the same
+# disposable peer. Every sql call below uses a fresh connection; the EXIT trap
+# drops the entire peer. No prepared registry or modified routine is exported.
+prepared="$(sql -qAt -v cba_commit_preparation=true -v cba_observed_revision="$GITHUB_SHA" \
+  -v cba_observed_repaired_sha="$repaired_sha" < supabase/tests/pr359_cba_repaired_peer_combined_admission.sql)"
+grep -Fxq 'PR359_CBA_COMBINED_PREPARATION_COMMITTED_DISPOSABLE' <<< "$prepared"
+sql -qAt -v cba_observed_revision="$GITHUB_SHA" -v cba_observed_repaired_sha="$repaired_sha" <<'SQL'
+BEGIN;
+SELECT count(*)=1 AS exact_target FROM cba_combined_admission_probe.target
+ WHERE revision=:'cba_observed_revision' AND repaired_sha=:'cba_observed_repaired_sha'
+  AND epoch=2 AND database_oid=(SELECT oid FROM pg_database WHERE datname=current_database())
+\gset
+\if :exact_target
+\else
+SELECT 1/0;
+\endif
+SET LOCAL ROLE service_role;
+DO $prepared$
+BEGIN
+ IF cba_combined_admission_probe.admits('finance') OR cba_combined_admission_probe.admits('offline')
+ OR cba_combined_admission_probe.admits('queue') THEN
+  RAISE EXCEPTION 'CB_A_COMMITTED_PREPARATION_ACTIVATED_LANE';
+ END IF;
+ BEGIN
+  PERFORM public.powerhub_cba_deposit_application_correction_approve(NULL::bigint,NULL::bigint,NULL::uuid,NULL::bigint);
+  RAISE EXCEPTION 'CB_A_COMMITTED_PREPARATION_ADMITTED_FINANCE';
+ EXCEPTION WHEN insufficient_privilege THEN
+  IF SQLERRM<>'CB_A_COMBINED_LANE_NOT_APPROVED' THEN RAISE; END IF;
+ END;
+END $prepared$;
+ROLLBACK;
+SQL
+# Even a separately committed approval for the wrong package stays denied.
+sql -qAt <<'SQL'
+BEGIN;
+UPDATE cba_combined_admission_probe.decision
+ SET approved=true,repaired_sha=CASE WHEN repaired_sha=repeat('e',64) THEN repeat('d',64) ELSE repeat('e',64) END WHERE lane='finance';
+COMMIT;
+SQL
+[[ "$(sql -qAt -c "SET ROLE service_role; SELECT cba_combined_admission_probe.admits('finance');")" == f ]]
+# The exact tuple is admitted only after a distinct owner transaction commits;
+# no finance operation or external send is performed under approval.
+sql -qAt <<'SQL'
+BEGIN;
+UPDATE cba_combined_admission_probe.decision d SET repaired_sha=t.repaired_sha
+ FROM cba_combined_admission_probe.target t WHERE d.lane='finance' AND t.singleton;
+COMMIT;
+SQL
+[[ "$(sql -qAt -c "SET ROLE service_role; SELECT cba_combined_admission_probe.admits('finance') AND NOT cba_combined_admission_probe.admits('offline') AND NOT cba_combined_admission_probe.admits('queue');")" == t ]]
+echo 'PR359_CBA_FINANCE_COMMITTED_PREPARATION_PASS prepared_denied=true wrong_package_denied=true separate_owner_commit=true other_lanes_closed=true hosted=false'

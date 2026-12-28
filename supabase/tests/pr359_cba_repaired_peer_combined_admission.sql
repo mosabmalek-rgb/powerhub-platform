@@ -1,5 +1,6 @@
 -- Candidate combined admission, only within a rollback on the exact repaired
--- disposable package. NOT a deployable migration or real provider attestation.
+-- disposable package (optional committed preparation, never activation).
+-- NOT a deployable migration or real provider attestation.
 BEGIN;
 SET LOCAL lock_timeout='5s';
 SET LOCAL statement_timeout='12s';
@@ -136,6 +137,11 @@ BEGIN
  END;
 END $all_closed$;
 RESET ROLE;
+\if :{?cba_commit_preparation}
+  COMMIT;
+  \echo PR359_CBA_COMBINED_PREPARATION_COMMITTED_DISPOSABLE
+  \quit
+\endif
 
 -- Flip only the finance row through the fixture owner. Deliberately give
 -- queue an approved row linked to a different package; offline stays closed.
