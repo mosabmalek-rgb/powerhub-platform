@@ -46,6 +46,20 @@ export function projectScopedOfflineDatabase(baseName: string, configuredUrl?: s
   return baseName + ":project:" + encodeURIComponent(origin);
 }
 
+// The clean Pages build enables a separate outbox and operation-ID database.
+// Legacy deployments retain their stores so a normal update never strands drafts.
+export function isCleanOfflineWorkspace(): boolean {
+  return import.meta.env?.VITE_POWERHUB_CLEAN_OFFLINE_WORKSPACE === "1";
+}
+
+export function offlineWorkspaceDatabaseName(
+  baseName: string,
+  clean = isCleanOfflineWorkspace(),
+  configuredUrl?: string,
+): string {
+  return clean ? projectScopedOfflineDatabase(baseName, configuredUrl) : baseName;
+}
+
 type StoredLease = ProjectLease & {
   id: typeof LEASE_KEY;
   signature: string;

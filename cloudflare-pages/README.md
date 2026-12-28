@@ -13,6 +13,9 @@ The command emits `dist/public` with the worker, headers and routes; it does not
 The worker binds the exact build origin and public key. Its Content Security Policy permits HTTPS
 and secure Realtime WebSockets only to that exact Supabase project, not the
 provider wildcard. This does not prove a hosted Realtime subscription.
+The clean build starts a project-scoped browser outbox and operation-ID store.
+Existing unscoped browser drafts stay untouched and are never imported or replayed
+by this build. Reconcile outstanding old drafts separately before cutover.
 
 For any later approved deployment, set the same target/public values plus
 `SUPABASE_URL` and `POWERHUB_CLOUDFLARE_PAGES=1` in Pages. Keep

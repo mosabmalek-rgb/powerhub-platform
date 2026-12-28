@@ -228,6 +228,28 @@ jobs:
           echo "POWERHUB_CBA_LOCAL_STACK_START profile=independent seconds=$SECONDS"
       - name: Import and compare expanded schema independently
         run: bash scripts/pr359-cba-independent-restore.sh
+      - name: Verify package repair composition on the exact restored archive
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/cba-verified-baseline-candidate"
+          checksum="$(awk '$2=="verified-import.sql" {print $1}' "$dir/SHA256SUMS")"
+          [[ "$checksum" =~ ^[0-9a-f]{64}$ ]]
+          CBA_VERIFIED_IMPORT_TEST_FILE="$dir/verified-import.sql" CBA_VERIFIED_IMPORT_TEST_SHA256="$checksum" \
+            node --test scripts/pr359-cba-compose-package-repairs.test.mjs
+          node --input-type=module - "$dir/verified-import.sql" "$checksum" <<'JS' > "$RUNNER_TEMP/cba-package-repair-composition.json"
+          import { readFileSync } from "node:fs";
+          import { composePackageRepairs } from "./scripts/pr359-cba-compose-package-repairs.mjs";
+          const {draftSql: _discarded, ...evidence} = composePackageRepairs(readFileSync(process.argv[2]), process.argv[3]);
+          process.stdout.write(JSON.stringify(evidence) + "\n");
+          JS
+          echo 'PR359_CBA_PACKAGE_REPAIR_COMPOSITION_PASS hosted=false source_only=true'
+      - name: Upload package repair composition evidence only
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-package-repair-composition
+          path: ${{ runner.temp }}/cba-package-repair-composition.json
+          if-no-files-found: error
+          retention-days: 14
       - name: Upload exact independently restored baseline candidate
         uses: actions/upload-artifact@v4
         with:

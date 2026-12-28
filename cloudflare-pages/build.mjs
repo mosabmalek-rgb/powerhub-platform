@@ -7,7 +7,7 @@ import { resolvePagesBuildTarget } from "./target.mjs";
 const require = createRequire(import.meta.url);
 const expressRequire = createRequire(require.resolve("express"));
 
-const env = { ...process.env, NODE_ENV: "production" };
+const env = { ...process.env, NODE_ENV: "production", VITE_POWERHUB_CLEAN_OFFLINE_WORKSPACE: "1" };
 const { target, publishableKey } = resolvePagesBuildTarget(env);
 function run(file, args, extras = {}) {
   const result = spawnSync(process.execPath, [file, ...args], { stdio: "inherit", env: { ...env, ...extras } });
