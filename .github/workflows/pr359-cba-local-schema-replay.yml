@@ -5,6 +5,9 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: cba-schema-replay-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 jobs:
   historical-schema:
     outputs:
@@ -35,8 +38,12 @@ jobs:
           set -euo pipefail
           cd "$LOCAL_PROJECT"
           test ! -e supabase/.temp/project-ref
-          supabase start
+          # Schema replay needs PostgreSQL and managed Auth/Realtime/Storage,
+          # not dashboards or the analytics/log collection containers.
+          SECONDS=0
+          supabase start --exclude studio,logflare,vector
           test "$(docker --host unix:///var/run/docker.sock inspect -f '{{.State.Running}}' supabase_db_pr359-cba-local-schema)" = true
+          echo "POWERHUB_CBA_LOCAL_STACK_START profile=history seconds=$SECONDS"
       - name: Verify immutable raw history negative control (0005 / 42883)
         id: historical_replay
         run: |
@@ -213,8 +220,12 @@ jobs:
           cd "$LOCAL_PROJECT"
           test ! -e supabase/.temp/project-ref
           test -z "$(find supabase/migrations -maxdepth 1 -name '*.sql' -print)"
-          supabase start
+          # Preserve Auth, REST, Realtime, Storage and browser checks on
+          # the independent runner; omit dashboard and log collection only.
+          SECONDS=0
+          supabase start --exclude studio,logflare,vector
           test "$(docker --host unix:///var/run/docker.sock inspect -f '{{.State.Running}}' supabase_db_pr359-cba-independent-restore)" = true
+          echo "POWERHUB_CBA_LOCAL_STACK_START profile=independent seconds=$SECONDS"
       - name: Import and compare expanded schema independently
         run: bash scripts/pr359-cba-independent-restore.sh
       - name: Upload exact independently restored baseline candidate
