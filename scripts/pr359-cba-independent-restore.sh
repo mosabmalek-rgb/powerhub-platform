@@ -872,6 +872,13 @@ SQL
  source scripts/pr359-cba-finance-fk-replay.sh
  cba_finance_fk_replay | tee "$work/local-finance-fk-replay.log"
  grep -Fxq "PR359_COMPANY_TRANSFER_OFFLINE_EXPENSE_FK_PARENT_REPLAY_PASS parents=4 unchanged_ids=true postings=3 expenses=1" "$work/local-finance-fk-replay.log"
+ # Repeat the same ordinary refund contract on the very same disposable DB
+ # after a name-only change. Rename is last; cleanup drops the renamed clone.
+ runtime_sql < supabase/tests/pr359_cba_refund_database_name_boundary.sql
+ [[ "$(admin_local -c "SELECT NOT EXISTS(SELECT 1 FROM pg_database WHERE datname='pr359_cba_refund_name_only') AND NOT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname='pr359_runtime_integration_test');" </dev/null)" == t ]]
+ admin_local -c 'ALTER DATABASE pr359_runtime_integration_test RENAME TO pr359_cba_refund_name_only;' </dev/null
+ runtime_clone=pr359_cba_refund_name_only
+ runtime_sql < supabase/tests/pr359_cba_refund_database_name_boundary.sql
 )
 
 # Preserve the exact independently exercised import and its evidence, not a

@@ -169,6 +169,7 @@ const candidateRoots=[
   "supabase/tests/pr359_cba_accounting_document_closure.sql",
   "docs/security/pr359-cba-refundable-deposit-accounting-mapping-20261218.md",
   "supabase/tests/pr359_cba_trpc_fresh_correction_sources.sql",
+  "supabase/tests/pr359_cba_refund_database_name_boundary.sql",
   "supabase/tests/fixtures/pr359_cba_invoice_share_idempotency_candidate_20261216.sql",
   "scripts/pr359-cba-prepare-independent-restore.mjs",
   "scripts/pr359-cba-prepare-independent-restore.test.mjs",
