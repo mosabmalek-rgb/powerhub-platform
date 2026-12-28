@@ -34,10 +34,12 @@ sql() { docker_local exec -i "$id" psql -X -w -h /var/run/postgresql -U postgres
 out="$RUNNER_TEMP/cba-disposable-provider-build"
 mkdir -m 700 "$out"
 sql < scripts/pr359-cba-managed-ddl-hooks.sql > "$out/managed-ddl-hooks.json"
+sql < scripts/pr359-cba-pg-net-hook-shape.sql > "$out/pg-net-hook-shape.json"
 sql < scripts/pr359-cba-provider-fingerprint.sql > "$out/provider-fingerprint.json"
 sql < scripts/pr359-cba-pgcrypto-custody.sql > "$out/pgcrypto-custody.json"
 sql < supabase/tests/pr359_cba_local_provider_ddl_sample.sql > "$out/ddl-sample.json"
 sql < scripts/pr359-cba-managed-ddl-hooks.sql > "$out/managed-ddl-hooks-after.json"
+sql < scripts/pr359-cba-pg-net-hook-shape.sql > "$out/pg-net-hook-shape-after.json"
 node --input-type=module - "$out" "$build" "$image_id" <<'JS'
 import assert from "node:assert/strict";
 import {readFileSync,writeFileSync} from "node:fs";
@@ -46,6 +48,14 @@ const load=n=>JSON.parse(readFileSync(out+"/"+n,"utf8"));
 const before=load("managed-ddl-hooks.json"), after=load("managed-ddl-hooks-after.json");
 const provider=load("provider-fingerprint.json"), sample=load("ddl-sample.json");
 assert.deepEqual(before.hooks,after.hooks);
+const netHook=load("pg-net-hook-shape.json");
+assert.deepEqual(netHook, load("pg-net-hook-shape-after.json"));
+assert.equal(netHook.format,"powerhub-pg-net-hook-shape-v1");
+assert.equal(netHook.hook.evtname,"issue_pg_net_access");
+assert.equal(netHook.hook.evtevent,"ddl_command_end");
+assert.deepEqual([...netHook.hook.evttags].sort(),["ALTER EXTENSION","CREATE EXTENSION"]);
+assert.match(netHook.hook.body_digest,/^[a-f0-9]{64}$/);
+// Lexical shape is diagnostic only, not behavior or hosted approval.
 for(const x of [before,after])assert.equal(x.targetAppAbsent,true);
 for(const k of ["extensions","networkQueueRelation","cronJobsRelation"])assert.deepEqual(before.workers[k],after.workers[k]);
 assert.equal(provider.postgresMajor,17);
