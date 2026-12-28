@@ -138,7 +138,7 @@
     },
     {
       "file": "scripts/pr359-cba-independent-restore.sh",
-      "blob": "8202aea6aba4b6e55100af10f9daf104439e5e9a",
+      "blob": "948b5f5971f63ef1f074a3d40c8b2d7213a5c037",
       "line": 611,
       "classification": "disposable_python_http_helper_declaration",
       "targets": [],
@@ -146,7 +146,7 @@
     },
     {
       "file": "scripts/pr359-cba-independent-restore.sh",
-      "blob": "8202aea6aba4b6e55100af10f9daf104439e5e9a",
+      "blob": "948b5f5971f63ef1f074a3d40c8b2d7213a5c037",
       "line": 717,
       "classification": "disposable_http_literal_union",
       "targets": [
@@ -158,7 +158,7 @@
     },
     {
       "file": "scripts/pr359-cba-independent-restore.sh",
-      "blob": "8202aea6aba4b6e55100af10f9daf104439e5e9a",
+      "blob": "948b5f5971f63ef1f074a3d40c8b2d7213a5c037",
       "line": 719,
       "classification": "disposable_http_literal_union",
       "targets": [
@@ -170,7 +170,7 @@
     },
     {
       "file": "scripts/pr359-cba-independent-restore.sh",
-      "blob": "8202aea6aba4b6e55100af10f9daf104439e5e9a",
+      "blob": "948b5f5971f63ef1f074a3d40c8b2d7213a5c037",
       "line": 721,
       "classification": "disposable_http_literal_union",
       "targets": [
@@ -182,7 +182,7 @@
     },
     {
       "file": "scripts/pr359-cba-independent-restore.sh",
-      "blob": "8202aea6aba4b6e55100af10f9daf104439e5e9a",
+      "blob": "948b5f5971f63ef1f074a3d40c8b2d7213a5c037",
       "line": 723,
       "classification": "disposable_http_literal_union",
       "targets": [
@@ -207,6 +207,18 @@
       "classification": "unmounted_candidate_transport_dependency",
       "targets": [],
       "observation": "The exact draft adapter accepts a typed transport function, calls it once after its actor/site authorization callback, and selects no SDK or HTTP endpoint. It snapshots the validated primitive command before awaiting authorization and requires an explicit successful transport result. The adapter and reducer remain unmounted; no installed routine or runtime caller closure is asserted."
+    },
+    {
+      "file": "scripts/pr359-cba-provisioning-postgrest.py",
+      "blob": "4bc1ef6e3acd138fa8b7e66693b684152869ee28",
+      "line": 58,
+      "classification": "local_literal_union",
+      "targets": [
+        "powerhub_admin_begin_generator_owner_provisioning",
+        "powerhub_admin_attach_generator_owner_provisioning_auth",
+        "powerhub_admin_complete_generator_owner_provisioning"
+      ],
+      "observation": "Exact closed lookup table in loopback-only disposable PostgREST fixture. No external or hosted callers."
     }
   ],
   "full_caller_closure_approved": false,

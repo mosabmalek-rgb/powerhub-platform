@@ -732,6 +732,7 @@ try:
                  "CBA_MOUNTED_FIELD_AUTH_PASSWORD": field_password}
     subprocess.run(["pnpm", "exec", "tsx", "scripts/pr359-cba-correction-trpc-http.ts"],
                    env=child_env, check=True, timeout=240)
+    __import__("runpy").run_path("scripts/pr359-cba-provisioning-postgrest.py")["prove_provisioning"](base, rpc, clone_psql, create_disposable_reader)
 finally:
     if gateway is not None:
         subprocess.run(docker + ["rm", "-f", gateway], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
