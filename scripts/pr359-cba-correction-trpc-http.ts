@@ -895,6 +895,73 @@ async function main(){
    const denied=await ownerCall("powerhub.sites.branchPolicy",readySession.access_token,{siteId:otherSite});
    assert.equal(denied.error,"FORBIDDEN");
    console.log("PR359_CBA_FIRST_COMPANY_OWNER_HANDOFF_PASS temporary_password_gate=true real_password_change=true old_password_denied=true only_own_site=true other_tenant_denied=true hosted=false");
+   // A separate synthetic package tests the launch entitlement path without
+   // altering other offers or making a commercial decision. No top-up, storage
+   // upload, outbound provider call or actual feature activation is attempted.
+   const readOffer=()=>Promise.all([
+    ownerCall("powerhub.paymentDocumentation.access",readySession.access_token,{siteId}),
+    ownerCall("powerhub.subscriberPortal.settings",readySession.access_token,{siteId}),
+   ]);
+   const offerShape=(results:Awaited<ReturnType<typeof readOffer>>)=>{
+    const [payment,logo]=results;
+    assert.deepEqual([payment.status,logo.status],[200,200],"owner feature eligibility queries");
+    return [payment.data.packageCode,payment.data.allowed,logo.data.packageCode,logo.data.logoFeatureAllowed];
+   };
+   const beforeOffer=await readOffer();
+   assert.deepEqual(offerShape(beforeOffer),["advanced",false,"advanced",false]);
+   const offerCode="cba-fixture-first-offer";
+   const catalogBefore=await cloneSql(`SELECT md5(value::text) FROM public.platform_settings
+      WHERE setting_key='subscription_package_catalog' AND is_enabled`);
+   assert.match(catalogBefore,/^[a-f0-9]{32}$/);
+   assert.equal(await cloneSql(`SELECT count(*) FROM public.platform_settings ps
+      CROSS JOIN LATERAL jsonb_array_elements(ps.value->'packages') p
+      WHERE ps.setting_key='subscription_package_catalog' AND p->>'code'='${offerCode}'`),"0");
+   await cloneSql(`CREATE SCHEMA cba_offer_rehearsal;
+     CREATE TABLE cba_offer_rehearsal.before_policies AS SELECT *
+       FROM public.package_feature_policies;
+     UPDATE public.platform_settings ps
+     SET value=jsonb_set(ps.value,'{packages}',(ps.value->'packages') ||
+       jsonb_build_array(public.powerhub_catalog_package('advanced') ||
+        jsonb_build_object('code','${offerCode}','name','Disposable first-company offer',
+          'paymentDocumentationPolicy','included','logoPolicy','included')),false)
+     WHERE setting_key='subscription_package_catalog' AND is_enabled;
+     UPDATE public.tenants SET package_code='${offerCode}' WHERE id=${tenantId} AND package_code='advanced';
+     UPDATE public.tenant_subscriptions SET package_code='${offerCode}'
+      WHERE tenant_id=${tenantId} AND id=${subId} AND package_code='advanced'`);
+   try {
+    assert.deepEqual(offerShape(await readOffer()),[offerCode,true,offerCode,true]);
+    assert.equal(await cloneSql(`SELECT concat_ws('|',
+      (SELECT count(*) FROM public.tenants WHERE package_code='${offerCode}'),
+      (SELECT count(*) FROM public.tenant_subscriptions WHERE package_code='${offerCode}'),
+      (SELECT coalesce(sum(credited_messages),0) FROM public.tenant_sms_recharge_ledger WHERE tenant_id=${tenantId}),
+      (SELECT count(*) FROM public.notification_messages WHERE tenant_id=${tenantId}))`),"1|1|0|0");
+   } finally {
+    await cloneSql(`UPDATE public.tenants SET package_code='advanced' WHERE id=${tenantId} AND package_code='${offerCode}';
+      UPDATE public.tenant_subscriptions SET package_code='advanced'
+       WHERE tenant_id=${tenantId} AND id=${subId} AND package_code='${offerCode}';
+      UPDATE public.platform_settings ps SET value=jsonb_set(ps.value,'{packages}',(
+        SELECT jsonb_agg(p ORDER BY ord) FROM jsonb_array_elements(ps.value->'packages') WITH ORDINALITY x(p,ord)
+        WHERE p->>'code' IS DISTINCT FROM '${offerCode}'),false)
+      WHERE setting_key='subscription_package_catalog' AND is_enabled;
+      DELETE FROM public.package_feature_policies WHERE package_code='${offerCode}';
+      INSERT INTO public.package_feature_policies
+       SELECT * FROM cba_offer_rehearsal.before_policies
+       ON CONFLICT(package_code,feature_key) DO UPDATE SET
+        policy=EXCLUDED.policy,default_limit=EXCLUDED.default_limit,limit_mode=EXCLUDED.limit_mode,
+        source=EXCLUDED.source,created_at=EXCLUDED.created_at,updated_at=EXCLUDED.updated_at;
+      DO $$ BEGIN
+       IF EXISTS ((SELECT * FROM public.package_feature_policies EXCEPT ALL SELECT * FROM cba_offer_rehearsal.before_policies)
+         UNION ALL (SELECT * FROM cba_offer_rehearsal.before_policies EXCEPT ALL SELECT * FROM public.package_feature_policies))
+       THEN RAISE EXCEPTION 'CB_A_SYNTHETIC_HTTP_OFFER_CHANGED_PACKAGE_POLICIES'; END IF;
+      END $$;
+      DROP TABLE cba_offer_rehearsal.before_policies;
+      DROP SCHEMA cba_offer_rehearsal`);
+   }
+   assert.equal(await cloneSql(`SELECT md5(value::text) FROM public.platform_settings
+      WHERE setting_key='subscription_package_catalog' AND is_enabled`),catalogBefore);
+   assert.deepEqual(offerShape(await readOffer()),offerShape(beforeOffer));
+   console.log("PR359_CBA_FIRST_COMPANY_OWNER_OFFER_PASS mounted_owner=true payment_documentation=true portal_logo=true exactly_one_synthetic_tenant=true catalog_restored=true sms_credits=0 provider_sends=0 real_offer_selected=false hosted=false");
+
   } finally {
    const restored=await profilesDb.from("users").update({role:"user",platform_role:null})
     .eq("id",promoted.data.id).eq("auth_user_id",browserFixture.auth_user_id).eq("email",fixtureEmail)
