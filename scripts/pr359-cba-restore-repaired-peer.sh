@@ -100,3 +100,12 @@ grep -Fxq 'PR359_CBA_REPAIRED_PEER_QUEUE_EPOCH_PASS prepared_denied=true runtime
 offline_proof="$(sql -qAt < supabase/tests/pr359_cba_repaired_peer_offline_epoch.sql)"
 printf '%s\n' "$offline_proof"
 grep -Fxq 'PR359_CBA_REPAIRED_PEER_OFFLINE_EPOCH_PASS prepared_denied=true wrong_revision_denied=true window_48h=true nonshortening=true second_device_denied=true online_unchanged=true no_grant_issued=true hosted=false' <<< "$offline_proof"
+# Prove all twelve reviewed boundaries are default-closed and lane-scoped
+# simultaneously, against the exact already restored SHA, never a live project.
+repaired_sha="$(node -e 'const j=JSON.parse(require("node:fs").readFileSync(process.argv[1]));process.stdout.write(j.draftSha256)' "$work/repaired-source.json")"
+[[ "$repaired_sha" =~ ^[0-9a-f]{64}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+combined_proof="$(sql -qAt -v cba_observed_revision="$GITHUB_SHA" -v cba_observed_repaired_sha="$repaired_sha" < supabase/tests/pr359_cba_repaired_peer_combined_admission.sql)"
+printf '%s\n' "$combined_proof"
+grep -Fxq 'PR359_CBA_REPAIRED_PEER_COMBINED_ADMISSION_PASS default_denied=12 lane_isolated=true wrong_package_denied=true revoked_denied=true acl_preserved=true rolled_back=true hosted=false' <<< "$combined_proof"
+sql -qAt < scripts/pr359-cba-candidate-catalog.sql | cmp -s "$work/repaired-peer-catalog.json" -
+echo 'PR359_CBA_REPAIRED_PEER_POST_REHEARSAL_PARITY_PASS catalog_unchanged=true hosted=false'
