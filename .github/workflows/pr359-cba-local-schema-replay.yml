@@ -417,3 +417,40 @@ jobs:
       - name: Preserve non-authorizing boundary
         if: always()
         run: echo 'FULL_SCHEMA_ACCEPTANCE=FALSE; OWNERSHIP_APPROVED=FALSE; CB_A_FINAL_APPROVED=FALSE'
+
+  disposable-provider-build-probe:
+    if: github.ref == 'refs/heads/test/cba-runtime-integration-20261207'
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: supabase/setup-cli@v3
+        with:
+          version: 3.5.0
+      - name: Prepare an unlinked provider-image check
+        run: bash scripts/pr359-cba-prepare-local-project.sh pr359-cba-independent-restore
+      - name: Verify exact provider build and rollback a DDL sample
+        run: bash scripts/pr359-cba-local-provider-build-probe.sh
+      - name: Upload disposable provider configuration evidence only
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-disposable-provider-build-probe
+          path: ${{ runner.temp }}/cba-disposable-provider-build/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Stop only this disposable local stack
+        if: always()
+        run: |
+          set -euo pipefail
+          p="$RUNNER_TEMP/pr359-cba-independent-restore"
+          if test -f "$p/supabase/config.toml"; then
+            cd "$p"
+            test ! -e supabase/.temp/project-ref
+            test ! -L supabase/.temp/project-ref
+            supabase stop --no-backup
+          fi
