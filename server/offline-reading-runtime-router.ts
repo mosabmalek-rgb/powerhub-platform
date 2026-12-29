@@ -93,11 +93,22 @@ export const offlineReadingRuntimeRouter=router({
  issue:protectedProcedure.input(z.object({siteId:id}).strict()).mutation(async({ctx,input})=>{
   const deviceId=deviceHeader(ctx.req.headers["x-powerhub-device-id"]);
   const keys=await loadOfflineReadingRuntimeKeys();
+  const prepared:{value?:{scope:Awaited<ReturnType<typeof loadMobileDeltaScope>>;
+    fence:Awaited<ReturnType<typeof mobileDeltaFence>>;ids:readonly number[]}}={};
   const grant=await issueOfflineReadingCandidate({userPk:ctx.user.id,userId:ctx.user.openId},deviceId,input.siteId,keys.privateKey,{
    now,resolveEntitlement:resolveSupabaseOfflineReadingEntitlement,
    resolveCycle:async(tenantId,siteId,at)=>{
     const cycle=await cycleAt(tenantId,siteId,at);
     return cycle?{cycle_key:cycle.key,cycle_start_at:cycle.startAt,cycle_end_at:cycle.endAt}:null;
+   },
+   prepare:async({tenantId,siteId,userPk})=>{
+    const [scope,fence]=await Promise.all([loadMobileDeltaScope(tenantId,userPk,siteId),mobileDeltaFence(tenantId,siteId)]);
+    const page=await mobileBootstrapIds({tenantId,branchId:siteId,userId:userPk,
+     distributed:scope.distributionEnabled,after:0,ceiling:fence.ceiling,limit:OFFLINE_READING_ROSTER_LIMIT});
+    if(page.hasMore||page.ids.length>OFFLINE_READING_ROSTER_LIMIT||
+      page.ids.some((id,i)=>!Number.isSafeInteger(id)||id<=(i===0?0:page.ids[i-1])))throw unavailable();
+    prepared.value={scope,fence,ids:Object.freeze([...page.ids])};
+    return true;
    },
    reserve:async({userId,deviceId,issuedAt,expiresAt})=>{
     const {data,error}=await supabaseAdmin().rpc("powerhub_cba_reserve_offline_reading_device",{
@@ -112,18 +123,19 @@ export const offlineReadingRuntimeRouter=router({
   });
   if(!grant)throw denied();
   const {tenantId,siteId,userPk}=grant.binding;
-  const [scope,fence]=await Promise.all([loadMobileDeltaScope(tenantId,userPk,siteId),mobileDeltaFence(tenantId,siteId)]);
-  const page=await mobileBootstrapIds({tenantId,branchId:siteId,userId:userPk,
-   distributed:scope.distributionEnabled,after:0,ceiling:fence.ceiling,limit:OFFLINE_READING_ROSTER_LIMIT});
+  if(!prepared.value)throw unavailable();
+  const {scope,fence,ids}=prepared.value;
+  // The fence must already be committed before issuing a signed roster.
+  // Recheck mutable access and roster bounds against the earlier snapshot.
   const [after,latestFence,access,liveCycle]=await Promise.all([
    loadMobileDeltaScope(tenantId,userPk,siteId),mobileDeltaFence(tenantId,siteId),
    resolveSupabaseOfflineReadingEntitlement(userPk,siteId),cycleAt(tenantId,siteId,new Date().toISOString()),
   ]);
-  if(page.hasMore||scope.scopeVersion!==after.scopeVersion||access.tenantId!==tenantId||access.siteId!==siteId||
+  if(scope.scopeVersion!==after.scopeVersion||access.tenantId!==tenantId||access.siteId!==siteId||
      latestFence.highwater!==fence.highwater||latestFence.ceiling!==fence.ceiling||
      access.entitlementUntil<grant.expiresAt||!liveCycle||liveCycle.key!==grant.binding.cycleKey||
      liveCycle.startAt!==grant.binding.cycleStartAt||liveCycle.endAt!==grant.binding.cycleEndAt)throw unavailable();
-  const roster=await signOfflineReadingRoster(keys.privateKey,grant.token,page.ids);
+  const roster=await signOfflineReadingRoster(keys.privateKey,grant.token,ids);
   const verified=await verifyOfflineReadingGrant(grant.token,keys.publicKey,grant.binding,now());
   if(verified?.expiresAt!==grant.expiresAt)throw unavailable();
   // The client must use its independently provisioned public pin, not a key

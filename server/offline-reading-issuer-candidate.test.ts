@@ -71,6 +71,29 @@ describe("disposable offline reading issuance composition", () => {
     expect(f.reserve).not.toHaveBeenCalled();
   });
 
+  it("does not reserve a device if roster preparation fails or consumes the grant window", async () => {
+    const f = fixture();
+    const prepare = vi.fn(async () => false);
+    const issue = () => issueOfflineReadingCandidate(identity, device, site, keys.privateKey, { ...f, prepare });
+    expect(await issue()).toBeNull();
+    expect(f.reserve).not.toHaveBeenCalled();
+    prepare.mockRejectedValueOnce(new Error("roster read unavailable"));
+    await expect(issue()).rejects.toThrow("roster read unavailable");
+    expect(f.reserve).not.toHaveBeenCalled();
+    prepare.mockImplementationOnce(async () => { f.now.mockReturnValue(t + 50); return true; });
+    expect(await issue()).toBeNull();
+    expect(f.reserve).not.toHaveBeenCalled();
+
+    f.now.mockReturnValue(t);
+    prepare.mockImplementationOnce(async () => {
+      expect(f.reserve).not.toHaveBeenCalled();
+      return true;
+    });
+    expect((await issue())?.binding.siteId).toBe(site);
+    expect(f.reserve).toHaveBeenCalledOnce();
+    expect(prepare).toHaveBeenCalledWith(expect.objectContaining({ userPk: identity.userPk, siteId: site }));
+  });
+
   it("rejects device conflicts, partial or wrong receipts and failure to confirm commit", async () => {
     const f = fixture();
     for (const receipt of [null,

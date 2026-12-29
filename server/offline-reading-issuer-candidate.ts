@@ -3,6 +3,7 @@
 import { parseCanonicalReadingCycle } from "../shared/reading-cycle-instant";
 import {
   OFFLINE_READING_GRANT_MAX_SECONDS,
+  type OfflineReadingBinding,
   offlineReadingCycleDeadline,
   validOfflineReadingBinding,
   validOfflineReadingWindow,
@@ -22,6 +23,9 @@ type Dependencies = {
     tenantId: number; siteId: number; entitlementUntil: number;
   } | null>;
   resolveCycle: (tenantId: number, siteId: number, at: string) => Promise<unknown>;
+  // Read-only readiness can fail before acquiring the exclusive lease.
+  // The adapter must revalidate mutable scope before delivering a grant.
+  prepare?: (binding: OfflineReadingBinding) => Promise<boolean>;
   // The eventual DB adapter must validate the actual online device row
   // transactionally and return only after committing the exclusive fence.
   // A header or an online lease claim on its own is not this receipt.
@@ -62,6 +66,7 @@ export async function issueOfflineReadingCandidate(
   if (!validOfflineReadingBinding(binding) || cycleDeadline === null) return null;
   const expiresAt = Math.min(issuedAt + OFFLINE_READING_GRANT_MAX_SECONDS, entitlementUntil, cycleDeadline);
   if (!validOfflineReadingWindow(binding, issuedAt, expiresAt)) return null;
+  if (deps.prepare && !await deps.prepare(Object.freeze({ ...binding }))) return null;
   const beforeReserve = deps.now();
   if (!validClock(beforeReserve) || beforeReserve < issuedAt || beforeReserve >= expiresAt) return null;
   const receipt = await deps.reserve(Object.freeze({ userId, deviceId, issuedAt, expiresAt }));
