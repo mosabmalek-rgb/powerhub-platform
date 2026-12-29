@@ -205,14 +205,14 @@ export async function proveMobileHttp(origin:string,tenant:number,site:number,ot
  expectStatus(await invoke("/auth/refresh","POST",undefined,{refreshToken:rotated.data.refreshToken}),401,"revoked refresh denied");
  const session=await admin.from("mobile_api_sessions").select("revoked_at").eq("id",initialId).eq("user_id",actor).eq("tenant_id",tenant).single();
  assert.ok(!session.error&&session.data?.revoked_at);
- const relogin=await invoke("/auth/login","POST",undefined,{...credentials,deviceLabel:"CB-A replacement device"});
+ let relogin=await invoke("/auth/login","POST",undefined,{...credentials,deviceLabel:"CB-A replacement device"});
  expectStatus(relogin,200,"relogin after logout");assert.notEqual(relogin.data.sessionId,initialId);
  expectStatus(await invoke("/auth/me","GET",access),401,"old token remains revoked after relogin");
  // Cover both live ordering outcomes of the replacement for the archived
  // touch RPC. Age only this disposable session; no app or server clock stubs.
- const prior=Number(relogin.data.sessionId);
+ let prior=Number(relogin.data.sessionId);
  assert.ok(Number.isSafeInteger(prior)&&prior>0);
- const reloginAccess=relogin.data.accessToken as string;
+ let reloginAccess=relogin.data.accessToken as string;
  const ageSession=async()=>{
   const lastUsedAt=new Date(Date.now()-20*60_000).toISOString();
   const {data,error}=await admin.from("mobile_api_sessions").update({last_used_at:lastUsedAt})
@@ -229,9 +229,40 @@ export async function proveMobileHttp(origin:string,tenant:number,site:number,ot
  const touchFirst=await currentSession();
  assert.ok(!touchFirst.error&&touchFirst.data?.revoked_at===null&&
   Date.parse(touchFirst.data.last_used_at)>Date.parse(touchFirstLastUsed),"production HTTP touch refreshed the exact session");
- const refused=await invoke("/auth/login","POST",undefined,{...credentials,deviceLabel:"CB-A recently touched competitor"});
- expectStatus(refused,409,"fresh touch prevents replacement");
- assert.equal(refused.data.error.code,"MOBILE_SESSION_ALREADY_ACTIVE");
+ // Race the actual HTTP touch and recovery paths, not just two recoveries.
+ // Either serialization is valid, but both devices must never be admitted.
+ const staleAt=await ageSession();
+ const [racedTouch,racedRecovery]=await Promise.all([
+  invoke("/auth/me","GET",reloginAccess),
+  invoke("/auth/login","POST",undefined,{...credentials,deviceLabel:"CB-A race challenger"}),
+ ]);
+ const observed=await currentSession();
+ assert.ok(!observed.error&&observed.data);
+ let raceWinner=relogin;
+ if(racedTouch.status===200){
+  expectStatus(racedRecovery,409,"concurrent stale recovery must lose to successful touch");
+  assert.equal(racedRecovery.data.error.code,"MOBILE_SESSION_ALREADY_ACTIVE");
+  assert.equal(observed.data.revoked_at,null);
+  assert.ok(Date.parse(observed.data.last_used_at)>Date.parse(staleAt));
+ }else{
+  expectStatus(racedTouch,401,"old device must lose to concurrent recovery");
+  expectStatus(racedRecovery,200,"concurrent recovery is the sole winner");
+  assert.ok(observed.data.revoked_at);
+  assert.equal(Date.parse(observed.data.last_used_at),Date.parse(staleAt));
+  assert.notEqual(Number(racedRecovery.data.sessionId),prior);
+  raceWinner=racedRecovery;
+ }
+ const remaining=await admin.from("mobile_api_sessions").select("id,tenant_id")
+  .eq("user_id",actor).is("revoked_at",null).gt("expires_at",new Date().toISOString());
+ assert.ok(!remaining.error);
+ assert.deepEqual(remaining.data?.map(row=>[Number(row.id),Number(row.tenant_id)]),[[Number(raceWinner.data.sessionId),tenant]]);
+ expectStatus(await invoke("/auth/me","GET",raceWinner.data.accessToken),200,"sole retained device remains usable");
+ // Reuse the surviving session for the existing two-login test. This keeps
+ // the fixture within the production rate limit without resetting counters.
+ relogin=raceWinner;
+ prior=Number(relogin.data.sessionId);
+ reloginAccess=relogin.data.accessToken as string;
+ console.log("PR359_CBA_MOBILE_CONCURRENT_TOUCH_VS_RECOVERY_PASS single_admission=true single_persisted_device=true historical_retirement_authorized=false");
 
  const recoveryFirstLastUsed=await ageSession();
  const competitors=await Promise.all(["A","B"].map(label=>
@@ -253,48 +284,9 @@ export async function proveMobileHttp(origin:string,tenant:number,site:number,ot
  assert.deepEqual(activeRows?.map(row=>[Number(row.id),Number(row.tenant_id)]),[[winnerId,tenant]]);
  expectStatus(await invoke("/auth/me","GET",winner.data.accessToken),200,"winning device remains usable");
  expectStatus(await invoke("/auth/logout","POST",winner.data.accessToken),204,"replacement logout");
- // Race the actual HTTP touch and recovery paths, not just two recoveries.
- // Either serialization is valid, but both devices must never be admitted.
- const racePrior=await invoke("/auth/login","POST",undefined,{...credentials,deviceLabel:"CB-A race incumbent"});
- expectStatus(racePrior,200,"prepare contender race");
- const racePriorId=Number(racePrior.data.sessionId);
- assert.ok(Number.isSafeInteger(racePriorId)&&racePriorId>0&&racePriorId!==winnerId);
- const staleAt=new Date(Date.now()-20*60_000).toISOString();
- const raceRow=()=>admin.from("mobile_api_sessions").select("id,last_used_at,revoked_at")
-  .eq("id",racePriorId).eq("user_id",actor).eq("tenant_id",tenant);
- const aged=await admin.from("mobile_api_sessions").update({last_used_at:staleAt})
-  .eq("id",racePriorId).eq("user_id",actor).eq("tenant_id",tenant).is("revoked_at",null).select("id,last_used_at").single();
- assert.ok(!aged.error&&Number(aged.data?.id)===racePriorId&&Date.parse(aged.data.last_used_at)===Date.parse(staleAt));
- const [racedTouch,racedRecovery]=await Promise.all([
-  invoke("/auth/me","GET",racePrior.data.accessToken),
-  invoke("/auth/login","POST",undefined,{...credentials,deviceLabel:"CB-A race challenger"}),
- ]);
- const observed=await raceRow().single();
- assert.ok(!observed.error&&observed.data);
- let raceWinner=racePrior;
- if(racedTouch.status===200){
-  expectStatus(racedRecovery,409,"concurrent stale recovery must lose to successful touch");
-  assert.equal(racedRecovery.data.error.code,"MOBILE_SESSION_ALREADY_ACTIVE");
-  assert.equal(observed.data.revoked_at,null);
-  assert.ok(Date.parse(observed.data.last_used_at)>Date.parse(staleAt));
- }else{
-  expectStatus(racedTouch,401,"old device must lose to concurrent recovery");
-  expectStatus(racedRecovery,200,"concurrent recovery is the sole winner");
-  assert.ok(observed.data.revoked_at);
-  assert.equal(Date.parse(observed.data.last_used_at),Date.parse(staleAt));
-  assert.notEqual(Number(racedRecovery.data.sessionId),racePriorId);
-  raceWinner=racedRecovery;
- }
- const remaining=await admin.from("mobile_api_sessions").select("id,tenant_id")
-  .eq("user_id",actor).is("revoked_at",null).gt("expires_at",new Date().toISOString());
- assert.ok(!remaining.error);
- assert.deepEqual(remaining.data?.map(row=>[Number(row.id),Number(row.tenant_id)]),[[Number(raceWinner.data.sessionId),tenant]]);
- expectStatus(await invoke("/auth/me","GET",raceWinner.data.accessToken),200,"sole retained device remains usable");
- expectStatus(await invoke("/auth/logout","POST",raceWinner.data.accessToken),204,"clean up contender race");
- console.log("PR359_CBA_MOBILE_CONCURRENT_TOUCH_VS_RECOVERY_PASS single_admission=true single_persisted_device=true historical_retirement_authorized=false");
- const sessionReplacement={concurrentHttpTouchVsRecoverySingleDevice:true,touchBeforeRecoveryKeptCurrent:true,concurrentRecoveryWinners:1,concurrentRecoveryRefusals:1,
+ const sessionReplacement={concurrentHttpTouchVsRecoverySingleDevice:true,orderedTouchRefreshedActivity:true,concurrentRecoveryWinners:1,concurrentRecoveryRefusals:1,
   recoveryBeforeTouchDeniedOldDevice:true,revokedActivityUnchanged:true,revokedRefreshDenied:true,winningDeviceUsable:true};
- console.log("PR359_CBA_MOBILE_SESSION_TOUCH_REPLACEMENT_PASS touch_first_keeps_device=true concurrent_recovery_one_winner=true recovery_first_denies_touch_and_refresh=true historical_retirement_authorized=false");
+ console.log("PR359_CBA_MOBILE_SESSION_TOUCH_REPLACEMENT_PASS ordered_touch_refreshed_activity=true concurrent_recovery_one_winner=true recovery_first_denies_touch_and_refresh=true historical_retirement_authorized=false");
  const runnerTemp=process.env.RUNNER_TEMP,revision=process.env.GITHUB_SHA;
  assert.ok(runnerTemp&&resolve(runnerTemp)===runnerTemp);assert.match(revision??"",/^[a-f0-9]{40}$/);
  await writeFile(join(runnerTemp,"cba-local-mobile-suspension-evidence.json"),JSON.stringify({format:"powerhub-cba-local-mobile-suspension-v4",revision,scope:"independent disposable restore only",activeDeviceDenied:true,storedCursorDenied:true,newAndReplayedWritesDenied:true,validPasswordDeniedDuringSuspension:true,storedRowsBefore:beforeSuspension.data?.length,storedRowsAfterClear:afterClear.data?.length,exactReplayRestored:recoveredReplay.data.replayed,staleCursorRejectedAfterClear:true,rebootstrapRestored:true,resumedOutboxCommits:persisted.data?.length,resumedOutboxExactReplays:resumed.filter(r=>r.data?.replayed===true).length,resumedReadingDeltaProjected:projected,logoutRevokedOldCredentials:true,sessionReplacement,pinnedAndroidResponse:{head:ANDROID_HEAD,blob:ANDROID_SOURCE_BLOB,operations:["login","refresh","profile","reading-cycle","bootstrap","delta","reading"]},physicalDeviceTested:false},null,2)+"\n",{flag:"wx",mode:0o600});
