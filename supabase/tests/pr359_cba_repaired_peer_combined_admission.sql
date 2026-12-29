@@ -45,6 +45,11 @@ CREATE FUNCTION cba_combined_admission_probe.admits(text) RETURNS bool
      (t.database_oid,t.epoch,t.project_ref,t.revision,t.repaired_sha)
   JOIN pg_catalog.pg_database p ON p.oid=t.database_oid
   WHERE t.singleton AND d.lane=$1 AND d.approved AND p.datname=current_database()
+    -- Read these managed settings under the database-owned Boolean checker.
+    -- The original invoker routines and their callers keep their existing ACLs.
+    AND current_setting('cron.launch_active_jobs',true) IS NOT DISTINCT FROM 'off'
+    AND current_setting('cron.database_name',true) IS NOT DISTINCT FROM 'pr359_cba_cron_idle'
+    AND current_setting('pg_net.database_name',true) IS NOT DISTINCT FROM 'pr359_cba_cron_idle'
     AND NOT pg_is_in_recovery()
  );
 $admission$;
@@ -74,7 +79,6 @@ BEGIN
   SELECT f.* INTO STRICT p FROM pg_proc f WHERE f.oid=x.sig AND pg_get_userbyid(f.proowner)='postgres';
   old_check:=CASE WHEN x.lane='offline' THEN offline_line ELSE single_line END;
   next_check:=format($guard$IF cba_combined_admission_probe.admits(%L) IS DISTINCT FROM true
-  OR current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'off' OR pg_is_in_recovery()
   THEN RAISE EXCEPTION 'CB_A_COMBINED_LANE_NOT_APPROVED' USING ERRCODE='42501'; END IF;$guard$,x.lane);
   IF encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')<>x.archived_sha256
   OR cardinality(string_to_array(p.prosrc,old_check))<>2
@@ -99,6 +103,7 @@ DECLARE stmt text; n int:=0;
 BEGIN
  IF EXISTS (SELECT FROM unnest(ARRAY['finance','offline','queue','unexpected',NULL]) AS lanes(lane)
            WHERE cba_combined_admission_probe.admits(lane))
+ OR pg_has_role('service_role','pg_read_all_settings','USAGE')
  OR has_schema_privilege('service_role','cba_combined_admission_probe','CREATE')
  OR has_schema_privilege('authenticated','cba_combined_admission_probe','USAGE')
  OR has_schema_privilege('anon','cba_combined_admission_probe','USAGE')
