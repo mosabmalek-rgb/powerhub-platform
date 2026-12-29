@@ -137,10 +137,15 @@ test("A5 aggregation rejects substitute archive bytes before trusting summaries"
 
 test("a callback or a changed worker never proves outbound WhatsApp readiness",()=>{
  const current=reviewWhatsAppOutboundReadiness();
- if(current.reviewedSourcesExact){
-  assert.deepEqual(current.automaticDispatchChannels,["sms"]);
-  assert.equal(current.whatsappPaymentReceiptRouteAvailable,false);
- }
+ assert.equal(current.reviewedSourcesExact,true);
+ assert.deepEqual(current.automaticDispatchChannels,["sms"]);
+ assert.equal(current.whatsappPaymentReceiptRouteAvailable,false);
+ const guardDrift=reviewWhatsAppOutboundReadiness(path=>path==="server/launch-messaging-admission.ts"
+  ? Buffer.from("changed launch admission") : readFileSync(new URL("../"+path,import.meta.url)));
+ assert.equal(guardDrift.status,"SOURCE_CHANGED_REVIEW_REQUIRED");
+ assert.equal(guardDrift.legacyProducerSourcesExact,true);
+ assert.equal(guardDrift.outboundWhatsAppVerified,false);
+ assert.equal(guardDrift.releaseAuthorized,false);
  const unreviewed=reviewWhatsAppOutboundReadiness(()=>Buffer.from("synthetic changed source"));
  assert.equal(unreviewed.status,"SOURCE_CHANGED_REVIEW_REQUIRED");
  assert.equal(unreviewed.automaticDispatchChannels,null);
