@@ -51,8 +51,8 @@ export function checkCleanLaunchOrigins(input){
   input?.serverRuntimeRevision,input?.observedApiIngressRevision],40,"Platform revision");
  matchReleaseEvidence(input?.expectedAndroidApkSha256,[input?.inspectedAndroidApkSha256],64,"Android package");
  return {
-  format:"powerhub-cba-clean-launch-origin-check-v5",originConfigurationMatched:true,applicationApiOriginsMatched:true,
-  platformRevisionMatched:true,androidArtifactMatched:true,
+  format:"powerhub-cba-clean-launch-origin-check-v6",originConfigurationMatched:true,applicationApiOriginsMatched:true,
+  platformRevisionMatched:true,androidArtifactMatched:true,selectedLaunchProjectMatched:true,
   operationalIsolationVerified:false,releaseAuthorized:false,
   outstandingEvidence:["target-scoped credentials","old scheduled producers and callback receivers cannot write","read-only target catalog parity","runtime browser and Android API routing"],
  };

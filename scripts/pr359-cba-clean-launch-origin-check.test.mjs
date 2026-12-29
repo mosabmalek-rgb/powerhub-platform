@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {checkCleanLaunchOrigins} from "./pr359-cba-clean-launch-origin-check.mjs";
 
-const expected="https://cccccccccccccccccccc.supabase.co";
+const expected="https://wfsaitbkrxjufhihjyim.supabase.co";
 const old1="https://iyuryuhaylhisjfcrwkz.supabase.co";
 const old2="https://vvcdiqcyhaloxesvpppc.supabase.co";
 const api="https://clean-release.example.com";
@@ -16,6 +16,7 @@ test("matching visibly separate origins are configuration evidence only",()=>{
  assert.equal(result.originConfigurationMatched,true);
  assert.equal(result.applicationApiOriginsMatched,true);
  assert.equal(result.platformRevisionMatched,true);
+ assert.equal(result.selectedLaunchProjectMatched,true);
  assert.equal(result.androidArtifactMatched,true);
  assert.equal(result.operationalIsolationVerified,false);
  assert.equal(result.releaseAuthorized,false);
@@ -27,6 +28,13 @@ test("cannot accept a reviewed trial target even if browser and server agree",()
   assert.throws(()=>checkCleanLaunchOrigins({...reviewed,approvedTargetOrigin:old,browserBuildOrigin:old,serverRuntimeOrigin:old}),/reviewed trial database/);
  }
  assert.throws(()=>checkCleanLaunchOrigins({...reviewed,trialOrigins:{staging:old1,production:old1}}),/distinct/);
+});
+test("an unreviewed third project cannot become approved by matching every deployment setting",()=>{
+ const project="https://cccccccccccccccccccc.supabase.co";
+ assert.throws(()=>checkCleanLaunchOrigins({...reviewed,approvedTargetOrigin:project,
+  browserBuildOrigin:project,serverRuntimeOrigin:project,mobileAuthRuntimeOrigin:project}),
+  err=>err.message==="Launch target does not match the selected clean project"&&!err.message.includes(project));
+ assert.equal(checkCleanLaunchOrigins({...reviewed,approvedTargetOrigin:expected+"/"}).selectedLaunchProjectMatched,true);
 });
 test("separately checks browser build and runtime, with no missing setting fallback",()=>{
  for(const key of ["browserBuildOrigin","serverRuntimeOrigin","mobileAuthRuntimeOrigin"]){
