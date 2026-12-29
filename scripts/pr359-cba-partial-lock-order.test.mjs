@@ -2,6 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {buildObservedPartialLockOrder,buildValidatedCollectorLockOrder,restoredLockWitnessOrder} from "./pr359-cba-partial-lock-order.mjs";
 
+const transferFkEvidence={
+ warehouseForeignKeyObservedEdges:["fk","destination_fk","item_fk"],
+ stockParentsHeldAtDelta:{source:"held",destination:"held",item:"held"},
+};
+
 test("only aggregates compatible scoped lock witnesses without merging Delta namespaces",()=>{
  const result=buildObservedPartialLockOrder([...restoredLockWitnessOrder]);
  const layer=id=>result.topologicalLayers.findIndex(group=>group.includes(id));
@@ -24,7 +29,7 @@ test("rejects empty, truncated, repeated or invented witnesses",()=>{
 });
 
 test("inter-site row rank is bound to the actual posting witness and never certifies a global order",()=>{
- const collector={orderedLockWitnesses:[...restoredLockWitnessOrder],scopedLockChecks:{transferLowerRowFirstAndExactReplay:true,interSiteGlAccountOrderAndReplay:true,interSiteTransferCalendarBeforeSettlement:true,interSiteGlBothCloseKeysBeforeGlSites:true,payrollRunBeforeAllocationAndCash:true,interSiteSettlementLowerScopeFirstAndExactReplay:true,stockCorrectionBeforeHistoricalCloseAndExactReplay:true,historicalCloseWaitsOnCorrectionAndBothRollBack:true},globalLockOrderApproved:false};
+ const collector={...transferFkEvidence,orderedLockWitnesses:[...restoredLockWitnessOrder],scopedLockChecks:{transferLowerRowFirstAndExactReplay:true,interSiteGlAccountOrderAndReplay:true,interSiteTransferCalendarBeforeSettlement:true,interSiteGlBothCloseKeysBeforeGlSites:true,payrollRunBeforeAllocationAndCash:true,interSiteSettlementLowerScopeFirstAndExactReplay:true,stockCorrectionBeforeHistoricalCloseAndExactReplay:true,historicalCloseWaitsOnCorrectionAndBothRollBack:true},globalLockOrderApproved:false};
  const result=buildValidatedCollectorLockOrder(collector);
  assert.deepEqual(result.edges.filter(e=>e.from.startsWith("inter_gl_account_")||e.to.startsWith("inter_gl_account_")),[{
   from:"inter_gl_account_lo",to:"inter_gl_account_hi",witnesses:["inter_site_gl_lower_before_higher"]
@@ -40,7 +45,7 @@ test("inter-site row rank is bound to the actual posting witness and never certi
 
 test("both transfer calendar locks precede either settlement lock without asserting a GL rank",()=>{
  const scopedLockChecks={transferLowerRowFirstAndExactReplay:true,interSiteGlAccountOrderAndReplay:true,interSiteTransferCalendarBeforeSettlement:true,interSiteGlBothCloseKeysBeforeGlSites:true,payrollRunBeforeAllocationAndCash:true,interSiteSettlementLowerScopeFirstAndExactReplay:true,stockCorrectionBeforeHistoricalCloseAndExactReplay:true,historicalCloseWaitsOnCorrectionAndBothRollBack:true};
- const collector={orderedLockWitnesses:[...restoredLockWitnessOrder],scopedLockChecks,globalLockOrderApproved:false};
+ const collector={...transferFkEvidence,orderedLockWitnesses:[...restoredLockWitnessOrder],scopedLockChecks,globalLockOrderApproved:false};
  const r=buildValidatedCollectorLockOrder(collector);
  const witness="inter_site_transfer_calendar_before_settlement";
  assert.deepEqual(r.edges.filter(e=>e.witnesses.includes(witness)),[
@@ -63,7 +68,7 @@ test("both transfer calendar locks precede either settlement lock without assert
 test("binds GL close keys and payroll waits without inferring unobserved relative ranks",()=>{
  const scopedLockChecks={transferLowerRowFirstAndExactReplay:true,interSiteGlAccountOrderAndReplay:true,interSiteTransferCalendarBeforeSettlement:true,
   interSiteGlBothCloseKeysBeforeGlSites:true,payrollRunBeforeAllocationAndCash:true,interSiteSettlementLowerScopeFirstAndExactReplay:true,stockCorrectionBeforeHistoricalCloseAndExactReplay:true,historicalCloseWaitsOnCorrectionAndBothRollBack:true};
- const collector={orderedLockWitnesses:[...restoredLockWitnessOrder],scopedLockChecks,globalLockOrderApproved:false};
+ const collector={...transferFkEvidence,orderedLockWitnesses:[...restoredLockWitnessOrder],scopedLockChecks,globalLockOrderApproved:false};
  const r=buildValidatedCollectorLockOrder(collector);
  const edges=r.edges.map(e=>[e.from,e.to]);
  for(const pair of [
@@ -84,7 +89,7 @@ test("adds only the exact witnessed settlement site and historical correction or
   interSiteGlBothCloseKeysBeforeGlSites:true,payrollRunBeforeAllocationAndCash:true,
   interSiteSettlementLowerScopeFirstAndExactReplay:true,stockCorrectionBeforeHistoricalCloseAndExactReplay:true,
   historicalCloseWaitsOnCorrectionAndBothRollBack:true};
- const collector={orderedLockWitnesses:[...restoredLockWitnessOrder],scopedLockChecks,globalLockOrderApproved:false};
+ const collector={...transferFkEvidence,orderedLockWitnesses:[...restoredLockWitnessOrder],scopedLockChecks,globalLockOrderApproved:false};
  const r=buildValidatedCollectorLockOrder(collector);
  const layer=id=>r.topologicalLayers.findIndex(group=>group.includes(id));
  assert.ok(layer("inter_transfer_settlement_lo")<layer("inter_transfer_settlement_hi"));
@@ -109,7 +114,7 @@ test("warehouse rank and transfer Delta do not borrow the receipt item rank",()=
  assert.ok(!base.edges.some(e=>e.from==="stock_pair"&&e.to==="stock_delta"));
  assert.ok(!base.edges.some(e=>e.from==="transfer_stock_lo"&&e.to==="transfer_stock_hi"));
  const checked={
-  orderedLockWitnesses:[...restoredLockWitnessOrder],globalLockOrderApproved:false,
+  ...transferFkEvidence,orderedLockWitnesses:[...restoredLockWitnessOrder],globalLockOrderApproved:false,
   scopedLockChecks:{transferLowerRowFirstAndExactReplay:true,interSiteGlAccountOrderAndReplay:true,
    interSiteTransferCalendarBeforeSettlement:true,interSiteGlBothCloseKeysBeforeGlSites:true,
    payrollRunBeforeAllocationAndCash:true,interSiteSettlementLowerScopeFirstAndExactReplay:true,
@@ -120,6 +125,16 @@ test("warehouse rank and transfer Delta do not borrow the receipt item rank",()=
   from:"transfer_stock_lo",to:"transfer_stock_hi",witnesses:["warehouse_transfer_lower_stock_key_first"],
  });
  assert.ok(!result.edges.some(e=>e.from.startsWith("transfer_stock_")&&e.to==="month"));
+ assert.deepEqual(result.heldSetDependencies.transfer_parents,[
+  "transfer_source_fk","transfer_destination_fk","transfer_item_fk",
+ ]);
+ assert.equal(base.nodes.transfer_item_fk,undefined);
+ for(const parent of result.heldSetDependencies.transfer_parents){
+  assert.ok(result.edges.some(e=>e.from==="transfer_stock_pair"&&e.to===parent));
+  assert.ok(!result.edges.some(e=>e.from===parent&&e.to.endsWith("_fk")));
+ }
+ assert.throws(()=>buildValidatedCollectorLockOrder({...checked,warehouseForeignKeyObservedEdges:["fk","fk","item_fk"]}),/exact transfer FK/);
+ assert.throws(()=>buildValidatedCollectorLockOrder({...checked,stockParentsHeldAtDelta:{source:"held",destination:"free",item:"held"}}),/transfer parent union/);
  assert.equal(result.globalOrderApproved,false);
  assert.throws(()=>buildValidatedCollectorLockOrder({...checked,scopedLockChecks:{
   ...checked.scopedLockChecks,transferLowerRowFirstAndExactReplay:false,

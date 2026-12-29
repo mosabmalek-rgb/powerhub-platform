@@ -35,6 +35,9 @@ const nodes={
  transfer_stock_hi:"advisory:inventory-stock(tenant,higher-warehouse,item);transfer-only",
  transfer_stock_pair:"held-set:two_inventory-stock_keys(tenant,ordered-warehouses,item);transfer-only",
  stock_delta:"row:sync_scope_state(tenant,site,inventory_stock_movements)",
+ transfer_source_fk:"row:inventory_warehouses(tenant,source_warehouse);transfer-only",
+ transfer_destination_fk:"row:inventory_warehouses(tenant,destination_warehouse);transfer-only",
+ transfer_item_fk:"row:inventory_items(tenant,item);transfer-only",
  transfer_parents:"held-set:source_warehouse,destination_warehouse,item;transfer-only",
 };
 const cashEdges=[["cash_key","cash_row"],["cash_row","stock_lo"]];
@@ -71,11 +74,18 @@ export function buildValidatedCollectorLockOrder(collector) {
  assert.equal(collector?.scopedLockChecks?.stockCorrectionBeforeHistoricalCloseAndExactReplay,true,"missing actual stock correction wait and replay");
  assert.equal(collector?.scopedLockChecks?.historicalCloseWaitsOnCorrectionAndBothRollBack,true,"missing reverse close-versus-correction witness");
  assert.equal(collector?.scopedLockChecks?.transferLowerRowFirstAndExactReplay,true,"missing actual warehouse transfer stock-key order");
+ assert.deepEqual(collector?.warehouseForeignKeyObservedEdges,["fk","destination_fk","item_fk"],"missing exact transfer FK wait witnesses");
+ assert.deepEqual(collector?.stockParentsHeldAtDelta,{source:"held",destination:"held",item:"held"},"missing transfer parent union during Delta wait");
  assert.equal(collector?.globalLockOrderApproved,false,"collector does not authorize global order");
  return buildGraph(collector.orderedLockWitnesses,true);
 }
 
 const collectorSpecs={
+ warehouse_transfer_stock_keys_before_parent_wait:[
+  ["transfer_stock_pair","transfer_source_fk"],
+  ["transfer_stock_pair","transfer_destination_fk"],
+  ["transfer_stock_pair","transfer_item_fk"],
+ ],
  warehouse_transfer_lower_stock_key_first:[["transfer_stock_lo","transfer_stock_hi"]],
  inter_site_gl_close_keys_before_site_locks:[
   ["inter_gl_period_lo","inter_gl_period_hi"],
@@ -102,6 +112,7 @@ const collectorSpecs={
 };
 const baseHeldSets={stock_pair:["stock_lo","stock_hi"],transfer_stock_pair:["transfer_stock_lo","transfer_stock_hi"]};
 const collectorHeldSets={
+ transfer_parents:["transfer_source_fk","transfer_destination_fk","transfer_item_fk"],
  inter_transfer_calendar_pair:["inter_transfer_calendar_lo","inter_transfer_calendar_hi"],
  inter_gl_period_pair:["inter_gl_period_lo","inter_gl_period_hi"],
 };
@@ -115,7 +126,7 @@ function buildGraph(ids,includeCollector) {
   if(!edges.has(id))edges.set(id,{from,to,witnesses:[]});
   edges.get(id).witnesses.push(witness);
  }
- const reportedNodes=Object.fromEntries(Object.entries(nodes).filter(([key])=>includeCollector||(!key.startsWith("inter_gl_")&&!key.startsWith("inter_transfer_")&&!key.startsWith("payroll_payout_")&&!key.startsWith("stock_correction_"))));
+ const reportedNodes=Object.fromEntries(Object.entries(nodes).filter(([key])=>includeCollector||(!key.endsWith("_fk")&&!key.startsWith("inter_gl_")&&!key.startsWith("inter_transfer_")&&!key.startsWith("payroll_payout_")&&!key.startsWith("stock_correction_"))));
  const active=new Set(Object.keys(reportedNodes));
  // Model membership, separately from witnessed edges. The held-set node
  // becomes satisfied only once both component keys are reached.
