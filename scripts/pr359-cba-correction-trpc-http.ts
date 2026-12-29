@@ -938,10 +938,21 @@ async function main(){
    try {
     assert.deepEqual(offerShape(await readOffer()),["advanced",false,"advanced",false],"add-ons are off by default");
     await cloneSql(`INSERT INTO public.tenant_feature_controls(tenant_id,feature_key,status)
-      VALUES (${tenantId},'payment_documentation','enabled'),(${tenantId},'subscriber_portal_logo','enabled')`);
+      VALUES (${tenantId},'payment_documentation','enabled'),(${tenantId},'subscriber_portal_logo','disabled')`);
+    assert.deepEqual(offerShape(await readOffer()),["advanced",true,"advanced",false],
+      "payment documentation must not enable branding or ignore its explicit disable");
+    await cloneSql(`UPDATE public.tenant_feature_controls SET status=CASE feature_key
+      WHEN 'subscriber_portal_logo' THEN 'enabled' ELSE 'disabled' END
+      WHERE tenant_id=${tenantId} AND feature_key IN ('payment_documentation','subscriber_portal_logo')`);
+    assert.deepEqual(offerShape(await readOffer()),["advanced",false,"advanced",true],
+      "branding must not enable payment documentation or ignore its explicit disable");
+    await cloneSql(`UPDATE public.tenant_feature_controls SET status='enabled'
+      WHERE tenant_id=${tenantId} AND feature_key IN ('payment_documentation','subscriber_portal_logo')`);
     assert.deepEqual(offerShape(await readOffer()),["advanced",true,"advanced",true]);
     const foreignOffer=await ownerCall("powerhub.paymentDocumentation.access",readySession.access_token,{siteId:otherSite});
     assert.equal(foreignOffer.error,"FORBIDDEN","payment eligibility cannot use a foreign branch");
+    const foreignLogo=await ownerCall("powerhub.subscriberPortal.settings",readySession.access_token,{siteId:otherSite});
+    assert.equal(foreignLogo.error,"FORBIDDEN","branding eligibility cannot use a foreign branch");
     const featureRead=()=>ownerCall("powerhub.paymentDocumentation.access",readySession.access_token,{siteId});
     const ownerScope=`tenant_id=${tenantId} AND user_id=${ownerId}`;
     await cloneSql(`INSERT INTO public.tenant_member_capability_overrides(tenant_id,user_id,capability,is_allowed)
@@ -986,16 +997,16 @@ async function main(){
    assert.equal(await cloneSql(`SELECT md5(value::text) FROM public.platform_settings
       WHERE setting_key='subscription_package_catalog' AND is_enabled`),catalogBefore);
    assert.deepEqual(offerShape(await readOffer()),offerShape(beforeOffer));
-   console.log("PR359_CBA_FIRST_COMPANY_OWNER_OFFER_PASS mounted_owner=true payment_documentation=true portal_logo=true tenant_scoped_addons=true static_custom_package_rejected=true capability_gate=true cross_tenant_denied=true catalog_restored=true sms_credits=0 provider_sends=0 real_offer_selected=false hosted=false");
+   console.log("PR359_CBA_FIRST_COMPANY_OWNER_OFFER_PASS mounted_owner=true payment_documentation=true portal_logo=true tenant_scoped_addons=true independent_enable_disable=true cross_tenant_logo_denied=true static_custom_package_rejected=true capability_gate=true cross_tenant_denied=true catalog_restored=true sms_credits=0 provider_sends=0 real_offer_selected=false hosted=false");
    const companyEvidenceDir=process.env.RUNNER_TEMP, companyEvidenceRevision=process.env.GITHUB_SHA??"";
    assert.ok(companyEvidenceDir&&resolve(companyEvidenceDir)===companyEvidenceDir);
    assert.match(companyEvidenceRevision,/^[a-f0-9]{40}$/);
    await writeFile(join(companyEvidenceDir,"cba-local-company-evidence.json"),JSON.stringify({
-    format:"powerhub-cba-local-company-evidence-v1",revision:companyEvidenceRevision,
+    format:"powerhub-cba-local-company-evidence-v2",revision:companyEvidenceRevision,
     scope:"independent disposable restore only",
     onboarding:{mountedAdminRoute:true,realLocalAuth:true,packageMatches:true,exactReplay:true},
     handoff:{temporaryPasswordGate:true,oldPasswordDenied:true,ownBranchOnly:true},
-    offer:{paymentDocumentation:true,subscriberPortalLogo:true,scopedAddons:true,
+    offer:{paymentDocumentation:true,subscriberPortalLogo:true,scopedAddons:true,independentEnableDisable:true,foreignLogoDenied:true,
      otherTenantDenied:true,capabilityGate:true,catalogRestored:true,smsCredits:0,providerSends:0},
     realOfferSelected:false,hostedOwnerVerified:false,hostedDeploymentVerified:false,releaseAuthorized:false,
    },null,2)+"\n",{flag:"wx",mode:0o600});
