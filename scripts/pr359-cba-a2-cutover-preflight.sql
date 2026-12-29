@@ -16,6 +16,10 @@ WITH visibility AS (
      'public.notification_messages'::regclass
    ]) AS source(relation_oid) WHERE row_security_active(source.relation_oid)
  ) AS full_visibility
+), observed_clock AS MATERIALIZED (
+ -- Use one observation time even when this report is called inside a
+ -- disposable fixture transaction that just finalized a run.
+ SELECT clock_timestamp() AS observed_at
 ), scope AS (
  SELECT requested.tenant_id,EXISTS(SELECT 1 FROM public.tenants t WHERE t.id=requested.tenant_id) AS tenant_exists
  FROM (SELECT :'cba_preflight_tenant_id'::bigint AS tenant_id) requested
@@ -70,10 +74,16 @@ WITH visibility AS (
        AND jsonb_typeof(m.payload->'occurrenceKey')='string'
        AND btrim(m.payload->>'occurrenceKey')<>''
        AND r.occurrence_key=m.payload->>'occurrenceKey'
-       -- Still-deliverable rows cannot originate from a run already finished
-       -- when the queue row was created. Do not reclassify terminal history.
-       AND (m.status NOT IN ('pending','processing') OR r.finished_at IS NULL
-         OR r.finished_at>=m.created_at)
+       -- A lease takeover resets started_at; a queued row may predate
+       -- the latest attempt. A terminal occurrence still needs a real
+       -- finish after both anchors. A processing run must remain unended.
+       -- Preserve terminal message history; this is not a send decision.
+       AND (m.status NOT IN ('pending','processing') OR (
+          r.started_at IS NOT NULL AND r.started_at<=(SELECT observed_at FROM observed_clock)
+          AND ((r.status='processing' AND r.finished_at IS NULL)
+            OR (r.status IN ('completed','failed','skipped')
+              AND r.finished_at>=r.started_at AND r.finished_at>=m.created_at
+              AND r.finished_at<=(SELECT observed_at FROM observed_clock)))))
    )) AS fenced_occurrence_unresolved,
    -- Pending or processing payment messages must still have the exact
    -- committed source, target and subscriber/invoice binding before cutover.

@@ -300,7 +300,7 @@ END $subscriber_backlog$;
 -- Preserve valid queue evidence across an attempt rotation in the same run.
 DO $occurrence_scope$
 DECLARE tenant_key bigint; site_key bigint; automation_key bigint; run_key bigint;
- original_run jsonb; original_messages jsonb;
+ original_run jsonb; original_messages jsonb; malformed text; queued_at timestamptz;
 BEGIN
  SELECT a.tenant_id,a.site_id,a.id INTO STRICT tenant_key,site_key,automation_key
  FROM public.powerhub_message_automations a JOIN public.tenants t ON t.id=a.tenant_id
@@ -330,6 +330,37 @@ BEGIN
   EXCEPTION WHEN SQLSTATE 'A2073' THEN NULL;
   END;
   RAISE NOTICE 'PR359_CBA_PREMATURE_V2_FINALIZATION_DENIED_PASS exact_occurrence=true no_dispatch=true cutover_authorized=false';
+  SELECT max(m.created_at) INTO STRICT queued_at FROM public.notification_messages m
+  WHERE m.tenant_id=tenant_key AND m.automation_id=automation_key;
+  BEGIN
+   UPDATE public.powerhub_message_automation_runs
+   SET started_at=queued_at+interval '1 microsecond',
+       finished_at=greatest(clock_timestamp(),queued_at+interval '1 microsecond')
+   WHERE id=run_key;
+   IF NOT EXISTS(SELECT 1 FROM cba_a2_cutover_preflight q WHERE q.automation_id=automation_key
+     AND q.disposition='NO_BLOCKER_OBSERVED_IN_SNAPSHOT' AND q.fenced_messages=3 AND NOT q.cutover_authorized)
+   THEN RAISE EXCEPTION 'CB_A_PREFLIGHT_REJECTED_QUEUE_FROM_PREVIOUS_ATTEMPT'; END IF;
+   RAISE SQLSTATE 'A2074';
+  EXCEPTION WHEN SQLSTATE 'A2074' THEN NULL;
+  END;
+  FOREACH malformed IN ARRAY ARRAY['missing-finish','future-finish','processing-finished','finish-before-takeover'] LOOP
+   BEGIN
+    UPDATE public.powerhub_message_automation_runs
+    SET status=CASE WHEN malformed='processing-finished' THEN 'processing' ELSE 'completed' END,
+        started_at=CASE WHEN malformed='finish-before-takeover' THEN queued_at+interval '1 second' ELSE started_at END,
+        finished_at=CASE malformed WHEN 'missing-finish' THEN NULL
+          WHEN 'future-finish' THEN clock_timestamp()+interval '1 hour'
+          WHEN 'finish-before-takeover' THEN queued_at ELSE finished_at END
+    WHERE id=run_key;
+    IF NOT EXISTS(SELECT 1 FROM cba_a2_cutover_preflight q WHERE q.automation_id=automation_key
+       AND q.disposition='FENCED_MESSAGE_OCCURRENCE_REQUIRES_RECONCILIATION'
+       AND q.fenced_messages=3 AND NOT q.cutover_authorized)
+    THEN RAISE EXCEPTION 'CB_A_PREFLIGHT_MISSED_V2_OCCURRENCE_TIME: %',malformed; END IF;
+    RAISE SQLSTATE 'A2075';
+   EXCEPTION WHEN SQLSTATE 'A2075' THEN NULL;
+   END;
+  END LOOP;
+  RAISE NOTICE 'PR359_CBA_V2_OCCURRENCE_TIME_BOUNDARY_PASS takeover_preserved=true malformed_cases=4 no_dispatch=true cutover_authorized=false';
   UPDATE public.powerhub_message_automation_runs SET occurrence_key='cba-displaced-occurrence' WHERE id=run_key;
   IF NOT EXISTS(SELECT 1 FROM cba_a2_cutover_preflight q WHERE q.automation_id=automation_key
       AND q.disposition='FENCED_MESSAGE_OCCURRENCE_REQUIRES_RECONCILIATION'
