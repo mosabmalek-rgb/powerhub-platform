@@ -31,6 +31,9 @@ const nodes={
  fuel_generator_row:"row:generators(tenant,site,generator);fuel-fill-and-maintenance-part-only",
  settlement:"advisory:financial-settlement-site(tenant,site)",
  receipt_delta:"row:sync_scope_state(tenant,site,inventory_purchase_receipt_headers)",
+ transfer_stock_lo:"advisory:inventory-stock(tenant,lower-warehouse,item);transfer-only",
+ transfer_stock_hi:"advisory:inventory-stock(tenant,higher-warehouse,item);transfer-only",
+ transfer_stock_pair:"held-set:two_inventory-stock_keys(tenant,ordered-warehouses,item);transfer-only",
  stock_delta:"row:sync_scope_state(tenant,site,inventory_stock_movements)",
  transfer_parents:"held-set:source_warehouse,destination_warehouse,item;transfer-only",
 };
@@ -38,7 +41,7 @@ const cashEdges=[["cash_key","cash_row"],["cash_row","stock_lo"]];
 const specs={
  account_parent_before_site_link:[["cash_row","account_site_link"]],
  supplier_calendar_before_settlement:[["month","settlement"]],
- transfer_parents_at_stock_delta:[["stock_pair","stock_delta"],["transfer_parents","stock_delta"]],
+ transfer_parents_at_stock_delta:[["transfer_stock_pair","stock_delta"],["transfer_parents","stock_delta"]],
  payroll_calendar_before_settlement:[["month","settlement"]],
  receipt_stocks_before_receipt_delta:[["stock_lo","stock_hi"],["stock_pair","receipt_delta"]],
  manual_receipt_lines_before_stock:[["receipt_line","stock_lo"]],
@@ -67,11 +70,13 @@ export function buildValidatedCollectorLockOrder(collector) {
  assert.equal(collector?.scopedLockChecks?.interSiteSettlementLowerScopeFirstAndExactReplay,true,"missing actual inter-site settlement site rank");
  assert.equal(collector?.scopedLockChecks?.stockCorrectionBeforeHistoricalCloseAndExactReplay,true,"missing actual stock correction wait and replay");
  assert.equal(collector?.scopedLockChecks?.historicalCloseWaitsOnCorrectionAndBothRollBack,true,"missing reverse close-versus-correction witness");
+ assert.equal(collector?.scopedLockChecks?.transferLowerRowFirstAndExactReplay,true,"missing actual warehouse transfer stock-key order");
  assert.equal(collector?.globalLockOrderApproved,false,"collector does not authorize global order");
  return buildGraph(collector.orderedLockWitnesses,true);
 }
 
 const collectorSpecs={
+ warehouse_transfer_lower_stock_key_first:[["transfer_stock_lo","transfer_stock_hi"]],
  inter_site_gl_close_keys_before_site_locks:[
   ["inter_gl_period_lo","inter_gl_period_hi"],
   ["inter_gl_period_pair","inter_gl_site_lo"],
@@ -95,7 +100,7 @@ const collectorSpecs={
   ["inter_transfer_calendar_pair","inter_transfer_settlement_hi"],
  ],
 };
-const baseHeldSets={stock_pair:["stock_lo","stock_hi"]};
+const baseHeldSets={stock_pair:["stock_lo","stock_hi"],transfer_stock_pair:["transfer_stock_lo","transfer_stock_hi"]};
 const collectorHeldSets={
  inter_transfer_calendar_pair:["inter_transfer_calendar_lo","inter_transfer_calendar_hi"],
  inter_gl_period_pair:["inter_gl_period_lo","inter_gl_period_hi"],

@@ -24,7 +24,7 @@ test("rejects empty, truncated, repeated or invented witnesses",()=>{
 });
 
 test("inter-site row rank is bound to the actual posting witness and never certifies a global order",()=>{
- const collector={orderedLockWitnesses:[...restoredLockWitnessOrder],scopedLockChecks:{interSiteGlAccountOrderAndReplay:true,interSiteTransferCalendarBeforeSettlement:true,interSiteGlBothCloseKeysBeforeGlSites:true,payrollRunBeforeAllocationAndCash:true,interSiteSettlementLowerScopeFirstAndExactReplay:true,stockCorrectionBeforeHistoricalCloseAndExactReplay:true,historicalCloseWaitsOnCorrectionAndBothRollBack:true},globalLockOrderApproved:false};
+ const collector={orderedLockWitnesses:[...restoredLockWitnessOrder],scopedLockChecks:{transferLowerRowFirstAndExactReplay:true,interSiteGlAccountOrderAndReplay:true,interSiteTransferCalendarBeforeSettlement:true,interSiteGlBothCloseKeysBeforeGlSites:true,payrollRunBeforeAllocationAndCash:true,interSiteSettlementLowerScopeFirstAndExactReplay:true,stockCorrectionBeforeHistoricalCloseAndExactReplay:true,historicalCloseWaitsOnCorrectionAndBothRollBack:true},globalLockOrderApproved:false};
  const result=buildValidatedCollectorLockOrder(collector);
  assert.deepEqual(result.edges.filter(e=>e.from.startsWith("inter_gl_account_")||e.to.startsWith("inter_gl_account_")),[{
   from:"inter_gl_account_lo",to:"inter_gl_account_hi",witnesses:["inter_site_gl_lower_before_higher"]
@@ -39,7 +39,7 @@ test("inter-site row rank is bound to the actual posting witness and never certi
 });
 
 test("both transfer calendar locks precede either settlement lock without asserting a GL rank",()=>{
- const scopedLockChecks={interSiteGlAccountOrderAndReplay:true,interSiteTransferCalendarBeforeSettlement:true,interSiteGlBothCloseKeysBeforeGlSites:true,payrollRunBeforeAllocationAndCash:true,interSiteSettlementLowerScopeFirstAndExactReplay:true,stockCorrectionBeforeHistoricalCloseAndExactReplay:true,historicalCloseWaitsOnCorrectionAndBothRollBack:true};
+ const scopedLockChecks={transferLowerRowFirstAndExactReplay:true,interSiteGlAccountOrderAndReplay:true,interSiteTransferCalendarBeforeSettlement:true,interSiteGlBothCloseKeysBeforeGlSites:true,payrollRunBeforeAllocationAndCash:true,interSiteSettlementLowerScopeFirstAndExactReplay:true,stockCorrectionBeforeHistoricalCloseAndExactReplay:true,historicalCloseWaitsOnCorrectionAndBothRollBack:true};
  const collector={orderedLockWitnesses:[...restoredLockWitnessOrder],scopedLockChecks,globalLockOrderApproved:false};
  const r=buildValidatedCollectorLockOrder(collector);
  const witness="inter_site_transfer_calendar_before_settlement";
@@ -61,7 +61,7 @@ test("both transfer calendar locks precede either settlement lock without assert
 
 
 test("binds GL close keys and payroll waits without inferring unobserved relative ranks",()=>{
- const scopedLockChecks={interSiteGlAccountOrderAndReplay:true,interSiteTransferCalendarBeforeSettlement:true,
+ const scopedLockChecks={transferLowerRowFirstAndExactReplay:true,interSiteGlAccountOrderAndReplay:true,interSiteTransferCalendarBeforeSettlement:true,
   interSiteGlBothCloseKeysBeforeGlSites:true,payrollRunBeforeAllocationAndCash:true,interSiteSettlementLowerScopeFirstAndExactReplay:true,stockCorrectionBeforeHistoricalCloseAndExactReplay:true,historicalCloseWaitsOnCorrectionAndBothRollBack:true};
  const collector={orderedLockWitnesses:[...restoredLockWitnessOrder],scopedLockChecks,globalLockOrderApproved:false};
  const r=buildValidatedCollectorLockOrder(collector);
@@ -80,7 +80,7 @@ test("binds GL close keys and payroll waits without inferring unobserved relativ
 });
 
 test("adds only the exact witnessed settlement site and historical correction order",()=>{
- const scopedLockChecks={interSiteGlAccountOrderAndReplay:true,interSiteTransferCalendarBeforeSettlement:true,
+ const scopedLockChecks={transferLowerRowFirstAndExactReplay:true,interSiteGlAccountOrderAndReplay:true,interSiteTransferCalendarBeforeSettlement:true,
   interSiteGlBothCloseKeysBeforeGlSites:true,payrollRunBeforeAllocationAndCash:true,
   interSiteSettlementLowerScopeFirstAndExactReplay:true,stockCorrectionBeforeHistoricalCloseAndExactReplay:true,
   historicalCloseWaitsOnCorrectionAndBothRollBack:true};
@@ -99,4 +99,29 @@ test("adds only the exact witnessed settlement site and historical correction or
   ["historicalCloseWaitsOnCorrectionAndBothRollBack",/reverse close-versus-correction/],
  ])assert.throws(()=>buildValidatedCollectorLockOrder({...collector,scopedLockChecks:{...scopedLockChecks,[key]:false}}),message);
  assert.equal(r.globalOrderApproved,false);
+});
+
+test("warehouse rank and transfer Delta do not borrow the receipt item rank",()=>{
+ const base=buildObservedPartialLockOrder([...restoredLockWitnessOrder]);
+ assert.deepEqual(base.heldSetDependencies.transfer_stock_pair,["transfer_stock_lo","transfer_stock_hi"]);
+ assert.deepEqual(base.heldSetDependencies.stock_pair,["stock_lo","stock_hi"]);
+ assert.ok(base.edges.some(e=>e.from==="transfer_stock_pair"&&e.to==="stock_delta"));
+ assert.ok(!base.edges.some(e=>e.from==="stock_pair"&&e.to==="stock_delta"));
+ assert.ok(!base.edges.some(e=>e.from==="transfer_stock_lo"&&e.to==="transfer_stock_hi"));
+ const checked={
+  orderedLockWitnesses:[...restoredLockWitnessOrder],globalLockOrderApproved:false,
+  scopedLockChecks:{transferLowerRowFirstAndExactReplay:true,interSiteGlAccountOrderAndReplay:true,
+   interSiteTransferCalendarBeforeSettlement:true,interSiteGlBothCloseKeysBeforeGlSites:true,
+   payrollRunBeforeAllocationAndCash:true,interSiteSettlementLowerScopeFirstAndExactReplay:true,
+   stockCorrectionBeforeHistoricalCloseAndExactReplay:true,historicalCloseWaitsOnCorrectionAndBothRollBack:true},
+ };
+ const result=buildValidatedCollectorLockOrder(checked);
+ assert.deepEqual(result.edges.find(e=>e.from==="transfer_stock_lo"),{
+  from:"transfer_stock_lo",to:"transfer_stock_hi",witnesses:["warehouse_transfer_lower_stock_key_first"],
+ });
+ assert.ok(!result.edges.some(e=>e.from.startsWith("transfer_stock_")&&e.to==="month"));
+ assert.equal(result.globalOrderApproved,false);
+ assert.throws(()=>buildValidatedCollectorLockOrder({...checked,scopedLockChecks:{
+  ...checked.scopedLockChecks,transferLowerRowFirstAndExactReplay:false,
+ }}),/warehouse transfer stock-key order/);
 });
