@@ -3,6 +3,9 @@ import assert from "node:assert/strict";
 const nodes={
  cash_key:"advisory:raw_company_account_id",
  cash_row:"row:company_accounts(tenant,account)",
+ expense_cash_row:"row:company_accounts(tenant,account);ordinary-expense-only",
+ supplier_refund_cash_row:"row:company_accounts(tenant,refund_account);supplier-return-refund-only",
+ payroll_historical_month:"advisory:accrual-period(tenant,site,run_month);historical-payroll-only",
  inter_gl_period_lo:"advisory:accrual-period(tenant,lower_site_id,posting_month);inter-site-GL-only",
  inter_gl_period_hi:"advisory:accrual-period(tenant,higher_site_id,posting_month);inter-site-GL-only",
  inter_gl_period_pair:"held-set:both_inter_site_GL_close_keys",
@@ -76,11 +79,18 @@ export function buildValidatedCollectorLockOrder(collector) {
  assert.equal(collector?.scopedLockChecks?.transferLowerRowFirstAndExactReplay,true,"missing actual warehouse transfer stock-key order");
  assert.deepEqual(collector?.warehouseForeignKeyObservedEdges,["fk","destination_fk","item_fk"],"missing exact transfer FK wait witnesses");
  assert.deepEqual(collector?.stockParentsHeldAtDelta,{source:"held",destination:"held",item:"held"},"missing transfer parent union during Delta wait");
+ assert.equal(collector?.scopedLockChecks?.expenseAccountBeforeCalendar,true,"missing actual expense account-to-calendar wait");
+ assert.equal(collector?.scopedLockChecks?.supplierRefundAccountBeforeCalendar,true,"missing actual supplier refund account-to-calendar wait");
+ assert.equal(collector?.scopedLockChecks?.payrollAccountBeforeHistoricalCalendar,true,"missing actual payroll account-to-historical-calendar wait");
  assert.equal(collector?.globalLockOrderApproved,false,"collector does not authorize global order");
  return buildGraph(collector.orderedLockWitnesses,true);
 }
 
 const collectorSpecs={
+ ordinary_expense_account_before_calendar:[["expense_cash_row","month"]],
+ supplier_refund_account_before_calendar:[["supplier_refund_cash_row","month"]],
+ payroll_account_before_historical_calendar:[["payroll_payout_cash","payroll_historical_month"]],
+
  warehouse_transfer_stock_keys_before_parent_wait:[
   ["transfer_stock_pair","transfer_source_fk"],
   ["transfer_stock_pair","transfer_destination_fk"],
@@ -126,7 +136,7 @@ function buildGraph(ids,includeCollector) {
   if(!edges.has(id))edges.set(id,{from,to,witnesses:[]});
   edges.get(id).witnesses.push(witness);
  }
- const reportedNodes=Object.fromEntries(Object.entries(nodes).filter(([key])=>includeCollector||(!key.endsWith("_fk")&&!key.startsWith("inter_gl_")&&!key.startsWith("inter_transfer_")&&!key.startsWith("payroll_payout_")&&!key.startsWith("stock_correction_"))));
+ const reportedNodes=Object.fromEntries(Object.entries(nodes).filter(([key])=>includeCollector||(!["expense_cash_row","supplier_refund_cash_row","payroll_historical_month"].includes(key)&&!key.endsWith("_fk")&&!key.startsWith("inter_gl_")&&!key.startsWith("inter_transfer_")&&!key.startsWith("payroll_payout_")&&!key.startsWith("stock_correction_"))));
  const active=new Set(Object.keys(reportedNodes));
  // Model membership, separately from witnessed edges. The held-set node
  // becomes satisfied only once both component keys are reached.
