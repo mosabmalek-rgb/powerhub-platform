@@ -27,6 +27,17 @@ from the actual release APK's effective configuration, and
 If a runtime override makes the effective Android origin indeterminate,
 do not substitute the Gradle default. Matching origin strings still do
 not verify live HTTP routing or deployment identity.
+
+Supply the full reviewed commit in `expectedPlatformRevision`. Read
+`browserBuildRevision`, `serverRuntimeRevision`, and
+`observedApiIngressRevision` independently from the build attestation
+and deployment/ingress metadata for the exact components inspected above.
+If one is not observable, leave the check blocked; do not copy values
+across sources. Supply `expectedAndroidApkSha256` from the reviewed release
+record and `inspectedAndroidApkSha256` from the exact APK inspected for its
+effective origin. A digest match does not itself verify the APK signature
+or device behavior.
+
 Take both trial values
 from the reviewed project inventory. The checker also pins both historical
 trial origins so a swapped or mistyped snapshot cannot reclassify either

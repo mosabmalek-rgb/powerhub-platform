@@ -6,13 +6,17 @@ const expected="https://cccccccccccccccccccc.supabase.co";
 const old1="https://iyuryuhaylhisjfcrwkz.supabase.co";
 const old2="https://vvcdiqcyhaloxesvpppc.supabase.co";
 const api="https://clean-release.example.com";
-const reviewed={approvedApiOrigin:api,browserApiOrigin:api+"/",androidReleaseApiOrigin:api,observedApiIngressOrigin:api,approvedTargetOrigin:expected,browserBuildOrigin:expected+"/",serverRuntimeOrigin:expected,mobileAuthRuntimeOrigin:expected,
+const platformRevision="abc123".repeat(6)+"abcd";
+const apkDigest="0123456789abcdef".repeat(4);
+const reviewed={expectedPlatformRevision:platformRevision,browserBuildRevision:platformRevision,serverRuntimeRevision:platformRevision,observedApiIngressRevision:platformRevision,expectedAndroidApkSha256:apkDigest,inspectedAndroidApkSha256:apkDigest,approvedApiOrigin:api,browserApiOrigin:api+"/",androidReleaseApiOrigin:api,observedApiIngressOrigin:api,approvedTargetOrigin:expected,browserBuildOrigin:expected+"/",serverRuntimeOrigin:expected,mobileAuthRuntimeOrigin:expected,
  trialOrigins:{staging:old1,production:old2}};
 
 test("matching visibly separate origins are configuration evidence only",()=>{
  const result=checkCleanLaunchOrigins(reviewed);
  assert.equal(result.originConfigurationMatched,true);
  assert.equal(result.applicationApiOriginsMatched,true);
+ assert.equal(result.platformRevisionMatched,true);
+ assert.equal(result.androidArtifactMatched,true);
  assert.equal(result.operationalIsolationVerified,false);
  assert.equal(result.releaseAuthorized,false);
  assert.ok(result.outstandingEvidence.some(x=>x.includes("old scheduled producers")));
@@ -80,4 +84,20 @@ test("API entries require independent explicit application origins and do not ec
   }
  }
  assert.doesNotMatch(JSON.stringify(checkCleanLaunchOrigins(reviewed)),/clean-release/);
+});
+
+test("matching origins cannot pass with a stale deployment or a different APK",()=>{
+ for(const key of ["browserBuildRevision","serverRuntimeRevision","observedApiIngressRevision"]){
+  for(const drift of [undefined,"1".repeat(40),platformRevision.slice(0,12)]){
+   assert.throws(()=>checkCleanLaunchOrigins({...reviewed,[key]:drift}),/Platform revision does not match/);
+  }
+ }
+ for(const drift of [undefined,"f".repeat(64),apkDigest.slice(0,40)]){
+  assert.throws(()=>checkCleanLaunchOrigins({...reviewed,inspectedAndroidApkSha256:drift}),/Android package does not match/);
+ }
+ assert.throws(()=>checkCleanLaunchOrigins({...reviewed,
+  expectedAndroidApkSha256:"0".repeat(64),inspectedAndroidApkSha256:"0".repeat(64),
+ }),/Android package does not match/);
+ const result=JSON.stringify(checkCleanLaunchOrigins(reviewed));
+ assert.ok(!result.includes(platformRevision)&&!result.includes(apkDigest));
 });

@@ -18,6 +18,12 @@ function apiOrigin(value,label){
  return parsed.origin;
 }
 
+function matchReleaseEvidence(expected,observed,length,label){
+ const valid=value=>typeof value==="string"&&value.length===length&&/^[0-9a-f]+$/.test(value)&&!/^0+$/.test(value);
+ if(!valid(expected)||observed.some(value=>!valid(value)||value!==expected))
+  throw new Error(label+" does not match the reviewed release artifact");
+}
+
 // Values must come from individually observed build and server settings;
 // environment agreement is not proof of credential or caller isolation.
 export function checkCleanLaunchOrigins(input){
@@ -38,8 +44,15 @@ export function checkCleanLaunchOrigins(input){
  const ingress=apiOrigin(input?.observedApiIngressOrigin,"deployment API ingress");
  if(browserApi!==api||mobileApi!==api||ingress!==api)
   throw new Error("Browser API, Android release API and deployment ingress must name the approved application origin");
+ // Agreement on a URL does not identify which code is serving it. Pin the
+ // inspected build, server and ingress to the reviewed platform commit, and
+ // the inspected Android configuration to the exact reviewed APK bytes.
+ matchReleaseEvidence(input?.expectedPlatformRevision,[input?.browserBuildRevision,
+  input?.serverRuntimeRevision,input?.observedApiIngressRevision],40,"Platform revision");
+ matchReleaseEvidence(input?.expectedAndroidApkSha256,[input?.inspectedAndroidApkSha256],64,"Android package");
  return {
-  format:"powerhub-cba-clean-launch-origin-check-v4",originConfigurationMatched:true,applicationApiOriginsMatched:true,
+  format:"powerhub-cba-clean-launch-origin-check-v5",originConfigurationMatched:true,applicationApiOriginsMatched:true,
+  platformRevisionMatched:true,androidArtifactMatched:true,
   operationalIsolationVerified:false,releaseAuthorized:false,
   outstandingEvidence:["target-scoped credentials","old scheduled producers and callback receivers cannot write","read-only target catalog parity","runtime browser and Android API routing"],
  };
