@@ -3,6 +3,10 @@ import {pathToFileURL} from "node:url";
 
 import { cleanSupabaseOrigin, origin, reviewedTrialOrigins } from "./pr359-cba-supabase-origins.mjs";
 
+// The release snapshot can describe the owner-selected project, not
+// approve another one. Shared Pages tooling still supports isolated fixtures.
+const reviewedLaunchOrigin = "https://wfsaitbkrxjufhihjyim.supabase.co";
+
 function apiOrigin(value,label){
  let parsed;
  try {
@@ -33,6 +37,7 @@ export function checkCleanLaunchOrigins(input){
  if(staging!==reviewedTrialOrigins.staging||production!==reviewedTrialOrigins.production)
   throw new Error("Inspected trial origins do not match the reviewed trial project inventory");
  const target=cleanSupabaseOrigin(input?.approvedTargetOrigin);
+ if(target!==reviewedLaunchOrigin) throw new Error("Launch target does not match the selected clean project");
  const browser=origin(input?.browserBuildOrigin,"built browser application");
  const server=origin(input?.serverRuntimeOrigin,"server runtime");
  const mobileAuth=origin(input?.mobileAuthRuntimeOrigin,"mobile login runtime");
