@@ -218,6 +218,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$LOCAL_PROJECT" == "$RUNNER_TEMP/pr359-cba-independent-restore" ]]
+          source scripts/pr359-cba-reviewed-disposable-image.sh
           cd "$LOCAL_PROJECT"
           test ! -e supabase/.temp/project-ref
           test ! -L supabase/.temp/project-ref
@@ -232,10 +233,14 @@ jobs:
           # Preserve Auth, REST, Realtime, Storage and browser checks on
           # the independent runner; omit dashboard and log collection only.
           SECONDS=0
-          supabase start --exclude studio,logflare,vector
+          (umask 077; supabase start --exclude studio,logflare,vector > "$RUNNER_TEMP/cba-independent-build-start.log" 2>&1) || {
+            echo 'CB_A_INDEPENDENT_BUILD_START_FAILED; raw log withheld'
+            exit 1
+          }
           test "$(docker_local inspect -f '{{.State.Running}}' "$name")" = true
           observed="$(docker_local inspect -f '{{.Config.Image}}' "$name")"
-          [[ "$observed" =~ ^(public\.ecr\.aws/|docker\.io/)?supabase/postgres:17\.12\.0\.012$ ]]
+          observed_id="$(docker_local inspect -f '{{.Image}}' "$name")"
+          cba_require_reviewed_disposable_image "$observed" "$observed_id"
           echo "POWERHUB_CBA_LOCAL_STACK_START profile=independent build=17.12.0.012 seconds=$SECONDS"
       - name: Import and compare expanded schema independently
         run: bash scripts/pr359-cba-independent-restore.sh

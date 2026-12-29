@@ -31,7 +31,7 @@ if docker_local inspect "$name" >/dev/null 2>&1; then exit 2; fi
    reason=unclassified
    if grep -Eqi 'address already in use|port is already allocated' "$start_log"; then
      reason=local_port_conflict
-   elif grep -Eqi 'TOOMANYREQUESTS|failed to pull|pull access denied|manifest unknown|failed to resolve reference' "$start_log"; then
+   elif grep -Eqi 'TOOMANYREQUESTS|Data limit exceeded|failed to pull|pull access denied|manifest unknown|failed to resolve reference' "$start_log"; then
      reason=image_fetch
    elif grep -Eqi 'unhealthy|health check|healthcheck|waiting for services to become healthy' "$start_log"; then
      reason=local_service_health
@@ -42,12 +42,13 @@ if docker_local inspect "$name" >/dev/null 2>&1; then exit 2; fi
    exit "$code"
  fi
 )
+source scripts/pr359-cba-reviewed-disposable-image.sh
 id="$(docker_local inspect -f '{{.Id}}' "$name")"
 image="$(docker_local inspect -f '{{.Config.Image}}' "$name")"
 image_id="$(docker_local inspect -f '{{.Image}}' "$name")"
 [[ "$id" =~ ^[a-f0-9]{64}$ && "$image_id" =~ ^sha256:[a-f0-9]{64}$ &&
- "$image" =~ ^(public\.ecr\.aws/|docker\.io/)?supabase/postgres:17\.12\.0\.012$ &&
  "$(docker_local inspect -f '{{.Name}}|{{.State.Running}}' "$id")" == "/$name|true" ]]
+cba_require_reviewed_disposable_image "$image" "$image_id"
 sql() { docker_local exec -i "$id" psql -X -w -h /var/run/postgresql -U postgres -d postgres -v ON_ERROR_STOP=1 -qAt "$@"; }
 [[ "$(sql -c "SELECT current_database()='postgres' AND current_user='postgres' AND inet_server_addr() IS NULL AND NOT pg_is_in_recovery() AND current_setting('server_version_num')='170012' AND to_regclass('public.tenants') IS NULL AND NOT EXISTS(SELECT FROM auth.users);" </dev/null)" == t ]]
 out="$RUNNER_TEMP/cba-disposable-provider-build"
