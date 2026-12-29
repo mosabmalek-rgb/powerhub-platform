@@ -1,0 +1,144 @@
+-- Preparation-only kernel for the exact disposable peer. It begins a transaction.
+-- The caller must use ON_ERROR_STOP and decide whether to roll back or commit.
+-- No lane is approved here. The peer/role/worker guard rejects hosted use.
+BEGIN;
+SET LOCAL lock_timeout='5s';
+SET LOCAL statement_timeout='12s';
+DO $target$
+BEGIN
+ IF current_database()<>'pr359_cba_repaired_package_peer' OR current_user<>'postgres'
+ OR session_user<>'postgres' OR inet_server_addr() IS NOT NULL OR pg_is_in_recovery()
+ OR current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'off'
+ OR current_setting('cron.database_name',true) IS DISTINCT FROM 'pr359_cba_cron_idle'
+ OR current_setting('pg_net.database_name',true) IS DISTINCT FROM 'pr359_cba_cron_idle'
+ OR EXISTS(SELECT FROM public.tenants) OR EXISTS(SELECT FROM public.notification_messages)
+ OR EXISTS(SELECT FROM powerhub_private.cba_offline_reading_device_fences)
+ THEN RAISE EXCEPTION 'CB_A_COMBINED_ADMISSION_DISPOSABLE_ONLY'; END IF;
+END $target$;
+CREATE SCHEMA cba_combined_admission_probe;
+REVOKE ALL ON SCHEMA cba_combined_admission_probe FROM PUBLIC,anon,authenticated,service_role;
+GRANT USAGE ON SCHEMA cba_combined_admission_probe TO service_role;
+CREATE TABLE cba_combined_admission_probe.target(
+ singleton bool PRIMARY KEY CHECK(singleton), database_oid oid NOT NULL, epoch int NOT NULL CHECK(epoch=2),
+ project_ref text NOT NULL CHECK(project_ref=repeat('c',20)),
+ revision text NOT NULL CHECK(revision ~ '^[0-9a-f]{40}$'),
+ repaired_sha text NOT NULL CHECK(repaired_sha ~ '^[0-9a-f]{64}$')
+);
+CREATE TABLE cba_combined_admission_probe.decision(
+ lane text PRIMARY KEY CHECK(lane IN ('finance','offline','queue')),
+ database_oid oid NOT NULL, epoch int NOT NULL, project_ref text NOT NULL, revision text NOT NULL,
+ repaired_sha text NOT NULL, approved bool NOT NULL DEFAULT false
+);
+REVOKE ALL ON ALL TABLES IN SCHEMA cba_combined_admission_probe FROM PUBLIC,anon,authenticated,service_role;
+INSERT INTO cba_combined_admission_probe.target
+ SELECT true,oid,2,repeat('c',20),:'cba_observed_revision',:'cba_observed_repaired_sha'
+ FROM pg_database WHERE datname=current_database();
+INSERT INTO cba_combined_admission_probe.decision
+ SELECT lane,t.database_oid,t.epoch,t.project_ref,t.revision,t.repaired_sha,false
+ FROM cba_combined_admission_probe.target t CROSS JOIN unnest(ARRAY['finance','offline','queue']) AS lanes(lane);
+CREATE FUNCTION cba_combined_admission_probe.admits(text) RETURNS bool
+ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $admission$
+ SELECT EXISTS(
+  SELECT FROM cba_combined_admission_probe.target t
+  JOIN cba_combined_admission_probe.decision d
+  ON (d.database_oid,d.epoch,d.project_ref,d.revision,d.repaired_sha) =
+     (t.database_oid,t.epoch,t.project_ref,t.revision,t.repaired_sha)
+  JOIN pg_catalog.pg_database p ON p.oid=t.database_oid
+  WHERE t.singleton AND d.lane=$1 AND d.approved AND p.datname=current_database()
+    -- Read these managed settings under the database-owned Boolean checker.
+    -- The original invoker routines and their callers keep their existing ACLs.
+    AND current_setting('cron.launch_active_jobs',true) IS NOT DISTINCT FROM 'off'
+    AND current_setting('cron.database_name',true) IS NOT DISTINCT FROM 'pr359_cba_cron_idle'
+    AND current_setting('pg_net.database_name',true) IS NOT DISTINCT FROM 'pr359_cba_cron_idle'
+    AND NOT pg_is_in_recovery()
+ );
+$admission$;
+REVOKE ALL ON FUNCTION cba_combined_admission_probe.admits(text) FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION cba_combined_admission_probe.admits(text) TO service_role;
+DO $overlay$
+DECLARE x record; p pg_proc; old_check text; next_check text; changed int:=0;
+ single_line constant text:=$body$IF current_database()<>'pr359_runtime_integration_test' THEN RAISE EXCEPTION 'CBA_DISPOSABLE_ONLY'; END IF;$body$;
+ offline_line constant text:=$body$IF current_database()<>'pr359_runtime_integration_test'
+ OR current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'off' OR pg_is_in_recovery()
+ THEN RAISE EXCEPTION 'CBA_OFFLINE_FENCE_DISPOSABLE_ONLY' USING ERRCODE='42501'; END IF;$body$;
+BEGIN
+ FOR x IN SELECT * FROM (VALUES
+  ('public.powerhub_cba_deposit_application_correction_approve(bigint,bigint,uuid,bigint)'::regprocedure,'a29a0fff2ea12b66f469ea808999611c61d5423add5d4ef960ffd125dd7b0b31','finance'),
+  ('public.powerhub_cba_deposit_application_correction_preview(bigint,bigint,uuid,bigint)'::regprocedure,'cfc4f19bc15ee9f2df1f1cc67cd5fcfb176d6a79612212f34cc0590ef1322dc1','finance'),
+  ('public.powerhub_cba_deposit_application_correction_request(bigint,bigint,bigint,bigint,uuid,text)'::regprocedure,'4c2e31051b6261074467b6911ecbae00880e6b842e081c7acb99006fbab8e0b3','finance'),
+  ('public.powerhub_cba_deposit_application_reversal_payload(bigint,bigint,bigint)'::regprocedure,'24d8a5006ea4fd7b6f0aace60bf65d59ce34885185ea4511ab640bb0048b6f1e','finance'),
+  ('public.powerhub_cba_deposit_receipt_correction_approve(bigint,bigint,uuid,bigint)'::regprocedure,'6fc33f434d4a820a37d965422871081c81df1c7af098fd9aa2af3e483fa9eb37','finance'),
+  ('public.powerhub_cba_deposit_receipt_correction_request(bigint,bigint,bigint,bigint,uuid,text,text)'::regprocedure,'ed57b624199cc7822492e0bcc760e8d3c9e142d686fc383c2c4333240a28dfdd','finance'),
+  ('public.powerhub_cba_deposit_receipt_lot_balance(bigint,bigint,bigint,bigint,timestamp with time zone)'::regprocedure,'b7b56db212214a54b3021e109ab1dbcaf10d77cc6d71b3d0360b1ecf0da3cd08','finance'),
+  ('public.powerhub_cba_deposit_refund_recovery_approve(bigint,bigint,uuid,bigint)'::regprocedure,'d58d8b879dbdc6dc7df4c32aa576261b4bc30dc2994b94c315b739c177d10ac5','finance'),
+  ('public.powerhub_cba_deposit_refund_recovery_request(bigint,bigint,bigint,bigint,uuid,text,text)'::regprocedure,'7beec289677a64a842e4b1b741e94bf5c13d03edf0c7e462903e5efb3f280cee','finance'),
+  ('public.powerhub_cba_deposit_unused_receipt_source(bigint,bigint,bigint)'::regprocedure,'b44da6077d842892993b9f7b0ad496a84f7e3301c2723c053ba7aa07d00aecc2','finance'),
+  ('public.powerhub_cba_reserve_offline_reading_device(uuid,uuid,timestamp with time zone,timestamp with time zone)'::regprocedure,'27aeaf99870d2e81f51b696085d3c3d8b862c4aa05639f26191d05757fd6745a','offline'),
+  ('public.powerhub_guard_unified_automation_insert_cba()'::regprocedure,'f6340059272ce360acdc35c2bccea1e1c29eb910a6f2e1a930bafcd5d900fac1','queue')
+ ) AS expected(sig,archived_sha256,lane) LOOP
+  SELECT f.* INTO STRICT p FROM pg_proc f WHERE f.oid=x.sig AND pg_get_userbyid(f.proowner)='postgres';
+  old_check:=CASE WHEN x.lane='offline' THEN offline_line ELSE single_line END;
+  next_check:=format($guard$IF cba_combined_admission_probe.admits(%L) IS DISTINCT FROM true
+  THEN RAISE EXCEPTION 'CB_A_COMBINED_LANE_NOT_APPROVED' USING ERRCODE='42501'; END IF;$guard$,x.lane);
+  IF encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')<>x.archived_sha256
+  OR cardinality(string_to_array(p.prosrc,old_check))<>2
+  OR has_function_privilege('anon',p.oid,'EXECUTE') OR has_function_privilege('authenticated',p.oid,'EXECUTE')
+  OR has_function_privilege('service_role',p.oid,'EXECUTE') IS DISTINCT FROM (x.lane<>'queue')
+  THEN RAISE EXCEPTION 'CB_A_COMBINED_ARCHIVED_DEFINITION_DRIFT: %',x.sig; END IF;
+  IF x.lane='queue' AND NOT EXISTS(SELECT FROM pg_trigger g WHERE g.tgfoid=x.sig
+   AND g.tgrelid='public.notification_messages'::regclass AND g.tgtype=23 AND NOT g.tgisinternal AND g.tgenabled='O')
+  THEN RAISE EXCEPTION 'CB_A_COMBINED_QUEUE_TRIGGER_DRIFT'; END IF;
+  EXECUTE replace(pg_get_functiondef(p.oid),old_check,next_check);
+  IF NOT EXISTS(SELECT FROM pg_proc f WHERE f.oid=p.oid AND to_jsonb(f)-'prosrc'=to_jsonb(p)-'prosrc'
+   AND f.prosrc=replace(p.prosrc,old_check,next_check))
+  THEN RAISE EXCEPTION 'CB_A_COMBINED_METADATA_DRIFT'; END IF;
+  changed:=changed+1;
+ END LOOP;
+ IF changed<>12 THEN RAISE EXCEPTION 'CB_A_COMBINED_SCOPE_DRIFT'; END IF;
+END $overlay$;
+
+SET LOCAL ROLE service_role;
+DO $all_closed$
+DECLARE stmt text; n int:=0;
+BEGIN
+ IF EXISTS (SELECT FROM unnest(ARRAY['finance','offline','queue','unexpected',NULL]) AS lanes(lane)
+           WHERE cba_combined_admission_probe.admits(lane))
+ OR pg_has_role('service_role','pg_read_all_settings','USAGE')
+ OR has_schema_privilege('service_role','cba_combined_admission_probe','CREATE')
+ OR has_schema_privilege('authenticated','cba_combined_admission_probe','USAGE')
+ OR has_schema_privilege('anon','cba_combined_admission_probe','USAGE')
+ OR EXISTS(SELECT FROM unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER']) AS p(priv)
+   WHERE has_table_privilege('service_role','cba_combined_admission_probe.target',p.priv)
+      OR has_table_privilege('service_role','cba_combined_admission_probe.decision',p.priv))
+ THEN RAISE EXCEPTION 'CB_A_COMBINED_ACL_OR_DEFAULT_STATE'; END IF;
+ FOREACH stmt IN ARRAY ARRAY[
+  'SELECT public.powerhub_cba_deposit_application_correction_approve(NULL::bigint,NULL::bigint,NULL::uuid,NULL::bigint)',
+  'SELECT public.powerhub_cba_deposit_application_correction_preview(NULL::bigint,NULL::bigint,NULL::uuid,NULL::bigint)',
+  'SELECT public.powerhub_cba_deposit_application_correction_request(NULL::bigint,NULL::bigint,NULL::bigint,NULL::bigint,NULL::uuid,NULL::text)',
+  'SELECT public.powerhub_cba_deposit_application_reversal_payload(NULL::bigint,NULL::bigint,NULL::bigint)',
+  'SELECT public.powerhub_cba_deposit_receipt_correction_approve(NULL::bigint,NULL::bigint,NULL::uuid,NULL::bigint)',
+  'SELECT public.powerhub_cba_deposit_receipt_correction_request(NULL::bigint,NULL::bigint,NULL::bigint,NULL::bigint,NULL::uuid,NULL::text,NULL::text)',
+  'SELECT public.powerhub_cba_deposit_receipt_lot_balance(NULL::bigint,NULL::bigint,NULL::bigint,NULL::bigint,NULL::timestamp with time zone)',
+  'SELECT public.powerhub_cba_deposit_refund_recovery_approve(NULL::bigint,NULL::bigint,NULL::uuid,NULL::bigint)',
+  'SELECT public.powerhub_cba_deposit_refund_recovery_request(NULL::bigint,NULL::bigint,NULL::bigint,NULL::bigint,NULL::uuid,NULL::text,NULL::text)',
+  'SELECT public.powerhub_cba_deposit_unused_receipt_source(NULL::bigint,NULL::bigint,NULL::bigint)',
+  'SELECT public.powerhub_cba_reserve_offline_reading_device(NULL::uuid,NULL::uuid,NULL::timestamp with time zone,NULL::timestamp with time zone)'
+ ] LOOP
+  BEGIN
+   EXECUTE stmt;
+   RAISE EXCEPTION 'CB_A_COMBINED_UNAPPROVED_ROUTINE_ENTERED';
+  EXCEPTION WHEN insufficient_privilege THEN
+   IF SQLERRM<>'CB_A_COMBINED_LANE_NOT_APPROVED' THEN RAISE; END IF;
+  END;
+  n:=n+1;
+ END LOOP;
+ IF n<>11 THEN RAISE EXCEPTION 'CB_A_COMBINED_NEGATIVE_COVERAGE'; END IF;
+ BEGIN
+  INSERT INTO public.notification_messages(tenant_id,channel,event_type,recipient)
+   VALUES(0,'sms','manual','0000000000');
+  RAISE EXCEPTION 'CB_A_COMBINED_UNAPPROVED_TRIGGER_ENTERED';
+ EXCEPTION WHEN insufficient_privilege THEN
+  IF SQLERRM<>'CB_A_COMBINED_LANE_NOT_APPROVED' THEN RAISE; END IF;
+ END;
+END $all_closed$;
+RESET ROLE;

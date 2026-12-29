@@ -300,6 +300,13 @@ jobs:
           path: ${{ runner.temp }}/cba-prepared-lane-inventory.json
           if-no-files-found: error
           retention-days: 14
+      - name: Upload standalone disposable closed preparation package
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-disposable-preparation-package
+          path: ${{ runner.temp }}/cba-disposable-preparation-package/
+          if-no-files-found: error
+          retention-days: 14
       - name: Upload repaired package disposable restore receipt
         uses: actions/upload-artifact@v4
         with:

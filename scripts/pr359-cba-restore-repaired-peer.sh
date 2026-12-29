@@ -154,6 +154,18 @@ for (const f of j.routines) {
 }
 console.log("PR359_CBA_PREPARED_LANE_INVENTORY_PASS committed=true lanes=3 routines=12 approved=0 hosted=false");
 JS
+# Bundle only the already exercised preparation; no opt-in to activate.
+# Standalone copy is still protected by the hard disposable peer guard.
+bundle="$RUNNER_TEMP/cba-disposable-preparation-package"
+mkdir -m 700 "$bundle"
+{
+ printf '%s\n' '\set ON_ERROR_STOP on'
+ cat supabase/tests/pr359_cba_repaired_peer_prepare_kernel.sql
+ printf '%s\n' 'COMMIT;'
+} > "$bundle/prepare-disposable.sql"
+install -m 600 "$RUNNER_TEMP/cba-prepared-lane-inventory.json" "$bundle/prepared-inventory.json"
+printf '%s\n' 'disposable_only=true' 'hosted_install_authorized=false' 'activation_authorized=false' 'release_authorized=false' > "$bundle/scope.txt"
+(cd "$bundle" && sha256sum prepare-disposable.sql prepared-inventory.json scope.txt > SHA256SUMS && sha256sum -c SHA256SUMS)
 sql -qAt -v cba_observed_revision="$GITHUB_SHA" -v cba_observed_repaired_sha="$repaired_sha" <<'SQL'
 BEGIN;
 SELECT count(*)=1 AS exact_target FROM cba_combined_admission_probe.target
