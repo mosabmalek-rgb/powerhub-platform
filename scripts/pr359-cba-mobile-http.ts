@@ -253,12 +253,51 @@ export async function proveMobileHttp(origin:string,tenant:number,site:number,ot
  assert.deepEqual(activeRows?.map(row=>[Number(row.id),Number(row.tenant_id)]),[[winnerId,tenant]]);
  expectStatus(await invoke("/auth/me","GET",winner.data.accessToken),200,"winning device remains usable");
  expectStatus(await invoke("/auth/logout","POST",winner.data.accessToken),204,"replacement logout");
- const sessionReplacement={touchBeforeRecoveryKeptCurrent:true,concurrentRecoveryWinners:1,concurrentRecoveryRefusals:1,
+ // Race the actual HTTP touch and recovery paths, not just two recoveries.
+ // Either serialization is valid, but both devices must never be admitted.
+ const racePrior=await invoke("/auth/login","POST",undefined,{...credentials,deviceLabel:"CB-A race incumbent"});
+ expectStatus(racePrior,200,"prepare contender race");
+ const racePriorId=Number(racePrior.data.sessionId);
+ assert.ok(Number.isSafeInteger(racePriorId)&&racePriorId>0&&racePriorId!==winnerId);
+ const staleAt=new Date(Date.now()-20*60_000).toISOString();
+ const raceRow=()=>admin.from("mobile_api_sessions").select("id,last_used_at,revoked_at")
+  .eq("id",racePriorId).eq("user_id",actor).eq("tenant_id",tenant);
+ const aged=await admin.from("mobile_api_sessions").update({last_used_at:staleAt})
+  .eq("id",racePriorId).eq("user_id",actor).eq("tenant_id",tenant).is("revoked_at",null).select("id,last_used_at").single();
+ assert.ok(!aged.error&&Number(aged.data?.id)===racePriorId&&Date.parse(aged.data.last_used_at)===Date.parse(staleAt));
+ const [racedTouch,racedRecovery]=await Promise.all([
+  invoke("/auth/me","GET",racePrior.data.accessToken),
+  invoke("/auth/login","POST",undefined,{...credentials,deviceLabel:"CB-A race challenger"}),
+ ]);
+ const observed=await raceRow().single();
+ assert.ok(!observed.error&&observed.data);
+ let raceWinner=racePrior;
+ if(racedTouch.status===200){
+  expectStatus(racedRecovery,409,"concurrent stale recovery must lose to successful touch");
+  assert.equal(racedRecovery.data.error.code,"MOBILE_SESSION_ALREADY_ACTIVE");
+  assert.equal(observed.data.revoked_at,null);
+  assert.ok(Date.parse(observed.data.last_used_at)>Date.parse(staleAt));
+ }else{
+  expectStatus(racedTouch,401,"old device must lose to concurrent recovery");
+  expectStatus(racedRecovery,200,"concurrent recovery is the sole winner");
+  assert.ok(observed.data.revoked_at);
+  assert.equal(Date.parse(observed.data.last_used_at),Date.parse(staleAt));
+  assert.notEqual(Number(racedRecovery.data.sessionId),racePriorId);
+  raceWinner=racedRecovery;
+ }
+ const remaining=await admin.from("mobile_api_sessions").select("id,tenant_id")
+  .eq("user_id",actor).is("revoked_at",null).gt("expires_at",new Date().toISOString());
+ assert.ok(!remaining.error);
+ assert.deepEqual(remaining.data?.map(row=>[Number(row.id),Number(row.tenant_id)]),[[Number(raceWinner.data.sessionId),tenant]]);
+ expectStatus(await invoke("/auth/me","GET",raceWinner.data.accessToken),200,"sole retained device remains usable");
+ expectStatus(await invoke("/auth/logout","POST",raceWinner.data.accessToken),204,"clean up contender race");
+ console.log("PR359_CBA_MOBILE_CONCURRENT_TOUCH_VS_RECOVERY_PASS single_admission=true single_persisted_device=true historical_retirement_authorized=false");
+ const sessionReplacement={concurrentHttpTouchVsRecoverySingleDevice:true,touchBeforeRecoveryKeptCurrent:true,concurrentRecoveryWinners:1,concurrentRecoveryRefusals:1,
   recoveryBeforeTouchDeniedOldDevice:true,revokedActivityUnchanged:true,revokedRefreshDenied:true,winningDeviceUsable:true};
  console.log("PR359_CBA_MOBILE_SESSION_TOUCH_REPLACEMENT_PASS touch_first_keeps_device=true concurrent_recovery_one_winner=true recovery_first_denies_touch_and_refresh=true historical_retirement_authorized=false");
  const runnerTemp=process.env.RUNNER_TEMP,revision=process.env.GITHUB_SHA;
  assert.ok(runnerTemp&&resolve(runnerTemp)===runnerTemp);assert.match(revision??"",/^[a-f0-9]{40}$/);
- await writeFile(join(runnerTemp,"cba-local-mobile-suspension-evidence.json"),JSON.stringify({format:"powerhub-cba-local-mobile-suspension-v3",revision,scope:"independent disposable restore only",activeDeviceDenied:true,storedCursorDenied:true,newAndReplayedWritesDenied:true,validPasswordDeniedDuringSuspension:true,storedRowsBefore:beforeSuspension.data?.length,storedRowsAfterClear:afterClear.data?.length,exactReplayRestored:recoveredReplay.data.replayed,staleCursorRejectedAfterClear:true,rebootstrapRestored:true,resumedOutboxCommits:persisted.data?.length,resumedOutboxExactReplays:resumed.filter(r=>r.data?.replayed===true).length,resumedReadingDeltaProjected:projected,logoutRevokedOldCredentials:true,sessionReplacement,pinnedAndroidResponse:{head:ANDROID_HEAD,blob:ANDROID_SOURCE_BLOB,operations:["login","refresh","profile","reading-cycle","bootstrap","delta","reading"]},physicalDeviceTested:false},null,2)+"\n",{flag:"wx",mode:0o600});
+ await writeFile(join(runnerTemp,"cba-local-mobile-suspension-evidence.json"),JSON.stringify({format:"powerhub-cba-local-mobile-suspension-v4",revision,scope:"independent disposable restore only",activeDeviceDenied:true,storedCursorDenied:true,newAndReplayedWritesDenied:true,validPasswordDeniedDuringSuspension:true,storedRowsBefore:beforeSuspension.data?.length,storedRowsAfterClear:afterClear.data?.length,exactReplayRestored:recoveredReplay.data.replayed,staleCursorRejectedAfterClear:true,rebootstrapRestored:true,resumedOutboxCommits:persisted.data?.length,resumedOutboxExactReplays:resumed.filter(r=>r.data?.replayed===true).length,resumedReadingDeltaProjected:projected,logoutRevokedOldCredentials:true,sessionReplacement,pinnedAndroidResponse:{head:ANDROID_HEAD,blob:ANDROID_SOURCE_BLOB,operations:["login","refresh","profile","reading-cycle","bootstrap","delta","reading"]},physicalDeviceTested:false},null,2)+"\n",{flag:"wx",mode:0o600});
  console.log("PR359_CBA_PINNED_ANDROID_JSON_RESPONSE_PASS source_head="+ANDROID_HEAD+" source_blob="+ANDROID_SOURCE_BLOB+
   " login_refresh_profile_cycle_bootstrap_delta_reading=true physical_device_tested=false hosted=false");
  console.log("PR359_CBA_MOBILE_REAL_HTTP_REFRESH_BOOTSTRAP_READING_DELTA_LOGOUT_PASS; real password login, committed readings, exact retry, wrong branch, duplicate device and revoked credentials denied; no Android physical device claim");
