@@ -1994,6 +1994,25 @@ async function main(){
    SELECT ${receiptConfirmed}(${quickTenant},${quickSite},${quickMaker},'${quickInput.clientOperationId}'::uuid);
   `,{rollback:true});
   assert.equal(mismatchedRegistry,"1\nf","inconsistent writer registry must never confirm a receipt");
+  // These mutations are disposable and rolled back independently. A
+  // nonempty but invalid receipt record must not authorize confirmation.
+  for(const [label,change] of [
+   ["registry format",`UPDATE public.offline_sync_operations SET request_fingerprint='unusable-fixture-record'
+      WHERE tenant_id=${quickTenant} AND site_id=${quickSite}
+        AND client_operation_id='${quickInput.clientOperationId}'`],
+   ["cash movement reference",`UPDATE public.account_transactions SET reference_no='mismatched-fixture-reference'
+      WHERE tenant_id=${quickTenant} AND site_id=${quickSite} AND related_payment_id=${paymentId}`],
+   ["liability reference",`UPDATE public.subscriber_balance_ledger SET metadata=metadata-'referenceNo'
+      WHERE tenant_id=${quickTenant} AND site_id=${quickSite} AND payment_id=${paymentId}
+        AND metadata ? 'referenceNo'`],
+  ]) {
+   const observed=await cloneSql(statusSql+`
+    WITH affected AS (${change} RETURNING 1) SELECT count(*) FROM affected;
+    SET LOCAL ROLE service_role;
+    SELECT ${receiptConfirmed}(${quickTenant},${quickSite},${quickMaker},'${quickInput.clientOperationId}'::uuid);
+   `,{rollback:true});
+   assert.equal(observed,"1\nf","divergent "+label+" must not confirm a receipt");
+  }
   assert.equal(await scopedReceiptProof(),"t|f|f|f|f","registry correction probe rolled back");
   assert.equal(await cloneSql(`SELECT to_regprocedure('${statusSignature}') IS NULL`),"t");
   console.log("PR359_CBA_QUICK_DEPOSIT_STATUS_EXACT_RECEIPT_PASS own_confirmed=true wrong_scope_denied=true unknown_unresolved=true rollback=true mounted=false");

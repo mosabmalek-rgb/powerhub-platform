@@ -14,7 +14,7 @@ CREATE FUNCTION public.powerhub_cba_quick_deposit_receipt_confirmed(
 ) RETURNS boolean LANGUAGE sql STABLE SECURITY INVOKER
 SET search_path=pg_catalog AS $receipt$
  WITH candidates AS MATERIALIZED (
-  SELECT p.id,p.subscriber_id,p.amount
+  SELECT p.id,p.subscriber_id,p.amount,p.reference_no
   FROM public.payments p
   WHERE p.tenant_id=p_tenant_id AND p.site_id=p_site_id
     AND p.collected_by_user_id=p_actor_id AND p.client_operation_id=p_operation_id::text
@@ -22,7 +22,7 @@ SET search_path=pg_catalog AS $receipt$
     AND p.status='completed' AND p.invoice_id IS NULL AND p.invoice_applied_amount=0
     AND p.subscriber_credit_amount=0 AND p.amount>0
  ), movements AS MATERIALIZED (
-  SELECT a.account_id,a.site_id,a.created_by_user_id,a.transaction_type,a.amount
+  SELECT a.account_id,a.site_id,a.created_by_user_id,a.transaction_type,a.amount,a.reference_no
   FROM candidates p JOIN public.account_transactions a
     ON a.tenant_id=p_tenant_id AND a.related_payment_id=p.id
  ), liability AS MATERIALIZED (
@@ -47,6 +47,7 @@ SET search_path=pg_catalog AS $receipt$
     SELECT 1 FROM candidates p CROSS JOIN movements a CROSS JOIN liability l CROSS JOIN receipts o
     WHERE a.site_id=p_site_id AND a.created_by_user_id=p_actor_id
       AND a.transaction_type='deposit' AND a.amount=p.amount AND a.account_id>0
+      AND a.reference_no IS NOT DISTINCT FROM p.reference_no
       AND l.site_id=p_site_id AND l.subscriber_id=p.subscriber_id
       AND l.balance_type='security_deposit' AND l.entry_type='receipt'
       AND l.direction='credit' AND l.amount=p.amount
@@ -54,10 +55,11 @@ SET search_path=pg_catalog AS $receipt$
       AND l.created_by_user_id=p_actor_id
       AND l.idempotency_key='security-deposit:receipt:'||p_operation_id::text
       AND l.metadata->>'paymentNo'='DEP-'||p_operation_id::text
+      AND l.metadata->'referenceNo'=COALESCE(to_jsonb(p.reference_no),'null'::jsonb)
       AND o.site_id=p_site_id AND o.user_id=p_actor_id
       AND o.operation_type='security_deposit_receipt' AND o.entity_type='subscriber_balance'
       AND o.entity_id=p.subscriber_id AND o.response->'paymentId'=to_jsonb(p.id)
-      AND NULLIF(o.request_fingerprint,'') IS NOT NULL
+      AND o.request_fingerprint ~ '^[0-9a-f]{32}$'
    );
 $receipt$;
 REVOKE ALL ON FUNCTION public.powerhub_cba_quick_deposit_receipt_confirmed(bigint,bigint,bigint,uuid)
