@@ -2,7 +2,7 @@ import {readFileSync} from "node:fs";
 import {reviewWhatsAppOutboundReadiness} from "./pr359-cba-whatsapp-outbound-readiness.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
-import {evaluateUnifiedCandidate,requiredRuns,verifyUnifiedA5Review} from "./pr359-cba-unified-acceptance.mjs";
+import {bindLocalMobileReplacementForA5,evaluateUnifiedCandidate,requiredRuns,verifyUnifiedA5Review} from "./pr359-cba-unified-acceptance.mjs";
 import {approvedSeedContentDigests} from "./pr359-cba-reference-seed-contract.mjs";
 const revision="a".repeat(40);
 function fixture(){
@@ -22,7 +22,7 @@ function fixture(){
  incomingCatalogReview:{ownershipFrontierUnchanged:346},sequenceAclReview:{ownerUnchanged:true,removedBrowserRoleGrants:["anon","authenticated"]},
  protectedArchiveFingerprintReview:{identities:Array.from({length:10},(_,i)=>"identity-"+i),functionDefinitionAclOwnerAndModeMatched:true,relationAclOwnerAndApplicableRlsMatched:true,relationStructureVerified:true,relationStructureCount:6,fullExecutableDdlVerified:false,ownershipApproved:false,retirementApproved:false},
  approvedSeedContent:{exactOwnerReviewedContent:true,operationalInstallAuthorized:false},
- evidenceHashes:{...approvedSeedContentDigests,...Object.fromEntries(["verified-candidate-manifest.txt","independent-parity-report.json","local-accounting-document-closure.json","local-v2-preflight.json","local-browser-evidence.json","local-collector-race.json","a5-disposition.json","candidate-catalog.json","candidate-identity-comparison.json","historical-live-source-archive.json","reference-seed-committed-counts.json","target-readiness-probe.sql","restored-target-catalog-readiness.json","lock-cohort-probe.sql","restored-lock-cohort.txt","application-schema.sql","source-inventory.json"].map(name=>[name,"c".repeat(64)]))},
+ evidenceHashes:{...approvedSeedContentDigests,...Object.fromEntries(["verified-candidate-manifest.txt","independent-parity-report.json","local-accounting-document-closure.json","local-v2-preflight.json","local-browser-evidence.json","local-collector-race.json","local-mobile-suspension-evidence.json","a5-disposition.json","candidate-catalog.json","candidate-identity-comparison.json","historical-live-source-archive.json","reference-seed-committed-counts.json","target-readiness-probe.sql","restored-target-catalog-readiness.json","lock-cohort-probe.sql","restored-lock-cohort.txt","application-schema.sql","source-inventory.json"].map(name=>[name,"c".repeat(64)]))},
  exposedRelationBoundary:{tables:177,rlsEnabled:177,dangerousBrowserGrants:0},
  referenceSeed:{localRestorePassed:true,rows:150,releaseSeedAccepted:false},
  knowledgeSeed:{localBootstrapPassed:true,articles:27,identityTransferApproved:false},
@@ -68,6 +68,7 @@ test("rejects stale, incomplete, failed, duplicated or widened evidence",()=>{
   x=>x[1][0].jobs[0].name="replacement-success",x=>x[1][0].workflow_id=x[1][1].workflow_id,
   x=>x[1][1].jobs[0].id=x[1][0].jobs[0].id,
   x=>delete x[2].evidenceHashes["historical-live-source-archive.json"],
+  x=>delete x[2].evidenceHashes["local-mobile-suspension-evidence.json"],
   x=>delete x[2].evidenceHashes["candidate-catalog.json"],
   x=>delete x[2].evidenceHashes["candidate-identity-comparison.json"],
   x=>delete x[2].evidenceHashes["target-readiness-probe.sql"],
@@ -195,4 +196,19 @@ test("restored onboarding and add-on evidence cannot certify a hosted launch",as
   {...evidence,offer:{...evidence.offer,foreignLogoDenied:false}},
   {...evidence,offer:{...evidence.offer,providerSends:1}}])
   assert.throws(()=>verifyLocalCompanyEvidence(altered,revision));
+});
+
+test("binds the restored mobile race without authorizing retirement",()=>{
+ const mobile={format:"powerhub-cba-local-mobile-suspension-v4",revision,scope:"independent disposable restore only",activeDeviceDenied:true,storedCursorDenied:true,newAndReplayedWritesDenied:true,validPasswordDeniedDuringSuspension:true,storedRowsBefore:1,storedRowsAfterClear:1,exactReplayRestored:true,staleCursorRejectedAfterClear:true,rebootstrapRestored:true,resumedOutboxCommits:1,resumedOutboxExactReplays:1,resumedReadingDeltaProjected:true,logoutRevokedOldCredentials:true,sessionReplacement:{concurrentHttpTouchVsRecoverySingleDevice:true,orderedTouchRefreshedActivity:true,concurrentRecoveryWinners:1,concurrentRecoveryRefusals:1,recoveryBeforeTouchDeniedOldDevice:true,revokedActivityUnchanged:true,revokedRefreshDenied:true,winningDeviceUsable:true},pinnedAndroidResponse:{head:"a54f299c55a0424a84ff7e4e852e69aad8bcc18b",blob:"8a4da94bfabe14839f1cce9aec60cf06879479d6",operations:["login","refresh","profile","reading-cycle","bootstrap","delta","reading"]},physicalDeviceTested:false};
+ const summary={mobileSuspension:structuredClone(mobile),runtimeReplacementTested:true,sqlConcurrencyPassed:true,
+  externalCallerClosureApproved:false,historicalRetirementAuthorized:false,fullAuthBrowserAndroidApproved:false};
+ assert.deepEqual(bindLocalMobileReplacementForA5(revision,summary,mobile),{
+  revision,scope:"same-revision disposable restore only",localConcurrentHttpSingleDeviceVerified:true,
+  localSqlConcurrencyVerified:true,externalCallerClosureApproved:false,historicalRetirementAuthorized:false,hostedAndroidApproved:false});
+ for(const changed of [undefined,{...mobile,revision:"b".repeat(40)},{
+    ...mobile,sessionReplacement:{...mobile.sessionReplacement,concurrentHttpTouchVsRecoverySingleDevice:false}}])
+  assert.throws(()=>bindLocalMobileReplacementForA5(revision,summary,changed));
+ for(const claim of ["externalCallerClosureApproved","historicalRetirementAuthorized","fullAuthBrowserAndroidApproved"])
+  assert.throws(()=>bindLocalMobileReplacementForA5(revision,{...summary,[claim]:true},mobile));
+ assert.throws(()=>bindLocalMobileReplacementForA5(revision,{...summary,mobileSuspension:{}},mobile));
 });

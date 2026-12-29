@@ -10,7 +10,7 @@ import {readFileSync,writeFileSync} from "node:fs";
 import {join} from "node:path";
 import {createHash} from "node:crypto";
 import {pathToFileURL} from "node:url";
-import {verifyLocalBrowserEvidence,verifyLocalCollectorRaceEvidence,verifySameCycleRecoveryEvidence} from "./pr359-cba-local-browser-evidence.mjs";
+import {verifyLocalBrowserEvidence,verifyLocalCollectorRaceEvidence,verifyLocalMobileSuspensionEvidence,verifySameCycleRecoveryEvidence} from "./pr359-cba-local-browser-evidence.mjs";
 
 import {bindDepositGlDependencies,bindObservedPayrollPayout,bindObservedWarehouseForeignKeys,bindStockParentUnionAtDelta,readProbe,verifyRestoredLockCohort} from "./pr359-cba-compare-lock-cohort.mjs";
 import {reportDisposableRuntimeBoundary} from "./pr359-cba-disposable-runtime-boundary.mjs";
@@ -31,7 +31,7 @@ export const requiredRuns = [
 ];
 const requiredEvidence=["verified-candidate-manifest.txt","independent-parity-report.json",
  "local-accounting-document-closure.json","local-v2-preflight.json","local-browser-evidence.json",
- "local-collector-race.json","a5-disposition.json","candidate-catalog.json","candidate-identity-comparison.json","historical-live-source-archive.json",
+ "local-collector-race.json","local-mobile-suspension-evidence.json","a5-disposition.json","candidate-catalog.json","candidate-identity-comparison.json","historical-live-source-archive.json",
  "reference-seed-committed-counts.json","target-readiness-probe.sql","restored-target-catalog-readiness.json","lock-cohort-probe.sql","restored-lock-cohort.txt","application-schema.sql","source-inventory.json"];
 // Bind the reported scope decision to the exact reviewed repository record.
 function classifyCleanStartDecision(){
@@ -177,6 +177,21 @@ export function evaluateUnifiedCandidate(revision,runs,acceptance,manifest){
   unresolvedGates:["FULL_SCHEMA_ACCEPTANCE","FULL_CALLER_CLOSURE_APPROVED","GLOBAL_LOCK_ORDER_APPROVED","FULL_RUNTIME_BROWSER_ACCEPTANCE","APP_OWNERSHIP_APPROVED","PAYMENT_VISIBILITY_ACCEPTANCE","SEED_DATA_ACCEPTANCE"],
   cbAFinalAccepted:false,releaseAuthorized:false,hostedDeletionAuthorized:false};
 }
+// The A5 catalog report is prepared before runtime verification. Bind the
+// positive witness separately, without turning local evidence into retirement.
+export function bindLocalMobileReplacementForA5(revision, summary, evidence){
+ const restored=verifyLocalMobileSuspensionEvidence(evidence,revision);
+ assert.deepEqual(summary?.mobileSuspension,restored,"mobile summary differs from linked restored evidence");
+ assert.equal(summary.runtimeReplacementTested,true);
+ assert.equal(summary.sqlConcurrencyPassed,true);
+ for(const flag of ["externalCallerClosureApproved","historicalRetirementAuthorized","fullAuthBrowserAndroidApproved"])
+  assert.equal(summary[flag],false,flag);
+ return {revision,scope:"same-revision disposable restore only",
+  localConcurrentHttpSingleDeviceVerified:restored.sessionReplacement.concurrentHttpTouchVsRecoverySingleDevice,
+  localSqlConcurrencyVerified:true,externalCallerClosureApproved:false,
+  historicalRetirementAuthorized:false,hostedAndroidApproved:false};
+}
+
 // Recompute A5 review evidence at aggregation time, not just the booleans
 // in the producer summary. This verifies custody; it does not approve ownership.
 export function verifyUnifiedA5Review(revision, acceptance, catalog, comparison, disposition, historical, adjacency, archiveBytes, reviewedArchiveBytes){
@@ -267,6 +282,8 @@ function main(){
  result.batches.A5.historicalDispositionReview=acceptance.ownershipBoundary.historicalDispositionReview;
  result.batches.A5.canonicalLegacyContractReview=reviewCanonicalLegacyContracts(catalog,
   j("historical-live-source-archive.json"),result.batches.A5.historicalDispositionReview);
+ result.batches.A5.mobileSessionReplacementEvidence=bindLocalMobileReplacementForA5(revision,
+  acceptance.mobileSession,j("local-mobile-suspension-evidence.json"));
  result.payrollPayoutEvidence=bindObservedPayrollPayout(restoredCollector.scopedLockChecks,definitions);
  result.batches.A5.repairedHistoricalExecution=verifyRepairedHistory(revision,j("source-inventory.json"),
   JSON.parse(readFileSync(join(ledgerDir,"cba-repaired-historical-execution.json"),"utf8")),
