@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { copyFile, mkdtemp, rm } from "node:fs/promises";
+import { copyFile, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -36,7 +36,11 @@ try {
     fetch(origin + path, { method, signal: AbortSignal.timeout(5000) });
   const live = await request("/api/health");
   assert.equal(live.status, 200);
-  assert.equal((await live.json()).runtime, "cloudflare-pages");
+  const stamp = JSON.parse(await readFile(new URL("../dist/public/powerhub-build.json", import.meta.url), "utf8"));
+  assert.match(stamp.revision, /^[a-f0-9]{40}$/);
+  assert.deepEqual(await live.json(), { status: "ok", service: "powerhub-platform", runtime: "cloudflare-pages", revision: stamp.revision });
+  assert.match(live.headers.get("Cache-Control") ?? "", /no-store/);
+  console.log("POWERHUB_PAGES_SOURCE_REVISION_PARITY_PASS hosted_connectivity_verified=false");
   const ready = await request("/api/ready");
   assert.equal(ready.status, 503);
   const policy=ready.headers.get("Content-Security-Policy");

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { once } from "node:events";
@@ -8,6 +9,9 @@ import { gzipSync } from "node:zlib";
 
 const bundle = new URL("../dist/public/_worker.js", import.meta.url);
 const bytes = readFileSync(bundle);
+const sourceRevision = execFileSync("git", ["rev-parse", "--verify", "HEAD"], { encoding: "utf8" }).trim();
+const buildStamp = JSON.parse(readFileSync(new URL("../dist/public/powerhub-build.json", import.meta.url), "utf8"));
+assert.deepEqual(buildStamp, { format: "powerhub-pages-build-v1", revision: sourceRevision });
 const bridgeName="powerhub-pages-offline-test-bridge";
 let bridgeStarts=0;
 globalThis[Symbol.for(bridgeName)]=server=>{
@@ -81,7 +85,7 @@ test("built Pages adapter routes offline HTML and rejects API work before starti
  };
  const health=await worker.fetch(new Request(host+"/api/health"),env,{});
  assert.equal(health.status,200);
- assert.equal((await health.json()).runtime,"cloudflare-pages");
+ assert.deepEqual(await health.json(), {status:"ok",service:"powerhub-platform",runtime:"cloudflare-pages",revision:sourceRevision});
  assert.equal(hasNoStore(health),true);
  for(const [path, method] of [["/api/ready","GET"],["/api/mobile/v1/auth/login","POST"],["/api/scheduled/process-invoice-notifications","POST"]]){
   const denied=await worker.fetch(new Request(host+path,{method}),env,{});
@@ -104,9 +108,11 @@ test("built Pages adapter routes offline HTML and rejects API work before starti
  assert.equal(hasNoStore(invoice),true);
  assertPinnedRealtime(invoice);
  assert.deepEqual(assetPaths,["/","/invoice"]);
+ const stamp=await worker.fetch(new Request(host+"/powerhub-build.json"),env,{});
+ assert.equal(hasNoStore(stamp),true);
  const staticPost=await worker.fetch(new Request(host+"/",{method:"POST"}),env,{});
  assert.equal(staticPost.status,405);
- assert.deepEqual(assetPaths,["/","/invoice"]);
+ assert.deepEqual(assetPaths,["/","/invoice","/powerhub-build.json"]);
 });
 
 test("the compiled worker boots actual Express on loopback and keeps scheduled sends paused", async t=>{

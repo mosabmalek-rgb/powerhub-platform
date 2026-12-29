@@ -52,3 +52,11 @@ The Pages liveness route does not attest to app readiness, actual credential
 scope, Android cutover or provider/cron isolation. Keep scheduled jobs and
 provider egress disabled during isolated acceptance. No hosted sender test or
 rollout is authorized by this adapter.
+
+The build requires a Git checkout with unchanged tracked files. When Cloudflare
+provides `CF_PAGES_COMMIT_SHA`, it must match the checkout. The generated
+`powerhub-build.json` records the browser bundle's source revision, and
+`GET /api/health` reports the worker bundle's source revision without calling
+the database. Both are uncached and omit keys and target URLs. Compare the two
+observations with deployment control-plane metadata; they do not attest the
+Express runtime configuration, Android binary, or release approval.

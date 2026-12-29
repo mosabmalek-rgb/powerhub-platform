@@ -8,6 +8,7 @@ import { httpServerHandler } from "cloudflare:node";
 import { pagesRuntimeReady, pagesSchedulerConfigAllowsHandoff, pagesSupabaseConnectSources } from "./target.mjs";
 declare const __POWERHUB_PAGES_TARGET__: string;
 declare const __POWERHUB_PAGES_PUBLIC_KEY__: string;
+declare const __POWERHUB_PAGES_SOURCE_REVISION__: string;
 
 interface PagesEnv {
   ASSETS: { fetch(request: Request): Promise<Response> };
@@ -62,7 +63,7 @@ export default {
     const api = /^\/(?:api|brand-assets|manus-storage)(?:\/|$)/i.test(pathname);
     const invoice = /^\/invoice(?:\.html|\/[^/]+\/?)?$/.test(pathname);
     if (pathname.toLowerCase() === "/api/health" && request.method === "GET") {
-      return json(200, { status: "ok", service: "powerhub-platform", runtime: "cloudflare-pages" });
+      return json(200, { status: "ok", service: "powerhub-platform", runtime: "cloudflare-pages", revision: __POWERHUB_PAGES_SOURCE_REVISION__ });
     }
     if (api) {
       if (!pagesRuntimeReady(env, process.env, __POWERHUB_PAGES_TARGET__, __POWERHUB_PAGES_PUBLIC_KEY__)) return json(503, { status: "not_ready", service: "powerhub-platform", error: "server_configuration_required" });
@@ -85,6 +86,6 @@ export default {
     const assetUrl = invoice ? new URL("/invoice", request.url) : url;
     const assetRequest = new Request(assetUrl, request);
     const result = await env.ASSETS.fetch(assetRequest);
-    return secured(result, invoice, false);
+    return secured(result, invoice, pathname === "/powerhub-build.json");
   },
 };
