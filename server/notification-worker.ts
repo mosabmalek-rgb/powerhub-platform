@@ -1,3 +1,4 @@
+import { cleanLaunchMessagingBlocked } from "./launch-messaging-admission";
 import { TRPCError } from "@trpc/server";
 import { decryptTenantCredential } from "./tenant-crypto";
 import { supabaseAdmin } from "./supabase-admin";
@@ -160,6 +161,9 @@ function rpcErrorMessage(error: { message?: string } | null, fallback: string) {
 export async function processNotificationById(notificationId: number, actorUserId?: number): Promise<DispatchResult> {
   if (!Number.isInteger(actorUserId) || !actorUserId || actorUserId < 1) {
     return { status: "skipped", error: "يلزم منفذ مصادق عليه لمعالجة رسالة SMS." };
+  }
+  if (cleanLaunchMessagingBlocked()) {
+    return { status: "skipped", error: "إرسال SMS غير مفعّل أثناء تجهيز قاعدة الإطلاق؛ لم تُحجز الرسالة ولم يُتصل بالمزوّد." };
   }
   // Isolated acceptance can disable real SMS independently of the hosting vendor.
   if (process.env.POWERHUB_BLOCK_REAL_SMS === "true") {

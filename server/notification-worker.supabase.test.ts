@@ -206,6 +206,29 @@ describe("عامل TweetSMS عبر Supabase", () => {
     }
   });
 
+  it.each([
+    ["SUPABASE_URL", "https://wfsaitbkrxjufhihjyim.supabase.co"],
+    ["VITE_SUPABASE_URL", "https://wfsaitbkrxjufhihjyim.supabase.co"],
+    ["POWERHUB_APPROVED_SUPABASE_ORIGIN", "https://wfsaitbkrxjufhihjyim.supabase.co"],
+    ["POWERHUB_CLEAN_LAUNCH_PHASE", ""],
+  ] as const)("keeps worker and batch retry inert on the launch target via %s", async (key, value) => {
+    vi.stubEnv("POWERHUB_CLOUDFLARE_PAGES", "1");
+    vi.stubEnv("POWERHUB_PAGES_SMS_DISPATCH", "enabled");
+    vi.stubEnv("POWERHUB_BLOCK_REAL_SMS", undefined);
+    vi.stubEnv("VERCEL_ENV", "production");
+    vi.stubEnv(key, value);
+    try {
+      await expect(processNotificationById(12, 7)).resolves.toMatchObject({ status: "skipped", error: expect.stringContaining("قاعدة الإطلاق") });
+      await expect(processScopedFailedInvoiceSmsRetries([12, 13], 7)).resolves.toMatchObject({ submitted: 0, failed: 0, skipped: 2 });
+      expect(state.rpc).not.toHaveBeenCalled();
+      expect(state.from).not.toHaveBeenCalled();
+      expect(provider.send).not.toHaveBeenCalled();
+      expect(provider.balance).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("preserves actual mixed bulk retry outcomes and continues after an error", async () => {
     const dispatch = vi.fn<typeof processNotificationById>()
       .mockResolvedValueOnce({ status: "submitted" })

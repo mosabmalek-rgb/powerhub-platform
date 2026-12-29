@@ -1,3 +1,5 @@
+import { cleanLaunchMessagingBlocked } from "./launch-messaging-admission";
+
 export type MessagingConnectionInput = {
   channel: "whatsapp" | "sms";
   provider: string;
@@ -18,11 +20,13 @@ function providerError(response: Response, body: unknown) {
 }
 
 export function messagingProviderProbesAllowed() {
-  return process.env.POWERHUB_CLOUDFLARE_PAGES !== "1" ||
-    process.env.POWERHUB_PAGES_MESSAGING_PROBES === "enabled";
+  return !cleanLaunchMessagingBlocked() && (
+    process.env.POWERHUB_CLOUDFLARE_PAGES !== "1" ||
+    process.env.POWERHUB_PAGES_MESSAGING_PROBES === "enabled"
+  );
 }
 
-export const messagingProviderProbePaused = "فحص الاتصال بمزوّد المراسلات غير مفعّل أثناء تجهيز Cloudflare Pages.";
+export const messagingProviderProbePaused = "فحص الاتصال بمزوّد المراسلات غير مفعّل أثناء تجهيز البيئة.";
 
 export async function probeMessagingConnection(input: MessagingConnectionInput, fetcher: FetchLike = fetch): Promise<ConnectionProbeResult> {
   if (!messagingProviderProbesAllowed()) {
