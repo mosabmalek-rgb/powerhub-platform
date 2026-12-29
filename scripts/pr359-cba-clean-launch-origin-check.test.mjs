@@ -9,7 +9,11 @@ const api="https://clean-release.example.com";
 const platformRevision="abc123".repeat(6)+"abcd";
 const apkDigest="0123456789abcdef".repeat(4);
 const reviewed={expectedPlatformRevision:platformRevision,browserBuildRevision:platformRevision,serverRuntimeRevision:platformRevision,observedApiIngressRevision:platformRevision,expectedAndroidApkSha256:apkDigest,inspectedAndroidApkSha256:apkDigest,approvedApiOrigin:api,browserApiOrigin:api+"/",androidReleaseApiOrigin:api,observedApiIngressOrigin:api,approvedTargetOrigin:expected,browserBuildOrigin:expected+"/",serverRuntimeOrigin:expected,mobileAuthRuntimeOrigin:expected,
- trialOrigins:{staging:old1,production:old2}};
+ trialOrigins:{staging:old1,production:old2},
+ targetAvailability:{
+  project:{ref:"wfsaitbkrxjufhihjyim",status:"ACTIVE_HEALTHY",postgresBuild:"17.12.0.012",observedAt:new Date().toISOString()},
+  database:{projectRef:"wfsaitbkrxjufhihjyim",databaseName:"postgres",serverVersionNum:170012,readOnly:true,connected:true,observedAt:new Date().toISOString()},
+ }};
 
 test("matching visibly separate origins are configuration evidence only",()=>{
  const result=checkCleanLaunchOrigins(reviewed);
@@ -17,6 +21,7 @@ test("matching visibly separate origins are configuration evidence only",()=>{
  assert.equal(result.applicationApiOriginsMatched,true);
  assert.equal(result.platformRevisionMatched,true);
  assert.equal(result.selectedLaunchProjectMatched,true);
+ assert.equal(result.availabilitySnapshotMatched,true);
  assert.equal(result.androidArtifactMatched,true);
  assert.equal(result.operationalIsolationVerified,false);
  assert.equal(result.releaseAuthorized,false);
@@ -108,4 +113,23 @@ test("matching origins cannot pass with a stale deployment or a different APK",(
  }),/Android package does not match/);
  const result=JSON.stringify(checkCleanLaunchOrigins(reviewed));
  assert.ok(!result.includes(platformRevision)&&!result.includes(apkDigest));
+});
+
+test("a prior successful build is not evidence of a healthy target today",()=>{
+ const project=reviewed.targetAvailability.project,database=reviewed.targetAvailability.database;
+ const at=Date.parse(project.observedAt)+1000;
+ const check=(projectPatch,databasePatch)=>checkCleanLaunchOrigins({...reviewed,
+  targetAvailability:{project:{...project,...projectPatch},database:{...database,...databasePatch}}},at);
+ assert.equal(check({},{}).availabilitySnapshotMatched,true);
+ assert.throws(()=>checkCleanLaunchOrigins({...reviewed,targetAvailability:undefined},at),/reviewed project/);
+ for(const status of ["INACTIVE","PAUSED",undefined])assert.throws(()=>check({status},{}),/not active and healthy/);
+ for(const patch of [{ref:"other-secret"},{ref:undefined}])assert.throws(()=>check(patch,{}),/reviewed project/);
+ assert.throws(()=>check({},{projectRef:"other-secret"}),/reviewed project/);
+ assert.throws(()=>check({postgresBuild:"17.12.0.013"},{}),/provider build/);
+ assert.throws(()=>check({},{serverVersionNum:170013}),/provider build/);
+ for(const patch of [{readOnly:false},{connected:false},{databaseName:"different"}])assert.throws(()=>check({},patch),/read-only target/);
+ for(const stamp of [undefined,new Date(at-900001).toISOString(),new Date(at+1).toISOString(),"2026-02-31T01:00:00Z"]){
+  assert.throws(()=>check({observedAt:stamp},{}),/future or stale/);
+  assert.throws(()=>check({},{observedAt:stamp}),/future or stale/);
+ }
 });

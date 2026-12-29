@@ -138,6 +138,15 @@ test("the compiled worker boots actual Express on loopback and keeps scheduled s
   assert.deepEqual(await badKey.json(),{status:"not_ready",service:"powerhub-platform",error:"server_configuration_required"});
   assert.equal(bridgeStarts,0,"a different Express Auth key must stop before application boot");
   process.env.VITE_SUPABASE_PUBLISHABLE_KEY=local.VITE_SUPABASE_PUBLISHABLE_KEY;
+  const invalidSecrets=["short-signing-key",local.VITE_SUPABASE_PUBLISHABLE_KEY];
+  for(const invalid of invalidSecrets){
+   process.env.JWT_SECRET=invalid;
+   const badSecret=await worker.fetch(scheduled(),{...env,JWT_SECRET:invalid},{});
+   assert.equal(badSecret.status,503);
+   assert.deepEqual(await badSecret.json(),{status:"not_ready",service:"powerhub-platform",error:"server_configuration_required"});
+   assert.equal(bridgeStarts,0,"invalid signing configuration cannot boot Express");
+  }
+  process.env.JWT_SECRET=local.JWT_SECRET;
   const missingMode={...env};
   delete missingMode.POWERHUB_PAUSE_SCHEDULED_JOBS;
   const edgeDenied=await worker.fetch(scheduled(),missingMode,{});

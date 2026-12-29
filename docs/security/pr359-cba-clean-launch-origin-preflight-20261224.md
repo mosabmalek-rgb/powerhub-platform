@@ -44,6 +44,16 @@ trial origins so a swapped or mistyped snapshot cannot reclassify either
 as a new launch target. Keep the inspection snapshot out
 of Git; do not include credentials, headers or arbitrary configuration.
 
+Immediately before this preflight, collect `targetAvailability.project`
+(`ref`, `status`, `postgresBuild`, `observedAt`) from the authenticated
+project control plane and `targetAvailability.database` (`projectRef`,
+`databaseName`, `serverVersionNum`, `readOnly`, `connected`, `observedAt`)
+from an independently target-bound, read-only database connection. Do not
+copy identifiers or claim connectivity based on the management response.
+Use UTC timestamps within 15 minutes; do not run this check against a paused
+target, a different provider build, or old evidence after a resume.
+This records availability only, not managed hook or catalog parity.
+
 This tool does not provision, call or change a target. A matched origin
 is only configuration evidence: continue to verify target-scoped
 credentials, catalog parity, and that the three known old scheduled

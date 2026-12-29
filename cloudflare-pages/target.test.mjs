@@ -3,10 +3,10 @@ import test from "node:test";
 import { resolvePagesBuildTarget, pagesRuntimeReady, pagesSchedulerConfigAllowsHandoff, pagesSupabaseConnectSources } from "./target.mjs";
 import { reviewedTrialOrigins } from "../scripts/pr359-cba-supabase-origins.mjs";
 const target="https://cccccccccccccccccccc.supabase.co";
-const key="sb_publishable_isolated_fixture";
+const key="sb_publishable_isolated_fixture_long";
 const env={POWERHUB_APPROVED_SUPABASE_ORIGIN:target,POWERHUB_CLOUDFLARE_PAGES:"1",
  VITE_SUPABASE_URL:target,SUPABASE_URL:target,VITE_SUPABASE_PUBLISHABLE_KEY:key,
- SUPABASE_SERVICE_ROLE_KEY:"fixture-admin",JWT_SECRET:"fixture-only"};
+ SUPABASE_SERVICE_ROLE_KEY:"fixture-admin",JWT_SECRET:"fixture-only-synthetic-session-secret"};
 
 test("Pages pins one clean origin and closes mismatched build and runtime routes",()=>{
  assert.deepEqual(resolvePagesBuildTarget(env),{target,publishableKey:key});
@@ -74,4 +74,17 @@ test("CSP admits REST and Realtime on only the clean build target",()=>{
   "wss://cccccccccccccccccccc.supabase.co","https://*.supabase.co","https://cccccccccccccccccccc.supabase.co:444"]) {
   assert.throws(()=>pagesSupabaseConnectSources(bad));
  }
+});
+
+test("clean Pages refuses a short or reused signing key even when every binding matches",()=>{
+ for(const secret of ["x".repeat(31),key,"synthetic-stable-credential-for-test"]){
+  const testEnv={...env,JWT_SECRET:secret};
+  if(secret==="synthetic-stable-credential-for-test")testEnv.SUPABASE_SERVICE_ROLE_KEY=secret;
+  assert.equal(pagesRuntimeReady(testEnv,{...testEnv},target,key),false);
+ }
+ const stable={...env,JWT_SECRET:"x".repeat(32)};
+ assert.equal(pagesRuntimeReady(stable,{...stable},target,key),true);
+ const rotated={...stable,SUPABASE_SERVICE_ROLE_KEY:"replacement-fixture-provider-key"};
+ assert.equal(pagesRuntimeReady(rotated,{...rotated},target,key),true);
+ assert.equal(pagesRuntimeReady(rotated,stable,target,key),false);
 });

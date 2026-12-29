@@ -20,7 +20,12 @@ by this build. Reconcile outstanding old drafts separately before cutover.
 For any later approved deployment, set the same target/public values plus
 `SUPABASE_URL` and `POWERHUB_CLOUDFLARE_PAGES=1` in Pages. Keep
 `SUPABASE_SERVICE_ROLE_KEY` and `JWT_SECRET` only as target-authorized runtime
-secrets, never build inputs. A build-origin mismatch blocks Express before
+secrets, never build inputs. Use an independently generated JWT signing
+secret of at least 32 characters, not either Supabase API key. The candidate
+worker refuses short or reused signing secrets before booting Express. Keep the
+signing secret stable during approved provider-key rotation; changing the signing
+secret can invalidate sessions and reset HMAC rate-limit bucket identities.
+A build-origin mismatch blocks Express before
 initialization. Preserve the existing Express route, role, and scheduler checks.
 For Pages preparation explicitly configure `POWERHUB_PAUSE_SCHEDULED_JOBS=true`.
 Pages blocks legacy scheduled routes when the value is missing, malformed, or

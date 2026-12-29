@@ -28,9 +28,33 @@ function matchReleaseEvidence(expected,observed,length,label){
   throw new Error(label+" does not match the reviewed release artifact");
 }
 
+// A free project can pause or change provider build after a previous test.
+// This compares freshly collected, independent control-plane and read-only
+// connection observations; it is not a management or database client.
+function checkLaunchAvailability(snapshot, target, nowMs){
+ const projectRef=new URL(target).hostname.split(".")[0];
+ if(snapshot?.project?.ref!==projectRef||snapshot?.database?.projectRef!==projectRef)
+  throw new Error("Target availability observations must name the reviewed project");
+ if(snapshot.project.status!=="ACTIVE_HEALTHY")
+  throw new Error("Target project is not active and healthy");
+ if(snapshot.project.postgresBuild!=="17.12.0.012"||snapshot.database.serverVersionNum!==170012)
+  throw new Error("Observed provider build differs from the reviewed disposable build");
+ if(snapshot.database.databaseName!=="postgres"||snapshot.database.readOnly!==true||
+    snapshot.database.connected!==true)
+  throw new Error("Fresh read-only target database connectivity is required");
+ function fresh(value){
+  if(typeof value!=="string"||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(value))return false;
+  const stamp=Date.parse(value);
+  return Number.isFinite(stamp)&&new Date(stamp).toISOString()===(value.includes(".")?value:value.replace(/Z$/,".000Z"))&&
+   stamp<=nowMs&&nowMs-stamp<=15*60_000;
+ }
+ if(!fresh(snapshot.project.observedAt)||!fresh(snapshot.database.observedAt))
+  throw new Error("Target availability observations are missing, future or stale");
+}
+
 // Values must come from individually observed build and server settings;
 // environment agreement is not proof of credential or caller isolation.
-export function checkCleanLaunchOrigins(input){
+export function checkCleanLaunchOrigins(input,nowMs=Date.now()){
  const staging=origin(input?.trialOrigins?.staging,"trial staging");
  const production=origin(input?.trialOrigins?.production,"trial production");
  if(staging===production)throw new Error("The two reviewed trial origins must be distinct");
@@ -55,11 +79,12 @@ export function checkCleanLaunchOrigins(input){
  matchReleaseEvidence(input?.expectedPlatformRevision,[input?.browserBuildRevision,
   input?.serverRuntimeRevision,input?.observedApiIngressRevision],40,"Platform revision");
  matchReleaseEvidence(input?.expectedAndroidApkSha256,[input?.inspectedAndroidApkSha256],64,"Android package");
+ checkLaunchAvailability(input?.targetAvailability,target,nowMs);
  return {
-  format:"powerhub-cba-clean-launch-origin-check-v6",originConfigurationMatched:true,applicationApiOriginsMatched:true,
+  format:"powerhub-cba-clean-launch-origin-check-v7",availabilitySnapshotMatched:true,originConfigurationMatched:true,applicationApiOriginsMatched:true,
   platformRevisionMatched:true,androidArtifactMatched:true,selectedLaunchProjectMatched:true,
   operationalIsolationVerified:false,releaseAuthorized:false,
-  outstandingEvidence:["target-scoped credentials","old scheduled producers and callback receivers cannot write","read-only target catalog parity","runtime browser and Android API routing"],
+  outstandingEvidence:["target-scoped credentials and stable signing key","old scheduled producers and callback receivers cannot write","read-only target catalog parity","runtime browser and Android API routing"],
  };
 }
 
