@@ -293,6 +293,13 @@ jobs:
           path: ${{ runner.temp }}/cba-package-repair-composition.json
           if-no-files-found: error
           retention-days: 14
+      - name: Upload exact committed preparation inventory (non-authorizing)
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-prepared-lane-inventory
+          path: ${{ runner.temp }}/cba-prepared-lane-inventory.json
+          if-no-files-found: error
+          retention-days: 14
       - name: Upload repaired package disposable restore receipt
         uses: actions/upload-artifact@v4
         with:

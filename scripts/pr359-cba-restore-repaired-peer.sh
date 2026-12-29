@@ -132,6 +132,28 @@ archived_offline="$(sql -qAt -c "SELECT pg_get_functiondef('public.powerhub_cba_
 prepared="$(sql -qAt -v cba_commit_preparation=true -v cba_observed_revision="$GITHUB_SHA" \
   -v cba_observed_repaired_sha="$repaired_sha" < supabase/tests/pr359_cba_repaired_peer_combined_admission.sql)"
 grep -Fxq 'PR359_CBA_COMBINED_PREPARATION_COMMITTED_DISPOSABLE' <<< "$prepared"
+# Capture from a new connection, before any approval update. An exact,
+# non-executable inventory for composing the reviewed preparation package.
+sql -qAt < scripts/pr359-cba-prepared-lane-inventory.sql > "$RUNNER_TEMP/cba-prepared-lane-inventory.json"
+node --input-type=module - "$RUNNER_TEMP/cba-prepared-lane-inventory.json" "$GITHUB_SHA" "$repaired_sha" <<'JS'
+import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
+const [file,revision,draftSha256]=process.argv.slice(2);
+const j=JSON.parse(readFileSync(file,"utf8"));
+assert.deepEqual([j.format,j.revision,j.draftSha256,j.schemaEpoch],["powerhub-prepared-lane-inventory-v1",revision,draftSha256,2]);
+for(const k of ["hosted","activationAuthorized","installAuthorized","releaseAuthorized"]) assert.equal(j[k],false);
+assert.deepEqual(j.decisions,[{lane:"finance",approved:false},{lane:"offline",approved:false},{lane:"queue",approved:false}]);
+assert.equal(j.routines.length,12);
+assert.equal(new Set(j.routines.map(x=>x.identity)).size,12);
+for (const [lane,n] of [["finance",10],["offline",1],["queue",1]]) assert.equal(j.routines.filter(x=>x.lane===lane).length,n);
+for (const f of j.routines) {
+ assert.match(f.bodySha256,/^[a-f0-9]{64}$/);
+ assert.equal(f.owner,"postgres");
+ assert.equal(f.browserExecute,false);
+ assert.equal(f.serviceExecute,f.lane!=="queue");
+}
+console.log("PR359_CBA_PREPARED_LANE_INVENTORY_PASS committed=true lanes=3 routines=12 approved=0 hosted=false");
+JS
 sql -qAt -v cba_observed_revision="$GITHUB_SHA" -v cba_observed_repaired_sha="$repaired_sha" <<'SQL'
 BEGIN;
 SELECT count(*)=1 AS exact_target FROM cba_combined_admission_probe.target
