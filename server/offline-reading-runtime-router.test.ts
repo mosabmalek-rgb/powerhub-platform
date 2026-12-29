@@ -11,6 +11,7 @@ describe("offline reading runtime activation and key custody",()=>{
   expect(offlineReadingRuntimeAllowed(local)).toBe(true);
   for(const change of [
    {POWERHUB_CBA_LOCAL_OFFLINE_READINGS:undefined},{NODE_ENV:"production"},
+   {POWERHUB_CLOUDFLARE_PAGES:"1"},{CF_PAGES:"1"},{POWERHUB_CLEAN_LAUNCH_PHASE:""},
    {VERCEL:"1"},{VERCEL_ENV:"preview"},{SUPABASE_URL:"https://example.supabase.co"},
    {SUPABASE_URL:"http://127.0.0.1:54321/path"},
    {SUPABASE_URL:"http://127.0.0.1.evil.invalid:54321"},

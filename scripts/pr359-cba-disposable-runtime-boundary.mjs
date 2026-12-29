@@ -48,6 +48,8 @@ export function reportDisposableRuntimeBoundary(dump, depositRouter, offlineRout
  for(const [router,flag] of [[depositRouter,"POWERHUB_CBA_LOCAL_DEPOSIT_CORRECTIONS"],[offlineRouter,"POWERHUB_CBA_LOCAL_OFFLINE_READINGS"]]){
   assert.ok(router.includes(flag),"local runtime switch absent");
   assert.match(router,/\benv\.VERCEL\s*\|\|\s*env\.VERCEL_ENV\b/,"local hosted-environment restriction absent");
+  for(const marker of ["POWERHUB_CLOUDFLARE_PAGES","CF_PAGES","POWERHUB_CLEAN_LAUNCH_PHASE"])
+   assert.ok(router.includes("env."+marker+"!==undefined"),"managed launch restriction absent");
   for(const constraint of ['["test","development"]','url.protocol==="http:"','["127.0.0.1","[::1]","localhost"]'])
    assert.ok(router.includes(constraint),"local runtime restriction absent");
  }

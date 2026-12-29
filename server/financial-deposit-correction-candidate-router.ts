@@ -26,7 +26,8 @@ const terminal={receipt:"compensated",refund:"recovered",application:"corrected"
 export function candidateDepositRuntimeAllowed(env:NodeJS.ProcessEnv=process.env):boolean {
  if(env.POWERHUB_CBA_LOCAL_DEPOSIT_CORRECTIONS!=="1"||
     !["test","development"].includes(env.NODE_ENV??"")||
-    env.VERCEL||env.VERCEL_ENV||!env.SUPABASE_URL)return false;
+    env.VERCEL||env.VERCEL_ENV||
+    env.POWERHUB_CLOUDFLARE_PAGES!==undefined||env.CF_PAGES!==undefined||env.POWERHUB_CLEAN_LAUNCH_PHASE!==undefined||!env.SUPABASE_URL)return false;
  try{
   const url=new URL(resolveSupabaseAdminProjectUrl(env));
   return url.protocol==="http:"&&["127.0.0.1","[::1]","localhost"].includes(url.hostname)&&

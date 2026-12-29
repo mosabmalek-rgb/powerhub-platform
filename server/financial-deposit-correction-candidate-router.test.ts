@@ -5,7 +5,7 @@ const local={NODE_ENV:"test",POWERHUB_CBA_LOCAL_DEPOSIT_CORRECTIONS:"1",SUPABASE
 describe("deposit correction candidate application boundary",()=>{
  it("allows only explicit unhosted loopback configuration",()=>{
   expect(candidateDepositRuntimeAllowed(local)).toBe(true);
-  for(const patch of [{NODE_ENV:"production"},{VERCEL:"1"},{VERCEL_ENV:"preview"},{POWERHUB_CBA_LOCAL_DEPOSIT_CORRECTIONS:"0"},{SUPABASE_URL:"https://example.supabase.co"},{SUPABASE_URL:"http://127.0.0.1.example.com"},{VITE_SUPABASE_URL:"https://example.supabase.co"}])
+  for(const patch of [{NODE_ENV:"production"},{POWERHUB_CLOUDFLARE_PAGES:"1"},{CF_PAGES:"1"},{POWERHUB_CLEAN_LAUNCH_PHASE:""},{VERCEL:"1"},{VERCEL_ENV:"preview"},{POWERHUB_CBA_LOCAL_DEPOSIT_CORRECTIONS:"0"},{SUPABASE_URL:"https://example.supabase.co"},{SUPABASE_URL:"http://127.0.0.1.example.com"},{VITE_SUPABASE_URL:"https://example.supabase.co"}])
    expect(candidateDepositRuntimeAllowed({...local,...patch})).toBe(false);
  });
  it("binds requests and approvals to exact operation and family, never certifies",()=>{
