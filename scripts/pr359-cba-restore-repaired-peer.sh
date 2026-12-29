@@ -114,7 +114,11 @@ grep -Fxq 'PR359_CBA_REPAIRED_PEER_OFFLINE_EPOCH_PASS prepared_denied=true wrong
 # Prove all twelve reviewed boundaries are default-closed and lane-scoped
 # simultaneously, against the exact already restored SHA, never a live project.
 [[ "$repaired_sha" =~ ^[0-9a-f]{64}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
-combined_proof="$(sql -qAt -v cba_observed_revision="$GITHUB_SHA" -v cba_observed_repaired_sha="$repaired_sha" < supabase/tests/pr359_cba_repaired_peer_combined_admission.sql)"
+# Send the source through stdin: the CI container has no checkout mount.
+kernel='supabase/tests/pr359_cba_repaired_peer_prepare_kernel.sql'
+continuation='supabase/tests/pr359_cba_repaired_peer_combined_admission.sql'
+[[ -s "$kernel" && -s "$continuation" ]]
+combined_proof="$(cat "$kernel" "$continuation" | sql -qAt -v cba_observed_revision="$GITHUB_SHA" -v cba_observed_repaired_sha="$repaired_sha")"
 printf '%s\n' "$combined_proof"
 grep -Fxq 'PR359_CBA_REPAIRED_PEER_COMBINED_ADMISSION_PASS default_denied=12 lane_isolated=true wrong_package_denied=true revoked_denied=true acl_preserved=true rolled_back=true hosted=false' <<< "$combined_proof"
 # Prove committed revocation ordering and restore catalog parity before finance preparation.
@@ -129,8 +133,16 @@ archived_offline="$(sql -qAt -c "SELECT pg_get_functiondef('public.powerhub_cba_
 # After catalog parity, commit only the default-closed preparation on the same
 # disposable peer. Every sql call below uses a fresh connection; the EXIT trap
 # drops the entire peer. No prepared registry or modified routine is exported.
-prepared="$(sql -qAt -v cba_commit_preparation=true -v cba_observed_revision="$GITHUB_SHA" \
-  -v cba_observed_repaired_sha="$repaired_sha" < supabase/tests/pr359_cba_repaired_peer_combined_admission.sql)"
+# Replay the exact file published by this job, not another source copy.
+bundle="$RUNNER_TEMP/cba-disposable-preparation-package"
+mkdir -m 700 "$bundle"
+{
+ printf '%s\n' '\set ON_ERROR_STOP on'
+ cat "$kernel"
+ printf '%s\n' 'COMMIT;' '\echo PR359_CBA_COMBINED_PREPARATION_COMMITTED_DISPOSABLE'
+} > "$bundle/prepare-disposable.sql"
+prepared="$(sql -qAt -v cba_observed_revision="$GITHUB_SHA" \
+  -v cba_observed_repaired_sha="$repaired_sha" < "$bundle/prepare-disposable.sql")"
 grep -Fxq 'PR359_CBA_COMBINED_PREPARATION_COMMITTED_DISPOSABLE' <<< "$prepared"
 # Capture from a new connection, before any approval update. An exact,
 # non-executable inventory for composing the reviewed preparation package.
@@ -154,15 +166,7 @@ for (const f of j.routines) {
 }
 console.log("PR359_CBA_PREPARED_LANE_INVENTORY_PASS committed=true lanes=3 routines=12 approved=0 hosted=false");
 JS
-# Bundle only the already exercised preparation; no opt-in to activate.
-# Standalone copy is still protected by the hard disposable peer guard.
-bundle="$RUNNER_TEMP/cba-disposable-preparation-package"
-mkdir -m 700 "$bundle"
-{
- printf '%s\n' '\set ON_ERROR_STOP on'
- cat supabase/tests/pr359_cba_repaired_peer_prepare_kernel.sql
- printf '%s\n' 'COMMIT;'
-} > "$bundle/prepare-disposable.sql"
+# Add the measured post-commit closed state to the replay package.
 install -m 600 "$RUNNER_TEMP/cba-prepared-lane-inventory.json" "$bundle/prepared-inventory.json"
 printf '%s\n' 'disposable_only=true' 'hosted_install_authorized=false' 'activation_authorized=false' 'release_authorized=false' > "$bundle/scope.txt"
 (cd "$bundle" && sha256sum prepare-disposable.sql prepared-inventory.json scope.txt > SHA256SUMS && sha256sum -c SHA256SUMS)

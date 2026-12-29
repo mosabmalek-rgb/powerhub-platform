@@ -1,13 +1,6 @@
 -- Candidate combined admission, only within a rollback on the exact repaired
 -- disposable package (optional committed preparation, never activation).
 -- NOT a deployable migration or real provider attestation.
-\i supabase/tests/pr359_cba_repaired_peer_prepare_kernel.sql
-\if :{?cba_commit_preparation}
-  COMMIT;
-  \echo PR359_CBA_COMBINED_PREPARATION_COMMITTED_DISPOSABLE
-  \quit
-\endif
-
 -- Flip only the finance row through the fixture owner. Deliberately give
 -- queue an approved row linked to a different package; offline stays closed.
 UPDATE cba_combined_admission_probe.decision SET approved=true WHERE lane='finance';
