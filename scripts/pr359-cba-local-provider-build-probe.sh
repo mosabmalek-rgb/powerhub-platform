@@ -21,7 +21,26 @@ if docker_local inspect "$name" >/dev/null 2>&1; then exit 2; fi
  test ! -e supabase/.temp/postgres-version
  test ! -L supabase/.temp/postgres-version
  printf '%s\n' "$build" > supabase/.temp/postgres-version
- supabase start --exclude studio,logflare,vector > "$RUNNER_TEMP/cba-provider-build-start.log" 2>&1
+ # Do not echo CLI output: startup may print disposable API keys.
+ umask 077
+ start_log="$RUNNER_TEMP/cba-provider-build-start.log"
+ if supabase start --exclude studio,logflare,vector > "$start_log" 2>&1; then
+   :
+ else
+   code=$?
+   reason=unclassified
+   if grep -Eqi 'address already in use|port is already allocated' "$start_log"; then
+     reason=local_port_conflict
+   elif grep -Eqi 'TOOMANYREQUESTS|failed to pull|pull access denied|manifest unknown|failed to resolve reference' "$start_log"; then
+     reason=image_fetch
+   elif grep -Eqi 'unhealthy|health check|healthcheck|waiting for services to become healthy' "$start_log"; then
+     reason=local_service_health
+   elif grep -Eqi 'context deadline exceeded|i/o timeout|TLS handshake timeout' "$start_log"; then
+     reason=startup_timeout
+   fi
+   printf 'CB_A_PROVIDER_BUILD_START_FAILED reason=%s exit=%d; raw log withheld\n' "$reason" "$code" >&2
+   exit "$code"
+ fi
 )
 id="$(docker_local inspect -f '{{.Id}}' "$name")"
 image="$(docker_local inspect -f '{{.Config.Image}}' "$name")"
