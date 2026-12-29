@@ -256,6 +256,11 @@ function main(){
  result.warehouseFkEvidence=warehouseFkEvidence;
  result.depositGlDependencyEvidence=bindDepositGlDependencies(incomingForeignKeys);
  result.observedPartialLockOrder=buildValidatedCollectorLockOrder(restoredCollector);
+ // Negative contention is not a lock-rank edge. These two D6 fixtures held
+ // the exact calendar key and completed with an empty or linked-expense
+ // snapshot while the observed site account row was locked independently.
+ result.scopedD6AccountNonWait={cases:restoredCollector.d6AccountIndependenceCases,
+  scope:"empty and linked-expense historical close in disposable restore",globalOrderApproved:false};
  result.stockParentUnionAtDelta=bindStockParentUnionAtDelta(restoredCollector.stockParentsHeldAtDelta,
   warehouseFkEvidence,adjacentRelationTriggers);
  result.batches.A5.managedSourceBinding=verifyManagedSourceSections(catalog,disposition,read("application-schema.sql").toString("utf8"));

@@ -2340,6 +2340,7 @@ SQL
   # D6 holds a calendar key while building a snapshot. Check whether an
   # active account row associated with that exact site is a reverse edge,
   # without treating a positive result as a proof about every close path.
+  d6_account_independent_cases=0
   for d6_months_back in 2 3; do
     d6_expected_expense=0
     d6_month="$(sql -qAt -c "SELECT to_char((now() AT TIME ZONE 'Asia/Gaza') - make_interval(months => $d6_months_back),'YYYY-MM')" </dev/null)"
@@ -2433,6 +2434,7 @@ SELECT (public.powerhub_financial_accrual_period_lock($tenant,$sibling_site,'$d6
     AND (locked_snapshot->>'operatingDirectExpenses')::numeric=$d6_expected_expense);
 SQL
 )" == t ]]
+    d6_account_independent_cases=$((d6_account_independent_cases+1))
     if [[ "$d6_months_back" == 2 ]]; then
       echo 'PR359_CBA_RESTORED_D6_CLOSE_ACCOUNT_INDEPENDENT_PASS; completed empty scoped period while account row held; canonical month key and exact locked replay' >&2
     else
@@ -4887,9 +4889,10 @@ SQL
   [[ "${interSiteTransferCalendarBeforeSettlement:-false}" == true ]]
   [[ "${interSiteGlBothCloseKeysBeforeGlSites:-false}" == true ]]
   [[ "${currentCloseWaitsOnInterSiteTransferThenRejects:-false}" == true ]]
+  [[ "${d6_account_independent_cases:-0}" == 2 ]]
   witness_json="$(printf '"%s",' "${observed_lock_witnesses[@]}")"
   witness_json="${witness_json%,}"
   warehouse_fk_json="$(IFS=,; echo "${warehouse_fk_edges[*]}")"
   [[ "$warehouse_fk_json" == '"fk","destination_fk","item_fk"' ]]
-  printf '{"format":"powerhub-cba-local-collector-race-v13","revision":"%s","scope":"independent disposable restore only","closeWaitObservedInAllCases":true,"committedReceipt":{"payments":1,"closingCash":17},"rolledBackReceipt":{"payments":0,"closingCash":5},"discountedReceipt":{"payments":1,"closingCash":17,"appliedDiscount":2,"invoiceBalance":0},"openingCash":5,"notificationsQueued":0,"orderedLockWitnesses":[%s],"warehouseForeignKeyObservedEdges":[%s],"stockParentsHeldAtDelta":{"source":"%s","destination":"%s","item":"%s"},"scopedLockChecks":{"discountedInvoiceIndependentOfRawKey":true,"readingStaleApprovalRejected":true,"subscriberStaleEditRejected":true,"accountRollbackAndExactReplay":true,"accountBeforeSiteLinkAndRollback":%s,"payrollRunBeforeAllocationAndCash":%s,"transferLowerRowFirstAndExactReplay":true,"interSiteSettlementLowerScopeFirstAndExactReplay":true,"interSiteGlAccountOrderAndReplay":true,"interSiteTransferAndGlBothStartOrders":true,"interSiteGlExpenseBothStartOrders":true,"interSiteGlAgainstActualMonthClose":true,"interSiteTransferCalendarBeforeSettlement":true,"interSiteGlBothCloseKeysBeforeGlSites":true,"currentCloseWaitsOnInterSiteTransferThenRejects":true,"stocktakeTransferBothStartOrders":true,"receiptModesBothStockKeysBeforePeriod":true,"fuelStockBothStartOrders":true,"fuelMaintenanceMonthBeforeGenerator":true,"measuredFuelExactReplayAndClosedPeriodDenied":true,"restoredGuardPeriodKeysMatchCombinedPlan":%s,"stockCorrectionBeforeHistoricalCloseAndExactReplay":%s,"historicalCloseWaitsOnCorrectionAndBothRollBack":%s},"globalLockOrderApproved":false,"releaseAuthorized":false}\n' "$revision" "$witness_json" "$warehouse_fk_json" "$held_source" "$held_destination" "$held_item" "$accountBeforeSiteLinkAndRollback" "$payrollRunBeforeAllocationAndCash" "$restoredGuardPeriodKeysMatchCombinedPlan" "$stockCorrectionBeforeHistoricalCloseAndExactReplay" "$historicalCloseWaitsOnCorrectionAndBothRollBack"
+  printf '{"format":"powerhub-cba-local-collector-race-v14","revision":"%s","scope":"independent disposable restore only","closeWaitObservedInAllCases":true,"committedReceipt":{"payments":1,"closingCash":17},"rolledBackReceipt":{"payments":0,"closingCash":5},"discountedReceipt":{"payments":1,"closingCash":17,"appliedDiscount":2,"invoiceBalance":0},"openingCash":5,"notificationsQueued":0,"d6AccountIndependenceCases":%s,"orderedLockWitnesses":[%s],"warehouseForeignKeyObservedEdges":[%s],"stockParentsHeldAtDelta":{"source":"%s","destination":"%s","item":"%s"},"scopedLockChecks":{"discountedInvoiceIndependentOfRawKey":true,"readingStaleApprovalRejected":true,"subscriberStaleEditRejected":true,"accountRollbackAndExactReplay":true,"accountBeforeSiteLinkAndRollback":%s,"payrollRunBeforeAllocationAndCash":%s,"transferLowerRowFirstAndExactReplay":true,"interSiteSettlementLowerScopeFirstAndExactReplay":true,"interSiteGlAccountOrderAndReplay":true,"interSiteTransferAndGlBothStartOrders":true,"interSiteGlExpenseBothStartOrders":true,"interSiteGlAgainstActualMonthClose":true,"interSiteTransferCalendarBeforeSettlement":true,"interSiteGlBothCloseKeysBeforeGlSites":true,"currentCloseWaitsOnInterSiteTransferThenRejects":true,"stocktakeTransferBothStartOrders":true,"receiptModesBothStockKeysBeforePeriod":true,"fuelStockBothStartOrders":true,"fuelMaintenanceMonthBeforeGenerator":true,"measuredFuelExactReplayAndClosedPeriodDenied":true,"restoredGuardPeriodKeysMatchCombinedPlan":%s,"stockCorrectionBeforeHistoricalCloseAndExactReplay":%s,"historicalCloseWaitsOnCorrectionAndBothRollBack":%s},"globalLockOrderApproved":false,"releaseAuthorized":false}\n' "$revision" "$d6_account_independent_cases" "$witness_json" "$warehouse_fk_json" "$held_source" "$held_destination" "$held_item" "$accountBeforeSiteLinkAndRollback" "$payrollRunBeforeAllocationAndCash" "$restoredGuardPeriodKeysMatchCombinedPlan" "$stockCorrectionBeforeHistoricalCloseAndExactReplay" "$historicalCloseWaitsOnCorrectionAndBothRollBack"
 )
