@@ -77,23 +77,23 @@ export async function listChatMessageReceipts(messageId: number): Promise<ChatRe
 export function subscribeToChatConversation(
   conversationId: number,
   onEvent: (payload: ChatConversationEvent) => void,
+  includeSupportQueue = false,
 ) {
-  const channel = supabase.channel(`chat:conversation:${conversationId}`, {
-    config: { private: true },
+  // The staff-only topic is needed for internal-note invalidations. Never
+  // subscribe to it from ordinary user chat; the database policy also gates it.
+  const topics = [`chat:conversation:${conversationId}`, ...(includeSupportQueue ? ["chat:support:queue"] : [])];
+  const channels = topics.map(topic => {
+    const channel = supabase.channel(topic, { config: { private: true } });
+    for (const event of ["chat_message", "chat_receipt", "chat_receipt_refresh"] as const) {
+      channel.on("broadcast", { event }, ({ payload }) => {
+        const decoded = decodeChatConversationEvent(event, conversationId, payload);
+        if (decoded) onEvent(decoded);
+      });
+    }
+    void channel.subscribe();
+    return channel;
   });
-
-  channel.on("broadcast", { event: "chat_message" }, ({ payload }) => {
-    const event = decodeChatConversationEvent("chat_message", conversationId, payload);
-    if (event) onEvent(event);
-  });
-
-  channel.on("broadcast", { event: "chat_receipt" }, ({ payload }) => {
-    const event = decodeChatConversationEvent("chat_receipt", conversationId, payload);
-    if (event) onEvent(event);
-  });
-
-  void channel.subscribe();
-  return () => void supabase.removeChannel(channel);
+  return () => { for (const channel of channels) void supabase.removeChannel(channel); };
 }
 
 export function subscribeToChatNotifications(

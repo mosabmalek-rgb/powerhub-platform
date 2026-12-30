@@ -98,6 +98,7 @@ ROLLBACK;
 SQL
 [[ "$(cat "$work/repaired-peer-empty.txt")" =~ ^[1-9][0-9]*$ ]]
 echo 'PR359_CBA_REPAIRED_PEER_COMMIT_OBSERVED disposable=true hosted=false'
+sql -qAt < supabase/tests/pr359_cba_repaired_peer_chat_privacy.sql
 # Exercise the already restored real trigger without leaving a seal or a queue
 # row. The independently verified reference catalogue supplies package codes.
 reference="$RUNNER_TEMP/cba-independent-input/reference-seed-candidate.json"

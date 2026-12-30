@@ -257,6 +257,8 @@ export default function SupportCenterPage({ embedded = false }: SupportCenterPag
   const transitionConversation = trpc.support.transitionConversation.useMutation();
   const setConversationCategory = trpc.support.setConversationCategory.useMutation();
   const [messages, setMessages] = useState<MessageRow[]>([]);
+  const visibleMessagesRef = useRef(messages);
+  useEffect(() => { visibleMessagesRef.current = messages; }, [messages]);
   const [receipts, setReceipts] = useState<Record<number, ReceiptState>>({});
   const [input, setInput] = useState("");
   const [loadingQueue, setLoadingQueue] = useState(false);
@@ -296,10 +298,11 @@ export default function SupportCenterPage({ embedded = false }: SupportCenterPag
 
   async function hydrateReceiptsBatch(messageIds: number[]) {
     if (!messageIds.length) return;
-    const { data } = await supabase
+    const { data, error } = await supabase
       .from("chat_message_receipts")
       .select("message_id,delivered_at,read_at")
       .in("message_id", messageIds);
+    if (error) return;
     const states: Record<number, ReceiptState> = {};
     for (const messageId of messageIds) {
       const rows = (data ?? []).filter((row) => Number(row.message_id) === messageId);
@@ -480,9 +483,11 @@ export default function SupportCenterPage({ embedded = false }: SupportCenterPag
     if (!selectedId) return;
     void loadMessages(selectedId);
     const unsubscribe = subscribeToChatConversation(selectedId, async (event) => {
-      if (event.event === "chat_receipt") {
-        const next = event.read_at ? "read" : event.delivered_at ? "delivered" : "sent";
-        setReceipts((current) => ({ ...current, [event.message_id]: next }));
+      if (event.event === "chat_receipt" || event.event === "chat_receipt_refresh") {
+        await hydrateReceiptsBatch(visibleMessagesRef.current.filter(row =>
+          row.conversation_id === selectedId && row.sender_user_id === user?.id
+          && (event.event === "chat_receipt_refresh" || row.id === event.message_id)
+        ).slice(-50).map(row => row.id));
       } else if (event.event === "chat_message") {
         const { data } = await supabase
           .from("chat_messages")
@@ -502,12 +507,12 @@ export default function SupportCenterPage({ embedded = false }: SupportCenterPag
           }
         }
       }
-    });
+    }, Boolean(access.data?.allowed));
     const timer = window.setInterval(() => {
       if (document.visibilityState === "visible") void loadMessages(selectedId, { silent: true });
     }, 60_000);
     return () => { unsubscribe(); window.clearInterval(timer); };
-  }, [selectedId]);
+  }, [selectedId, user?.id, access.data?.allowed]);
 
   if (access.isLoading) return <div className="grid min-h-[55vh] place-items-center"><Loader2 className="h-7 w-7 animate-spin" /></div>;
 

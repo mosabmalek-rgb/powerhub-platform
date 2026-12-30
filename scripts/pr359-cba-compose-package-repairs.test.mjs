@@ -17,24 +17,26 @@ test("refuses missing, mismatched or non-UTF-8 import without composing",()=>{
 
 const inputPath=process.env.CBA_VERIFIED_IMPORT_TEST_FILE;
 const expected=process.env.CBA_VERIFIED_IMPORT_TEST_SHA256;
-test("exact archive composition repairs three bodies and does not change other bytes", {skip: !inputPath},()=>{
+test("exact archive composition repairs five bodies and does not change other bytes", {skip: !inputPath},()=>{
  const input=readFileSync(inputPath);
  const result=composePackageRepairs(input,expected);
- assert.equal(result.changes.length,3);
+ assert.equal(result.changes.length,5);
  assert.ok(result.remainingFixtureOnlyRoutines>0);
  for(const flag of ["hostedInstallAuthorized","disposableRestoreVerified","releaseAuthorized"]) assert.equal(result[flag],false);
  assert.equal(result.draftSha256,hash(result.draftSql));
- const supportOld="FROM private.chat_support_user_ids() AS support_user";
+ const original=input.toString("utf8");
+ let reversed=result.draftSql;
+ for(const change of result.changes){
+  const prefix="CREATE FUNCTION "+change.schema+"."+change.identity.split("(")[0]+"(";
+  const find=(sql)=>[...sql.matchAll(/^CREATE FUNCTION [^\n]+\n[\s\S]*?\bAS (\$\w*\$)([\s\S]*?)\1;/gm)]
+   .filter(m=>m[0].startsWith(prefix)&&hash(m[2])===(sql===original?change.before:change.after));
+  const before=find(original),after=find(reversed);
+  assert.equal(before.length,1);assert.equal(after.length,1);
+  reversed=reversed.replace(after[0][0],()=>after[0][0].replace(after[0][2],()=>before[0][2]));
+ }
+ assert.deepEqual(Buffer.from(reversed),input);
  const provisioningOld=`insert into public.tenants(name,slug,status)
  values(p_tenant_name,p_slug,case when p_subscription_status='cancelled' then 'suspended' else 'active' end)`;
- let reversed=result.draftSql, changes=0;
- reversed=reversed.replace(/^CREATE FUNCTION (?:private\.chat_create_inbox_notification_for_message|public\.powerhub_admin_complete_generator_owner_provisioning)\([^\n]*\)[^\n]*\n[\s\S]*?\bAS (\$\w*\$)[\s\S]*?\1;/gm,section=>{
-  const repaired=section.replace(supportOld+"(id)",supportOld).replace(provisioningOld.replace("status)","status,package_code)").replace("end)","end,v_package_code)"),provisioningOld);
-  if(repaired!==section) changes++;
-  return repaired;
- });
- assert.equal(changes,3);
- assert.deepEqual(Buffer.from(reversed),input);
  const altered=Buffer.from(input.toString("utf8").replace(provisioningOld,provisioningOld+" /* unexpected */"));
  assert.throws(()=>composePackageRepairs(altered,hash(altered)),/target body drift/);
  const wrongOwner=Buffer.from(input.toString("utf8").replace(

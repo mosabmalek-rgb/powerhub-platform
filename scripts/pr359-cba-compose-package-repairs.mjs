@@ -13,6 +13,79 @@ const oldProvisioning = `insert into public.tenants(name,slug,status)
 const newProvisioning = `insert into public.tenants(name,slug,status,package_code)
  values(p_tenant_name,p_slug,case when p_subscription_status='cancelled' then 'suspended' else 'active' end,v_package_code)`;
 const repairs = [
+ ["private","chat_broadcast_message_event",0,"7a9a2182b1b222930e5411cbcbf9243eeb0ca15282fd448c78ec6b8d2bf3b3d5","1cb4879834aad01e86abc4a7908782af88990527fe1d8fcf647f6f2dd3e8ad93",`
+begin
+  perform realtime.broadcast_changes(
+    'chat:conversation:' || new.conversation_id::text,
+    'chat_message',
+    'INSERT',
+    'chat_messages',
+    'public',
+    new,
+    old,
+    'ROW'
+  );
+  return new;
+end;
+`,`
+declare v_topic text;
+begin
+  if new.visibility = 'public' then
+    v_topic := 'chat:conversation:' || new.conversation_id::text;
+  elsif new.visibility = 'internal' and exists (
+    select 1 from public.chat_conversations c
+    where c.id=new.conversation_id and c.tenant_id=new.tenant_id and c.conversation_type='support'
+  ) then
+    v_topic := 'chat:support:queue';
+  else
+    return new;
+  end if;
+  -- Broadcast only an invalidation; the browser reads the actual row under RLS.
+  perform realtime.send(jsonb_build_object(
+    'message_id',new.id,'conversation_id',new.conversation_id,'created_at',new.created_at
+  ),'chat_message',v_topic,true);
+  return new;
+end;
+`],
+ ["private","chat_broadcast_receipt_event",0,"ac85678593afec36e5edaf09f6fb502380228903f001b46e2a55c55d2bf4b758","b6966acd16d47244a6bf3aeac737c87ade2053a6578b0adf9e444c17ec600a04",`
+begin
+  perform realtime.broadcast_changes(
+    'chat:conversation:' || new.conversation_id::text,
+    'chat_receipt',
+    'UPDATE',
+    'chat_message_receipts',
+    'public',
+    new,
+    old,
+    'ROW'
+  );
+  return new;
+end;
+`,`
+declare v_topic text; v_visibility text; v_conversation_type text;
+begin
+  if tg_op='UPDATE' then
+    if new.delivered_at is not distinct from old.delivered_at
+      and new.read_at is not distinct from old.read_at then return new; end if;
+  end if;
+  select m.visibility,c.conversation_type into v_visibility,v_conversation_type
+    from public.chat_messages m
+    join public.chat_conversations c on c.id=m.conversation_id and c.tenant_id=m.tenant_id
+    where m.id=new.message_id and m.conversation_id=new.conversation_id and m.tenant_id=new.tenant_id;
+  if v_visibility='public' then
+    v_topic := 'chat:conversation:' || new.conversation_id::text;
+  elsif v_visibility='internal' and v_conversation_type='support' then
+    v_topic := 'chat:support:queue';
+  else
+    return new;
+  end if;
+  -- Only a conversation refresh, never message/recipient IDs or receipt times.
+  -- Actual receipt data is read using the caller's existing row authorization.
+  perform realtime.send(jsonb_build_object('conversation_id',new.conversation_id),
+    'chat_receipt_refresh',v_topic,true);
+  return new;
+end;
+`],
  ["private",support,0,"a983fbae21a5238bf6e75cbe26dc270679c3716ada07ed60b53fc7eddb96dc04","545d8cc8cc8989bc1f60339136b08799aa3784b00bd9db27ea9e4c849b11e7d0",oldSupport,oldSupport+"(id)"],
  ["public",provisioning,20,"f322b06a33c39361810522145735fa4347aa2c41c675b479507daece30365c4e","5e5ca0485fc6ba812c3b836a86152f36e2a3c9a99afa2107ae2ac87f2ed5a117",oldProvisioning,newProvisioning],
  ["public",provisioning,21,"521975a67f051c088bdc4633619274fbcce1d44f3040e8ee0682d3e8d545f812","bd30e4baede462f45c190671b85353d1428fe4511b7de1e0c3cf34ef53504f36",oldProvisioning,newProvisioning],
@@ -29,9 +102,8 @@ export function composePackageRepairs(input,expectedInputSha256){
  assert.deepEqual(Buffer.from(sql),input,"verified import must be valid UTF-8");
  const headers=[...sql.matchAll(sections)];
  const targets=headers.map((m,i)=>({m,end:headers[i+1]?.index??sql.length})).filter(({m})=>
-  m[2]==="FUNCTION"&&((m[3]==="private"&&m[1].startsWith(support+"("))||
-   (m[3]==="public"&&m[1].startsWith(provisioning+"("))));
- assert.equal(targets.length,3,"missing or duplicate verified repair targets");
+  m[2]==="FUNCTION" && repairs.some(([schema,name])=>m[3]===schema&&m[1].startsWith(name+"(")));
+ assert.equal(targets.length,repairs.length,"missing or duplicate verified repair targets");
  const oldAudit=inspectHostedImport(sql);
  assert.equal(oldAudit.supportInbox.result,"SUPPORT_INBOX_REPAIR_REQUIRED");
  assert.ok(oldAudit.isolatedRoutineCount>0,"expected fixture-only protections absent");
@@ -44,7 +116,7 @@ export function composePackageRepairs(input,expectedInputSha256){
    (identity.endsWith("()")?0:identity.split(",").length)===arity);
   assert.ok(expected,"unexpected repair signature");
   const [,name,arity,before,after,from,to]=expected;
-  assert.ok(!changes.some(x=>x.schema===schema&&x.arity===arity),"duplicate repair signature");
+  assert.ok(!changes.some(x=>x.schema===schema&&x.identity===identity),"duplicate repair signature");
   const create=section.indexOf("\nCREATE FUNCTION "+schema+"."+name+"(");
   assert.ok(create>=0,"missing exact CREATE FUNCTION");
   const body=/\bAS (\$[a-zA-Z0-9_]*\$)([\s\S]*?)\1;/.exec(section.slice(create));

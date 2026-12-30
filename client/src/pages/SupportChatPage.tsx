@@ -67,6 +67,8 @@ export default function SupportChatPage() {
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [selectedConversationIds, setSelectedConversationIds] = useState<number[]>([]);
   const [messages, setMessages] = useState<MessageRow[]>([]);
+  const visibleMessagesRef = useRef(messages);
+  useEffect(() => { visibleMessagesRef.current = messages; }, [messages]);
   const [receipts, setReceipts] = useState<Record<number, ReceiptState>>({});
   const [input, setInput] = useState("");
   const [loadingConversations, setLoadingConversations] = useState(true);
@@ -153,10 +155,11 @@ export default function SupportChatPage() {
 
   async function hydrateReceiptsBatch(messageIds: number[]) {
     if (!messageIds.length) return;
-    const { data } = await supabase
+    const { data, error } = await supabase
       .from("chat_message_receipts")
       .select("message_id,delivered_at,read_at")
       .in("message_id", messageIds);
+    if (error) return;
     const states: Record<number, ReceiptState> = {};
     for (const messageId of messageIds) {
       const rows = (data ?? []).filter((row) => Number(row.message_id) === messageId);
@@ -274,9 +277,11 @@ export default function SupportChatPage() {
           requestAnimationFrame(() => scrollMessagesToEnd("smooth"));
         }
       }
-      if (event.event === "chat_receipt" && event.user_id !== user?.id) {
-        const next = event.read_at ? "read" : event.delivered_at ? "delivered" : "sent";
-        setReceipts((current) => ({ ...current, [event.message_id]: next }));
+      if (event.event === "chat_receipt" || event.event === "chat_receipt_refresh") {
+        await hydrateReceiptsBatch(visibleMessagesRef.current.filter(row =>
+          row.conversation_id === selectedId && row.sender_user_id === user?.id
+          && (event.event === "chat_receipt_refresh" || row.id === event.message_id)
+        ).slice(-50).map(row => row.id));
       }
     });
   }, [selectedId, user?.id]);

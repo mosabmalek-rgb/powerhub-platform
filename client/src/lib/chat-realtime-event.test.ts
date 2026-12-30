@@ -59,3 +59,25 @@ it("passes normalized provider payloads through the existing private subscriptio
   stopInbox();
   expect(mock.close).toHaveBeenCalledTimes(2);
 });
+
+it("accepts only a data-free receipt invalidation for the current conversation", () => {
+  expect(decodeChatConversationEvent("chat_receipt_refresh", 8, { conversation_id: 8, id: "broadcast-id" })).toEqual({ event: "chat_receipt_refresh", conversation_id: 8 });
+  expect(decodeChatConversationEvent("chat_receipt_refresh", 8, { conversation_id: 9 })).toBeNull();
+  expect(decodeChatConversationEvent("chat_receipt_refresh", 8, { conversation_id: 8, user_id: 6 })).toBeNull();
+  expect(decodeChatConversationEvent("chat_receipt_refresh", 8, { conversation_id: 8, read_at: now })).toBeNull();
+});
+
+it("staff optionally subscribe to the existing restricted queue; other rooms are ignored", () => {
+  mock.open.mockClear();
+  mock.close.mockClear();
+  const received = vi.fn();
+  const stop = subscribeToChatConversation(8, received, true);
+  expect(mock.open).toHaveBeenNthCalledWith(1, "chat:conversation:8", { config: { private: true } });
+  expect(mock.open).toHaveBeenNthCalledWith(2, "chat:support:queue", { config: { private: true } });
+  mock.handlers.get("chat_message")!({ payload: { message_id: 17, conversation_id: 9, created_at: now } });
+  mock.handlers.get("chat_message")!({ payload: { message_id: 18, conversation_id: 8, created_at: now } });
+  mock.handlers.get("chat_receipt_refresh")!({ payload: { conversation_id: 8 } });
+  expect(received.mock.calls.map(call => call[0].event)).toEqual(["chat_message", "chat_receipt_refresh"]);
+  stop();
+  expect(mock.close).toHaveBeenCalledTimes(2);
+});

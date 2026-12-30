@@ -9,7 +9,7 @@ import {schemaComparisonDigest} from "./pr359-cba-compare-schema-packages.mjs";
 const hash=x=>createHash("sha256").update(x).digest("hex");
 const identity=o=>JSON.stringify([o.schema,o.kind,o.id]);
 const family=o=>o.kind==="function" && (
- (o.schema==="private"&&o.id==="private.chat_create_inbox_notification_for_message()") ||
+ (o.schema==="private"&&["private.chat_create_inbox_notification_for_message()","private.chat_broadcast_message_event()","private.chat_broadcast_receipt_event()"].includes(o.id)) ||
  (o.schema==="public"&&o.id.startsWith("powerhub_admin_complete_generator_owner_provisioning(") &&
  [20,21].includes(o.id.split(",").length)));
 
@@ -66,7 +66,7 @@ export function verifyPeerCatalog(original,repaired) {
   }else assert.ok(JSON.stringify(prior)===JSON.stringify(observed),"unrelated catalog identity changed");
  }
  assert.equal(expected.size,0,"missing repaired identity");
- assert.equal(deltas.length,3,"expected exactly three verified definition deltas");
+ assert.equal(deltas.length,5,"expected exactly five verified definition deltas");
  const oldGraph=catalogGraph(original),newGraph=catalogGraph(repaired);
  assert.deepEqual(Object.keys(oldGraph).sort(),Object.keys(newGraph).sort(),"catalog graph field coverage drift");
  for(const [field,value] of Object.entries(oldGraph))
@@ -98,5 +98,5 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
   catalogDefinitionDeltas:deltas,otherCatalogUnchanged:true,physicalToastNamesNormalized:true,ddlParityWithExpectedRepair:true,providerPrerequisitesUnchanged:true,
   emptyTables,hostedInstallAuthorized:false,releaseAuthorized:false};
  writeFileSync(out,JSON.stringify(evidence)+"\n",{flag:"wx",mode:0o600});
- console.log("PR359_CBA_REPAIRED_PACKAGE_PEER_PASS deltas=3 ddl_acl_graph_unchanged=true physical_toast_names_normalized=true hosted=false empty_tables="+emptyTables);
+ console.log("PR359_CBA_REPAIRED_PACKAGE_PEER_PASS deltas=5 ddl_acl_graph_unchanged=true physical_toast_names_normalized=true hosted=false empty_tables="+emptyTables);
 }

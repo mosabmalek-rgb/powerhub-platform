@@ -1,5 +1,6 @@
 export type ChatConversationEvent =
   | { event: "chat_message"; message_id: number; conversation_id: number; created_at: string }
+  | { event: "chat_receipt_refresh"; conversation_id: number }
   | { event: "chat_receipt"; message_id: number; conversation_id: number; user_id: number; delivered_at: string | null; read_at: string | null };
 
 export type ChatNotificationEvent = {
@@ -33,6 +34,12 @@ function broadcastRow(event: keyof typeof tables, payload: unknown) {
 export function decodeChatConversationEvent(
   event: ChatConversationEvent["event"], conversationId: number, payload: unknown,
 ): ChatConversationEvent | null {
+  if (event === "chat_receipt_refresh") {
+    const body = record(payload);
+    if (!body || body.conversation_id !== conversationId || !id(body.conversation_id) ||
+        Object.keys(body).some(key => key !== "conversation_id" && key !== "id")) return null;
+    return { event, conversation_id: conversationId };
+  }
   const decoded = broadcastRow(event, payload);
   if (!decoded || !id(decoded.row.conversation_id) || decoded.row.conversation_id !== conversationId) return null;
   const { row, envelope } = decoded;
