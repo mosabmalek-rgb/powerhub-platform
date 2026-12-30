@@ -1,7 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
+import {pathToFileURL} from "node:url";
+import {resolve} from "node:path";
 import {readFileSync} from "node:fs";
+import {verifyRepairedPackageReceipt} from "./pr359-cba-verify-repaired-peer.mjs";
 import {composePackageRepairs} from "./pr359-cba-compose-package-repairs.mjs";
 
 const hash=bytes=>createHash("sha256").update(bytes).digest("hex");
@@ -43,4 +46,33 @@ test("exact archive composition repairs five bodies and does not change other by
   /(-- Name: powerhub_admin_complete_generator_owner_provisioning\([^\n]+; Type: FUNCTION; Schema: public; Owner: )postgres/,
   "$1untrusted_owner"));
  assert.throws(()=>composePackageRepairs(wrongOwner,hash(wrongOwner)),/target owner/);
+});
+
+test("unified receipt binds the exact repaired draft to archive and revision without returning an installer", {skip: !inputPath},()=>{
+ const input=readFileSync(inputPath);
+ const catalog=JSON.parse(readFileSync(new URL("./candidate-catalog.json",pathToFileURL(resolve(inputPath)))));
+ const revision="a".repeat(40);
+ const {draftSql,...source}=composePackageRepairs(input,expected);
+ const roots=catalog.objects.filter(o=>o.kind==="function"&&(
+  (o.schema==="private"&&["private.chat_create_inbox_notification_for_message()","private.chat_broadcast_message_event()","private.chat_broadcast_receipt_event()"].includes(o.id))||
+  (o.schema==="public"&&o.id.startsWith("powerhub_admin_complete_generator_owner_provisioning(")&&[20,21].includes(o.id.split(",").length))
+ ));
+ const receipt={...source,revision,format:"powerhub-cba-package-repair-disposable-restore-v1",disposableRestoreVerified:true,
+  catalogDefinitionDeltas:roots.map(o=>({identity:o.id,before:o.definition_sha256,after:"a".repeat(64)})),
+  otherCatalogUnchanged:true,physicalToastNamesNormalized:true,ddlParityWithExpectedRepair:true,providerPrerequisitesUnchanged:true,
+  emptyTables:catalog.objects.filter(o=>o.kind==="relation"&&["r","p"].includes(o.relkind)&&!o.extension_name).length,
+  hostedInstallAuthorized:false,releaseAuthorized:false};
+ const result=verifyRepairedPackageReceipt(revision,input,catalog,receipt);
+ assert.equal(result.repairedDraftSha256,hash(draftSql));
+ assert.equal(result.archiveIsUnrepaired,true);
+ assert.equal(result.repairCount,5);
+ assert.equal(result.hostedInstallAuthorized,false);
+ assert.equal("draftSql" in result,false);
+ for(const changed of [
+  {...receipt,revision:"b".repeat(40)},
+  {...receipt,draftSha256:"a".repeat(64)},
+  {...receipt,releaseAuthorized:true},
+  {...receipt,catalogDefinitionDeltas:receipt.catalogDefinitionDeltas.slice(1)},
+  {...receipt,catalogDefinitionDeltas:[{...receipt.catalogDefinitionDeltas[0],before:"f".repeat(64)},...receipt.catalogDefinitionDeltas.slice(1)]}
+ ]) assert.throws(()=>verifyRepairedPackageReceipt(revision,input,catalog,changed));
 });

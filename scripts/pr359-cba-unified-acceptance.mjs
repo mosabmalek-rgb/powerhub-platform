@@ -1,3 +1,4 @@
+import {verifyRepairedPackageReceipt} from "./pr359-cba-verify-repaired-peer.mjs";
 import {inspectHostedImport} from "./pr359-cba-audit-hosted-import.mjs";
 import {verifyLocalCompanyEvidence} from "./pr359-cba-local-company-evidence.mjs";
 import {reviewWhatsAppOutboundReadiness} from "./pr359-cba-whatsapp-outbound-readiness.mjs";
@@ -29,7 +30,7 @@ export const requiredRuns = [
  {name:"CB-A local historical schema replay and draft composition",workflowId:444438027,jobs:[
   "historical-schema","independent-schema-restore","disposable-provider-build-probe"]},
 ];
-const requiredEvidence=["verified-candidate-manifest.txt","independent-parity-report.json",
+const requiredEvidence=["verified-import.sql","repaired-package-disposable-receipt.json","verified-candidate-manifest.txt","independent-parity-report.json",
  "local-accounting-document-closure.json","local-v2-preflight.json","local-browser-evidence.json",
  "local-collector-race.json","local-mobile-suspension-evidence.json","a5-disposition.json","candidate-catalog.json","candidate-identity-comparison.json","historical-live-source-archive.json",
  "reference-seed-committed-counts.json","target-readiness-probe.sql","restored-target-catalog-readiness.json","lock-cohort-probe.sql","restored-lock-cohort.txt","application-schema.sql","source-inventory.json"];
@@ -236,6 +237,8 @@ function main(){
  const j=name=>JSON.parse(read(name));
  const historical=JSON.parse(readFileSync(new URL("../docs/security/pr359-r4-staging-live-ownership-fingerprints-20261123.json",import.meta.url)));
  const catalog=j("candidate-catalog.json"),disposition=j("a5-disposition.json");
+ const repairedPackage=verifyRepairedPackageReceipt(revision,read("verified-import.sql"),catalog,j("repaired-package-disposable-receipt.json"));
+ assert.deepEqual(acceptance.repairedPackage,repairedPackage,"repaired package summary differs from exact peer receipt");
  const adjacency=JSON.parse(readFileSync(new URL("../docs/security/pr359-r4-staging-root-dependency-digests-20261123.json",import.meta.url)));
  verifyUnifiedA5Review(revision,acceptance,catalog,j("candidate-identity-comparison.json"),disposition,historical,adjacency,
   read("historical-live-source-archive.json"),
@@ -286,6 +289,7 @@ function main(){
   scope:"empty and linked-expense historical close in disposable restore",globalOrderApproved:false};
  result.stockParentUnionAtDelta=bindStockParentUnionAtDelta(restoredCollector.stockParentsHeldAtDelta,
   warehouseFkEvidence,adjacentRelationTriggers);
+ result.batches.A5.repairedPackage=repairedPackage;
  result.batches.A5.managedSourceBinding=verifyManagedSourceSections(catalog,disposition,read("application-schema.sql").toString("utf8"));
  result.batches.A5.historicalDispositionReview=acceptance.ownershipBoundary.historicalDispositionReview;
  result.batches.A5.canonicalLegacyContractReview=reviewCanonicalLegacyContracts(catalog,

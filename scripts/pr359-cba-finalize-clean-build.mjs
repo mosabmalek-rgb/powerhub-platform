@@ -1,3 +1,4 @@
+import {verifyRepairedPackageReceipt} from "./pr359-cba-verify-repaired-peer.mjs";
 import {inspectHostedImport} from "./pr359-cba-audit-hosted-import.mjs";
 import {verifyLocalCompanyEvidence} from "./pr359-cba-local-company-evidence.mjs";
 // Finalize the *new empty candidate composition* only after independent restore.
@@ -247,6 +248,7 @@ assert.equal(legacyObservation.snapshot.cutoverAuthorized,false);
 for(const key of ["fencingColumnsPresent","automationRuns","processingRuns","expiredProcessingRuns","processingRunsMissingLease","notificationMessages","automationMessages","providerStartedMessages","legacySmsRows","scheduleRunRows","automations","enabledAutomations"]){
  assert.ok(Number.isSafeInteger(legacyObservation.snapshot[key])&&legacyObservation.snapshot[key]>=0,"invalid legacy observation: "+key);
 }
+const repairedPackage=verifyRepairedPackageReceipt(revision,read("verified-import.sql"),catalog,json("repaired-package-disposable-receipt.json"));
 const referenceSeedContract=verifyReferenceSeedContract(json("reference-seed-candidate.json"));
 const approvedSeedContent=verifyApprovedSeedContent(read);
 const seeds=json("reference-seed-committed-counts.json");
@@ -256,6 +258,7 @@ const result={
  format:"powerhub-cba-clean-build-acceptance-v1",revision,
  scope:"independently restored new empty candidate only",
  cleanCandidateCompositionAccepted:true,
+ repairedPackage,
  localProvisioningOverlay:provisioning,
  archivedIdentities:archived,archivedIdentitiesCount:10,
  invoiceShare:{selected:build.invoiceShare.selectedContract,legacy:"ARCHIVE_ONLY_NEW_CANDIDATE",externalClosureApproved:false},
@@ -283,7 +286,7 @@ const result={
  sourceBindings:bindings,
  localCompany,
  supportInboxRepair,
- evidenceHashes:Object.fromEntries([...Object.keys(approvedSeedContentDigests),legacyRefundProof,provisioningFile,provisioningEvidence,supportRepairFile,"a5-disposition.json","candidate-catalog.json","candidate-identity-comparison.json","independent-parity-report.json","historical-live-source-archive.json","verified-candidate-manifest.txt","reference-seed-committed-counts.json","reference-seed-candidate.json","local-browser-evidence.json","local-company-evidence.json","local-financial-evidence.json","local-accounting-document-closure.json","provider-restore-evidence.json","provider-fingerprint.sql","provider-components.json","local-mobile-suspension-evidence.json","local-v2-preflight.json","local-realtime-rollback.json","local-staff-capacity-race.json","local-offline-issuer-fence.json","local-offline-issuer-race.json","local-collector-race.json","target-readiness-probe.sql","restored-target-catalog-readiness.json","lock-cohort-probe.sql","restored-lock-cohort.txt","application-schema.sql","source-inventory.json"].map(name=>[name,digest(read(name))])),
+ evidenceHashes:Object.fromEntries([...Object.keys(approvedSeedContentDigests),legacyRefundProof,provisioningFile,provisioningEvidence,supportRepairFile,"verified-import.sql","repaired-package-disposable-receipt.json","a5-disposition.json","candidate-catalog.json","candidate-identity-comparison.json","independent-parity-report.json","historical-live-source-archive.json","verified-candidate-manifest.txt","reference-seed-committed-counts.json","reference-seed-candidate.json","local-browser-evidence.json","local-company-evidence.json","local-financial-evidence.json","local-accounting-document-closure.json","provider-restore-evidence.json","provider-fingerprint.sql","provider-components.json","local-mobile-suspension-evidence.json","local-v2-preflight.json","local-realtime-rollback.json","local-staff-capacity-race.json","local-offline-issuer-fence.json","local-offline-issuer-race.json","local-collector-race.json","target-readiness-probe.sql","restored-target-catalog-readiness.json","lock-cohort-probe.sql","restored-lock-cohort.txt","application-schema.sql","source-inventory.json"].map(name=>[name,digest(read(name))])),
  historicalReplayAccepted:false,ownershipApproved:false,globalCallerClosureApproved:false,globalLockOrderApproved:false,
  hostedDeletionAuthorized:false,destructiveAllowlist:[],releaseAuthorized:false,cbAFinalAccepted:false
 };

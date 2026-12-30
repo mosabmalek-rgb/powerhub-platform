@@ -9,7 +9,7 @@ BEGIN
 END $guard$;
 SET LOCAL ROLE service_role;
 DO $before$
-DECLARE t bigint; s bigint; actor bigint; sub bigint; n bigint; original jsonb; snapshot jsonb; audit_before bigint; updated timestamptz;
+DECLARE t bigint; s bigint; actor bigint; sub bigint; n bigint; original jsonb; snapshot jsonb; audit_before bigint; updated timestamptz; started boolean;
 BEGIN
  SELECT x.id,y.id INTO STRICT t,s FROM public.tenants x JOIN public.sites y ON y.tenant_id=x.id WHERE x.slug='cba-a2-vis-fixture';
  SELECT id INTO STRICT actor FROM public.users WHERE email='cba-baseline-author@example.invalid' AND account_status='active' AND platform_role='platform_admin';
@@ -30,7 +30,10 @@ BEGIN
   IF NOT EXISTS(SELECT 1 FROM public.tenant_tweetsms_accounts a WHERE a.tenant_id=t AND a.sms_dispatch_lease_notification_id=n
    AND a.sms_dispatch_lease_until>now() AND a.credential_ciphertext='fixture-new-ciphertext' AND NOT a.is_active)
   THEN RAISE EXCEPTION 'CB_A_SMS_CONFIGURATION_LEASE_LEGACY_RACE_NOT_REPRODUCED'; END IF;
-  IF public.powerhub_mark_sms_provider_request_started(actor,n,1) IS DISTINCT FROM true
+  -- Invoke the volatile write before the separate row observation. A scalar
+  -- expression may evaluate an EXISTS initplan before the function call.
+  SELECT public.powerhub_mark_sms_provider_request_started(actor,n,1) INTO STRICT started;
+  IF started IS DISTINCT FROM true
   OR NOT EXISTS(SELECT 1 FROM public.notification_messages m WHERE m.id=n AND m.provider_request_started_at IS NOT NULL)
   THEN RAISE EXCEPTION 'CB_A_SMS_CONFIGURATION_LEASE_LEGACY_START_NOT_REPRODUCED'; END IF;
   RAISE SQLSTATE 'ZC221';
@@ -54,7 +57,7 @@ RESET ROLE;
 -- @CBA_SMS_PROVIDER_CONFIG_LEASE_CANDIDATE@
 SET LOCAL ROLE service_role;
 DO $after$
-DECLARE t bigint; actor bigint; n bigint; original jsonb; original_message jsonb; updated timestamptz; audit_before bigint; variant int; denied boolean;
+DECLARE t bigint; actor bigint; n bigint; original jsonb; original_message jsonb; updated timestamptz; audit_before bigint; variant int; denied boolean; started boolean;
 BEGIN
  SELECT id INTO STRICT t FROM public.tenants WHERE slug='cba-a2-vis-fixture';
  SELECT id INTO STRICT actor FROM public.users WHERE email='cba-baseline-author@example.invalid' AND account_status='active' AND platform_role='platform_admin';
@@ -83,7 +86,10 @@ BEGIN
  -- The exact admitted worker must still be admitted to its synthetic start
  -- marker while its unchanged account lease remains valid; no network.
  BEGIN
-  IF public.powerhub_mark_sms_provider_request_started(actor,n,1) IS DISTINCT FROM true
+  -- Invoke the volatile write before the separate row observation. A scalar
+  -- expression may evaluate an EXISTS initplan before the function call.
+  SELECT public.powerhub_mark_sms_provider_request_started(actor,n,1) INTO STRICT started;
+  IF started IS DISTINCT FROM true
   OR NOT EXISTS(SELECT 1 FROM public.notification_messages WHERE id=n AND provider_request_started_at IS NOT NULL)
   THEN RAISE EXCEPTION 'CB_A_SMS_CONFIGURATION_LEASE_BLOCKED_ADMITTED_WORKER'; END IF;
   RAISE SQLSTATE 'ZC221';

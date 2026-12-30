@@ -74,6 +74,41 @@ export function verifyPeerCatalog(original,repaired) {
  return deltas;
 }
 
+// Recompose the exact reviewed draft from the archived import and validate the
+// independently observed peer receipt. Do not expose executable draft SQL.
+export function verifyRepairedPackageReceipt(revision,archive,catalog,receipt) {
+ assert.match(revision,/^[a-f0-9]{40}$/);
+ const {draftSql,...source}=composePackageRepairs(archive,hash(archive));
+ assert.equal(hash(draftSql),source.draftSha256);
+ const expected={...source,revision,format:"powerhub-cba-package-repair-disposable-restore-v1",
+  disposableRestoreVerified:true,catalogDefinitionDeltas:receipt.catalogDefinitionDeltas,
+  otherCatalogUnchanged:true,physicalToastNamesNormalized:true,ddlParityWithExpectedRepair:true,
+  providerPrerequisitesUnchanged:true,
+  emptyTables:catalog.objects.filter(o=>o.kind==="relation"&&["r","p"].includes(o.relkind)&&!o.extension_name).length,
+  hostedInstallAuthorized:false,releaseAuthorized:false};
+ assert.deepEqual(receipt,expected,"repaired peer receipt differs from exact archive composition");
+ const expectedRoots=catalog.objects.filter(family);
+ assert.equal(expectedRoots.length,source.changes.length);
+ const roots=new Map(expectedRoots.map(o=>[o.id,o.definition_sha256]));
+ for(const delta of receipt.catalogDefinitionDeltas){
+  const {identity,before,after}=delta;
+  assert.deepEqual(Object.keys(delta).sort(),["after","before","identity"]);
+  assert.ok(roots.has(identity),"unexpected or duplicate repaired receipt identity");
+  assert.equal(before,roots.get(identity),"repaired peer original catalog digest mismatch");
+  assert.match(before,/^[a-f0-9]{64}$/);assert.match(after,/^[a-f0-9]{64}$/);
+  assert.notEqual(before,after);
+  roots.delete(identity);
+ }
+ assert.equal(roots.size,0,"missing repaired peer receipt identity");
+ assert.ok(receipt.emptyTables>0);
+ assert.equal(receipt.remainingFixtureOnlyRoutines,12);
+ return {scope:"reproducible repaired draft with independent disposable peer evidence",
+  revision,archivedImportSha256:source.inputSha256,repairedDraftSha256:source.draftSha256,
+  repairCount:source.changes.length,remainingFixtureOnlyRoutines:source.remainingFixtureOnlyRoutines,
+  emptyTables:receipt.emptyTables,disposableRestoreVerified:true,
+  archiveIsUnrepaired:true,hostedInstallAuthorized:false,releaseAuthorized:false};
+}
+
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
  assert.equal(process.argv.length,4);
  const [work,out]=process.argv.slice(2);
@@ -94,9 +129,12 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
  assert.ok(emptyTables>0);
  assert.equal(source.remainingFixtureOnlyRoutines,12);
  assert.equal(source.disposableRestoreVerified,false);
- const evidence={...source,format:"powerhub-cba-package-repair-disposable-restore-v1",disposableRestoreVerified:true,
+ const revision=process.env.GITHUB_SHA;
+ assert.match(revision??"",/^[a-f0-9]{40}$/);
+ const evidence={...source,revision,format:"powerhub-cba-package-repair-disposable-restore-v1",disposableRestoreVerified:true,
   catalogDefinitionDeltas:deltas,otherCatalogUnchanged:true,physicalToastNamesNormalized:true,ddlParityWithExpectedRepair:true,providerPrerequisitesUnchanged:true,
   emptyTables,hostedInstallAuthorized:false,releaseAuthorized:false};
+ verifyRepairedPackageReceipt(revision,archive,original,evidence);
  writeFileSync(out,JSON.stringify(evidence)+"\n",{flag:"wx",mode:0o600});
  console.log("PR359_CBA_REPAIRED_PACKAGE_PEER_PASS deltas=5 ddl_acl_graph_unchanged=true physical_toast_names_normalized=true hosted=false empty_tables="+emptyTables);
 }
