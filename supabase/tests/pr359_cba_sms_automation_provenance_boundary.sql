@@ -103,7 +103,7 @@ BEGIN
  -- settles its next invoice via the after-insert trigger. Create a distinct
  -- ordinary subscriber with no credit; never bypass that trigger to force eligibility.
  SELECT id INTO STRICT receipt_actor FROM public.users WHERE email='cba-a2-vis@example.invalid';
- IF EXISTS(SELECT FROM public.subscribers WHERE tenant_id=t AND phone='0000000987') THEN RAISE EXCEPTION 'CB_A_SMS_PROVENANCE_SUBSCRIBER_COLLISION';END IF;
+ IF EXISTS(SELECT FROM public.subscribers x WHERE x.tenant_id=t AND x.phone='0000000987') THEN RAISE EXCEPTION 'CB_A_SMS_PROVENANCE_SUBSCRIBER_COLLISION';END IF;
  SELECT x.subscriber_id INTO STRICT sub FROM public.powerhub_create_subscriber(t,s,receipt_actor,'CB-A custody fresh subscriber','0000000987',NULL,NULL,'residential',gen_random_uuid(),9999)x;
  SELECT subscribers.phone INTO STRICT phone FROM public.subscribers WHERE tenant_id=t AND site_id=s AND id=sub;
  INSERT INTO public.invoices(tenant_id,site_id,subscriber_id,invoice_no,billing_period,due_date,previous_reading,current_reading,consumption_kwh,price_per_kwh,total_amount,paid_amount,balance_due,status,created_by_user_id)
