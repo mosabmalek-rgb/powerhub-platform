@@ -9,7 +9,7 @@ import {schemaComparisonDigest} from "./pr359-cba-compare-schema-packages.mjs";
 const hash=x=>createHash("sha256").update(x).digest("hex");
 const identity=o=>JSON.stringify([o.schema,o.kind,o.id]);
 const family=o=>o.kind==="function" && (
- (o.schema==="public"&&["powerhub_save_tenant_tweetsms_account(bigint,bigint,text,text,text,text,integer,boolean)","powerhub_record_tenant_tweetsms_test(bigint,bigint,timestamp with time zone,boolean,integer,text)"].includes(o.id)) ||
+ (o.schema==="public"&&["powerhub_save_tenant_tweetsms_account(bigint,bigint,text,text,text,text,integer,boolean)","powerhub_record_tenant_tweetsms_test(bigint,bigint,timestamp with time zone,boolean,integer,text)","powerhub_mark_sms_provider_request_started(bigint,bigint,integer)","powerhub_resolve_sms_needs_review(bigint,bigint,text,text)"].includes(o.id)) ||
  (o.schema==="private"&&["private.chat_create_inbox_notification_for_message()","private.chat_broadcast_message_event()","private.chat_broadcast_receipt_event()"].includes(o.id)) ||
  (o.schema==="public"&&o.id.startsWith("powerhub_admin_complete_generator_owner_provisioning(") &&
  [20,21].includes(o.id.split(",").length)));
@@ -67,7 +67,7 @@ export function verifyPeerCatalog(original,repaired) {
   }else assert.ok(JSON.stringify(prior)===JSON.stringify(observed),"unrelated catalog identity changed");
  }
  assert.equal(expected.size,0,"missing repaired identity");
- assert.equal(deltas.length,7,"expected exactly seven verified definition deltas");
+ assert.equal(deltas.length,9,"expected exactly nine verified definition deltas");
  const oldGraph=catalogGraph(original),newGraph=catalogGraph(repaired);
  assert.deepEqual(Object.keys(oldGraph).sort(),Object.keys(newGraph).sort(),"catalog graph field coverage drift");
  for(const [field,value] of Object.entries(oldGraph))
@@ -137,5 +137,5 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
   emptyTables,hostedInstallAuthorized:false,releaseAuthorized:false};
  verifyRepairedPackageReceipt(revision,archive,original,evidence);
  writeFileSync(out,JSON.stringify(evidence)+"\n",{flag:"wx",mode:0o600});
- console.log("PR359_CBA_REPAIRED_PACKAGE_PEER_PASS deltas=7 ddl_acl_graph_unchanged=true physical_toast_names_normalized=true hosted=false empty_tables="+emptyTables);
+ console.log("PR359_CBA_REPAIRED_PACKAGE_PEER_PASS deltas=9 ddl_acl_graph_unchanged=true physical_toast_names_normalized=true hosted=false empty_tables="+emptyTables);
 }
