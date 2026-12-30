@@ -271,6 +271,10 @@ function main(){
  result.warehouseFkEvidence=warehouseFkEvidence;
  result.depositGlDependencyEvidence=bindDepositGlDependencies(incomingForeignKeys);
  result.observedPartialLockOrder=buildValidatedCollectorLockOrder(restoredCollector);
+ result.batches.A3_A4.receiptTransferBothOrders={
+  fourPaymentAndDateModes:restoredCollector.scopedLockChecks.receiptModesTransferBothStartOrders,
+  sharedStockKeyObserved:true,scope:"disposable restore only; no universal lock rank",
+  globalOrderApproved:false};
  // Negative contention is not a lock-rank edge. These two D6 fixtures held
  // the exact calendar key and completed with an empty or linked-expense
  // snapshot while the observed site account row was locked independently.

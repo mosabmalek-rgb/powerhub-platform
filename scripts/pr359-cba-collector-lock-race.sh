@@ -3883,7 +3883,7 @@ SQL
   # Actual receipt-vs-transfer races now run on the packaged stock-first
   # definition in all payment modes, not a runtime test redefinition.
   receipt_gaza_date="$(sql -qAt -c "SELECT (now() AT TIME ZONE 'Asia/Gaza')::date" </dev/null)"
-  [[ "$receipt_gaza_date" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && "$receipt_wh" != "$warehouse_low" ]]
+  [[ "$receipt_gaza_date" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && "$receipt_wh" -gt "$warehouse_low" ]]
   receipt_gaza_month="${receipt_gaza_date%-*}"
   receipt_invoice_tuple="'CBA-AUTO-CURSOR-PAIR','$receipt_date'"
   receipt_historical_date="$(sql -qAt -c "SELECT (date_trunc('month', '$receipt_gaza_date'::date)-interval '1 month')::date" </dev/null)"
@@ -3910,16 +3910,24 @@ SQL
     rank_payment_before="$(lane_payment_state)"
     rank_stock_before="$(warehouse_delta_cursor)"
     rank_purchase_before="$(sql -qAt -c "$purchase_cursor" </dev/null)"
-    for rank_edge in low_stock invoice_period; do
+    rank_transfer_call="SELECT transfer_id,replayed FROM public.powerhub_inventory_transfer_stock(
+          $tenant,$site,$actor,$receipt_lo,$receipt_wh,$warehouse_low,1,'$rank_probe_transfer')"
+    for rank_edge in low_stock invoice_period reverse_transfer; do
       rm -f "$work/release"
-      if [[ "$rank_edge" == low_stock ]]; then
-        # Run the real competing writer. It holds this stock key and then
-        # the current period, so the receipt must queue on stock, not month.
-        rank_hold="SELECT transfer_id,replayed FROM public.powerhub_inventory_transfer_stock(
-          $tenant,$site,$actor,$receipt_lo,$receipt_wh,$warehouse_low,1,'$rank_probe_transfer');"
-      else
-        rank_hold="SELECT pg_advisory_xact_lock(hashtextextended('powerhub:accrual-period:$tenant:$site:$rank_invoice_month',0));"
-      fi
+      rank_writer_call="$rank_call"
+      case "$rank_edge" in
+        low_stock)
+          # Actual transfer holds the shared stock key and then current period.
+          rank_hold="$rank_transfer_call;" ;;
+        invoice_period)
+          rank_hold="SELECT pg_advisory_xact_lock(hashtextextended('powerhub:accrual-period:$tenant:$site:$rank_invoice_month',0));" ;;
+        reverse_transfer)
+          # Reverse the actual writers: the transfer must hold the lower
+          # warehouse key, wait on the receipt's shared item key, and not
+          # acquire either month while waiting. No committed fixture effects.
+          rank_hold="$rank_call;"
+          rank_writer_call="$rank_transfer_call" ;;
+      esac
       cba_hold_until_observed "$work" ROLLBACK >"$work/receipt-rank-holder" 2>&1 <<SQL &
 BEGIN;
 SET LOCAL ROLE service_role;
@@ -3943,7 +3951,7 @@ BEGIN;
 SET LOCAL ROLE service_role;
 SET LOCAL statement_timeout='20s';
 SET LOCAL application_name='cba_receipt_rank_writer';
-$rank_call;
+$rank_writer_call;
 ROLLBACK;
 SQL
       writer=$!
@@ -3953,22 +3961,32 @@ SQL
 WITH keys AS (
  SELECT hashtextextended('$tenant:inventory-stock:$receipt_wh:$receipt_lo',0) AS low_key,
         hashtextextended('$tenant:inventory-stock:$receipt_wh:$receipt_hi',0) AS high_key,
+        hashtextextended('$tenant:inventory-stock:$warehouse_low:$receipt_lo',0) AS lower_warehouse_key,
         hashtextextended('powerhub:accrual-period:$tenant:$site:$rank_invoice_month',0) AS invoice_key,
         hashtextextended('powerhub:accrual-period:$tenant:$site:$receipt_gaza_month',0) AS movement_key
-), observed AS (
- SELECT l.granted,((l.classid::bigint<<32)|l.objid::bigint) AS key
- FROM pg_stat_activity w JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(w.pid))
- JOIN pg_locks l ON l.pid=w.pid AND l.locktype='advisory' AND l.objsubid=1
+), contenders AS (
+ SELECT w.pid waiter,h.pid holder FROM pg_stat_activity w
+ JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(w.pid))
  WHERE w.datname=current_database() AND h.datname=current_database()
    AND w.application_name='cba_receipt_rank_writer' AND h.application_name='cba_receipt_rank_holder'
    AND w.wait_event_type='Lock'
+), observed AS (
+ SELECT l.pid=c.waiter AS waiter,l.granted,((l.classid::bigint<<32)|l.objid::bigint) AS key
+ FROM contenders c JOIN pg_locks l ON l.pid IN (c.waiter,c.holder)
+ WHERE l.locktype='advisory' AND l.objsubid=1
 )
 SELECT CASE '$rank_edge' WHEN 'low_stock' THEN
- EXISTS(SELECT 1 FROM observed WHERE key=low_key AND NOT granted)
- AND NOT EXISTS(SELECT 1 FROM observed WHERE key IN (high_key,invoice_key,movement_key) AND granted)
- ELSE EXISTS(SELECT 1 FROM observed WHERE key=invoice_key AND NOT granted)
- AND (SELECT count(*) FROM observed WHERE key IN (low_key,high_key) AND granted)=2
- END FROM keys;
+ EXISTS(SELECT 1 FROM observed WHERE waiter AND key=low_key AND NOT granted)
+ AND NOT EXISTS(SELECT 1 FROM observed WHERE waiter AND key IN (high_key,invoice_key,movement_key) AND granted)
+ WHEN 'invoice_period' THEN EXISTS(SELECT 1 FROM observed WHERE waiter AND key=invoice_key AND NOT granted)
+ AND (SELECT count(*) FROM observed WHERE waiter AND key IN (low_key,high_key) AND granted)=2
+ WHEN 'reverse_transfer' THEN
+ low_key<>lower_warehouse_key AND low_key<>high_key
+ AND EXISTS(SELECT 1 FROM observed WHERE waiter AND key=low_key AND NOT granted)
+ AND EXISTS(SELECT 1 FROM observed WHERE waiter AND key=lower_warehouse_key AND granted)
+ AND (SELECT count(*) FROM observed WHERE NOT waiter AND key IN (low_key,high_key) AND granted)=2
+ AND NOT EXISTS(SELECT 1 FROM observed WHERE waiter AND key IN (invoice_key,movement_key) AND granted)
+ ELSE false END FROM keys;
 SQL
 )" || { echo "CB_A_RECEIPT_RANK_PROBE_FAILED:$rank_scenario:$rank_edge" >&2; exit 1; }
         if [[ "$rank_probe" == t ]]; then blocked=true; break; fi
@@ -3976,13 +3994,24 @@ SQL
         sleep .1
       done
       [[ "$blocked" == true ]] || { cat "$work/receipt-rank-writer" >&2; echo "CB_A_RECEIPT_RANK_NOT_OBSERVED:$rank_scenario:$rank_edge" >&2; exit 1; }
-      [[ "$(sql -qAt -c "BEGIN; $purchase_cursor FOR UPDATE NOWAIT; ROLLBACK;" </dev/null)" == "$rank_purchase_before" ]]
+      if [[ "$rank_edge" == reverse_transfer ]]; then
+        # The receipt already holds its own cursor; the separate observer
+        # must see the old committed value until that holder is rolled back.
+        [[ "$(sql -qAt -c "$purchase_cursor" </dev/null)" == "$rank_purchase_before" ]]
+      else
+        [[ "$(sql -qAt -c "BEGIN; $purchase_cursor FOR UPDATE NOWAIT; ROLLBACK;" </dev/null)" == "$rank_purchase_before" ]]
+      fi
       : >"$work/release"
       wait "$raw_holder" || { cat "$work/receipt-rank-holder" >&2; exit 1; }; raw_holder=
       wait "$writer" || { cat "$work/receipt-rank-writer" >&2; exit 1; }; writer=
-      grep -Eq '^[1-9][0-9]*[|][1-9][0-9]*[|]f$' "$work/receipt-rank-writer"
-      if [[ "$rank_edge" == low_stock ]]; then
-        grep -Eq '^[1-9][0-9]*[|]f$' "$work/receipt-rank-holder"
+      if [[ "$rank_edge" == reverse_transfer ]]; then
+        grep -Eq '^[1-9][0-9]*[|][1-9][0-9]*[|]f$' "$work/receipt-rank-holder"
+        grep -Eq '^[1-9][0-9]*[|]f$' "$work/receipt-rank-writer"
+      else
+        grep -Eq '^[1-9][0-9]*[|][1-9][0-9]*[|]f$' "$work/receipt-rank-writer"
+        if [[ "$rank_edge" == low_stock ]]; then
+          grep -Eq '^[1-9][0-9]*[|]f$' "$work/receipt-rank-holder"
+        fi
       fi
       [[ "$(warehouse_delta_cursor)" == "$rank_stock_before" && "$(lane_payment_state)" == "$rank_payment_before" &&
          "$(sql -qAt -c "SELECT NOT EXISTS(SELECT 1 FROM public.inventory_stock_transfers
@@ -4026,6 +4055,8 @@ SQL
   echo 'PR359_CBA_RESTORED_RECEIPT_ALL_MODES_STOCK_RANK_PASS installed_candidate=true current_and_historical_invoice=true both_stock_keys_before_period=true real_transfer_holder=true no_early_purchase_cursor=true rollback_clean=true exact_replay=true immediate_registered_and_walkin=true one_withdrawal_each=true global_order_approved=false' >&2
   observed_lock_witnesses+=("receipt_stocks_before_month")
   receiptModesBothStockKeysBeforePeriod=true
+  receiptModesTransferBothStartOrders=true
+  echo 'PR359_CBA_RESTORED_RECEIPT_TRANSFER_BOTH_ORDERS_PASS four_modes=true exact_shared_stock_wait=true reverse_lower_warehouse_held=true before_month=true clean_rollback=true global_order_approved=false' >&2
   # A stock transfer exercises current-period posting; now pair the same
   # installed receipt writer with the real accrual close of its invoice
   # month, while its stock would post in a different (current Gaza) month.
@@ -4920,6 +4951,7 @@ SQL
   restoredGuardPeriodKeysMatchCombinedPlan=true
   [[ "${stocktakeTransferBothStartOrders:-false}" == true ]]
   [[ "${receiptModesBothStockKeysBeforePeriod:-false}" == true ]]
+  [[ "${receiptModesTransferBothStartOrders:-false}" == true ]]
   [[ "${fuelStockBothStartOrders:-false}" == true ]]
   [[ "${fuelMaintenanceMonthBeforeGenerator:-false}" == true ]]
   [[ "${measuredFuelExactReplayAndClosedPeriodDenied:-false}" == true ]]
@@ -4942,5 +4974,5 @@ SQL
   witness_json="${witness_json%,}"
   warehouse_fk_json="$(IFS=,; echo "${warehouse_fk_edges[*]}")"
   [[ "$warehouse_fk_json" == '"fk","destination_fk","item_fk"' ]]
-  printf '{"format":"powerhub-cba-local-collector-race-v15","revision":"%s","scope":"independent disposable restore only","closeWaitObservedInAllCases":true,"committedReceipt":{"payments":1,"closingCash":17},"rolledBackReceipt":{"payments":0,"closingCash":5},"discountedReceipt":{"payments":1,"closingCash":17,"appliedDiscount":2,"invoiceBalance":0},"openingCash":5,"notificationsQueued":0,"d6AccountIndependenceCases":%s,"orderedLockWitnesses":[%s],"warehouseForeignKeyObservedEdges":[%s],"stockParentsHeldAtDelta":{"source":"%s","destination":"%s","item":"%s"},"scopedLockChecks":{"expenseAccountBeforeCalendar":true,"supplierRefundAccountBeforeCalendar":true,"payrollAccountBeforeHistoricalCalendar":true,"discountedInvoiceIndependentOfRawKey":true,"readingStaleApprovalRejected":true,"subscriberStaleEditRejected":true,"accountRollbackAndExactReplay":true,"accountBeforeSiteLinkAndRollback":%s,"payrollRunBeforeAllocationAndCash":%s,"transferLowerRowFirstAndExactReplay":true,"interSiteSettlementLowerScopeFirstAndExactReplay":true,"interSiteGlAccountOrderAndReplay":true,"interSiteTransferAndGlBothStartOrders":true,"interSiteGlExpenseBothStartOrders":true,"interSiteGlAgainstActualMonthClose":true,"interSiteTransferCalendarBeforeSettlement":true,"interSiteGlBothCloseKeysBeforeGlSites":true,"currentCloseWaitsOnInterSiteTransferThenRejects":true,"stocktakeTransferBothStartOrders":true,"receiptModesBothStockKeysBeforePeriod":true,"fuelStockBothStartOrders":true,"fuelMaintenanceMonthBeforeGenerator":true,"measuredFuelExactReplayAndClosedPeriodDenied":true,"restoredGuardPeriodKeysMatchCombinedPlan":%s,"stockCorrectionBeforeHistoricalCloseAndExactReplay":%s,"historicalCloseWaitsOnCorrectionAndBothRollBack":%s},"globalLockOrderApproved":false,"releaseAuthorized":false}\n' "$revision" "$d6_account_independent_cases" "$witness_json" "$warehouse_fk_json" "$held_source" "$held_destination" "$held_item" "$accountBeforeSiteLinkAndRollback" "$payrollRunBeforeAllocationAndCash" "$restoredGuardPeriodKeysMatchCombinedPlan" "$stockCorrectionBeforeHistoricalCloseAndExactReplay" "$historicalCloseWaitsOnCorrectionAndBothRollBack"
+  printf '{"format":"powerhub-cba-local-collector-race-v16","revision":"%s","scope":"independent disposable restore only","closeWaitObservedInAllCases":true,"committedReceipt":{"payments":1,"closingCash":17},"rolledBackReceipt":{"payments":0,"closingCash":5},"discountedReceipt":{"payments":1,"closingCash":17,"appliedDiscount":2,"invoiceBalance":0},"openingCash":5,"notificationsQueued":0,"d6AccountIndependenceCases":%s,"orderedLockWitnesses":[%s],"warehouseForeignKeyObservedEdges":[%s],"stockParentsHeldAtDelta":{"source":"%s","destination":"%s","item":"%s"},"scopedLockChecks":{"expenseAccountBeforeCalendar":true,"supplierRefundAccountBeforeCalendar":true,"payrollAccountBeforeHistoricalCalendar":true,"discountedInvoiceIndependentOfRawKey":true,"readingStaleApprovalRejected":true,"subscriberStaleEditRejected":true,"accountRollbackAndExactReplay":true,"accountBeforeSiteLinkAndRollback":%s,"payrollRunBeforeAllocationAndCash":%s,"transferLowerRowFirstAndExactReplay":true,"interSiteSettlementLowerScopeFirstAndExactReplay":true,"interSiteGlAccountOrderAndReplay":true,"interSiteTransferAndGlBothStartOrders":true,"interSiteGlExpenseBothStartOrders":true,"interSiteGlAgainstActualMonthClose":true,"interSiteTransferCalendarBeforeSettlement":true,"interSiteGlBothCloseKeysBeforeGlSites":true,"currentCloseWaitsOnInterSiteTransferThenRejects":true,"stocktakeTransferBothStartOrders":true,"receiptModesBothStockKeysBeforePeriod":true,"receiptModesTransferBothStartOrders":true,"fuelStockBothStartOrders":true,"fuelMaintenanceMonthBeforeGenerator":true,"measuredFuelExactReplayAndClosedPeriodDenied":true,"restoredGuardPeriodKeysMatchCombinedPlan":%s,"stockCorrectionBeforeHistoricalCloseAndExactReplay":%s,"historicalCloseWaitsOnCorrectionAndBothRollBack":%s},"globalLockOrderApproved":false,"releaseAuthorized":false}\n' "$revision" "$d6_account_independent_cases" "$witness_json" "$warehouse_fk_json" "$held_source" "$held_destination" "$held_item" "$accountBeforeSiteLinkAndRollback" "$payrollRunBeforeAllocationAndCash" "$restoredGuardPeriodKeysMatchCombinedPlan" "$stockCorrectionBeforeHistoricalCloseAndExactReplay" "$historicalCloseWaitsOnCorrectionAndBothRollBack"
 )
