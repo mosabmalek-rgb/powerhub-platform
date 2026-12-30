@@ -141,12 +141,15 @@ test("a callback or a changed worker never proves outbound WhatsApp readiness",(
  assert.equal(current.reviewedSourcesExact,true);
  assert.deepEqual(current.automaticDispatchChannels,["sms"]);
  assert.equal(current.whatsappPaymentReceiptRouteAvailable,false);
- const guardDrift=reviewWhatsAppOutboundReadiness(path=>path==="server/launch-messaging-admission.ts"
-  ? Buffer.from("changed launch admission") : readFileSync(new URL("../"+path,import.meta.url)));
- assert.equal(guardDrift.status,"SOURCE_CHANGED_REVIEW_REQUIRED");
- assert.equal(guardDrift.legacyProducerSourcesExact,true);
- assert.equal(guardDrift.outboundWhatsAppVerified,false);
- assert.equal(guardDrift.releaseAuthorized,false);
+ for(const source of ["server/launch-messaging-admission.ts","server/_core/index.ts"]){
+  const guardDrift=reviewWhatsAppOutboundReadiness(path=>path===source
+   ? Buffer.from("changed launch ingress") : readFileSync(new URL("../"+path,import.meta.url)));
+  assert.equal(guardDrift.status,"SOURCE_CHANGED_REVIEW_REQUIRED");
+  assert.equal(guardDrift.legacyProducerSourcesExact,true);
+  assert.equal(guardDrift.connectionCheckAndStatusCallbackImplemented,null);
+  assert.equal(guardDrift.outboundWhatsAppVerified,false);
+  assert.equal(guardDrift.releaseAuthorized,false);
+ }
  const unreviewed=reviewWhatsAppOutboundReadiness(()=>Buffer.from("synthetic changed source"));
  assert.equal(unreviewed.status,"SOURCE_CHANGED_REVIEW_REQUIRED");
  assert.equal(unreviewed.automaticDispatchChannels,null);

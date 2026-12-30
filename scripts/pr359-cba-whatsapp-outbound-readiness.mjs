@@ -4,7 +4,8 @@ import {readFileSync} from "node:fs";
 // Only these exact sources received this review. Source drift means unverified,
 // not "outbound now works". No credentials, deployment state or traffic is read.
 const sources = {
- "server/launch-messaging-admission.ts":"ceec459f8495f33e2002505af275576f805226f554eba008bccb83574a28f6be",
+ "server/launch-messaging-admission.ts":"92c523a352849bf8c707fef122be28016cf4d17ff9c49f882c52b750760b9baa",
+ "server/_core/index.ts":"08d115141640473f5ec68bce3b4e7307af06fd75b1e10c516a1be9d2361ff972",
  "server/notification-worker.ts":"1b7d6a8699172b522c4e7276d8577aad2ab815825ff74f3cb0be50342eddc224",
  "server/messaging-connection.ts":"d7bc7ea3f721602af1e9eb7fe39154d950809a6bfaf5366509d641fbaf4c741e",
  "server/messaging-webhooks.ts":"25b50e817e11eecdba198b51614498660b6833f1123cdcb15e203d94f643555e",
@@ -27,6 +28,8 @@ export function reviewWhatsAppOutboundReadiness(load=read) {
   status:exact?"REVIEWED_DISPATCH_SMS_ONLY":"SOURCE_CHANGED_REVIEW_REQUIRED",
   scope:"reviewed repository routes, worker, launch admission and legacy producer migrations only",
   reviewedSourcesExact:exact,
+  // Existing handlers are implemented; selected launch target ingress stays
+  // blocked. This field is not evidence that a hosted callback is active.
   connectionCheckAndStatusCallbackImplemented:exact?true:null,
   automaticDispatchChannels:exact?["sms"]:null,
   whatsappPaymentReceiptRouteAvailable:exact?false:null,
