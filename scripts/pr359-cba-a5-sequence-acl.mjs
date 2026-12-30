@@ -36,6 +36,11 @@ export function verifySmsSequenceAclChange(archived, candidate, previousEdges, c
   }
   assert.equal(previousEdges.identity, sequenceIdentity);
   assert.equal(currentEdges.identity, sequenceIdentity);
+  for(const edge of [previousEdges,currentEdges]){
+    assert.equal(edge.kind,'relation');
+    for(const field of ['incoming_edges','outgoing_edges','managed_incoming','managed_outgoing','unidentified_incoming','unidentified_outgoing'])assert.ok(Number.isSafeInteger(edge[field])&&edge[field]>=0,'invalid sequence dependency: '+field);
+    for(const field of ['incoming_sha256','outgoing_sha256'])assert.match(edge[field],/^[a-f0-9]{64}$/);
+  }
   for (const field of [
     "incoming_edges", "outgoing_edges", "managed_incoming", "managed_outgoing",
     "unidentified_incoming", "unidentified_outgoing", "incoming_sha256", "outgoing_sha256",

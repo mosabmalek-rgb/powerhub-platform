@@ -940,6 +940,8 @@ JS
  # runtime clone, after its prior parity and business proofs. Clone trap
  # removes them even on failure; the following refund-only probes are rollback.
  (kind=historical-candidate; clone="$runtime_clone"; sql(){ runtime_sql "$@"; }; source scripts/pr359-cba-sms-custody-race.sh; cba_sms_custody_race)
+ # Observe original payment-number inversion and repaired rank only in this clone.
+ (kind=historical-candidate; clone="$runtime_clone"; sql(){ runtime_sql "$@"; }; source scripts/pr359-cba-payment-number-race.sh; cba_payment_number_race)
  [[ "$(admin_local -c "SELECT NOT EXISTS(SELECT 1 FROM pg_database WHERE datname='pr359_cba_refund_name_only') AND NOT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname='pr359_runtime_integration_test');" </dev/null)" == t ]]
  admin_local -c 'ALTER DATABASE pr359_runtime_integration_test RENAME TO pr359_cba_refund_name_only;' </dev/null
  runtime_clone=pr359_cba_refund_name_only

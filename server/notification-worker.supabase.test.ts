@@ -252,6 +252,7 @@ describe("عامل TweetSMS عبر Supabase", () => {
   it.each([
     ["SMS_PAYMENT_RECEIPT_SOURCE_INVALID", "لم يُرسل الإيصال لأن مصدر الدفعة غير صالح. راجع سجل الدفعة قبل المحاولة مجدداً."],
     ["SMS_OVERDUE_INVOICE_NO_LONGER_ELIGIBLE", "لم يُرسل تذكير التأخر لأن الفاتورة لم تعد مستحقة."],
+    ["SMS_AUTOMATION_PROVENANCE_UNVERIFIED", "تحتاج الرسالة الآلية إلى مراجعة مصدرها قبل الإرسال."],
     ["SMS_ACCOUNT_UNRESOLVED_PROVIDER_CUSTODY", "توجد رسالة سابقة بنتيجة إرسال غير مؤكدة؛ راجعها قبل إرسال رسالة جديدة لهذا المولد."],
     ["SMS_FEATURE_DISABLED", "قناة SMS غير مفعّلة لهذا المولد؛ لم تُرسل الرسالة."],
     ["TWEETSMS_ACCOUNT_NOT_ACTIVE", "حساب TweetSMS لهذا المولد غير مفعل أو لم يجتز فحص الجاهزية."],

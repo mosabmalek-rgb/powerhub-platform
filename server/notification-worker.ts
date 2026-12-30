@@ -145,6 +145,7 @@ function rpcErrorMessage(error: { message?: string } | null, fallback: string) {
   const code = error?.message ?? "";
   if (code === "SMS_PAYMENT_RECEIPT_SOURCE_INVALID") return "لم يُرسل الإيصال لأن مصدر الدفعة غير صالح. راجع سجل الدفعة قبل المحاولة مجدداً.";
   if (code === "SMS_OVERDUE_INVOICE_NO_LONGER_ELIGIBLE") return "لم يُرسل تذكير التأخر لأن الفاتورة لم تعد مستحقة.";
+  if (code === "SMS_AUTOMATION_PROVENANCE_UNVERIFIED") return "تحتاج الرسالة الآلية إلى مراجعة مصدرها قبل الإرسال.";
   if (code === "SMS_ACCOUNT_UNRESOLVED_PROVIDER_CUSTODY") return "توجد رسالة سابقة بنتيجة إرسال غير مؤكدة؛ راجعها قبل إرسال رسالة جديدة لهذا المولد.";
   if (code === "SMS_FEATURE_DISABLED") return "قناة SMS غير مفعّلة لهذا المولد؛ لم تُرسل الرسالة.";
   if (code.includes("SMS_QUOTA_EXCEEDED")) return "لا يكفي رصيد الرسائل لهذا المولد بعد احتساب أجزاء الرسالة.";

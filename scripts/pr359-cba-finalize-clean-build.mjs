@@ -14,7 +14,7 @@ import {compareProviderComponents} from "./pr359-cba-provider-components.mjs";
 import {verifyReferenceSeedContract,verifyApprovedSeedContent,approvedSeedContentDigests} from "./pr359-cba-reference-seed-contract.mjs";
 import {verifyRestoredLockCohort} from "./pr359-cba-compare-lock-cohort.mjs";
 import {reportDisposableRuntimeBoundary} from "./pr359-cba-disposable-runtime-boundary.mjs";
-import {verifyOwnershipBoundary,reconcileIncomingReview,verifyProtectedArchiveFingerprints,verifyApplicationSourceCohort,verifyApplicationOwnershipMetadata} from "./pr359-cba-a5-ownership-boundary.mjs";
+import {verifyOwnershipBoundary,reconcileIncomingReview,verifyProtectedArchiveFingerprints,verifyApplicationSourceCohort,verifyApplicationOwnershipMetadata,verifyNewApplicationRisk} from "./pr359-cba-a5-ownership-boundary.mjs";
 import {sequenceIdentity,verifySmsSequenceAclChange} from "./pr359-cba-a5-sequence-acl.mjs";
 const [dir]=process.argv.slice(2);
 assert.ok(dir&&process.argv.length===3);
@@ -126,6 +126,7 @@ const historicalAdjacencyPath="docs/security/pr359-r4-staging-root-dependency-di
 const historicalFingerprints=JSON.parse(readFileSync(historicalFingerprintsPath,"utf8"));
 const applicationSourceCohort=verifyApplicationSourceCohort(catalog,disposition,historicalFingerprints,json("source-inventory.json"),read("application-schema.sql").toString("utf8"),readFileSync);
 const applicationOwnershipMetadata=verifyApplicationOwnershipMetadata(catalog,disposition,historicalFingerprints);
+const newApplicationRisk=verifyNewApplicationRisk(catalog,disposition,historicalFingerprints);
 const disposableRuntimeBoundary=reportDisposableRuntimeBoundary(read("application-schema.sql").toString("utf8"),readFileSync("server/financial-deposit-correction-candidate-router.ts","utf8"),readFileSync("server/offline-reading-runtime-router.ts","utf8"));
 const historicalArchivePath="docs/security/pr359-cba-historical-live-source-archive-20261216.json";
 const historicalArchiveBytes=read("historical-live-source-archive.json");
@@ -181,7 +182,7 @@ const required=[
  "server/mobile-api.ts","server/mobile-delta-service.ts","server/mobile-delta-protocol.ts",
  "scripts/pr359-cba-mobile-session-race.sh","scripts/pr359-cba-mobile-http.ts",
  ownerPolicyDecisionPath,"supabase/tests/pr359_cba_a2_committed_source_crosswalk.sql","supabase/tests/pr359_cba_composed_late_payment.sql",
- "supabase/tests/pr359_cba_mobile_http_fixture.sql","scripts/pr359-cba-correction-trpc-http.ts","scripts/pr359-cba-whatsapp-template-preview.mjs","scripts/pr359-cba-quick-deposit-status-local.sql","server/quick-security-deposit-status-service.ts","supabase/tests/pr359_cba_accounting_document_closure.sql","docs/security/pr359-cba-refundable-deposit-accounting-mapping-20261218.md",
+ "supabase/tests/pr359_cba_mobile_http_fixture.sql","scripts/pr359-cba-correction-trpc-http.ts","scripts/pr359-cba-whatsapp-template-preview.mjs","scripts/pr359-cba-quick-deposit-status-local.sql","server/quick-security-deposit-status-service.ts","server/quick-security-deposit-status-bound-candidate.ts","server/quick-security-deposit-status-bound-candidate.test.ts","supabase/tests/pr359_cba_accounting_document_closure.sql","docs/security/pr359-cba-refundable-deposit-accounting-mapping-20261218.md",
  "supabase/tests/fixtures/pr359_cba_mobile_reading_intent_candidate_20261216.sql",
  "supabase/tests/fixtures/pr359_cba_sms_receipt_claim_candidate_20261216.sql","supabase/tests/pr359_cba_sms_receipt_claim_boundary.sql",
  "client/src/pages/SupportCenterPage.tsx",
@@ -197,6 +198,7 @@ const required=[
  "supabase/tests/pr359_cba_sms_started_config_custody_boundary.sql",
  "supabase/tests/fixtures/pr359_cba_sms_started_config_custody_candidate.sql",
  "scripts/pr359-cba-sms-custody-race.sh",
+ "scripts/pr359-cba-payment-number-race.sh","supabase/tests/fixtures/pr359_cba_payment_number_rank_candidate.sql",
  "supabase/tests/pr359_cba_mobile_chronology_boundary.sql",
  "supabase/tests/fixtures/pr359_cba_mobile_chronology_candidate.sql",
  "supabase/tests/pr359_cba_mobile_approval_chronology_boundary.sql",
@@ -298,6 +300,7 @@ const result={
  ownershipBoundary,
  applicationSourceCohort,
  applicationOwnershipMetadata,
+ newApplicationRisk,
  disposableRuntimeBoundary,
  protectedArchiveFingerprintReview,
  exposedRelationBoundary,

@@ -476,3 +476,51 @@ export function verifyApplicationOwnershipMetadata(catalog, disposition, histori
  assert.equal(rows.length,disposition.rows.filter(x=>x.classification==='APP_OWNED_CANDIDATE'&&x.frontier==='changed').length,'application frontier comparison coverage mismatch');
  return {scope:'matched exact catalog metadata only',counts:{matchedApplicationFrontier:rows.length,noObservedOwnerNameOrAccessChange:rows.filter(x=>!x.accessChanges.length).length,observedOwnerNameOrAccessChange:rows.filter(x=>x.accessChanges.length).length,candidateOnlyApplication:candidateOnly.length},rows:rows.sort(sortByKey),hostRoleIdentityVerified:false,ownershipApproved:false,dependencyClosureApproved:false,retirementApproved:false};
 }
+
+// New roots are separately classified by actual access and catalog adjacency.
+// These observations never substitute for a callable-body review or host roles.
+export function verifyNewApplicationRisk(catalog, disposition, historical) {
+ const old=indexed(historical.objects), roots=indexed(catalog.objects), reviewed=indexed(disposition.rows);
+ const adjacency=new Map(catalog.archivedAlgorithmRootDependencies.map(row=>[row.identity,row]));
+ assert.equal(adjacency.size,catalog.archivedAlgorithmRootDependencies.length,'duplicate adjacency identity');
+ const counts={}, rows=[];
+ for(const [k,root] of roots){
+  if(old.has(k))continue;
+  const review=reviewed.get(k);
+  assert.ok(review,'missing new disposition: '+root.id);
+  assert.equal(review.frontier,'candidate_only');
+  if(review.classification!=='APP_OWNED_CANDIDATE')continue;
+  assert.equal(review.reviewerLane,'new_candidate');
+  assert.equal(root.owner,'postgres');assert.equal(root.extension_name,'');
+  for(const flag of flagKeys)assert.equal(review[flag],false);
+  assert.ok(Array.isArray(root.acl_grants)&&root.acl_grants.length>0);
+  const recipients=new Set();
+  for(const g of root.acl_grants){
+   assert.ok(Array.isArray(g)&&g.length===4&&g[0]===root.owner&&[root.owner,'service_role'].includes(g[1])&&typeof g[2]==='string'&&g[3]===false,'unexpected new-root grant: '+root.id);
+   recipients.add(g[1]);
+  }
+  assert.ok(recipients.has(root.owner));
+  const service=recipients.has('service_role');
+  let lane;
+  if(root.kind==='function'){
+   assert.equal(typeof root.security_definer,'boolean');
+   assert.equal(root.anon_execute,false);assert.equal(root.authenticated_execute,false);
+   assert.ok(root.acl_grants.every(g=>g[2]==='EXECUTE'));
+   lane=(service?'service':'owner')+(root.security_definer?'Definer':'Invoker');
+  }else{
+   assert.equal(root.kind,'relation');assert.equal(root.relkind,'r');
+   assert.equal(root.rls,true);assert.equal(typeof root.force_rls,'boolean');
+   lane=service?'serviceRlsRelation':'ownerRlsRelation';
+  }
+  const edge=adjacency.get(root.id);
+  assert.ok(edge&&edge.kind===root.kind,'missing new-root adjacency: '+root.id);
+  for(const field of ['incoming_edges','outgoing_edges','managed_incoming','managed_outgoing','unidentified_incoming','unidentified_outgoing'])
+   assert.ok(Number.isSafeInteger(edge[field])&&edge[field]>=0,root.id+': '+field);
+  for(const field of ['incoming_sha256','outgoing_sha256'])assert.match(edge[field],/^[a-f0-9]{64}$/);
+  for(const field of ['managed_incoming','managed_outgoing','unidentified_incoming','unidentified_outgoing'])assert.equal(edge[field],0,root.id+': '+field);
+  counts[lane]=(counts[lane]??0)+1;
+  rows.push({schema:root.schema,kind:root.kind,id:root.id,lane,incomingEdges:edge.incoming_edges,outgoingEdges:edge.outgoing_edges,forcedRls:root.kind==='relation'?root.force_rls:null});
+ }
+ assert.equal(rows.length,disposition.counts.reviewLanes.new_candidate??0);
+ return {scope:'new application root ACL and archived-algorithm catalog adjacency only',counts,rows:rows.sort(sortByKey),rootsWithIncomingEdges:rows.filter(r=>r.incomingEdges>0).length,rootsWithOutgoingEdges:rows.filter(r=>r.outgoingEdges>0).length,callableBodiesClosed:false,hostRoleIdentityVerified:false,ownershipApproved:false,dependencyClosureApproved:false,retirementApproved:false};
+}

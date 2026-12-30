@@ -2,7 +2,7 @@ import {readFileSync} from "node:fs";
 import {createHash} from "node:crypto";
 import test from "node:test";
 import assert from "node:assert/strict";
-import {verifyManagedSourceSections,verifyOwnershipBoundary,reconcileIncomingReview,reviewCanonicalLegacyContracts,verifyProtectedArchiveFingerprints,verifyApplicationSourceCohort,verifyApplicationOwnershipMetadata} from "./pr359-cba-a5-ownership-boundary.mjs";
+import {verifyManagedSourceSections,verifyOwnershipBoundary,reconcileIncomingReview,reviewCanonicalLegacyContracts,verifyProtectedArchiveFingerprints,verifyApplicationSourceCohort,verifyApplicationOwnershipMetadata,verifyNewApplicationRisk} from "./pr359-cba-a5-ownership-boundary.mjs";
 
 const revision="a".repeat(40);
 function fixture(){
@@ -238,4 +238,24 @@ test('partitions matched application frontier from exact catalog metadata',()=>{
  for(const mutate of [x=>x.rows[1].metadataFields=[],x=>x.rows[1].reviewerLane='definition_or_structure_change',x=>x.rows[1].frontier=null]){
   const bad=structuredClone(disposition);mutate(bad);assert.throws(()=>verifyApplicationOwnershipMetadata(catalog,bad,old));
  }
+});
+
+test('new application risk identifies privileged roots and rejects incomplete custody',()=>{
+ const id='a()',h='a'.repeat(64),root={schema:'public',kind:'function',id,owner:'postgres',extension_name:'',acl_grants:[['postgres','postgres','EXECUTE',false],['postgres','service_role','EXECUTE',false]],security_definer:true,anon_execute:false,authenticated_execute:false};
+ const edge={identity:id,kind:'function',incoming_edges:0,outgoing_edges:2,managed_incoming:0,managed_outgoing:0,unidentified_incoming:0,unidentified_outgoing:0,incoming_sha256:h,outgoing_sha256:h};
+ const catalog={objects:[root],archivedAlgorithmRootDependencies:[edge]},old={objects:[]};
+ const disposition={counts:{reviewLanes:{new_candidate:1}},rows:[{schema:root.schema,kind:root.kind,id,classification:'APP_OWNED_CANDIDATE',frontier:'candidate_only',reviewerLane:'new_candidate',ownershipApproved:false,dependencyClosureApproved:false,retirementApproved:false}]};
+ const summary=verifyNewApplicationRisk(catalog,disposition,old);
+ assert.deepEqual(summary.counts,{serviceDefiner:1});
+ assert.equal(summary.ownershipApproved,false);assert.equal(summary.callableBodiesClosed,false);
+ for(const mutate of [x=>x.objects[0].acl_grants[0][3]=true,x=>delete x.archivedAlgorithmRootDependencies[0].incoming_edges,x=>x.archivedAlgorithmRootDependencies[0].unidentified_outgoing=1]){const bad=structuredClone(catalog);mutate(bad);assert.throws(()=>verifyNewApplicationRisk(bad,disposition,old));}
+});
+
+import {verifySmsSequenceAclChange,sequenceIdentity} from './pr359-cba-a5-sequence-acl.mjs';
+test('sequence ACL witness rejects missing correlated adjacency fields',()=>{
+ const archive=JSON.parse(readFileSync(new URL('../docs/security/pr359-r4-staging-live-ownership-fingerprints-20261123.json',import.meta.url))); const edges=JSON.parse(readFileSync(new URL('../docs/security/pr359-r4-staging-root-dependency-digests-20261123.json',import.meta.url)));
+ const old=archive.objects.find(x=>x.id===sequenceIdentity),edge=edges.entries.find(x=>x.identity===sequenceIdentity);
+ const current={...old,acl_sha256:'b2138e067f3ff44ab148e4c645279cad16fe0e651c01548a8108dd81d936c819',catalog_structure_sha256:'21cee1eb0749ef5b60fcac63387655cd92316cf1fd7fb6289f031e38297e104b',acl_grants:['postgres','service_role'].flatMap(role=>['SELECT','UPDATE','USAGE'].map(privilege=>['postgres',role,privilege,false]))};
+ assert.equal(verifySmsSequenceAclChange(old,current,edge,edge).ownerUnchanged,true);
+ for(const field of ['incoming_edges','incoming_sha256','kind']){const bad={...edge};delete bad[field];assert.throws(()=>verifySmsSequenceAclChange(old,current,bad,bad));}
 });
