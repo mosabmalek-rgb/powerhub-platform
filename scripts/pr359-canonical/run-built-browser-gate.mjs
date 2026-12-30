@@ -485,6 +485,58 @@ try {
     }
     if(realAuth){
       const callsAtStart=applicationCalls.length;
+      // Native IDB cycle rollover with independently signed synthetic grants.
+      // Bundle the actual signing primitives for Node only: extensionless TS
+      // imports are not natively resolvable by this .mjs runner.
+      const signingBundle=await build({stdin:{contents:'export {signOfflineReadingGrant} from "./server/offline-reading-grant.ts"; export {signOfflineReadingRoster} from "./shared/offline-reading-roster.ts";',resolveDir:process.cwd(),loader:"ts"},
+       bundle:true,platform:"node",format:"esm",target:"node20",write:false});
+      const {signOfflineReadingGrant,signOfflineReadingRoster}=await import("data:text/javascript;base64,"+Buffer.from(signingBundle.outputFiles[0].text).toString("base64"));
+      const seconds=Math.floor(Date.now()/1000),boundary=Math.floor(seconds/86400)*86400;
+      const iso=s=>new Date(s*1000).toISOString(),inclusive=s=>iso(s-1).replace(".000Z",".999999Z"),cycleKey=s=>"WEEKLY:"+iso(s).slice(0,10);
+      const keys=await crypto.subtle.generateKey({name:"ECDSA",namedCurve:"P-256"},true,["sign","verify"]);
+      const identity={userId:crypto.randomUUID(),userPk:98231,tenantId:98232,siteId:98233,deviceId:crypto.randomUUID()};
+      const make=async(start,end,iat,expiresAt)=>{
+       const binding={...identity,cycleKey:cycleKey(start),cycleStartAt:iso(start),cycleEndAt:inclusive(end)};
+       const token=await signOfflineReadingGrant(keys.privateKey,binding,iat,expiresAt);
+       return {binding,token,expiresAt,roster:await signOfflineReadingRoster(keys.privateKey,token,[23])};
+      };
+      const oldIat=boundary-300,oldClock=(oldIat+10)*1000;
+      const rolloverFixture={publicKey:await crypto.subtle.exportKey("jwk",keys.publicKey),
+       oldGrant:await make(boundary-7*86400,boundary,oldIat,boundary-1),
+       newGrant:await make(boundary,boundary+7*86400,seconds,seconds+1800),oldClock,
+       oldDraft:{subscriberId:23,clientOperationId:crypto.randomUUID(),readingValue:"101.25",readingAt:new Date(oldClock).toISOString()},
+       newDraft:{subscriberId:23,clientOperationId:crypto.randomUUID(),readingValue:"102.50",readingAt:iso(seconds)}};
+      const {targetId:rolloverTarget}=await isolatedFixture.send("Target.createTarget",{url:"about:blank",browserContextId:fixtureContext});
+      try{
+       const {sessionId:rolloverSession}=await isolatedFixture.send("Target.attachToTarget",{targetId:rolloverTarget,flatten:true});
+       const rollEval=expression=>isolatedFixture.evalInTab(expression,rolloverSession);
+       const rollNet=offline=>isolatedFixture.send("Network.emulateNetworkConditions",{offline,latency:0,downloadThroughput:0,uploadThroughput:0,connectionType:offline?"none":"ethernet"},rolloverSession);
+       const nav=await isolatedFixture.send("Page.navigate",{url:origin+"/__cba-offline-key-fixture"},rolloverSession);assert.ok(!nav.errorText);
+       const load=async()=>{
+        await until("Rollover fixture did not load",()=>rollEval('document.title==="Disposable offline key fixture"'));
+        assert.equal(await rollEval('(async()=>{window.rolloverModule=await import("/__cba-offline-outbox-proof.js");return typeof window.rolloverModule.inspectRollover;})()'),"function");
+       };
+       await load();await isolatedFixture.send("Network.enable",{},rolloverSession);await rollNet(true);
+       await until("Rollover fixture not offline",()=>rollEval("navigator.onLine===false"));
+       const f=JSON.stringify(rolloverFixture);
+       assert.equal(await rollEval("window.rolloverModule.seedRollover("+f+")"),true);
+       await rollNet(false);await until("Rollover fixture not online",()=>rollEval("navigator.onLine===true"));
+       assert.equal(await rollEval("window.rolloverModule.archiveRollover("+f+")"),true);
+       const reload=async()=>{
+        assert.equal(await rollEval("window.rolloverDocument=true;true"),true);
+        await isolatedFixture.send("Page.reload",{ignoreCache:true},rolloverSession);
+        await until("Rollover needs fresh document",()=>rollEval('document.title==="Disposable offline key fixture"&&!window.rolloverDocument'));
+        await load();
+       };
+       const expected={activeExact:true,archiveExact:true,oldPendingExact:true,newPendingExact:true,oldAuthorizationDenied:true,wrongScopeEmpty:true,financialOutboxUntouched:true};
+       await reload();assert.deepEqual(await rollEval("window.rolloverModule.inspectRollover("+f+",false)"),expected);
+       await rollNet(true);await until("Fresh rollover capture not offline",()=>rollEval("navigator.onLine===false"));
+       assert.equal(await rollEval("window.rolloverModule.captureRolloverNew("+f+")"),true);
+       await rollNet(false);await until("Rollover reload online state",()=>rollEval("navigator.onLine===true"));
+       await reload();assert.deepEqual(await rollEval("window.rolloverModule.inspectRollover("+f+",true)"),expected);
+       assert.equal(applicationCalls.length,callsAtStart,"rollover fixture called app");
+       console.log("PR359_NATIVE_FIELD_ROLLOVER_CUSTODY_PASS native_idb=true independently_signed=true revoked_archive_no_write=true stale_cas_denied=true hard_reloads=2 old_pending_retained=true active_new_capture=true old_scope_expired=true wrong_scope_empty=true provider_calls=0");
+      }finally{await isolatedFixture.send("Target.closeTarget",{targetId:rolloverTarget});}
       await runPeerRevocationDiagnostic({cdp:isolatedFixture,origin,fixture:offlineBrowserInput,until});
       const {targetId}=await isolatedFixture.send("Target.createTarget",{url:"about:blank",browserContextId:fixtureContext});
       const {sessionId}=await isolatedFixture.send("Target.attachToTarget",{targetId,flatten:true});

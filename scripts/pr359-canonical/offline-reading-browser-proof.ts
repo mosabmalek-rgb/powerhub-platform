@@ -7,7 +7,7 @@ import { verifyOfflineReadingGrant, type OfflineReadingBinding } from "../../sha
 import type { OfflineReadingRoster } from "../../shared/offline-reading-roster";
 import { authorizeCandidateReadingGrant, inspectCandidateReadingGrant, enqueueCandidateGrantReading, readCandidateGrantReadings } from "../../client/src/lib/offline-reading-grant-candidate";
 import { OFFLINE_WORKSPACE_DATABASE_NAME } from "../../client/src/lib/offline-workspace-db";
-import { importFieldReadingPublicPin, readStoredFieldGrant, saveStoredFieldGrant } from "../../client/src/lib/offline-reading-runtime-store";
+import { importFieldReadingPublicPin, readStoredFieldGrant, saveStoredFieldGrant, archiveExpiredFieldGrantAndSave, readArchivedFieldGrants, type FieldReadingGrant } from "../../client/src/lib/offline-reading-runtime-store";
 
 const financialOutboxUntouched = async () => !(await indexedDB.databases())
   .some(db => db.name === OFFLINE_WORKSPACE_DATABASE_NAME);
@@ -288,4 +288,71 @@ export async function startPeerRevocationCapture(fixture: Parameters<typeof prov
   })();
   void result.catch(()=>undefined);
   return {ready:()=>ready&&leaseSeen&&getIssued&&!timedOut,finish:async()=>{release=true;await blockerDone;return result;}};
+}
+
+// Synthetic historical/current cycle proof. Only the public pin and exact
+// independently signed grants enter this isolated Chromium context.
+type RolloverFixture={publicKey:JsonWebKey;oldGrant:FieldReadingGrant;newGrant:FieldReadingGrant;oldDraft:ManualReadingDraft;newDraft:ManualReadingDraft;oldClock:number};
+const rolloverScope=(f:RolloverFixture)=>{const b=f.oldGrant.binding;return {userId:b.userId,userPk:b.userPk,deviceId:b.deviceId,siteId:b.siteId};};
+const exactDraft=(row:ManualReadingDraft&{status?:string;attempts?:number},draft:ManualReadingDraft)=>
+ row?.status==="pending"&&row?.attempts===0&&Object.entries(draft).every(([key,value])=>row[key as keyof ManualReadingDraft]===value);
+const exactGrant=(a:FieldReadingGrant|null|undefined,b:FieldReadingGrant)=>JSON.stringify(a)===JSON.stringify(b);
+
+export async function seedRollover(f:RolloverFixture){
+ if(navigator.onLine)throw Error("disconnected fixture required");
+ const pin=await importFieldReadingPublicPin(JSON.stringify(f.publicKey));if(!pin)throw Error("pin");
+ const scope=rolloverScope(f),native=Date.now;Date.now=()=>f.oldClock;
+ try{
+  if(!await saveStoredFieldGrant(scope,f.oldGrant,pin,null,()=>navigator.onLine===false)||
+   !await enqueueCandidateGrantReading(f.oldGrant.token,{...f.oldGrant,publicKey:pin},f.oldDraft,
+     {stillCurrent:()=>!navigator.onLine,leaseExpiresAt:async()=>f.oldGrant.expiresAt*1000}))throw Error("old fixture save");
+ }finally{Date.now=native;}
+ const rows=await readPendingFieldReadings(f.oldGrant.binding);
+ return rows.length===1&&exactDraft(rows[0],f.oldDraft)&&await financialOutboxUntouched();
+}
+
+export async function archiveRollover(f:RolloverFixture){
+ if(!navigator.onLine)throw Error("online fixture required");
+ const pin=await importFieldReadingPublicPin(JSON.stringify(f.publicKey));if(!pin)throw Error("pin");
+ const scope=rolloverScope(f),native=IDBObjectStore.prototype.get;
+ let current=true,archiveRead=false,late=false;
+ try{
+  IDBObjectStore.prototype.get=function(this:IDBObjectStore,key:IDBValidKey|IDBKeyRange){
+   const r=native.call(this,key);
+   if(this.name==="grants"&&typeof key==="string"&&key.startsWith("archive:")){
+    archiveRead=true;queueMicrotask(()=>{current=false;});
+   }
+   return r;
+  };
+  late=await archiveExpiredFieldGrantAndSave(scope,f.oldGrant,f.newGrant,pin,()=>current&&navigator.onLine);
+ }finally{IDBObjectStore.prototype.get=native;}
+ const oldUnchanged=exactGrant(await readStoredFieldGrant(scope),f.oldGrant);
+ const none=(await readArchivedFieldGrants(scope,f.oldGrant.binding.tenantId,pin,Math.floor(Date.now()/1000))).length===0;
+ const rows=await readPendingFieldReadings(f.oldGrant.binding);
+ if(!archiveRead||current||late||!oldUnchanged||!none||rows.length!==1||!exactDraft(rows[0],f.oldDraft))
+  throw Error("revoked IDB rollover mutated custody");
+ const committed=await archiveExpiredFieldGrantAndSave(scope,f.oldGrant,f.newGrant,pin,()=>navigator.onLine===true);
+ const staleDenied=!await archiveExpiredFieldGrantAndSave(scope,f.oldGrant,f.newGrant,pin,()=>navigator.onLine===true);
+ return committed&&staleDenied;
+}
+
+export async function inspectRollover(f:RolloverFixture,expectNew:boolean){
+ const pin=await importFieldReadingPublicPin(JSON.stringify(f.publicKey));if(!pin)throw Error("pin");
+ const scope=rolloverScope(f),now=Math.floor(Date.now()/1000),current=await readStoredFieldGrant(scope);
+ const archives=await readArchivedFieldGrants(scope,f.oldGrant.binding.tenantId,pin,now);
+ const oldRows=await readPendingFieldReadings(f.oldGrant.binding),newRows=await readPendingFieldReadings(f.newGrant.binding);
+ const wrongScope=await readArchivedFieldGrants({...scope,deviceId:crypto.randomUUID()},f.oldGrant.binding.tenantId,pin,now);
+ return {activeExact:exactGrant(current,f.newGrant),archiveExact:archives.length===1&&exactGrant(archives[0],f.oldGrant),
+  oldPendingExact:oldRows.length===1&&exactDraft(oldRows[0],f.oldDraft),
+  newPendingExact:expectNew?newRows.length===1&&exactDraft(newRows[0],f.newDraft):newRows.length===0,
+  oldAuthorizationDenied:!await authorizeCandidateReadingGrant(f.oldGrant.token,{...f.oldGrant,publicKey:pin},now),
+  wrongScopeEmpty:wrongScope.length===0,financialOutboxUntouched:await financialOutboxUntouched()};
+}
+
+export async function captureRolloverNew(f:RolloverFixture){
+ if(navigator.onLine)throw Error("disconnected fixture required");
+ const pin=await importFieldReadingPublicPin(JSON.stringify(f.publicKey));if(!pin)return false;
+ const active=await readStoredFieldGrant(rolloverScope(f));
+ return !!active&&exactGrant(active,f.newGrant)&&await enqueueCandidateGrantReading(active.token,{...active,publicKey:pin},f.newDraft,
+  {stillCurrent:()=>!navigator.onLine,leaseExpiresAt:async()=>active.expiresAt*1000});
 }
