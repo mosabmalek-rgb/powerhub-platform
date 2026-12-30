@@ -304,8 +304,10 @@ async function main(){
   const recoverySite=z.number().int().positive();
   let statusTransport:Parameters<typeof readQuickDepositReceiptStatus>[4]=async()=>{throw new Error("Disposable status fixture unavailable");};
   const quickRecoveryProof=router({
-   receiptStatus:protectedProcedure.input(z.object({siteId:recoverySite,operationId:z.string().uuid()}).strict()).query(async({ctx,input})=>
-    readQuickDepositReceiptStatus(ctx.user.id,input.siteId,input.operationId,recoveryAccess,statusTransport)),
+   receiptStatus:protectedProcedure.input(z.object({siteId:recoverySite,operationId:z.string().uuid(),expectedAuthUserId:z.string().uuid()}).strict()).query(async({ctx,input})=>{
+    if(input.expectedAuthUserId!==ctx.user.openId)throw new TRPCError({code:"CONFLICT",message:"Receipt status belongs to a different authenticated identity"});
+    return readQuickDepositReceiptStatus(ctx.user.id,input.siteId,input.operationId,recoveryAccess,statusTransport);
+   }),
    enroll:protectedProcedure.input(z.object({siteId:recoverySite,operationId:z.string().uuid(),input:z.object({
     subscriberId:recoverySite,accountId:recoverySite,amount:z.number().positive().max(100000000),
     method:z.enum(["cash","jawwal_pay","palpay","bank_of_palestine","wallet","bank_transfer","card"]),
@@ -1939,6 +1941,42 @@ async function main(){
   }
   assert.equal((await invoke(quickReceive,{...quickInput,paymentMethod:"jawwal_pay"},"POST",quickMaker)).error,"BAD_REQUEST");
   assert.equal((await invoke(quickReceive,{...quickInput,amount:37.251},"POST",quickMaker)).error,"BAD_REQUEST");
+  // The exact legacy receipt is not confirmed while its writer transaction is
+  // open. Prove visibility in a separate backend, then roll back the holder
+  // before the existing HTTP commit of the very same UUID.
+  const statusSql=readFileSync(new URL("./pr359-cba-quick-deposit-status-local.sql",import.meta.url),"utf8");
+  const receiptConfirmed="public.powerhub_cba_quick_deposit_receipt_confirmed";
+  const receiptHoldTag="cba-status-hold-"+quickInput.clientOperationId;
+  const receiptHolder=spawn("docker",["--host","unix:///var/run/docker.sock","exec","-i",dbId,
+   "psql","-X","-w","-h","/var/run/postgresql","-U","postgres","-d","pr359_runtime_integration_test","-qAt","-v","ON_ERROR_STOP=1"],{stdio:["pipe","pipe","pipe"]});
+  let receiptHolderFailed=false;
+  receiptHolder.on("error",()=>{receiptHolderFailed=true;});
+  receiptHolder.stdin.on("error",()=>{receiptHolderFailed=true;});
+  receiptHolder.stdout.resume();receiptHolder.stderr.resume();
+  const receiptHolderDone=new Promise<number|null>(resolve=>receiptHolder.once("close",resolve));
+  try{
+   receiptHolder.stdin.write("BEGIN; SET LOCAL idle_in_transaction_session_timeout='12s'; SET LOCAL statement_timeout='6s';"+
+    "DO $guard$ BEGIN IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'postgres' OR session_user<>'postgres' OR inet_server_addr() IS NOT NULL OR pg_is_in_recovery()"+
+    " OR current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'off' OR current_setting('cron.database_name',true) IS DISTINCT FROM 'pr359_cba_cron_idle' OR current_setting('pg_net.database_name',true) IS DISTINCT FROM 'pr359_cba_cron_idle'"+
+    " THEN RAISE EXCEPTION 'CB_A_STATUS_HOLDER_DISPOSABLE_ONLY'; END IF; END $guard$;"+
+    " SELECT pg_catalog.set_config('application_name','"+receiptHoldTag+"',true);"+
+    " SET LOCAL ROLE service_role; SELECT payment_id FROM public.powerhub_record_security_deposit_receipt("+
+    quickTenant+","+quickSite+","+quickMaker+","+quickSubscriber+",'DEP-"+quickInput.clientOperationId+"',37.25,"+quickCash+",'cash','CB-A-QUICK-HTTP','"+quickInput.clientOperationId+"'::uuid);"+
+    " SELECT 'cba-status-holder-ready';\n");
+   await until(async()=>{
+    assert.ok(!receiptHolderFailed,"receipt writer backend failed");
+    return await cloneSql("SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity WHERE application_name='"+receiptHoldTag+"' AND state='idle in transaction' AND query LIKE '%cba-status-holder-ready%')")==="t"?true:null;
+   },"receipt writer did not reach uncommitted boundary");
+   const statusProbe=()=>cloneSql(statusSql+` SET LOCAL ROLE service_role; SELECT ${receiptConfirmed}(${quickTenant},${quickSite},${quickMaker},'${quickInput.clientOperationId}'::uuid);`,{rollback:true});
+   assert.equal(await statusProbe(),"f","uncommitted writer cannot confirm");
+   receiptHolder.stdin.end("ROLLBACK;\n");assert.equal(await receiptHolderDone,0);
+   assert.equal(await statusProbe(),"f","rolled back writer cannot confirm");
+   assert.equal(await cloneSql(`SELECT NOT EXISTS(SELECT FROM public.payments WHERE client_operation_id='${quickInput.clientOperationId}') AND NOT EXISTS(SELECT FROM public.offline_sync_operations WHERE client_operation_id='${quickInput.clientOperationId}')`),"t");
+   console.log("PR359_CBA_QUICK_RECEIPT_STATUS_UNCOMMITTED_PASS separate_backend=true unknown_before_commit=true rollback_preserved=true");
+  }finally{
+   if(!receiptHolder.stdin.destroyed&&!receiptHolder.stdin.writableEnded)receiptHolder.stdin.end("ROLLBACK;\n");
+   await receiptHolderDone;
+  }
   const quickResponses=await Promise.all([invoke(quickReceive,{...quickInput,clientOperationId:quickInput.clientOperationId.toUpperCase()},"POST",quickMaker),invoke(quickReceive,quickInput,"POST",quickMaker)]);
   for(const response of quickResponses) assert.equal(response.status,200,"quick receipt commit/replay: "+response.error);
   const paymentId=quickResponses[0].data?.paymentId,paymentNo="DEP-"+quickInput.clientOperationId;
@@ -1963,12 +2001,10 @@ async function main(){
    quickSite,quickSubscriber,37.25,"security_deposit","",quickMaker,quickCash,quickSite,"deposit",37.25,quickMaker,
    "security_deposit","receipt","credit",37.25,quickCash,
   ].map(String));
-  const statusSql=readFileSync(new URL("./pr359-cba-quick-deposit-status-local.sql",import.meta.url),"utf8");
-  const receiptConfirmed="public.powerhub_cba_quick_deposit_receipt_confirmed";
   const statusSignature=receiptConfirmed+"(bigint,bigint,bigint,uuid)";
   const neverSubmitted=randomUUID();
   const statusProcedure="quickRecoveryProof.receiptStatus";
-  const statusInput={...quickScope,operationId:quickInput.clientOperationId};
+  const statusInput={...quickScope,operationId:quickInput.clientOperationId,expectedAuthUserId:profiles.get(quickMaker)!.openId};
   let statusCalls=0;
   statusTransport=async (name,{p_tenant_id,p_site_id,p_actor_id,p_operation_id})=>{
    statusCalls++;
@@ -1981,11 +2017,12 @@ async function main(){
    return {data:row==="t",error:null};
   };
   assert.equal((await invoke(statusProcedure,statusInput,"GET")).error,"UNAUTHORIZED");
-  assert.equal((await invoke(statusProcedure,statusInput,"GET",visibilityActor)).error,"FORBIDDEN");
+  assert.equal((await invoke(statusProcedure,{...statusInput,expectedAuthUserId:profiles.get(visibilityActor)!.openId},"GET",visibilityActor)).error,"FORBIDDEN");
   assert.equal((await invoke(statusProcedure,{...statusInput,actorId:quickMaker},"GET",quickChecker)).error,"BAD_REQUEST");
   assert.equal(statusCalls,0);
   assert.deepEqual((await invoke(statusProcedure,statusInput,"GET",quickMaker)).data,{state:"confirmed"});
-  assert.deepEqual((await invoke(statusProcedure,statusInput,"GET",quickChecker)).data,{state:"unresolved"});
+  assert.equal((await invoke(statusProcedure,statusInput,"GET",quickChecker)).error,"CONFLICT");
+  assert.deepEqual((await invoke(statusProcedure,{...statusInput,expectedAuthUserId:profiles.get(quickChecker)!.openId},"GET",quickChecker)).data,{state:"unresolved"});
   assert.deepEqual((await invoke(statusProcedure,{...statusInput,operationId:neverSubmitted},"GET",quickMaker)).data,{state:"unresolved"});
   assert.equal(statusCalls,3);
   const sqlStatusTransport=statusTransport;
@@ -2028,6 +2065,18 @@ async function main(){
    ["registry format",`UPDATE public.offline_sync_operations SET request_fingerprint='unusable-fixture-record'
       WHERE tenant_id=${quickTenant} AND site_id=${quickSite}
         AND client_operation_id='${quickInput.clientOperationId}'`],
+   ["registry valid-looking wrong hash",`UPDATE public.offline_sync_operations SET request_fingerprint=CASE WHEN request_fingerprint=repeat('a',32) THEN repeat('b',32) ELSE repeat('a',32) END
+      WHERE tenant_id=${quickTenant} AND site_id=${quickSite} AND client_operation_id='${quickInput.clientOperationId}'`],
+   ["registry duplicate actor",`INSERT INTO public.offline_sync_operations(tenant_id,site_id,user_id,client_operation_id,operation_type,entity_type,entity_id,response,request_fingerprint)
+      SELECT tenant_id,site_id,${quickChecker},client_operation_id,operation_type,entity_type,entity_id,response,request_fingerprint FROM public.offline_sync_operations
+      WHERE tenant_id=${quickTenant} AND site_id=${quickSite} AND user_id=${quickMaker} AND client_operation_id='${quickInput.clientOperationId}'`],
+   ["registry case alias",`INSERT INTO public.offline_sync_operations(tenant_id,site_id,user_id,client_operation_id,operation_type,entity_type,entity_id,response,request_fingerprint)
+      SELECT tenant_id,site_id,user_id,upper(client_operation_id),operation_type,entity_type,entity_id,response,request_fingerprint FROM public.offline_sync_operations
+      WHERE tenant_id=${quickTenant} AND site_id=${quickSite} AND user_id=${quickMaker} AND client_operation_id='${quickInput.clientOperationId}'`],
+   ["cash movement actor",`UPDATE public.account_transactions SET created_by_user_id=${quickChecker}
+      WHERE tenant_id=${quickTenant} AND site_id=${quickSite} AND related_payment_id=${paymentId}`],
+   ["liability actor",`UPDATE public.subscriber_balance_ledger SET created_by_user_id=${quickChecker}
+      WHERE tenant_id=${quickTenant} AND site_id=${quickSite} AND payment_id=${paymentId}`],
    ["cash movement reference",`UPDATE public.account_transactions SET reference_no='mismatched-fixture-reference'
       WHERE tenant_id=${quickTenant} AND site_id=${quickSite} AND related_payment_id=${paymentId}`],
    ["liability reference",`UPDATE public.subscriber_balance_ledger SET metadata=metadata-'referenceNo'
