@@ -6,7 +6,7 @@ const target="https://cccccccccccccccccccc.supabase.co";
 const key="sb_publishable_isolated_fixture_long";
 const env={POWERHUB_APPROVED_SUPABASE_ORIGIN:target,POWERHUB_CLOUDFLARE_PAGES:"1",
  VITE_SUPABASE_URL:target,SUPABASE_URL:target,VITE_SUPABASE_PUBLISHABLE_KEY:key,
- SUPABASE_SERVICE_ROLE_KEY:"fixture-admin",JWT_SECRET:"fixture-only-synthetic-session-secret"};
+ SUPABASE_SERVICE_ROLE_KEY:"sb_secret_fixture_admin",JWT_SECRET:"fixture-only-synthetic-session-secret"};
 
 test("Pages pins one clean origin and closes mismatched build and runtime routes",()=>{
  assert.deepEqual(resolvePagesBuildTarget(env),{target,publishableKey:key});
@@ -84,7 +84,22 @@ test("clean Pages refuses a short or reused signing key even when every binding 
  }
  const stable={...env,JWT_SECRET:"x".repeat(32)};
  assert.equal(pagesRuntimeReady(stable,{...stable},target,key),true);
- const rotated={...stable,SUPABASE_SERVICE_ROLE_KEY:"replacement-fixture-provider-key"};
+ const rotated={...stable,SUPABASE_SERVICE_ROLE_KEY:"sb_secret_replacement_fixture_provider_key"};
  assert.equal(pagesRuntimeReady(rotated,{...rotated},target,key),true);
  assert.equal(pagesRuntimeReady(rotated,stable,target,key),false);
+});
+
+test("clean Pages rejects public, legacy and malformed admin bindings without treating shape as scope proof",()=>{
+ const candidates=[key,"sb_publishable_another_project_fixture","eyJhbGciOiJIUzI1NiJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIn0.synthetic",
+  "fixture-admin","sb_secret_","sb_secret_fixture with space"," sb_secret_fixture",undefined];
+ for(const value of candidates){
+  const invalid={...env,SUPABASE_SERVICE_ROLE_KEY:value};
+  assert.equal(pagesRuntimeReady(invalid,{...invalid},target,key),false);
+ }
+ for(const JWT_SECRET of ["sb_secret_other_fixture_long_enough_to_sign","sb_publishable_other_fixture_long_enough_to_sign"]){
+  const invalid={...env,JWT_SECRET};
+  assert.equal(pagesRuntimeReady(invalid,{...invalid},target,key),false);
+ }
+ // The prefix is only a configuration check, not evidence of project scope.
+ assert.equal(pagesRuntimeReady(env,{...env},target,key),true);
 });

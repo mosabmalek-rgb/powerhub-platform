@@ -2,6 +2,8 @@ import { cleanSupabaseOrigin } from "../scripts/pr359-cba-supabase-origins.mjs";
 
 const isPublishable = value => typeof value === "string" && /^sb_publishable_[A-Za-z0-9_-]+$/.test(value);
 
+const isSupabaseSecret = value => typeof value === "string" && /^sb_secret_[A-Za-z0-9_-]+$/.test(value);
+
 const isRuntimeSecret = value => typeof value === "string" && value.length > 0 && value === value.trim();
 
 // The API uses JWT_SECRET for both signed sessions and HMAC rate-limit
@@ -11,6 +13,7 @@ const isRuntimeSecret = value => typeof value === "string" && value.length > 0 &
 // key change or a reset of the admission buckets.
 const independentSigningSecret = env => isRuntimeSecret(env.JWT_SECRET)
  && env.JWT_SECRET.length >= 32
+ && !/^sb_(?:publishable|secret)_/.test(env.JWT_SECRET)
  && env.JWT_SECRET !== env.SUPABASE_SERVICE_ROLE_KEY
  && env.JWT_SECRET !== env.VITE_SUPABASE_PUBLISHABLE_KEY;
 
@@ -40,7 +43,7 @@ export function pagesRuntimeReady(env, runtime, buildTarget, buildPublishableKey
   && env.VITE_SUPABASE_URL === target && runtime.VITE_SUPABASE_URL === target
   && isPublishable(buildPublishableKey) && env.VITE_SUPABASE_PUBLISHABLE_KEY === buildPublishableKey
   && runtime.VITE_SUPABASE_PUBLISHABLE_KEY === buildPublishableKey
-  && isRuntimeSecret(env.SUPABASE_SERVICE_ROLE_KEY) && independentSigningSecret(env)
+  && isSupabaseSecret(env.SUPABASE_SERVICE_ROLE_KEY) && independentSigningSecret(env)
   && runtime.SUPABASE_SERVICE_ROLE_KEY === env.SUPABASE_SERVICE_ROLE_KEY
   && runtime.JWT_SECRET === env.JWT_SECRET;
 }

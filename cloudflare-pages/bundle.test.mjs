@@ -125,7 +125,7 @@ test("the compiled worker boots actual Express on loopback and keeps scheduled s
   POWERHUB_APPROVED_SUPABASE_ORIGIN:target,
   SUPABASE_URL:target,VITE_SUPABASE_URL:target,
   VITE_SUPABASE_PUBLISHABLE_KEY:"sb_publishable_isolated_fixture",
-  SUPABASE_SERVICE_ROLE_KEY:"fixture-only-service-role",JWT_SECRET:"fixture-only-synthetic-session-secret",
+  SUPABASE_SERVICE_ROLE_KEY:"sb_secret_fixture_only_service_role",JWT_SECRET:"fixture-only-synthetic-session-secret",
  };
  const original=Object.fromEntries(Object.keys(local).map(key=>[key,process.env[key]]));
  try {
@@ -147,6 +147,14 @@ test("the compiled worker boots actual Express on loopback and keeps scheduled s
    assert.equal(bridgeStarts,0,"invalid signing configuration cannot boot Express");
   }
   process.env.JWT_SECRET=local.JWT_SECRET;
+  for(const invalid of [local.VITE_SUPABASE_PUBLISHABLE_KEY,"sb_publishable_other_fixture","fixture-not-a-secret"]){
+   process.env.SUPABASE_SERVICE_ROLE_KEY=invalid;
+   const wrongAdmin=await worker.fetch(scheduled(),{...env,SUPABASE_SERVICE_ROLE_KEY:invalid},{});
+   assert.equal(wrongAdmin.status,503);
+   assert.deepEqual(await wrongAdmin.json(),{status:"not_ready",service:"powerhub-platform",error:"server_configuration_required"});
+   assert.equal(bridgeStarts,0,"a public or malformed admin value cannot boot Express");
+  }
+  process.env.SUPABASE_SERVICE_ROLE_KEY=local.SUPABASE_SERVICE_ROLE_KEY;
   const missingMode={...env};
   delete missingMode.POWERHUB_PAUSE_SCHEDULED_JOBS;
   const edgeDenied=await worker.fetch(scheduled(),missingMode,{});

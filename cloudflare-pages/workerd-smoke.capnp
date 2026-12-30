@@ -12,7 +12,7 @@ const config :Workerd.Config = (
         (name = "VITE_SUPABASE_URL", text = "https://cccccccccccccccccccc.supabase.co"),
         (name = "SUPABASE_URL", text = "https://cccccccccccccccccccc.supabase.co"),
         (name = "VITE_SUPABASE_PUBLISHABLE_KEY", text = "sb_publishable_isolated_fixture"),
-        (name = "SUPABASE_SERVICE_ROLE_KEY", text = "fixture-only-service-role"),
+        (name = "SUPABASE_SERVICE_ROLE_KEY", text = "sb_secret_fixture_only_service_role"),
         (name = "JWT_SECRET", text = "fixture-only-synthetic-session-secret"),
         (name = "ASSETS", service = "offline")
       ],
