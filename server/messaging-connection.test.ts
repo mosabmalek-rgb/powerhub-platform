@@ -42,6 +42,37 @@ describe("messaging connection probes", () => {
     expect(fetcher).toHaveBeenCalledWith(expect.stringContaining("graph.facebook.com"), expect.objectContaining({ headers: { Authorization: "Bearer test-token" } }));
   });
 
+  it.each([{}, { id: "124" }, { id: 123 }, { id: "123", error: { message: "fixture" } }, null])
+  ("denies a Meta HTTP-success response that cannot attest the exact requested sender (%j)", async body => {
+    const fetcher = vi.fn().mockResolvedValue(new Response(JSON.stringify(body), { status: 200 }));
+    const input = { channel: "whatsapp", provider: "meta_whatsapp_cloud", credential: "test-token", phoneNumberId: "123" } as const;
+    await expect(probeMessagingConnection(input, fetcher)).resolves.toMatchObject({ ok: false, mode: "live" });
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("/123?"), expect.objectContaining({ redirect: "error" }));
+  });
+
+  it("denies malformed Meta success response without trying another request", async () => {
+    const fetcher = vi.fn().mockResolvedValue(new Response("not JSON", { status: 200 }));
+    await expect(probeMessagingConnection({channel:"whatsapp",provider:"meta_whatsapp_cloud",credential:"test-token",phoneNumberId:"123"},fetcher))
+      .resolves.toMatchObject({ok:false,mode:"live"});
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    [{ sid: "ACfixture", status: "active" }, true],
+    [{ sid: "ACother", status: "active" }, false],
+    [{ sid: "ACfixture", status: "suspended" }, false],
+    [{ sid: "ACfixture", status: "closed" }, false],
+    [{ sid: "ACfixture" }, false],
+    [{ status: "active" }, false],
+    [{ sid: "ACfixture", status: "active", error: null }, false],
+    [null, false],
+  ] as const)("accepts only the matching active Twilio account (%j)", async (body, ok) => {
+    const fetcher=vi.fn().mockResolvedValue(new Response(JSON.stringify(body),{status:200}));
+    await expect(probeMessagingConnection({channel:"sms",provider:"twilio",credential:"test-token",phoneNumberId:"ACfixture"},fetcher))
+      .resolves.toMatchObject({ok,mode:"live"});
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("/ACfixture.json"),expect.objectContaining({redirect:"error"}));
+  });
+
   it("requires a supported SMS provider before it claims a live connection test", async () => {
     const result = await probeMessagingConnection({ channel: "sms", provider: "generic_sms", credential: "test-token" });
     expect(result).toMatchObject({ ok: false, mode: "configuration" });
