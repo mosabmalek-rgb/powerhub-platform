@@ -64,9 +64,9 @@ it("limits a submitted status callback to earlier message states and ignores unk
   state.query.update.mockClear();
   state.query.in.mockReset().mockResolvedValue({ error: null });
   state.query.maybeSingle.mockReset().mockResolvedValue({
-    data: { credential_ciphertext: "fixture", credential_iv: "fixture" }, error: null,
+    data: { credential_ciphertext: "fixture", credential_iv: "fixture", phone_number_id: "10001" }, error: null,
   });
-  const body = { entry: [{ changes: [{ value: { statuses: [
+  const body = { entry: [{ changes: [{ value: { metadata: { phone_number_id: "10001" }, statuses: [
     { id: "fixture", status: "sent" }, { id: "fixture", status: "unrecognized" },
   ] } }] }] };
   const rawBody = Buffer.from(JSON.stringify(body));

@@ -3635,6 +3635,96 @@ SQL
     echo "PR359_CBA_IMMEDIATE_RECEIPT_CASH_BEFORE_STOCK_PASS mode=$cash_mode raw_cash_key=true stock_keys_held=$observed rollback=true global_order_approved=false" >&2
     observed_lock_witnesses+=("${cash_mode}_immediate_cash_before_stocks")
   done
+  # Ordinary expense and immediate receipt share an actual cash account.
+  # Exercise both writer start orders without assuming a universal lock rank.
+  pair_expense_cursor_before="$(expense_cursor)"
+  for expense_receipt_mode in registered walkin; do
+    case "$expense_receipt_mode" in
+      registered) pair_receipt="$registered_immediate_call" ;;
+      walkin) pair_receipt="$walkin_immediate_call" ;;
+    esac
+    pair_expense_key="$(sql -qAt -c 'SELECT gen_random_uuid()' </dev/null)"
+    [[ "$pair_expense_key" =~ ^[0-9a-f-]{36}$ ]]
+    pair_expense="SELECT expense_id,transaction_id FROM public.powerhub_create_expense_with_account_idempotent(
+      $tenant,$site,$actor,NULL,$immediate_account,'other','Disposable expense receipt pair',1,'CBA-EXP-RECEIPT-PAIR','$pair_expense_key')"
+    for pair_holder in expense receipt; do
+      if [[ "$pair_holder" == expense ]]; then
+        pair_first="$pair_expense"; pair_second="$pair_receipt"
+      else
+        pair_first="$pair_receipt"; pair_second="$pair_expense"
+      fi
+      rm -f "$work/release"
+      cba_hold_until_observed "$work" ROLLBACK >"$work/expense-receipt-holder" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL statement_timeout='20s';
+SET LOCAL idle_in_transaction_session_timeout='35s';
+$pair_first;
+SET LOCAL application_name='cba_expense_receipt_holder';
+SQL
+      raw_holder=$!
+      ready=false
+      for _ in $(seq 1 60); do
+        if [[ "$(sql -qAt -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+          AND application_name='cba_expense_receipt_holder' AND state='idle in transaction' AND wait_event='ClientRead')" </dev/null)" == t ]]; then ready=true; break; fi
+        kill -0 "$raw_holder" 2>/dev/null || break
+        sleep .1
+      done
+      [[ "$ready" == true ]] || { cat "$work/expense-receipt-holder" >&2; exit 1; }
+      if sql -qAt -c '\set VERBOSITY verbose' -c "BEGIN; SELECT id FROM public.company_accounts WHERE tenant_id=$tenant AND id=$immediate_account FOR UPDATE NOWAIT; ROLLBACK;" </dev/null >"$work/expense-receipt-account-nowait" 2>&1; then
+        echo 'CB_A_EXPENSE_RECEIPT_HOLDER_ACCOUNT_FREE' >&2; exit 1
+      fi
+      grep -q '55P03' "$work/expense-receipt-account-nowait"
+      sql -qAt >"$work/expense-receipt-waiter" 2>&1 <<SQL &
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL statement_timeout='20s';
+SET LOCAL application_name='cba_expense_receipt_waiter';
+$pair_second;
+ROLLBACK;
+SQL
+      writer=$!
+      blocked=false
+      for _ in $(seq 1 60); do
+        pair_probe="$(sql -qAt <<SQL
+WITH keys AS (
+ SELECT hashtextextended('$tenant:inventory-stock:$receipt_wh:'||x.id,0) AS key
+ FROM (VALUES ($receipt_lo),($receipt_hi)) x(id)
+)
+SELECT EXISTS(SELECT 1 FROM pg_stat_activity w JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(w.pid))
+ JOIN pg_locks l ON l.pid=w.pid AND l.locktype='transactionid' AND NOT l.granted
+ JOIN pg_locks b ON b.pid=h.pid AND b.locktype=l.locktype AND b.transactionid=l.transactionid AND b.granted
+ WHERE w.datname=current_database() AND h.datname=current_database()
+ AND w.application_name='cba_expense_receipt_waiter' AND h.application_name='cba_expense_receipt_holder'
+ AND EXISTS(SELECT 1 FROM pg_locks g WHERE g.pid=w.pid AND g.granted AND g.locktype='advisory' AND g.objsubid=1
+   AND g.classid::bigint=(($immediate_account::bigint>>32)&4294967295) AND g.objid::bigint=($immediate_account::bigint&4294967295))=('$pair_holder'='expense')
+ AND NOT EXISTS(SELECT 1 FROM pg_locks g JOIN keys k ON g.classid::bigint=((k.key>>32)&4294967295) AND g.objid::bigint=(k.key&4294967295)
+   WHERE g.pid=w.pid AND g.granted AND g.locktype='advisory' AND g.objsubid=1));
+SQL
+)"
+        if [[ "$pair_probe" == t ]]; then blocked=true; break; fi
+        kill -0 "$writer" 2>/dev/null || break
+        sleep .1
+      done
+      [[ "$blocked" == true ]] || { cat "$work/expense-receipt-holder" "$work/expense-receipt-waiter" >&2; echo "CB_A_EXPENSE_RECEIPT_PAIR_NOT_OBSERVED:$expense_receipt_mode:$pair_holder" >&2; exit 1; }
+      : >"$work/release"
+      wait "$raw_holder" || { cat "$work/expense-receipt-holder" >&2; exit 1; }; raw_holder=
+      wait "$writer" || { cat "$work/expense-receipt-waiter" >&2; exit 1; }; writer=
+      if [[ "$pair_holder" == expense ]]; then
+        grep -Eq '^[1-9][0-9]*[|][1-9][0-9]*$' "$work/expense-receipt-holder"
+        grep -Eq '^[1-9][0-9]*[|][1-9][0-9]*[|]f$' "$work/expense-receipt-waiter"
+      else
+        grep -Eq '^[1-9][0-9]*[|][1-9][0-9]*[|]f$' "$work/expense-receipt-holder"
+        grep -Eq '^[1-9][0-9]*[|][1-9][0-9]*$' "$work/expense-receipt-waiter"
+      fi
+      [[ "$(receipt_snapshot)" == "$receipt_after" && "$(sql -qAt -c "$purchase_cursor" </dev/null)" == "$cursor_before" && "$(lane_payment_state)" == '0|0' && "$(expense_cursor)" == "$pair_expense_cursor_before" ]]
+      [[ "$(sql -qAt -c "SELECT NOT EXISTS(SELECT 1 FROM public.expenses WHERE tenant_id=$tenant AND site_id=$site AND reference_no='CBA-EXP-RECEIPT-PAIR')
+        AND NOT EXISTS(SELECT 1 FROM public.powerhub_expense_offline_operation_results WHERE tenant_id=$tenant AND operation_key='$pair_expense_key')
+        AND NOT EXISTS(SELECT 1 FROM public.supplier_purchases WHERE tenant_id=$tenant AND site_id=$site AND operation_key='cba-receipt-lane:$expense_receipt_mode')" </dev/null)" == t ]]
+    done
+  done
+  immediateReceiptExpenseBothStartOrders=true
+  echo 'PR359_CBA_RESTORED_IMMEDIATE_RECEIPT_EXPENSE_PAIR_PASS registered_and_walkin=true both_start_orders=true exact_account_wait=true reverse_raw_key_absent=true before_stock=true rollback_clean=true global_order_approved=false' >&2
   for lane_case in deferred registered walkin; do
     case "$lane_case" in
       deferred) mode_auto_call="$auto_call"; mode_operation_key="$auto_key" ;;
@@ -4951,6 +5041,7 @@ SQL
   restoredGuardPeriodKeysMatchCombinedPlan=true
   [[ "${stocktakeTransferBothStartOrders:-false}" == true ]]
   [[ "${receiptModesBothStockKeysBeforePeriod:-false}" == true ]]
+  [[ "${immediateReceiptExpenseBothStartOrders:-false}" == true ]]
   [[ "${receiptModesTransferBothStartOrders:-false}" == true ]]
   [[ "${fuelStockBothStartOrders:-false}" == true ]]
   [[ "${fuelMaintenanceMonthBeforeGenerator:-false}" == true ]]
@@ -4974,5 +5065,5 @@ SQL
   witness_json="${witness_json%,}"
   warehouse_fk_json="$(IFS=,; echo "${warehouse_fk_edges[*]}")"
   [[ "$warehouse_fk_json" == '"fk","destination_fk","item_fk"' ]]
-  printf '{"format":"powerhub-cba-local-collector-race-v16","revision":"%s","scope":"independent disposable restore only","closeWaitObservedInAllCases":true,"committedReceipt":{"payments":1,"closingCash":17},"rolledBackReceipt":{"payments":0,"closingCash":5},"discountedReceipt":{"payments":1,"closingCash":17,"appliedDiscount":2,"invoiceBalance":0},"openingCash":5,"notificationsQueued":0,"d6AccountIndependenceCases":%s,"orderedLockWitnesses":[%s],"warehouseForeignKeyObservedEdges":[%s],"stockParentsHeldAtDelta":{"source":"%s","destination":"%s","item":"%s"},"scopedLockChecks":{"expenseAccountBeforeCalendar":true,"supplierRefundAccountBeforeCalendar":true,"payrollAccountBeforeHistoricalCalendar":true,"discountedInvoiceIndependentOfRawKey":true,"readingStaleApprovalRejected":true,"subscriberStaleEditRejected":true,"accountRollbackAndExactReplay":true,"accountBeforeSiteLinkAndRollback":%s,"payrollRunBeforeAllocationAndCash":%s,"transferLowerRowFirstAndExactReplay":true,"interSiteSettlementLowerScopeFirstAndExactReplay":true,"interSiteGlAccountOrderAndReplay":true,"interSiteTransferAndGlBothStartOrders":true,"interSiteGlExpenseBothStartOrders":true,"interSiteGlAgainstActualMonthClose":true,"interSiteTransferCalendarBeforeSettlement":true,"interSiteGlBothCloseKeysBeforeGlSites":true,"currentCloseWaitsOnInterSiteTransferThenRejects":true,"stocktakeTransferBothStartOrders":true,"receiptModesBothStockKeysBeforePeriod":true,"receiptModesTransferBothStartOrders":true,"fuelStockBothStartOrders":true,"fuelMaintenanceMonthBeforeGenerator":true,"measuredFuelExactReplayAndClosedPeriodDenied":true,"restoredGuardPeriodKeysMatchCombinedPlan":%s,"stockCorrectionBeforeHistoricalCloseAndExactReplay":%s,"historicalCloseWaitsOnCorrectionAndBothRollBack":%s},"globalLockOrderApproved":false,"releaseAuthorized":false}\n' "$revision" "$d6_account_independent_cases" "$witness_json" "$warehouse_fk_json" "$held_source" "$held_destination" "$held_item" "$accountBeforeSiteLinkAndRollback" "$payrollRunBeforeAllocationAndCash" "$restoredGuardPeriodKeysMatchCombinedPlan" "$stockCorrectionBeforeHistoricalCloseAndExactReplay" "$historicalCloseWaitsOnCorrectionAndBothRollBack"
+  printf '{"format":"powerhub-cba-local-collector-race-v17","revision":"%s","scope":"independent disposable restore only","closeWaitObservedInAllCases":true,"committedReceipt":{"payments":1,"closingCash":17},"rolledBackReceipt":{"payments":0,"closingCash":5},"discountedReceipt":{"payments":1,"closingCash":17,"appliedDiscount":2,"invoiceBalance":0},"openingCash":5,"notificationsQueued":0,"d6AccountIndependenceCases":%s,"orderedLockWitnesses":[%s],"warehouseForeignKeyObservedEdges":[%s],"stockParentsHeldAtDelta":{"source":"%s","destination":"%s","item":"%s"},"scopedLockChecks":{"expenseAccountBeforeCalendar":true,"supplierRefundAccountBeforeCalendar":true,"payrollAccountBeforeHistoricalCalendar":true,"discountedInvoiceIndependentOfRawKey":true,"readingStaleApprovalRejected":true,"subscriberStaleEditRejected":true,"accountRollbackAndExactReplay":true,"accountBeforeSiteLinkAndRollback":%s,"payrollRunBeforeAllocationAndCash":%s,"transferLowerRowFirstAndExactReplay":true,"interSiteSettlementLowerScopeFirstAndExactReplay":true,"interSiteGlAccountOrderAndReplay":true,"interSiteTransferAndGlBothStartOrders":true,"interSiteGlExpenseBothStartOrders":true,"interSiteGlAgainstActualMonthClose":true,"interSiteTransferCalendarBeforeSettlement":true,"interSiteGlBothCloseKeysBeforeGlSites":true,"currentCloseWaitsOnInterSiteTransferThenRejects":true,"stocktakeTransferBothStartOrders":true,"receiptModesBothStockKeysBeforePeriod":true,"immediateReceiptExpenseBothStartOrders":true,"receiptModesTransferBothStartOrders":true,"fuelStockBothStartOrders":true,"fuelMaintenanceMonthBeforeGenerator":true,"measuredFuelExactReplayAndClosedPeriodDenied":true,"restoredGuardPeriodKeysMatchCombinedPlan":%s,"stockCorrectionBeforeHistoricalCloseAndExactReplay":%s,"historicalCloseWaitsOnCorrectionAndBothRollBack":%s},"globalLockOrderApproved":false,"releaseAuthorized":false}\n' "$revision" "$d6_account_independent_cases" "$witness_json" "$warehouse_fk_json" "$held_source" "$held_destination" "$held_item" "$accountBeforeSiteLinkAndRollback" "$payrollRunBeforeAllocationAndCash" "$restoredGuardPeriodKeysMatchCombinedPlan" "$stockCorrectionBeforeHistoricalCloseAndExactReplay" "$historicalCloseWaitsOnCorrectionAndBothRollBack"
 )

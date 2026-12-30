@@ -5,7 +5,7 @@ import { decryptTenantCredential, hashWebhookVerifyToken } from "./tenant-crypto
 
 type RawRequest = Request & { rawBody?: Buffer };
 type WhatsAppCredential = { accessToken: string; appSecret?: string };
-type WhatsAppChange = { value?: { statuses?: Array<{ id?: string; status?: string }> } };
+type WhatsAppChange = { value?: { metadata?: { phone_number_id?: unknown }; statuses?: Array<{ id?: string; status?: string }> } };
 const callbackTransitions = new Map<string, {next: string; previous: string[]}>([
   ["sent", { next: "submitted", previous: ["pending", "processing"] }],
   ["failed", { next: "failed", previous: ["pending", "processing", "submitted"] }],
@@ -52,7 +52,7 @@ export async function receiveWhatsAppWebhook(req: RawRequest, res: Response) {
   const tenantId = Number(req.params.tenantId);
   if (!Number.isInteger(tenantId)) return res.sendStatus(404);
   const { data: configuration, error } = await supabaseAdmin().from("tenant_messaging_configurations")
-    .select("credential_ciphertext, credential_iv")
+    .select("credential_ciphertext, credential_iv, phone_number_id")
     .eq("tenant_id", tenantId)
     .eq("channel", "whatsapp")
     .eq("is_active", true)
@@ -65,6 +65,14 @@ export async function receiveWhatsAppWebhook(req: RawRequest, res: Response) {
   if (!verifySignature(req.rawBody, signature, credential.appSecret)) return res.sendStatus(403);
 
   const changes = (req.body?.entry ?? []).flatMap((entry: { changes?: WhatsAppChange[] }) => entry.changes ?? []);
+  // HMAC authenticates the Meta app, not the configured WhatsApp sender. The
+  // same app secret can sign callbacks for other numbers. Validate all
+  // status-bearing changes before applying any UPDATE, including mixed batches.
+  const sender = configuration.phone_number_id;
+  if (typeof sender !== "string" || !sender.trim() ||
+      changes.some((change: WhatsAppChange) => (change.value?.statuses?.length ?? 0) > 0 &&
+        change.value?.metadata?.phone_number_id !== sender)) return res.sendStatus(403);
+  // Matching the current sender is not proof of historical provider custody.
   for (const change of changes) for (const status of change.value?.statuses ?? []) {
     if (!status.id || typeof status.status !== "string") continue;
     const transition = callbackTransitions.get(status.status);

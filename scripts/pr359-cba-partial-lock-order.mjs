@@ -76,6 +76,7 @@ export function buildValidatedCollectorLockOrder(collector) {
  assert.equal(collector?.scopedLockChecks?.interSiteSettlementLowerScopeFirstAndExactReplay,true,"missing actual inter-site settlement site rank");
  assert.equal(collector?.scopedLockChecks?.stockCorrectionBeforeHistoricalCloseAndExactReplay,true,"missing actual stock correction wait and replay");
  assert.equal(collector?.scopedLockChecks?.historicalCloseWaitsOnCorrectionAndBothRollBack,true,"missing reverse close-versus-correction witness");
+ assert.equal(collector?.scopedLockChecks?.immediateReceiptExpenseBothStartOrders,true,"missing immediate receipt-expense account witness");
  assert.equal(collector?.scopedLockChecks?.receiptModesTransferBothStartOrders,true,"missing receipt-transfer reverse witness");
  assert.equal(collector?.scopedLockChecks?.transferLowerRowFirstAndExactReplay,true,"missing actual warehouse transfer stock-key order");
  assert.deepEqual(collector?.warehouseForeignKeyObservedEdges,["fk","destination_fk","item_fk"],"missing exact transfer FK wait witnesses");

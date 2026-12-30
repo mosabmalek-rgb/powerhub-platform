@@ -21,6 +21,7 @@ const auth = "synthetic-route-test-only";
 const verifyToken = "fixture-verify-token";
 const providerId = "fixture-confirmed-message";
 const tenantId = 20;
+const senderId = "10001";
 beforeAll(async () => {
   await new Promise<void>((resolve, reject) => {
     app.once("error", reject);
@@ -41,7 +42,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
-function webhook(method: "GET" | "POST", deliveryStatus = "delivered") {
+function webhook(method: "GET" | "POST", deliveryStatus = "delivered", sender: string | number | null = senderId, mixed = false) {
   const url = new URL(`/api/webhooks/whatsapp/${tenantId}`, origin);
   if (method === "GET") {
     url.search = new URLSearchParams({
@@ -51,9 +52,14 @@ function webhook(method: "GET" | "POST", deliveryStatus = "delivered") {
     }).toString();
     return fetch(url, { signal: AbortSignal.timeout(5000) });
   }
-  const body = JSON.stringify({ entry: [{ changes: [{ value: {
+  const change = { value: {
+    ...(sender === null ? {} : { metadata: { phone_number_id: sender } }),
     statuses: [{ id: providerId, status: deliveryStatus }],
-  } }] }] });
+  } };
+  const changes = mixed
+    ? [{ value: { metadata: { phone_number_id: senderId }, statuses: [{ id: providerId, status: deliveryStatus }] } }, change]
+    : [change];
+  const body = JSON.stringify({ entry: [{ changes }] });
   return fetch(url, {
     method, body, signal: AbortSignal.timeout(5000),
     headers: {
@@ -89,6 +95,7 @@ it("accepts fixture status only for the matching tenant, provider reference and 
   const configuration = {
     credential_ciphertext: enc.ciphertext,
     credential_iv: enc.iv,
+    phone_number_id: senderId,
     webhook_verify_token_hash: hashWebhookVerifyToken(verifyToken),
   };
   const q = {
@@ -152,13 +159,39 @@ it("accepts fixture status only for the matching tenant, provider reference and 
   }
 });
 
+it.each([
+  [senderId, "10002", false],
+  [senderId, " 10001", false],
+  [senderId, 10001, false],
+  [senderId, null, false],
+  [senderId, "10002", true],
+  [null, senderId, false],
+] as const)("rejects signed callbacks before UPDATE unless configured and signed senders match (%s, %s, mixed=%s)", async (configured, signed, mixed) => {
+  const enc = encryptTenantCredential(JSON.stringify({ accessToken: "not-a-real-token", appSecret: auth }));
+  const q = {
+    select: vi.fn().mockReturnThis(),
+    eq: vi.fn().mockReturnThis(),
+    maybeSingle: vi.fn().mockResolvedValue({
+      data: { credential_ciphertext: enc.ciphertext, credential_iv: enc.iv, phone_number_id: configured }, error: null,
+    }),
+  };
+  mock.from.mockImplementation(table => {
+    expect(table).toBe("tenant_messaging_configurations");
+    return q;
+  });
+  const response = await webhook("POST", "delivered", signed, mixed);
+  expect(response.status).toBe(403);
+  expect(mock.from).toHaveBeenCalledExactlyOnceWith("tenant_messaging_configurations");
+  expect(q.select).toHaveBeenCalledWith("credential_ciphertext, credential_iv, phone_number_id");
+});
+
 it("reports a temporary failure when the callback status update cannot be saved", async () => {
   const enc = encryptTenantCredential(JSON.stringify({ accessToken: "not-a-real-token", appSecret: auth }));
   const q = {
     select: vi.fn().mockReturnThis(),
     eq: vi.fn().mockReturnThis(),
     maybeSingle: vi.fn().mockResolvedValue({
-      data: { credential_ciphertext: enc.ciphertext, credential_iv: enc.iv }, error: null,
+      data: { credential_ciphertext: enc.ciphertext, credential_iv: enc.iv, phone_number_id: senderId }, error: null,
     }),
   };
   const write = {

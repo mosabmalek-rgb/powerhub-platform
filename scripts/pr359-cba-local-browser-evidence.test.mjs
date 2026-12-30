@@ -148,7 +148,7 @@ test("mobile suspension proof rejects stale or overbroad evidence",()=>{
 
 test("requires all scoped collector races at the restored revision without global approval",()=>{
   const collector={
-    format:"powerhub-cba-local-collector-race-v16",revision,scope:"independent disposable restore only",
+    format:"powerhub-cba-local-collector-race-v17",revision,scope:"independent disposable restore only",
     closeWaitObservedInAllCases:true,
     committedReceipt:{payments:1,closingCash:17},rolledBackReceipt:{payments:0,closingCash:5},
     discountedReceipt:{payments:1,closingCash:17,appliedDiscount:2,invoiceBalance:0},
@@ -162,7 +162,7 @@ test("requires all scoped collector races at the restored revision without globa
       transferLowerRowFirstAndExactReplay:true,interSiteSettlementLowerScopeFirstAndExactReplay:true,
    interSiteGlAccountOrderAndReplay:true,interSiteTransferAndGlBothStartOrders:true,interSiteGlExpenseBothStartOrders:true,interSiteGlAgainstActualMonthClose:true,interSiteTransferCalendarBeforeSettlement:true,interSiteGlBothCloseKeysBeforeGlSites:true,currentCloseWaitsOnInterSiteTransferThenRejects:true,
       stocktakeTransferBothStartOrders:true,
-      receiptModesBothStockKeysBeforePeriod:true,receiptModesTransferBothStartOrders:true,
+      receiptModesBothStockKeysBeforePeriod:true,immediateReceiptExpenseBothStartOrders:true,receiptModesTransferBothStartOrders:true,
       fuelStockBothStartOrders:true,
       fuelMaintenanceMonthBeforeGenerator:true,
       measuredFuelExactReplayAndClosedPeriodDenied:true,

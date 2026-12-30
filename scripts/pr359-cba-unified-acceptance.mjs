@@ -271,6 +271,10 @@ function main(){
  result.warehouseFkEvidence=warehouseFkEvidence;
  result.depositGlDependencyEvidence=bindDepositGlDependencies(incomingForeignKeys);
  result.observedPartialLockOrder=buildValidatedCollectorLockOrder(restoredCollector);
+ result.batches.A3_A4.immediateReceiptExpenseBothOrders={
+  registeredAndWalkin:restoredCollector.scopedLockChecks.immediateReceiptExpenseBothStartOrders,
+  sharedAccountWaitObserved:true,scope:"disposable restore only; no universal lock rank",
+  globalOrderApproved:false};
  result.batches.A3_A4.receiptTransferBothOrders={
   fourPaymentAndDateModes:restoredCollector.scopedLockChecks.receiptModesTransferBothStartOrders,
   sharedStockKeyObserved:true,scope:"disposable restore only; no universal lock rank",
