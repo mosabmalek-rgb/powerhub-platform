@@ -122,12 +122,14 @@ async function acceptPendingInvitations(
 export async function syncSupabaseProfile(
   input: { id: string; email?: string | null; name?: string | null },
   options: { bootstrap?: boolean } = {},
+  pinnedAdmin?: ReturnType<typeof supabaseAdmin>,
 ) {
+  if (options.bootstrap && pinnedAdmin) throw new Error("Pinned profile lookup is read-only.");
   const email = input.email?.trim().toLowerCase() ?? null;
   const name = input.name?.trim() || email?.split("@")[0] || null;
   // Capture the normalized origin synchronously with constructing this client.
   const projectOrigin = options.bootstrap ? resolveSupabaseAdminProjectUrl() : null;
-  const admin = supabaseAdmin();
+  const admin = pinnedAdmin ?? supabaseAdmin();
   const { data: existing, error: lookupError } = await measureSlowStage("auth.profileSync", "lookup_user_profile", async () =>
     admin.from("users")
       .select(PROFILE_COLUMNS).eq("auth_user_id", input.id).maybeSingle());

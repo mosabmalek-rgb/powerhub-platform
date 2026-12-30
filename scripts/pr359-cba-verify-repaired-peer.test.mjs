@@ -24,23 +24,26 @@ function fixture(){
   ["public","function","powerhub_claim_sms_notification(bigint,bigint)"],
   ["public","function","powerhub_mobile_create_field_reading(bigint,bigint,bigint,bigint,uuid,timestamp with time zone,numeric,text,text,text,text,boolean,boolean,text,double precision,double precision)"],
   ["public","function","powerhub_enforce_single_reading_per_cycle()"],
+  ["public","function","powerhub_create_payment(bigint,bigint,bigint,bigint,bigint,text,numeric,text,bigint,text,text,text,text,text,bigint,uuid)"],
+  ["public","function","powerhub_create_payment_with_discount(bigint,bigint,bigint,bigint,bigint,text,numeric,text,bigint,text,text,text,text,text,bigint,uuid,numeric,text)"],
+  ["public","function","powerhub_refund_subscriber_security_deposit(bigint,bigint,bigint,bigint,numeric,text,bigint,text,text,uuid,boolean)"],
   ["public","function","unrelated()"],["public","relation","public.tenants#r"]
  ].map(([schema,kind,id],i)=>({schema,kind,id,definition_sha256:"a".repeat(64),owner:"postgres",acl_grants:[["service_role","EXECUTE"]]}));
  const original={objects,creationDefaults:[{role:"postgres"}],managedRootDependencyEdges:[{identity:"public.tenants#r"}]};
  physicalToast(original,100);
  const repaired=structuredClone(original);
  physicalToast(repaired,999);
- for(const o of repaired.objects.slice(0,12))o.definition_sha256="b".repeat(64);
+ for(const o of repaired.objects.slice(0,15))o.definition_sha256="b".repeat(64);
  return {original,repaired};
 }
-test("accepts only the twelve exact function bodies with unchanged metadata",()=>{
+test("accepts only the fifteen exact function bodies with unchanged metadata",()=>{
  const {original,repaired}=fixture();
- assert.equal(verifyPeerCatalog(original,repaired).length,12);
+ assert.equal(verifyPeerCatalog(original,repaired).length,15);
 });
 test("rejects unchanged body, extra body, owner, ACL and dependency drift",()=>{
  for(const mutate of [
   r=>r.objects[0].definition_sha256="a".repeat(64),
-  r=>r.objects[12].definition_sha256="c".repeat(64),
+  r=>r.objects[15].definition_sha256="c".repeat(64),
   r=>r.objects[1].owner="service_role",r=>r.objects[2].acl_grants=[],
   r=>r.managedRootDependencyEdges=[],r=>r.objects.pop(),r=>r.objects.push(r.objects[2])
  ]){

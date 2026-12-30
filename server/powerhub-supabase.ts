@@ -131,10 +131,10 @@ function denyOfflineReadingEntitlement(): never {
   throw new TRPCError({ code: "FORBIDDEN", message: "الفرع أو الصلاحية لا يسمحان بتسجيل القراءات دون اتصال." });
 }
 
-async function resolveSupabaseSiteAccessDetails(userId: number, siteId: number, offlineReadingOnly = false): Promise<ResolvedSupabaseSiteAccess> {
+async function resolveSupabaseSiteAccessDetails(userId: number, siteId: number, offlineReadingOnly = false, pinnedAdmin?: ReturnType<typeof supabaseAdmin>): Promise<ResolvedSupabaseSiteAccess> {
   const startedAt = performance.now();
   const { data, error } = await measureB5Stage("siteAccessRpc", () =>
-    supabaseAdmin().rpc("powerhub_site_access_snapshot", {
+    (pinnedAdmin ?? supabaseAdmin()).rpc("powerhub_site_access_snapshot", {
       p_user_id: userId, p_site_id: siteId,
     }));
 
@@ -284,8 +284,8 @@ export async function resolveSupabaseSiteAccess(userId: number, siteId: number):
     tenantId, usesPermissionOverride };
 }
 
-export async function requireSupabaseSiteRole(userId: number, siteId: number, allowed: PowerRole[], capability?: PowerCapability) {
-  const access = await resolveSupabaseSiteAccessDetails(userId, siteId);
+export async function requireSupabaseSiteRole(userId: number, siteId: number, allowed: PowerRole[], capability?: PowerCapability, pinnedAdmin?: ReturnType<typeof supabaseAdmin>) {
+  const access = await resolveSupabaseSiteAccessDetails(userId, siteId, false, pinnedAdmin);
   // The access resolver already loaded the current platform role and account status.
   // Reuse that result instead of issuing a duplicate users-table query on every operation.
   const platformAdmin = access.isPlatformAdmin === true;

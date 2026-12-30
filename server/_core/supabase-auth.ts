@@ -5,6 +5,8 @@ import type { Request } from "express";
 import { syncSupabaseProfile, type SupabaseProfileUser } from "../supabase-profile";
 import { measureB5Stage } from "../b5-request-trace";
 import { resolveSupabaseAuthProjectConfig } from "../supabase-project-config";
+import { supabaseAdmin } from "../supabase-admin";
+import { completeVerifiedCandidateReadContext, sameCandidateProject, type CandidateProjectConfig } from "./candidate-auth-project-binding.ts";
 
 let cachedAuthClient: { url: string; publishableKey: string; client: SupabaseClient<any, "public", "public", any, any> } | null = null;
 
@@ -264,4 +266,35 @@ export async function authenticateSupabaseRequest(
     });
   }
   return user;
+}
+
+/** Unmounted read-only candidate; no profile bootstrap or pending invitation processing. */
+export async function authenticateSupabaseRequestForCandidate(
+  req: Pick<Request, "headers">,
+) {
+  const header = req.headers.authorization;
+  if (typeof header !== "string" || !header.startsWith("Bearer ")) throw ForbiddenError("Missing Supabase access token");
+  const token = header.slice(7);
+  if (isInvalidSupabaseJwtEnvelope(token)) throw ForbiddenError("Invalid Supabase access token");
+
+  function config(): CandidateProjectConfig {
+    const { url, publishableKey } = resolveSupabaseAuthProjectConfig();
+    const adminKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+    if (!adminKey) throw new Error("Supabase administrative credentials are not configured.");
+    return { url, publishableKey, adminKey };
+  }
+  const pinned = Object.freeze(config());
+  const admin = supabaseAdmin();
+  if (!sameCandidateProject(pinned, config())) throw new Error("Supabase Auth configuration changed.");
+  const claims = await measureB5Stage("jwtVerify", () =>
+    getVerifiedSupabaseClaims(getSupabaseAuthClient(pinned.url, pinned.publishableKey), token));
+  if (!sameCandidateProject(pinned, config()) || typeof claims.sub !== "string" || !claims.sub
+    || typeof claims.email !== "string" || !claims.email || claims.role !== "authenticated") {
+    throw ForbiddenError("Invalid Supabase access token");
+  }
+  const subject = claims.sub;
+  const email = claims.email;
+  return completeVerifiedCandidateReadContext(pinned, config, admin, subject, (boundAdmin) =>
+    measureB5Stage("profileRead", () => withAuthUpstreamDeadline("auth.profileSync",
+      syncSupabaseProfile({ id: subject, email }, { bootstrap: false }, boundAdmin))));
 }

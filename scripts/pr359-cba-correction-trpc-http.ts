@@ -15,6 +15,9 @@ import { protectedProcedure, router } from "../server/_core/trpc";
 import { requireSupabaseSiteRole, resolveSupabaseOfflineReadingEntitlement } from "../server/powerhub-supabase";
 import { runQuickDepositIntent } from "../server/quick-security-deposit-intent-service";
 import { readQuickDepositReceiptStatus } from "../server/quick-security-deposit-status-service";
+import { authenticateSupabaseRequestForCandidate } from "../server/_core/supabase-auth";
+import { createPinnedReceiptStatusTransport } from "../server/quick-security-deposit-status-pinned-candidate";
+import { HttpError } from "../shared/_core/errors";
 import { chooseQuickDepositWriter, runSelectedQuickDepositWriter } from "../server/quick-security-deposit-writer-admission";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
@@ -346,6 +349,28 @@ async function main(){
     const {cycle,error}=await resolveMobileReadingCycle(entitlement.tenantId,entitlement.siteId,new Date());
     if(error||!cycle)throw new TRPCError({code:"PRECONDITION_FAILED",message:"Disposable canonical cycle unavailable"});
     return {entitlement,cycle,issueEnabled:false};
+   })}),
+  }));
+  // Local native GoTrue/DB transport witness. The canonical hosted origin
+  // binder is independently tested; never pretend a loopback URL is a project.
+  const pinnedReceiptContexts=new WeakMap<object,Awaited<ReturnType<typeof authenticateSupabaseRequestForCandidate>>>();
+  app.use("/cba-pinned-receipt-proof",createExpressMiddleware({
+   createContext:async({req,res})=>{
+    try{
+     const pinned=await authenticateSupabaseRequestForCandidate(req);
+     pinnedReceiptContexts.set(req,pinned);
+     return {req,res,user:pinned.user};
+    }catch(error){
+     const rejected=error instanceof HttpError && (error.statusCode===401||error.statusCode===403);
+     return {req,res,user:null,authError:rejected?null:error instanceof Error?error:new Error("Candidate authentication failed")};
+    }
+   },
+   router:router({receiptStatus:protectedProcedure.input(z.object({siteId:recoverySite,operationId:z.string().uuid(),expectedAuthUserId:z.string().uuid()}).strict()).query(async({ctx,input})=>{
+    const pinned=pinnedReceiptContexts.get(ctx.req);
+    if(!pinned||pinned.user.openId!==input.expectedAuthUserId||!pinned.isCurrent())return {state:"unresolved"};
+    const transport=createPinnedReceiptStatusTransport(pinned);
+    const result=await readQuickDepositReceiptStatus(ctx.user.id,input.siteId,input.operationId,transport.access,transport.rpc);
+    return pinned.isCurrent()?result:{state:"unresolved"};
    })}),
   }));
   app.use("/trpc",createExpressMiddleware({
@@ -1529,10 +1554,22 @@ async function main(){
   assert.deepEqual((await invoke(glProcedure,glScope,"GET",checker)).data,gl);
   // A separate synthetic tenant keeps the exact correction/reconciliation counts
   // intact. The receipt below uses the mounted application procedure, not a direct RPC.
+  // Actual local Auth owner for the read-only pinned transport; the clone
+  // mirrors only its verified identity and never receives an Auth password.
+  const quickMakerEmail="cba-quick-maker@example.invalid";
+  const quickMakerPassword=randomBytes(36).toString("base64url");
+  const quickAuthCreate=await fetch(new URL("/auth/v1/admin/users",authUpstream),{
+   method:"POST",redirect:"error",signal:AbortSignal.timeout(10000),
+   headers:{"content-type":"application/json",apikey:authAdminKey,authorization:"Bearer "+authAdminKey},
+   body:JSON.stringify({email:quickMakerEmail,password:quickMakerPassword,email_confirm:true}),
+  });
+  assert.ok(quickAuthCreate.ok,"local quick-receipt Auth fixture creation");
+  const quickAuthIdentity=await quickAuthCreate.json();
+  assert.ok(typeof quickAuthIdentity.id==="string"&&strictUuid(quickAuthIdentity.id)&&quickAuthIdentity.email===quickMakerEmail);
   const quickFixture=await cloneSql(`
    DO $quick_fixture$
    DECLARE t bigint; s bigint; other_s bigint; a bigint; pkg text;
-    maker_auth uuid:=gen_random_uuid(); checker_auth uuid:=gen_random_uuid();
+    maker_auth uuid:='${quickAuthIdentity.id}'::uuid; checker_auth uuid:=gen_random_uuid();
     quick_maker bigint; quick_checker bigint;
    BEGIN
     SELECT package_code INTO STRICT pkg FROM public.tenants WHERE id=${tenant};
@@ -2180,6 +2217,45 @@ async function main(){
   assert.equal((await invoke(quickReceive,{...quickInput,amount:37.26},"POST",quickMaker)).error,"CONFLICT");
   assert.equal(await postedReceiptSnapshot(),beforePostedReplay,"receipt retry after posting changed the receipt, ledger, or audit");
   console.log("PR359_CBA_RESTORED_QUICK_DEPOSIT_AFTER_GL_REPLAY_PASS original_receipt=true changed_amount_denied=true exact_documents_unchanged=true");
+  // Install only the exact read-only status routine for this disposable native
+  // GoTrue/REST witness, reload discovery, then remove it before returning.
+  await cloneSql(statusSql+"\nNOTIFY pgrst, 'reload schema';");
+  try{
+   const signed=await fetch(new URL("/auth/v1/token?grant_type=password",authUpstream),{
+    method:"POST",redirect:"error",signal:AbortSignal.timeout(15000),
+    headers:{"content-type":"application/json",apikey:publicAuthKey},
+    body:JSON.stringify({email:quickMakerEmail,password:quickMakerPassword}),
+   });
+   assert.equal(signed.status,200,"actual local quick-receipt owner sign-in");
+   const signedOwner=await signed.json();
+   assert.ok(typeof signedOwner.access_token==="string"&&signedOwner.user?.id===quickAuthIdentity.id);
+   assert.equal(statusInput.expectedAuthUserId,quickAuthIdentity.id);
+   const pinnedDevice=randomUUID();
+   async function pinnedCall(input:typeof statusInput,token?:string){
+    const url=new URL("/cba-pinned-receipt-proof/receiptStatus",origin);
+    url.searchParams.set("input",JSON.stringify({json:input}));
+    const response=await fetch(url,{headers:{"x-powerhub-device-id":pinnedDevice,...(token?{authorization:"Bearer "+token}:{})},signal:AbortSignal.timeout(15000)});
+    const body=await response.json();
+    return {status:response.status,data:body.result?.data?.json,error:body.error?.json?.data?.code};
+   }
+   assert.equal((await pinnedCall(statusInput)).error,"UNAUTHORIZED");
+   // Schema cache discovery is async. Only the read-only exact positive may be retried.
+   const exact=await until(async()=>{
+    const result=await pinnedCall(statusInput,signedOwner.access_token);
+    assert.equal(result.status,200,"candidate real Auth request: "+result.error);
+    return result.data?.state==="confirmed"?result:null;
+   },"candidate pinned receipt did not become visible");
+   assert.deepEqual(exact.data,{state:"confirmed"});
+   assert.deepEqual((await pinnedCall({...statusInput,expectedAuthUserId:profiles.get(quickChecker)!.openId},signedOwner.access_token)).data,{state:"unresolved"});
+   assert.equal((await pinnedCall({...statusInput,siteId:site},signedOwner.access_token)).error,"FORBIDDEN");
+   assert.deepEqual((await pinnedCall({...statusInput,operationId:neverSubmitted},signedOwner.access_token)).data,{state:"unresolved"});
+   assert.equal(await postedReceiptSnapshot(),beforePostedReplay,"pinned Auth receipt lookup changed financial rows");
+   console.log("PR359_CBA_QUICK_RECEIPT_PINNED_GOTRUE_REST_PASS actual_auth=true own_exact=true unauthenticated_denied=true other_auth_unresolved=true foreign_site_denied=true unknown_unresolved=true no_financial_effect=true canonical_hosted_binding=false production_router=false");
+  }finally{
+   await cloneSql(`DROP FUNCTION ${statusSignature}; NOTIFY pgrst, 'reload schema';`);
+  }
+  assert.equal(await cloneSql(`SELECT to_regprocedure('${statusSignature}') IS NULL`),"t");
+
   const quickReport=await invoke(glProcedure,{...quickScope,period:quickPeriod},"GET",quickChecker);
   assert.equal(quickReport.status,200,"quick receipt reconciliation: "+quickReport.error);
   const quickLiability=quickReport.data?.securityDepositAccounting;
