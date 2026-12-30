@@ -69,7 +69,7 @@ RESET ROLE;
 SET LOCAL ROLE service_role;
 DO $proof$
 DECLARE t bigint;s bigint;actor bigint;sub bigint;phone text;legacy bigint;template_key bigint;auto_key bigint;invoice_key bigint;msg bigint;n int;
- event text;op text;occurrence text;attempt uuid;page jsonb;denied boolean;variant text;mode text;cadence text;claimed_payment int:=0;positives int:=0;
+ event text;op text;occurrence text;attempt uuid;page jsonb;denied boolean;variant text;mode text;cadence text;claimed_payment int:=0;positives int:=0; receipt_actor bigint;
  prior jsonb;account_before jsonb;wallet_before jsonb;ledger_before jsonb;audit_before bigint;
 BEGIN
  SELECT x.id,y.id INTO STRICT t,s FROM public.tenants x JOIN public.sites y ON y.tenant_id=x.id WHERE x.slug='cba-a2-vis-fixture';
@@ -99,8 +99,17 @@ BEGIN
  END LOOP;
  IF claimed_payment<>3 THEN RAISE EXCEPTION 'CB_A_SMS_PROVENANCE_PAYMENT_COUNT %',claimed_payment;END IF;
 
+ -- The committed payment fixture holds unapplied credit, which legitimately
+ -- settles its next invoice via the after-insert trigger. Create a distinct
+ -- ordinary subscriber with no credit; never bypass that trigger to force eligibility.
+ SELECT id INTO STRICT receipt_actor FROM public.users WHERE email='cba-a2-vis@example.invalid';
+ IF EXISTS(SELECT FROM public.subscribers WHERE tenant_id=t AND phone='0000000987') THEN RAISE EXCEPTION 'CB_A_SMS_PROVENANCE_SUBSCRIBER_COLLISION';END IF;
+ SELECT x.subscriber_id INTO STRICT sub FROM public.powerhub_create_subscriber(t,s,receipt_actor,'CB-A custody fresh subscriber','0000000987',NULL,NULL,'residential',gen_random_uuid(),9999)x;
+ SELECT subscribers.phone INTO STRICT phone FROM public.subscribers WHERE tenant_id=t AND site_id=s AND id=sub;
  INSERT INTO public.invoices(tenant_id,site_id,subscriber_id,invoice_no,billing_period,due_date,previous_reading,current_reading,consumption_kwh,price_per_kwh,total_amount,paid_amount,balance_due,status,created_by_user_id)
- VALUES(t,s,sub,'CBA-PROVENANCE-OVERDUE',to_char(now(),'YYYY-MM'),now()-interval '3 days',0,10,10,1,10,5,5,'partially_paid',actor) RETURNING id INTO invoice_key;
+ VALUES(t,s,sub,'CBA-PROVENANCE-OVERDUE',to_char(now(),'YYYY-MM'),now()-interval '3 days',0,10,10,1,10,0,10,'issued',actor) RETURNING id INTO invoice_key;
+ IF NOT EXISTS(SELECT FROM public.invoices i WHERE i.id=invoice_key AND i.tenant_id=t AND i.site_id=s AND i.subscriber_id=sub AND i.status='issued' AND i.paid_amount=0 AND i.balance_due=10 AND i.due_date<=statement_timestamp())
+ THEN RAISE EXCEPTION 'CB_A_SMS_PROVENANCE_FRESH_OVERDUE_NOT_ELIGIBLE';END IF;
  FOREACH variant IN ARRAY ARRAY['subscriber_created','service_alert','invoice_overdue','invoice_overdue_scheduled'] LOOP
   event:=CASE WHEN variant='invoice_overdue_scheduled' THEN 'invoice_overdue' ELSE variant END;
   mode:=CASE WHEN variant IN ('service_alert','invoice_overdue_scheduled') THEN 'scheduled' ELSE 'automatic' END;
