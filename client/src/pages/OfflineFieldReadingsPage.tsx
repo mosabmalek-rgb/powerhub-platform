@@ -7,7 +7,7 @@ import { trpc } from "@/lib/trpc";
 import { withOfflineSyncLock } from "@/lib/offline-sync-lock";
 import { inspectCandidateReadingGrant, enqueueCandidateGrantReading } from "@/lib/offline-reading-grant-candidate";
 import { acknowledgePendingFieldReading, readPendingFieldReadings, type ManualReadingDraft } from "@/lib/offline-field-review-store-candidate";
-import { fieldGrantMatchesScope, importFieldReadingPublicPin, readStoredFieldGrant, saveStoredFieldGrant, type FieldReadingScope } from "@/lib/offline-reading-runtime-store";
+import { fieldGrantMatchesScope, importFieldReadingPublicPin, readStoredFieldGrant, saveStoredFieldGrant, archiveExpiredFieldGrantAndSave, readArchivedFieldGrants, type FieldReadingScope } from "@/lib/offline-reading-runtime-store";
 import type { OfflineReadingBinding } from "@shared/offline-reading-grant";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
@@ -23,6 +23,7 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
  const issue=trpc.powerhub.offlineReadings.issue.useMutation();
  const reconnect=trpc.powerhub.offlineReadings.reconnectReview.useMutation();
  const [snapshot,setSnapshot]=useState<Snapshot|null>(null);
+ const [historicalPending,setHistoricalPending]=useState<number|null|undefined>(undefined);
  const [input,setInput]=useState<ReadingInput|null>(null);
  const visibleInput=input&&input.bindingKey===snapshot?.bindingKey?input:null;
  const changeInput=(field:"subscriber"|"value",value:string)=>{
@@ -41,6 +42,7 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
  const operationInFlight=useRef(false);
  const latestOnline=useRef(online);
  const inspection=useRef(0);
+ const identityFence=useRef(readOfflineAuthRevocationFence());
  // Remember a deadline observed by this document while its durable clock
  // update is in progress. A delayed inspection must not show the old roster.
  const observedExpiryMs=useRef(0);
@@ -57,7 +59,7 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
  };
  useLayoutEffect(()=>{
   latestOnline.current=online;
-  setSnapshot(null);
+  setSnapshot(null);setHistoricalPending(undefined);
   return()=>{inspection.current++;};
  },[online]);
  useLayoutEffect(()=>{alive.current=true;return()=>{alive.current=false;inspection.current++;};},[]);
@@ -71,22 +73,23 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
  };
  const inspect=async()=>{
   const attempt=++inspection.current;
-  const current=()=>alive.current&&attempt===inspection.current;
+  const fence=readOfflineAuthRevocationFence();
+  const current=()=>alive.current&&attempt===inspection.current&&fence!==undefined&&fence===identityFence.current&&readOfflineAuthRevocationFence()===fence;
   try{
    const {scope,publicKey}=await context();
    const grant=await readStoredFieldGrant(scope);
    if(!current())return;
-   if(!grant){setSnapshot(null);return;}
+   if(!grant){setSnapshot(null);setHistoricalPending(null);return;}
    const grantState=await inspectCandidateReadingGrant(grant.token,{...grant,publicKey},Math.floor(observedNow()/1000));
    if(!current())return;
    // Storage metadata is not authorization. Only an authenticated grant
    // (including authenticated expiry) can select a local draft scope.
-   if(!grantState){setSnapshot(null);return;}
+   if(!grantState){setSnapshot(null);setHistoricalPending(null);return;}
    // Keep unsent drafts across expiry without exposing the roster.
    const drafts=await readPendingFieldReadings(grant.binding);
    const leaseValid=latestOnline.current||Boolean(await getValidOfflineAuthLease(scope.userId));
    if(!current())return;
-   if(!leaseValid){setSnapshot(null);return;}
+   if(!leaseValid){setSnapshot(null);setHistoricalPending(null);return;}
    const valid=grantState.state==="valid"&&observedNow(grantState.observedAt*1000)<grant.expiresAt*1000;
    const bindingKey=cycleBindingKey(grant.binding);
    const ids=valid?grantState.grant.roster:[];
@@ -94,16 +97,32 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
     (prior.subscriber===""||ids.includes(Number(prior.subscriber)))?prior:null);
    setSnapshot({ids,pending:drafts.length,expiresAt:grant.expiresAt,valid,bindingKey,
     expired:grantState.state==="expired"||(grantState.state==="valid"&&!valid)});
+   // Only expose a count after authenticating the active scope and each
+   // archived grant; these drafts are never added to the active sync list.
+   try{
+    const archives=await readArchivedFieldGrants(scope,grant.binding.tenantId,publicKey,Math.floor(observedNow()/1000));
+    let count=0;
+    for(const archived of archives){
+     if(!current())return;
+     count+=(await readPendingFieldReadings(archived.binding)).length;
+    }
+    const sameLease=latestOnline.current||Boolean(await getValidOfflineAuthLease(scope.userId));
+    if(current())setHistoricalPending(sameLease?count:undefined);
+   }catch{if(current())setHistoricalPending(null);}
   }catch{
-   if(current())setSnapshot(null);
+   if(current()){setSnapshot(null);setHistoricalPending(null);}
   }
  };
  useEffect(()=>{
   const refresh=()=>{void inspect();};
   refresh();
   const timer=window.setInterval(refresh,5000);
+  const storageChanged=()=>{
+   if(readOfflineAuthRevocationFence()!==identityFence.current){inspection.current++;setSnapshot(null);setHistoricalPending(null);}
+  };
   window.addEventListener("focus",refresh);
-  return()=>{window.clearInterval(timer);window.removeEventListener("focus",refresh);};
+  window.addEventListener("storage",storageChanged);
+  return()=>{window.clearInterval(timer);window.removeEventListener("focus",refresh);window.removeEventListener("storage",storageChanged);};
  },[online,identity.userId,identity.userPk,identity.siteId]);
  const deadline=snapshot?.valid?snapshot.expiresAt*1000:null;
  useEffect(()=>{
@@ -116,10 +135,10 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
   },Math.max(0,deadline-observedNow()));
   return()=>window.clearTimeout(timer);
  },[deadline]);
- const perform=async(action:"issue"|"capture"|"sync"|"recover")=>{
+ const perform=async(action:"issue"|"capture"|"sync"|"recover"|"rollover")=>{
   if(operationInFlight.current||!alive.current)return;
   operationInFlight.current=true;
-  const issueFence=action==="issue"?readOfflineAuthRevocationFence():undefined;
+  const issueFence=action==="issue"||action==="rollover"?readOfflineAuthRevocationFence():undefined;
   setBusy(true);setMessage("");
   try{
    const {scope,publicKey}=await context();
@@ -129,20 +148,30 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
     const prior=await readStoredFieldGrant(scope);
     const pins=prior?{...prior,publicKey}:null;
     if(!alive.current)throw new Error("تغير نطاق الحساب.");
-    if(action==="issue"){
+    if(action==="issue"||action==="rollover"){
      const stillCurrent=()=>alive.current&&latestOnline.current&&navigator.onLine===true&&
-      issueFence!==undefined&&readOfflineAuthRevocationFence()===issueFence;
+      issueFence!==undefined&&issueFence===identityFence.current&&readOfflineAuthRevocationFence()===issueFence;
      if(!stillCurrent())throw new Error("يجب الاتصال بالخادم بجلسة صالحة لإصدار التصريح.");
      if(prior&&pins){
       const priorState=await inspectCandidateReadingGrant(prior.token,pins,Math.floor(observedNow()/1000));
       if(!priorState)throw new Error("تعذر التحقق من التصريح المحفوظ؛ لم يُستبدل التصريح أو تُحذف المسودات.");
       if(!stillCurrent())throw new Error("تغير نطاق الحساب أو الاتصال.");
-      if((await readPendingFieldReadings(prior.binding)).length)throw new Error("أرسل المسودات القائمة قبل تجديد التصريح.");
+      const pending=(await readPendingFieldReadings(prior.binding)).length;
+      if(action==="rollover"){
+       if(priorState.state!=="expired"||!pending)throw new Error("لا توجد مسودات من تصريح منتهٍ للحفظ للمراجعة.");
+      }else if(pending)throw new Error("أرسل المسودات القائمة قبل تجديد التصريح.");
+     }else if(action==="rollover"){
+      throw new Error("لم يتأكد التصريح التاريخي؛ بقيت المسودات محفوظة.");
      }
      if(!stillCurrent())throw new Error("تغير نطاق الحساب أو الاتصال.");
      const grant=await issue.mutateAsync({siteId:scope.siteId});
-     if(!stillCurrent()||!fieldGrantMatchesScope(grant,scope)||
-       !await saveStoredFieldGrant(scope,grant,publicKey,prior?.token??null,stillCurrent))throw new Error("لم يُحفظ تصريح مطابق. أعد التحقق.");
+     if(!stillCurrent()||!fieldGrantMatchesScope(grant,scope))throw new Error("لم يُحفظ تصريح مطابق. أعد التحقق.");
+     if(action==="rollover"){
+      if(!prior||!await archiveExpiredFieldGrantAndSave(scope,prior,grant,publicKey,stillCurrent))
+       throw new Error("تعذر إصدار تصريح لدورة جديدة؛ بقي التصريح والمسودات السابقة محفوظين. استرد مسودات الدورة الحالية أولًا.");
+      return "حُفظت المسودات التاريخية دون إرسال في هذه العملية. لم يتأكد استلامها. تم حفظ تصريح الدورة الجديدة.";
+     }
+     if(!await saveStoredFieldGrant(scope,grant,publicKey,prior?.token??null,stillCurrent))throw new Error("لم يُحفظ تصريح مطابق. أعد التحقق.");
      return "تم حفظ تصريح القراءات لهذا الجهاز والفرع.";
     }
     if(!prior||!pins)throw new Error("لا يوجد تصريح محفوظ.");
@@ -238,6 +267,8 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
  return <section className="space-y-4 rounded-xl border border-white/10 p-5">
   <p className="text-sm text-slate-300">هذه المساحة للقراءات الميدانية فقط. لا تصدر فواتير ولا تعتمد أو ترحل أي عملية مالية.</p>
   {snapshot?<p role="status">{snapshot.valid?"التصريح صالح حتى "+new Date(snapshot.expiresAt*1000).toLocaleString("ar-PS"):"التصريح غير صالح؛ المسودات محفوظة"} — المسودات: {snapshot.pending}</p>:<p>لا يوجد تصريح محفوظ لهذا الفرع والجهاز.</p>}
+  {snapshot&&historicalPending===null?<p role="status" className="text-amber-200">تعذر التحقق من المسودات التاريخية؛ لا يُعرف وضع استلامها.</p>:null}
+  {typeof historicalPending==="number"&&historicalPending>0?<p role="status" className="text-amber-200">مسودات دورات سابقة محفوظة للمراجعة: {historicalPending} (لم يُؤكّد استلامها)</p>:null}
   {online&&snapshot?.expired&&snapshot.pending>0?<p role="status" className="text-amber-200">
    التصريح المنتهي لا يسمح بالإرسال. يمكن محاولة الاسترداد بتصريح جديد لنفس الدورة. لا تحذف بيانات المتصفح؛ تبقى المسودات على هذا الجهاز.
   </p>:null}
@@ -245,6 +276,7 @@ function FieldQueue({identity,online}:{identity:Scope;online:boolean}){
    <button type="button" disabled={busy||Boolean(snapshot?.pending)} onClick={()=>void perform("issue")} className="rounded border px-4 py-2">إصدار أو تجديد التصريح</button>
    <button type="button" disabled={busy||!snapshot?.valid||!snapshot.pending} onClick={()=>void perform("sync")} className="rounded border px-4 py-2">إرسال القراءات للمراجعة</button>
    {snapshot?.expired&&snapshot.pending>0?<button type="button" disabled={busy} onClick={()=>void perform("recover")} className="rounded border px-4 py-2">استرداد مسودات الدورة الحالية بتصريح جديد</button>:null}
+   {snapshot?.expired&&snapshot.pending>0?<button type="button" disabled={busy} onClick={()=>void perform("rollover")} className="rounded border px-4 py-2">حفظ مسودات الدورة السابقة للمراجعة وإصدار تصريح جديد</button>:null}
   </div>:snapshot?.valid?<form className="space-y-3" onSubmit={event=>{event.preventDefault();void perform("capture");}}>
    <label className="block">المشترك<select aria-label="المشترك" required value={visibleInput?.subscriber??""} onChange={event=>changeInput("subscriber",event.target.value)} className="block w-full rounded border bg-[#111823] p-2"><option value="">اختر رقم المشترك</option>{snapshot.ids.map(id=><option key={id} value={id}>{id}</option>)}</select></label>
    <label className="block">قراءة العداد<input aria-label="قراءة العداد" required inputMode="decimal" value={visibleInput?.value??""} onChange={event=>changeInput("value",event.target.value)} className="block w-full rounded border bg-[#111823] p-2"/></label>

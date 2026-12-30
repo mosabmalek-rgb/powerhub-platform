@@ -225,6 +225,7 @@ const required=[
  "client/src/lib/offline-field-review-store-candidate.ts",
  "client/src/lib/offline-reading-grant-candidate.ts",
  "client/src/lib/offline-reading-runtime-store.ts",
+ "client/src/lib/offline-reading-runtime-store.test.ts",
  "client/src/pages/OfflineFieldReadingsPage.tsx",
  "client/src/pages/OfflineFieldReadingsPage.ui.test.tsx",
  "server/offline-reading-runtime-router.ts",

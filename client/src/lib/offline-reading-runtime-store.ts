@@ -1,4 +1,5 @@
 import type { OfflineReadingBinding } from "@shared/offline-reading-grant";
+import { parseReadingCycleInstant, compareReadingCycleInstants } from "@shared/reading-cycle-instant";
 import type { OfflineReadingRoster } from "@shared/offline-reading-roster";
 import { inspectCandidateReadingGrant } from "./offline-reading-grant-candidate";
 import { runFieldReadingStore } from "./offline-field-review-store-candidate";
@@ -57,4 +58,72 @@ export async function saveStoredFieldGrant(scope:FieldReadingScope,grant:FieldRe
    store.put(grant,key);set(true);
   };
  });
+}
+
+// Archive is a separate key namespace in the existing key/value store. The
+// original signed binding remains unchanged, and draft storage is never touched.
+const archivePrefix=(scope:FieldReadingScope)=>'archive:'+scopeKey(scope)+':';
+const archiveKey=(scope:FieldReadingScope,grant:FieldReadingGrant)=>archivePrefix(scope)+JSON.stringify([
+ grant.binding.tenantId,grant.binding.cycleKey,grant.binding.cycleStartAt,grant.binding.cycleEndAt,
+]);
+
+export function isLaterFieldCycle(oldGrant:FieldReadingGrant,newGrant:FieldReadingGrant,scope:FieldReadingScope){
+ if(!fieldGrantMatchesScope(oldGrant,scope)||!fieldGrantMatchesScope(newGrant,scope)||
+  oldGrant.binding.tenantId!==newGrant.binding.tenantId||oldGrant.binding.cycleKey===newGrant.binding.cycleKey||
+  oldGrant.token===newGrant.token||newGrant.expiresAt<=oldGrant.expiresAt)return false;
+ const end=parseReadingCycleInstant(oldGrant.binding.cycleEndAt),start=parseReadingCycleInstant(newGrant.binding.cycleStartAt);
+ // SQL cycle boundaries are inclusive; adjacent cycles differ by 1 microsecond.
+ return !!end&&!!start&&compareReadingCycleInstants(start,end)>0;
+}
+
+export async function archiveExpiredFieldGrantAndSave(scope:FieldReadingScope,oldGrant:FieldReadingGrant,
+ newGrant:FieldReadingGrant,publicKey:CryptoKey,stillCurrent:()=>boolean){
+ const historical=structuredClone(oldGrant),active=structuredClone(newGrant),scoped={...scope};
+ if(!stillCurrent()||!isLaterFieldCycle(historical,active,scoped))return false;
+ const startedAt=Date.now(),mono=performance.now(),now=Math.floor(startedAt/1000);
+ const oldState=await inspectCandidateReadingGrant(historical.token,{...historical,publicKey},now);
+ const newState=await inspectCandidateReadingGrant(active.token,{...active,publicKey},now);
+ if(oldState?.state!=="expired"||newState?.state!=="valid")return false;
+ const mayWrite=()=>stillCurrent()&&Math.max(Date.now(),
+  Math.max(startedAt,oldState.observedAt*1000,newState.observedAt*1000)+Math.max(0,performance.now()-mono))<active.expiresAt*1000;
+ if(!mayWrite())return false;
+ const expected=JSON.stringify(historical),key=scopeKey(scoped),archive=archiveKey(scoped,historical);
+ // One atomic transaction: either both old and new grants are durable, or
+ // the old active grant remains. A stale tab cannot replace newer state.
+ return useGrantStore<boolean>("readwrite",(store,set)=>{
+  const request=store.get(key);
+  request.onsuccess=()=>{
+   if(!mayWrite()||JSON.stringify(request.result)!==expected){set(false);return;}
+   const existing=store.get(archive);
+   existing.onsuccess=()=>{
+    if(!mayWrite()||(existing.result!==undefined&&JSON.stringify(existing.result)!==expected)){set(false);return;}
+    if(existing.result===undefined)store.add(historical,archive);
+    store.put(active,key);set(true);
+   };
+  };
+ });
+}
+
+// A failed or unauthenticated archive lookup must not be reported as empty.
+export async function readArchivedFieldGrants(scope:FieldReadingScope,tenantId:number,publicKey:CryptoKey,now:number){
+ const prefix=archivePrefix(scope);
+ const rows=await useGrantStore<FieldReadingGrant[]>("readonly",(store,set)=>{
+  const found:FieldReadingGrant[]=[];
+  const request=store.openCursor(IDBKeyRange.bound(prefix,prefix+'\uffff'));
+  request.onsuccess=()=>{
+   const cursor=request.result;
+   if(!cursor){set(found);return;}
+   const grant=cursor.value as FieldReadingGrant;
+   if(!fieldGrantMatchesScope(grant,scope)||grant.binding.tenantId!==tenantId||
+    cursor.key!==archiveKey(scope,grant)){store.transaction.abort();return;}
+   found.push(grant);cursor.continue();
+  };
+ });
+ const verified:FieldReadingGrant[]=[];
+ for(const grant of rows){
+  if((await inspectCandidateReadingGrant(grant.token,{...grant,publicKey},now))?.state!=="expired")
+   throw new Error("Historical draft custody unconfirmed");
+  verified.push(grant);
+ }
+ return verified;
 }

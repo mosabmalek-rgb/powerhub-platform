@@ -1,17 +1,17 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import OfflineFieldReadingsPage from "./OfflineFieldReadingsPage";
 
 vi.hoisted(()=>{vi.stubEnv("VITE_POWERHUB_CBA_OFFLINE_PUBLIC_JWK","test-pin");});
-const mock=vi.hoisted(()=>({online:true,lease:vi.fn(),verify:vi.fn(),durableFloor:0,drafts:vi.fn(),grant:vi.fn(),reconnect:vi.fn(),issue:vi.fn(),ack:vi.fn(),enqueue:vi.fn(),save:vi.fn(),fence:vi.fn()}));
+const mock=vi.hoisted(()=>({online:true,lease:vi.fn(),verify:vi.fn(),durableFloor:0,drafts:vi.fn(),grant:vi.fn(),reconnect:vi.fn(),issue:vi.fn(),ack:vi.fn(),enqueue:vi.fn(),save:vi.fn(),fence:vi.fn(),archiveSave:vi.fn(),archiveRead:vi.fn()}));
 vi.mock("@/_core/hooks/useAuth",()=>({useAuth:()=>({
  user:{id:7,openId:"user",role:"user",accountStatus:"active"},
  isAuthenticated:true,isOnlineAuthenticated:true,
 })}));
 vi.mock("@/lib/offline-connectivity",()=>({usePowerHubConnectivity:()=>({isOnline:mock.online,isChecking:false})}));
 vi.mock("@/lib/offline-auth",()=>({getPowerHubDeviceId:async()=>"device",getValidOfflineAuthLease:mock.lease,readOfflineAuthRevocationFence:()=>mock.fence()??null}));
-vi.mock("@/lib/offline-reading-runtime-store",()=>({importFieldReadingPublicPin:async()=>({}),readStoredFieldGrant:mock.grant,saveStoredFieldGrant:mock.save,fieldGrantMatchesScope:(grant:any,scope:any)=>grant.binding.siteId===scope.siteId}));
+vi.mock("@/lib/offline-reading-runtime-store",()=>({importFieldReadingPublicPin:async()=>({}),readStoredFieldGrant:mock.grant,saveStoredFieldGrant:mock.save,archiveExpiredFieldGrantAndSave:mock.archiveSave,readArchivedFieldGrants:mock.archiveRead,fieldGrantMatchesScope:(grant:any,scope:any)=>grant.binding.siteId===scope.siteId}));
 vi.mock("@/lib/offline-reading-grant-candidate",()=>({
  authorizeCandidateReadingGrant:mock.verify,
  enqueueCandidateGrantReading:mock.enqueue,
@@ -27,6 +27,7 @@ vi.mock("@/lib/trpc",()=>({trpc:{powerhub:{offlineReadings:{
  issue:{useMutation:()=>({mutateAsync:mock.issue})},reconnectReview:{useMutation:()=>({mutateAsync:mock.reconnect})},
 }}}}));
 vi.mock("@/lib/offline-sync-lock",()=>({withOfflineSyncLock:async(_:unknown,work:()=>Promise<unknown>)=>({acquired:true,value:await work()})}));
+beforeEach(()=>{mock.archiveRead.mockResolvedValue([]);});
 afterEach(()=>{cleanup();mock.durableFloor=0;vi.unstubAllGlobals();vi.unstubAllEnvs();vi.useRealTimers();vi.resetAllMocks();});
 
 it("does not read drafts for a grant that failed authentication",async()=>{
@@ -510,4 +511,43 @@ it("refuses a grant returned after a peer-tab logout",async()=>{
  await act(async()=>{finish({token:"new",binding:{siteId:11}});});
  expect(mock.save).not.toHaveBeenCalled();
  expect(screen.queryByText(/تم حفظ تصريح القراءات/)).toBeNull();
+});
+
+it("retains old-cycle drafts and exposes a separate new cycle without sending them",async()=>{
+ vi.stubGlobal("navigator",{...navigator,locks:{},onLine:true});mock.online=true;
+ const old={token:"old",expiresAt:Math.floor(Date.now()/1000)-10,binding:{siteId:11,tenantId:2,cycleKey:"old"},roster:{ids:[23]}};
+ const fresh={...old,token:"fresh",expiresAt:Math.floor(Date.now()/1000)+100,binding:{...old.binding,cycleKey:"fresh"}};
+ mock.grant.mockResolvedValue(old);mock.verify.mockResolvedValue({roster:[23]});
+ mock.drafts.mockImplementation(async(binding)=>binding.cycleKey==="old"?[first]:[]);
+ mock.issue.mockResolvedValue(fresh);
+ mock.archiveSave.mockImplementation(async()=>{mock.grant.mockResolvedValue(fresh);mock.archiveRead.mockResolvedValue([old]);return true;});
+ render(<OfflineFieldReadingsPage siteId={11}/>);await act(async()=>{});
+ expect((screen.getByRole("button",{name:"إصدار أو تجديد التصريح"}) as HTMLButtonElement).disabled).toBe(true);
+ await act(async()=>{fireEvent.click(screen.getByRole("button",{name:"حفظ مسودات الدورة السابقة للمراجعة وإصدار تصريح جديد"}));});
+ expect(mock.archiveSave).toHaveBeenCalledExactlyOnceWith({userId:"user",userPk:7,siteId:11,deviceId:"device"},old,fresh,expect.anything(),expect.any(Function));
+ expect(screen.getByText(/مسودات دورات سابقة محفوظة للمراجعة: 1/)).toBeTruthy();
+ expect(screen.getByText(/المسودات: 0/)).toBeTruthy();
+ expect(mock.reconnect).not.toHaveBeenCalled();expect(mock.ack).not.toHaveBeenCalled();expect(mock.save).not.toHaveBeenCalled();
+});
+it.each(["cas-denied","peer-logout"])("retains the active historical grant on %s",async(mode)=>{
+ vi.stubGlobal("navigator",{...navigator,locks:{},onLine:true});mock.online=true;
+ const old={token:"old",expiresAt:Math.floor(Date.now()/1000)-10,binding:{siteId:11,tenantId:2,cycleKey:"old"},roster:{ids:[23]}};
+ const fresh={...old,token:"fresh",expiresAt:Math.floor(Date.now()/1000)+100,binding:{...old.binding,cycleKey:"fresh"}};
+ mock.grant.mockResolvedValue(old);mock.verify.mockResolvedValue({roster:[23]});mock.drafts.mockResolvedValue([first]);
+ mock.issue.mockImplementation(async()=>{if(mode==="peer-logout")mock.fence.mockReturnValue("rotated");return fresh;});
+ mock.archiveSave.mockResolvedValue(false);
+ render(<OfflineFieldReadingsPage siteId={11}/>);await act(async()=>{});
+ await act(async()=>{fireEvent.click(screen.getByRole("button",{name:"حفظ مسودات الدورة السابقة للمراجعة وإصدار تصريح جديد"}));});
+ expect(mock.archiveSave).toHaveBeenCalledTimes(mode==="cas-denied"?1:0);
+ expect(mock.reconnect).not.toHaveBeenCalled();expect(mock.ack).not.toHaveBeenCalled();expect(mock.save).not.toHaveBeenCalled();
+ expect(screen.queryByText(/حُفظت المسودات التاريخية دون إرسال/)).toBeNull();
+});
+it("does not claim an empty history when custody cannot be verified",async()=>{
+ vi.stubGlobal("navigator",{...navigator,locks:{},onLine:true});mock.online=true;
+ mock.grant.mockResolvedValue({token:"test",expiresAt:Math.floor(Date.now()/1000)+100,binding:{siteId:11,tenantId:2},roster:{ids:[23]}});
+ mock.verify.mockResolvedValue({roster:[23]});mock.drafts.mockResolvedValue([]);
+ mock.archiveRead.mockRejectedValue(new Error("unavailable"));
+ render(<OfflineFieldReadingsPage siteId={11}/>);await act(async()=>{});
+ expect(screen.getByText(/تعذر التحقق من المسودات التاريخية/)).toBeTruthy();
+ expect(screen.queryByText(/مسودات دورات سابقة محفوظة للمراجعة: 0/)).toBeNull();
 });
