@@ -779,6 +779,7 @@ END $http_reconcile$;
 ROLLBACK;
 SQL
  runtime_sql -qAt < supabase/tests/pr359_cba_accounting_document_closure.sql > "$work/local-accounting-document-closure.json"; echo 'PR359_CBA_INDEPENDENT_CORRECTION_HTTP_REPLAY_PASS; real loopback PostgREST; no hosted or tRPC acceptance'
+ sed '/^-- @CBA_MOBILE_CHRONOLOGY_CANDIDATE@$/r supabase/tests/fixtures/pr359_cba_mobile_chronology_candidate.sql' supabase/tests/pr359_cba_mobile_chronology_boundary.sql | runtime_sql
  runtime_sql < supabase/tests/pr359_cba_sms_receipt_claim_boundary.sql
  sed -e '/^-- @CBA_SMS_PROVIDER_CONFIG_LEASE_CANDIDATE@$/r supabase/tests/fixtures/pr359_cba_sms_provider_config_lease_candidate.sql' \
   -e '/^-- @CBA_SMS_STARTED_CONFIG_CUSTODY_BOUNDARY@$/r supabase/tests/pr359_cba_sms_started_config_custody_boundary.sql' \

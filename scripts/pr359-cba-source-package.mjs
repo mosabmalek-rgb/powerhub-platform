@@ -66,6 +66,8 @@ const candidateRoots=[
  "supabase/tests/pr359_cba_sms_started_config_custody_boundary.sql",
  "supabase/tests/fixtures/pr359_cba_sms_started_config_custody_candidate.sql",
  "scripts/pr359-cba-sms-custody-race.sh",
+ "supabase/tests/pr359_cba_mobile_chronology_boundary.sql",
+ "supabase/tests/fixtures/pr359_cba_mobile_chronology_candidate.sql",
  "supabase/tests/pr359_cba_sms_unresolved_claim_boundary.sql",
  "supabase/tests/fixtures/pr359_cba_sms_unresolved_claim_candidate.sql",
  "server/notification-worker.ts",

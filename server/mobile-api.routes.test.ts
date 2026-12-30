@@ -264,6 +264,19 @@ describe("Mobile API subscribers route", () => {
     return res;
   }
 
+  it("returns an explicit conflict for a reading older than a newer approved reading",async()=>{
+    state.rpc.mockResolvedValue({data:null,error:{code:"P0001",message:"MOBILE_READING_OUT_OF_ORDER"}});
+    const req={ip:"127.0.0.1",socket:{remoteAddress:"127.0.0.1"},headers:{authorization:`Bearer ${await accessToken()}`},
+      body:{clientOperationId:"550e8400-e29b-41d4-a716-446655440000",branchId:12,subscriberId:201,
+      readingValue:"1250.50",readingAt:"2026-11-02T08:30:00.000Z",captureMethod:"manual"}} as unknown as Request;
+    const res=responseRecorder();
+    await readingHandler(req,res as unknown as Response);
+    expect(res.statusCode).toBe(409);
+    expect(res.body).toMatchObject({error:{code:"MOBILE_READING_OUT_OF_ORDER"}});
+    expect(state.rpc).toHaveBeenCalledWith("powerhub_mobile_create_field_reading",expect.objectContaining({p_subscriber_id:201,p_reading_at:"2026-11-02T08:30:00.000Z"}));
+    expect(state.upload).not.toHaveBeenCalled();expect(state.remove).not.toHaveBeenCalled();
+  });
+
   it.each([false,true])("uses the atomic RPC to verify existing reading intent without redundant upload: %s", async (changed) => {
     const previous = state.resolve.getMockImplementation();
     state.resolve.mockImplementation(async (table: string, query: any, terminal: string) => {

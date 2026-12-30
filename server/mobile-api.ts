@@ -1107,6 +1107,7 @@ export function registerMobileApi(app: Express) {
       if (message.includes("READING_ALREADY_EXISTS_IN_CYCLE") || message.includes("meter_readings_one_operational_reading_per_cycle")) {
         return sendError(res, 409, "READING_ALREADY_EXISTS_IN_CYCLE", "توجد قراءة غير مرفوضة لهذا المشترك في دورة القراءة نفسها.");
       }
+      if (code === "P0001" && message === "MOBILE_READING_OUT_OF_ORDER") return sendError(res, 409, "MOBILE_READING_OUT_OF_ORDER", "توجد قراءة معتمدة أحدث من تاريخ القراءة الحالية؛ يلزم مراجعة التاريخ دون تغيير المسودة.");
       if (message.includes("READING_BELOW_PREVIOUS")) return sendError(res, 409, "READING_BELOW_PREVIOUS", "القراءة الحالية أقل من القراءة المعتمدة السابقة.");
       if (message.includes("READING_RESET_NOTES_REQUIRED")) return sendError(res, 400, "READING_RESET_NOTE_REQUIRED", "أدخل ملاحظة تشرح إعادة ضبط سجل القراءة.");
       if (message.includes("MOBILE_READING_IDEMPOTENCY_KEY_REUSED")) return sendError(res, 409, "IDEMPOTENCY_KEY_REUSED", "معرف العملية مستخدم لعملية أخرى.");

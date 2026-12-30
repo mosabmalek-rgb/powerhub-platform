@@ -157,6 +157,7 @@ export const offlineReadingRuntimeRouter=router({
      p_capture_method:"manual",p_image_key:null,p_image_hash:null,p_notes:null,p_is_reading_reset:false,p_field_verified:false,
      p_actor_tenant_role:"technician",p_latitude:null,p_longitude:null,
     });
+    if(error?.code==="P0001"&&error.message==="MOBILE_READING_OUT_OF_ORDER")throw new TRPCError({code:"CONFLICT",message:"توجد قراءة معتمدة أحدث من تاريخ القراءة الحالية؛ يلزم مراجعة التاريخ دون تغيير المسودة."});
     if(error?.code==="23505")throw new TRPCError({code:"CONFLICT"});
     if(error?.code==="42501")throw denied();
     if(error)throw serviceUnavailable();
