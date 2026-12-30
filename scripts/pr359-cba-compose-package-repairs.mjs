@@ -13,6 +13,8 @@ const oldProvisioning = `insert into public.tenants(name,slug,status)
 const newProvisioning = `insert into public.tenants(name,slug,status,package_code)
  values(p_tenant_name,p_slug,case when p_subscription_status='cancelled' then 'suspended' else 'active' end,v_package_code)`;
 const repairs = [
+ ["public","powerhub_save_tenant_tweetsms_account",8,"e78cfe644bc00d8bb85f2b09ff9765da1bb6a4be9b4d84329e13b25bdcf98747","18900b2ee4314268a3957e95ad74622de1458f389ca4cbb3e61341653693097f","  v_exists := found;\n  if v_exists then\n","  v_exists := found;\n  if v_exists then\n  if v_account.sms_dispatch_lease_until > now() then\n    raise exception 'TWEETSMS_DISPATCH_LEASE_ACTIVE' using errcode = 'P0001';\n  end if;\n"],
+ ["public","powerhub_record_tenant_tweetsms_test",6,"88b9c2292fa66bd7e996ad19bd4138f7c0ec0537dba68996a67cbc4e9bd25bf1","c9de9e4e8f6b9d15f214a43544056e0336a8fba9a4e0a20aa8111da51cfaee01","  if not found then raise exception 'TWEETSMS_ACCOUNT_NOT_FOUND' using errcode = 'P0001'; end if;\n","  if not found then raise exception 'TWEETSMS_ACCOUNT_NOT_FOUND' using errcode = 'P0001'; end if;\n  if v_account.sms_dispatch_lease_until > now() then\n    raise exception 'TWEETSMS_DISPATCH_LEASE_ACTIVE' using errcode = 'P0001';\n  end if;\n"],
  ["private","chat_broadcast_message_event",0,"7a9a2182b1b222930e5411cbcbf9243eeb0ca15282fd448c78ec6b8d2bf3b3d5","1cb4879834aad01e86abc4a7908782af88990527fe1d8fcf647f6f2dd3e8ad93",`
 begin
   perform realtime.broadcast_changes(

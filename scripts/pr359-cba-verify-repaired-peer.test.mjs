@@ -17,23 +17,25 @@ function fixture(){
   ["private","function","private.chat_create_inbox_notification_for_message()"],
   ["public","function",signature(20)],["public","function",signature(21)],
   ["private","function","private.chat_broadcast_message_event()"],["private","function","private.chat_broadcast_receipt_event()"],
+  ["public","function","powerhub_save_tenant_tweetsms_account(bigint,bigint,text,text,text,text,integer,boolean)"],
+  ["public","function","powerhub_record_tenant_tweetsms_test(bigint,bigint,timestamp with time zone,boolean,integer,text)"],
   ["public","function","unrelated()"],["public","relation","public.tenants#r"]
  ].map(([schema,kind,id],i)=>({schema,kind,id,definition_sha256:"a".repeat(64),owner:"postgres",acl_grants:[["service_role","EXECUTE"]]}));
  const original={objects,creationDefaults:[{role:"postgres"}],managedRootDependencyEdges:[{identity:"public.tenants#r"}]};
  physicalToast(original,100);
  const repaired=structuredClone(original);
  physicalToast(repaired,999);
- for(const o of repaired.objects.slice(0,5))o.definition_sha256="b".repeat(64);
+ for(const o of repaired.objects.slice(0,7))o.definition_sha256="b".repeat(64);
  return {original,repaired};
 }
-test("accepts only the five exact function bodies with unchanged metadata",()=>{
+test("accepts only the seven exact function bodies with unchanged metadata",()=>{
  const {original,repaired}=fixture();
- assert.equal(verifyPeerCatalog(original,repaired).length,5);
+ assert.equal(verifyPeerCatalog(original,repaired).length,7);
 });
 test("rejects unchanged body, extra body, owner, ACL and dependency drift",()=>{
  for(const mutate of [
   r=>r.objects[0].definition_sha256="a".repeat(64),
-  r=>r.objects[5].definition_sha256="c".repeat(64),
+  r=>r.objects[7].definition_sha256="c".repeat(64),
   r=>r.objects[1].owner="service_role",r=>r.objects[2].acl_grants=[],
   r=>r.managedRootDependencyEdges=[],r=>r.objects.pop(),r=>r.objects.push(r.objects[2])
  ]){
