@@ -100,6 +100,24 @@ describe("external scheduler receiver over loopback HTTP (all workers stubbed)",
     expect(liveness.status).toBe(200);
     assertNoWorker();
   });
+  it.each([
+    ["SUPABASE_URL", "https://wfsaitbkrxjufhihjyim.supabase.co"],
+    ["VITE_SUPABASE_URL", "https://wfsaitbkrxjufhihjyim.supabase.co"],
+    ["POWERHUB_APPROVED_SUPABASE_ORIGIN", "https://wfsaitbkrxjufhihjyim.supabase.co"],
+    ["POWERHUB_CLEAN_LAUNCH_PHASE", ""],
+  ])("keeps prepared launch scheduler ingress inert even with explicit unpause (%s)", async (field, value) => {
+    vi.stubEnv(field, value);
+    vi.stubEnv("POWERHUB_PAUSE_SCHEDULED_JOBS", "false");
+    for (const pages of ["1", "0"]) {
+      vi.stubEnv("POWERHUB_CLOUDFLARE_PAGES", pages);
+      for (const path of Object.values(paths)) {
+        const response = await scheduled(path, "POST", "Bearer "+secret, { dryRun: false });
+        expect(response.status).toBe(410);
+        await expect(response.json()).resolves.toEqual({ error: "scheduled_jobs_disabled" });
+      }
+    }
+    assertNoWorker();
+  });
   it("restores the scheduled path only after an explicit unpause without bypassing authorization", async () => {
     vi.stubEnv("POWERHUB_PAUSE_SCHEDULED_JOBS", "false");
     expect((await scheduled(paths.invoice,"POST","Bearer wrong")).status).toBe(401);

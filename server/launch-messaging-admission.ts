@@ -1,5 +1,5 @@
 // Preparation is not permission to dispatch. An explicit phase, including
-// an unsupported or partial value, never authorizes a provider operation.
+// an unsupported or partial value, never authorizes a provider operation or legacy ingress.
 const cleanLaunchHost = "wfsaitbkrxjufhihjyim.supabase.co";
 
 export function cleanLaunchMessagingBlocked(env: NodeJS.ProcessEnv = process.env): boolean {

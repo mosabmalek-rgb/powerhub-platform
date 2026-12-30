@@ -35,7 +35,10 @@ For Pages preparation explicitly configure `POWERHUB_PAUSE_SCHEDULED_JOBS=true`.
 Pages blocks legacy scheduled routes when the value is missing, malformed, or
 different in the runtime. An explicit `false` would also require a matching
 runtime `CRON_SECRET` and separate cutover authorization; this guard is not
-evidence of producer isolation or permission to enable it.
+evidence of producer isolation or permission to enable it. On the selected
+clean launch project (or any explicitly marked preparation phase), Express
+also rejects all scheduled ingress, regardless of Pages mode, pause flag or
+legacy bearer. This includes both retention routes, not just messaging.
 The Pages candidate also refuses inbound WhatsApp verification and delivery
 callbacks by default, before parsing the request or invoking the existing
 handler. Keep `POWERHUB_PAGES_WHATSAPP_INGRESS` unset during preparation.
@@ -44,7 +47,9 @@ verification and authorization intact. Set that value only during a separately
 approved provider handoff after proving old receiver isolation and reconciling
 outstanding deliveries. This gate is independent of scheduler pause and does
 not block outbound sends or prove old credentials have been retired. Non-Pages
-runtimes keep their existing behavior.
+runtimes keep their existing behavior except the selected clean launch project
+and explicit preparation phases, which reject all callbacks before parsing and
+limiter access even if the legacy enable flag is present.
 
 Keep `POWERHUB_PAGES_SMS_DISPATCH` unset during preparation. The current
 TweetSMS delivery worker, including manual and invoice retry paths, skips a

@@ -178,3 +178,31 @@ it("reports a temporary failure when the callback status update cannot be saved"
     ["tenant_id", tenantId], ["channel", "whatsapp"], ["provider_message_id", providerId],
   ]);
 });
+
+it.each([
+  ["SUPABASE_URL", "https://wfsaitbkrxjufhihjyim.supabase.co"],
+  ["VITE_SUPABASE_URL", "https://wfsaitbkrxjufhihjyim.supabase.co"],
+  ["POWERHUB_APPROVED_SUPABASE_ORIGIN", "https://wfsaitbkrxjufhihjyim.supabase.co"],
+  ["POWERHUB_CLEAN_LAUNCH_PHASE", ""],
+])("keeps prepared launch callback ingress inert even with a legacy enable flag (%s)", async (field, value) => {
+  vi.stubEnv(field, value);
+  vi.stubEnv("POWERHUB_PAGES_WHATSAPP_INGRESS", "enabled");
+  for (const pages of ["1", "0"]) {
+    vi.stubEnv("POWERHUB_CLOUDFLARE_PAGES", pages);
+    for (const method of ["GET", "POST"] as const) {
+      const response = await webhook(method);
+      expect(response.status).toBe(410);
+      await expect(response.json()).resolves.toEqual({ error: "whatsapp_ingress_disabled" });
+    }
+    // Verify the admission uses the mounted, case-insensitive path and
+    // runs before JSON parsing, completely independently of the DB limiter.
+    const invalid = await fetch(new URL("/API/WEBHOOKS/WHATSAPP/20/", origin), {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: "{",
+      signal: AbortSignal.timeout(5000),
+    });
+    expect(invalid.status).toBe(410);
+    await expect(invalid.json()).resolves.toEqual({ error: "whatsapp_ingress_disabled" });
+  }
+  expect(mock.rpc).not.toHaveBeenCalled();
+  expect(mock.from).not.toHaveBeenCalled();
+});

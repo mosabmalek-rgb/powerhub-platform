@@ -14,6 +14,7 @@ import { isVercelRuntime } from "./runtime";
 import { registerBrandAssetProxy } from "./storageProxy";
 import { healthHandler, readinessHandler } from "./health";
 import { b5TraceMiddleware } from "../b5-request-trace";
+import { cleanLaunchMessagingBlocked as cleanLaunchPreparationBlocked } from "../launch-messaging-admission";
 
 function isPortAvailable(port: number): Promise<boolean> {
   return new Promise(resolve => {
@@ -56,17 +57,20 @@ export function createPowerHubApp() {
   });
   // The clean launch can leave legacy scheduled ingress paused even if an
   // old scheduler still has a valid bearer or reaches the new app origin.
-  // Only non-Pages deployments retain the legacy unset default.
+  // Only unrelated non-Pages deployments retain the legacy unset default.
+  // The selected launch target stays inert even with a valid legacy secret
+  // and explicit unpause; a separate cutover must replace this admission.
   app.use("/api/scheduled", (_req, res, next) => {
     const pause = process.env.POWERHUB_PAUSE_SCHEDULED_JOBS;
-    if (pause === "false" || (pause === undefined && process.env.POWERHUB_CLOUDFLARE_PAGES !== "1")) return next();
+    if (!cleanLaunchPreparationBlocked() &&
+        (pause === "false" || (pause === undefined && process.env.POWERHUB_CLOUDFLARE_PAGES !== "1"))) return next();
     return res.status(410).json({ error: "scheduled_jobs_disabled" });
   });
   // Keep the same Express route for admission and both existing handlers.
   const whatsappWebhookPath = "/api/webhooks/whatsapp/:tenantId";
   app.all(whatsappWebhookPath, (_req, res, next) => {
-    if (process.env.POWERHUB_CLOUDFLARE_PAGES === "1" &&
-        process.env.POWERHUB_PAGES_WHATSAPP_INGRESS !== "enabled") {
+    if (cleanLaunchPreparationBlocked() || (process.env.POWERHUB_CLOUDFLARE_PAGES === "1" &&
+        process.env.POWERHUB_PAGES_WHATSAPP_INGRESS !== "enabled")) {
       return res.status(410).json({ error: "whatsapp_ingress_disabled" });
     }
     return next();
