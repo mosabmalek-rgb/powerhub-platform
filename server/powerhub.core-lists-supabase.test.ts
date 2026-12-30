@@ -1908,6 +1908,29 @@ describe("قوائم التشغيل الأساسية عبر Supabase", () => {
     expect(state.inserts.some((entry) => entry.table === "notification_messages")).toBe(false);
   });
 
+  it.each([
+    ["P0001","MOBILE_READING_STALE_BASELINE","CONFLICT","تغيرت القراءة السابقة المعتمدة؛ راجع القراءة قبل الاعتماد."],
+    ["P0001","MOBILE_READING_OUT_OF_ORDER","CONFLICT","توجد قراءة معتمدة بتاريخ أحدث؛ يلزم مراجعة القراءة."],
+    ["P0001","MOBILE_READING_PROVENANCE_UNVERIFIED","CONFLICT","تعذر التحقق من مصدر القراءة الميدانية؛ يلزم مراجعتها."],
+    ["23505","MOBILE_READING_STALE_BASELINE","INTERNAL_SERVER_ERROR","تعذر اعتماد القراءة في Supabase."],
+    ["P0001","MOBILE_READING_STALE_BASELINE_suffix","INTERNAL_SERVER_ERROR","تعذر اعتماد القراءة في Supabase."]
+  ])("maps exact mobile approval denial %s %s without subsequent writes", async (dbCode,dbMessage,code,message) => {
+    const originalRpc=state.client.rpc;
+    state.client.rpc=vi.fn(async (name: string,args: unknown)=>{
+      if(name==="powerhub_approve_reading"){
+        state.rpcCalls.push({name,args});
+        return {data:null,error:{code:dbCode,message:dbMessage}};
+      }
+      return originalRpc(name,args);
+    });
+    try {
+      const caller=powerhubRouter.createCaller({ user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never, req: {} as never, res: {} as never });
+      await expect(caller.readings.approve({siteId:10,readingId:60,baseVersion:1,sendNow:false})).rejects.toMatchObject({code,message});
+      expect(state.rpcCalls).toEqual([expect.objectContaining({name:"powerhub_approve_reading"})]);
+      expect(state.inserts.some(x=>x.table==="notification_messages"||x.table==="invoices")).toBe(false);
+    } finally {state.client.rpc=originalRpc;}
+  });
+
   it("يسجل التحصيل الذري عبر Supabase من دون MySQL", async () => {
     const caller = powerhubRouter.createCaller({ user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never, req: {} as never, res: {} as never });
     await expect(caller.payments.create({ siteId: 10, subscriberId: 30, invoiceId: 70, paymentNo: "PAY-202608-0001", amount: 25, paymentMethod: "cash", companyAccountId: 90, clientOperationId: "55555555-5555-4555-8555-555555555555" }))

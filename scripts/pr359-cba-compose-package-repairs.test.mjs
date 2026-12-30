@@ -20,10 +20,10 @@ test("refuses missing, mismatched or non-UTF-8 import without composing",()=>{
 
 const inputPath=process.env.CBA_VERIFIED_IMPORT_TEST_FILE;
 const expected=process.env.CBA_VERIFIED_IMPORT_TEST_SHA256;
-test("exact archive composition repairs eleven bodies and does not change other bytes", {skip: !inputPath},()=>{
+test("exact archive composition repairs twelve bodies and does not change other bytes", {skip: !inputPath},()=>{
  const input=readFileSync(inputPath);
  const result=composePackageRepairs(input,expected);
- assert.equal(result.changes.length,11);
+ assert.equal(result.changes.length,12);
  assert.ok(result.remainingFixtureOnlyRoutines>0);
  for(const flag of ["hostedInstallAuthorized","disposableRestoreVerified","releaseAuthorized"]) assert.equal(result[flag],false);
  assert.equal(result.draftSha256,hash(result.draftSql));
@@ -54,7 +54,7 @@ test("unified receipt binds the exact repaired draft to archive and revision wit
  const revision="a".repeat(40);
  const {draftSql,...source}=composePackageRepairs(input,expected);
  const roots=catalog.objects.filter(o=>o.kind==="function"&&(
-  (o.schema==="public"&&["powerhub_save_tenant_tweetsms_account(bigint,bigint,text,text,text,text,integer,boolean)","powerhub_record_tenant_tweetsms_test(bigint,bigint,timestamp with time zone,boolean,integer,text)","powerhub_mark_sms_provider_request_started(bigint,bigint,integer)","powerhub_resolve_sms_needs_review(bigint,bigint,text,text)","powerhub_claim_sms_notification(bigint,bigint)","powerhub_mobile_create_field_reading(bigint,bigint,bigint,bigint,uuid,timestamp with time zone,numeric,text,text,text,text,boolean,boolean,text,double precision,double precision)"].includes(o.id)) ||
+  (o.schema==="public"&&["powerhub_save_tenant_tweetsms_account(bigint,bigint,text,text,text,text,integer,boolean)","powerhub_record_tenant_tweetsms_test(bigint,bigint,timestamp with time zone,boolean,integer,text)","powerhub_mark_sms_provider_request_started(bigint,bigint,integer)","powerhub_resolve_sms_needs_review(bigint,bigint,text,text)","powerhub_claim_sms_notification(bigint,bigint)","powerhub_mobile_create_field_reading(bigint,bigint,bigint,bigint,uuid,timestamp with time zone,numeric,text,text,text,text,boolean,boolean,text,double precision,double precision)","powerhub_enforce_single_reading_per_cycle()"].includes(o.id)) ||
   (o.schema==="private"&&["private.chat_create_inbox_notification_for_message()","private.chat_broadcast_message_event()","private.chat_broadcast_receipt_event()"].includes(o.id))||
   (o.schema==="public"&&o.id.startsWith("powerhub_admin_complete_generator_owner_provisioning(")&&[20,21].includes(o.id.split(",").length))
  ));
@@ -66,7 +66,7 @@ test("unified receipt binds the exact repaired draft to archive and revision wit
  const result=verifyRepairedPackageReceipt(revision,input,catalog,receipt);
  assert.equal(result.repairedDraftSha256,hash(draftSql));
  assert.equal(result.archiveIsUnrepaired,true);
- assert.equal(result.repairCount,11);
+ assert.equal(result.repairCount,12);
  assert.equal(result.hostedInstallAuthorized,false);
  assert.equal("draftSql" in result,false);
  for(const changed of [

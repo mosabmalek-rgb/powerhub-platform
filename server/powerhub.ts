@@ -3401,6 +3401,9 @@ export const powerhubRouter = router({
         if (errorText.includes("READING_OUT_OF_SCOPE")) throw new TRPCError({ code: "NOT_FOUND", message: "القراءة لا تتبع للمحطة المحددة." });
         if (errorText.includes("READING_NOT_PENDING")) throw new TRPCError({ code: "PRECONDITION_FAILED", message: "يمكن اعتماد القراءات بانتظار المراجعة فقط." });
         if (errorText.includes("READING_VERSION_CONFLICT")) throw new TRPCError({ code: "CONFLICT", message: "تم تعديل القراءة من جهة أخرى؛ حدّث البيانات ثم أعد المحاولة." });
+        if (error?.code === "P0001" && error.message === "MOBILE_READING_STALE_BASELINE") throw new TRPCError({ code: "CONFLICT", message: "تغيرت القراءة السابقة المعتمدة؛ راجع القراءة قبل الاعتماد." });
+        if (error?.code === "P0001" && error.message === "MOBILE_READING_OUT_OF_ORDER") throw new TRPCError({ code: "CONFLICT", message: "توجد قراءة معتمدة بتاريخ أحدث؛ يلزم مراجعة القراءة." });
+        if (error?.code === "P0001" && error.message === "MOBILE_READING_PROVENANCE_UNVERIFIED") throw new TRPCError({ code: "CONFLICT", message: "تعذر التحقق من مصدر القراءة الميدانية؛ يلزم مراجعتها." });
         throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر اعتماد القراءة في Supabase." });
       }),
   }),

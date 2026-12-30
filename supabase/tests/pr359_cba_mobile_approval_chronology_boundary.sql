@@ -62,7 +62,7 @@ BEGIN
  SELECT x.cycle_start_at INTO STRICT new_at FROM public.powerhub_cycle_for_reading(t,s,now())x;old_at:=new_at-interval '1 microsecond';
  SELECT id INTO STRICT old_a FROM public.meter_readings WHERE tenant_id=t AND subscriber_id=a AND reading_at=old_at;SELECT id,client_operation_id::uuid INTO STRICT new_a,original_op FROM public.meter_readings WHERE tenant_id=t AND subscriber_id=a AND reading_at=new_at;
  SELECT id INTO STRICT old_b FROM public.meter_readings WHERE tenant_id=t AND subscriber_id=b AND reading_at=old_at;SELECT id INTO STRICT new_b FROM public.meter_readings WHERE tenant_id=t AND subscriber_id=b AND reading_at=new_at;SELECT id INTO STRICT old_c FROM public.meter_readings WHERE tenant_id=t AND subscriber_id=c AND reading_at=old_at;
- money_before:=ARRAY[(SELECT count(*) FROM public.invoices WHERE tenant_id=t),(SELECT count(*) FROM public.payments WHERE tenant_id=t),(SELECT count(*) FROM public.account_transactions WHERE tenant_id=t),(SELECT count(*) FROM public.financial_gl_entries WHERE tenant_id=t)];
+ money_before:=ARRAY[(SELECT count(*) FROM public.invoices WHERE tenant_id=t),(SELECT count(*) FROM public.payments WHERE tenant_id=t),(SELECT count(*) FROM public.account_transactions WHERE tenant_id=t),(SELECT count(*) FROM public.financial_gl_entries WHERE tenant_id=t),(SELECT count(*) FROM public.notification_messages WHERE tenant_id=t)];
  op:=gen_random_uuid();SELECT count(*) INTO audit_before FROM public.audit_logs WHERE tenant_id=t;denied:=false;
  BEGIN PERFORM * FROM public.powerhub_mobile_create_field_reading(t,s,reader_id,b,op,old_at,71,'manual',NULL,NULL,NULL,false,false,'technician',NULL,NULL);
  EXCEPTION WHEN SQLSTATE '23505' THEN IF SQLERRM<>'READING_ALREADY_EXISTS_IN_CYCLE' THEN RAISE;END IF;denied:=true;END;
@@ -71,6 +71,15 @@ BEGIN
  SELECT to_jsonb(r) INTO STRICT prior FROM public.meter_readings r WHERE id=new_a;SELECT count(*) INTO audit_before FROM public.audit_logs WHERE tenant_id=t;denied:=false;
  BEGIN PERFORM * FROM public.powerhub_approve_reading(t,s,owner_id,new_a,1);EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'MOBILE_READING_STALE_BASELINE' THEN RAISE;END IF;denied:=true;END;
  IF NOT denied OR (SELECT to_jsonb(r) FROM public.meter_readings r WHERE id=new_a) IS DISTINCT FROM prior OR (SELECT count(*) FROM public.audit_logs WHERE tenant_id=t)<>audit_before THEN RAISE EXCEPTION 'CB_A_APPROVAL_CHRONOLOGY_STALE_CHANGED';END IF;
+ -- The actual atomic approval+invoice routine must hit the same trigger
+ -- before issuing an invoice or creating a notification.
+ denied:=false;
+ BEGIN PERFORM * FROM public.powerhub_approve_and_issue_mobile_reading(t,s,owner_id,new_a,1,now()+interval '14 days',to_char(new_at AT TIME ZONE 'Asia/Gaza','YYYY-MM'),0);
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN IF SQLERRM<>'MOBILE_READING_STALE_BASELINE' THEN RAISE;END IF;denied:=true;END;
+ IF NOT denied OR (SELECT to_jsonb(r) FROM public.meter_readings r WHERE id=new_a) IS DISTINCT FROM prior
+ OR (SELECT count(*) FROM public.audit_logs WHERE tenant_id=t)<>audit_before
+ OR ARRAY[(SELECT count(*) FROM public.invoices WHERE tenant_id=t),(SELECT count(*) FROM public.payments WHERE tenant_id=t),(SELECT count(*) FROM public.account_transactions WHERE tenant_id=t),(SELECT count(*) FROM public.financial_gl_entries WHERE tenant_id=t),(SELECT count(*) FROM public.notification_messages WHERE tenant_id=t)] IS DISTINCT FROM money_before
+ THEN RAISE EXCEPTION 'CB_A_APPROVAL_CHRONOLOGY_ATOMIC_INVOICE_EFFECT';END IF;
  SELECT * INTO STRICT ar FROM public.powerhub_update_pending_reading(t,s,owner_id,new_a,1,100,new_at,NULL);
  IF ar.consumption_kwh IS DISTINCT FROM 30::numeric OR NOT EXISTS(SELECT FROM public.meter_readings WHERE id=new_a AND status='pending_review' AND version_no=2 AND previous_reading_value=70 AND consumption_kwh=30) THEN RAISE EXCEPTION 'CB_A_APPROVAL_CHRONOLOGY_EXPLICIT_EDIT';END IF;
  SELECT * INTO STRICT ar FROM public.powerhub_approve_reading(t,s,owner_id,new_a,2);IF ar.reading_id<>new_a OR ar.version_no<>3 OR NOT EXISTS(SELECT FROM public.meter_readings WHERE id=new_a AND status='approved' AND previous_reading_value=70 AND consumption_kwh=30 AND version_no=3) THEN RAISE EXCEPTION 'CB_A_APPROVAL_CHRONOLOGY_REVIEW_APPROVE';END IF;
@@ -85,7 +94,7 @@ BEGIN
  IF NOT denied OR (SELECT to_jsonb(r) FROM public.meter_readings r WHERE id=old_b) IS DISTINCT FROM prior OR (SELECT count(*) FROM public.audit_logs WHERE tenant_id=t)<>audit_before THEN RAISE EXCEPTION 'CB_A_APPROVAL_CHRONOLOGY_OUT_OF_ORDER_CHANGED';END IF;
  SELECT * INTO STRICT ar FROM public.powerhub_approve_reading(t,s,owner_id,old_c,1);
  IF ar.reading_id<>old_c OR ar.version_no<>2 OR EXISTS(SELECT FROM public.audit_logs WHERE tenant_id=t AND entity_type='meter_reading' AND entity_id=old_c::text AND action='mobile_create') THEN RAISE EXCEPTION 'CB_A_APPROVAL_CHRONOLOGY_NONMOBILE_CHANGED';END IF;
- IF ARRAY[(SELECT count(*) FROM public.invoices WHERE tenant_id=t),(SELECT count(*) FROM public.payments WHERE tenant_id=t),(SELECT count(*) FROM public.account_transactions WHERE tenant_id=t),(SELECT count(*) FROM public.financial_gl_entries WHERE tenant_id=t)] IS DISTINCT FROM money_before THEN RAISE EXCEPTION 'CB_A_APPROVAL_CHRONOLOGY_FINANCIAL_EFFECT';END IF;
- RAISE NOTICE 'PR359_CBA_MOBILE_APPROVAL_CHRONOLOGY_GUARD_PASS stale_baseline_denied=true newer_first_old_denied=true explicit_edit_approve=true exact_mobile_replay=true duplicate_unchanged=true nonmobile_scope_unchanged=true no_financial_effect=true global_chronology=false';
+ IF ARRAY[(SELECT count(*) FROM public.invoices WHERE tenant_id=t),(SELECT count(*) FROM public.payments WHERE tenant_id=t),(SELECT count(*) FROM public.account_transactions WHERE tenant_id=t),(SELECT count(*) FROM public.financial_gl_entries WHERE tenant_id=t),(SELECT count(*) FROM public.notification_messages WHERE tenant_id=t)] IS DISTINCT FROM money_before THEN RAISE EXCEPTION 'CB_A_APPROVAL_CHRONOLOGY_FINANCIAL_EFFECT';END IF;
+ RAISE NOTICE 'PR359_CBA_MOBILE_APPROVAL_CHRONOLOGY_GUARD_PASS atomic_issue_denied=true stale_baseline_denied=true newer_first_old_denied=true explicit_edit_approve=true exact_mobile_replay=true duplicate_unchanged=true nonmobile_scope_unchanged=true no_financial_effect=true global_chronology=false';
 END $proof$;
 ROLLBACK;

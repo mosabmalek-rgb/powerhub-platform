@@ -45,6 +45,17 @@ describe("approveAndIssueMobileReadingSupabase", () => {
     }));
   });
 
+  it.each([
+    ["P0001","MOBILE_READING_STALE_BASELINE","CONFLICT","تغيرت القراءة السابقة المعتمدة؛ راجع القراءة قبل الاعتماد."],
+    ["P0001","MOBILE_READING_OUT_OF_ORDER","CONFLICT","توجد قراءة معتمدة بتاريخ أحدث؛ يلزم مراجعة القراءة."],
+    ["P0001","MOBILE_READING_PROVENANCE_UNVERIFIED","CONFLICT","تعذر التحقق من مصدر القراءة الميدانية؛ يلزم مراجعتها."],
+    ["23505","MOBILE_READING_STALE_BASELINE","INTERNAL_SERVER_ERROR","تعذر اعتماد القراءة وإصدار الفاتورة في Supabase."]
+  ])("maps exact atomic mobile approval denial %s %s",async(dbCode,dbMessage,code,message)=>{
+    state.rpc.mockResolvedValue({data:null,error:{code:dbCode,message:dbMessage}});
+    await expect(approveAndIssueMobileReadingSupabase({tenantId:20,siteId:10,userId:1,readingId:60,baseVersion:1,dueDate:new Date("2026-08-16T00:00:00.000Z"),billingPeriod:"2026-08"})).rejects.toMatchObject({code,message});
+    expect(state.rpc).toHaveBeenCalledTimes(1);
+  });
+
   it("maps optimistic-concurrency conflicts to CONFLICT", async () => {
     state.rpc.mockResolvedValue({ data: null, error: { message: "READING_VERSION_CONFLICT" } });
     await expect(approveAndIssueMobileReadingSupabase({

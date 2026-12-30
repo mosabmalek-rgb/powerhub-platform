@@ -70,6 +70,7 @@ const candidateRoots=[
  "supabase/tests/fixtures/pr359_cba_mobile_chronology_candidate.sql",
  "supabase/tests/pr359_cba_mobile_approval_chronology_boundary.sql",
  "supabase/tests/fixtures/pr359_cba_mobile_approval_chronology_candidate.sql",
+ "server/powerhub-mobile-approval-supabase.ts","server/powerhub-mobile-approval-supabase.test.ts","server/powerhub.core-lists-supabase.test.ts",
  "supabase/tests/pr359_cba_sms_unresolved_claim_boundary.sql",
  "supabase/tests/fixtures/pr359_cba_sms_unresolved_claim_candidate.sql",
  "server/notification-worker.ts",
