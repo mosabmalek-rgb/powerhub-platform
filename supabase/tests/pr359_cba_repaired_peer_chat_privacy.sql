@@ -11,14 +11,31 @@ BEGIN
  OR current_setting('pg_net.database_name',true) IS DISTINCT FROM 'pr359_cba_cron_idle'
  OR EXISTS(SELECT FROM public.tenants) THEN RAISE EXCEPTION 'CB_A_CHAT_PRIVACY_DISPOSABLE_ONLY'; END IF;
 END $guard$;
+-- The catalog trigger inserts policy rows synchronously; create their
+-- feature parents from the same checked reference artifact first.
+INSERT INTO public.feature_catalog(feature_key,name,description,category,feature_type,limit_type,enforcement_mode,is_active,sort_order)
+ SELECT f.feature_key,f.name,f.description,f.category,f.feature_type,f.limit_type,f.enforcement_mode,f.is_active,f.sort_order
+ FROM jsonb_to_recordset((:'cba_reference_seed_json'::jsonb)->'features')
+ AS f(feature_key text,name text,description text,category text,feature_type text,
+      limit_type text,enforcement_mode text,is_active boolean,sort_order integer);
+INSERT INTO public.platform_settings(setting_key,is_enabled,value,message)
+ SELECT x.setting_key,x.is_enabled,x.value,x.message
+ FROM jsonb_to_record((:'cba_reference_seed_json'::jsonb)->'catalog')
+ AS x(setting_key text,is_enabled boolean,value jsonb,message text);
 DO $proof$
 DECLARE
  auth_id constant uuid:='bcb00000-0000-4000-8000-000000000722';
- tenant bigint; actor bigint; conv bigint; msg bigint; note bigint;
+ package text; tenant bigint; actor bigint; conv bigint; msg bigint; note bigint;
  room_topic text; staff_topic constant text:='chat:support:queue';
 BEGIN
+ SELECT p->>'code' INTO STRICT package FROM public.platform_settings s
+ CROSS JOIN LATERAL jsonb_array_elements(s.value->'packages') p
+ WHERE s.setting_key='subscription_package_catalog'
+ AND s.is_enabled AND coalesce((p->>'active')::boolean,true)
+ AND public.powerhub_catalog_package(p->>'code') IS NOT NULL
+ ORDER BY 1 LIMIT 1;
  INSERT INTO public.tenants(name,slug,status,package_code)
- VALUES('CB-A disposable chat privacy','cba-chat-privacy-fixture','active','basic') RETURNING id INTO tenant;
+ VALUES('CB-A disposable chat privacy','cba-chat-privacy-fixture','active',package) RETURNING id INTO tenant;
  INSERT INTO auth.users(id,email,aud,role)
  VALUES(auth_id,'cba-chat-privacy@example.invalid','authenticated','authenticated');
  INSERT INTO public.users(auth_user_id,name,email,role,account_status)
@@ -62,6 +79,9 @@ ROLLBACK;
 DO $check$
 BEGIN
  IF EXISTS(SELECT 1 FROM public.tenants WHERE slug='cba-chat-privacy-fixture')
+ OR EXISTS(SELECT FROM public.feature_catalog)
+ OR EXISTS(SELECT FROM public.platform_settings WHERE setting_key='subscription_package_catalog')
+ OR EXISTS(SELECT FROM public.chat_support_categories)
  OR EXISTS(SELECT 1 FROM realtime.messages WHERE topic='chat:support:queue')
  THEN RAISE EXCEPTION 'CB_A_CHAT_REALTIME_PRIVACY_ROLLBACK'; END IF;
 END $check$;

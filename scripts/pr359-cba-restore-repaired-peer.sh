@@ -98,11 +98,11 @@ ROLLBACK;
 SQL
 [[ "$(cat "$work/repaired-peer-empty.txt")" =~ ^[1-9][0-9]*$ ]]
 echo 'PR359_CBA_REPAIRED_PEER_COMMIT_OBSERVED disposable=true hosted=false'
-sql -qAt < supabase/tests/pr359_cba_repaired_peer_chat_privacy.sql
 # Exercise the already restored real trigger without leaving a seal or a queue
 # row. The independently verified reference catalogue supplies package codes.
 reference="$RUNNER_TEMP/cba-independent-input/reference-seed-candidate.json"
 [[ -s "$reference" && ! -L "$reference" && "$(wc -c < "$reference")" -le 100000 ]]
+sql -qAt -v cba_reference_seed_json="$(cat "$reference")" < supabase/tests/pr359_cba_repaired_peer_chat_privacy.sql
 queue_proof="$(sql -qAt -v cba_reference_seed_json="$(cat "$reference")" < supabase/tests/pr359_cba_repaired_peer_queue_epoch.sql)"
 printf '%s\n' "$queue_proof"
 grep -Fxq 'PR359_CBA_QUEUE_REAL_CLAIM_DENIED_PASS actual_rpc=true queue_unchanged=true hosted=false' <<< "$queue_proof"
