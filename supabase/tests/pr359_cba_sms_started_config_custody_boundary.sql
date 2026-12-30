@@ -123,10 +123,33 @@ BEGIN
  THEN RAISE EXCEPTION 'CB_A_SMS_STARTED_CUSTODY_OTHER_TENANT_DENIED'; END IF;
  -- Explicit manual review remains the existing operator custody boundary;
  -- this is synthetic resolution, not evidence of any provider outcome.
+ SELECT to_jsonb(m) INTO STRICT before_message FROM public.notification_messages m WHERE m.id=n;
+ SELECT count(*) INTO audit_before FROM public.audit_logs a WHERE a.tenant_id=t;
+ denied:=false;
+ BEGIN
+  PERFORM * FROM public.powerhub_resolve_sms_needs_review(-1,n,'submitted','unauthorized synthetic attempt');
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN
+  IF SQLERRM<>'MESSAGING_PERMISSION_REQUIRED' THEN RAISE; END IF; denied:=true;
+ END;
+ IF NOT denied OR (SELECT to_jsonb(m) FROM public.notification_messages m WHERE m.id=n) IS DISTINCT FROM before_message
+  OR (SELECT count(*) FROM public.audit_logs a WHERE a.tenant_id=t)<>audit_before
+ THEN RAISE EXCEPTION 'CB_A_SMS_STARTED_CUSTODY_UNAUTHORIZED_RESOLVE'; END IF;
  PERFORM * FROM public.powerhub_resolve_sms_needs_review(actor,n,'submitted','synthetic fixture review, no provider request');
  IF NOT EXISTS(SELECT FROM public.notification_messages m WHERE m.id=n AND m.status='submitted'
    AND m.provider_request_started_at IS NOT NULL)
  THEN RAISE EXCEPTION 'CB_A_SMS_STARTED_CUSTODY_RESOLUTION_BLOCKED'; END IF;
+ IF (SELECT count(*) FROM public.audit_logs a WHERE a.tenant_id=t)<>audit_before+1
+  OR NOT EXISTS(SELECT FROM public.audit_logs a WHERE a.tenant_id=t AND a.entity_id=n::text
+     AND a.action='sms_needs_review_resolved' AND a.metadata->>'resolution'='submitted')
+ THEN RAISE EXCEPTION 'CB_A_SMS_STARTED_CUSTODY_RESOLUTION_AUDIT'; END IF;
+ denied:=false;
+ BEGIN
+  PERFORM * FROM public.powerhub_resolve_sms_needs_review(actor,n,'failed','synthetic duplicate resolution');
+ EXCEPTION WHEN SQLSTATE 'P0001' THEN
+  IF SQLERRM<>'NOTIFICATION_REVIEW_REQUIRED' THEN RAISE; END IF; denied:=true;
+ END;
+ IF NOT denied OR (SELECT count(*) FROM public.audit_logs a WHERE a.tenant_id=t)<>audit_before+1
+ THEN RAISE EXCEPTION 'CB_A_SMS_STARTED_CUSTODY_DUPLICATE_RESOLVE'; END IF;
  PERFORM * FROM public.powerhub_save_tenant_tweetsms_account(actor,t,'https://resolved-expiry.invalid',
    'fixture-resolved-expiry','fixture-resolved-expiry','RESOLVED_EXPIRY',100,true);
  SELECT updated_at INTO STRICT updated FROM public.tenant_tweetsms_accounts WHERE tenant_id=t AND sender_name='RESOLVED_EXPIRY';

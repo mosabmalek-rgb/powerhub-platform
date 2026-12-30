@@ -48,6 +48,10 @@ BEGIN
   SELECT 'public.powerhub_mark_sms_provider_request_started(bigint,bigint,integer)'::regprocedure::oid,
     '8ef50815d354878d3b14b9d0bb7eb407e210b643c2bd3aae21293fa1e332d43b',
     'd5cc5d4c4351812c13919875e4f1bff61cf7c9394b4e7a1cc647746207d677f3'
+  UNION ALL
+  SELECT 'public.powerhub_resolve_sms_needs_review(bigint,bigint,text,text)'::regprocedure::oid,
+    'c18e9c0dce396e605ce56c9d2ceed2e58aa4705a38156ca1f403d0ee54bed293',
+    'bc478bae6500cc2107b4a75ec4088c920df788b6aceb6fc470142777b1febdb5'
  LOOP
   SELECT p.prosrc,pg_get_functiondef(p.oid),to_jsonb(p)-'prosrc'
     INTO STRICT source,ddl,metadata FROM pg_proc p
@@ -56,7 +60,17 @@ BEGIN
       OR NOT has_function_privilege('service_role',fn,'EXECUTE')
       OR has_function_privilege('anon',fn,'EXECUTE') OR has_function_privilege('authenticated',fn,'EXECUTE')
   THEN RAISE EXCEPTION 'CB_A_SMS_STARTED_CUSTODY_SOURCE_DRIFT: %',fn::regprocedure; END IF;
-  IF fn='public.powerhub_mark_sms_provider_request_started(bigint,bigint,integer)'::regprocedure::oid THEN
+  IF fn='public.powerhub_resolve_sms_needs_review(bigint,bigint,text,text)'::regprocedure::oid THEN
+   -- The real restored RPC raised 42702 from OUT parameter/column ambiguity
+   -- at RETURNING. Qualify only the existing update/return columns; retain
+   -- status, authorization, audit and lock semantics unchanged.
+   IF cardinality(string_to_array(source,E'  update public.notification_messages\n'))<>2
+    OR cardinality(string_to_array(source,E'  where id = v_message.id\n  returning id,status,provider_message_id,attempts'))<>2
+   THEN RAISE EXCEPTION 'CB_A_SMS_REVIEW_RESOLUTION_SOURCE_DRIFT'; END IF;
+   target:=replace(replace(source,E'  update public.notification_messages\n',E'  update public.notification_messages as msg\n'),
+     E'  where id = v_message.id\n  returning id,status,provider_message_id,attempts',
+     E'  where msg.id = v_message.id\n  returning msg.id,msg.status,msg.provider_message_id,msg.attempts');
+  ELSIF fn='public.powerhub_mark_sms_provider_request_started(bigint,bigint,integer)'::regprocedure::oid THEN
    IF cardinality(string_to_array(source,old_mark))<>2 OR cardinality(string_to_array(source,old_decl))<>2
       OR cardinality(string_to_array(source,E'begin\n'))<>2
    THEN RAISE EXCEPTION 'CB_A_SMS_STARTED_CUSTODY_MARK_DRIFT'; END IF;

@@ -65,6 +65,7 @@ const candidateRoots=[
   "supabase/tests/pr359_cba_sms_provider_config_lease_boundary.sql",
  "supabase/tests/pr359_cba_sms_started_config_custody_boundary.sql",
  "supabase/tests/fixtures/pr359_cba_sms_started_config_custody_candidate.sql",
+ "scripts/pr359-cba-sms-custody-race.sh",
   "supabase/tests/fixtures/pr359_cba_field_reader_order_candidate_20261210.sql",
   "supabase/tests/fixtures/pr359_cba_mobile_reading_intent_candidate_20261216.sql",
   "supabase/tests/field_reading_distribution.sql",
