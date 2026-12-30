@@ -784,6 +784,10 @@ SQL
   -e '/^-- @CBA_SMS_STARTED_CONFIG_CUSTODY_BOUNDARY@$/r supabase/tests/pr359_cba_sms_started_config_custody_boundary.sql' \
   supabase/tests/pr359_cba_sms_provider_config_lease_boundary.sql | \
   sed '/^-- @CBA_SMS_STARTED_CONFIG_CUSTODY_CANDIDATE@$/r supabase/tests/fixtures/pr359_cba_sms_started_config_custody_candidate.sql' | runtime_sql
+ sed -e '/^-- @CBA_SMS_PROVIDER_CONFIG_LEASE_CANDIDATE@$/r supabase/tests/fixtures/pr359_cba_sms_provider_config_lease_candidate.sql' \
+  -e '/^-- @CBA_SMS_STARTED_CONFIG_CUSTODY_CANDIDATE@$/r supabase/tests/fixtures/pr359_cba_sms_started_config_custody_candidate.sql' \
+  -e '/^-- @CBA_SMS_UNRESOLVED_CLAIM_CANDIDATE@$/r supabase/tests/fixtures/pr359_cba_sms_unresolved_claim_candidate.sql' \
+  supabase/tests/pr359_cba_sms_unresolved_claim_boundary.sql | runtime_sql
  overdue_projection_anchor='FROM public.notification_messages m JOIN scope s'
  [[ "$(grep -Fc "$overdue_projection_anchor" scripts/pr359-cba-a2-cutover-preflight.sql)" == 1 ]]
  sed "s/$overdue_projection_anchor/FROM pg_temp.cba_overdue_malformed_projection m JOIN scope s/" \
