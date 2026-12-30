@@ -14,7 +14,7 @@ import {compareProviderComponents} from "./pr359-cba-provider-components.mjs";
 import {verifyReferenceSeedContract,verifyApprovedSeedContent,approvedSeedContentDigests} from "./pr359-cba-reference-seed-contract.mjs";
 import {verifyRestoredLockCohort} from "./pr359-cba-compare-lock-cohort.mjs";
 import {reportDisposableRuntimeBoundary} from "./pr359-cba-disposable-runtime-boundary.mjs";
-import {verifyOwnershipBoundary,reconcileIncomingReview,verifyProtectedArchiveFingerprints,verifyApplicationSourceCohort} from "./pr359-cba-a5-ownership-boundary.mjs";
+import {verifyOwnershipBoundary,reconcileIncomingReview,verifyProtectedArchiveFingerprints,verifyApplicationSourceCohort,verifyApplicationOwnershipMetadata} from "./pr359-cba-a5-ownership-boundary.mjs";
 import {sequenceIdentity,verifySmsSequenceAclChange} from "./pr359-cba-a5-sequence-acl.mjs";
 const [dir]=process.argv.slice(2);
 assert.ok(dir&&process.argv.length===3);
@@ -125,6 +125,7 @@ const historicalFingerprintsPath="docs/security/pr359-r4-staging-live-ownership-
 const historicalAdjacencyPath="docs/security/pr359-r4-staging-root-dependency-digests-20261123.json";
 const historicalFingerprints=JSON.parse(readFileSync(historicalFingerprintsPath,"utf8"));
 const applicationSourceCohort=verifyApplicationSourceCohort(catalog,disposition,historicalFingerprints,json("source-inventory.json"),read("application-schema.sql").toString("utf8"),readFileSync);
+const applicationOwnershipMetadata=verifyApplicationOwnershipMetadata(catalog,disposition,historicalFingerprints);
 const disposableRuntimeBoundary=reportDisposableRuntimeBoundary(read("application-schema.sql").toString("utf8"),readFileSync("server/financial-deposit-correction-candidate-router.ts","utf8"),readFileSync("server/offline-reading-runtime-router.ts","utf8"));
 const historicalArchivePath="docs/security/pr359-cba-historical-live-source-archive-20261216.json";
 const historicalArchiveBytes=read("historical-live-source-archive.json");
@@ -203,6 +204,8 @@ const required=[
  "server/powerhub-mobile-approval-supabase.ts","server/powerhub-mobile-approval-supabase.test.ts","server/powerhub.core-lists-supabase.test.ts",
  "supabase/tests/pr359_cba_sms_unresolved_claim_boundary.sql",
  "supabase/tests/fixtures/pr359_cba_sms_unresolved_claim_candidate.sql",
+ "supabase/tests/pr359_cba_sms_automation_provenance_boundary.sql",
+ "supabase/tests/fixtures/pr359_cba_sms_automation_provenance_candidate.sql",
  "server/notification-worker.ts",
  "server/notification-worker.supabase.test.ts",
  "scripts/pr359-cba-independent-restore.sh","scripts/pr359-cba-finalize-clean-build.mjs","scripts/pr359-cba-reference-seed-contract.mjs","scripts/pr359-cba-reference-seed-contract.test.mjs",
@@ -225,8 +228,10 @@ const required=[
  "scripts/pr359-cba-a2-legacy-payment-window.sql","supabase/tests/pr359_cba_a2_legacy_payment_window.sql",
  "docs/security/pr359-cba-staging-legacy-preflight-20261217.json","docs/security/pr359-cba-staging-provider-fingerprint-20261217.json",
  "scripts/pr359-cba-a5-disposition.mjs","scripts/pr359-cba-a5-ownership-boundary.mjs","scripts/pr359-cba-disposable-runtime-boundary.mjs","scripts/pr359-cba-compare-lock-cohort.mjs","scripts/pr359-cba-target-lock-cohort.sql","server/financial-deposit-correction-candidate-router.ts","scripts/pr359-canonical/run-built-browser-gate.mjs",
+ "scripts/pr359-cba-compare-catalog-fingerprints.mjs","scripts/pr359-cba-a5-ownership-boundary.test.mjs",
  "scripts/pr359-cba-a5-sequence-acl.mjs",historicalFingerprintsPath,historicalAdjacencyPath,historicalArchivePath,
  "scripts/pr359-cba-local-browser-evidence.mjs","scripts/pr359-cba-provider-fingerprint.sql",
+ "client/src/lib/quick-receipt-journal.ts","client/src/lib/quick-receipt-recovery-candidate.ts","client/src/lib/quick-receipt-recovery-candidate.test.ts",
  "client/src/lib/offline-field-review-store-candidate.ts",
  "client/src/lib/offline-reading-grant-candidate.ts",
  "client/src/lib/offline-reading-runtime-store.ts",
@@ -292,6 +297,7 @@ const result={
  knowledgeSeed:{localBootstrapPassed:true,articles:27,realAuthorApproved:false,identityTransferApproved:false},
  ownershipBoundary,
  applicationSourceCohort,
+ applicationOwnershipMetadata,
  disposableRuntimeBoundary,
  protectedArchiveFingerprintReview,
  exposedRelationBoundary,

@@ -2,6 +2,7 @@
 // This verifies coverage and retention policy; it does not confer ownership.
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
+import {compareCatalogFingerprints} from "./pr359-cba-compare-catalog-fingerprints.mjs";
 
 const key=r=>JSON.stringify([r.schema,r.kind,r.id]);
 function indexed(rows){
@@ -447,4 +448,31 @@ export function verifyManagedSourceSections(catalog, disposition, dump) {
  assert.equal(disposition.counts.managedLexicalRoots,rootHits.size);
  assert.equal(disposition.counts.unboundManagedSections,0);
  return {exactDumpSections:sections.length,catalogRoots:rootHits.size,dependencyClosureApproved:false};
+}
+
+// Re-derive the matched application frontier metadata from the original
+// archived and exact restored catalogs, not from the disposition's summary.
+// An unchanged role name is not proof of identical role identity on a host.
+export function verifyApplicationOwnershipMetadata(catalog, disposition, historicalFingerprints) {
+ const compared=compareCatalogFingerprints(historicalFingerprints.objects,catalog.objects);
+ const roots=indexed(disposition.rows), rows=[];
+ for(const row of compared.entries){
+  const review=roots.get(key(row));
+  assert.ok(review,'matched catalog root has no disposition: '+row.id);
+  if(review.classification!=='APP_OWNED_CANDIDATE')continue;
+  assert.deepEqual([...review.metadataFields].sort(),[...row.changedFields].sort(),'independent metadata mismatch: '+row.id);
+  assert.ok(review.frontier===null||review.frontier==='changed','matched application root has invalid frontier: '+row.id);
+  if(row.changedFields.length)assert.equal(review.frontier,'changed','unreviewed metadata delta: '+row.id);
+  if(review.frontier===null)continue;
+  const changed=new Set(row.changedFields);
+  const accessChanges=['owner','extension_name','acl_sha256','security_definer','anon_execute','authenticated_execute','rls','force_rls'].filter(field=>changed.has(field));
+  assert.equal(review.reviewerLane==='privilege_or_owner_change',accessChanges.length>0,'privilege lane mismatch: '+row.id);
+  rows.push({schema:row.schema,kind:row.kind,id:row.id,ownerNameUnchanged:!changed.has('owner'),accessChanges});
+ }
+ const matched=new Set(compared.entries.map(key));
+ const candidateOnly=disposition.rows.filter(x=>x.classification==='APP_OWNED_CANDIDATE'&&x.frontier==='candidate_only');
+ const candidateKeys=new Set(catalog.objects.map(key));
+ for(const root of candidateOnly)assert.ok(candidateKeys.has(key(root))&&!matched.has(key(root)),'candidate-only application root overlaps archive: '+root.id);
+ assert.equal(rows.length,disposition.rows.filter(x=>x.classification==='APP_OWNED_CANDIDATE'&&x.frontier==='changed').length,'application frontier comparison coverage mismatch');
+ return {scope:'matched exact catalog metadata only',counts:{matchedApplicationFrontier:rows.length,noObservedOwnerNameOrAccessChange:rows.filter(x=>!x.accessChanges.length).length,observedOwnerNameOrAccessChange:rows.filter(x=>x.accessChanges.length).length,candidateOnlyApplication:candidateOnly.length},rows:rows.sort(sortByKey),hostRoleIdentityVerified:false,ownershipApproved:false,dependencyClosureApproved:false,retirementApproved:false};
 }

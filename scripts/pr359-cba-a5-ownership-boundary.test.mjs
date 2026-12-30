@@ -2,7 +2,7 @@ import {readFileSync} from "node:fs";
 import {createHash} from "node:crypto";
 import test from "node:test";
 import assert from "node:assert/strict";
-import {verifyManagedSourceSections,verifyOwnershipBoundary,reconcileIncomingReview,reviewCanonicalLegacyContracts,verifyProtectedArchiveFingerprints,verifyApplicationSourceCohort} from "./pr359-cba-a5-ownership-boundary.mjs";
+import {verifyManagedSourceSections,verifyOwnershipBoundary,reconcileIncomingReview,reviewCanonicalLegacyContracts,verifyProtectedArchiveFingerprints,verifyApplicationSourceCohort,verifyApplicationOwnershipMetadata} from "./pr359-cba-a5-ownership-boundary.mjs";
 
 const revision="a".repeat(40);
 function fixture(){
@@ -225,4 +225,17 @@ test("independent managed lexical check rejects omission and wrong root despite 
  assert.throws(()=>verifyManagedSourceSections(catalog,moved,dump),/differ from exact dump/);
  assert.throws(()=>verifyManagedSourceSections(catalog,disposition,dump.replace("ALTER TABLE ONLY public.jobs","ALTER TABLE ONLY public.absent")),
   /unbound exact-dump/);
+});
+
+test('partitions matched application frontier from exact catalog metadata',()=>{
+ const d='a'.repeat(64),e='b'.repeat(64);
+ const root=id=>({schema:'public',kind:'function',id,owner:'postgres',extension_name:'',acl_sha256:d,definition_sha256:d,security_definer:false,anon_execute:false,authenticated_execute:false});
+ const a=root('a()'),b=root('b()'),c=root('c()');
+ const old={objects:[a,b,c]},catalog={objects:[{...a,definition_sha256:e},{...b,acl_sha256:e},c]};
+ const rev=(r,metadataFields,reviewerLane,frontier='changed')=>({...r,frontier,metadataFields,reviewerLane,classification:'APP_OWNED_CANDIDATE'});
+ const disposition={rows:[rev(a,['definition_sha256'],'definition_or_structure_change'),rev(b,['acl_sha256'],'privilege_or_owner_change'),rev(c,[],'incoming_digest_only')]};
+ assert.deepEqual(verifyApplicationOwnershipMetadata(catalog,disposition,old).counts,{matchedApplicationFrontier:3,noObservedOwnerNameOrAccessChange:2,observedOwnerNameOrAccessChange:1,candidateOnlyApplication:0});
+ for(const mutate of [x=>x.rows[1].metadataFields=[],x=>x.rows[1].reviewerLane='definition_or_structure_change',x=>x.rows[1].frontier=null]){
+  const bad=structuredClone(disposition);mutate(bad);assert.throws(()=>verifyApplicationOwnershipMetadata(catalog,bad,old));
+ }
 });

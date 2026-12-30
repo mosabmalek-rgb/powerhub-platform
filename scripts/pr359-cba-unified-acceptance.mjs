@@ -15,7 +15,7 @@ import {verifyLocalBrowserEvidence,verifyLocalCollectorRaceEvidence,verifyLocalM
 
 import {bindDepositGlDependencies,bindObservedPayrollPayout,bindObservedWarehouseForeignKeys,bindStockParentUnionAtDelta,readProbe,verifyRestoredLockCohort} from "./pr359-cba-compare-lock-cohort.mjs";
 import {reportDisposableRuntimeBoundary} from "./pr359-cba-disposable-runtime-boundary.mjs";
-import {verifyApplicationSourceCohort,verifyManagedSourceSections,verifyOwnershipBoundary,reconcileIncomingReview,reviewCanonicalLegacyContracts,verifyProtectedArchiveFingerprints} from "./pr359-cba-a5-ownership-boundary.mjs";
+import {verifyApplicationSourceCohort,verifyManagedSourceSections,verifyOwnershipBoundary,reconcileIncomingReview,reviewCanonicalLegacyContracts,verifyProtectedArchiveFingerprints,verifyApplicationOwnershipMetadata} from "./pr359-cba-a5-ownership-boundary.mjs";
 import {verifyRestoredTargetReadiness} from "./pr359-cba-compare-target-readiness.mjs";
 import {sequenceIdentity,verifySmsSequenceAclChange} from "./pr359-cba-a5-sequence-acl.mjs";
 import {approvedSeedContentDigests} from "./pr359-cba-reference-seed-contract.mjs";
@@ -246,6 +246,7 @@ function main(){
  assert.deepEqual(acceptance.applicationSourceCohort,
   verifyApplicationSourceCohort(catalog,disposition,historical,j("source-inventory.json"),read("application-schema.sql").toString("utf8"),readFileSync),
   "application cohort provenance differs from exact inputs");
+ assert.deepEqual(acceptance.applicationOwnershipMetadata,verifyApplicationOwnershipMetadata(catalog,disposition,historical),"application ownership metadata differs from exact inputs");
 
  assert.deepEqual(acceptance.disposableRuntimeBoundary,
   reportDisposableRuntimeBoundary(read("application-schema.sql").toString("utf8"),
@@ -290,6 +291,7 @@ function main(){
  result.stockParentUnionAtDelta=bindStockParentUnionAtDelta(restoredCollector.stockParentsHeldAtDelta,
   warehouseFkEvidence,adjacentRelationTriggers);
  result.batches.A5.repairedPackage=repairedPackage;
+ result.batches.A5.applicationOwnershipMetadata=acceptance.applicationOwnershipMetadata;
  result.batches.A5.managedSourceBinding=verifyManagedSourceSections(catalog,disposition,read("application-schema.sql").toString("utf8"));
  result.batches.A5.historicalDispositionReview=acceptance.ownershipBoundary.historicalDispositionReview;
  result.batches.A5.canonicalLegacyContractReview=reviewCanonicalLegacyContracts(catalog,
@@ -301,6 +303,7 @@ function main(){
   JSON.parse(readFileSync(join(ledgerDir,"cba-repaired-historical-execution.json"),"utf8")),
   readFileSync(join(ledgerDir,"cba-repaired-dated-execution.tsv")));
  writeFileSync(output,JSON.stringify(result,null,2)+"\n",{flag:"wx"});
+ console.log("PR359_CBA_A5_APPLICATION_OWNERSHIP_METADATA_PASS "+JSON.stringify(acceptance.applicationOwnershipMetadata.counts)+" hosted_ownership=false");
  console.log("PR359_CBA_UNIFIED_TECHNICAL_ACCEPTANCE_PASS revision="+revision+"; CB_A_FINAL_ACCEPTANCE=FALSE");
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)main();
