@@ -1,6 +1,6 @@
 -- Rollback-only proof of actual save/test/start RPCs. A synthetic lease row
 -- stands in for admitted work; no provider credentials or network are used.
-BEGIN;
+BEGIN ISOLATION LEVEL READ COMMITTED;
 DO $guard$
 BEGIN
  IF current_database()<>'pr359_runtime_integration_test' OR current_user<>'postgres'
@@ -105,4 +105,5 @@ BEGIN
  THEN RAISE EXCEPTION 'CB_A_SMS_CONFIGURATION_LEASE_BLOCKED_AFTER_RELEASE'; END IF;
  RAISE NOTICE 'PR359_CBA_SMS_PROVIDER_CONFIG_LEASE_FENCE_PASS four_mutations_denied=true lease_and_audit_unchanged=true admitted_start_allowed=true after_release_allowed=true provider_calls=0 operational_approval=false';
 END $after$;
+-- @CBA_SMS_STARTED_CONFIG_CUSTODY_BOUNDARY@
 ROLLBACK;
