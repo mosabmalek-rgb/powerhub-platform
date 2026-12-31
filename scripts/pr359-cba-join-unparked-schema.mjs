@@ -71,8 +71,8 @@ export function verifyUnparkedSchemaJoin(revision,readVerified,readParked,readOb
  for(const k of ["workerIsolationApproved","parkedGateWaived","runtimeCloneSafe","hostedInstallAuthorized","independentCatalogParityVerified","hosted_import_authorized","release_authorized"])assert.equal(observed[k],false);
  assert.deepEqual(parked.deltas,receipt.catalogDefinitionDeltas);
  const joined=verifyCrossRestoreCatalogs(original,repaired,actual,receipt.catalogDefinitionDeltas);
- assert.equal(joined.length,15);
+ assert.equal(joined.length,16);
  return {format:"powerhub-cba-unparked-schema-joined-proof-v1",revision,archiveSha256:parked.archiveSha256,draftSha256:parked.draftSha256,
-  repairedDumpComparisonSha256:expectedDump,emptyTables:188,definitionDeltas:15,parkedCatalogParityVerified:true,
+  repairedDumpComparisonSha256:expectedDump,emptyTables:188,definitionDeltas:16,parkedCatalogParityVerified:true,
   hosted:false,workerIsolationApproved:false,parkedGateWaived:false,runtimeCloneSafe:false,hostedInstallAuthorized:false,releaseAuthorized:false};
 }

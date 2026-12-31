@@ -118,7 +118,7 @@ node scripts/pr359-cba-prepare-independent-restore.mjs "$package/application-sch
 node --input-type=module - "$work" <<'JS'
 import assert from 'node:assert/strict';import {readFileSync,writeFileSync} from 'node:fs';import {createHash} from 'node:crypto';import {composePackageRepairs} from './scripts/pr359-cba-compose-package-repairs.mjs';
 const w=process.argv[2],b=readFileSync(w+'/import.sql');const {draftSql,...receipt}=composePackageRepairs(b,createHash('sha256').update(b).digest('hex'));
-assert.equal(receipt.changes.length,15);assert.equal(receipt.remainingFixtureOnlyRoutines,12);
+assert.equal(receipt.changes.length,16);assert.equal(receipt.remainingFixtureOnlyRoutines,12);
 writeFileSync(w+'/draft.sql',draftSql,{flag:'wx'});writeFileSync(w+'/composition.json',JSON.stringify(receipt));
 JS
 read -r archive_sha repaired_sha < <(node -e 'const j=JSON.parse(require("node:fs").readFileSync(process.argv[1]));console.log(j.inputSha256,j.draftSha256)' "$work/composition.json")
@@ -194,7 +194,7 @@ const actualDump=schemaComparisonDigest(readFileSync(w+'/repaired-dump.sql'));
 assert.equal(actualDump,schemaComparisonDigest(Buffer.from(expected.draftSql)));
 const workerDefaults=j('worker-defaults.json');assert.deepEqual(Object.keys(workerDefaults).sort(),['pg_cron','pg_net']);assert.equal(workerDefaults.pg_net,'0.20.4');assert.match(workerDefaults.pg_cron,/^[0-9]+\.[0-9]+(\.[0-9]+)?$/);
 const receipt={format:'powerhub-cba-unparked-schema-observation-v1',revision:process.env.GITHUB_SHA,imageId,sourceApplicationSha256:h(source),...j('frame.json'),
- expectedDefinitionDeltaCount:15,sourceCatalogSha256:h(readFileSync(p+'/candidate-catalog.json')),sourcePackageChecksumsSha256:h(readFileSync(p+'/SHA256SUMS')),
+ expectedDefinitionDeltaCount:16,sourceCatalogSha256:h(readFileSync(p+'/candidate-catalog.json')),sourcePackageChecksumsSha256:h(readFileSync(p+'/SHA256SUMS')),
  observedCatalogSha256:h(observedCatalog),repairedDumpComparisonSha256:actualDump,independentCatalogParityVerified:false,emptyTables:188,hookDependencies:j('deps-before.json'),workerDefaults,observedPreloadedWorkers:2,
  workerVisibleQueueAndJobsAbsent:true,networkInterfacesOnlyLoopback:true,providerHooksUnchanged:true,disposableClientsDrained:true,
  localNetHookBodySha256:'6643547db9e172d225b347cc5473776165a91c2ae6d346c51bf90be143250c19',

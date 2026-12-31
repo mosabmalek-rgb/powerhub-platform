@@ -153,16 +153,21 @@ const j=JSON.parse(readFileSync(file,"utf8"));
 assert.deepEqual([j.format,j.revision,j.draftSha256,j.schemaEpoch],["powerhub-prepared-lane-inventory-v1",revision,draftSha256,2]);
 for(const k of ["hosted","activationAuthorized","installAuthorized","releaseAuthorized"]) assert.equal(j[k],false);
 assert.deepEqual(j.decisions,[{lane:"finance",approved:false},{lane:"offline",approved:false},{lane:"queue",approved:false}]);
-assert.equal(j.routines.length,12);
-assert.equal(new Set(j.routines.map(x=>x.identity)).size,12);
-for (const [lane,n] of [["finance",10],["offline",1],["queue",1]]) assert.equal(j.routines.filter(x=>x.lane===lane).length,n);
+assert.equal(j.routines.length,15);
+assert.equal(new Set(j.routines.map(x=>x.identity)).size,15);
+for (const [lane,n] of [["finance",13],["offline",1],["queue",1]]) assert.equal(j.routines.filter(x=>x.lane===lane).length,n);
+for(const [name,definer] of [["powerhub_refund_subscriber_security_deposit",true],["powerhub_financial_gl_post_source",false],["powerhub_financial_gl_recognize_billed_service",false]]){
+ const root=j.routines.filter(x=>x.identity.startsWith("public."+name+"("));
+ assert.equal(root.length,1);assert.equal(root[0].lane,"finance");assert.equal(root[0].securityDefiner,definer);
+}
+
 for (const f of j.routines) {
  assert.match(f.bodySha256,/^[a-f0-9]{64}$/);
  assert.equal(f.owner,"postgres");
  assert.equal(f.browserExecute,false);
  assert.equal(f.serviceExecute,f.lane!=="queue");
 }
-console.log("PR359_CBA_PREPARED_LANE_INVENTORY_PASS committed=true lanes=3 routines=12 approved=0 hosted=false");
+console.log("PR359_CBA_PREPARED_LANE_INVENTORY_PASS committed=true lanes=3 routines=15 original=12 scoped_finance_writers=3 approved=0 hosted=false");
 JS
 # Add the measured post-commit closed state to the replay package.
 install -m 600 "$RUNNER_TEMP/cba-prepared-lane-inventory.json" "$bundle/prepared-inventory.json"
@@ -197,6 +202,7 @@ SQL
 # Even a separately committed approval for the wrong package stays denied.
 sql -qAt <<'SQL'
 BEGIN;
+SELECT 1 FROM cba_combined_admission_probe.target WHERE singleton FOR SHARE;
 UPDATE cba_combined_admission_probe.decision
  SET approved=true,repaired_sha=CASE WHEN repaired_sha=repeat('e',64) THEN repeat('d',64) ELSE repeat('e',64) END WHERE lane='finance';
 COMMIT;
@@ -206,6 +212,7 @@ SQL
 # no finance operation or external send is performed under approval.
 sql -qAt <<'SQL'
 BEGIN;
+SELECT 1 FROM cba_combined_admission_probe.target WHERE singleton FOR SHARE;
 UPDATE cba_combined_admission_probe.decision d SET repaired_sha=t.repaired_sha
  FROM cba_combined_admission_probe.target t WHERE d.lane='finance' AND t.singleton;
 COMMIT;
@@ -232,7 +239,7 @@ BEGIN
 END $approved$;
 ROLLBACK;
 SQL
-sql -qAt -c "UPDATE cba_combined_admission_probe.decision SET approved=false WHERE lane='finance';" </dev/null
+sql -qAt -c "BEGIN;SELECT 1 FROM cba_combined_admission_probe.target WHERE singleton FOR SHARE;UPDATE cba_combined_admission_probe.decision SET approved=false WHERE lane='finance';COMMIT;" </dev/null
 sql -qAt <<'SQL'
 BEGIN READ ONLY;
 SET LOCAL ROLE service_role;
@@ -257,3 +264,4 @@ echo 'PR359_CBA_FINANCE_REAL_APPROVAL_PASS balance=27.50 revoked_denied=true led
 source scripts/pr359-cba-combined-lane-real-race.sh
 cba_combined_lane_real_race
 [[ "$finance_rows" == "$(lot_snapshot)" ]]
+cba_combined_finance_refund_race

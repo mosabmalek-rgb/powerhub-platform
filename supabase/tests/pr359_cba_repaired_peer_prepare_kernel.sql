@@ -61,7 +61,7 @@ CREATE FUNCTION cba_combined_admission_probe.admits_locked(p_lane text) RETURNS 
  LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $locked$
 DECLARE bound cba_combined_admission_probe.target%ROWTYPE;
 BEGIN
- IF p_lane IS NULL OR p_lane NOT IN ('offline','queue') THEN RETURN false; END IF;
+ IF p_lane IS NULL OR p_lane NOT IN ('finance','offline','queue') THEN RETURN false; END IF;
  SELECT t.* INTO bound FROM cba_combined_admission_probe.target t
  JOIN pg_catalog.pg_database p ON p.oid=t.database_oid
  WHERE t.singleton AND p.datname=current_database()
@@ -118,7 +118,7 @@ BEGIN
   SELECT f.* INTO STRICT p FROM pg_proc f WHERE f.oid=x.sig AND pg_get_userbyid(f.proowner)='postgres';
   old_check:=CASE WHEN x.lane='offline' THEN offline_line ELSE single_line END;
   next_check:=format($guard$IF cba_combined_admission_probe.%I(%L) IS DISTINCT FROM true
-  THEN RAISE EXCEPTION 'CB_A_COMBINED_LANE_NOT_APPROVED' USING ERRCODE='42501'; END IF;$guard$,CASE WHEN x.lane='finance' THEN 'admits' ELSE 'admits_locked' END,x.lane);
+  THEN RAISE EXCEPTION 'CB_A_COMBINED_LANE_NOT_APPROVED' USING ERRCODE='42501'; END IF;$guard$,CASE WHEN x.lane='finance' AND p.proname NOT IN ('powerhub_cba_deposit_application_correction_request','powerhub_cba_deposit_application_correction_approve','powerhub_cba_deposit_receipt_correction_request','powerhub_cba_deposit_receipt_correction_approve','powerhub_cba_deposit_refund_recovery_request','powerhub_cba_deposit_refund_recovery_approve') THEN 'admits' ELSE 'admits_locked' END,x.lane);
   IF encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')<>x.archived_sha256
   OR cardinality(string_to_array(p.prosrc,old_check))<>2
   OR has_function_privilege('anon',p.oid,'EXECUTE') OR has_function_privilege('authenticated',p.oid,'EXECUTE')
@@ -135,6 +135,29 @@ BEGIN
  END LOOP;
  IF changed<>12 THEN RAISE EXCEPTION 'CB_A_COMBINED_SCOPE_DRIFT'; END IF;
 END $overlay$;
+-- Keep three STABLE finance helpers and preview read semantics unchanged.
+-- The finite real mutation callers also acquire target/decision custody
+-- before the business mutation; original 12 guarded functions remain pinned.
+DO $finance_writers$
+DECLARE x record; p pg_proc; changed int:=0;
+ guard constant text := $g$IF cba_combined_admission_probe.admits_locked('finance') IS DISTINCT FROM true THEN RAISE EXCEPTION 'CB_A_COMBINED_LANE_NOT_APPROVED' USING ERRCODE='42501'; END IF;$g$;
+BEGIN
+ FOR x IN SELECT * FROM (VALUES
+ ('public.powerhub_refund_subscriber_security_deposit(bigint,bigint,bigint,bigint,numeric,text,bigint,text,text,uuid,boolean)'::regprocedure,'3b91661ac04adcdaacdcb17b5b441b0453b73174b446244417176cb7fbaaa9c8',E'begin\n  if p_client_operation_id',E'begin\n  '||guard||E'\n  if p_client_operation_id',true),
+ ('public.powerhub_financial_gl_post_source(bigint,bigint,text,bigint,bigint)'::regprocedure,'447262d13f0f7371661c22a2a07ff7b1a62df3f93478e3b0b67c22e6436287e0',' v_plan:=public.powerhub_financial_gl_source_plan(',E' IF p_source_type IN (''invoice'',''payment'',''deposit_application'',''deposit_application_reversal'') THEN\n  '||guard||E'\n END IF;\n v_plan:=public.powerhub_financial_gl_source_plan(',false),
+ ('public.powerhub_financial_gl_recognize_billed_service(bigint,bigint,bigint,text,bigint)'::regprocedure,'a565b50050dd5752c5626c7bf7b1b54365797ceb008561e70e0c4200da70dc3e',$a$ v_month:=(p_period||'-01')::date;$a$,' '||guard||E'\n'||$a$ v_month:=(p_period||'-01')::date;$a$,false)
+ ) AS expected(sig,sha,anchor,replacement,security_definer) LOOP
+  SELECT f.* INTO STRICT p FROM pg_proc f WHERE f.oid=x.sig AND pg_get_userbyid(f.proowner)='postgres';
+  IF encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')<>x.sha OR cardinality(string_to_array(p.prosrc,x.anchor))<>2 OR p.provolatile<>'v' OR p.prosecdef IS DISTINCT FROM x.security_definer OR has_function_privilege('anon',p.oid,'EXECUTE') OR has_function_privilege('authenticated',p.oid,'EXECUTE') OR NOT has_function_privilege('service_role',p.oid,'EXECUTE')
+  THEN RAISE EXCEPTION 'CB_A_FINANCE_WRITER_DEFINITION_DRIFT: %',x.sig; END IF;
+  EXECUTE replace(pg_get_functiondef(p.oid),x.anchor,x.replacement);
+  IF NOT EXISTS(SELECT FROM pg_proc f WHERE f.oid=p.oid AND to_jsonb(f)-'prosrc'=to_jsonb(p)-'prosrc' AND f.prosrc=replace(p.prosrc,x.anchor,x.replacement))
+  THEN RAISE EXCEPTION 'CB_A_FINANCE_WRITER_METADATA_DRIFT: %',x.sig; END IF;
+  changed:=changed+1;
+ END LOOP;
+ IF changed<>3 THEN RAISE EXCEPTION 'CB_A_FINANCE_WRITER_SCOPE_DRIFT'; END IF;
+END $finance_writers$;
+
 
 SET LOCAL ROLE service_role;
 DO $all_closed$
@@ -176,6 +199,13 @@ BEGIN
   n:=n+1;
  END LOOP;
  IF n<>11 THEN RAISE EXCEPTION 'CB_A_COMBINED_NEGATIVE_COVERAGE'; END IF;
+ BEGIN
+  PERFORM public.powerhub_refund_subscriber_security_deposit(NULL::bigint,NULL::bigint,NULL::bigint,NULL::bigint,NULL::numeric,NULL::text,NULL::bigint,NULL::text,NULL::text,NULL::uuid,false);
+  RAISE EXCEPTION 'CB_A_COMBINED_UNAPPROVED_REFUND_ENTERED';
+ EXCEPTION WHEN insufficient_privilege THEN
+  IF SQLERRM<>'CB_A_COMBINED_LANE_NOT_APPROVED' THEN RAISE;END IF;
+ END;
+
  BEGIN
   INSERT INTO public.notification_messages(tenant_id,channel,event_type,recipient)
    VALUES(0,'sms','manual','0000000000');
