@@ -77,4 +77,46 @@ describe("claimPowerHubDevice", () => {
     await rejection;
     expect(getSignal()?.aborted).toBe(true);
   });
+  it("uses only the injected server admin and preserves the lease duration", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-31T12:00:00.000Z"));
+    const { request, getSignal } = abortable(Promise.resolve({ data: [{ allowed: true }], error: null }));
+    const rpc = vi.fn().mockReturnValue(request);
+    const pinned = { rpc } as unknown as ReturnType<typeof supabaseAdmin>;
+    await expect(claimPowerHubDevice(input, pinned)).resolves.toBeUndefined();
+    expect(mockedSupabaseAdmin).not.toHaveBeenCalled();
+    expect(rpc).toHaveBeenCalledOnce();
+    expect(rpc).toHaveBeenCalledWith("powerhub_claim_user_device", {
+      p_user_id: input.userId, p_device_id: input.deviceId,
+      p_lease_until: "2027-01-02T12:00:00.000Z",
+    });
+    expect(getSignal()).toBeInstanceOf(AbortSignal);
+  });
+
+  it("keeps pinned denial and upstream failure fail-closed without global fallback", async () => {
+    const rpc = vi.fn().mockResolvedValueOnce({ data: [{ allowed: false }], error: null })
+      .mockResolvedValueOnce({ data: null, error: { message: "pinned transport failure" } });
+    const pinned = { rpc } as unknown as ReturnType<typeof supabaseAdmin>;
+    await expect(claimPowerHubDevice(input, pinned)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(claimPowerHubDevice(input, pinned)).rejects.toMatchObject({
+      code: "INTERNAL_SERVER_ERROR", message: input.rpcErrorMessage,
+    });
+    expect(rpc).toHaveBeenCalledTimes(2);
+    expect(mockedSupabaseAdmin).not.toHaveBeenCalled();
+  });
+
+  it("aborts a stalled injected transport without switching clients", async () => {
+    vi.useFakeTimers();
+    const { request, getSignal } = abortable(new Promise<{ data: unknown; error: null }>(() => undefined));
+    const rpc = vi.fn().mockReturnValue(request);
+    const pinned = { rpc } as unknown as ReturnType<typeof supabaseAdmin>;
+    const rejection = expect(claimPowerHubDevice(input, pinned)).rejects.toMatchObject({
+      code: "GATEWAY_TIMEOUT", message: input.timeoutMessage,
+    });
+    await vi.advanceTimersByTimeAsync(POWERHUB_DEVICE_CLAIM_TIMEOUT_MS + 1);
+    await rejection;
+    expect(rpc).toHaveBeenCalledOnce();
+    expect(getSignal()?.aborted).toBe(true);
+    expect(mockedSupabaseAdmin).not.toHaveBeenCalled();
+  });
 });

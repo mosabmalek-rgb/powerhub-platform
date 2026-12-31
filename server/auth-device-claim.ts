@@ -24,7 +24,10 @@ type ClaimPowerHubDeviceInput = {
  * The PostgREST request receives an AbortSignal where the SDK builder supports it.
  * Telemetry contains only the fixed operation/stage names and duration, never IDs.
  */
-export async function claimPowerHubDevice(input: ClaimPowerHubDeviceInput): Promise<void> {
+export async function claimPowerHubDevice(
+  input: ClaimPowerHubDeviceInput,
+  pinnedAdmin?: ReturnType<typeof supabaseAdmin>,
+): Promise<void> {
   let response: { data: unknown; error: { message?: string } | null };
   try {
     response = await measureSlowStage(
@@ -34,7 +37,7 @@ export async function claimPowerHubDevice(input: ClaimPowerHubDeviceInput): Prom
         input.operation,
         "powerhub_claim_user_device",
         (signal) => Promise.resolve(withAbortSignalIfSupported(
-          supabaseAdmin().rpc("powerhub_claim_user_device", {
+          (pinnedAdmin ?? supabaseAdmin()).rpc("powerhub_claim_user_device", {
             p_user_id: input.userId,
             p_device_id: input.deviceId,
             p_lease_until: new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString(),

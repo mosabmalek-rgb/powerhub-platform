@@ -64,8 +64,17 @@ BEGIN
  END;
  UPDATE storage.objects o SET name=o.name WHERE o.bucket_id='powerhub-private' AND o.name=path;
  GET DIAGNOSTICS affected=ROW_COUNT;IF affected<>0 THEN RAISE EXCEPTION 'CB_A_RLS_ONLY_STORAGE_UPDATE_ALLOWED';END IF;
- DELETE FROM storage.objects o WHERE o.bucket_id='powerhub-private' AND o.name=path;
- GET DIAGNOSTICS affected=ROW_COUNT;IF affected<>0 THEN RAISE EXCEPTION 'CB_A_RLS_ONLY_STORAGE_DELETE_ALLOWED';END IF;
+ -- The managed Storage build rejects direct SQL DELETE before row filtering.
+ -- This tests denial without bypassing that provider protection. The exact
+ -- restrictive DELETE policy itself is separately verified in the catalog.
+ BEGIN
+  DELETE FROM storage.objects o WHERE o.bucket_id='powerhub-private' AND o.name=path;
+  GET DIAGNOSTICS affected=ROW_COUNT;IF affected<>0 THEN RAISE EXCEPTION 'CB_A_RLS_ONLY_STORAGE_DELETE_ALLOWED';END IF;
+  RAISE NOTICE 'CB_A_RLS_ONLY_STORAGE_DELETE_ZERO_ROWS';
+ EXCEPTION WHEN insufficient_privilege THEN
+  IF SQLERRM IS DISTINCT FROM 'Direct deletion from storage tables is not allowed. Use the Storage API instead.' THEN RAISE;END IF;
+  RAISE NOTICE 'CB_A_RLS_ONLY_STORAGE_DIRECT_DELETE_PROVIDER_DENIED';
+ END;
  PERFORM set_config('request.jwt.claims',jsonb_build_object('sub',current_setting('powerhub.cba_managed_foreign'),'role','authenticated')::text,true);
  IF private.chat_rls_can_select_conversation(current_setting('powerhub.cba_managed_conv')::bigint,current_setting('powerhub.cba_managed_tenant')::bigint) OR EXISTS(SELECT 1 FROM storage.objects o WHERE o.bucket_id='powerhub-private' AND o.name IN(path,orphan)) OR EXISTS(SELECT 1 FROM realtime.messages m WHERE m.topic IN(room,'chat:support:queue')) THEN RAISE EXCEPTION 'CB_A_MANAGED_ACCESS_FOREIGN_RLS_BOUNDARY';END IF;
 END $managed_auth$;
@@ -86,8 +95,17 @@ BEGIN
  END;
  UPDATE storage.objects o SET name=o.name WHERE o.bucket_id='powerhub-private' AND o.name=path;
  GET DIAGNOSTICS affected=ROW_COUNT;IF affected<>0 THEN RAISE EXCEPTION 'CB_A_RLS_ONLY_ANON_UPDATE_ALLOWED';END IF;
- DELETE FROM storage.objects o WHERE o.bucket_id='powerhub-private' AND o.name=path;
- GET DIAGNOSTICS affected=ROW_COUNT;IF affected<>0 THEN RAISE EXCEPTION 'CB_A_RLS_ONLY_ANON_DELETE_ALLOWED';END IF;
+ -- The managed Storage build rejects direct SQL DELETE before row filtering.
+ -- This tests denial without bypassing that provider protection. The exact
+ -- restrictive DELETE policy itself is separately verified in the catalog.
+ BEGIN
+  DELETE FROM storage.objects o WHERE o.bucket_id='powerhub-private' AND o.name=path;
+  GET DIAGNOSTICS affected=ROW_COUNT;IF affected<>0 THEN RAISE EXCEPTION 'CB_A_RLS_ONLY_ANON_DELETE_ALLOWED';END IF;
+  RAISE NOTICE 'CB_A_RLS_ONLY_ANON_DELETE_ZERO_ROWS';
+ EXCEPTION WHEN insufficient_privilege THEN
+  IF SQLERRM IS DISTINCT FROM 'Direct deletion from storage tables is not allowed. Use the Storage API instead.' THEN RAISE;END IF;
+  RAISE NOTICE 'CB_A_RLS_ONLY_ANON_DIRECT_DELETE_PROVIDER_DENIED';
+ END;
 END $managed_anon$;
 RESET ROLE;
 SET LOCAL ROLE service_role;
