@@ -1014,4 +1014,26 @@ install -m 600 scripts/pr359-cba-target-catalog-readiness.sql "$verified/target-
 install -m 600 "$work/restored-target-catalog-readiness.json" "$verified/restored-target-catalog-readiness.json"
 node scripts/pr359-cba-finalize-clean-build.mjs "$verified"
 (cd "$verified" && sha256sum application-schema.sql public-schema.sql candidate-catalog.json candidate-identity-comparison.json manifest.txt source-inventory.json reference-seed-candidate.json source-SHA256SUMS verified-import.sql repaired-package-disposable-receipt.json disposable-provisioning-overlay.sql local-provisioning-overlay-evidence.json support-inbox-repair-candidate.sql fresh-provider-public.sql fresh-provider-catalog.json provider-fingerprint.sql provider-restore-evidence.json provider-components.json independent-parity-report.json a5-disposition.json historical-live-source-archive.json knowledge-seed-candidate.sql knowledge-author-gate-local.sql knowledge-seed-local-verification.sql reference-seed-committed-counts.json reference-seed-projection.sql reference-seed-rollback-proof.sql reference-seed-install-local.sql public-url-bootstrap-local.sql identity-knowledge-bootstrap-local.sql verified-candidate-manifest.txt local-browser-evidence.json local-company-evidence.json local-financial-evidence.json local-accounting-document-closure.json local-mobile-suspension-evidence.json local-v2-preflight.json local-a2-legacy-refund-proof.txt local-realtime-rollback.json local-staff-capacity-race.json local-offline-issuer-fence.json local-offline-issuer-race.json local-collector-race.json restored-lock-cohort.txt lock-cohort-probe.sql target-readiness-probe.sql restored-target-catalog-readiness.json clean-build-acceptance.json > SHA256SUMS && sha256sum --strict -c SHA256SUMS)
+# Extra non-authorizing same-revision comparator evidence. Keep the existing
+# strict historical restore and verified baseline package unchanged.
+parked_join="$RUNNER_TEMP/cba-parked-schema-join"
+mkdir -m 700 "$parked_join"
+install -m 600 "$work/catalog.json" "$parked_join/parked-original-catalog.json"
+install -m 600 "$work/repaired-peer-catalog.json" "$parked_join/parked-repaired-catalog.json"
+node --input-type=module - "$work" "$verified" "$parked_join" "$(docker_local inspect -f '{{.Image}}' "$container")" <<'JS'
+import assert from 'node:assert/strict';import {readFileSync,writeFileSync} from 'node:fs';import {createHash} from 'node:crypto';
+import {verifyPeerCatalog,verifyRepairedPackageReceipt} from './scripts/pr359-cba-verify-repaired-peer.mjs';import {composePackageRepairs} from './scripts/pr359-cba-compose-package-repairs.mjs';import {schemaComparisonDigest} from './scripts/pr359-cba-compare-schema-packages.mjs';
+const [w,v,out,imageId]=process.argv.slice(2),b=(d,n)=>readFileSync(d+'/'+n),j=(d,n)=>JSON.parse(b(d,n)),h=x=>createHash('sha256').update(x).digest('hex'),revision=process.env.GITHUB_SHA;
+assert.match(revision,/^[a-f0-9]{40}$/);assert.match(imageId,/^sha256:[a-f0-9]{64}$/);
+const source=b(v,'application-schema.sql'),archive=b(v,'verified-import.sql'),sourceCatalog=b(v,'candidate-catalog.json'),old=b(out,'parked-original-catalog.json'),repaired=b(out,'parked-repaired-catalog.json'),receipt=j(v,'repaired-package-disposable-receipt.json');
+assert.equal(h(archive),h(b(w,'import.sql')));
+assert.equal(h(old),h(b(w,'catalog.json')));assert.equal(h(repaired),h(b(w,'repaired-peer-catalog.json')));
+const verified=verifyRepairedPackageReceipt(revision,archive,JSON.parse(old),receipt);
+const deltas=verifyPeerCatalog(JSON.parse(old),JSON.parse(repaired));assert.deepEqual(deltas,receipt.catalogDefinitionDeltas);
+const restored=b(w,'restored.sql'),actualDump=schemaComparisonDigest(b(w,'repaired-peer-dump.sql'));
+assert.equal(schemaComparisonDigest(source),schemaComparisonDigest(restored));
+assert.equal(actualDump,schemaComparisonDigest(Buffer.from(composePackageRepairs(restored,h(restored)).draftSql)));
+writeFileSync(out+'/parked-schema-join-receipt.json',JSON.stringify({format:'powerhub-cba-parked-schema-join-v1',revision,imageId,sourceApplicationSha256:h(source),sourceCatalogSha256:h(sourceCatalog),archiveSha256:verified.archivedImportSha256,draftSha256:verified.repairedDraftSha256,originalCatalogSha256:h(old),repairedCatalogSha256:h(repaired),independentRepairedReceiptSha256:h(b(v,'repaired-package-disposable-receipt.json')),verifiedPackageChecksumsSha256:h(b(v,'SHA256SUMS')),sourcePackageChecksumsSha256:h(b(v,'source-SHA256SUMS')),repairedDumpComparisonSha256:actualDump,emptyTables:verified.emptyTables,deltas,hosted:false,releaseAuthorized:false},null,2)+'\n',{flag:'wx',mode:0o600});
+JS
+(cd "$parked_join" && sha256sum parked-original-catalog.json parked-repaired-catalog.json parked-schema-join-receipt.json > SHA256SUMS && sha256sum --strict -c SHA256SUMS)
 echo 'PR359_CBA_VERIFIED_BASELINE_CANDIDATE_PACKAGE_PASS; no release authorization'

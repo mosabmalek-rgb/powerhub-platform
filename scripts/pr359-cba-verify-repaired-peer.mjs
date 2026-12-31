@@ -17,7 +17,7 @@ const family=o=>o.kind==="function" && (
 // An independently restored table gets a newly allocated, internally owned
 // TOAST table name. Keep all edges and verify the original PostgreSQL bytes
 // against their raw digest before canonicalizing that one physical identity.
-function catalogGraph(catalog){
+export function catalogGraph(catalog){
  const {objects,incomingRelationEdgePayloads,archivedAlgorithmRootDependencies,...unchanged}=catalog;
  const roots=new Map(archivedAlgorithmRootDependencies.map(r=>[r.identity,r]));
  assert.equal(roots.size,archivedAlgorithmRootDependencies.length,"duplicate catalog root");

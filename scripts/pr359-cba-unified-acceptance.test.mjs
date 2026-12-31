@@ -221,16 +221,21 @@ test("binds the restored mobile race without authorizing retirement",()=>{
 test("joins optional unparked schema proof only to exact independent bytes and retains parked gate",()=>{
  const repairedPackage={archivedImportSha256:"b".repeat(64),repairedDraftSha256:"c".repeat(64),repairCount:15,emptyTables:188};
  const applicationSha="d".repeat(64);
- const proof={format:"powerhub-cba-unparked-schema-only-semantic-proof-v1",revision,
+ const proof={format:"powerhub-cba-unparked-schema-observation-v1",revision,
   imageId:"sha256:407e2a430da86b95e9bd135dc2fab113265a6074d9c64b20e4f098829c98f626",archive_sha256:repairedPackage.archivedImportSha256,
-  draft_sha256:repairedPackage.repairedDraftSha256,sourceApplicationSha256:applicationSha,expectedDefinitionDeltas:15,emptyTables:188,
+  draft_sha256:repairedPackage.repairedDraftSha256,sourceApplicationSha256:applicationSha,expectedDefinitionDeltaCount:15,independentCatalogParityVerified:false,repairedDumpComparisonSha256:"a".repeat(64),emptyTables:188,
   observedPreloadedWorkers:2,total_top_level_statements:5923,ordered_classes_equal:true,workerVisibleQueueAndJobsAbsent:true,networkInterfacesOnlyLoopback:true,
   providerHooksUnchanged:true,disposableClientsDrained:true,localNetHookBodySha256:"6643547db9e172d225b347cc5473776165a91c2ae6d346c51bf90be143250c19",localNetHookDefinitionSha256:"159e0cf1781d6487641862d1b91ba1cf9e83fb7a3ca888c7fabf5de783c4c68e",independentArchiveJoinStillRequired:true,workerDefaults:{pg_cron:"1.6",pg_net:"0.20.4"},
   hookDependencies:{delegateSha256:"e".repeat(64),dependencySha256:"f".repeat(64)},hosted:false,workerIsolationApproved:false,parkedGateWaived:false,
   runtimeCloneSafe:false,hostedInstallAuthorized:false,releaseAuthorized:false,hosted_import_authorized:false,release_authorized:false};
- const pass=bindUnparkedSchemaProof(revision,"success",proof,repairedPackage,applicationSha);
+ const joined={format:"powerhub-cba-unparked-schema-joined-proof-v1",revision,archiveSha256:repairedPackage.archivedImportSha256,
+  draftSha256:repairedPackage.repairedDraftSha256,parkedCatalogParityVerified:true,emptyTables:188,definitionDeltas:15,
+  repairedDumpComparisonSha256:proof.repairedDumpComparisonSha256,hosted:false,workerIsolationApproved:false,parkedGateWaived:false,
+  runtimeCloneSafe:false,hostedInstallAuthorized:false,releaseAuthorized:false};
+ const pass=bindUnparkedSchemaProof(revision,"success",proof,repairedPackage,applicationSha,joined);
+ assert.throws(()=>bindUnparkedSchemaProof(revision,"success",proof,repairedPackage,applicationSha,{...joined,parkedCatalogParityVerified:false}));
  assert.equal(pass.byteExactSameRevision,true);assert.equal(pass.parkedGateWaived,false);assert.equal(pass.hostedInstallAuthorized,false);
  assert.equal(bindUnparkedSchemaProof(revision,"failure",null,repairedPackage,applicationSha).status,"SEPARATE_SCHEMA_ONLY_PROBE_NOT_PROVEN");
  for(const patch of [{revision:"b".repeat(40)},{archive_sha256:"c".repeat(64)},{draft_sha256:"e".repeat(64)},{sourceApplicationSha256:"f".repeat(64)},{parkedGateWaived:true},{runtimeCloneSafe:true},{networkInterfacesOnlyLoopback:false}])
-  assert.throws(()=>bindUnparkedSchemaProof(revision,"success",{...proof,...patch},repairedPackage,applicationSha));
+  assert.throws(()=>bindUnparkedSchemaProof(revision,"success",{...proof,...patch},repairedPackage,applicationSha,joined));
 });

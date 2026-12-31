@@ -1,4 +1,5 @@
 import {verifyRepairedPackageReceipt} from "./pr359-cba-verify-repaired-peer.mjs";
+import {verifyUnparkedSchemaJoin} from "./pr359-cba-join-unparked-schema.mjs";
 import {inspectHostedImport} from "./pr359-cba-audit-hosted-import.mjs";
 import {verifyLocalCompanyEvidence} from "./pr359-cba-local-company-evidence.mjs";
 import {reviewWhatsAppOutboundReadiness} from "./pr359-cba-whatsapp-outbound-readiness.mjs";
@@ -217,17 +218,18 @@ export function verifyUnifiedA5Review(revision, acceptance, catalog, comparison,
 }
 // An optional separate rehearsal never substitutes for the parked run.
 // Only exact same-revision, byte-bound evidence can record local success.
-export function bindUnparkedSchemaProof(revision,outcome,proof,repairedPackage,applicationSha){
+export function bindUnparkedSchemaProof(revision,outcome,proof,repairedPackage,applicationSha,joined){
  assert.ok(["success","failure","skipped","cancelled"].includes(outcome),"unknown unparked probe outcome");
  const closed={workerIsolationApproved:false,parkedGateWaived:false,runtimeCloneSafe:false,hostedInstallAuthorized:false,releaseAuthorized:false};
  if(outcome!=="success")return {status:"SEPARATE_SCHEMA_ONLY_PROBE_NOT_PROVEN",outcome,...closed};
- assert.equal(proof.format,"powerhub-cba-unparked-schema-only-semantic-proof-v1");
+ assert.equal(proof.format,"powerhub-cba-unparked-schema-observation-v1");
  assert.equal(proof.revision,revision);
  assert.equal(proof.imageId,"sha256:407e2a430da86b95e9bd135dc2fab113265a6074d9c64b20e4f098829c98f626");
  assert.equal(proof.archive_sha256,repairedPackage.archivedImportSha256);
  assert.equal(proof.draft_sha256,repairedPackage.repairedDraftSha256);
  assert.equal(proof.sourceApplicationSha256,applicationSha);
- assert.equal(proof.expectedDefinitionDeltas,repairedPackage.repairCount);
+ assert.equal(proof.expectedDefinitionDeltaCount,repairedPackage.repairCount);
+ assert.equal(proof.independentCatalogParityVerified,false);
  assert.equal(proof.emptyTables,repairedPackage.emptyTables);
  assert.equal(proof.observedPreloadedWorkers,2);
  assert.equal(proof.localNetHookBodySha256,"6643547db9e172d225b347cc5473776165a91c2ae6d346c51bf90be143250c19");
@@ -239,12 +241,18 @@ export function bindUnparkedSchemaProof(revision,outcome,proof,repairedPackage,a
  assert.equal(proof.workerDefaults.pg_net,"0.20.4");assert.match(proof.workerDefaults.pg_cron,/^[0-9]+\.[0-9]+(\.[0-9]+)?$/);
  for(const d of Object.values(proof.hookDependencies))assert.match(d,/^[a-f0-9]{64}$/);
  assert.deepEqual(Object.keys(proof.hookDependencies).sort(),["delegateSha256","dependencySha256"]);
+ assert.equal(joined.format,"powerhub-cba-unparked-schema-joined-proof-v1");
+ assert.equal(joined.revision,revision);assert.equal(joined.archiveSha256,repairedPackage.archivedImportSha256);
+ assert.equal(joined.draftSha256,repairedPackage.repairedDraftSha256);assert.equal(joined.parkedCatalogParityVerified,true);
+ assert.equal(joined.emptyTables,repairedPackage.emptyTables);assert.equal(joined.definitionDeltas,repairedPackage.repairCount);
+ assert.equal(joined.repairedDumpComparisonSha256,proof.repairedDumpComparisonSha256);
+ for(const flag of ["hosted",...Object.keys(closed)])assert.equal(joined[flag],false);
  return {status:"DISPOSABLE_SCHEMA_ONLY_SEMANTIC_PROOF_JOINED",outcome,observedPreloadedWorkers:2,emptyTables:proof.emptyTables,
   byteExactSameRevision:true,workerVisibleQueueAndJobsAbsent:true,networkInterfacesOnlyLoopback:true,...closed};
 }
 function main(){
- const [revision,runsPath,dir,ledgerDir,output,providerProbeDir]=process.argv.slice(2);
- assert.ok(output&&[7,8].includes(process.argv.length));
+ const [revision,runsPath,dir,ledgerDir,output,providerProbeDir,parkedJoinDir]=process.argv.slice(2);
+ assert.ok(output&&[7,9].includes(process.argv.length));
  const read=name=>readFileSync(join(dir,name));
  const acceptance=JSON.parse(read("clean-build-acceptance.json"));
  const manifest=new Map();
@@ -324,8 +332,20 @@ function main(){
  result.batches.A5.seedEngineering=verifyLocalSeedEngineering(acceptance,read,manifest,readFileSync(new URL("../docs/security/pr359-cba-owner-baseline-direction-20261219.md",import.meta.url)));
  if(providerProbeDir){
   const outcome=readFileSync(join(providerProbeDir,"unparked-schema-proof-outcome.txt"),"utf8").trim();
-  const proof=outcome==="success"?JSON.parse(readFileSync(join(providerProbeDir,"unparked-schema-proof.json"),"utf8")):null;
-  result.batches.A5.unparkedSchemaProof=bindUnparkedSchemaProof(revision,outcome,proof,repairedPackage,createHash("sha256").update(read("application-schema.sql")).digest("hex"));
+  const appSha=createHash("sha256").update(read("application-schema.sql")).digest("hex");
+  if(outcome==="success"){
+   try{
+    const readProbe=name=>readFileSync(join(providerProbeDir,name));
+    const proof=JSON.parse(readProbe("unparked-schema-proof.json"));
+    const joined=verifyUnparkedSchemaJoin(revision,read,name=>readFileSync(join(parkedJoinDir,name)),readProbe);
+    result.batches.A5.unparkedSchemaProof=bindUnparkedSchemaProof(revision,outcome,proof,repairedPackage,appSha,joined);
+   }catch(error){
+    // The optional feasibility observation cannot override the strict parked
+    // workflow. Report its failure explicitly instead of promoting a join.
+    console.error("PR359_CBA_UNPARKED_SCHEMA_JOIN_MISMATCH "+String(error.message).split("\n")[0].slice(0,250));
+    result.batches.A5.unparkedSchemaProof={...bindUnparkedSchemaProof(revision,"failure",null,repairedPackage,appSha),outcome:"join_mismatch"};
+   }
+  }else result.batches.A5.unparkedSchemaProof=bindUnparkedSchemaProof(revision,outcome,null,repairedPackage,appSha);
   console.log("PR359_CBA_UNPARKED_SCHEMA_PROBE_JOIN "+JSON.stringify(result.batches.A5.unparkedSchemaProof));
  }
 

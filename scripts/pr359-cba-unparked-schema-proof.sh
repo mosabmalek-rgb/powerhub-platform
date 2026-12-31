@@ -180,22 +180,29 @@ SQL
 [[ "$(cat "$work/empty.txt")" == 188 ]]
 node --input-type=module - "$work" "$package" "$RUNNER_TEMP/cba-disposable-provider-build" "$image_id" <<'JS'
 import assert from 'node:assert/strict';import {readFileSync,writeFileSync} from 'node:fs';import {createHash} from 'node:crypto';
-import {composePackageRepairs} from './scripts/pr359-cba-compose-package-repairs.mjs';import {verifyPeerCatalog} from './scripts/pr359-cba-verify-repaired-peer.mjs';
+import {composePackageRepairs} from './scripts/pr359-cba-compose-package-repairs.mjs';
 import {schemaComparisonDigest} from './scripts/pr359-cba-compare-schema-packages.mjs';
 const [w,p,out,imageId]=process.argv.slice(2),j=n=>JSON.parse(readFileSync(w+'/'+n)),h=b=>createHash('sha256').update(b).digest('hex');
 const before=j('hooks-before.json'),after=j('hooks-after.json');assert.equal(after.targetAppAbsent,false);assert.deepEqual(before.hooks,after.hooks);assert.deepEqual(before.workers,after.workers);
 const source=readFileSync(p+'/application-schema.sql'),expected=composePackageRepairs(source,h(source));
 assert.deepEqual(expected.changes,j('composition.json').changes);
-const delta=verifyPeerCatalog(JSON.parse(readFileSync(p+'/candidate-catalog.json')),j('repaired-catalog.json'));assert.equal(delta.length,15);
-assert.equal(schemaComparisonDigest(readFileSync(w+'/repaired-dump.sql')),schemaComparisonDigest(Buffer.from(expected.draftSql)));
+// Do not compare the historical extraction's raw graph to a newly
+// restored peer. The correct baseline is the same-revision parked original,
+// independently restored and published by the strict neighboring job.
+const observedCatalog=readFileSync(w+'/repaired-catalog.json');
+const actualDump=schemaComparisonDigest(readFileSync(w+'/repaired-dump.sql'));
+assert.equal(actualDump,schemaComparisonDigest(Buffer.from(expected.draftSql)));
 const workerDefaults=j('worker-defaults.json');assert.deepEqual(Object.keys(workerDefaults).sort(),['pg_cron','pg_net']);assert.equal(workerDefaults.pg_net,'0.20.4');assert.match(workerDefaults.pg_cron,/^[0-9]+\.[0-9]+(\.[0-9]+)?$/);
-const receipt={format:'powerhub-cba-unparked-schema-only-semantic-proof-v1',revision:process.env.GITHUB_SHA,imageId,sourceApplicationSha256:h(source),...j('frame.json'),
- expectedDefinitionDeltas:delta.length,emptyTables:188,hookDependencies:j('deps-before.json'),workerDefaults,observedPreloadedWorkers:2,
+const receipt={format:'powerhub-cba-unparked-schema-observation-v1',revision:process.env.GITHUB_SHA,imageId,sourceApplicationSha256:h(source),...j('frame.json'),
+ expectedDefinitionDeltaCount:15,sourceCatalogSha256:h(readFileSync(p+'/candidate-catalog.json')),sourcePackageChecksumsSha256:h(readFileSync(p+'/SHA256SUMS')),
+ observedCatalogSha256:h(observedCatalog),repairedDumpComparisonSha256:actualDump,independentCatalogParityVerified:false,emptyTables:188,hookDependencies:j('deps-before.json'),workerDefaults,observedPreloadedWorkers:2,
  workerVisibleQueueAndJobsAbsent:true,networkInterfacesOnlyLoopback:true,providerHooksUnchanged:true,disposableClientsDrained:true,
  localNetHookBodySha256:'6643547db9e172d225b347cc5473776165a91c2ae6d346c51bf90be143250c19',
  localNetHookDefinitionSha256:'159e0cf1781d6487641862d1b91ba1cf9e83fb7a3ca888c7fabf5de783c4c68e',
  hosted:false,workerIsolationApproved:false,
  parkedGateWaived:false,runtimeCloneSafe:false,independentArchiveJoinStillRequired:true,hostedInstallAuthorized:false,releaseAuthorized:false};
+writeFileSync(out+'/unparked-repaired-catalog.json',observedCatalog,{flag:'wx',mode:0o600});
 writeFileSync(out+'/unparked-schema-proof.json',JSON.stringify(receipt,null,2)+'\n',{flag:'wx'});
-console.log('PR359_CBA_UNPARKED_SCHEMA_ONLY_SEMANTIC_PASS worker_paths_absent=true empty_tables=188 hosted=false parking_gate_unchanged=true');
+console.log('PR359_CBA_UNPARKED_SCHEMA_OBSERVATION_PASS worker_paths_absent=true empty_tables=188 independent_catalog_join_pending=true hosted=false parking_gate_unchanged=true');
 JS
+(cd "$RUNNER_TEMP/cba-disposable-provider-build" && sha256sum unparked-repaired-catalog.json unparked-schema-proof.json > unparked-SHA256SUMS && sha256sum --strict -c unparked-SHA256SUMS)

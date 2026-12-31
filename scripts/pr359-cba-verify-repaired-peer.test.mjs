@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import {verifyPeerCatalog} from "./pr359-cba-verify-repaired-peer.mjs";
+import {verifyCrossRestoreCatalogs} from "./pr359-cba-join-unparked-schema.mjs";
 
 function physicalToast(catalog,oid,override={}){
  const payload=JSON.stringify({peer_type:"toast table",dependency:"i",peer_subid:0,root_subid:0,
@@ -59,4 +60,20 @@ test("requires raw edge integrity and does not mask non-TOAST dependency drift",
  assert.throws(()=>verifyPeerCatalog(original,repaired),/raw incoming edge digest/);
  physicalToast(repaired,999,{dependency:"a"});
  assert.throws(()=>verifyPeerCatalog(original,repaired),/catalog graph/);
+});
+
+test("joins an independently observed repaired schema to the same parked original without widening graph comparison",()=>{
+ const {original,repaired}=fixture();
+ const observed=structuredClone(repaired);
+ physicalToast(observed,1001);
+ const deltas=verifyPeerCatalog(original,repaired);
+ assert.deepEqual(verifyCrossRestoreCatalogs(original,repaired,observed,deltas),deltas);
+ // Even an exact changed-body count does not excuse any non-TOAST edge drift
+ // or a different final definition in the same approved family.
+ const edgeDrift=structuredClone(observed);
+ physicalToast(edgeDrift,1002,{dependency:"a"});
+ assert.throws(()=>verifyCrossRestoreCatalogs(original,repaired,edgeDrift,deltas),/catalog graph/);
+ const bodyDrift=structuredClone(observed);
+ bodyDrift.objects[0].definition_sha256="e".repeat(64);
+ assert.throws(()=>verifyCrossRestoreCatalogs(original,repaired,bodyDrift,deltas),/delta list differs/);
 });

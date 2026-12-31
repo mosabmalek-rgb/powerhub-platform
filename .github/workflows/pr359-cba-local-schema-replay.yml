@@ -344,6 +344,13 @@ jobs:
           path: ${{ runner.temp }}/cba-verified-baseline-candidate/
           if-no-files-found: error
           retention-days: 14
+      - name: Upload exact independently restored catalog comparison evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-parked-schema-join
+          path: ${{ runner.temp }}/cba-parked-schema-join/
+          if-no-files-found: error
+          retention-days: 14
       - name: Upload independent parity report even when the strict comparison fails
         if: always()
         uses: actions/upload-artifact@v4
