@@ -6,7 +6,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { managedFeatureSource } from "./pr359-cba-managed-feature-source.mjs";
 import { verifyPeerCatalog } from "./pr359-cba-verify-repaired-peer.mjs";
-import { verifyLocalStorageRuntime, bindLocalStorageSdk } from "./pr359-cba-local-storage-binding.mjs";
+import { verifyLocalStorageRuntime, bindLocalStorageSdk, refreshVerifiedLocalAuthPool } from "./pr359-cba-local-storage-binding.mjs";
 
 const temp = process.env.RUNNER_TEMP || "";
 const revision = process.env.GITHUB_SHA || "";
@@ -19,6 +19,8 @@ const require = value => { if (!value) throw Error("guard"); };
 const sha = value => createHash("sha256").update(Buffer.from(value)).digest("hex");
 let stage = "scope", attempted = false;
 const guardDiagnostics = {};
+const authDiagnostics = {};
+let diagnosticSql;
 
 async function main() {
   require(process.env.POWERHUB_CBA_REPAIRED_STORAGE_PREP === "1");
@@ -107,26 +109,48 @@ END $scope$;
   sql(scope + snapshot + "\n" + policySql + "\n" + after[0] + "\nCOMMIT;\n");
   require(isDeepStrictEqual(metadata(), providerBefore));
 
-  stage = "synthetic-auth";
-  // Read-only readiness check; never retry a potentially committed user create.
-  const health = await fetch(api.origin + "/auth/v1/health", { headers: { apikey: anonKey }, redirect:"error", signal:AbortSignal.timeout(10000) });
-  require(health.ok);
+  // The dedicated prep restarted PostgreSQL when parking its workers. Reuse
+  // the existing independently proved local GoTrue pool refresh before the
+  // very first Auth mutation; never retry an ambiguous user creation.
+  diagnosticSql = sql;
+  refreshVerifiedLocalAuthPool(binding, value => { stage = value; }, guardDiagnostics);
+  stage = "synthetic-auth-health";
+  let ready = false;
+  for (let attempt = 0; attempt < 20; attempt++) {
+    authDiagnostics.healthAttempts = attempt + 1;
+    try {
+      const health = await fetch(api.origin + "/auth/v1/health", { headers: { apikey: anonKey }, redirect:"error", signal:AbortSignal.timeout(2000) });
+      authDiagnostics.healthStatus = health.status;
+      ready = health.ok;
+    } catch { authDiagnostics.healthStatus = null; }
+    if (ready) break;
+    await new Promise(resolve => setTimeout(resolve, 500));
+  }
+  require(ready);
   const localClient = () => createClient(api.origin, anonKey, { auth: {
     persistSession: false, autoRefreshToken: false, detectSessionInUrl: false,
   } });
-  async function identity(email) {
+  const allowedAuthCodes = new Set(["unexpected_failure", "email_address_invalid", "invalid_credentials", "user_already_exists", "over_request_rate_limit", "request_timeout", "email_not_confirmed", "validation_failed", "database_error"]);
+  const sdkDiagnostic = error => ({ status: Number.isInteger(error?.status) && error.status >= 100 && error.status <= 599 ? error.status : null,
+    code: error ? (allowedAuthCodes.has(error.code) ? error.code : "other") : null });
+  async function identity(email, kind) {
     const password = randomBytes(36).toString("base64url");
+    stage = "synthetic-auth-" + kind + "-create";
     const createdUser = await admin.auth.admin.createUser({ email, password, email_confirm: true });
+    authDiagnostics[kind + "Create"] = { ...sdkDiagnostic(createdUser.error), responseUser: !!createdUser.data?.user, emailMatch: createdUser.data?.user?.email === email };
     require(!createdUser.error && createdUser.data.user?.email === email);
     const id = createdUser.data.user.id;
     require(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id));
     const client = localClient();
+    stage = "synthetic-auth-" + kind + "-login";
     const login = await client.auth.signInWithPassword({ email, password });
+    authDiagnostics[kind + "Login"] = { ...sdkDiagnostic(login.error), userMatch: login.data?.user?.id === id, sessionUserMatch: login.data?.session?.user?.id === id };
     require(!login.error && login.data.user?.id === id && login.data.session?.user.id === id);
     return { id, client };
   }
-  const owner = await identity("cba-storage-api-owner@example.invalid");
-  const outsider = await identity("cba-storage-api-outsider@example.invalid");
+  const owner = await identity("cba-storage-api-owner@example.invalid", "owner");
+  const outsider = await identity("cba-storage-api-outsider@example.invalid", "outsider");
+  stage = "synthetic-auth-distinct";
   require(owner.id !== outsider.id);
   const anonymous = localClient();
 
@@ -175,8 +199,13 @@ try {
   fs.writeFileSync(out, JSON.stringify(result)+"\n", { flag:"wx", mode:0o600 });
   console.log("PR359_CBA_REPAIRED_STORAGE_AUTHENTICATED_READ_PASS same_db=true actual_bytes=true outsider_denied=true anon_denied=true protected_app_read=false hosted=false");
 } catch {
+  if (stage.startsWith("synthetic-auth-") && diagnosticSql) {
+    try {
+      authDiagnostics.rows = json(diagnosticSql("SELECT jsonb_build_object('total',(SELECT count(*) FROM auth.users),'owner',(SELECT count(*) FROM auth.users WHERE email='cba-storage-api-owner@example.invalid'),'outsider',(SELECT count(*) FROM auth.users WHERE email='cba-storage-api-outsider@example.invalid'));"));
+    } catch { authDiagnostics.rowsUnavailable = true; }
+  }
   if (temp && path.isAbsolute(temp)) fs.writeFileSync(out, JSON.stringify({ ...base,
-    outcome:attempted?"FAILED":"NOT_EXECUTED", stage, guardDiagnostics, actualStorageApi:false })+"\n", { flag:"wx", mode:0o600 });
+    outcome:attempted?"FAILED":"NOT_EXECUTED", stage, guardDiagnostics, authDiagnostics, actualStorageApi:false })+"\n", { flag:"wx", mode:0o600 });
   console.log("PR359_CBA_REPAIRED_STORAGE_AUTHENTICATED_READ_PENDING stage="+stage+" hosted=false");
   process.exitCode=1;
 }

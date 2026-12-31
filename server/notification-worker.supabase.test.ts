@@ -66,7 +66,32 @@ describe("Periodic preventive-maintenance alert evaluation", () => {
         p_tenant_id: null,
         p_site_id: null,
       });
+      expect(state.from).not.toHaveBeenCalled();
       expect(provider.send).not.toHaveBeenCalled();
+      expect(provider.balance).not.toHaveBeenCalled();
+    } finally {
+      if (previousVercelEnv === undefined) delete process.env.VERCEL_ENV;
+      else process.env.VERCEL_ENV = previousVercelEnv;
+    }
+  });
+
+  it("counts fuel evaluator adapter calls separately from evaluated settings", async () => {
+    const previousVercelEnv = process.env.VERCEL_ENV;
+    process.env.VERCEL_ENV = "production";
+    state.rpc.mockResolvedValueOnce({ data: [{
+      evaluated_settings: 3, low_level_alerts: 2, abnormal_consumption_alerts: 1, notifications_created: 2,
+    }], error: null });
+    try {
+      await expect(processAutomaticFuelAlertEvaluation()).resolves.toEqual({
+        skipped: false, evaluatedSettings: 3, lowLevelAlerts: 2, abnormalConsumptionAlerts: 1, notificationsCreated: 2,
+      });
+      expect(state.rpc).toHaveBeenCalledTimes(1);
+      expect(state.rpc).toHaveBeenCalledWith("powerhub_inventory_evaluate_fuel_alerts", {
+        p_tenant_id: null, p_site_id: null,
+      });
+      expect(state.from).not.toHaveBeenCalled();
+      expect(provider.send).not.toHaveBeenCalled();
+      expect(provider.balance).not.toHaveBeenCalled();
     } finally {
       if (previousVercelEnv === undefined) delete process.env.VERCEL_ENV;
       else process.env.VERCEL_ENV = previousVercelEnv;
@@ -476,6 +501,7 @@ describe("عامل TweetSMS عبر Supabase", () => {
 
   it("continues independent unified dispatch scopes when the first audit is unconfirmed", async () => {
     const audit = vi.mocked(writeSupabaseAudit);
+    const terminalReads: string[] = [];
     audit.mockReset();
     audit.mockRejectedValueOnce(new Error("audit response unavailable")).mockResolvedValueOnce(undefined);
     state.rpc.mockImplementation(async (name: string) => {
@@ -490,8 +516,9 @@ describe("عامل TweetSMS عبر Supabase", () => {
         eq(field: string, value: unknown) { if (field === "tenant_id") query.tenantId = Number(value); return query; },
         in() { return query; }, neq() { return query; }, not() { return query; },
         lte() { return query; }, order() { return query; }, limit() { return query; },
-        maybeSingle: async () => ({ data: { id: 7 }, error: null }),
+        maybeSingle: async () => { terminalReads.push(table); return { data: { id: 7 }, error: null }; },
         then(resolve: (value: unknown) => unknown) {
+          terminalReads.push(table);
           const data = table === "subscribers"
             ? [{ id: 301, tenant_id: 20, site_id: 30 }, { id: 302, tenant_id: 21, site_id: 31 }]
             : query.selection.includes("tenant_id")
@@ -508,6 +535,11 @@ describe("عامل TweetSMS عبر Supabase", () => {
       expect(result).toMatchObject({ scanned: 2, skipped: 2, submitted: 0, failed: 0, unconfirmedAudits: 1,
         results: [{ tenantId: 20, siteId: 30, auditState: "unconfirmed" }, { tenantId: 21, siteId: 31, auditState: "recorded" }] });
       expect(audit).toHaveBeenCalledTimes(2);
+      expect([...terminalReads].sort()).toEqual(["notification_messages", "notification_messages", "notification_messages", "subscribers", "users"].sort());
+      // Audit mocks hide internal DB calls. Keep this boundary separate.
+      expect({ terminalDbReads: terminalReads.length, rpcAttempts: state.rpc.mock.calls.length,
+        auditBoundaryCalls: audit.mock.calls.length, mockProviderCalls: provider.send.mock.calls.length + provider.balance.mock.calls.length })
+        .toEqual({ terminalDbReads: 5, rpcAttempts: 3, auditBoundaryCalls: 2, mockProviderCalls: 0 });
       expect(provider.send).not.toHaveBeenCalled();
     } finally {
       audit.mockReset();
@@ -573,6 +605,7 @@ describe("عامل TweetSMS عبر Supabase", () => {
     ];
     const claims: number[] = [];
     const orders: Array<[string, boolean]> = [];
+    const terminalReads: string[] = [];
     state.rpc.mockImplementation(async (name: string, args: { p_notification_id?: number }) => {
       if (name === "powerhub_reclaim_stale_sms_notifications") return { data: 0, error: null };
       if (name === "powerhub_claim_sms_notification") {
@@ -595,8 +628,12 @@ describe("عامل TweetSMS عبر Supabase", () => {
           expect(values).toEqual(["platform_owner", "platform_admin"]);
           return query;
         },
-        maybeSingle: async () => ({ data: table === "users" ? { id: 7 } : null, error: null }),
+        maybeSingle: async () => {
+          terminalReads.push(table);
+          return { data: table === "users" ? { id: 7 } : null, error: null };
+        },
         then(resolve: (value: unknown) => unknown) {
+          terminalReads.push(table);
           return Promise.resolve({ data: table === "notification_messages" ? pendingRows : [], error: null }).then(resolve);
         },
       };
@@ -612,6 +649,11 @@ describe("عامل TweetSMS عبر Supabase", () => {
     });
     expect(claims.sort((a, b) => a - b)).toEqual([...Array.from({ length: 50 }, (_, i) => i + 1), 1000]);
     expect(orders).toEqual([["scheduled_at", true], ["created_at", true], ["id", true]]);
+    expect([...terminalReads].sort()).toEqual(["notification_messages", "tenant_messaging_configurations", "tenant_messaging_configurations", "users"].sort());
+    // Count synthetic adapter boundaries only, not platform HTTP subrequests.
+    expect({ terminalDbReads: terminalReads.length, rpcAttempts: state.rpc.mock.calls.length,
+      mockProviderCalls: provider.send.mock.calls.length + provider.balance.mock.calls.length })
+      .toEqual({ terminalDbReads: 4, rpcAttempts: 52, mockProviderCalls: 0 });
     expect(provider.send).not.toHaveBeenCalled();
     expect(provider.balance).not.toHaveBeenCalled();
   });

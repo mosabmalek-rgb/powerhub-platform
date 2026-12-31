@@ -150,3 +150,38 @@ export function bindLocalStorageSdk(binding, onStage, requireAnon = false) {
   if (requireAnon) require(typeof status.ANON_KEY === "string" && status.ANON_KEY.length > 20 && status.ANON_KEY !== status.SERVICE_ROLE_KEY);
   return { api, anonKey: requireAnon ? status.ANON_KEY : undefined };
 }
+
+
+/** Refresh only the verified disposable GoTrue pool after the known local DB restart.
+ * No credentials are inspected; this is not a retry of any user mutation. */
+export function refreshVerifiedLocalAuthPool(binding, onStage, guardDiagnostics) {
+  onStage("synthetic-auth-pool-binding");
+  const { temp, localProject, revision } = binding;
+  require(process.env.POWERHUB_CBA_REPAIRED_STORAGE_PREP === "1" &&
+    process.env.GITHUB_ACTIONS === "true" &&
+    process.env.GITHUB_REF === "refs/heads/test/cba-runtime-integration-20261207" &&
+    temp === process.env.RUNNER_TEMP && revision === process.env.GITHUB_SHA &&
+    localProject === path.join(temp, projectId) && fs.realpathSync(localProject) === localProject);
+  const projectRef = path.join(localProject, "supabase/.temp/project-ref");
+  require(!fs.existsSync(projectRef) && !fs.lstatSync(projectRef, { throwIfNoEntry: false }));
+  const fresh = json(read(path.join(temp, "cba-storage-local-fresh-preflight.json")));
+  require(fresh.fresh === true && fresh.revision === revision);
+  const authName = "supabase_auth_" + projectId, dbName = "supabase_db_" + projectId;
+  const networkName = "supabase_network_" + projectId;
+  const auth = format(authName, "{{.Id}}"), db = format(dbName, "{{.Id}}");
+  require(/^[0-9a-f]{64}$/.test(auth) && /^[0-9a-f]{64}$/.test(db) && auth !== db);
+  const networkId = docker("network", "inspect", "--format", "{{.Id}}", networkName);
+  require(/^[0-9a-f]{64}$/.test(networkId));
+  require(docker("network", "inspect", "--format", '{{.Name}}|{{.Driver}}|{{.Scope}}|{{index .Labels "com.supabase.cli.project"}}', networkId) === networkName + "|bridge|local|" + projectId);
+  const matches = (id, name) =>
+    format(id, '{{.Id}}|{{.Name}}|{{.State.Running}}|{{.HostConfig.Privileged}}|{{index .Config.Labels "com.supabase.cli.project"}}|{{index .Config.Labels "com.supabase.cli.workdir"}}') ===
+      id + "|/" + name + "|true|false|" + projectId + "|" + localProject &&
+    format(id, '{{range $k,$v := .NetworkSettings.Networks}}{{printf "%s|%s" $k $v.NetworkID}}{{end}}') === networkName + "|" + networkId;
+  guardDiagnostics.authPoolBinding = matches(auth, authName) && matches(db, dbName);
+  require(guardDiagnostics.authPoolBinding);
+  require(binding.sql("SELECT current_database()='postgres' AND inet_server_addr() IS NULL AND NOT pg_is_in_recovery() AND current_setting('cron.launch_active_jobs',true)='off' AND current_setting('cron.database_name',true)='pr359_cba_cron_idle' AND current_setting('pg_net.database_name',true)='pr359_cba_cron_idle' AND NOT EXISTS(SELECT FROM auth.users) AND NOT EXISTS(SELECT FROM public.users);") === "t");
+  onStage("synthetic-auth-pool-refresh");
+  require(docker("restart", "--timeout", "15", auth) === auth);
+  guardDiagnostics.authPoolRefreshed = matches(auth, authName) && matches(db, dbName);
+  require(guardDiagnostics.authPoolRefreshed);
+}

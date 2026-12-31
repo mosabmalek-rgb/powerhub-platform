@@ -43,10 +43,28 @@ function classifyCleanStartDecision(){
  return {status:"CLEAN_START_ROUTE_OWNER_APPROVED",
   originalHistoricalReplay:{status:"ARCHIVED_NOT_ACCEPTED",historicalReplayAccepted:false,blocksCleanStart:false}};
 }
+const repairedStorageJobName="repaired-storage-preparation";
+const repairedStorageWorkflowId=444438027;
+const supplementalStorageBoundary=Object.freeze({
+ status:"SEPARATE_REPAIRED_STORAGE_JOB_NOT_ACCEPTANCE",
+ actualStorageApiAccepted:false,storageReceiptVerified:false,hosted:false,releaseAuthorized:false,
+});
+// This optional job has continue-on-error and its own non-authorizing receipt.
+// Even a successful job is not proof of repaired Storage API acceptance.
+function observeRepairedStorageJob(job){
+ const completedConclusions=["success","failure","skipped","cancelled","neutral","timed_out","action_required","stale","startup_failure"];
+ const pendingStatuses=["queued","in_progress","waiting","requested","pending"];
+ assert.ok(job.status==="completed"
+   ? completedConclusions.includes(job.conclusion)
+   : pendingStatuses.includes(job.status)&&job.conclusion===null,
+   "unknown or inconsistent optional repaired Storage job state");
+ return { ...supplementalStorageBoundary,observed:true,jobId:job.id,runId:job.run_id,jobStatus:job.status,jobConclusion:job.conclusion };
+}
 export function evaluateUnifiedCandidate(revision,runs,acceptance,manifest){
  assert.match(revision,/^[a-f0-9]{40}$/);
  assert.equal(runs.length,requiredRuns.length);
  const runIds=new Set(), byName=new Map(), jobIds=new Set();
+ let repairedStoragePreparation={...supplementalStorageBoundary,observed:false,jobId:null,runId:null,jobStatus:null,jobConclusion:null};
  for(const run of runs){
   assert.ok(Number.isSafeInteger(run.id)&&run.id>0&&!runIds.has(run.id));
   assert.ok(!byName.has(run.name));
@@ -55,17 +73,26 @@ export function evaluateUnifiedCandidate(revision,runs,acceptance,manifest){
   assert.equal(run.event,"push");assert.equal(run.status,"completed");assert.equal(run.conclusion,"success");
   const expected=requiredRuns.find(x=>x.name===run.name);assert.ok(expected);
   assert.equal(run.workflow_id,expected.workflowId,run.name);
-  assert.equal(run.jobs.length,expected.jobs.length,run.name);
-  const jobNames=new Set();
+  const allowsOptional=run.workflow_id===repairedStorageWorkflowId;
+  assert.ok(run.jobs.length===expected.jobs.length ||
+    (allowsOptional && run.jobs.length===expected.jobs.length+1),run.name);
+  const jobNames=new Set(),requiredJobNames=new Set();
   for(const job of run.jobs){
    assert.ok(Number.isSafeInteger(job.id)&&job.id>0&&!jobIds.has(job.id));
    assert.equal(job.head_sha,revision);assert.equal(job.run_id,run.id);
-   assert.equal(job.status,"completed");assert.equal(job.conclusion,"success");
    assert.ok(typeof job.name==="string"&&job.name.length&&!jobNames.has(job.name));
    jobNames.add(job.name);jobIds.add(job.id);
+   if(allowsOptional && job.name===repairedStorageJobName){
+    assert.equal(repairedStoragePreparation.observed,false,"duplicate optional repaired Storage job");
+    repairedStoragePreparation=observeRepairedStorageJob(job);
+   }else{
+    assert.ok(expected.jobs.includes(job.name),"unknown required workflow job: "+job.name);
+    assert.equal(job.status,"completed");assert.equal(job.conclusion,"success");
+    requiredJobNames.add(job.name);
+   }
   }
-  assert.deepEqual([...jobNames].sort(),[...expected.jobs].sort(),run.name);
-  runIds.add(run.id);byName.set(run.name,{id:run.id,jobCount:jobNames.size});
+  assert.deepEqual([...requiredJobNames].sort(),[...expected.jobs].sort(),run.name);
+  runIds.add(run.id);byName.set(run.name,{id:run.id,jobCount:requiredJobNames.size});
  }
  assert.equal(acceptance.revision,revision);
  assert.equal(acceptance.format,"powerhub-cba-clean-build-acceptance-v1");
@@ -166,6 +193,7 @@ export function evaluateUnifiedCandidate(revision,runs,acceptance,manifest){
  return {format:"powerhub-cba-unified-candidate-acceptance-v1",revision,
   scope:"same-revision disposable technical evidence only",
   runs:requiredRuns.map(x=>({name:x.name,...byName.get(x.name)})),
+  supplementalEvidence:{repairedStoragePreparation},
   technicalCandidatePassed:true,
   launchMessagingCapability:reviewWhatsAppOutboundReadiness(),
   cleanStartBaseline:classifyCleanStartDecision(),

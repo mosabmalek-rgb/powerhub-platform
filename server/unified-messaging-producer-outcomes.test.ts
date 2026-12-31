@@ -57,6 +57,8 @@ function setup(partialReadback = false, finalization: "ok" | "committed-error" |
   const linkReadFilters: Array<[string, unknown]> = [];
   const templateReadFilters: Array<[string, unknown]> = [];
   const invoiceReadIds: unknown[][] = [];
+  // Count terminal mock reads, not PostgREST query builder construction.
+  const terminalReads: string[] = [];
   state.rpc.mockImplementation(async (name: string, args: unknown) => {
     if (name === "powerhub_reclaim_stale_sms_notifications") return { data: 0, error: null };
     if (name === "powerhub_unified_messaging_next_occurrence" && schedule !== null) {
@@ -157,7 +159,9 @@ function setup(partialReadback = false, finalization: "ok" | "committed-error" |
         return query;
       }, order() { return query; }, limit() { return query; },
       upsert() { throw new Error("Legacy direct queue write is forbidden in v2"); },
-      maybeSingle: async () => ({
+      maybeSingle: async () => {
+        terminalReads.push(table);
+        return {
         data: table === "users" ? { id: 7 } : table === "powerhub_message_templates"
           ? (templateScope === "missing" ? null : {
             id: templateScope === "wrong-id" ? 4 : 3,
@@ -171,8 +175,10 @@ function setup(partialReadback = false, finalization: "ok" | "committed-error" |
         error: (table === "powerhub_message_automation_runs" && finalization === "read-error") ||
           (table === "site_portal_settings" && linkMode === "portal-error") ||
           (table === "invoice_share_links" && linkWrite === "read-error") ? { message: "read unavailable" } : null,
-      }),
+        };
+      },
       then(resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) {
+        terminalReads.push(table);
         let data: unknown[] = [];
         if (table === "powerhub_message_automations") data = [{ id: 9, tenant_id: 20, site_id: 30, template_id: 3,
           event_type: subscriberCreation ? "subscriber_created" : overdueReplay !== "none" ? "invoice_overdue" : linkMode === "none" ? "service_alert" : "payment_received", send_type: schedule === null ? "automatic" : "scheduled", schedule_type: schedule === null ? "none" : "weekly", schedule_anchor_at: "2026-12-01T00:00:00Z", timezone: "Asia/Gaza", created_at: "2026-12-01T00:00:00Z" }];
@@ -236,7 +242,7 @@ function setup(partialReadback = false, finalization: "ok" | "committed-error" |
     };
     return query;
   });
-  return { stored, finish, readFilters, upserts, linkReadFilters, templateReadFilters, committedLinks, invoiceReadIds };
+  return { stored, finish, readFilters, upserts, linkReadFilters, templateReadFilters, committedLinks, invoiceReadIds, terminalReads };
 }
 
 describe("automation producer persistence and audit outcomes", () => {
@@ -389,7 +395,7 @@ describe("automation producer persistence and audit outcomes", () => {
     expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "completed", p_queued: 1, p_skipped: 1 }));
   });
   it("resolves common link dependencies once per fresh payment page", async () => {
-    const { stored, finish, upserts } = setup(false, "ok", true, "ok", "none", "fresh", "ok", "valid", "two-valid");
+    const { stored, finish, upserts, terminalReads } = setup(false, "ok", true, "ok", "none", "fresh", "ok", "valid", "two-valid");
     const result = await processUnifiedMessagingAutomations(now);
     expect(result.results).toMatchObject([{ status: "completed", requested: 2, queued: 2, skipped: 0 }]);
     expect(state.rpc.mock.calls.filter(([name]) => name === "powerhub_public_base_url")).toHaveLength(1);
@@ -399,15 +405,25 @@ describe("automation producer persistence and audit outcomes", () => {
     expect(stored.map(row => row.invoice_id)).toEqual([41, 42]);
     expect(upserts.mock.calls[0][0].map((row: Record<string, unknown>) => row.link_token_hash)).toEqual([expect.stringMatching(/^[0-9a-f]{64}$/), expect.stringMatching(/^[0-9a-f]{64}$/)]);
     expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "completed", p_queued: 2 }));
+    expect(finish).toHaveBeenCalledTimes(1);
+    expect(new Set(stored.map(row => row.operation_key)).size).toBe(2);
+    // Synthetic adapter counts only. The audit boundary is mocked separately;
+    // these are not measured Cloudflare subrequests.
+    expect({ terminalDbReads: terminalReads.length, rpcAttempts: state.rpc.mock.calls.length,
+      auditBoundaryCalls: state.audit.mock.calls.length }).toEqual({ terminalDbReads: 10, rpcAttempts: 8, auditBoundaryCalls: 1 });
   });
   it("continues short payment pages until an explicit empty page", async () => {
-    const { stored, finish, upserts } = setup(false, "ok", true, "ok", "none", "fresh", "ok", "valid", "short-pages");
+    const { stored, finish, upserts, terminalReads } = setup(false, "ok", true, "ok", "none", "fresh", "ok", "valid", "short-pages");
     const result = await processUnifiedMessagingAutomations(now);
     expect(result.results).toMatchObject([{ status: "completed", requested: 2, queued: 2, skipped: 0 }]);
     expect(stored.map(row => row.payment_id)).toEqual([51, 52]);
     expect(upserts).toHaveBeenCalledTimes(2);
     expect(state.rpc.mock.calls.filter(([name]) => name === "powerhub_payment_completion_page_v2").map(([, args]) => args.p_after_payment_id)).toEqual([0, 51, 52]);
     expect(finish).toHaveBeenCalledWith(expect.objectContaining({ p_status: "completed", p_queued: 2 }));
+    expect(finish).toHaveBeenCalledTimes(1);
+    expect(new Set(stored.map(row => row.operation_key)).size).toBe(2);
+    expect({ terminalDbReads: terminalReads.length, rpcAttempts: state.rpc.mock.calls.length,
+      auditBoundaryCalls: state.audit.mock.calls.length }).toEqual({ terminalDbReads: 16, rpcAttempts: 12, auditBoundaryCalls: 1 });
   });
   it("loads a shared invoice once while retaining two independent payment receipts", async () => {
     const { stored, finish, invoiceReadIds } = setup(false, "ok", true, "ok", "none", "fresh", "ok", "valid", "same-invoice");
@@ -624,11 +640,12 @@ describe("automation producer persistence and audit outcomes", () => {
     } finally { log.mockRestore(); }
   });
   it.each(["committed-error", "committed-rejection"] as const)("reconciles a durable completion after %s without a second terminal write", async (mode) => {
-    const { finish, readFilters, stored } = setup(false, mode);
+    const { finish, readFilters, stored, terminalReads } = setup(false, mode);
     const result = await processUnifiedMessagingAutomations(now);
     expect(result).toMatchObject({ unconfirmedFinalizations: 0, results: [{ status: "completed", requested: 2, queued: 2 }] });
     expect(stored).toHaveLength(2);
     expect(finish).toHaveBeenCalledTimes(1);
+    expect(terminalReads.filter(table => table === "powerhub_message_automation_runs")).toHaveLength(1);
     expect(readFilters).toEqual([["tenant_id", 20], ["site_id", 30], ["automation_id", 9], ["occurrence_key", expect.any(String)]]);
     expect(state.audit).toHaveBeenCalledTimes(1);
   });

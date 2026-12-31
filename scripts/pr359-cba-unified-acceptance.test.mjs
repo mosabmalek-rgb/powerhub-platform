@@ -57,6 +57,50 @@ test("aggregates four successful same-revision workflows without claiming final 
  assert.deepEqual(r.matchedEnvironmentOperationalVerification,{status:"OWNER_DEFERRED_NOT_RUN",blocksCurrentBatch:false,verified:false});
  assert.equal(r.releaseAuthorized,false);
 });
+test("records only the optional repaired Storage job as non-authorizing supplemental metadata",()=>{
+ const original=evaluateUnifiedCandidate(...fixture());
+ assert.equal(original.supplementalEvidence.repairedStoragePreparation.observed,false);
+ assert.equal(original.supplementalEvidence.repairedStoragePreparation.actualStorageApiAccepted,false);
+ for(const [status,conclusion] of [["completed","success"],["completed","failure"],["completed","skipped"],["completed","cancelled"],["in_progress",null],["queued",null],["pending",null]]){
+  const args=fixture(),historical=args[1].at(-1);
+  historical.jobs.push({id:999,name:"repaired-storage-preparation",run_id:historical.id,head_sha:revision,status,conclusion});
+  const observed=evaluateUnifiedCandidate(...args);
+  assert.deepEqual(observed.runs,original.runs,"optional job must not count toward required evidence");
+  assert.equal(observed.technicalCandidatePassed,true);
+  assert.deepEqual(observed.supplementalEvidence.repairedStoragePreparation,{
+   status:"SEPARATE_REPAIRED_STORAGE_JOB_NOT_ACCEPTANCE",
+   actualStorageApiAccepted:false,storageReceiptVerified:false,hosted:false,releaseAuthorized:false,
+   observed:true,jobId:999,runId:historical.id,jobStatus:status,jobConclusion:conclusion,
+  });
+  assert.equal(observed.cbAFinalAccepted,false);assert.equal(observed.releaseAuthorized,false);
+  assert.deepEqual(observed.unresolvedGates,original.unresolvedGates);
+ }
+});
+test("optional repaired Storage job cannot replace or weaken a required job, or widen the reviewed workflow",()=>{
+ function withOptional(){
+  const args=fixture(),historical=args[1].at(-1);
+  historical.jobs.push({id:999,name:"repaired-storage-preparation",run_id:historical.id,head_sha:revision,status:"completed",conclusion:"success"});
+  return args;
+ }
+ for(const mutate of [
+  x=>x[1].at(-1).jobs.shift(),
+  x=>x[1].at(-1).jobs[0].conclusion="failure",
+  x=>x[1].at(-1).jobs[0].status="in_progress",
+  x=>x[1].at(-1).jobs.at(-1).name="unreviewed-optional",
+  x=>x[1].at(-1).jobs.push({...x[1].at(-1).jobs.at(-1),id:1000}),
+  x=>x[1].at(-1).jobs.at(-1).id=x[1][0].jobs[0].id,
+  x=>x[1].at(-1).jobs.at(-1).head_sha="b".repeat(40),
+  x=>x[1].at(-1).jobs.at(-1).run_id=x[1][0].id,
+  x=>{const job=x[1].at(-1).jobs.pop();x[1][0].jobs.push({...job,run_id:x[1][0].id});},
+  x=>x[1].at(-1).jobs.at(-1).status="unknown",
+  x=>x[1].at(-1).jobs.at(-1).conclusion=null,
+  x=>x[1].at(-1).jobs.at(-1).status="queued",
+  x=>x[1].at(-1).jobs.at(-1).conclusion="unreviewed",
+  x=>x[1].at(-1).conclusion="failure",
+ ]){
+  const args=withOptional();mutate(args);assert.throws(()=>evaluateUnifiedCandidate(...args));
+ }
+});
 test("rejects stale, incomplete, failed, duplicated or widened evidence",()=>{
  for(const mutate of [
   x=>x[1][0].head_sha="b".repeat(40),x=>x[1][0].jobs[0].head_sha="b".repeat(40),
