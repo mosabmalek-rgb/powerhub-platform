@@ -87,6 +87,9 @@ const unexpectedColdResources=new Set();
 let unavailable = false;
 // Armed only after the real disposable mounted browser captures its own draft.
 let mountedReview;
+// Set only from the real disposable owner's successful clipboard action;
+// never print the public invoice token or allow other public SPA routes.
+let ownerSharedInvoicePath=null;
 const offlineNavigations = new Set();
 const applicationCalls = [];
 let successfulMe=0,successfulPassword=0;
@@ -245,7 +248,8 @@ const server = createServer(async (req, res) => {
   // Only the explicitly opted-in real-auth owner fixture needs these
   // additional ordinary built SPA routes. No generic fallback or API route.
   const isBuiltOwnerFixture = realAuth && ownerProofRequested &&
-    ["/subscribers", "/company-accounts", "/invoices"].includes(pathname);
+    (["/subscribers", "/company-accounts", "/invoices"].includes(pathname) ||
+      (ownerSharedInvoicePath!==null && pathname===ownerSharedInvoicePath && !search));
   if (req.method === "GET" && (["/", "/workspace", "/login", "/readings", "/profile"].includes(pathname) ||
     (realAuth && pathname === "/collections") || isMountedFieldFixture || isBuiltOwnerFixture)) {
     res.setHeader("Content-Type", "text/html; charset=utf-8");
@@ -1243,6 +1247,61 @@ try {
              cells[5]?.textContent.includes(money(15));
           })
         `));
+        // Grant clipboard permissions only in this disposable browser
+        // context and origin. Physical CDP click exercises the actual UI.
+        await ownerBrowser.send("Browser.grantPermissions",{
+          origin,browserContextId,permissions:["clipboardReadWrite","clipboardSanitizedWrite"],
+        });
+        await ownerBrowser.send("Target.activateTarget",{targetId});
+        const copyCoords=await ownerEval(`(()=>{
+          const row=[...document.querySelectorAll("tbody tr")].find(r=>r.querySelector("td")?.textContent.trim()==="CB-A Fixture Billing Subscriber");
+          const button=[...row?.querySelectorAll("button")??[]].find(b=>b.textContent.trim()==="نسخ رابط الفاتورة");
+          if(!button||button.disabled)return null;
+          button.scrollIntoView({block:"center",inline:"center"});
+          const rect=button.getBoundingClientRect();
+          return {x:rect.left+rect.width/2,y:rect.top+rect.height/2};
+        })()`);
+        assert.ok(copyCoords&&Number.isFinite(copyCoords.x)&&Number.isFinite(copyCoords.y),"ordinary owner copy-link button");
+        await ownerBrowser.send("Input.dispatchMouseEvent",{type:"mousePressed",...copyCoords,button:"left",clickCount:1},sessionId);
+        await ownerBrowser.send("Input.dispatchMouseEvent",{type:"mouseReleased",...copyCoords,button:"left",clickCount:1},sessionId);
+        await until("Real invoice copy action did not report success",()=>ownerEval(
+          'document.body.textContent.includes("تم نسخ رابط الفاتورة إلى الحافظة.")'));
+        const copied=await ownerEval("navigator.clipboard.readText()");
+        assert.ok(typeof copied==="string"&&copied.length<600,"disposable invoice clipboard content");
+        let copiedUrl;
+        try{copiedUrl=new URL(copied);}catch{throw new Error("disposable invoice clipboard URL malformed");}
+        assert.ok(copiedUrl.origin===origin&&!copiedUrl.search&&!copiedUrl.hash&&
+          copiedUrl.pathname.startsWith("/invoice/")&&/^[A-Za-z0-9_-]{16,200}$/.test(copiedUrl.pathname.slice(9)),
+          "clipboard must contain only a same-origin ordinary invoice URL");
+        ownerSharedInvoicePath=copiedUrl.pathname;
+        // A separate clean Chromium context opens the copied URL with no
+        // owner session. Only this exact path is served from the local fixture.
+        const publicContext=(await ownerBrowser.send("Target.createBrowserContext",{})).browserContextId;
+        try{
+          const publicTarget=(await ownerBrowser.send("Target.createTarget",{url:"about:blank",browserContextId:publicContext})).targetId;
+          const publicSession=(await ownerBrowser.send("Target.attachToTarget",{targetId:publicTarget,flatten:true})).sessionId;
+          const publicEval=expression=>ownerBrowser.evalInTab(expression,publicSession);
+          const opened=await ownerBrowser.send("Page.navigate",{url:copiedUrl.href},publicSession);
+          assert.ok(!opened.errorText,"ordinary disposable public invoice navigation failed");
+          await until("Copied public invoice did not show the correct subscriber and due balance",()=>publicEval(`
+            [...document.querySelectorAll("h1")].some(h=>h.textContent.trim()==="فاتورة كهرباء")&&
+            [...document.querySelectorAll("header p")].some(p=>p.textContent.trim()==="CB-A Fixture Billing Subscriber")&&
+            [...document.querySelectorAll("section p")].some(p=>p.textContent.trim()==="المتبقي للسداد"&&
+              p.nextElementSibling?.textContent.includes(new Intl.NumberFormat("ar",{maximumFractionDigits:2}).format(15)))
+          `));
+          // The earlier real API fixture restored this synthetic company's
+          // advanced package entitlement: payment documentation is now off.
+          // Verify the real UI reflects this, without reenabling or faking it.
+          await until("Public invoice did not show restored documentation-disabled state",()=>publicEval(`
+            document.body.textContent.includes("توثيق الدفع الإلكتروني غير متاح لهذه الفاتورة حالياً.")&&
+            ![...document.querySelectorAll("button")].some(b=>b.textContent.trim()==="توثيق الدفع"&&!b.disabled)
+          `));
+          assert.equal(successfulPassword,priorPasswords+1);
+          console.log("PR359_NATIVE_BUILT_OWNER_SHARE_COPY_OPEN_PASS clipboard=true ordinary_public_context=true actual_subscriber=true due=15 restored_documentation_disabled=true positive_documentation_button_not_exercised=true hosted=false release_authorized=false");
+        }finally{
+          ownerSharedInvoicePath=null;
+          await ownerBrowser.send("Target.disposeBrowserContext",{browserContextId:publicContext});
+        }
         assert.equal(successfulPassword,priorPasswords+1);
         console.log("PR359_NATIVE_BUILT_FIRST_COMPANY_OWNER_PASS real_gotrue=true fresh_context=true ordinary_device_claim=true actual_subscriber=true actual_account=true invoice_total=20 paid=5 due=15 hosted=false release_authorized=false");
       }finally{await ownerBrowser.send("Target.disposeBrowserContext",{browserContextId});}

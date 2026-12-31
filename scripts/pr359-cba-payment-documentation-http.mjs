@@ -73,6 +73,22 @@ export async function provePaymentDocumentationHttp({
       AND status='pending' AND payment_amount=5 AND payment_method='cash' AND payment_id IS NULL)
      AND NOT EXISTS(SELECT FROM public.payments WHERE tenant_id=${tenantId} AND invoice_id=${invoiceId})
      AND EXISTS(SELECT FROM public.invoices WHERE tenant_id=${tenantId} AND id=${invoiceId} AND paid_amount=0 AND balance_due=total_amount))`),"t","pending request is not a financial receipt");
+  // Catalog-only diagnostic for the existing best-effort queue call. Never
+  // re-invoke it after approval: the normal route logs its sanitized SQLSTATE.
+  // Fingerprint the exact restored definition, not a historical migration.
+  const receiptQueueCatalog=JSON.parse(await cloneSql(`WITH target AS (
+    SELECT to_regprocedure('public.powerhub_queue_payment_sms(bigint,bigint,bigint,text,bigint,bigint,text,text)') AS oid
+  ), definition AS (SELECT oid,pg_get_functiondef(oid) AS body FROM target)
+  SELECT jsonb_build_object(
+    'rpcPresent',oid IS NOT NULL,
+    'definitionMd5',md5(body),
+    'mixedAdvisoryLockAnchor',coalesce(body ~* 'pg_advisory_xact_lock[[:space:]]*[(][[:space:]]*p_tenant_id[[:space:]]*,[[:space:]]*hashtext',false),
+    'mixedAdvisoryOverloadPresent',to_regprocedure('pg_catalog.pg_advisory_xact_lock(bigint,integer)') IS NOT NULL,
+    'bigintAdvisoryOverloadPresent',to_regprocedure('pg_catalog.pg_advisory_xact_lock(bigint)') IS NOT NULL,
+    'integerPairAdvisoryOverloadPresent',to_regprocedure('pg_catalog.pg_advisory_xact_lock(integer,integer)') IS NOT NULL,
+    'receiptBaseUrlHelperPresent',to_regprocedure('public.powerhub_payment_public_base_url()') IS NOT NULL
+  ) FROM definition`));
+  console.log("PR359_CBA_PAYMENT_RECEIPT_QUEUE_CATALOG",JSON.stringify(receiptQueueCatalog));
   const approved=await positive(ownerCall,"paymentDocumentation.approve",{siteId,requestId},true);
   const paymentId=Number(approved.paymentId);
   assert.ok(Number.isSafeInteger(paymentId)&&paymentId>0);
@@ -87,10 +103,21 @@ export async function provePaymentDocumentationHttp({
       AND tenant_id=${tenantId} AND account_id=${accountId} AND transaction_type='collection' AND amount=5),
     'balance',(SELECT balance_due FROM public.invoices WHERE tenant_id=${tenantId} AND id=${invoiceId}),
     'paid',(SELECT paid_amount FROM public.invoices WHERE tenant_id=${tenantId} AND id=${invoiceId}),
+    'receiptQueueRows',(SELECT count(*) FROM public.notification_messages WHERE tenant_id=${tenantId}
+      AND invoice_id=${invoiceId} AND channel='sms' AND event_type='payment_received'
+      AND operation_key='payment_receipt:${paymentId}'),
     'providerAttempts',(SELECT count(*) FROM public.notification_messages WHERE tenant_id=${tenantId} AND (provider_message_id IS NOT NULL OR provider_request_started_at IS NOT NULL OR status IN ('submitted','delivered','read'))))`));
   assert.deepEqual([after.request,after.payment,after.invoicePayments,after.movement],[1,1,1,1]);
   assert.deepEqual([Number(after.balance),Number(after.paid)],[Number(before.balance)-amount,amount]);
   assert.equal(after.providerAttempts,before.providerAttempts,"no real provider attempts");
+  // Diagnostic only: existing route uses best effort, so the financial approval
+  // acceptance remains separate from receipt-queue acceptance. No IDs emitted.
+  console.log("PR359_CBA_PAYMENT_RECEIPT_QUEUE_OBSERVATION",JSON.stringify({
+    state:after.receiptQueueRows===1?"one_row":after.receiptQueueRows===0?"no_row":"unexpected_multiple",
+    providerAttemptsUnchanged:after.providerAttempts===before.providerAttempts,
+    sqlstateSource:"existing_sanitized_approval_warning_only",
+    queueAcceptance:false,releaseAuthorized:false,
+  }));
   if(afterApproved) await afterApproved(token);
   console.log("PR359_CBA_ORDINARY_PUBLIC_PAYMENT_DOCUMENTATION_HTTP_PASS local_invoice=true cash_form=true pending_no_payment=true authorized_approval=true one_payment=true one_movement=true invoice_reconciled=true hosted=false provider_attempts_unchanged=true");
   return {invoiceLinkOpened:true,publicCashDocumentSubmitted:true,ownerApproved:true,pendingHadNoPayment:true,invoiceReconciled:true,providerAttemptsUnchanged:true,hosted:false,browserVerified:false,releaseAuthorized:false};
