@@ -14,7 +14,7 @@ BEGIN
  OR current_setting('cron.database_name',true) IS DISTINCT FROM 'pr359_cba_cron_idle'
  OR current_setting('pg_net.database_name',true) IS DISTINCT FROM 'pr359_cba_cron_idle'
  OR i.byte_size<=0 OR i.byte_size>1024
- OR i.object_path !~ ('^chat/'||i.tenant_id||'/'||i.conversation_id||'/'||i.message_id||'/synthetic_[0-9a-f]{8}\\.png$')
+ OR i.object_path !~ ('^chat/'||i.tenant_id||'/'||i.conversation_id||'/'||i.message_id||'/synthetic_[0-9a-f]{8}[.]png$')
  OR (SELECT count(*) FROM public.tenants)<>1 OR (SELECT count(*) FROM public.chat_conversations)<>1
  OR (SELECT count(*) FROM public.chat_messages)<>1 OR EXISTS(SELECT FROM public.chat_message_attachments)
  OR (SELECT count(*) FROM storage.objects)<>1

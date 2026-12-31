@@ -658,6 +658,113 @@ describe("عامل TweetSMS عبر Supabase", () => {
     expect(provider.balance).not.toHaveBeenCalled();
   });
 
+  it("catches up an already queued invoice after a missed scheduled wake without repeating confirmed work", async () => {
+    const delayedWake = new Date("2026-12-11T06:00:00.000Z");
+    const laterWake = new Date("2026-12-11T18:00:00.000Z");
+    const previousDue = "2026-12-10T17:00:00.000Z";
+    const queue = [
+      { id: 101, tenant_id: 20, channel: "sms", event_type: "invoice_issued", status: "pending", scheduled_at: previousDue },
+      { id: 102, tenant_id: 20, channel: "sms", event_type: "invoice_issued", status: "pending", scheduled_at: laterWake.toISOString() },
+      { id: 103, tenant_id: 20, channel: "sms", event_type: "invoice_issued", status: "submitted", scheduled_at: previousDue },
+      { id: 104, tenant_id: 20, channel: "sms", event_type: "invoice_issued", status: "needs_review", scheduled_at: previousDue },
+    ];
+    // This is a synthetic persistent queue, not a DB or provider connection.
+    const claims: number[] = [], finished: number[] = [], cutoffs: string[] = [];
+    const encrypted = encryptTenantCredential(JSON.stringify({ apiKey: "synthetic-missed-wake-test-key" }));
+    state.rpc.mockImplementation(async (name: string, args: Record<string, unknown>) => {
+      if (name === "powerhub_reclaim_stale_sms_notifications") return { data: 0, error: null };
+      const item = queue.find(row => row.id === args.p_notification_id);
+      if (!item) throw new Error("Unexpected synthetic notification");
+      if (name === "powerhub_claim_sms_notification") {
+        claims.push(item.id);
+        if (item.status !== "pending") return { data: [], error: null };
+        item.status = "processing";
+        return { data: [{
+          notification_id: item.id, tenant_id: item.tenant_id, recipient: "+970599000000",
+          rendered_text: "Synthetic invoice notification", api_endpoint: "https://example.invalid",
+          credential_ciphertext: encrypted.ciphertext, credential_iv: encrypted.iv, sender_name: "Synthetic",
+          attempt_number: 1, character_count: 30, segment_count: 1,
+        }], error: null };
+      }
+      if (name === "powerhub_mark_sms_provider_request_started") {
+        expect(item.status).toBe("processing");
+        return { data: true, error: null };
+      }
+      if (name === "powerhub_finish_sms_notification") {
+        expect(item.status).toBe("processing");
+        expect(args.p_success).toBe(true);
+        item.status = "submitted";
+        finished.push(item.id);
+        return { data: [{ notification_id: item.id, status: item.status }], error: null };
+      }
+      throw new Error("Unexpected synthetic RPC " + name);
+    });
+    provider.balance.mockResolvedValueOnce({ ok: true, balance: 10 })
+      .mockResolvedValueOnce({ ok: true, balance: 9 })
+      .mockResolvedValueOnce({ ok: true, balance: 9 })
+      .mockResolvedValueOnce({ ok: true, balance: 8 });
+    provider.send.mockResolvedValueOnce({ ok: true, providerMessageId: "synthetic-wake-1" })
+      .mockResolvedValueOnce({ ok: true, providerMessageId: "synthetic-wake-2" });
+    state.from.mockImplementation((table: string) => {
+      const filters: Record<string, unknown> = {};
+      let cutoff: string | undefined, cap = 0;
+      const orders: string[] = [];
+      const query: any = {
+        select() { return query; },
+        eq(key: string, value: unknown) { filters[key] = value; return query; },
+        in() { return query; },
+        or(value: string) {
+          const prefix = "scheduled_at.is.null,scheduled_at.lte.";
+          expect(value.startsWith(prefix)).toBe(true);
+          cutoff = value.slice(prefix.length); cutoffs.push(cutoff);
+          return query;
+        },
+        order(key: string, options: { ascending: boolean }) {
+          expect(options.ascending).toBe(true); orders.push(key); return query;
+        },
+        limit(value: number) { cap = value; return query; },
+        maybeSingle: async () => ({ data: table === "users" ? { id: 7 } : null, error: null }),
+        then(resolve: (value: unknown) => unknown) {
+          if (table !== "notification_messages") throw new Error("Unexpected synthetic query");
+          expect(filters).toEqual({ channel: "sms", event_type: "invoice_issued", status: "pending" });
+          expect(orders).toEqual(["scheduled_at", "created_at", "id"]);
+          expect(cap).toBe(200);
+          expect(cutoff).toBeDefined();
+          // Honor the actual requested due cutoff and pending filter; do not
+          // force a pre-selected row into every scheduler invocation.
+          const data = queue.filter(row => row.channel === filters.channel && row.event_type === filters.event_type &&
+            row.status === filters.status && Date.parse(row.scheduled_at) <= Date.parse(cutoff!))
+            .sort((a, b) => Date.parse(a.scheduled_at) - Date.parse(b.scheduled_at) || a.id - b.id)
+            .slice(0, cap).map(row => ({ id: row.id, tenant_id: row.tenant_id }));
+          return Promise.resolve({ data, error: null }).then(resolve);
+        },
+      };
+      return query;
+    });
+    // There was no wake at the previous day's scheduled instant.
+    await expect(processAutomaticInvoiceNotifications(delayedWake)).resolves.toMatchObject({
+      scanned: 1, submitted: 1, failed: 0, needsReview: 0, deferred: 0,
+    });
+    expect(queue.map(row => row.status)).toEqual(["submitted", "pending", "submitted", "needs_review"]);
+    await expect(processAutomaticInvoiceNotifications(delayedWake)).resolves.toMatchObject({
+      scanned: 0, submitted: 0, failed: 0, deferred: 0,
+    });
+    expect(provider.send).toHaveBeenCalledTimes(1);
+    expect(claims).toEqual([101]);
+    await expect(processAutomaticInvoiceNotifications(laterWake)).resolves.toMatchObject({
+      scanned: 1, submitted: 1, failed: 0, needsReview: 0, deferred: 0,
+    });
+    expect(cutoffs).toEqual([delayedWake.toISOString(), delayedWake.toISOString(), laterWake.toISOString()]);
+    expect(claims).toEqual([101, 102]);
+    expect(finished).toEqual([101, 102]);
+    expect(queue.map(row => row.status)).toEqual(["submitted", "submitted", "submitted", "needs_review"]);
+    expect(provider.send).toHaveBeenCalledTimes(2);
+    expect(provider.balance).toHaveBeenCalledTimes(4);
+    expect(state.rpc.mock.calls.filter(([name]) => name === "powerhub_reclaim_stale_sms_notifications")).toHaveLength(3);
+    expect(state.rpc.mock.calls.filter(([name]) => name === "powerhub_mark_sms_provider_request_started")).toHaveLength(2);
+    expect(state.rpc.mock.calls.filter(([name]) => name === "powerhub_mark_sms_needs_review")).toHaveLength(0);
+  });
+
   it.each(["recorded", "not_configured", "lookup_error", "insert_error", "transport_error"] as const)(
     "reports invoice audit state separately from dispatch outcome: %s", async (scenario) => {
       state.rpc.mockImplementation(async (name: string) => {

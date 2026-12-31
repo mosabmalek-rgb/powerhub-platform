@@ -20,7 +20,8 @@ const sha = value => createHash("sha256").update(Buffer.from(value)).digest("hex
 let stage = "scope", attempted = false;
 const guardDiagnostics = {};
 const authDiagnostics = {};
-let diagnosticSql;
+const custodyDiagnostics = {};
+let diagnosticSql, custodyParams;
 
 async function main() {
   require(process.env.POWERHUB_CBA_REPAIRED_STORAGE_PREP === "1");
@@ -165,11 +166,12 @@ END $scope$;
   const { key } = await storagePutPrivate(prefix + "synthetic.png", bytes, "image/png");
   require(key.startsWith(prefix) && /^synthetic_[0-9a-f]{8}\.png$/.test(key.slice(prefix.length)));
   stage = "app-attachment-custody";
-  require(sql(read("supabase/tests/pr359_cba_repaired_storage_api_attachment.sql"), [
+  custodyParams = [
     "-v", "tenant=" + ids.tenant, "-v", "conversation=" + ids.conversation,
     "-v", "message=" + ids.message, "-v", "actor=" + ids.actor,
     "-v", "path=" + key, "-v", "size=" + bytes.length,
-  ]) === "CB_A_REPAIRED_STORAGE_API_ATTACHMENT_COMMITTED");
+  ];
+  require(sql(read("supabase/tests/pr359_cba_repaired_storage_api_attachment.sql"), custodyParams) === "CB_A_REPAIRED_STORAGE_API_ATTACHMENT_COMMITTED");
 
   stage = "authenticated-owner-read";
   const verifyOwner = async () => {
@@ -204,8 +206,31 @@ try {
       authDiagnostics.rows = json(diagnosticSql("SELECT jsonb_build_object('total',(SELECT count(*) FROM auth.users),'owner',(SELECT count(*) FROM auth.users WHERE email='cba-storage-api-owner@example.invalid'),'outsider',(SELECT count(*) FROM auth.users WHERE email='cba-storage-api-outsider@example.invalid'));"));
     } catch { authDiagnostics.rowsUnavailable = true; }
   }
+  if (stage === "app-attachment-custody" && diagnosticSql && custodyParams) {
+    // Fixed counts/Booleans only, after uncertain fixture outcome. No retry.
+    try {
+      custodyDiagnostics.observed = json(diagnosticSql(`BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SELECT jsonb_build_object(
+ 'pathMatches', :'path'::text ~ ('^chat/'||:'tenant'::bigint||'/'||:'conversation'::bigint||'/'||:'message'::bigint||'/synthetic_[0-9a-f]{8}[.]png$'),
+ 'standardStrings', current_setting('standard_conforming_strings')='on',
+ 'sizeAllowed', :'size'::bigint BETWEEN 1 AND 1024,
+ 'tenantCount',(SELECT count(*) FROM public.tenants),
+ 'conversationCount',(SELECT count(*) FROM public.chat_conversations),
+ 'messageCount',(SELECT count(*) FROM public.chat_messages),
+ 'attachmentCount',(SELECT count(*) FROM public.chat_message_attachments),
+ 'objectCount',(SELECT count(*) FROM storage.objects),
+ 'exactObject', EXISTS(SELECT FROM storage.objects WHERE bucket_id='powerhub-private' AND name=:'path'),
+ 'exactScope', EXISTS(SELECT FROM public.chat_conversations c JOIN public.tenants t ON t.id=c.tenant_id
+   JOIN public.chat_messages m ON m.conversation_id=c.id AND m.tenant_id=t.id
+   JOIN public.users u ON u.id=c.created_by_user_id
+   WHERE t.id=:'tenant'::bigint AND t.slug='cba-repaired-storage-api-fixture'
+   AND c.id=:'conversation'::bigint AND m.id=:'message'::bigint AND m.visibility='public' AND u.id=:'actor'::bigint
+   AND u.email='cba-storage-api-owner@example.invalid'));
+ROLLBACK;`, custodyParams));
+    } catch { custodyDiagnostics.unavailable = true; }
+  }
   if (temp && path.isAbsolute(temp)) fs.writeFileSync(out, JSON.stringify({ ...base,
-    outcome:attempted?"FAILED":"NOT_EXECUTED", stage, guardDiagnostics, authDiagnostics, actualStorageApi:false })+"\n", { flag:"wx", mode:0o600 });
+    outcome:attempted?"FAILED":"NOT_EXECUTED", stage, guardDiagnostics, authDiagnostics, custodyDiagnostics, actualStorageApi:false })+"\n", { flag:"wx", mode:0o600 });
   console.log("PR359_CBA_REPAIRED_STORAGE_AUTHENTICATED_READ_PENDING stage="+stage+" hosted=false");
   process.exitCode=1;
 }
