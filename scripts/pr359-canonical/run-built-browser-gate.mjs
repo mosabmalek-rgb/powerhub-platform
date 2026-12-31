@@ -242,8 +242,12 @@ const server = createServer(async (req, res) => {
   // Serve only the fixture's exact mounted field route, and only in real-auth mode.
   const isMountedFieldFixture = realAuth && Number.isSafeInteger(offlineUiSiteId) &&
     offlineUiSiteId > 0 && pathname === `/field-offline/${offlineUiSiteId}`;
+  // Only the explicitly opted-in real-auth owner fixture needs these
+  // additional ordinary built SPA routes. No generic fallback or API route.
+  const isBuiltOwnerFixture = realAuth && ownerProofRequested &&
+    ["/subscribers", "/company-accounts", "/invoices"].includes(pathname);
   if (req.method === "GET" && (["/", "/workspace", "/login", "/readings", "/profile"].includes(pathname) ||
-    (realAuth && pathname === "/collections") || isMountedFieldFixture)) {
+    (realAuth && pathname === "/collections") || isMountedFieldFixture || isBuiltOwnerFixture)) {
     res.setHeader("Content-Type", "text/html; charset=utf-8");
     return res.end(index);
   }
@@ -1216,7 +1220,7 @@ try {
         const ownerEval=expression=>ownerBrowser.evalInTab(expression,sessionId);
         const ownerGo=async path=>{
           const result=await ownerBrowser.send("Page.navigate",{url:origin+path},sessionId);
-          assert.ok(!result.errorText,result.errorText);
+          assert.ok(!result.errorText,"ordinary owner route "+path.split("?")[0]+": "+result.errorText);
         };
         const priorPasswords=successfulPassword,priorProfiles=successfulMe;
         await ownerGo("/workspace?first-company-owner");

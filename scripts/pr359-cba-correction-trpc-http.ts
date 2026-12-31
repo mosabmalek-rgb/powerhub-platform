@@ -13,6 +13,7 @@ import { powerhubRouter } from "../server/powerhub";
 import { verifyFirstCompanyInventoryFlow } from "./pr359-cba-first-company-inventory-flow";
 import { verifyFirstCompanyBillingFlow } from "./pr359-cba-first-company-billing-flow";
 import { verifyFirstCompanyExpensesFlow } from "./pr359-cba-first-company-expenses-flow";
+import { verifyFirstCompanyHrFlow } from "./pr359-cba-first-company-hr-flow";
 import { verifyFirstCompanyPaymentDocumentationFlow } from "./pr359-cba-first-company-payment-documentation-flow.mjs";
 import superjson from "superjson";
 import { powerhubStaffSuspensionRuntimeRouter } from "../server/powerhub-staff-suspension-runtime";
@@ -1182,6 +1183,7 @@ async function main(){
    await verifyFirstCompanyPaymentDocumentationFlow({ownerCall:paymentCohortCall,publicCall:publicDocumentationCall,
     platformBearer:access,ownerBearer:readySession.access_token,tenantId,siteId,accountId:ownerAccountId,cloneSql});
    await verifyFirstCompanyExpensesFlow(ownerCall, readySession.access_token, siteId, tenantId, ownerAccountId, cloneSql);
+   await verifyFirstCompanyHrFlow(ownerCall, readySession.access_token, siteId, tenantId, cloneSql);
    // Release only this synthetic owner's normal HTTP device so the fresh
    // compiled-browser login can claim its own device through the regular flow.
    const ownerDeviceRelease=await fetch(origin+"/api/trpc/auth.releaseDevice",{

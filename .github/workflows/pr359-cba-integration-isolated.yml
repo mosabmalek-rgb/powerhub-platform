@@ -143,6 +143,12 @@ jobs:
           set -euo pipefail
           docker exec cba-sql-fixture-postgres createdb -U postgres ph_whatsapp_custody_fixture
           PGDATABASE=ph_whatsapp_custody_fixture bash scripts/pr359-cba-whatsapp-custody-fixture.sh
+      - name: Rehearse durable external scheduler checkpoint on disposable PostgreSQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker exec cba-sql-fixture-postgres createdb -U postgres ph_external_checkpoint_test
+          bash scripts/pr359-cba-external-checkpoint-fixture.sh
       - name: Rehearse clean epoch scope and rollback on disposable PostgreSQL
         shell: bash
         run: |
