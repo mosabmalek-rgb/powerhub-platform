@@ -20,6 +20,13 @@ import { cleanLaunchMessagingBlocked as cleanLaunchPreparationBlocked } from "..
 const validRetentionCount = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 
+function validDueScan(value: unknown): value is { observed: number; limit: number; limitReached: boolean } {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const x = value as Record<string, unknown>;
+  return validRetentionCount(x.observed) && x.limit === 200 &&
+    x.observed <= 200 && x.limitReached === (x.observed === 200);
+}
+
 function isPortAvailable(port: number): Promise<boolean> {
   return new Promise(resolve => {
     const server = net.createServer();
@@ -121,7 +128,13 @@ export function createPowerHubApp() {
       // A completed scheduler invocation is not proof that every automation,
       // dispatch, or audit succeeded. Preserve the completed work and avoid
       // treating an ambiguous delivery as a request to resend it.
-      const requiresReview =
+      const scanUnverified =
+        !validDueScan(invoiceResult.dueScan) || !validDueScan(unifiedDispatchResult.dueScan) ||
+        !validRetentionCount(invoiceResult.scanned) || !validRetentionCount(invoiceResult.deferred) ||
+        invoiceResult.scanned + invoiceResult.deferred !== invoiceResult.dueScan.observed ||
+        !validRetentionCount(unifiedDispatchResult.scanned) || !validRetentionCount(unifiedDispatchResult.blockedScopes) ||
+        unifiedDispatchResult.scanned + unifiedDispatchResult.blockedScopes > unifiedDispatchResult.dueScan.observed;
+      const requiresReview = scanUnverified ||
         invoiceResult.failed > 0 || invoiceResult.needsReview > 0 ||
         invoiceResult.unconfirmedAudits > 0 ||
         unifiedAutomationResult.blockedScopes > 0 ||
@@ -136,7 +149,10 @@ export function createPowerHubApp() {
         unifiedDispatchResult.unconfirmedAudits > 0;
       return res.status(200).json({
         ok: !requiresReview,
-        status: requiresReview ? "completed_with_unresolved" : "completed",
+        status: requiresReview ? "completed_with_unresolved"
+          : invoiceResult.deferred > 0 ? "completed_with_deferred"
+          : invoiceResult.dueScan.limitReached || unifiedDispatchResult.dueScan.limitReached
+            ? "completed_with_possible_backlog" : "completed",
         ...result,
       });
     } catch (error) {

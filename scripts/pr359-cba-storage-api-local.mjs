@@ -1,0 +1,185 @@
+// Post-evidence, isolated backend Storage API probe only. No hosted endpoints,
+// policy changes, direct metadata deletion, real files, or release authority.
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { managedFeatureSource } from "./pr359-cba-managed-feature-source.mjs";
+
+const projectId = "pr359-cba-independent-restore";
+const temp = process.env.RUNNER_TEMP || "";
+const localProject = process.env.LOCAL_PROJECT || "";
+const receiptPath = path.join(temp, "cba-local-storage-api-evidence.json");
+const baseReceipt = {
+  format: "powerhub-cba-local-storage-backend-v1",
+  revision: process.env.GITHUB_SHA || "",
+  backendOnly: true, repairedPolicySameDb: false, protectedAppRead: false,
+  hosted: false, semanticOperationalAcceptance: false, releaseAuthorized: false,
+};
+let stage = "scope";
+let attempted = false;
+const require = (condition) => { if (!condition) throw Error("guard"); };
+const run = (cmd, args, options = {}) => execFileSync(cmd, args, {
+  encoding: "utf8", stdio: ["pipe", "pipe", "ignore"], timeout: 20000, maxBuffer: 24 * 1024 * 1024, ...options,
+}).trim();
+const docker = (...args) => run("docker", ["--host", "unix:///var/run/docker.sock", ...args]);
+const format = (name, template) => docker("inspect", "--format", template, name);
+const json = (v) => JSON.parse(v);
+const read = (p) => fs.readFileSync(p, "utf8");
+const sha = (v) => createHash("sha256").update(Buffer.from(v)).digest("hex");
+
+async function main() {
+  // Check the official exact fresh unlinked CI project and pre-start receipt.
+  require(process.env.GITHUB_ACTIONS === "true" &&
+    process.env.GITHUB_REF === "refs/heads/test/cba-runtime-integration-20261207" &&
+    /^[0-9a-f]{40}$/.test(baseReceipt.revision) && path.isAbsolute(temp) &&
+    localProject === path.join(temp, projectId));
+  require(fs.realpathSync(localProject) === localProject);
+  const projectRef = path.join(localProject, "supabase/.temp/project-ref");
+  require(!fs.existsSync(projectRef) && !fs.lstatSync(projectRef, { throwIfNoEntry: false }));
+  const cfgPath = path.join(localProject, "supabase/config.toml");
+  const cfg = read(cfgPath);
+  require(cfg.split("\n").includes('project_id = "' + projectId + '"'));
+  const fresh = json(read(path.join(temp, "cba-storage-local-fresh-preflight.json")));
+  require(fresh.fresh === true && fresh.revision === baseReceipt.revision);
+  const port = run("python3", ["-c", "import sys,tomllib; print(tomllib.load(open(sys.argv[1], 'rb'))['api']['port'])", cfgPath]);
+  require(/^[0-9]{1,5}$/.test(port));
+
+  stage = "container-volume";
+  const dbName = "supabase_db_" + projectId;
+  const storageName = "supabase_storage_" + projectId;
+  const networkName = "supabase_network_" + projectId;
+  const gatewayName = "supabase_kong_" + projectId;
+  const volumeName = "supabase_storage_" + projectId;
+  const db = format(dbName, "{{.Id}}");
+  const storage = format(storageName, "{{.Id}}");
+  const gateway = format(gatewayName, "{{.Id}}");
+  require([db, storage, gateway].every(id => /^[0-9a-f]{64}$/.test(id)) &&
+    new Set([db, storage, gateway]).size === 3);
+  require(format(db, "{{.Name}}|{{.State.Running}}") === "/" + dbName + "|true");
+  require(format(storage, "{{.Name}}|{{.State.Running}}") === "/" + storageName + "|true");
+  require(format(gateway, "{{.Name}}|{{.State.Running}}") === "/" + gatewayName + "|true");
+  // No environment values are inspected. A local project storage volume must
+  // be fresh, dedicated, writable, and not shared with another container.
+  const net = (id) => Object.keys(json(format(id, "{{json .NetworkSettings.Networks}}")));
+  require([db, storage, gateway].every(id => isDeepStrictEqual(net(id), [networkName])));
+  const ports = json(format(gateway, "{{json .NetworkSettings.Ports}}"));
+  require(Object.values(ports).flatMap(value => value || []).some(value =>
+    value.HostPort === port && ["127.0.0.1", "0.0.0.0"].includes(value.HostIp)));
+  const mounts = json(format(storage, "{{json .Mounts}}"));
+  require(Array.isArray(mounts) && mounts.length === 1 &&
+    mounts[0].Type === "volume" && mounts[0].Name === volumeName &&
+    mounts[0].Destination === "/var/lib/storage" && mounts[0].RW === true);
+  const volumeUsers = docker("ps", "-a", "--no-trunc", "--filter", "volume=" + volumeName, "--format", "{{.ID}}").split("\n").filter(Boolean);
+  require(isDeepStrictEqual(volumeUsers, [storage]));
+
+  const sql = (input) => run("docker", ["--host", "unix:///var/run/docker.sock", "exec", "-i",
+    db, "psql", "-X", "-w", "-h", "/var/run/postgresql", "-U", "postgres", "-d", "postgres",
+    "-v", "ON_ERROR_STOP=1", "-qAt"], { input });
+  stage = "source-parity";
+  const verified = path.join(temp, "cba-verified-baseline-candidate");
+  const parked = path.join(temp, "cba-parked-schema-join");
+  const priorCatalog = json(read(path.join(parked, "parked-original-catalog.json")));
+  const priorSeed = json(read(path.join(verified, "reference-seed-candidate.json")));
+  const priorCounts = json(read(path.join(verified, "reference-seed-committed-counts.json")));
+  const catalogSource = read("scripts/pr359-cba-candidate-catalog.sql");
+  const projection = "CREATE TEMP VIEW cba_reference_seed_observed AS\n" +
+    read("scripts/pr359-cba-reference-seed-payload.sql") +
+    "\nBEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;\nSELECT payload FROM pg_temp.cba_reference_seed_observed;\nCOMMIT;\n";
+  const rowCounts = `BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SELECT 'SELECT coalesce(jsonb_object_agg(relation,rows),''{}''::jsonb) FROM ('||
+ string_agg(format('SELECT %L AS relation,count(*)::bigint AS rows FROM %I.%I HAVING count(*)>0',
+ n.nspname||'.'||c.relname,n.nspname,c.relname),' UNION ALL ' ORDER BY n.nspname,c.relname)||') q'
+FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+WHERE n.nspname IN ('public','private','powerhub_private')
+ AND c.relkind IN ('r','p') AND NOT c.relispartition
+\\gexec
+ROLLBACK;`;
+  const parity = () => {
+    require(isDeepStrictEqual(json(sql(catalogSource)), priorCatalog));
+    require(isDeepStrictEqual(json(sql(projection)), priorSeed));
+    require(isDeepStrictEqual(json(sql(rowCounts)), priorCounts));
+  };
+  require(sql(`SELECT current_database()='postgres' AND inet_server_addr() IS NULL
+    AND NOT pg_is_in_recovery() AND current_setting('cron.launch_active_jobs',true)='off'
+    AND current_setting('cron.database_name',true)='pr359_cba_cron_idle'
+    AND current_setting('pg_net.database_name',true)='pr359_cba_cron_idle'
+    AND NOT EXISTS (SELECT 1 FROM public.users) AND NOT EXISTS(SELECT 1 FROM public.tenants)
+    AND NOT EXISTS(SELECT 1 FROM auth.users WHERE email IS NULL OR email NOT LIKE '%@example.invalid')
+    AND NOT EXISTS(SELECT 1 FROM storage.buckets) AND NOT EXISTS(SELECT 1 FROM storage.objects);`) === "t");
+  parity();
+
+  stage = "local-api";
+  const status = json(run("supabase", ["status", "-o", "json"], { cwd: localProject }));
+  const api = new URL(status.API_URL);
+  require(api.protocol === "http:" && ["127.0.0.1", "localhost"].includes(api.hostname) &&
+    api.port === port && !api.username && !api.password && !api.search && !api.hash &&
+    ["", "/"].includes(api.pathname));
+  require(typeof status.SERVICE_ROLE_KEY === "string" && status.SERVICE_ROLE_KEY.length > 20);
+  // This process may call only the exact loopback API, no redirect or hosted fallback.
+  const nativeFetch = globalThis.fetch.bind(globalThis);
+  globalThis.fetch = (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    require(url.origin === api.origin && !url.username && !url.password);
+    return nativeFetch(input, { ...init, redirect: "error", signal: init?.signal ?? AbortSignal.timeout(10000) });
+  };
+  process.env.SUPABASE_URL = api.origin;
+  process.env.VITE_SUPABASE_URL = api.origin;
+  process.env.SUPABASE_SERVICE_ROLE_KEY = status.SERVICE_ROLE_KEY;
+  process.env.SUPABASE_STORAGE_BUCKET = "powerhub-private";
+  const { supabaseAdmin } = await import("../server/supabase-admin.ts");
+  const { storagePutPrivate, storageGetSignedUrl, STORAGE_BUCKET } = await import("../server/storage.ts");
+  const bucket = managedFeatureSource().receipt.bucket;
+  require(bucket.name === STORAGE_BUCKET && STORAGE_BUCKET === "powerhub-private" &&
+    bucket.public === false && bucket.size === 10485760 &&
+    isDeepStrictEqual(bucket.mimes, ["image/jpeg", "image/png", "image/webp", "application/pdf"]));
+
+  stage = "bucket-create";
+  attempted = true;
+  const client = supabaseAdmin();
+  const created = await client.storage.createBucket(bucket.name, {
+    public: false, fileSizeLimit: bucket.size, allowedMimeTypes: bucket.mimes,
+  });
+  require(!created.error);
+  require(sql(`SELECT (SELECT count(*) FROM storage.buckets)=1 AND EXISTS(
+    SELECT FROM storage.buckets WHERE id='powerhub-private' AND name='powerhub-private'
+    AND NOT public AND file_size_limit=10485760 AND allowed_mime_types=
+    ARRAY['image/jpeg','image/png','image/webp','application/pdf']::text[]);`) === "t");
+
+  stage = "upload";
+  // A tiny independently generated test PNG fixture, no user content.
+  const bytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/mZkAAAAASUVORK5CYII=", "base64");
+  const { key } = await storagePutPrivate("cba-local-storage/synthetic.png", bytes, "image/png");
+  require(/^cba-local-storage\/synthetic_[0-9a-f]{8}\.png$/.test(key));
+  // No interpolated external input; checked expected key is a strict synthetic path.
+  require(sql("SELECT (SELECT count(*) FROM storage.objects)=1 AND EXISTS(SELECT 1 FROM storage.objects WHERE bucket_id='powerhub-private' AND name='" + key + "');") === "t");
+
+  stage = "backend-download";
+  const got = await client.storage.from(bucket.name).download(key);
+  require(!got.error && got.data && sha(await got.data.arrayBuffer()) === sha(bytes));
+  stage = "signed-read";
+  const signed = new URL(await storageGetSignedUrl(key));
+  require(signed.origin === api.origin && !signed.username && !signed.password);
+  const response = await fetch(signed, { redirect: "error", signal: AbortSignal.timeout(10000) });
+  require(response.status === 200 && sha(await response.arrayBuffer()) === sha(bytes));
+
+  stage = "post-parity";
+  parity();
+  require(sql("SELECT (SELECT count(*) FROM storage.objects)=1 AND (SELECT count(*) FROM storage.buckets)=1;") === "t");
+  // Synthetic objects stay in the disposable stack until its existing teardown.
+  return { ...baseReceipt, outcome: "PASS", actualBytes: true, signedRead: true, appSchemaAndSeedUnchanged: true, providerAclModificationRequested: false, bytesSha256: sha(bytes) };
+}
+
+try {
+  const result = await main();
+  fs.writeFileSync(receiptPath, JSON.stringify(result) + "\n", { mode: 0o600, flag: "wx" });
+  console.log("PR359_CBA_LOCAL_STORAGE_BACKEND_BYTES_PASS backend_only=true repaired_policy_same_db=false protected_app_read=false hosted=false");
+} catch {
+  // Only fixed stage, never raw provider response, credentials, URLs or logs.
+  if (temp && path.isAbsolute(temp)) {
+    fs.writeFileSync(receiptPath, JSON.stringify({ ...baseReceipt, outcome: attempted ? "FAILED" : "NOT_EXECUTED", stage }) + "\n", { mode: 0o600, flag: "wx" });
+  }
+  console.log("PR359_CBA_LOCAL_STORAGE_BACKEND_PENDING stage=" + stage + " hosted=false");
+  process.exitCode = 1;
+}

@@ -32,9 +32,10 @@ const paths = {
   images: "payment-documentation-retention",
 };
 const alerts = { skipped: false, notificationsCreated: 0 };
-const invoiceOK = { failed: 0, needsReview: 0, unconfirmedAudits: 0 };
+const emptyDueScan = { observed: 0, limit: 200, limitReached: false };
+const invoiceOK = { failed: 0, needsReview: 0, unconfirmedAudits: 0, scanned: 0, deferred: 0, dueScan: emptyDueScan };
 const automationOK = { blockedScopes: 0, unconfirmedAudits: 0, unconfirmedClaims: 0, unconfirmedFinalizations: 0, results: [] };
-const dispatchOK = { blockedScopes: 0, failed: 0, needsReview: 0, unconfirmedAudits: 0 };
+const dispatchOK = { blockedScopes: 0, failed: 0, needsReview: 0, unconfirmedAudits: 0, scanned: 0, dueScan: emptyDueScan };
 const subscriberOK = { claimed: 2, purged: 2, failed: 0, failures: [] };
 const imagesDryOK = {
   dryRun: true, failed: 0, claimTrackingFailures: 0, expiredImagesFound: 2,
@@ -167,6 +168,24 @@ describe("external scheduler receiver over loopback HTTP (all workers stubbed)",
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toMatchObject({ ok: false, status: "completed_with_unresolved" });
     for (const worker of [workers.invoice, workers.automate, workers.dispatch, workers.fuel, workers.maintenance]) expect(worker).toHaveBeenCalledOnce();
+  });
+  it.each([
+    { invoice: { ...invoiceOK, scanned: 50, deferred: 3, dueScan: { observed: 53, limit: 200, limitReached: false } }, dispatch: dispatchOK, ok: true, status: "completed_with_deferred" },
+    { invoice: { ...invoiceOK, scanned: 200, dueScan: { observed: 200, limit: 200, limitReached: true } }, dispatch: dispatchOK, ok: true, status: "completed_with_possible_backlog" },
+    { invoice: invoiceOK, dispatch: { ...dispatchOK, scanned: 199, dueScan: { observed: 200, limit: 200, limitReached: true } }, ok: true, status: "completed_with_possible_backlog" },
+    { invoice: { ...invoiceOK, scanned: 1, deferred: 1, needsReview: 1, dueScan: { observed: 2, limit: 200, limitReached: false } }, dispatch: dispatchOK, ok: false, status: "completed_with_unresolved" },
+    { invoice: { ...invoiceOK, deferred: "0" }, dispatch: dispatchOK, ok: false, status: "completed_with_unresolved" },
+    { invoice: { ...invoiceOK, dueScan: { observed: 200, limit: 200, limitReached: false } }, dispatch: dispatchOK, ok: false, status: "completed_with_unresolved" },
+    { invoice: invoiceOK, dispatch: { ...dispatchOK, scanned: 2, dueScan: { observed: 1, limit: 200, limitReached: false } }, ok: false, status: "completed_with_unresolved" },
+  ])("reports observed continuation without starting another pass ($status)", async ({ invoice, dispatch, ok, status }) => {
+    workers.invoice.mockResolvedValueOnce(invoice);
+    workers.dispatch.mockResolvedValueOnce(dispatch);
+    const response = await scheduled(paths.invoice, "POST", "Bearer "+secret);
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({ ok, status, invoice, unifiedDispatch: dispatch });
+    for (const worker of [workers.invoice, workers.automate, workers.dispatch, workers.fuel, workers.maintenance]) {
+      expect(worker).toHaveBeenCalledOnce();
+    }
   });
   it("fails on thrown worker error without continuing or leaking its detail in HTTP", async () => {
     vi.spyOn(console,"error").mockImplementation(() => {});

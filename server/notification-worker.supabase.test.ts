@@ -464,7 +464,7 @@ describe("عامل TweetSMS عبر Supabase", () => {
       return query;
     });
 
-    await expect(processAutomaticUnifiedNotifications(now)).resolves.toMatchObject({ scanned: 1, submitted: 1, failed: 0, needsReview: 0 });
+    await expect(processAutomaticUnifiedNotifications(now)).resolves.toMatchObject({ dueScan: { observed: 2, limit: 200, limitReached: false }, scanned: 1, submitted: 1, failed: 0, needsReview: 0 });
     const notificationQuery = state.from.mock.results.find((entry: any) => entry.value?.selection?.includes("tenant_id"))?.value;
     expect(notificationQuery?.eqCalls).toEqual(expect.arrayContaining([
       ["channel", "sms"],
@@ -539,7 +539,7 @@ describe("عامل TweetSMS عبر Supabase", () => {
         },
       };return query;
     });
-    await expect(processAutomaticUnifiedNotifications()).resolves.toMatchObject({blockedScopes:1,scanned:0,submitted:0});
+    await expect(processAutomaticUnifiedNotifications()).resolves.toMatchObject({dueScan:{observed:1,limit:200,limitReached:false},blockedScopes:1,scanned:0,submitted:0});
     expect(state.rpc.mock.calls.map(call=>call[0])).toEqual(["powerhub_reclaim_stale_sms_notifications"]);
     expect(provider.send).not.toHaveBeenCalled();
   });
@@ -565,13 +565,14 @@ describe("عامل TweetSMS عبر Supabase", () => {
   });
 
 
-  it("reports deferred invoice SMS work without exceeding the existing per-tenant budget", async () => {
+  it.each([53, 199])("reports deferred invoice SMS work within the existing per-tenant budget (%i)", async firstTenantCount => {
     const now = new Date("2026-12-06T09:00:00.000Z");
     const pendingRows = [
-      ...Array.from({ length: 53 }, (_, i) => ({ id: i + 1, tenant_id: 20 })),
-      { id: 100, tenant_id: 21 },
+      ...Array.from({ length: firstTenantCount }, (_, i) => ({ id: i + 1, tenant_id: 20 })),
+      { id: 1000, tenant_id: 21 },
     ];
     const claims: number[] = [];
+    const orders: Array<[string, boolean]> = [];
     state.rpc.mockImplementation(async (name: string, args: { p_notification_id?: number }) => {
       if (name === "powerhub_reclaim_stale_sms_notifications") return { data: 0, error: null };
       if (name === "powerhub_claim_sms_notification") {
@@ -583,7 +584,11 @@ describe("عامل TweetSMS عبر Supabase", () => {
     state.from.mockImplementation((table: string) => {
       const query: any = {
         select() { return query; }, eq() { return query; },
-        or() { return query; }, order() { return query; }, limit() { return query; },
+        or() { return query; },
+        order(field: string, options: { ascending: boolean }) {
+          if (table === "notification_messages") orders.push([field, options.ascending]);
+          return query;
+        }, limit() { return query; },
         in(field: string, values: string[]) {
           expect(table).toBe("users");
           expect(field).toBe("platform_role");
@@ -598,13 +603,15 @@ describe("عامل TweetSMS عبر Supabase", () => {
       return query;
     });
     await expect(processAutomaticInvoiceNotifications(now)).resolves.toMatchObject({
-      processedConfigurations: 2, scanned: 51, deferred: 3, submitted: 0, skipped: 51,
+      dueScan: { observed: firstTenantCount + 1, limit: 200, limitReached: firstTenantCount === 199 },
+      processedConfigurations: 2, scanned: 51, deferred: firstTenantCount - 50, submitted: 0, skipped: 51,
       results: [
-        { tenantId: 20, scanned: 50, deferred: 3 },
+        { tenantId: 20, scanned: 50, deferred: firstTenantCount - 50 },
         { tenantId: 21, scanned: 1, deferred: 0 },
       ],
     });
-    expect(claims.sort((a, b) => a - b)).toEqual([...Array.from({ length: 50 }, (_, i) => i + 1), 100]);
+    expect(claims.sort((a, b) => a - b)).toEqual([...Array.from({ length: 50 }, (_, i) => i + 1), 1000]);
+    expect(orders).toEqual([["scheduled_at", true], ["created_at", true], ["id", true]]);
     expect(provider.send).not.toHaveBeenCalled();
     expect(provider.balance).not.toHaveBeenCalled();
   });

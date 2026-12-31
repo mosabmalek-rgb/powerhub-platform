@@ -226,6 +226,15 @@ jobs:
           docker_local() { docker --host unix:///var/run/docker.sock "$@"; }
           name=supabase_db_pr359-cba-independent-restore
           if docker_local inspect "$name" >/dev/null 2>&1; then exit 2; fi
+          # Optional Storage backend probe may run only on a fresh project with
+          # no pre-existing project containers, networks or volumes. Do not
+          # inspect or print container environment values.
+          names="$(docker_local ps -a --format '{{.Names}}')"
+          volumes="$(docker_local volume ls --format '{{.Name}}')"
+          networks="$(docker_local network ls --format '{{.Name}}')"
+          if [[ "$names" != *pr359-cba-independent-restore* && "$volumes" != *pr359-cba-independent-restore* && "$networks" != *pr359-cba-independent-restore* ]]; then
+            (umask 077; printf '{"fresh":true,"revision":"%s"}\n' "$GITHUB_SHA" > "$RUNNER_TEMP/cba-storage-local-fresh-preflight.json")
+          fi
           mkdir -p supabase/.temp
           test ! -e supabase/.temp/postgres-version
           test ! -L supabase/.temp/postgres-version
@@ -394,6 +403,18 @@ jobs:
         with:
           name: cba-independent-parity-report
           path: ${{ runner.temp }}/cba-independent-parity-report.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Verify optional local private Storage backend bytes after baseline artifacts
+        if: success()
+        continue-on-error: true
+        run: pnpm exec tsx scripts/pr359-cba-storage-api-local.mjs
+      - name: Upload isolated Storage backend receipt (non-authorizing)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-local-storage-backend
+          path: ${{ runner.temp }}/cba-local-storage-api-evidence.json
           if-no-files-found: ignore
           retention-days: 14
       - name: Classify independent local PostgreSQL failure without exposing logs

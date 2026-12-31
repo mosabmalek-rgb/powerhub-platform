@@ -2,8 +2,7 @@ import { NOT_ADMIN_ERR_MSG, UNAUTHED_ERR_MSG } from '@shared/const';
 import { initTRPC, TRPCError } from "@trpc/server";
 import superjson from "superjson";
 import { supabaseAdmin } from "../supabase-admin";
-import { claimPowerHubDevice } from "../auth-device-claim";
-import { measureB5Stage } from "../b5-request-trace";
+import { enforceSingleDeviceSession, readMaintenanceSettingForRequest } from "./request-security-transport";
 import { requirePlatformCapability } from "../platform-capability";
 import { isActivePlatformAdmin, isActivePlatformIdentity, isActivePlatformSupport } from "../platform-admin";
 import type { TrpcContext } from "./context";
@@ -17,43 +16,6 @@ const t = initTRPC.context<TrpcContext>().create({
 export const router = t.router;
 export const mergeRouters = t.mergeRouters;
 export const publicProcedure = t.procedure;
-
-// A single HTTP request can carry multiple batched tRPC procedures. Keep
-// device-claim deduplication strictly request-scoped: never reuse authorization
-// decisions across requests, sessions, devices, or warm serverless invocations.
-const deviceClaimByRequest = new WeakMap<object, Map<string, Promise<void>>>();
-
-async function enforceSingleDeviceSession(ctx: TrpcContext) {
-  // Some isolated procedure tests construct a minimal context without an HTTP request.
-  // Real Express requests always provide headers, so production enforcement remains strict.
-  if (!ctx.req?.headers) return;
-  const deviceId = ctx.req.headers["x-powerhub-device-id"];
-  if (typeof deviceId !== "string" || !/^[0-9a-f-]{36}$/i.test(deviceId)) {
-    throw new TRPCError({ code: "FORBIDDEN", message: "تعذر التحقق من جهاز الدخول. أعد تحميل PowerHub وحاول مرة أخرى." });
-  }
-
-  const request = ctx.req as object;
-  let requestClaims = deviceClaimByRequest.get(request);
-  if (!requestClaims) {
-    requestClaims = new Map<string, Promise<void>>();
-    deviceClaimByRequest.set(request, requestClaims);
-  }
-  const claimKey = `${ctx.user!.openId}:${deviceId}`;
-  let claim = requestClaims.get(claimKey);
-  if (!claim) {
-    claim = measureB5Stage("deviceClaim", () => claimPowerHubDevice({
-      operation: "authenticatedProcedure.deviceClaim",
-      userId: ctx.user!.openId,
-      deviceId,
-      rpcErrorMessage: "تعذر التحقق من جلسة الجهاز.",
-      timeoutMessage: "انتهت مهلة التحقق من جلسة الجهاز. أعد المحاولة.",
-    }));
-    // Keep both success and failure for this request only so a batch cannot fan out
-    // repeated device RPCs or produce inconsistent decisions within the same request.
-    requestClaims.set(claimKey, claim);
-  }
-  await claim;
-}
 
 const requireUser = t.middleware(async opts => {
   const { ctx, next } = opts;
@@ -82,33 +44,6 @@ const requireUser = t.middleware(async opts => {
     },
   });
 });
-
-// Reuse the maintenance-mode read only among procedures in the same HTTP
-// batch. A new request always re-reads the setting, so administrative changes
-// are not hidden by a cross-request cache.
-const maintenanceSettingByRequest = new WeakMap<object, Promise<{ is_enabled: boolean; message: string | null } | null>>();
-
-async function readMaintenanceSettingForRequest(ctx: TrpcContext) {
-  const request = ctx.req as object | undefined;
-  if (!request) {
-    const { data, error } = await supabaseAdmin().from("platform_settings")
-      .select("is_enabled, message").eq("setting_key", "maintenance_mode").maybeSingle();
-    if (error) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر التحقق من وضع الصيانة في Supabase." });
-    return data;
-  }
-
-  let pending = maintenanceSettingByRequest.get(request);
-  if (!pending) {
-    pending = measureB5Stage("maintenanceRead", async () => {
-      const { data, error } = await supabaseAdmin().from("platform_settings")
-        .select("is_enabled, message").eq("setting_key", "maintenance_mode").maybeSingle();
-      if (error) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر التحقق من وضع الصيانة في Supabase." });
-      return data;
-    });
-    maintenanceSettingByRequest.set(request, pending);
-  }
-  return pending;
-}
 
 const enforceMaintenanceMode = t.middleware(async opts => {
   const user = opts.ctx.user;

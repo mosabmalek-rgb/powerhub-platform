@@ -484,6 +484,7 @@ export async function processAutomaticUnifiedNotifications(now = new Date()) {
   }
 
   return {
+    dueScan: { observed: notificationRows.length, limit: 200, limitReached: notificationRows.length === 200 },
     blockedScopes,
     unconfirmedAudits: results.filter(row => row.auditState === "unconfirmed").length,
     scanned: results.reduce((sum, row) => sum + row.scanned, 0),
@@ -517,6 +518,7 @@ export async function processAutomaticInvoiceNotifications(now = new Date()) {
     .or(`scheduled_at.is.null,scheduled_at.lte.${now.toISOString()}`)
     .order("scheduled_at", { ascending: true })
     .order("created_at", { ascending: true })
+    .order("id", { ascending: true })
     .limit(200);
 
   if (messagesError) { logSupabaseWorkerQueryFailure("invoice SMS pending-message query", messagesError); throw new Error("تعذر تحميل رسائل فواتير SMS المعلقة."); }
@@ -606,6 +608,7 @@ export async function processAutomaticInvoiceNotifications(now = new Date()) {
   }
 
   return {
+    dueScan: { observed: messages.length, limit: 200, limitReached: messages.length === 200 },
     processedConfigurations: results.length,
     unconfirmedAudits: results.filter(row => row.auditState === "unconfirmed").length,
     scanned: results.reduce((sum, row) => sum + row.scanned, 0),
