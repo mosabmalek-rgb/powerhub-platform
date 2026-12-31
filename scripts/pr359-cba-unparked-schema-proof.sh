@@ -22,7 +22,49 @@ cba_require_reviewed_disposable_image "$image" "$image_id"
 mapfile -t nets < <(docker_local inspect -f '{{range $k,$v := .NetworkSettings.Networks}}{{println $k}}{{end}}' "$id" | sed '/^$/d')
 [[ ${#nets[@]} == 1 && ${nets[0]} != host && ${nets[0]} != none ]]
 [[ -z "$(docker_local inspect -f '{{range .Mounts}}{{if eq .Destination "/var/run/docker.sock"}}server-socket{{end}}{{end}}' "$id")" ]]
-docker_local network disconnect --force "${nets[0]}" "$id"
+# Exact Supabase CLI v3.5.0 names and ownership labels (docker-ids.ts).
+# Terminal disposable-only probe: gracefully drain known sibling clients
+# before disconnecting the DB. Never stop the DB or its background workers.
+[[ ${#nets[@]} == 1 && ${nets[0]} == "supabase_network_$project" ]]
+network="${nets[0]}"
+net_info="$(docker_local network inspect -f '{{.Name}}|{{.Id}}|{{.Driver}}|{{.Scope}}|{{index .Labels "com.supabase.cli.project"}}' "$network")"
+IFS='|' read -r net_name net_id driver scope net_project <<< "$net_info"
+[[ "$net_name" == "$network" && "$net_id" =~ ^[a-f0-9]{64}$ && "$driver" == bridge && "$scope" == local && "$net_project" == "$project" ]]
+expected_workdir="$(realpath -e "$LOCAL_PROJECT")"
+[[ "$expected_workdir" == "$LOCAL_PROJECT" ]]
+member_list(){ docker_local network inspect -f '{{range $id,$member := .Containers}}{{println $id}}{{end}}' "$net_id" | sed '/^$/d' | LC_ALL=C sort; }
+project_running(){ docker_local ps --quiet --no-trunc --filter "label=com.supabase.cli.project=$project" | sed '/^$/d' | LC_ALL=C sort; }
+raw_members="$(member_list)"; raw_running="$(project_running)"
+[[ -n "$raw_members" && "$raw_members" == "$raw_running" ]]
+mapfile -t members <<< "$raw_members"
+siblings=(); saw_db=false
+for cid in "${members[@]}"; do
+  [[ "$cid" =~ ^[a-f0-9]{64}$ ]]
+  details="$(docker_local inspect -f '{{.Id}}|{{.Name}}|{{.State.Running}}|{{.HostConfig.Privileged}}|{{index .Config.Labels "com.supabase.cli.project"}}|{{index .Config.Labels "com.supabase.cli.workdir"}}' "$cid")"
+  IFS='|' read -r observed cn running privileged cp cwd <<< "$details"
+  [[ "$observed" == "$cid" && "$running" == true && "$privileged" == false && "$cp" == "$project" && "$cwd" == "$expected_workdir" ]]
+  [[ "$(docker_local inspect -f '{{range $k,$v := .NetworkSettings.Networks}}{{printf "%s|%s\n" $k $v.NetworkID}}{{end}}' "$cid")" == "$network|$net_id" ]]
+  if [[ "$cid" == "$id" ]]; then
+    [[ "$cn" == "/supabase_db_$project" && "$saw_db" == false ]]; saw_db=true; continue
+  fi
+  [[ "$cn" =~ ^/supabase_(kong|auth|inbucket|realtime|rest|storage|imgproxy|pg_meta|studio|edge_runtime|analytics|vector|pooler)_${project}$ ]]
+  siblings+=("$cid")
+done
+[[ "$saw_db" == true && ${#siblings[@]} -gt 0 ]]
+[[ "$(member_list)" == "$raw_members" && "$(project_running)" == "$raw_running" ]]
+docker_local stop --timeout 15 "${siblings[@]}" >/dev/null
+for cid in "${siblings[@]}"; do [[ "$(docker_local inspect -f '{{.Id}}|{{.State.Running}}' "$cid")" == "$cid|false" ]]; done
+[[ "$(project_running)" == "$id" && "$(docker_local inspect -f '{{.Id}}|{{.Name}}|{{.State.Running}}' "$id")" == "$id|/$name|true" ]]
+drain_sql="SELECT pg_has_role(current_user,'pg_read_all_stats','USAGE') AND NOT EXISTS(SELECT FROM pg_stat_activity WHERE backend_type='client backend' AND client_addr IS NOT NULL);"
+drained=false
+for ((i=0;i<120;i++)); do
+  if [[ "$(docker_local exec -i "$id" psql -X -w -h /var/run/postgresql -U postgres -d postgres -v ON_ERROR_STOP=1 -qAt -c "$drain_sql" </dev/null)" == t ]]; then drained=true; break; fi
+  sleep .5
+done
+[[ "$drained" == true ]] || { echo CBA_UNPARKED_TCP_DRAIN_DENIED >&2; exit 1; }
+[[ "$(member_list)" == "$id" && "$(project_running)" == "$id" ]]
+echo 'PR359_CBA_UNPARKED_DISPOSABLE_CLIENT_DRAIN_PASS zero_tcp=true db_workers_unchanged=true'
+docker_local network disconnect --force "$net_id" "$id"
 no_egress(){
  [[ "$(docker_local inspect -f '{{len .NetworkSettings.Networks}}' "$id")" == 0 ]]
  docker_local exec "$id" sh -ceu 'test "$(ls -1 /sys/class/net)" = lo; awk '\''NR>1 && $1!="lo" {exit 1}'\'' /proc/net/route; if test -r /proc/net/ipv6_route; then awk '\''$NF!="lo" {exit 1}'\'' /proc/net/ipv6_route; fi'
@@ -67,39 +109,7 @@ END $inert$;
 SQL
 for ((i=0;i<240;i++)); do [[ "$(sql -qAt -c "SELECT NOT EXISTS(SELECT FROM pg_stat_activity WHERE backend_type='client backend' AND client_addr IS NOT NULL);" </dev/null)" == t ]] && break; sleep .25; done
 sql -qAt -c "SELECT jsonb_build_object('cronLaunch',current_setting('cron.launch_active_jobs',true)='on','cronDb',current_setting('cron.database_name',true)='postgres','netDb',current_setting('pg_net.database_name',true)='postgres','roleSuper',(SELECT rolsuper FROM pg_roles WHERE rolname=current_user),'roleBypass',(SELECT rolbypassrls FROM pg_roles WHERE rolname=current_user),'statsMember',pg_has_role(current_user,'pg_read_all_stats','MEMBER'),'tcpCount',(SELECT count(*) FROM pg_stat_activity WHERE backend_type='client backend' AND client_addr IS NOT NULL),'workers',(SELECT coalesce(jsonb_agg(jsonb_build_object('cronType',backend_type='pg_cron launcher','cronApp',application_name='pg_cron launcher','netType',backend_type='pg_net 0.20.4 worker','netApp',application_name='pg_net 0.20.4 worker','targetDb',datname=current_database())), '[]'::jsonb) FROM pg_stat_activity WHERE coalesce(backend_type,'')~*'(cron|pg_net)' OR coalesce(application_name,'')~*'^pg[_ -]?(cron|net)'))" </dev/null | tee "$RUNNER_TEMP/cba-disposable-provider-build/unparked-guard-diagnostics.json"
-# Capture only the single exact, non-secret provider DDL handler from this
-# disconnected disposable image, never any hosted definition, role secret or
-# request data. Published tagged source differs from the observed image.
-# Keep the reviewed predicate unchanged until its complete local body is reviewed.
-sql -qAt <<'SQL' > "$RUNNER_TEMP/cba-disposable-provider-build/unparked-local-net-hook-review.json"
-SELECT jsonb_build_object('format','powerhub-cba-disposable-net-hook-exact-review-v1',
- 'body',p.prosrc,'definition',pg_get_functiondef(p.oid),
- 'bodySha256',encode(sha256(convert_to(p.prosrc,'UTF8')),'hex'),
- 'definitionSha256',encode(sha256(convert_to(pg_get_functiondef(p.oid),'UTF8')),'hex'),
- 'disposableOnly',true,'hosted',false)::text
-FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
-JOIN pg_event_trigger e ON e.evtfoid=p.oid
-WHERE n.nspname='extensions' AND p.proname='grant_pg_net_access' AND e.evtname='issue_pg_net_access'
- AND current_database()='postgres' AND current_user='postgres' AND session_user=current_user
- AND inet_server_addr() IS NULL AND NOT pg_is_in_recovery() AND current_setting('server_version_num')='170012'
- AND pg_get_userbyid(p.proowner)='supabase_admin'
- AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='6643547db9e172d225b347cc5473776165a91c2ae6d346c51bf90be143250c19'
- AND encode(sha256(convert_to(pg_get_functiondef(p.oid),'UTF8')),'hex')='159e0cf1781d6487641862d1b91ba1cf9e83fb7a3ca888c7fabf5de783c4c68e';
-SQL
-node --input-type=module - "$RUNNER_TEMP/cba-disposable-provider-build/unparked-local-net-hook-review.json" <<'JS'
-import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';import {createHash} from 'node:crypto';
-const x=JSON.parse(readFileSync(process.argv[2],'utf8')),h=s=>createHash('sha256').update(s,'utf8').digest('hex');
-assert.equal(x.bodySha256,'6643547db9e172d225b347cc5473776165a91c2ae6d346c51bf90be143250c19');
-assert.equal(x.definitionSha256,'159e0cf1781d6487641862d1b91ba1cf9e83fb7a3ca888c7fabf5de783c4c68e');
-assert.equal(h(x.body),x.bodySha256);assert.equal(h(x.definition),x.definitionSha256);
-assert.equal(x.disposableOnly,true);assert.equal(x.hosted,false);
-console.log('PR359_CBA_DISPOSABLE_NET_HOOK_EXACT_BYTES_RECORDED review_required=true hosted=false');
-JS
 sql -q -f - < "$work/guard.sql"
-# The exact local handler differs from the tagged release and the earlier
-# reviewed hook. This pass is diagnostic only until full control-flow review.
-echo 'PR359_CBA_UNPARKED_LOCAL_HOOK_REVIEW_REQUIRED; no schema DDL executed' >&2
-exit 1
 [[ "$(sql -qAt -c "SELECT to_regnamespace('private') IS NULL AND to_regnamespace('powerhub_private') IS NULL AND NOT EXISTS(SELECT FROM pg_tables WHERE schemaname IN ('public','private','powerhub_private')) AND NOT EXISTS(SELECT FROM pg_extension WHERE extname='pg_trgm');" </dev/null)" == t ]]
 sql -qAt -c "SELECT jsonb_object_agg(name,default_version ORDER BY name) FROM pg_available_extensions WHERE name IN ('pg_cron','pg_net');" </dev/null > "$work/worker-defaults.json"
 docker_local exec "$id" pg_dump -w -h /var/run/postgresql -U postgres -d postgres --schema-only --schema=public --strict-names --format=plain --no-comments --no-security-labels > "$work/baseline-public.sql"
@@ -119,14 +129,22 @@ sql -qAt < scripts/pr359-cba-managed-ddl-hooks.sql > "$work/hooks-before.json"
 node --input-type=module - "$work" <<'JS'
 import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';
 const load=p=>JSON.parse(readFileSync(p));const actual=load(process.argv[2]+'/hooks-before.json'),expected=load('scripts/pr359-cba-managed-ddl-hooks-reviewed.json');
+const review=load('docs/security/pr359-cba-unparked-local-net-hook-review-20261231.json');
 assert.equal(actual.version,170012);assert.equal(actual.targetAppAbsent,true);assert.deepEqual(actual.workers,{cronJobsRelation:false,networkQueueRelation:false,extensions:[],targetWorkerCount:2});
 assert.equal(actual.hooks.length,6);assert.deepEqual(actual.hooks.filter(x=>x.evtname!=='issue_pg_net_access'),expected.filter(x=>x.evtname!=='issue_pg_net_access'));
-const {sha256,...a}=actual.hooks.find(x=>x.evtname==='issue_pg_net_access'),{sha256:old,...e}=expected.find(x=>x.evtname==='issue_pg_net_access');assert.deepEqual(a,e);assert.match(sha256,/^[a-f0-9]{64}$/);
+assert.equal(review.localDefinitionApprovedForSeparateDisposableProbeOnly,true);assert.equal(review.hostedWorkerIsolationApproved,false);
+assert.deepEqual(actual.hooks.find(x=>x.evtname==='issue_pg_net_access'),review.local.metadata);
+assert.deepEqual(expected.find(x=>x.evtname==='issue_pg_net_access'),review.hostedReviewed.metadata);
+const {createHash}=await import('node:crypto');assert.equal(createHash('sha256').update(review.local.body,'utf8').digest('hex'),review.local.bodySha256);
+assert.equal(review.local.bodySha256,'6643547db9e172d225b347cc5473776165a91c2ae6d346c51bf90be143250c19');
+assert.equal(review.local.definitionSha256,'159e0cf1781d6487641862d1b91ba1cf9e83fb7a3ca888c7fabf5de783c4c68e');
 JS
-# Official provider source entry path checks exact pg_net extension DDL before
-# invoking its delegate. Record the delegate but do not claim it was exercised.
+# Full exact disposable body review is pinned in the repository: all
+# grant/alter/revoke statements are in the single pg_net extension-event branch.
+# This is a different definition from the hosted reviewed release hook.
 [[ "$(sql -qAt <<'SQL'
-SELECT btrim(regexp_replace(p.prosrc,'[[:space:]]+',' ','g')) = $body$begin if not exists ( select from pg_event_trigger_ddl_commands() ev join pg_extension e on ev.objid = e.oid where e.extname = 'pg_net' ) then return; end if; if not exists (select from pg_roles where rolname = 'supabase_functions_admin') then create user supabase_functions_admin noinherit createrole login noreplication; end if; perform extensions.apply_pg_net_grants(); end;$body$
+SELECT encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='6643547db9e172d225b347cc5473776165a91c2ae6d346c51bf90be143250c19'
+ AND encode(sha256(convert_to(pg_get_functiondef(p.oid),'UTF8')),'hex')='159e0cf1781d6487641862d1b91ba1cf9e83fb7a3ca888c7fabf5de783c4c68e'
  FROM pg_proc p WHERE p.oid='extensions.grant_pg_net_access()'::regprocedure;
 SQL
 )" == t ]]
@@ -173,7 +191,10 @@ assert.equal(schemaComparisonDigest(readFileSync(w+'/repaired-dump.sql')),schema
 const workerDefaults=j('worker-defaults.json');assert.deepEqual(Object.keys(workerDefaults).sort(),['pg_cron','pg_net']);assert.equal(workerDefaults.pg_net,'0.20.4');assert.match(workerDefaults.pg_cron,/^[0-9]+\.[0-9]+(\.[0-9]+)?$/);
 const receipt={format:'powerhub-cba-unparked-schema-only-semantic-proof-v1',revision:process.env.GITHUB_SHA,imageId,sourceApplicationSha256:h(source),...j('frame.json'),
  expectedDefinitionDeltas:delta.length,emptyTables:188,hookDependencies:j('deps-before.json'),workerDefaults,observedPreloadedWorkers:2,
- workerVisibleQueueAndJobsAbsent:true,networkInterfacesOnlyLoopback:true,providerHooksUnchanged:true,hosted:false,workerIsolationApproved:false,
+ workerVisibleQueueAndJobsAbsent:true,networkInterfacesOnlyLoopback:true,providerHooksUnchanged:true,disposableClientsDrained:true,
+ localNetHookBodySha256:'6643547db9e172d225b347cc5473776165a91c2ae6d346c51bf90be143250c19',
+ localNetHookDefinitionSha256:'159e0cf1781d6487641862d1b91ba1cf9e83fb7a3ca888c7fabf5de783c4c68e',
+ hosted:false,workerIsolationApproved:false,
  parkedGateWaived:false,runtimeCloneSafe:false,independentArchiveJoinStillRequired:true,hostedInstallAuthorized:false,releaseAuthorized:false};
 writeFileSync(out+'/unparked-schema-proof.json',JSON.stringify(receipt,null,2)+'\n',{flag:'wx'});
 console.log('PR359_CBA_UNPARKED_SCHEMA_ONLY_SEMANTIC_PASS worker_paths_absent=true empty_tables=188 hosted=false parking_gate_unchanged=true');

@@ -230,8 +230,10 @@ export function bindUnparkedSchemaProof(revision,outcome,proof,repairedPackage,a
  assert.equal(proof.expectedDefinitionDeltas,repairedPackage.repairCount);
  assert.equal(proof.emptyTables,repairedPackage.emptyTables);
  assert.equal(proof.observedPreloadedWorkers,2);
+ assert.equal(proof.localNetHookBodySha256,"6643547db9e172d225b347cc5473776165a91c2ae6d346c51bf90be143250c19");
+ assert.equal(proof.localNetHookDefinitionSha256,"159e0cf1781d6487641862d1b91ba1cf9e83fb7a3ca888c7fabf5de783c4c68e");
  assert.ok(Number.isSafeInteger(proof.total_top_level_statements)&&proof.total_top_level_statements>0);
- for(const flag of ["ordered_classes_equal","workerVisibleQueueAndJobsAbsent","networkInterfacesOnlyLoopback","providerHooksUnchanged","independentArchiveJoinStillRequired"])assert.equal(proof[flag],true);
+ for(const flag of ["ordered_classes_equal","workerVisibleQueueAndJobsAbsent","networkInterfacesOnlyLoopback","providerHooksUnchanged","disposableClientsDrained","independentArchiveJoinStillRequired"])assert.equal(proof[flag],true);
  for(const flag of ["hosted","hosted_import_authorized","release_authorized",...Object.keys(closed)])assert.equal(proof[flag],false);
  assert.deepEqual(Object.keys(proof.workerDefaults).sort(),["pg_cron","pg_net"]);
  assert.equal(proof.workerDefaults.pg_net,"0.20.4");assert.match(proof.workerDefaults.pg_cron,/^[0-9]+\.[0-9]+(\.[0-9]+)?$/);

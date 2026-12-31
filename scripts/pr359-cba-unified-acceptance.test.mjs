@@ -225,7 +225,7 @@ test("joins optional unparked schema proof only to exact independent bytes and r
   imageId:"sha256:407e2a430da86b95e9bd135dc2fab113265a6074d9c64b20e4f098829c98f626",archive_sha256:repairedPackage.archivedImportSha256,
   draft_sha256:repairedPackage.repairedDraftSha256,sourceApplicationSha256:applicationSha,expectedDefinitionDeltas:15,emptyTables:188,
   observedPreloadedWorkers:2,total_top_level_statements:5923,ordered_classes_equal:true,workerVisibleQueueAndJobsAbsent:true,networkInterfacesOnlyLoopback:true,
-  providerHooksUnchanged:true,independentArchiveJoinStillRequired:true,workerDefaults:{pg_cron:"1.6",pg_net:"0.20.4"},
+  providerHooksUnchanged:true,disposableClientsDrained:true,localNetHookBodySha256:"6643547db9e172d225b347cc5473776165a91c2ae6d346c51bf90be143250c19",localNetHookDefinitionSha256:"159e0cf1781d6487641862d1b91ba1cf9e83fb7a3ca888c7fabf5de783c4c68e",independentArchiveJoinStillRequired:true,workerDefaults:{pg_cron:"1.6",pg_net:"0.20.4"},
   hookDependencies:{delegateSha256:"e".repeat(64),dependencySha256:"f".repeat(64)},hosted:false,workerIsolationApproved:false,parkedGateWaived:false,
   runtimeCloneSafe:false,hostedInstallAuthorized:false,releaseAuthorized:false,hosted_import_authorized:false,release_authorized:false};
  const pass=bindUnparkedSchemaProof(revision,"success",proof,repairedPackage,applicationSha);

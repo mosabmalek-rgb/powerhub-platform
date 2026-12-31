@@ -1,0 +1,51 @@
+{
+  "format": "powerhub-cba-disposable-net-hook-source-review-v1",
+  "sourceArtifact": 18340275958,
+  "sourceRevision": "a7091799754f54d0e7327b1025354c5de51e9693",
+  "imageId": "sha256:407e2a430da86b95e9bd135dc2fab113265a6074d9c64b20e4f098829c98f626",
+  "local": {
+    "metadata": {
+      "owner": "supabase_admin",
+      "sha256": "159e0cf1781d6487641862d1b91ba1cf9e83fb7a3ca888c7fabf5de783c4c68e",
+      "evtname": "issue_pg_net_access",
+      "evttags": [
+        "CREATE EXTENSION",
+        "ALTER EXTENSION"
+      ],
+      "routine": "extensions.grant_pg_net_access",
+      "evtevent": "ddl_command_end",
+      "proconfig": null,
+      "prosecdef": false,
+      "evtenabled": "O"
+    },
+    "bodySha256": "6643547db9e172d225b347cc5473776165a91c2ae6d346c51bf90be143250c19",
+    "definitionSha256": "159e0cf1781d6487641862d1b91ba1cf9e83fb7a3ca888c7fabf5de783c4c68e",
+    "body": "\nBEGIN\n  IF EXISTS (\n    SELECT 1\n    FROM pg_event_trigger_ddl_commands() AS ev\n    JOIN pg_extension AS ext\n    ON ev.objid = ext.oid\n    WHERE ext.extname = 'pg_net'\n  )\n  THEN\n    GRANT USAGE ON SCHEMA net TO supabase_functions_admin, postgres, anon, authenticated, service_role;\n\n    ALTER function net.http_get(url text, params jsonb, headers jsonb, timeout_milliseconds integer) SECURITY DEFINER;\n    ALTER function net.http_post(url text, body jsonb, params jsonb, headers jsonb, timeout_milliseconds integer) SECURITY DEFINER;\n\n    ALTER function net.http_get(url text, params jsonb, headers jsonb, timeout_milliseconds integer) SET search_path = net;\n    ALTER function net.http_post(url text, body jsonb, params jsonb, headers jsonb, timeout_milliseconds integer) SET search_path = net;\n\n    REVOKE ALL ON FUNCTION net.http_get(url text, params jsonb, headers jsonb, timeout_milliseconds integer) FROM PUBLIC;\n    REVOKE ALL ON FUNCTION net.http_post(url text, body jsonb, params jsonb, headers jsonb, timeout_milliseconds integer) FROM PUBLIC;\n\n    GRANT EXECUTE ON FUNCTION net.http_get(url text, params jsonb, headers jsonb, timeout_milliseconds integer) TO supabase_functions_admin, postgres, anon, authenticated, service_role;\n    GRANT EXECUTE ON FUNCTION net.http_post(url text, body jsonb, params jsonb, headers jsonb, timeout_milliseconds integer) TO supabase_functions_admin, postgres, anon, authenticated, service_role;\n  END IF;\nEND;\n"
+  },
+  "hostedReviewed": {
+    "metadata": {
+      "evtname": "issue_pg_net_access",
+      "evtevent": "ddl_command_end",
+      "evtenabled": "O",
+      "evttags": [
+        "CREATE EXTENSION",
+        "ALTER EXTENSION"
+      ],
+      "prosecdef": false,
+      "owner": "supabase_admin",
+      "proconfig": [
+        "search_path=pg_catalog, pg_temp"
+      ],
+      "routine": "extensions.grant_pg_net_access",
+      "sha256": "121b4851d313e01ac77abbac9cb2628c44007f61d0c6f74c8867566d19e9115d"
+    },
+    "bodySha256": "78f09eea9bb60001e9b7c415d8f5c372779c23571ddfe7b02dc1e1f216f4d62e",
+    "reference": "https://github.com/supabase/postgres/blob/17.12.0.012/migrations/schema-17.sql"
+  },
+  "reviewScope": "Prepared schema-only DDL on a fresh isolated disposable database; no cron/net extension or committed worker queue/job relations; no pg_net or pg_cron extension DDL. No egress.",
+  "localControlFlow": "The complete source has exactly one IF EXISTS on event DDL-command rows joined to pg_extension by oid with extname pg_net; all GRANT, REVOKE and ALTER statements are inside that conditional; no other statements can run. The local handler has no fixed search_path; the selected application schema DDL has no pg_catalog objects and the target is fresh and isolated. The hosted reviewed function is not identical: it exits before any grant helper or role action unless the same extension is the event target.",
+  "localDefinitionApprovedForSeparateDisposableProbeOnly": true,
+  "hostedWorkerIsolationApproved": false,
+  "hostedInstallAuthorized": false,
+  "releaseAuthorized": false
+}
