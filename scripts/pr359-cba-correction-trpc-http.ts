@@ -12,6 +12,7 @@ import { createSubscriberDepositSubmitGuard } from "../client/src/lib/subscriber
 import { powerhubRouter } from "../server/powerhub";
 import { verifyFirstCompanyInventoryFlow } from "./pr359-cba-first-company-inventory-flow";
 import { verifyFirstCompanyBillingFlow } from "./pr359-cba-first-company-billing-flow";
+import { verifyFirstCompanyPaymentDocumentationFlow } from "./pr359-cba-first-company-payment-documentation-flow.mjs";
 import superjson from "superjson";
 import { powerhubStaffSuspensionRuntimeRouter } from "../server/powerhub-staff-suspension-runtime";
 import { protectedProcedure, router } from "../server/_core/trpc";
@@ -1148,6 +1149,37 @@ async function main(){
    console.log("PR359_CBA_FIRST_COMPANY_OWNER_ACCOUNT_MOVEMENTS_PASS opening=25 deposit=10 withdrawal=5 subscriber_deposit=12.34 closing=42.34 exact_replay=true separate_receipt=true notifications=0 hosted=false release_authorized=false");
    await verifyFirstCompanyInventoryFlow(ownerCall, readySession.access_token, siteId, tenantId, cloneSql);
    await verifyFirstCompanyBillingFlow(ownerCall, readySession.access_token, siteId, tenantId, ownerAccountId, cloneSql);
+   // Use the actual platform-owner device already admitted above, and the
+   // company's separate authenticated owner device. Public invoice requests
+   // go through the ordinary mounted app without a bearer.
+   const paymentCohortCall=async(route:string,bearer:string,input?:object,mutation=false)=>{
+    if(bearer===readySession.access_token) return ownerCall(route,bearer,input,mutation);
+    assert.equal(bearer,access);
+    assert.ok(["admin.ownerAccessCheck","admin.setTenantFeatureControl","admin.resetTenantFeatureControl"].includes(route));
+    const target=new URL("/api/trpc/"+route,origin);
+    if(input&&!mutation)target.searchParams.set("input",JSON.stringify(superjson.serialize(input)));
+    const response=await fetch(target,{
+     method:mutation?"POST":"GET",signal:AbortSignal.timeout(15000),
+     headers:{"content-type":"application/json","x-powerhub-device-id":offlineDevice,authorization:"Bearer "+bearer},
+     ...(mutation?{body:JSON.stringify(superjson.serialize(input))}:{}),
+    });
+    const payload=await response.json();
+    return {status:response.status,data:payload.result?.data?.json,error:payload.error?.json?.data?.code};
+   };
+   const publicDocumentationCall=async(procedure:string,input:object,mutation=false)=>{
+    assert.ok(["invoices.publicByToken","paymentDocumentation.publicContext","paymentDocumentation.publicStatus","paymentDocumentation.publicSubmit"].includes(procedure));
+    const target=new URL("/api/trpc/powerhub."+procedure,origin);
+    if(!mutation)target.searchParams.set("input",JSON.stringify(superjson.serialize(input)));
+    const response=await fetch(target,{
+     method:mutation?"POST":"GET",signal:AbortSignal.timeout(15000),
+     headers:{"content-type":"application/json"},
+     ...(mutation?{body:JSON.stringify(superjson.serialize(input))}:{}),
+    });
+    const payload=await response.json();
+    return {status:response.status,data:payload.result?.data?.json,error:payload.error?.json?.data?.code};
+   };
+   await verifyFirstCompanyPaymentDocumentationFlow({ownerCall:paymentCohortCall,publicCall:publicDocumentationCall,
+    platformBearer:access,ownerBearer:readySession.access_token,tenantId,siteId,accountId:ownerAccountId,cloneSql});
    const companyEvidenceDir=process.env.RUNNER_TEMP, companyEvidenceRevision=process.env.GITHUB_SHA??"";
    assert.ok(companyEvidenceDir&&resolve(companyEvidenceDir)===companyEvidenceDir);
    assert.match(companyEvidenceRevision,/^[a-f0-9]{40}$/);
