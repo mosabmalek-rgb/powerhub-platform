@@ -16,6 +16,10 @@ import { healthHandler, readinessHandler } from "./health";
 import { b5TraceMiddleware } from "../b5-request-trace";
 import { cleanLaunchMessagingBlocked as cleanLaunchPreparationBlocked } from "../launch-messaging-admission";
 
+// A scheduler invocation can finish without confirming every claimed record.
+const validRetentionCount = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
 function isPortAvailable(port: number): Promise<boolean> {
   return new Promise(resolve => {
     const server = net.createServer();
@@ -148,7 +152,14 @@ export function createPowerHubApp() {
     try {
       const { processSubscriberRetention } = await import("../subscriber-retention");
       const result = await processSubscriberRetention();
-      return res.status(200).json({ ok: true, ...result });
+      const requiresReview = !result ||
+        ![result.claimed, result.purged, result.failed].every(validRetentionCount) ||
+        result.purged !== result.claimed || result.failed !== 0 ||
+        !Array.isArray(result.failures) || result.failures.length !== 0;
+      return res.status(200).json({
+        ...result, ok: !requiresReview,
+        status: requiresReview ? "completed_with_unresolved" : "completed",
+      });
     } catch (error) {
       console.error("[subscriber-retention] scheduled run failed", error);
       return res.status(500).json({ ok: false, error: "subscriber_retention_failed" });
@@ -167,7 +178,26 @@ export function createPowerHubApp() {
       // even after scheduled cleanup is enabled for actual deletion.
       const requestedDryRun = req.body && typeof req.body === "object" && (req.body as { dryRun?: unknown }).dryRun === true;
       const result = await cleanupExpiredStorageImages(new Date(), requestedDryRun ? { dryRun: true } : {});
-      return res.status(200).json({ ok: true, ...result });
+      // A deferred/already-completed claim is not itself a failed deletion,
+      // but it cannot establish that every eligible object was removed in this run.
+      const requiresReview = !result || typeof result.dryRun !== "boolean" ||
+        ![result.failed, result.claimTrackingFailures, result.expiredImagesFound,
+          result.claimedForRemoval, result.deleted, result.deferredOrAlreadyCompleted].every(validRetentionCount) ||
+        result.failed !== 0 || result.claimTrackingFailures !== 0 ||
+        !Array.isArray(result.failures) || result.failures.length !== 0 ||
+        (requestedDryRun && result.dryRun !== true) ||
+        (result.dryRun
+          ? result.claimedForRemoval !== 0 || result.deleted !== 0 ||
+            result.deferredOrAlreadyCompleted !== 0 ||
+            result.dryRunEffects?.databaseWrites !== 0 || result.dryRunEffects?.storageDeleteRequests !== 0
+          : result.claimedForRemoval !== result.deleted ||
+            !Number.isSafeInteger(result.claimedForRemoval + result.deferredOrAlreadyCompleted) ||
+            result.claimedForRemoval + result.deferredOrAlreadyCompleted !== result.expiredImagesFound);
+      return res.status(200).json({
+        ...result, ok: !requiresReview,
+        status: requiresReview ? "completed_with_unresolved"
+          : result.deferredOrAlreadyCompleted > 0 ? "completed_with_deferred" : "completed",
+      });
     } catch (error) {
       console.error("[storage-image-retention] cleanup failed", error);
       return res.status(500).json({ ok: false, error: "storage_image_retention_failed" });

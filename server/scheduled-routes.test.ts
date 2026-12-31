@@ -35,6 +35,13 @@ const alerts = { skipped: false, notificationsCreated: 0 };
 const invoiceOK = { failed: 0, needsReview: 0, unconfirmedAudits: 0 };
 const automationOK = { blockedScopes: 0, unconfirmedAudits: 0, unconfirmedClaims: 0, unconfirmedFinalizations: 0, results: [] };
 const dispatchOK = { blockedScopes: 0, failed: 0, needsReview: 0, unconfirmedAudits: 0 };
+const subscriberOK = { claimed: 2, purged: 2, failed: 0, failures: [] };
+const imagesDryOK = {
+  dryRun: true, failed: 0, claimTrackingFailures: 0, expiredImagesFound: 2,
+  claimedForRemoval: 0, deleted: 0, deferredOrAlreadyCompleted: 0, failures: [],
+  dryRunEffects: { databaseWrites: 0, storageDeleteRequests: 0 },
+};
+const imagesWriteOK = { ...imagesDryOK, dryRun: false, claimedForRemoval: 2, deleted: 2 };
 let origin: string;
 let listener: ReturnType<typeof server.listen>;
 beforeAll(async () => {
@@ -54,8 +61,8 @@ beforeEach(() => {
   workers.dispatch.mockResolvedValue(dispatchOK);
   workers.fuel.mockResolvedValue(alerts);
   workers.maintenance.mockResolvedValue(alerts);
-  workers.subscriber.mockResolvedValue({ claimed: 2, purged: 1, failed: 1, failures: [] });
-  workers.images.mockResolvedValue({ dryRun: true, dryRunEffects: { databaseWrites: 0, storageDeleteRequests: 0 } });
+  workers.subscriber.mockResolvedValue(subscriberOK);
+  workers.images.mockResolvedValue(imagesDryOK);
 });
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
@@ -173,18 +180,65 @@ describe("external scheduler receiver over loopback HTTP (all workers stubbed)",
     expect(workers.fuel).not.toHaveBeenCalled();
     expect(workers.maintenance).not.toHaveBeenCalled();
   });
-  it("preserves subscriber retention counts, including per-item failures", async () => {
+  it("confirms complete subscriber retention, preserving counts", async () => {
     const response = await scheduled(paths.subscriber, "POST", "Bearer "+secret);
     expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toEqual({ ok: true, claimed: 2, purged: 1, failed: 1, failures: [] });
+    await expect(response.json()).resolves.toEqual({ ...subscriberOK, ok: true, status: "completed" });
     expect(workers.subscriber).toHaveBeenCalledOnce();
+  });
+  it.each([
+    { claimed: 2, purged: 1, failed: 1, failures: [] },
+    { claimed: 2, purged: 1, failed: 0, failures: [] },
+    { ...subscriberOK, purged: 3 }, { ...subscriberOK, failed: "0" },
+  ])("keeps partial or invalid subscriber retention unresolved without retry (%j)", async result => {
+    workers.subscriber.mockResolvedValueOnce(result);
+    const response = await scheduled(paths.subscriber, "POST", "Bearer "+secret);
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ ...result, ok: false, status: "completed_with_unresolved" });
+    expect(workers.subscriber).toHaveBeenCalledOnce();
+  });
+  it("confirms a fully reported image removal batch", async () => {
+    workers.images.mockResolvedValueOnce(imagesWriteOK);
+    const response = await scheduled(paths.images, "POST", "Bearer "+secret);
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ ...imagesWriteOK, ok: true, status: "completed" });
+    expect(workers.images).toHaveBeenCalledOnce();
+  });
+  it("distinguishes accounted-for deferred images from confirmed removal", async () => {
+    const result = { ...imagesWriteOK, claimedForRemoval: 1, deleted: 1, deferredOrAlreadyCompleted: 1 };
+    workers.images.mockResolvedValueOnce(result);
+    const response = await scheduled(paths.images, "POST", "Bearer "+secret);
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ ...result, ok: true, status: "completed_with_deferred" });
+    expect(workers.images).toHaveBeenCalledOnce();
+  });
+  it.each([
+    { ...imagesWriteOK, failed: 1 }, { ...imagesWriteOK, claimTrackingFailures: 1 },
+    { ...imagesWriteOK, deleted: 1 },
+    { ...imagesWriteOK, claimedForRemoval: 1, deleted: 1 },
+    { ...imagesDryOK, deleted: 1 },
+    { ...imagesDryOK, dryRunEffects: { databaseWrites: 1, storageDeleteRequests: 0 } },
+    { ...imagesWriteOK, failed: "0" },
+  ])("keeps image custody gaps or malformed results unresolved (%j)", async result => {
+    workers.images.mockResolvedValueOnce(result);
+    const response = await scheduled(paths.images, "POST", "Bearer "+secret);
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ ...result, ok: false, status: "completed_with_unresolved" });
+    expect(workers.images).toHaveBeenCalledOnce();
+  });
+  it("keeps a contradictory dry-run response unresolved", async () => {
+    workers.images.mockResolvedValueOnce(imagesWriteOK);
+    const response = await scheduled(paths.images, "POST", "Bearer "+secret, { dryRun: true });
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({ ok: false, status: "completed_with_unresolved" });
+    expect(workers.images).toHaveBeenCalledOnce();
   });
   it("forwards only a boolean true dry-run request, never a request to force deletion", async () => {
     for (const dryRun of [true, false, "true"]) {
       const response = await scheduled(paths.images, "POST", "Bearer "+secret, { dryRun });
       expect(response.status).toBe(200);
       await expect(response.json()).resolves.toMatchObject({
-        ok: true, dryRun: true, dryRunEffects: { databaseWrites: 0, storageDeleteRequests: 0 },
+        ok: true, status: "completed", dryRun: true, dryRunEffects: { databaseWrites: 0, storageDeleteRequests: 0 },
       });
     }
     expect(workers.images.mock.calls.map(args => args[1])).toEqual([{ dryRun: true }, {}, {}]);
