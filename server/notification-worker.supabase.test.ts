@@ -10,7 +10,7 @@ vi.mock("./tweetsms-client", () => ({ sendTweetSms: provider.send, checkTweetSms
 
 import { encryptTenantCredential } from "./tenant-crypto";
 import { writeSupabaseAudit } from "./powerhub-supabase";
-import { countUnconfirmedNeedsReviewPersistence, countUnpersistedNeedsReview, effectiveNeedsReviewCount, processAutomaticInvoiceNotifications, processAutomaticMaintenanceAlertEvaluation, processAutomaticUnifiedNotifications, processNotificationById, processScopedFailedInvoiceSmsRetries } from "./notification-worker";
+import { countUnconfirmedNeedsReviewPersistence, countUnpersistedNeedsReview, effectiveNeedsReviewCount, processAutomaticFuelAlertEvaluation, processAutomaticInvoiceNotifications, processAutomaticMaintenanceAlertEvaluation, processAutomaticUnifiedNotifications, processNotificationById, processScopedFailedInvoiceSmsRetries } from "./notification-worker";
 
 
 describe("Periodic preventive-maintenance alert evaluation", () => {
@@ -220,6 +220,12 @@ describe("عامل TweetSMS عبر Supabase", () => {
     try {
       await expect(processNotificationById(12, 7)).resolves.toMatchObject({ status: "skipped", error: expect.stringContaining("قاعدة الإطلاق") });
       await expect(processScopedFailedInvoiceSmsRetries([12, 13], 7)).resolves.toMatchObject({ submitted: 0, failed: 0, skipped: 2 });
+      // Direct callers must not reclaim stale rows or start an alert/dispatch
+      // cycle even if they are outside the protected Express scheduler route.
+      await expect(processAutomaticInvoiceNotifications()).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+      await expect(processAutomaticUnifiedNotifications()).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+      await expect(processAutomaticFuelAlertEvaluation()).resolves.toEqual({ skipped: true, evaluatedSettings: 0, lowLevelAlerts: 0, abnormalConsumptionAlerts: 0, notificationsCreated: 0 });
+      await expect(processAutomaticMaintenanceAlertEvaluation()).resolves.toEqual({ skipped: true, alertsEvaluated: 0, notificationsCreated: 0 });
       expect(state.rpc).not.toHaveBeenCalled();
       expect(state.from).not.toHaveBeenCalled();
       expect(provider.send).not.toHaveBeenCalled();

@@ -353,6 +353,9 @@ export async function processNotificationQueueForTenant(tenantId: number, actorU
  * The query is intentionally bounded; the next protected cron run continues the queue.
  */
 export async function processAutomaticUnifiedNotifications(now = new Date()) {
+  if (cleanLaunchMessagingBlocked()) {
+    throw new TRPCError({ code: "PRECONDITION_FAILED", message: "المعالجة المجدولة غير مفعّلة أثناء تجهيز قاعدة الإطلاق." });
+  }
   const admin = supabaseAdmin();
   const { error: reclaimError } = await admin.rpc("powerhub_reclaim_stale_sms_notifications", { p_limit: 200 });
   if (reclaimError) { logSupabaseWorkerQueryFailure("unified stale-message reclaim", reclaimError); throw new Error("تعذر استرداد رسائل المراسلة الموحدة العالقة قبل بدء الدورة."); }
@@ -493,6 +496,9 @@ export async function processAutomaticUnifiedNotifications(now = new Date()) {
 }
 
 export async function processAutomaticInvoiceNotifications(now = new Date()) {
+  if (cleanLaunchMessagingBlocked()) {
+    throw new TRPCError({ code: "PRECONDITION_FAILED", message: "المعالجة المجدولة غير مفعّلة أثناء تجهيز قاعدة الإطلاق." });
+  }
   const admin = supabaseAdmin();
 
   const { error: reclaimError } = await admin.rpc("powerhub_reclaim_stale_sms_notifications", { p_limit: 200 });
@@ -624,7 +630,7 @@ export async function processAutomaticFuelAlertEvaluation(): Promise<{
   abnormalConsumptionAlerts: number;
   notificationsCreated: number;
 }> {
-  if (process.env.VERCEL_ENV === "preview" && process.env.POWERHUB_ALLOW_PREVIEW_FUEL_ALERTS !== "true") {
+  if (cleanLaunchMessagingBlocked() || (process.env.VERCEL_ENV === "preview" && process.env.POWERHUB_ALLOW_PREVIEW_FUEL_ALERTS !== "true")) {
     return { skipped: true, evaluatedSettings: 0, lowLevelAlerts: 0, abnormalConsumptionAlerts: 0, notificationsCreated: 0 };
   }
 
@@ -660,7 +666,7 @@ export async function processAutomaticMaintenanceAlertEvaluation(): Promise<{
   alertsEvaluated: number;
   notificationsCreated: number;
 }> {
-  if (process.env.VERCEL_ENV === "preview" && process.env.POWERHUB_ALLOW_PREVIEW_MAINTENANCE_ALERTS !== "true") {
+  if (cleanLaunchMessagingBlocked() || (process.env.VERCEL_ENV === "preview" && process.env.POWERHUB_ALLOW_PREVIEW_MAINTENANCE_ALERTS !== "true")) {
     return { skipped: true, alertsEvaluated: 0, notificationsCreated: 0 };
   }
   const { data, error } = await supabaseAdmin().rpc("powerhub_maintenance_evaluate_due_plans", {

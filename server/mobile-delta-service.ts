@@ -13,8 +13,8 @@ function validSequence(value: unknown): number {
   return number;
 }
 
-export async function loadMobileDeltaScope(tenantId: number, userId: number, branchId: number) {
-  const admin = supabaseAdmin();
+export async function loadMobileDeltaScope(tenantId: number, userId: number, branchId: number,pinnedAdmin?:ReturnType<typeof supabaseAdmin>) {
+  const admin = pinnedAdmin??supabaseAdmin();
   const [profiles, member, site, distribution] = await Promise.all([
     admin.from("staff_profiles")
       .select("id,site_id,role,permissions,custom_role_id,is_active,updated_at,suspension_started_at,suspension_ends_at")
@@ -64,8 +64,8 @@ export async function loadMobileDeltaScope(tenantId: number, userId: number, bra
   return { scopeVersion, distributionEnabled: distribution.data?.is_enabled === true };
 }
 
-export async function mobileDeltaFence(tenantId: number, branchId: number) {
-  const { data, error } = await supabaseAdmin().rpc("powerhub_mobile_delta_fence", {
+export async function mobileDeltaFence(tenantId: number, branchId: number,pinnedAdmin?:ReturnType<typeof supabaseAdmin>) {
+  const { data, error } = await (pinnedAdmin??supabaseAdmin()).rpc("powerhub_mobile_delta_fence", {
     p_tenant_id: tenantId,p_branch_id:branchId,
   });
   checkDb(error, "FENCE");
@@ -81,8 +81,8 @@ export async function mobileDeltaFence(tenantId: number, branchId: number) {
 export async function mobileBootstrapIds(input: {
   tenantId: number; branchId: number; userId: number; distributed: boolean;
   after: number; ceiling: number; limit: number;
-}) {
-  let query = supabaseAdmin().from("subscribers").select("id")
+},pinnedAdmin?:ReturnType<typeof supabaseAdmin>) {
+  let query = (pinnedAdmin??supabaseAdmin()).from("subscribers").select("id")
     .eq("tenant_id", input.tenantId).eq("site_id", input.branchId)
     .eq("service_status", "active").is("archived_at", null)
     .gt("id", input.after).lte("id", input.ceiling)

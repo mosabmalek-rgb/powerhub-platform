@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { cleanLaunchMessagingBlocked } from "./launch-messaging-admission";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { protectedProcedure, router } from "./_core/trpc";
@@ -726,6 +727,9 @@ async function executeAutomation(automation: any, now: Date, actorUserId: number
 }
 
 export async function processUnifiedMessagingAutomations(now = new Date()) {
+  if (cleanLaunchMessagingBlocked()) {
+    throw new TRPCError({ code: "PRECONDITION_FAILED", message: "الأتمتة المجدولة غير مفعّلة أثناء تجهيز قاعدة الإطلاق." });
+  }
   const admin = supabaseAdmin();
   const { error: reclaimError } = await admin.rpc("powerhub_reclaim_stale_sms_notifications", { p_limit: 200 });
   if (reclaimError) {

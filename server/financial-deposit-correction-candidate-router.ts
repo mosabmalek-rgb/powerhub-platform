@@ -2,6 +2,7 @@
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { protectedProcedure, router } from "./_core/trpc";
+import type { TrpcContext } from "./_core/context";
 import { resolveSupabaseAdminProjectUrl, supabaseAdmin } from "./supabase-admin";
 import { requireSupabaseSiteRole } from "./powerhub-supabase";
 
@@ -131,62 +132,72 @@ export function confirmCandidateReview(raw:unknown,kind:Kind,tenantId:number,sit
   canApprove:checker===null&&v.requested_by!==userId,
   candidateOnly:true as const,accountingCertification:"NOT_CERTIFIED" as const,executionAuthorized:false as const};
 }
-export const financialDepositCorrectionCandidateRouter=router({
+type CandidateHandlerContext=Pick<TrpcContext,"req">&{user:NonNullable<TrpcContext["user"]>};
+export type CandidateFinanceHandlerBinding={access:Awaited<ReturnType<typeof requireCandidateDepositCorrectionAccess>>;admin:()=>ReturnType<typeof supabaseAdmin>;assertCurrent:()=>void};
+// Shared exact handlers; only the existing local binding is mounted.
+export function createFinancialDepositCorrectionRouter(bind:(ctx:CandidateHandlerContext,siteId:number)=>Promise<CandidateFinanceHandlerBinding>,available:(ctx:CandidateHandlerContext,siteId:number)=>Promise<boolean>){return router({
  availability:protectedProcedure.input(z.object({siteId:id}).strict()).query(async({ctx,input})=>{
-  if(!candidateDepositRuntimeAllowed())return {siteId:input.siteId,available:false as const};
-  await authorized(ctx.user.id,input.siteId);
-  return {siteId:input.siteId,available:true as const};
+  return {siteId:input.siteId,available:await available(ctx,input.siteId)};
  }),
  review:protectedProcedure.input(reviewInput).query(async({ctx,input})=>{
-  const access=await authorized(ctx.user.id,input.siteId);
+  const binding=await bind(ctx,input.siteId);const {access}=binding;binding.assertCurrent();
   const definition=reviewTables[input.kind];
   const fields=["operation_id","tenant_id","site_id","original_gl_id","requested_by","reason","amount",definition.source,
     ...(definition.reference?[definition.reference,"approved_by"]:[])].join(",");
-  const admin=supabaseAdmin();
+  const admin=binding.admin();binding.assertCurrent();
   const {data,error}=await admin.from(definition.table).select(fields)
    .eq("tenant_id",access.tenantId).eq("site_id",input.siteId).eq("operation_id",input.operationId).maybeSingle();
+  binding.assertCurrent();
   if(error)return unconfirmed();
   if(!data)throw new TRPCError({code:"NOT_FOUND",message:"لا يوجد طلب تصحيح مطابق في هذا الفرع."});
   const row=data as unknown as Record<string,unknown>;
   let approvedBy:unknown=row.approved_by;
   if(input.kind==="application"){
+   binding.assertCurrent();
    const execution=await admin.from("financial_deposit_application_executions_cba").select("operation_id,approved_by")
     .eq("operation_id",input.operationId).maybeSingle();
+   binding.assertCurrent();
    if(execution.error||(execution.data&&execution.data.operation_id!==input.operationId))return unconfirmed();
    approvedBy=execution.data?execution.data.approved_by:null;
   }
   return confirmCandidateReview(row,input.kind,access.tenantId,input.siteId,input.operationId,ctx.user.id,approvedBy);
  }),
  request:protectedProcedure.input(requestInput).mutation(async({ctx,input})=>{
-  const access=await authorized(ctx.user.id,input.siteId);
+  const binding=await bind(ctx,input.siteId);const {access}=binding;binding.assertCurrent();
   const args={p_tenant:access.tenantId,p_site:input.siteId,p_maker:ctx.user.id,p_operation:input.operationId,p_reason:input.reason};
-  const admin=supabaseAdmin();
+  const admin=binding.admin();binding.assertCurrent();
   const result=input.kind==="receipt"
    ?await admin.rpc("powerhub_cba_deposit_receipt_correction_request",{...args,p_payment:input.sourceId,p_reference:input.reference})
    :input.kind==="refund"
     ?await admin.rpc("powerhub_cba_deposit_refund_recovery_request",{...args,p_refund:input.sourceId,p_reference:input.reference})
     :await admin.rpc("powerhub_cba_deposit_application_correction_request",{...args,p_adjustment:input.sourceId});
+  binding.assertCurrent();
   if(result.error)return unconfirmed();
   return confirmCandidateRequest(result.data,input.kind,input.operationId);
  }),
  approve:protectedProcedure.input(approvalInput).mutation(async({ctx,input})=>{
-  const access=await authorized(ctx.user.id,input.siteId);
+  const binding=await bind(ctx,input.siteId);const {access}=binding;binding.assertCurrent();
   const args={p_tenant:access.tenantId,p_site:input.siteId,p_checker:ctx.user.id,p_operation:input.operationId};
-  const admin=supabaseAdmin();
+  const admin=binding.admin();binding.assertCurrent();
   const result=input.kind==="receipt"
    ?await admin.rpc("powerhub_cba_deposit_receipt_correction_approve",args)
    :input.kind==="refund"
     ?await admin.rpc("powerhub_cba_deposit_refund_recovery_approve",args)
     :await admin.rpc("powerhub_cba_deposit_application_correction_approve",args);
+  binding.assertCurrent();
   if(result.error)return rejectCandidateApprovalError(result.error,input.kind);
   return confirmCandidateApproval(result.data,input.kind,input.operationId);
  }),
  previewApplication:protectedProcedure.input(previewInput).query(async({ctx,input})=>{
-  const access=await authorized(ctx.user.id,input.siteId);
-  const result=await supabaseAdmin().rpc("powerhub_cba_deposit_application_correction_preview",{
+  const binding=await bind(ctx,input.siteId);const {access}=binding;binding.assertCurrent();
+  const result=await binding.admin().rpc("powerhub_cba_deposit_application_correction_preview",{
    p_tenant:access.tenantId,p_site:input.siteId,p_operation:input.operationId,p_reviewer:ctx.user.id,
   });
+  binding.assertCurrent();
   if(result.error)return unconfirmed();
   return confirmCandidatePreview(result.data,input.operationId);
  }),
-});
+});}
+export const financialDepositCorrectionCandidateRouter=createFinancialDepositCorrectionRouter(
+ async(ctx,siteId)=>({access:await authorized(ctx.user.id,siteId),admin:supabaseAdmin,assertCurrent:()=>{}}),
+ async(ctx,siteId)=>{if(!candidateDepositRuntimeAllowed())return false;await authorized(ctx.user.id,siteId);return true;});

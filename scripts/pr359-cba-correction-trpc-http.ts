@@ -1561,11 +1561,44 @@ async function main(){
   const quickAuthCreate=await fetch(new URL("/auth/v1/admin/users",authUpstream),{
    method:"POST",redirect:"error",signal:AbortSignal.timeout(10000),
    headers:{"content-type":"application/json",apikey:authAdminKey,authorization:"Bearer "+authAdminKey},
-   body:JSON.stringify({email:quickMakerEmail,password:quickMakerPassword,email_confirm:true}),
+   body:JSON.stringify({email:quickMakerEmail,password:quickMakerPassword,email_confirm:true,user_metadata:{name:"CB-A Quick Maker"}}),
   });
   assert.ok(quickAuthCreate.ok,"local quick-receipt Auth fixture creation");
   const quickAuthIdentity=await quickAuthCreate.json();
   assert.ok(typeof quickAuthIdentity.id==="string"&&strictUuid(quickAuthIdentity.id)&&quickAuthIdentity.email===quickMakerEmail);
+  // The application-only baseline intentionally omits the historical managed
+  // Auth trigger. Prove the real explicit bootstrap instead of inserting a
+  // profile by hand, using the same disposable quick-receipt identity/device.
+  assert.equal(await cloneSql("SELECT count(*) FROM pg_trigger WHERE tgrelid='auth.users'::regclass AND tgname='on_auth_user_created_powerhub'"),"0");
+  await cloneSql(`INSERT INTO auth.users(id,email,aud,role) VALUES('${quickAuthIdentity.id}'::uuid,'cba-quick-maker@example.invalid','authenticated','authenticated')`);
+  const quickProfileCount=()=>cloneSql(`SELECT count(*) FROM public.users WHERE auth_user_id='${quickAuthIdentity.id}'::uuid`);
+  assert.equal(await quickProfileCount(),"0");
+  const signed=await fetch(new URL("/auth/v1/token?grant_type=password",authUpstream),{
+   method:"POST",redirect:"error",signal:AbortSignal.timeout(15000),
+   headers:{"content-type":"application/json",apikey:publicAuthKey},
+   body:JSON.stringify({email:quickMakerEmail,password:quickMakerPassword}),
+  });
+  assert.equal(signed.status,200,"actual local quick-receipt owner sign-in");
+  const signedOwner=await signed.json();
+  assert.ok(typeof signedOwner.access_token==="string"&&signedOwner.user?.id===quickAuthIdentity.id);
+  const quickBootstrapRead=async(route:string)=>{
+   const response=await fetch(new URL("/api/trpc/"+route,origin),{headers:{"x-powerhub-device-id":device,authorization:"Bearer "+signedOwner.access_token},signal:AbortSignal.timeout(15000)});
+   const payload=await response.json();return {status:response.status,data:payload.result?.data?.json,error:payload.error?.json?.data?.code};
+  };
+  const beforeBootstrap=await quickBootstrapRead("powerhub.sites.list");
+  assert.equal(beforeBootstrap.error,"INTERNAL_SERVER_ERROR","ordinary read cannot bootstrap a missing app profile");
+  assert.equal(await quickProfileCount(),"0");
+  const firstBootstrap=await quickBootstrapRead("auth.me");
+  assert.equal(firstBootstrap.status,200,"explicit profile bootstrap");
+  assert.deepEqual([firstBootstrap.data?.openId,firstBootstrap.data?.role,firstBootstrap.data?.platformRole,firstBootstrap.data?.accountStatus],[quickAuthIdentity.id,"user",null,"active"]);
+  assert.equal(await quickProfileCount(),"1");
+  assert.equal(await cloneSql(`SELECT count(*) FROM public.tenant_members m JOIN public.users u ON u.id=m.user_id WHERE u.auth_user_id='${quickAuthIdentity.id}'::uuid`),"0");
+  const profileHash=()=>cloneSql(`SELECT encode(sha256(convert_to(to_jsonb(u)::text,'UTF8')),'hex') FROM public.users u WHERE u.auth_user_id='${quickAuthIdentity.id}'::uuid`);
+  const firstHash=await profileHash();assert.match(firstHash,/^[a-f0-9]{64}$/);
+  const replayBootstrap=await quickBootstrapRead("auth.me");
+  assert.equal(replayBootstrap.status,200);assert.equal(replayBootstrap.data?.id,firstBootstrap.data?.id);assert.equal(await profileHash(),firstHash);assert.equal(await quickProfileCount(),"1");
+  assert.equal((await quickBootstrapRead("admin.rolePolicies")).error,"FORBIDDEN");
+  console.log("PR359_CBA_AUTH_PROFILE_NO_TRIGGER_BOOTSTRAP_PASS ordinary_read_no_write=true exact_one_profile=true same_subject_replay=true least_privileged=true hosted=false");
   const quickFixture=await cloneSql(`
    DO $quick_fixture$
    DECLARE t bigint; s bigint; other_s bigint; a bigint; pkg text;
@@ -1585,10 +1618,8 @@ async function main(){
     INSERT INTO public.tenant_feature_controls(tenant_id,feature_key,status,limit_mode,manual_limit)
     VALUES(t,'subscriber_management','enabled','unlimited',NULL);
     INSERT INTO auth.users(id,email,aud,role) VALUES
-     (maker_auth,'cba-quick-maker@example.invalid','authenticated','authenticated'),
      (checker_auth,'cba-quick-checker@example.invalid','authenticated','authenticated');
     INSERT INTO public.users(auth_user_id,name,email,role,account_status) VALUES
-     (maker_auth,'CB-A Quick Maker','cba-quick-maker@example.invalid','user','active'),
      (checker_auth,'CB-A Quick Reviewer','cba-quick-checker@example.invalid','user','active')
     ON CONFLICT(auth_user_id) DO NOTHING;
     SELECT id INTO STRICT quick_maker FROM public.users WHERE auth_user_id=maker_auth;
@@ -2221,14 +2252,6 @@ async function main(){
   // GoTrue/REST witness, reload discovery, then remove it before returning.
   await cloneSql(statusSql+"\nNOTIFY pgrst, 'reload schema';");
   try{
-   const signed=await fetch(new URL("/auth/v1/token?grant_type=password",authUpstream),{
-    method:"POST",redirect:"error",signal:AbortSignal.timeout(15000),
-    headers:{"content-type":"application/json",apikey:publicAuthKey},
-    body:JSON.stringify({email:quickMakerEmail,password:quickMakerPassword}),
-   });
-   assert.equal(signed.status,200,"actual local quick-receipt owner sign-in");
-   const signedOwner=await signed.json();
-   assert.ok(typeof signedOwner.access_token==="string"&&signedOwner.user?.id===quickAuthIdentity.id);
    assert.equal(statusInput.expectedAuthUserId,quickAuthIdentity.id);
    // Reuse the device already claimed by the exact same application actor.
    // A separate fresh-device request must still be denied.

@@ -1,6 +1,7 @@
 // Mounted local candidate runtime. Hosted activation requires a separate
 // schema/release decision; no credentials or keys are accepted from a client.
 import { TRPCError } from "@trpc/server";
+import type {authenticateSupabaseRequestForCandidate} from "./_core/supabase-auth";
 import { z } from "zod";
 import { protectedProcedure, router } from "./_core/trpc";
 import { resolveSupabaseAdminProjectUrl, supabaseAdmin } from "./supabase-admin";
@@ -85,84 +86,130 @@ function deviceHeader(value:unknown){
  if(!result.success)throw denied();
  return result.data;
 }
-async function cycleAt(tenantId:number,siteId:number,at:string){
- const {cycle,error}=await resolveMobileReadingCycle(tenantId,siteId,at);
+type Admin=ReturnType<typeof supabaseAdmin>;
+type Pinned=Awaited<ReturnType<typeof authenticateSupabaseRequestForCandidate>>;
+type Actor={id:number;openId:string};
+type FenceRequest={userId:string;deviceId:string;issuedAt:number;expiresAt:number};
+type Draft=z.infer<typeof offlineFieldReviewDraft>;
+type FieldGrant=z.infer<typeof grantInput>;
+type WriterScope={tenantId:number;siteId:number;userPk:number};
+async function cycleAt(tenantId:number,siteId:number,at:string,pinnedAdmin?:Admin){
+ const {cycle,error}=await (pinnedAdmin?resolveMobileReadingCycle(tenantId,siteId,at,pinnedAdmin):resolveMobileReadingCycle(tenantId,siteId,at));
  return error?null:cycle;
+}
+async function reserveOfflineReading(admin:Admin,{userId,deviceId,issuedAt,expiresAt}:FenceRequest){
+ const {data,error}=await admin.rpc("powerhub_cba_reserve_offline_reading_device",{
+  p_user:userId,p_device:deviceId,p_issued:new Date(issuedAt*1000).toISOString(),p_until:new Date(expiresAt*1000).toISOString(),
+ });
+ if(error||!Array.isArray(data)||data.length>1)throw serviceUnavailable();
+ if(!data.length)return null;
+ const row=data[0],until=Date.parse(row.reserved_until)/1000;
+ if(row.user_id!==userId||row.device_id!==deviceId||!Number.isSafeInteger(until))throw serviceUnavailable();
+ return {userId:row.user_id,deviceId:row.device_id,reservedUntil:until};
+}
+async function offlineWrite(admin:Admin,scope:WriterScope,draft:Draft,pinned:boolean){
+ const args={p_tenant_id:scope.tenantId,p_site_id:scope.siteId,p_user_id:scope.userPk,p_subscriber_id:draft.subscriberId,p_client_operation_id:draft.clientOperationId,p_reading_at:draft.readingAt,p_reading_value:draft.readingValue};
+ const {data,error}=pinned?await admin.rpc("powerhub_cba_reconnect_offline_reading_candidate",args):await admin.rpc("powerhub_mobile_create_field_reading",{
+  ...args,p_capture_method:"manual",p_image_key:null,p_image_hash:null,p_notes:null,p_is_reading_reset:false,p_field_verified:false,p_actor_tenant_role:"technician",p_latitude:null,p_longitude:null,
+ });
+ if(error?.code==="P0001"&&error.message==="MOBILE_READING_OUT_OF_ORDER")throw new TRPCError({code:"CONFLICT",message:"توجد قراءة معتمدة أحدث من تاريخ القراءة الحالية؛ يلزم مراجعة التاريخ دون تغيير المسودة."});
+ if(error?.code==="23505")throw new TRPCError({code:"CONFLICT"});
+ if(error?.code==="42501")throw denied();
+ if(error)throw serviceUnavailable();
+ return parseOfflineReadingWriterReceipt(data);
+}
+const localTransport={
+ assertCurrent:()=>{},
+ resolveEntitlement:(u:number,s:number)=>resolveSupabaseOfflineReadingEntitlement(u,s),
+ resolveCycle:(t:number,s:number,a:string)=>cycleAt(t,s,a),
+ loadScope:(t:number,u:number,s:number)=>loadMobileDeltaScope(t,u,s),
+ loadFence:(t:number,s:number)=>mobileDeltaFence(t,s),
+ loadRoster:(x:Parameters<typeof mobileBootstrapIds>[0])=>mobileBootstrapIds(x),
+ reserve:(x:FenceRequest)=>reserveOfflineReading(supabaseAdmin(),x),
+ writePendingReview:(s:WriterScope,d:Draft)=>offlineWrite(supabaseAdmin(),s,d,false),
+};
+type OfflineTransport=typeof localTransport;
+// Unmounted CI-only transport. Keep the same verified actor, device, tenant,
+// site, and admin object throughout. Never fall back to an ordinary online RPC.
+export function createPinnedOfflineReadingRuntimeTransport(pinned:Pinned,inputActor:Actor,siteId:number,deviceId:string):OfflineTransport{
+ const admin=pinned.admin,actor=Object.freeze({...inputActor});let tenantId:number|undefined;
+ const assertCurrent=()=>{
+  let origin:string;try{origin=new URL(resolveSupabaseAdminProjectUrl(process.env)).origin;}catch{throw unavailable();}
+  if(process.env.GITHUB_ACTIONS!=="true"||process.env.GITHUB_REF!=="refs/heads/test/cba-runtime-integration-20261207"||!offlineReadingRuntimeAllowed()||!pinned.isCurrent()||pinned.authProjectUrl!==origin||pinned.user.id!==actor.id||pinned.user.openId!==actor.openId||pinned.user.accountStatus!=="active"||pinned.user.mustChangePassword!==false)throw unavailable();
+ };
+ if(!id.safeParse(actor.id).success||!uuid.safeParse(actor.openId).success||!id.safeParse(siteId).success||!uuid.safeParse(deviceId).success)throw denied();
+ assertCurrent();
+ const checked=async<T>(fn:()=>Promise<T>):Promise<T>=>{assertCurrent();const value=await fn();assertCurrent();return value;};
+ const site=(s:number)=>{if(s!==siteId)throw denied();};const actorPk=(u:number)=>{if(u!==actor.id)throw denied();};const tenant=(t:number)=>{if(tenantId===undefined||t!==tenantId)throw denied();};
+ const transport:OfflineTransport={assertCurrent,
+  resolveEntitlement:(u,s)=>checked(async()=>{actorPk(u);site(s);const value=await resolveSupabaseOfflineReadingEntitlement(u,s,admin);if(value.siteId!==siteId||(tenantId!==undefined&&value.tenantId!==tenantId))throw denied();tenantId=value.tenantId;return value;}),
+  resolveCycle:(t,s,a)=>checked(()=>{tenant(t);site(s);return cycleAt(t,s,a,admin);}),
+  loadScope:(t,u,s)=>checked(()=>{tenant(t);actorPk(u);site(s);return loadMobileDeltaScope(t,u,s,admin);}),
+  loadFence:(t,s)=>checked(()=>{tenant(t);site(s);return mobileDeltaFence(t,s,admin);}),
+  loadRoster:x=>checked(()=>{tenant(x.tenantId);actorPk(x.userId);site(x.branchId);return mobileBootstrapIds(x,admin);}),
+  reserve:x=>checked(()=>{if(tenantId===undefined||x.userId!==actor.openId||x.deviceId!==deviceId)throw denied();return reserveOfflineReading(admin,x);}),
+  writePendingReview:(s,d)=>checked(()=>{tenant(s.tenantId);actorPk(s.userPk);site(s.siteId);site(d.siteId);return offlineWrite(admin,s,d,true);}),
+ };
+ return Object.freeze(transport);
+}
+// Shared issue/reconnect orchestration. Only the existing local route supplies
+// localTransport; the candidate may be exercised on an isolated verified peer.
+export async function issueOfflineReadingRuntime(actor:Actor,deviceId:string,siteId:number,keys:Awaited<ReturnType<typeof loadOfflineReadingRuntimeKeys>>,transport:OfflineTransport){
+ if(!offlineReadingRuntimeAllowed())throw unavailable();
+ transport.assertCurrent();
+ const prepared:{value?:{scope:Awaited<ReturnType<typeof loadMobileDeltaScope>>;fence:Awaited<ReturnType<typeof mobileDeltaFence>>;ids:readonly number[]}}={};
+ const grant=await issueOfflineReadingCandidate({userPk:actor.id,userId:actor.openId},deviceId,siteId,keys.privateKey,{
+  now,resolveEntitlement:transport.resolveEntitlement,
+  resolveCycle:async(tenantId,siteId,at)=>{
+   const cycle=await transport.resolveCycle(tenantId,siteId,at);
+   return cycle?{cycle_key:cycle.key,cycle_start_at:cycle.startAt,cycle_end_at:cycle.endAt}:null;
+  },
+  prepare:async({tenantId,siteId,userPk})=>{
+   const [scope,fence]=await Promise.all([transport.loadScope(tenantId,userPk,siteId),transport.loadFence(tenantId,siteId)]);
+   const page=await transport.loadRoster({tenantId,branchId:siteId,userId:userPk,distributed:scope.distributionEnabled,after:0,ceiling:fence.ceiling,limit:OFFLINE_READING_ROSTER_LIMIT});
+   if(page.hasMore||page.ids.length>OFFLINE_READING_ROSTER_LIMIT||page.ids.some((id,i)=>!Number.isSafeInteger(id)||id<=(i===0?0:page.ids[i-1])))throw unavailable();
+   prepared.value={scope,fence,ids:Object.freeze([...page.ids])};
+   return true;
+  },
+  reserve:transport.reserve,
+ });
+ if(!grant)throw denied();
+ const {tenantId,siteId:boundSite,userPk}=grant.binding;
+ if(!prepared.value)throw unavailable();
+ const {scope,fence,ids}=prepared.value;
+ const [after,latestFence,access,liveCycle]=await Promise.all([
+  transport.loadScope(tenantId,userPk,boundSite),transport.loadFence(tenantId,boundSite),
+  transport.resolveEntitlement(userPk,boundSite),transport.resolveCycle(tenantId,boundSite,new Date().toISOString()),
+ ]);
+ if(scope.scopeVersion!==after.scopeVersion||access.tenantId!==tenantId||access.siteId!==boundSite||
+    latestFence.highwater!==fence.highwater||latestFence.ceiling!==fence.ceiling||
+    access.entitlementUntil<grant.expiresAt||!liveCycle||liveCycle.key!==grant.binding.cycleKey||
+    liveCycle.startAt!==grant.binding.cycleStartAt||liveCycle.endAt!==grant.binding.cycleEndAt)throw unavailable();
+ const roster=await signOfflineReadingRoster(keys.privateKey,grant.token,ids);
+ const verified=await verifyOfflineReadingGrant(grant.token,keys.publicKey,grant.binding,now());
+ if(verified?.expiresAt!==grant.expiresAt)throw unavailable();
+ transport.assertCurrent();
+ return {...grant,roster};
+}
+export async function reconnectOfflineReadingRuntime(actor:Actor,deviceId:string,draft:Draft,grant:FieldGrant,recoveryGrant:FieldGrant|undefined,publicKey:CryptoKey,transport:OfflineTransport){
+ if(!offlineReadingRuntimeAllowed())throw unavailable();
+ transport.assertCurrent();
+ const result=await reconnectFieldReviewCandidate({userId:actor.openId,userPk:actor.id,deviceId},draft,grant,{
+  key:publicKey,now,resolveEntitlement:transport.resolveEntitlement,resolveCycle:transport.resolveCycle,writePendingReview:transport.writePendingReview,
+ },recoveryGrant);
+ transport.assertCurrent();return result;
 }
 export const offlineReadingRuntimeRouter=router({
  issue:protectedProcedure.input(z.object({siteId:id}).strict()).mutation(async({ctx,input})=>{
   const deviceId=deviceHeader(ctx.req.headers["x-powerhub-device-id"]);
   const keys=await loadOfflineReadingRuntimeKeys();
-  const prepared:{value?:{scope:Awaited<ReturnType<typeof loadMobileDeltaScope>>;
-    fence:Awaited<ReturnType<typeof mobileDeltaFence>>;ids:readonly number[]}}={};
-  const grant=await issueOfflineReadingCandidate({userPk:ctx.user.id,userId:ctx.user.openId},deviceId,input.siteId,keys.privateKey,{
-   now,resolveEntitlement:resolveSupabaseOfflineReadingEntitlement,
-   resolveCycle:async(tenantId,siteId,at)=>{
-    const cycle=await cycleAt(tenantId,siteId,at);
-    return cycle?{cycle_key:cycle.key,cycle_start_at:cycle.startAt,cycle_end_at:cycle.endAt}:null;
-   },
-   prepare:async({tenantId,siteId,userPk})=>{
-    const [scope,fence]=await Promise.all([loadMobileDeltaScope(tenantId,userPk,siteId),mobileDeltaFence(tenantId,siteId)]);
-    const page=await mobileBootstrapIds({tenantId,branchId:siteId,userId:userPk,
-     distributed:scope.distributionEnabled,after:0,ceiling:fence.ceiling,limit:OFFLINE_READING_ROSTER_LIMIT});
-    if(page.hasMore||page.ids.length>OFFLINE_READING_ROSTER_LIMIT||
-      page.ids.some((id,i)=>!Number.isSafeInteger(id)||id<=(i===0?0:page.ids[i-1])))throw unavailable();
-    prepared.value={scope,fence,ids:Object.freeze([...page.ids])};
-    return true;
-   },
-   reserve:async({userId,deviceId,issuedAt,expiresAt})=>{
-    const {data,error}=await supabaseAdmin().rpc("powerhub_cba_reserve_offline_reading_device",{
-     p_user:userId,p_device:deviceId,p_issued:new Date(issuedAt*1000).toISOString(),p_until:new Date(expiresAt*1000).toISOString(),
-    });
-    if(error||!Array.isArray(data)||data.length>1)throw serviceUnavailable();
-    if(!data.length)return null;
-    const row=data[0],until=Date.parse(row.reserved_until)/1000;
-    if(row.user_id!==userId||row.device_id!==deviceId||!Number.isSafeInteger(until))throw serviceUnavailable();
-    return {userId:row.user_id,deviceId:row.device_id,reservedUntil:until};
-   },
-  });
-  if(!grant)throw denied();
-  const {tenantId,siteId,userPk}=grant.binding;
-  if(!prepared.value)throw unavailable();
-  const {scope,fence,ids}=prepared.value;
-  // The fence must already be committed before issuing a signed roster.
-  // Recheck mutable access and roster bounds against the earlier snapshot.
-  const [after,latestFence,access,liveCycle]=await Promise.all([
-   loadMobileDeltaScope(tenantId,userPk,siteId),mobileDeltaFence(tenantId,siteId),
-   resolveSupabaseOfflineReadingEntitlement(userPk,siteId),cycleAt(tenantId,siteId,new Date().toISOString()),
-  ]);
-  if(scope.scopeVersion!==after.scopeVersion||access.tenantId!==tenantId||access.siteId!==siteId||
-     latestFence.highwater!==fence.highwater||latestFence.ceiling!==fence.ceiling||
-     access.entitlementUntil<grant.expiresAt||!liveCycle||liveCycle.key!==grant.binding.cycleKey||
-     liveCycle.startAt!==grant.binding.cycleStartAt||liveCycle.endAt!==grant.binding.cycleEndAt)throw unavailable();
-  const roster=await signOfflineReadingRoster(keys.privateKey,grant.token,ids);
-  const verified=await verifyOfflineReadingGrant(grant.token,keys.publicKey,grant.binding,now());
-  if(verified?.expiresAt!==grant.expiresAt)throw unavailable();
-  // The client must use its independently provisioned public pin, not a key
-  // supplied by this endpoint. The signed grant cannot authenticate a request.
-  return {...grant,roster};
+  return issueOfflineReadingRuntime(ctx.user,deviceId,input.siteId,keys,localTransport);
  }),
  reconnectReview:protectedProcedure.input(offlineFieldReviewDraft.extend({grant:grantInput,recoveryGrant:grantInput.optional()}).strict()).mutation(async({ctx,input})=>{
-  // Keep siteId at the ordinary protectedProcedure input boundary so the
-  // existing tenant-retention middleware sees the same site as the writer.
+  // Preserve ordinary tenant-retention/device middleware scope.
   const {grant,recoveryGrant,...draft}=input;
   const deviceId=deviceHeader(ctx.req.headers["x-powerhub-device-id"]);
   const publicKey=await loadOfflineReadingRuntimeVerificationKey();
-  return reconnectFieldReviewCandidate({userId:ctx.user.openId,userPk:ctx.user.id,deviceId},draft,grant,{
-   key:publicKey,now,resolveEntitlement:resolveSupabaseOfflineReadingEntitlement,resolveCycle:cycleAt,
-   writePendingReview:async(scope,draft)=>{
-    const {data,error}=await supabaseAdmin().rpc("powerhub_mobile_create_field_reading",{
-     p_tenant_id:scope.tenantId,p_site_id:scope.siteId,p_user_id:scope.userPk,p_subscriber_id:draft.subscriberId,
-     p_client_operation_id:draft.clientOperationId,p_reading_at:draft.readingAt,p_reading_value:draft.readingValue,
-     p_capture_method:"manual",p_image_key:null,p_image_hash:null,p_notes:null,p_is_reading_reset:false,p_field_verified:false,
-     p_actor_tenant_role:"technician",p_latitude:null,p_longitude:null,
-    });
-    if(error?.code==="P0001"&&error.message==="MOBILE_READING_OUT_OF_ORDER")throw new TRPCError({code:"CONFLICT",message:"توجد قراءة معتمدة أحدث من تاريخ القراءة الحالية؛ يلزم مراجعة التاريخ دون تغيير المسودة."});
-    if(error?.code==="23505")throw new TRPCError({code:"CONFLICT"});
-    if(error?.code==="42501")throw denied();
-    if(error)throw serviceUnavailable();
-    return parseOfflineReadingWriterReceipt(data);
-   },
-  },recoveryGrant);
+  return reconnectOfflineReadingRuntime(ctx.user,deviceId,draft,grant,recoveryGrant,publicKey,localTransport);
  }),
 });

@@ -241,6 +241,19 @@ function setup(partialReadback = false, finalization: "ok" | "committed-error" |
 
 describe("automation producer persistence and audit outcomes", () => {
   beforeEach(() => { state.rpc.mockReset(); state.from.mockReset(); state.audit.mockReset(); });
+
+  it.each([
+    ["SUPABASE_URL", "https://wfsaitbkrxjufhihjyim.supabase.co"],
+    ["VITE_SUPABASE_URL", "https://wfsaitbkrxjufhihjyim.supabase.co"],
+    ["POWERHUB_APPROVED_SUPABASE_ORIGIN", "https://wfsaitbkrxjufhihjyim.supabase.co"],
+    ["POWERHUB_CLEAN_LAUNCH_PHASE", ""],
+  ] as const)("does not reclaim, claim, queue or audit on a prepared launch target (%s)", async (key,value) => {
+    vi.stubEnv(key,value);
+    try {
+      await expect(processUnifiedMessagingAutomations(now)).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+      expect(state.rpc).not.toHaveBeenCalled();expect(state.from).not.toHaveBeenCalled();expect(state.audit).not.toHaveBeenCalled();
+    } finally { vi.unstubAllEnvs(); }
+  });
   it.each([
     { data: null }, { data: [] }, { data: [{ due: "false" }] },
     { data: [{ due: false, occurrence_at: now.toISOString(), occurrence_key: null }] },
