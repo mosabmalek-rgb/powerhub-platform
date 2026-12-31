@@ -513,6 +513,87 @@ jobs:
         if: always()
         run: echo 'FULL_SCHEMA_ACCEPTANCE=FALSE; OWNERSHIP_APPROVED=FALSE; CB_A_FINAL_APPROVED=FALSE'
 
+  repaired-storage-preparation:
+    # Explicit optional verification lane: only commits requesting the
+    # dedicated actual Storage preparation run incur an extra fresh stack.
+    # This is not one of the existing acceptance gates.
+    needs: independent-schema-restore
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/test/cba-runtime-integration-20261207' && contains(github.event.head_commit.message, '[repaired-storage]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    continue-on-error: true
+    env:
+      POWERHUB_CBA_REPAIRED_STORAGE_PREP: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: supabase/setup-cli@v3
+        with:
+          version: 3.5.0
+      - uses: actions/download-artifact@v4
+        with:
+          name: cba-verified-baseline-candidate
+          path: ${{ runner.temp }}/cba-verified-baseline-candidate
+      - uses: actions/download-artifact@v4
+        with:
+          name: cba-parked-schema-join
+          path: ${{ runner.temp }}/cba-parked-schema-join
+      - name: Prepare dedicated fresh unlinked local project
+        run: bash scripts/pr359-cba-prepare-local-project.sh pr359-cba-independent-restore
+      - name: Start dedicated disposable stack on exact reviewed build
+        run: |
+          set -euo pipefail
+          [[ "$LOCAL_PROJECT" == "$RUNNER_TEMP/pr359-cba-independent-restore" ]]
+          source scripts/pr359-cba-reviewed-disposable-image.sh
+          cd "$LOCAL_PROJECT"
+          test ! -e supabase/.temp/project-ref
+          test ! -L supabase/.temp/project-ref
+          test -z "$(find supabase/migrations -maxdepth 1 -name '*.sql' -print)"
+          docker_local() { docker --host unix:///var/run/docker.sock "$@"; }
+          names="$(docker_local ps -a --format '{{.Names}}')"
+          volumes="$(docker_local volume ls --format '{{.Name}}')"
+          networks="$(docker_local network ls --format '{{.Name}}')"
+          [[ "$names" != *pr359-cba-independent-restore* && "$volumes" != *pr359-cba-independent-restore* && "$networks" != *pr359-cba-independent-restore* ]]
+          (umask 077; printf '{"fresh":true,"revision":"%s"}\n' "$GITHUB_SHA" > "$RUNNER_TEMP/cba-storage-local-fresh-preflight.json")
+          mkdir -p supabase/.temp
+          test ! -e supabase/.temp/postgres-version
+          test ! -L supabase/.temp/postgres-version
+          printf '%s\n' 17.12.0.012 > supabase/.temp/postgres-version
+          (umask 077; supabase start --exclude studio,logflare,vector > "$RUNNER_TEMP/cba-repaired-storage-start.log" 2>&1) || {
+            echo 'CB_A_REPAIRED_STORAGE_STACK_START_FAILED; raw log withheld'
+            exit 1
+          }
+          name=supabase_db_pr359-cba-independent-restore
+          test "$(docker_local inspect -f '{{.State.Running}}' "$name")" = true
+          cba_require_reviewed_disposable_image "$(docker_local inspect -f '{{.Config.Image}}' "$name")" "$(docker_local inspect -f '{{.Image}}' "$name")"
+      - name: Reconstruct and verify exact repaired default postgres
+        run: bash -n scripts/pr359-cba-prepare-repaired-storage-local.sh && bash scripts/pr359-cba-prepare-repaired-storage-local.sh
+      - name: Upload dedicated repaired Storage preparation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-repaired-storage-prep
+          path: ${{ runner.temp }}/cba-repaired-storage-prep-evidence.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Cleanup dedicated local stack
+        if: always()
+        run: |
+          project="$RUNNER_TEMP/pr359-cba-independent-restore"
+          if test -f "$project/supabase/config.toml"; then
+            cd "$project"
+            test ! -e supabase/.temp/project-ref
+            test ! -L supabase/.temp/project-ref
+            supabase stop --no-backup
+          fi
+      - name: Preserve non-authorizing preparation scope
+        if: always()
+        run: echo 'REPAIRED_STORAGE_ACTUAL_API_ACCEPTED=FALSE; RELEASE_AUTHORIZED=FALSE'
+
   disposable-provider-build-probe:
     needs: historical-schema
     if: github.ref == 'refs/heads/test/cba-runtime-integration-20261207'

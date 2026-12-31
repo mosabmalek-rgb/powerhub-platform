@@ -35,10 +35,13 @@ export function candidateDepositRuntimeAllowed(env:NodeJS.ProcessEnv=process.env
    !url.username&&!url.password&&url.pathname==="/"&&!url.search&&!url.hash;
  }catch{return false;}
 }
-export async function requireCandidateDepositCorrectionAccess(userId:number,siteId:number,pinnedAdmin?:ReturnType<typeof supabaseAdmin>){
+export async function requireCandidateDepositCorrectionAccess(userId:number,siteId:number,pinnedAdmin?:ReturnType<typeof supabaseAdmin>,assertCurrent:()=>void=()=>{}){
  const check=(cap:"collectPayments"|"viewFinancialReports")=>pinnedAdmin?requireSupabaseSiteRole(userId,siteId,["owner","manager","accountant"],cap,pinnedAdmin):requireSupabaseSiteRole(userId,siteId,["owner","manager","accountant"],cap);
+ assertCurrent();
  const access=await check("collectPayments");
+ assertCurrent();
  const financial=await check("viewFinancialReports");
+ assertCurrent();
  if(financial.tenantId!==access.tenantId)throw new TRPCError({code:"FORBIDDEN",message:"تغير نطاق صلاحيات الفرع."});
  return access;
 }
@@ -135,12 +138,12 @@ export function confirmCandidateReview(raw:unknown,kind:Kind,tenantId:number,sit
 type CandidateHandlerContext=Pick<TrpcContext,"req">&{user:NonNullable<TrpcContext["user"]>};
 export type CandidateFinanceHandlerBinding={access:Awaited<ReturnType<typeof requireCandidateDepositCorrectionAccess>>;admin:()=>ReturnType<typeof supabaseAdmin>;assertCurrent:()=>void};
 // Shared exact handlers; only the existing local binding is mounted.
-export function createFinancialDepositCorrectionRouter(bind:(ctx:CandidateHandlerContext,siteId:number)=>Promise<CandidateFinanceHandlerBinding>,available:(ctx:CandidateHandlerContext,siteId:number)=>Promise<boolean>){return router({
+export function createFinancialDepositCorrectionRouter(bind:(ctx:CandidateHandlerContext,siteId:number,operation:"query"|"mutation")=>Promise<CandidateFinanceHandlerBinding>,available:(ctx:CandidateHandlerContext,siteId:number)=>Promise<boolean>){return router({
  availability:protectedProcedure.input(z.object({siteId:id}).strict()).query(async({ctx,input})=>{
   return {siteId:input.siteId,available:await available(ctx,input.siteId)};
  }),
  review:protectedProcedure.input(reviewInput).query(async({ctx,input})=>{
-  const binding=await bind(ctx,input.siteId);const {access}=binding;binding.assertCurrent();
+  const binding=await bind(ctx,input.siteId,"query");const {access}=binding;binding.assertCurrent();
   const definition=reviewTables[input.kind];
   const fields=["operation_id","tenant_id","site_id","original_gl_id","requested_by","reason","amount",definition.source,
     ...(definition.reference?[definition.reference,"approved_by"]:[])].join(",");
@@ -163,7 +166,7 @@ export function createFinancialDepositCorrectionRouter(bind:(ctx:CandidateHandle
   return confirmCandidateReview(row,input.kind,access.tenantId,input.siteId,input.operationId,ctx.user.id,approvedBy);
  }),
  request:protectedProcedure.input(requestInput).mutation(async({ctx,input})=>{
-  const binding=await bind(ctx,input.siteId);const {access}=binding;binding.assertCurrent();
+  const binding=await bind(ctx,input.siteId,"mutation");const {access}=binding;binding.assertCurrent();
   const args={p_tenant:access.tenantId,p_site:input.siteId,p_maker:ctx.user.id,p_operation:input.operationId,p_reason:input.reason};
   const admin=binding.admin();binding.assertCurrent();
   const result=input.kind==="receipt"
@@ -176,7 +179,7 @@ export function createFinancialDepositCorrectionRouter(bind:(ctx:CandidateHandle
   return confirmCandidateRequest(result.data,input.kind,input.operationId);
  }),
  approve:protectedProcedure.input(approvalInput).mutation(async({ctx,input})=>{
-  const binding=await bind(ctx,input.siteId);const {access}=binding;binding.assertCurrent();
+  const binding=await bind(ctx,input.siteId,"mutation");const {access}=binding;binding.assertCurrent();
   const args={p_tenant:access.tenantId,p_site:input.siteId,p_checker:ctx.user.id,p_operation:input.operationId};
   const admin=binding.admin();binding.assertCurrent();
   const result=input.kind==="receipt"
@@ -189,7 +192,7 @@ export function createFinancialDepositCorrectionRouter(bind:(ctx:CandidateHandle
   return confirmCandidateApproval(result.data,input.kind,input.operationId);
  }),
  previewApplication:protectedProcedure.input(previewInput).query(async({ctx,input})=>{
-  const binding=await bind(ctx,input.siteId);const {access}=binding;binding.assertCurrent();
+  const binding=await bind(ctx,input.siteId,"query");const {access}=binding;binding.assertCurrent();
   const result=await binding.admin().rpc("powerhub_cba_deposit_application_correction_preview",{
    p_tenant:access.tenantId,p_site:input.siteId,p_operation:input.operationId,p_reviewer:ctx.user.id,
   });

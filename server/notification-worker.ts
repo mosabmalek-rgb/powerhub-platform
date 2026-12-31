@@ -1,3 +1,4 @@
+import { queryDueInvoiceSmsRows } from "./invoice-due-query";
 import { cleanLaunchMessagingBlocked } from "./launch-messaging-admission";
 import { TRPCError } from "@trpc/server";
 import { decryptTenantCredential } from "./tenant-crypto";
@@ -507,19 +508,7 @@ export async function processAutomaticInvoiceNotifications(now = new Date()) {
 
   // Business rule: the only automatic SMS is invoice_issued.
   // The cron is an internal dispatcher only; tenant-configured cycles are enforced by scheduled_at.
-  const { data: messages, error: messagesError } = await admin
-    .from("notification_messages")
-    .select("id, tenant_id")
-    .eq("channel", "sms")
-    .eq("event_type", "invoice_issued")
-    .eq("status", "pending")
-    // Legacy rows may predate scheduled_at. Treat them as immediately due;
-    // the reconciliation migration backfills the column for future runs.
-    .or(`scheduled_at.is.null,scheduled_at.lte.${now.toISOString()}`)
-    .order("scheduled_at", { ascending: true })
-    .order("created_at", { ascending: true })
-    .order("id", { ascending: true })
-    .limit(200);
+  const { data: messages, error: messagesError } = await queryDueInvoiceSmsRows(admin, now);
 
   if (messagesError) { logSupabaseWorkerQueryFailure("invoice SMS pending-message query", messagesError); throw new Error("تعذر تحميل رسائل فواتير SMS المعلقة."); }
 
