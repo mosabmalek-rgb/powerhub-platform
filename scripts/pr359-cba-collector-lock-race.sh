@@ -1706,12 +1706,28 @@ SELECT (public.powerhub_financial_gl_opening_create(
  'cba-b416-restored-opening','[{"accountCode":"1010","side":"debit","amount":500,"evidenceReference":"CI-CASH"},{"accountCode":"3100","side":"credit","amount":500,"evidenceReference":"CI-EQUITY"}]'::jsonb
  )->>'openingId')::bigint AS opening \gset
 SELECT (public.powerhub_financial_gl_opening_post($tenant,$site,:opening,:checker)->>'entryId')::bigint AS opening_entry \gset
+-- B416 dates are synthetic and scoped to this freshly created collector tenant.
+-- Report date custody only; keep the actual posting and every GL guard intact.
+\warn PR359_CBA_B416_PURCHASE_OBSERVATION_BEGIN
+SELECT jsonb_build_object('database_current_date',CURRENT_DATE,'utc_date',(now() AT TIME ZONE 'UTC')::date,'gaza_date',(now() AT TIME ZONE 'Asia/Gaza')::date,
+ 'purchase_ledger_dates',(SELECT jsonb_object_agg(key,value) FROM jsonb_each(to_jsonb(l)) WHERE key ~* '(date|period|created_at|posted_at)'),
+ 'purchase_plan_dates',(SELECT jsonb_object_agg(key,value) FROM jsonb_each(public.powerhub_financial_gl_source_plan($tenant,$site,'supplier_ledger',:purchase_ledger)::jsonb) WHERE key ~* '(date|period|created_at|posted_at)')) AS b416_purchase_dates
+ FROM public.supplier_ledger_entries l WHERE l.tenant_id=$tenant AND l.site_id=$site AND l.id=:purchase_ledger \gset
+\warn PR359_CBA_B416_PURCHASE_DATE_OBSERVED :b416_purchase_dates
 SELECT (public.powerhub_financial_gl_post_source($tenant,$site,'supplier_ledger',:purchase_ledger,:checker)->>'entryId')::bigint AS purchase_entry \gset
 SELECT payment_id FROM public.powerhub_inventory_record_supplier_payment(
  $tenant,$site,$actor,:purchase,$account,1,current_date,'CBA-B416-PAY','Disposable B416 original payment',
  'cba-b416-restored-original') \gset
 SELECT id AS payment_ledger FROM public.supplier_ledger_entries WHERE tenant_id=$tenant
  AND site_id=$site AND supplier_payment_id=:payment_id AND entry_type='payment' \gset
+\warn PR359_CBA_B416_PAYMENT_OBSERVATION_BEGIN
+SELECT jsonb_build_object(
+ 'purchase_posted_dates',(SELECT jsonb_object_agg(x.key,x.value) FROM public.financial_gl_entries e CROSS JOIN LATERAL jsonb_each(to_jsonb(e)) x WHERE e.tenant_id=$tenant AND e.site_id=$site AND e.id=:purchase_entry AND x.key ~* '(date|period|created_at|posted_at)'),
+ 'purchase_posted_totals',(SELECT jsonb_agg(jsonb_build_object('account',x.account_code,'side',x.side,'amount',x.total) ORDER BY x.account_code,x.side) FROM (
+   SELECT l.account_code,l.side,sum(l.amount) AS total FROM public.financial_gl_lines l WHERE l.tenant_id=$tenant AND l.site_id=$site AND l.entry_id=:purchase_entry GROUP BY l.account_code,l.side) x),
+ 'payment_ledger_dates',(SELECT jsonb_object_agg(x.key,x.value) FROM public.supplier_ledger_entries l CROSS JOIN LATERAL jsonb_each(to_jsonb(l)) x WHERE l.tenant_id=$tenant AND l.site_id=$site AND l.id=:payment_ledger AND x.key ~* '(date|period|created_at|posted_at)'),
+ 'payment_plan_dates',(SELECT jsonb_object_agg(key,value) FROM jsonb_each(public.powerhub_financial_gl_source_plan($tenant,$site,'supplier_ledger',:payment_ledger)::jsonb) WHERE key ~* '(date|period|created_at|posted_at)')) AS b416_payment_dates \gset
+\warn PR359_CBA_B416_PAYMENT_DATE_OBSERVED :b416_payment_dates
 SELECT (public.powerhub_financial_gl_post_source($tenant,$site,'supplier_ledger',:payment_ledger,:checker)->>'entryId')::bigint AS original_entry \gset
 SELECT (public.powerhub_financial_supplier_payment_correction_request(
  $tenant,$site,:payment_id,$actor,'Disposable restored B416 boundary test','cba-b416-restored-request'
