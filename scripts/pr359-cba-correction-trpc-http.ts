@@ -12,6 +12,7 @@ import { createSubscriberDepositSubmitGuard } from "../client/src/lib/subscriber
 import { powerhubRouter } from "../server/powerhub";
 import { verifyFirstCompanyInventoryFlow } from "./pr359-cba-first-company-inventory-flow";
 import { verifyFirstCompanyBillingFlow } from "./pr359-cba-first-company-billing-flow";
+import { verifyFirstCompanyExpensesFlow } from "./pr359-cba-first-company-expenses-flow";
 import { verifyFirstCompanyPaymentDocumentationFlow } from "./pr359-cba-first-company-payment-documentation-flow.mjs";
 import superjson from "superjson";
 import { powerhubStaffSuspensionRuntimeRouter } from "../server/powerhub-staff-suspension-runtime";
@@ -1180,6 +1181,15 @@ async function main(){
    };
    await verifyFirstCompanyPaymentDocumentationFlow({ownerCall:paymentCohortCall,publicCall:publicDocumentationCall,
     platformBearer:access,ownerBearer:readySession.access_token,tenantId,siteId,accountId:ownerAccountId,cloneSql});
+   await verifyFirstCompanyExpensesFlow(ownerCall, readySession.access_token, siteId, tenantId, ownerAccountId, cloneSql);
+   // Release only this synthetic owner's normal HTTP device so the fresh
+   // compiled-browser login can claim its own device through the regular flow.
+   const ownerDeviceRelease=await fetch(origin+"/api/trpc/auth.releaseDevice",{
+    method:"POST",headers:{"content-type":"application/json",authorization:"Bearer "+readySession.access_token,"x-powerhub-device-id":ownerDevice},
+    body:JSON.stringify({json:null}),signal:AbortSignal.timeout(15000),
+   });
+   assert.equal(ownerDeviceRelease.status,200,"disposable first-owner HTTP device release");
+   assert.equal((await ownerDeviceRelease.json()).result?.data?.json?.released,true);
    const companyEvidenceDir=process.env.RUNNER_TEMP, companyEvidenceRevision=process.env.GITHUB_SHA??"";
    assert.ok(companyEvidenceDir&&resolve(companyEvidenceDir)===companyEvidenceDir);
    assert.match(companyEvidenceRevision,/^[a-f0-9]{40}$/);
@@ -1473,6 +1483,8 @@ async function main(){
     CBA_BROWSER_PASSWORD:process.env.CBA_MOBILE_AUTH_PASSWORD,CBA_BROWSER_SUBJECT:browserFixture.auth_user_id,
     CBA_MOUNTED_FIELD_SUBJECT:mountedSubject,CBA_MOUNTED_FIELD_PASSWORD:mountedPassword,
     CBA_MOUNTED_FIELD_SUBSCRIBER:String(mountedSubscriber),
+    CBA_BUILT_OWNER_PROOF:"1",CBA_BUILT_OWNER_EMAIL:provisioningEmail,CBA_BUILT_OWNER_PASSWORD:replacementPassword,
+    CBA_BUILT_OWNER_SUBJECT:provisionedSubject,
    },
   });
   let persistedReviewVerified=false;

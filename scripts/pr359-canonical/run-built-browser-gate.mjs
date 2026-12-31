@@ -14,6 +14,13 @@ import {verifySameCycleRecoveryEvidence} from "../pr359-cba-local-browser-eviden
 assert.equal(process.env.GITHUB_ACTIONS, "true", "disposable CI only");
 const realAuth=process.argv.length===3&&process.argv[2]==="--real-local-auth";
 assert.ok(realAuth||process.argv.length===2,"no external target accepted");
+const ownerProofFlag=process.env.CBA_BUILT_OWNER_PROOF;
+const ownerProofTuple=[process.env.CBA_BUILT_OWNER_EMAIL,process.env.CBA_BUILT_OWNER_PASSWORD,process.env.CBA_BUILT_OWNER_SUBJECT];
+const ownerProofRequested=ownerProofFlag==="1";
+if(ownerProofFlag!==undefined||ownerProofTuple.some(value=>value!==undefined)){
+  assert.ok(realAuth&&ownerProofRequested&&ownerProofTuple.every(value=>typeof value==="string"&&value.length>0),
+    "owner browser proof requires explicit opt-in and complete disposable credential tuple");
+}
 const localOrigin=value=>{
   const url=new URL(value);
   assert.equal(url.protocol,"http:");
@@ -1190,6 +1197,53 @@ try {
       collectionsRouteDenied:true,paymentListRequested:false,
       offlineLogoutRemovedToken:true,offlineLogoutRevokedLease:true,offlineLogoutSurvivedReconnect:true,offlineLogoutClearedMountedPeerTab:true,
     },null,2)+"\n",{flag:"wx",mode:0o600});
+    // Separate genuine owner-browser acceptance after all field fixture assertions
+    // and evidence have completed. No bearer, device or cached identity is
+    // injected; normal login is the only way into the protected built routes.
+    if(ownerProofRequested){
+    const ownerEmail=process.env.CBA_BUILT_OWNER_EMAIL, ownerPassword=process.env.CBA_BUILT_OWNER_PASSWORD;
+    const ownerSubject=process.env.CBA_BUILT_OWNER_SUBJECT;
+    assert.equal(ownerEmail,"cba-trpc-provision-owner@example.invalid");
+    assert.ok(typeof ownerPassword==="string"&&ownerPassword.length>=48);
+    assert.ok(typeof ownerSubject==="string"&&/^[a-f0-9-]{36}$/.test(ownerSubject)&&ownerSubject!==subject&&ownerSubject!==mountedSubject);
+    assert.equal(unavailable,false);
+    const ownerBrowser=await connectTarget(await (await fetch("http://127.0.0.1:"+port+"/json/version")).json());
+    try{
+      const {browserContextId}=await ownerBrowser.send("Target.createBrowserContext",{});
+      try{
+        const {targetId}=await ownerBrowser.send("Target.createTarget",{url:"about:blank",browserContextId});
+        const {sessionId}=await ownerBrowser.send("Target.attachToTarget",{targetId,flatten:true});
+        const ownerEval=expression=>ownerBrowser.evalInTab(expression,sessionId);
+        const ownerGo=async path=>{
+          const result=await ownerBrowser.send("Page.navigate",{url:origin+path},sessionId);
+          assert.ok(!result.errorText,result.errorText);
+        };
+        const priorPasswords=successfulPassword,priorProfiles=successfulMe;
+        await ownerGo("/workspace?first-company-owner");
+        await until("Fresh owner browser did not render actual login",()=>ownerEval(loginReady));
+        await submitFixturePassword(ownerEval,ownerEmail,ownerPassword);
+        await until("First-company owner browser normal login did not establish its own lease",async()=>
+          successfulPassword===priorPasswords+1&&successfulMe>priorProfiles&&(await ownerEval(readLease))?.userId===ownerSubject);
+        await ownerGo("/subscribers?first-company-owner");
+        await until("Built owner subscriber directory did not show the committed edited subscriber",()=>ownerEval(
+          'location.pathname==="/subscribers"&&[...document.querySelectorAll("p")].some(p=>p.textContent.trim()==="CB-A Fixture First Subscriber Updated")'));
+        await ownerGo("/company-accounts?first-company-owner");
+        await until("Built owner accounts did not show the committed cash account",()=>ownerEval(
+          'location.pathname==="/company-accounts"&&[...document.querySelectorAll("span")].some(p=>p.textContent.trim()==="CB-A Fixture Cash")'));
+        await ownerGo("/invoices?first-company-owner");
+        await until("Built owner invoices did not show the committed invoice and partial collection",()=>ownerEval(`
+          location.pathname==="/invoices"&&[...document.querySelectorAll("tbody tr")].some(row=>{
+           const cells=[...row.querySelectorAll("td")],money=n=>new Intl.NumberFormat("ar",{maximumFractionDigits:2}).format(n);
+           return cells[0]?.textContent.trim()==="CB-A Fixture Billing Subscriber"&&
+             cells[4]?.textContent.includes(money(20))&&cells[4]?.textContent.includes(money(5))&&
+             cells[5]?.textContent.includes(money(15));
+          })
+        `));
+        assert.equal(successfulPassword,priorPasswords+1);
+        console.log("PR359_NATIVE_BUILT_FIRST_COMPANY_OWNER_PASS real_gotrue=true fresh_context=true ordinary_device_claim=true actual_subscriber=true actual_account=true invoice_total=20 paid=5 due=15 hosted=false release_authorized=false");
+      }finally{await ownerBrowser.send("Target.disposeBrowserContext",{browserContextId});}
+    }finally{ownerBrowser.socket.close();}
+    }
   }else{
   // Revisit once after control so the browser loads and stores real build chunks.
   await navigate("warm");

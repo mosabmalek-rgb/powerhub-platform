@@ -514,11 +514,12 @@ jobs:
         run: echo 'FULL_SCHEMA_ACCEPTANCE=FALSE; OWNERSHIP_APPROVED=FALSE; CB_A_FINAL_APPROVED=FALSE'
 
   repaired-storage-preparation:
-    # Explicit optional verification lane: only commits requesting the
-    # dedicated actual Storage preparation run incur an extra fresh stack.
+    # Explicit optional verification lane: a dedicated Storage or native
+    # local REST readiness request incurs an extra fresh stack. The native
+    # REST check is read-only and does not run Storage unless requested.
     # This is not one of the existing acceptance gates.
     needs: independent-schema-restore
-    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/test/cba-runtime-integration-20261207' && contains(github.event.head_commit.message, '[repaired-storage]') }}
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/test/cba-runtime-integration-20261207' && (contains(github.event.head_commit.message, '[repaired-storage]') || contains(github.event.head_commit.message, '[native-staff-rest]')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     continue-on-error: true
@@ -580,17 +581,31 @@ jobs:
           path: ${{ runner.temp }}/cba-repaired-storage-prep-evidence.json
           if-no-files-found: ignore
           retention-days: 14
+      - name: Verify native local PostgREST readiness without application writes
+        if: success() && contains(github.event.head_commit.message, '[native-staff-rest]')
+        continue-on-error: true
+        env:
+          POWERHUB_CBA_NATIVE_REST_PROOF: '1'
+        run: node scripts/pr359-cba-native-rest-local.mjs
+      - name: Upload separate native local REST receipt
+        if: always() && contains(github.event.head_commit.message, '[native-staff-rest]')
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-native-local-rest
+          path: ${{ runner.temp }}/cba-native-local-rest-evidence.json
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Install exact application dependencies for isolated Storage API authorization
-        if: success()
+        if: success() && contains(github.event.head_commit.message, '[repaired-storage]')
         run: |
           npm install --global pnpm@10.34.5
           pnpm install --frozen-lockfile
       - name: Verify actual repaired private Storage read with synthetic GoTrue identities
-        if: success()
+        if: success() && contains(github.event.head_commit.message, '[repaired-storage]')
         continue-on-error: true
         run: pnpm exec tsx scripts/pr359-cba-repaired-storage-api-local.mjs
       - name: Upload dedicated repaired Storage API receipt
-        if: always()
+        if: always() && contains(github.event.head_commit.message, '[repaired-storage]')
         uses: actions/upload-artifact@v4
         with:
           name: cba-repaired-storage-api
