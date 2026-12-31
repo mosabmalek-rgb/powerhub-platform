@@ -79,3 +79,26 @@ export function verifyReferenceSeedContract(seed){
  assert.equal(seed.supportSettings.length,1);assert.equal(seed.supportSettings[0].id,true);
  return {commercialPackages:packageCodes.size,features:featureKeys.size,policies:policyKeys.size,institutionalCompatibilityPolicies:institutionalExpected.length,smsPlans:sms.size,supportCategories:cats.size,aiDisabled:true,policyCoverageComplete:true,duplicateKeys:0,releaseSeedAccepted:false};
 }
+
+// Independently bind the same-revision local bootstrap to the exact owner's
+// reference-content decision. This does not approve a launch author, seed a
+// hosted database or remove the remaining operational gate.
+export function verifyLocalSeedEngineering(acceptance,read,manifest,decision){
+ assert.ok(Buffer.isBuffer(decision));
+ const ownerDecisionBlob=createHash("sha1").update("blob "+decision.length+"\0").update(decision).digest("hex");
+ assert.equal(ownerDecisionBlob,"c939cce096d5a7e319642ead8db07356c1d8c475","owner seed decision drift");
+ assert.equal(manifest.get("local_identity_knowledge_bootstrap_passed"),"true");
+ const expectedCounts={
+  "public.feature_catalog":17,"private.chat_ai_settings":1,"public.chat_support_tags":6,
+  "public.platform_settings":3,"public.platform_sms_plans":4,"public.chat_support_settings":1,
+  "public.chat_support_categories":8,"public.package_feature_policies":100,"public.chat_support_sla_policies":4,
+  "public.chat_support_quick_replies":5,"private.platform_capability_policies":1
+ };
+ assert.deepEqual(JSON.parse(read("reference-seed-committed-counts.json")),expectedCounts,"reference relation counts differ");
+ const contract=verifyReferenceSeedContract(JSON.parse(read("reference-seed-candidate.json")));
+ assert.deepEqual(acceptance.approvedSeedContent,verifyApprovedSeedContent(read));
+ assert.deepEqual(acceptance.referenceSeed,{localRestorePassed:true,rows:150,relations:11,contract,releaseSeedAccepted:false});
+ assert.deepEqual(acceptance.knowledgeSeed,{localBootstrapPassed:true,articles:27,realAuthorApproved:false,identityTransferApproved:false});
+ return {status:"OWNER_APPROVED_CONTENT_LOCAL_BOOTSTRAP_ACCEPTED",ownerDecisionBlob,referenceRows:150,
+  knowledgeArticles:27,syntheticAuthorOnly:true,hostedSeedAccepted:false,realAuthorApproved:false,identityTransferApproved:false};
+}

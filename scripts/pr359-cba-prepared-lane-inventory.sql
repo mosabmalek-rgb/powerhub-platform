@@ -11,6 +11,8 @@ BEGIN
  OR current_setting('pg_net.database_name',true) IS DISTINCT FROM 'pr359_cba_cron_idle'
  OR EXISTS(SELECT FROM public.tenants) OR EXISTS(SELECT FROM auth.users)
  OR EXISTS(SELECT FROM cba_combined_admission_probe.decision WHERE approved)
+ OR NOT EXISTS(SELECT FROM pg_trigger WHERE tgrelid='public.notification_messages'::regclass AND tgname='cba_combined_queue_dispatch_fence'
+  AND tgfoid='cba_combined_admission_probe.guard_queue_update()'::regprocedure AND tgtype=19 AND tgenabled='O' AND NOT tgisinternal)
  THEN RAISE EXCEPTION 'CB_A_PREPARED_LANE_SCOPE_REQUIRED'; END IF;
 END
 $scope$;
@@ -22,7 +24,7 @@ WITH routines AS (
   encode(sha256(convert_to(p.prosrc,'UTF8')),'hex') AS "bodySha256"
  FROM pg_proc p JOIN pg_namespace n ON p.pronamespace=n.oid
  CROSS JOIN (VALUES ('finance'),('offline'),('queue')) l(lane)
- WHERE n.nspname='public' AND strpos(p.prosrc,format('cba_combined_admission_probe.admits(%L)',l.lane))>0
+ WHERE n.nspname='public' AND (strpos(p.prosrc,format('cba_combined_admission_probe.admits(%L)',l.lane))>0 OR strpos(p.prosrc,format('cba_combined_admission_probe.admits_locked(%L)',l.lane))>0)
 )
 SELECT jsonb_build_object(
  'format','powerhub-prepared-lane-inventory-v1',

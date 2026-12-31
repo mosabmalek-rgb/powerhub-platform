@@ -18,7 +18,7 @@ import {reportDisposableRuntimeBoundary} from "./pr359-cba-disposable-runtime-bo
 import {verifyApplicationSourceCohort,verifyManagedSourceSections,verifyOwnershipBoundary,reconcileIncomingReview,reviewCanonicalLegacyContracts,verifyProtectedArchiveFingerprints,verifyApplicationOwnershipMetadata,verifyNewApplicationRisk} from "./pr359-cba-a5-ownership-boundary.mjs";
 import {verifyRestoredTargetReadiness} from "./pr359-cba-compare-target-readiness.mjs";
 import {sequenceIdentity,verifySmsSequenceAclChange} from "./pr359-cba-a5-sequence-acl.mjs";
-import {approvedSeedContentDigests} from "./pr359-cba-reference-seed-contract.mjs";
+import {approvedSeedContentDigests,verifyLocalSeedEngineering} from "./pr359-cba-reference-seed-contract.mjs";
 
 export const requiredRuns = [
  {name:"CB-A integration candidate isolated checks",workflowId:444410360,jobs:[
@@ -215,9 +215,34 @@ export function verifyUnifiedA5Review(revision, acceptance, catalog, comparison,
  assert.deepEqual(acl,disposition.counts.sequenceAclReview,"sequence ACL disposition differs from exact inputs");
  assert.deepEqual(acceptance.sequenceAclReview,acl,"sequence ACL summary differs from exact inputs");
 }
+// An optional separate rehearsal never substitutes for the parked run.
+// Only exact same-revision, byte-bound evidence can record local success.
+export function bindUnparkedSchemaProof(revision,outcome,proof,repairedPackage,applicationSha){
+ assert.ok(["success","failure","skipped","cancelled"].includes(outcome),"unknown unparked probe outcome");
+ const closed={workerIsolationApproved:false,parkedGateWaived:false,runtimeCloneSafe:false,hostedInstallAuthorized:false,releaseAuthorized:false};
+ if(outcome!=="success")return {status:"SEPARATE_SCHEMA_ONLY_PROBE_NOT_PROVEN",outcome,...closed};
+ assert.equal(proof.format,"powerhub-cba-unparked-schema-only-semantic-proof-v1");
+ assert.equal(proof.revision,revision);
+ assert.equal(proof.imageId,"sha256:407e2a430da86b95e9bd135dc2fab113265a6074d9c64b20e4f098829c98f626");
+ assert.equal(proof.archive_sha256,repairedPackage.archivedImportSha256);
+ assert.equal(proof.draft_sha256,repairedPackage.repairedDraftSha256);
+ assert.equal(proof.sourceApplicationSha256,applicationSha);
+ assert.equal(proof.expectedDefinitionDeltas,repairedPackage.repairCount);
+ assert.equal(proof.emptyTables,repairedPackage.emptyTables);
+ assert.equal(proof.observedPreloadedWorkers,2);
+ assert.ok(Number.isSafeInteger(proof.total_top_level_statements)&&proof.total_top_level_statements>0);
+ for(const flag of ["ordered_classes_equal","workerVisibleQueueAndJobsAbsent","networkInterfacesOnlyLoopback","providerHooksUnchanged","independentArchiveJoinStillRequired"])assert.equal(proof[flag],true);
+ for(const flag of ["hosted","hosted_import_authorized","release_authorized",...Object.keys(closed)])assert.equal(proof[flag],false);
+ assert.deepEqual(Object.keys(proof.workerDefaults).sort(),["pg_cron","pg_net"]);
+ assert.equal(proof.workerDefaults.pg_net,"0.20.4");assert.match(proof.workerDefaults.pg_cron,/^[0-9]+\.[0-9]+(\.[0-9]+)?$/);
+ for(const d of Object.values(proof.hookDependencies))assert.match(d,/^[a-f0-9]{64}$/);
+ assert.deepEqual(Object.keys(proof.hookDependencies).sort(),["delegateSha256","dependencySha256"]);
+ return {status:"DISPOSABLE_SCHEMA_ONLY_SEMANTIC_PROOF_JOINED",outcome,observedPreloadedWorkers:2,emptyTables:proof.emptyTables,
+  byteExactSameRevision:true,workerVisibleQueueAndJobsAbsent:true,networkInterfacesOnlyLoopback:true,...closed};
+}
 function main(){
- const [revision,runsPath,dir,ledgerDir,output]=process.argv.slice(2);
- assert.ok(output&&process.argv.length===7);
+ const [revision,runsPath,dir,ledgerDir,output,providerProbeDir]=process.argv.slice(2);
+ assert.ok(output&&[7,8].includes(process.argv.length));
  const read=name=>readFileSync(join(dir,name));
  const acceptance=JSON.parse(read("clean-build-acceptance.json"));
  const manifest=new Map();
@@ -294,6 +319,14 @@ function main(){
  result.batches.A5.repairedPackage=repairedPackage;
  result.batches.A5.applicationOwnershipMetadata=acceptance.applicationOwnershipMetadata;
  result.batches.A5.newApplicationRisk=acceptance.newApplicationRisk;
+ result.batches.A5.seedEngineering=verifyLocalSeedEngineering(acceptance,read,manifest,readFileSync(new URL("../docs/security/pr359-cba-owner-baseline-direction-20261219.md",import.meta.url)));
+ if(providerProbeDir){
+  const outcome=readFileSync(join(providerProbeDir,"unparked-schema-proof-outcome.txt"),"utf8").trim();
+  const proof=outcome==="success"?JSON.parse(readFileSync(join(providerProbeDir,"unparked-schema-proof.json"),"utf8")):null;
+  result.batches.A5.unparkedSchemaProof=bindUnparkedSchemaProof(revision,outcome,proof,repairedPackage,createHash("sha256").update(read("application-schema.sql")).digest("hex"));
+  console.log("PR359_CBA_UNPARKED_SCHEMA_PROBE_JOIN "+JSON.stringify(result.batches.A5.unparkedSchemaProof));
+ }
+
  result.batches.A5.managedSourceBinding=verifyManagedSourceSections(catalog,disposition,read("application-schema.sql").toString("utf8"));
  result.batches.A5.historicalDispositionReview=acceptance.ownershipBoundary.historicalDispositionReview;
  result.batches.A5.canonicalLegacyContractReview=reviewCanonicalLegacyContracts(catalog,
@@ -307,6 +340,7 @@ function main(){
  writeFileSync(output,JSON.stringify(result,null,2)+"\n",{flag:"wx"});
  console.log("PR359_CBA_A5_APPLICATION_OWNERSHIP_METADATA_PASS "+JSON.stringify(acceptance.applicationOwnershipMetadata.counts)+" hosted_ownership=false");
  console.log("PR359_CBA_A5_NEW_APPLICATION_RISK_PASS "+JSON.stringify(acceptance.newApplicationRisk.counts)+" ownership=false dependency_closure=false");
+ console.log("PR359_CBA_OWNER_APPROVED_LOCAL_SEED_ENGINEERING_PASS reference_rows=150 relations=11 articles=27 synthetic_author=true hosted=false");
  console.log("PR359_CBA_UNIFIED_TECHNICAL_ACCEPTANCE_PASS revision="+revision+"; CB_A_FINAL_ACCEPTANCE=FALSE");
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)main();

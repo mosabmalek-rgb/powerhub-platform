@@ -128,9 +128,6 @@ cba_offline_revocation_race
 sql -qAt < scripts/pr359-cba-candidate-catalog.sql | cmp -s "$work/repaired-peer-catalog.json" -
 echo 'PR359_CBA_REPAIRED_PEER_POST_REHEARSAL_PARITY_PASS catalog_unchanged=true hosted=false'
 
-# Keep the verified original definition for the final isolated real RPC race.
-archived_offline="$(sql -qAt -c "SELECT pg_get_functiondef('public.powerhub_cba_reserve_offline_reading_device(uuid,uuid,timestamptz,timestamptz)'::regprocedure);" </dev/null)"
-[[ -n "$archived_offline" ]]
 # After catalog parity, commit only the default-closed preparation on the same
 # disposable peer. Every sql call below uses a fresh connection; the EXIT trap
 # drops the entire peer. No prepared registry or modified routine is exported.
@@ -255,8 +252,8 @@ SQL
 [[ "$finance_rows" == "$(lot_snapshot)" ]]
 echo 'PR359_CBA_FINANCE_REAL_APPROVAL_PASS balance=27.50 revoked_denied=true ledger_unchanged=true hosted=false'
 
-# The finance preparation overlaid all lane boundaries; restore this archived
-# function body on the disposable peer, then prove the A4 real RPC boundary.
-printf '%s;\n' "$archived_offline" | sql -qAt
-source scripts/pr359-cba-offline-real-revocation-race.sh
-cba_offline_real_revocation_race
+# Exercise actual offline and queue calls using the same committed registry.
+# Leave finance read-only custody unchanged and every decision revoked.
+source scripts/pr359-cba-combined-lane-real-race.sh
+cba_combined_lane_real_race
+[[ "$finance_rows" == "$(lot_snapshot)" ]]

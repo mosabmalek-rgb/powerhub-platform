@@ -2,7 +2,7 @@ import {readFileSync} from "node:fs";
 import {reviewWhatsAppOutboundReadiness} from "./pr359-cba-whatsapp-outbound-readiness.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
-import {bindLocalMobileReplacementForA5,evaluateUnifiedCandidate,requiredRuns,verifyUnifiedA5Review} from "./pr359-cba-unified-acceptance.mjs";
+import {bindUnparkedSchemaProof,bindLocalMobileReplacementForA5,evaluateUnifiedCandidate,requiredRuns,verifyUnifiedA5Review} from "./pr359-cba-unified-acceptance.mjs";
 import {approvedSeedContentDigests} from "./pr359-cba-reference-seed-contract.mjs";
 const revision="a".repeat(40);
 function fixture(){
@@ -216,4 +216,21 @@ test("binds the restored mobile race without authorizing retirement",()=>{
  for(const claim of ["externalCallerClosureApproved","historicalRetirementAuthorized","fullAuthBrowserAndroidApproved"])
   assert.throws(()=>bindLocalMobileReplacementForA5(revision,{...summary,[claim]:true},mobile));
  assert.throws(()=>bindLocalMobileReplacementForA5(revision,{...summary,mobileSuspension:{}},mobile));
+});
+
+test("joins optional unparked schema proof only to exact independent bytes and retains parked gate",()=>{
+ const repairedPackage={archivedImportSha256:"b".repeat(64),repairedDraftSha256:"c".repeat(64),repairCount:15,emptyTables:188};
+ const applicationSha="d".repeat(64);
+ const proof={format:"powerhub-cba-unparked-schema-only-semantic-proof-v1",revision,
+  imageId:"sha256:407e2a430da86b95e9bd135dc2fab113265a6074d9c64b20e4f098829c98f626",archive_sha256:repairedPackage.archivedImportSha256,
+  draft_sha256:repairedPackage.repairedDraftSha256,sourceApplicationSha256:applicationSha,expectedDefinitionDeltas:15,emptyTables:188,
+  observedPreloadedWorkers:2,total_top_level_statements:5923,ordered_classes_equal:true,workerVisibleQueueAndJobsAbsent:true,networkInterfacesOnlyLoopback:true,
+  providerHooksUnchanged:true,independentArchiveJoinStillRequired:true,workerDefaults:{pg_cron:"1.6",pg_net:"0.20.4"},
+  hookDependencies:{delegateSha256:"e".repeat(64),dependencySha256:"f".repeat(64)},hosted:false,workerIsolationApproved:false,parkedGateWaived:false,
+  runtimeCloneSafe:false,hostedInstallAuthorized:false,releaseAuthorized:false,hosted_import_authorized:false,release_authorized:false};
+ const pass=bindUnparkedSchemaProof(revision,"success",proof,repairedPackage,applicationSha);
+ assert.equal(pass.byteExactSameRevision,true);assert.equal(pass.parkedGateWaived,false);assert.equal(pass.hostedInstallAuthorized,false);
+ assert.equal(bindUnparkedSchemaProof(revision,"failure",null,repairedPackage,applicationSha).status,"SEPARATE_SCHEMA_ONLY_PROBE_NOT_PROVEN");
+ for(const patch of [{revision:"b".repeat(40)},{archive_sha256:"c".repeat(64)},{draft_sha256:"e".repeat(64)},{sourceApplicationSha256:"f".repeat(64)},{parkedGateWaived:true},{runtimeCloneSafe:true},{networkInterfacesOnlyLoopback:false}])
+  assert.throws(()=>bindUnparkedSchemaProof(revision,"success",{...proof,...patch},repairedPackage,applicationSha));
 });

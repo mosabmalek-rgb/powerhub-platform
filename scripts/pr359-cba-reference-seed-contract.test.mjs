@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
-import {verifyReferenceSeedContract,verifyApprovedSeedContent,approvedSeedContentDigests} from "./pr359-cba-reference-seed-contract.mjs";
+import {verifyReferenceSeedContract,verifyApprovedSeedContent,approvedSeedContentDigests,verifyLocalSeedEngineering} from "./pr359-cba-reference-seed-contract.mjs";
 test("rejects missing or unsafe candidate seed data",()=>{for(const v of [null,{}, {format:"powerhub-cba-reference-seed-v1",catalog:{setting_key:"subscription_package_catalog",is_enabled:false}}])assert.throws(()=>verifyReferenceSeedContract(v));});
 
 function fixture(){
@@ -58,4 +58,37 @@ test("pins both published payloads to the reviewed bytes, not just their row cou
   assert.throws(()=>verifyApprovedSeedContent(candidate=>candidate===name?undefined:read(candidate)),/missing seed content/);
   assert.throws(()=>verifyApprovedSeedContent(candidate=>candidate===name?Buffer.concat([read(candidate),Buffer.from("\n-- harmless same-row edit\n")]):read(candidate)),/differs from the owner-reviewed content/);
  }
+});
+
+test("binds owner content and exact committed local relation counts without approving hosted seed",()=>{
+ const source={
+  "reference-seed-projection.sql":readFileSync(new URL("./pr359-cba-reference-seed-payload.sql",import.meta.url)),
+  "knowledge-seed-candidate.sql":readFileSync(new URL("../docs/security/pr359-cb-a-knowledge-seed-candidate-20261209.sql",import.meta.url)),
+  "reference-seed-candidate.json":Buffer.from(JSON.stringify(fixture())),
+ };
+ const counts={
+  "public.feature_catalog":17,"private.chat_ai_settings":1,"public.chat_support_tags":6,"public.platform_settings":3,
+  "public.platform_sms_plans":4,"public.chat_support_settings":1,"public.chat_support_categories":8,
+  "public.package_feature_policies":100,"public.chat_support_sla_policies":4,"public.chat_support_quick_replies":5,
+  "private.platform_capability_policies":1
+ };
+ source["reference-seed-committed-counts.json"]=Buffer.from(JSON.stringify(counts));
+ const decision=readFileSync(new URL("../docs/security/pr359-cba-owner-baseline-direction-20261219.md",import.meta.url));
+ const read=name=>source[name];
+ const manifest=new Map([["local_identity_knowledge_bootstrap_passed","true"]]);
+ const acceptance={
+  approvedSeedContent:{exactOwnerReviewedContent:true,operationalInstallAuthorized:false},
+  referenceSeed:{localRestorePassed:true,rows:150,relations:11,contract:verifyReferenceSeedContract(fixture()),releaseSeedAccepted:false},
+  knowledgeSeed:{localBootstrapPassed:true,articles:27,realAuthorApproved:false,identityTransferApproved:false}
+ };
+ const result=verifyLocalSeedEngineering(acceptance,read,manifest,decision);
+ assert.equal(result.status,"OWNER_APPROVED_CONTENT_LOCAL_BOOTSTRAP_ACCEPTED");
+ assert.equal(result.hostedSeedAccepted,false);
+ assert.equal(result.realAuthorApproved,false);
+ assert.throws(()=>verifyLocalSeedEngineering(acceptance,read,new Map(),decision));
+ assert.throws(()=>verifyLocalSeedEngineering(acceptance,read,manifest,Buffer.concat([decision,Buffer.from("\n")])));
+ const wrongCounts={...counts,"public.feature_catalog":16,"public.chat_support_tags":7};
+ assert.throws(()=>verifyLocalSeedEngineering(acceptance,n=>n==="reference-seed-committed-counts.json"?Buffer.from(JSON.stringify(wrongCounts)):read(n),manifest,decision),/relation counts/);
+ const promoted=structuredClone(acceptance);promoted.knowledgeSeed.realAuthorApproved=true;
+ assert.throws(()=>verifyLocalSeedEngineering(promoted,read,manifest,decision));
 });

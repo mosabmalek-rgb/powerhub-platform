@@ -55,6 +55,45 @@ CREATE FUNCTION cba_combined_admission_probe.admits(text) RETURNS bool
 $admission$;
 REVOKE ALL ON FUNCTION cba_combined_admission_probe.admits(text) FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION cba_combined_admission_probe.admits(text) TO service_role;
+-- Mutating offline and queue admissions share one target/decision lock
+-- rank. Finance maintains its existing STABLE, read-only admission contract.
+CREATE FUNCTION cba_combined_admission_probe.admits_locked(p_lane text) RETURNS bool
+ LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $locked$
+DECLARE bound cba_combined_admission_probe.target%ROWTYPE;
+BEGIN
+ IF p_lane IS NULL OR p_lane NOT IN ('offline','queue') THEN RETURN false; END IF;
+ SELECT t.* INTO bound FROM cba_combined_admission_probe.target t
+ JOIN pg_catalog.pg_database p ON p.oid=t.database_oid
+ WHERE t.singleton AND p.datname=current_database()
+ AND current_setting('cron.launch_active_jobs',true) IS NOT DISTINCT FROM 'off'
+ AND current_setting('cron.database_name',true) IS NOT DISTINCT FROM 'pr359_cba_cron_idle'
+ AND current_setting('pg_net.database_name',true) IS NOT DISTINCT FROM 'pr359_cba_cron_idle'
+ AND NOT pg_is_in_recovery() FOR SHARE OF t;
+ IF NOT FOUND THEN RETURN false; END IF;
+ PERFORM 1 FROM cba_combined_admission_probe.decision d
+ WHERE d.lane=p_lane AND d.approved AND
+ (d.database_oid,d.epoch,d.project_ref,d.revision,d.repaired_sha)=
+ (bound.database_oid,bound.epoch,bound.project_ref,bound.revision,bound.repaired_sha)
+ FOR SHARE OF d;
+ RETURN FOUND;
+END;
+$locked$;
+REVOKE ALL ON FUNCTION cba_combined_admission_probe.admits_locked(text) FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION cba_combined_admission_probe.admits_locked(text) TO service_role;
+-- Status-only/provider-attempt UPDATEs are not all watched by the archived
+-- INSERT and producer-column fence. Keep every UPDATE closed until approved.
+CREATE FUNCTION cba_combined_admission_probe.guard_queue_update() RETURNS trigger
+ LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $guard$
+BEGIN
+ IF cba_combined_admission_probe.admits_locked('queue') IS DISTINCT FROM true
+ THEN RAISE EXCEPTION 'CB_A_COMBINED_LANE_NOT_APPROVED' USING ERRCODE='42501'; END IF;
+ RETURN NEW;
+END;
+$guard$;
+REVOKE ALL ON FUNCTION cba_combined_admission_probe.guard_queue_update() FROM PUBLIC,anon,authenticated,service_role;
+CREATE TRIGGER cba_combined_queue_dispatch_fence BEFORE UPDATE ON public.notification_messages
+ FOR EACH ROW EXECUTE FUNCTION cba_combined_admission_probe.guard_queue_update();
+
 DO $overlay$
 DECLARE x record; p pg_proc; old_check text; next_check text; changed int:=0;
  single_line constant text:=$body$IF current_database()<>'pr359_runtime_integration_test' THEN RAISE EXCEPTION 'CBA_DISPOSABLE_ONLY'; END IF;$body$;
@@ -78,8 +117,8 @@ BEGIN
  ) AS expected(sig,archived_sha256,lane) LOOP
   SELECT f.* INTO STRICT p FROM pg_proc f WHERE f.oid=x.sig AND pg_get_userbyid(f.proowner)='postgres';
   old_check:=CASE WHEN x.lane='offline' THEN offline_line ELSE single_line END;
-  next_check:=format($guard$IF cba_combined_admission_probe.admits(%L) IS DISTINCT FROM true
-  THEN RAISE EXCEPTION 'CB_A_COMBINED_LANE_NOT_APPROVED' USING ERRCODE='42501'; END IF;$guard$,x.lane);
+  next_check:=format($guard$IF cba_combined_admission_probe.%I(%L) IS DISTINCT FROM true
+  THEN RAISE EXCEPTION 'CB_A_COMBINED_LANE_NOT_APPROVED' USING ERRCODE='42501'; END IF;$guard$,CASE WHEN x.lane='finance' THEN 'admits' ELSE 'admits_locked' END,x.lane);
   IF encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')<>x.archived_sha256
   OR cardinality(string_to_array(p.prosrc,old_check))<>2
   OR has_function_privilege('anon',p.oid,'EXECUTE') OR has_function_privilege('authenticated',p.oid,'EXECUTE')
@@ -103,6 +142,10 @@ DECLARE stmt text; n int:=0;
 BEGIN
  IF EXISTS (SELECT FROM unnest(ARRAY['finance','offline','queue','unexpected',NULL]) AS lanes(lane)
            WHERE cba_combined_admission_probe.admits(lane))
+ OR EXISTS(SELECT FROM unnest(ARRAY['finance','offline','queue','unexpected',NULL]) AS lanes(lane) WHERE cba_combined_admission_probe.admits_locked(lane))
+ OR NOT has_function_privilege('service_role','cba_combined_admission_probe.admits_locked(text)','EXECUTE')
+ OR has_function_privilege('anon','cba_combined_admission_probe.admits_locked(text)','EXECUTE')
+ OR has_function_privilege('authenticated','cba_combined_admission_probe.admits_locked(text)','EXECUTE')
  OR pg_has_role('service_role','pg_read_all_settings','USAGE')
  OR has_schema_privilege('service_role','cba_combined_admission_probe','CREATE')
  OR has_schema_privilege('authenticated','cba_combined_admission_probe','USAGE')

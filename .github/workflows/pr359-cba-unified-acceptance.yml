@@ -58,7 +58,9 @@ jobs:
           (cd "$dir" && sha256sum --strict -c SHA256SUMS)
           ledger="$RUNNER_TEMP/cba-repaired-history-ledger"
           gh run download "$restore_run" --repo "$GITHUB_REPOSITORY" --name cba-repaired-historical-execution-ledger --dir "$ledger"
-          node scripts/pr359-cba-unified-acceptance.mjs "$GITHUB_SHA" "$RUNNER_TEMP/cba-unified-run-jobs.json" "$dir" "$ledger" "$RUNNER_TEMP/cba-unified-acceptance.json"
+          probe="$RUNNER_TEMP/cba-disposable-provider-probe"
+          gh run download "$restore_run" --repo "$GITHUB_REPOSITORY" --name cba-disposable-provider-build-probe --dir "$probe"
+          node scripts/pr359-cba-unified-acceptance.mjs "$GITHUB_SHA" "$RUNNER_TEMP/cba-unified-run-jobs.json" "$dir" "$ledger" "$RUNNER_TEMP/cba-unified-acceptance.json" "$probe"
       - name: Upload exact revision unified technical acceptance
         uses: actions/upload-artifact@v4
         with:
