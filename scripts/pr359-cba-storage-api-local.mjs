@@ -88,10 +88,44 @@ async function main() {
   guardDiagnostics.mountCount = Array.isArray(mounts) ? mounts.length : -1;
   guardDiagnostics.mountChecks = Array.isArray(mounts) ? mounts.map(m => ({
     volumeType: m.Type === "volume", expectedName: m.Name === volumeName,
-    expectedDestination: m.Destination === "/var/lib/storage", writable: m.RW === true,
+    absoluteNonRootDestination: typeof m.Destination === "string" &&
+      path.posix.isAbsolute(m.Destination) && m.Destination !== "/" &&
+      path.posix.normalize(m.Destination) === m.Destination,
+    writable: m.RW === true,
   })) : [];
   require(guardDiagnostics.mountCount === 1 && guardDiagnostics.mountChecks.every(m =>
-    m.volumeType && m.expectedName && m.expectedDestination && m.writable));
+    m.volumeType && m.expectedName && m.absoluteNonRootDestination && m.writable));
+  // The CLI's observed mount differs from the self-hosted Compose path. Verify
+  // the actual documented file-backend root instead of accepting a guessed
+  // destination. Read ONLY the three non-secret Storage backend settings in
+  // this fresh isolated container. Return fixed booleans, not values or paths.
+  // https://github.com/supabase/supabase/blob/master/docker/CONFIG.md
+  stage = "storage-file-backend-binding";
+  const backendProof = json(docker("exec", storage, "node", "-e", `
+    const fs = require("node:fs"), path = require("node:path");
+    const dest = process.argv[1];
+    const result = { fileBackend: process.env.STORAGE_BACKEND === "file",
+      backendPathConfigured: false, aliasesAgree: false, contained: false, sameDevice: false };
+    try {
+      const roots = [process.env.STORAGE_FILE_BACKEND_PATH, process.env.FILE_STORAGE_BACKEND_PATH].filter(Boolean);
+      result.backendPathConfigured = roots.length > 0 && roots.every(root => path.isAbsolute(root));
+      if (result.fileBackend && result.backendPathConfigured) {
+        const rootPaths = roots.map(root => fs.realpathSync(root));
+        const mountRoot = fs.realpathSync(dest);
+        result.aliasesAgree = rootPaths.every(root => root === rootPaths[0]);
+        result.contained = result.aliasesAgree && mountRoot !== "/" && fs.statSync(mountRoot).isDirectory() && rootPaths.every(root => {
+          if (!fs.statSync(root).isDirectory()) return false;
+          const relative = path.relative(mountRoot, root);
+          return relative === "" || (!path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(".." + path.sep));
+        });
+        result.sameDevice = result.contained && rootPaths.every(root => fs.statSync(root).dev === fs.statSync(mountRoot).dev);
+      }
+    } catch { /* report only the fixed false flags */ }
+    process.stdout.write(JSON.stringify(result));
+  `, mounts[0].Destination));
+  guardDiagnostics.fileBackend = backendProof;
+  require(backendProof.fileBackend === true && backendProof.backendPathConfigured === true &&
+    backendProof.aliasesAgree === true && backendProof.contained === true && backendProof.sameDevice === true);
   stage = "storage-volume-users";
   const volumeUsers = docker("ps", "-a", "--no-trunc", "--filter", "volume=" + volumeName, "--format", "{{.ID}}").split("\n").filter(Boolean);
   guardDiagnostics.exclusiveVolume = isDeepStrictEqual(volumeUsers, [storage]);

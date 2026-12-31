@@ -161,10 +161,10 @@ export async function enforceTenantWritableForRequest(
     finally { assertPinned(ctx, pinned); }
   };
   if (!tenantId && siteId) {
-    const { data: site, error: siteError } = await read(admin =>
-      admin.from("sites").select(pinned ? "id,tenant_id" : "tenant_id").eq("id", siteId).maybeSingle());
-    if (siteError) throw siteFailure();
     if (pinned) {
+      const { data: site, error: siteError } = await read(admin =>
+        admin.from("sites").select("id,tenant_id").eq("id", siteId).maybeSingle());
+      if (siteError) throw siteFailure();
       if (!site) throw unresolved();
       if (Array.isArray(site) || typeof site !== "object") throw unresolved();
       const siteRow = site as unknown as Record<string, unknown>;
@@ -173,6 +173,9 @@ export async function enforceTenantWritableForRequest(
       tenantId = canonicalPositiveId(siteRow.tenant_id);
       if (requestedTenant !== null && requestedTenant !== tenantId) throw unresolved();
     } else {
+      const { data: site, error: siteError } = await read(admin =>
+        admin.from("sites").select("tenant_id").eq("id", siteId).maybeSingle());
+      if (siteError) throw siteFailure();
       tenantId = site?.tenant_id ? Number(site.tenant_id) : null;
     }
   }
@@ -190,21 +193,37 @@ export async function enforceTenantWritableForRequest(
     if (validMemberships.length === 1) tenantId = Number(validMemberships[0].tenant_id);
   }
   if (!tenantId) throw unresolved();
-  const { data: subscription, error: subscriptionError } = await read(admin => admin.from("tenant_subscriptions")
-    .select(pinned ? "tenant_id,status,read_only_until" : "status,read_only_until")
-    .eq("tenant_id", tenantId!)
-    .order("created_at", { ascending: false })
-    .limit(1)
-    .maybeSingle());
-  if (subscriptionError) throw subscriptionFailure();
   if (pinned) {
-    if (!subscription || typeof subscription !== "object" || Array.isArray(subscription)) throw subscriptionFailure();
+    const { data: subscription, error: subscriptionError } = await read(admin => admin.from("tenant_subscriptions")
+      .select("tenant_id,status,read_only_until")
+      .eq("tenant_id", tenantId!)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle());
+    if (subscriptionError || !subscription || typeof subscription !== "object" || Array.isArray(subscription)) throw subscriptionFailure();
     const row = subscription as unknown as Record<string, unknown>;
     if (canonicalPositiveId(row.tenant_id) !== tenantId || typeof row.status !== "string" ||
         !knownSubscriptionStatuses.has(row.status) ||
         !Object.prototype.hasOwnProperty.call(row, "read_only_until") ||
         !validNullableTimestamp(row.read_only_until)) throw subscriptionFailure();
+    if (row.status === "cancelled" && typeof row.read_only_until === "string" &&
+        new Date(row.read_only_until) > new Date()) {
+      throw new TRPCError({
+        code: "FORBIDDEN",
+        message: `الحساب في فترة احتفاظ للقراءة فقط حتى ${new Date(row.read_only_until).toLocaleString("ar-PS")}.`,
+      });
+    }
+    assertPinned(ctx, pinned);
+    return;
   }
+  // Preserve the legacy literal query and retention semantics unchanged.
+  const { data: subscription, error: subscriptionError } = await read(admin => admin.from("tenant_subscriptions")
+    .select("status,read_only_until")
+    .eq("tenant_id", tenantId!)
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle());
+  if (subscriptionError) throw subscriptionFailure();
   if (subscription?.status === "cancelled" && subscription.read_only_until &&
       new Date(subscription.read_only_until) > new Date()) {
     throw new TRPCError({
