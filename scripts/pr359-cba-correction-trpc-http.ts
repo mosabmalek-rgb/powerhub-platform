@@ -1042,6 +1042,54 @@ async function main(){
       WHERE setting_key='subscription_package_catalog' AND is_enabled`),catalogBefore);
    assert.deepEqual(offerShape(await readOffer()),offerShape(beforeOffer));
    console.log("PR359_CBA_FIRST_COMPANY_OWNER_OFFER_PASS mounted_owner=true payment_documentation=true portal_logo=true tenant_scoped_addons=true independent_enable_disable=true cross_tenant_logo_denied=true static_custom_package_rejected=true capability_gate=true cross_tenant_denied=true catalog_restored=true sms_credits=0 provider_sends=0 real_offer_selected=false hosted=false");
+   // Continue the actual newly provisioned owner's ordinary onboarding;
+   // no pre-seeded account, subscriber or financial rows are used here.
+   const ownerCash=await ownerCall("powerhub.companyAccounts.create",readySession.access_token,{
+    siteId,name:"CB-A Fixture Cash",accountType:"cash",phoneNumber:"0590000924",
+    openingBalance:0,siteIds:[siteId],
+   },true);
+   assert.equal(ownerCash.status,200,"first-company owner account creation: "+ownerCash.error);
+   const ownerAccountId=Number(ownerCash.data?.id);
+   assert.ok(Number.isSafeInteger(ownerAccountId)&&ownerAccountId>0);
+   const depositAccounts=await ownerCall("powerhub.subscribers.securityDepositReceiptAccounts",readySession.access_token,{siteId});
+   assert.equal(depositAccounts.status,200,"first-company explicit deposit account selection: "+depositAccounts.error);
+   assert.equal(depositAccounts.data.filter((a:{id:number;accountType:string})=>a.id===ownerAccountId&&a.accountType==="cash").length,1);
+   const ownerSignupOp=randomUUID(),ownerDepositOp=randomUUID();
+   const ownerSignupInput={siteId,fullName:"CB-A Fixture First Subscriber",phone:"0590000925",
+    subscriptionType:"residential",clientOperationId:ownerSignupOp,
+    securityDepositAmount:12.34,securityDepositCompanyAccountId:ownerAccountId,securityDepositPaymentMethod:"cash",
+    securityDepositPaymentNo:"DEP-"+ownerDepositOp,securityDepositOperationId:ownerDepositOp};
+   const ownerSignup=await ownerCall("powerhub.subscribers.create",readySession.access_token,ownerSignupInput,true);
+   assert.equal(ownerSignup.status,200,"first-company owner's first subscriber/deposit: "+ownerSignup.error);
+   const ownerSubscriberId=Number(ownerSignup.data?.id),ownerDepositPaymentId=Number(ownerSignup.data?.securityDepositPaymentId);
+   assert.ok([ownerSubscriberId,ownerDepositPaymentId].every(n=>Number.isSafeInteger(n)&&n>0));
+   const ownerSignupReplay=await ownerCall("powerhub.subscribers.create",readySession.access_token,ownerSignupInput,true);
+   assert.equal(ownerSignupReplay.status,200,"first-company exact subscriber/deposit replay: "+ownerSignupReplay.error);
+   assert.equal(ownerSignupReplay.data?.replayed,true);
+   assert.deepEqual([ownerSignupReplay.data?.id,ownerSignupReplay.data?.securityDepositPaymentId],
+    [ownerSignup.data?.id,ownerSignup.data?.securityDepositPaymentId]);
+   const ownerDepositBalance=await ownerCall("powerhub.subscribers.balanceSnapshot",readySession.access_token,{siteId,subscriberId:ownerSubscriberId});
+   assert.equal(ownerDepositBalance.status,200,"first-company owner deposit balance: "+ownerDepositBalance.error);
+   assert.deepEqual([Number(ownerDepositBalance.data?.availableCredit),Number(ownerDepositBalance.data?.securityDeposit)],[0,12.34]);
+   // The ordinary receipt writes the refundable balance, not an automatic GL
+   // journal. Separate explicitly approved GL posting has its own proof below.
+   const ownerDepositCounts=await cloneSql(`SELECT concat_ws('|',
+    (SELECT count(*) FROM public.company_accounts WHERE tenant_id=${tenantId} AND id=${ownerAccountId} AND account_type='cash' AND is_active),
+    (SELECT count(*) FROM public.company_account_sites WHERE tenant_id=${tenantId} AND account_id=${ownerAccountId} AND site_id=${siteId}),
+    (SELECT count(*) FROM public.subscribers WHERE tenant_id=${tenantId} AND site_id=${siteId} AND phone='0590000925'),
+    (SELECT count(*) FROM public.subscribers WHERE tenant_id=${tenantId} AND site_id=${siteId} AND id=${ownerSubscriberId}),
+    (SELECT count(*) FROM public.payments WHERE tenant_id=${tenantId} AND subscriber_id=${ownerSubscriberId} AND payment_purpose='security_deposit'),
+    (SELECT count(*) FROM public.payments WHERE tenant_id=${tenantId} AND subscriber_id=${ownerSubscriberId} AND id=${ownerDepositPaymentId} AND amount=12.34 AND invoice_id IS NULL AND payment_purpose='security_deposit'),
+    (SELECT count(*) FROM public.account_transactions WHERE tenant_id=${tenantId} AND related_payment_id=${ownerDepositPaymentId}),
+    (SELECT count(*) FROM public.account_transactions WHERE tenant_id=${tenantId} AND related_payment_id=${ownerDepositPaymentId} AND account_id=${ownerAccountId} AND amount=12.34 AND transaction_type='deposit'),
+    (SELECT count(*) FROM public.subscriber_balance_ledger WHERE tenant_id=${tenantId} AND payment_id=${ownerDepositPaymentId}),
+    (SELECT count(*) FROM public.subscriber_balance_ledger WHERE tenant_id=${tenantId} AND payment_id=${ownerDepositPaymentId} AND amount=12.34 AND balance_type='security_deposit' AND entry_type='receipt'),
+    (SELECT count(*) FROM public.financial_gl_entries WHERE tenant_id=${tenantId} AND source_type='payment' AND source_id='${ownerDepositPaymentId}'),
+    (SELECT count(*) FROM public.invoices WHERE tenant_id=${tenantId}),
+    (SELECT count(*) FROM public.notification_messages WHERE tenant_id=${tenantId})
+   )`);
+   assert.equal(ownerDepositCounts,"1|1|1|1|1|1|1|1|1|1|0|0|0");
+   console.log("PR359_CBA_FIRST_COMPANY_OWNER_DEPOSIT_PASS mounted_owner=true real_local_gotrue=true explicit_account=true amount=12.34 exact_replay=true one_payment=true one_movement=true one_liability=true available_credit=0 automatic_gl=0 invoices=0 notifications=0 hosted=false release_authorized=false");
    const companyEvidenceDir=process.env.RUNNER_TEMP, companyEvidenceRevision=process.env.GITHUB_SHA??"";
    assert.ok(companyEvidenceDir&&resolve(companyEvidenceDir)===companyEvidenceDir);
    assert.match(companyEvidenceRevision,/^[a-f0-9]{40}$/);

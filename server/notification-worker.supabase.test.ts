@@ -10,6 +10,8 @@ vi.mock("./tweetsms-client", () => ({ sendTweetSms: provider.send, checkTweetSms
 
 import { encryptTenantCredential } from "./tenant-crypto";
 import { writeSupabaseAudit } from "./powerhub-supabase";
+import { INVOICE_APPLICATION_CALL_BUDGET, planInvoiceSchedulerBudgetCandidate } from "./invoice-scheduler-budget-candidate";
+import { inspectMockExternalScheduleCustody } from "./external-schedule-custody-candidate";
 import { countUnconfirmedNeedsReviewPersistence, countUnpersistedNeedsReview, effectiveNeedsReviewCount, processAutomaticFuelAlertEvaluation, processAutomaticInvoiceNotifications, processAutomaticMaintenanceAlertEvaluation, processAutomaticUnifiedNotifications, processNotificationById, processScopedFailedInvoiceSmsRetries } from "./notification-worker";
 
 
@@ -597,12 +599,15 @@ describe("عامل TweetSMS عبر Supabase", () => {
   });
 
 
-  it.each([53, 199])("reports deferred invoice SMS work within the existing per-tenant budget (%i)", async firstTenantCount => {
+  it.each([53, 199])("measures legacy invoice backlog and simulates the bounded candidate prefix (%i)", async firstTenantCount => {
     const now = new Date("2026-12-06T09:00:00.000Z");
     const pendingRows = [
       ...Array.from({ length: firstTenantCount }, (_, i) => ({ id: i + 1, tenant_id: 20 })),
       { id: 1000, tenant_id: 21 },
     ];
+    // The legacy pass sees the whole observed page; the candidate simulation
+    // below supplies only the planned prefix at this mocked query boundary.
+    let suppliedDueRows = pendingRows;
     const claims: number[] = [];
     const orders: Array<[string, boolean]> = [];
     const terminalReads: string[] = [];
@@ -634,7 +639,7 @@ describe("عامل TweetSMS عبر Supabase", () => {
         },
         then(resolve: (value: unknown) => unknown) {
           terminalReads.push(table);
-          return Promise.resolve({ data: table === "notification_messages" ? pendingRows : [], error: null }).then(resolve);
+          return Promise.resolve({ data: table === "notification_messages" ? suppliedDueRows : [], error: null }).then(resolve);
         },
       };
       return query;
@@ -654,6 +659,60 @@ describe("عامل TweetSMS عبر Supabase", () => {
     expect({ terminalDbReads: terminalReads.length, rpcAttempts: state.rpc.mock.calls.length,
       mockProviderCalls: provider.send.mock.calls.length + provider.balance.mock.calls.length })
       .toEqual({ terminalDbReads: 4, rpcAttempts: 52, mockProviderCalls: 0 });
+    expect(provider.send).not.toHaveBeenCalled();
+    expect(provider.balance).not.toHaveBeenCalled();
+
+    const legacyObservedCalls = terminalReads.length + state.rpc.mock.calls.length;
+    const overBudget = inspectMockExternalScheduleCustody("notification_cycle", [{
+      phase: "invoice_dispatch", outcome: "completed_with_deferred", mock: true,
+      budget: INVOICE_APPLICATION_CALL_BUDGET, reservedCalls: INVOICE_APPLICATION_CALL_BUDGET,
+      observedCalls: legacyObservedCalls,
+    }]);
+    expect(overBudget).toMatchObject({
+      state: "mock-reconciliation-required", reason: "capacity-unverified",
+      accepted: [], nextPhasePlanningOnly: null, executionAuthorized: false,
+      continuationAuthorized: false, platformSubrequestBoundVerified: false,
+    });
+
+    const plan = planInvoiceSchedulerBudgetCandidate(pendingRows);
+    expect(plan).toMatchObject({
+      selected: [1, 2, 3, 4].map(id => ({ id, tenantId: 20 })),
+      observed: firstTenantCount + 1, deferredObserved: firstTenantCount - 3,
+      scanLimitReached: firstTenantCount === 199, reservedCalls: 37,
+      remainingApplicationCalls: 3, continuation: "fresh_scan_required",
+      executionAuthorized: false, cloudflareSubrequestBoundVerified: false,
+    });
+    // Test-only integration: the complete page was planned above. Supply its
+    // selected prefix to the same ordinary worker on the existing mock.
+    // This is not a mounted budget switch, actual delivery, or a real fetch
+    // count; claim mocks return no claim. Full deferral remains in the plan.
+    suppliedDueRows = plan.selected.map(({ id, tenantId }) => ({ id, tenant_id: tenantId }));
+    state.rpc.mockClear();
+    state.from.mockClear();
+    claims.length = 0;
+    terminalReads.length = 0;
+    orders.length = 0;
+    const bounded = await processAutomaticInvoiceNotifications(now);
+    expect(bounded).toMatchObject({
+      dueScan: { observed: 4, limit: 200, limitReached: false },
+      processedConfigurations: 1, scanned: 4, deferred: 0, submitted: 0, skipped: 4,
+    });
+    expect(claims).toEqual([1, 2, 3, 4]);
+    expect([...terminalReads].sort()).toEqual(["notification_messages", "tenant_messaging_configurations", "users"].sort());
+    expect({ terminalDbReads: terminalReads.length, rpcAttempts: state.rpc.mock.calls.length,
+      mockProviderCalls: provider.send.mock.calls.length + provider.balance.mock.calls.length })
+      .toEqual({ terminalDbReads: 3, rpcAttempts: 5, mockProviderCalls: 0 });
+    const observedCalls = terminalReads.length + state.rpc.mock.calls.length;
+    const custody = inspectMockExternalScheduleCustody("notification_cycle", [{
+      phase: "invoice_dispatch", outcome: "completed_with_deferred", mock: true,
+      budget: INVOICE_APPLICATION_CALL_BUDGET, reservedCalls: plan.reservedCalls, observedCalls,
+    }]);
+    expect(custody).toMatchObject({
+      state: "mock-phase-pending", knownDeferredPhases: ["invoice_dispatch"],
+      nextPhasePlanningOnly: "unified_automation", continuationAuthorized: false,
+      automaticRetryAuthorized: false, executionAuthorized: false, releaseAuthorized: false,
+      platformSubrequestBoundVerified: false,
+    });
     expect(provider.send).not.toHaveBeenCalled();
     expect(provider.balance).not.toHaveBeenCalled();
   });
