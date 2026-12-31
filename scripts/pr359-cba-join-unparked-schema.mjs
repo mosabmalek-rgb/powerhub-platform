@@ -45,7 +45,7 @@ function verifyChecksumList(read,manifestName,names){
 export function verifyUnparkedSchemaJoin(revision,readVerified,readParked,readObserved){
  assert.match(revision,/^[a-f0-9]{40}$/);
  verifyChecksumList(readParked,"SHA256SUMS",["parked-original-catalog.json","parked-repaired-catalog.json","parked-schema-join-receipt.json"]);
- verifyChecksumList(readObserved,"unparked-SHA256SUMS",["unparked-repaired-catalog.json","unparked-schema-proof.json"]);
+ verifyChecksumList(readObserved,"unparked-SHA256SUMS",["unparked-repaired-catalog.json","rollback-repaired-catalog.json","unparked-schema-proof.json"]);
  const manifest=readVerified("verified-candidate-manifest.txt").toString("utf8").trimEnd().split("\n");
  for(const line of ["commit="+revision,"independent_restore_passed=true","release_authorized=false","candidate_only=true"])assert.ok(manifest.includes(line));
  const parked=json(readParked,"parked-schema-join-receipt.json"),observed=json(readObserved,"unparked-schema-proof.json");
@@ -72,7 +72,23 @@ export function verifyUnparkedSchemaJoin(revision,readVerified,readParked,readOb
  assert.deepEqual(parked.deltas,receipt.catalogDefinitionDeltas);
  const joined=verifyCrossRestoreCatalogs(original,repaired,actual,receipt.catalogDefinitionDeltas);
  assert.equal(joined.length,16);
+ const rollback=observed.rollbackRehearsal,prelude=rollback.prelude;
+ assert.equal(rollback.scope,"disposable-only");assert.equal(rollback.committed,false);assert.equal(rollback.hosted,false);
+ assert.match(rollback.baselineBeforeSha256,/^[a-f0-9]{64}$/);assert.equal(rollback.baselineBeforeSha256,rollback.baselineAfterSha256);
+ assert.equal(rollback.stagedCatalogSha256,hash(readObserved("rollback-repaired-catalog.json")));
+ assert.equal(prelude.format,"powerhub-cba-disposable-rollback-prelude-v1");assert.equal(prelude.draft_sha256,parked.draftSha256);
+ assert.equal(prelude.only_four_prelude_settings_changed,true);assert.equal(prelude.hosted_import_authorized,false);assert.equal(prelude.release_authorized,false);
+ assert.equal(prelude.statements,observed.total_top_level_statements);
+ const draft=Buffer.from(composePackageRepairs(archive,hash(archive)).draftSql).toString("utf8");
+ const old="SET statement_timeout = 0;\nSET lock_timeout = 0;\nSET idle_in_transaction_session_timeout = 0;\nSET transaction_timeout = 0;\n";
+ const bounded="SET statement_timeout = '120s';\nSET lock_timeout = '5s';\nSET idle_in_transaction_session_timeout = '60s';\nSET transaction_timeout = '180s';\n";
+ const header=/^--\n-- PostgreSQL database dump\n--\n\n\\restrict [A-Za-z0-9]+\n\n-- Dumped from database version 17\.12\n-- Dumped by pg_dump version 17\.12\n\n/;
+ const match=header.exec(draft);assert.ok(match&&draft.slice(match[0].length).startsWith(old),"reviewed rollback prelude drift");
+ const staged=draft.slice(0,match[0].length)+bounded+draft.slice(match[0].length+old.length);
+ assert.equal(prelude.bounded_sha256,hash(staged));
+ const rollbackJoined=verifyCrossRestoreCatalogs(original,repaired,json(readObserved,"rollback-repaired-catalog.json"),receipt.catalogDefinitionDeltas);
+ assert.deepEqual(rollbackJoined,joined);
  return {format:"powerhub-cba-unparked-schema-joined-proof-v1",revision,archiveSha256:parked.archiveSha256,draftSha256:parked.draftSha256,
-  repairedDumpComparisonSha256:expectedDump,emptyTables:188,definitionDeltas:16,parkedCatalogParityVerified:true,
+  repairedDumpComparisonSha256:expectedDump,emptyTables:188,definitionDeltas:16,parkedCatalogParityVerified:true,rollbackRehearsalVerified:true,rollbackBaselineSha256:rollback.baselineBeforeSha256,
   hosted:false,workerIsolationApproved:false,parkedGateWaived:false,runtimeCloneSafe:false,hostedInstallAuthorized:false,releaseAuthorized:false};
 }

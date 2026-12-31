@@ -305,6 +305,34 @@ jobs:
           path: ${{ runner.temp }}/cba-prepared-lane-inventory.json
           if-no-files-found: error
           retention-days: 14
+      - name: Bind the closed launch candidate to measured source and routine hashes
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/cba-verified-baseline-candidate"
+          out="$RUNNER_TEMP/cba-closed-launch-candidate"
+          mkdir -m 700 "$out"
+          (cd "$dir" && sha256sum --strict -c SHA256SUMS)
+          node --test scripts/pr359-cba-launch-candidate-manifest.test.mjs
+          node --input-type=module - "$dir" "$RUNNER_TEMP/cba-prepared-lane-inventory.json" "$GITHUB_SHA" "$out" <<'JS'
+          import assert from 'node:assert/strict';
+          import {readFileSync,writeFileSync} from 'node:fs';
+          import {bindLaunchCandidate} from './scripts/pr359-cba-launch-candidate-manifest.mjs';
+          import {reviewedLaunchOrigin} from './scripts/pr359-cba-clean-launch-origin-check.mjs';
+          const [dir,prepared,revision,out]=process.argv.slice(2),read=n=>readFileSync(dir+'/'+n),json=n=>JSON.parse(read(n));
+          const manifest=bindLaunchCandidate({revision,archive:read('verified-import.sql'),catalog:json('candidate-catalog.json'),receipt:json('repaired-package-disposable-receipt.json'),sourceInventory:json('source-inventory.json'),kernel:readFileSync('supabase/tests/pr359_cba_repaired_peer_prepare_kernel.sql','utf8'),prepared:JSON.parse(readFileSync(prepared)),origin:reviewedLaunchOrigin});
+          assert.equal(manifest.routines.length,15);assert.equal(manifest.registry.decisions.every(d=>d.approved===false),true);
+          for(const k of ['installed','executionAuthorized','activationAuthorized','installAuthorized','releaseAuthorized'])assert.equal(manifest[k],false);
+          writeFileSync(out+'/launch-candidate-manifest.json',JSON.stringify(manifest,null,2)+'\n',{flag:'wx',mode:0o600});
+          console.log('PR359_CBA_CLOSED_LAUNCH_SOURCE_MANIFEST_PASS routines=15 all_lanes_closed=true executable_sql=false installed=false release_authorized=false');
+          JS
+          (cd "$out" && sha256sum launch-candidate-manifest.json > SHA256SUMS && sha256sum --strict -c SHA256SUMS)
+      - name: Upload closed launch candidate metadata only
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-closed-launch-candidate
+          path: ${{ runner.temp }}/cba-closed-launch-candidate/
+          if-no-files-found: error
+          retention-days: 14
       - name: Upload standalone disposable closed preparation package
         uses: actions/upload-artifact@v4
         with:

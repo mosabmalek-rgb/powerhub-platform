@@ -226,14 +226,18 @@ test("joins optional unparked schema proof only to exact independent bytes and r
   draft_sha256:repairedPackage.repairedDraftSha256,sourceApplicationSha256:applicationSha,expectedDefinitionDeltaCount:16,independentCatalogParityVerified:false,repairedDumpComparisonSha256:"a".repeat(64),emptyTables:188,
   observedPreloadedWorkers:2,total_top_level_statements:5923,ordered_classes_equal:true,workerVisibleQueueAndJobsAbsent:true,networkInterfacesOnlyLoopback:true,
   providerHooksUnchanged:true,disposableClientsDrained:true,localNetHookBodySha256:"6643547db9e172d225b347cc5473776165a91c2ae6d346c51bf90be143250c19",localNetHookDefinitionSha256:"159e0cf1781d6487641862d1b91ba1cf9e83fb7a3ca888c7fabf5de783c4c68e",independentArchiveJoinStillRequired:true,workerDefaults:{pg_cron:"1.6",pg_net:"0.20.4"},
+  rollbackRehearsal:{scope:"disposable-only",baselineBeforeSha256:"e".repeat(64),baselineAfterSha256:"e".repeat(64),committed:false,hosted:false},
   hookDependencies:{delegateSha256:"e".repeat(64),dependencySha256:"f".repeat(64)},hosted:false,workerIsolationApproved:false,parkedGateWaived:false,
   runtimeCloneSafe:false,hostedInstallAuthorized:false,releaseAuthorized:false,hosted_import_authorized:false,release_authorized:false};
  const joined={format:"powerhub-cba-unparked-schema-joined-proof-v1",revision,archiveSha256:repairedPackage.archivedImportSha256,
-  draftSha256:repairedPackage.repairedDraftSha256,parkedCatalogParityVerified:true,emptyTables:188,definitionDeltas:16,
+  draftSha256:repairedPackage.repairedDraftSha256,parkedCatalogParityVerified:true,rollbackRehearsalVerified:true,rollbackBaselineSha256:"e".repeat(64),emptyTables:188,definitionDeltas:16,
   repairedDumpComparisonSha256:proof.repairedDumpComparisonSha256,hosted:false,workerIsolationApproved:false,parkedGateWaived:false,
   runtimeCloneSafe:false,hostedInstallAuthorized:false,releaseAuthorized:false};
  const pass=bindUnparkedSchemaProof(revision,"success",proof,repairedPackage,applicationSha,joined);
  assert.throws(()=>bindUnparkedSchemaProof(revision,"success",proof,repairedPackage,applicationSha,{...joined,parkedCatalogParityVerified:false}));
+ assert.throws(()=>bindUnparkedSchemaProof(revision,"success",proof,repairedPackage,applicationSha,{...joined,rollbackRehearsalVerified:false}));
+ assert.throws(()=>bindUnparkedSchemaProof(revision,"success",{...proof,rollbackRehearsal:{...proof.rollbackRehearsal,committed:true}},repairedPackage,applicationSha,joined));
+ assert.throws(()=>bindUnparkedSchemaProof(revision,"success",{...proof,rollbackRehearsal:{...proof.rollbackRehearsal,baselineAfterSha256:"f".repeat(64)}},repairedPackage,applicationSha,joined));
  assert.equal(pass.byteExactSameRevision,true);assert.equal(pass.parkedGateWaived,false);assert.equal(pass.hostedInstallAuthorized,false);
  assert.equal(bindUnparkedSchemaProof(revision,"failure",null,repairedPackage,applicationSha).status,"SEPARATE_SCHEMA_ONLY_PROBE_NOT_PROVEN");
  for(const patch of [{revision:"b".repeat(40)},{archive_sha256:"c".repeat(64)},{draft_sha256:"e".repeat(64)},{sourceApplicationSha256:"f".repeat(64)},{parkedGateWaived:true},{runtimeCloneSafe:true},{networkInterfacesOnlyLoopback:false}])

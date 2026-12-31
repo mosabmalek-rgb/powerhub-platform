@@ -5,7 +5,7 @@ import { cleanSupabaseOrigin, origin, reviewedTrialOrigins } from "./pr359-cba-s
 
 // The release snapshot can describe the owner-selected project, not
 // approve another one. Shared Pages tooling still supports isolated fixtures.
-const reviewedLaunchOrigin = "https://wfsaitbkrxjufhihjyim.supabase.co";
+export const reviewedLaunchOrigin = "https://wfsaitbkrxjufhihjyim.supabase.co";
 
 function apiOrigin(value,label){
  let parsed;

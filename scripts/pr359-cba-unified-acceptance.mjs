@@ -246,9 +246,13 @@ export function bindUnparkedSchemaProof(revision,outcome,proof,repairedPackage,a
  assert.equal(joined.draftSha256,repairedPackage.repairedDraftSha256);assert.equal(joined.parkedCatalogParityVerified,true);
  assert.equal(joined.emptyTables,repairedPackage.emptyTables);assert.equal(joined.definitionDeltas,repairedPackage.repairCount);
  assert.equal(joined.repairedDumpComparisonSha256,proof.repairedDumpComparisonSha256);
+ assert.equal(joined.rollbackRehearsalVerified,true);assert.equal(proof.rollbackRehearsal.scope,"disposable-only");
+ assert.equal(proof.rollbackRehearsal.committed,false);assert.equal(proof.rollbackRehearsal.hosted,false);
+ assert.equal(joined.rollbackBaselineSha256,proof.rollbackRehearsal.baselineBeforeSha256);
+ assert.equal(joined.rollbackBaselineSha256,proof.rollbackRehearsal.baselineAfterSha256);assert.match(joined.rollbackBaselineSha256,/^[a-f0-9]{64}$/);
  for(const flag of ["hosted",...Object.keys(closed)])assert.equal(joined[flag],false);
  return {status:"DISPOSABLE_SCHEMA_ONLY_SEMANTIC_PROOF_JOINED",outcome,observedPreloadedWorkers:2,emptyTables:proof.emptyTables,
-  byteExactSameRevision:true,workerVisibleQueueAndJobsAbsent:true,networkInterfacesOnlyLoopback:true,...closed};
+  byteExactSameRevision:true,rollbackRehearsalVerified:true,workerVisibleQueueAndJobsAbsent:true,networkInterfacesOnlyLoopback:true,...closed};
 }
 function main(){
  const [revision,runsPath,dir,ledgerDir,output,providerProbeDir,parkedJoinDir]=process.argv.slice(2);

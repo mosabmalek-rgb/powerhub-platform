@@ -18,6 +18,16 @@ def fixture(body):
     return census(a, hashlib.sha256(a).hexdigest())
 
 
+def rollback_sample(body):
+    header = ("--\n-- PostgreSQL database dump\n--\n\n\\restrict SyntheticKey\n\n"
+              "-- Dumped from database version 17.12\n-- Dumped by pg_dump version 17.12\n\n")
+    first = [f"SET {name} = 0" for name, _ in AUDIT["ROLLBACK_TIMEOUTS"]]
+    settings = first + sorted(AUDIT["STMT_SETTINGS"] - set(first))
+    return (header + "".join(s + ";\n" for s in settings)
+            + "SELECT pg_catalog.set_config('search_path', '', false);\n"
+            + body + "\n\\unrestrict SyntheticKey\n").encode()
+
+
 class TestInertImport(unittest.TestCase):
     def test_function_body_is_defined_not_invoked(self):
         result = fixture("CREATE FUNCTION public.f() RETURNS integer LANGUAGE sql AS $sql$SELECT 1; SELECT 2;$sql$;")
@@ -66,6 +76,31 @@ class TestInertImport(unittest.TestCase):
                 check(base, hashlib.sha256(base).hexdigest(), repaired, hashlib.sha256(repaired).hexdigest())
         with self.assertRaisesRegex(ValueError, "checksum"):
             check(base, hashlib.sha256(base).hexdigest(), base, "0"*64)
+
+    def test_bounded_rollback_changes_only_exact_prelude(self):
+        body = "CREATE FUNCTION public.f() RETURNS void LANGUAGE sql AS $sql$\nSET statement_timeout = 0;\n$sql$;"
+        src = rollback_sample(body)
+        bounded, report = AUDIT["bounded_rollback_draft"](src, hashlib.sha256(src).hexdigest())
+        self.assertIn(body.encode(), bounded)
+        self.assertTrue(report["only_four_prelude_settings_changed"])
+        self.assertFalse(report["hosted_import_authorized"])
+        self.assertFalse(report["release_authorized"])
+        self.assertEqual(report["bounded_sha256"], hashlib.sha256(bounded).hexdigest())
+        for name, value in AUDIT["ROLLBACK_TIMEOUTS"]:
+            self.assertIn(f"SET {name} = '{value}';\n".encode(), bounded)
+
+    def test_bounded_rollback_rejects_different_or_unsafe_top_level_stream(self):
+        src = rollback_sample("CREATE TABLE public.a (x int);")
+        variants = [src.replace(b"17.12", b"17.11", 1),
+                    src.replace(b"SET statement_timeout = 0;\nSET lock_timeout = 0;",
+                                b"SET lock_timeout = 0;\nSET statement_timeout = 0;"),
+                    src.replace(b"CREATE TABLE", b"COMMIT;\nCREATE TABLE"),
+                    src.replace(b"SET lock_timeout = 0;", b"SET statement_timeout = 0;")]
+        for altered in variants:
+            with self.subTest(altered=altered[:100]), self.assertRaises(ValueError):
+                AUDIT["bounded_rollback_draft"](altered, hashlib.sha256(altered).hexdigest())
+        with self.assertRaisesRegex(ValueError, "checksum"):
+            AUDIT["bounded_rollback_draft"](src, "0"*64)
 
 
 if __name__ == "__main__":

@@ -177,16 +177,59 @@ def compare_repaired_frame(original, original_sha, repaired, repaired_sha):
             "hosted_import_authorized": False, "release_authorized": False}
 
 
+# A separate disposable rollback experiment must not inherit the dump's
+# unlimited server timeouts. Change only the four exact prelude statements;
+# no routine body, ACL, or DDL is rewritten. This is not a hosted installer.
+ROLLBACK_TIMEOUTS = (("statement_timeout", "120s"), ("lock_timeout", "5s"),
+                     ("idle_in_transaction_session_timeout", "60s"),
+                     ("transaction_timeout", "180s"))
+
+
+def bounded_rollback_draft(raw, expected):
+    evidence = census(raw, expected)
+    old = "".join(f"SET {name} = 0;\n" for name, _ in ROLLBACK_TIMEOUTS).encode()
+    new = "".join(f"SET {name} = '{value}';\n" for name, value in ROLLBACK_TIMEOUTS).encode()
+    # The actual reviewed pg_dump prelude is contiguous and consists of the
+    # first four statements. Never search/replace an embedded routine body.
+    statements = list(tokenize(raw.decode("utf-8")))
+    original = [f"SET {name} = 0" for name, _ in ROLLBACK_TIMEOUTS]
+    rendered = [" ".join(v for _, v in t) for t in statements]
+    if rendered[:4] != original or any(rendered.count(s) != 1 for s in original):
+        raise ValueError("rollback timeout prelude differs from reviewed dump")
+    header = re.compile(rb"\A--\n-- PostgreSQL database dump\n--\n\n\\restrict [A-Za-z0-9]+\n\n-- Dumped from database version 17\.12\n-- Dumped by pg_dump version 17\.12\n\n")
+    m = header.match(raw)
+    if not m or not raw[m.end():].startswith(old):
+        raise ValueError("rollback dump header/prelude differs")
+    start = m.end()
+    bounded = raw[:start] + new + raw[start+len(old):]
+    if bounded[:start] + old + bounded[start+len(new):] != raw:
+        raise ValueError("rollback prelude replacement is not byte-reversible")
+    return bounded, {"format":"powerhub-cba-disposable-rollback-prelude-v1",
+                     "draft_sha256":expected,
+                     "bounded_sha256":hashlib.sha256(bounded).hexdigest(),
+                     "statements":evidence["total_top_level_statements"],
+                     "only_four_prelude_settings_changed":True,
+                     "hosted_import_authorized":False,"release_authorized":False}
+
+
 if __name__=="__main__":
     p=argparse.ArgumentParser()
     p.add_argument("archive",type=Path)
     p.add_argument("expected_sha")
     p.add_argument("--repaired", nargs=2, metavar=("PATH", "EXPECTED_SHA"))
+    p.add_argument("--bounded-rollback-output", type=Path)
     a=p.parse_args()
     try:
         original = a.archive.read_bytes()
-        result = (compare_repaired_frame(original, a.expected_sha, Path(a.repaired[0]).read_bytes(), a.repaired[1])
-                  if a.repaired else census(original, a.expected_sha))
+        if a.bounded_rollback_output:
+            if a.repaired:
+                raise ValueError("choose only one audit operation")
+            bounded, result = bounded_rollback_draft(original, a.expected_sha)
+            with a.bounded_rollback_output.open("xb") as output:
+                output.write(bounded)
+        else:
+            result = (compare_repaired_frame(original, a.expected_sha, Path(a.repaired[0]).read_bytes(), a.repaired[1])
+                      if a.repaired else census(original, a.expected_sha))
         print(json.dumps(result, sort_keys=True))
     except ValueError as e:
         p.exit(1,str(e)+"\n")

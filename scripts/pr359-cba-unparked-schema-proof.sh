@@ -157,6 +157,58 @@ WITH roots AS (SELECT 'pg_proc'::regclass AS classid,evtfoid AS id FROM pg_event
 SELECT jsonb_build_object('dependencySha256',encode(sha256(convert_to(coalesce((SELECT jsonb_agg(to_jsonb(e) ORDER BY src,dst,deptype)::text FROM edges e),'[]'),'UTF8')),'hex'),'delegateSha256',encode(sha256(convert_to(pg_get_functiondef('extensions.apply_pg_net_grants()'::regprocedure),'UTF8')),'hex'))::text;
 SQL
 sql -qAt < "$work/deps.sql" > "$work/deps-before.json"
+# First prove the entire repaired DDL can be exercised and undone in a
+# single bounded disposable session. The reviewed archive itself stays
+# byte-exact; only its four zero-valued timeout settings are replaced in
+# this independent rollback copy. Do not expose a hosted execution path.
+python3 scripts/pr359-cba-audit-inert-import.py "$work/draft.sql" "$repaired_sha" --bounded-rollback-output "$work/rollback-draft.sql" > "$work/rollback-prelude.json"
+python3 - "$work" <<'PY'
+from pathlib import Path
+import sys
+raw=Path('scripts/pr359-cba-candidate-catalog.sql').read_bytes()
+begin=b'BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;\n'
+end=b'COMMIT;'
+assert raw.count(begin)==1 and raw.rstrip().endswith(end) and raw.count(end)==1
+body=raw.replace(begin,b'',1).rstrip()[:-len(end)]
+assert b'BEGIN TRANSACTION' not in body and b'COMMIT;' not in body and b'ROLLBACK;' not in body
+Path(sys.argv[1]+'/catalog-projection.sql').write_bytes(body+b'\n')
+PY
+sql -qAt < scripts/pr359-cba-provider-fingerprint.sql > "$work/rollback-provider-before.json"
+{
+  echo 'BEGIN; SET LOCAL statement_timeout = '\''120s'\''; SET LOCAL lock_timeout = '\''5s'\''; SET LOCAL idle_in_transaction_session_timeout = '\''60s'\''; SET LOCAL transaction_timeout = '\''180s'\'';';
+  cat "$work/guard.sql"
+  echo 'CREATE EXTENSION pg_trgm WITH SCHEMA extensions VERSION '\''1.6'\'';'
+  cat "$work/rollback-draft.sql" "$work/guard.sql"
+  cat <<'SQL'
+SET LOCAL search_path=pg_catalog,pg_temp;
+DO $rollback_boundary$
+DECLARE r record; occupied boolean; seen int:=0;
+BEGIN
+ IF NOT EXISTS(SELECT FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace WHERE e.extname='pg_trgm' AND e.extversion='1.6' AND n.nspname='extensions') THEN RAISE EXCEPTION 'CBA_ROLLBACK_TRGM_DRIFT'; END IF;
+ FOR r IN SELECT n.nspname,c.relname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname IN ('public','private','powerhub_private') AND c.relkind IN ('r','p') AND NOT EXISTS(SELECT FROM pg_depend d WHERE d.classid='pg_class'::regclass AND d.objid=c.oid AND d.deptype='e') LOOP
+  EXECUTE format('SELECT EXISTS(SELECT 1 FROM %I.%I LIMIT 1)',r.nspname,r.relname) INTO occupied;
+  IF occupied IS DISTINCT FROM false THEN RAISE EXCEPTION 'CBA_ROLLBACK_NONEMPTY_TABLE'; END IF;
+  seen:=seen+1;
+ END LOOP;
+ IF seen<>188 THEN RAISE EXCEPTION 'CBA_ROLLBACK_TABLE_COUNT_DRIFT'; END IF;
+END $rollback_boundary$;
+SQL
+  cat "$work/catalog-projection.sql"
+  echo 'ROLLBACK;'
+  echo "SELECT 'CBA_ROLLBACK_SESSION_COMPLETE';"
+} | sql -qAt -f - > "$work/rollback-session.txt"
+[[ "$(grep -Fxc CBA_ROLLBACK_SESSION_COMPLETE "$work/rollback-session.txt")" == 1 ]]
+grep '^{' "$work/rollback-session.txt" > "$work/rollback-repaired-catalog.json"
+[[ "$(wc -l < "$work/rollback-repaired-catalog.json")" == 1 ]]
+sql -q -f - < "$work/guard.sql"
+[[ "$(sql -qAt -c "SELECT to_regnamespace('private') IS NULL AND to_regnamespace('powerhub_private') IS NULL AND NOT EXISTS(SELECT FROM pg_tables WHERE schemaname IN ('public','private','powerhub_private')) AND NOT EXISTS(SELECT FROM pg_extension WHERE extname='pg_trgm');" </dev/null)" == t ]]
+sql -qAt < scripts/pr359-cba-candidate-catalog.sql > "$work/rollback-after-catalog.json"
+cmp -s "$work/baseline-catalog.json" "$work/rollback-after-catalog.json"
+sql -qAt < scripts/pr359-cba-managed-ddl-hooks.sql | cmp -s "$work/hooks-before.json" -
+sql -qAt < "$work/deps.sql" | cmp -s "$work/deps-before.json" -
+sql -qAt < scripts/pr359-cba-provider-fingerprint.sql | cmp -s "$work/rollback-provider-before.json" -
+no_egress
+echo 'PR359_CBA_DISPOSABLE_FULL_SCHEMA_ROLLBACK_PASS full_ddl=true empty_tables=188 baseline_catalog_identical=true hooks_unchanged=true provider_unchanged=true hosted=false'
 # Only the existing reviewed dependency. The repaired app DDL is imported
 # in one transaction; no queue/job object may become visible on commit.
 { cat "$work/guard.sql"; echo 'CREATE EXTENSION pg_trgm WITH SCHEMA extensions VERSION '\''1.6'\'';'; cat "$work/guard.sql"; } | sql --single-transaction -q -f -
@@ -190,19 +242,25 @@ assert.deepEqual(expected.changes,j('composition.json').changes);
 // restored peer. The correct baseline is the same-revision parked original,
 // independently restored and published by the strict neighboring job.
 const observedCatalog=readFileSync(w+'/repaired-catalog.json');
+const rollbackCatalog=readFileSync(w+'/rollback-repaired-catalog.json');
+const rollbackBefore=h(readFileSync(w+'/baseline-catalog.json')),rollbackAfter=h(readFileSync(w+'/rollback-after-catalog.json'));
+assert.equal(rollbackBefore,rollbackAfter);const rollbackPrelude=j('rollback-prelude.json');
+assert.equal(rollbackPrelude.draft_sha256,j('frame.json').draft_sha256);assert.equal(rollbackPrelude.only_four_prelude_settings_changed,true);
 const actualDump=schemaComparisonDigest(readFileSync(w+'/repaired-dump.sql'));
 assert.equal(actualDump,schemaComparisonDigest(Buffer.from(expected.draftSql)));
 const workerDefaults=j('worker-defaults.json');assert.deepEqual(Object.keys(workerDefaults).sort(),['pg_cron','pg_net']);assert.equal(workerDefaults.pg_net,'0.20.4');assert.match(workerDefaults.pg_cron,/^[0-9]+\.[0-9]+(\.[0-9]+)?$/);
 const receipt={format:'powerhub-cba-unparked-schema-observation-v1',revision:process.env.GITHUB_SHA,imageId,sourceApplicationSha256:h(source),...j('frame.json'),
  expectedDefinitionDeltaCount:16,sourceCatalogSha256:h(readFileSync(p+'/candidate-catalog.json')),sourcePackageChecksumsSha256:h(readFileSync(p+'/SHA256SUMS')),
  observedCatalogSha256:h(observedCatalog),repairedDumpComparisonSha256:actualDump,independentCatalogParityVerified:false,emptyTables:188,hookDependencies:j('deps-before.json'),workerDefaults,observedPreloadedWorkers:2,
+ rollbackRehearsal:{scope:'disposable-only',baselineBeforeSha256:rollbackBefore,baselineAfterSha256:rollbackAfter,stagedCatalogSha256:h(rollbackCatalog),prelude:rollbackPrelude,committed:false,hosted:false},
  workerVisibleQueueAndJobsAbsent:true,networkInterfacesOnlyLoopback:true,providerHooksUnchanged:true,disposableClientsDrained:true,
  localNetHookBodySha256:'6643547db9e172d225b347cc5473776165a91c2ae6d346c51bf90be143250c19',
  localNetHookDefinitionSha256:'159e0cf1781d6487641862d1b91ba1cf9e83fb7a3ca888c7fabf5de783c4c68e',
  hosted:false,workerIsolationApproved:false,
  parkedGateWaived:false,runtimeCloneSafe:false,independentArchiveJoinStillRequired:true,hostedInstallAuthorized:false,releaseAuthorized:false};
 writeFileSync(out+'/unparked-repaired-catalog.json',observedCatalog,{flag:'wx',mode:0o600});
+writeFileSync(out+'/rollback-repaired-catalog.json',rollbackCatalog,{flag:'wx',mode:0o600});
 writeFileSync(out+'/unparked-schema-proof.json',JSON.stringify(receipt,null,2)+'\n',{flag:'wx'});
 console.log('PR359_CBA_UNPARKED_SCHEMA_OBSERVATION_PASS worker_paths_absent=true empty_tables=188 independent_catalog_join_pending=true hosted=false parking_gate_unchanged=true');
 JS
-(cd "$RUNNER_TEMP/cba-disposable-provider-build" && sha256sum unparked-repaired-catalog.json unparked-schema-proof.json > unparked-SHA256SUMS && sha256sum --strict -c unparked-SHA256SUMS)
+(cd "$RUNNER_TEMP/cba-disposable-provider-build" && sha256sum unparked-repaired-catalog.json rollback-repaired-catalog.json unparked-schema-proof.json > unparked-SHA256SUMS && sha256sum --strict -c unparked-SHA256SUMS)
