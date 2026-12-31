@@ -46,12 +46,23 @@ export function managedFeatureSource(load=read){
  const bucket=exact(sources.bucket,/^insert into storage\.buckets[\s\S]*?;/gm,"dc3f4caa53c820e9a2198cb3ebc60a32e61de06695e49ee0fb6a65b0a14ce96a");
  const revoke=exact(sources.acl,/^revoke all privileges on table storage\.objects from anon, authenticated;/gim,"314e51347b07506c46e22a50f65877a948bed3a98d66d8e5f3a61d7b3aa78744");
  const grant=exact(sources.acl,/^grant select on table storage\.objects to authenticated;/gim,"04f78c106e316793ebc1c9a6f8f3f0391c4eece5750de4e5855f597bfea90763");
- return {receipt:{format:"powerhub-cba-managed-feature-source-v1",sources:Object.entries(paths).map(([k,path])=>({path,sha256:pins[k]})),policies:entries.map(({sql,...x})=>x),bucket:{name:"powerhub-private",public:false,size:10485760,mimes:["image/jpeg","image/png","image/webp","application/pdf"],sourceSha256:hash(bucket)},storageAclStatements:[hash(revoke),hash(grant)],authProfileTriggerRestored:false,legacyEventTriggerRestored:false,hostedInstallAuthorized:false,releaseAuthorized:false},sql:[revoke,grant,bucket,...entries.map(x=>x.sql)].join("\n")+"\n"};
+ // Separate proposed restrictive-policy experiment. This intentionally does
+ // NOT run the historical ACL statements or certify equivalent raw ACLs.
+ // The provider owner remains unchanged and a reviewed policy alternative
+ // would require separate acceptance before any hosted operation.
+ const denyPolicies=[
+  "CREATE POLICY cba_storage_anon_select_deny ON storage.objects AS RESTRICTIVE FOR SELECT TO anon USING (false);",
+  "CREATE POLICY cba_storage_browser_insert_deny ON storage.objects AS RESTRICTIVE FOR INSERT TO anon, authenticated WITH CHECK (false);",
+  "CREATE POLICY cba_storage_browser_update_deny ON storage.objects AS RESTRICTIVE FOR UPDATE TO anon, authenticated USING (false) WITH CHECK (false);",
+  "CREATE POLICY cba_storage_browser_delete_deny ON storage.objects AS RESTRICTIVE FOR DELETE TO anon, authenticated USING (false);",
+ ];
+ return {receipt:{format:"powerhub-cba-managed-feature-source-v1",sources:Object.entries(paths).map(([k,path])=>({path,sha256:pins[k]})),policies:entries.map(({sql,...x})=>x),bucket:{name:"powerhub-private",public:false,size:10485760,mimes:["image/jpeg","image/png","image/webp","application/pdf"],sourceSha256:hash(bucket)},storageAclStatements:[hash(revoke),hash(grant)],authProfileTriggerRestored:false,legacyEventTriggerRestored:false,hostedInstallAuthorized:false,releaseAuthorized:false},sql:[revoke,grant,bucket,...entries.map(x=>x.sql)].join("\n")+"\n",rlsAlternativeSql:[bucket,...entries.map(x=>x.sql),...denyPolicies].join("\n")+"\n",rlsAlternativeReceipt:{format:"powerhub-cba-storage-rls-alternative-source-v1",restrictivePolicyHashes:denyPolicies.map(hash),historicalAclMatched:false,providerAclModificationRequested:false,semanticAcceptance:false,hostedInstallAuthorized:false,releaseAuthorized:false}};
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  const result=managedFeatureSource();
  if(process.argv[2]==="--emit-disposable"){
   assert.equal(process.env.GITHUB_ACTIONS,"true");assert.equal(process.env.GITHUB_REF,"refs/heads/test/cba-runtime-integration-20261207");
   assert.equal(process.argv.length,3);process.stdout.write(result.sql);
- }else{assert.equal(process.argv.length,2);console.log(JSON.stringify(result.receipt));}
+ }else if(process.argv[2]==="--report-rls-only"){assert.equal(process.argv.length,3);console.log(JSON.stringify(result.rlsAlternativeReceipt));}
+ else{assert.equal(process.argv.length,2);console.log(JSON.stringify(result.receipt));}
 }

@@ -106,11 +106,23 @@
     },
     {
       "file": "server/storage-image-retention.ts",
-      "blob": "1ac4f879163a530976461b3ef749422d952059ef",
-      "line": 9,
+      "blob": "d4d100d4215ecbf6636c2534d58ef0953927664d",
+      "line": 10,
       "classification": "type_declaration_not_invocation",
       "targets": [],
-      "observation": "Type member declaration, not an invocation."
+      "observation": "Type member declaration, not an invocation. Rebound after adding the direct clean-preparation guard; no RPC target changed."
+    },
+    {
+      "file": "server/subscriber-retention-candidate.ts",
+      "blob": "76303a1a008a1bdc6a4a6d12fbe3178164c43458",
+      "line": 31,
+      "classification": "local_wrapper_literal_callers",
+      "targets": [
+        "powerhub_cba_claim_expired_subscribers",
+        "powerhub_cba_finalize_expired_subscriber_purge",
+        "powerhub_cba_reset_subscriber_purge_claim"
+      ],
+      "observation": "Injected transport in an unmounted candidate only. All three names are literal calls through the private local wrapper and a closed TypeScript union; exact token RPCs, at most eight claims and 17 calls, no legacy fallback or authorization. No new destructive allowlist or runtime closure."
     },
     {
       "file": "scripts/pr359-cba-composed-correction-race.sh",

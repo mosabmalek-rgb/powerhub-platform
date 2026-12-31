@@ -63,6 +63,8 @@ const candidateRoots=[
   "supabase/tests/pr359_cba_launch_registry_closed.sql","server/cba-launch-runtime-observer-candidate.ts","server/cba-launch-runtime-observer-candidate.test.ts",
   "server/financial-deposit-correction-pinned-candidate.ts","server/financial-deposit-correction-pinned-candidate.test.ts","server/offline-reading-pinned-transport-candidate.test.ts",
   "scripts/pr359-cba-managed-feature-source.mjs","scripts/pr359-cba-managed-feature-source.test.mjs","supabase/tests/pr359_cba_managed_feature_rollback_before.sql","supabase/tests/pr359_cba_managed_feature_rollback_after.sql",
+  "scripts/pr359-cba-app-worker-footprint.mjs","scripts/pr359-cba-app-worker-footprint.test.mjs","scripts/pr359-cba-managed-feature-access-compose.mjs","scripts/pr359-cba-managed-feature-access-compose.test.mjs","supabase/tests/pr359_cba_managed_feature_access_local.sql","supabase/tests/pr359_cba_managed_feature_rls_alternative_after.sql","supabase/tests/pr359_cba_managed_feature_rls_alternative_access_local.sql",
+  "server/subscriber-retention.ts","server/subscriber-retention-candidate.ts","server/subscriber-retention-candidate.test.ts","server/storage-image-retention.ts","server/launch-retention-admission.test.ts",
   "scripts/pr359-cba-compose-package-repairs.test.mjs",
   "scripts/pr359-cba-compose-package-repairs.mjs",
   "supabase/tests/pr359_cba_repaired_peer_chat_privacy.sql",

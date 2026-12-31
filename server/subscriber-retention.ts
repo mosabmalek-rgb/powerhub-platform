@@ -1,6 +1,8 @@
 import { supabaseAdmin } from "./supabase-admin";
+import {cleanLaunchMessagingBlocked as cleanLaunchPreparationBlocked} from "./launch-messaging-admission";
 
 export async function processSubscriberRetention(batchSize = 50) {
+  if (cleanLaunchPreparationBlocked()) throw new Error("CB_A_RETENTION_PREPARATION_CLOSED");
   const admin = supabaseAdmin();
   const { data: claimed, error } = await admin.rpc("powerhub_claim_expired_subscribers", { p_limit: Math.min(Math.max(Math.trunc(batchSize), 1), 100) });
   if (error) throw new Error(`تعذر حجز المشتركين المنتهية مدة احتفاظهم: ${error.message}`);

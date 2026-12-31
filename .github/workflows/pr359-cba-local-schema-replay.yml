@@ -355,6 +355,8 @@ jobs:
           [[ "$checksum" =~ ^[0-9a-f]{64}$ ]]
           python3 scripts/pr359-cba-audit-inert-import.test.py
           node --test scripts/pr359-cba-managed-ddl-hooks.test.mjs
+          CBA_VERIFIED_IMPORT_TEST_FILE="$dir/verified-import.sql" CBA_VERIFIED_IMPORT_TEST_SHA256="$checksum" node --test scripts/pr359-cba-app-worker-footprint.test.mjs
+          node scripts/pr359-cba-app-worker-footprint.mjs "$dir/verified-import.sql" "$checksum" > "$RUNNER_TEMP/cba-app-worker-footprint.json"
           report="$RUNNER_TEMP/cba-inert-import-static-evidence.json"
           python3 scripts/pr359-cba-audit-inert-import.py "$dir/verified-import.sql" "$checksum" > "$report"
           cat "$report"
@@ -363,6 +365,13 @@ jobs:
         with:
           name: cba-inert-import-static-evidence
           path: ${{ runner.temp }}/cba-inert-import-static-evidence.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload application worker path source inventory (non-authorizing)
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-app-worker-footprint
+          path: ${{ runner.temp }}/cba-app-worker-footprint.json
           if-no-files-found: error
           retention-days: 14
       - name: Upload exact independently restored baseline candidate

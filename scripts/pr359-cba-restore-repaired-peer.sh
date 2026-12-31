@@ -106,9 +106,10 @@ reference="$RUNNER_TEMP/cba-independent-input/reference-seed-candidate.json"
 # Rehearse exact latest historical Storage and Realtime policy statements and
 # private bucket metadata in a separate disposable rollback transaction.
 node --test scripts/pr359-cba-managed-feature-source.test.mjs
-managed_scope_sql="SELECT jsonb_build_object('tables',(SELECT jsonb_agg(jsonb_build_array(c.oid,c.relowner,c.relacl,c.relrowsecurity,c.relforcerowsecurity) ORDER BY c.oid) FROM pg_class c WHERE c.oid IN ('storage.objects'::regclass,'storage.buckets'::regclass,'realtime.messages'::regclass)),'policies',(SELECT count(*) FROM pg_policy WHERE polrelid IN ('storage.objects'::regclass,'realtime.messages'::regclass)),'buckets',(SELECT count(*) FROM storage.buckets),'objects',(SELECT count(*) FROM storage.objects));"
+managed_scope_sql="SELECT jsonb_build_object('tables',(SELECT jsonb_agg(jsonb_build_array(c.oid,c.relowner,c.relacl,c.relrowsecurity,c.relforcerowsecurity) ORDER BY c.oid) FROM pg_class c WHERE c.oid IN ('storage.objects'::regclass,'storage.buckets'::regclass,'realtime.messages'::regclass) OR c.oid=to_regclass('storage.buckets_analytics')),'policies',(SELECT count(*) FROM pg_policy WHERE polrelid IN ('storage.objects'::regclass,'realtime.messages'::regclass)),'buckets',(SELECT count(*) FROM storage.buckets),'objects',(SELECT count(*) FROM storage.objects));"
 sql -qAt -c "$managed_scope_sql" </dev/null > "$work/managed-feature-before.json"
 node scripts/pr359-cba-managed-feature-source.mjs > "$work/managed-feature-source.json"
+node scripts/pr359-cba-managed-feature-source.mjs --report-rls-only > "$work/managed-feature-rls-alternative-source.json"
 # A managed-provider permission blocker must be explicit, but should not
 # discard unrelated independent finance/browser/readings evidence.
 if managed_proof="$({ cat supabase/tests/pr359_cba_managed_feature_rollback_before.sql; node scripts/pr359-cba-managed-feature-source.mjs --emit-disposable; cat supabase/tests/pr359_cba_managed_feature_rollback_after.sql; } | sql -qAt -f - 2>&1)" && grep -Fxq 'PR359_CBA_MANAGED_FEATURE_SOURCE_ROLLBACK_PASS policies=7 dependencies=12 private_bucket_metadata=true storage_acl_exact=true no_objects=true hosted=false' <<< "$managed_proof"; then
@@ -118,6 +119,39 @@ else
  printf '%s\n' "$managed_proof" | grep -E 'ERROR:|WARNING:' | tail -8 || :
  printf '%s\n' failure > "$work/managed-feature-outcome.txt"
  echo 'PR359_CBA_MANAGED_FEATURE_SOURCE_ROLLBACK_PENDING hosted=false release_authorized=false'
+fi
+sql -qAt -c "$managed_scope_sql" </dev/null | cmp -s "$work/managed-feature-before.json" -
+node --test scripts/pr359-cba-managed-feature-access-compose.test.mjs
+# Behavioral policy access is distinct from source/ACL/catalog composition.
+# Reuse the exact existing privacy transaction only after its managed metadata
+# prerequisite succeeds, and keep the mandatory original privacy proof below.
+if [[ "$(cat "$work/managed-feature-outcome.txt")" == success ]]; then
+ if access_proof="$(node scripts/pr359-cba-managed-feature-access-compose.mjs | sql -qAt -v cba_reference_seed_json="$(cat "$reference")" -f - 2>&1)" && grep -Fxq 'PR359_CBA_MANAGED_FEATURE_ACCESS_LOCAL_PASS owner_storage=true owner_realtime=true orphan_denied=true foreign_denied=true anon_denied=true direct_storage_write_denied=true metadata_only=true hosted=false' <<< "$access_proof"; then
+  printf '%s\n' "$access_proof"
+  printf '%s\n' success > "$work/managed-feature-access-outcome.txt"
+ else
+  printf '%s\n' "$access_proof" | grep -E 'ERROR:|WARNING:' | tail -8 || :
+  printf '%s\n' failure > "$work/managed-feature-access-outcome.txt"
+  echo 'PR359_CBA_MANAGED_FEATURE_ACCESS_LOCAL_PENDING hosted=false release_authorized=false'
+ fi
+else
+ printf '%s\n' blocked_on_metadata > "$work/managed-feature-access-outcome.txt"
+ echo 'PR359_CBA_MANAGED_FEATURE_ACCESS_BLOCKED_ON_METADATA hosted=false'
+fi
+sql -qAt -c "$managed_scope_sql" </dev/null | cmp -s "$work/managed-feature-before.json" -
+# Provider-owned ACLs can be grantor-sensitive. Keep the strict result above;
+# a separate restrictive RLS witness does NOT authorize semantic substitution.
+if [[ "$(cat "$work/managed-feature-outcome.txt")" == failure ]]; then
+ if rls_proof="$(node scripts/pr359-cba-managed-feature-access-compose.mjs --rls-alternative | sql -qAt -v cba_reference_seed_json="$(cat "$reference")" -f - 2>&1)" && grep -Fxq 'PR359_CBA_MANAGED_FEATURE_RLS_ALTERNATIVE_ACCESS_PASS owner_storage=true owner_realtime=true orphan_denied=true foreign_denied=true anon_denied=true direct_storage_write_denied=true service_role_reads=true provider_acl_unchanged=true historical_acl_matched=false semantic_acceptance=false metadata_only=true hosted=false' <<< "$rls_proof"; then
+  printf '%s\n' "$rls_proof"
+  printf '%s\n' success > "$work/managed-feature-rls-alternative-outcome.txt"
+ else
+  printf '%s\n' "$rls_proof" | grep -E 'ERROR:|WARNING:' | tail -8 || :
+  printf '%s\n' failure > "$work/managed-feature-rls-alternative-outcome.txt"
+  echo 'PR359_CBA_MANAGED_FEATURE_RLS_ALTERNATIVE_PENDING historical_acl_matched=false semantic_acceptance=false hosted=false'
+ fi
+else
+ printf '%s\n' not_needed > "$work/managed-feature-rls-alternative-outcome.txt"
 fi
 sql -qAt -c "$managed_scope_sql" </dev/null | cmp -s "$work/managed-feature-before.json" -
 rm -f -- "$work/managed-feature-before.json"
@@ -192,9 +226,12 @@ JS
 install -m 600 "$RUNNER_TEMP/cba-prepared-lane-inventory.json" "$bundle/prepared-inventory.json"
 install -m 600 "$work/managed-feature-source.json" "$bundle/managed-feature-source.json"
 install -m 600 "$work/managed-feature-outcome.txt" "$bundle/managed-feature-outcome.txt"
-rm -f -- "$work/managed-feature-source.json" "$work/managed-feature-outcome.txt"
+install -m 600 "$work/managed-feature-access-outcome.txt" "$bundle/managed-feature-access-outcome.txt"
+install -m 600 "$work/managed-feature-rls-alternative-outcome.txt" "$bundle/managed-feature-rls-alternative-outcome.txt"
+install -m 600 "$work/managed-feature-rls-alternative-source.json" "$bundle/managed-feature-rls-alternative-source.json"
+rm -f -- "$work/managed-feature-source.json" "$work/managed-feature-outcome.txt" "$work/managed-feature-access-outcome.txt" "$work/managed-feature-rls-alternative-outcome.txt" "$work/managed-feature-rls-alternative-source.json"
 printf '%s\n' 'disposable_only=true' 'hosted_install_authorized=false' 'activation_authorized=false' 'release_authorized=false' > "$bundle/scope.txt"
-(cd "$bundle" && sha256sum prepare-disposable.sql prepared-inventory.json scope.txt managed-feature-source.json managed-feature-outcome.txt > SHA256SUMS && sha256sum -c SHA256SUMS)
+(cd "$bundle" && sha256sum prepare-disposable.sql prepared-inventory.json scope.txt managed-feature-source.json managed-feature-outcome.txt managed-feature-access-outcome.txt managed-feature-rls-alternative-source.json managed-feature-rls-alternative-outcome.txt > SHA256SUMS && sha256sum -c SHA256SUMS)
 # Convert the exact measured 15 prepared routines to permanent candidate
 # guard names on this disposable peer, then roll back everything. The
 # permanent registry has no target or decision rows and cannot be activated.
