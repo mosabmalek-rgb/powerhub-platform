@@ -2230,11 +2230,12 @@ async function main(){
    const signedOwner=await signed.json();
    assert.ok(typeof signedOwner.access_token==="string"&&signedOwner.user?.id===quickAuthIdentity.id);
    assert.equal(statusInput.expectedAuthUserId,quickAuthIdentity.id);
-   const pinnedDevice=randomUUID();
-   async function pinnedCall(input:typeof statusInput,token?:string){
+   // Reuse the device already claimed by the exact same application actor.
+   // A separate fresh-device request must still be denied.
+   async function pinnedCall(input:typeof statusInput,token?:string,deviceId=device){
     const url=new URL("/cba-pinned-receipt-proof/receiptStatus",origin);
     url.searchParams.set("input",JSON.stringify({json:input}));
-    const response=await fetch(url,{headers:{"x-powerhub-device-id":pinnedDevice,...(token?{authorization:"Bearer "+token}:{})},signal:AbortSignal.timeout(15000)});
+    const response=await fetch(url,{headers:{"x-powerhub-device-id":deviceId,...(token?{authorization:"Bearer "+token}:{})},signal:AbortSignal.timeout(15000)});
     const body=await response.json();
     return {status:response.status,data:body.result?.data?.json,error:body.error?.json?.data?.code};
    }
@@ -2246,11 +2247,14 @@ async function main(){
     return result.data?.state==="confirmed"?result:null;
    },"candidate pinned receipt did not become visible");
    assert.deepEqual(exact.data,{state:"confirmed"});
+   const differentDevice=await pinnedCall(statusInput,signedOwner.access_token,randomUUID());
+   assert.equal(differentDevice.error,"FORBIDDEN","second device must not recover a receipt");
+   assert.deepEqual((await pinnedCall(statusInput,signedOwner.access_token)).data,{state:"confirmed"});
    assert.deepEqual((await pinnedCall({...statusInput,expectedAuthUserId:profiles.get(quickChecker)!.openId},signedOwner.access_token)).data,{state:"unresolved"});
    assert.equal((await pinnedCall({...statusInput,siteId:site},signedOwner.access_token)).error,"FORBIDDEN");
    assert.deepEqual((await pinnedCall({...statusInput,operationId:neverSubmitted},signedOwner.access_token)).data,{state:"unresolved"});
    assert.equal(await postedReceiptSnapshot(),beforePostedReplay,"pinned Auth receipt lookup changed financial rows");
-   console.log("PR359_CBA_QUICK_RECEIPT_PINNED_GOTRUE_REST_PASS actual_auth=true own_exact=true unauthenticated_denied=true other_auth_unresolved=true foreign_site_denied=true unknown_unresolved=true no_financial_effect=true canonical_hosted_binding=false production_router=false");
+   console.log("PR359_CBA_QUICK_RECEIPT_PINNED_GOTRUE_REST_PASS actual_auth=true own_exact=true same_device_confirmed=true second_device_denied=true unauthenticated_denied=true other_auth_unresolved=true foreign_site_denied=true unknown_unresolved=true no_financial_effect=true canonical_hosted_binding=false production_router=false");
   }finally{
    await cloneSql(`DROP FUNCTION ${statusSignature}; NOTIFY pgrst, 'reload schema';`);
   }
