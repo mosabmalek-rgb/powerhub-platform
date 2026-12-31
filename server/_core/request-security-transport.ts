@@ -4,6 +4,7 @@ import { claimPowerHubDevice } from "../auth-device-claim";
 import { measureB5Stage } from "../b5-request-trace";
 import { getVerifiedCandidateReadContext } from "./supabase-auth";
 import type { TrpcContext } from "./context";
+import { activeTenantMembershipOrFilter, isTenantMembershipUnexpired } from "../tenant-membership-expiry";
 
 type Pinned = NonNullable<ReturnType<typeof getVerifiedCandidateReadContext>>;
 type RequestContext = Pick<TrpcContext, "req" | "user">;
@@ -101,4 +102,115 @@ export async function readMaintenanceSettingForRequest(ctx: RequestContext, mode
   const pending = maintenanceReads.get(ctx.req, pinned ?? legacy, "maintenance", () =>
     measureB5Stage("maintenanceRead", read));
   try { return await pending; } finally { assertPinned(ctx, pinned); }
+}
+
+function canonicalPositiveId(value: unknown): number | null {
+  if (typeof value !== "number" &&
+      !(typeof value === "string" && value === value.trim() && /^[1-9][0-9]*$/.test(value))) return null;
+  const id = Number(value);
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
+}
+function validNullableTimestamp(value: unknown): boolean {
+  if (value === null) return true;
+  if (typeof value !== "string") return false;
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,6})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(value);
+  if (!match || value !== value.trim()) return false;
+  const [, y, m, d, h, min, sec] = match.map(Number);
+  const leap = y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0);
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  return y > 0 && m >= 1 && m <= 12 && d >= 1 && d <= days[m - 1] &&
+    h <= 23 && min <= 59 && sec <= 59 && Number.isFinite(Date.parse(value));
+}
+const knownSubscriptionStatuses = new Set(["trial", "active", "overdue", "suspended", "cancelled"]);
+
+/**
+ * Retention check only, not site/tenant authorization. The mounted caller
+ * keeps the original legacy behavior. A future verified route must pass
+ * its already-parsed authoritative siteId (including a nested draft's site).
+ * Candidate mode cannot use a single-membership guess or an unverified row.
+ */
+export async function enforceTenantWritableForRequest(
+  ctx: RequestContext, input: unknown, mode: Mode = "legacy",
+) {
+  const pinned = bindingFor(ctx, mode);
+  assertPinned(ctx, pinned);
+  const user = ctx.user;
+  if (!user) return; // current legacy middleware skips this case
+  const record = input && typeof input === "object" ? input as Record<string, unknown> : null;
+  let tenantId = typeof record?.tenantId === "number" ? record.tenantId : null;
+  const siteId = typeof record?.siteId === "number" ? record.siteId : null;
+  const requestedTenant = tenantId;
+  const unresolved = () => new TRPCError({
+    code: "FORBIDDEN", message: "تعذر تحديد مساحة صاحب المولد للتحقق من حالة الاشتراك.",
+  });
+  const siteFailure = () => new TRPCError({
+    code: "INTERNAL_SERVER_ERROR", message: "تعذر التحقق من مساحة صاحب المولد.",
+  });
+  const subscriptionFailure = () => new TRPCError({
+    code: "INTERNAL_SERVER_ERROR", message: "تعذر التحقق من حالة الاشتراك.",
+  });
+  if (pinned) {
+    if (!record || Array.isArray(record) || siteId === null || canonicalPositiveId(siteId) === null ||
+      (Object.prototype.hasOwnProperty.call(record, "tenantId") &&
+        (tenantId === null || canonicalPositiveId(tenantId) === null))) throw unresolved();
+    tenantId = null;
+  }
+  const read = async <T>(query: (admin: ReturnType<typeof supabaseAdmin>) => PromiseLike<T>): Promise<T> => {
+    assertPinned(ctx, pinned);
+    try { return await query(pinned ? pinned.admin : supabaseAdmin()); }
+    finally { assertPinned(ctx, pinned); }
+  };
+  if (!tenantId && siteId) {
+    const { data: site, error: siteError } = await read(admin =>
+      admin.from("sites").select(pinned ? "id,tenant_id" : "tenant_id").eq("id", siteId).maybeSingle());
+    if (siteError) throw siteFailure();
+    if (pinned) {
+      if (!site) throw unresolved();
+      if (Array.isArray(site) || typeof site !== "object") throw unresolved();
+      const siteRow = site as unknown as Record<string, unknown>;
+      if (canonicalPositiveId(siteRow.id) !== siteId ||
+          canonicalPositiveId(siteRow.tenant_id) === null) throw unresolved();
+      tenantId = canonicalPositiveId(siteRow.tenant_id);
+      if (requestedTenant !== null && requestedTenant !== tenantId) throw unresolved();
+    } else {
+      tenantId = site?.tenant_id ? Number(site.tenant_id) : null;
+    }
+  }
+
+  if (!tenantId && !pinned) {
+    const { data: memberships, error: membershipError } = await read(admin => admin.from("tenant_members")
+      .select("tenant_id,expires_at")
+      .eq("user_id", user.id)
+      .eq("is_active", true)
+      .eq("membership_status", "active")
+      .or(activeTenantMembershipOrFilter())
+      .limit(10));
+    if (membershipError) throw siteFailure();
+    const validMemberships = (memberships ?? []).filter(membership => isTenantMembershipUnexpired(membership));
+    if (validMemberships.length === 1) tenantId = Number(validMemberships[0].tenant_id);
+  }
+  if (!tenantId) throw unresolved();
+  const { data: subscription, error: subscriptionError } = await read(admin => admin.from("tenant_subscriptions")
+    .select(pinned ? "tenant_id,status,read_only_until" : "status,read_only_until")
+    .eq("tenant_id", tenantId!)
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle());
+  if (subscriptionError) throw subscriptionFailure();
+  if (pinned) {
+    if (!subscription || typeof subscription !== "object" || Array.isArray(subscription)) throw subscriptionFailure();
+    const row = subscription as unknown as Record<string, unknown>;
+    if (canonicalPositiveId(row.tenant_id) !== tenantId || typeof row.status !== "string" ||
+        !knownSubscriptionStatuses.has(row.status) ||
+        !Object.prototype.hasOwnProperty.call(row, "read_only_until") ||
+        !validNullableTimestamp(row.read_only_until)) throw subscriptionFailure();
+  }
+  if (subscription?.status === "cancelled" && subscription.read_only_until &&
+      new Date(subscription.read_only_until) > new Date()) {
+    throw new TRPCError({
+      code: "FORBIDDEN",
+      message: `الحساب في فترة احتفاظ للقراءة فقط حتى ${new Date(subscription.read_only_until).toLocaleString("ar-PS")}.`,
+    });
+  }
+  assertPinned(ctx, pinned);
 }

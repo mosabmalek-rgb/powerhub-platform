@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const m = vi.hoisted(() => ({ clients: [] as any[], verify: vi.fn(), profile: vi.fn() }));
+const m = vi.hoisted(() => ({ clients: [] as any[], verify: vi.fn(), profile: vi.fn(), tables: new Map<string, any>() }));
 vi.mock("@supabase/supabase-js", () => ({
   createClient: (url: string, key: string) => {
     const maybeSingle = vi.fn().mockResolvedValue({ data: { is_enabled: false, message: null }, error: null });
@@ -8,7 +8,7 @@ vi.mock("@supabase/supabase-js", () => ({
     const client = {
       auth: { getClaims: (token: string) => m.verify(url, key, token) },
       rpc: vi.fn().mockResolvedValue({ data: [{ allowed: true }], error: null }),
-      from: vi.fn(() => ({ select })), maybeSingle, eq, select,
+      from: vi.fn((table: string) => m.tables.get(table) ?? { select }), maybeSingle, eq, select,
     };
     m.clients.push(client);
     return client;
@@ -17,7 +17,7 @@ vi.mock("@supabase/supabase-js", () => ({
 vi.mock("../supabase-profile", () => ({ syncSupabaseProfile: m.profile }));
 
 import { authenticateSupabaseRequestForCandidate as verify, getVerifiedCandidateReadContext as lookup } from "./supabase-auth";
-import { enforceSingleDeviceSession as claim, readMaintenanceSettingForRequest as maintenance } from "./request-security-transport";
+import { enforceSingleDeviceSession as claim, readMaintenanceSettingForRequest as maintenance, enforceTenantWritableForRequest as writable } from "./request-security-transport";
 
 const origin = "https://transport-fixture.supabase.co";
 const device = "11111111-1111-4111-8111-111111111111";
@@ -43,6 +43,7 @@ beforeEach(() => {
   m.clients.length = 0;
   m.verify.mockReset();
   m.profile.mockReset();
+  m.tables.clear();
   vi.stubEnv("SUPABASE_URL", origin);
   vi.stubEnv("VITE_SUPABASE_URL", origin);
   vi.stubEnv("VITE_SUPABASE_PUBLISHABLE_KEY", "sb_publishable_fixture");
@@ -143,5 +144,139 @@ describe("request security transport (candidate remains unmounted)", () => {
     await expect(claim(ctx, "verified-candidate")).rejects.toMatchObject({ code: "FORBIDDEN" });
     await expect(maintenance(ctx, "verified-candidate")).rejects.toMatchObject({ code: "FORBIDDEN" });
     expect(m.clients).toHaveLength(n + 2);
+  });
+});
+
+function query(data: unknown, error: unknown = null, onResolve?: () => void) {
+  const result = async () => { onResolve?.(); return { data, error }; };
+  const q: any = { maybeSingle: vi.fn(result), then: (resolve: any, reject: any) => result().then(resolve, reject) };
+  for (const name of ["select", "eq", "order", "limit", "or"]) q[name] = vi.fn(() => q);
+  return q;
+}
+function cancelled() { return { status: "cancelled", read_only_until: new Date(Date.now() + 60_000).toISOString() }; }
+
+describe("tenant retention transport (candidate remains unmounted)", () => {
+  it("uses the exact verified site and subscription identity, never a supplied tenant or fallback membership", async () => {
+    const f = await verified("retention-verified-site"), n = m.clients.length;
+    const site = query({ id: 5, tenant_id: 42 });
+    const sub = query({ tenant_id: 42, status: "active", read_only_until: null });
+    m.tables.set("sites", site);
+    m.tables.set("tenant_subscriptions", sub);
+    await writable(f.ctx, { siteId: 5 }, "verified-candidate");
+    expect(f.admin.from.mock.calls).toEqual([["sites"], ["tenant_subscriptions"]]);
+    expect(site.select).toHaveBeenCalledWith("id,tenant_id");
+    expect(site.eq).toHaveBeenCalledWith("id", 5);
+    expect(sub.select).toHaveBeenCalledWith("tenant_id,status,read_only_until");
+    expect(sub.eq).toHaveBeenCalledWith("tenant_id", 42);
+    expect(sub.order).toHaveBeenCalledWith("created_at", { ascending: false });
+    expect(sub.limit).toHaveBeenCalledWith(1);
+    expect(m.clients).toHaveLength(n);
+
+    f.admin.from.mockClear();
+    await expect(writable(f.ctx, { siteId: 5, tenantId: 99 }, "verified-candidate")).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(f.admin.from.mock.calls).toEqual([["sites"]]);
+    f.admin.from.mockClear();
+    for (const input of [{ tenantId: 42 }, { siteId: 0 }, { siteId: 5, tenantId: null },
+      { siteId: 5, tenantId: "42" }, { draft: { siteId: 5 } }]) {
+      await expect(writable(f.ctx, input, "verified-candidate")).rejects.toMatchObject({ code: "FORBIDDEN" });
+    }
+    expect(f.admin.from).not.toHaveBeenCalled();
+    expect(m.clients).toHaveLength(n);
+    const copied = { ...f.ctx, req: { ...f.req } } as unknown as typeof f.ctx;
+    await expect(writable(copied, { siteId: 5 }, "verified-candidate")).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(m.clients).toHaveLength(n);
+  });
+
+  it("denies cancelled retention and unresolved site without membership fallback", async () => {
+    const f = await verified("retention-readonly"), n = m.clients.length;
+    m.tables.set("sites", query({ id: 5, tenant_id: 42 }));
+    m.tables.set("tenant_subscriptions", query({ tenant_id: 42, ...cancelled() }));
+    await expect(writable(f.ctx, { siteId: 5 }, "verified-candidate")).rejects.toMatchObject({
+      code: "FORBIDDEN", message: expect.stringContaining("للقراءة فقط"),
+    });
+    f.admin.from.mockClear();
+    m.tables.set("sites", query(null));
+    m.tables.set("tenant_members", query([{ tenant_id: 42, expires_at: null }]));
+    await expect(writable(f.ctx, { siteId: 5 }, "verified-candidate")).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(f.admin.from.mock.calls).toEqual([["sites"]]);
+    expect(m.clients).toHaveLength(n);
+  });
+
+  it("rejects stale exact request after either query without using the global client", async () => {
+    const f = await verified("retention-site-drift"), n = m.clients.length;
+    m.tables.set("sites", query({ id: 5, tenant_id: 42 }, null, () => {
+      f.req.headers.authorization = fixture("changed-retention-site").req.headers.authorization;
+    }));
+    await expect(writable(f.ctx, { siteId: 5 }, "verified-candidate")).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(f.admin.from.mock.calls).toEqual([["sites"]]);
+    expect(m.clients).toHaveLength(n);
+    const g = await verified("retention-sub-drift"), before = m.clients.length;
+    m.tables.set("sites", query({ id: 5, tenant_id: 42 }));
+    m.tables.set("tenant_subscriptions", query({ tenant_id: 42, status: "active", read_only_until: null }, null, () => {
+      g.req.headers.authorization = fixture("changed-retention-sub").req.headers.authorization;
+    }));
+    await expect(writable(g.ctx, { siteId: 5 }, "verified-candidate")).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(g.admin.from.mock.calls).toEqual([["sites"], ["tenant_subscriptions"]]);
+    expect(m.clients).toHaveLength(before);
+  });
+
+  it("rejects malformed site or missing/malformed subscription without replacing lifecycle policy", async () => {
+    const f = await verified("retention-strict-rows"), n = m.clients.length;
+    for (const site of [null, [], { tenant_id: 42 }, { id: 6, tenant_id: 42 }, { id: 5, tenant_id: true },
+      { id: 5, tenant_id: "042" }, { id: 5, tenant_id: " 42 " }, { id: 5, tenant_id: "4e1" },
+      { id: 5, tenant_id: 9007199254740992 }]) {
+      f.admin.from.mockClear();
+      m.tables.set("sites", query(site));
+      await expect(writable(f.ctx, { siteId: 5 }, "verified-candidate")).rejects.toMatchObject({ code: "FORBIDDEN" });
+      expect(f.admin.from.mock.calls).toEqual([["sites"]]);
+    }
+    m.tables.set("sites", query({ id: "5", tenant_id: "42" }));
+    for (const sub of [null, [], { status: "active", read_only_until: null },
+      { tenant_id: 43, status: "active", read_only_until: null },
+      { tenant_id: true, status: "active", read_only_until: null },
+      { tenant_id: "042", status: "active", read_only_until: null },
+      { tenant_id: 42, status: "invalid", read_only_until: null },
+      { tenant_id: 42, status: null, read_only_until: null },
+      { tenant_id: 42, status: "active" },
+      { tenant_id: 42, status: "active", read_only_until: false },
+      { tenant_id: 42, status: "active", read_only_until: 0 },
+      { tenant_id: 42, status: "active", read_only_until: "2026-02-30T00:00:00Z" },
+      { tenant_id: 42, status: "active", read_only_until: "2026-12-31T23:00:00" }]) {
+      f.admin.from.mockClear();
+      m.tables.set("tenant_subscriptions", query(sub));
+      await expect(writable(f.ctx, { siteId: 5 }, "verified-candidate")).rejects.toMatchObject({ code: "INTERNAL_SERVER_ERROR" });
+      expect(f.admin.from.mock.calls).toEqual([["sites"], ["tenant_subscriptions"]]);
+    }
+    for (const status of ["trial", "active", "overdue", "suspended", "cancelled"]) {
+      m.tables.set("tenant_subscriptions", query({ tenant_id: "42", status, read_only_until: null }));
+      await expect(writable(f.ctx, { siteId: 5 }, "verified-candidate")).resolves.toBeUndefined();
+    }
+    m.tables.set("tenant_subscriptions", query({ tenant_id: 42, status: "cancelled", read_only_until: "2000-02-29T00:00:00.123456+00:00" }));
+    await expect(writable(f.ctx, { siteId: 5 }, "verified-candidate")).resolves.toBeUndefined();
+    expect(m.clients).toHaveLength(n);
+  });
+
+  it("preserves legacy explicit tenant, one active membership fallback, expiry and read-only behavior", async () => {
+    const f = await verified("retention-legacy"), n = m.clients.length;
+    const active = query({ status: "active", read_only_until: null });
+    m.tables.set("tenant_subscriptions", active);
+    await writable(f.ctx, { tenantId: 21 });
+    expect(m.clients).toHaveLength(n + 1);
+    expect(active.eq).toHaveBeenCalledWith("tenant_id", 21);
+    expect(active.select).toHaveBeenCalledWith("status,read_only_until");
+    expect(f.admin.from).not.toHaveBeenCalled();
+    const members = query([{ tenant_id: 31, expires_at: new Date(Date.now() - 60_000).toISOString() }, { tenant_id: 32, expires_at: null }]);
+    m.tables.set("tenant_members", members);
+    m.tables.set("tenant_subscriptions", query(cancelled()));
+    await expect(writable(f.ctx, {})).rejects.toMatchObject({ code: "FORBIDDEN", message: expect.stringContaining("للقراءة فقط") });
+    expect(m.clients).toHaveLength(n + 3);
+    expect(members.eq.mock.calls).toEqual([["user_id", 7], ["is_active", true], ["membership_status", "active"]]);
+    expect(members.or).toHaveBeenCalledWith(expect.stringContaining("expires_at.is.null,expires_at.gt."));
+    expect(members.limit).toHaveBeenCalledWith(10);
+    expect(m.tables.get("tenant_subscriptions").eq).toHaveBeenCalledWith("tenant_id", 32);
+    m.tables.set("tenant_members", query([{ tenant_id: 31, expires_at: null }, { tenant_id: 32, expires_at: null }]));
+    await expect(writable(f.ctx, {})).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(m.clients).toHaveLength(n + 4);
+    expect(f.admin.from).not.toHaveBeenCalled();
   });
 });

@@ -19,6 +19,7 @@ const baseReceipt = {
 };
 let stage = "scope";
 let attempted = false;
+const guardDiagnostics = {};
 const require = (condition) => { if (!condition) throw Error("guard"); };
 const run = (cmd, args, options = {}) => execFileSync(cmd, args, {
   encoding: "utf8", stdio: ["pipe", "pipe", "ignore"], timeout: 20000, maxBuffer: 24 * 1024 * 1024, ...options,
@@ -52,27 +53,49 @@ async function main() {
   const networkName = "supabase_network_" + projectId;
   const gatewayName = "supabase_kong_" + projectId;
   const volumeName = "supabase_storage_" + projectId;
+  stage = "db-identity";
   const db = format(dbName, "{{.Id}}");
+  stage = "storage-identity";
   const storage = format(storageName, "{{.Id}}");
+  stage = "gateway-identity";
   const gateway = format(gatewayName, "{{.Id}}");
-  require([db, storage, gateway].every(id => /^[0-9a-f]{64}$/.test(id)) &&
-    new Set([db, storage, gateway]).size === 3);
-  require(format(db, "{{.Name}}|{{.State.Running}}") === "/" + dbName + "|true");
-  require(format(storage, "{{.Name}}|{{.State.Running}}") === "/" + storageName + "|true");
-  require(format(gateway, "{{.Name}}|{{.State.Running}}") === "/" + gatewayName + "|true");
+  stage = "unique-container-identity";
+  guardDiagnostics.exactContainerIds = [db, storage, gateway].every(id => /^[0-9a-f]{64}$/.test(id)) &&
+    new Set([db, storage, gateway]).size === 3;
+  require(guardDiagnostics.exactContainerIds);
+  stage = "container-running";
+  guardDiagnostics.running = [
+    format(db, "{{.Name}}|{{.State.Running}}") === "/" + dbName + "|true",
+    format(storage, "{{.Name}}|{{.State.Running}}") === "/" + storageName + "|true",
+    format(gateway, "{{.Name}}|{{.State.Running}}") === "/" + gatewayName + "|true",
+  ];
+  require(guardDiagnostics.running.every(Boolean));
   // No environment values are inspected. A local project storage volume must
   // be fresh, dedicated, writable, and not shared with another container.
+  stage = "network-membership";
   const net = (id) => Object.keys(json(format(id, "{{json .NetworkSettings.Networks}}")));
-  require([db, storage, gateway].every(id => isDeepStrictEqual(net(id), [networkName])));
+  const observedNetworks = [db, storage, gateway].map(net);
+  guardDiagnostics.networkCounts = observedNetworks.map(names => names.length);
+  guardDiagnostics.exactProjectNetworks = observedNetworks.map(names => isDeepStrictEqual(names, [networkName]));
+  require(guardDiagnostics.exactProjectNetworks.every(Boolean));
+  stage = "gateway-binding";
   const ports = json(format(gateway, "{{json .NetworkSettings.Ports}}"));
-  require(Object.values(ports).flatMap(value => value || []).some(value =>
-    value.HostPort === port && ["127.0.0.1", "0.0.0.0"].includes(value.HostIp)));
+  guardDiagnostics.exactGatewayPort = Object.values(ports).flatMap(value => value || []).some(value =>
+    value.HostPort === port && ["127.0.0.1", "0.0.0.0"].includes(value.HostIp));
+  require(guardDiagnostics.exactGatewayPort);
+  stage = "storage-mount-shape";
   const mounts = json(format(storage, "{{json .Mounts}}"));
-  require(Array.isArray(mounts) && mounts.length === 1 &&
-    mounts[0].Type === "volume" && mounts[0].Name === volumeName &&
-    mounts[0].Destination === "/var/lib/storage" && mounts[0].RW === true);
+  guardDiagnostics.mountCount = Array.isArray(mounts) ? mounts.length : -1;
+  guardDiagnostics.mountChecks = Array.isArray(mounts) ? mounts.map(m => ({
+    volumeType: m.Type === "volume", expectedName: m.Name === volumeName,
+    expectedDestination: m.Destination === "/var/lib/storage", writable: m.RW === true,
+  })) : [];
+  require(guardDiagnostics.mountCount === 1 && guardDiagnostics.mountChecks.every(m =>
+    m.volumeType && m.expectedName && m.expectedDestination && m.writable));
+  stage = "storage-volume-users";
   const volumeUsers = docker("ps", "-a", "--no-trunc", "--filter", "volume=" + volumeName, "--format", "{{.ID}}").split("\n").filter(Boolean);
-  require(isDeepStrictEqual(volumeUsers, [storage]));
+  guardDiagnostics.exclusiveVolume = isDeepStrictEqual(volumeUsers, [storage]);
+  require(guardDiagnostics.exclusiveVolume);
 
   const sql = (input) => run("docker", ["--host", "unix:///var/run/docker.sock", "exec", "-i",
     db, "psql", "-X", "-w", "-h", "/var/run/postgresql", "-U", "postgres", "-d", "postgres",
@@ -178,8 +201,10 @@ try {
 } catch {
   // Only fixed stage, never raw provider response, credentials, URLs or logs.
   if (temp && path.isAbsolute(temp)) {
-    fs.writeFileSync(receiptPath, JSON.stringify({ ...baseReceipt, outcome: attempted ? "FAILED" : "NOT_EXECUTED", stage }) + "\n", { mode: 0o600, flag: "wx" });
+    fs.writeFileSync(receiptPath, JSON.stringify({ ...baseReceipt, outcome: attempted ? "FAILED" : "NOT_EXECUTED", stage, guardDiagnostics }) + "\n", { mode: 0o600, flag: "wx" });
   }
   console.log("PR359_CBA_LOCAL_STORAGE_BACKEND_PENDING stage=" + stage + " hosted=false");
+  // Only booleans and counts from fixed checks, never names, paths, ports or IDs.
+  console.log("PR359_CBA_LOCAL_STORAGE_GUARD_COUNTS " + JSON.stringify(guardDiagnostics));
   process.exitCode = 1;
 }
