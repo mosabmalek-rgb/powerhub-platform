@@ -10,6 +10,9 @@ import { createExpressMiddleware } from "@trpc/server/adapters/express";
 import { financialDepositCorrectionCandidateRouter } from "../server/financial-deposit-correction-candidate-router";
 import { createSubscriberDepositSubmitGuard } from "../client/src/lib/subscriber-deposit-submit-guard";
 import { powerhubRouter } from "../server/powerhub";
+import { verifyFirstCompanyInventoryFlow } from "./pr359-cba-first-company-inventory-flow";
+import { verifyFirstCompanyBillingFlow } from "./pr359-cba-first-company-billing-flow";
+import superjson from "superjson";
 import { powerhubStaffSuspensionRuntimeRouter } from "../server/powerhub-staff-suspension-runtime";
 import { protectedProcedure, router } from "../server/_core/trpc";
 import { requireSupabaseSiteRole, resolveSupabaseOfflineReadingEntitlement } from "../server/powerhub-supabase";
@@ -902,11 +905,11 @@ async function main(){
    });
    const ownerCall=async(route:string,bearer:string,input?:object,mutation=false)=>{
     const target=new URL("/api/trpc/"+route,origin);
-    if(input&&!mutation)target.searchParams.set("input",JSON.stringify({json:input}));
+    if(input&&!mutation)target.searchParams.set("input",JSON.stringify(superjson.serialize(input)));
     const response=await fetch(target,{
      method:mutation?"POST":"GET",signal:AbortSignal.timeout(15000),
      headers:{"content-type":"application/json","x-powerhub-device-id":ownerDevice,authorization:"Bearer "+bearer},
-     ...(mutation?{body:JSON.stringify({json:input})}:{}),
+     ...(mutation?{body:JSON.stringify(superjson.serialize(input))}:{}),
     });
     const payload=await response.json();
     return {status:response.status,data:payload.result?.data?.json,error:payload.error?.json?.data?.code};
@@ -1046,11 +1049,19 @@ async function main(){
    // no pre-seeded account, subscriber or financial rows are used here.
    const ownerCash=await ownerCall("powerhub.companyAccounts.create",readySession.access_token,{
     siteId,name:"CB-A Fixture Cash",accountType:"cash",phoneNumber:"0590000924",
-    openingBalance:0,siteIds:[siteId],
+    openingBalance:25,siteIds:[siteId],
    },true);
    assert.equal(ownerCash.status,200,"first-company owner account creation: "+ownerCash.error);
    const ownerAccountId=Number(ownerCash.data?.id);
    assert.ok(Number.isSafeInteger(ownerAccountId)&&ownerAccountId>0);
+   const ownerAccountBalance=async(expected:number)=>{
+    const result=await ownerCall("powerhub.companyAccounts.list",readySession.access_token,{siteId});
+    assert.equal(result.status,200,"first-company owner account list: "+result.error);
+    const cash=result.data.filter((a:{id:number})=>a.id===ownerAccountId);
+    assert.equal(cash.length,1);
+    assert.deepEqual([Number(cash[0].openingBalance),cash[0].balance],[25,expected]);
+   };
+   await ownerAccountBalance(25);
    const depositAccounts=await ownerCall("powerhub.subscribers.securityDepositReceiptAccounts",readySession.access_token,{siteId});
    assert.equal(depositAccounts.status,200,"first-company explicit deposit account selection: "+depositAccounts.error);
    assert.equal(depositAccounts.data.filter((a:{id:number;accountType:string})=>a.id===ownerAccountId&&a.accountType==="cash").length,1);
@@ -1076,7 +1087,7 @@ async function main(){
    const ownerDepositCounts=await cloneSql(`SELECT concat_ws('|',
     (SELECT count(*) FROM public.company_accounts WHERE tenant_id=${tenantId} AND id=${ownerAccountId} AND account_type='cash' AND is_active),
     (SELECT count(*) FROM public.company_account_sites WHERE tenant_id=${tenantId} AND account_id=${ownerAccountId} AND site_id=${siteId}),
-    (SELECT count(*) FROM public.subscribers WHERE tenant_id=${tenantId} AND site_id=${siteId} AND phone='0590000925'),
+    (SELECT count(*) FROM public.subscribers WHERE tenant_id=${tenantId} AND site_id=${siteId} AND phone='+970590000925'),
     (SELECT count(*) FROM public.subscribers WHERE tenant_id=${tenantId} AND site_id=${siteId} AND id=${ownerSubscriberId}),
     (SELECT count(*) FROM public.payments WHERE tenant_id=${tenantId} AND subscriber_id=${ownerSubscriberId} AND payment_purpose='security_deposit'),
     (SELECT count(*) FROM public.payments WHERE tenant_id=${tenantId} AND subscriber_id=${ownerSubscriberId} AND id=${ownerDepositPaymentId} AND amount=12.34 AND invoice_id IS NULL AND payment_purpose='security_deposit'),
@@ -1090,6 +1101,53 @@ async function main(){
    )`);
    assert.equal(ownerDepositCounts,"1|1|1|1|1|1|1|1|1|1|0|0|0");
    console.log("PR359_CBA_FIRST_COMPANY_OWNER_DEPOSIT_PASS mounted_owner=true real_local_gotrue=true explicit_account=true amount=12.34 exact_replay=true one_payment=true one_movement=true one_liability=true available_credit=0 automatic_gl=0 invoices=0 notifications=0 hosted=false release_authorized=false");
+   // Edit the same newly registered subscriber through the ordinary owner
+   // endpoint. Retain the canonical phone and committed deposit.
+   const ownerEdit=await ownerCall("powerhub.subscribers.update",readySession.access_token,{
+    siteId,id:ownerSubscriberId,fullName:"CB-A Fixture First Subscriber Updated",phone:"0590000925",
+    address:"CB-A Fixture Address",subscriptionType:"residential",serviceStatus:"active",clientOperationId:randomUUID(),
+   },true);
+   assert.equal(ownerEdit.status,200,"first-company subscriber edit: "+ownerEdit.error);
+   assert.equal(ownerEdit.data?.success,true);
+   assert.equal(await cloneSql(`SELECT count(*) FROM public.subscribers
+     WHERE tenant_id=${tenantId} AND site_id=${siteId} AND id=${ownerSubscriberId}
+       AND full_name='CB-A Fixture First Subscriber Updated' AND address='CB-A Fixture Address'
+       AND phone='+970590000925' AND service_status='active'`),"1");
+   const updatedBalance=await ownerCall("powerhub.subscribers.balanceSnapshot",readySession.access_token,{siteId,subscriberId:ownerSubscriberId});
+   assert.equal(updatedBalance.status,200);
+   assert.deepEqual([Number(updatedBalance.data?.availableCredit),Number(updatedBalance.data?.securityDeposit)],[0,12.34]);
+   console.log("PR359_CBA_FIRST_COMPANY_OWNER_EDIT_PASS same_subscriber=true normalized_phone=true refundable_balance_unchanged=true hosted=false");
+   // Ordinary manual funding and withdrawal are not subscriber receipts.
+   await ownerAccountBalance(37.34);
+   const ownerMovement=async(transactionType:"deposit"|"withdrawal",amount:number)=>{
+    const movementInput={siteId,accountId:ownerAccountId,transactionType,amount,
+      description:"CB-A fixture "+transactionType,operationKey:randomUUID()};
+    const written=await ownerCall("powerhub.companyAccounts.addMovement",readySession.access_token,movementInput,true);
+    assert.equal(written.status,200,"first-company manual "+transactionType+": "+written.error);
+    assert.equal(written.data?.replayed,false);
+    const id=Number(written.data?.id);
+    assert.ok(Number.isSafeInteger(id)&&id>0);
+    const repeated=await ownerCall("powerhub.companyAccounts.addMovement",readySession.access_token,movementInput,true);
+    assert.equal(repeated.status,200);
+    assert.deepEqual([repeated.data?.id,repeated.data?.replayed],[written.data?.id,true]);
+    return id;
+   };
+   const manualDeposit=await ownerMovement("deposit",10);
+   await ownerAccountBalance(47.34);
+   const manualWithdrawal=await ownerMovement("withdrawal",5);
+   await ownerAccountBalance(42.34);
+   assert.notEqual(manualDeposit,manualWithdrawal);
+   assert.equal(await cloneSql(`SELECT concat_ws('|',
+    (SELECT count(*) FROM public.company_accounts WHERE tenant_id=${tenantId} AND id=${ownerAccountId} AND opening_balance=25),
+    (SELECT count(*) FROM public.account_transactions WHERE tenant_id=${tenantId} AND account_id=${ownerAccountId} AND id=${manualDeposit} AND transaction_type='deposit' AND amount=10 AND related_payment_id IS NULL),
+    (SELECT count(*) FROM public.account_transactions WHERE tenant_id=${tenantId} AND account_id=${ownerAccountId} AND id=${manualWithdrawal} AND transaction_type='withdrawal' AND amount=5 AND related_payment_id IS NULL),
+    (SELECT count(*) FROM public.account_transactions WHERE tenant_id=${tenantId} AND account_id=${ownerAccountId} AND description IN ('CB-A fixture deposit','CB-A fixture withdrawal')),
+    (SELECT count(*) FROM public.payments WHERE tenant_id=${tenantId}),
+    (SELECT count(*) FROM public.notification_messages WHERE tenant_id=${tenantId})
+   )`),"1|1|1|2|1|0");
+   console.log("PR359_CBA_FIRST_COMPANY_OWNER_ACCOUNT_MOVEMENTS_PASS opening=25 deposit=10 withdrawal=5 subscriber_deposit=12.34 closing=42.34 exact_replay=true separate_receipt=true notifications=0 hosted=false release_authorized=false");
+   await verifyFirstCompanyInventoryFlow(ownerCall, readySession.access_token, siteId, tenantId, cloneSql);
+   await verifyFirstCompanyBillingFlow(ownerCall, readySession.access_token, siteId, tenantId, ownerAccountId, cloneSql);
    const companyEvidenceDir=process.env.RUNNER_TEMP, companyEvidenceRevision=process.env.GITHUB_SHA??"";
    assert.ok(companyEvidenceDir&&resolve(companyEvidenceDir)===companyEvidenceDir);
    assert.match(companyEvidenceRevision,/^[a-f0-9]{40}$/);
