@@ -268,14 +268,51 @@ export async function authenticateSupabaseRequest(
   return user;
 }
 
+type VerifiedCandidateContext = Readonly<{
+  user: SupabaseProfileUser;
+  authProjectUrl: string;
+  admin: ReturnType<typeof supabaseAdmin>;
+  isCurrent: () => boolean;
+}>;
+type CandidateRequestSlot = { tokenDigest: string; context?: VerifiedCandidateContext };
+const verifiedCandidateByRequest = new WeakMap<Pick<Request, "headers">, CandidateRequestSlot>();
+
+// Read-only lookup for an already verified exact request. There is no way to
+// register a client or a credential through the exported lookup.
+export function getVerifiedCandidateReadContext(
+  req: Pick<Request, "headers">,
+): VerifiedCandidateContext | undefined {
+  const slot = verifiedCandidateByRequest.get(req);
+  if (!slot) return undefined;
+  const header = req.headers.authorization;
+  if (typeof header !== "string" || !header.startsWith("Bearer ")) {
+    verifiedCandidateByRequest.delete(req);
+    return undefined;
+  }
+  const token = header.slice(7);
+  if (isInvalidSupabaseJwtEnvelope(token) || claimsCacheKey(token) !== slot.tokenDigest) {
+    verifiedCandidateByRequest.delete(req);
+    return undefined;
+  }
+  if (!slot.context) return undefined;
+  if (!slot.context.isCurrent()) {
+    verifiedCandidateByRequest.delete(req);
+    return undefined;
+  }
+  return slot.context;
+}
+
 /** Unmounted read-only candidate; no profile bootstrap or pending invitation processing. */
 export async function authenticateSupabaseRequestForCandidate(
   req: Pick<Request, "headers">,
-) {
+): Promise<VerifiedCandidateContext> {
+  verifiedCandidateByRequest.delete(req);
   const header = req.headers.authorization;
   if (typeof header !== "string" || !header.startsWith("Bearer ")) throw ForbiddenError("Missing Supabase access token");
   const token = header.slice(7);
   if (isInvalidSupabaseJwtEnvelope(token)) throw ForbiddenError("Invalid Supabase access token");
+  const slot: CandidateRequestSlot = { tokenDigest: claimsCacheKey(token) };
+  verifiedCandidateByRequest.set(req, slot);
 
   function config(): CandidateProjectConfig {
     const { url, publishableKey } = resolveSupabaseAuthProjectConfig();
@@ -284,17 +321,48 @@ export async function authenticateSupabaseRequestForCandidate(
     return { url, publishableKey, adminKey };
   }
   const pinned = Object.freeze(config());
+  function configCurrent() {
+    try { return sameCandidateProject(pinned, config()); }
+    catch { return false; }
+  }
+  // A newer verification or changed/expired credentials invalidates an older
+  // in-flight candidate before any further profile read or return.
+  function requireCurrentAttempt() {
+    const latestHeader = req.headers.authorization;
+    const latestToken = typeof latestHeader === "string" && latestHeader.startsWith("Bearer ")
+      ? latestHeader.slice(7) : null;
+    if (verifiedCandidateByRequest.get(req) !== slot ||
+        latestToken === null || isInvalidSupabaseJwtEnvelope(latestToken) ||
+        claimsCacheKey(latestToken) !== slot.tokenDigest || !configCurrent()) {
+      if (verifiedCandidateByRequest.get(req) === slot) verifiedCandidateByRequest.delete(req);
+      throw ForbiddenError("Invalid Supabase access token");
+    }
+  }
   const admin = supabaseAdmin();
-  if (!sameCandidateProject(pinned, config())) throw new Error("Supabase Auth configuration changed.");
+  requireCurrentAttempt();
   const claims = await measureB5Stage("jwtVerify", () =>
     getVerifiedSupabaseClaims(getSupabaseAuthClient(pinned.url, pinned.publishableKey), token));
-  if (!sameCandidateProject(pinned, config()) || typeof claims.sub !== "string" || !claims.sub
-    || typeof claims.email !== "string" || !claims.email || claims.role !== "authenticated") {
+  requireCurrentAttempt();
+  if (typeof claims.sub !== "string" || !claims.sub ||
+      typeof claims.email !== "string" || !claims.email || claims.role !== "authenticated") {
     throw ForbiddenError("Invalid Supabase access token");
   }
   const subject = claims.sub;
   const email = claims.email;
-  return completeVerifiedCandidateReadContext(pinned, config, admin, subject, (boundAdmin) =>
-    measureB5Stage("profileRead", () => withAuthUpstreamDeadline("auth.profileSync",
-      syncSupabaseProfile({ id: subject, email }, { bootstrap: false }, boundAdmin))));
+  let verified: VerifiedCandidateContext;
+  try {
+    verified = await completeVerifiedCandidateReadContext(pinned, config, admin, subject, (boundAdmin) =>
+      measureB5Stage("profileRead", () => withAuthUpstreamDeadline("auth.profileSync",
+        syncSupabaseProfile({ id: subject, email }, { bootstrap: false }, boundAdmin))));
+  } catch (error) {
+    requireCurrentAttempt();
+    throw error;
+  }
+  requireCurrentAttempt();
+  if (!verified.isCurrent()) {
+    verifiedCandidateByRequest.delete(req);
+    throw ForbiddenError("Invalid Supabase access token");
+  }
+  slot.context = verified;
+  return verified;
 }
