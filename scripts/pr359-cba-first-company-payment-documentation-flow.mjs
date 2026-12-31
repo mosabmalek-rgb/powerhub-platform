@@ -4,9 +4,10 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { provePaymentDocumentationHttp } from "./pr359-cba-payment-documentation-http.mjs";
+import { submitEntitledPaymentDocumentationBrowser } from "./pr359-cba-public-payment-documentation-browser.mjs";
 
 export async function verifyFirstCompanyPaymentDocumentationFlow({
-  ownerCall, publicCall, platformBearer, ownerBearer, tenantId, siteId, accountId, cloneSql,
+  ownerCall, publicCall, platformBearer, ownerBearer, tenantId, siteId, accountId, cloneSql, appOrigin,
 }) {
   assert.equal(process.env.GITHUB_ACTIONS,"true");
   assert.equal(process.env.GITHUB_REF,"refs/heads/test/cba-runtime-integration-20261207");
@@ -40,7 +41,7 @@ export async function verifyFirstCompanyPaymentDocumentationFlow({
   assert.match(before,/^[a-f0-9]{32}$/);
   const oldBlock=process.env.POWERHUB_BLOCK_REAL_SMS;
   process.env.POWERHUB_BLOCK_REAL_SMS="true";
-  let offerInstalled=false,offerAttempted=false,controlTouched=false;
+  let offerInstalled=false,offerAttempted=false,controlTouched=false,browserVerified=false;
   try {
     // Exact same temporary synthetic offer design already exercised by the
     // previous first-company proof (advanced paymentDocumentationPolicy addon).
@@ -91,8 +92,11 @@ export async function verifyFirstCompanyPaymentDocumentationFlow({
     assert.equal(related.length,1);
     assert.deepEqual([related[0].id,Number(related[0].totalAmount),Number(related[0].paidAmount),Number(related[0].balanceDue)],[invoiceId,20,0,20]);
     const invoiceNo=related[0].invoiceNo;
-    await provePaymentDocumentationHttp({tenantId,siteId,invoiceId,subscriberId,readingId,accountId,invoiceNo,
-      ownerCall:owner,publicCall,cloneSql,afterApproved:async token=>{
+    const browserProof=process.env.CBA_PAYMENT_DOC_BROWSER_PROOF==="1";
+    const verified=await provePaymentDocumentationHttp({tenantId,siteId,invoiceId,subscriberId,readingId,accountId,invoiceNo,
+      ownerCall:owner,publicCall,cloneSql,
+      browserSubmit:browserProof?input=>submitEntitledPaymentDocumentationBrowser({appOrigin,...input}):undefined,
+      afterApproved:async token=>{
         const disabled=await call(admin,"setTenantFeatureControl",{...controlInput,status:"disabled",reason:"CB-A synthetic ordinary payment documentation disable"},true);
         assert.deepEqual([Number(disabled.tenantId),disabled.featureKey,disabled.status],[tenantId,"payment_documentation","disabled"]);
         const off=await entitlement();
@@ -100,6 +104,8 @@ export async function verifyFirstCompanyPaymentDocumentationFlow({
         const stillOpens=await call(publicCall,"invoices.publicByToken",{token});
         assert.deepEqual([Number(stillOpens.invoice?.id),stillOpens.paymentDocumentationAvailable],[invoiceId,false]);
       }});
+    browserVerified=verified.browserVerified;
+    assert.equal(browserVerified,browserProof);
     assert.equal(await cloneSql(`SELECT count(*) FROM public.notification_messages WHERE tenant_id=${tenantId}
       AND (provider_message_id IS NOT NULL OR provider_request_started_at IS NOT NULL OR status IN ('submitted','delivered','read'))`),"0");
   } finally {
@@ -145,5 +151,5 @@ export async function verifyFirstCompanyPaymentDocumentationFlow({
   assert.equal(await cloneSql(`SELECT
     (NOT EXISTS(SELECT FROM public.tenant_feature_controls WHERE tenant_id=${tenantId} AND feature_key='payment_documentation')
      AND NOT EXISTS(SELECT FROM public.tenant_feature_entitlements WHERE tenant_id=${tenantId} AND feature_key='payment_documentation'))`),"t");
-  console.log("PR359_CBA_ORDINARY_PAYMENT_DOCUMENTATION_FEATURE_ROUNDTRIP_PASS actual_admin_enable=true actual_admin_disable=true ordinary_owner_approval=true distinct_invoice=true synthetic_catalog_restored=true provider_started=0 hosted=false browser_verified=false release_authorized=false");
+  console.log("PR359_CBA_ORDINARY_PAYMENT_DOCUMENTATION_FEATURE_ROUNDTRIP_PASS actual_admin_enable=true actual_admin_disable=true ordinary_owner_approval=true distinct_invoice=true synthetic_catalog_restored=true provider_started=0 hosted=false browser_verified="+browserVerified+" release_authorized=false");
 }

@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 
 export async function provePaymentDocumentationHttp({
-  tenantId, siteId, invoiceId, subscriberId, readingId, accountId, invoiceNo, ownerCall, publicCall, cloneSql, afterApproved,
+  tenantId, siteId, invoiceId, subscriberId, readingId, accountId, invoiceNo, ownerCall, publicCall, cloneSql, afterApproved, browserSubmit,
 }) {
   assert.equal(process.env.GITHUB_ACTIONS,"true");
   assert.equal(process.env.GITHUB_REF,"refs/heads/test/cba-runtime-integration-20261207");
@@ -59,7 +59,9 @@ export async function provePaymentDocumentationHttp({
 
   // Same ordinary cash form contract; no image or sender phone is required for cash.
   const amount=5;
-  const submitted=await positive(publicCall,"paymentDocumentation.publicSubmit",{
+  // The opt-in real browser invokes the same endpoint once; there is no
+  // HTTP fallback or second submission if its outcome is uncertain.
+  const submitted=browserSubmit?await browserSubmit({token,accountId,amount}):await positive(publicCall,"paymentDocumentation.publicSubmit",{
     token,destinationAccountId:accountId,paymentAmount:amount,paymentMethod:"cash",
     referenceNo:"CBA-PAYDOC-"+randomUUID(),clientOperationId:randomUUID(),
   },true);
@@ -118,7 +120,92 @@ export async function provePaymentDocumentationHttp({
     sqlstateSource:"existing_sanitized_approval_warning_only",
     queueAcceptance:false,releaseAuthorized:false,
   }));
+  // The independently observed restored body has the mixed bigint/integer
+  // advisory overload that does not exist. Prove exactly one replacement in
+  // the disposable clone's rollback transaction, with ordinary RPC checks.
+  assert.equal(after.receiptQueueRows,0,"this witness requires the original unqueued synthetic receipt");
+  assert.equal(receiptQueueCatalog.definitionMd5,"591abf82b6b1cda1eba4c2272601e718");
+  const queueCatalogSignature="public.powerhub_queue_payment_sms(bigint,bigint,bigint,text,bigint,bigint,text,text)";
+  const queueCatalogSnapshot=()=>cloneSql(`SELECT jsonb_build_object(
+    'definitionSha256',encode(sha256(convert_to(pg_get_functiondef(p.oid),'UTF8')),'hex'),
+    'metadata',md5(jsonb_build_array(p.proowner,p.proacl,p.prosecdef,p.proconfig,p.provolatile,p.proparallel)::text))
+    FROM pg_proc p WHERE p.oid=to_regprocedure('${queueCatalogSignature}')`);
+  const originalQueueCatalog=JSON.parse(await queueCatalogSnapshot());
+  const repairedReceipt=JSON.parse(await cloneSql(`
+    DO $repair$
+    DECLARE original text; corrected text;
+      old_anchor constant text := 'pg_advisory_xact_lock(p_tenant_id, hashtext(trim(p_operation_key)))';
+      new_anchor constant text := 'pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(pg_catalog.format(''powerhub:payment-sms:%s:%s'', p_tenant_id, trim(p_operation_key)), 0))';
+    BEGIN
+      SELECT pg_get_functiondef(to_regprocedure('${queueCatalogSignature}')) INTO STRICT original;
+      IF md5(original) IS DISTINCT FROM '591abf82b6b1cda1eba4c2272601e718'
+         OR length(original)-length(replace(original,old_anchor,'')) <> length(old_anchor)
+      THEN RAISE EXCEPTION 'exact queue body or single repair anchor changed'; END IF;
+      corrected:=replace(original,old_anchor,new_anchor);
+      EXECUTE corrected;
+      IF pg_get_functiondef(to_regprocedure('${queueCatalogSignature}')) IS DISTINCT FROM corrected
+      THEN RAISE EXCEPTION 'queue definition differs beyond intended replacement'; END IF;
+    END $repair$;
+    SET LOCAL ROLE service_role;
+    DO $observe$
+    DECLARE actor bigint; first_message bigint; replay_message bigint;
+      state text; reason text; outcome text; row_count integer;
+    BEGIN
+      SELECT reviewed_by_user_id INTO STRICT actor FROM public.payment_documentation_requests
+       WHERE id=${requestId} AND tenant_id=${tenantId} AND site_id=${siteId}
+         AND invoice_id=${invoiceId} AND payment_id=${paymentId} AND status='approved';
+      IF actor IS NULL THEN RAISE EXCEPTION 'ordinary approved receipt actor missing'; END IF;
+      BEGIN
+        SELECT q.notification_id INTO STRICT first_message
+          FROM public.powerhub_queue_payment_sms(actor,${tenantId},${siteId},'payment_received',
+            ${invoiceId},${paymentId},'payment_receipt:${paymentId}','CB-A synthetic payment receipt') q;
+        SELECT q.notification_id INTO STRICT replay_message
+          FROM public.powerhub_queue_payment_sms(actor,${tenantId},${siteId},'payment_received',
+            ${invoiceId},${paymentId},'payment_receipt:${paymentId}','CB-A synthetic payment receipt') q;
+        IF first_message IS NULL OR replay_message IS DISTINCT FROM first_message
+        THEN RAISE EXCEPTION 'queue replay identity mismatch'; END IF;
+        outcome:='one_pending_replayed'; state:='00000';
+      EXCEPTION WHEN OTHERS THEN
+        GET STACKED DIAGNOSTICS state=RETURNED_SQLSTATE,reason=MESSAGE_TEXT;
+        outcome:=CASE
+          WHEN state='P0001' AND reason='SMS_CHANNEL_DISABLED' THEN 'channel_disabled'
+          WHEN state='P0001' AND reason='SMS_FEATURE_DISABLED' THEN 'feature_disabled'
+          WHEN state='P0001' AND reason='MESSAGING_PERMISSION_REQUIRED' THEN 'permission_denied'
+          WHEN state='55000' AND reason='CB_A_COMBINED_LANE_NOT_APPROVED' THEN 'lane_closed'
+          ELSE 'unexpected_failure' END;
+      END;
+      SELECT count(*) INTO row_count FROM public.notification_messages
+       WHERE tenant_id=${tenantId} AND invoice_id=${invoiceId} AND channel='sms'
+         AND event_type='payment_received' AND operation_key='payment_receipt:${paymentId}'
+         AND status='pending' AND provider_request_started_at IS NULL AND provider_message_id IS NULL;
+      IF row_count IS DISTINCT FROM CASE WHEN outcome='one_pending_replayed' THEN 1 ELSE 0 END
+      THEN RAISE EXCEPTION 'receipt queue outcome inconsistent'; END IF;
+      PERFORM set_config('cba.receipt_lock_witness',jsonb_build_object(
+        'outcome',outcome,'sqlstate',state,'pendingRows',row_count)::text,true);
+    END $observe$;
+    RESET ROLE;
+    SELECT jsonb_build_object(
+      'observation',current_setting('cba.receipt_lock_witness')::jsonb,
+      'definitionSha256',encode(sha256(convert_to(pg_get_functiondef(p.oid),'UTF8')),'hex'),
+      'metadata',md5(jsonb_build_array(p.proowner,p.proacl,p.prosecdef,p.proconfig,p.provolatile,p.proparallel)::text))
+    FROM pg_proc p WHERE p.oid=to_regprocedure('${queueCatalogSignature}')
+  `,{rollback:true}));
+  assert.notEqual(repairedReceipt.definitionSha256,originalQueueCatalog.definitionSha256);
+  assert.equal(repairedReceipt.metadata,originalQueueCatalog.metadata,"queue function ownership and ACL unchanged");
+  assert.deepEqual(JSON.parse(await queueCatalogSnapshot()),originalQueueCatalog,"rollback restores exact queue catalog");
+  assert.equal(await cloneSql(`SELECT count(*) FROM public.notification_messages
+     WHERE tenant_id=${tenantId} AND invoice_id=${invoiceId} AND channel='sms'
+       AND event_type='payment_received' AND operation_key='payment_receipt:${paymentId}'`),"0","no committed receipt queue row");
+  assert.equal(await cloneSql(`SELECT count(*) FROM public.notification_messages
+    WHERE tenant_id=${tenantId} AND (provider_message_id IS NOT NULL OR provider_request_started_at IS NOT NULL
+      OR status IN ('submitted','delivered','read'))`),String(before.providerAttempts),"provider attempt count unchanged after rollback");
+  console.log("PR359_CBA_PAYMENT_RECEIPT_LOCK_REPAIR_ROLLBACK",JSON.stringify({
+    ...repairedReceipt.observation,originalSha256:originalQueueCatalog.definitionSha256,
+    repairedSha256:repairedReceipt.definitionSha256,metadataUnchanged:true,
+    rollbackRestored:true,providerAttemptsUnchanged:true,releaseAuthorized:false,
+  }));
+  assert.notEqual(repairedReceipt.observation.outcome,"unexpected_failure","corrected RPC must succeed or reach a recognized ordinary admission denial");
   if(afterApproved) await afterApproved(token);
   console.log("PR359_CBA_ORDINARY_PUBLIC_PAYMENT_DOCUMENTATION_HTTP_PASS local_invoice=true cash_form=true pending_no_payment=true authorized_approval=true one_payment=true one_movement=true invoice_reconciled=true hosted=false provider_attempts_unchanged=true");
-  return {invoiceLinkOpened:true,publicCashDocumentSubmitted:true,ownerApproved:true,pendingHadNoPayment:true,invoiceReconciled:true,providerAttemptsUnchanged:true,hosted:false,browserVerified:false,releaseAuthorized:false};
+  return {invoiceLinkOpened:true,publicCashDocumentSubmitted:true,ownerApproved:true,pendingHadNoPayment:true,invoiceReconciled:true,providerAttemptsUnchanged:true,hosted:false,browserVerified:typeof browserSubmit==="function",releaseAuthorized:false};
 }

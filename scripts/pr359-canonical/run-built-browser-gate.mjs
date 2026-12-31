@@ -85,6 +85,8 @@ let coldReceiptReconnect=false;
 let blockedWorkerUpdateChecks=0;
 const unexpectedColdResources=new Set();
 let unavailable = false;
+// Static fixture phase labels for transport diagnostics, never script or payload data.
+let cdpPhase="bootstrap";
 // Armed only after the real disposable mounted browser captures its own draft.
 let mountedReview;
 // Set only from the real disposable owner's successful clipboard action;
@@ -356,7 +358,9 @@ try {
     });
     const send=(method,params,sessionId)=>new Promise((done,fail)=>{
       const id=++nextId;
-      const timer=setTimeout(()=>{pending.delete(id);fail(new Error("Chromium timed out: "+method));},8000);
+      const timer=setTimeout(()=>{pending.delete(id);fail(new Error("Chromium timed out: "+method+
+        " phase="+cdpPhase+" socket_state="+socket.readyState+" browser_running="+
+        Boolean(child?.pid&&child.exitCode===null&&child.signalCode===null)));},8000);
       pending.set(id,response=>{
         clearTimeout(timer);pending.delete(id);
         response.error?fail(new Error(response.error.message)):done(response.result);
@@ -382,6 +386,7 @@ try {
 
   // Force concurrent first-time key generation in two real same-origin tabs.
   // The synthetic identity never enters the application, auth server or active profile.
+  cdpPhase="isolated-key-fixture";
   const isolatedFixture=await connectTarget(await (await fetch("http://127.0.0.1:"+port+"/json/version")).json());
   let durableReviewAcknowledgement;
   let mountedFieldQueueEvidence,verificationOnlyReconnectVerified=false,sameCycleRecoveryEvidence;
@@ -666,7 +671,9 @@ try {
     isolatedFixture.socket.close();
   }
 
+  cdpPhase="workspace-cold-navigation";
   await navigate("cold");
+  cdpPhase="workspace-worker-control";
   await until("Production service worker did not claim the document", () =>
     evaluate('navigator.serviceWorker.controller?.scriptURL.endsWith("/sw.js?v=9")'));
   if(realAuth){
@@ -1309,8 +1316,10 @@ try {
     }
   }else{
   // Revisit once after control so the browser loads and stores real build chunks.
+  cdpPhase="workspace-warm-navigation";
   await navigate("warm");
   unavailable = true;
+  cdpPhase="workspace-origin-loss-navigation";
   await navigate("origin-down");
   assert.ok(offlineNavigations.has("/workspace?origin-down"), "offline navigation did not encounter the disabled origin");
   assert.deepEqual(applicationCalls, [], "unauthenticated route attempted tRPC requests");

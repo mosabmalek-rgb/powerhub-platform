@@ -252,6 +252,8 @@ jobs:
           cba_require_reviewed_disposable_image "$observed" "$observed_id"
           echo "POWERHUB_CBA_LOCAL_STACK_START profile=independent build=17.12.0.012 seconds=$SECONDS"
       - name: Import and compare expanded schema independently
+        env:
+          CBA_PAYMENT_DOC_BROWSER_PROOF: ${{ contains(github.event.head_commit.message, '[public-payment-doc-browser]') && '1' || '0' }}
         run: bash scripts/pr359-cba-independent-restore.sh
       - name: Record exact pgcrypto managed custody from the disposable provider
         run: |
@@ -593,6 +595,21 @@ jobs:
         with:
           name: cba-native-local-rest
           path: ${{ runner.temp }}/cba-native-local-rest-evidence.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Verify native local synthetic Auth and REST linkage
+        if: success() && contains(github.event.head_commit.message, '[native-auth-linkage]') && contains(github.event.head_commit.message, '[native-staff-rest]')
+        continue-on-error: true
+        env:
+          POWERHUB_CBA_NATIVE_REST_PROOF: '1'
+          POWERHUB_CBA_NATIVE_AUTH_LINKAGE_PROOF: '1'
+        run: node scripts/pr359-cba-native-auth-linkage-local.mjs
+      - name: Upload separate native Auth linkage receipt
+        if: always() && contains(github.event.head_commit.message, '[native-auth-linkage]')
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-native-local-auth-linkage
+          path: ${{ runner.temp }}/cba-native-local-auth-linkage-evidence.json
           if-no-files-found: ignore
           retention-days: 14
       - name: Install exact application dependencies for isolated Storage API authorization

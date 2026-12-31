@@ -1181,7 +1181,7 @@ async function main(){
     return {status:response.status,data:payload.result?.data?.json,error:payload.error?.json?.data?.code};
    };
    await verifyFirstCompanyPaymentDocumentationFlow({ownerCall:paymentCohortCall,publicCall:publicDocumentationCall,
-    platformBearer:access,ownerBearer:readySession.access_token,tenantId,siteId,accountId:ownerAccountId,cloneSql});
+    platformBearer:access,ownerBearer:readySession.access_token,tenantId,siteId,accountId:ownerAccountId,cloneSql,appOrigin:origin});
    await verifyFirstCompanyExpensesFlow(ownerCall, readySession.access_token, siteId, tenantId, ownerAccountId, cloneSql);
    await verifyFirstCompanyHrFlow(ownerCall, readySession.access_token, siteId, tenantId, cloneSql);
    // Release only this synthetic owner's normal HTTP device so the fresh
