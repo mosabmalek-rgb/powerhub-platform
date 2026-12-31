@@ -34,25 +34,72 @@ start=$(date -u +%FT%TZ)
 # Existing fresh local provider probe rolled back all changes. Never fence/kill worker.
 cat > "$work/guard.sql" <<'SQL'
 DO $inert$
+DECLARE failed text[];
 BEGIN
- IF current_database()<>'postgres' OR current_user<>'postgres' OR session_user<>current_user OR inet_server_addr() IS NOT NULL OR pg_is_in_recovery()
- OR current_setting('server_version_num')<>'170012' OR current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'on'
- OR current_setting('cron.database_name',true) IS DISTINCT FROM 'postgres' OR current_setting('pg_net.database_name',true) IS DISTINCT FROM 'postgres'
- OR EXISTS(SELECT FROM pg_roles WHERE rolname=current_user AND (rolsuper OR NOT rolbypassrls))
- OR EXISTS(SELECT FROM pg_extension WHERE extname IN ('pg_cron','pg_net'))
- OR to_regnamespace('cron') IS NOT NULL OR to_regnamespace('net') IS NOT NULL
- OR to_regclass('cron.job') IS NOT NULL OR to_regclass('cron.job_run_details') IS NOT NULL
- OR to_regclass('net.http_request_queue') IS NOT NULL OR to_regclass('net._http_response') IS NOT NULL
- OR EXISTS(SELECT FROM pg_stat_activity WHERE backend_type='client backend' AND client_addr IS NOT NULL)
- OR EXISTS(SELECT FROM pg_prepared_xacts) OR EXISTS(SELECT FROM auth.users) OR EXISTS(SELECT FROM storage.buckets)
- OR (SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND backend_type='pg_cron launcher')<>1
- OR (SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND backend_type='pg_net 0.20.4 worker')<>1
- OR EXISTS(SELECT FROM pg_stat_activity WHERE backend_type ILIKE '%cron%' AND backend_type<>'pg_cron launcher')
- THEN RAISE EXCEPTION 'CBA_UNPARKED_SEMANTIC_BOUNDARY_DENIED'; END IF;
+ SELECT array_remove(ARRAY[
+ CASE WHEN current_database()<>'postgres' THEN 'database' END,
+ CASE WHEN current_user<>'postgres' THEN 'current_user' END,
+ CASE WHEN session_user<>current_user THEN 'session_user' END,
+ CASE WHEN inet_server_addr() IS NOT NULL THEN 'server_socket' END,
+ CASE WHEN pg_is_in_recovery() THEN 'recovery' END,
+ CASE WHEN current_setting('server_version_num')<>'170012' THEN 'version' END,
+ CASE WHEN current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'on' THEN 'cron_launch_active_jobs' END,
+ CASE WHEN current_setting('cron.database_name',true) IS DISTINCT FROM 'postgres' THEN 'cron_database_name' END,
+ CASE WHEN current_setting('pg_net.database_name',true) IS DISTINCT FROM 'postgres' THEN 'pg_net_database_name' END,
+ CASE WHEN EXISTS(SELECT FROM pg_roles WHERE rolname=current_user AND (rolsuper OR NOT rolbypassrls)) THEN 'postgres_role_flags' END,
+ CASE WHEN EXISTS(SELECT FROM pg_extension WHERE extname IN ('pg_cron','pg_net')) THEN 'worker_extensions' END,
+ CASE WHEN to_regnamespace('cron') IS NOT NULL THEN 'cron_namespace' END,
+ CASE WHEN to_regnamespace('net') IS NOT NULL THEN 'net_namespace' END,
+ CASE WHEN to_regclass('cron.job') IS NOT NULL THEN 'cron_job_relation' END,
+ CASE WHEN to_regclass('cron.job_run_details') IS NOT NULL THEN 'cron_run_relation' END,
+ CASE WHEN to_regclass('net.http_request_queue') IS NOT NULL THEN 'net_queue_relation' END,
+ CASE WHEN to_regclass('net._http_response') IS NOT NULL THEN 'net_response_relation' END,
+ CASE WHEN EXISTS(SELECT FROM pg_stat_activity WHERE backend_type='client backend' AND client_addr IS NOT NULL) THEN 'tcp_client_remaining' END,
+ CASE WHEN EXISTS(SELECT FROM pg_prepared_xacts) THEN 'prepared_transactions' END,
+ CASE WHEN EXISTS(SELECT FROM auth.users) THEN 'auth_users' END,
+ CASE WHEN EXISTS(SELECT FROM storage.buckets) THEN 'storage_buckets' END,
+ CASE WHEN (SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND backend_type='pg_cron launcher')<>1 THEN 'cron_launcher_count' END,
+ CASE WHEN (SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND backend_type='pg_net 0.20.4 worker')<>1 THEN 'pg_net_worker_count' END,
+ CASE WHEN EXISTS(SELECT FROM pg_stat_activity WHERE backend_type ILIKE '%cron%' AND backend_type<>'pg_cron launcher') THEN 'extra_cron_worker' END
+ ]::text[],NULL) INTO failed;
+ IF cardinality(failed)>0 THEN RAISE EXCEPTION 'CBA_UNPARKED_SEMANTIC_BOUNDARY_DENIED' USING DETAIL=array_to_string(failed,','); END IF;
 END $inert$;
 SQL
-for ((i=0;i<20;i++)); do [[ "$(sql -qAt -c "SELECT NOT EXISTS(SELECT FROM pg_stat_activity WHERE backend_type='client backend' AND client_addr IS NOT NULL);" </dev/null)" == t ]] && break; sleep .25; done
+for ((i=0;i<240;i++)); do [[ "$(sql -qAt -c "SELECT NOT EXISTS(SELECT FROM pg_stat_activity WHERE backend_type='client backend' AND client_addr IS NOT NULL);" </dev/null)" == t ]] && break; sleep .25; done
+sql -qAt -c "SELECT jsonb_build_object('cronLaunch',current_setting('cron.launch_active_jobs',true)='on','cronDb',current_setting('cron.database_name',true)='postgres','netDb',current_setting('pg_net.database_name',true)='postgres','roleSuper',(SELECT rolsuper FROM pg_roles WHERE rolname=current_user),'roleBypass',(SELECT rolbypassrls FROM pg_roles WHERE rolname=current_user),'statsMember',pg_has_role(current_user,'pg_read_all_stats','MEMBER'),'tcpCount',(SELECT count(*) FROM pg_stat_activity WHERE backend_type='client backend' AND client_addr IS NOT NULL),'workers',(SELECT coalesce(jsonb_agg(jsonb_build_object('cronType',backend_type='pg_cron launcher','cronApp',application_name='pg_cron launcher','netType',backend_type='pg_net 0.20.4 worker','netApp',application_name='pg_net 0.20.4 worker','targetDb',datname=current_database())), '[]'::jsonb) FROM pg_stat_activity WHERE coalesce(backend_type,'')~*'(cron|pg_net)' OR coalesce(application_name,'')~*'^pg[_ -]?(cron|net)'))" </dev/null | tee "$RUNNER_TEMP/cba-disposable-provider-build/unparked-guard-diagnostics.json"
+# Capture only the single exact, non-secret provider DDL handler from this
+# disconnected disposable image, never any hosted definition, role secret or
+# request data. Published tagged source differs from the observed image.
+# Keep the reviewed predicate unchanged until its complete local body is reviewed.
+sql -qAt <<'SQL' > "$RUNNER_TEMP/cba-disposable-provider-build/unparked-local-net-hook-review.json"
+SELECT jsonb_build_object('format','powerhub-cba-disposable-net-hook-exact-review-v1',
+ 'body',p.prosrc,'definition',pg_get_functiondef(p.oid),
+ 'bodySha256',encode(sha256(convert_to(p.prosrc,'UTF8')),'hex'),
+ 'definitionSha256',encode(sha256(convert_to(pg_get_functiondef(p.oid),'UTF8')),'hex'),
+ 'disposableOnly',true,'hosted',false)::text
+FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+JOIN pg_event_trigger e ON e.evtfoid=p.oid
+WHERE n.nspname='extensions' AND p.proname='grant_pg_net_access' AND e.evtname='issue_pg_net_access'
+ AND current_database()='postgres' AND current_user='postgres' AND session_user=current_user
+ AND inet_server_addr() IS NULL AND NOT pg_is_in_recovery() AND current_setting('server_version_num')='170012'
+ AND pg_get_userbyid(p.proowner)='supabase_admin'
+ AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='6643547db9e172d225b347cc5473776165a91c2ae6d346c51bf90be143250c19'
+ AND encode(sha256(convert_to(pg_get_functiondef(p.oid),'UTF8')),'hex')='159e0cf1781d6487641862d1b91ba1cf9e83fb7a3ca888c7fabf5de783c4c68e';
+SQL
+node --input-type=module - "$RUNNER_TEMP/cba-disposable-provider-build/unparked-local-net-hook-review.json" <<'JS'
+import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';import {createHash} from 'node:crypto';
+const x=JSON.parse(readFileSync(process.argv[2],'utf8')),h=s=>createHash('sha256').update(s,'utf8').digest('hex');
+assert.equal(x.bodySha256,'6643547db9e172d225b347cc5473776165a91c2ae6d346c51bf90be143250c19');
+assert.equal(x.definitionSha256,'159e0cf1781d6487641862d1b91ba1cf9e83fb7a3ca888c7fabf5de783c4c68e');
+assert.equal(h(x.body),x.bodySha256);assert.equal(h(x.definition),x.definitionSha256);
+assert.equal(x.disposableOnly,true);assert.equal(x.hosted,false);
+console.log('PR359_CBA_DISPOSABLE_NET_HOOK_EXACT_BYTES_RECORDED review_required=true hosted=false');
+JS
 sql -q -f - < "$work/guard.sql"
+# The exact local handler differs from the tagged release and the earlier
+# reviewed hook. This pass is diagnostic only until full control-flow review.
+echo 'PR359_CBA_UNPARKED_LOCAL_HOOK_REVIEW_REQUIRED; no schema DDL executed' >&2
+exit 1
 [[ "$(sql -qAt -c "SELECT to_regnamespace('private') IS NULL AND to_regnamespace('powerhub_private') IS NULL AND NOT EXISTS(SELECT FROM pg_tables WHERE schemaname IN ('public','private','powerhub_private')) AND NOT EXISTS(SELECT FROM pg_extension WHERE extname='pg_trgm');" </dev/null)" == t ]]
 sql -qAt -c "SELECT jsonb_object_agg(name,default_version ORDER BY name) FROM pg_available_extensions WHERE name IN ('pg_cron','pg_net');" </dev/null > "$work/worker-defaults.json"
 docker_local exec "$id" pg_dump -w -h /var/run/postgresql -U postgres -d postgres --schema-only --schema=public --strict-names --format=plain --no-comments --no-security-labels > "$work/baseline-public.sql"
