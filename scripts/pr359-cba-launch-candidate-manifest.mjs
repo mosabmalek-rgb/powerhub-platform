@@ -54,6 +54,20 @@ export function validatePreparedBoundary(prepared,revision,digest){
  assert.equal(prepared.routines.length,15);assert.equal(new Set(prepared.routines.map(x=>x.identity)).size,15);
 }
 
+export function derivePermanentLaunchBodyPins(draftSql,kernel,prepared,revision,repairedSha){
+ assert.equal(sha(draftSql),repairedSha);validatePreparedBoundary(prepared,revision,repairedSha);
+ const dump=Buffer.from(draftSql).toString("utf8"),headings=[...dump.matchAll(/^-- Name: (.+); Type: ([^;]+); Schema: ([^;]+); Owner: (.+)$/gm)];
+ return extractLaunchLanePins(kernel).map(p=>{
+  const name=p.signature.split("(")[0];const hit=one(headings.map((h,i)=>({h,i})).filter(({h})=>h[2]==="FUNCTION"&&h[3]==="public"&&h[1].startsWith(name+"(")),"exact public function section");
+  assert.equal(hit.h[4],"postgres");const section=dump.slice(hit.h.index,headings[hit.i+1]?.index??dump.length);const body=one([...section.matchAll(/\bAS (\$[a-zA-Z_0-9]*\$)([\s\S]*?)\1;/g)],"one function body")[2];assert.equal(sha(body),p.before);
+  const observed=one(prepared.routines.filter(x=>observedSignature(x.identity)===p.signature),"prepared routine identity");assert.equal(observed.lane,p.lane);assert.equal(observed.owner,"postgres");assert.equal(observed.browserExecute,false);assert.equal(observed.serviceExecute,p.lane!=="queue");
+  const preparedBody=exact(body,p.anchor,p.replacement);assert.equal(sha(preparedBody),observed.bodySha256,"measured prepared body mismatch");
+  const permanent=p.locked?"powerhub_private.cba_launch_admits_locked":"powerhub_private.cba_launch_admits";const proposed=exact(preparedBody,`cba_combined_admission_probe.${p.locked?"admits_locked":"admits"}`,permanent);
+  assert.ok(!proposed.includes("cba_combined_admission_probe")&&!proposed.includes("CBA_DISPOSABLE_ONLY")&&!proposed.includes("CBA_OFFLINE_FENCE_DISPOSABLE_ONLY"));
+  return {identity:"public."+p.signature,lane:p.lane,locked:p.locked,original:p.original,originalBodySha256:p.before,anchorSha256:sha(p.anchor),preparedBodySha256:sha(preparedBody),permanentBodySha256:sha(proposed),securityDefiner:observed.securityDefiner,serviceExecute:observed.serviceExecute};
+ });
+}
+
 export function bindLaunchCandidate({revision,archive,catalog,receipt,sourceInventory,kernel,prepared,origin}){
  assert.ok(hex(revision,40));assert.equal(sourceInventory.revision,revision);assert.equal(sourceInventory.candidateOnly,true);assert.equal(sourceInventory.releaseAuthorized,false);
  const target=cleanSupabaseOrigin(origin);assert.equal(origin,target);assert.equal(target,reviewedLaunchOrigin);
@@ -61,17 +75,12 @@ export function bindLaunchCandidate({revision,archive,catalog,receipt,sourceInve
  const verified=verifyRepairedPackageReceipt(revision,archive,catalog,receipt);
  const {draftSql}=composePackageRepairs(archive,sha(archive));assert.equal(sha(draftSql),verified.repairedDraftSha256);
  validatePreparedBoundary(prepared,revision,verified.repairedDraftSha256);
- const dump=Buffer.from(draftSql).toString("utf8"),headings=[...dump.matchAll(/^-- Name: (.+); Type: ([^;]+); Schema: ([^;]+); Owner: (.+)$/gm)];
- const rows=extractLaunchLanePins(kernel).map(p=>{
-  const name=p.signature.split("(")[0];const hit=one(headings.map((h,i)=>({h,i})).filter(({h})=>h[2]==="FUNCTION"&&h[3]==="public"&&h[1].startsWith(name+"(")),"exact public function section");
-  assert.equal(hit.h[4],"postgres");const section=dump.slice(hit.h.index,headings[hit.i+1]?.index??dump.length);const body=one([...section.matchAll(/\bAS (\$[a-zA-Z_0-9]*\$)([\s\S]*?)\1;/g)],"one function body")[2];assert.equal(sha(body),p.before);
-  const observed=one(prepared.routines.filter(x=>observedSignature(x.identity)===p.signature),"prepared routine identity");assert.equal(observed.lane,p.lane);assert.equal(observed.owner,"postgres");assert.equal(observed.browserExecute,false);assert.equal(observed.serviceExecute,p.lane!=="queue");
-  const original=one(catalog.objects.filter(x=>x.schema==="public"&&x.kind==="function"&&x.id===p.signature),"catalog exact identity");assert.equal(original.owner,"postgres");assert.equal(original.security_definer,observed.securityDefiner);assert.equal(original.anon_execute,false);assert.equal(original.authenticated_execute,false);assert.equal(original.acl_grants.some(x=>x[1]==="service_role"&&x[2]==="EXECUTE"),observed.serviceExecute);
-  const preparedBody=exact(body,p.anchor,p.replacement);assert.equal(sha(preparedBody),observed.bodySha256,"measured prepared body mismatch");
-  const permanent=p.locked?"powerhub_private.cba_launch_admits_locked":"powerhub_private.cba_launch_admits";const proposed=exact(preparedBody,`cba_combined_admission_probe.${p.locked?"admits_locked":"admits"}`,permanent);
-  assert.ok(!proposed.includes("cba_combined_admission_probe")&&!proposed.includes("CBA_DISPOSABLE_ONLY")&&!proposed.includes("CBA_OFFLINE_FENCE_DISPOSABLE_ONLY"));
+ const rows=derivePermanentLaunchBodyPins(draftSql,kernel,prepared,revision,verified.repairedDraftSha256).map(p=>{
+  const original=one(catalog.objects.filter(x=>x.schema==="public"&&x.kind==="function"&&x.id===p.identity.slice("public.".length)),"catalog exact identity");
+  assert.equal(original.owner,"postgres");assert.equal(original.security_definer,p.securityDefiner);assert.equal(original.anon_execute,false);assert.equal(original.authenticated_execute,false);assert.equal(original.acl_grants.some(x=>x[1]==="service_role"&&x[2]==="EXECUTE"),p.serviceExecute);
   assert.ok(hex(original.definition_sha256,64)&&hex(original.acl_sha256,64)&&hex(original.normalized_acl_sha256,64));
-  return {identity:"public."+p.signature,lane:p.lane,originalFixture:p.original,admissionMode:p.locked?"locked":"snapshot",guardIdentity:permanent,originalRepairedBodySha256:p.before,observedPreparedBodySha256:observed.bodySha256,proposedPermanentBodySha256:sha(proposed),anchorSha256:sha(p.anchor),owner:original.owner,securityDefiner:original.security_definer,archivedCatalogDefinitionSha256:original.definition_sha256,aclSha256:original.acl_sha256,normalizedAclSha256:original.normalized_acl_sha256,browserExecute:false,serviceExecute:observed.serviceExecute};
+  const permanent=p.locked?"powerhub_private.cba_launch_admits_locked":"powerhub_private.cba_launch_admits";
+  return {identity:p.identity,lane:p.lane,originalFixture:p.original,admissionMode:p.locked?"locked":"snapshot",guardIdentity:permanent,originalRepairedBodySha256:p.originalBodySha256,observedPreparedBodySha256:p.preparedBodySha256,proposedPermanentBodySha256:p.permanentBodySha256,anchorSha256:p.anchorSha256,owner:original.owner,securityDefiner:original.security_definer,archivedCatalogDefinitionSha256:original.definition_sha256,aclSha256:original.acl_sha256,normalizedAclSha256:original.normalized_acl_sha256,browserExecute:false,serviceExecute:p.serviceExecute};
  }).sort((a,b)=>a.identity.localeCompare(b.identity));
  return {format:"powerhub-launch-closed-source-candidate-v1",targetBinding:{origin:target,projectRef:new URL(target).hostname.split(".")[0],databaseOid:null,verifiedConnection:false},revision,schemaEpoch:2,archiveSha256:verified.archivedImportSha256,repairedSha256:verified.repairedDraftSha256,catalogSha256:sha(JSON.stringify(catalog)),sourceInventorySha256:sha(JSON.stringify(sourceInventory)),preparedInventorySha256:sha(JSON.stringify(prepared)),kernelSha256:sha(kernel),registry:{target:"powerhub_private.cba_launch_target",decision:"powerhub_private.cba_launch_decision",queueUpdateGuard:"powerhub_private.cba_launch_guard_queue_update",decisions:prepared.decisions},routines:rows,workerIsolationApproved:false,targetCatalogParityVerified:false,installed:false,executionAuthorized:false,activationAuthorized:false,installAuthorized:false,releaseAuthorized:false};
 }

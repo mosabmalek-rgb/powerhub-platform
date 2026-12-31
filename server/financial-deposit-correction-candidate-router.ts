@@ -34,12 +34,16 @@ export function candidateDepositRuntimeAllowed(env:NodeJS.ProcessEnv=process.env
    !url.username&&!url.password&&url.pathname==="/"&&!url.search&&!url.hash;
  }catch{return false;}
 }
-async function authorized(userId:number,siteId:number){
- if(!candidateDepositRuntimeAllowed())throw new TRPCError({code:"PRECONDITION_FAILED",message:"تصحيح التأمين التجريبي غير متاح في هذه البيئة."});
- const access=await requireSupabaseSiteRole(userId,siteId,["owner","manager","accountant"],"collectPayments");
- const financial=await requireSupabaseSiteRole(userId,siteId,["owner","manager","accountant"],"viewFinancialReports");
+export async function requireCandidateDepositCorrectionAccess(userId:number,siteId:number,pinnedAdmin?:ReturnType<typeof supabaseAdmin>){
+ const check=(cap:"collectPayments"|"viewFinancialReports")=>pinnedAdmin?requireSupabaseSiteRole(userId,siteId,["owner","manager","accountant"],cap,pinnedAdmin):requireSupabaseSiteRole(userId,siteId,["owner","manager","accountant"],cap);
+ const access=await check("collectPayments");
+ const financial=await check("viewFinancialReports");
  if(financial.tenantId!==access.tenantId)throw new TRPCError({code:"FORBIDDEN",message:"تغير نطاق صلاحيات الفرع."});
  return access;
+}
+async function authorized(userId:number,siteId:number){
+ if(!candidateDepositRuntimeAllowed())throw new TRPCError({code:"PRECONDITION_FAILED",message:"تصحيح التأمين التجريبي غير متاح في هذه البيئة."});
+ return requireCandidateDepositCorrectionAccess(userId,siteId);
 }
 function unconfirmed():never{
  throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"لم يتأكد التصحيح. راجع العملية أو أعدها بنفس معرف العملية؛ لا تنشئ معرفًا جديدًا."});

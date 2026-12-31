@@ -262,11 +262,11 @@ async function resolveSupabaseSiteAccessDetails(userId: number, siteId: number, 
 
 /** Fresh branch entitlement only. The caller still needs current Supabase
  * authentication, an authoritative device reservation, and the real cycle. */
-export async function resolveSupabaseOfflineReadingEntitlement(userId: number, siteId: number) {
+export async function resolveSupabaseOfflineReadingEntitlement(userId: number, siteId: number,pinnedAdmin?:ReturnType<typeof supabaseAdmin>) {
   if (![userId, siteId].every((id) => Number.isSafeInteger(id) && id > 0)) denyOfflineReadingEntitlement();
-  const access = await resolveSupabaseSiteAccessDetails(userId, siteId, true);
+  const access = await resolveSupabaseSiteAccessDetails(userId, siteId, true,pinnedAdmin);
   if (access.offlineReadingEntitlementUntil === undefined) denyOfflineReadingEntitlement();
-  const { data, error } = await supabaseAdmin().from("tenants").select("id,status")
+  const { data, error } = await (pinnedAdmin??supabaseAdmin()).from("tenants").select("id,status")
     .eq("id", access.tenantId).maybeSingle();
   if (error) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر التحقق من حالة المؤسسة في Supabase." });
   if (Number(data?.id) !== access.tenantId || data?.status !== "active" ||

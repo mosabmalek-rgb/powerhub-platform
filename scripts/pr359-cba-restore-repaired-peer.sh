@@ -173,6 +173,20 @@ JS
 install -m 600 "$RUNNER_TEMP/cba-prepared-lane-inventory.json" "$bundle/prepared-inventory.json"
 printf '%s\n' 'disposable_only=true' 'hosted_install_authorized=false' 'activation_authorized=false' 'release_authorized=false' > "$bundle/scope.txt"
 (cd "$bundle" && sha256sum prepare-disposable.sql prepared-inventory.json scope.txt > SHA256SUMS && sha256sum -c SHA256SUMS)
+# Convert the exact measured 15 prepared routines to permanent candidate
+# guard names on this disposable peer, then roll back everything. The
+# permanent registry has no target or decision rows and cannot be activated.
+launch_pins="$(node --input-type=module - "$draft" "$kernel" "$RUNNER_TEMP/cba-prepared-lane-inventory.json" "$GITHUB_SHA" "$repaired_sha" <<'JS'
+import {readFileSync} from 'node:fs';import {derivePermanentLaunchBodyPins} from './scripts/pr359-cba-launch-candidate-manifest.mjs';
+const [draft,kernel,inventory,revision,repaired]=process.argv.slice(2);process.stdout.write(JSON.stringify(derivePermanentLaunchBodyPins(readFileSync(draft),readFileSync(kernel,'utf8'),JSON.parse(readFileSync(inventory,'utf8')),revision,repaired)));
+JS
+)"
+sql -qAt < scripts/pr359-cba-candidate-catalog.sql > "$work/permanent-before-catalog.json"
+launch_proof="$(sql -qAt -v cba_launch_pins="$launch_pins" < supabase/tests/pr359_cba_launch_registry_closed.sql)"
+grep -Fxq 'PR359_CBA_PERMANENT_REGISTRY_CLOSED_PASS routines=15 unbound=true owner_only=true body_acl_exact=true actual_refund_offline_queue_denied=true rollback=true hosted=false' <<< "$launch_proof"
+printf '%s\n' "$launch_proof"
+sql -qAt < scripts/pr359-cba-prepared-lane-inventory.sql | cmp -s "$RUNNER_TEMP/cba-prepared-lane-inventory.json" -
+sql -qAt < scripts/pr359-cba-candidate-catalog.sql | cmp -s "$work/permanent-before-catalog.json" -
 sql -qAt -v cba_observed_revision="$GITHUB_SHA" -v cba_observed_repaired_sha="$repaired_sha" <<'SQL'
 BEGIN;
 SELECT count(*)=1 AS exact_target FROM cba_combined_admission_probe.target

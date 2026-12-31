@@ -193,6 +193,7 @@ const required=[
  "scripts/pr359-cba-restore-repaired-peer.sh",
   "scripts/pr359-cba-combined-lane-real-race.sh","scripts/pr359-cba-prepared-lane-inventory.sql","supabase/tests/pr359_cba_repaired_peer_prepare_kernel.sql","supabase/tests/pr359_cba_repaired_peer_combined_admission.sql","supabase/tests/pr359_cba_repaired_peer_finance_approval_sample.sql","scripts/pr359-cba-unparked-schema-proof.sh","scripts/pr359-cba-join-unparked-schema.mjs","docs/security/pr359-cba-unparked-local-net-hook-review-20261231.json",
   "scripts/pr359-cba-audit-inert-import.py","scripts/pr359-cba-audit-inert-import.test.py","scripts/pr359-cba-launch-candidate-manifest.mjs","scripts/pr359-cba-launch-candidate-manifest.test.mjs","scripts/pr359-cba-clean-launch-origin-check.mjs","scripts/pr359-cba-supabase-origins.mjs",
+  "supabase/tests/pr359_cba_launch_registry_closed.sql","server/cba-launch-runtime-observer-candidate.ts","server/cba-launch-runtime-observer-candidate.test.ts",
  "scripts/pr359-cba-compose-package-repairs.test.mjs",
  "scripts/pr359-cba-compose-package-repairs.mjs",
  "supabase/tests/pr359_cba_repaired_peer_chat_privacy.sql",
