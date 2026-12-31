@@ -206,11 +206,11 @@
     },
     {
       "file": "scripts/pr359-cba-collector-lock-race.sh",
-      "blob": "f6a133ef79c13d43c80bcc2754fc9403a8aa1659",
+      "blob": "76d6ac6decac4c59b1377d28ad114076474e9e63",
       "line": 42,
       "classification": "disposable_sql_catalog_table_alias_not_rpc",
       "targets": [],
-      "observation": "Read-only SQL alias AS rpc(routine) for unnest of four fixed regprocedure identities. Only checks EXECUTE privileges in the disposable independent restore; invokes no routine in the array."
+      "observation": "Read-only SQL alias AS rpc(routine) for unnest of four fixed regprocedure identities. Only checks EXECUTE privileges in the disposable independent restore; invokes no routine in the array. Rebound after read-only date diagnostics and explicit Gaza business date for the synthetic B416 payment; alias and four identities unchanged."
     },
     {
       "file": "server/quick-security-deposit-intent-service.ts",

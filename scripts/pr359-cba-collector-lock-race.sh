@@ -1707,7 +1707,8 @@ SELECT (public.powerhub_financial_gl_opening_create(
  )->>'openingId')::bigint AS opening \gset
 SELECT (public.powerhub_financial_gl_opening_post($tenant,$site,:opening,:checker)->>'entryId')::bigint AS opening_entry \gset
 -- B416 dates are synthetic and scoped to this freshly created collector tenant.
--- Report date custody only; keep the actual posting and every GL guard intact.
+-- Use the same Gaza business date as the purchase GL source plan. UTC may
+-- still be in the prior period; retain actual posting and every GL guard.
 \warn PR359_CBA_B416_PURCHASE_OBSERVATION_BEGIN
 SELECT jsonb_build_object('database_current_date',CURRENT_DATE,'utc_date',(now() AT TIME ZONE 'UTC')::date,'gaza_date',(now() AT TIME ZONE 'Asia/Gaza')::date,
  'purchase_ledger_dates',(SELECT jsonb_object_agg(key,value) FROM jsonb_each(to_jsonb(l)) WHERE key ~* '(date|period|created_at|posted_at)'),
@@ -1716,7 +1717,7 @@ SELECT jsonb_build_object('database_current_date',CURRENT_DATE,'utc_date',(now()
 \warn PR359_CBA_B416_PURCHASE_DATE_OBSERVED :b416_purchase_dates
 SELECT (public.powerhub_financial_gl_post_source($tenant,$site,'supplier_ledger',:purchase_ledger,:checker)->>'entryId')::bigint AS purchase_entry \gset
 SELECT payment_id FROM public.powerhub_inventory_record_supplier_payment(
- $tenant,$site,$actor,:purchase,$account,1,current_date,'CBA-B416-PAY','Disposable B416 original payment',
+ $tenant,$site,$actor,:purchase,$account,1,(now() AT TIME ZONE 'Asia/Gaza')::date,'CBA-B416-PAY','Disposable B416 original payment',
  'cba-b416-restored-original') \gset
 SELECT id AS payment_ledger FROM public.supplier_ledger_entries WHERE tenant_id=$tenant
  AND site_id=$site AND supplier_payment_id=:payment_id AND entry_type='payment' \gset
