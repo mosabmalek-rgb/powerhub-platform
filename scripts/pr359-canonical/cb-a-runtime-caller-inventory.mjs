@@ -141,9 +141,10 @@ export const localCorrectionContracts=Object.freeze([
 ]);
 export const localCorrectionApplicationBinding=Object.freeze({
  file:'server/financial-deposit-correction-candidate-router.ts',
- // Same seven local-only RPC sites; permission extraction also supports
- // a pinned read-only observer, without mounting or granting a writer.
- blob:'95a447f3a8865d5a6bcd81778fedd02f95bd5363',
+ // Same seven local-only RPC sites. Exact reviewed change adds an operation
+ // label and current-request assertions at capability boundaries; no new
+ // RPC, mount, or writer authority.
+ blob:'0aac80523f2936d197c8821eb06de41f1e6c2a5f',
  targets:Object.freeze([
   'powerhub_cba_deposit_receipt_correction_request','powerhub_cba_deposit_receipt_correction_approve',
   'powerhub_cba_deposit_refund_recovery_request','powerhub_cba_deposit_refund_recovery_approve',

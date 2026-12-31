@@ -1,7 +1,11 @@
 // Mounted local candidate runtime. Hosted activation requires a separate
 // schema/release decision; no credentials or keys are accepted from a client.
 import { TRPCError } from "@trpc/server";
-import type {authenticateSupabaseRequestForCandidate} from "./_core/supabase-auth";
+import {getVerifiedCandidateReadContext} from "./_core/supabase-auth";
+import type {TrpcContext} from "./_core/context";
+import {enforceSingleDeviceSession,readMaintenanceSettingForRequest,enforceTenantWritableForRequest} from "./_core/request-security-transport";
+import {isActivePlatformAdmin,isActivePlatformSupport} from "./platform-admin";
+import type {ReviewedRuntimeTuple} from "./cba-launch-runtime-observer-candidate";
 import { z } from "zod";
 import { protectedProcedure, router } from "./_core/trpc";
 import { resolveSupabaseAdminProjectUrl, supabaseAdmin } from "./supabase-admin";
@@ -87,7 +91,7 @@ function deviceHeader(value:unknown){
  return result.data;
 }
 type Admin=ReturnType<typeof supabaseAdmin>;
-type Pinned=Awaited<ReturnType<typeof authenticateSupabaseRequestForCandidate>>;
+type CandidateContext=Pick<TrpcContext,"req"|"user">;
 type Actor={id:number;openId:string};
 type FenceRequest={userId:string;deviceId:string;issuedAt:number;expiresAt:number};
 type Draft=z.infer<typeof offlineFieldReviewDraft>;
@@ -131,15 +135,17 @@ const localTransport={
 type OfflineTransport=typeof localTransport;
 // Unmounted CI-only transport. Keep the same verified actor, device, tenant,
 // site, and admin object throughout. Never fall back to an ordinary online RPC.
-export function createPinnedOfflineReadingRuntimeTransport(pinned:Pinned,inputActor:Actor,siteId:number,deviceId:string):OfflineTransport{
- const admin=pinned.admin,actor=Object.freeze({...inputActor});let tenantId:number|undefined;
+export function createPinnedOfflineReadingRuntimeTransport(ctx:CandidateContext,siteId:number,deviceId:string):OfflineTransport{
+ const pinned=ctx.req?.headers?getVerifiedCandidateReadContext(ctx.req):undefined;
+ if(!pinned||ctx.user!==pinned.user||ctx.req.headers["x-powerhub-device-id"]!==deviceId)throw unavailable();
+ const admin=pinned.admin,actor=Object.freeze({id:pinned.user.id,openId:pinned.user.openId});let tenantId:number|undefined;
  const assertCurrent=()=>{
   let origin:string;try{origin=new URL(resolveSupabaseAdminProjectUrl(process.env)).origin;}catch{throw unavailable();}
-  if(process.env.GITHUB_ACTIONS!=="true"||process.env.GITHUB_REF!=="refs/heads/test/cba-runtime-integration-20261207"||!offlineReadingRuntimeAllowed()||!pinned.isCurrent()||pinned.authProjectUrl!==origin||pinned.user.id!==actor.id||pinned.user.openId!==actor.openId||pinned.user.accountStatus!=="active"||pinned.user.mustChangePassword!==false)throw unavailable();
+  if(process.env.GITHUB_ACTIONS!=="true"||process.env.GITHUB_REF!=="refs/heads/test/cba-runtime-integration-20261207"||!offlineReadingRuntimeAllowed()||getVerifiedCandidateReadContext(ctx.req)!==pinned||ctx.user!==pinned.user||ctx.req.headers["x-powerhub-device-id"]!==deviceId||pinned.authProjectUrl!==origin||pinned.user.id!==actor.id||pinned.user.openId!==actor.openId||pinned.user.accountStatus!=="active"||pinned.user.mustChangePassword!==false)throw unavailable();
  };
  if(!id.safeParse(actor.id).success||!uuid.safeParse(actor.openId).success||!id.safeParse(siteId).success||!uuid.safeParse(deviceId).success)throw denied();
  assertCurrent();
- const checked=async<T>(fn:()=>Promise<T>):Promise<T>=>{assertCurrent();const value=await fn();assertCurrent();return value;};
+ const checked=async<T>(fn:()=>Promise<T>):Promise<T>=>{assertCurrent();try{return await fn();}finally{assertCurrent();}};
  const site=(s:number)=>{if(s!==siteId)throw denied();};const actorPk=(u:number)=>{if(u!==actor.id)throw denied();};const tenant=(t:number)=>{if(tenantId===undefined||t!==tenantId)throw denied();};
  const transport:OfflineTransport={assertCurrent,
   resolveEntitlement:(u,s)=>checked(async()=>{actorPk(u);site(s);const value=await resolveSupabaseOfflineReadingEntitlement(u,s,admin);if(value.siteId!==siteId||(tenantId!==undefined&&value.tenantId!==tenantId))throw denied();tenantId=value.tenantId;return value;}),
@@ -213,3 +219,42 @@ export const offlineReadingRuntimeRouter=router({
   return reconnectOfflineReadingRuntime(ctx.user,deviceId,draft,grant,recoveryGrant,publicKey,localTransport);
  }),
 });
+
+const launchHex=(n:number)=>z.string().length(n).regex(/^[0-9a-f]+$/).refine(v=>!/^0+$/.test(v));
+const launchTuple=z.object({origin:z.literal("https://wfsaitbkrxjufhihjyim.supabase.co"),projectRef:z.literal("wfsaitbkrxjufhihjyim"),epoch:z.literal(2),revision:launchHex(40),repairedSha:launchHex(64),catalogSha:launchHex(64),sourceInventorySha:launchHex(64),preparedInventorySha:launchHex(64)}).strict();
+// Unmounted CI-only factory. The existing protectedProcedure remains intact;
+// additional pinned dependencies do not grant any independent authority.
+export function createPinnedOfflineReadingCandidateRouter(reviewed:ReviewedRuntimeTuple){
+ const parsed=launchTuple.safeParse(reviewed),expected=parsed.success?Object.freeze(parsed.data):null;
+ async function prepare(ctx:CandidateContext,siteId:number,deviceId:string){
+  if(!expected||!ctx.user)throw unavailable();
+  const transport=createPinnedOfflineReadingRuntimeTransport(ctx,siteId,deviceId),pinned=getVerifiedCandidateReadContext(ctx.req);
+  if(!pinned||ctx.user!==pinned.user)throw unavailable();
+  const actor=Object.freeze({id:ctx.user.id,openId:ctx.user.openId});const assertCurrent=transport.assertCurrent;
+  const observe=async()=>{
+   assertCurrent();let response;try{response=await pinned.admin.rpc("powerhub_cba_launch_lane_status_candidate",{p_lane:"offline",p_origin:expected.origin,p_project_ref:expected.projectRef,p_epoch:expected.epoch,p_revision:expected.revision,p_repaired_sha:expected.repairedSha,p_catalog_sha:expected.catalogSha,p_source_inventory_sha:expected.sourceInventorySha,p_prepared_inventory_sha:expected.preparedInventorySha});}catch{throw unavailable();}
+   assertCurrent();if(response.error!==null||response.data!==true)throw unavailable();
+  };
+  await enforceSingleDeviceSession(ctx,"verified-candidate");assertCurrent();
+  const skipPlatform=isActivePlatformAdmin(ctx.user)||isActivePlatformSupport(ctx.user);
+  if(!skipPlatform){const maintenance=await readMaintenanceSettingForRequest(ctx,"verified-candidate");assertCurrent();if(maintenance?.is_enabled)throw new TRPCError({code:"PRECONDITION_FAILED",message:maintenance.message||"المنصة تحت الصيانة مؤقتاً. يرجى المحاولة لاحقاً."});}
+  const access=await transport.resolveEntitlement(actor.id,siteId);assertCurrent();
+  if(!skipPlatform){await enforceTenantWritableForRequest(ctx,{siteId,tenantId:access.tenantId},"verified-candidate");assertCurrent();}
+  await observe();return {transport,actor,observe};
+ }
+ return router({
+  issue:protectedProcedure.input(z.object({siteId:id}).strict()).mutation(async({ctx,input})=>{
+   const deviceId=deviceHeader(ctx.req.headers["x-powerhub-device-id"]);const p=await prepare(ctx,input.siteId,deviceId);
+   const keys=await loadOfflineReadingRuntimeKeys();p.transport.assertCurrent();
+   const grant=await issueOfflineReadingRuntime(p.actor,deviceId,input.siteId,keys,p.transport);
+   // A committed reservation may exist; never hand back a token after an
+   // observed revocation or change of the exact verified request/device.
+   await p.observe();p.transport.assertCurrent();return grant;
+  }),
+  reconnectReview:protectedProcedure.input(offlineFieldReviewDraft.extend({grant:grantInput,recoveryGrant:grantInput.optional()}).strict()).mutation(async({ctx,input})=>{
+   const {grant,recoveryGrant,...draft}=input,deviceId=deviceHeader(ctx.req.headers["x-powerhub-device-id"]);const p=await prepare(ctx,draft.siteId,deviceId);
+   const key=await loadOfflineReadingRuntimeVerificationKey();p.transport.assertCurrent();
+   const result=await reconnectOfflineReadingRuntime(p.actor,deviceId,draft,grant,recoveryGrant,key,p.transport);p.transport.assertCurrent();return result;
+  }),
+ });
+}

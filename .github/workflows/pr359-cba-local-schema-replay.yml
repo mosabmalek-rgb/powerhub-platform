@@ -580,6 +580,23 @@ jobs:
           path: ${{ runner.temp }}/cba-repaired-storage-prep-evidence.json
           if-no-files-found: ignore
           retention-days: 14
+      - name: Install exact application dependencies for isolated Storage API authorization
+        if: success()
+        run: |
+          npm install --global pnpm@10.34.5
+          pnpm install --frozen-lockfile
+      - name: Verify actual repaired private Storage read with synthetic GoTrue identities
+        if: success()
+        continue-on-error: true
+        run: pnpm exec tsx scripts/pr359-cba-repaired-storage-api-local.mjs
+      - name: Upload dedicated repaired Storage API receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-repaired-storage-api
+          path: ${{ runner.temp }}/cba-repaired-storage-api-evidence.json
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Cleanup dedicated local stack
         if: always()
         run: |

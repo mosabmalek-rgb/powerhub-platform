@@ -19,3 +19,12 @@ test("source changes, missing files, and duplicate statement are rejected",()=>{
   assert.throws(()=>managedFeatureSource(p=>{if(p.endsWith(path))throw new Error("missing");return read(p);}),/missing/);
  }
 });
+test("exposes exact policy-only bytes for a distinct disposable API fixture without bucket or ACL statements",()=>{
+ const {rlsAlternativeSql,rlsAlternativePolicySql,rlsAlternativeReceipt}=managedFeatureSource();
+ assert.equal([...rlsAlternativePolicySql.matchAll(/^CREATE POLICY/igm)].length,11);
+ assert.ok(rlsAlternativeSql.endsWith(rlsAlternativePolicySql));
+ assert.doesNotMatch(rlsAlternativePolicySql,/^\s*(?:INSERT INTO|DELETE FROM|UPDATE|GRANT|REVOKE|ALTER|DROP|CREATE TRIGGER)\b/im);
+ assert.equal(rlsAlternativeReceipt.historicalAclMatched,false);
+ assert.equal(rlsAlternativeReceipt.semanticAcceptance,false);
+ assert.equal(rlsAlternativeReceipt.hostedInstallAuthorized,false);
+});
