@@ -92,7 +92,7 @@ export async function verifyNativeRepairedMaintenance(ctx, lane="maintenance"){
       const sites=await ownerCall("powerhub.sites.list",ownerBearer);
       assert.equal(sites.status,200);assert.ok(Array.isArray(sites.data)&&sites.data.length===1&&sites.data[0]?.id===siteId&&sites.data[0]?.tenantId===tenantId);
       stage="ordinary-inventory-receipt";
-      const {itemId,warehouseId}=await verifyFirstCompanyInventoryFlow(ownerCall,ownerBearer,siteId,tenantId,sql,fuel);
+      const {itemId,warehouseId}=await verifyFirstCompanyInventoryFlow(ownerCall,ownerBearer,siteId,tenantId,sql,fuel,value=>{stage=value;});
       stage="ordinary-repaired-maintenance";
       await verifyFirstCompanyMaintenanceFlow(ownerCall,ownerBearer,siteId,tenantId,itemId,warehouseId,sql,true);
       if(fuel){stage="ordinary-fuel";await verifyFirstCompanyFuelFlow(ownerCall,ownerBearer,siteId,tenantId,sql);}
