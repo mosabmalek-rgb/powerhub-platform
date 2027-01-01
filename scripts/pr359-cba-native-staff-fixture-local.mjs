@@ -153,18 +153,7 @@ export async function verifyNativeStaffFixture(ctx){
     if(i===1)require(firstPermittedTenantRoute("accountant",access.data.permissions,true)==="/readings");
     if(i===0)defaultRightsVerified=true;else customRightsVerified=true;
     proof.push({userId,profileId,subject,expected});
-    if(browserOpt){
-     // Explicit menu expectations based on independently verified effective grants.
-     const permittedRoutes=["/subscribers","/readings","/invoices","/collections","/company-accounts","/expenses","/inventory","/financial-dashboard","/financial-settlements","/reports","/mobile-sync","/audit"].filter(route=>tenantMenuRouteAllowed(route,"accountant",expected,true));
-     const docs=await call("powerhub.paymentDocumentation.access",session.access_token,device,{siteId});
-     require(docs.status===200&&typeof docs.data?.allowed==="boolean");
-     if(docs.data.allowed){if(expected.includes("collectPayments"))permittedRoutes.push("/payment-documentation");if(expected.includes("approvePaymentDocumentation"))permittedRoutes.push("/payment-documentation/review");}
-     const landing=["/payment-documentation/review","/payment-documentation","/subscribers","/readings","/invoices","/collections","/inventory","/financial-dashboard","/reports","/expenses","/company-accounts","/mobile-sync","/audit"].find(x=>permittedRoutes.includes(x));
-     require(landing&&i===0||landing==="/readings"&&permittedRoutes.length===2&&permittedRoutes.includes("/mobile-sync"));
-     const released=await call("auth.releaseDevice",session.access_token,device,undefined,true);
-     require(released.status===200&&released.data?.released===true);
-     browserStaff.push({email,password:replacementPassword,subject,expectedRoutes:permittedRoutes,expectedLanding:landing});
-    }
+    if(browserOpt)browserStaff.push({email,password:replacementPassword,subject,expected,device,bearer:session.access_token});
    }
    staffCreationVerified=true;
    stage="ordinary-staff-persistence";
@@ -190,14 +179,47 @@ export async function verifyNativeStaffFixture(ctx){
     (SELECT count(*) FROM public.staff_profiles WHERE tenant_id=${tenantId} AND role<>'owner'),
     (SELECT count(*) FROM public.notification_messages));`)==="4|4|1|1|2|0");
    exactPersistedAssignments=true;
-   if(browserOpt){try{const {verifyNativeStaffBrowser}=await import("./pr359-cba-native-staff-browser-local.mjs");await verifyNativeStaffBrowser({binding,api,anonKey,appOrigin:"http://127.0.0.1:"+address.port,staff:browserStaff,readRoutes:getRoutes});}catch{console.log("PR359_CBA_NATIVE_LOCAL_STAFF_BROWSER_PENDING stage=continuation hosted=false");process.exitCode=1;}}
+   stage="final-catalog";
+   require(isDeepStrictEqual(json(sql(catalogSql)),before)&&isDeepStrictEqual(json(sql(projSql)),seed));
+   fs.writeFileSync(out,JSON.stringify({...base,staffCreationVerified,defaultRightsVerified,customRightsVerified,exactPersistedAssignments,observations})+"\n",{flag:"wx",mode:0o600});
+   console.log("PR359_CBA_NATIVE_LOCAL_STAFF_FIXTURE_PASS synthetic_only=true two_staff=true default_and_custom=true password_handoffs=true effective_rights=true one_site=true exact_assignments=true browser_ui=false hosted=false release_authorized=false");
+   if(browserOpt){
+    let browserStage="prepare",browserObservations=[];
+    try{
+     const menuStaff=[];
+     require(browserStaff.length===2);
+     for(const [i,f] of browserStaff.entries()){
+      browserStage=i===0?"default-feature-access":"custom-feature-access";
+      // The feature query requires either collection or approval capability.
+      // The custom reading-only fixture must receive the actual authorization denial.
+      const docs=await call("powerhub.paymentDocumentation.access",f.bearer,f.device,{siteId});
+      browserObservations.push({featureAccessStatus:docs.status});
+      const docsAuthorized=f.expected.includes("collectPayments")||f.expected.includes("approvePaymentDocumentation");
+      if(docsAuthorized)require(docs.status===200&&typeof docs.data?.allowed==="boolean");
+      else require(docs.status===403&&docs.code==="FORBIDDEN");
+      const permittedRoutes=["/subscribers","/readings","/invoices","/collections","/company-accounts","/expenses","/inventory","/financial-dashboard","/financial-settlements","/reports","/mobile-sync","/audit"].filter(route=>tenantMenuRouteAllowed(route,"accountant",f.expected,true));
+      if(docsAuthorized&&docs.data.allowed){if(f.expected.includes("collectPayments"))permittedRoutes.push("/payment-documentation");if(f.expected.includes("approvePaymentDocumentation"))permittedRoutes.push("/payment-documentation/review");}
+      const landing=["/payment-documentation/review","/payment-documentation","/subscribers","/readings","/invoices","/collections","/inventory","/financial-dashboard","/reports","/expenses","/company-accounts","/mobile-sync","/audit"].find(x=>permittedRoutes.includes(x));
+      require(i===0?Boolean(landing):landing==="/readings"&&permittedRoutes.length===2&&permittedRoutes.includes("/mobile-sync"));
+      browserStage=i===0?"default-release-device":"custom-release-device";
+      const released=await call("auth.releaseDevice",f.bearer,f.device,undefined,true);
+      browserObservations[i].releaseStatus=released.status;
+      require(released.status===200&&released.data?.released===true);
+      menuStaff.push({email:f.email,password:f.password,subject:f.subject,expectedRoutes:permittedRoutes,expectedLanding:landing});
+     }
+     browserStage="continuation";
+     const {verifyNativeStaffBrowser}=await import("./pr359-cba-native-staff-browser-local.mjs");
+     await verifyNativeStaffBrowser({binding,api,anonKey,appOrigin:"http://127.0.0.1:"+address.port,staff:menuStaff,readRoutes:getRoutes});
+    }catch{
+     const browserOut=path.join(temp,"cba-native-local-staff-browser-evidence.json");
+     if(!fs.existsSync(browserOut))fs.writeFileSync(browserOut,JSON.stringify({revision,syntheticOnly:true,passed:false,stage:browserStage,observations:browserObservations,hosted:false,releaseAuthorized:false})+"\n",{flag:"wx",mode:0o600});
+     console.log("PR359_CBA_NATIVE_LOCAL_STAFF_BROWSER_PENDING stage="+browserStage+" hosted=false release_authorized=false");
+     process.exitCode=1;
+    }
+   }
   }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
-  stage="final-catalog";
-  require(isDeepStrictEqual(json(sql(catalogSql)),before)&&isDeepStrictEqual(json(sql(projSql)),seed));
-  fs.writeFileSync(out,JSON.stringify({...base,staffCreationVerified,defaultRightsVerified,customRightsVerified,exactPersistedAssignments,observations})+"\n",{flag:"wx",mode:0o600});
-  console.log("PR359_CBA_NATIVE_LOCAL_STAFF_FIXTURE_PASS synthetic_only=true two_staff=true default_and_custom=true password_handoffs=true effective_rights=true one_site=true exact_assignments=true browser_ui=false hosted=false release_authorized=false");
  }catch{
-  if(temp&&path.isAbsolute(temp))fs.writeFileSync(out,JSON.stringify({...base,stage,staffCreationVerified,defaultRightsVerified,customRightsVerified,exactPersistedAssignments,observations})+"\n",{flag:"wx",mode:0o600});
+  if(temp&&path.isAbsolute(temp)&&!fs.existsSync(out))fs.writeFileSync(out,JSON.stringify({...base,stage,staffCreationVerified,defaultRightsVerified,customRightsVerified,exactPersistedAssignments,observations})+"\n",{flag:"wx",mode:0o600});
   console.log("PR359_CBA_NATIVE_LOCAL_STAFF_FIXTURE_PENDING stage="+stage+" hosted=false");process.exitCode=1;
  }
 }

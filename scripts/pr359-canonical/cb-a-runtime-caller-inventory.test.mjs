@@ -121,18 +121,29 @@ test('direct RPC URLs are captured independently of SDK calls without URL or cre
  assert.doesNotMatch(JSON.stringify(result),/synthetic|example.invalid/);
 });
 
-test('the sole reviewed direct HTTP path is bound to exactly four local invocation sites',()=>{
+test('reviewed direct HTTP invocation and response observer are separately source-bound',()=>{
  const file='scripts/pr359-cba-independent-restore.sh';
  const targets=['application_correction','receipt_correction','refund_recovery'].map(f=>'powerhub_cba_deposit_'+f+'_approve');
  const calls=[21,23,25,27].map(line=>({file,blob,line,targets,classification:'disposable_http_literal_union'}));
  const sites=[{file,blob,line:1,classification:'disposable_python_http_helper_declaration'},...calls];
  const known={file,blob,http_rpc:[{line:5,kind:'constructed_or_unparsed_path',name:null}]};
- assert.equal(reconcileDirectHttp([known],{sites}).source_bound,1);
- assert.throws(()=>reconcileDirectHttp([],{sites}),/direct PostgREST path/);
- assert.throws(()=>reconcileDirectHttp([known,{...known,file:'server/new.ts'}],{sites}),/direct PostgREST path/);
- assert.throws(()=>reconcileDirectHttp([{...known,blob:'b'.repeat(40)}],{sites}),/direct PostgREST path/);
- assert.throws(()=>reconcileDirectHttp([known],{sites:sites.slice(0,-1)}),/invocation count drift/);
- assert.throws(()=>reconcileDirectHttp([known],{sites:[...sites.slice(0,-1),{...calls[3],targets:targets.slice(0,1)}]}),/partial/);
+ const observer={file:'scripts/pr359-cba-native-repaired-payment-receipt-local.mjs',
+  blob:'eb2c1ff29d0d40b1c0b12df31c0f4c2addb533b3',
+  http_rpc:[{line:85,kind:'literal_path',name:'powerhub_queue_payment_sms'}]};
+ const reconciled=reconcileDirectHttp([known,observer],{sites});
+ assert.equal(reconciled.source_bound,2);
+ assert.equal(reconciled.sites[0].invocation_lines.length,4);
+ assert.deepEqual(reconciled.sites[1],{file:observer.file,blob:observer.blob,...observer.http_rpc[0],
+  classification:'disposable_loopback_response_observer',targets:[],observed_targets:['powerhub_queue_payment_sms'],invocation_lines:[]});
+ assert.equal(reconciled.hosted_or_external_coverage_proven,false);
+ assert.throws(()=>reconcileDirectHttp([known],{sites}),/direct PostgREST path/);
+ assert.throws(()=>reconcileDirectHttp([observer],{sites}),/direct PostgREST path/);
+ assert.throws(()=>reconcileDirectHttp([known,observer,{...known,file:'server/new.ts'}],{sites}),/direct PostgREST path/);
+ assert.throws(()=>reconcileDirectHttp([{...known,blob:'b'.repeat(40)},observer],{sites}),/direct PostgREST path/);
+ assert.throws(()=>reconcileDirectHttp([known,{...observer,blob:'c'.repeat(40)}],{sites}),/direct PostgREST path/);
+ assert.throws(()=>reconcileDirectHttp([known,{...observer,http_rpc:[{...observer.http_rpc[0],line:86}]}],{sites}),/direct PostgREST path/);
+ assert.throws(()=>reconcileDirectHttp([known,observer],{sites:sites.slice(0,-1)}),/invocation count drift/);
+ assert.throws(()=>reconcileDirectHttp([known,observer],{sites:[...sites.slice(0,-1),{...calls[3],targets:targets.slice(0,1)}]}),/partial/);
 });
 
 

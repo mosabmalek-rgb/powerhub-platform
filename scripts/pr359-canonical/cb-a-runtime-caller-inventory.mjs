@@ -260,8 +260,11 @@ export function reconcileNonliteral(files,review){
   sites:observed.map(r=>({...r,classification:reviewed.get(key(r)).classification,targets:reviewed.get(key(r)).targets})),
   full_caller_closure_approved:false,global_lock_order_approved:false};
 }
-// One reviewed direct endpoint is the disposable restore helper. Reuse the
-// exact blob and finite call sites checked by the separate nonliteral review.
+// The reviewed direct invocation is the disposable restore helper. Reuse its
+// exact blob and finite call sites from the separate nonliteral review.
+// A separate source-pinned literal is an observer of a normal mounted call,
+// not an invocation: it forwards the original input to the bound fetch and
+// compares the already requested pathname after the response.
 export function reconcileDirectHttp(files,nonliteral){
  const observed=files.flatMap(f=>(f.http_rpc??[]).map(r=>({file:f.file,blob:f.blob,...r})));
  const source='scripts/pr359-cba-independent-restore.sh';
@@ -270,7 +273,9 @@ export function reconcileDirectHttp(files,nonliteral){
  assert.equal(definitions.length,1,'reviewed direct HTTP helper declaration drift');
  const [definition]=definitions;
  const expected={file:definition.file,blob:definition.blob,line:definition.line+4,kind:'constructed_or_unparsed_path',name:null};
- assert.deepEqual(observed,[expected],'unreviewed or changed direct PostgREST path candidate');
+ const observer={file:'scripts/pr359-cba-native-repaired-payment-receipt-local.mjs',
+  blob:'eb2c1ff29d0d40b1c0b12df31c0f4c2addb533b3',line:85,kind:'literal_path',name:'powerhub_queue_payment_sms'};
+ assert.deepEqual(observed,[expected,observer],'unreviewed or changed direct PostgREST path candidate');
  assert.equal(calls.length,4,'reviewed direct HTTP invocation count drift');
  assert.ok(calls.every(c=>c.blob===definition.blob&&c.line>expected.line),'direct HTTP invocation source drift');
  const targets=unique(calls.flatMap(c=>c.targets));
@@ -281,7 +286,8 @@ export function reconcileDirectHttp(files,nonliteral){
  ],'reviewed direct HTTP finite targets drift');
  assert.ok(calls.every(c=>JSON.stringify(unique(c.targets))===JSON.stringify(targets)),'partial direct HTTP invocation review');
  return {observed:observed.length,source_bound:observed.length,sites:[{...expected,
-  classification:'disposable_loopback_only',targets,invocation_lines:calls.map(c=>c.line).sort((a,b)=>a-b)}],
+  classification:'disposable_loopback_only',targets,invocation_lines:calls.map(c=>c.line).sort((a,b)=>a-b)},
+  {...observer,classification:'disposable_loopback_response_observer',targets:[],observed_targets:[observer.name],invocation_lines:[]}],
   hosted_or_external_coverage_proven:false};
 }
 export function inventory(ref='HEAD',cwd=process.cwd()){
