@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Dedicated local timing experiment only. No real app worker or network.
-set -euo pipefail
+set -Eeuo pipefail
+stage=reviewed_image
+trap 'printf "local Cron fixture failed stage=%s line=%s\\n" "$stage" "$LINENO" >&2' ERR
 name=ph-cba-cron-timing-local
 db_name=ph_cron_timing_fixture
 socket=/tmp/ph-cron-fixture-socket
@@ -17,6 +19,7 @@ for tag in public.ecr.aws/supabase/postgres:17.12.0.012 docker.io/supabase/postg
   fi
 done
 [[ -n "$image_id" ]] || { echo 'reviewed local Cron image unavailable' >&2; exit 1; }
+stage=image_mount_guard
 if [[ "$(docker_local image inspect -f '{{len .Config.Volumes}}' "$image_id")" != 0 ]]; then
   echo 'reviewed image declares volumes; strict mount-free local Cron experiment unsupported' >&2
   exit 1
@@ -44,6 +47,7 @@ cleanup() {
 }
 trap cleanup EXIT
 # No ports, no network, no host bind mounts, no secrets, no host/managed PostgreSQL.
+stage=container_start
 container_id="$(docker_local run --detach --pull never --platform linux/amd64 --network none \
   --cap-drop ALL --security-opt no-new-privileges --user postgres \
   --name "$name" --entrypoint bash "$image_id" -ceu '
@@ -82,7 +86,7 @@ ready() {
 expect() {
   local wanted="$1" actual
   actual="$(db <<< "$2")"
-  [[ "$actual" == "$wanted" ]] || { echo 'local Cron fixture assertion mismatch' >&2; exit 1; }
+  [[ "$actual" == "$wanted" ]] || { printf 'local Cron fixture assertion mismatch stage=%s\n' "$stage" >&2; exit 1; }
 }
 wait_count() {
   local wanted="$1" query="$2" actual
@@ -91,17 +95,24 @@ wait_count() {
     if [[ "$actual" == "$wanted" ]]; then return; fi
     sleep 1
   done
-  echo 'local Cron fixture expected timing observation not reached' >&2; exit 1
+  printf 'local Cron fixture expected timing observation not reached stage=%s\n' "$stage" >&2; exit 1
 }
+stage=container_network_guard
 check_network
+stage=initial_ready
 ready
+stage=local_database_guard
 # Dedicated brand-new database, nonnetwork socket before any test extension.
 test "$(admin <<< "SELECT concat_ws('|',current_database(),current_user,session_user,inet_server_addr() IS NULL,current_setting('listen_addresses')='',current_setting('shared_preload_libraries')='pg_cron',EXISTS(SELECT FROM pg_database WHERE datname='$db_name'))")" = 'postgres|postgres|postgres|t|t|t|t'
+stage=fixture_install
 db < scripts/pr359-cba-local-cron-only-fixture.sql
+stage=extension_postconditions
 expect '1|t|t|t' "SELECT concat_ws('|',count(*) FILTER(WHERE extname='pg_cron'),NOT EXISTS(SELECT FROM pg_extension WHERE extname='pg_net'),NOT EXISTS(SELECT FROM pg_stat_activity WHERE lower(backend_type) LIKE '%pg_net%' OR lower(backend_type) LIKE '%net worker%'),current_setting('TimeZone')='UTC' AND current_setting('cron.timezone')='UTC') FROM pg_extension;"
 cron_version="$(db <<< "SELECT extversion FROM pg_extension WHERE extname='pg_cron';")"
-[[ "$cron_version" =~ ^[0-9]+\\.[0-9]+(\\.[0-9]+)?$ ]]
-printf 'PR359_CBA_LOCAL_CRON_EXACT_IMAGE_VERSION image_id=%s pg_cron=%s utc=true pg_net_loaded=false\\n' "$image_id" "$cron_version"
+stage=extension_version_format
+[[ "$cron_version" =~ ^[0-9]+[.][0-9]+([.][0-9]+)?$ ]]
+printf 'PR359_CBA_LOCAL_CRON_EXACT_IMAGE_VERSION image_id=%s pg_cron=%s utc=true pg_net_loaded=false\n' "$image_id" "$cron_version"
+stage=manual_baseline
 expect 0 'SELECT count(*) FROM cron.job;'
 # A: direct manual invocation of the same reusable SQL test function; this is
 # external-like metadata only, not HTTP, provider, or platform runtime evidence.
@@ -110,6 +121,7 @@ expect 2 "SELECT ph_cron_fixture.scan_due('manual_external_like');"
 expect 1 "SELECT ph_cron_fixture.scan_due('manual_external_like');"
 expect 0 "SELECT ph_cron_fixture.scan_due('manual_external_like');"
 expect '3|3' "SELECT concat_ws('|',count(*),count(DISTINCT intent_id)) FROM ph_cron_fixture.receipt WHERE source='manual_external_like';"
+stage=first_native_timing
 # B: actual pg_cron timed background-worker SQL invocation. Two-second cadence
 # applies to this synthetic fixture alone. No catch-up replay of historical slots.
 db <<< "INSERT INTO ph_cron_fixture.due_intent SELECT i,statement_timestamp()-interval '5 minutes' FROM generate_series(5,7) i;"
@@ -120,6 +132,7 @@ expect t "SELECT count(*)=1 AND bool_and(jobid=$job AND jobname='ph_cron_metadat
 wait_count 3 "SELECT count(*) FROM ph_cron_fixture.receipt WHERE intent_id BETWEEN 5 AND 7 AND source='native_cron';"
 wait_count t "SELECT EXISTS(SELECT FROM cron.job_run_details WHERE jobid=$job AND status='succeeded');"
 expect '3|3' "SELECT concat_ws('|',count(*),count(DISTINCT intent_id)) FROM ph_cron_fixture.receipt WHERE source='native_cron' AND intent_id BETWEEN 5 AND 7;"
+stage=overlap
 # Overlap: one manual transaction holds the same scan lock through a scheduled
 # wake. Subsequent actual native cron and manual scan consume remaining due
 # intents by the same stable key; per-call work remains bounded.
@@ -129,6 +142,7 @@ wait_count t "SELECT EXISTS(SELECT FROM pg_locks WHERE locktype='advisory' AND c
 wait "$manual_pid"
 wait_count 6 "SELECT count(*) FROM ph_cron_fixture.receipt WHERE intent_id BETWEEN 8 AND 13;"
 expect t "SELECT NOT EXISTS(SELECT FROM ph_cron_fixture.audit WHERE selected_count>2);"
+stage=pause_backlog
 # Pause and create synthetic missed due work, assert it stays pending. Clean
 # restart of exact local container keeps durable metadata; fresh scans then
 # coalesce currently due work, never manufacture per-minute missed occurrences.
@@ -140,9 +154,11 @@ db <<< "INSERT INTO ph_cron_fixture.due_intent SELECT i,statement_timestamp()-in
 sleep 4
 expect 0 "SELECT count(*) FROM ph_cron_fixture.receipt WHERE intent_id BETWEEN 14 AND 17;"
 expect 12 "SELECT count(*) FROM ph_cron_fixture.receipt;"
+stage=restart
 docker_local restart "$container_id" >/dev/null
 check_network
 ready
+stage=restart_postconditions
 expect 12 "SELECT count(*) FROM ph_cron_fixture.receipt;"
 expect 0 "SELECT count(*) FROM cron.job;"
 check_network
@@ -161,6 +177,7 @@ expect '17|16|16|1|t|t' "SELECT concat_ws('|',
  (SELECT count(*) FROM ph_cron_fixture.due_intent d WHERE NOT EXISTS(SELECT FROM ph_cron_fixture.receipt r WHERE r.intent_id=d.intent_id) AND d.intent_id=4),
  NOT EXISTS(SELECT FROM ph_cron_fixture.audit WHERE selected_count>2),
  NOT EXISTS(SELECT FROM ph_cron_fixture.receipt WHERE NOT synthetic_only));"
+stage=final_cleanup
 cleanup
 ! docker_local container inspect "$container_id" >/dev/null 2>&1
 trap - EXIT
