@@ -123,6 +123,7 @@ export function firstPermittedTenantRoute(
   role: PowerRole,
   permissions: readonly PowerCapability[],
   usesPermissionOverride = false,
+  paymentDocumentationAllowed = true,
 ): string | null {
   const order = [
     "/workspace", "/payment-documentation/review", "/payment-documentation",
@@ -130,7 +131,9 @@ export function firstPermittedTenantRoute(
     "/financial-dashboard", "/reports", "/expenses", "/company-accounts",
     "/generators", "/payroll", "/attendance", "/mobile-sync", "/audit",
   ];
-  return order.find((path) => tenantMenuRouteAllowed(path, role, permissions, usesPermissionOverride)) ?? null;
+  return order.find((path) =>
+    (paymentDocumentationAllowed || !path.startsWith("/payment-documentation")) &&
+    tenantMenuRouteAllowed(path, role, permissions, usesPermissionOverride)) ?? null;
 }
 
 /** Branch navigation is a feature/limit decision, not a count-of-existing-sites decision. */

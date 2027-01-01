@@ -124,6 +124,43 @@ describe("RouteAccessGate", () => {
       expect(screen.getByText("هذه الصفحة ليست ضمن صلاحيات حسابك")).toBeInTheDocument();
   });
 
+  it("selects an ordinary permitted fallback when documentation is disabled", () => {
+    state.user = { role: "user" }; state.isAuthenticated = true; state.path = "/workspace";
+    state.staffAccessQuery = { data: { role: "accountant", permissions: ["collectPayments", "issueInvoices", "recordReadings"], usesPermissionOverride: true },
+      isPending: false, isError: false, isFetchedAfterMount: true, refetch: vi.fn() };
+    state.documentationAccessQuery = { data: { allowed: false }, isPending: false, isError: false, isFetchedAfterMount: true, refetch: vi.fn() };
+    render(<RouteAccessGate><p>workspace restricted</p></RouteAccessGate>);
+    expect(screen.queryByText("workspace restricted")).not.toBeInTheDocument();
+    expect(state.setLocation).toHaveBeenCalledWith("/subscribers");
+    expect(state.setLocation).not.toHaveBeenCalledWith("/payment-documentation");
+  });
+
+  it("does not redirect an approval-only user from workspace until a fresh feature decision", () => {
+    state.user = { role: "user" }; state.isAuthenticated = true; state.path = "/workspace";
+    state.staffAccessQuery = { data: { role: "accountant", permissions: ["approvePaymentDocumentation"], usesPermissionOverride: true },
+      isPending: false, isError: false, isFetchedAfterMount: true, refetch: vi.fn() };
+    state.documentationAccessQuery = { data: { allowed: true }, isPending: false, isError: false, isFetchedAfterMount: false, refetch: vi.fn() };
+    const view = render(<RouteAccessGate><p>workspace restricted</p></RouteAccessGate>);
+    expect(screen.getByText("جارٍ التحقق من صلاحيات الصفحة…")).toBeInTheDocument();
+    expect(state.setLocation).not.toHaveBeenCalled();
+    state.documentationAccessQuery = { ...state.documentationAccessQuery, data: { allowed: false }, isFetchedAfterMount: true };
+    view.rerender(<RouteAccessGate><p>workspace restricted</p></RouteAccessGate>);
+    expect(state.setLocation).not.toHaveBeenCalled();
+    expect(screen.getByText("هذه الصفحة ليست ضمن صلاحيات حسابك")).toBeInTheDocument();
+    state.documentationAccessQuery = { ...state.documentationAccessQuery, data: { allowed: true } };
+    view.rerender(<RouteAccessGate><p>workspace restricted</p></RouteAccessGate>);
+    expect(state.setLocation).toHaveBeenCalledWith("/payment-documentation/review");
+  });
+
+  it("redirects reading-only staff to readings without a documentation entitlement", () => {
+    state.user = { role: "user" }; state.isAuthenticated = true; state.path = "/workspace";
+    state.staffAccessQuery = { data: { role: "accountant", permissions: ["recordReadings"], usesPermissionOverride: true },
+      isPending: false, isError: false, isFetchedAfterMount: true, refetch: vi.fn() };
+    state.documentationAccessQuery = { data: { allowed: false }, isPending: true, isError: false, isFetchedAfterMount: false, refetch: vi.fn() };
+    render(<RouteAccessGate><p>workspace restricted</p></RouteAccessGate>);
+    expect(state.setLocation).toHaveBeenCalledWith("/readings");
+  });
+
   it("never renders from stale permissions after a failed live authorization check", () => {
     state.user = { role: "user" }; state.isAuthenticated = true; state.path = "/reports";
     state.staffAccessQuery = {
