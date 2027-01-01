@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider, onlineManager } from "@tanstack/react
 import { getOfflineQueryStaleTime, isDeltaSyncBackedQueryKey } from "./lib/offline-query-policy";
 import { isNonAuthoritativeInitialNullSessionEvent, isOfflineCacheWriteCurrent } from "./lib/offline-auth-state";
 import { httpBatchLink, httpLink, splitLink } from "@trpc/client";
+import { isAnonymousPublicPaymentDocumentationOperation } from "./lib/public-payment-documentation-transport";
 import { createRoot } from "react-dom/client";
 import { lazy, Suspense, useEffect, useState } from "react";
 import superjson from "superjson";
@@ -193,20 +194,35 @@ async function powerHubTRPCFetch(input: RequestInfo | URL, init?: RequestInit): 
 const trpcClient = trpc.createClient({
   links: [
     splitLink({
-      // auth.me is the bootstrap gate: never let an unrelated data query in the
-      // initial batch delay session validation.
-      condition: (op) => op.path === "auth.me",
+      // The invoice recipient has no platform session. Only the two existing
+      // public token procedures on this specific page use a separate,
+      // unbatched anonymous transport. Private operations continue through
+      // the original session, device and clock guarded links below.
+      condition: (op) => isAnonymousPublicPaymentDocumentationOperation(
+        typeof window === "undefined" ? "" : window.location.pathname, op,
+      ),
       true: httpLink({
         url: "/api/trpc",
         transformer: superjson,
-        headers: resolvePowerHubTRPCHeaders,
-        fetch: powerHubTRPCFetch,
+        headers: () => ({}),
+        fetch: (input, init) => globalThis.fetch(input, { ...(init ?? {}), credentials: "omit" }),
       }),
-      false: httpBatchLink({
-        url: "/api/trpc",
-        transformer: superjson,
-        headers: resolvePowerHubTRPCHeaders,
-        fetch: powerHubTRPCFetch,
+      false: splitLink({
+        // auth.me is the bootstrap gate: never let an unrelated data query in the
+        // initial batch delay session validation.
+        condition: (op) => op.path === "auth.me",
+        true: httpLink({
+          url: "/api/trpc",
+          transformer: superjson,
+          headers: resolvePowerHubTRPCHeaders,
+          fetch: powerHubTRPCFetch,
+        }),
+        false: httpBatchLink({
+          url: "/api/trpc",
+          transformer: superjson,
+          headers: resolvePowerHubTRPCHeaders,
+          fetch: powerHubTRPCFetch,
+        }),
       }),
     }),
   ],
