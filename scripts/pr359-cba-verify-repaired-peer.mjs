@@ -146,6 +146,53 @@ const supplementalInternalEdges=Object.freeze([
  ["powerhub_create_subscriber_with_security_deposit","powerhub_record_security_deposit_receipt",1],
  ["powerhub_financial_gl_correction_readiness","powerhub_financial_gl_reversal_source_proof",2]
 ]);
+
+// For the mismatch only, classify lexical occurrence locations, not SQL
+// control-flow or execution. Do not log body text or argument values.
+export function classifyInternalCallSites(body,target){
+ assert.match(target,/^[a-z0-9_]+$/);
+ const sites=[...body.matchAll(new RegExp("\\bpublic\\."+target+"\\s*\\(","g"))];
+ const mask=Array.from({length:body.length},()=>"code");
+ const mark=(a,b,kind)=>{for(let i=a;i<b;i++)mask[i]=kind;};
+ let i=0, complete=true;
+ while(i<body.length){
+  const start=i;
+  if(body.startsWith("--",i)){
+   const end=body.indexOf("\n",i+2);i=end<0?body.length:end;mark(start,i,"line_comment");
+  }else if(body.startsWith("/*",i)){
+   i+=2;let depth=1;
+   while(i<body.length&&depth){if(body.startsWith("/*",i)){depth++;i+=2;}
+    else if(body.startsWith("*/",i)){depth--;i+=2;}else i++;}
+   if(depth)complete=false;mark(start,i,"block_comment");
+  }else if(body[i]==="'"||body[i]==='"'){
+   const q=body[i++];let closed=false;
+   while(i<body.length){
+    if(body[i]===q){if(body[i+1]===q){i+=2;continue;}i++;closed=true;break;}
+    if(q==="'"&&body[i]==="\\"){
+     // Unknown quote mode: retain an unresolved diagnosis instead of deciding.
+     complete=false;
+    }
+    i++;
+   }
+   if(!closed)complete=false;mark(start,i,q==="'"?"string_literal":"quoted_identifier");
+  }else if(body[i]==="$"){
+   const tag=/^\$[a-zA-Z_][a-zA-Z0-9_]*\$|^\$\$/.exec(body.slice(i));
+   if(!tag){i++;continue;}
+   const end=body.indexOf(tag[0],i+tag[0].length);
+   if(end<0){complete=false;i=body.length;}else i=end+tag[0].length;
+   mark(start,i,"dollar_literal");
+  }else i++;
+ }
+ return {lexicalMaskComplete:complete,sites:sites.map((m,index)=>{
+  const a=m.index,b=a+m[0].length,kinds=new Set(mask.slice(a,b));
+  const context=kinds.size===1?[...kinds][0]:"mixed_or_unknown";
+  const prefix=body.slice(Math.max(0,a-160),a);
+  const keyword=context==="code"?/\b(from|perform|select|join|call|into)\s*$/i.exec(prefix)?.[1]?.toLowerCase()??"other":"not_code";
+  return {ordinal:index+1,line:body.slice(0,a).split("\n").length,context:complete?context:"unresolved_quote_mode",
+   precedingKeyword:keyword,precedingFragmentSha256:hash(prefix),bodyControlFlowVerified:false};
+ })};
+}
+
 export function classifySupplementalInternalEdges(catalog,repairedDump){
  assert.equal(typeof repairedDump,"string");
  const funcs=catalog.objects.filter(o=>o.schema==="public"&&o.kind==="function");
@@ -183,6 +230,7 @@ export function classifySupplementalInternalEdges(catalog,repairedDump){
   return {...base,callerIdentity:callers[0].id,targetIdentity:targets[0].id,
    callerDefinition:callers[0].definition_sha256,targetDefinition:targets[0].definition_sha256,
    callerBodySha256:hash(body[2]),lexicalCallCount:count,
+   ...(count!==expectedCalls?{mismatchDiagnosis:classifyInternalCallSites(body[2],target)}:{}),
    classification:count===expectedCalls?"installed_lexical_count_matches_source_review":"installed_lexical_count_requires_review"};
  });
  return {scope:"restored catalog adjacency and pg_dump lexical internal edges only",observed,edges,

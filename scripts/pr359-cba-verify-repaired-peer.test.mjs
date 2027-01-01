@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
-import {classifySupplementalInternalEdges,classifySupplementalWriterRoots,supplementalWriterRoots,verifyPeerCatalog,paymentReceiptRepairDefinitionPins,maintenanceRepairDefinitionPins,staffResetBeginRepairDefinitionPins} from "./pr359-cba-verify-repaired-peer.mjs";
+import {classifyInternalCallSites,classifySupplementalInternalEdges,classifySupplementalWriterRoots,supplementalWriterRoots,verifyPeerCatalog,paymentReceiptRepairDefinitionPins,maintenanceRepairDefinitionPins,staffResetBeginRepairDefinitionPins} from "./pr359-cba-verify-repaired-peer.mjs";
 import {verifyCrossRestoreCatalogs} from "./pr359-cba-join-unparked-schema.mjs";
 
 function physicalToast(catalog,oid,override={}){
@@ -131,3 +131,14 @@ test("installed lexical internal edge review distinguishes exact matches, drift 
 
 // Exercise the separate read-only scoped launch peer join in this existing CI test entrypoint.
 import "./pr359-cba-launch-routine-peer.test.mjs";
+
+test("mismatch diagnostic distinguishes lexical code, comments and string literals without control-flow claims",()=>{
+ const x="public.target_fn(";
+ const body="select 1 from "+x+"1);\n-- "+x+"2)\n/* "+x+"3) */\nperform "+x+"4);\nselect '"+x+"5)';";
+ const r=classifyInternalCallSites(body,"target_fn");
+ assert.equal(r.lexicalMaskComplete,true);
+ assert.deepEqual(r.sites.map(s=>s.context),["code","line_comment","block_comment","code","string_literal"]);
+ assert.equal(r.sites[0].precedingKeyword,"from");
+ assert.equal(r.sites[3].precedingKeyword,"perform");
+ assert.ok(r.sites.every(s=>s.bodyControlFlowVerified===false&&/^[a-f0-9]{64}$/.test(s.precedingFragmentSha256)));
+});
