@@ -5,6 +5,7 @@ import {pathToFileURL} from "node:url";
 import {createHash} from "node:crypto";
 import {composePackageRepairs} from "./pr359-cba-compose-package-repairs.mjs";
 import {schemaComparisonDigest} from "./pr359-cba-compare-schema-packages.mjs";
+import {classifyLaunchRoutinePeer} from "./pr359-cba-launch-routine-peer.mjs";
 
 const hash=x=>createHash("sha256").update(x).digest("hex");
 const identity=o=>JSON.stringify([o.schema,o.kind,o.id]);
@@ -256,5 +257,6 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
  console.log("PR359_CBA_REPAIRED_MAINTENANCE_DEFINITION_PASS full_catalog_pins=true metadata_unchanged=true mounted_transition_verified=false hosted=false release_authorized=false");
  console.log("PR359_CBA_SUPPLEMENTAL_WRITER_ROOT_FINGERPRINTS "+JSON.stringify(classifySupplementalWriterRoots(original,repaired,deltas)));
  console.log("PR359_CBA_SUPPLEMENTAL_INTERNAL_EDGE_CLASSIFICATION "+JSON.stringify(classifySupplementalInternalEdges(repaired,bytes("repaired-peer-dump.sql").toString("utf8"))));
+ console.log("PR359_CBA_LAUNCH_ROUTINE_PEER_CLASSIFICATION "+JSON.stringify(classifyLaunchRoutinePeer(readFileSync(new URL("../supabase/tests/pr359_cba_repaired_peer_prepare_kernel.sql",import.meta.url),"utf8"),original,repaired,deltas,bytes("repaired-peer-dump.sql").toString("utf8"))));
  console.log("PR359_CBA_REPAIRED_PACKAGE_PEER_PASS deltas=19 ddl_acl_graph_unchanged=true physical_toast_names_normalized=true hosted=false empty_tables="+emptyTables);
 }

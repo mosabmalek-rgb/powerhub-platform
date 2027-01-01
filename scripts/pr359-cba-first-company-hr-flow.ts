@@ -2,13 +2,14 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 
 type OwnerCall=(route:string,bearer:string,input?:object,mutation?:boolean)=>
-  Promise<{status:number;data?:any;error?:unknown}>;
+  Promise<{status:number;data?:any;error?:unknown;code?:string}>;
 
 // Ordinary HR preparation through the existing disposable owner harness.
 // No real employee identity or payment, no additional account or privilege.
 export async function verifyFirstCompanyHrFlow(
   ownerCall:OwnerCall,bearer:string,siteId:number,tenantId:number,
   cloneSql:(query:string)=>Promise<string>,
+  nativeReportContext?:{ownerId:number;setStage:(stage:string)=>void},
 ) {
   const positiveId=(value:unknown)=>{
     const id=Number(value);
@@ -17,7 +18,9 @@ export async function verifyFirstCompanyHrFlow(
   };
   [siteId,tenantId].forEach(positiveId);
   const request=async(procedure:string,input:object,mutation=false)=>{
+    nativeReportContext?.setStage("ordinary-hr-"+procedure);
     const result=await ownerCall("powerhub.hr."+procedure,bearer,input,mutation);
+    if(nativeReportContext)console.log("PR359_CBA_NATIVE_HR_ROUTE route="+procedure+" http="+result.status);
     assert.equal(result.status,200,"first-company HR workflow: "+procedure);
     assert.ok(result.data!==null&&result.data!==undefined);
     return result.data;
@@ -87,11 +90,51 @@ export async function verifyFirstCompanyHrFlow(
   )`),"1|1|1|1|1");
   assert.equal(await cashBoundary(),before,"creating an unpaid payroll draft must not move cash");
 
+
+  const nativeReport=async(expected:"draft"|"cancelled")=>{
+    if(!nativeReportContext)return;
+    nativeReportContext.setStage("ordinary-hr-financial-review-"+expected);
+    const report=await ownerCall("powerhub.reports.payrollAccrualReview",bearer,{siteId,period});
+    assert.equal(report.status,200,"ordinary scoped payroll financial review");
+    assert.equal(report.data.scopeSiteId,siteId);
+    assert.equal(report.data.period,period);
+    assert.deepEqual(report.data.counts,expected==="draft"?{draft:1,approved:0,paid:0,cancelled:0}:{draft:0,approved:0,paid:0,cancelled:1});
+    assert.deepEqual([report.data.draftGross,report.data.approvedGross,report.data.approvedNet,report.data.paidGross,report.data.paidNet,report.data.paidDeductions,report.data.approvedAndPaidGross,report.data.matchedNetExpense],
+      [expected==="draft"?22:0,0,0,0,0,0,0,0]);
+    assert.deepEqual(report.data.reconciliationIssues,[]);
+    assert.equal(report.data.readyForProfitStatement,false);
+    const position=await ownerCall("powerhub.reports.currentPosition",bearer,{siteId});
+    assert.equal(position.status,200);
+    assert.equal(position.data.approvedPayrollPayable,0,"draft or cancelled payroll is not an approved liability");
+    assert.equal(await cashBoundary(),before);
+  };
+  await nativeReport("draft");
+  if(nativeReportContext){
+    const ownerId=positiveId(nativeReportContext.ownerId);
+    nativeReportContext.setStage("ordinary-hr-owner-approval-denial-before");
+    const draftBoundary=()=>cloneSql(`SELECT concat_ws('|',
+      (SELECT count(*) FROM public.payroll_runs WHERE tenant_id=${tenantId} AND site_id=${siteId} AND id=${payrollRunId} AND status='draft' AND created_by_user_id=${ownerId} AND approved_by_user_id IS NULL AND paid_at IS NULL),
+      (SELECT count(*) FROM public.payroll_items WHERE payroll_run_id=${payrollRunId} AND employee_id=${employeeId} AND net_amount=21),
+      (SELECT count(*) FROM public.audit_logs WHERE tenant_id=${tenantId} AND site_id=${siteId} AND entity_type='payroll_run' AND entity_id='${payrollRunId}' AND action='approve')
+    )`);
+    assert.equal(await draftBoundary(),"1|1|0");
+    nativeReportContext.setStage("ordinary-hr-owner-approval-denial");
+    // This is the ordinary creator's action only; it must be refused.
+    // Do not invoke a new actor, second approval, payout or permanent lane.
+    const denied=await ownerCall("powerhub.hr.approvePayroll",bearer,{siteId,payrollRunId},true);
+    console.log("PR359_CBA_NATIVE_HR_CREATOR_APPROVAL http="+denied.status);
+    assert.equal(denied.status,403);
+    assert.equal(denied.code,"FORBIDDEN");
+    assert.equal(await draftBoundary(),"1|1|0");
+    assert.equal(await cashBoundary(),before);
+  }
   // A single owner legitimately prepares or cancels, but cannot approve
-  // their own draft. Do not attempt approval or simulate a second approver.
+  // their own draft. No additional actor or positive approval is attempted.
   assert.equal((await request("cancelPayrollDraft",{siteId,payrollRunId},true)).success,true);
   const cancelled=await readRun();
   assert.deepEqual([cancelled.status,cancelled.paidAt,cancelled.paidFromAccountId],["cancelled",null,null]);
   assert.equal(await cashBoundary(),before,"cancelled unpaid payroll must not move cash or enqueue messages");
-  console.log("PR359_CBA_FIRST_COMPANY_HR_FLOW_PASS mounted_owner=true synthetic_employee=true attendance_upsert_single=true payroll_draft_gross=22 deductions=1 net=21 overview=true cancelled_unpaid=true cash_unchanged=true approval_not_exercised=true hosted=false release_authorized=false");
+  await nativeReport("cancelled");
+  if(nativeReportContext)console.log("PR359_CBA_NATIVE_LOCAL_HR_DRAFT_REPORT_PASS ordinary_employee=true attendance_upsert_single=true draft_gross=22 net=21 draft_liability_zero=true creator_approval_denied=true cancelled_report=true cash_unchanged=true positive_approval_tested=false payroll_payment_tested=false hosted=false release_authorized=false");
+  console.log("PR359_CBA_FIRST_COMPANY_HR_FLOW_PASS mounted_owner=true synthetic_employee=true attendance_upsert_single=true payroll_draft_gross=22 deductions=1 net=21 overview=true cancelled_unpaid=true cash_unchanged=true "+(nativeReportContext?"positive_approval_not_exercised=true creator_denial_exercised=true":"approval_not_exercised=true")+" hosted=false release_authorized=false");
 }

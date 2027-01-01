@@ -354,8 +354,8 @@ export async function verifyNativeRepairedPaymentReceipt(ctx){
     const beforePin=sql(pinQuery);assert.deepEqual(beforePin.split("|").slice(0,2),pins);
     assert.equal(process.env.POWERHUB_BLOCK_REAL_SMS,"true");
     const [{default:express},{createExpressMiddleware},{appRouter},{createContext}]=await Promise.all([import("express"),import("@trpc/server/adapters/express"),import("../server/routers.ts"),import("../server/_core/context.ts")]);
-    const getRoutes=["admin.ownerAccessCheck","powerhub.paymentDocumentation.access","powerhub.readingCycle.currentBounds","powerhub.invoices.list","powerhub.invoices.publicByToken","powerhub.paymentDocumentation.publicContext","powerhub.paymentDocumentation.publicStatus","powerhub.reports.currentPosition","powerhub.reports.range","powerhub.expenses.filterAccounts","powerhub.expenses.list","powerhub.settlements.list","powerhub.settlements.preview","powerhub.reports.payrollAccrualReview"];
-    const postRoutes=["powerhub.companyAccounts.create","powerhub.tariffs.create","admin.setTenantFeatureControl","admin.resetTenantFeatureControl","powerhub.subscribers.create","powerhub.readings.create","powerhub.companyAccounts.updatePaymentDocumentationVisibility","powerhub.invoices.createShareLink","powerhub.paymentDocumentation.publicSubmit","powerhub.paymentDocumentation.approve"];
+    const getRoutes=["admin.ownerAccessCheck","powerhub.paymentDocumentation.access","powerhub.readingCycle.currentBounds","powerhub.invoices.list","powerhub.invoices.publicByToken","powerhub.paymentDocumentation.publicContext","powerhub.paymentDocumentation.publicStatus","powerhub.reports.currentPosition","powerhub.reports.range","powerhub.expenses.filterAccounts","powerhub.expenses.list","powerhub.settlements.list","powerhub.settlements.preview","powerhub.reports.payrollAccrualReview","powerhub.hr.listEmployees","powerhub.hr.listAttendance","powerhub.hr.listPayrollRuns","powerhub.hr.getPayrollDetails","powerhub.hr.overview"];
+    const postRoutes=["powerhub.companyAccounts.create","powerhub.tariffs.create","admin.setTenantFeatureControl","admin.resetTenantFeatureControl","powerhub.subscribers.create","powerhub.readings.create","powerhub.companyAccounts.updatePaymentDocumentationVisibility","powerhub.invoices.createShareLink","powerhub.paymentDocumentation.publicSubmit","powerhub.paymentDocumentation.approve","powerhub.hr.createEmployee","powerhub.hr.upsertAttendance","powerhub.hr.createPayrollDraft","powerhub.hr.cancelPayrollDraft","powerhub.hr.approvePayroll"];
     const permitted=(method,pathname)=>pathname.startsWith("/api/trpc/")&&(method==="GET"?getRoutes:method==="POST"?postRoutes:[]).includes(pathname.slice(10));
     const app=express();app.use((req,res,next)=>permitted(req.method,req.url.split("?")[0])?next():res.sendStatus(404));app.use(express.json({limit:"64kb"}));app.use("/api/trpc",createExpressMiddleware({router:appRouter,createContext}));
     const server=app.listen(0,"127.0.0.1");
@@ -381,11 +381,15 @@ export async function verifyNativeRepairedPaymentReceipt(ctx){
       await ordinaryOffer({ownerCall,publicCall,platformBearer,ownerBearer,tenantId,siteId,accountId,cloneSql:sql,api});
       stage="ordinary-financial-reports";
       await verifyOrdinaryFinanceReports({ownerCall,ownerBearer,tenantId,siteId,accountId,sql,setStage:value=>{stage=value;}});
+      stage="ordinary-hr-draft";
+      const {verifyFirstCompanyHrFlow}=await import("./pr359-cba-first-company-hr-flow.ts");
+      const hrOwnerCall=(route,bearer,input,mutation=false)=>{assert.equal(bearer,ownerBearer);return ownerCall(route,bearer,input,mutation);};
+      await verifyFirstCompanyHrFlow(hrOwnerCall,ownerBearer,siteId,tenantId,sql,{ownerId,setStage:value=>{stage=value;}});
     }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
     stage="final-catalog";
     assert.deepEqual(JSON.parse(sql(catalogSql)),before);assert.deepEqual(JSON.parse(sql(projSql)),seed);assert.equal(sql(pinQuery),beforePin);
-    fs.writeFileSync(out,JSON.stringify({...base,ordinaryApproval:true,queueOutcome:"channel_disabled",onePayment:true,oneMovement:true,ordinaryFinancialReports:true,payrollEmptyOnly:true,settlementApprovalTested:false,providerStarted:0,catalogRestored:true})+"\n",{flag:"wx",mode:0o600});
-    console.log("PR359_CBA_NATIVE_LOCAL_REPAIRED_PAYMENT_RECEIPT_PASS ordinary_approval=true actual_queue_channel_disabled=true one_payment=true one_movement=true financial_reports=true catalog_restored=true provider_started=0 hosted=false release_authorized=false");
+    fs.writeFileSync(out,JSON.stringify({...base,ordinaryApproval:true,queueOutcome:"channel_disabled",onePayment:true,oneMovement:true,ordinaryFinancialReports:true,payrollEmptyInitialReview:true,ordinaryHrDraftReport:true,creatorPayrollApprovalDenied:true,positivePayrollApprovalTested:false,payrollPaymentTested:false,settlementApprovalTested:false,providerStarted:0,catalogRestored:true})+"\n",{flag:"wx",mode:0o600});
+    console.log("PR359_CBA_NATIVE_LOCAL_REPAIRED_PAYMENT_RECEIPT_PASS ordinary_approval=true actual_queue_channel_disabled=true one_payment=true one_movement=true financial_reports=true hr_draft_report=true creator_payroll_approval_denied=true positive_payroll_approval_tested=false catalog_restored=true provider_started=0 hosted=false release_authorized=false");
   }catch{
     if(temp&&path.isAbsolute(temp))fs.writeFileSync(out,JSON.stringify({...base,stage})+"\n",{flag:"wx",mode:0o600});
     console.log("PR359_CBA_NATIVE_LOCAL_REPAIRED_PAYMENT_RECEIPT_PENDING stage="+stage+" hosted=false");process.exitCode=1;

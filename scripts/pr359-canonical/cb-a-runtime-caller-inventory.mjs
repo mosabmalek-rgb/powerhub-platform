@@ -274,7 +274,7 @@ export function reconcileDirectHttp(files,nonliteral){
  const [definition]=definitions;
  const expected={file:definition.file,blob:definition.blob,line:definition.line+4,kind:'constructed_or_unparsed_path',name:null};
  const observer={file:'scripts/pr359-cba-native-repaired-payment-receipt-local.mjs',
-  blob:'00e68749d9300b565f3aa77a87b137d24e6a168b',line:85,kind:'literal_path',name:'powerhub_queue_payment_sms'};
+  blob:'407a21c2cea78108f2ff3820f00d58cad8ac1b41',line:85,kind:'literal_path',name:'powerhub_queue_payment_sms'};
  assert.deepEqual(observed,[expected,observer],'unreviewed or changed direct PostgREST path candidate');
  assert.equal(calls.length,4,'reviewed direct HTTP invocation count drift');
  assert.ok(calls.every(c=>c.blob===definition.blob&&c.line>expected.line),'direct HTTP invocation source drift');

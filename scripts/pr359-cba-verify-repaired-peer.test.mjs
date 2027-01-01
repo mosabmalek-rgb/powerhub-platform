@@ -128,3 +128,6 @@ test("installed lexical internal edge review distinguishes exact matches, drift 
  const extra=structuredClone(catalog);extra.objects.push({...objects[1],id:names[1]+"(text)"});
  assert.equal(classifySupplementalInternalEdges(extra,first+second).edges[0].classification,"missing_or_ambiguous_installed_family");
 });
+
+// Exercise the separate read-only scoped launch peer join in this existing CI test entrypoint.
+import "./pr359-cba-launch-routine-peer.test.mjs";
