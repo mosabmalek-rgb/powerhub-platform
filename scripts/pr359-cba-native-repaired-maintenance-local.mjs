@@ -7,6 +7,7 @@ import {createHash} from "node:crypto";
 import superjson from "superjson";
 import {verifyFirstCompanyInventoryFlow} from "./pr359-cba-first-company-inventory-flow.ts";
 import {verifyFirstCompanyMaintenanceFlow} from "./pr359-cba-first-company-maintenance-flow.ts";
+import {verifyFirstCompanyFuelFlow} from "./pr359-cba-first-company-fuel-flow.ts";
 import {verifyPeerCatalog} from "./pr359-cba-verify-repaired-peer.mjs";
 const temp=process.env.RUNNER_TEMP||"",revision=process.env.GITHUB_SHA||"";
 const base={format:"powerhub-cba-native-local-repaired-maintenance-v1",revision,syntheticOnly:true,hosted:false,releaseAuthorized:false};
@@ -15,13 +16,17 @@ const pins=["93533732e26a85a37fb0cfcf0a9b33ee8cf0c6d12c7f74e872f85dbb55dd88b6","
 const identity="powerhub_maintenance_transition_work_order(bigint,bigint,bigint,bigint,text,text,numeric,integer,numeric,numeric,text,text)";
 const pinQuery=`SELECT concat_ws('|',encode(sha256(convert_to(pg_get_functiondef(p.oid),'UTF8')),'hex'),encode(sha256(convert_to(p.prosrc,'UTF8')),'hex'),md5(jsonb_build_array(p.proowner,p.proacl,p.prosecdef,p.proconfig,p.provolatile,p.proparallel)::text),NOT p.prosecdef,has_table_privilege('service_role','public.generator_maintenance_audit_events','SELECT'),has_table_privilege('service_role','public.generator_maintenance_audit_events','INSERT'),NOT has_table_privilege('service_role','public.generator_maintenance_audit_events','UPDATE'),NOT has_table_privilege('service_role','public.generator_maintenance_audit_events','DELETE')) FROM pg_proc p WHERE p.oid=to_regprocedure('public.${identity}');`;
 let invoked=false;
-export async function verifyNativeRepairedMaintenance(ctx){
-  const out=path.join(temp,"cba-native-local-repaired-maintenance-evidence.json");
+export async function verifyNativeRepairedMaintenance(ctx, lane="maintenance"){
+  const fuel=lane==="fuel";
+  const out=path.join(temp,fuel?"cba-native-local-fuel-evidence.json":"cba-native-local-repaired-maintenance-evidence.json");
+  const laneBase=fuel?{...base,format:"powerhub-cba-native-local-fuel-v1"}:base;
   let stage="scope";
   try{
     assert.ok(!invoked);invoked=true;
-    assert.equal(process.env.POWERHUB_CBA_NATIVE_MAINTENANCE_FIXTURE,"1");
-    for(const flag of ["POWERHUB_CBA_NATIVE_PAYMENT_RECEIPT_FIXTURE","POWERHUB_CBA_NATIVE_MESSAGE_CONFIG","POWERHUB_CBA_NATIVE_STAFF_RECOVERY","POWERHUB_CBA_NATIVE_STAFF_BROWSER"]) assert.ok(!process.env[flag], "mutually exclusive synthetic fixture");
+    assert.ok(lane==="maintenance"||lane==="fuel");
+    assert.equal(process.env[fuel?"POWERHUB_CBA_NATIVE_FUEL_FIXTURE":"POWERHUB_CBA_NATIVE_MAINTENANCE_FIXTURE"],"1");
+    assert.ok(!process.env[fuel?"POWERHUB_CBA_NATIVE_MAINTENANCE_FIXTURE":"POWERHUB_CBA_NATIVE_FUEL_FIXTURE"]);
+    for(const flag of ["POWERHUB_CBA_NATIVE_PAYMENT_RECEIPT_FIXTURE","POWERHUB_CBA_NATIVE_MESSAGE_CONFIG","POWERHUB_CBA_NATIVE_STAFF_RECOVERY","POWERHUB_CBA_NATIVE_STAFF_BROWSER","POWERHUB_CBA_NATIVE_SUBSCRIBER_LIFECYCLE"]) assert.ok(!process.env[flag], "mutually exclusive synthetic fixture");
     assert.equal(process.env.POWERHUB_CBA_NATIVE_STAFF_FIXTURE,"1");
     assert.equal(process.env.POWERHUB_CBA_NATIVE_TENANT_OWNER_FIXTURE,"1");
     assert.equal(process.env.POWERHUB_CBA_REPAIRED_STORAGE_PREP,"1");
@@ -64,6 +69,7 @@ export async function verifyNativeRepairedMaintenance(ctx){
     const [{default:express},{createExpressMiddleware},{appRouter},{createContext}]=await Promise.all([import("express"),import("@trpc/server/adapters/express"),import("../server/routers.ts"),import("../server/_core/context.ts")]);
     const getRoutes=["auth.me","powerhub.sites.list","powerhub.inventory.getPurchase","powerhub.inventory.stockOverview","powerhub.maintenance.listGenerators","powerhub.maintenance.listWorkOrders","powerhub.maintenance.listParts"];
     const postRoutes=["powerhub.inventory.createItem","powerhub.inventory.createSupplier","powerhub.inventory.createWarehouse","powerhub.inventory.createPurchase","powerhub.inventory.confirmPurchase","powerhub.inventory.receivePurchase","powerhub.generators.create","powerhub.maintenance.createWorkOrder","powerhub.maintenance.transitionWorkOrder","powerhub.maintenance.addPart"];
+    if(fuel){getRoutes.push("powerhub.inventory.fuelWorkspaceOptions","powerhub.inventory.fuelConsumptionCostReportPeriod");postRoutes.push("powerhub.inventory.recordFuelFill");}
     const permitted=(method,pathname)=>pathname.startsWith("/api/trpc/")&&(method==="GET"?getRoutes:method==="POST"?postRoutes:[]).includes(pathname.slice(10));
     const app=express();app.use((req,res,next)=>permitted(req.method,req.url.split("?")[0])?next():res.sendStatus(404));app.use(express.json({limit:"64kb"}));app.use("/api/trpc",createExpressMiddleware({router:appRouter,createContext}));
     const server=app.listen(0,"127.0.0.1");
@@ -89,14 +95,16 @@ export async function verifyNativeRepairedMaintenance(ctx){
       const {itemId,warehouseId}=await verifyFirstCompanyInventoryFlow(ownerCall,ownerBearer,siteId,tenantId,sql);
       stage="ordinary-repaired-maintenance";
       await verifyFirstCompanyMaintenanceFlow(ownerCall,ownerBearer,siteId,tenantId,itemId,warehouseId,sql,true);
+      if(fuel){stage="ordinary-fuel";await verifyFirstCompanyFuelFlow(ownerCall,ownerBearer,siteId,tenantId,sql);}
     }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
     stage="final-catalog";
     assert.equal(archiveHash(),join.archiveSha256);
     assert.deepEqual(JSON.parse(sql(catalogSql)),before);assert.deepEqual(JSON.parse(sql(projSql)),seed);assert.equal(sql(pinQuery),beforePin);
-    fs.writeFileSync(out,JSON.stringify({...base,ordinaryMaintenance:true,oneStockIssue:true,exactReplay:true,cashUnchanged:true,providerStarted:0,catalogUnchanged:true})+"\n",{flag:"wx",mode:0o600});
-    console.log("PR359_CBA_NATIVE_LOCAL_REPAIRED_MAINTENANCE_PASS mounted_owner=true work_order_completed=true stock_2_to_1=true cost_10=true exact_replay=true cash_unchanged=true catalog_unchanged=true provider_started=0 hosted=false release_authorized=false");
+    fs.writeFileSync(out,JSON.stringify({...laneBase,ordinaryMaintenance:true,...(fuel?{ordinaryFuel:true,measuredConsumptionTested:false}:{}),oneStockIssue:true,exactReplay:true,cashUnchanged:true,providerStarted:0,catalogUnchanged:true})+"\n",{flag:"wx",mode:0o600});
+    if(fuel)console.log("PR359_CBA_NATIVE_LOCAL_FUEL_PASS mounted_owner=true recorded_fill=true stock_and_cost_reconciled=true exact_replay=true cash_unchanged=true measured_consumption_tested=false catalog_unchanged=true provider_started=0 hosted=false release_authorized=false");
+    else console.log("PR359_CBA_NATIVE_LOCAL_REPAIRED_MAINTENANCE_PASS mounted_owner=true work_order_completed=true stock_2_to_1=true cost_10=true exact_replay=true cash_unchanged=true catalog_unchanged=true provider_started=0 hosted=false release_authorized=false");
   }catch{
-    if(temp&&path.isAbsolute(temp))fs.writeFileSync(out,JSON.stringify({...base,stage})+"\n",{flag:"wx",mode:0o600});
-    console.log("PR359_CBA_NATIVE_LOCAL_REPAIRED_MAINTENANCE_PENDING stage="+stage+" hosted=false");process.exitCode=1;
+    if(temp&&path.isAbsolute(temp))fs.writeFileSync(out,JSON.stringify({...laneBase,stage})+"\n",{flag:"wx",mode:0o600});
+    console.log((fuel?"PR359_CBA_NATIVE_LOCAL_FUEL_PENDING":"PR359_CBA_NATIVE_LOCAL_REPAIRED_MAINTENANCE_PENDING")+" stage="+stage+" hosted=false");process.exitCode=1;
   }
 }

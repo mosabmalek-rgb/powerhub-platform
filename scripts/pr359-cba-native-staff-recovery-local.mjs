@@ -19,7 +19,7 @@ export async function verifyNativeStaffRecovery({ctx,staff,call}){
    process.env.POWERHUB_CBA_NATIVE_TENANT_OWNER_FIXTURE==="1"&&process.env.POWERHUB_CBA_NATIVE_FIRST_OWNER_FIXTURE==="1"&&
    process.env.POWERHUB_CBA_NATIVE_REFERENCE_APP_PROOF==="1"&&process.env.POWERHUB_CBA_NATIVE_AUTH_LINKAGE_PROOF==="1"&&
    process.env.POWERHUB_CBA_NATIVE_REST_PROOF==="1"&&process.env.POWERHUB_CBA_REPAIRED_STORAGE_PREP==="1"&&
-   !process.env.POWERHUB_CBA_NATIVE_STAFF_BROWSER&&!process.env.POWERHUB_CBA_NATIVE_PAYMENT_RECEIPT_FIXTURE&&!process.env.POWERHUB_CBA_NATIVE_MESSAGE_CONFIG&&!process.env.POWERHUB_CBA_NATIVE_MAINTENANCE_FIXTURE&&
+   !process.env.POWERHUB_CBA_NATIVE_STAFF_BROWSER&&!process.env.POWERHUB_CBA_NATIVE_PAYMENT_RECEIPT_FIXTURE&&!process.env.POWERHUB_CBA_NATIVE_MESSAGE_CONFIG&&!process.env.POWERHUB_CBA_NATIVE_MAINTENANCE_FIXTURE&&!process.env.POWERHUB_CBA_NATIVE_SUBSCRIBER_LIFECYCLE&&!process.env.POWERHUB_CBA_NATIVE_FUEL_FIXTURE&&
    process.env.GITHUB_ACTIONS==="true"&&process.env.GITHUB_REF==="refs/heads/test/cba-runtime-integration-20261207"&&
    /^[a-f0-9]{40}$/.test(revision)&&path.isAbsolute(temp)&&!process.env.VERCEL&&!process.env.VERCEL_ENV&&
    process.env.POWERHUB_BLOCK_REAL_SMS==="true");

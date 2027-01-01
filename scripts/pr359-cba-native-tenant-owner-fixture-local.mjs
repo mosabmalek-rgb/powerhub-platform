@@ -184,6 +184,9 @@ export async function verifyNativeTenantOwnerFixture(ctx){
    require(!(process.env.POWERHUB_CBA_NATIVE_MESSAGE_CONFIG&&process.env.POWERHUB_CBA_NATIVE_PAYMENT_RECEIPT_FIXTURE));
    require(!process.env.POWERHUB_CBA_NATIVE_STAFF_RECOVERY||(process.env.POWERHUB_CBA_NATIVE_STAFF_RECOVERY==="1"&&!(process.env.POWERHUB_CBA_NATIVE_STAFF_BROWSER||process.env.POWERHUB_CBA_NATIVE_PAYMENT_RECEIPT_FIXTURE||process.env.POWERHUB_CBA_NATIVE_MESSAGE_CONFIG||process.env.POWERHUB_CBA_NATIVE_MAINTENANCE_FIXTURE)));
    require(!process.env.POWERHUB_CBA_NATIVE_MAINTENANCE_FIXTURE||(process.env.POWERHUB_CBA_NATIVE_MAINTENANCE_FIXTURE==="1"&&!(process.env.POWERHUB_CBA_NATIVE_STAFF_BROWSER||process.env.POWERHUB_CBA_NATIVE_PAYMENT_RECEIPT_FIXTURE||process.env.POWERHUB_CBA_NATIVE_MESSAGE_CONFIG||process.env.POWERHUB_CBA_NATIVE_STAFF_RECOVERY)));
+   for(const flag of ["POWERHUB_CBA_NATIVE_SUBSCRIBER_LIFECYCLE","POWERHUB_CBA_NATIVE_FUEL_FIXTURE"]){
+    require(!process.env[flag]||(process.env[flag]==="1"&&["POWERHUB_CBA_NATIVE_SUBSCRIBER_LIFECYCLE","POWERHUB_CBA_NATIVE_FUEL_FIXTURE","POWERHUB_CBA_NATIVE_STAFF_BROWSER","POWERHUB_CBA_NATIVE_STAFF_RECOVERY","POWERHUB_CBA_NATIVE_PAYMENT_RECEIPT_FIXTURE","POWERHUB_CBA_NATIVE_MESSAGE_CONFIG","POWERHUB_CBA_NATIVE_MAINTENANCE_FIXTURE"].filter(other=>other!==flag).every(other=>!process.env[other])));
+   }
    const {verifyNativeStaffFixture}=await import("./pr359-cba-native-staff-fixture-local.mjs");
    await verifyNativeStaffFixture(staffContext);
    // Each continuation independently validates the completed same-revision staff
@@ -199,6 +202,12 @@ export async function verifyNativeTenantOwnerFixture(ctx){
    }else if(process.env.POWERHUB_CBA_NATIVE_MAINTENANCE_FIXTURE){
     const {verifyNativeRepairedMaintenance}=await import("./pr359-cba-native-repaired-maintenance-local.mjs");
     await verifyNativeRepairedMaintenance(staffContext);
+   }else if(process.env.POWERHUB_CBA_NATIVE_SUBSCRIBER_LIFECYCLE){
+    const {verifyNativeSubscriberLifecycle}=await import("./pr359-cba-native-subscriber-lifecycle-local.mjs");
+    await verifyNativeSubscriberLifecycle(staffContext);
+   }else if(process.env.POWERHUB_CBA_NATIVE_FUEL_FIXTURE){
+    const {verifyNativeRepairedMaintenance}=await import("./pr359-cba-native-repaired-maintenance-local.mjs");
+    await verifyNativeRepairedMaintenance(staffContext,"fuel");
    }
   }catch{
    console.log("PR359_CBA_NATIVE_LOCAL_STAFF_FIXTURE_PENDING stage=continuation hosted=false");
