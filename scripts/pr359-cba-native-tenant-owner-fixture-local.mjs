@@ -181,6 +181,7 @@ export async function verifyNativeTenantOwnerFixture(ctx){
  if(tenantReceiptWritten&&process.env.POWERHUB_CBA_NATIVE_STAFF_FIXTURE){
   try{
    require(process.env.POWERHUB_CBA_NATIVE_STAFF_FIXTURE==="1"&&staffContext);
+   require(!(process.env.POWERHUB_CBA_NATIVE_MESSAGE_CONFIG&&process.env.POWERHUB_CBA_NATIVE_PAYMENT_RECEIPT_FIXTURE));
    const {verifyNativeStaffFixture}=await import("./pr359-cba-native-staff-fixture-local.mjs");
    await verifyNativeStaffFixture(staffContext);
    // Each continuation independently validates the completed same-revision staff
@@ -189,6 +190,10 @@ export async function verifyNativeTenantOwnerFixture(ctx){
     require(process.env.POWERHUB_CBA_NATIVE_PAYMENT_RECEIPT_FIXTURE==="1");
     const {verifyNativeRepairedPaymentReceipt}=await import("./pr359-cba-native-repaired-payment-receipt-local.mjs");
     await verifyNativeRepairedPaymentReceipt(staffContext);
+   }else if(process.env.POWERHUB_CBA_NATIVE_MESSAGE_CONFIG){
+    require(process.env.POWERHUB_CBA_NATIVE_MESSAGE_CONFIG==="1");
+    const {verifyNativeMessageConfig}=await import("./pr359-cba-native-message-config-local.mjs");
+    await verifyNativeMessageConfig(staffContext);
    }
   }catch{
    console.log("PR359_CBA_NATIVE_LOCAL_STAFF_FIXTURE_PENDING stage=continuation hosted=false");

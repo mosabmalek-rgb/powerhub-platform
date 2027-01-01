@@ -645,6 +645,7 @@ jobs:
           POWERHUB_CBA_NATIVE_STAFF_FIXTURE: ${{ contains(github.event.head_commit.message, '[native-staff-fixture]') && '1' || '' }}
           POWERHUB_CBA_NATIVE_STAFF_BROWSER: ${{ contains(github.event.head_commit.message, '[native-staff-browser]') && '1' || '' }}
           POWERHUB_CBA_NATIVE_PAYMENT_RECEIPT_FIXTURE: ${{ contains(github.event.head_commit.message, '[native-payment-receipt]') && '1' || '' }}
+          POWERHUB_CBA_NATIVE_MESSAGE_CONFIG: ${{ contains(github.event.head_commit.message, '[native-message-config]') && '1' || '' }}
         run: pnpm exec tsx scripts/pr359-cba-native-first-owner-fixture-local.mjs
       - name: Upload separate synthetic first-owner receipt
         if: always() && contains(github.event.head_commit.message, '[native-first-owner-fixture]')
@@ -684,6 +685,14 @@ jobs:
         with:
           name: cba-native-local-repaired-payment-receipt
           path: ${{ runner.temp }}/cba-native-local-repaired-payment-receipt-evidence.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Upload separate synthetic messaging config receipt
+        if: always() && contains(github.event.head_commit.message, '[native-message-config]')
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-native-local-message-config
+          path: ${{ runner.temp }}/cba-native-local-message-config-evidence.json
           if-no-files-found: ignore
           retention-days: 14
       - name: Install exact application dependencies for isolated Storage API authorization

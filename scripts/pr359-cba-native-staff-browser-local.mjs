@@ -15,7 +15,7 @@ export async function verifyNativeStaffBrowser({binding,api,anonKey,appOrigin,st
  require(process.env.POWERHUB_CBA_NATIVE_STAFF_BROWSER==="1"&&process.env.GITHUB_ACTIONS==="true"&&process.env.GITHUB_REF==="refs/heads/test/cba-runtime-integration-20261207"&&binding.revision===revision&&binding.temp===temp&&binding.localProject===path.join(temp,"pr359-cba-independent-restore")&&!process.env.VERCEL&&!process.env.VERCEL_ENV);
  require(loopback(api)&&loopback(new URL(appOrigin))&&api.origin===process.env.SUPABASE_URL&&anonKey===process.env.VITE_SUPABASE_PUBLISHABLE_KEY&&anonKey!==process.env.SUPABASE_SERVICE_ROLE_KEY&&staff.length===2);
  const work=await fs.mkdtemp(path.join(temp,"cba-native-staff-browser-")),assets=path.join(work,"assets"),profile=path.join(work,"profile");
- let server,child,socket,stage="build",result=[],password=0,profileCount=0,blocked=0,cleanup=true;
+ let server,child,socket,stage="build",result=[],password=0,profileCount=0,blocked=0,cleanup=true,phase="not-started",phaseDetails={},proxyCounts={login:0,loginOk:0,authMe:0,authMeOk:0,health:0,healthOk:0,blockedRpc:0};
  try{
   server=createServer(async(req,res)=>{
    try{
@@ -26,8 +26,11 @@ export async function verifyNativeStaffBrowser({binding,api,anonKey,appOrigin,st
     const authRead=req.method==="GET"&&u.pathname==="/auth/v1/user"&&!u.search;
     const appRead=req.method==="GET"&&(u.pathname==="/api/health"||u.pathname.startsWith("/api/trpc/")&&u.pathname.slice(10).split(",").every(s=>readRoutes.includes(s)));
     if(login||refresh||authRead||appRead){
+     const category=login?"login":u.pathname==="/api/trpc/auth.me"?"authMe":u.pathname==="/api/health"?"health":null;
+     if(category)proxyCounts[category]++;
      const target=new URL(u.pathname+u.search,appRead?appOrigin:api.origin);
      const call=request(target,{method:req.method,headers:{...req.headers,host:target.host}},up=>{
+      if(category&&up.statusCode===200)proxyCounts[category+"Ok"]++;
       if(up.statusCode===200&&login)password++;
       if(up.statusCode===200&&u.pathname==="/api/trpc/auth.me"&&req.headers.authorization?.startsWith("Bearer "))profileCount++;
       res.writeHead(up.statusCode??502,up.headers);up.pipe(res);
@@ -39,7 +42,7 @@ export async function verifyNativeStaffBrowser({binding,api,anonKey,appOrigin,st
     if(req.method==="GET"&&(u.pathname==="/sw.js"||u.pathname==="/manifest.json"||/^\/assets\/[A-Za-z0-9_.-]+$/.test(u.pathname))){
      res.setHeader("Content-Type",mime[path.extname(u.pathname)]??"application/octet-stream");return res.end(await fs.readFile(path.join(assets,u.pathname.slice(1))));
     }
-    blocked++;res.writeHead(404).end();
+    blocked++;if(u.pathname.startsWith("/api/trpc/"))proxyCounts.blockedRpc++;res.writeHead(404).end();
    }catch{if(!res.headersSent)res.writeHead(404);res.end();}
   });
   server.listen(0,"127.0.0.1");await once(server,"listening");const origin="http://127.0.0.1:"+server.address().port;
@@ -56,20 +59,28 @@ export async function verifyNativeStaffBrowser({binding,api,anonKey,appOrigin,st
   const browser={send,evalInTab:async(expression,sessionId)=>(await send("Runtime.evaluate",{expression,returnByValue:true,awaitPromise:true},sessionId)).result?.value};
   const loginReady='location.pathname==="/login"&&[...document.querySelectorAll("form button[type=submit]")].some(b=>b.textContent.trim()==="تسجيل الدخول")';
   const readLease=`(async()=>{if(!(await indexedDB.databases()).some(d=>d.name==="powerhub-offline-auth"))return null;return new Promise(resolve=>{const q=indexedDB.open("powerhub-offline-auth");q.onerror=()=>resolve(null);q.onsuccess=()=>{const d=q.result;if(!d.objectStoreNames.contains("lease")){d.close();return resolve(null);}const r=d.transaction("lease").objectStore("lease").get("active");r.onerror=()=>{d.close();resolve(null);};r.onsuccess=()=>{const v=r.result;d.close();resolve(v&&typeof v.signature==="string"&&v.signature.length>30?{userId:v.userId}:null);};};});})()`;
-  const submitFixturePassword=async(evaluate,email,secret)=>{
-   require(await evaluate(`(()=>{const set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set;for(const [id,value] of [["email",${JSON.stringify(email)}],["password",${JSON.stringify(secret)}]]){const el=document.getElementById(id);if(!el)return false;set.call(el,value);el.dispatchEvent(new Event("input",{bubbles:true}));}return true;})()`));
-   await until("normal form",()=>evaluate('document.querySelector("#email")?.form?.querySelector("button[type=submit]")?.disabled===false'));
-   await evaluate('document.querySelector("#email").form.requestSubmit()');
+  const submitFixturePassword=async(evaluate,email,secret,sessionId)=>{
+   // Drive the ordinary focused controls through Chromium's text input path.
+   // Never dispatch a fabricated auth response or inject a stored session.
+   for(const [id,value] of [["email",email],["password",secret]]){
+    require(await evaluate(`(()=>{const el=document.getElementById(${JSON.stringify(id)});if(!el)return false;el.focus();return document.activeElement===el&&el.value.length===0;})()`));
+    await browser.send("Input.insertText",{text:value},sessionId);
+    require(await evaluate(`document.getElementById(${JSON.stringify(id)})?.value.length===${value.length}`));
+   }
+   await until("normal form",()=>evaluate('document.querySelector("#email")?.form?.checkValidity()===true&&document.querySelector("#email")?.form?.querySelector("button[type=submit]")?.disabled===false'));
+   require(await evaluate('(()=>{const b=document.querySelector("#email")?.form?.querySelector("button[type=submit]");if(!b)return false;b.focus();return document.activeElement===b;})()'));
+   await browser.send("Input.dispatchKeyEvent",{type:"keyDown",key:"Enter",code:"Enter",windowsVirtualKeyCode:13,nativeVirtualKeyCode:13},sessionId);
+   await browser.send("Input.dispatchKeyEvent",{type:"keyUp",key:"Enter",code:"Enter",windowsVirtualKeyCode:13,nativeVirtualKeyCode:13},sessionId);
   };
-  for(let i=0;i<staff.length;i++){stage=i?"custom-menu":"default-menu";const f=staff[i];result.push(await verifyBuiltStaffMenu({browser,origin,staff:f,expectedRoutes:f.expectedRoutes,expectedLanding:f.expectedLanding,getAuthCounters:()=>({password,profile:profileCount}),submitFixturePassword,readLease,loginReady,until}));}
+  for(let i=0;i<staff.length;i++){stage=i?"custom-menu":"default-menu";const f=staff[i];phase="starting";phaseDetails={};result.push(await verifyBuiltStaffMenu({browser,origin,staff:f,expectedRoutes:f.expectedRoutes,expectedLanding:f.expectedLanding,getAuthCounters:()=>({password,profile:profileCount}),submitFixturePassword,readLease,loginReady,until,onStage:(name,details)=>{phase=name;phaseDetails=details;}}));}
  }catch{}finally{
   try{socket?.close();if(child?.pid){try{process.kill(-child.pid,"SIGTERM");}catch{}await sleep(500);try{process.kill(-child.pid,"SIGKILL");}catch{}}}catch{cleanup=false;}
   try{if(server?.listening){server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}}catch{cleanup=false;}
   try{await fs.rm(work,{recursive:true,force:true,maxRetries:10,retryDelay:100});}catch{cleanup=false;}
  }
  const passed=cleanup&&result.length===2&&result.every(x=>x.actualRenderedMenu===true&&x.privateSession===true);
- await fs.writeFile(path.join(temp,"cba-native-local-staff-browser-evidence.json"),JSON.stringify({revision,syntheticOnly:true,passed,stage,result,blocked,cleanup,hosted:false,releaseAuthorized:false})+"\n",{flag:"wx",mode:0o600});
- console.log("PR359_CBA_NATIVE_LOCAL_STAFF_BROWSER_"+(passed?"PASS":"PENDING")+" stage="+stage+" menus="+result.length+" hosted=false release_authorized=false");
+ await fs.writeFile(path.join(temp,"cba-native-local-staff-browser-evidence.json"),JSON.stringify({revision,syntheticOnly:true,passed,stage,phase,phaseDetails,result,blocked,proxyCounts,cleanup,hosted:false,releaseAuthorized:false})+"\n",{flag:"wx",mode:0o600});
+ console.log("PR359_CBA_NATIVE_LOCAL_STAFF_BROWSER_"+(passed?"PASS":"PENDING")+" stage="+stage+" phase="+phase+" menus="+result.length+" login="+proxyCounts.login+"/"+proxyCounts.loginOk+" auth_me="+proxyCounts.authMe+"/"+proxyCounts.authMeOk+" blocked_rpc="+proxyCounts.blockedRpc+" phase_details="+JSON.stringify(phaseDetails)+" hosted=false release_authorized=false");
  if(!passed)process.exitCode=1;
  return passed;
 }

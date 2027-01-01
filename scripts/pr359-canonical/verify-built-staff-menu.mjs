@@ -9,7 +9,7 @@ const menuSnapshot = `[...document.querySelectorAll('[data-sidebar="content"] a[
 
 export async function verifyBuiltStaffMenu({
   browser, origin, staff, expectedRoutes, expectedLanding, getAuthCounters,
-  submitFixturePassword, readLease, loginReady, until,
+  submitFixturePassword, readLease, loginReady, until, onStage,
 }){
   assert.equal(process.env.GITHUB_ACTIONS,"true");
   assert.equal(process.env.GITHUB_REF,"refs/heads/test/cba-runtime-integration-20261207");
@@ -23,30 +23,43 @@ export async function verifyBuiltStaffMenu({
   assert.equal(new Set(expectedRoutes).size,expectedRoutes.length);
   assert.ok(expectedRoutes.includes(expectedLanding),"ordinary allowed staff landing must be in expected menu");
   const expected=[...expectedRoutes].sort();
+  const note=(phase,extra={})=>onStage?.(phase,extra);
+  note("create-context");
   const {browserContextId}=await browser.send("Target.createBrowserContext",{});
   try{
     const {targetId}=await browser.send("Target.createTarget",{url:"about:blank",browserContextId});
     const {sessionId}=await browser.send("Target.attachToTarget",{targetId,flatten:true});
     const evaluate=expression=>browser.evalInTab(expression,sessionId);
     const before=getAuthCounters();
+    note("navigate");
     const go=await browser.send("Page.navigate",{url:base.origin+"/workspace?staff-menu-proof"},sessionId);
     assert.ok(!go.errorText,"ordinary staff browser navigation");
+    note("login-render");
     await until("Fresh staff browser did not render ordinary login",()=>evaluate(loginReady));
-    await submitFixturePassword(evaluate,staff.email,staff.password);
+    note("login-form");
+    await submitFixturePassword(evaluate,staff.email,staff.password,sessionId);
+    note("login-lease");
     await until("Ordinary staff login did not establish its own lease",async()=>{
       const current=getAuthCounters();
-      return current.password===before.password+1&&current.profile>before.profile&&
-        (await evaluate(readLease))?.userId===staff.subject;
+      const leaseMatches=(await evaluate(readLease))?.userId===staff.subject;
+      note("login-lease",{passwordDelta:current.password-before.password,profileDelta:current.profile-before.profile,leaseMatches});
+      return current.password===before.password+1&&current.profile>before.profile&&leaseMatches;
     });
     // Every actual sidebar route must match the expected set, including
     // absence of any ungranted operational route. No permission API is mocked.
+    note("sidebar");
     await until("Built staff sidebar did not match expected granted menu",async()=>{
       const observed=await evaluate(menuSnapshot);
-      return Array.isArray(observed)&&JSON.stringify(observed)===JSON.stringify(expected)&&
-        await evaluate(`location.pathname===${JSON.stringify(expectedLanding)}`);
+      const landingMatches=Boolean(await evaluate(`location.pathname===${JSON.stringify(expectedLanding)}`));
+      const menuMatches=Array.isArray(observed)&&JSON.stringify(observed)===JSON.stringify(expected);
+      note("sidebar",{menuCount:Array.isArray(observed)?observed.length:null,expectedCount:expected.length,menuMatches,landingMatches,
+        missingCount:Array.isArray(observed)?expected.filter(r=>!observed.includes(r)).length:null,
+        extraCount:Array.isArray(observed)?observed.filter(r=>!expected.includes(r)).length:null});
+      return menuMatches&&landingMatches;
     });
     // Require a second positive render observation on the same signed-in
     // subject, not a transient empty menu or prior owner's cache.
+    note("repeat-render");
     const observed=await evaluate(menuSnapshot);
     assert.deepEqual(observed,expected,"ordinary staff sidebar exact rendered path set");
     assert.equal((await evaluate(readLease))?.userId,staff.subject,"staff menu belongs to actual authenticated synthetic subject");
