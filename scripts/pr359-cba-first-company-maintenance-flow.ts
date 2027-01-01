@@ -8,7 +8,7 @@ type OwnerCall = (route: string, bearer: string, input?: object, mutation?: bool
 // fixture. Reuse the verified 2 filters at 10 each; no fixture SQL writes.
 export async function verifyFirstCompanyMaintenanceFlow(
   ownerCall: OwnerCall, bearer: string, siteId: number, tenantId: number,
-  itemId: number, warehouseId: number, cloneSql: (query: string) => Promise<string>,
+  itemId: number, warehouseId: number, cloneSql: (query: string, options?: {rollback?: boolean}) => Promise<string>, repaired = false,
 ) {
   const positive = (value: unknown) => {
     const n = Number(value);
@@ -49,6 +49,57 @@ export async function verifyFirstCompanyMaintenanceFlow(
   const replay=one(await request("maintenance.createWorkOrder",create,true));
   assert.deepEqual([positive(replay.work_order_id),replay.replayed],[orderId,true]);
   const start={siteId,workOrderId:orderId,action:"start",operationKey:"cba:owner:maintenance:start:"+randomUUID()};
+  if (!repaired) {
+    // Original historical archive is not accepted for this operation. Pin the
+    // exact candidate body and proposed one-clause correction without installing it.
+    const pin = await cloneSql(`WITH f AS (
+      SELECT prosrc,pg_get_functiondef(oid) AS definition,prosecdef FROM pg_proc
+      WHERE oid=to_regprocedure('public.powerhub_maintenance_transition_work_order(bigint,bigint,bigint,bigint,text,text,numeric,integer,numeric,numeric,text,text)')
+    ), p AS (SELECT *, E'and a.action=''transition_operation''\\n    for update;' AS anchor FROM f)
+    SELECT concat_ws('|',encode(sha256(convert_to(prosrc,'UTF8')),'hex'),
+      encode(sha256(convert_to(replace(prosrc,anchor,'and a.action=''transition_operation'';'),'UTF8')),'hex'),
+      encode(sha256(convert_to(definition,'UTF8')),'hex'),
+      encode(sha256(convert_to(replace(definition,anchor,'and a.action=''transition_operation'';'),'UTF8')),'hex'),
+      ((length(prosrc)-length(replace(prosrc,anchor,'')))/length(anchor)=1),
+      ((length(definition)-length(replace(definition,anchor,'')))/length(anchor)=1),
+      NOT prosecdef,has_table_privilege('service_role','public.generator_maintenance_audit_events','SELECT'),
+      has_table_privilege('service_role','public.generator_maintenance_audit_events','INSERT'),
+      NOT has_table_privilege('service_role','public.generator_maintenance_audit_events','UPDATE'),
+      NOT has_table_privilege('service_role','public.generator_maintenance_audit_events','DELETE'),
+      position('pg_advisory_xact_lock(hashtextextended(p_tenant_id::text||' IN prosrc)>0) FROM p`);
+    const values=pin.split("|");
+    assert.equal(values.length,12);
+    assert.ok(values.slice(0,4).every(v=>/^[0-9a-f]{64}$/.test(v)));
+    assert.deepEqual(values.slice(4),Array(8).fill("t"));
+    const actor=await cloneSql(`SELECT CASE WHEN count(*)=1 THEN min(user_id) END FROM public.tenant_members WHERE tenant_id=${tenantId} AND role='owner' AND is_active;`);
+    const actorId=positive(actor);
+    const denied=await ownerCall("powerhub.maintenance.transitionWorkOrder",bearer,start,true);
+    assert.equal(denied.status,500,"original ordinary transition must retain its observed denial");
+    // A 500 alone is not proof of rollback. Verify committed state before
+    // performing the local role-bound, rollback-only diagnostic.
+    const unchanged=`SELECT ((SELECT count(*) FROM public.generator_maintenance_work_orders WHERE tenant_id=${tenantId} AND site_id=${siteId} AND id=${orderId} AND status='new')=1 AND
+      NOT EXISTS(SELECT FROM public.generator_maintenance_audit_events WHERE tenant_id=${tenantId} AND operation_key='${start.operationKey}'))`;
+    assert.equal(await cloneSql(unchanged),"t");
+    assert.equal(Number((await stock()).on_hand_quantity),2);
+    assert.equal(await financialBoundary(),cashBefore);
+    assert.equal(await cloneSql(`SET LOCAL ROLE service_role;
+      DO $witness$ DECLARE msg text; BEGIN
+        IF current_user <> 'service_role' THEN RAISE EXCEPTION 'role mismatch'; END IF;
+        BEGIN
+          PERFORM * FROM public.powerhub_maintenance_transition_work_order(${tenantId},${siteId},${actorId},${orderId},'start',null,null,null,0,0,null,'${start.operationKey}');
+          RAISE EXCEPTION 'ORIGINAL_MAINTENANCE_UNEXPECTED_SUCCESS';
+        EXCEPTION WHEN insufficient_privilege THEN
+          GET STACKED DIAGNOSTICS msg=MESSAGE_TEXT;
+          IF msg <> 'permission denied for table generator_maintenance_audit_events' THEN RAISE; END IF;
+        END;
+      END $witness$; RESET ROLE;
+      ${unchanged}`,{rollback:true}),"t");
+    assert.equal(await cloneSql(unchanged),"t");
+    assert.equal(Number((await stock()).on_hand_quantity),2);
+    assert.equal(await financialBoundary(),cashBefore);
+    console.log("PR359_CBA_MAINTENANCE_ORIGINAL_PENDING sqlstate=42501 immutable_audit_row_lock=true ordinary_denial=true no_transition=true repair_installed=false hosted=false release_authorized=false pins="+values.slice(0,4).join("|"));
+    return;
+  }
   const started=one(await request("maintenance.transitionWorkOrder",start,true));
   assert.equal(started.status,"in_progress");
   const issue={siteId,workOrderId:orderId,itemId,warehouseId,quantity:1,notes:"CB-A fixture filter",
