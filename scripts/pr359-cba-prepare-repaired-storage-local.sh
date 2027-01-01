@@ -100,7 +100,7 @@ import {composePackageRepairs} from './scripts/pr359-cba-compose-package-repairs
 const [w,v,p]=process.argv.slice(2),h=x=>createHash('sha256').update(x).digest('hex'), archive=readFileSync(w+'/import.sql'),joined=JSON.parse(readFileSync(p+'/parked-schema-join-receipt.json'));
 assert.equal(h(archive),joined.archiveSha256);assert.ok(archive.equals(readFileSync(v+'/verified-import.sql')));
 const {draftSql,...receipt}=composePackageRepairs(archive,joined.archiveSha256);
-assert.equal(receipt.changes.length,16);assert.equal(receipt.remainingFixtureOnlyRoutines,12);
+assert.equal(receipt.changes.length,17);assert.equal(receipt.remainingFixtureOnlyRoutines,12);
 assert.equal(h(draftSql),joined.draftSha256);
 writeFileSync(w+'/draft.sql',draftSql,{flag:'wx',mode:0o600});
 JS
