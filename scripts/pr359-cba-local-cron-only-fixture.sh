@@ -9,7 +9,7 @@ source scripts/pr359-cba-reviewed-disposable-image.sh
 # Pull only reviewed official image names, then demand the reviewed config ID.
 image_id=''
 for tag in public.ecr.aws/supabase/postgres:17.12.0.012 docker.io/supabase/postgres:17.12.0.012 ghcr.io/supabase/postgres:17.12.0.012; do
-  if timeout 90s docker_local pull --platform linux/amd64 "$tag"; then
+  if timeout 90s docker --host unix:///var/run/docker.sock pull --platform linux/amd64 "$tag"; then
     actual_id="$(docker_local image inspect -f '{{.Id}}' "$tag")"
     cba_require_reviewed_disposable_image "$tag" "$actual_id"
     image_id="$actual_id"
