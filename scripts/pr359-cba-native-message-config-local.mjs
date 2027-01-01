@@ -156,15 +156,28 @@ export async function verifyNativeMessageConfig(ctx){
     stage="native-preparation-app-listen";
     guardedServer=createPowerHubApp().listen(0,"127.0.0.1");
     await new Promise((resolve,reject)=>{if(guardedServer.listening)resolve();else{guardedServer.once("listening",resolve);guardedServer.once("error",reject);}});
-    const addr=guardedServer.address();require(addr&&typeof addr==="object"&&addr.address==="127.0.0.1");
+    const addr=guardedServer.address();require(addr&&typeof addr==="object"&&addr.address==="127.0.0.1"&&Number.isInteger(addr.port)&&addr.port>0&&addr.port<=65535);
+    // The global fetch guard is intentionally bound to the local Supabase origin.
+    // Keep it unchanged. This one listener uses the same exact loopback node:http
+    // transport as normal fixture requests, with no redirects, credentials or body.
+    const scheduledRoutes=["process-invoice-notifications","subscriber-retention","payment-documentation-retention"];
+    const requestDenial=route=>new Promise((resolve,reject)=>{
+     require(scheduledRoutes.includes(route));
+     const req=request({host:"127.0.0.1",port:addr.port,path:"/api/scheduled/"+route,method:"POST",agent:false},res=>{
+      let bytes="";res.setEncoding("utf8");res.on("data",chunk=>{bytes+=chunk;if(bytes.length>1024)req.destroy(Error("response bound"));});
+      res.on("end",()=>{try{resolve({status:res.statusCode,body:json(bytes)});}catch{reject(Error("response json"));}});
+      res.on("error",reject);
+     });
+     req.setTimeout(5000,()=>req.destroy(Error("loopback deadline")));req.on("error",reject);req.end();
+    });
     observations.nativePreparationStatuses=[];
-    for(const [index,route] of ["process-invoice-notifications","subscriber-retention","payment-documentation-retention"].entries()){
+    for(const [index,route] of scheduledRoutes.entries()){
      stage="native-preparation-request-"+(index+1);
-     const res=await fetch("http://127.0.0.1:"+addr.port+"/api/scheduled/"+route,{method:"POST",redirect:"error",signal:AbortSignal.timeout(5000)});
+     const res=await requestDenial(route);
      observations.nativePreparationStatuses.push(res.status);
      console.log("PR359_CBA_NATIVE_LOCAL_SCHEDULER_PREPARATION_RESPONSE index="+(index+1)+" http="+res.status);
      stage="native-preparation-response-"+(index+1);
-     require(res.status===410&&isDeepStrictEqual(await res.json(),{error:"scheduled_jobs_disabled"}));
+     require(res.status===410&&isDeepStrictEqual(res.body,{error:"scheduled_jobs_disabled"}));
      stage="native-preparation-snapshot-after-"+(index+1);
      require(isDeepStrictEqual(snapshot(),priorState));
     }

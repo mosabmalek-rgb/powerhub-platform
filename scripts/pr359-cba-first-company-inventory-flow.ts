@@ -9,7 +9,7 @@ type OwnerCall = (route: string, bearer: string, input?: object, mutation?: bool
 // No independent CLI entrypoint, Auth setup, entitlement mutation or hosting.
 export async function verifyFirstCompanyInventoryFlow(
   ownerCall: OwnerCall, bearer: string, siteId: number, tenantId: number,
-  cloneSql: (query: string) => Promise<string>,
+  cloneSql: (query: string) => Promise<string>, verifyReports = false,
 ) {
   const id = (value: unknown) => {
     const n = Number(value);
@@ -115,5 +115,52 @@ export async function verifyFirstCompanyInventoryFlow(
   )`),"1|1|1|1|1|1|1");
   assert.equal(await cashBoundary(),cashBefore,"deferred inventory purchase must not move cash or enqueue messages");
   console.log("PR359_CBA_FIRST_COMPANY_INVENTORY_FLOW_PASS mounted_owner=true deferred_purchase=20 receipt_quantity=2 stock=2 exact_replay=true supplier_ledger=1 cash_unchanged=true hosted=false release_authorized=false");
+
+  // Optional read-only report witness on the ordinary native owner lane.
+  // Reuse the actual committed deferred purchase, not seeded report rows or mocks.
+  if (verifyReports) {
+    const reportBoundary=()=>cloneSql(`SELECT concat_ws('|',
+      (SELECT md5(coalesce(jsonb_agg(to_jsonb(p) ORDER BY p.id)::text,'[]')) FROM public.supplier_purchases p WHERE p.tenant_id=${tenantId} AND p.site_id=${siteId}),
+      (SELECT md5(coalesce(jsonb_agg(to_jsonb(m) ORDER BY m.id)::text,'[]')) FROM public.inventory_stock_movements m WHERE m.tenant_id=${tenantId} AND m.site_id=${siteId}),
+      (SELECT md5(coalesce(jsonb_agg(to_jsonb(e) ORDER BY e.id)::text,'[]')) FROM public.supplier_ledger_entries e WHERE e.tenant_id=${tenantId} AND e.site_id=${siteId})
+    )`);
+    const beforeReports=await reportBoundary();
+    assert.match(beforeReports,/^[a-f0-9]{32}\|[a-f0-9]{32}\|[a-f0-9]{32}$/);
+    const movementId=id(await cloneSql(`SELECT id FROM public.inventory_stock_movements
+      WHERE tenant_id=${tenantId} AND purchase_id=${purchaseId}
+        AND warehouse_id=${warehouseId} AND item_id=${itemId} AND movement_type='purchase_receipt'`));
+    const headers=await request("listPurchaseHeaders",{siteId});
+    assert.ok(Array.isArray(headers));
+    assert.deepEqual(headers.map((r:any)=>[id(r.purchase_id),id(r.site_id),id(r.supplier_id),id(r.warehouse_id),r.status]),
+      [[purchaseId,siteId,supplierId,warehouseId,"received"]]);
+    const receipts=await request("listPurchaseReceiptHeaders",{siteId});
+    assert.ok(Array.isArray(receipts));
+    assert.deepEqual(receipts.map((r:any)=>[id(r.receipt_id),id(r.purchase_id),id(r.site_id),id(r.supplier_id),id(r.warehouse_id),Number(r.received_quantity)]),
+      [[receiptId,purchaseId,siteId,supplierId,warehouseId,2]]);
+    const ledger=await request("supplierLedgerStatement",{siteId,supplierId});
+    assert.deepEqual([id(ledger.supplier.id),id(ledger.site_id),Number(ledger.balance),Number(ledger.entry_count)],
+      [supplierId,siteId,20,1]);
+    const movements=await request("listStockMovementReport",{siteId,warehouseId,limit:10});
+    assert.equal(movements.hasMore,false);
+    assert.equal(movements.nextCursor,null);
+    assert.deepEqual(movements.items.map((r:any)=>[id(r.movement_id),id(r.item_id),id(r.warehouse_id),r.category,r.movement_type,Number(r.quantity),Number(r.total_cost_amount)]),
+      [[movementId,itemId,warehouseId,"filter","purchase_receipt",2,20]]);
+    const aging=await request("supplierPayablesAging",{siteId,asOfDate:invoiceDate});
+    assert.equal(aging.as_of_date,invoiceDate);
+    assert.equal(Number(aging.totals.total_outstanding),20);
+    assert.deepEqual(aging.rows.map((r:any)=>[r.document_type,id(r.document_id),id(r.supplier_id),Number(r.gross_amount),Number(r.paid_amount),Number(r.credit_amount),Number(r.outstanding_amount)]),
+      [["purchase_invoice",purchaseId,supplierId,20,0,0,20]]);
+    const range={siteId,fromDate:invoiceDate,toDate:invoiceDate};
+    const summary=await request("phaseDFinancialSummary",range);
+    assert.deepEqual(summary,{purchaseInvoiceCount:1,purchaseInvoiceAmount:20,supplierPaymentCount:0,supplierPaymentAmount:0,supplierReturnCount:0,supplierReturnCreditAmount:0});
+    const details=await request("phaseDFinancialDetails",range);
+    assert.equal(details.hasMore,false);
+    assert.equal(details.nextCursor,null);
+    assert.deepEqual(details.items.map((r:any)=>[r.event_type,id(r.event_id),r.event_date,Number(r.amount)]),
+      [["purchase_invoice",purchaseId,invoiceDate,20]]);
+    assert.equal(await reportBoundary(),beforeReports,"inventory reports must preserve committed custody");
+    assert.equal(await cashBoundary(),cashBefore,"inventory reports must not alter cash or enqueue messages");
+    console.log("PR359_CBA_FIRST_COMPANY_INVENTORY_REPORTS_PASS mounted_owner=true seven_read_routes=true purchase_20=true supplier_outstanding_20=true stock_receipt_2=true exact_financial_details=true custody_unchanged=true cash_unchanged=true provider_started=0 hosted=false release_authorized=false");
+  }
   return {itemId,warehouseId};
 }

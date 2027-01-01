@@ -69,7 +69,7 @@ export async function verifyNativeRepairedMaintenance(ctx, lane="maintenance"){
     const [{default:express},{createExpressMiddleware},{appRouter},{createContext}]=await Promise.all([import("express"),import("@trpc/server/adapters/express"),import("../server/routers.ts"),import("../server/_core/context.ts")]);
     const getRoutes=["auth.me","powerhub.sites.list","powerhub.inventory.getPurchase","powerhub.inventory.stockOverview","powerhub.maintenance.listGenerators","powerhub.maintenance.listWorkOrders","powerhub.maintenance.listParts"];
     const postRoutes=["powerhub.inventory.createItem","powerhub.inventory.createSupplier","powerhub.inventory.createWarehouse","powerhub.inventory.createPurchase","powerhub.inventory.confirmPurchase","powerhub.inventory.receivePurchase","powerhub.generators.create","powerhub.maintenance.createWorkOrder","powerhub.maintenance.transitionWorkOrder","powerhub.maintenance.addPart"];
-    if(fuel){getRoutes.push("powerhub.inventory.fuelWorkspaceOptions","powerhub.inventory.fuelConsumptionCostReportPeriod");postRoutes.push("powerhub.inventory.recordFuelFill");}
+    if(fuel){getRoutes.push("powerhub.inventory.fuelWorkspaceOptions","powerhub.inventory.fuelConsumptionCostReportPeriod","powerhub.inventory.listPurchaseHeaders","powerhub.inventory.listPurchaseReceiptHeaders","powerhub.inventory.supplierLedgerStatement","powerhub.inventory.listStockMovementReport","powerhub.inventory.supplierPayablesAging","powerhub.inventory.phaseDFinancialSummary","powerhub.inventory.phaseDFinancialDetails");postRoutes.push("powerhub.inventory.recordFuelFill");}
     const permitted=(method,pathname)=>pathname.startsWith("/api/trpc/")&&(method==="GET"?getRoutes:method==="POST"?postRoutes:[]).includes(pathname.slice(10));
     const app=express();app.use((req,res,next)=>permitted(req.method,req.url.split("?")[0])?next():res.sendStatus(404));app.use(express.json({limit:"64kb"}));app.use("/api/trpc",createExpressMiddleware({router:appRouter,createContext}));
     const server=app.listen(0,"127.0.0.1");
@@ -92,7 +92,7 @@ export async function verifyNativeRepairedMaintenance(ctx, lane="maintenance"){
       const sites=await ownerCall("powerhub.sites.list",ownerBearer);
       assert.equal(sites.status,200);assert.ok(Array.isArray(sites.data)&&sites.data.length===1&&sites.data[0]?.id===siteId&&sites.data[0]?.tenantId===tenantId);
       stage="ordinary-inventory-receipt";
-      const {itemId,warehouseId}=await verifyFirstCompanyInventoryFlow(ownerCall,ownerBearer,siteId,tenantId,sql);
+      const {itemId,warehouseId}=await verifyFirstCompanyInventoryFlow(ownerCall,ownerBearer,siteId,tenantId,sql,fuel);
       stage="ordinary-repaired-maintenance";
       await verifyFirstCompanyMaintenanceFlow(ownerCall,ownerBearer,siteId,tenantId,itemId,warehouseId,sql,true);
       if(fuel){stage="ordinary-fuel";await verifyFirstCompanyFuelFlow(ownerCall,ownerBearer,siteId,tenantId,sql);}
@@ -100,8 +100,8 @@ export async function verifyNativeRepairedMaintenance(ctx, lane="maintenance"){
     stage="final-catalog";
     assert.equal(archiveHash(),join.archiveSha256);
     assert.deepEqual(JSON.parse(sql(catalogSql)),before);assert.deepEqual(JSON.parse(sql(projSql)),seed);assert.equal(sql(pinQuery),beforePin);
-    fs.writeFileSync(out,JSON.stringify({...laneBase,ordinaryMaintenance:true,...(fuel?{ordinaryFuel:true,measuredConsumptionTested:false}:{}),oneStockIssue:true,exactReplay:true,cashUnchanged:true,providerStarted:0,catalogUnchanged:true})+"\n",{flag:"wx",mode:0o600});
-    if(fuel)console.log("PR359_CBA_NATIVE_LOCAL_FUEL_PASS mounted_owner=true recorded_fill=true stock_and_cost_reconciled=true exact_replay=true cash_unchanged=true measured_consumption_tested=false catalog_unchanged=true provider_started=0 hosted=false release_authorized=false");
+    fs.writeFileSync(out,JSON.stringify({...laneBase,ordinaryMaintenance:true,...(fuel?{ordinaryFuel:true,inventoryReportsVerified:true,measuredConsumptionTested:false}:{}),oneStockIssue:true,exactReplay:true,cashUnchanged:true,providerStarted:0,catalogUnchanged:true})+"\n",{flag:"wx",mode:0o600});
+    if(fuel)console.log("PR359_CBA_NATIVE_LOCAL_FUEL_PASS mounted_owner=true recorded_fill=true inventory_reports=true stock_and_cost_reconciled=true exact_replay=true cash_unchanged=true measured_consumption_tested=false catalog_unchanged=true provider_started=0 hosted=false release_authorized=false");
     else console.log("PR359_CBA_NATIVE_LOCAL_REPAIRED_MAINTENANCE_PASS mounted_owner=true work_order_completed=true stock_2_to_1=true cost_10=true exact_replay=true cash_unchanged=true catalog_unchanged=true provider_started=0 hosted=false release_authorized=false");
   }catch{
     if(temp&&path.isAbsolute(temp))fs.writeFileSync(out,JSON.stringify({...laneBase,stage})+"\n",{flag:"wx",mode:0o600});
