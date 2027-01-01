@@ -61,7 +61,23 @@ export async function verifyNativeStaffRecovery({ctx,staff,call}){
   stage="ordinary-owner-reset";
   const reset=await call("powerhub.staff.resetPassword",ownerBearer,ownerDevice,{siteId,profileId},true);observations.resetStatus=reset.status;
   const temporary=reset.data?.temporaryPassword;
-  require(reset.status===200&&reset.data?.success===true&&reset.data?.userId===userId&&typeof temporary==="string"&&temporary.length>=8&&temporary!==password);
+  // Observe bounded, non-sensitive committed outcomes before making any new request.
+  // Never retry the reset: Auth may have advanced independently of the relational intent.
+  observations.resetCode=["FORBIDDEN","CONFLICT","NOT_FOUND","PRECONDITION_FAILED","BAD_REQUEST","INTERNAL_SERVER_ERROR"].includes(reset.code)?reset.code:null;
+  observations.resetSuccessShape=reset.data?.success===true&&reset.data?.userId===userId&&typeof temporary==="string"&&temporary.length>=8&&temporary!==password;
+  observations.resetCustody=sql(`SELECT concat_ws('|',
+    (SELECT count(*) FROM public.staff_password_reset_intents),
+    (SELECT count(*) FROM public.staff_password_reset_intents WHERE status='pending'),
+    (SELECT count(*) FROM public.staff_password_reset_intents WHERE status='completed'),
+    (SELECT count(*) FROM public.staff_password_reset_intents WHERE status='failed'),
+    (SELECT count(*) FROM public.users WHERE id=${userId} AND must_change_password),
+    (SELECT count(*) FROM public.audit_logs WHERE entity_type='staff_password_reset' AND tenant_id=${tenantId} AND site_id=${siteId} AND user_id=${ownerId}));`);
+  require(/^\d+\|\d+\|\d+\|\d+\|\d+\|\d+$/.test(observations.resetCustody));
+  observations.lockSignatures=sql("SELECT concat_ws('|',CASE WHEN to_regprocedure('pg_catalog.pg_advisory_xact_lock(bigint,integer)') IS NOT NULL THEN 't' ELSE 'f' END,CASE WHEN to_regprocedure('pg_catalog.pg_advisory_xact_lock(integer,integer)') IS NOT NULL THEN 't' ELSE 'f' END);");
+  require(typeof observations.lockSignatures==="string"&&/^[tf]\|[tf]$/.test(observations.lockSignatures));
+  console.log("PR359_CBA_NATIVE_LOCAL_STAFF_RESET_OBSERVATION http="+reset.status+" code="+(observations.resetCode??"none")+" success_shape="+observations.resetSuccessShape+" custody="+observations.resetCustody+" lock_signatures="+observations.lockSignatures);
+  require(reset.status===200&&observations.resetSuccessShape);
+  stage="ordinary-owner-reset-audit";
   const audit=()=>sql(`SELECT concat_ws('|',(SELECT count(*) FROM public.staff_password_reset_intents),(SELECT count(*) FROM public.staff_password_reset_intents WHERE status='completed' AND target_user_id=${userId} AND target_profile_id=${profileId} AND actor_user_id=${ownerId} AND tenant_id=${tenantId} AND site_id=${siteId} AND auth_user_id='${subject}'),(SELECT count(*) FROM public.audit_logs WHERE entity_type='staff_password_reset' AND tenant_id=${tenantId} AND site_id=${siteId} AND user_id=${ownerId} AND action='request'),(SELECT count(*) FROM public.audit_logs WHERE entity_type='staff_password_reset' AND tenant_id=${tenantId} AND site_id=${siteId} AND user_id=${ownerId} AND action='complete'));`);
   require(audit()==="1|1|1|1"&&identityState()==="4|4|1|1|1|1|1|0");
   const signIn=secret=>fetch(new URL("/auth/v1/token?grant_type=password",api.origin),{method:"POST",redirect:"error",signal:AbortSignal.timeout(10000),headers:{apikey:anonKey,"content-type":"application/json"},body:JSON.stringify({email,password:secret})});
