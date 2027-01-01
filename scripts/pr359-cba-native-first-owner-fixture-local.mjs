@@ -153,14 +153,30 @@ async function main(){
   sql("SELECT NOT EXISTS(SELECT FROM public.tenants) AND NOT EXISTS(SELECT FROM public.tenant_members);")==="t");
  // No real identity or reusable initializer. Dedicated stack teardown
  // destroys this synthetic profile, its native Auth and device session.
+ return {subject,device,binding,api,anonKey,platformBearer:session.access_token,catalogSql,before,seed,projSql,inventorySql};
 }
 const out=path.join(temp,"cba-native-local-first-owner-fixture-evidence.json");
+let ownerContext,firstOwnerReceiptWritten=false;
 try{
- await main();
+ ownerContext=await main();
  fs.writeFileSync(out,JSON.stringify({...base,inventoryResult,nativeAuthVerified,oneTimeFixtureCommitted,normalOwnerLogin,ownerAccessVerified,mountedObservation})+"\n",{flag:"wx",mode:0o600});
+ firstOwnerReceiptWritten=true;
  console.log("PR359_CBA_NATIVE_LOCAL_FIRST_OWNER_FIXTURE_PASS synthetic_only=true one_time=true other_subject_denied=true replay_denied=true native_login=true owner_access=true hosted=false release_authorized=false");
 }catch{
  if(temp&&path.isAbsolute(temp))fs.writeFileSync(out,JSON.stringify({...base,inventoryResult,nativeAuthVerified,oneTimeFixtureCommitted,normalOwnerLogin,ownerAccessVerified,stage,mountedObservation})+"\n",{flag:"wx",mode:0o600});
  console.log("PR359_CBA_NATIVE_LOCAL_FIRST_OWNER_FIXTURE_PENDING stage="+stage+" inventory="+inventoryResult+" profile_status="+(mountedObservation.profileStatus??"unobserved")+" owner_access_status="+(mountedObservation.ownerAccessStatus??"unobserved")+" hosted=false");
  process.exitCode=1;
+}
+
+if(firstOwnerReceiptWritten&&process.env.POWERHUB_CBA_NATIVE_TENANT_OWNER_FIXTURE){
+ try{
+  require(process.env.POWERHUB_CBA_NATIVE_TENANT_OWNER_FIXTURE==="1");
+  // Pass ephemeral already-authenticated custody only within this process
+  // after the exact successful first-owner receipt was durably written.
+  const {verifyNativeTenantOwnerFixture}=await import("./pr359-cba-native-tenant-owner-fixture-local.mjs");
+  await verifyNativeTenantOwnerFixture(ownerContext);
+ }catch{
+  console.log("PR359_CBA_NATIVE_LOCAL_TENANT_OWNER_FIXTURE_PENDING stage=continuation hosted=false");
+  process.exitCode=1;
+ }
 }
