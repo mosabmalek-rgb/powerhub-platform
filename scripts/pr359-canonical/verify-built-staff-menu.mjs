@@ -55,7 +55,8 @@ export async function verifyBuiltStaffMenu({
       const observed=await evaluate(menuSnapshot);
       const landingMatches=Boolean(await evaluate(`location.pathname===${JSON.stringify(expectedLanding)}`));
       const menuMatches=Array.isArray(observed)&&JSON.stringify(observed)===JSON.stringify(expected);
-      note("sidebar",{menuCount:Array.isArray(observed)?observed.length:null,expectedCount:expected.length,menuMatches,landingMatches,
+      const gate=await evaluate(`(()=>{const p=location.pathname;const h=document.querySelector('main[role="alert"] h1')?.textContent.trim();return {route:["/login","/workspace","/subscribers","/readings"].includes(p)?p:"other",permissionLoading:Boolean(document.querySelector('main[role="status"]')),permissionError:h==="تعذر التحقق من الصلاحيات",permissionDenied:h==="هذه الصفحة ليست ضمن صلاحيات حسابك",sidebarPresent:Boolean(document.querySelector('[data-sidebar="content"]'))};})()`);
+      note("sidebar",{...gate,menuCount:Array.isArray(observed)?observed.length:null,expectedCount:expected.length,menuMatches,landingMatches,
         missingCount:Array.isArray(observed)?expected.filter(r=>!observed.includes(r)).length:null,
         extraCount:Array.isArray(observed)?observed.filter(r=>!expected.includes(r)).length:null});
       return menuMatches&&landingMatches;

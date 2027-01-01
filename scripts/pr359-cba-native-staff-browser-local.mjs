@@ -15,7 +15,7 @@ export async function verifyNativeStaffBrowser({binding,api,anonKey,appOrigin,st
  require(process.env.POWERHUB_CBA_NATIVE_STAFF_BROWSER==="1"&&process.env.GITHUB_ACTIONS==="true"&&process.env.GITHUB_REF==="refs/heads/test/cba-runtime-integration-20261207"&&binding.revision===revision&&binding.temp===temp&&binding.localProject===path.join(temp,"pr359-cba-independent-restore")&&!process.env.VERCEL&&!process.env.VERCEL_ENV);
  require(loopback(api)&&loopback(new URL(appOrigin))&&api.origin===process.env.SUPABASE_URL&&anonKey===process.env.VITE_SUPABASE_PUBLISHABLE_KEY&&anonKey!==process.env.SUPABASE_SERVICE_ROLE_KEY&&staff.length===2);
  const work=await fs.mkdtemp(path.join(temp,"cba-native-staff-browser-")),assets=path.join(work,"assets"),profile=path.join(work,"profile");
- let server,child,socket,stage="build",result=[],password=0,profileCount=0,blocked=0,cleanup=true,phase="not-started",phaseDetails={},proxyCounts={login:0,loginOk:0,authMe:0,authMeOk:0,health:0,healthOk:0,blockedRpc:0,tokenOther:0,blockedRpcOther:0},blockedRpcProcedures={};
+ let server,child,socket,stage="build",result=[],password=0,profileCount=0,blocked=0,cleanup=true,phase="not-started",phaseDetails={},proxyCounts={login:0,loginOk:0,authMe:0,authMeOk:0,health:0,healthOk:0,blockedRpc:0,tokenOther:0,blockedRpcOther:0},blockedRpcProcedures={},bootstrapStatuses={};
  try{
   server=createServer(async(req,res)=>{
    try{
@@ -26,12 +26,18 @@ export async function verifyNativeStaffBrowser({binding,api,anonKey,appOrigin,st
     if(u.pathname==="/auth/v1/token"&&!login&&!refresh)proxyCounts.tokenOther++;
     const authRead=req.method==="GET"&&u.pathname==="/auth/v1/user"&&!u.search;
     const appRead=req.method==="GET"&&(u.pathname==="/api/health"||u.pathname.startsWith("/api/trpc/")&&u.pathname.slice(10).split(",").every(s=>readRoutes.includes(s)));
-    if(login||refresh||authRead||appRead){
+    // Only this single normal allocation operation is permitted from the isolated browser.
+    // The mounted protected route independently verifies the actor, capability, site and device.
+    const appReservation=req.method==="POST"&&u.pathname==="/api/trpc/powerhub.offlineNumbering.reserve"&&req.headers.authorization?.startsWith("Bearer ");
+    if(login||refresh||authRead||appRead||appReservation){
      const category=login?"login":u.pathname==="/api/trpc/auth.me"?"authMe":u.pathname==="/api/health"?"health":null;
      if(category)proxyCounts[category]++;
-     const target=new URL(u.pathname+u.search,appRead?appOrigin:api.origin);
+     const target=new URL(u.pathname+u.search,(appRead||appReservation)?appOrigin:api.origin);
      const call=request(target,{method:req.method,headers:{...req.headers,host:target.host}},up=>{
       if(category&&up.statusCode===200)proxyCounts[category+"Ok"]++;
+      for(const name of u.pathname.startsWith("/api/trpc/")?u.pathname.slice(10).split(","):[]){
+       if(["powerhub.sites.list","powerhub.staff.myAccess","powerhub.deltaSync.pull","powerhub.offlineNumbering.reserve"].includes(name)){const key=name+":"+String(up.statusCode??0);bootstrapStatuses[key]=(bootstrapStatuses[key]??0)+1;}
+      }
       if(up.statusCode===200&&login)password++;
       if(up.statusCode===200&&u.pathname==="/api/trpc/auth.me"&&req.headers.authorization?.startsWith("Bearer "))profileCount++;
       res.writeHead(up.statusCode??502,up.headers);up.pipe(res);
@@ -82,8 +88,8 @@ export async function verifyNativeStaffBrowser({binding,api,anonKey,appOrigin,st
   try{await fs.rm(work,{recursive:true,force:true,maxRetries:10,retryDelay:100});}catch{cleanup=false;}
  }
  const passed=cleanup&&result.length===2&&result.every(x=>x.actualRenderedMenu===true&&x.privateSession===true);
- await fs.writeFile(path.join(temp,"cba-native-local-staff-browser-evidence.json"),JSON.stringify({revision,syntheticOnly:true,passed,stage,phase,phaseDetails,result,blocked,proxyCounts,blockedRpcProcedures,cleanup,hosted:false,releaseAuthorized:false})+"\n",{flag:"wx",mode:0o600});
- console.log("PR359_CBA_NATIVE_LOCAL_STAFF_BROWSER_"+(passed?"PASS":"PENDING")+" stage="+stage+" phase="+phase+" menus="+result.length+" login="+proxyCounts.login+"/"+proxyCounts.loginOk+" auth_me="+proxyCounts.authMe+"/"+proxyCounts.authMeOk+" blocked_rpc="+proxyCounts.blockedRpc+" blocked_procedures="+JSON.stringify(blockedRpcProcedures)+" blocked_rpc_other="+proxyCounts.blockedRpcOther+" health="+proxyCounts.health+"/"+proxyCounts.healthOk+" unexpected_token="+proxyCounts.tokenOther+" blocked="+blocked+" phase_details="+JSON.stringify(phaseDetails)+" hosted=false release_authorized=false");
+ await fs.writeFile(path.join(temp,"cba-native-local-staff-browser-evidence.json"),JSON.stringify({revision,syntheticOnly:true,passed,stage,phase,phaseDetails,result,blocked,proxyCounts,blockedRpcProcedures,bootstrapStatuses,cleanup,hosted:false,releaseAuthorized:false})+"\n",{flag:"wx",mode:0o600});
+ console.log("PR359_CBA_NATIVE_LOCAL_STAFF_BROWSER_"+(passed?"PASS":"PENDING")+" stage="+stage+" phase="+phase+" menus="+result.length+" login="+proxyCounts.login+"/"+proxyCounts.loginOk+" auth_me="+proxyCounts.authMe+"/"+proxyCounts.authMeOk+" blocked_rpc="+proxyCounts.blockedRpc+" blocked_procedures="+JSON.stringify(blockedRpcProcedures)+" bootstrap_statuses="+JSON.stringify(bootstrapStatuses)+" blocked_rpc_other="+proxyCounts.blockedRpcOther+" health="+proxyCounts.health+"/"+proxyCounts.healthOk+" unexpected_token="+proxyCounts.tokenOther+" blocked="+blocked+" phase_details="+JSON.stringify(phaseDetails)+" hosted=false release_authorized=false");
  if(!passed)process.exitCode=1;
  return passed;
 }
