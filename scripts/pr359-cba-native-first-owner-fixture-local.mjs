@@ -15,6 +15,7 @@ const require=v=>{if(!v)throw Error("guard");};
 const email="cba-native-first-platform-owner@example.invalid";
 const uuid=x=>typeof x==="string"&&/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(x);
 let stage="scope",inventoryResult="unverified",nativeAuthVerified=false,oneTimeFixtureCommitted=false,normalOwnerLogin=false,ownerAccessVerified=false;
+const mountedObservation={profileStatus:null,ownerAccessStatus:null,profileShape:false,ownerAccessShape:false};
 const docker=(...args)=>execFileSync("docker",["--host","unix:///var/run/docker.sock",...args],{
  encoding:"utf8",stdio:["ignore","pipe","ignore"],timeout:10000,maxBuffer:1048576,
 }).trim();
@@ -103,6 +104,14 @@ async function main(){
  const session=await login.json();
  require(session.user?.id===subject&&session.user?.email===email&&typeof session.access_token==="string"&&session.access_token.length>20);
  normalOwnerLogin=true;
+ stage="ordinary-mounted-owner-config";
+ // Public native reference reads did not require the browser publishable key.
+ // Ordinary authenticateSupabaseRequest does; bind only the already verified
+ // native local anonymous key, never a service key or external configuration.
+ process.env.VITE_SUPABASE_PUBLISHABLE_KEY=anonKey;
+ const {resolveSupabaseAuthProjectConfig}=await import("../server/supabase-project-config.ts");
+ const authConfig=resolveSupabaseAuthProjectConfig();
+ require(authConfig.url===api.origin&&authConfig.publishableKey===anonKey&&authConfig.publishableKey!==service);
  stage="ordinary-mounted-owner-access";
  process.env.NODE_ENV="test";
  const [{default:express},{createExpressMiddleware},{appRouter},{createContext}]=await Promise.all([
@@ -120,14 +129,20 @@ async function main(){
    require(routes.includes(route));
    const req=request({host:"127.0.0.1",port:address.port,path:route,method:"GET",
     headers:{accept:"application/json",authorization:"Bearer "+session.access_token,"x-powerhub-device-id":device}},res=>{
+    const statusKey=route===routes[0]?"profileStatus":"ownerAccessStatus";
+    mountedObservation[statusKey]=res.statusCode??null;
     if(res.statusCode!==200){res.resume();reject(Error("app status"));return;}
     let bytes="";res.setEncoding("utf8");res.on("data",chunk=>{bytes+=chunk;if(bytes.length>100000)req.destroy(Error("app bound"));});
     res.on("end",()=>{try{resolve(json(bytes)?.result?.data?.json);}catch{reject(Error("app json"));}});res.on("error",reject);
    });req.setTimeout(10000,()=>req.destroy(Error("app deadline")));req.on("error",reject);req.end();
   });
+  stage="ordinary-mounted-owner-profile";
   const profile=await appCall(routes[0]);
   require(profile?.openId===subject&&profile.email===email&&profile.role==="admin"&&profile.platformRole==="platform_owner"&&profile.accountStatus==="active"&&profile.mustChangePassword===false);
+  mountedObservation.profileShape=true;
+  stage="ordinary-mounted-owner-access-check";
   require(isDeepStrictEqual(await appCall(routes[1]),{ownerAccess:true}));
+  mountedObservation.ownerAccessShape=true;
   ownerAccessVerified=true;
  }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
  stage="final-synthetic-scope";
@@ -142,10 +157,10 @@ async function main(){
 const out=path.join(temp,"cba-native-local-first-owner-fixture-evidence.json");
 try{
  await main();
- fs.writeFileSync(out,JSON.stringify({...base,inventoryResult,nativeAuthVerified,oneTimeFixtureCommitted,normalOwnerLogin,ownerAccessVerified})+"\n",{flag:"wx",mode:0o600});
+ fs.writeFileSync(out,JSON.stringify({...base,inventoryResult,nativeAuthVerified,oneTimeFixtureCommitted,normalOwnerLogin,ownerAccessVerified,mountedObservation})+"\n",{flag:"wx",mode:0o600});
  console.log("PR359_CBA_NATIVE_LOCAL_FIRST_OWNER_FIXTURE_PASS synthetic_only=true one_time=true other_subject_denied=true replay_denied=true native_login=true owner_access=true hosted=false release_authorized=false");
 }catch{
- if(temp&&path.isAbsolute(temp))fs.writeFileSync(out,JSON.stringify({...base,inventoryResult,nativeAuthVerified,oneTimeFixtureCommitted,normalOwnerLogin,ownerAccessVerified,stage})+"\n",{flag:"wx",mode:0o600});
- console.log("PR359_CBA_NATIVE_LOCAL_FIRST_OWNER_FIXTURE_PENDING stage="+stage+" inventory="+inventoryResult+" hosted=false");
+ if(temp&&path.isAbsolute(temp))fs.writeFileSync(out,JSON.stringify({...base,inventoryResult,nativeAuthVerified,oneTimeFixtureCommitted,normalOwnerLogin,ownerAccessVerified,stage,mountedObservation})+"\n",{flag:"wx",mode:0o600});
+ console.log("PR359_CBA_NATIVE_LOCAL_FIRST_OWNER_FIXTURE_PENDING stage="+stage+" inventory="+inventoryResult+" profile_status="+(mountedObservation.profileStatus??"unobserved")+" owner_access_status="+(mountedObservation.ownerAccessStatus??"unobserved")+" hosted=false");
  process.exitCode=1;
 }
