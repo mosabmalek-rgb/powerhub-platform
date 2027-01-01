@@ -92,6 +92,10 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN
     GET STACKED DIAGNOSTICS v_state=RETURNED_SQLSTATE,v_message=MESSAGE_TEXT;
     v_kind:=CASE WHEN v_state='42883' AND position('pg_advisory_xact_lock(bigint, integer)' in v_message)>0 THEN 'missing_lock_signature'
+      WHEN v_state='42702' AND position('column reference "expires_at"' in v_message)>0 THEN 'ambiguous_expires_at'
+      WHEN v_state='42702' AND position('column reference "auth_user_id"' in v_message)>0 THEN 'ambiguous_auth_user_id'
+      WHEN v_state='42702' AND position('column reference "target_user_id"' in v_message)>0 THEN 'ambiguous_target_user_id'
+      WHEN v_state='42702' AND position('column reference "status"' in v_message)>0 THEN 'ambiguous_status'
       WHEN v_state='42702' THEN 'ambiguous_reference'
       WHEN v_state='ZC001' AND v_message='cba_begin_succeeded_rollback' THEN 'begin_returned_rollback'
       ELSE 'other' END;
@@ -101,11 +105,41 @@ END;
 $probe$;
 SELECT current_setting('powerhub.cba_staff_reset_probe');
 ROLLBACK;`);
-   require(/^[A-Z0-9]{5}\|(missing_lock_signature|ambiguous_reference|begin_returned_rollback|other)$/.test(witness));
+   require(/^[A-Z0-9]{5}\|(missing_lock_signature|ambiguous_expires_at|ambiguous_auth_user_id|ambiguous_target_user_id|ambiguous_status|ambiguous_reference|begin_returned_rollback|other)$/.test(witness));
    require(sql("SELECT count(*) FROM public.staff_password_reset_intents;")==="0"&&identityState()==="4|4|1|1|1|1|1|0"&&
     sql(`SELECT count(*) FROM public.audit_logs WHERE entity_type='staff_password_reset' AND tenant_id=${tenantId} AND site_id=${siteId} AND user_id=${ownerId};`)==="0"&&
     sql(`SELECT count(*) FROM public.users WHERE id=${userId} AND must_change_password;`)==="0"&&
     isDeepStrictEqual(JSON.parse(sql(catalogSql)),before)&&isDeepStrictEqual(JSON.parse(sql(projSql)),seed));
+   // Compute inert source fingerprints from the actual restored definitions.
+   // Proposed text is never executed; exact replacement counts and scope are
+   // reported for reviewed alias-only repair composition, not as acceptance.
+   const pins=JSON.parse(sql(`WITH src AS (
+     SELECT p.oid,p.proname,p.prosrc,pg_get_functiondef(p.oid) AS definition
+     FROM pg_proc p
+     WHERE p.oid IN (to_regprocedure('public.powerhub_staff_reset_password_begin(bigint,bigint,bigint,bigint)'),
+      to_regprocedure('public.powerhub_staff_reset_password_complete(bigint,bigint,bigint,bigint,boolean)'))
+    ), shapes AS (
+     SELECT *, 'where tenant_id=p_tenant_id and status=''pending'' and expires_at<=now();' AS f1,
+       'where tenant_id=p_tenant_id and status=''pending'' and staff_password_reset_intents.expires_at<=now();' AS r1,
+       'select auth_user_id into v_auth_user_id' AS f2, 'select users.auth_user_id into v_auth_user_id' AS r2 FROM src
+    ), checks AS (
+     SELECT *, (length(prosrc)-length(replace(prosrc,f1,'')))/length(f1) AS n1,
+       (length(prosrc)-length(replace(prosrc,f2,'')))/length(f2) AS n2 FROM shapes
+    ) SELECT jsonb_build_object(
+     'publicBigintIntLock',to_regprocedure('public.pg_advisory_xact_lock(bigint,integer)') IS NOT NULL,
+     'routines',jsonb_agg(jsonb_build_object(
+      'name',proname,'raw',encode(sha256(convert_to(prosrc,'UTF8')),'hex'),
+      'definition',encode(sha256(convert_to(definition,'UTF8')),'hex'),
+      'originalBigintLock',position('pg_advisory_xact_lock(p_tenant_id, hashtext(' in prosrc)>0,
+      'expiresFragmentCount',n1,'authFragmentCount',n2,
+      'aliasOnlyRaw',CASE WHEN proname='powerhub_staff_reset_password_begin' AND n1=1 AND n2=1
+        THEN encode(sha256(convert_to(replace(replace(prosrc,f1,r1),f2,r2),'UTF8')),'hex') END,
+      'aliasOnlyDefinition',CASE WHEN proname='powerhub_staff_reset_password_begin' AND n1=1 AND n2=1
+        THEN encode(sha256(convert_to(replace(replace(definition,f1,r1),f2,r2),'UTF8')),'hex') END
+     ) ORDER BY proname)) FROM checks;`));
+   require(pins.routines.length===2&&pins.routines.every(p=>/^[a-f0-9]{64}$/.test(p.raw)&&/^[a-f0-9]{64}$/.test(p.definition)));
+   observations.resetCatalogFingerprints=pins;
+   console.log("PR359_CBA_NATIVE_LOCAL_STAFF_RESET_CATALOG_FINGERPRINTS "+JSON.stringify(pins));
    observations.beginRollbackWitness=witness;
    console.log("PR359_CBA_NATIVE_LOCAL_STAFF_RESET_BEGIN_ROLLBACK_WITNESS sqlstate_kind="+witness+" unchanged=true auth_call=false hosted=false");
   }
