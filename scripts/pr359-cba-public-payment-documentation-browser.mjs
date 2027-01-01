@@ -21,7 +21,8 @@ export async function submitEntitledPaymentDocumentationBrowser({appOrigin,token
   const work=await mkdtemp(join(process.env.RUNNER_TEMP,"cba-payment-doc-browser-"));
   const assets=join(work,"assets-build");
   const allowedReads=new Set(["powerhub.invoices.publicByToken","powerhub.paymentDocumentation.publicStatus","powerhub.paymentDocumentation.publicContext"]);
-  let child,socket,submitted,submitAttempts=0;
+  let child,socket,submitted,submitAttempts=0,primaryError;
+  let phase="server-start";
   const mime={".js":"text/javascript",".css":"text/css",".json":"application/json",".png":"image/png",".svg":"image/svg+xml",".woff2":"font/woff2"};
   const server=createServer(async(req,res)=>{
     try{
@@ -73,6 +74,7 @@ export async function submitEntitledPaymentDocumentationBrowser({appOrigin,token
   try{
     server.listen(0,"127.0.0.1");await once(server,"listening");
     const origin="http://127.0.0.1:"+server.address().port;
+    phase="isolated-build";
     const buildEnv={PATH:process.env.PATH,HOME:process.env.HOME,TMPDIR:process.env.TMPDIR,GITHUB_ACTIONS:"true",VITE_SUPABASE_URL:origin,
       VITE_SUPABASE_PUBLISHABLE_KEY:process.env.CBA_LOCAL_AUTH_PUBLIC_KEY};
     assert.ok(typeof buildEnv.VITE_SUPABASE_PUBLISHABLE_KEY==="string"&&buildEnv.VITE_SUPABASE_PUBLISHABLE_KEY.length>20);
@@ -80,11 +82,12 @@ export async function submitEntitledPaymentDocumentationBrowser({appOrigin,token
       const build=spawn("pnpm",["exec","vite","build","--outDir",assets],{env:{...buildEnv,...(invoiceOnly?{POWERHUB_INVOICE_ONLY:"1"}:{})},stdio:"ignore"});
       assert.equal((await once(build,"exit"))[0],0,"isolated compiled public invoice/form build");
     }
+    phase="browser-bootstrap";
     const chrome=["google-chrome","chromium","chromium-browser"].find(name=>spawnSync("which",[name],{stdio:"ignore"}).status===0);
     assert.ok(chrome,"disposable Chromium unavailable");
     const profile=join(work,"profile");
     child=spawn(chrome,["--headless=new","--no-sandbox","--disable-dev-shm-usage","--disable-background-networking","--disable-component-update","--no-first-run",
-      "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1","--remote-debugging-address=127.0.0.1","--remote-debugging-port=0","--user-data-dir="+profile,"about:blank"],{stdio:"ignore"});
+      "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1","--remote-debugging-address=127.0.0.1","--remote-debugging-port=0","--user-data-dir="+profile,"about:blank"],{stdio:"ignore",detached:true});
     const port=await until("public browser port unavailable",async()=>{
       if(child.exitCode!==null)throw new Error("public browser exited");
       try{const p=(await readFile(join(profile,"DevToolsActivePort"),"utf8")).split("\n")[0];return /^[0-9]+$/.test(p)&&Number(p)>0&&Number(p)<=65535?p:null;}catch{return null;}
@@ -102,12 +105,14 @@ export async function submitEntitledPaymentDocumentationBrowser({appOrigin,token
       socket.send(JSON.stringify({id,method,params}));
     });
     const evaluate=async expression=>(await send("Runtime.evaluate",{expression,returnByValue:true,awaitPromise:true})).result?.value;
+    phase="invoice-open";
     const go=await send("Page.navigate",{url:origin+invoicePath});
     assert.ok(!go.errorText,"public invoice browser navigation");
     await until("entitled public invoice did not show ordinary documentation button",()=>evaluate(`
       [...document.querySelectorAll("header p")].some(p=>p.textContent.trim()==="CB-A Fixture Payment Documentation Subscriber")&&
       [...document.querySelectorAll("button")].some(b=>b.textContent.trim()==="توثيق الدفع"&&!b.disabled)
     `));
+    phase="documentation-button";
     assert.equal(await evaluate(`(()=>{const b=[...document.querySelectorAll("button")].find(b=>b.textContent.trim()==="توثيق الدفع"&&!b.disabled);if(!b)return false;b.click();return true;})()`),true);
     await until("ordinary documentation button did not open actual public form",()=>evaluate(`
       location.pathname.startsWith("/payment-documentation/public/")&&
@@ -115,6 +120,7 @@ export async function submitEntitledPaymentDocumentationBrowser({appOrigin,token
       [...document.querySelectorAll("section p")].some(p=>p.textContent.trim()==="CB-A Fixture Payment Documentation Subscriber")&&
       document.querySelectorAll("select").length===2
     `));
+    phase="cash-form";
     assert.equal(await evaluate(`(()=>{const s=document.querySelectorAll("select")[1];s.value="cash";s.dispatchEvent(new Event("change",{bubbles:true}));return s.value==="cash";})()`),true);
     await until("ordinary cash destination option unavailable",()=>evaluate(`[...document.querySelectorAll("select")[0].options].some(o=>o.value===${JSON.stringify(String(accountId))})`));
     assert.equal(await evaluate(`(()=>{const s=document.querySelectorAll("select")[0];s.value=${JSON.stringify(String(accountId))};s.dispatchEvent(new Event("change",{bubbles:true}));return s.value===${JSON.stringify(String(accountId))};})()`),true);
@@ -123,18 +129,72 @@ export async function submitEntitledPaymentDocumentationBrowser({appOrigin,token
       document.querySelector("input[type=number]").value==="5"&&document.querySelectorAll("select")[1].value==="cash"&&
       document.querySelectorAll("select")[0].value===${JSON.stringify(String(accountId))}
     `));
+    phase="submit-confirmation";
     assert.equal(await evaluate(`(()=>{const b=[...document.querySelectorAll("button")].find(b=>b.textContent.trim()==="إرسال للتحقق"&&!b.disabled);if(!b)return false;b.click();return true;})()`),true);
     await until("actual public documentation submission did not reach confirmation",()=>evaluate(`[...document.querySelectorAll("h1")].some(h=>h.textContent.trim()==="تم إرسال طلب توثيق الدفع")`));
     assert.ok(submitted&&submitAttempts===1,"ordinary browser submit must receive one real un-replayed response");
-    console.log("PR359_CBA_BUILT_PUBLIC_PAYMENT_DOCUMENTATION_SUBMIT_PASS actual_button=true actual_cash_form=true anonymous_context=true exact_submission=1 hosted=false release_authorized=false");
-    return submitted;
+  }catch(error){
+    primaryError=error;
+    console.error("PR359_CBA_PUBLIC_PAYMENT_DOCUMENTATION_BROWSER_FAILED phase="+phase+
+      " submit_attempts="+submitAttempts+" receipt_observed="+Boolean(submitted));
+    throw error;
   }finally{
-    socket?.close();
-    if(child?.pid&&child.exitCode===null&&child.signalCode===null){
-      const stopped=once(child,"exit");child.kill("SIGTERM");const timer=setTimeout(()=>child.kill("SIGKILL"),3000);
-      try{await stopped;}finally{clearTimeout(timer);}
+    // Cleanup is independent of the primary outcome. Attempt all cleanup
+    // steps, but never replace the original workflow failure with rm errors.
+    const cleanupFailures=[];
+    const cleanup=async(name,action)=>{
+      try{await action();}catch{cleanupFailures.push(name);}
+    };
+    await cleanup("socket",async()=>{socket?.close();});
+    await cleanup("browser-process-group",async()=>{
+      if(!child?.pid)return;
+      // This Chromium was spawned as its own Linux process group. Inspect
+      // only numeric group and process-state columns; never command lines.
+      assert.equal(process.platform,"linux","isolated browser process group requires Linux CI");
+      const pid=child.pid;
+      const groupRunning=()=>{
+        const r=spawnSync("ps",["-eo","pgid=,stat="],{encoding:"utf-8",timeout:1000});
+        assert.equal(r.status,0,"browser process group status");
+        return r.stdout.split("\n").some(line=>{
+          const [group,state]=line.trim().split(/\s+/);
+          return Number(group)===pid&&typeof state==="string"&&!state.startsWith("Z");
+        });
+      };
+      const signalGroup=signal=>{
+        try{process.kill(-pid,signal);}
+        catch(error){if(error?.code!=="ESRCH")throw error;}
+      };
+      const waitGroup=async(ms)=>{
+        const stop=Date.now()+ms;
+        while(groupRunning()&&Date.now()<stop)await sleep(100);
+        return !groupRunning();
+      };
+      if(groupRunning()){
+        signalGroup("SIGTERM");
+        if(!await waitGroup(3000)){
+          signalGroup("SIGKILL");
+          assert.ok(await waitGroup(3000),"owned browser process group did not shut down");
+        }
+      }
+      const stop=Date.now()+1000;
+      while(child.exitCode===null&&child.signalCode===null&&Date.now()<stop)await sleep(50);
+      assert.ok(child.exitCode!==null||child.signalCode!==null,"owned browser process did not exit");
+    });
+    await cleanup("server",async()=>{
+      if(server.listening){
+        const stopped=new Promise((resolve,reject)=>server.close(error=>error?reject(error):resolve()));
+        server.closeAllConnections();
+        await stopped;
+      }
+    });
+    await cleanup("profile-remove",async()=>{
+      await rm(work,{recursive:true,force:true,maxRetries:10,retryDelay:100});
+    });
+    if(cleanupFailures.length){
+      console.error("PR359_CBA_PUBLIC_PAYMENT_DOCUMENTATION_BROWSER_CLEANUP_FAILED steps="+cleanupFailures.join(",")+" primary_failed="+Boolean(primaryError));
+      if(!primaryError)throw new Error("disposable public browser cleanup failed: "+cleanupFailures.join(","));
     }
-    server.closeAllConnections();await new Promise(resolve=>server.close(resolve));
-    await rm(work,{recursive:true,force:true});
   }
+  console.log("PR359_CBA_BUILT_PUBLIC_PAYMENT_DOCUMENTATION_SUBMIT_PASS actual_button=true actual_cash_form=true anonymous_context=true exact_submission=1 hosted=false release_authorized=false");
+  return submitted;
 }
