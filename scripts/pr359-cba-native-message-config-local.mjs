@@ -119,6 +119,49 @@ export async function verifyNativeMessageConfig(ctx){
    stage="durable-no-dispatch";
    require(sql(`SELECT NOT EXISTS(SELECT FROM public.notification_messages) AND NOT EXISTS(SELECT FROM public.invoices) AND NOT EXISTS(SELECT FROM public.powerhub_message_automations WHERE enabled) AND (SELECT count(*) FROM public.powerhub_message_templates WHERE tenant_id=${tenantId} AND name LIKE 'CBA synthetic %')=5 AND (SELECT count(*) FROM public.powerhub_message_automations WHERE tenant_id=${tenantId} AND site_id=${siteId} AND id=${automationId} AND NOT enabled)=1 AND current_setting('cron.launch_active_jobs',true)='off' AND current_setting('cron.database_name',true)='pr359_cba_cron_idle' AND current_setting('pg_net.database_name',true)='pr359_cba_cron_idle';`)==="t");
    zeroDispatch=true;
+   // Native negative ingress only. All state is the already-verified synthetic fixture.
+   // No usable scheduler credential is configured, so even a regression cannot authorize execution.
+   stage="native-preparation-ingress-denial";
+   const snapshot=()=>json(sql(`SELECT jsonb_build_object(
+    'messages',(SELECT count(*) FROM public.notification_messages),
+    'invoices',(SELECT count(*) FROM public.invoices),
+    'templates',(SELECT md5(coalesce(jsonb_agg(to_jsonb(t) ORDER BY t.id)::text,'[]')) FROM public.powerhub_message_templates t),
+    'automations',(SELECT md5(coalesce(jsonb_agg(to_jsonb(a) ORDER BY a.id)::text,'[]')) FROM public.powerhub_message_automations a),
+    'runs',(SELECT count(*) FROM public.powerhub_message_automation_runs),
+    'parked',current_setting('cron.launch_active_jobs',true)='off' AND current_setting('cron.database_name',true)='pr359_cba_cron_idle' AND current_setting('pg_net.database_name',true)='pr359_cba_cron_idle',
+    'workerExtensions',(SELECT count(*) FROM pg_extension WHERE extname IN ('pg_cron','pg_net')),
+    'cronNamespaceAbsent',to_regnamespace('cron') IS NULL,
+    'netQueueAbsent',to_regclass('net.http_request_queue') IS NULL
+   )::text;`));
+   const priorState=snapshot();
+   require(priorState.messages===0&&priorState.invoices===0&&priorState.runs===0&&priorState.parked===true&&
+    priorState.workerExtensions===0&&priorState.cronNamespaceAbsent===true&&priorState.netQueueAbsent===true);
+   const localEnv={POWERHUB_CLEAN_LAUNCH_PHASE:"synthetic-local-preparation",POWERHUB_CLOUDFLARE_PAGES:"1",CRON_SECRET:""};
+   const priorEnv=Object.fromEntries(Object.keys(localEnv).map(key=>[key,process.env[key]]));
+   let guardedServer;
+   try{
+    Object.assign(process.env,localEnv);
+    const {cleanLaunchMessagingBlocked}=await import("../server/launch-messaging-admission.ts");
+    require(cleanLaunchMessagingBlocked()&&process.env.CRON_SECRET===""&&process.env.POWERHUB_BLOCK_REAL_SMS==="true");
+    const {createPowerHubApp}=await import("../server/_core/index.ts");
+    // Pages flag prevents index.ts from auto-starting the normal server.
+    require(process.env.POWERHUB_CLOUDFLARE_PAGES==="1"&&process.env.CRON_SECRET==="");
+    guardedServer=createPowerHubApp().listen(0,"127.0.0.1");
+    await new Promise((resolve,reject)=>{if(guardedServer.listening)resolve();else{guardedServer.once("listening",resolve);guardedServer.once("error",reject);}});
+    const addr=guardedServer.address();require(addr&&typeof addr==="object"&&addr.address==="127.0.0.1");
+    for(const route of ["process-invoice-notifications","subscriber-retention","payment-documentation-retention"]){
+     const res=await fetch("http://127.0.0.1:"+addr.port+"/api/scheduled/"+route,{method:"POST",redirect:"error",signal:AbortSignal.timeout(5000)});
+     require(res.status===410&&isDeepStrictEqual(await res.json(),{error:"scheduled_jobs_disabled"}));
+     require(isDeepStrictEqual(snapshot(),priorState));
+    }
+    observations.nativePreparationIngressDenied=true;
+    observations.durableStateUnchanged=true;
+    observations.nativeSchedulerExecutionVerified=false;
+   }finally{
+    if(guardedServer){guardedServer.closeAllConnections();await new Promise(resolve=>guardedServer.close(resolve));}
+    for(const [key,value] of Object.entries(priorEnv)){if(value===undefined)delete process.env[key];else process.env[key]=value;}
+   }
+   console.log("PR359_CBA_NATIVE_LOCAL_SCHEDULER_PREPARATION_DENIAL_PASS ingress_410=3 unchanged_empty_queue=true durable_config_unchanged=true valid_credential_not_tested=true bounded_execution_verified=false hosted=false release_authorized=false");
   }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
   stage="final-catalog";
   require(isDeepStrictEqual(json(sql(catalogSql)),before)&&isDeepStrictEqual(json(sql(projSql)),seed));
