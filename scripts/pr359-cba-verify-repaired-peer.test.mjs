@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
-import {classifyInternalCallSites,classifySupplementalInternalEdges,classifySupplementalWriterRoots,supplementalWriterRoots,verifyPeerCatalog,paymentReceiptRepairDefinitionPins,maintenanceRepairDefinitionPins,staffResetBeginRepairDefinitionPins} from "./pr359-cba-verify-repaired-peer.mjs";
+import {classifyPinnedDepositReceiptPaths,classifyInternalCallSites,classifySupplementalInternalEdges,classifySupplementalWriterRoots,supplementalWriterRoots,verifyPeerCatalog,paymentReceiptRepairDefinitionPins,maintenanceRepairDefinitionPins,staffResetBeginRepairDefinitionPins} from "./pr359-cba-verify-repaired-peer.mjs";
 import {verifyCrossRestoreCatalogs} from "./pr359-cba-join-unparked-schema.mjs";
 
 function physicalToast(catalog,oid,override={}){
@@ -141,4 +141,9 @@ test("mismatch diagnostic distinguishes lexical code, comments and string litera
  assert.equal(r.sites[0].precedingKeyword,"from");
  assert.equal(r.sites[3].precedingKeyword,"perform");
  assert.ok(r.sites.every(s=>s.bodyControlFlowVerified===false&&/^[a-f0-9]{64}$/.test(s.precedingFragmentSha256)));
+});
+
+test("unreviewed two-call receipt text does not qualify for pinned replay/fresh classification",()=>{
+ const arbitrary="if found then perform public.powerhub_record_security_deposit_receipt(1); return; end if; perform public.powerhub_record_security_deposit_receipt(1);";
+ assert.equal(classifyPinnedDepositReceiptPaths(arbitrary),null);
 });

@@ -193,6 +193,42 @@ export function classifyInternalCallSites(body,target){
  })};
 }
 
+
+// Reviewed exact restored body (the historical migration contains one call).
+// The archived definition has a separate existing-operation branch, whose
+// return exits before the fresh creation path. This is source-path evidence,
+// not proof of all execution paths, transaction boundaries or global order.
+export function classifyPinnedDepositReceiptPaths(body){
+ if(hash(body)!=="81bfc26ad97f1ff0a3c4749e10898acf4b54e1ea4f2d49846cac6f9cc97c07ce")return null;
+ const lines=body.split("\n");
+ assert.equal(lines[38].trim().toLowerCase(),"if found then");
+ assert.equal(lines[64].trim().toLowerCase(),"return;");
+ assert.equal(lines[65].trim().toLowerCase(),"end if;");
+ assert.match(lines[62].trim().toLowerCase(),/^return query\b/);
+ assert.equal(hash(lines.slice(38,66).join("\n")),"ed494a1879f902cbc62ebc9f316cac36c247c2254044b8d5fe072c551bc97a6c");
+ assert.equal(hash(lines.slice(55,59).join("\n")),"83e66c02b3530b585857f988e4691c8d0d145a6727791c189d3ba7781fddf474");
+ assert.equal(hash(lines.slice(96,101).join("\n")),"709722cb2bd0378db47721c3ea45f72f6fb9360839d1aba778d3661e68449b97");
+ const operationLookup=lines.slice(36,39).join("\n");
+ assert.match(operationLookup,/public\.offline_sync_operations/);
+ assert.match(operationLookup,/\bp_client_operation_id\b/);
+ const scope=lines.slice(39,49).join("\n");
+ for(const parameter of ["p_tenant_id","p_site_id","p_user_id"])assert.ok(scope.includes(parameter));
+ const calls=[...body.matchAll(/\bpublic\.powerhub_record_security_deposit_receipt\s*\(([^)]*)\)/g)];
+ assert.equal(calls.length,2);
+ const [a,b]=calls.map(m=>m[1].replace(/\s+/g,"").split(","));
+ assert.equal(a.length,10);assert.equal(b.length,10);
+ assert.deepEqual(a.slice(0,3),["p_tenant_id","p_site_id","p_user_id"]);
+ assert.equal(a[3],"v_original.entity_id");assert.equal(b[3],"v_subscriber_id");
+ assert.deepEqual(a.filter((_,i)=>i!==3),b.filter((_,i)=>i!==3));
+ assert.equal(a[9],"p_security_deposit_operation_id");
+ assert.deepEqual(classifyInternalCallSites(body,"powerhub_record_security_deposit_receipt").sites.map(s=>[s.line,s.context,s.precedingKeyword]),[[56,"code","from"],[98,"code","from"]]);
+ return {historicalSourceExpectedCalls:1,installedCallSites:2,
+  existingOperationReceiptLine:56,existingOperationReturnLine:65,freshReceiptLine:98,
+  exactBodyPinned:true,existingOperationBranchExitBeforeFreshPath:true,sameScopeAndReceiptOperationKey:true,
+  distinctSubscriberSourceExpressions:true,sourcePathClassification:"pinned_existing_operation_and_fresh_paths",
+  runtimeMutualExclusionVerified:false,globalCallerClosureApproved:false,globalLockOrderApproved:false};
+}
+
 export function classifySupplementalInternalEdges(catalog,repairedDump){
  assert.equal(typeof repairedDump,"string");
  const funcs=catalog.objects.filter(o=>o.schema==="public"&&o.kind==="function");
@@ -226,15 +262,18 @@ export function classifySupplementalInternalEdges(catalog,repairedDump){
   const body=/\bAS (\$[a-zA-Z0-9_]*\$)([\s\S]*?)\1;/.exec(section.slice(create));
   if(!body)return {...base,classification:"unrecognized_dump_body"};
   const count=[...body[2].matchAll(new RegExp("\\bpublic\\."+target+"\\s*\\(","g"))].length;
+  const pathClassification=caller==="powerhub_create_subscriber_with_security_deposit"&&target==="powerhub_record_security_deposit_receipt"&&count===2?classifyPinnedDepositReceiptPaths(body[2]):null;
   for(const r of [...callers,...targets])assert.match(r.definition_sha256,/^[a-f0-9]{64}$/);
   return {...base,callerIdentity:callers[0].id,targetIdentity:targets[0].id,
    callerDefinition:callers[0].definition_sha256,targetDefinition:targets[0].definition_sha256,
    callerBodySha256:hash(body[2]),lexicalCallCount:count,
    ...(count!==expectedCalls?{mismatchDiagnosis:classifyInternalCallSites(body[2],target)}:{}),
-   classification:count===expectedCalls?"installed_lexical_count_matches_source_review":"installed_lexical_count_requires_review"};
+   ...(pathClassification?{pathClassification}:{}),
+   classification:count===expectedCalls?"installed_lexical_count_matches_source_review":pathClassification?"installed_historical_count_diff_pinned_paths":"installed_lexical_count_requires_review"};
  });
  return {scope:"restored catalog adjacency and pg_dump lexical internal edges only",observed,edges,
   allSourceBoundLexicalCountsMatch:edges.every(e=>e.classification==="installed_lexical_count_matches_source_review"),
+  allSelectedInstalledEdgeSourcePathsClassified:edges.every(e=>["installed_lexical_count_matches_source_review","installed_historical_count_diff_pinned_paths"].includes(e.classification)),
   globalCallerClosureApproved:false,globalLockOrderApproved:false,externalConsumersVerified:false,releaseAuthorized:false};
 }
 
