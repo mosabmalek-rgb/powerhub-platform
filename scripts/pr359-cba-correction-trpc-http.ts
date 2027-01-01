@@ -11,6 +11,7 @@ import { financialDepositCorrectionCandidateRouter } from "../server/financial-d
 import { createSubscriberDepositSubmitGuard } from "../client/src/lib/subscriber-deposit-submit-guard";
 import { powerhubRouter } from "../server/powerhub";
 import { verifyFirstCompanyInventoryFlow } from "./pr359-cba-first-company-inventory-flow";
+import { verifyFirstCompanyMaintenanceFlow } from "./pr359-cba-first-company-maintenance-flow";
 import { verifyFirstCompanyBillingFlow } from "./pr359-cba-first-company-billing-flow";
 import { verifyFirstCompanyExpensesFlow } from "./pr359-cba-first-company-expenses-flow";
 import { verifyFirstCompanyHrFlow } from "./pr359-cba-first-company-hr-flow";
@@ -1149,7 +1150,7 @@ async function main(){
     (SELECT count(*) FROM public.notification_messages WHERE tenant_id=${tenantId})
    )`),"1|1|1|2|1|0");
    console.log("PR359_CBA_FIRST_COMPANY_OWNER_ACCOUNT_MOVEMENTS_PASS opening=25 deposit=10 withdrawal=5 subscriber_deposit=12.34 closing=42.34 exact_replay=true separate_receipt=true notifications=0 hosted=false release_authorized=false");
-   await verifyFirstCompanyInventoryFlow(ownerCall, readySession.access_token, siteId, tenantId, cloneSql);
+   const inventoryFixture = await verifyFirstCompanyInventoryFlow(ownerCall, readySession.access_token, siteId, tenantId, cloneSql);
    await verifyFirstCompanyBillingFlow(ownerCall, readySession.access_token, siteId, tenantId, ownerAccountId, cloneSql);
    // Use the actual platform-owner device already admitted above, and the
    // company's separate authenticated owner device. Public invoice requests
@@ -1184,6 +1185,10 @@ async function main(){
     platformBearer:access,ownerBearer:readySession.access_token,tenantId,siteId,accountId:ownerAccountId,cloneSql,appOrigin:origin});
    await verifyFirstCompanyExpensesFlow(ownerCall, readySession.access_token, siteId, tenantId, ownerAccountId, cloneSql);
    await verifyFirstCompanyHrFlow(ownerCall, readySession.access_token, siteId, tenantId, cloneSql);
+   // Exercise one inventory issue only after all existing ordinary financial/HR
+   // witnesses, while the same synthetic owner is still signed in.
+   await verifyFirstCompanyMaintenanceFlow(ownerCall, readySession.access_token, siteId, tenantId,
+    inventoryFixture.itemId, inventoryFixture.warehouseId, cloneSql);
    // Release only this synthetic owner's normal HTTP device so the fresh
    // compiled-browser login can claim its own device through the regular flow.
    const ownerDeviceRelease=await fetch(origin+"/api/trpc/auth.releaseDevice",{

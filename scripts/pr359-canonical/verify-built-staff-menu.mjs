@@ -36,13 +36,16 @@ export async function verifyBuiltStaffMenu({
     assert.ok(!go.errorText,"ordinary staff browser navigation");
     note("login-render");
     await until("Fresh staff browser did not render ordinary login",()=>evaluate(loginReady));
+    note("service-worker-control");
+    await until("Production service worker did not claim the login document",()=>evaluate('navigator.serviceWorker.controller?.scriptURL.endsWith("/sw.js?v=9")'));
     note("login-form");
     await submitFixturePassword(evaluate,staff.email,staff.password,sessionId);
     note("login-lease");
     await until("Ordinary staff login did not establish its own lease",async()=>{
       const current=getAuthCounters();
       const leaseMatches=(await evaluate(readLease))?.userId===staff.subject;
-      note("login-lease",{passwordDelta:current.password-before.password,profileDelta:current.profile-before.profile,leaseMatches});
+      const form=await evaluate(`(()=>{const f=document.querySelector("#email")?.form;const msg=f?.querySelector('[role="alert"]')?.textContent||"";return {submitCount:Math.min(10,Number(f?.dataset.cbaObservedSubmit||0)),pending:f?.querySelector('button[type="submit"]')?.disabled===true,hasAlert:Boolean(msg),networkAlert:/تعذر الوصول|لا يوجد اتصال|failed to fetch|networkerror/i.test(msg),credentialAlert:/البريد الإلكتروني أو كلمة المرور غير صحيحين/i.test(msg),online:navigator.onLine===true,secure:window.isSecureContext===true,controlled:Boolean(navigator.serviceWorker.controller)};})()`);
+      note("login-lease",{passwordDelta:current.password-before.password,profileDelta:current.profile-before.profile,leaseMatches,...form});
       return current.password===before.password+1&&current.profile>before.profile&&leaseMatches;
     });
     // Every actual sidebar route must match the expected set, including

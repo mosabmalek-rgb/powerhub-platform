@@ -115,4 +115,5 @@ export async function verifyFirstCompanyInventoryFlow(
   )`),"1|1|1|1|1|1|1");
   assert.equal(await cashBoundary(),cashBefore,"deferred inventory purchase must not move cash or enqueue messages");
   console.log("PR359_CBA_FIRST_COMPANY_INVENTORY_FLOW_PASS mounted_owner=true deferred_purchase=20 receipt_quantity=2 stock=2 exact_replay=true supplier_ledger=1 cash_unchanged=true hosted=false release_authorized=false");
+  return {itemId,warehouseId};
 }
