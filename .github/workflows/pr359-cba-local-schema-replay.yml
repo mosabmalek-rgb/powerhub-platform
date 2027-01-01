@@ -633,6 +633,23 @@ jobs:
           path: ${{ runner.temp }}/cba-native-local-reference-app-evidence.json
           if-no-files-found: ignore
           retention-days: 14
+      - name: Rehearse exact one-time synthetic first-owner fixture
+        if: success() && contains(github.event.head_commit.message, '[native-first-owner-fixture]') && contains(github.event.head_commit.message, '[native-reference-app]') && contains(github.event.head_commit.message, '[native-auth-linkage]') && contains(github.event.head_commit.message, '[native-staff-rest]')
+        continue-on-error: true
+        env:
+          POWERHUB_CBA_NATIVE_REST_PROOF: '1'
+          POWERHUB_CBA_NATIVE_AUTH_LINKAGE_PROOF: '1'
+          POWERHUB_CBA_NATIVE_REFERENCE_APP_PROOF: '1'
+          POWERHUB_CBA_NATIVE_FIRST_OWNER_FIXTURE: '1'
+        run: pnpm exec tsx scripts/pr359-cba-native-first-owner-fixture-local.mjs
+      - name: Upload separate synthetic first-owner receipt
+        if: always() && contains(github.event.head_commit.message, '[native-first-owner-fixture]')
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-native-local-first-owner-fixture
+          path: ${{ runner.temp }}/cba-native-local-first-owner-fixture-evidence.json
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Install exact application dependencies for isolated Storage API authorization
         if: success() && contains(github.event.head_commit.message, '[repaired-storage]')
         run: |
