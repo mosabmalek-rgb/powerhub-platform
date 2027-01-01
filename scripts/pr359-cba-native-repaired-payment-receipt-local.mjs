@@ -253,6 +253,72 @@ async function ordinaryOffer({ownerCall,publicCall,platformBearer,ownerBearer,te
      AND NOT EXISTS(SELECT FROM public.tenant_feature_entitlements WHERE tenant_id=${tenantId} AND feature_key='payment_documentation'))`),"t");
 
 }
+
+async function verifyOrdinaryFinanceReports({ownerCall,ownerBearer,tenantId,siteId,accountId,sql,setStage}){
+  // Existing native fixture has completed its ordinary receipt and feature cleanup.
+  // Read committed custody first; do not infer amounts from report output or fixture toggles.
+  const source=()=>JSON.parse(sql(`SELECT jsonb_build_object(
+    'accountCount',(SELECT count(*) FROM public.company_accounts WHERE tenant_id=${tenantId}),
+    'opening',(SELECT opening_balance FROM public.company_accounts WHERE tenant_id=${tenantId} AND id=${accountId} AND account_type='cash'),
+    'invoiceCount',(SELECT count(*) FROM public.invoices WHERE tenant_id=${tenantId} AND site_id=${siteId}),
+    'invoiced',(SELECT coalesce(sum(total_amount),0) FROM public.invoices WHERE tenant_id=${tenantId} AND site_id=${siteId}),
+    'due',(SELECT coalesce(sum(balance_due),0) FROM public.invoices WHERE tenant_id=${tenantId} AND site_id=${siteId}),
+    'paid',(SELECT coalesce(sum(paid_amount),0) FROM public.invoices WHERE tenant_id=${tenantId} AND site_id=${siteId}),
+    'paymentCount',(SELECT count(*) FROM public.payments WHERE tenant_id=${tenantId} AND site_id=${siteId}),
+    'collected',(SELECT coalesce(sum(amount),0) FROM public.payments WHERE tenant_id=${tenantId} AND site_id=${siteId} AND status='completed'),
+    'movementCount',(SELECT count(*) FROM public.account_transactions WHERE tenant_id=${tenantId}),
+    'collection',(SELECT coalesce(sum(amount),0) FROM public.account_transactions WHERE tenant_id=${tenantId} AND account_id=${accountId} AND transaction_type='collection'),
+    'expenses',(SELECT count(*) FROM public.expenses WHERE tenant_id=${tenantId} AND site_id=${siteId}),
+    'settlements',(SELECT count(*) FROM public.financial_settlements WHERE tenant_id=${tenantId} AND site_id=${siteId}),
+    'payroll',(SELECT count(*) FROM public.payroll_runs WHERE tenant_id=${tenantId} AND site_id=${siteId}),
+    'notifications',(SELECT count(*) FROM public.notification_messages WHERE tenant_id=${tenantId})
+  )`));
+  const boundary=()=>sql(`SELECT concat_ws('|',
+    (SELECT md5(coalesce(jsonb_agg(to_jsonb(a) ORDER BY a.id)::text,'[]')) FROM public.company_accounts a WHERE a.tenant_id=${tenantId}),
+    (SELECT md5(coalesce(jsonb_agg(to_jsonb(i) ORDER BY i.id)::text,'[]')) FROM public.invoices i WHERE i.tenant_id=${tenantId}),
+    (SELECT md5(coalesce(jsonb_agg(to_jsonb(p) ORDER BY p.id)::text,'[]')) FROM public.payments p WHERE p.tenant_id=${tenantId}),
+    (SELECT md5(coalesce(jsonb_agg(to_jsonb(t) ORDER BY t.id)::text,'[]')) FROM public.account_transactions t WHERE t.tenant_id=${tenantId})
+  )`);
+  setStage("finance-source-custody");
+  const before=source(), fingerprint=boundary();
+  assert.deepEqual([before.accountCount,before.invoiceCount,before.paymentCount,before.movementCount,before.expenses,before.settlements,before.payroll,before.notifications],[1,1,1,1,0,0,0,0]);
+  const [opening,invoiced,due,paid,collected,collection]=["opening","invoiced","due","paid","collected","collection"].map(key=>Number(before[key]));
+  assert.deepEqual([opening,invoiced,due,paid,collected,collection],[25,20,15,5,5,5]);
+  const request=async(route,input)=>{
+    setStage("finance-read-"+route.replaceAll(".","-"));
+    const result=await ownerCall("powerhub."+route,ownerBearer,input);
+    assert.equal(result.status,200,"ordinary report "+route);
+    assert.ok(result.data!=null,"ordinary report "+route+" response");
+    return result.data;
+  };
+  const today=new Date(), day=ms=>new Date(today.getTime()+ms*86400000).toISOString().slice(0,10);
+  const range={siteId,startDate:day(-1),endDate:day(1)};
+  const position=await request("reports.currentPosition",{siteId});
+  assert.deepEqual([position.cashBalance,position.subscriberReceivables,position.accountCount,position.sharedAccountCount],[opening+collection,due,1,0]);
+  assert.deepEqual(position.accounts.map(a=>[a.id,a.type,a.balance,a.shared]),[[accountId,"cash",opening+collection,false]]);
+  const report=await request("reports.range",range);
+  const summary=report.summary;
+  assert.deepEqual([summary.invoiced,summary.collected,summary.grossCollected,summary.outstanding,summary.expenseTotal,summary.allExpenseTotal],[invoiced,paid,collected,due,0,0]);
+  assert.deepEqual(report.paymentDetails.map(p=>[p.paymentMethod,p.grossAmount,p.invoiceAppliedAmount,p.subscriberCreditAmount]),[["cash",collected,paid,0]]);
+  const expenseAccounts=await request("expenses.filterAccounts",{siteId});
+  assert.deepEqual(expenseAccounts.map(a=>[a.id,a.accountType]),[[accountId,"cash"]]);
+  assert.deepEqual(await request("expenses.list",{siteId}),[]);
+  assert.deepEqual(await request("settlements.list",{siteId}),[]);
+  const preview=await request("settlements.preview",{siteId,periodStart:range.startDate+"T00:00:00.000Z",periodEnd:range.endDate+"T23:59:59.999Z"});
+  assert.deepEqual([preview.totalCollected,preview.totalExpenses,preview.bookProfit,preview.cashBreakdown.inflows.subscriberCollections],[paid,0,paid,collection]);
+  assert.equal(preview.cashBalanceComplete,true,"complete cash scope required for this one-account fixture");
+  assert.equal(preview.bookCashBalance,opening+collection);
+  const payroll=await request("reports.payrollAccrualReview",{siteId,period:today.toISOString().slice(0,7)});
+  assert.equal(payroll.scopeSiteId,siteId);
+  assert.deepEqual(payroll.counts,{draft:0,approved:0,paid:0,cancelled:0});
+  assert.deepEqual(payroll.reconciliationIssues,[]);
+  assert.equal(payroll.readyForProfitStatement,false);
+  setStage("finance-final-custody");
+  assert.deepEqual(source(),before);
+  assert.equal(boundary(),fingerprint,"read-only reports preserve committed custody");
+  assert.equal(process.env.POWERHUB_BLOCK_REAL_SMS,"true");
+  console.log("PR359_CBA_NATIVE_LOCAL_FINANCIAL_REPORTS_PASS mounted_owner=true current_position=true range=true settlement_preview=true account_filter=true expenses_empty=true settlements_empty=true payroll_empty=true custody_unchanged=true payroll_payment_tested=false settlement_approval_tested=false provider_started=0 hosted=false release_authorized=false");
+}
 export async function verifyNativeRepairedPaymentReceipt(ctx){
   const out=path.join(temp,"cba-native-local-repaired-payment-receipt-evidence.json");
   let stage="scope";
@@ -288,7 +354,7 @@ export async function verifyNativeRepairedPaymentReceipt(ctx){
     const beforePin=sql(pinQuery);assert.deepEqual(beforePin.split("|").slice(0,2),pins);
     assert.equal(process.env.POWERHUB_BLOCK_REAL_SMS,"true");
     const [{default:express},{createExpressMiddleware},{appRouter},{createContext}]=await Promise.all([import("express"),import("@trpc/server/adapters/express"),import("../server/routers.ts"),import("../server/_core/context.ts")]);
-    const getRoutes=["admin.ownerAccessCheck","powerhub.paymentDocumentation.access","powerhub.readingCycle.currentBounds","powerhub.invoices.list","powerhub.invoices.publicByToken","powerhub.paymentDocumentation.publicContext","powerhub.paymentDocumentation.publicStatus"];
+    const getRoutes=["admin.ownerAccessCheck","powerhub.paymentDocumentation.access","powerhub.readingCycle.currentBounds","powerhub.invoices.list","powerhub.invoices.publicByToken","powerhub.paymentDocumentation.publicContext","powerhub.paymentDocumentation.publicStatus","powerhub.reports.currentPosition","powerhub.reports.range","powerhub.expenses.filterAccounts","powerhub.expenses.list","powerhub.settlements.list","powerhub.settlements.preview","powerhub.reports.payrollAccrualReview"];
     const postRoutes=["powerhub.companyAccounts.create","powerhub.tariffs.create","admin.setTenantFeatureControl","admin.resetTenantFeatureControl","powerhub.subscribers.create","powerhub.readings.create","powerhub.companyAccounts.updatePaymentDocumentationVisibility","powerhub.invoices.createShareLink","powerhub.paymentDocumentation.publicSubmit","powerhub.paymentDocumentation.approve"];
     const permitted=(method,pathname)=>pathname.startsWith("/api/trpc/")&&(method==="GET"?getRoutes:method==="POST"?postRoutes:[]).includes(pathname.slice(10));
     const app=express();app.use((req,res,next)=>permitted(req.method,req.url.split("?")[0])?next():res.sendStatus(404));app.use(express.json({limit:"64kb"}));app.use("/api/trpc",createExpressMiddleware({router:appRouter,createContext}));
@@ -313,11 +379,13 @@ export async function verifyNativeRepairedPaymentReceipt(ctx){
       const tariff=await ownerCall("powerhub.tariffs.create",ownerBearer,{siteId,pricePerKwh:2,fixedFee:0,taxRate:0,clientOperationId:randomUUID()},true);assert.equal(tariff.status,200);
       stage="ordinary-feature-invoice-receipt";
       await ordinaryOffer({ownerCall,publicCall,platformBearer,ownerBearer,tenantId,siteId,accountId,cloneSql:sql,api});
+      stage="ordinary-financial-reports";
+      await verifyOrdinaryFinanceReports({ownerCall,ownerBearer,tenantId,siteId,accountId,sql,setStage:value=>{stage=value;}});
     }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
     stage="final-catalog";
     assert.deepEqual(JSON.parse(sql(catalogSql)),before);assert.deepEqual(JSON.parse(sql(projSql)),seed);assert.equal(sql(pinQuery),beforePin);
-    fs.writeFileSync(out,JSON.stringify({...base,ordinaryApproval:true,queueOutcome:"channel_disabled",onePayment:true,oneMovement:true,providerStarted:0,catalogRestored:true})+"\n",{flag:"wx",mode:0o600});
-    console.log("PR359_CBA_NATIVE_LOCAL_REPAIRED_PAYMENT_RECEIPT_PASS ordinary_approval=true actual_queue_channel_disabled=true one_payment=true one_movement=true catalog_restored=true provider_started=0 hosted=false release_authorized=false");
+    fs.writeFileSync(out,JSON.stringify({...base,ordinaryApproval:true,queueOutcome:"channel_disabled",onePayment:true,oneMovement:true,ordinaryFinancialReports:true,payrollEmptyOnly:true,settlementApprovalTested:false,providerStarted:0,catalogRestored:true})+"\n",{flag:"wx",mode:0o600});
+    console.log("PR359_CBA_NATIVE_LOCAL_REPAIRED_PAYMENT_RECEIPT_PASS ordinary_approval=true actual_queue_channel_disabled=true one_payment=true one_movement=true financial_reports=true catalog_restored=true provider_started=0 hosted=false release_authorized=false");
   }catch{
     if(temp&&path.isAbsolute(temp))fs.writeFileSync(out,JSON.stringify({...base,stage})+"\n",{flag:"wx",mode:0o600});
     console.log("PR359_CBA_NATIVE_LOCAL_REPAIRED_PAYMENT_RECEIPT_PENDING stage="+stage+" hosted=false");process.exitCode=1;
