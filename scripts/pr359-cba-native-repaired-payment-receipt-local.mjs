@@ -320,9 +320,9 @@ async function verifyOrdinaryFinanceReports({ownerCall,ownerBearer,tenantId,site
   console.log("PR359_CBA_NATIVE_LOCAL_FINANCIAL_REPORTS_PASS mounted_owner=true current_position=true range=true settlement_preview=true account_filter=true expenses_empty=true settlements_empty=true payroll_empty=true custody_unchanged=true payroll_payment_tested=false settlement_approval_tested=false provider_started=0 hosted=false release_authorized=false");
 }
 
-async function verifyIndependentSettlementApproval({ownerCall,ownerBearer,actorCall,actor,ownerId,tenantId,siteId,sql,setStage}){
-  // No lock or financial movement is allowed. Reuse the already reconciled
-  // receipt and ordinary report flow, leaving the synthetic settlement approved only.
+async function verifyIndependentSettlementApproval({ownerCall,ownerBearer,actorCall,actor,ownerId,tenantId,siteId,sql,setStage,lockFinalization=false}){
+  // No financial movement is allowed. Normal mode stops at approved; an
+  // explicit separate disposable opt-in may test finalization of this one row.
   const boundary=()=>sql(`SELECT concat_ws('|',
     (SELECT md5(coalesce(jsonb_agg(to_jsonb(a) ORDER BY a.id)::text,'[]')) FROM public.account_transactions a WHERE a.tenant_id=${tenantId}),
     (SELECT md5(coalesce(jsonb_agg(to_jsonb(p) ORDER BY p.id)::text,'[]')) FROM public.payments p WHERE p.tenant_id=${tenantId}),
@@ -375,6 +375,33 @@ async function verifyIndependentSettlementApproval({ownerCall,ownerBearer,actorC
   )`),"1|1");
   assert.equal(boundary(),before);
   console.log("PR359_CBA_NATIVE_LOCAL_SETTLEMENT_INDEPENDENT_APPROVAL_PASS draft=true submitted=true creator_denied=true separate_accountant=true approved=true audit_once=true unlocked=true cash_unchanged=true lock_tested=false hosted=false release_authorized=false");
+  if(lockFinalization){
+    // The exact independent accountant that approved the reconciled row
+    // performs the normal existing finalization, never a payout or write to
+    // the underlying ledger. No replay on an uncertain response.
+    assert.notEqual(actor.userId,ownerId);
+    assert.equal(process.env.POWERHUB_BLOCK_REAL_SMS,"true");
+    setStage("ordinary-two-actor-settlement-lock");
+    const locked=await actorCall("powerhub.settlements.setStatus",{siteId,settlementId,status:"locked"},true);
+    console.log("PR359_CBA_NATIVE_SETTLEMENT_ACCOUNTANT_LOCK http="+locked.status);
+    assert.equal(locked.status,200);assert.deepEqual(locked.data,{success:true});
+    const lockedRow=await row();
+    setStage("ordinary-two-actor-settlement-lock-readback");
+    assert.deepEqual([lockedRow.status,lockedRow.createdByUserId,lockedRow.approvedByUserId,Number(lockedRow.totalCollected),Number(lockedRow.bookCashBalance),Number(lockedRow.actualCash),Number(lockedRow.difference)],
+      ["locked",ownerId,actor.userId,5,30,30,0]);
+    assert.ok(lockedRow.lockedAt!==null&&Number.isFinite(Date.parse(String(lockedRow.lockedAt))));
+    assert.equal(sql(`SELECT concat_ws('|',
+      (SELECT count(*) FROM public.financial_settlements WHERE tenant_id=${tenantId} AND site_id=${siteId} AND id=${settlementId} AND status='locked' AND created_by_user_id=${ownerId} AND approved_by_user_id=${actor.userId} AND locked_at IS NOT NULL AND total_collected=5 AND book_cash_balance=30 AND actual_cash=30 AND difference=0),
+      (SELECT count(*) FROM public.audit_logs WHERE tenant_id=${tenantId} AND site_id=${siteId} AND entity_type='financial_settlement' AND entity_id='${settlementId}' AND user_id=${actor.userId} AND after_data->>'status'='approved'),
+      (SELECT count(*) FROM public.audit_logs WHERE tenant_id=${tenantId} AND site_id=${siteId} AND entity_type='financial_settlement' AND entity_id='${settlementId}' AND user_id=${actor.userId} AND after_data->>'status'='locked')
+    )`),"1|1|1");
+    const lockedPosition=await request("reports.currentPosition",{siteId});
+    assert.deepEqual([lockedPosition.cashBalance,lockedPosition.subscriberReceivables],[30,15]);
+    assert.equal(boundary(),before,"finalization may not change underlying monetary custody");
+    assert.equal(process.env.POWERHUB_BLOCK_REAL_SMS,"true");
+    console.log("PR359_CBA_NATIVE_LOCAL_SETTLEMENT_FINALIZATION_PASS separate_accountant=true locked=true audit_once=true cash_unchanged=true no_payout=true no_replay_attempted=true underlying_ledger_unchanged=true hosted=false release_authorized=false");
+  }
+
 }
 export async function verifyNativeRepairedPaymentReceipt(ctx,approvalActor){
   const out=path.join(temp,"cba-native-local-repaired-payment-receipt-evidence.json");
@@ -383,7 +410,8 @@ export async function verifyNativeRepairedPaymentReceipt(ctx,approvalActor){
     assert.ok(!invoked);invoked=true;
     assert.equal(process.env.POWERHUB_CBA_NATIVE_PAYMENT_RECEIPT_FIXTURE,"1");
     const payrollApproval=process.env.POWERHUB_CBA_NATIVE_PAYROLL_APPROVAL==="1",settlementApproval=process.env.POWERHUB_CBA_NATIVE_SETTLEMENT_APPROVAL==="1";
-    assert.ok(!(payrollApproval&&settlementApproval));
+    const settlementLock=process.env.POWERHUB_CBA_NATIVE_SETTLEMENT_LOCK==="1";
+    assert.ok(!(payrollApproval&&settlementApproval)&&(!settlementLock||settlementApproval));
     const approvalMode=payrollApproval?"payroll":settlementApproval?"settlement":null;
     assert.equal(Boolean(approvalActor),Boolean(approvalMode));
     assert.equal(process.env.POWERHUB_CBA_NATIVE_STAFF_FIXTURE,"1");
@@ -468,12 +496,12 @@ export async function verifyNativeRepairedPaymentReceipt(ctx,approvalActor){
       const {verifyFirstCompanyHrFlow}=await import("./pr359-cba-first-company-hr-flow.ts");
       const hrOwnerCall=(route,bearer,input,mutation=false)=>{assert.equal(bearer,ownerBearer);return ownerCall(route,bearer,input,mutation);};
       await verifyFirstCompanyHrFlow(hrOwnerCall,ownerBearer,siteId,tenantId,sql,{ownerId,setStage:value=>{stage=value;},...(payrollApproval?{approver:{userId:approvalActor.userId,approve:payrollRunId=>actorCall("powerhub.hr.approvePayroll",{siteId,payrollRunId},true)}}:{})});
-      if(settlementApproval)await verifyIndependentSettlementApproval({ownerCall,ownerBearer,actorCall,actor:approvalActor,ownerId,tenantId,siteId,sql,setStage:value=>{stage=value;}});
+      if(settlementApproval)await verifyIndependentSettlementApproval({ownerCall,ownerBearer,actorCall,actor:approvalActor,ownerId,tenantId,siteId,sql,setStage:value=>{stage=value;},lockFinalization:settlementLock});
     }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
     stage="final-catalog";
     assert.deepEqual(JSON.parse(sql(catalogSql)),before);assert.deepEqual(JSON.parse(sql(projSql)),seed);assert.equal(sql(pinQuery),beforePin);
-    fs.writeFileSync(out,JSON.stringify({...base,ordinaryApproval:true,queueOutcome:"channel_disabled",onePayment:true,oneMovement:true,ordinaryFinancialReports:true,payrollEmptyInitialReview:true,ordinaryHrDraftReport:true,creatorPayrollApprovalDenied:true,positivePayrollApprovalTested:payrollApproval,payrollPaymentTested:false,settlementApprovalTested:settlementApproval,settlementLockTested:false,providerStarted:0,catalogRestored:true})+"\n",{flag:"wx",mode:0o600});
-    console.log("PR359_CBA_NATIVE_LOCAL_REPAIRED_PAYMENT_RECEIPT_PASS ordinary_approval=true actual_queue_channel_disabled=true one_payment=true one_movement=true financial_reports=true hr_draft_report=true creator_payroll_approval_denied=true positive_payroll_approval_tested="+payrollApproval+" settlement_approval_tested="+settlementApproval+" settlement_lock_tested=false catalog_restored=true provider_started=0 hosted=false release_authorized=false");
+    fs.writeFileSync(out,JSON.stringify({...base,ordinaryApproval:true,queueOutcome:"channel_disabled",onePayment:true,oneMovement:true,ordinaryFinancialReports:true,payrollEmptyInitialReview:true,ordinaryHrDraftReport:true,creatorPayrollApprovalDenied:true,positivePayrollApprovalTested:payrollApproval,payrollPaymentTested:false,settlementApprovalTested:settlementApproval,settlementLockTested:settlementLock,providerStarted:0,catalogRestored:true})+"\n",{flag:"wx",mode:0o600});
+    console.log("PR359_CBA_NATIVE_LOCAL_REPAIRED_PAYMENT_RECEIPT_PASS ordinary_approval=true actual_queue_channel_disabled=true one_payment=true one_movement=true financial_reports=true hr_draft_report=true creator_payroll_approval_denied=true positive_payroll_approval_tested="+payrollApproval+" settlement_approval_tested="+settlementApproval+" settlement_lock_tested="+settlementLock+" catalog_restored=true provider_started=0 hosted=false release_authorized=false");
   }catch{
     if(temp&&path.isAbsolute(temp))fs.writeFileSync(out,JSON.stringify({...base,stage})+"\n",{flag:"wx",mode:0o600});
     console.log("PR359_CBA_NATIVE_LOCAL_REPAIRED_PAYMENT_RECEIPT_PENDING stage="+stage+" hosted=false");process.exitCode=1;

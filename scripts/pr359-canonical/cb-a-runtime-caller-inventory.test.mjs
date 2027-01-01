@@ -128,7 +128,7 @@ test('reviewed direct HTTP invocation and response observer are separately sourc
  const sites=[{file,blob,line:1,classification:'disposable_python_http_helper_declaration'},...calls];
  const known={file,blob,http_rpc:[{line:5,kind:'constructed_or_unparsed_path',name:null}]};
  const observer={file:'scripts/pr359-cba-native-repaired-payment-receipt-local.mjs',
-  blob:'c1718c5ea8b3d8043fa1fdfa0c98bfcac8b0468b',
+  blob:'f187ed8171a91db367168143ba457ec81e62b83a',
   http_rpc:[{line:85,kind:'literal_path',name:'powerhub_queue_payment_sms'}]};
  const reconciled=reconcileDirectHttp([known,observer],{sites});
  assert.equal(reconciled.source_bound,2);
