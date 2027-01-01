@@ -16,6 +16,7 @@ let invoked=false;
 export async function verifyNativeTenantOwnerFixture(ctx){
  const out=path.join(temp,"cba-native-local-tenant-owner-fixture-evidence.json");
  let stage="scope",companyCreated=false,sameOperationReplay=false,ownerPasswordHandoff=false,ownerBranchVerified=false;
+ let staffContext,tenantReceiptWritten=false;
  const observations={createStatus:null,replayStatus:null,temporaryLoginStatus:null,passwordUpdateStatus:null,replacementLoginStatus:null};
  try{
   require(!invoked);invoked=true;
@@ -58,6 +59,9 @@ export async function verifyNativeTenantOwnerFixture(ctx){
   // A bound local fetch is already exact native origin only. This extra
   // existing dispatch guard ensures no real SMS even inside the fixture.
   process.env.POWERHUB_BLOCK_REAL_SMS="true";
+  // Exact disposable-only key for registration fingerprint and identity encryption.
+  // Stable in this process for replay; never inherited, persisted or logged.
+  process.env.JWT_SECRET=randomBytes(48).toString("base64url");
   const [{default:express},{createExpressMiddleware},{appRouter},{createContext}]=await Promise.all([
    import("express"),import("@trpc/server/adapters/express"),import("../server/routers.ts"),import("../server/_core/context.ts"),
   ]);
@@ -156,16 +160,32 @@ export async function verifyNativeTenantOwnerFixture(ctx){
    require(sites.status===200&&Array.isArray(sites.data)&&sites.data.length===1&&sites.data[0]?.id===siteId&&sites.data[0]?.tenantId===tenantId);
    require(companyCounts()===expected&&sql(`SELECT count(*) FROM public.users WHERE id=${ownerId} AND auth_user_id='${ownerSubject}' AND must_change_password=false;`)==="1");
    ownerBranchVerified=true;
+   if(process.env.POWERHUB_CBA_NATIVE_STAFF_FIXTURE==="1"){
+    // Elected normal tenant owner session in memory only; no persisted bearer.
+    staffContext={binding,api,anonKey,catalogSql,before,seed,projSql,inventorySql,
+      tenantId,siteId,ownerId,ownerSubject,ownerDevice,ownerBearer:next.access_token};
+   }
    // Synthetic stack is deliberately discarded; never output the reusable
    // temporary/replacement passwords, bearer, or Auth subject.
   }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
   stage="final-catalog";
   require(isDeepStrictEqual(json(sql(catalogSql)),before)&&isDeepStrictEqual(json(sql(projSql)),seed));
   fs.writeFileSync(out,JSON.stringify({...base,companyCreated,sameOperationReplay,ownerPasswordHandoff,ownerBranchVerified,observations})+"\n",{flag:"wx",mode:0o600});
+  tenantReceiptWritten=true;
   console.log("PR359_CBA_NATIVE_LOCAL_TENANT_OWNER_FIXTURE_PASS synthetic_only=true ordinary_company=true package_both=true exact_replay=true native_password_handoff=true own_branch=true staff_creation=false hosted=false release_authorized=false");
  }catch{
   if(temp&&path.isAbsolute(temp))fs.writeFileSync(out,JSON.stringify({...base,stage,companyCreated,sameOperationReplay,ownerPasswordHandoff,ownerBranchVerified,observations})+"\n",{flag:"wx",mode:0o600});
   console.log("PR359_CBA_NATIVE_LOCAL_TENANT_OWNER_FIXTURE_PENDING stage="+stage+" create_status="+(observations.createStatus??"unobserved")+" replay_status="+(observations.replayStatus??"unobserved")+" hosted=false");
   process.exitCode=1;
+ }
+ if(tenantReceiptWritten&&process.env.POWERHUB_CBA_NATIVE_STAFF_FIXTURE){
+  try{
+   require(process.env.POWERHUB_CBA_NATIVE_STAFF_FIXTURE==="1"&&staffContext);
+   const {verifyNativeStaffFixture}=await import("./pr359-cba-native-staff-fixture-local.mjs");
+   await verifyNativeStaffFixture(staffContext);
+  }catch{
+   console.log("PR359_CBA_NATIVE_LOCAL_STAFF_FIXTURE_PENDING stage=continuation hosted=false");
+   process.exitCode=1;
+  }
  }
 }

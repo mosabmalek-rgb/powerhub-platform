@@ -642,6 +642,7 @@ jobs:
           POWERHUB_CBA_NATIVE_REFERENCE_APP_PROOF: '1'
           POWERHUB_CBA_NATIVE_FIRST_OWNER_FIXTURE: '1'
           POWERHUB_CBA_NATIVE_TENANT_OWNER_FIXTURE: ${{ contains(github.event.head_commit.message, '[native-tenant-owner-fixture]') && '1' || '' }}
+          POWERHUB_CBA_NATIVE_STAFF_FIXTURE: ${{ contains(github.event.head_commit.message, '[native-staff-fixture]') && '1' || '' }}
         run: pnpm exec tsx scripts/pr359-cba-native-first-owner-fixture-local.mjs
       - name: Upload separate synthetic first-owner receipt
         if: always() && contains(github.event.head_commit.message, '[native-first-owner-fixture]')
@@ -657,6 +658,14 @@ jobs:
         with:
           name: cba-native-local-tenant-owner-fixture
           path: ${{ runner.temp }}/cba-native-local-tenant-owner-fixture-evidence.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Upload separate synthetic staff receipt
+        if: always() && contains(github.event.head_commit.message, '[native-staff-fixture]')
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-native-local-staff-fixture
+          path: ${{ runner.temp }}/cba-native-local-staff-fixture-evidence.json
           if-no-files-found: ignore
           retention-days: 14
       - name: Install exact application dependencies for isolated Storage API authorization
