@@ -82,6 +82,12 @@ async function main(){
   method,redirect:"error",signal:AbortSignal.timeout(10000),headers:{apikey:key,authorization:"Bearer "+key,"content-type":"application/json"},
   ...(body===undefined?{}:{body:JSON.stringify(body)}),
  });
+ let workerBefore;
+ if(process.env.POWERHUB_CBA_NATIVE_WORKER_OBSERVATION){
+  stage="worker-path-before";
+  const {observeNativeWorkerPaths}=await import("./pr359-cba-native-worker-path-observation.mjs");
+  workerBefore=observeNativeWorkerPaths(binding);
+ }
  stage="synthetic-native-auth";
  const password=randomBytes(36).toString("base64url");
  require(sql(emptySql)==="t");
@@ -153,7 +159,7 @@ async function main(){
   sql("SELECT NOT EXISTS(SELECT FROM public.tenants) AND NOT EXISTS(SELECT FROM public.tenant_members);")==="t");
  // No real identity or reusable initializer. Dedicated stack teardown
  // destroys this synthetic profile, its native Auth and device session.
- return {subject,device,binding,api,anonKey,platformBearer:session.access_token,catalogSql,before,seed,projSql,inventorySql};
+ return {subject,device,binding,api,anonKey,platformBearer:session.access_token,catalogSql,before,seed,projSql,inventorySql,workerBefore};
 }
 const out=path.join(temp,"cba-native-local-first-owner-fixture-evidence.json");
 let ownerContext,firstOwnerReceiptWritten=false;
@@ -177,6 +183,17 @@ if(firstOwnerReceiptWritten&&process.env.POWERHUB_CBA_NATIVE_TENANT_OWNER_FIXTUR
   await verifyNativeTenantOwnerFixture(ownerContext);
  }catch{
   console.log("PR359_CBA_NATIVE_LOCAL_TENANT_OWNER_FIXTURE_PENDING stage=continuation hosted=false");
+  process.exitCode=1;
+ }
+}
+
+if(process.env.POWERHUB_CBA_NATIVE_WORKER_OBSERVATION){
+ try{
+  require(firstOwnerReceiptWritten&&ownerContext?.workerBefore&&(!process.exitCode||process.exitCode===0));
+  const {writeNativeWorkerPathObservation}=await import("./pr359-cba-native-worker-path-observation.mjs");
+  writeNativeWorkerPathObservation(ownerContext.binding,ownerContext.workerBefore);
+ }catch{
+  console.log("PR359_CBA_NATIVE_LOCAL_WORKER_PATH_OBSERVATION_PENDING hosted=false release_authorized=false");
   process.exitCode=1;
  }
 }

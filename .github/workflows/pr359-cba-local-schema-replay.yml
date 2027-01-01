@@ -647,6 +647,7 @@ jobs:
           POWERHUB_CBA_NATIVE_STAFF_RECOVERY: ${{ contains(github.event.head_commit.message, '[native-staff-recovery]') && '1' || '' }}
           POWERHUB_CBA_NATIVE_MAINTENANCE_FIXTURE: ${{ contains(github.event.head_commit.message, '[native-maintenance]') && '1' || '' }}
           POWERHUB_CBA_NATIVE_SUBSCRIBER_LIFECYCLE: ${{ contains(github.event.head_commit.message, '[native-subscriber-lifecycle]') && '1' || '' }}
+          POWERHUB_CBA_NATIVE_WORKER_OBSERVATION: ${{ contains(github.event.head_commit.message, '[native-worker-observation]') && '1' || '' }}
           POWERHUB_CBA_NATIVE_FUEL_FIXTURE: ${{ contains(github.event.head_commit.message, '[native-fuel]') && '1' || '' }}
           POWERHUB_CBA_NATIVE_PAYMENT_RECEIPT_FIXTURE: ${{ contains(github.event.head_commit.message, '[native-payment-receipt]') && '1' || '' }}
           POWERHUB_CBA_NATIVE_MESSAGE_CONFIG: ${{ contains(github.event.head_commit.message, '[native-message-config]') && '1' || '' }}
@@ -697,6 +698,14 @@ jobs:
         with:
           name: cba-native-local-subscriber-lifecycle
           path: ${{ runner.temp }}/cba-native-local-subscriber-lifecycle-evidence.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Upload separate guarded native worker-path observation
+        if: always() && contains(github.event.head_commit.message, '[native-worker-observation]')
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-native-local-worker-path-observation
+          path: ${{ runner.temp }}/cba-native-local-worker-path-observation.json
           if-no-files-found: ignore
           retention-days: 14
       - name: Upload separate synthetic fuel receipt
