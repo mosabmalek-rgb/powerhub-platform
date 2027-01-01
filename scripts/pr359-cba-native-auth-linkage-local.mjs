@@ -5,7 +5,7 @@ import path from "node:path";
 import { randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
-import { verifyLocalStorageRuntime, bindLocalStorageSdk } from "./pr359-cba-local-storage-binding.mjs";
+import { verifyLocalStorageRuntime, bindLocalStorageSdk, refreshVerifiedLocalAuthPool } from "./pr359-cba-local-storage-binding.mjs";
 import { verifyPeerCatalog } from "./pr359-cba-verify-repaired-peer.mjs";
 
 const temp=process.env.RUNNER_TEMP||"",revision=process.env.GITHUB_SHA||"";
@@ -15,6 +15,7 @@ const base={format:"powerhub-cba-native-local-auth-linkage-v1",revision,hosted:f
  ownerProvisioningVerified:false,staffCreationVerified:false,releaseAuthorized:false};
 let stage="scope",sameDbAuth=false,sameDbRest=false,normalPasswordLogin=false,cleaned=false;
 const createObservation={attempted:false,httpStatus:null,sanitizedCode:null,responseShape:null,exactSyntheticRows:null};
+const authPoolObservation={healthAttempts:0,healthStatus:null,authPoolBinding:false,authPoolRefreshed:false};
 const knownAuthCodes=new Set(["unexpected_failure","database_error","internal_server_error","validation_failed","bad_json",
  "email_exists","user_already_exists","not_admin","bad_jwt","no_authorization","over_request_rate_limit","request_timeout",
  "email_address_invalid","weak_password","email_address_not_authorized","signup_disabled"]);
@@ -81,6 +82,27 @@ async function main(){
   headers:{apikey:key,authorization:"Bearer "+bearer,"content-type":"application/json",...extra},
   ...(body===undefined?{}:{body:JSON.stringify(body)}),
  });
+ // This exact prep restarts PostgreSQL when parking workers. Reuse the
+ // verified native Storage fixture's pre-create GoTrue pool refresh; this
+ // runs before any user mutation, not as a retry of a failed creation.
+ refreshVerifiedLocalAuthPool(binding,v=>{stage=v;},authPoolObservation);
+ stage="native-auth-health";
+ let ready=false;
+ for(let attempt=0;attempt<20;attempt++){
+  authPoolObservation.healthAttempts=attempt+1;
+  try{
+   const health=await fetch(api.origin+"/auth/v1/health",{
+    headers:{apikey:anonKey},redirect:"error",signal:AbortSignal.timeout(2000),
+   });
+   authPoolObservation.healthStatus=health.status;
+   ready=health.ok;
+  }catch{authPoolObservation.healthStatus=null;}
+  if(ready)break;
+  if(attempt<19)await new Promise(resolve=>setTimeout(resolve,500));
+ }
+ require(ready);
+ stage="native-auth-refreshed-empty-catalog";
+ require(sql(emptySql)==="t"&&isDeepStrictEqual(json(sql(catalogSql)),before));
  const password=randomBytes(36).toString("base64url");
  let subject;
  try {
@@ -165,12 +187,12 @@ async function main(){
 const out=path.join(temp,"cba-native-local-auth-linkage-evidence.json");
 try{
  await main();
- fs.writeFileSync(out,JSON.stringify({...base,sameDbAuth,sameDbRest,normalPasswordLogin,cleaned,createObservation})+"\n",{flag:"wx",mode:0o600});
+ fs.writeFileSync(out,JSON.stringify({...base,sameDbAuth,sameDbRest,normalPasswordLogin,cleaned,createObservation,authPoolObservation})+"\n",{flag:"wx",mode:0o600});
  console.log("PR359_CBA_NATIVE_LOCAL_AUTH_LINKAGE_PASS same_db_auth=true same_db_rest=true normal_password=true exact_cleanup=true owner_provisioning=false staff_creation=false hosted=false");
 }catch{
  // No response/error payloads or identity/credential values. The enclosing
  // disposable job performs whole-stack teardown even when create is uncertain.
- if(temp&&path.isAbsolute(temp))fs.writeFileSync(out,JSON.stringify({...base,sameDbAuth,sameDbRest,normalPasswordLogin,cleaned,stage,createObservation})+"\n",{flag:"wx",mode:0o600});
- console.log("PR359_CBA_NATIVE_LOCAL_AUTH_LINKAGE_PENDING stage="+stage+" create_status="+(createObservation.httpStatus??"unobserved")+" error_code="+(createObservation.sanitizedCode??"unobserved")+" synthetic_rows="+(createObservation.exactSyntheticRows??"unobserved")+" hosted=false");
+ if(temp&&path.isAbsolute(temp))fs.writeFileSync(out,JSON.stringify({...base,sameDbAuth,sameDbRest,normalPasswordLogin,cleaned,stage,createObservation,authPoolObservation})+"\n",{flag:"wx",mode:0o600});
+ console.log("PR359_CBA_NATIVE_LOCAL_AUTH_LINKAGE_PENDING stage="+stage+" create_status="+(createObservation.httpStatus??"unobserved")+" error_code="+(createObservation.sanitizedCode??"unobserved")+" synthetic_rows="+(createObservation.exactSyntheticRows??"unobserved")+" pool_refreshed="+authPoolObservation.authPoolRefreshed+" health_status="+(authPoolObservation.healthStatus??"unobserved")+" hosted=false");
  process.exitCode=1;
 }
