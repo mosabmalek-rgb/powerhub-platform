@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
-import {verifyPeerCatalog} from "./pr359-cba-verify-repaired-peer.mjs";
+import {verifyPeerCatalog,paymentReceiptRepairDefinitionPins} from "./pr359-cba-verify-repaired-peer.mjs";
 import {verifyCrossRestoreCatalogs} from "./pr359-cba-join-unparked-schema.mjs";
 
 function physicalToast(catalog,oid,override={}){
@@ -29,22 +29,24 @@ function fixture(){
   ["public","function","powerhub_create_payment_with_discount(bigint,bigint,bigint,bigint,bigint,text,numeric,text,bigint,text,text,text,text,text,bigint,uuid,numeric,text)"],
   ["public","function","powerhub_refund_subscriber_security_deposit(bigint,bigint,bigint,bigint,numeric,text,bigint,text,text,uuid,boolean)"],
   ["public","function","powerhub_finalize_expired_subscriber_purge(bigint)"],
+  ["public","function",paymentReceiptRepairDefinitionPins.identity],
   ["public","function","unrelated()"],["public","relation","public.tenants#r"]
- ].map(([schema,kind,id],i)=>({schema,kind,id,definition_sha256:"a".repeat(64),owner:"postgres",acl_grants:[["service_role","EXECUTE"]]}));
+ ].map(([schema,kind,id],i)=>({schema,kind,id,definition_sha256:id===paymentReceiptRepairDefinitionPins.identity?paymentReceiptRepairDefinitionPins.before:"a".repeat(64),owner:"postgres",acl_grants:[["service_role","EXECUTE"]]}));
  const original={objects,creationDefaults:[{role:"postgres"}],managedRootDependencyEdges:[{identity:"public.tenants#r"}]};
  physicalToast(original,100);
  const repaired=structuredClone(original);
  physicalToast(repaired,999);
- for(const o of repaired.objects.slice(0,16))o.definition_sha256="b".repeat(64);
+ for(const o of repaired.objects.slice(0,17))o.definition_sha256=o.id===paymentReceiptRepairDefinitionPins.identity?paymentReceiptRepairDefinitionPins.after:"b".repeat(64);
  return {original,repaired};
 }
-test("accepts only the sixteen exact function bodies with unchanged metadata",()=>{
+test("accepts only the seventeen exact function bodies with unchanged metadata",()=>{
  const {original,repaired}=fixture();
- assert.equal(verifyPeerCatalog(original,repaired).length,16);
+ assert.equal(verifyPeerCatalog(original,repaired).length,17);
 });
 test("rejects unchanged body, extra body, owner, ACL and dependency drift",()=>{
  for(const mutate of [
   r=>r.objects[0].definition_sha256="a".repeat(64),
+  r=>r.objects[17].definition_sha256="c".repeat(64),
   r=>r.objects[16].definition_sha256="c".repeat(64),
   r=>r.objects[1].owner="service_role",r=>r.objects[2].acl_grants=[],
   r=>r.managedRootDependencyEdges=[],r=>r.objects.pop(),r=>r.objects.push(r.objects[2])

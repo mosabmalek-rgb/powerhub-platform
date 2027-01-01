@@ -71,7 +71,7 @@ export function verifyUnparkedSchemaJoin(revision,readVerified,readParked,readOb
  for(const k of ["workerIsolationApproved","parkedGateWaived","runtimeCloneSafe","hostedInstallAuthorized","independentCatalogParityVerified","hosted_import_authorized","release_authorized"])assert.equal(observed[k],false);
  assert.deepEqual(parked.deltas,receipt.catalogDefinitionDeltas);
  const joined=verifyCrossRestoreCatalogs(original,repaired,actual,receipt.catalogDefinitionDeltas);
- assert.equal(joined.length,16);
+ assert.equal(joined.length,17);
  const rollback=observed.rollbackRehearsal,prelude=rollback.prelude;
  assert.equal(rollback.scope,"disposable-only");assert.equal(rollback.committed,false);assert.equal(rollback.hosted,false);
  assert.match(rollback.baselineBeforeSha256,/^[a-f0-9]{64}$/);assert.equal(rollback.baselineBeforeSha256,rollback.baselineAfterSha256);
@@ -89,6 +89,6 @@ export function verifyUnparkedSchemaJoin(revision,readVerified,readParked,readOb
  const rollbackJoined=verifyCrossRestoreCatalogs(original,repaired,json(readObserved,"rollback-repaired-catalog.json"),receipt.catalogDefinitionDeltas);
  assert.deepEqual(rollbackJoined,joined);
  return {format:"powerhub-cba-unparked-schema-joined-proof-v1",revision,archiveSha256:parked.archiveSha256,draftSha256:parked.draftSha256,
-  repairedDumpComparisonSha256:expectedDump,emptyTables:188,definitionDeltas:16,parkedCatalogParityVerified:true,rollbackRehearsalVerified:true,rollbackBaselineSha256:rollback.baselineBeforeSha256,
+  repairedDumpComparisonSha256:expectedDump,emptyTables:188,definitionDeltas:17,parkedCatalogParityVerified:true,rollbackRehearsalVerified:true,rollbackBaselineSha256:rollback.baselineBeforeSha256,
   hosted:false,workerIsolationApproved:false,parkedGateWaived:false,runtimeCloneSafe:false,hostedInstallAuthorized:false,releaseAuthorized:false};
 }

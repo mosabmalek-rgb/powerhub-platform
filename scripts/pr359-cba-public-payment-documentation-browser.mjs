@@ -22,7 +22,9 @@ export async function submitEntitledPaymentDocumentationBrowser({appOrigin,token
   const assets=join(work,"assets-build");
   const allowedReads=new Set(["powerhub.invoices.publicByToken","powerhub.paymentDocumentation.publicStatus","powerhub.paymentDocumentation.publicContext"]);
   let child,socket,submitted,submitAttempts=0,primaryError;
-  let phase="server-start";
+  let phase="server-start",evaluateForFailure;
+  // Fixed counters only; never retain URL, query, body, token or header values.
+  const diagnostic={invoiceHtml:0,documentationHtml:0,assetsServed:0,assetFailures:0,blocked:0,blockedAuth:0,blockedContextBatch:0,healthRequests:0,health2xx:0,healthHasDate:false,contextRequests:0,context2xx:0,runtimeExceptions:0};
   const mime={".js":"text/javascript",".css":"text/css",".json":"application/json",".png":"image/png",".svg":"image/svg+xml",".woff2":"font/woff2"};
   const server=createServer(async(req,res)=>{
     try{
@@ -31,20 +33,38 @@ export async function submitEntitledPaymentDocumentationBrowser({appOrigin,token
       res.setHeader("Content-Security-Policy","default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'");
       if(req.method==="GET"&&!url.search&&(url.pathname===invoicePath||url.pathname===documentationPath)){
         res.setHeader("Content-Type","text/html; charset=utf-8");
-        return res.end(await readFile(join(assets,url.pathname===invoicePath?"invoice.html":"index.html")));
+        const html=await readFile(join(assets,url.pathname===invoicePath?"invoice.html":"index.html"));
+        if(url.pathname===invoicePath)diagnostic.invoiceHtml++;else diagnostic.documentationHtml++;
+        return res.end(html);
       }
       if(req.method==="GET"&&/^[/]assets[/][A-Za-z0-9_.-]+$/.test(url.pathname)){
         res.setHeader("Content-Type",mime[extname(url.pathname)]??"application/octet-stream");
-        return res.end(await readFile(join(assets,url.pathname.slice(1))));
+        try{
+          const contents=await readFile(join(assets,url.pathname.slice(1)));diagnostic.assetsServed++;
+          return res.end(contents);
+        }catch{diagnostic.assetFailures++;return res.writeHead(404).end();}
       }
       const methods=url.pathname.startsWith("/api/trpc/")?url.pathname.slice(10).split(","):[];
       const isSubmit=req.method==="POST"&&methods.length===1&&methods[0]==="powerhub.paymentDocumentation.publicSubmit";
       const isRead=req.method==="GET"&&((methods.length>0&&methods.every(m=>allowedReads.has(m)))||url.pathname==="/api/health");
       // No auth endpoints, other tRPC procedures, or authorization headers.
-      if(!(isRead||isSubmit)||req.headers.authorization||req.headers.cookie)return res.writeHead(404).end();
+      if(!(isRead||isSubmit)||req.headers.authorization||req.headers.cookie){
+        diagnostic.blocked++;
+        if(req.headers.authorization||req.headers.cookie)diagnostic.blockedAuth++;
+        if(methods.includes("powerhub.paymentDocumentation.publicContext"))diagnostic.blockedContextBatch++;
+        return res.writeHead(404).end();
+      }
+      const health=url.pathname==="/api/health",context=methods.includes("powerhub.paymentDocumentation.publicContext");
+      if(health)diagnostic.healthRequests++;
+      if(context)diagnostic.contextRequests++;
       if(isSubmit&&++submitAttempts!==1)return res.writeHead(409).end();
       const target=new URL(url.pathname+url.search,upstream);
       const proxied=request(target,{method:req.method,headers:{...req.headers,host:target.host}},remote=>{
+        if(health){
+          if(remote.statusCode>=200&&remote.statusCode<300)diagnostic.health2xx++;
+          if(typeof remote.headers.date==="string")diagnostic.healthHasDate=true;
+        }
+        if(context&&remote.statusCode>=200&&remote.statusCode<300)diagnostic.context2xx++;
         if(!isSubmit){res.writeHead(remote.statusCode??502,remote.headers);remote.pipe(res);return;}
         let body="";
         remote.setEncoding("utf8");
@@ -98,13 +118,19 @@ export async function submitEntitledPaymentDocumentationBrowser({appOrigin,token
     assert.ok(tab.webSocketDebuggerUrl.startsWith("ws://127.0.0.1:"+port+"/"));
     socket=new WebSocket(tab.webSocketDebuggerUrl);await once(socket,"open");
     let seq=0;const pending=new Map();
-    socket.addEventListener("message",event=>{const message=JSON.parse(event.data);pending.get(message.id)?.(message);});
+    socket.addEventListener("message",event=>{
+      const message=JSON.parse(event.data);
+      if(message.method==="Runtime.exceptionThrown")diagnostic.runtimeExceptions++;
+      pending.get(message.id)?.(message);
+    });
     const send=(method,params)=>new Promise((resolve,reject)=>{
       const id=++seq;const timer=setTimeout(()=>{pending.delete(id);reject(new Error("public browser CDP timeout: "+method));},8000);
       pending.set(id,message=>{clearTimeout(timer);pending.delete(id);message.error?reject(new Error("public browser CDP failure: "+method)):resolve(message.result);});
       socket.send(JSON.stringify({id,method,params}));
     });
     const evaluate=async expression=>(await send("Runtime.evaluate",{expression,returnByValue:true,awaitPromise:true})).result?.value;
+    evaluateForFailure=evaluate;
+    await send("Runtime.enable",{});
     phase="invoice-open";
     const go=await send("Page.navigate",{url:origin+invoicePath});
     assert.ok(!go.errorText,"public invoice browser navigation");
@@ -137,6 +163,31 @@ export async function submitEntitledPaymentDocumentationBrowser({appOrigin,token
     primaryError=error;
     console.error("PR359_CBA_PUBLIC_PAYMENT_DOCUMENTATION_BROWSER_FAILED phase="+phase+
       " submit_attempts="+submitAttempts+" receipt_observed="+Boolean(submitted));
+    if(phase==="documentation-button"&&evaluateForFailure){
+      let observed=null;
+      try{
+        observed=await evaluateForFailure(`(()=>{
+          const headings=[...document.querySelectorAll("h1")].map(h=>h.textContent.trim());
+          const body=document.body?.textContent??"";
+          return {
+            documentRoute:location.pathname.startsWith("/payment-documentation/public/"),
+            invoiceRoute:location.pathname.startsWith("/invoice/"),
+            loginRoute:location.pathname==="/login",
+            documentReady:document.readyState==="complete",
+            rootMounted:Boolean(document.getElementById("root")?.firstElementChild),
+            expectedHeading:headings.includes("توثيق الدفع الإلكتروني"),
+            contextErrorHeading:headings.includes("تعذر تجهيز توثيق الدفع"),
+            expectedSubscriber:[...document.querySelectorAll("section p")].some(p=>p.textContent.trim()==="CB-A Fixture Payment Documentation Subscriber"),
+            selectCount:Math.min(document.querySelectorAll("select").length,20),
+            disabledForm:body.includes("توثيق الدفع غير متاح لهذه الفاتورة حالياً."),
+            bootstrapPending:body.includes("جارٍ استعادة جلسة العمل")||body.includes("جارٍ تهيئة الجلسة"),
+          };
+        })()`);
+      }catch{}
+      // Never output evaluated page text: the returned object contains
+      // only explicit booleans and a bounded count.
+      console.error("PR359_CBA_PUBLIC_PAYMENT_DOCUMENTATION_BROWSER_STATE",JSON.stringify({observed,transport:diagnostic}));
+    }
     throw error;
   }finally{
     // Cleanup is independent of the primary outcome. Attempt all cleanup
