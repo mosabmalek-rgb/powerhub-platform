@@ -1,13 +1,12 @@
-import type { supabaseAdmin } from "./supabase-admin";
-import { queryDueInvoiceSmsRows } from "./invoice-due-query";
+import { queryDueInvoiceSmsRows, type InvoiceDueReader } from "./invoice-due-query.ts";
 import {
   INVOICE_APPLICATION_CALL_BUDGET, planInvoiceSchedulerBudgetCandidate,
-} from "./invoice-scheduler-budget-candidate";
+} from "./invoice-scheduler-budget-candidate.ts";
 
 // Unmounted read-only candidate for a future separately approved external
 // phase. The returned estimate is not admission or a provider/platform limit.
 export async function inspectInvoiceScheduleCandidate(
-  admin: Pick<ReturnType<typeof supabaseAdmin>, "from">,
+  admin: InvoiceDueReader,
   now: Date,
   totalBudget = INVOICE_APPLICATION_CALL_BUDGET,
 ) {

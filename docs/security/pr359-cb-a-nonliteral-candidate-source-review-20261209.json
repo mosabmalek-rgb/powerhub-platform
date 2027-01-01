@@ -150,59 +150,59 @@
     },
     {
       "file": "scripts/pr359-cba-independent-restore.sh",
-      "blob": "1d38329d5f0eb091037c9609b6ecd96ebd874ee4",
-      "line": 614,
+      "blob": "dcdb654f485868f8c88d187ca80661f004fc5b42",
+      "line": 621,
       "classification": "disposable_python_http_helper_declaration",
       "targets": [],
-      "observation": "Python helper declaration, not a call. Constructs loopback RPC URL; only called in the three-family finite loop. Reviewed after changing the disposable race wait protocol. Endpoint targets, exact call text, and disposable restrictions are unchanged."
+      "observation": "Python helper declaration, not a call. Constructs loopback RPC URL; only called in the three-family finite loop. Reviewed after changing the disposable race wait protocol. Endpoint targets, exact call text, and disposable restrictions are unchanged. Rebound after seven read-only invoice source parity lines at 538–544; exact helper/calls, roles, guards and finite targets unchanged. Only two exact read-only source import/type portability pins changed; call text, line, targets and guards unchanged."
     },
     {
       "file": "scripts/pr359-cba-independent-restore.sh",
-      "blob": "1d38329d5f0eb091037c9609b6ecd96ebd874ee4",
-      "line": 720,
+      "blob": "dcdb654f485868f8c88d187ca80661f004fc5b42",
+      "line": 727,
       "classification": "disposable_http_literal_union",
       "targets": [
         "powerhub_cba_deposit_receipt_correction_approve",
         "powerhub_cba_deposit_refund_recovery_approve",
         "powerhub_cba_deposit_application_correction_approve"
       ],
-      "observation": "Finite correction approval family loop, fixed RPC suffix, disposable restored clone only. Anonymous and authenticated ACL rejection. No hosted or global caller approval. Reviewed after changing the disposable race wait protocol. Endpoint targets, exact call text, and disposable restrictions are unchanged."
+      "observation": "Finite correction approval family loop, fixed RPC suffix, disposable restored clone only. Anonymous and authenticated ACL rejection. No hosted or global caller approval. Reviewed after changing the disposable race wait protocol. Endpoint targets, exact call text, and disposable restrictions are unchanged. Rebound after seven read-only invoice source parity lines at 538–544; exact helper/calls, roles, guards and finite targets unchanged. Only two exact read-only source import/type portability pins changed; call text, line, targets and guards unchanged."
     },
     {
       "file": "scripts/pr359-cba-independent-restore.sh",
-      "blob": "1d38329d5f0eb091037c9609b6ecd96ebd874ee4",
-      "line": 722,
+      "blob": "dcdb654f485868f8c88d187ca80661f004fc5b42",
+      "line": 729,
       "classification": "disposable_http_literal_union",
       "targets": [
         "powerhub_cba_deposit_receipt_correction_approve",
         "powerhub_cba_deposit_refund_recovery_approve",
         "powerhub_cba_deposit_application_correction_approve"
       ],
-      "observation": "Finite correction approval family loop, fixed RPC suffix, disposable restored clone only. Cross-site denial. No hosted or global caller approval. Reviewed after changing the disposable race wait protocol. Endpoint targets, exact call text, and disposable restrictions are unchanged."
+      "observation": "Finite correction approval family loop, fixed RPC suffix, disposable restored clone only. Cross-site denial. No hosted or global caller approval. Reviewed after changing the disposable race wait protocol. Endpoint targets, exact call text, and disposable restrictions are unchanged. Rebound after seven read-only invoice source parity lines at 538–544; exact helper/calls, roles, guards and finite targets unchanged. Only two exact read-only source import/type portability pins changed; call text, line, targets and guards unchanged."
     },
     {
       "file": "scripts/pr359-cba-independent-restore.sh",
-      "blob": "1d38329d5f0eb091037c9609b6ecd96ebd874ee4",
-      "line": 724,
+      "blob": "dcdb654f485868f8c88d187ca80661f004fc5b42",
+      "line": 731,
       "classification": "disposable_http_literal_union",
       "targets": [
         "powerhub_cba_deposit_receipt_correction_approve",
         "powerhub_cba_deposit_refund_recovery_approve",
         "powerhub_cba_deposit_application_correction_approve"
       ],
-      "observation": "Finite correction approval family loop, fixed RPC suffix, disposable restored clone only. Self-approval denial. No hosted or global caller approval. Reviewed after changing the disposable race wait protocol. Endpoint targets, exact call text, and disposable restrictions are unchanged."
+      "observation": "Finite correction approval family loop, fixed RPC suffix, disposable restored clone only. Self-approval denial. No hosted or global caller approval. Reviewed after changing the disposable race wait protocol. Endpoint targets, exact call text, and disposable restrictions are unchanged. Rebound after seven read-only invoice source parity lines at 538–544; exact helper/calls, roles, guards and finite targets unchanged. Only two exact read-only source import/type portability pins changed; call text, line, targets and guards unchanged."
     },
     {
       "file": "scripts/pr359-cba-independent-restore.sh",
-      "blob": "1d38329d5f0eb091037c9609b6ecd96ebd874ee4",
-      "line": 726,
+      "blob": "dcdb654f485868f8c88d187ca80661f004fc5b42",
+      "line": 733,
       "classification": "disposable_http_literal_union",
       "targets": [
         "powerhub_cba_deposit_receipt_correction_approve",
         "powerhub_cba_deposit_refund_recovery_approve",
         "powerhub_cba_deposit_application_correction_approve"
       ],
-      "observation": "Finite correction approval family loop, fixed RPC suffix, disposable restored clone only. Exact service-role replay. No hosted or global caller approval. Reviewed after changing the disposable race wait protocol. Endpoint targets, exact call text, and disposable restrictions are unchanged."
+      "observation": "Finite correction approval family loop, fixed RPC suffix, disposable restored clone only. Exact service-role replay. No hosted or global caller approval. Reviewed after changing the disposable race wait protocol. Endpoint targets, exact call text, and disposable restrictions are unchanged. Rebound after seven read-only invoice source parity lines at 538–544; exact helper/calls, roles, guards and finite targets unchanged. Only two exact read-only source import/type portability pins changed; call text, line, targets and guards unchanged."
     },
     {
       "file": "scripts/pr359-cba-collector-lock-race.sh",
