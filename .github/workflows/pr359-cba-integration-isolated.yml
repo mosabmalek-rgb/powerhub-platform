@@ -149,6 +149,12 @@ jobs:
           set -euo pipefail
           docker exec cba-sql-fixture-postgres createdb -U postgres ph_external_checkpoint_test
           bash scripts/pr359-cba-external-checkpoint-fixture.sh
+      - name: Verify owner-only external scheduling checkpoint store candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker exec cba-sql-fixture-postgres createdb -U postgres ph_external_checkpoint_candidate_v1
+          bash scripts/pr359-cba-external-checkpoint-store-candidate.sh
       - name: Rehearse clean epoch scope and rollback on disposable PostgreSQL
         shell: bash
         run: |
