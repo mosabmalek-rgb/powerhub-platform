@@ -535,6 +535,13 @@ SQL
  # Bind each committed payment to its own cash movement, discovery event,
  # target, and fenced pending receipt rather than accepting aggregate equality.
  runtime_sql -qAt < supabase/tests/pr359_cba_a2_committed_source_crosswalk.sql
+ # Source-level parity with the exact application read and estimate, on the
+ # already committed three pending non-invoice messages. No gateway or actor
+ # binding is added. The read-only SQL candidate emits aggregate booleans only.
+ [[ "$(git hash-object server/invoice-due-query.ts)" == 3638305fb6fcb1921d57f729e140d4dbc55597cc ]]
+ [[ "$(git hash-object server/invoice-scheduler-budget-candidate.ts)" == ae44310d5e4471904da14d46b4391daa59b9ce11 ]]
+ [[ "$(git hash-object server/invoice-schedule-inspector-candidate.ts)" == c67a91390c9afda1b0b2ab64d1ea3d687f09181d ]]
+ runtime_sql -qAt < supabase/candidates/pr359_cba_invoice_due_preparation_read_v1.sql
  # Repeat the composed late-discovery and real documentation backlog
  # checks in this independent restore. The backlog itself rolls back.
  runtime_sql < supabase/tests/pr359_cba_composed_late_payment_fixture.sql
