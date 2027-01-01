@@ -57,6 +57,67 @@ export async function provePaymentDocumentationHttp({
   assert.ok(Array.isArray(context.accounts)&&context.accounts.some(a=>Number(a.id)===accountId&&a.accountType==="cash"),"normal public cash account");
   assert.equal((await positive(publicCall,"paymentDocumentation.publicStatus",{token})).hasPendingSubmission,false);
 
+  // Before browser submission, fingerprint the restored function and prove
+  // one exact DDL replacement under rollback. No queue RPC runs here.
+  const receiptQueueCatalog=JSON.parse(await cloneSql(`WITH target AS (
+    SELECT to_regprocedure('public.powerhub_queue_payment_sms(bigint,bigint,bigint,text,bigint,bigint,text,text)') AS oid
+  ), definition AS (SELECT oid,pg_get_functiondef(oid) AS body FROM target)
+  SELECT jsonb_build_object(
+    'rpcPresent',oid IS NOT NULL,
+    'definitionMd5',md5(body),
+    'mixedAdvisoryLockAnchor',coalesce(body ~* 'pg_advisory_xact_lock[[:space:]]*[(][[:space:]]*p_tenant_id[[:space:]]*,[[:space:]]*hashtext',false),
+    'mixedAdvisoryOverloadPresent',to_regprocedure('pg_catalog.pg_advisory_xact_lock(bigint,integer)') IS NOT NULL,
+    'bigintAdvisoryOverloadPresent',to_regprocedure('pg_catalog.pg_advisory_xact_lock(bigint)') IS NOT NULL,
+    'integerPairAdvisoryOverloadPresent',to_regprocedure('pg_catalog.pg_advisory_xact_lock(integer,integer)') IS NOT NULL,
+    'receiptBaseUrlHelperPresent',to_regprocedure('public.powerhub_payment_public_base_url()') IS NOT NULL
+  ) FROM definition`));
+  console.log("PR359_CBA_PAYMENT_RECEIPT_QUEUE_CATALOG",JSON.stringify(receiptQueueCatalog));
+  assert.equal(receiptQueueCatalog.definitionMd5,"591abf82b6b1cda1eba4c2272601e718");
+  const queueCatalogSignature="public.powerhub_queue_payment_sms(bigint,bigint,bigint,text,bigint,bigint,text,text)";
+  const queueCatalogSnapshot=()=>cloneSql(`SELECT jsonb_build_object(
+    'definitionSha256',encode(sha256(convert_to(pg_get_functiondef(p.oid),'UTF8')),'hex'),
+    'bodySha256',encode(sha256(convert_to(p.prosrc,'UTF8')),'hex'),
+    'metadata',md5(jsonb_build_array(p.proowner,p.proacl,p.prosecdef,p.proconfig,p.provolatile,p.proparallel)::text))
+    FROM pg_proc p WHERE p.oid=to_regprocedure('${queueCatalogSignature}')`);
+  console.log("PR359_CBA_PAYMENT_RECEIPT_LOCK_REPAIR_PHASE catalog_snapshot_start");
+  const originalQueueCatalog=JSON.parse(await queueCatalogSnapshot());
+  const exactRepairSql=`
+    DO $repair$
+    DECLARE original text; corrected text;
+      old_anchor constant text := 'pg_advisory_xact_lock(p_tenant_id, hashtext(trim(p_operation_key)))';
+      new_anchor constant text := 'pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(pg_catalog.format(''powerhub:payment-sms:%s:%s'', p_tenant_id, trim(p_operation_key)), 0))';
+    BEGIN
+      SELECT pg_get_functiondef(to_regprocedure('${queueCatalogSignature}')) INTO STRICT original;
+      IF md5(original) IS DISTINCT FROM '591abf82b6b1cda1eba4c2272601e718'
+         OR length(original)-length(replace(original,old_anchor,'')) <> length(old_anchor)
+      THEN RAISE EXCEPTION 'exact queue body or single repair anchor changed'; END IF;
+      corrected:=replace(original,old_anchor,new_anchor);
+      EXECUTE corrected;
+      IF pg_get_functiondef(to_regprocedure('${queueCatalogSignature}')) IS DISTINCT FROM corrected
+      THEN RAISE EXCEPTION 'queue definition differs beyond intended replacement'; END IF;
+    END; $repair$;`;
+  const repairedCatalogSql=`SELECT jsonb_build_object(
+    'definitionSha256',encode(sha256(convert_to(pg_get_functiondef(p.oid),'UTF8')),'hex'),
+    'bodySha256',encode(sha256(convert_to(p.prosrc,'UTF8')),'hex'),
+    'metadata',md5(jsonb_build_array(p.proowner,p.proacl,p.prosecdef,p.proconfig,p.provolatile,p.proparallel)::text))
+    FROM pg_proc p WHERE p.oid=to_regprocedure('${queueCatalogSignature}')`;
+  console.log("PR359_CBA_PAYMENT_RECEIPT_LOCK_REPAIR_PHASE ddl_rollback_start");
+  const ddlOnly=JSON.parse(await cloneSql(exactRepairSql+repairedCatalogSql,{rollback:true}));
+  assert.equal(originalQueueCatalog.definitionSha256,"08c3aae09140f570361bd26979c8b214dbaaf551738ee7ac65601c36c625e43b");
+  assert.equal(ddlOnly.definitionSha256,"e4b2f535bdc2190b883c2df17904b970bee0ae5a4a9972f7205e49d114c0afdf");
+  assert.match(originalQueueCatalog.bodySha256,/^[0-9a-f]{64}$/);
+  assert.match(ddlOnly.bodySha256,/^[0-9a-f]{64}$/);
+  assert.notEqual(ddlOnly.bodySha256,originalQueueCatalog.bodySha256);
+  assert.equal(ddlOnly.metadata,originalQueueCatalog.metadata);
+  assert.deepEqual(JSON.parse(await queueCatalogSnapshot()),originalQueueCatalog,"DDL-only rollback restores exact queue catalog");
+  console.log("PR359_CBA_PAYMENT_RECEIPT_LOCK_REPAIR_PHASE ddl_rollback_pass");
+  console.log("PR359_CBA_PAYMENT_RECEIPT_LOCK_RAW_BODY_PINS",JSON.stringify({
+    originalBodySha256:originalQueueCatalog.bodySha256,repairedBodySha256:ddlOnly.bodySha256,
+    originalDefinitionSha256:originalQueueCatalog.definitionSha256,repairedDefinitionSha256:ddlOnly.definitionSha256,
+    metadataUnchanged:true,rollbackRestored:true,queueCalls:0,hosted:false,releaseAuthorized:false,
+  }));
+
+
   // Same ordinary cash form contract; no image or sender phone is required for cash.
   const amount=5;
   // The opt-in real browser invokes the same endpoint once; there is no
@@ -75,22 +136,6 @@ export async function provePaymentDocumentationHttp({
       AND status='pending' AND payment_amount=5 AND payment_method='cash' AND payment_id IS NULL)
      AND NOT EXISTS(SELECT FROM public.payments WHERE tenant_id=${tenantId} AND invoice_id=${invoiceId})
      AND EXISTS(SELECT FROM public.invoices WHERE tenant_id=${tenantId} AND id=${invoiceId} AND paid_amount=0 AND balance_due=total_amount))`),"t","pending request is not a financial receipt");
-  // Catalog-only diagnostic for the existing best-effort queue call. Never
-  // re-invoke it after approval: the normal route logs its sanitized SQLSTATE.
-  // Fingerprint the exact restored definition, not a historical migration.
-  const receiptQueueCatalog=JSON.parse(await cloneSql(`WITH target AS (
-    SELECT to_regprocedure('public.powerhub_queue_payment_sms(bigint,bigint,bigint,text,bigint,bigint,text,text)') AS oid
-  ), definition AS (SELECT oid,pg_get_functiondef(oid) AS body FROM target)
-  SELECT jsonb_build_object(
-    'rpcPresent',oid IS NOT NULL,
-    'definitionMd5',md5(body),
-    'mixedAdvisoryLockAnchor',coalesce(body ~* 'pg_advisory_xact_lock[[:space:]]*[(][[:space:]]*p_tenant_id[[:space:]]*,[[:space:]]*hashtext',false),
-    'mixedAdvisoryOverloadPresent',to_regprocedure('pg_catalog.pg_advisory_xact_lock(bigint,integer)') IS NOT NULL,
-    'bigintAdvisoryOverloadPresent',to_regprocedure('pg_catalog.pg_advisory_xact_lock(bigint)') IS NOT NULL,
-    'integerPairAdvisoryOverloadPresent',to_regprocedure('pg_catalog.pg_advisory_xact_lock(integer,integer)') IS NOT NULL,
-    'receiptBaseUrlHelperPresent',to_regprocedure('public.powerhub_payment_public_base_url()') IS NOT NULL
-  ) FROM definition`));
-  console.log("PR359_CBA_PAYMENT_RECEIPT_QUEUE_CATALOG",JSON.stringify(receiptQueueCatalog));
   const approved=await positive(ownerCall,"paymentDocumentation.approve",{siteId,requestId},true);
   const paymentId=Number(approved.paymentId);
   assert.ok(Number.isSafeInteger(paymentId)&&paymentId>0);
@@ -124,39 +169,6 @@ export async function provePaymentDocumentationHttp({
   // advisory overload that does not exist. Prove exactly one replacement in
   // the disposable clone's rollback transaction, with ordinary RPC checks.
   assert.equal(after.receiptQueueRows,0,"this witness requires the original unqueued synthetic receipt");
-  assert.equal(receiptQueueCatalog.definitionMd5,"591abf82b6b1cda1eba4c2272601e718");
-  const queueCatalogSignature="public.powerhub_queue_payment_sms(bigint,bigint,bigint,text,bigint,bigint,text,text)";
-  const queueCatalogSnapshot=()=>cloneSql(`SELECT jsonb_build_object(
-    'definitionSha256',encode(sha256(convert_to(pg_get_functiondef(p.oid),'UTF8')),'hex'),
-    'metadata',md5(jsonb_build_array(p.proowner,p.proacl,p.prosecdef,p.proconfig,p.provolatile,p.proparallel)::text))
-    FROM pg_proc p WHERE p.oid=to_regprocedure('${queueCatalogSignature}')`);
-  console.log("PR359_CBA_PAYMENT_RECEIPT_LOCK_REPAIR_PHASE catalog_snapshot_start");
-  const originalQueueCatalog=JSON.parse(await queueCatalogSnapshot());
-  const exactRepairSql=`
-    DO $repair$
-    DECLARE original text; corrected text;
-      old_anchor constant text := 'pg_advisory_xact_lock(p_tenant_id, hashtext(trim(p_operation_key)))';
-      new_anchor constant text := 'pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(pg_catalog.format(''powerhub:payment-sms:%s:%s'', p_tenant_id, trim(p_operation_key)), 0))';
-    BEGIN
-      SELECT pg_get_functiondef(to_regprocedure('${queueCatalogSignature}')) INTO STRICT original;
-      IF md5(original) IS DISTINCT FROM '591abf82b6b1cda1eba4c2272601e718'
-         OR length(original)-length(replace(original,old_anchor,'')) <> length(old_anchor)
-      THEN RAISE EXCEPTION 'exact queue body or single repair anchor changed'; END IF;
-      corrected:=replace(original,old_anchor,new_anchor);
-      EXECUTE corrected;
-      IF pg_get_functiondef(to_regprocedure('${queueCatalogSignature}')) IS DISTINCT FROM corrected
-      THEN RAISE EXCEPTION 'queue definition differs beyond intended replacement'; END IF;
-    END; $repair$;`;
-  const repairedCatalogSql=`SELECT jsonb_build_object(
-    'definitionSha256',encode(sha256(convert_to(pg_get_functiondef(p.oid),'UTF8')),'hex'),
-    'metadata',md5(jsonb_build_array(p.proowner,p.proacl,p.prosecdef,p.proconfig,p.provolatile,p.proparallel)::text))
-    FROM pg_proc p WHERE p.oid=to_regprocedure('${queueCatalogSignature}')`;
-  console.log("PR359_CBA_PAYMENT_RECEIPT_LOCK_REPAIR_PHASE ddl_rollback_start");
-  const ddlOnly=JSON.parse(await cloneSql(exactRepairSql+repairedCatalogSql,{rollback:true}));
-  assert.notEqual(ddlOnly.definitionSha256,originalQueueCatalog.definitionSha256);
-  assert.equal(ddlOnly.metadata,originalQueueCatalog.metadata);
-  assert.deepEqual(JSON.parse(await queueCatalogSnapshot()),originalQueueCatalog,"DDL-only rollback restores exact queue catalog");
-  console.log("PR359_CBA_PAYMENT_RECEIPT_LOCK_REPAIR_PHASE ddl_rollback_pass");
   console.log("PR359_CBA_PAYMENT_RECEIPT_LOCK_REPAIR_PHASE service_role_observer_start");
   const repairedReceipt=JSON.parse(await cloneSql(exactRepairSql+`
     SET LOCAL ROLE service_role;
@@ -200,11 +212,13 @@ export async function provePaymentDocumentationHttp({
     SELECT jsonb_build_object(
       'observation',current_setting('cba.receipt_lock_witness')::jsonb,
       'definitionSha256',encode(sha256(convert_to(pg_get_functiondef(p.oid),'UTF8')),'hex'),
+    'bodySha256',encode(sha256(convert_to(p.prosrc,'UTF8')),'hex'),
       'metadata',md5(jsonb_build_array(p.proowner,p.proacl,p.prosecdef,p.proconfig,p.provolatile,p.proparallel)::text))
     FROM pg_proc p WHERE p.oid=to_regprocedure('${queueCatalogSignature}')
   `,{rollback:true}));
   console.log("PR359_CBA_PAYMENT_RECEIPT_LOCK_REPAIR_PHASE service_role_observer_returned");
-  assert.equal(repairedReceipt.definitionSha256,ddlOnly.definitionSha256,"same exact corrected body in both rollback transactions");
+  assert.equal(repairedReceipt.definitionSha256,ddlOnly.definitionSha256,"same exact corrected definition in both rollback transactions");
+  assert.equal(repairedReceipt.bodySha256,ddlOnly.bodySha256,"same exact corrected body in both rollback transactions");
   assert.notEqual(repairedReceipt.definitionSha256,originalQueueCatalog.definitionSha256);
   assert.equal(repairedReceipt.metadata,originalQueueCatalog.metadata,"queue function ownership and ACL unchanged");
   assert.deepEqual(JSON.parse(await queueCatalogSnapshot()),originalQueueCatalog,"rollback restores exact queue catalog");

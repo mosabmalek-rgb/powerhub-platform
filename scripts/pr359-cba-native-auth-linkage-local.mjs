@@ -14,6 +14,16 @@ const read=p=>fs.readFileSync(p,"utf8"),json=JSON.parse;
 const base={format:"powerhub-cba-native-local-auth-linkage-v1",revision,hosted:false,
  ownerProvisioningVerified:false,staffCreationVerified:false,releaseAuthorized:false};
 let stage="scope",sameDbAuth=false,sameDbRest=false,normalPasswordLogin=false,cleaned=false;
+const createObservation={attempted:false,httpStatus:null,sanitizedCode:null,responseShape:null,exactSyntheticRows:null};
+const knownAuthCodes=new Set(["unexpected_failure","database_error","internal_server_error","validation_failed","bad_json",
+ "email_exists","user_already_exists","not_admin","bad_jwt","no_authorization","over_request_rate_limit","request_timeout",
+ "email_address_invalid","weak_password","email_address_not_authorized","signup_disabled"]);
+const observeRows=sql=>{
+ try{
+  const count=sql(`SELECT count(*) FROM auth.users WHERE email='${email}';`);
+  createObservation.exactSyntheticRows=count==="0"?0:count==="1"?1:/^[2-9][0-9]*$|^1[0-9]+$/.test(count)?"multiple":"unverified";
+ }catch{createObservation.exactSyntheticRows="unavailable";}
+};
 const email="cba-native-rest-linkage@example.invalid", displayName="Synthetic native linkage";
 const uuid=x=>typeof x==="string"&&/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(x);
 const docker=(...args)=>execFileSync("docker",["--host","unix:///var/run/docker.sock",...args],{
@@ -74,13 +84,30 @@ async function main(){
  const password=randomBytes(36).toString("base64url");
  let subject;
  try {
-  stage="native-auth-create";
+  stage="native-auth-create-preflight";
   require(sql(emptySql)==="t");
-  const created=await http("/auth/v1/admin/users","POST",service,{email,password,email_confirm:true});
-  require([200,201].includes(created.status));
-  const identity=await created.json();
-  require(uuid(identity.id)&&identity.email===email);
-  subject=identity.id;
+  stage="native-auth-create-http";
+  createObservation.attempted=true;
+  let identity;
+  try{
+   const created=await http("/auth/v1/admin/users","POST",service,{email,password,email_confirm:true});
+   createObservation.httpStatus=created.status;
+   try{identity=await created.json();}catch{createObservation.responseShape="not_json";}
+   if(identity&&typeof identity==="object"&&!Array.isArray(identity)){
+    createObservation.responseShape="object";
+    const code=identity.error_code??identity.code;
+    createObservation.sanitizedCode=knownAuthCodes.has(code)?code:code===undefined?null:"unclassified";
+   }else if(createObservation.responseShape===null)createObservation.responseShape="other";
+   require([200,201].includes(created.status));
+   stage="native-auth-create-identity";
+   require(uuid(identity?.id)&&identity.email===email);
+   subject=identity.id;
+  }finally{
+   // One read-only exact-fixture count is safe even if create is uncertain.
+   // Never retry a create or infer that an unknown committed subject can be deleted.
+   observeRows(sql);
+  }
+  stage="native-auth-create-db-linkage";
   const exactSubjectSql=`SELECT count(*) FROM auth.users WHERE id='${subject}' AND email='${email}' AND email_confirmed_at IS NOT NULL;`;
   require(sql(exactSubjectSql)==="1"&&sql("SELECT count(*) FROM auth.users;")==="1");
   sameDbAuth=true;
@@ -138,12 +165,12 @@ async function main(){
 const out=path.join(temp,"cba-native-local-auth-linkage-evidence.json");
 try{
  await main();
- fs.writeFileSync(out,JSON.stringify({...base,sameDbAuth,sameDbRest,normalPasswordLogin,cleaned})+"\n",{flag:"wx",mode:0o600});
+ fs.writeFileSync(out,JSON.stringify({...base,sameDbAuth,sameDbRest,normalPasswordLogin,cleaned,createObservation})+"\n",{flag:"wx",mode:0o600});
  console.log("PR359_CBA_NATIVE_LOCAL_AUTH_LINKAGE_PASS same_db_auth=true same_db_rest=true normal_password=true exact_cleanup=true owner_provisioning=false staff_creation=false hosted=false");
 }catch{
  // No response/error payloads or identity/credential values. The enclosing
  // disposable job performs whole-stack teardown even when create is uncertain.
- if(temp&&path.isAbsolute(temp))fs.writeFileSync(out,JSON.stringify({...base,sameDbAuth,sameDbRest,normalPasswordLogin,cleaned,stage})+"\n",{flag:"wx",mode:0o600});
- console.log("PR359_CBA_NATIVE_LOCAL_AUTH_LINKAGE_PENDING stage="+stage+" hosted=false");
+ if(temp&&path.isAbsolute(temp))fs.writeFileSync(out,JSON.stringify({...base,sameDbAuth,sameDbRest,normalPasswordLogin,cleaned,stage,createObservation})+"\n",{flag:"wx",mode:0o600});
+ console.log("PR359_CBA_NATIVE_LOCAL_AUTH_LINKAGE_PENDING stage="+stage+" create_status="+(createObservation.httpStatus??"unobserved")+" error_code="+(createObservation.sanitizedCode??"unobserved")+" synthetic_rows="+(createObservation.exactSyntheticRows??"unobserved")+" hosted=false");
  process.exitCode=1;
 }
