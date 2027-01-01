@@ -30,7 +30,7 @@ const state = vi.hoisted(() => {
       { id: 108, tenant_id: 20, site_id: 10, user_id: 1, actor_platform_role: "platform_admin", actor_tenant_role: "owner", entity_type: "subscriber", entity_id: "30", action: "create", before_data: null, after_data: { subscriberNo: "MAIN-001" }, metadata: null, created_at: "2026-08-03T00:00:00.000Z" },
       { id: 109, tenant_id: 20, site_id: 10, user_id: 1, actor_platform_role: "platform_admin", actor_tenant_role: "owner", entity_type: "meter_reading", entity_id: "60", action: "mobile_create", before_data: null, after_data: null, metadata: null, created_at: "2026-08-03T00:00:00.000Z" },
     ],
-    users: [{ id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active", name: "مدير المنصة", email: "admin@example.test" }], tenant_members: [{ tenant_id: 20, user_id: 1, role: "owner", is_active: true, membership_status: "active", expires_at: null }], tenant_subscriptions: [{ tenant_id: 20, package_code: "professional", status: "active", ends_at: "2026-12-31T23:59:59.999Z" }], platform_settings: [{ setting_key: "branch_feature", is_enabled: true, value: { defaultLimit: { basic: 1, advanced: 2, professional: 3, business: 5, vip: 10 } } }], tenant_branch_settings: [],
+    users: [{ id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active", name: "مدير المنصة", email: "admin@example.test" }], tenant_members: [{ tenant_id: 20, user_id: 1, role: "owner", is_active: true, membership_status: "active", expires_at: null }], tenant_subscriptions: [{ tenant_id: 20, package_code: "professional", status: "active", ends_at: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString() }], platform_settings: [{ setting_key: "branch_feature", is_enabled: true, value: { defaultLimit: { basic: 1, advanced: 2, professional: 3, business: 5, vip: 10 } } }], tenant_branch_settings: [],
     tenant_owner_profiles: [{ tenant_id: 20, company_name: "شركة المولد", report_logo_key: null }],
     staff_profiles: [{ tenant_id: 20, site_id: 10, user_id: 1, is_active: true, archived_at: null }],
     mobile_sync_events: [{ id: 110, tenant_id: 20, site_id: 10, user_id: 1, event_type: "sync_cycle", status: "success", synced_count: 2, retryable_count: 0, needs_review_count: 0, error_code: null, error_message: null, app_version: "1.0.0", device_label: "هاتف فني", occurred_at: "2026-08-03T00:00:00.000Z" }],
@@ -559,7 +559,7 @@ describe("قوائم التشغيل الأساسية عبر Supabase", () => {
       { id: 108, tenant_id: 20, site_id: 10, user_id: 1, actor_platform_role: "platform_admin", actor_tenant_role: "owner", entity_type: "subscriber", entity_id: "30", action: "create", before_data: null, after_data: { subscriberNo: "MAIN-001" }, metadata: null, created_at: "2026-08-03T00:00:00.000Z" },
       { id: 109, tenant_id: 20, site_id: 10, user_id: 1, actor_platform_role: "platform_admin", actor_tenant_role: "owner", entity_type: "meter_reading", entity_id: "60", action: "mobile_create", before_data: null, after_data: null, metadata: null, created_at: "2026-08-03T00:00:00.000Z" },
     ];
-    state.tables.tenant_subscriptions = [{ tenant_id: 20, package_code: "professional", status: "active", ends_at: "2026-12-31T23:59:59.999Z" }];
+    state.tables.tenant_subscriptions = [{ tenant_id: 20, package_code: "professional", status: "active", ends_at: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString() }];
     state.tables.tenant_members = [{ tenant_id: 20, user_id: 1, role: "owner", is_active: true, membership_status: "active", expires_at: null }];
     state.tables.staff_profiles = [{ tenant_id: 20, site_id: 10, user_id: 1, is_active: true, archived_at: null }];
     state.tables.tenants = [{ id: 20, plan: "professional", package_code: "professional" }];
@@ -803,7 +803,7 @@ describe("قوائم التشغيل الأساسية عبر Supabase", () => {
   it("does not expose renewal details after the owner's tenant membership expires", async () => {
     state.tables.tenant_members = [{
       tenant_id: 20, user_id: 1, role: "owner", is_active: true,
-      membership_status: "active", expires_at: "2026-11-01T23:59:59.999Z",
+      membership_status: "active", expires_at: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(),
     }];
     const caller = powerhubRouter.createCaller({ user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", PlatformRole: "platform_admin", platformRole: "platform_admin", accountStatus: "active" } as never, req: {} as never, res: {} as never });
 
@@ -817,7 +817,7 @@ describe("قوائم التشغيل الأساسية عبر Supabase", () => {
   it("keeps renewal status visible to an unexpired owner after the tenant subscription ends", async () => {
     state.tables.tenant_subscriptions = [{
       tenant_id: 20, package_code: "professional", status: "expired",
-      ends_at: "2026-11-01T00:00:00.000Z",
+      ends_at: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(),
     }];
     const caller = powerhubRouter.createCaller({ user: { id: 1, role: "admin", platform_role: "platform_admin", account_status: "active", platformRole: "platform_admin", accountStatus: "active" } as never, req: {} as never, res: {} as never });
 
@@ -1475,7 +1475,7 @@ describe("قوائم التشغيل الأساسية عبر Supabase", () => {
 
   it("يقرأ سياسة أدوار وحدود الحسابات الفرعية من Supabase مع تجاوز المستأجر والعدد النشط", async () => {
     state.tables.users = [{ id: 1, role: "admin", platform_role: "platform_admin", account_status: "active" }];
-    state.tables.tenant_subscriptions = [{ tenant_id: 20, package_code: "professional", status: "active", ends_at: "2026-12-31T23:59:59.999Z" }];
+    state.tables.tenant_subscriptions = [{ tenant_id: 20, package_code: "professional", status: "active", ends_at: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString() }];
     state.tables.tenants = [{ id: 20, plan: "professional", package_code: "professional" }];
     state.tables.platform_settings = [
       { setting_key: "owner_subaccount_roles", is_enabled: true, value: { allowedRoles: ["accountant", "viewer", "owner"] } },

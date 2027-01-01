@@ -130,8 +130,9 @@ export async function provePaymentDocumentationHttp({
     'definitionSha256',encode(sha256(convert_to(pg_get_functiondef(p.oid),'UTF8')),'hex'),
     'metadata',md5(jsonb_build_array(p.proowner,p.proacl,p.prosecdef,p.proconfig,p.provolatile,p.proparallel)::text))
     FROM pg_proc p WHERE p.oid=to_regprocedure('${queueCatalogSignature}')`);
+  console.log("PR359_CBA_PAYMENT_RECEIPT_LOCK_REPAIR_PHASE catalog_snapshot_start");
   const originalQueueCatalog=JSON.parse(await queueCatalogSnapshot());
-  const repairedReceipt=JSON.parse(await cloneSql(`
+  const exactRepairSql=`
     DO $repair$
     DECLARE original text; corrected text;
       old_anchor constant text := 'pg_advisory_xact_lock(p_tenant_id, hashtext(trim(p_operation_key)))';
@@ -145,11 +146,23 @@ export async function provePaymentDocumentationHttp({
       EXECUTE corrected;
       IF pg_get_functiondef(to_regprocedure('${queueCatalogSignature}')) IS DISTINCT FROM corrected
       THEN RAISE EXCEPTION 'queue definition differs beyond intended replacement'; END IF;
-    END $repair$;
+    END; $repair$;`;
+  const repairedCatalogSql=`SELECT jsonb_build_object(
+    'definitionSha256',encode(sha256(convert_to(pg_get_functiondef(p.oid),'UTF8')),'hex'),
+    'metadata',md5(jsonb_build_array(p.proowner,p.proacl,p.prosecdef,p.proconfig,p.provolatile,p.proparallel)::text))
+    FROM pg_proc p WHERE p.oid=to_regprocedure('${queueCatalogSignature}')`;
+  console.log("PR359_CBA_PAYMENT_RECEIPT_LOCK_REPAIR_PHASE ddl_rollback_start");
+  const ddlOnly=JSON.parse(await cloneSql(exactRepairSql+repairedCatalogSql,{rollback:true}));
+  assert.notEqual(ddlOnly.definitionSha256,originalQueueCatalog.definitionSha256);
+  assert.equal(ddlOnly.metadata,originalQueueCatalog.metadata);
+  assert.deepEqual(JSON.parse(await queueCatalogSnapshot()),originalQueueCatalog,"DDL-only rollback restores exact queue catalog");
+  console.log("PR359_CBA_PAYMENT_RECEIPT_LOCK_REPAIR_PHASE ddl_rollback_pass");
+  console.log("PR359_CBA_PAYMENT_RECEIPT_LOCK_REPAIR_PHASE service_role_observer_start");
+  const repairedReceipt=JSON.parse(await cloneSql(exactRepairSql+`
     SET LOCAL ROLE service_role;
     DO $observe$
     DECLARE actor bigint; first_message bigint; replay_message bigint;
-      state text; reason text; outcome text; row_count integer;
+      state text; reason text; outcome text; row_count integer; expected_count integer;
     BEGIN
       SELECT reviewed_by_user_id INTO STRICT actor FROM public.payment_documentation_requests
        WHERE id=${requestId} AND tenant_id=${tenantId} AND site_id=${siteId}
@@ -178,11 +191,11 @@ export async function provePaymentDocumentationHttp({
        WHERE tenant_id=${tenantId} AND invoice_id=${invoiceId} AND channel='sms'
          AND event_type='payment_received' AND operation_key='payment_receipt:${paymentId}'
          AND status='pending' AND provider_request_started_at IS NULL AND provider_message_id IS NULL;
-      IF row_count IS DISTINCT FROM CASE WHEN outcome='one_pending_replayed' THEN 1 ELSE 0 END
-      THEN RAISE EXCEPTION 'receipt queue outcome inconsistent'; END IF;
+      expected_count := CASE WHEN outcome='one_pending_replayed' THEN 1 ELSE 0 END;
+      IF row_count IS DISTINCT FROM expected_count THEN RAISE EXCEPTION 'receipt queue outcome inconsistent'; END IF;
       PERFORM set_config('cba.receipt_lock_witness',jsonb_build_object(
         'outcome',outcome,'sqlstate',state,'pendingRows',row_count)::text,true);
-    END $observe$;
+    END; $observe$;
     RESET ROLE;
     SELECT jsonb_build_object(
       'observation',current_setting('cba.receipt_lock_witness')::jsonb,
@@ -190,6 +203,8 @@ export async function provePaymentDocumentationHttp({
       'metadata',md5(jsonb_build_array(p.proowner,p.proacl,p.prosecdef,p.proconfig,p.provolatile,p.proparallel)::text))
     FROM pg_proc p WHERE p.oid=to_regprocedure('${queueCatalogSignature}')
   `,{rollback:true}));
+  console.log("PR359_CBA_PAYMENT_RECEIPT_LOCK_REPAIR_PHASE service_role_observer_returned");
+  assert.equal(repairedReceipt.definitionSha256,ddlOnly.definitionSha256,"same exact corrected body in both rollback transactions");
   assert.notEqual(repairedReceipt.definitionSha256,originalQueueCatalog.definitionSha256);
   assert.equal(repairedReceipt.metadata,originalQueueCatalog.metadata,"queue function ownership and ACL unchanged");
   assert.deepEqual(JSON.parse(await queueCatalogSnapshot()),originalQueueCatalog,"rollback restores exact queue catalog");
