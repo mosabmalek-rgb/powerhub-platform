@@ -76,6 +76,39 @@ export async function verifyNativeStaffRecovery({ctx,staff,call}){
   observations.lockSignatures=sql("SELECT concat_ws('|',CASE WHEN to_regprocedure('pg_catalog.pg_advisory_xact_lock(bigint,integer)') IS NOT NULL THEN 't' ELSE 'f' END,CASE WHEN to_regprocedure('pg_catalog.pg_advisory_xact_lock(integer,integer)') IS NOT NULL THEN 't' ELSE 'f' END);");
   require(typeof observations.lockSignatures==="string"&&/^[tf]\|[tf]$/.test(observations.lockSignatures));
   console.log("PR359_CBA_NATIVE_LOCAL_STAFF_RESET_OBSERVATION http="+reset.status+" code="+(observations.resetCode??"none")+" success_shape="+observations.resetSuccessShape+" custody="+observations.resetCustody+" lock_signatures="+observations.lockSignatures);
+  // Only after an ordinary 500 proved zero committed relational effects,
+  // run the existing begin routine alone in a rollback-only subtransaction.
+  // No Auth call, reset retry, role/grant change, or error text is emitted.
+  if(reset.status===500&&observations.resetCode==="INTERNAL_SERVER_ERROR"&&observations.resetCustody==="0|0|0|0|0|0"){
+   stage="ordinary-owner-reset-rollback-probe";
+   const witness=sql(`BEGIN;
+SET LOCAL ROLE service_role;
+DO $probe$
+DECLARE v_state text; v_message text; v_kind text;
+BEGIN
+  BEGIN
+    PERFORM public.powerhub_staff_reset_password_begin(${tenantId}::bigint,${siteId}::bigint,${ownerId}::bigint,${profileId}::bigint);
+    RAISE EXCEPTION 'cba_begin_succeeded_rollback' USING ERRCODE='ZC001';
+  EXCEPTION WHEN OTHERS THEN
+    GET STACKED DIAGNOSTICS v_state=RETURNED_SQLSTATE,v_message=MESSAGE_TEXT;
+    v_kind:=CASE WHEN v_state='42883' AND position('pg_advisory_xact_lock(bigint, integer)' in v_message)>0 THEN 'missing_lock_signature'
+      WHEN v_state='42702' THEN 'ambiguous_reference'
+      WHEN v_state='ZC001' AND v_message='cba_begin_succeeded_rollback' THEN 'begin_returned_rollback'
+      ELSE 'other' END;
+    PERFORM set_config('powerhub.cba_staff_reset_probe',v_state||'|'||v_kind,true);
+  END;
+END;
+$probe$;
+SELECT current_setting('powerhub.cba_staff_reset_probe');
+ROLLBACK;`);
+   require(/^[A-Z0-9]{5}\|(missing_lock_signature|ambiguous_reference|begin_returned_rollback|other)$/.test(witness));
+   require(sql("SELECT count(*) FROM public.staff_password_reset_intents;")==="0"&&identityState()==="4|4|1|1|1|1|1|0"&&
+    sql(`SELECT count(*) FROM public.audit_logs WHERE entity_type='staff_password_reset' AND tenant_id=${tenantId} AND site_id=${siteId} AND user_id=${ownerId};`)==="0"&&
+    sql(`SELECT count(*) FROM public.users WHERE id=${userId} AND must_change_password;`)==="0"&&
+    isDeepStrictEqual(JSON.parse(sql(catalogSql)),before)&&isDeepStrictEqual(JSON.parse(sql(projSql)),seed));
+   observations.beginRollbackWitness=witness;
+   console.log("PR359_CBA_NATIVE_LOCAL_STAFF_RESET_BEGIN_ROLLBACK_WITNESS sqlstate_kind="+witness+" unchanged=true auth_call=false hosted=false");
+  }
   require(reset.status===200&&observations.resetSuccessShape);
   stage="ordinary-owner-reset-audit";
   const audit=()=>sql(`SELECT concat_ws('|',(SELECT count(*) FROM public.staff_password_reset_intents),(SELECT count(*) FROM public.staff_password_reset_intents WHERE status='completed' AND target_user_id=${userId} AND target_profile_id=${profileId} AND actor_user_id=${ownerId} AND tenant_id=${tenantId} AND site_id=${siteId} AND auth_user_id='${subject}'),(SELECT count(*) FROM public.audit_logs WHERE entity_type='staff_password_reset' AND tenant_id=${tenantId} AND site_id=${siteId} AND user_id=${ownerId} AND action='request'),(SELECT count(*) FROM public.audit_logs WHERE entity_type='staff_password_reset' AND tenant_id=${tenantId} AND site_id=${siteId} AND user_id=${ownerId} AND action='complete'));`);
