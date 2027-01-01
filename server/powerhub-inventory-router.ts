@@ -1688,7 +1688,7 @@ export const powerhubInventoryRouter = router({
       if (spanDays > 365) issue.addIssue({ code: z.ZodIssueCode.custom, path: ["toDate"], message: "لا يمكن أن يتجاوز نطاق التقرير 366 يومًا." });
     }))
     .query(async ({ ctx, input }) => {
-      const access = await requireSupabaseSiteAnyCapability(ctx.user.id, input.siteId, ["viewInventoryReports"]);
+      const access = await requirePhaseDFinancialReadAccess(ctx.user.id, input.siteId);
       const { data, error } = await supabaseAdmin().rpc("powerhub_inventory_phase_d_financial_summary", {
         p_tenant_id: access.tenantId, p_site_id: input.siteId,
         p_from_date: input.fromDate, p_to_date: input.toDate,

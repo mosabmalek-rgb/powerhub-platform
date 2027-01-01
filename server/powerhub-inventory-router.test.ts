@@ -1301,24 +1301,35 @@ describe("PowerHub inventory catalog and supplier API", () => {
       p_include_purchase_invoices: false, p_include_supplier_events: true,
     });
   });
-  it("requires inventory report permission before querying Phase D financial totals", async () => {
-    state.siteAccess.mockReset().mockRejectedValue(new TRPCError({ code: "FORBIDDEN", message: "forbidden" }));
-    state.rpc.mockClear();
+  const phaseDReportCapabilities = ["viewInventoryReports", "viewPurchases", "manageSupplierPayments", "viewSupplierLedger", "reverseSupplierPayments"];
+  // Match the live resolveSupabaseSiteCapabilityAccess contract: the caller
+  // receives only requested capabilities that are granted and not policy-denied.
+  const mockPhaseDReportAccess = (permissions: string[], deniedCapabilities: string[] = [], role = "accountant") => {
+    state.siteAccess.mockReset().mockImplementation(async (_userId: number, _siteId: number, requested: string[]) => ({
+      tenantId: 44, role, permissions, deniedCapabilities,
+      allowedCapabilities: requested.filter(c => permissions.includes(c) && !deniedCapabilities.includes(c)),
+    }));
+  };
+
+  it("requires inventory report permission before querying Phase D financial totals even with finance capabilities", async () => {
     const { powerhubInventoryRouter } = await import("./powerhub-inventory-router");
     const query = (powerhubInventoryRouter as any)._def.record.phaseDFinancialSummary;
-    await expect(query._def.resolver({
-      ctx: { user: { id: 55 } },
-      input: { siteId: 7, fromDate: "2026-10-01", toDate: "2026-10-23" },
-    })).rejects.toMatchObject({ code: "FORBIDDEN" });
-    expect(state.siteAccess).toHaveBeenCalledWith(55, 7, ["viewInventoryReports"]);
-    expect(state.rpc).not.toHaveBeenCalled();
+    for (const [permissions, denied] of [
+      [["viewPurchases", "manageSupplierPayments"], []],
+      [["viewInventoryReports", "viewPurchases", "manageSupplierPayments"], ["viewInventoryReports"]],
+    ]) {
+      mockPhaseDReportAccess(permissions, denied);
+      state.rpc.mockClear();
+      await expect(query._def.resolver({
+        ctx: { user: { id: 55 } },
+        input: { siteId: 7, fromDate: "2026-10-01", toDate: "2026-10-23" },
+      })).rejects.toMatchObject({ code: "FORBIDDEN" });
+      expect(state.siteAccess).toHaveBeenCalledWith(55, 7, phaseDReportCapabilities);
+      expect(state.rpc).not.toHaveBeenCalled();
+    }
   });
 
   it("queries Phase D financial summary under tenant/site scope and masks fields without their finance capability", async () => {
-    state.siteAccess.mockReset().mockResolvedValue({
-      tenantId: 44, permissions: ["viewInventoryReports", "viewPurchases"],
-      allowedCapabilities: ["viewInventoryReports", "viewPurchases"],
-    });
     state.rpc.mockReset().mockResolvedValue({ data: [{
       purchase_invoice_count: 3, purchase_invoice_amount: "155.00",
       supplier_payment_count: 2, supplier_payment_amount: "80.00",
@@ -1326,47 +1337,53 @@ describe("PowerHub inventory catalog and supplier API", () => {
     }], error: null });
     const { powerhubInventoryRouter } = await import("./powerhub-inventory-router");
     const query = (powerhubInventoryRouter as any)._def.record.phaseDFinancialSummary;
-    const result = await query._def.resolver({
+    const querySummary = async () => query._def.resolver({
       ctx: { user: { id: 55 } },
       input: { siteId: 7, fromDate: "2026-10-01", toDate: "2026-10-23" },
     });
-    expect(result).toEqual({
+    const allVisible = {
       purchaseInvoiceCount: 3, purchaseInvoiceAmount: 155,
+      supplierPaymentCount: 2, supplierPaymentAmount: 80,
+      supplierReturnCount: 1, supplierReturnCreditAmount: 12.5,
+    };
+    const allMasked = {
+      purchaseInvoiceCount: null, purchaseInvoiceAmount: null,
       supplierPaymentCount: null, supplierPaymentAmount: null,
       supplierReturnCount: null, supplierReturnCreditAmount: null,
-    });
+    };
+
+    mockPhaseDReportAccess(phaseDReportCapabilities, [], "owner");
+    expect(await querySummary()).toEqual(allVisible);
+    expect(state.siteAccess).toHaveBeenCalledWith(55, 7, phaseDReportCapabilities);
     expect(state.rpc).toHaveBeenCalledWith("powerhub_inventory_phase_d_financial_summary", {
       p_tenant_id: 44, p_site_id: 7, p_from_date: "2026-10-01", p_to_date: "2026-10-23",
     });
 
-    state.siteAccess.mockReset().mockResolvedValue({
-      tenantId: 44, permissions: ["viewInventoryReports", "viewSupplierLedger", "manageSupplierPayments"],
-      allowedCapabilities: ["viewInventoryReports", "viewSupplierLedger", "manageSupplierPayments"],
-    });
-    const fullResult = await query._def.resolver({
-      ctx: { user: { id: 55 } },
-      input: { siteId: 7, fromDate: "2026-10-01", toDate: "2026-10-23" },
-    });
-    expect(fullResult).toMatchObject({
-      supplierPaymentCount: 2, supplierPaymentAmount: 80,
-      supplierReturnCount: 1, supplierReturnCreditAmount: 12.5,
+    mockPhaseDReportAccess(["viewInventoryReports", "viewPurchases"]);
+    expect(await querySummary()).toEqual({
+      ...allMasked, purchaseInvoiceCount: 3, purchaseInvoiceAmount: 155,
     });
 
-    state.siteAccess.mockReset().mockResolvedValue({
-      tenantId: 44,
-      permissions: ["viewInventoryReports", "viewPurchases"],
-      allowedCapabilities: ["viewInventoryReports"],
+    mockPhaseDReportAccess(["viewInventoryReports", "viewSupplierLedger"]);
+    expect(await querySummary()).toEqual({
+      ...allVisible, purchaseInvoiceCount: null, purchaseInvoiceAmount: null,
     });
-    const policyRestrictedResult = await query._def.resolver({
-      ctx: { user: { id: 55 } },
-      input: { siteId: 7, fromDate: "2026-10-01", toDate: "2026-10-23" },
+
+    mockPhaseDReportAccess(["viewInventoryReports", "viewSupplierLedger", "manageSupplierPayments"]);
+    expect(await querySummary()).toEqual(allVisible);
+
+    mockPhaseDReportAccess(["viewInventoryReports"]);
+    expect(await querySummary()).toEqual(allMasked);
+
+    mockPhaseDReportAccess(["viewInventoryReports", "viewPurchases", "viewSupplierLedger"], ["viewPurchases"]);
+    expect(await querySummary()).toEqual({
+      ...allVisible, purchaseInvoiceCount: null, purchaseInvoiceAmount: null,
     });
-    expect(policyRestrictedResult).toMatchObject({
-      purchaseInvoiceCount: null, purchaseInvoiceAmount: null,
-      supplierPaymentCount: null, supplierPaymentAmount: null,
-      supplierReturnCount: null, supplierReturnCreditAmount: null,
-    });
+
+    mockPhaseDReportAccess(phaseDReportCapabilities, ["viewPurchases", "manageSupplierPayments", "viewSupplierLedger", "reverseSupplierPayments"]);
+    expect(await querySummary()).toEqual(allMasked);
   });
+
 
 });
 
