@@ -9,14 +9,19 @@ import {schemaComparisonDigest} from "./pr359-cba-compare-schema-packages.mjs";
 const hash=x=>createHash("sha256").update(x).digest("hex");
 const identity=o=>JSON.stringify([o.schema,o.kind,o.id]);
 export const paymentReceiptRepairDefinitionPins=Object.freeze({identity:"powerhub_queue_payment_sms(bigint,bigint,bigint,text,bigint,bigint,text,text)",before:"08c3aae09140f570361bd26979c8b214dbaaf551738ee7ac65601c36c625e43b",after:"e4b2f535bdc2190b883c2df17904b970bee0ae5a4a9972f7205e49d114c0afdf"});
-const assertPaymentReceiptDefinitionPins=(identity,before,after)=>{
+export const maintenanceRepairDefinitionPins=Object.freeze({"identity":"powerhub_maintenance_transition_work_order(bigint,bigint,bigint,bigint,text,text,numeric,integer,numeric,numeric,text,text)","before":"9d5f2f29f61c255751d3c06e491065b56c65e43d1ff715cdecb69b32372a76ed","after":"93533732e26a85a37fb0cfcf0a9b33ee8cf0c6d12c7f74e872f85dbb55dd88b6"});
+const assertExactDefinitionPins=(identity,before,after)=>{
  if(identity===paymentReceiptRepairDefinitionPins.identity){
   assert.equal(before,paymentReceiptRepairDefinitionPins.before,"receipt repair original definition fingerprint mismatch");
   assert.equal(after,paymentReceiptRepairDefinitionPins.after,"receipt repair corrected definition fingerprint mismatch");
  }
+ if(identity===maintenanceRepairDefinitionPins.identity){
+  assert.equal(before,maintenanceRepairDefinitionPins.before,"maintenance repair original definition fingerprint mismatch");
+  assert.equal(after,maintenanceRepairDefinitionPins.after,"maintenance repair corrected definition fingerprint mismatch");
+ }
 };
 const family=o=>o.kind==="function" && (
- (o.schema==="public"&&["powerhub_save_tenant_tweetsms_account(bigint,bigint,text,text,text,text,integer,boolean)","powerhub_record_tenant_tweetsms_test(bigint,bigint,timestamp with time zone,boolean,integer,text)","powerhub_mark_sms_provider_request_started(bigint,bigint,integer)","powerhub_resolve_sms_needs_review(bigint,bigint,text,text)","powerhub_claim_sms_notification(bigint,bigint)",paymentReceiptRepairDefinitionPins.identity,"powerhub_finalize_expired_subscriber_purge(bigint)","powerhub_create_payment(bigint,bigint,bigint,bigint,bigint,text,numeric,text,bigint,text,text,text,text,text,bigint,uuid)","powerhub_create_payment_with_discount(bigint,bigint,bigint,bigint,bigint,text,numeric,text,bigint,text,text,text,text,text,bigint,uuid,numeric,text)","powerhub_refund_subscriber_security_deposit(bigint,bigint,bigint,bigint,numeric,text,bigint,text,text,uuid,boolean)","powerhub_mobile_create_field_reading(bigint,bigint,bigint,bigint,uuid,timestamp with time zone,numeric,text,text,text,text,boolean,boolean,text,double precision,double precision)","powerhub_enforce_single_reading_per_cycle()"].includes(o.id)) ||
+ (o.schema==="public"&&["powerhub_save_tenant_tweetsms_account(bigint,bigint,text,text,text,text,integer,boolean)","powerhub_record_tenant_tweetsms_test(bigint,bigint,timestamp with time zone,boolean,integer,text)","powerhub_mark_sms_provider_request_started(bigint,bigint,integer)","powerhub_resolve_sms_needs_review(bigint,bigint,text,text)","powerhub_claim_sms_notification(bigint,bigint)",paymentReceiptRepairDefinitionPins.identity,maintenanceRepairDefinitionPins.identity,"powerhub_finalize_expired_subscriber_purge(bigint)","powerhub_create_payment(bigint,bigint,bigint,bigint,bigint,text,numeric,text,bigint,text,text,text,text,text,bigint,uuid)","powerhub_create_payment_with_discount(bigint,bigint,bigint,bigint,bigint,text,numeric,text,bigint,text,text,text,text,text,bigint,uuid,numeric,text)","powerhub_refund_subscriber_security_deposit(bigint,bigint,bigint,bigint,numeric,text,bigint,text,text,uuid,boolean)","powerhub_mobile_create_field_reading(bigint,bigint,bigint,bigint,uuid,timestamp with time zone,numeric,text,text,text,text,boolean,boolean,text,double precision,double precision)","powerhub_enforce_single_reading_per_cycle()"].includes(o.id)) ||
  (o.schema==="private"&&["private.chat_create_inbox_notification_for_message()","private.chat_broadcast_message_event()","private.chat_broadcast_receipt_event()"].includes(o.id)) ||
  (o.schema==="public"&&o.id.startsWith("powerhub_admin_complete_generator_owner_provisioning(") &&
  [20,21].includes(o.id.split(",").length)));
@@ -69,13 +74,13 @@ export function verifyPeerCatalog(original,repaired) {
    const {definition_sha256:after,...metaAfter}=observed;
    assert.match(before,/^[a-f0-9]{64}$/);assert.match(after,/^[a-f0-9]{64}$/);
    assert.notEqual(before,after,"one approved function did not change");
-   assertPaymentReceiptDefinitionPins(prior.id,before,after);
+   assertExactDefinitionPins(prior.id,before,after);
    assert.ok(JSON.stringify(metaBefore)===JSON.stringify(metaAfter),"repair changed function metadata");
    deltas.push({identity:prior.id,before,after});
   }else assert.ok(JSON.stringify(prior)===JSON.stringify(observed),"unrelated catalog identity changed");
  }
  assert.equal(expected.size,0,"missing repaired identity");
- assert.equal(deltas.length,17,"expected exactly seventeen verified definition deltas");
+ assert.equal(deltas.length,18,"expected exactly eighteen verified definition deltas");
  const oldGraph=catalogGraph(original),newGraph=catalogGraph(repaired);
  assert.deepEqual(Object.keys(oldGraph).sort(),Object.keys(newGraph).sort(),"catalog graph field coverage drift");
  for(const [field,value] of Object.entries(oldGraph))
@@ -106,7 +111,7 @@ export function verifyRepairedPackageReceipt(revision,archive,catalog,receipt) {
   assert.equal(before,roots.get(identity),"repaired peer original catalog digest mismatch");
   assert.match(before,/^[a-f0-9]{64}$/);assert.match(after,/^[a-f0-9]{64}$/);
   assert.notEqual(before,after);
-  assertPaymentReceiptDefinitionPins(identity,before,after);
+  assertExactDefinitionPins(identity,before,after);
   roots.delete(identity);
  }
  assert.equal(roots.size,0,"missing repaired peer receipt identity");
@@ -147,5 +152,6 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
  verifyRepairedPackageReceipt(revision,archive,original,evidence);
  writeFileSync(out,JSON.stringify(evidence)+"\n",{flag:"wx",mode:0o600});
  console.log("PR359_CBA_REPAIRED_PAYMENT_RECEIPT_DEFINITION_PASS full_catalog_pins=true metadata_unchanged=true mounted_approval_verified=false provider_traffic_verified=false hosted=false release_authorized=false");
- console.log("PR359_CBA_REPAIRED_PACKAGE_PEER_PASS deltas=17 ddl_acl_graph_unchanged=true physical_toast_names_normalized=true hosted=false empty_tables="+emptyTables);
+ console.log("PR359_CBA_REPAIRED_MAINTENANCE_DEFINITION_PASS full_catalog_pins=true metadata_unchanged=true mounted_transition_verified=false hosted=false release_authorized=false");
+ console.log("PR359_CBA_REPAIRED_PACKAGE_PEER_PASS deltas=18 ddl_acl_graph_unchanged=true physical_toast_names_normalized=true hosted=false empty_tables="+emptyTables);
 }

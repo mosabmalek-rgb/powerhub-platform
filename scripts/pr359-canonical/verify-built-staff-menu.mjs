@@ -67,7 +67,19 @@ export async function verifyBuiltStaffMenu({
     assert.deepEqual(observed,expected,"ordinary staff sidebar exact rendered path set");
     assert.equal((await evaluate(readLease))?.userId,staff.subject,"staff menu belongs to actual authenticated synthetic subject");
     assert.equal(getAuthCounters().password,before.password+1,"exact one ordinary password login");
-    return {actualRenderedMenu:true, exactMenuCount:observed.length, freshContext:true, privateSession:true};
+    let deniedFinancialPage=false;
+    if(staff.email==="cba-native-staff-custom@example.invalid"){
+      note("custom-direct-financial-denial");
+      const denied=await browser.send("Page.navigate",{url:base.origin+"/financial-dashboard"},sessionId);
+      assert.ok(!denied.errorText,"ordinary denied-page navigation");
+      await until("Custom financial page must show the real application permission gate",async()=>{
+        const deniedPage=await evaluate('location.pathname==="/financial-dashboard"&&document.querySelector(\'main[role="alert"] h1\')?.textContent.trim()==="هذه الصفحة ليست ضمن صلاحيات حسابك"');
+        return deniedPage&&(await evaluate(readLease))?.userId===staff.subject;
+      });
+      assert.equal(getAuthCounters().password,before.password+1,"same signed-in user throughout direct denial");
+      deniedFinancialPage=true;
+    }
+    return {actualRenderedMenu:true, exactMenuCount:observed.length, freshContext:true, privateSession:true,deniedFinancialPage};
   }finally{
     await browser.send("Target.disposeBrowserContext",{browserContextId});
   }

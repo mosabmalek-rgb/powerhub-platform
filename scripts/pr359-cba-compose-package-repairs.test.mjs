@@ -4,7 +4,7 @@ import {createHash} from "node:crypto";
 import {pathToFileURL} from "node:url";
 import {resolve} from "node:path";
 import {readFileSync} from "node:fs";
-import {verifyRepairedPackageReceipt,paymentReceiptRepairDefinitionPins} from "./pr359-cba-verify-repaired-peer.mjs";
+import {verifyRepairedPackageReceipt,paymentReceiptRepairDefinitionPins,maintenanceRepairDefinitionPins} from "./pr359-cba-verify-repaired-peer.mjs";
 import {composePackageRepairs} from "./pr359-cba-compose-package-repairs.mjs";
 
 const hash=bytes=>createHash("sha256").update(bytes).digest("hex");
@@ -20,10 +20,10 @@ test("refuses missing, mismatched or non-UTF-8 import without composing",()=>{
 
 const inputPath=process.env.CBA_VERIFIED_IMPORT_TEST_FILE;
 const expected=process.env.CBA_VERIFIED_IMPORT_TEST_SHA256;
-test("exact archive composition repairs seventeen bodies and does not change other bytes", {skip: !inputPath},()=>{
+test("exact archive composition repairs eighteen bodies and does not change other bytes", {skip: !inputPath},()=>{
  const input=readFileSync(inputPath);
  const result=composePackageRepairs(input,expected);
- assert.equal(result.changes.length,17);
+ assert.equal(result.changes.length,18);
  assert.ok(result.remainingFixtureOnlyRoutines>0);
  for(const flag of ["hostedInstallAuthorized","disposableRestoreVerified","releaseAuthorized"]) assert.equal(result[flag],false);
  assert.equal(result.draftSha256,hash(result.draftSql));
@@ -47,6 +47,11 @@ test("exact archive composition repairs seventeen bodies and does not change oth
  assert.equal(receiptSource.length,1);
  const receiptDrift=Buffer.from(original.replace(receiptSource[0][0],()=>receiptSource[0][0].replace("pg_advisory_xact_lock(p_tenant_id, hashtext(trim(p_operation_key)))","pg_advisory_xact_lock(p_tenant_id, hashtext(trim(p_operation_key))) /* drift */")));
  assert.throws(()=>composePackageRepairs(receiptDrift,hash(receiptDrift)),/target body drift/);
+ const maintenanceSource=[...original.matchAll(/^CREATE FUNCTION [^\n]+\n[\s\S]*?\bAS (\$\w*\$)([\s\S]*?)\1;/gm)]
+  .filter(m=>m[0].startsWith("CREATE FUNCTION public.powerhub_maintenance_transition_work_order("));
+ assert.equal(maintenanceSource.length,1);
+ const maintenanceDrift=Buffer.from(original.replace(maintenanceSource[0][0],()=>maintenanceSource[0][0].replace("and a.action='transition_operation'\n    for update;","and a.action='transition_operation'\n    for update; /* drift */")));
+ assert.throws(()=>composePackageRepairs(maintenanceDrift,hash(maintenanceDrift)),/target body drift/);
  const wrongOwner=Buffer.from(input.toString("utf8").replace(
   /(-- Name: powerhub_admin_complete_generator_owner_provisioning\([^\n]+; Type: FUNCTION; Schema: public; Owner: )postgres/,
   "$1untrusted_owner"));
@@ -59,19 +64,19 @@ test("unified receipt binds the exact repaired draft to archive and revision wit
  const revision="a".repeat(40);
  const {draftSql,...source}=composePackageRepairs(input,expected);
  const roots=catalog.objects.filter(o=>o.kind==="function"&&(
-  (o.schema==="public"&&["powerhub_save_tenant_tweetsms_account(bigint,bigint,text,text,text,text,integer,boolean)","powerhub_record_tenant_tweetsms_test(bigint,bigint,timestamp with time zone,boolean,integer,text)","powerhub_mark_sms_provider_request_started(bigint,bigint,integer)","powerhub_resolve_sms_needs_review(bigint,bigint,text,text)","powerhub_claim_sms_notification(bigint,bigint)",paymentReceiptRepairDefinitionPins.identity,"powerhub_finalize_expired_subscriber_purge(bigint)","powerhub_create_payment(bigint,bigint,bigint,bigint,bigint,text,numeric,text,bigint,text,text,text,text,text,bigint,uuid)","powerhub_create_payment_with_discount(bigint,bigint,bigint,bigint,bigint,text,numeric,text,bigint,text,text,text,text,text,bigint,uuid,numeric,text)","powerhub_refund_subscriber_security_deposit(bigint,bigint,bigint,bigint,numeric,text,bigint,text,text,uuid,boolean)","powerhub_mobile_create_field_reading(bigint,bigint,bigint,bigint,uuid,timestamp with time zone,numeric,text,text,text,text,boolean,boolean,text,double precision,double precision)","powerhub_enforce_single_reading_per_cycle()"].includes(o.id)) ||
+  (o.schema==="public"&&["powerhub_save_tenant_tweetsms_account(bigint,bigint,text,text,text,text,integer,boolean)","powerhub_record_tenant_tweetsms_test(bigint,bigint,timestamp with time zone,boolean,integer,text)","powerhub_mark_sms_provider_request_started(bigint,bigint,integer)","powerhub_resolve_sms_needs_review(bigint,bigint,text,text)","powerhub_claim_sms_notification(bigint,bigint)",paymentReceiptRepairDefinitionPins.identity,maintenanceRepairDefinitionPins.identity,"powerhub_finalize_expired_subscriber_purge(bigint)","powerhub_create_payment(bigint,bigint,bigint,bigint,bigint,text,numeric,text,bigint,text,text,text,text,text,bigint,uuid)","powerhub_create_payment_with_discount(bigint,bigint,bigint,bigint,bigint,text,numeric,text,bigint,text,text,text,text,text,bigint,uuid,numeric,text)","powerhub_refund_subscriber_security_deposit(bigint,bigint,bigint,bigint,numeric,text,bigint,text,text,uuid,boolean)","powerhub_mobile_create_field_reading(bigint,bigint,bigint,bigint,uuid,timestamp with time zone,numeric,text,text,text,text,boolean,boolean,text,double precision,double precision)","powerhub_enforce_single_reading_per_cycle()"].includes(o.id)) ||
   (o.schema==="private"&&["private.chat_create_inbox_notification_for_message()","private.chat_broadcast_message_event()","private.chat_broadcast_receipt_event()"].includes(o.id))||
   (o.schema==="public"&&o.id.startsWith("powerhub_admin_complete_generator_owner_provisioning(")&&[20,21].includes(o.id.split(",").length))
  ));
  const receipt={...source,revision,format:"powerhub-cba-package-repair-disposable-restore-v1",disposableRestoreVerified:true,
-  catalogDefinitionDeltas:roots.map(o=>({identity:o.id,before:o.definition_sha256,after:o.id===paymentReceiptRepairDefinitionPins.identity?paymentReceiptRepairDefinitionPins.after:"a".repeat(64)})),
+  catalogDefinitionDeltas:roots.map(o=>({identity:o.id,before:o.definition_sha256,after:o.id===paymentReceiptRepairDefinitionPins.identity?paymentReceiptRepairDefinitionPins.after:o.id===maintenanceRepairDefinitionPins.identity?maintenanceRepairDefinitionPins.after:"a".repeat(64)})),
   otherCatalogUnchanged:true,physicalToastNamesNormalized:true,ddlParityWithExpectedRepair:true,providerPrerequisitesUnchanged:true,
   emptyTables:catalog.objects.filter(o=>o.kind==="relation"&&["r","p"].includes(o.relkind)&&!o.extension_name).length,
   hostedInstallAuthorized:false,releaseAuthorized:false};
  const result=verifyRepairedPackageReceipt(revision,input,catalog,receipt);
  assert.equal(result.repairedDraftSha256,hash(draftSql));
  assert.equal(result.archiveIsUnrepaired,true);
- assert.equal(result.repairCount,17);
+ assert.equal(result.repairCount,18);
  assert.equal(result.hostedInstallAuthorized,false);
  assert.equal("draftSql" in result,false);
  for(const changed of [

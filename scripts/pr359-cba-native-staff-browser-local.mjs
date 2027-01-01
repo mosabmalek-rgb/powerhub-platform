@@ -15,7 +15,7 @@ export async function verifyNativeStaffBrowser({binding,api,anonKey,appOrigin,st
  require(process.env.POWERHUB_CBA_NATIVE_STAFF_BROWSER==="1"&&process.env.GITHUB_ACTIONS==="true"&&process.env.GITHUB_REF==="refs/heads/test/cba-runtime-integration-20261207"&&binding.revision===revision&&binding.temp===temp&&binding.localProject===path.join(temp,"pr359-cba-independent-restore")&&!process.env.VERCEL&&!process.env.VERCEL_ENV);
  require(loopback(api)&&loopback(new URL(appOrigin))&&api.origin===process.env.SUPABASE_URL&&anonKey===process.env.VITE_SUPABASE_PUBLISHABLE_KEY&&anonKey!==process.env.SUPABASE_SERVICE_ROLE_KEY&&staff.length===2);
  const work=await fs.mkdtemp(path.join(temp,"cba-native-staff-browser-")),assets=path.join(work,"assets"),profile=path.join(work,"profile");
- let server,child,socket,stage="build",result=[],password=0,profileCount=0,blocked=0,cleanup=true,phase="not-started",phaseDetails={},proxyCounts={login:0,loginOk:0,authMe:0,authMeOk:0,health:0,healthOk:0,blockedRpc:0,tokenOther:0};
+ let server,child,socket,stage="build",result=[],password=0,profileCount=0,blocked=0,cleanup=true,phase="not-started",phaseDetails={},proxyCounts={login:0,loginOk:0,authMe:0,authMeOk:0,health:0,healthOk:0,blockedRpc:0,tokenOther:0,blockedRpcOther:0},blockedRpcProcedures={};
  try{
   server=createServer(async(req,res)=>{
    try{
@@ -37,13 +37,13 @@ export async function verifyNativeStaffBrowser({binding,api,anonKey,appOrigin,st
       res.writeHead(up.statusCode??502,up.headers);up.pipe(res);
      });call.on("error",()=>{if(!res.headersSent)res.writeHead(502);res.end();});req.pipe(call);return;
     }
-    if(req.method==="GET"&&["/","/login","/workspace","/subscribers","/readings"].includes(u.pathname)){
+    if(req.method==="GET"&&["/","/login","/workspace","/subscribers","/readings","/financial-dashboard"].includes(u.pathname)){
      res.setHeader("Content-Type","text/html; charset=utf-8");return res.end(await fs.readFile(path.join(assets,"index.html")));
     }
     if(req.method==="GET"&&(u.pathname==="/sw.js"||u.pathname==="/manifest.json"||/^\/assets\/[A-Za-z0-9_.-]+$/.test(u.pathname))){
      res.setHeader("Content-Type",mime[path.extname(u.pathname)]??"application/octet-stream");return res.end(await fs.readFile(path.join(assets,u.pathname.slice(1))));
     }
-    blocked++;if(u.pathname.startsWith("/api/trpc/"))proxyCounts.blockedRpc++;res.writeHead(404).end();
+    blocked++;if(u.pathname.startsWith("/api/trpc/")){proxyCounts.blockedRpc++;const names=u.pathname.slice(10).split(",");for(const name of names){if(/^(?:powerhub|platformAnnouncements|auth)\.[A-Za-z][A-Za-z0-9.]{0,100}$/.test(name)&&Object.keys(blockedRpcProcedures).length<20){blockedRpcProcedures[name]=(blockedRpcProcedures[name]??0)+1;}else proxyCounts.blockedRpcOther++;}}res.writeHead(404).end();
    }catch{if(!res.headersSent)res.writeHead(404);res.end();}
   });
   server.listen(0,"127.0.0.1");await once(server,"listening");const origin="http://127.0.0.1:"+server.address().port;
@@ -82,8 +82,8 @@ export async function verifyNativeStaffBrowser({binding,api,anonKey,appOrigin,st
   try{await fs.rm(work,{recursive:true,force:true,maxRetries:10,retryDelay:100});}catch{cleanup=false;}
  }
  const passed=cleanup&&result.length===2&&result.every(x=>x.actualRenderedMenu===true&&x.privateSession===true);
- await fs.writeFile(path.join(temp,"cba-native-local-staff-browser-evidence.json"),JSON.stringify({revision,syntheticOnly:true,passed,stage,phase,phaseDetails,result,blocked,proxyCounts,cleanup,hosted:false,releaseAuthorized:false})+"\n",{flag:"wx",mode:0o600});
- console.log("PR359_CBA_NATIVE_LOCAL_STAFF_BROWSER_"+(passed?"PASS":"PENDING")+" stage="+stage+" phase="+phase+" menus="+result.length+" login="+proxyCounts.login+"/"+proxyCounts.loginOk+" auth_me="+proxyCounts.authMe+"/"+proxyCounts.authMeOk+" blocked_rpc="+proxyCounts.blockedRpc+" health="+proxyCounts.health+"/"+proxyCounts.healthOk+" unexpected_token="+proxyCounts.tokenOther+" blocked="+blocked+" phase_details="+JSON.stringify(phaseDetails)+" hosted=false release_authorized=false");
+ await fs.writeFile(path.join(temp,"cba-native-local-staff-browser-evidence.json"),JSON.stringify({revision,syntheticOnly:true,passed,stage,phase,phaseDetails,result,blocked,proxyCounts,blockedRpcProcedures,cleanup,hosted:false,releaseAuthorized:false})+"\n",{flag:"wx",mode:0o600});
+ console.log("PR359_CBA_NATIVE_LOCAL_STAFF_BROWSER_"+(passed?"PASS":"PENDING")+" stage="+stage+" phase="+phase+" menus="+result.length+" login="+proxyCounts.login+"/"+proxyCounts.loginOk+" auth_me="+proxyCounts.authMe+"/"+proxyCounts.authMeOk+" blocked_rpc="+proxyCounts.blockedRpc+" blocked_procedures="+JSON.stringify(blockedRpcProcedures)+" blocked_rpc_other="+proxyCounts.blockedRpcOther+" health="+proxyCounts.health+"/"+proxyCounts.healthOk+" unexpected_token="+proxyCounts.tokenOther+" blocked="+blocked+" phase_details="+JSON.stringify(phaseDetails)+" hosted=false release_authorized=false");
  if(!passed)process.exitCode=1;
  return passed;
 }
