@@ -69,10 +69,12 @@ export async function verifyNativeStaffFixture(ctx){
    import("express"),import("@trpc/server/adapters/express"),import("../server/routers.ts"),import("../server/_core/context.ts"),
   ]);
   const browserOpt=process.env.POWERHUB_CBA_NATIVE_STAFF_BROWSER==="1";
+  const recoveryOpt=process.env.POWERHUB_CBA_NATIVE_STAFF_RECOVERY==="1";
+  require(!process.env.POWERHUB_CBA_NATIVE_STAFF_RECOVERY||(recoveryOpt&&!(process.env.POWERHUB_CBA_NATIVE_STAFF_BROWSER||process.env.POWERHUB_CBA_NATIVE_PAYMENT_RECEIPT_FIXTURE||process.env.POWERHUB_CBA_NATIVE_MESSAGE_CONFIG||process.env.POWERHUB_CBA_NATIVE_MAINTENANCE_FIXTURE)));
   const browserReads=["powerhub.staff.myFeatureAccess","powerhub.sites.branchPolicy","powerhub.paymentDocumentation.access","platformAnnouncements.inbox.unreadCount","platformAnnouncements.inbox.list","powerhub.sites.anomalyAlert","powerhub.sites.multiBranchAccess","powerhub.subscribers.directoryPage","powerhub.subscribers.quota","powerhub.subscribers.securityDepositReceiptAccounts","powerhub.subscribers.securityDepositOverview","powerhub.dashboard.financialOverview","powerhub.dashboard.periodMetrics","powerhub.subscribers.list","powerhub.generators.list","powerhub.readings.page","powerhub.readingCycle.currentBounds","powerhub.dashboard.summary","powerhub.reportBranding.get"];
   const getRoutes=["auth.me","powerhub.sites.list","powerhub.staff.myAccess","powerhub.staff.allowedSubaccountRoles","powerhub.staff.permissionCatalog","powerhub.staff.list"];
   if(browserOpt)getRoutes.push(...browserReads);
-  const postRoutes=["powerhub.staff.create","auth.updatePassword",...(browserOpt?["auth.releaseDevice"]:[])];
+  const postRoutes=["powerhub.staff.create","auth.updatePassword",...(browserOpt?["auth.releaseDevice"]:[]),...(recoveryOpt?["powerhub.staff.resetPassword"]:[])];
   const permitted=(method,pathname)=>pathname.startsWith("/api/trpc/")&&pathname.slice(10).split(",").every(p=>(method==="GET"?getRoutes:method==="POST"?postRoutes:[]).includes(p));
   const app=express();
   if(browserOpt){const {healthHandler}=await import("../server/_core/health.ts");app.get("/api/health",healthHandler);}
@@ -112,6 +114,7 @@ export async function verifyNativeStaffFixture(ctx){
    require(["recordReadings","approveReadings","issueInvoices","collectPayments"].every(k=>defaults.includes(k))&&
     custom.every(k=>catalog.data.includes(k))&&!defaults.includes("manageTeam")&&!defaults.includes("manageMessaging"));
    const proof=[],browserStaff=[];
+   let recoveryStaff;
    for(let i=0;i<fixtures.length;i++){
     const [email,name]=fixtures[i],expected=i===0?defaults:custom,obs=observations[i];
     const temporaryPassword=randomBytes(36).toString("base64url"),replacementPassword=randomBytes(36).toString("base64url"),device=randomUUID();
@@ -154,6 +157,7 @@ export async function verifyNativeStaffFixture(ctx){
     if(i===0)defaultRightsVerified=true;else customRightsVerified=true;
     proof.push({userId,profileId,subject,expected});
     if(browserOpt)browserStaff.push({email,password:replacementPassword,subject,expected,device,bearer:session.access_token});
+    if(recoveryOpt&&i===1)recoveryStaff={email,password:replacementPassword,subject,userId,profileId,expected,device,bearer:session.access_token};
    }
    staffCreationVerified=true;
    stage="ordinary-staff-persistence";
@@ -183,6 +187,12 @@ export async function verifyNativeStaffFixture(ctx){
    require(isDeepStrictEqual(json(sql(catalogSql)),before)&&isDeepStrictEqual(json(sql(projSql)),seed));
    fs.writeFileSync(out,JSON.stringify({...base,staffCreationVerified,defaultRightsVerified,customRightsVerified,exactPersistedAssignments,observations})+"\n",{flag:"wx",mode:0o600});
    console.log("PR359_CBA_NATIVE_LOCAL_STAFF_FIXTURE_PASS synthetic_only=true two_staff=true default_and_custom=true password_handoffs=true effective_rights=true one_site=true exact_assignments=true browser_ui=false hosted=false release_authorized=false");
+   if(recoveryOpt){
+    require(recoveryStaff);
+    const {verifyNativeStaffRecovery}=await import("./pr359-cba-native-staff-recovery-local.mjs");
+    await verifyNativeStaffRecovery({ctx,staff:recoveryStaff,call});
+    recoveryStaff=undefined;
+   }
    if(browserOpt){
     let browserStage="prepare",browserObservations=[];
     try{
