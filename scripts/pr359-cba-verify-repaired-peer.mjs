@@ -93,6 +93,51 @@ export function verifyPeerCatalog(original,repaired) {
  return deltas;
 }
 
+
+// Supplemental observed writer-root census. The established lock probe covers
+// a narrower ten-family list; this inventory is not an executable call graph.
+// Exact overload identities are reported, never inferred from a bare name.
+export const supplementalWriterRoots=Object.freeze([
+ "powerhub_inventory_transfer_stock","powerhub_inventory_return_to_supplier",
+ "powerhub_financial_gl_post_source","powerhub_maintenance_add_part",
+ "powerhub_inventory_record_stock_movement","powerhub_maintenance_transition_work_order"
+]);
+export function classifySupplementalWriterRoots(original,repaired,deltas){
+ const roots=new Set(supplementalWriterRoots), digest=/^[a-f0-9]{64}$/;
+ const selected=catalog=>{
+  const map=new Map();
+  for(const o of catalog.objects){
+   if(o.schema!=="public"||o.kind!=="function")continue;
+   const root=String(o.id).split("(")[0];
+   if(!roots.has(root))continue;
+   assert.match(o.id,/^[a-z0-9_]+\([^\n]*\)$/,"unclassified supplemental signature");
+   assert.ok(!map.has(o.id),"ambiguous supplemental signature");
+   assert.match(o.definition_sha256,digest,"unclassified supplemental definition");
+   assert.ok(typeof o.owner==="string"&&o.owner.length&&Array.isArray(o.acl_grants),"unclassified supplemental metadata");
+   map.set(o.id,o);
+  }
+  return map;
+ };
+ const old=selected(original),next=selected(repaired);
+ assert.deepEqual([...old.keys()].sort(),[...next.keys()].sort(),"supplemental routine identity frontier drift");
+ const known=new Map(deltas.map(d=>[d.identity,d]));
+ assert.equal(known.size,deltas.length,"ambiguous repair delta");
+ const routines=[...old].sort(([a],[b])=>a.localeCompare(b)).map(([id,before])=>{
+  const after=next.get(id), delta=known.get(id);
+  const {definition_sha256:b,...bm}=before,{definition_sha256:a,...am}=after;
+  assert.deepEqual(bm,am,"supplemental routine metadata drift");
+  if(b!==a)assert.deepEqual(delta,{identity:id,before:b,after:a},"unclassified supplemental body change");
+  else assert.equal(delta,undefined,"unexpected supplemental repair delta");
+  return {identity:id,before:b,after:a,aclMetadataSha256:hash(JSON.stringify({owner:before.owner,acl_grants:before.acl_grants})),
+   classification:b===a?"installed_definition_unchanged":"installed_reviewed_definition_delta",
+   installedTransitiveConsumersVerified:false};
+ });
+ const missing=supplementalWriterRoots.filter(root=>!routines.some(r=>r.identity.startsWith(root+"(")));
+ return {scope:"supplemental selected restored writer roots only",
+  roots:supplementalWriterRoots.length,routines,missing,allSelectedRootsPresent:missing.length===0,
+  globalCallerClosureApproved:false,globalLockOrderApproved:false,hostedCompatibilityApproved:false,releaseAuthorized:false};
+}
+
 // Recompose the exact reviewed draft from the archived import and validate the
 // independently observed peer receipt. Do not expose executable draft SQL.
 export function verifyRepairedPackageReceipt(revision,archive,catalog,receipt) {
@@ -158,5 +203,6 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
  writeFileSync(out,JSON.stringify(evidence)+"\n",{flag:"wx",mode:0o600});
  console.log("PR359_CBA_REPAIRED_PAYMENT_RECEIPT_DEFINITION_PASS full_catalog_pins=true metadata_unchanged=true mounted_approval_verified=false provider_traffic_verified=false hosted=false release_authorized=false");
  console.log("PR359_CBA_REPAIRED_MAINTENANCE_DEFINITION_PASS full_catalog_pins=true metadata_unchanged=true mounted_transition_verified=false hosted=false release_authorized=false");
+ console.log("PR359_CBA_SUPPLEMENTAL_WRITER_ROOT_FINGERPRINTS "+JSON.stringify(classifySupplementalWriterRoots(original,repaired,deltas)));
  console.log("PR359_CBA_REPAIRED_PACKAGE_PEER_PASS deltas=19 ddl_acl_graph_unchanged=true physical_toast_names_normalized=true hosted=false empty_tables="+emptyTables);
 }

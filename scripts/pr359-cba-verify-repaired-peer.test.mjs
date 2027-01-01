@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
-import {verifyPeerCatalog,paymentReceiptRepairDefinitionPins,maintenanceRepairDefinitionPins,staffResetBeginRepairDefinitionPins} from "./pr359-cba-verify-repaired-peer.mjs";
+import {classifySupplementalWriterRoots,supplementalWriterRoots,verifyPeerCatalog,paymentReceiptRepairDefinitionPins,maintenanceRepairDefinitionPins,staffResetBeginRepairDefinitionPins} from "./pr359-cba-verify-repaired-peer.mjs";
 import {verifyCrossRestoreCatalogs} from "./pr359-cba-join-unparked-schema.mjs";
 
 function physicalToast(catalog,oid,override={}){
@@ -83,4 +83,31 @@ test("joins an independently observed repaired schema to the same parked origina
  const bodyDrift=structuredClone(observed);
  bodyDrift.objects[0].definition_sha256="e".repeat(64);
  assert.throws(()=>verifyCrossRestoreCatalogs(original,repaired,bodyDrift,deltas),/delta list differs/);
+});
+
+test("supplemental observed roots bind installed definitions, exact deltas and ACL metadata without claiming closure",()=>{
+ const objects=supplementalWriterRoots.map(n=>({schema:"public",kind:"function",id:n+"(bigint)",definition_sha256:"a".repeat(64),owner:"postgres",acl_grants:[["service_role","EXECUTE"]]}));
+ const original={objects}, repaired=structuredClone(original);
+ repaired.objects[0].definition_sha256="b".repeat(64);
+ const delta={identity:objects[0].id,before:"a".repeat(64),after:"b".repeat(64)};
+ const actual=classifySupplementalWriterRoots(original,repaired,[delta]);
+ assert.equal(actual.allSelectedRootsPresent,true);
+ assert.equal(actual.routines.length,supplementalWriterRoots.length);
+ assert.equal(actual.routines.filter(r=>r.classification==="installed_reviewed_definition_delta").length,1);
+ assert.ok(actual.routines.every(r=>r.installedTransitiveConsumersVerified===false&&/^[a-f0-9]{64}$/.test(r.aclMetadataSha256)));
+ assert.equal(actual.globalCallerClosureApproved,false);
+ assert.equal(actual.globalLockOrderApproved,false);
+ assert.throws(()=>classifySupplementalWriterRoots(original,repaired,[]));
+ for(const mutate of [
+  c=>c.objects[0].acl_grants=[],
+  c=>c.objects.push(c.objects[0]),
+  c=>c.objects.shift()
+ ]){
+  const drift=structuredClone(repaired);mutate(drift);
+  assert.throws(()=>classifySupplementalWriterRoots(original,drift,[delta]));
+ }
+ const absent={objects:objects.slice(1)};
+ const incomplete=classifySupplementalWriterRoots(absent,structuredClone(absent),[]);
+ assert.deepEqual(incomplete.missing,[supplementalWriterRoots[0]]);
+ assert.equal(incomplete.allSelectedRootsPresent,false);
 });
