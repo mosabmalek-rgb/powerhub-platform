@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
-import {verifyPeerCatalog,paymentReceiptRepairDefinitionPins,maintenanceRepairDefinitionPins} from "./pr359-cba-verify-repaired-peer.mjs";
+import {verifyPeerCatalog,paymentReceiptRepairDefinitionPins,maintenanceRepairDefinitionPins,staffResetBeginRepairDefinitionPins} from "./pr359-cba-verify-repaired-peer.mjs";
 import {verifyCrossRestoreCatalogs} from "./pr359-cba-join-unparked-schema.mjs";
 
 function physicalToast(catalog,oid,override={}){
@@ -31,22 +31,24 @@ function fixture(){
   ["public","function","powerhub_finalize_expired_subscriber_purge(bigint)"],
   ["public","function",paymentReceiptRepairDefinitionPins.identity],
   ["public","function",maintenanceRepairDefinitionPins.identity],
+  ["public","function",staffResetBeginRepairDefinitionPins.identity],
   ["public","function","unrelated()"],["public","relation","public.tenants#r"]
- ].map(([schema,kind,id],i)=>({schema,kind,id,definition_sha256:id===paymentReceiptRepairDefinitionPins.identity?paymentReceiptRepairDefinitionPins.before:id===maintenanceRepairDefinitionPins.identity?maintenanceRepairDefinitionPins.before:"a".repeat(64),owner:"postgres",acl_grants:[["service_role","EXECUTE"]]}));
+ ].map(([schema,kind,id],i)=>({schema,kind,id,definition_sha256:id===paymentReceiptRepairDefinitionPins.identity?paymentReceiptRepairDefinitionPins.before:id===maintenanceRepairDefinitionPins.identity?maintenanceRepairDefinitionPins.before:id===staffResetBeginRepairDefinitionPins.identity?staffResetBeginRepairDefinitionPins.before:"a".repeat(64),owner:"postgres",acl_grants:[["service_role","EXECUTE"]]}));
  const original={objects,creationDefaults:[{role:"postgres"}],managedRootDependencyEdges:[{identity:"public.tenants#r"}]};
  physicalToast(original,100);
  const repaired=structuredClone(original);
  physicalToast(repaired,999);
- for(const o of repaired.objects.slice(0,18))o.definition_sha256=o.id===paymentReceiptRepairDefinitionPins.identity?paymentReceiptRepairDefinitionPins.after:o.id===maintenanceRepairDefinitionPins.identity?maintenanceRepairDefinitionPins.after:"b".repeat(64);
+ for(const o of repaired.objects.slice(0,19))o.definition_sha256=o.id===paymentReceiptRepairDefinitionPins.identity?paymentReceiptRepairDefinitionPins.after:o.id===maintenanceRepairDefinitionPins.identity?maintenanceRepairDefinitionPins.after:o.id===staffResetBeginRepairDefinitionPins.identity?staffResetBeginRepairDefinitionPins.after:"b".repeat(64);
  return {original,repaired};
 }
-test("accepts only the eighteen exact function bodies with unchanged metadata",()=>{
+test("accepts only the nineteen exact function bodies with unchanged metadata",()=>{
  const {original,repaired}=fixture();
- assert.equal(verifyPeerCatalog(original,repaired).length,18);
+ assert.equal(verifyPeerCatalog(original,repaired).length,19);
 });
 test("rejects unchanged body, extra body, owner, ACL and dependency drift",()=>{
  for(const mutate of [
   r=>r.objects[0].definition_sha256="a".repeat(64),
+  r=>r.objects[19].definition_sha256="c".repeat(64),
   r=>r.objects[18].definition_sha256="c".repeat(64),
   r=>r.objects[17].definition_sha256="c".repeat(64),
   r=>r.objects[16].definition_sha256="c".repeat(64),
