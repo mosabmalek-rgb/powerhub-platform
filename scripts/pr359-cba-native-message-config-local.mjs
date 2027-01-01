@@ -121,7 +121,7 @@ export async function verifyNativeMessageConfig(ctx){
    zeroDispatch=true;
    // Native negative ingress only. All state is the already-verified synthetic fixture.
    // No usable scheduler credential is configured, so even a regression cannot authorize execution.
-   stage="native-preparation-ingress-denial";
+   stage="native-preparation-snapshot-before";
    const snapshot=()=>json(sql(`SELECT jsonb_build_object(
     'messages',(SELECT count(*) FROM public.notification_messages),
     'invoices',(SELECT count(*) FROM public.invoices),
@@ -134,26 +134,41 @@ export async function verifyNativeMessageConfig(ctx){
     'netQueueAbsent',to_regclass('net.http_request_queue') IS NULL
    )::text;`));
    const priorState=snapshot();
-   require(priorState.messages===0&&priorState.invoices===0&&priorState.runs===0&&priorState.parked===true&&
+   stage="native-preparation-state-before";
+   const countsOk=[priorState.messages,priorState.invoices,priorState.runs,priorState.workerExtensions].every(n=>Number.isSafeInteger(n)&&n>=0);
+   observations.nativePreparationBaseline=countsOk?{messages:priorState.messages,invoices:priorState.invoices,runs:priorState.runs,workerExtensions:priorState.workerExtensions,parked:priorState.parked===true,cronNamespaceAbsent:priorState.cronNamespaceAbsent===true,netQueueAbsent:priorState.netQueueAbsent===true}:null;
+   console.log("PR359_CBA_NATIVE_LOCAL_SCHEDULER_PREPARATION_BASELINE "+JSON.stringify(observations.nativePreparationBaseline));
+   require(countsOk&&priorState.messages===0&&priorState.invoices===0&&priorState.runs===0&&priorState.parked===true&&
     priorState.workerExtensions===0&&priorState.cronNamespaceAbsent===true&&priorState.netQueueAbsent===true);
    const localEnv={POWERHUB_CLEAN_LAUNCH_PHASE:"synthetic-local-preparation",POWERHUB_CLOUDFLARE_PAGES:"1",CRON_SECRET:""};
    const priorEnv=Object.fromEntries(Object.keys(localEnv).map(key=>[key,process.env[key]]));
    let guardedServer;
    try{
     Object.assign(process.env,localEnv);
+    stage="native-preparation-admission-import";
     const {cleanLaunchMessagingBlocked}=await import("../server/launch-messaging-admission.ts");
+    stage="native-preparation-admission-guard";
     require(cleanLaunchMessagingBlocked()&&process.env.CRON_SECRET===""&&process.env.POWERHUB_BLOCK_REAL_SMS==="true");
+    stage="native-preparation-app-import";
     const {createPowerHubApp}=await import("../server/_core/index.ts");
     // Pages flag prevents index.ts from auto-starting the normal server.
     require(process.env.POWERHUB_CLOUDFLARE_PAGES==="1"&&process.env.CRON_SECRET==="");
+    stage="native-preparation-app-listen";
     guardedServer=createPowerHubApp().listen(0,"127.0.0.1");
     await new Promise((resolve,reject)=>{if(guardedServer.listening)resolve();else{guardedServer.once("listening",resolve);guardedServer.once("error",reject);}});
     const addr=guardedServer.address();require(addr&&typeof addr==="object"&&addr.address==="127.0.0.1");
-    for(const route of ["process-invoice-notifications","subscriber-retention","payment-documentation-retention"]){
+    observations.nativePreparationStatuses=[];
+    for(const [index,route] of ["process-invoice-notifications","subscriber-retention","payment-documentation-retention"].entries()){
+     stage="native-preparation-request-"+(index+1);
      const res=await fetch("http://127.0.0.1:"+addr.port+"/api/scheduled/"+route,{method:"POST",redirect:"error",signal:AbortSignal.timeout(5000)});
+     observations.nativePreparationStatuses.push(res.status);
+     console.log("PR359_CBA_NATIVE_LOCAL_SCHEDULER_PREPARATION_RESPONSE index="+(index+1)+" http="+res.status);
+     stage="native-preparation-response-"+(index+1);
      require(res.status===410&&isDeepStrictEqual(await res.json(),{error:"scheduled_jobs_disabled"}));
+     stage="native-preparation-snapshot-after-"+(index+1);
      require(isDeepStrictEqual(snapshot(),priorState));
     }
+    stage="native-preparation-receipt";
     observations.nativePreparationIngressDenied=true;
     observations.durableStateUnchanged=true;
     observations.nativeSchedulerExecutionVerified=false;
@@ -167,8 +182,11 @@ export async function verifyNativeMessageConfig(ctx){
   require(isDeepStrictEqual(json(sql(catalogSql)),before)&&isDeepStrictEqual(json(sql(projSql)),seed));
   fs.writeFileSync(out,JSON.stringify({...base,templatesVerified,automationVerified,zeroDispatch,observations})+"\n",{flag:"wx",mode:0o600});
   console.log("PR359_CBA_NATIVE_LOCAL_MESSAGE_CONFIG_PASS synthetic_only=true five_templates=true disabled_invoice_automation=true durable_readback=true messages=0 provider_started=0 hosted=false release_authorized=false");
- }catch{
+ }catch(error){
+  // Record only an allowlisted error category; never emit raw exceptions or SQL.
+  const safeName=["Error","TypeError","SyntaxError","ReferenceError","AbortError","TimeoutError"].includes(error?.name)?error.name:"other";
+  observations.failureKind=safeName;
   if(temp&&path.isAbsolute(temp))fs.writeFileSync(out,JSON.stringify({...base,stage,templatesVerified,automationVerified,zeroDispatch,observations})+"\n",{flag:"wx",mode:0o600});
-  console.log("PR359_CBA_NATIVE_LOCAL_MESSAGE_CONFIG_PENDING stage="+stage+" hosted=false");process.exitCode=1;
+  console.log("PR359_CBA_NATIVE_LOCAL_MESSAGE_CONFIG_PENDING stage="+stage+" kind="+safeName+" hosted=false");process.exitCode=1;
  }
 }
