@@ -6,6 +6,7 @@ const root = process.cwd();
 const runtime = fs.readFileSync(path.join(root, "server/powerhub-unified-messaging.ts"), "utf8");
 const notificationWorker = fs.readFileSync(path.join(root, "server/notification-worker.ts"), "utf8");
 const invoiceDueQuery = fs.readFileSync(path.join(root, "server/invoice-due-query.ts"), "utf8");
+const invoiceDueReader = fs.readFileSync(path.join(root, "server/invoice-due-supabase-reader.ts"), "utf8");
 const manualFreeSmsMigration = fs.readFileSync(path.join(root, "supabase/migrations/20261019090000_powerhub_free_manual_sms.sql"), "utf8");
 const manualSmsHistoryScopeMigration = fs.readFileSync(path.join(root, "supabase/migrations/20261019120000_powerhub_manual_sms_history_scope.sql"), "utf8");
 const invoiceAutomationMigration = fs.readFileSync(path.join(root, "supabase/migrations/20261020123000_powerhub_unify_invoice_issued_automation.sql"), "utf8");
@@ -47,7 +48,7 @@ describe("unified messaging runtime contract", () => {
   });
 
   it("keeps legacy automation run RPCs out of the current scheduler and worker paths", () => {
-    const currentSources = [runtime, notificationWorker, invoiceDueQuery, scheduler, api];
+    const currentSources = [runtime, notificationWorker, invoiceDueQuery, invoiceDueReader, scheduler, api];
     for (const source of currentSources) {
       expect(source).not.toMatch(/["']powerhub_(?:claim|touch|finish)_unified_automation_run["']/);
     }
@@ -58,7 +59,13 @@ describe("unified messaging runtime contract", () => {
     // legacy automation run that can be removed during the V2 cutover.
     expect(scheduler).toContain("processAutomaticInvoiceNotifications()");
     expect(scheduler).toContain("processAutomaticUnifiedNotifications()");
-    expect(notificationWorker).toContain("await queryDueInvoiceSmsRows(admin, now)");
+    expect(notificationWorker).toContain("await queryDueInvoiceSmsRows(invoiceDueReaderFromSupabase(admin), now)");
+    expect(invoiceDueReader).toContain("let query = admin.from(table).select(columns)");
+    expect(invoiceDueReader).toContain("query = query.eq(column, value)");
+    expect(invoiceDueReader).toContain("query = query.or(filters)");
+    expect(invoiceDueReader).toContain("query = query.order(column, options)");
+    expect(invoiceDueReader).toContain("await query.limit(count)");
+    expect(invoiceDueQuery).toContain('.eq("channel", "sms")');
     expect(invoiceDueQuery).toContain('.eq("event_type", "invoice_issued")');
     expect(notificationWorker).toContain('.neq("event_type", "invoice_issued")');
   });
