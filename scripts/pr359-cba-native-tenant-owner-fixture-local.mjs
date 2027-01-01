@@ -163,7 +163,7 @@ export async function verifyNativeTenantOwnerFixture(ctx){
    if(process.env.POWERHUB_CBA_NATIVE_STAFF_FIXTURE==="1"){
     // Elected normal tenant owner session in memory only; no persisted bearer.
     staffContext={binding,api,anonKey,catalogSql,before,seed,projSql,inventorySql,
-      tenantId,siteId,ownerId,ownerSubject,ownerDevice,ownerBearer:next.access_token};
+      tenantId,siteId,ownerId,ownerSubject,ownerDevice,ownerBearer:next.access_token,platformBearer,platformDevice:device};
    }
    // Synthetic stack is deliberately discarded; never output the reusable
    // temporary/replacement passwords, bearer, or Auth subject.
@@ -183,6 +183,13 @@ export async function verifyNativeTenantOwnerFixture(ctx){
    require(process.env.POWERHUB_CBA_NATIVE_STAFF_FIXTURE==="1"&&staffContext);
    const {verifyNativeStaffFixture}=await import("./pr359-cba-native-staff-fixture-local.mjs");
    await verifyNativeStaffFixture(staffContext);
+   // Each continuation independently validates the completed same-revision staff
+   // receipt. Browser failure is not a substitute for either result.
+   if(process.env.POWERHUB_CBA_NATIVE_PAYMENT_RECEIPT_FIXTURE){
+    require(process.env.POWERHUB_CBA_NATIVE_PAYMENT_RECEIPT_FIXTURE==="1");
+    const {verifyNativeRepairedPaymentReceipt}=await import("./pr359-cba-native-repaired-payment-receipt-local.mjs");
+    await verifyNativeRepairedPaymentReceipt(staffContext);
+   }
   }catch{
    console.log("PR359_CBA_NATIVE_LOCAL_STAFF_FIXTURE_PENDING stage=continuation hosted=false");
    process.exitCode=1;

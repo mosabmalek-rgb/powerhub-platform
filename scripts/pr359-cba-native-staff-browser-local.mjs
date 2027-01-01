@@ -1,0 +1,75 @@
+// Opt-in ordinary native staff browser proof. Receipts contain booleans/counts only.
+import fs from "node:fs/promises";
+import {spawn,spawnSync} from "node:child_process";
+import {once} from "node:events";
+import {createServer,request} from "node:http";
+import path from "node:path";
+import {setTimeout as sleep} from "node:timers/promises";
+import {verifyBuiltStaffMenu} from "./pr359-canonical/verify-built-staff-menu.mjs";
+const require=v=>{if(!v)throw Error("guard");};
+const until=async(label,fn)=>{const end=Date.now()+30000;do{const v=await fn();if(v)return v;await sleep(100);}while(Date.now()<end);throw Error(label);};
+const loopback=x=>x.protocol==="http:"&&x.hostname==="127.0.0.1"&&x.port&&!x.username&&!x.password&&!x.search&&!x.hash&&x.pathname==="/";
+const mime={".js":"text/javascript",".css":"text/css",".json":"application/json",".png":"image/png",".svg":"image/svg+xml",".woff2":"font/woff2"};
+export async function verifyNativeStaffBrowser({binding,api,anonKey,appOrigin,staff,readRoutes}){
+ const temp=process.env.RUNNER_TEMP,revision=process.env.GITHUB_SHA;
+ require(process.env.POWERHUB_CBA_NATIVE_STAFF_BROWSER==="1"&&process.env.GITHUB_ACTIONS==="true"&&process.env.GITHUB_REF==="refs/heads/test/cba-runtime-integration-20261207"&&binding.revision===revision&&binding.temp===temp&&binding.localProject===path.join(temp,"pr359-cba-independent-restore")&&!process.env.VERCEL&&!process.env.VERCEL_ENV);
+ require(loopback(api)&&loopback(new URL(appOrigin))&&api.origin===process.env.SUPABASE_URL&&anonKey===process.env.VITE_SUPABASE_PUBLISHABLE_KEY&&anonKey!==process.env.SUPABASE_SERVICE_ROLE_KEY&&staff.length===2);
+ const work=await fs.mkdtemp(path.join(temp,"cba-native-staff-browser-")),assets=path.join(work,"assets"),profile=path.join(work,"profile");
+ let server,child,socket,stage="build",result=[],password=0,profileCount=0,blocked=0,cleanup=true;
+ try{
+  server=createServer(async(req,res)=>{
+   try{
+    const u=new URL(req.url,"http://127.0.0.1");
+    res.setHeader("Cache-Control","no-store");res.setHeader("Content-Security-Policy","default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'");
+    const login=req.method==="POST"&&u.pathname==="/auth/v1/token"&&u.search==="?grant_type=password";
+    const refresh=req.method==="POST"&&u.pathname==="/auth/v1/token"&&u.search==="?grant_type=refresh_token";
+    const authRead=req.method==="GET"&&u.pathname==="/auth/v1/user"&&!u.search;
+    const appRead=req.method==="GET"&&(u.pathname==="/api/health"||u.pathname.startsWith("/api/trpc/")&&u.pathname.slice(10).split(",").every(s=>readRoutes.includes(s)));
+    if(login||refresh||authRead||appRead){
+     const target=new URL(u.pathname+u.search,appRead?appOrigin:api.origin);
+     const call=request(target,{method:req.method,headers:{...req.headers,host:target.host}},up=>{
+      if(up.statusCode===200&&login)password++;
+      if(up.statusCode===200&&u.pathname==="/api/trpc/auth.me"&&req.headers.authorization?.startsWith("Bearer "))profileCount++;
+      res.writeHead(up.statusCode??502,up.headers);up.pipe(res);
+     });call.on("error",()=>{if(!res.headersSent)res.writeHead(502);res.end();});req.pipe(call);return;
+    }
+    if(req.method==="GET"&&["/","/login","/workspace","/subscribers","/readings"].includes(u.pathname)){
+     res.setHeader("Content-Type","text/html; charset=utf-8");return res.end(await fs.readFile(path.join(assets,"index.html")));
+    }
+    if(req.method==="GET"&&(u.pathname==="/sw.js"||u.pathname==="/manifest.json"||/^\/assets\/[A-Za-z0-9_.-]+$/.test(u.pathname))){
+     res.setHeader("Content-Type",mime[path.extname(u.pathname)]??"application/octet-stream");return res.end(await fs.readFile(path.join(assets,u.pathname.slice(1))));
+    }
+    blocked++;res.writeHead(404).end();
+   }catch{if(!res.headersSent)res.writeHead(404);res.end();}
+  });
+  server.listen(0,"127.0.0.1");await once(server,"listening");const origin="http://127.0.0.1:"+server.address().port;
+  const build=spawn("pnpm",["exec","vite","build","--outDir",assets],{env:{PATH:process.env.PATH,HOME:process.env.HOME,TMPDIR:process.env.TMPDIR,GITHUB_ACTIONS:"true",VITE_SUPABASE_URL:origin,VITE_SUPABASE_PUBLISHABLE_KEY:anonKey},stdio:"ignore"});
+  require((await once(build,"exit"))[0]===0);
+  stage="chromium";
+  const chrome=["google-chrome","chromium","chromium-browser"].find(x=>spawnSync("which",[x],{stdio:"ignore"}).status===0);require(chrome);
+  child=spawn(chrome,["--headless=new","--no-sandbox","--disable-dev-shm-usage","--disable-background-networking","--disable-component-update","--no-first-run","--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1","--remote-debugging-address=127.0.0.1","--remote-debugging-port=0","--user-data-dir="+profile,"about:blank"],{stdio:"ignore",detached:true});
+  const port=await until("CDP port",async()=>{try{const p=(await fs.readFile(path.join(profile,"DevToolsActivePort"),"utf8")).split("\n")[0];return /^\d+$/.test(p)&&Number(p)>0&&Number(p)<65536?p:null;}catch{return null;}});
+  const metadata=await new Promise((resolve,reject)=>{const q=request("http://127.0.0.1:"+port+"/json/version",r=>{let b="";r.on("data",c=>{b+=c;if(b.length>16384)q.destroy();});r.on("end",()=>{try{resolve(JSON.parse(b));}catch{reject(Error("CDP json"));}});});q.on("error",reject);q.setTimeout(3000,()=>q.destroy());q.end();});
+  require(metadata.webSocketDebuggerUrl.startsWith("ws://127.0.0.1:"+port+"/devtools/browser/"));socket=new WebSocket(metadata.webSocketDebuggerUrl);await once(socket,"open");
+  let seq=0;const pending=new Map();socket.addEventListener("message",e=>{const m=JSON.parse(e.data);pending.get(m.id)?.(m);});
+  const send=(method,params,sessionId)=>new Promise((resolve,reject)=>{const id=++seq;const timer=setTimeout(()=>{pending.delete(id);reject(Error("CDP deadline"));},8000);pending.set(id,m=>{clearTimeout(timer);pending.delete(id);m.error?reject(Error("CDP failure")):resolve(m.result);});socket.send(JSON.stringify({id,method,params,...(sessionId?{sessionId}:{})}));});
+  const browser={send,evalInTab:async(expression,sessionId)=>(await send("Runtime.evaluate",{expression,returnByValue:true,awaitPromise:true},sessionId)).result?.value};
+  const loginReady='location.pathname==="/login"&&[...document.querySelectorAll("form button[type=submit]")].some(b=>b.textContent.trim()==="تسجيل الدخول")';
+  const readLease=`(async()=>{if(!(await indexedDB.databases()).some(d=>d.name==="powerhub-offline-auth"))return null;return new Promise(resolve=>{const q=indexedDB.open("powerhub-offline-auth");q.onerror=()=>resolve(null);q.onsuccess=()=>{const d=q.result;if(!d.objectStoreNames.contains("lease")){d.close();return resolve(null);}const r=d.transaction("lease").objectStore("lease").get("active");r.onerror=()=>{d.close();resolve(null);};r.onsuccess=()=>{const v=r.result;d.close();resolve(v&&typeof v.signature==="string"&&v.signature.length>30?{userId:v.userId}:null);};};});})()`;
+  const submitFixturePassword=async(evaluate,email,secret)=>{
+   require(await evaluate(`(()=>{const set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set;for(const [id,value] of [["email",${JSON.stringify(email)}],["password",${JSON.stringify(secret)}]]){const el=document.getElementById(id);if(!el)return false;set.call(el,value);el.dispatchEvent(new Event("input",{bubbles:true}));}return true;})()`));
+   await until("normal form",()=>evaluate('document.querySelector("#email")?.form?.querySelector("button[type=submit]")?.disabled===false'));
+   await evaluate('document.querySelector("#email").form.requestSubmit()');
+  };
+  for(let i=0;i<staff.length;i++){stage=i?"custom-menu":"default-menu";const f=staff[i];result.push(await verifyBuiltStaffMenu({browser,origin,staff:f,expectedRoutes:f.expectedRoutes,expectedLanding:f.expectedLanding,getAuthCounters:()=>({password,profile:profileCount}),submitFixturePassword,readLease,loginReady,until}));}
+ }catch{}finally{
+  try{socket?.close();if(child?.pid){try{process.kill(-child.pid,"SIGTERM");}catch{}await sleep(500);try{process.kill(-child.pid,"SIGKILL");}catch{}}}catch{cleanup=false;}
+  try{if(server?.listening){server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}}catch{cleanup=false;}
+  try{await fs.rm(work,{recursive:true,force:true,maxRetries:10,retryDelay:100});}catch{cleanup=false;}
+ }
+ const passed=cleanup&&result.length===2&&result.every(x=>x.actualRenderedMenu===true&&x.privateSession===true);
+ await fs.writeFile(path.join(temp,"cba-native-local-staff-browser-evidence.json"),JSON.stringify({revision,syntheticOnly:true,passed,stage,result,blocked,cleanup,hosted:false,releaseAuthorized:false})+"\n",{flag:"wx",mode:0o600});
+ console.log("PR359_CBA_NATIVE_LOCAL_STAFF_BROWSER_"+(passed?"PASS":"PENDING")+" stage="+stage+" menus="+result.length+" hosted=false release_authorized=false");
+ if(!passed)process.exitCode=1;
+ return passed;
+}

@@ -643,6 +643,8 @@ jobs:
           POWERHUB_CBA_NATIVE_FIRST_OWNER_FIXTURE: '1'
           POWERHUB_CBA_NATIVE_TENANT_OWNER_FIXTURE: ${{ contains(github.event.head_commit.message, '[native-tenant-owner-fixture]') && '1' || '' }}
           POWERHUB_CBA_NATIVE_STAFF_FIXTURE: ${{ contains(github.event.head_commit.message, '[native-staff-fixture]') && '1' || '' }}
+          POWERHUB_CBA_NATIVE_STAFF_BROWSER: ${{ contains(github.event.head_commit.message, '[native-staff-browser]') && '1' || '' }}
+          POWERHUB_CBA_NATIVE_PAYMENT_RECEIPT_FIXTURE: ${{ contains(github.event.head_commit.message, '[native-payment-receipt]') && '1' || '' }}
         run: pnpm exec tsx scripts/pr359-cba-native-first-owner-fixture-local.mjs
       - name: Upload separate synthetic first-owner receipt
         if: always() && contains(github.event.head_commit.message, '[native-first-owner-fixture]')
@@ -666,6 +668,22 @@ jobs:
         with:
           name: cba-native-local-staff-fixture
           path: ${{ runner.temp }}/cba-native-local-staff-fixture-evidence.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Upload separate synthetic staff browser receipt
+        if: always() && contains(github.event.head_commit.message, '[native-staff-browser]')
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-native-local-staff-browser
+          path: ${{ runner.temp }}/cba-native-local-staff-browser-evidence.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Upload separate synthetic repaired payment receipt
+        if: always() && contains(github.event.head_commit.message, '[native-payment-receipt]')
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-native-local-repaired-payment-receipt
+          path: ${{ runner.temp }}/cba-native-local-repaired-payment-receipt-evidence.json
           if-no-files-found: ignore
           retention-days: 14
       - name: Install exact application dependencies for isolated Storage API authorization

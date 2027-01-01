@@ -68,10 +68,14 @@ export async function verifyNativeStaffFixture(ctx){
   const [{default:express},{createExpressMiddleware},{appRouter},{createContext}]=await Promise.all([
    import("express"),import("@trpc/server/adapters/express"),import("../server/routers.ts"),import("../server/_core/context.ts"),
   ]);
+  const browserOpt=process.env.POWERHUB_CBA_NATIVE_STAFF_BROWSER==="1";
+  const browserReads=["powerhub.staff.myFeatureAccess","powerhub.sites.branchPolicy","powerhub.paymentDocumentation.access","platformAnnouncements.inbox.unreadCount","powerhub.sites.multiBranchAccess","powerhub.subscribers.directoryPage","powerhub.subscribers.quota","powerhub.subscribers.securityDepositReceiptAccounts","powerhub.subscribers.securityDepositOverview","powerhub.dashboard.financialOverview","powerhub.dashboard.periodMetrics","powerhub.subscribers.list","powerhub.generators.list","powerhub.readings.page","powerhub.readingCycle.currentBounds","powerhub.dashboard.summary","powerhub.reportBranding.get"];
   const getRoutes=["auth.me","powerhub.sites.list","powerhub.staff.myAccess","powerhub.staff.allowedSubaccountRoles","powerhub.staff.permissionCatalog","powerhub.staff.list"];
-  const postRoutes=["powerhub.staff.create","auth.updatePassword"];
-  const permitted=(method,pathname)=>(method==="GET"?getRoutes:method==="POST"?postRoutes:[]).includes(pathname.replace(/^\/api\/trpc\//,""))&&pathname.startsWith("/api/trpc/");
+  if(browserOpt)getRoutes.push(...browserReads);
+  const postRoutes=["powerhub.staff.create","auth.updatePassword",...(browserOpt?["auth.releaseDevice"]:[])];
+  const permitted=(method,pathname)=>pathname.startsWith("/api/trpc/")&&pathname.slice(10).split(",").every(p=>(method==="GET"?getRoutes:method==="POST"?postRoutes:[]).includes(p));
   const app=express();
+  if(browserOpt){const {healthHandler}=await import("../server/_core/health.ts");app.get("/api/health",healthHandler);}
   app.use((req,res,next)=>{if(!permitted(req.method,req.url.split("?")[0]))return res.sendStatus(404);next();});
   app.use(express.json({limit:"64kb"}));
   app.use("/api/trpc",createExpressMiddleware({router:appRouter,createContext}));
@@ -107,7 +111,7 @@ export async function verifyNativeStaffFixture(ctx){
    const defaults=defaultStaffPermissionSelection("accountant",catalog.data),custom=["recordReadings"];
    require(["recordReadings","approveReadings","issueInvoices","collectPayments"].every(k=>defaults.includes(k))&&
     custom.every(k=>catalog.data.includes(k))&&!defaults.includes("manageTeam")&&!defaults.includes("manageMessaging"));
-   const proof=[];
+   const proof=[],browserStaff=[];
    for(let i=0;i<fixtures.length;i++){
     const [email,name]=fixtures[i],expected=i===0?defaults:custom,obs=observations[i];
     const temporaryPassword=randomBytes(36).toString("base64url"),replacementPassword=randomBytes(36).toString("base64url"),device=randomUUID();
@@ -149,6 +153,18 @@ export async function verifyNativeStaffFixture(ctx){
     if(i===1)require(firstPermittedTenantRoute("accountant",access.data.permissions,true)==="/readings");
     if(i===0)defaultRightsVerified=true;else customRightsVerified=true;
     proof.push({userId,profileId,subject,expected});
+    if(browserOpt){
+     // Explicit menu expectations based on independently verified effective grants.
+     const permittedRoutes=["/subscribers","/readings","/invoices","/collections","/company-accounts","/expenses","/inventory","/financial-dashboard","/financial-settlements","/reports","/mobile-sync","/audit"].filter(route=>tenantMenuRouteAllowed(route,"accountant",expected,true));
+     const docs=await call("powerhub.paymentDocumentation.access",session.access_token,device,{siteId});
+     require(docs.status===200&&typeof docs.data?.allowed==="boolean");
+     if(docs.data.allowed){if(expected.includes("collectPayments"))permittedRoutes.push("/payment-documentation");if(expected.includes("approvePaymentDocumentation"))permittedRoutes.push("/payment-documentation/review");}
+     const landing=["/payment-documentation/review","/payment-documentation","/subscribers","/readings","/invoices","/collections","/inventory","/financial-dashboard","/reports","/expenses","/company-accounts","/mobile-sync","/audit"].find(x=>permittedRoutes.includes(x));
+     require(landing&&i===0||landing==="/readings"&&permittedRoutes.length===2&&permittedRoutes.includes("/mobile-sync"));
+     const released=await call("auth.releaseDevice",session.access_token,device,undefined,true);
+     require(released.status===200&&released.data?.released===true);
+     browserStaff.push({email,password:replacementPassword,subject,expectedRoutes:permittedRoutes,expectedLanding:landing});
+    }
    }
    staffCreationVerified=true;
    stage="ordinary-staff-persistence";
@@ -174,6 +190,7 @@ export async function verifyNativeStaffFixture(ctx){
     (SELECT count(*) FROM public.staff_profiles WHERE tenant_id=${tenantId} AND role<>'owner'),
     (SELECT count(*) FROM public.notification_messages));`)==="4|4|1|1|2|0");
    exactPersistedAssignments=true;
+   if(browserOpt){try{const {verifyNativeStaffBrowser}=await import("./pr359-cba-native-staff-browser-local.mjs");await verifyNativeStaffBrowser({binding,api,anonKey,appOrigin:"http://127.0.0.1:"+address.port,staff:browserStaff,readRoutes:getRoutes});}catch{console.log("PR359_CBA_NATIVE_LOCAL_STAFF_BROWSER_PENDING stage=continuation hosted=false");process.exitCode=1;}}
   }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
   stage="final-catalog";
   require(isDeepStrictEqual(json(sql(catalogSql)),before)&&isDeepStrictEqual(json(sql(projSql)),seed));
