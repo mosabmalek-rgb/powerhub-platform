@@ -650,6 +650,8 @@ jobs:
           POWERHUB_CBA_NATIVE_WORKER_OBSERVATION: ${{ contains(github.event.head_commit.message, '[native-worker-observation]') && '1' || '' }}
           POWERHUB_CBA_NATIVE_FUEL_FIXTURE: ${{ contains(github.event.head_commit.message, '[native-fuel]') && '1' || '' }}
           POWERHUB_CBA_NATIVE_PAYMENT_RECEIPT_FIXTURE: ${{ contains(github.event.head_commit.message, '[native-payment-receipt]') && '1' || '' }}
+          POWERHUB_CBA_NATIVE_PAYROLL_APPROVAL: ${{ contains(github.event.head_commit.message, '[native-payroll-approval]') && '1' || '' }}
+          POWERHUB_CBA_NATIVE_SETTLEMENT_APPROVAL: ${{ contains(github.event.head_commit.message, '[native-settlement-approval]') && '1' || '' }}
           POWERHUB_CBA_NATIVE_MESSAGE_CONFIG: ${{ contains(github.event.head_commit.message, '[native-message-config]') && '1' || '' }}
         run: pnpm exec tsx scripts/pr359-cba-native-first-owner-fixture-local.mjs
       - name: Upload separate synthetic first-owner receipt

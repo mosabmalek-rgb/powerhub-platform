@@ -181,6 +181,8 @@ export async function verifyNativeTenantOwnerFixture(ctx){
  if(tenantReceiptWritten&&process.env.POWERHUB_CBA_NATIVE_STAFF_FIXTURE){
   try{
    require(process.env.POWERHUB_CBA_NATIVE_STAFF_FIXTURE==="1"&&staffContext);
+   const approvalFlags=[process.env.POWERHUB_CBA_NATIVE_PAYROLL_APPROVAL,process.env.POWERHUB_CBA_NATIVE_SETTLEMENT_APPROVAL].filter(Boolean);
+   require(approvalFlags.length<=1&&(!approvalFlags.length||(approvalFlags[0]==="1"&&process.env.POWERHUB_CBA_NATIVE_PAYMENT_RECEIPT_FIXTURE==="1"&&["POWERHUB_CBA_NATIVE_STAFF_BROWSER","POWERHUB_CBA_NATIVE_STAFF_RECOVERY","POWERHUB_CBA_NATIVE_MESSAGE_CONFIG","POWERHUB_CBA_NATIVE_MAINTENANCE_FIXTURE","POWERHUB_CBA_NATIVE_SUBSCRIBER_LIFECYCLE","POWERHUB_CBA_NATIVE_FUEL_FIXTURE"].every(flag=>!process.env[flag]))));
    require(!(process.env.POWERHUB_CBA_NATIVE_MESSAGE_CONFIG&&process.env.POWERHUB_CBA_NATIVE_PAYMENT_RECEIPT_FIXTURE));
    require(!process.env.POWERHUB_CBA_NATIVE_STAFF_RECOVERY||(process.env.POWERHUB_CBA_NATIVE_STAFF_RECOVERY==="1"&&!(process.env.POWERHUB_CBA_NATIVE_STAFF_BROWSER||process.env.POWERHUB_CBA_NATIVE_PAYMENT_RECEIPT_FIXTURE||process.env.POWERHUB_CBA_NATIVE_MESSAGE_CONFIG||process.env.POWERHUB_CBA_NATIVE_MAINTENANCE_FIXTURE)));
    require(!process.env.POWERHUB_CBA_NATIVE_MAINTENANCE_FIXTURE||(process.env.POWERHUB_CBA_NATIVE_MAINTENANCE_FIXTURE==="1"&&!(process.env.POWERHUB_CBA_NATIVE_STAFF_BROWSER||process.env.POWERHUB_CBA_NATIVE_PAYMENT_RECEIPT_FIXTURE||process.env.POWERHUB_CBA_NATIVE_MESSAGE_CONFIG||process.env.POWERHUB_CBA_NATIVE_STAFF_RECOVERY)));
@@ -188,13 +190,13 @@ export async function verifyNativeTenantOwnerFixture(ctx){
     require(!process.env[flag]||(process.env[flag]==="1"&&["POWERHUB_CBA_NATIVE_SUBSCRIBER_LIFECYCLE","POWERHUB_CBA_NATIVE_FUEL_FIXTURE","POWERHUB_CBA_NATIVE_STAFF_BROWSER","POWERHUB_CBA_NATIVE_STAFF_RECOVERY","POWERHUB_CBA_NATIVE_PAYMENT_RECEIPT_FIXTURE","POWERHUB_CBA_NATIVE_MESSAGE_CONFIG","POWERHUB_CBA_NATIVE_MAINTENANCE_FIXTURE"].filter(other=>other!==flag).every(other=>!process.env[other])));
    }
    const {verifyNativeStaffFixture}=await import("./pr359-cba-native-staff-fixture-local.mjs");
-   await verifyNativeStaffFixture(staffContext);
+   const approvalActor=await verifyNativeStaffFixture(staffContext);
    // Each continuation independently validates the completed same-revision staff
    // receipt. Browser failure is not a substitute for either result.
    if(process.env.POWERHUB_CBA_NATIVE_PAYMENT_RECEIPT_FIXTURE){
     require(process.env.POWERHUB_CBA_NATIVE_PAYMENT_RECEIPT_FIXTURE==="1");
     const {verifyNativeRepairedPaymentReceipt}=await import("./pr359-cba-native-repaired-payment-receipt-local.mjs");
-    await verifyNativeRepairedPaymentReceipt(staffContext);
+    await verifyNativeRepairedPaymentReceipt(staffContext,approvalActor);
    }else if(process.env.POWERHUB_CBA_NATIVE_MESSAGE_CONFIG){
     require(process.env.POWERHUB_CBA_NATIVE_MESSAGE_CONFIG==="1");
     const {verifyNativeMessageConfig}=await import("./pr359-cba-native-message-config-local.mjs");

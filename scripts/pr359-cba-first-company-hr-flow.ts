@@ -9,7 +9,7 @@ type OwnerCall=(route:string,bearer:string,input?:object,mutation?:boolean)=>
 export async function verifyFirstCompanyHrFlow(
   ownerCall:OwnerCall,bearer:string,siteId:number,tenantId:number,
   cloneSql:(query:string)=>Promise<string>,
-  nativeReportContext?:{ownerId:number;setStage:(stage:string)=>void},
+  nativeReportContext?:{ownerId:number;setStage:(stage:string)=>void;approver?:{userId:number;approve:(payrollRunId:number)=>Promise<{status:number;data?:any;code?:string}>}},
 ) {
   const positiveId=(value:unknown)=>{
     const id=Number(value);
@@ -91,21 +91,23 @@ export async function verifyFirstCompanyHrFlow(
   assert.equal(await cashBoundary(),before,"creating an unpaid payroll draft must not move cash");
 
 
-  const nativeReport=async(expected:"draft"|"cancelled")=>{
+  const nativeReport=async(expected:"draft"|"cancelled"|"approved")=>{
     if(!nativeReportContext)return;
     nativeReportContext.setStage("ordinary-hr-financial-review-"+expected);
     const report=await ownerCall("powerhub.reports.payrollAccrualReview",bearer,{siteId,period});
     assert.equal(report.status,200,"ordinary scoped payroll financial review");
     assert.equal(report.data.scopeSiteId,siteId);
     assert.equal(report.data.period,period);
-    assert.deepEqual(report.data.counts,expected==="draft"?{draft:1,approved:0,paid:0,cancelled:0}:{draft:0,approved:0,paid:0,cancelled:1});
+    assert.deepEqual(report.data.counts,expected==="draft"?{draft:1,approved:0,paid:0,cancelled:0}:expected==="approved"?{draft:0,approved:1,paid:0,cancelled:0}:{draft:0,approved:0,paid:0,cancelled:1});
     assert.deepEqual([report.data.draftGross,report.data.approvedGross,report.data.approvedNet,report.data.paidGross,report.data.paidNet,report.data.paidDeductions,report.data.approvedAndPaidGross,report.data.matchedNetExpense],
-      [expected==="draft"?22:0,0,0,0,0,0,0,0]);
+      [expected==="draft"?22:0,expected==="approved"?22:0,expected==="approved"?21:0,0,0,0,expected==="approved"?22:0,0]);
     assert.deepEqual(report.data.reconciliationIssues,[]);
     assert.equal(report.data.readyForProfitStatement,false);
-    const position=await ownerCall("powerhub.reports.currentPosition",bearer,{siteId});
-    assert.equal(position.status,200);
-    assert.equal(position.data.approvedPayrollPayable,0,"draft or cancelled payroll is not an approved liability");
+    if(expected!=="approved"){
+      const position=await ownerCall("powerhub.reports.currentPosition",bearer,{siteId});
+      assert.equal(position.status,200);
+      assert.equal(position.data.approvedPayrollPayable,0,"draft or cancelled payroll is not an approved liability");
+    }
     assert.equal(await cashBoundary(),before);
   };
   await nativeReport("draft");
@@ -127,6 +129,30 @@ export async function verifyFirstCompanyHrFlow(
     assert.equal(denied.code,"FORBIDDEN");
     assert.equal(await draftBoundary(),"1|1|0");
     assert.equal(await cashBoundary(),before);
+  }
+
+  if(nativeReportContext?.approver){
+    const approver=nativeReportContext.approver;
+    const approverId=positiveId(approver.userId),ownerId=positiveId(nativeReportContext.ownerId);
+    assert.notEqual(approverId,ownerId);
+    nativeReportContext.setStage("ordinary-hr-independent-approval");
+    const approved=await approver.approve(payrollRunId);
+    console.log("PR359_CBA_NATIVE_HR_INDEPENDENT_APPROVAL http="+approved.status);
+    assert.equal(approved.status,200);
+    assert.deepEqual(approved.data,{success:true});
+    const row=await readRun();
+    assert.deepEqual([row.status,row.createdByUserId,row.approvedByUserId,Number(row.totalGross),Number(row.totalNet),row.paidAt,row.paidFromAccountId],
+      ["approved",ownerId,approverId,22,21,null,null]);
+    nativeReportContext.setStage("ordinary-hr-independent-approval-custody");
+    assert.equal(await cloneSql(`SELECT concat_ws('|',
+      (SELECT count(*) FROM public.payroll_runs WHERE tenant_id=${tenantId} AND site_id=${siteId} AND id=${payrollRunId} AND status='approved' AND created_by_user_id=${ownerId} AND approved_by_user_id=${approverId} AND paid_at IS NULL AND paid_from_account_id IS NULL AND total_net=21),
+      (SELECT count(*) FROM public.payroll_items WHERE payroll_run_id=${payrollRunId} AND employee_id=${employeeId} AND net_amount=21),
+      (SELECT count(*) FROM public.audit_logs WHERE tenant_id=${tenantId} AND site_id=${siteId} AND user_id=${approverId} AND entity_type='payroll_run' AND entity_id='${payrollRunId}' AND action='approve')
+    )`),"1|1|1");
+    await nativeReport("approved");
+    assert.equal(await cashBoundary(),before);
+    console.log("PR359_CBA_NATIVE_LOCAL_HR_INDEPENDENT_APPROVAL_PASS creator_denied=true separate_accountant=true approved_unpaid=true gross_22=true net_21=true audit_once=true report_verified=true cash_unchanged=true payroll_payment_tested=false hosted=false release_authorized=false");
+    return;
   }
   // A single owner legitimately prepares or cancels, but cannot approve
   // their own draft. No additional actor or positive approval is attempted.
