@@ -644,6 +644,11 @@ jobs:
           if docker container inspect cba-sql-fixture-postgres >/dev/null 2>&1; then
             docker rm -f cba-sql-fixture-postgres
           fi
+      - name: Compare local Cron timing and manual metadata scan on network-none disposable PostgreSQL
+        if: github.ref == 'refs/heads/test/cba-runtime-integration-20261207' && github.event_name == 'push' && contains(github.event.head_commit.message, '[native-local-cron-timing]')
+        run: |
+          bash -n scripts/pr359-cba-local-cron-only-fixture.sh
+          bash scripts/pr359-cba-local-cron-only-fixture.sh
       - name: Non-authorizing result
         if: always()
         run: echo 'CB_A_FINAL_APPROVED=FALSE; FULL_RUNTIME_BROWSER_ACCEPTANCE=FALSE; FULL_SCHEMA_ACCEPTANCE=FALSE'
