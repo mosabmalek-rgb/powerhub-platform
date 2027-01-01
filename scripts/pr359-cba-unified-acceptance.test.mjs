@@ -187,7 +187,7 @@ test("a callback or a changed worker never proves outbound WhatsApp readiness",(
  assert.equal(current.reviewedSourcesExact,true);
  assert.deepEqual(current.automaticDispatchChannels,["sms"]);
  assert.equal(current.whatsappPaymentReceiptRouteAvailable,false);
- for(const source of ["server/launch-messaging-admission.ts","server/_core/index.ts"]){
+ for(const source of ["server/launch-messaging-admission.ts","server/_core/index.ts","server/invoice-due-supabase-reader.ts"]){
   const guardDrift=reviewWhatsAppOutboundReadiness(path=>path===source
    ? Buffer.from("changed launch ingress") : readFileSync(new URL("../"+path,import.meta.url)));
   assert.equal(guardDrift.status,"SOURCE_CHANGED_REVIEW_REQUIRED");

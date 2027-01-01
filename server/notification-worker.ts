@@ -1,4 +1,5 @@
 import { queryDueInvoiceSmsRows } from "./invoice-due-query";
+import { invoiceDueReaderFromSupabase } from "./invoice-due-supabase-reader";
 import { cleanLaunchMessagingBlocked } from "./launch-messaging-admission";
 import { TRPCError } from "@trpc/server";
 import { decryptTenantCredential } from "./tenant-crypto";
@@ -508,7 +509,7 @@ export async function processAutomaticInvoiceNotifications(now = new Date()) {
 
   // Business rule: the only automatic SMS is invoice_issued.
   // The cron is an internal dispatcher only; tenant-configured cycles are enforced by scheduled_at.
-  const { data: messages, error: messagesError } = await queryDueInvoiceSmsRows(admin, now);
+  const { data: messages, error: messagesError } = await queryDueInvoiceSmsRows(invoiceDueReaderFromSupabase(admin), now);
 
   if (messagesError) { logSupabaseWorkerQueryFailure("invoice SMS pending-message query", messagesError); throw new Error("تعذر تحميل رسائل فواتير SMS المعلقة."); }
 
