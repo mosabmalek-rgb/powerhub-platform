@@ -138,6 +138,57 @@ export function classifySupplementalWriterRoots(original,repaired,deltas){
   globalCallerClosureApproved:false,globalLockOrderApproved:false,hostedCompatibilityApproved:false,releaseAuthorized:false};
 }
 
+
+// Installed peer evidence for the two exact source-bound internal edges.
+// pg_depend reports catalog dependencies, not every PL/pgSQL body consumer.
+const supplementalInternalEdges=Object.freeze([
+ ["powerhub_create_subscriber_with_security_deposit","powerhub_record_security_deposit_receipt",1],
+ ["powerhub_financial_gl_correction_readiness","powerhub_financial_gl_reversal_source_proof",2]
+]);
+export function classifySupplementalInternalEdges(catalog,repairedDump){
+ assert.equal(typeof repairedDump,"string");
+ const funcs=catalog.objects.filter(o=>o.schema==="public"&&o.kind==="function");
+ const headers=[...repairedDump.matchAll(/^-- Name: (.+); Type: ([^;]+); Schema: ([^;]+); Owner: (.+)$/gm)];
+ const adjacency=new Map(catalog.archivedAlgorithmRootDependencies.map(o=>[o.identity,o]));
+ assert.equal(adjacency.size,catalog.archivedAlgorithmRootDependencies.length,"duplicate installed adjacency");
+ const byRoot=root=>funcs.filter(o=>o.id.startsWith(root+"("));
+ const observed=supplementalWriterRoots.flatMap(root=>byRoot(root).map(r=>{
+  const edge=adjacency.get(r.id);
+  if(!edge)return {identity:r.id,classification:"missing_catalog_adjacency",transitiveConsumersVerified:false};
+  assert.equal(edge.kind,"function","wrong root adjacency kind");
+  for(const k of ["incoming_edges","outgoing_edges","managed_incoming","managed_outgoing","unidentified_incoming","unidentified_outgoing"])
+   assert.ok(Number.isSafeInteger(edge[k])&&edge[k]>=0,"invalid root adjacency count");
+  for(const k of ["incoming_sha256","outgoing_sha256"])assert.match(edge[k],/^[a-f0-9]{64}$/);
+  return {identity:r.id,incoming:edge.incoming_edges,outgoing:edge.outgoing_edges,
+   managedIncoming:edge.managed_incoming,managedOutgoing:edge.managed_outgoing,
+   unidentifiedIncoming:edge.unidentified_incoming,unidentifiedOutgoing:edge.unidentified_outgoing,
+   incomingDigest:edge.incoming_sha256,outgoingDigest:edge.outgoing_sha256,
+   classification:"catalog_adjacency_counts_only",transitiveConsumersVerified:false};
+ }));
+ const edges=supplementalInternalEdges.map(([caller,target,expectedCalls])=>{
+  const callers=byRoot(caller),targets=byRoot(target);
+  const rows=headers.map((m,i)=>({m,end:headers[i+1]?.index??repairedDump.length}))
+   .filter(({m})=>m[2]==="FUNCTION"&&m[3]==="public"&&m[1].startsWith(caller+"("));
+  const base={caller,target,expectedCalls,callerOverloads:callers.length,targetOverloads:targets.length,dumpSections:rows.length,
+   dynamicConsumersVerified:false,executionVerified:false};
+  if(callers.length!==1||rows.length!==1||targets.length!==1)return {...base,classification:"missing_or_ambiguous_installed_family"};
+  const {m,end}=rows[0],section=repairedDump.slice(m.index+m[0].length,end);
+  const create=section.indexOf("\nCREATE FUNCTION public."+caller+"(");
+  if(create<0)return {...base,classification:"unrecognized_dump_declaration"};
+  const body=/\bAS (\$[a-zA-Z0-9_]*\$)([\s\S]*?)\1;/.exec(section.slice(create));
+  if(!body)return {...base,classification:"unrecognized_dump_body"};
+  const count=[...body[2].matchAll(new RegExp("\\bpublic\\."+target+"\\s*\\(","g"))].length;
+  for(const r of [...callers,...targets])assert.match(r.definition_sha256,/^[a-f0-9]{64}$/);
+  return {...base,callerIdentity:callers[0].id,targetIdentity:targets[0].id,
+   callerDefinition:callers[0].definition_sha256,targetDefinition:targets[0].definition_sha256,
+   callerBodySha256:hash(body[2]),lexicalCallCount:count,
+   classification:count===expectedCalls?"installed_lexical_count_matches_source_review":"installed_lexical_count_requires_review"};
+ });
+ return {scope:"restored catalog adjacency and pg_dump lexical internal edges only",observed,edges,
+  allSourceBoundLexicalCountsMatch:edges.every(e=>e.classification==="installed_lexical_count_matches_source_review"),
+  globalCallerClosureApproved:false,globalLockOrderApproved:false,externalConsumersVerified:false,releaseAuthorized:false};
+}
+
 // Recompose the exact reviewed draft from the archived import and validate the
 // independently observed peer receipt. Do not expose executable draft SQL.
 export function verifyRepairedPackageReceipt(revision,archive,catalog,receipt) {
@@ -204,5 +255,6 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
  console.log("PR359_CBA_REPAIRED_PAYMENT_RECEIPT_DEFINITION_PASS full_catalog_pins=true metadata_unchanged=true mounted_approval_verified=false provider_traffic_verified=false hosted=false release_authorized=false");
  console.log("PR359_CBA_REPAIRED_MAINTENANCE_DEFINITION_PASS full_catalog_pins=true metadata_unchanged=true mounted_transition_verified=false hosted=false release_authorized=false");
  console.log("PR359_CBA_SUPPLEMENTAL_WRITER_ROOT_FINGERPRINTS "+JSON.stringify(classifySupplementalWriterRoots(original,repaired,deltas)));
+ console.log("PR359_CBA_SUPPLEMENTAL_INTERNAL_EDGE_CLASSIFICATION "+JSON.stringify(classifySupplementalInternalEdges(repaired,bytes("repaired-peer-dump.sql").toString("utf8"))));
  console.log("PR359_CBA_REPAIRED_PACKAGE_PEER_PASS deltas=19 ddl_acl_graph_unchanged=true physical_toast_names_normalized=true hosted=false empty_tables="+emptyTables);
 }

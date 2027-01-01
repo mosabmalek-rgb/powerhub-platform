@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
-import {classifySupplementalWriterRoots,supplementalWriterRoots,verifyPeerCatalog,paymentReceiptRepairDefinitionPins,maintenanceRepairDefinitionPins,staffResetBeginRepairDefinitionPins} from "./pr359-cba-verify-repaired-peer.mjs";
+import {classifySupplementalInternalEdges,classifySupplementalWriterRoots,supplementalWriterRoots,verifyPeerCatalog,paymentReceiptRepairDefinitionPins,maintenanceRepairDefinitionPins,staffResetBeginRepairDefinitionPins} from "./pr359-cba-verify-repaired-peer.mjs";
 import {verifyCrossRestoreCatalogs} from "./pr359-cba-join-unparked-schema.mjs";
 
 function physicalToast(catalog,oid,override={}){
@@ -110,4 +110,21 @@ test("supplemental observed roots bind installed definitions, exact deltas and A
  const incomplete=classifySupplementalWriterRoots(absent,structuredClone(absent),[]);
  assert.deepEqual(incomplete.missing,[supplementalWriterRoots[0]]);
  assert.equal(incomplete.allSelectedRootsPresent,false);
+});
+
+test("installed lexical internal edge review distinguishes exact matches, drift and ambiguous targets",()=>{
+ const names=["powerhub_create_subscriber_with_security_deposit","powerhub_record_security_deposit_receipt",
+ "powerhub_financial_gl_correction_readiness","powerhub_financial_gl_reversal_source_proof"];
+ const objects=names.map(n=>({schema:"public",kind:"function",id:n+"(bigint)",definition_sha256:"a".repeat(64)}));
+ const catalog={objects,archivedAlgorithmRootDependencies:[]};
+ const section=(caller,body)=>"-- Name: "+caller+"(bigint); Type: FUNCTION; Schema: public; Owner: postgres\n\nCREATE FUNCTION public."+caller+"(bigint) RETURNS void\n AS $x$\n"+body+"\n$x$;\n";
+ const first=section(names[0],"perform public."+names[1]+"(1);"), second=section(names[2],("perform public."+names[3]+"(1);\n").repeat(2));
+ const report=classifySupplementalInternalEdges(catalog,first+second);
+ assert.equal(report.allSourceBoundLexicalCountsMatch,true);
+ assert.equal(report.globalCallerClosureApproved,false);
+ assert.ok(report.edges.every(e=>!e.executionVerified&&!e.dynamicConsumersVerified));
+ const drift=classifySupplementalInternalEdges(catalog,first+section(names[2],"select 1;"));
+ assert.equal(drift.edges[1].classification,"installed_lexical_count_requires_review");
+ const extra=structuredClone(catalog);extra.objects.push({...objects[1],id:names[1]+"(text)"});
+ assert.equal(classifySupplementalInternalEdges(extra,first+second).edges[0].classification,"missing_or_ambiguous_installed_family");
 });
