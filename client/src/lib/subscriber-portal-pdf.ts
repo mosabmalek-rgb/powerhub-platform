@@ -42,11 +42,33 @@ export async function downloadSubscriberPortalInvoicePdf(data: PortalInvoicePdfD
     <div class=page><header class=head><div><div class=brand>${escapeHtml(data.portal.displayName)}</div><div class=sub>فاتورة استهلاك الطاقة الكهربائية</div></div><div class=badge>${escapeHtml(statusLabel[data.invoice.status] || "فاتورة صادرة")}</div></header><h1 class=title>فاتورة رقم <span dir=ltr>${escapeHtml(data.invoice.invoiceNo)}</span></h1><section class=grid><div class=box><div class=label>بيانات المشترك</div><div class=value>${escapeHtml(data.subscriber.fullName)}</div><div class=muted>رقم مرجعي: <span dir=ltr>${escapeHtml(data.subscriber.subscriberNo)}</span><br>الهاتف: <span dir=ltr>${escapeHtml(data.subscriber.phone)}</span>${data.subscriber.address ? `<br>${escapeHtml(data.subscriber.address)}` : ""}</div></div><div class=box><div class=label>بيانات الفاتورة</div><div class=value>الفترة ${escapeHtml(data.invoice.billingPeriod)}</div><div class=muted>تاريخ الإصدار: ${date(data.invoice.issueDate)}<br>تاريخ الاستحقاق: ${date(data.invoice.dueDate)}</div></div></section><section class=summary><div class=box><div class=label>الاستهلاك</div><div class=value>${currency(data.invoice.consumptionKwh, 3)} <small>kWh</small></div></div><div class=box><div class=label>القراءة السابقة / الحالية</div><div class=value>${currency(data.invoice.previousReading, 3)} / ${currency(data.invoice.currentReading, 3)}</div></div><div class=box><div class=label>الرصيد المتبقي</div><div class="value accent">${currency(data.invoice.balanceDue)} شيكل</div></div></section><table><thead><tr><th>البند</th><th>الكمية</th><th>سعر الوحدة</th><th>المبلغ</th></tr></thead><tbody>${lines}</tbody></table><section class=total><div class=total-row><span>إجمالي الفاتورة</span><b>${currency(data.invoice.totalAmount)} شيكل</b></div><div class=total-row><span>المسدد</span><b>${currency(data.invoice.paidAmount)} شيكل</b></div><div class="total-row total-main"><span>المتبقي للسداد</span><span>${currency(data.invoice.balanceDue)} شيكل</span></div></section><footer class=foot>تم إنشاء هذه الفاتورة إلكترونياً عبر PowerHub · إدارة الطاقة بذكاء</footer></div>`;
   document.body.appendChild(root);
   try {
-    const canvas = await html2canvas(root, { scale: 2, useCORS: true, backgroundColor: "#ffffff", windowWidth: 794 });
+    if (document.fonts?.ready) await document.fonts.ready.catch(() => undefined);
+    const canvas = await html2canvas(root, { scale: 2, useCORS: true, backgroundColor: "#ffffff", windowWidth: 794, windowHeight: Math.max(1123, root.scrollHeight || 0), scrollX: 0, scrollY: 0 });
     const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4", compress: true });
-    const width = 210;
-    const height = (canvas.height * width) / canvas.width;
-    pdf.addImage(canvas.toDataURL("image/png"), "PNG", 0, 0, width, height, undefined, "FAST");
+    const width = pdf.internal.pageSize.getWidth();
+    const pageHeight = pdf.internal.pageSize.getHeight();
+    if (canvas.width < 1 || canvas.height < 1 || !Number.isFinite(width) || width <= 0 || !Number.isFinite(pageHeight) || pageHeight <= 0) {
+      throw new Error("تعذر تجهيز صفحات الفاتورة.");
+    }
+    // A full-width invoice with many line items can exceed one A4 page.
+    // Preserve the original single-page layout when it fits; otherwise copy
+    // contiguous pixel ranges so no line item or final balance is clipped.
+    const pixelsPerPage = Math.floor(pageHeight * canvas.width / width);
+    if (pixelsPerPage < 1) throw new Error("تعذر تجهيز صفحات الفاتورة.");
+    if (canvas.height <= pixelsPerPage) {
+      pdf.addImage(canvas.toDataURL("image/png"), "PNG", 0, 0, width, canvas.height * width / canvas.width, undefined, "FAST");
+    } else {
+      for (let offset = 0; offset < canvas.height; offset += pixelsPerPage) {
+        if (offset > 0) pdf.addPage();
+        const slice = document.createElement("canvas");
+        slice.width = canvas.width;
+        slice.height = Math.min(pixelsPerPage, canvas.height - offset);
+        const context = slice.getContext("2d");
+        if (!context) throw new Error("تعذر تجهيز صفحة الفاتورة.");
+        context.drawImage(canvas, 0, offset, canvas.width, slice.height, 0, 0, slice.width, slice.height);
+        pdf.addImage(slice.toDataURL("image/png"), "PNG", 0, 0, width, slice.height * width / canvas.width, undefined, "FAST");
+      }
+    }
     pdf.save(`فاتورة_${filePart(data.invoice.invoiceNo)}_${filePart(data.subscriber.fullName)}.pdf`);
   } finally {
     root.remove();
