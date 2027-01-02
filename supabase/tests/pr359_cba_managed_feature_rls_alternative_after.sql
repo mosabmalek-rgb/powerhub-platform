@@ -64,6 +64,8 @@ ROLLBACK;
 DO $after$
 BEGIN
  IF EXISTS(SELECT FROM storage.buckets) OR EXISTS(SELECT FROM storage.objects) OR EXISTS(SELECT FROM pg_policy WHERE polrelid IN ('storage.objects'::regclass,'realtime.messages'::regclass))
+ OR EXISTS(SELECT FROM auth.users WHERE id='bcb00000-0000-4000-8000-000000000724'::uuid)
+ OR EXISTS(SELECT FROM public.users WHERE auth_user_id='bcb00000-0000-4000-8000-000000000724'::uuid)
  THEN RAISE EXCEPTION 'CB_A_MANAGED_FEATURE_ROLLBACK_DRIFT'; END IF;
 END $after$;
 \echo PR359_CBA_MANAGED_FEATURE_RLS_ALTERNATIVE_ROLLBACK_PASS policies=11 dependencies=12 private_bucket_metadata=true provider_acl_unchanged=true historical_acl_matched=false semantic_acceptance=false no_objects=true hosted=false

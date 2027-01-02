@@ -8,8 +8,9 @@ CREATE TEMP TABLE cba_managed_support_policy_expected ON COMMIT DROP AS
  JOIN public.tenants t ON t.package_code=p.package_code AND t.slug='cba-chat-privacy-fixture'
  WHERE p.feature_key='support_chat';
 DO $managed_setup$
-DECLARE tenant bigint; package text; actor bigint; conv bigint; msg bigint; object_path text; orphan_path text;
+DECLARE tenant bigint; package text; actor bigint; member_actor bigint; conv bigint; msg bigint; object_path text; orphan_path text;
  own_subject constant uuid:='bcb00000-0000-4000-8000-000000000722'; foreign_subject constant uuid:='bcb00000-0000-4000-8000-000000000723';
+ member_subject constant uuid:='bcb00000-0000-4000-8000-000000000724';
 BEGIN
  IF current_database()<>'pr359_cba_repaired_package_peer' OR current_user<>'postgres' OR session_user<>current_user OR inet_server_addr() IS NOT NULL OR pg_is_in_recovery()
  OR current_setting('cron.launch_active_jobs',true) IS DISTINCT FROM 'off' OR current_setting('cron.database_name',true) IS DISTINCT FROM 'pr359_cba_cron_idle' OR current_setting('pg_net.database_name',true) IS DISTINCT FROM 'pr359_cba_cron_idle'
@@ -34,6 +35,13 @@ BEGIN
  INSERT INTO public.chat_participants(conversation_id,tenant_id,user_id,participant_role) VALUES(conv,tenant,actor,'owner');
  INSERT INTO auth.users(id,email,aud,role) VALUES(foreign_subject,'cba-managed-storage-outsider@example.invalid','authenticated','authenticated');
  INSERT INTO public.users(auth_user_id,name,email,role,account_status) VALUES(foreign_subject,'Synthetic managed-policy outsider','cba-managed-storage-outsider@example.invalid','user','active');
+ -- An ordinary active member of the same tenant is not a conversation participant.
+ INSERT INTO auth.users(id,email,aud,role) VALUES(member_subject,'cba-managed-nonparticipant@example.invalid','authenticated','authenticated');
+ INSERT INTO public.users(auth_user_id,name,email,role,account_status) VALUES(member_subject,'Synthetic managed-policy nonparticipant','cba-managed-nonparticipant@example.invalid','user','active') RETURNING id INTO member_actor;
+ INSERT INTO public.tenant_members(tenant_id,user_id,role,is_active,membership_status) VALUES(tenant,member_actor,'member',true,'active');
+ IF EXISTS(SELECT 1 FROM public.chat_participants cp WHERE cp.conversation_id=conv AND cp.user_id=member_actor) THEN RAISE EXCEPTION 'CB_A_MANAGED_NONPARTICIPANT_FIXTURE_INVALID'; END IF;
+ PERFORM set_config('powerhub.cba_managed_member',member_subject::text,true);
+ PERFORM set_config('powerhub.cba_managed_member_actor',member_actor::text,true);
  object_path:=format('chat/%s/%s/%s/cba-managed-probe.pdf',tenant,conv,msg);
  orphan_path:=format('chat/%s/%s/%s/cba-managed-orphan.pdf',tenant,conv,msg);
  INSERT INTO public.chat_message_attachments(tenant_id,conversation_id,message_id,storage_bucket,storage_path,original_name,mime_type,size_bytes,created_by_user_id)
@@ -77,6 +85,18 @@ BEGIN
  END;
  PERFORM set_config('request.jwt.claims',jsonb_build_object('sub',current_setting('powerhub.cba_managed_foreign'),'role','authenticated')::text,true);
  IF private.chat_rls_can_select_conversation(current_setting('powerhub.cba_managed_conv')::bigint,current_setting('powerhub.cba_managed_tenant')::bigint) OR EXISTS(SELECT 1 FROM storage.objects o WHERE o.bucket_id='powerhub-private' AND o.name IN(path,orphan)) OR EXISTS(SELECT 1 FROM realtime.messages m WHERE m.topic IN(room,'chat:support:queue')) THEN RAISE EXCEPTION 'CB_A_MANAGED_ACCESS_FOREIGN_RLS_BOUNDARY';END IF;
+ -- Prove membership really grants tenant scope; the negative result must
+ -- come from conversation participation, not an invalid or foreign identity.
+ PERFORM set_config('request.jwt.claims',jsonb_build_object('sub',current_setting('powerhub.cba_managed_member'),'role','authenticated')::text,true);
+ IF auth.uid() IS DISTINCT FROM current_setting('powerhub.cba_managed_member')::uuid
+ OR powerhub_private.current_user_id() IS DISTINCT FROM current_setting('powerhub.cba_managed_member_actor')::bigint
+ OR NOT coalesce(current_setting('powerhub.cba_managed_tenant')::bigint=ANY(powerhub_private.current_tenant_ids()),false)
+ THEN RAISE EXCEPTION 'CB_A_MANAGED_NONPARTICIPANT_MEMBERSHIP_INVALID'; END IF;
+ IF private.chat_rls_can_select_conversation(current_setting('powerhub.cba_managed_conv')::bigint,current_setting('powerhub.cba_managed_tenant')::bigint)
+ OR EXISTS(SELECT 1 FROM storage.objects o WHERE o.bucket_id='powerhub-private' AND o.name IN(path,orphan))
+ OR EXISTS(SELECT 1 FROM realtime.messages m WHERE m.topic IN(room,'chat:support:queue'))
+ THEN RAISE EXCEPTION 'CB_A_MANAGED_NONPARTICIPANT_RLS_BOUNDARY'; END IF;
+ RAISE NOTICE 'PR359_CBA_MANAGED_FEATURE_SAME_TENANT_NONPARTICIPANT_PASS active_membership=true participant=false attachment_metadata_denied=true private_realtime_rows_denied=true hosted=false';
 END $managed_auth$;
 RESET ROLE;
 SET LOCAL ROLE anon;
