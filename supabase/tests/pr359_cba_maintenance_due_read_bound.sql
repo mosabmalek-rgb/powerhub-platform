@@ -198,4 +198,72 @@ BEGIN
   RAISE NOTICE 'PR359_CBA_ALERT_DISCOVERY_LOCAL_SNAPSHOT_PAGES_PASS actual_fixture=true families=2 page_size=25 lookahead=1 delta_active_plans=500 exact_same_snapshot_sets=true no_skipped_rows=true read_only=true concurrent_changes_verified=false lock_admission_verified=false physical_cost_verified=false durable_cursor_verified=false activation_authorized=false release_authorized=false';
 END
 $plan_pages$;
+-- The rate evaluator needs the two latest uncorrected hour readings.
+-- A complete-history bound would permanently defer large histories. A
+-- bounded ordered prefix can establish the first two effective rows, but
+-- must preserve UNKNOWN if further raw rows could change an incomplete pair.
+-- Delta history here is synthetic (including future timestamps); this is
+-- source ordering only, not a valid consumption window or alert decision.
+DO $hour_pair$
+DECLARE
+  v_generator bigint; v_cap integer; v_raw_count bigint;
+  v_effective_count bigint; v_reference bigint[]; v_pair bigint[];
+  v_status text;
+BEGIN
+  IF current_database()<>'maintenance_phase_c_test'
+    OR current_user<>'postgres' OR session_user<>current_user
+    OR current_setting('transaction_read_only')<>'on' OR pg_is_in_recovery()
+  THEN RAISE EXCEPTION 'CBA_FUEL_HOUR_PAIR_DISPOSABLE_READ_ONLY'; END IF;
+  IF (SELECT count(*) FROM public.generator_fuel_readings r
+        WHERE r.tenant_id=10 AND r.site_id=100 AND r.generator_id=10000
+          AND r.reading_type='operating_hours' AND r.operation_key LIKE 'delta-bounded-reading-%')<>500
+  THEN RAISE EXCEPTION 'CBA_FUEL_HOUR_PAIR_FIXTURE_UNVERIFIED'; END IF;
+  FOREACH v_generator IN ARRAY ARRAY[10000::bigint,30000::bigint] LOOP
+    -- Existing evaluator order, using the complete effective-query reference
+    -- solely for verification, not as a bounded production path.
+    SELECT coalesce(array_agg(q.id ORDER BY q.recorded_at DESC,q.id DESC),ARRAY[]::bigint[])
+      INTO v_reference FROM (
+        SELECT r.id,r.recorded_at FROM public.generator_fuel_readings r
+        WHERE r.tenant_id=10 AND r.site_id=100 AND r.generator_id=v_generator
+          AND r.reading_type='operating_hours'
+          AND NOT EXISTS(SELECT 1 FROM public.generator_fuel_readings c
+            WHERE c.tenant_id=r.tenant_id AND c.corrects_reading_id=r.id)
+        ORDER BY r.recorded_at DESC,r.id DESC LIMIT 2
+      ) q;
+    IF cardinality(v_reference)<>(CASE WHEN v_generator=10000 THEN 2 ELSE 1 END)
+    THEN RAISE EXCEPTION 'CBA_FUEL_HOUR_PAIR_REFERENCE_UNVERIFIED'; END IF;
+    FOREACH v_cap IN ARRAY ARRAY[1,2] LOOP
+      WITH raw AS MATERIALIZED (
+        SELECT r.id,r.tenant_id,r.recorded_at FROM public.generator_fuel_readings r
+        WHERE r.tenant_id=10 AND r.site_id=100 AND r.generator_id=v_generator
+          AND r.reading_type='operating_hours'
+        ORDER BY r.recorded_at DESC,r.id DESC LIMIT v_cap+1
+      ), prefix AS MATERIALIZED (
+        SELECT * FROM raw ORDER BY recorded_at DESC,id DESC LIMIT v_cap
+      ), effective AS MATERIALIZED (
+        SELECT p.id,p.recorded_at FROM prefix p
+        WHERE NOT EXISTS(SELECT 1 FROM public.generator_fuel_readings c
+          WHERE c.tenant_id=p.tenant_id AND c.corrects_reading_id=p.id)
+        ORDER BY p.recorded_at DESC,p.id DESC LIMIT 2
+      ), sizes AS (
+        SELECT (SELECT count(*) FROM raw) AS n_raw,(SELECT count(*) FROM effective) AS n_effective
+      )
+      SELECT z.n_raw,z.n_effective,
+        CASE WHEN z.n_effective=2 THEN 'two'
+             WHEN z.n_raw<=v_cap THEN 'insufficient' ELSE 'unknown' END,
+        CASE WHEN z.n_effective=2 OR z.n_raw<=v_cap THEN
+          coalesce((SELECT array_agg(e.id ORDER BY e.recorded_at DESC,e.id DESC) FROM effective),ARRAY[]::bigint[])
+        END
+      INTO v_raw_count,v_effective_count,v_status,v_pair FROM sizes z;
+      IF (v_cap=1 AND (v_status IS DISTINCT FROM 'unknown' OR v_pair IS NOT NULL OR v_raw_count<>2))
+        OR (v_cap=2 AND v_generator=10000 AND (v_status IS DISTINCT FROM 'two' OR v_raw_count<>3
+            OR v_effective_count<>2 OR v_pair IS DISTINCT FROM v_reference))
+        OR (v_cap=2 AND v_generator=30000 AND (v_status IS DISTINCT FROM 'insufficient' OR v_raw_count<>2
+            OR v_effective_count<>1 OR v_pair IS DISTINCT FROM v_reference))
+      THEN RAISE EXCEPTION 'CBA_FUEL_HOUR_PAIR_PREFIX_UNVERIFIED'; END IF;
+    END LOOP;
+  END LOOP;
+  RAISE NOTICE 'PR359_CBA_FUEL_HOUR_PAIR_PREFIX_PASS actual_fixture=true delta_history_rows=500 latest_pair_from_two_raw=true corrected_incomplete_pair_unknown=true complete_single_pair_insufficient=true no_rate_decision=true synthetic_future_history=true read_only=true physical_cost_verified=false durable_observation_verified=false activation_authorized=false release_authorized=false';
+END
+$hour_pair$;
 COMMIT;
