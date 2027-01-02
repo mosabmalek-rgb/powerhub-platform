@@ -1,27 +1,27 @@
 {
   "format": "PR359_CB_A_NONLITERAL_CANDIDATE_SOURCE_REVIEW_V1",
-  "reviewed_commit": "33c041ae5df4fc9adc1239249d1dd706efb74469",
+  "reviewed_commit": "5f2b05ce4c4d467c7281c2cfcc1219db6cc650ce",
   "historical_reference_blob": "47476cee7da4e4ab78cf6f43f215b5aa49c1beec",
   "scope": "Exact lexical sites and bounded targets; financial rollback retry and disposable HTTP replay. Non-authorizing.",
   "review": [
     {
       "file": "client/src/pages/SupportCenterPage.tsx",
-      "blob": "4ac296cd98fe1bb6449f0d40a721ab1122effacb",
-      "line": 408,
+      "blob": "9b82314f52f9ac918b4c49441c6f562271735fa7",
+      "line": 431,
       "classification": "unused_local_helper_candidate",
       "targets": [],
-      "observation": "Re-reviewed exact blob after unrelated notification-watch change: one saveAdminRpc declaration; call site and arguments unchanged. Not proof of global dead code."
+      "observation": "Re-reviewed exact blob after unrelated notification-watch change: one saveAdminRpc declaration; call site and arguments unchanged. Not proof of global dead code. Re-reviewed after bounded chat history and selection guard change: exact dynamic invocation, finite RPC targets and arguments unchanged."
     },
     {
       "file": "client/src/pages/SupportCenterPage.tsx",
-      "blob": "4ac296cd98fe1bb6449f0d40a721ab1122effacb",
-      "line": 455,
+      "blob": "9b82314f52f9ac918b4c49441c6f562271735fa7",
+      "line": 480,
       "classification": "local_literal_union",
       "targets": [
         "chat_send_internal_note",
         "chat_send_message"
       ],
-      "observation": "Re-reviewed exact changed SupportCenter blob: the two literal choices and branch-specific arguments are unchanged."
+      "observation": "Re-reviewed exact changed SupportCenter blob: the two literal choices and branch-specific arguments are unchanged. Re-reviewed after bounded chat history and selection guard change: exact dynamic invocation, finite RPC targets and arguments unchanged."
     },
     {
       "file": "server/powerhub-maintenance-router.ts",

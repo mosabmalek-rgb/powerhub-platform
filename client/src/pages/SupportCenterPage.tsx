@@ -7,11 +7,11 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
 import { supabase } from "@/lib/supabase";
-import { compareChatMessageOrder } from "@/lib/chat-message-order";
+import { useChatHistory } from "@/lib/chat-history-window";
 import { trpc } from "@/lib/trpc";
 import { listChatMessageReceipts, watchChatNotificationInbox, subscribeToChatConversation, type ChatReceipt } from "@/lib/chatReceipts";
 import { Check, CheckCheck, Loader2, MessageCircle, RefreshCw, Send, Settings2, ShieldAlert, Trash2, UserRoundCheck } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
 type Conversation = {
@@ -256,7 +256,8 @@ export default function SupportCenterPage({ embedded = false }: SupportCenterPag
   const deleteConversations = trpc.support.deleteConversations.useMutation();
   const transitionConversation = trpc.support.transitionConversation.useMutation();
   const setConversationCategory = trpc.support.setConversationCategory.useMutation();
-  const [messages, setMessages] = useState<MessageRow[]>([]);
+  const history = useChatHistory<MessageRow>(access.data?.allowed === true ? user?.id : null, selectedId, "id,conversation_id,sender_user_id,sender_type,message_type,body,visibility,created_at");
+  const messages = history.rows;
   const visibleMessagesRef = useRef(messages);
   useEffect(() => { visibleMessagesRef.current = messages; }, [messages]);
   const [receipts, setReceipts] = useState<Record<number, ReceiptState>>({});
@@ -277,7 +278,6 @@ export default function SupportCenterPage({ embedded = false }: SupportCenterPag
   const messageEndRef = useRef<HTMLDivElement>(null);
   const messageViewportRef = useRef<HTMLDivElement>(null);
   const audioRef = useRef<AudioContext | null>(null);
-  const lastMessageIdRef = useRef<number | null>(null);
   const playedSoundKeysRef = useRef<Set<string>>(new Set());
 
   function playChatAlertOnce(messageId: number | null, notificationId?: number | null) {
@@ -296,13 +296,13 @@ export default function SupportCenterPage({ embedded = false }: SupportCenterPag
     } catch { /* browser audio may require prior interaction */ }
   }
 
-  async function hydrateReceiptsBatch(messageIds: number[]) {
-    if (!messageIds.length) return;
+  async function hydrateReceiptsBatch(messageIds: number[], scope = history.capture()) {
+    if (!messageIds.length || !history.isCurrent(scope)) return;
     const { data, error } = await supabase
       .from("chat_message_receipts")
       .select("message_id,delivered_at,read_at")
       .in("message_id", messageIds);
-    if (error) return;
+    if (error || !history.isCurrent(scope)) return;
     const states: Record<number, ReceiptState> = {};
     for (const messageId of messageIds) {
       const rows = (data ?? []).filter((row) => Number(row.message_id) === messageId);
@@ -356,7 +356,6 @@ export default function SupportCenterPage({ embedded = false }: SupportCenterPag
       setSelectedIds([]);
       if (selectedId && selectedIds.includes(selectedId)) {
         setSelectedId(null);
-        setMessages([]);
       }
       toast.success(`تم حذف ${result.deletedCount} محادثة.`);
       await refreshQueue();
@@ -366,42 +365,66 @@ export default function SupportCenterPage({ embedded = false }: SupportCenterPag
   }
 
   async function loadMessages(conversationId: number, options: { silent?: boolean } = {}) {
+    const scope = history.capture(conversationId);
+    if (!scope) return;
     const viewport = messageViewportRef.current;
     const wasNearBottom = !viewport || viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 160;
     if (!options.silent) setLoadingMessages(true);
-    const { data, error } = await supabase.from("chat_messages").select("id,conversation_id,sender_user_id,sender_type,message_type,body,visibility,created_at").eq("conversation_id", conversationId).order("created_at", { ascending: true }).order("id", { ascending: true });
-    if (error) toast.error("تعذر تحميل الرسائل.");
-    const loadedMessages = (data ?? []) as MessageRow[];
-    const previousLastId = lastMessageIdRef.current;
-    const previousIds = new Set(messages.map((message) => message.id));
-    const newlyArrivedIncoming = loadedMessages.filter((message) => !previousIds.has(message.id) && message.sender_type === "human" && message.sender_user_id !== user?.id);
-    setMessages(loadedMessages);
-    const newest = loadedMessages[loadedMessages.length - 1];
-    const hasNewIncoming = newlyArrivedIncoming.length > 0 || Boolean(newest && previousLastId !== null && newest.id !== previousLastId && newest.sender_user_id !== user?.id);
-    if (newlyArrivedIncoming.length > 0) playChatAlertOnce(newlyArrivedIncoming[0]?.id ?? null);
-    lastMessageIdRef.current = newest?.id ?? null;
-    const receiptCandidates = loadedMessages
-      .filter((message) => message.sender_user_id === user?.id && message.sender_type === "human")
-      .slice(-50)
-      .map((message) => message.id);
-    await hydrateReceiptsBatch(receiptCandidates);
-    const incoming = loadedMessages.filter((message) => message.sender_type === "human" && message.sender_user_id !== user?.id);
-    if (incoming.length) {
-      const latest = incoming[incoming.length - 1];
-      try {
-        await supabase.rpc("chat_mark_delivered", { p_message_id: latest.id });
-        await supabase.rpc("chat_mark_read", { p_message_id: latest.id });
-      } catch {
-        // Receipt updates remain best-effort.
+    try {
+      const result = await history.loadLatest(conversationId);
+      if (!result || !history.isCurrent(scope)) return;
+      const previousIds = new Set(result.previous.map(message => message.id));
+      const incoming = result.latest.filter(message => message.sender_type === "human" && message.sender_user_id !== user?.id);
+      const newlyArrived = result.initial ? [] : incoming.filter(message => !previousIds.has(message.id));
+      if (newlyArrived.length) playChatAlertOnce(newlyArrived[0].id);
+      const receiptCandidates = result.latest.filter(message => message.sender_user_id === user?.id && message.sender_type === "human").slice(-50).map(message => message.id);
+      await hydrateReceiptsBatch(receiptCandidates, scope);
+      if (!history.isCurrent(scope)) return;
+      const latest = incoming.at(-1);
+      if (latest) {
+        try {
+          await supabase.rpc("chat_mark_delivered", { p_message_id: latest.id });
+          if (!history.isCurrent(scope)) return;
+          await supabase.rpc("chat_mark_read", { p_message_id: latest.id });
+        } catch { /* Receipt updates remain best-effort. */ }
       }
+      if (!history.isCurrent(scope)) return;
+      const { data: currentTags } = await supabase.from("chat_conversation_tags").select("tag_id").eq("conversation_id", conversationId);
+      if (!history.isCurrent(scope)) return;
+      setTagIds((currentTags ?? []).map((row: any) => Number(row.tag_id)));
+      const { data: timelineData } = await supabase.rpc("chat_ticket_timeline", { p_conversation_id: conversationId });
+      if (!history.isCurrent(scope)) return;
+      setTimeline((timelineData ?? []) as typeof timeline);
+      if (result.initial || wasNearBottom || newlyArrived.length) requestAnimationFrame(() => {
+        if (history.isCurrent(scope)) scrollMessagesToEnd("auto");
+      });
+    } catch {
+      if (history.isCurrent(scope) && !options.silent) toast.error("تعذر تحميل الرسائل.");
+    } finally {
+      if (history.isCurrent(scope)) setLoadingMessages(false);
     }
-    const { data: currentTags } = await supabase.from("chat_conversation_tags").select("tag_id").eq("conversation_id", conversationId);
-    setTagIds((currentTags ?? []).map((row: any) => Number(row.tag_id)));
-    const { data: timelineData } = await supabase.rpc("chat_ticket_timeline", { p_conversation_id: conversationId });
-    setTimeline((timelineData ?? []) as typeof timeline);
-    setLoadingMessages(false);
-    if (previousLastId === null || wasNearBottom || hasNewIncoming) requestAnimationFrame(() => scrollMessagesToEnd("auto"));
   }
+
+  async function loadOlderMessages() {
+    const scope = history.capture();
+    const viewport = messageViewportRef.current;
+    const height = viewport?.scrollHeight ?? 0;
+    const top = viewport?.scrollTop ?? 0;
+    if (!scope) return;
+    try {
+      if (await history.loadOlder()) requestAnimationFrame(() => {
+        if (history.isCurrent(scope) && viewport) viewport.scrollTop = top + viewport.scrollHeight - height;
+      });
+    } catch { if (history.isCurrent(scope)) toast.error("تعذر تحميل الرسائل السابقة."); }
+  }
+
+  useLayoutEffect(() => {
+    setReceipts({});
+    setTagIds([]);
+    setTimeline([]);
+    setLoadingMessages(false);
+    setSending(false);
+  }, [selectedId, user?.id, access.data?.allowed]);
 
   async function saveAdminRpc(fn: string, args: Record<string, unknown>, success: string) {
     setAdminWorking(true);
@@ -449,16 +472,19 @@ export default function SupportCenterPage({ embedded = false }: SupportCenterPag
   async function sendMessage() {
     const body = input.trim();
     if (!body || !selectedId || sending) return;
+    const scope = history.capture(selectedId);
+    if (!scope) return;
     setSending(true);
     const rpc = internalNote ? "chat_send_internal_note" : "chat_send_message";
     const args = internalNote ? { p_conversation_id: selectedId, p_body: body, p_client_message_id: crypto.randomUUID() } : { p_conversation_id: selectedId, p_body: body, p_client_message_id: crypto.randomUUID(), p_reply_to_message_id: null };
     const { data, error } = await supabase.rpc(rpc, args);
+    if (!history.isCurrent(scope)) return;
     setSending(false);
     if (error || !data) { toast.error("تعذر إرسال الرسالة."); return; }
-    setMessages((current) => [...current, data as MessageRow]);
+    if (!history.acceptSent(scope, data as MessageRow)) return;
     setInput("");
     setInternalNote(false);
-    requestAnimationFrame(() => scrollMessagesToEnd("smooth"));
+    requestAnimationFrame(() => { if (history.isCurrent(scope)) scrollMessagesToEnd("smooth"); });
     await refreshQueue({ silent: true });
   }
 
@@ -480,32 +506,19 @@ export default function SupportCenterPage({ embedded = false }: SupportCenterPag
   }, [access.data?.allowed, user?.id, filter.status, filter.priority, filter.category]);
 
   useEffect(() => {
-    if (!selectedId) return;
+    if (!selectedId || !access.data?.allowed || !user?.id) return;
+    const scope = history.capture(selectedId);
+    if (!scope) return;
     void loadMessages(selectedId);
     const unsubscribe = subscribeToChatConversation(selectedId, async (event) => {
+      if (!history.isCurrent(scope)) return;
       if (event.event === "chat_receipt" || event.event === "chat_receipt_refresh") {
         await hydrateReceiptsBatch(visibleMessagesRef.current.filter(row =>
           row.conversation_id === selectedId && row.sender_user_id === user?.id
           && (event.event === "chat_receipt_refresh" || row.id === event.message_id)
-        ).slice(-50).map(row => row.id));
+        ).slice(-50).map(row => row.id), scope);
       } else if (event.event === "chat_message") {
-        const { data } = await supabase
-          .from("chat_messages")
-          .select("id,conversation_id,sender_user_id,sender_type,message_type,body,visibility,created_at")
-          .eq("id", event.message_id)
-          .maybeSingle();
-        if (data) {
-          const row = data as MessageRow;
-          setMessages((current) => current.some((item) => item.id === row.id) ? current : [...current, row].sort(compareChatMessageOrder));
-          if (row.sender_type === "human" && row.sender_user_id !== user?.id) {
-            try {
-              await supabase.rpc("chat_mark_delivered", { p_message_id: row.id });
-              await supabase.rpc("chat_mark_read", { p_message_id: row.id });
-            } catch { /* best effort */ }
-            playChatAlertOnce(row.id);
-            requestAnimationFrame(() => scrollMessagesToEnd("smooth"));
-          }
-        }
+        void loadMessages(selectedId, { silent: true });
       }
     }, Boolean(access.data?.allowed));
     const timer = window.setInterval(() => {
@@ -566,7 +579,7 @@ export default function SupportCenterPage({ embedded = false }: SupportCenterPag
                 {!timeline.length && <div className="py-3 text-center text-muted-foreground">لا توجد أحداث مسجلة.</div>}
               </div></div>
             </details>
-            <div ref={messageViewportRef} className="min-h-0 flex-[1.15] overflow-y-auto overscroll-contain rounded-xl border p-5">{loadingMessages ? <div className="grid h-full place-items-center"><Loader2 className="h-6 w-6 animate-spin" /></div> : <div className="space-y-3">{messages.map((message) => { const mine = message.sender_user_id === user?.id && message.sender_type === "human"; const incoming = message.sender_type === "human" && !mine; return <div key={message.id} className={`flex ${mine ? "justify-start" : incoming ? "justify-end" : "justify-center"}`}><div className={`max-w-[86%] rounded-2xl px-4 py-3 ${message.sender_type === "system" ? "bg-muted text-center text-foreground" : mine ? "bg-primary text-primary-foreground" : "border border-border bg-card text-card-foreground"}`}><div className="whitespace-pre-wrap text-sm leading-6">{message.body}</div><div className="mt-1 flex items-center justify-end gap-1 text-[10px]"><span>{new Date(message.created_at).toLocaleString("ar-PS")}</span>{mine ? <ReceiptMark state={receipts[message.id] ?? "sent"} /> : null}</div></div></div>; })}{!messages.length && <div className="py-10 text-center text-sm text-muted-foreground">لا توجد رسائل.</div>}</div>}<div ref={messageEndRef} /></div>
+            <div ref={messageViewportRef} className="min-h-0 flex-[1.15] overflow-y-auto overscroll-contain rounded-xl border p-5">{loadingMessages ? <div className="grid h-full place-items-center"><Loader2 className="h-6 w-6 animate-spin" /></div> : <div className="space-y-3">{history.mayHaveOlder ? <Button variant="outline" size="sm" disabled={history.loadingOlder} onClick={() => void loadOlderMessages()}>تحميل الرسائل السابقة</Button> : null}{messages.map((message) => { const mine = message.sender_user_id === user?.id && message.sender_type === "human"; const incoming = message.sender_type === "human" && !mine; return <div key={message.id} className={`flex ${mine ? "justify-start" : incoming ? "justify-end" : "justify-center"}`}><div className={`max-w-[86%] rounded-2xl px-4 py-3 ${message.sender_type === "system" ? "bg-muted text-center text-foreground" : mine ? "bg-primary text-primary-foreground" : "border border-border bg-card text-card-foreground"}`}><div className="whitespace-pre-wrap text-sm leading-6">{message.body}</div><div className="mt-1 flex items-center justify-end gap-1 text-[10px]"><span>{new Date(message.created_at).toLocaleString("ar-PS")}</span>{mine ? <ReceiptMark state={receipts[message.id] ?? "sent"} /> : null}</div></div></div>; })}{!messages.length && <div className="py-10 text-center text-sm text-muted-foreground">لا توجد رسائل.</div>}</div>}<div ref={messageEndRef} /></div>
             <div className="rounded-xl border bg-muted/20 p-2"><div className="mb-1.5 flex items-center gap-3"><label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={internalNote} onChange={(e) => setInternalNote(e.target.checked)} /> ملاحظة داخلية</label><span className="text-xs text-muted-foreground">{internalNote ? "لن تظهر للعميل" : "ستظهر للعميل"}</span></div><div className="flex gap-2"><Textarea value={input} onChange={(event) => setInput(event.target.value)} placeholder={internalNote ? "اكتب ملاحظة لفريق الدعم..." : "اكتب رد الدعم للعميل..."} className="min-h-[63px]" /><Button className="self-end" onClick={() => void sendMessage()} disabled={sending || !input.trim()}>{sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}</Button></div></div>
           </div>}</CardContent></Card>
         </div>

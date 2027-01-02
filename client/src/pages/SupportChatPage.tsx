@@ -6,7 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Textarea } from "@/components/ui/textarea";
 import { supabase } from "@/lib/supabase";
-import { compareChatMessageOrder } from "@/lib/chat-message-order";
+import { useChatHistory } from "@/lib/chat-history-window";
 import { trpc } from "@/lib/trpc";
 import {
   listChatMessageReceipts,
@@ -15,7 +15,7 @@ import {
   subscribeToChatConversation,
   watchChatNotificationInbox,
 } from "@/lib/chatReceipts";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Check, CheckCheck, Loader2, MessageCircle, Plus, Send, ShieldQuestion, Star } from "lucide-react";
 import { toast } from "sonner";
 
@@ -67,14 +67,14 @@ export default function SupportChatPage() {
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [selectedConversationIds, setSelectedConversationIds] = useState<number[]>([]);
-  const [messages, setMessages] = useState<MessageRow[]>([]);
+  const history = useChatHistory<MessageRow>(isAuthenticated ? user?.id : null, selectedId, "id,conversation_id,sender_user_id,sender_type,message_type,body,created_at,client_message_id");
+  const messages = history.rows;
   const visibleMessagesRef = useRef(messages);
   useEffect(() => { visibleMessagesRef.current = messages; }, [messages]);
   const [receipts, setReceipts] = useState<Record<number, ReceiptState>>({});
   const [input, setInput] = useState("");
   const [loadingConversations, setLoadingConversations] = useState(true);
   const [loadingMessages, setLoadingMessages] = useState(false);
-  const [messagesLoaded, setMessagesLoaded] = useState(false);
   const [sending, setSending] = useState(false);
   const [creating, setCreating] = useState(false);
   const [rating, setRating] = useState(0);
@@ -85,7 +85,6 @@ export default function SupportChatPage() {
   const archiveConversationForSelf = trpc.support.archiveConversationForSelf.useMutation();
   const endRef = useRef<HTMLDivElement>(null);
   const messageViewportRef = useRef<HTMLDivElement>(null);
-  const lastMessageIdRef = useRef<number | null>(null);
   const audioRef = useRef<AudioContext | null>(null);
   const playedSoundKeysRef = useRef<Set<string>>(new Set());
 
@@ -155,13 +154,13 @@ export default function SupportChatPage() {
     } catch { /* browser audio may require prior interaction */ }
   }
 
-  async function hydrateReceiptsBatch(messageIds: number[]) {
-    if (!messageIds.length) return;
+  async function hydrateReceiptsBatch(messageIds: number[], scope = history.capture()) {
+    if (!messageIds.length || !history.isCurrent(scope)) return;
     const { data, error } = await supabase
       .from("chat_message_receipts")
       .select("message_id,delivered_at,read_at")
       .in("message_id", messageIds);
-    if (error) return;
+    if (error || !history.isCurrent(scope)) return;
     const states: Record<number, ReceiptState> = {};
     for (const messageId of messageIds) {
       const rows = (data ?? []).filter((row) => Number(row.message_id) === messageId);
@@ -177,54 +176,57 @@ export default function SupportChatPage() {
   }
 
   async function loadMessages(conversationId: number, options: { initial?: boolean; silent?: boolean } = {}) {
+    const scope = history.capture(conversationId);
+    if (!scope) return;
     if (options.initial) setLoadingMessages(true);
-    const { data, error } = await supabase
-      .from("chat_messages")
-      .select("id,conversation_id,sender_user_id,sender_type,message_type,body,created_at,client_message_id")
-      .eq("conversation_id", conversationId)
-      .order("created_at", { ascending: true }).order("id", { ascending: true });
-    if (error) {
-      if (!options.silent) {
-        toast.error("تعذر تحميل رسائل المحادثة.");
-        setLoadingMessages(false);
+    try {
+      const result = await history.loadLatest(conversationId);
+      if (!result || !history.isCurrent(scope)) return;
+      const previousIds = new Set(result.previous.map(message => message.id));
+      const incoming = result.latest.filter(row => row.sender_user_id !== user?.id && row.sender_type === "human");
+      const newlyArrived = result.initial ? [] : incoming.filter(row => !previousIds.has(row.id));
+      if (newlyArrived.length) {
+        playChatAlertOnce(newlyArrived[0].id);
+        const uncounted = newlyArrived.filter(row => !countedIncomingMessageIds.current.has(row.id));
+        uncounted.forEach(row => countedIncomingMessageIds.current.add(row.id));
+        if (uncounted.length) setUnreadNotificationCount(count => count + uncounted.length);
       }
-      return;
-    }
-    const rows = (data ?? []) as MessageRow[];
-    const previousLastId = lastMessageIdRef.current;
-    const previousIds = new Set(messages.map((message) => message.id));
-    const newlyArrivedIncoming = rows.filter((row) => !previousIds.has(row.id) && row.sender_type === "human" && row.sender_user_id !== user?.id);
-    setMessages(rows);
-    setMessagesLoaded(true);
-    const newest = rows[rows.length - 1];
-    const hasNewIncoming = newlyArrivedIncoming.length > 0 || Boolean(newest && previousLastId !== null && newest.id !== previousLastId && newest.sender_user_id !== user?.id);
-    if (newlyArrivedIncoming.length > 0) {
-      playChatAlertOnce(newlyArrivedIncoming[0]?.id ?? null);
-      const uncounted = newlyArrivedIncoming.filter(row => !countedIncomingMessageIds.current.has(row.id));
-      uncounted.forEach(row => countedIncomingMessageIds.current.add(row.id));
-      if (uncounted.length) setUnreadNotificationCount((count) => count + uncounted.length);
-    }
-    lastMessageIdRef.current = newest?.id ?? null;
-    setLoadingMessages(false);
-    if (!options.silent || hasNewIncoming) {
-      requestAnimationFrame(() => scrollMessagesToEnd("auto"));
-    }
-
-    const incoming = rows.filter((row) => row.sender_user_id !== user?.id && row.sender_type === "human");
-    if (incoming.length) {
-      const latest = incoming[incoming.length - 1];
-      try {
-        await markChatMessageDelivered(latest.id);
-        await markChatMessageRead(latest.id);
-        await supabase.rpc("chat_mark_read_up_to", {
-          p_conversation_id: conversationId,
-          p_message_id: latest.id,
-        });
-      } catch {
-        // Receipt updates remain best-effort; access control remains server-side.
+      if (!options.silent || newlyArrived.length) requestAnimationFrame(() => { if (history.isCurrent(scope)) scrollMessagesToEnd("auto"); });
+      const latest = incoming.at(-1);
+      if (latest && history.isCurrent(scope)) {
+        try {
+          await markChatMessageDelivered(latest.id);
+          if (!history.isCurrent(scope)) return;
+          await markChatMessageRead(latest.id);
+          if (!history.isCurrent(scope)) return;
+          await supabase.rpc("chat_mark_read_up_to", { p_conversation_id: conversationId, p_message_id: latest.id });
+        } catch { /* Receipt updates remain best-effort; access control remains server-side. */ }
       }
+    } catch {
+      if (history.isCurrent(scope) && !options.silent) toast.error("تعذر تحميل رسائل المحادثة.");
+    } finally {
+      if (history.isCurrent(scope)) setLoadingMessages(false);
     }
   }
+
+  async function loadOlderMessages() {
+    const scope = history.capture();
+    const viewport = messageViewportRef.current;
+    const height = viewport?.scrollHeight ?? 0;
+    const top = viewport?.scrollTop ?? 0;
+    if (!scope) return;
+    try {
+      if (await history.loadOlder()) requestAnimationFrame(() => {
+        if (history.isCurrent(scope) && viewport) viewport.scrollTop = top + viewport.scrollHeight - height;
+      });
+    } catch { if (history.isCurrent(scope)) toast.error("تعذر تحميل الرسائل السابقة."); }
+  }
+
+  useLayoutEffect(() => {
+    setReceipts({});
+    setLoadingMessages(false);
+    setSending(false);
+  }, [selectedId, user?.id, isAuthenticated]);
 
   useEffect(() => {
     void loadConversations();
@@ -256,54 +258,37 @@ export default function SupportChatPage() {
   }, [isAuthenticated, user?.id]);
 
   useEffect(() => {
-    if (selectedId === null) return;
-    setMessagesLoaded(false);
+    if (selectedId === null || !isAuthenticated || !user?.id) return;
     setUnreadNotificationCount(0);
     void loadMessages(selectedId, { initial: true });
     const timer = window.setInterval(() => {
       if (document.visibilityState === "visible") void loadMessages(selectedId, { silent: true });
     }, 60_000);
     return () => { window.clearInterval(timer); };
-  }, [selectedId, user?.id]);
+  }, [selectedId, user?.id, isAuthenticated]);
 
   useEffect(() => {
-    if (selectedId === null) return;
+    if (selectedId === null || !isAuthenticated || !user?.id) return;
+    const scope = history.capture(selectedId);
+    if (!scope) return;
     return subscribeToChatConversation(selectedId, async (event) => {
-      if (event.event === "chat_message") {
-        const { data } = await supabase
-          .from("chat_messages")
-          .select("id,conversation_id,sender_user_id,sender_type,message_type,body,created_at,client_message_id")
-          .eq("id", event.message_id)
-          .maybeSingle();
-        if (data) {
-          const row = data as MessageRow;
-          setMessages((current) => current.some((item) => item.id === row.id) ? current : [...current, row].sort(compareChatMessageOrder));
-          if (row.sender_user_id !== user?.id) {
-            try {
-              await markChatMessageDelivered(row.id);
-              await markChatMessageRead(row.id);
-            } catch {
-              // Receipt updates are best-effort; message access remains RLS-protected.
-            }
-          }
-          if (row.sender_user_id !== user?.id) playChatAlertOnce(row.id);
-          requestAnimationFrame(() => scrollMessagesToEnd("smooth"));
-        }
-      }
+      if (!history.isCurrent(scope)) return;
+      if (event.event === "chat_message") void loadMessages(selectedId, { silent: true });
       if (event.event === "chat_receipt" || event.event === "chat_receipt_refresh") {
         await hydrateReceiptsBatch(visibleMessagesRef.current.filter(row =>
           row.conversation_id === selectedId && row.sender_user_id === user?.id
           && (event.event === "chat_receipt_refresh" || row.id === event.message_id)
-        ).slice(-50).map(row => row.id));
+        ).slice(-50).map(row => row.id), scope);
       }
     });
-  }, [selectedId, user?.id]);
+  }, [selectedId, user?.id, isAuthenticated]);
 
   useEffect(() => {
     const outgoingIds = messages.filter((row) => row.sender_user_id === user?.id).slice(-50).map((row) => row.id);
-    if (outgoingIds.length) void hydrateReceiptsBatch(outgoingIds);
+    const scope = history.capture();
+    if (outgoingIds.length) void hydrateReceiptsBatch(outgoingIds, scope);
     const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible" && outgoingIds.length) void hydrateReceiptsBatch(outgoingIds);
+      if (document.visibilityState === "visible" && outgoingIds.length) void hydrateReceiptsBatch(outgoingIds, scope);
     }, 30_000);
     return () => window.clearInterval(timer);
   }, [messages, user?.id]);
@@ -366,6 +351,8 @@ export default function SupportChatPage() {
   async function sendMessage() {
     const body = input.trim();
     if (!body || !selectedId || sending) return;
+    const scope = history.capture(selectedId);
+    if (!scope) return;
     setSending(true);
     const { data, error } = await supabase.rpc("chat_send_message", {
       p_conversation_id: selectedId,
@@ -373,15 +360,16 @@ export default function SupportChatPage() {
       p_client_message_id: crypto.randomUUID(),
       p_reply_to_message_id: null,
     });
+    if (!history.isCurrent(scope)) return;
     setSending(false);
     if (error || !data) {
       toast.error("تعذر إرسال الرسالة.");
       return;
     }
     const row = data as MessageRow;
-    setMessages((current) => current.some((item) => item.id === row.id) ? current : [...current, row]);
+    if (!history.acceptSent(scope, row)) return;
     setInput("");
-    requestAnimationFrame(() => scrollMessagesToEnd("smooth"));
+    requestAnimationFrame(() => { if (history.isCurrent(scope)) scrollMessagesToEnd("smooth"); });
   }
 
   if (loading || loadingConversations) {
@@ -416,9 +404,6 @@ export default function SupportChatPage() {
                 setSelectedConversationIds([]);
                 if (selectedId !== null && archivedIds.includes(selectedId)) {
                   setSelectedId(null);
-                  setMessages([]);
-                  setMessagesLoaded(false);
-                  lastMessageIdRef.current = null;
                 }
                 await loadConversations(false);
                 toast.success("تم حذف المحادثة من قائمتك.");
@@ -449,6 +434,7 @@ export default function SupportChatPage() {
                 {selected.first_response_due_at || selected.resolution_due_at ? <p className="mt-1 text-[11px] text-slate-500">أول استجابة: {selected.first_response_due_at ? formatTime(selected.first_response_due_at) : "—"} · موعد الحل: {selected.resolution_due_at ? formatTime(selected.resolution_due_at) : "—"}</p> : null}
                 {(selected.status === "RESOLVED" || selected.status === "CLOSED") ? <div className="mt-3 flex flex-wrap items-center gap-2"><Button size="sm" variant="outline" onClick={() => void reopenConversation()}>إعادة فتح التذكرة</Button><span className="text-[11px] text-slate-500">يمكن إعادة الفتح ضمن نافذة المتابعة.</span></div> : null}</div><Badge className="bg-emerald-400/10 text-emerald-300">Private Chat</Badge></div></CardHeader>
                 <div ref={messageViewportRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-5"><div className="mx-auto flex max-w-3xl flex-col gap-4">
+                  {history.mayHaveOlder && !loadingMessages ? <Button variant="outline" size="sm" disabled={history.loadingOlder} onClick={() => void loadOlderMessages()}>تحميل الرسائل السابقة</Button> : null}
                   {loadingMessages ? <div className="grid min-h-[420px] place-items-center"><Loader2 className="h-6 w-6 animate-spin text-[#F5B800]" /></div> : messages.map((message) => {
                     const mine = message.sender_user_id === user?.id;
                     const state = receipts[message.id] ?? "sent";
