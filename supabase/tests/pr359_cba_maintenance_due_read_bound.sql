@@ -252,7 +252,7 @@ BEGIN
         CASE WHEN z.n_effective=2 THEN 'two'
              WHEN z.n_raw<=v_cap THEN 'insufficient' ELSE 'unknown' END,
         CASE WHEN z.n_effective=2 OR z.n_raw<=v_cap THEN
-          coalesce((SELECT array_agg(e.id ORDER BY e.recorded_at DESC,e.id DESC) FROM effective),ARRAY[]::bigint[])
+          coalesce((SELECT array_agg(e.id ORDER BY e.recorded_at DESC,e.id DESC) FROM effective e),ARRAY[]::bigint[])
         END
       INTO v_raw_count,v_effective_count,v_status,v_pair FROM sizes z;
       IF (v_cap=1 AND (v_status IS DISTINCT FROM 'unknown' OR v_pair IS NOT NULL OR v_raw_count<>2))
