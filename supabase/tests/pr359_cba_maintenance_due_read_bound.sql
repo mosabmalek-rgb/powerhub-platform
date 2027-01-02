@@ -124,7 +124,7 @@ BEGIN
 END
 $fuel_bound$;
 -- Prospective source discovery only. Within a single local snapshot,
--- walk tiny ordered pages of actual eligible plan/setting rows. The
+-- walk bounded ordered pages of actual eligible plan/setting rows. The
 -- independent complete set below is test-only, never an execution path.
 -- No FOR UPDATE, SKIP LOCKED, claim, cursor persistence or evaluator call.
 DO $plan_pages$
@@ -132,7 +132,7 @@ DECLARE
   v_family text; v_expected text[]; v_seen text[];
   v_prev_tenant bigint; v_prev_site bigint; v_prev_id bigint;
   v_row record; v_page_rows integer; v_pages integer;
-  v_more boolean;
+  v_more boolean; v_page_size constant integer:=25;
 BEGIN
   IF current_database()<>'maintenance_phase_c_test'
     OR current_user<>'postgres' OR session_user<>current_user
@@ -153,8 +153,12 @@ BEGIN
     )
     SELECT coalesce(array_agg(format('%s:%s:%s',tenant_id,site_id,id) ORDER BY tenant_id,site_id,id),ARRAY[]::text[])
       INTO v_expected FROM candidates;
-    IF cardinality(v_expected)<(CASE WHEN v_family='maintenance' THEN 2 ELSE 1 END)
-       OR cardinality(v_expected)>32
+    -- The existing Delta fixture inserts 501 active plans then deletes one.
+    -- Validate that saturation case explicitly rather than require a tiny source.
+    IF (v_family='maintenance' AND (SELECT count(*) FROM public.generator_maintenance_preventive_plans p
+          WHERE p.tenant_id=10 AND p.site_id=100 AND p.is_active AND p.plan_code LIKE 'DELTA-BOUND-PLAN-%')<>500)
+       OR cardinality(v_expected)<(CASE WHEN v_family='maintenance' THEN 500 ELSE 1 END)
+       OR cardinality(v_expected)>32*v_page_size
     THEN RAISE EXCEPTION 'CBA_ALERT_PAGES_FIXTURE_SCOPE_UNVERIFIED'; END IF;
     v_seen:=ARRAY[]::text[]; v_prev_tenant:=NULL; v_prev_site:=NULL; v_prev_id:=NULL; v_pages:=0;
     LOOP
@@ -175,23 +179,23 @@ BEGIN
         )
         SELECT c.tenant_id,c.site_id,c.id FROM candidates c
           WHERE v_prev_tenant IS NULL OR (c.tenant_id,c.site_id,c.id)>(v_prev_tenant,v_prev_site,v_prev_id)
-          ORDER BY c.tenant_id,c.site_id,c.id LIMIT 2
+          ORDER BY c.tenant_id,c.site_id,c.id LIMIT v_page_size+1
       LOOP
         v_page_rows:=v_page_rows+1;
-        IF v_page_rows=1 THEN
+        IF v_page_rows<=v_page_size THEN
           v_seen:=array_append(v_seen,format('%s:%s:%s',v_row.tenant_id,v_row.site_id,v_row.id));
           v_prev_tenant:=v_row.tenant_id; v_prev_site:=v_row.site_id; v_prev_id:=v_row.id;
         ELSE
           v_more:=true;
         END IF;
       END LOOP;
-      IF v_page_rows=0 OR v_page_rows>2 THEN RAISE EXCEPTION 'CBA_ALERT_PAGES_CURSOR_BOUND'; END IF;
+      IF v_page_rows=0 OR v_page_rows>v_page_size+1 THEN RAISE EXCEPTION 'CBA_ALERT_PAGES_CURSOR_BOUND'; END IF;
       EXIT WHEN NOT v_more;
     END LOOP;
-    IF v_seen IS DISTINCT FROM v_expected OR v_pages<>cardinality(v_expected)
+    IF v_seen IS DISTINCT FROM v_expected OR v_pages<>(cardinality(v_expected)+v_page_size-1)/v_page_size
     THEN RAISE EXCEPTION 'CBA_ALERT_PAGES_SOURCE_ORDER_MISMATCH'; END IF;
   END LOOP;
-  RAISE NOTICE 'PR359_CBA_ALERT_DISCOVERY_LOCAL_SNAPSHOT_PAGES_PASS actual_fixture=true families=2 page_size=1 lookahead=1 exact_same_snapshot_sets=true no_skipped_rows=true read_only=true concurrent_changes_verified=false lock_admission_verified=false physical_cost_verified=false durable_cursor_verified=false activation_authorized=false release_authorized=false';
+  RAISE NOTICE 'PR359_CBA_ALERT_DISCOVERY_LOCAL_SNAPSHOT_PAGES_PASS actual_fixture=true families=2 page_size=25 lookahead=1 delta_active_plans=500 exact_same_snapshot_sets=true no_skipped_rows=true read_only=true concurrent_changes_verified=false lock_admission_verified=false physical_cost_verified=false durable_cursor_verified=false activation_authorized=false release_authorized=false';
 END
 $plan_pages$;
 COMMIT;
