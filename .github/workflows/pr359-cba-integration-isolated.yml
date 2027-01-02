@@ -772,6 +772,9 @@ jobs:
           for fixture in "${files[@]}"; do
             psql -X -w -d "$db" -v ON_ERROR_STOP=1 -f "supabase/tests/$fixture"
           done
+          if [[ "$DOMAIN" == hr-delta ]]; then
+            bash scripts/pr359-cba-hr-attendance-rank-witness.sh
+          fi
           printf 'PR359_CBA_OPERATIONAL_DOMAIN_PASS domain=%s revision=%s fixtures=%s; local source-level only\n' "$DOMAIN" "$GITHUB_SHA" "${#files[@]}"
       - name: Remove disposable PostgreSQL
         if: always()
