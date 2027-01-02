@@ -41,7 +41,7 @@ async function exactSubscriberQuota(admin: ReturnType<typeof supabaseAdmin>, ten
 
 async function tenantFeatureSnapshot(tenantId: number) {
   const admin = supabaseAdmin();
-  const [tenantResult, ownerResult, subscriptionResult, sitesResult, subscribersResult, membersResult, controlsResult, policiesResult, addonsResult, paymentDocumentationAccessResult, supportChatPolicyResult, aiAssistantPolicyResult, quotaResults] = await Promise.all([
+  const [tenantResult, ownerResult, subscriptionResult, sitesResult, subscribersResult, membersResult, controlsResult, policiesResult, addonsResult, paymentDocumentationAccessResult, portalLogoAccessResult, supportChatPolicyResult, aiAssistantPolicyResult, quotaResults] = await Promise.all([
     admin.from("tenants").select("id,name,status,slug,created_at").eq("id",tenantId).maybeSingle(),
     admin.from("tenant_owner_profiles").select("tenant_id,owner_user_id,full_name,phone,email,company_name").eq("tenant_id",tenantId).maybeSingle(),
     admin.from("tenant_subscriptions").select("id,package_code,status,started_at,ends_at,billing_cycle").eq("tenant_id",tenantId).order("created_at",{ascending:false}).limit(1).maybeSingle(),
@@ -52,6 +52,7 @@ async function tenantFeatureSnapshot(tenantId: number) {
     admin.from("package_feature_policies").select("package_code,feature_key,policy,default_limit,limit_mode").order("feature_key"),
     admin.from("tenant_addon_requests").select("id,addon_code,quantity,status,billing_mode,source,starts_at,ends_at,duration_days").eq("tenant_id",tenantId).eq("status","approved").order("ends_at",{ascending:true}).limit(200),
     admin.rpc("powerhub_payment_documentation_access",{p_tenant_id:tenantId}),
+    admin.rpc("powerhub_subscriber_portal_logo_access",{p_tenant_id:tenantId}),
     admin.rpc("powerhub_resolve_tenant_feature_policy",{p_tenant_id:tenantId,p_feature_key:"support_chat"}),
     admin.rpc("powerhub_resolve_tenant_feature_policy",{p_tenant_id:tenantId,p_feature_key:"powerhub_ai_assistant"}),
     Promise.all([
@@ -61,7 +62,7 @@ async function tenantFeatureSnapshot(tenantId: number) {
       admin.rpc("powerhub_effective_tenant_quota",{p_tenant_id:tenantId,p_resource:"sms"}),
     ]),
   ]);
-  const errors = [tenantResult.error,ownerResult.error,subscriptionResult.error,sitesResult.error,subscribersResult.error,membersResult.error,controlsResult.error,policiesResult.error,addonsResult.error,paymentDocumentationAccessResult.error,supportChatPolicyResult.error,aiAssistantPolicyResult.error, ...quotaResults.map((result:any)=>result.error)].filter(Boolean);
+  const errors = [tenantResult.error,ownerResult.error,subscriptionResult.error,sitesResult.error,subscribersResult.error,membersResult.error,controlsResult.error,policiesResult.error,addonsResult.error,paymentDocumentationAccessResult.error,portalLogoAccessResult.error,supportChatPolicyResult.error,aiAssistantPolicyResult.error, ...quotaResults.map((result:any)=>result.error)].filter(Boolean);
   if (errors.length) throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"تعذر تحميل مصفوفة ميزات صاحب المولد."});
   let subscriberQuota: ReturnType<typeof parseSubscriberQuotaSummary>;
   try {
@@ -88,9 +89,16 @@ async function tenantFeatureSnapshot(tenantId: number) {
     subscriberQuota,
     effectiveFeatureStates: {
       subscriber_management: subscriberQuota.eligible && subscriberQuota.enabled,
-      payment_documentation: Boolean(paymentDocumentationAccessResult.data?.[0]?.allowed),
+      payment_documentation: paymentDocumentationAccessResult.data?.[0]?.allowed === true,
+      subscriber_portal_logo: portalLogoAccessResult.data?.[0]?.allowed === true,
       support_chat: supportChatPolicyResult.data?.[0]?.enabled === true,
       powerhub_ai_assistant: aiAssistantPolicyResult.data?.[0]?.enabled === true,
+    },
+    // These two package policies are resolved from the same specialized RPCs
+    // used by the actual product, not inferred from legacy generic policy rows.
+    effectiveFeaturePolicies: {
+      payment_documentation: paymentDocumentationAccessResult.data?.[0]?.policy ?? null,
+      subscriber_portal_logo: portalLogoAccessResult.data?.[0]?.policy ?? null,
     },
     effectiveQuotas: {
       subscriber_management: subscriberQuota.limit,
