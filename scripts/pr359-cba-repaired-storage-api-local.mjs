@@ -186,6 +186,13 @@ END $scope$;
     require(denied.error && !denied.data && [403,404].includes(code));
   }
   await verifyOwner();
+  // Explicit opt-in reuses the same independently verified fresh local stack.
+  // No production event, scheduler, provider, or new privilege is involved.
+  const realtime = process.env.POWERHUB_CBA_LOCAL_REALTIME_PROOF === "true"
+    ? await (await import("./pr359-cba-repaired-realtime-local.mjs")).verifyRepairedRealtime({
+        binding, api, owner, ids, onStage: value => { stage = value; },
+      })
+    : null;
   stage = "final-custody";
   require(isDeepStrictEqual(metadata(), providerBefore));
   require(sql(`SELECT (SELECT count(*) FROM auth.users)=2 AND (SELECT count(*) FROM public.users)=2
@@ -193,13 +200,15 @@ END $scope$;
     AND (SELECT count(*) FROM storage.objects)=1 AND (SELECT count(*) FROM public.chat_message_attachments)=1;`) === "t");
   return { ...base, outcome:"PASS", repairedPolicySameDb:true, actualStorageApi:true,
     actualAuthenticatedRead:true, outsiderDenied:true, anonymousDenied:true,
-    providerAclUnchanged:true, bytesSha256:sha(bytes) };
+    providerAclUnchanged:true, bytesSha256:sha(bytes), ...(realtime ? {realtime} : {}) };
 }
 
 try {
   const result = await main();
   fs.writeFileSync(out, JSON.stringify(result)+"\n", { flag:"wx", mode:0o600 });
   console.log("PR359_CBA_REPAIRED_STORAGE_AUTHENTICATED_READ_PASS same_db=true actual_bytes=true outsider_denied=true anon_denied=true protected_app_read=false hosted=false");
+  if (result.realtime?.actualRealtimeTransport === true)
+    console.log("PR359_CBA_REPAIRED_REALTIME_POSITIVE_TRANSPORT_PASS private_room=true private_inbox=true actual_message=true actual_delivered=true actual_read=true actual_inbox=true actual_app_decoder=true synthetic_only=true hosted=false release_authorized=false");
 } catch {
   if (stage.startsWith("synthetic-auth-") && diagnosticSql) {
     try {

@@ -751,6 +751,8 @@ jobs:
       - name: Verify actual repaired private Storage read with synthetic GoTrue identities
         if: success() && contains(github.event.head_commit.message, '[repaired-storage]')
         continue-on-error: true
+        env:
+          POWERHUB_CBA_LOCAL_REALTIME_PROOF: ${{ contains(github.event.head_commit.message, '[native-realtime]') }}
         run: pnpm exec tsx scripts/pr359-cba-repaired-storage-api-local.mjs
       - name: Upload dedicated repaired Storage API receipt
         if: always() && contains(github.event.head_commit.message, '[repaired-storage]')
