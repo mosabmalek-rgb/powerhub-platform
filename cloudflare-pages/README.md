@@ -10,6 +10,13 @@ Set `POWERHUB_APPROVED_SUPABASE_ORIGIN` and `VITE_SUPABASE_URL` to the same
 independently verified canonical clean project origin, and use that project's
 public `VITE_SUPABASE_PUBLISHABLE_KEY`. Run `node cloudflare-pages/build.mjs`.
 The command emits `dist/public` with the worker, headers and routes; it does not deploy.
+The local build refuses artifacts exceeding documented [Pages Free upload
+limits](https://developers.cloudflare.com/pages/platform/limits/) or the
+[uncompressed Worker size limit](https://developers.cloudflare.com/workers/platform/limits/).
+It writes an exact, deterministic aggregate fingerprint and size receipt to
+`dist/pages-artifact-readiness.json` outside the public directory. This is a
+size/provenance check only, not a CPU, startup, connectivity, request quota,
+provider, or release decision.
 The worker binds the exact build origin and public key. Its Content Security Policy permits HTTPS
 and secure Realtime WebSockets only to that exact Supabase project, not the
 provider wildcard. This does not prove a hosted Realtime subscription.

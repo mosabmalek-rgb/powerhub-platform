@@ -6,6 +6,8 @@ import { once } from "node:events";
 import { request as httpRequest } from "node:http";
 import test from "node:test";
 import { gzipSync } from "node:zlib";
+import { fileURLToPath } from "node:url";
+import { assertPagesUploadBounds, inspectPagesUploadArtifact, pagesFreeUploadLimits } from "./artifact-readiness.mjs";
 
 const bundle = new URL("../dist/public/_worker.js", import.meta.url);
 const bytes = readFileSync(bundle);
@@ -175,4 +177,27 @@ test("the compiled worker boots actual Express on loopback and keeps scheduled s
   }
   delete globalThis[Symbol.for(bridgeName)];
  }
+});
+
+test("exact built Pages artifact fits documented Free upload sizes and carries non-authorizing custody", () => {
+ const dir = fileURLToPath(new URL("../dist/public", import.meta.url));
+ const observed = inspectPagesUploadArtifact(dir, sourceRevision);
+ const receipt = JSON.parse(readFileSync(new URL("../dist/pages-artifact-readiness.json", import.meta.url), "utf8"));
+ assert.deepEqual(receipt, observed);
+ assert.equal(observed.revision, sourceRevision);
+ assert.equal(observed.workerBytes, bytes.length);
+ assert.equal(observed.workerGzipBytes, gzipSync(bytes).length);
+ assert.match(observed.artifactTreeSha256, /^[a-f0-9]{64}$/);
+ assert.equal(observed.uploadSizeChecksPassed, true);
+ for (const flag of ["hostConnectivityVerified", "startupBudgetVerified", "runtimeCpuBudgetVerified", "dailyRequestBudgetVerified", "deploymentAuthorized", "releaseAuthorized"]) assert.equal(observed[flag], false);
+});
+
+test("Free upload validator rejects each exceeded boundary without confusing compressed size or usage quotas", () => {
+ const atLimit = { staticFileCount: pagesFreeUploadLimits.staticFiles, largestStaticAssetBytes: pagesFreeUploadLimits.singleStaticAssetBytes, workerBytes: pagesFreeUploadLimits.workerUncompressedBytes };
+ assert.doesNotThrow(() => assertPagesUploadBounds(atLimit));
+ assert.throws(() => assertPagesUploadBounds({ ...atLimit, staticFileCount: atLimit.staticFileCount + 1 }), /file count/);
+ assert.throws(() => assertPagesUploadBounds({ ...atLimit, largestStaticAssetBytes: atLimit.largestStaticAssetBytes + 1 }), /single static asset/);
+ assert.throws(() => assertPagesUploadBounds({ ...atLimit, workerBytes: atLimit.workerBytes + 1 }), /uncompressed Worker size/);
+ assert.throws(() => assertPagesUploadBounds({ ...atLimit, workerBytes: 0 }), /incomplete/);
+ assert.throws(() => assertPagesUploadBounds({ ...atLimit, staticFileCount: NaN }), /Invalid/);
 });
