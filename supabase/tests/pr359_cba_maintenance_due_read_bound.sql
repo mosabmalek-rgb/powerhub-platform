@@ -123,4 +123,75 @@ BEGIN
   RAISE NOTICE 'PR359_CBA_FUEL_LOW_LEVEL_READ_BOUND_PASS actual_fixture=true cap1_unknown=true cap32_complete=true ordinary_episode_consistent=true measured_liters=8 read_only=true physical_cost_verified=false rate_window_bound_verified=false global_settings_bound_verified=false durable_observation_verified=false activation_authorized=false release_authorized=false';
 END
 $fuel_bound$;
+-- Prospective source discovery only. Within a single local snapshot,
+-- walk tiny ordered pages of actual eligible plan/setting rows. The
+-- independent complete set below is test-only, never an execution path.
+-- No FOR UPDATE, SKIP LOCKED, claim, cursor persistence or evaluator call.
+DO $plan_pages$
+DECLARE
+  v_family text; v_expected text[]; v_seen text[];
+  v_prev_tenant bigint; v_prev_site bigint; v_prev_id bigint;
+  v_row record; v_page_rows integer; v_pages integer;
+  v_more boolean;
+BEGIN
+  IF current_database()<>'maintenance_phase_c_test'
+    OR current_user<>'postgres' OR session_user<>current_user
+    OR current_setting('transaction_read_only')<>'on' OR pg_is_in_recovery()
+  THEN RAISE EXCEPTION 'CBA_ALERT_PAGES_DISPOSABLE_READ_ONLY'; END IF;
+  FOREACH v_family IN ARRAY ARRAY['maintenance','fuel'] LOOP
+    WITH candidates AS (
+      SELECT p.tenant_id,p.site_id,p.id
+        FROM public.generator_maintenance_preventive_plans p
+        WHERE v_family='maintenance' AND p.is_active
+      UNION ALL
+      SELECT s.tenant_id,s.site_id,s.id
+        FROM public.generator_fuel_alert_settings s
+        JOIN public.generators g ON g.tenant_id=s.tenant_id AND g.site_id=s.site_id AND g.id=s.generator_id
+        JOIN public.inventory_warehouses w ON w.tenant_id=s.tenant_id AND w.site_id=s.site_id AND w.id=s.tank_warehouse_id
+        WHERE v_family='fuel' AND s.is_enabled
+          AND (s.low_level_threshold_liters IS NOT NULL OR s.abnormal_litres_per_hour_threshold IS NOT NULL)
+    )
+    SELECT coalesce(array_agg(format('%s:%s:%s',tenant_id,site_id,id) ORDER BY tenant_id,site_id,id),ARRAY[]::text[])
+      INTO v_expected FROM candidates;
+    IF cardinality(v_expected)<CASE WHEN v_family='maintenance' THEN 2 ELSE 1 END
+       OR cardinality(v_expected)>32
+    THEN RAISE EXCEPTION 'CBA_ALERT_PAGES_FIXTURE_SCOPE_UNVERIFIED'; END IF;
+    v_seen:=ARRAY[]::text[]; v_prev_tenant:=NULL; v_prev_site:=NULL; v_prev_id:=NULL; v_pages:=0;
+    LOOP
+      v_pages:=v_pages+1; v_page_rows:=0; v_more:=false;
+      IF v_pages>32 THEN RAISE EXCEPTION 'CBA_ALERT_PAGES_TEST_BOUND'; END IF;
+      FOR v_row IN
+        WITH candidates AS (
+          SELECT p.tenant_id,p.site_id,p.id
+            FROM public.generator_maintenance_preventive_plans p
+            WHERE v_family='maintenance' AND p.is_active
+          UNION ALL
+          SELECT s.tenant_id,s.site_id,s.id
+            FROM public.generator_fuel_alert_settings s
+            JOIN public.generators g ON g.tenant_id=s.tenant_id AND g.site_id=s.site_id AND g.id=s.generator_id
+            JOIN public.inventory_warehouses w ON w.tenant_id=s.tenant_id AND w.site_id=s.site_id AND w.id=s.tank_warehouse_id
+            WHERE v_family='fuel' AND s.is_enabled
+              AND (s.low_level_threshold_liters IS NOT NULL OR s.abnormal_litres_per_hour_threshold IS NOT NULL)
+        )
+        SELECT c.tenant_id,c.site_id,c.id FROM candidates c
+          WHERE v_prev_tenant IS NULL OR (c.tenant_id,c.site_id,c.id)>(v_prev_tenant,v_prev_site,v_prev_id)
+          ORDER BY c.tenant_id,c.site_id,c.id LIMIT 2
+      LOOP
+        v_page_rows:=v_page_rows+1;
+        IF v_page_rows=1 THEN
+          v_seen:=array_append(v_seen,format('%s:%s:%s',v_row.tenant_id,v_row.site_id,v_row.id));
+          v_prev_tenant:=v_row.tenant_id; v_prev_site:=v_row.site_id; v_prev_id:=v_row.id;
+        ELSE
+          v_more:=true;
+        END IF;
+      END LOOP;
+      IF v_page_rows=0 OR v_page_rows>2 THEN RAISE EXCEPTION 'CBA_ALERT_PAGES_CURSOR_BOUND'; END IF;
+      EXIT WHEN NOT v_more;
+    END LOOP;
+    IF v_seen IS DISTINCT FROM v_expected OR v_pages<>cardinality(v_expected)
+    THEN RAISE EXCEPTION 'CBA_ALERT_PAGES_SOURCE_ORDER_MISMATCH'; END IF;
+  END LOOP;
+  RAISE NOTICE 'PR359_CBA_ALERT_DISCOVERY_LOCAL_SNAPSHOT_PAGES_PASS actual_fixture=true families=2 page_size=1 lookahead=1 exact_same_snapshot_sets=true no_skipped_rows=true read_only=true concurrent_changes_verified=false lock_admission_verified=false physical_cost_verified=false durable_cursor_verified=false activation_authorized=false release_authorized=false';
+END
+$plan_pages$;
 COMMIT;
