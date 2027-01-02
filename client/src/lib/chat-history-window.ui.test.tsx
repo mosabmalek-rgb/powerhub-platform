@@ -80,7 +80,7 @@ beforeEach(() => {
   const realSetInterval = window.setInterval.bind(window);
   vi.spyOn(window, "setInterval").mockImplementation((handler, ms, ...args) => {
     if (ms === 60000 && typeof handler === "function") interval = handler as () => void;
-    return realSetInterval(handler, ms, ...args);
+    return realSetInterval(handler, ms, ...args) as unknown as ReturnType<typeof window.setInterval>;
   });
   Object.defineProperty(HTMLElement.prototype, "scrollTo", { configurable: true, value: vi.fn() });
   vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
