@@ -358,6 +358,11 @@ BEGIN
   THEN RAISE EXCEPTION 'CBA_MAINTENANCE_INDEX_DISPOSABLE_FIXTURE_ONLY'; END IF;
 END
 $index_guard$;
+-- The Delta fixture inserts hundreds of rows immediately before this test.
+-- Refresh only the disposable table statistics before either observation.
+-- ANALYZE may update local planner statistics beyond transaction rollback;
+-- the fixture database is disposable and no application data is changed.
+ANALYZE public.generator_fuel_readings;
 DO $index_plan$
 DECLARE
   v_query constant text:='SELECT id,tenant_id,reading_value FROM public.generator_fuel_readings
@@ -398,7 +403,7 @@ BEGIN
   IF v_before_rows<3 OR v_after_rows<3 THEN RAISE EXCEPTION 'CBA_MAINTENANCE_INDEX_PLAN_UNOBSERVED'; END IF;
   -- A plan may legitimately vary with statistics/cost settings. Never claim
   -- a fixture bound when the candidate was not selected or still sorts.
-  RAISE NOTICE 'PR359_CBA_MAINTENANCE_INDEX_PLAN_OBSERVED actual_fixture=true prefix_equal=true raw_before_output_rows=% raw_after_output_rows=% sort_before=% sort_after=% candidate_selected=% fixture_prefix_plan_bounded=% correction_lookup_cost_verified=false runtime_budget_verified=false rollback_only=true activation_authorized=false release_authorized=false',
+  RAISE NOTICE 'PR359_CBA_MAINTENANCE_INDEX_PLAN_OBSERVED actual_fixture=true prefix_equal=true fresh_disposable_statistics=true raw_before_output_rows=% raw_after_output_rows=% sort_before=% sort_after=% candidate_selected=% fixture_prefix_plan_bounded=% correction_lookup_cost_verified=false runtime_budget_verified=false rollback_only=true activation_authorized=false release_authorized=false',
     v_before_rows,v_after_rows,v_before_sort,v_after_sort,v_candidate_selected,
     (v_candidate_selected AND NOT v_after_sort AND v_after_rows=3);
 END
