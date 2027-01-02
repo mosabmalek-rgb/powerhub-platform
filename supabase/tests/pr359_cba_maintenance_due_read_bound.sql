@@ -153,7 +153,7 @@ BEGIN
     )
     SELECT coalesce(array_agg(format('%s:%s:%s',tenant_id,site_id,id) ORDER BY tenant_id,site_id,id),ARRAY[]::text[])
       INTO v_expected FROM candidates;
-    IF cardinality(v_expected)<CASE WHEN v_family='maintenance' THEN 2 ELSE 1 END
+    IF cardinality(v_expected)<(CASE WHEN v_family='maintenance' THEN 2 ELSE 1 END)
        OR cardinality(v_expected)>32
     THEN RAISE EXCEPTION 'CBA_ALERT_PAGES_FIXTURE_SCOPE_UNVERIFIED'; END IF;
     v_seen:=ARRAY[]::text[]; v_prev_tenant:=NULL; v_prev_site:=NULL; v_prev_id:=NULL; v_pages:=0;
