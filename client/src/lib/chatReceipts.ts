@@ -1,4 +1,5 @@
 import { supabase } from "./supabase";
+import { startChatInboxWatch } from "./chat-notification-watch";
 import { decodeChatConversationEvent, decodeChatNotificationEvent, type ChatConversationEvent, type ChatNotificationEvent } from "./chat-realtime-event";
 
 export type ChatReceipt = {
@@ -111,4 +112,34 @@ export function subscribeToChatNotifications(
 
   void channel.subscribe();
   return () => void supabase.removeChannel(channel);
+}
+
+/** Refreshes the ordinary RLS-protected inbox even if native Realtime cannot join. */
+export function watchChatNotificationInbox(
+  userId: number,
+  onSnapshot: (rows: ChatInboxNotification[], initial: boolean) => void,
+  onNew: (rows: ChatInboxNotification[]) => void,
+) {
+  return startChatInboxWatch({
+    userId,
+    load: async () => {
+      const { data, error } = await supabase
+        .from("chat_inbox_notifications").select("*").eq("user_id", userId)
+        .order("created_at", { ascending: false }).order("id", { ascending: false }).limit(20);
+      if (error) throw error;
+      return (data ?? []) as ChatInboxNotification[];
+    },
+    subscribe: refresh => subscribeToChatNotifications(userId, refresh),
+    visible: () => document.visibilityState === "visible",
+    schedule: refresh => {
+      const timer = window.setInterval(refresh, 60_000);
+      return () => window.clearInterval(timer);
+    },
+    watchVisibility: refresh => {
+      document.addEventListener("visibilitychange", refresh);
+      return () => document.removeEventListener("visibilitychange", refresh);
+    },
+    onSnapshot,
+    onNew,
+  });
 }

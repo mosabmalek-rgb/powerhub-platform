@@ -9,7 +9,7 @@ import { Input } from "@/components/ui/input";
 import { supabase } from "@/lib/supabase";
 import { compareChatMessageOrder } from "@/lib/chat-message-order";
 import { trpc } from "@/lib/trpc";
-import { listChatMessageReceipts, listChatNotifications, subscribeToChatNotifications, subscribeToChatConversation, type ChatReceipt } from "@/lib/chatReceipts";
+import { listChatMessageReceipts, watchChatNotificationInbox, subscribeToChatConversation, type ChatReceipt } from "@/lib/chatReceipts";
 import { Check, CheckCheck, Loader2, MessageCircle, RefreshCw, Send, Settings2, ShieldAlert, Trash2, UserRoundCheck } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
@@ -465,18 +465,18 @@ export default function SupportCenterPage({ embedded = false }: SupportCenterPag
   useEffect(() => {
     if (!access.data?.allowed) return;
     void refreshQueue({ silent: true });
-    void listChatNotifications(20).then((rows) => setNotificationCount(rows.filter((row) => !row.read_at).length)).catch(() => undefined);
     const fallbackTimer = window.setInterval(() => {
       if (document.visibilityState === "visible") void refreshQueue({ silent: true });
     }, 60_000);
-    if (!user?.id) return;
-    const notificationUnsubscribe = subscribeToChatNotifications(user.id, (payload) => {
-        setNotificationCount((count) => count + 1);
-        playChatAlertOnce(payload.message_id ?? null, payload.notification_id);
-        toast.info("وصلت رسالة دعم جديدة.");
-        void refreshQueue({ silent: true });
-      });
-    return () => { notificationUnsubscribe(); window.clearInterval(fallbackTimer); };
+    const notificationUnsubscribe = user?.id ? watchChatNotificationInbox(user.id, rows => {
+      setNotificationCount(rows.filter(row => !row.read_at).length);
+    }, rows => {
+      const newest = rows[rows.length - 1];
+      if (newest) playChatAlertOnce(newest.message_id, newest.id);
+      toast.info("وصلت رسالة دعم جديدة.");
+      void refreshQueue({ silent: true });
+    }) : undefined;
+    return () => { notificationUnsubscribe?.(); window.clearInterval(fallbackTimer); };
   }, [access.data?.allowed, user?.id, filter.status, filter.priority, filter.category]);
 
   useEffect(() => {

@@ -13,6 +13,7 @@ import {
   markChatMessageDelivered,
   markChatMessageRead,
   subscribeToChatConversation,
+  watchChatNotificationInbox,
 } from "@/lib/chatReceipts";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, CheckCheck, Loader2, MessageCircle, Plus, Send, ShieldQuestion, Star } from "lucide-react";
@@ -80,6 +81,7 @@ export default function SupportChatPage() {
   const [feedbackComment, setFeedbackComment] = useState("");
   const [ratingSaving, setRatingSaving] = useState(false);
   const [unreadNotificationCount, setUnreadNotificationCount] = useState(0);
+  const countedIncomingMessageIds = useRef(new Set<number>());
   const archiveConversationForSelf = trpc.support.archiveConversationForSelf.useMutation();
   const endRef = useRef<HTMLDivElement>(null);
   const messageViewportRef = useRef<HTMLDivElement>(null);
@@ -198,7 +200,9 @@ export default function SupportChatPage() {
     const hasNewIncoming = newlyArrivedIncoming.length > 0 || Boolean(newest && previousLastId !== null && newest.id !== previousLastId && newest.sender_user_id !== user?.id);
     if (newlyArrivedIncoming.length > 0) {
       playChatAlertOnce(newlyArrivedIncoming[0]?.id ?? null);
-      setUnreadNotificationCount((count) => count + newlyArrivedIncoming.length);
+      const uncounted = newlyArrivedIncoming.filter(row => !countedIncomingMessageIds.current.has(row.id));
+      uncounted.forEach(row => countedIncomingMessageIds.current.add(row.id));
+      if (uncounted.length) setUnreadNotificationCount((count) => count + uncounted.length);
     }
     lastMessageIdRef.current = newest?.id ?? null;
     setLoadingMessages(false);
@@ -227,19 +231,28 @@ export default function SupportChatPage() {
   }, [isAuthenticated]);
 
   useEffect(() => {
+    countedIncomingMessageIds.current.clear();
+    setUnreadNotificationCount(0);
     if (!isAuthenticated || !user?.id) return;
-    let unsubscribe: (() => void) | undefined;
-    void import("@/lib/chatReceipts").then(async ({ listChatNotifications, subscribeToChatNotifications }) => {
-      const rows = await listChatNotifications(20).catch(() => []);
-      setUnreadNotificationCount(rows.filter((row) => !row.read_at).length);
-      unsubscribe = subscribeToChatNotifications(user.id, (payload) => {
-        setUnreadNotificationCount((count) => count + 1);
-        playChatAlertOnce(payload.message_id ?? null, payload.notification_id);
-        toast.info("وصلت رسالة دعم جديدة.");
-        void loadConversations(false);
+    return watchChatNotificationInbox(user.id, (rows, initial) => {
+      if (initial) {
+        const unread = rows.filter(row => !row.read_at);
+        unread.forEach(row => { if (row.message_id !== null) countedIncomingMessageIds.current.add(row.message_id); });
+        setUnreadNotificationCount(unread.length);
+      }
+    }, rows => {
+      const uncounted = rows.filter(row => {
+        if (row.message_id === null) return true;
+        if (countedIncomingMessageIds.current.has(row.message_id)) return false;
+        countedIncomingMessageIds.current.add(row.message_id);
+        return true;
       });
+      if (uncounted.length) setUnreadNotificationCount(count => count + uncounted.length);
+      const newest = rows[rows.length - 1];
+      if (newest) playChatAlertOnce(newest.message_id, newest.id);
+      toast.info("وصلت رسالة دعم جديدة.");
+      void loadConversations(false);
     });
-    return () => { unsubscribe?.(); };
   }, [isAuthenticated, user?.id]);
 
   useEffect(() => {
