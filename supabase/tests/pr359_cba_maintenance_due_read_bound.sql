@@ -266,4 +266,77 @@ BEGIN
   RAISE NOTICE 'PR359_CBA_FUEL_HOUR_PAIR_PREFIX_PASS actual_fixture=true delta_history_rows=500 latest_pair_from_two_raw=true corrected_incomplete_pair_unknown=true complete_single_pair_insufficient=true no_rate_decision=true synthetic_future_history=true read_only=true physical_cost_verified=false durable_observation_verified=false activation_authorized=false release_authorized=false';
 END
 $hour_pair$;
+-- A full-history maximum is unnecessary when the largest effective
+-- reading is already present in a bounded descending prefix. MAX ignores
+-- NULLs. If every observed prefix row was corrected and there is lookahead,
+-- deliberately withhold the result, even when the stored generator value is
+-- known. This is source arithmetic only, not a maintenance execution decision.
+DO $maintenance_max_prefix$
+DECLARE
+  v_generator bigint; v_cap integer; v_raw_count bigint; v_first_corrected boolean;
+  v_prior numeric; v_reference numeric; v_prefix_max numeric; v_result numeric;
+  v_status text; v_unknown_seen boolean:=false; v_large_exact boolean:=false;
+BEGIN
+  IF current_database()<>'maintenance_phase_c_test' OR current_user<>'postgres'
+    OR session_user<>current_user OR current_setting('transaction_read_only')<>'on'
+    OR pg_is_in_recovery()
+  THEN RAISE EXCEPTION 'CBA_MAINTENANCE_MAX_PREFIX_DISPOSABLE_ONLY'; END IF;
+  FOREACH v_generator IN ARRAY ARRAY[10000::bigint,30000::bigint] LOOP
+    SELECT g.operating_hours INTO STRICT v_prior FROM public.generators g
+    WHERE g.tenant_id=10 AND g.site_id=100 AND g.id=v_generator;
+    -- Independent complete source reference, identical to the ordinary
+    -- evaluator's MAX and correction predicate. Never a production scan plan.
+    SELECT greatest(coalesce(v_prior,0),coalesce(max(r.reading_value),0))
+      INTO v_reference FROM public.generator_fuel_readings r
+      WHERE r.tenant_id=10 AND r.site_id=100 AND r.generator_id=v_generator
+        AND r.reading_type='operating_hours'
+        AND NOT EXISTS(SELECT 1 FROM public.generator_fuel_readings c
+          WHERE c.tenant_id=r.tenant_id AND c.corrects_reading_id=r.id);
+    SELECT EXISTS(SELECT 1 FROM public.generator_fuel_readings c
+        WHERE c.tenant_id=q.tenant_id AND c.corrects_reading_id=q.id)
+      INTO STRICT v_first_corrected
+      FROM (SELECT r.id,r.tenant_id FROM public.generator_fuel_readings r
+        WHERE r.tenant_id=10 AND r.site_id=100 AND r.generator_id=v_generator
+          AND r.reading_type='operating_hours' AND r.reading_value IS NOT NULL
+        ORDER BY r.reading_value DESC,r.id DESC LIMIT 1) q;
+    FOREACH v_cap IN ARRAY ARRAY[1,2] LOOP
+      WITH raw AS MATERIALIZED (
+        SELECT r.id,r.tenant_id,r.reading_value FROM public.generator_fuel_readings r
+        WHERE r.tenant_id=10 AND r.site_id=100 AND r.generator_id=v_generator
+          AND r.reading_type='operating_hours' AND r.reading_value IS NOT NULL
+        ORDER BY r.reading_value DESC,r.id DESC LIMIT v_cap+1
+      ), prefix AS MATERIALIZED (
+        SELECT * FROM raw ORDER BY reading_value DESC,id DESC LIMIT v_cap
+      ), effective AS MATERIALIZED (
+        SELECT p.reading_value FROM prefix p
+        WHERE NOT EXISTS(SELECT 1 FROM public.generator_fuel_readings c
+          WHERE c.tenant_id=p.tenant_id AND c.corrects_reading_id=p.id)
+      ), sizes AS (
+        SELECT (SELECT count(*) FROM raw) AS n_raw,
+          (SELECT max(e.reading_value) FROM effective e) AS effective_max
+      )
+      SELECT z.n_raw,z.effective_max,
+        CASE WHEN z.effective_max IS NOT NULL OR z.n_raw<=v_cap THEN 'exact' ELSE 'unknown' END,
+        CASE WHEN z.effective_max IS NOT NULL OR z.n_raw<=v_cap
+          THEN greatest(coalesce(v_prior,0),coalesce(z.effective_max,0)) END
+      INTO v_raw_count,v_prefix_max,v_status,v_result FROM sizes z;
+      IF v_raw_count>v_cap+1 OR
+        (v_status='exact' AND v_result IS DISTINCT FROM v_reference) OR
+        (v_status='unknown' AND (v_result IS NOT NULL OR v_prefix_max IS NOT NULL OR v_raw_count<=v_cap))
+      THEN RAISE EXCEPTION 'CBA_MAINTENANCE_MAX_PREFIX_RESULT_MISMATCH'; END IF;
+      IF v_cap=1 AND v_first_corrected AND v_raw_count=2 THEN
+        IF v_status<>'unknown' THEN RAISE EXCEPTION 'CBA_MAINTENANCE_MAX_PREFIX_CORRECTED_NOT_DEFERRED'; END IF;
+        v_unknown_seen:=true;
+      END IF;
+      IF v_generator=10000 AND v_status='exact' AND v_raw_count=v_cap+1 THEN v_large_exact:=true; END IF;
+      IF v_generator=30000 AND v_cap=2 AND (v_raw_count<>2 OR v_status<>'exact' OR v_result IS DISTINCT FROM 98::numeric)
+      THEN RAISE EXCEPTION 'CBA_MAINTENANCE_MAX_PREFIX_SMALL_HISTORY_MISMATCH'; END IF;
+    END LOOP;
+  END LOOP;
+  IF NOT v_large_exact OR NOT v_unknown_seen THEN
+    RAISE EXCEPTION 'CBA_MAINTENANCE_MAX_PREFIX_FIXTURE_MISSING_CASE';
+  END IF;
+  RAISE NOTICE 'PR359_CBA_MAINTENANCE_MAX_PREFIX_PASS actual_fixture=true large_history_exact_with_bounded_prefix=true corrected_top_unknown=true complete_corrected_history_exact=true read_only=true physical_cost_verified=false execution_authorized=false activation_authorized=false release_authorized=false';
+END
+$maintenance_max_prefix$;
 COMMIT;
