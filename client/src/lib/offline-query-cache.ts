@@ -1,3 +1,4 @@
+import { projectScopedOfflineDatabase } from "./offline-auth";
 import type { Query, QueryClient } from "@tanstack/react-query";
 import superjson from "superjson";
 import { isOfflineCacheableQueryKey, isDeltaSyncBackedQueryKey, isOfflineDashboardSnapshotQueryKey, isOfflineDashboardRevisionQueryKey, isSafeFilteredOperationalSnapshot, isSafePurchaseDetailSnapshot, isSafeSupplierLedgerStatementSnapshot, isSafeSupplierPayablesAgingSnapshot } from "./offline-query-policy";
@@ -68,7 +69,7 @@ function assertIndexedDb() {
 function openDatabase() {
   assertIndexedDb();
   return new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open(DATABASE_NAME, DATABASE_VERSION);
+    const request = indexedDB.open(projectScopedOfflineDatabase(DATABASE_NAME), DATABASE_VERSION);
     request.onupgradeneeded = () => {
       const database = request.result;
       if (!database.objectStoreNames.contains(QUERY_STORE)) database.createObjectStore(QUERY_STORE, { keyPath: "key" });

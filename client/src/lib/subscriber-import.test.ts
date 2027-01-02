@@ -90,3 +90,19 @@ describe("تحضير استيراد المشتركين", () => {
     expect(make("12.523").errors.join(" ")).toContain("منزلتين عشريتين");
   });
 });
+
+it("validates optional non-financial imported deposit statistics",()=>{
+ const base={fullName:"CB-A import",phone:"+970599000099",address:"",subscriptionType:"سكني"};
+ for(const value of ["0","125.50","12.5",""])expect(prepareSubscriberImport([{...base,importedDepositStatistic:value}])[0].status).toBe("ready");
+ for(const value of ["-1","1.234","1e5","NaN","1000000000000"])expect(prepareSubscriberImport([{...base,importedDepositStatistic:value}])[0].status).toBe("error");
+});
+
+it("normalizes Arabic and Persian decimal notation without accepting grouping or excessive precision", () => {
+  const base = { fullName: "مشترك تجريبي", phone: "+970599000099", address: "", subscriptionType: "سكني" };
+  expect(prepareSubscriberImport([{ ...base, openingReading: "۱۲٫۳۴", importedDepositStatistic: "١٢٥٫٥" }])[0])
+    .toMatchObject({ status: "ready", openingReading: "12.34", importedDepositStatistic: "125.5" });
+  for (const value of ["١٬٠٠٠", "-١", "١٢٫٣٤٥", "١e٢"]) {
+    expect(prepareSubscriberImport([{ ...base, openingReading: value }])[0].status).toBe("error");
+    expect(prepareSubscriberImport([{ ...base, importedDepositStatistic: value }])[0].status).toBe("error");
+  }
+});

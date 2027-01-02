@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "decision": "EXTERNAL_SCHEDULER_DESIGN_APPROVED",
+  "ownerDecisionAt": "2026-12-31T21:31:49+02:00",
+  "scope": "Design only: prospective free external scheduling with full PowerHub features; no activation or deployment",
+  "chosenPath": {
+    "externalScheduler": true,
+    "proveNoUseOfInternalSupabaseWorkers": true,
+    "proveLegacyCustodyAndNoDuplicateSends": true,
+    "fullFeatureIsolatedOperationalVerificationRequired": true,
+    "measureBoundedExternalExecution": true
+  },
+  "evidence": {
+    "revision": "4c7e51c0038ca8875ee31325fe7ea12ebbca6e3c",
+    "unifiedRunId": 53023420250,
+    "sourceInventoryAndSchemaOnlyProofNotSufficient": true,
+    "physicalWorkerIsolationVerified": false
+  },
+  "acceptance": {
+    "ownerDesignApproved": true,
+    "physicalWorkerGatePassed": false,
+    "semanticWorkerSafetyAcceptance": false,
+    "fullFeatureIntegrationProven": false,
+    "cutoverAuthorized": false,
+    "hostedInstallAuthorized": false,
+    "releaseAuthorized": false
+  },
+  "remainingVerification": [
+    "Establish separate independently reviewed semantic worker-safety contract on exact disposable target, not a relaxation of existing physical-worker gate.",
+    "Verify no legacy jobs or callbacks can send, no internal worker extension or queue use during representative normal app operations, with full provider custody and no real provider sends in test.",
+    "Bound every external scheduling phase including finalization, audit and continuation; measure actual platform limits and do not blindly retry ambiguous delivery.",
+    "Only after evidence and scope-specific acceptance consider activation and release on independently verified target."
+  ]
+}

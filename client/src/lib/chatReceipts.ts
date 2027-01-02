@@ -1,4 +1,6 @@
 import { supabase } from "./supabase";
+import { startChatInboxWatch } from "./chat-notification-watch";
+import { decodeChatConversationEvent, decodeChatNotificationEvent, type ChatConversationEvent, type ChatNotificationEvent } from "./chat-realtime-event";
 
 export type ChatReceipt = {
   id: number;
@@ -73,48 +75,26 @@ export async function listChatMessageReceipts(messageId: number): Promise<ChatRe
   return (data ?? []) as ChatReceipt[];
 }
 
-type ChatConversationEvent =
-  | {
-      event: "chat_message";
-      message_id: number;
-      conversation_id: number;
-      created_at: string;
-    }
-  | {
-      event: "chat_receipt";
-      message_id: number;
-      conversation_id: number;
-      user_id: number;
-      delivered_at: string | null;
-      read_at: string | null;
-    };
-
-type ChatNotificationEvent = {
-  event: "chat_notification";
-  notification_id: number;
-  conversation_id: number;
-  message_id: number | null;
-  created_at: string;
-};
-
 export function subscribeToChatConversation(
   conversationId: number,
   onEvent: (payload: ChatConversationEvent) => void,
+  includeSupportQueue = false,
 ) {
-  const channel = supabase.channel(`chat:conversation:${conversationId}`, {
-    config: { private: true },
+  // The staff-only topic is needed for internal-note invalidations. Never
+  // subscribe to it from ordinary user chat; the database policy also gates it.
+  const topics = [`chat:conversation:${conversationId}`, ...(includeSupportQueue ? ["chat:support:queue"] : [])];
+  const channels = topics.map(topic => {
+    const channel = supabase.channel(topic, { config: { private: true } });
+    for (const event of ["chat_message", "chat_receipt", "chat_receipt_refresh"] as const) {
+      channel.on("broadcast", { event }, ({ payload }) => {
+        const decoded = decodeChatConversationEvent(event, conversationId, payload);
+        if (decoded) onEvent(decoded);
+      });
+    }
+    void channel.subscribe();
+    return channel;
   });
-
-  channel.on("broadcast", { event: "chat_message" }, ({ payload }) => {
-    onEvent({ event: "chat_message", ...(payload as Omit<Extract<ChatConversationEvent, { event: "chat_message" }>, "event">) });
-  });
-
-  channel.on("broadcast", { event: "chat_receipt" }, ({ payload }) => {
-    onEvent({ event: "chat_receipt", ...(payload as Omit<Extract<ChatConversationEvent, { event: "chat_receipt" }>, "event">) });
-  });
-
-  void channel.subscribe();
-  return () => void supabase.removeChannel(channel);
+  return () => { for (const channel of channels) void supabase.removeChannel(channel); };
 }
 
 export function subscribeToChatNotifications(
@@ -126,9 +106,40 @@ export function subscribeToChatNotifications(
   });
 
   channel.on("broadcast", { event: "chat_notification" }, ({ payload }) => {
-    onNotification({ event: "chat_notification", ...(payload as Omit<ChatNotificationEvent, "event">) });
+    const event = decodeChatNotificationEvent(userId, payload);
+    if (event) onNotification(event);
   });
 
   void channel.subscribe();
   return () => void supabase.removeChannel(channel);
+}
+
+/** Refreshes the ordinary RLS-protected inbox even if native Realtime cannot join. */
+export function watchChatNotificationInbox(
+  userId: number,
+  onSnapshot: (rows: ChatInboxNotification[], initial: boolean) => void,
+  onNew: (rows: ChatInboxNotification[]) => void,
+) {
+  return startChatInboxWatch({
+    userId,
+    load: async () => {
+      const { data, error } = await supabase
+        .from("chat_inbox_notifications").select("*").eq("user_id", userId)
+        .order("created_at", { ascending: false }).order("id", { ascending: false }).limit(20);
+      if (error) throw error;
+      return (data ?? []) as ChatInboxNotification[];
+    },
+    subscribe: refresh => subscribeToChatNotifications(userId, refresh),
+    visible: () => document.visibilityState === "visible",
+    schedule: refresh => {
+      const timer = window.setInterval(refresh, 60_000);
+      return () => window.clearInterval(timer);
+    },
+    watchVisibility: refresh => {
+      document.addEventListener("visibilitychange", refresh);
+      return () => document.removeEventListener("visibilitychange", refresh);
+    },
+    onSnapshot,
+    onNew,
+  });
 }

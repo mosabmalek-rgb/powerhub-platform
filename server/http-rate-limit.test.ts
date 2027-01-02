@@ -8,7 +8,7 @@ vi.mock("./supabase-admin", () => ({
   supabaseAdmin: () => ({ rpc: state.rpc }),
 }));
 
-import { hashRateLimitKey, httpRateLimitMiddleware } from "./http-rate-limit";
+import { consumeHttpRateLimit, hashRateLimitKey, httpRateLimitMiddleware } from "./http-rate-limit";
 
 function responseRecorder() {
   const response: any = {
@@ -56,6 +56,32 @@ describe("HTTP rate-limit hardening", () => {
     expect(first).toBe(hashRateLimitKey("mobile-login-ip", "203.0.113.10"));
     expect(first).not.toBe(hashRateLimitKey("mobile-login-email-ip", "203.0.113.10"));
     expect(first).not.toContain("203.0.113.10");
+  });
+
+  it("preserves scoped admission identity when only a synthetic provider key changes", async () => {
+    const inputs = [
+      { scope:"mobile-login-ip", windowSeconds:600, maxAttempts:20 },
+      { scope:"mobile-login-email-ip", keyMaterial:"fixture@example.invalid|203.0.113.10", windowSeconds:900, maxAttempts:8 },
+    ];
+    const counts = new Map<string, number>();
+    state.rpc.mockImplementation(async (_name: string, args: { p_key_hash: string; p_max_attempts: number }) => {
+      const bucket = args.p_key_hash;
+      const n = (counts.get(bucket) ?? 0) + 1;
+      counts.set(bucket, n);
+      return { data: n <= args.p_max_attempts, error: null };
+    });
+    vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "synthetic-provider-credential-before-rotation");
+    for (const config of inputs) {
+      for(let n=0;n<config.maxAttempts;n++){
+        expect(await consumeHttpRateLimit({ req: request as never, ...config })).toBe(true);
+      }
+    }
+    vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "synthetic-provider-credential-after-rotation");
+    for (const config of inputs) {
+      expect(await consumeHttpRateLimit({ req: request as never, ...config })).toBe(false);
+    }
+    expect(counts.size).toBe(2);
+    expect([...counts.values()]).toEqual([21, 9]);
   });
 
   it("fails closed when no valid server-side HMAC secret is configured", () => {

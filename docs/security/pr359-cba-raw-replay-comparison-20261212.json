@@ -1,0 +1,44 @@
+{
+  "format": "powerhub-cba-raw-replay-observation-v1",
+  "cli": {
+    "revision": "d79b87f1606a7e8cc95f5fba9bad71271dae51a8",
+    "run": 48987007544,
+    "artifact": 16622266833,
+    "sha256": "1536b2ceaeb7538865575469eab69833464bda157b44acd583ea8ba4d5b8c305"
+  },
+  "probe": {
+    "revision": "229e607f0466604e90d6e3d1489ce95a1cfb21df",
+    "run": 48987011014,
+    "artifact": 16622577155,
+    "sha256": "0b3709140414bb514839b49ef6f497a012c7f873b592f50f542f32f82a855c41"
+  },
+  "rootObjects": {
+    "cli": 1022,
+    "probe": 1022,
+    "exact": 1022,
+    "changed": 0,
+    "cliOnly": 0,
+    "probeOnly": 0
+  },
+  "globalMetadata": {
+    "schemas": true,
+    "reviewedColumnLayouts": true,
+    "creationDefaults": true,
+    "managedRootDependencyEdges": true,
+    "managedChildDependencyEdges": true,
+    "archivedAlgorithmRootDependencies": false
+  },
+  "archivedAdjacency": {
+    "exact": 908,
+    "changed": 114,
+    "changedKind": "relation",
+    "changedFields": [
+      "incoming_sha256"
+    ],
+    "edgeCountsEqual": true,
+    "structuralCauseProven": false
+  },
+  "historicalProvenanceApproved": false,
+  "ownershipApproved": false,
+  "releaseAuthorized": false
+}

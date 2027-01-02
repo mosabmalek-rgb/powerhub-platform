@@ -100,15 +100,24 @@ function TenantPermissionRouteGate({ children }: { children: React.ReactNode }) 
   });
   const isDocumentationRoute = location === "/payment-documentation" ||
     location === "/payment-documentation/review";
+  // A capability alone does not establish that the tenant has enabled the feature.
+  // Resolve its live entitlement before offering a documentation landing route.
+  const accessVerified = access.isFetchedAfterMount === true;
+  const canUseDocumentation = accessVerified && !access.isError && (
+    tenantMenuRouteAllowed("/payment-documentation", access.data?.role, access.data?.permissions, access.data?.usesPermissionOverride) ||
+    tenantMenuRouteAllowed("/payment-documentation/review", access.data?.role, access.data?.permissions, access.data?.usesPermissionOverride)
+  );
+  const needsDocumentationFallback = location === "/workspace" && canUseDocumentation && !tenantMenuRouteAllowed(
+    location, access.data?.role, access.data?.permissions, access.data?.usesPermissionOverride,
+  );
   const paymentDocumentation = trpc.powerhub.paymentDocumentation.access.useQuery(
     { siteId },
-    { enabled: siteId > 0 && isDocumentationRoute, staleTime: 0,
+    { enabled: siteId > 0 && (isDocumentationRoute || needsDocumentationFallback), staleTime: 0,
       refetchOnMount: "always", refetchOnReconnect: true },
   );
   // Cached TanStack Query / DashboardLayout initialData is not a fresh permission
   // decision. Wait for a server response after this page gate mounts before
   // rendering child routes, including after a branch or user switch.
-  const accessVerified = access.isFetchedAfterMount === true;
   const documentationVerified = !isDocumentationRoute ||
     paymentDocumentation.isFetchedAfterMount === true;
   const ready = Boolean(!sites.isPending && !sites.isError && siteId &&
@@ -118,18 +127,23 @@ function TenantPermissionRouteGate({ children }: { children: React.ReactNode }) 
     access.data?.usesPermissionOverride,
   ) && (!isDocumentationRoute || (documentationVerified &&
     paymentDocumentation.data?.allowed === true && !paymentDocumentation.isError));
+  const documentationFallbackAllowed = paymentDocumentation.isFetchedAfterMount === true &&
+    paymentDocumentation.data?.allowed === true && !paymentDocumentation.isError;
+  const awaitingDocumentationLanding = location === "/workspace" && needsDocumentationFallback &&
+    !paymentDocumentation.isError && (paymentDocumentation.isPending || !paymentDocumentation.isFetchedAfterMount);
   const fallback = access.data && firstPermittedTenantRoute(
     access.data.role, access.data.permissions, access.data.usesPermissionOverride,
+    documentationFallbackAllowed,
   );
 
   useEffect(() => {
     // Login currently targets /workspace. Send constrained E47 staff to their
     // first actual operation instead of displaying a dashboard they cannot use.
-    if (ready && !allowed && location === "/workspace" && fallback &&
+    if (ready && !allowed && !awaitingDocumentationLanding && location === "/workspace" && fallback &&
       fallback !== location && !isDocumentationRoute) setLocation(fallback);
-  }, [ready, allowed, location, fallback, isDocumentationRoute, setLocation]);
+  }, [ready, allowed, location, fallback, isDocumentationRoute, awaitingDocumentationLanding, setLocation]);
 
-  if (sites.isPending || (siteId > 0 && (access.isPending || (!access.isError && !accessVerified))) ||
+  if (awaitingDocumentationLanding || sites.isPending || (siteId > 0 && (access.isPending || (!access.isError && !accessVerified))) ||
       (isDocumentationRoute && (paymentDocumentation.isPending ||
         (!paymentDocumentation.isError && !documentationVerified)))) {
     return <main className="grid min-h-screen place-items-center bg-[#0D1117] text-slate-200" role="status" dir="rtl">جارٍ التحقق من صلاحيات الصفحة…</main>;

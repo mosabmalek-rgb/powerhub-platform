@@ -1,14 +1,15 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import React from "react";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
+import { supplierCorrectionReplayBusyNotice } from "@shared/supplier-correction-replay";
 import FinancialSupplierPaymentCorrectionWorkspace from "./FinancialSupplierPaymentCorrectionWorkspace";
 
 const state=vi.hoisted(()=>({
   online:true, actor:4, perms:["manageSupplierPayments","reverseSupplierPayments","viewFinancialReports"],
   queueError:false,sourceVerified:true,sourceFetching:false,request:vi.fn(),approve:vi.fn(),
-  refetch:vi.fn(),invalidate:vi.fn().mockResolvedValue(undefined),
+  onApproveError:undefined as undefined|((error:unknown)=>void),refetch:vi.fn(),invalidate:vi.fn().mockResolvedValue(undefined),
 }));
 const query=(data:unknown,error=false,fetching=false)=>({
   data,isLoading:false,isFetching:fetching,isError:error,
@@ -56,9 +57,10 @@ vi.mock("@/lib/trpc",()=>({
         financialSupplierPaymentCorrectionRequest:{useMutation:()=>({
           mutate:state.request,isPending:false,
         })},
-        financialSupplierPaymentCorrectionApprovePost:{useMutation:()=>({
-          mutate:state.approve,isPending:false,
-        })},
+        financialSupplierPaymentCorrectionApprovePost:{useMutation:(options:{onError:(error:unknown)=>void})=>{
+          state.onApproveError=options.onError;
+          return {mutate:state.approve,isPending:false};
+        }},
       },
     },
   },
@@ -128,6 +130,18 @@ describe("B4.16 interactive maker/checker UX with mocked authenticated RPC",()=>
     expect(state.approve).toHaveBeenCalledWith({
       siteId:1,correctionId:101,confirmIndependentReview:true,
     });
+  });
+  it("refreshes after contention and requires explicit review again without another mutation",()=>{
+    mount();fireEvent.click(screen.getByRole("button",{name:"فتح تصحيح GL"}));
+    fireEvent.click(screen.getByRole("button",{name:"مراجعة الطلب"}));
+    fireEvent.click(screen.getByRole("checkbox",{name:/تحققت كمراجع مستقل/}));
+    const approval=screen.getByRole("button",{name:"اعتماد التصحيح الموثق"});
+    fireEvent.click(approval);
+    act(()=>state.onApproveError?.({data:{code:"CONFLICT"},message:supplierCorrectionReplayBusyNotice}));
+    expect(screen.getByText(supplierCorrectionReplayBusyNotice)).toBeInTheDocument();
+    expect(state.refetch).toHaveBeenCalledTimes(1);
+    expect(approval).toBeDisabled();
+    expect(state.approve).toHaveBeenCalledTimes(1);
   });
   it("fails closed on reviewer queue errors",()=>{
     state.queueError=true;mount();

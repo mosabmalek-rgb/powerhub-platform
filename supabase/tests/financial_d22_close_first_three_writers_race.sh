@@ -14,22 +14,27 @@ dead_before="$(sql "SELECT deadlocks FROM pg_stat_database WHERE datname=current
 [[ "$dead_before" =~ ^[0-9]+$ ]] || exit 1
 
 # Hold the ACTUAL close transaction open after it takes its period lock.
-psql -XAt --no-psqlrc -v ON_ERROR_STOP=1 --dbname "$PGDATABASE" \
+PGAPPNAME=cba_d22_close psql -XAt --no-psqlrc -v ON_ERROR_STOP=1 --dbname "$PGDATABASE" \
  -c "SELECT pg_backend_pid()" -c "BEGIN" \
- -c "SELECT pg_advisory_xact_lock($key)" \
  -c "SELECT public.powerhub_financial_accrual_period_lock(901,9101,'2026-03',9902)->>'status'" \
- -c "SELECT pg_sleep(6)" -c "COMMIT" >"$dir/close" 2>&1 &
+ -c "SELECT pg_sleep(10)" -c "COMMIT" >"$dir/close" 2>&1 &
 closer=$!
 held=0
 for i in $(seq 1 80);do
- if [[ "$(sql "SELECT NOT pg_try_advisory_lock($key)")" == t ]];then held=1;break;fi
+ if [[ "$(sql "SELECT EXISTS(
+  SELECT 1 FROM pg_stat_activity a JOIN pg_locks l USING (pid)
+  WHERE a.datname=current_database() AND a.application_name='cba_d22_close'
+    AND a.wait_event='PgSleep' AND l.locktype='advisory' AND l.granted
+    AND l.mode='ExclusiveLock' AND l.objsubid=1
+    AND l.classid::bigint=(($key >> 32) & 4294967295::bigint)
+    AND l.objid::bigint=($key & 4294967295::bigint))")" == t ]];then held=1;break;fi
  sleep .05
 done
 if [[ "$held" != 1 ]];then
  wait "$closer" || true;echo D22_CLOSE_LOCK_NOT_OBSERVED >&2;cat "$dir/close" >&2;exit 1
 fi
 writer(){
- psql -XAt --no-psqlrc -v ON_ERROR_STOP=1 --dbname "$PGDATABASE" \
+ PGAPPNAME="cba_d22_${1}" psql -XAt --no-psqlrc -v ON_ERROR_STOP=1 --dbname "$PGDATABASE" \
   -c "SELECT pg_backend_pid()" -c "$2" >"$dir/$1" 2>&1
 }
 writer expense_a "INSERT INTO public.expenses
@@ -48,9 +53,19 @@ writer payroll "INSERT INTO public.payroll_runs
 c=$!
 waiters=0
 for i in $(seq 1 80);do
- n="$(sql "SELECT count(DISTINCT pid) FROM pg_stat_activity
-  WHERE datname=current_database() AND wait_event_type='Lock'
-   AND (query LIKE '%D22 March expense%' OR query LIKE '%89302,901,9101%')")"
+ n="$(sql "SELECT count(DISTINCT a.application_name)
+  FROM pg_stat_activity a JOIN pg_locks w USING (pid)
+  JOIN pg_locks h ON h.locktype=w.locktype AND h.database=w.database
+    AND h.classid=w.classid AND h.objid=w.objid AND h.objsubid=w.objsubid
+  JOIN pg_stat_activity b ON b.pid=h.pid
+  WHERE a.datname=current_database() AND b.datname=current_database()
+    AND a.application_name IN ('cba_d22_expense_a','cba_d22_expense_b','cba_d22_payroll')
+    AND b.application_name='cba_d22_close' AND b.wait_event='PgSleep'
+    AND h.granted AND NOT w.granted AND h.mode='ExclusiveLock' AND w.mode='ExclusiveLock'
+    AND w.locktype='advisory' AND w.objsubid=1 AND a.wait_event_type='Lock' AND a.wait_event='advisory'
+    AND w.classid::bigint=(($key >> 32) & 4294967295::bigint)
+    AND w.objid::bigint=($key & 4294967295::bigint)
+    AND h.pid=ANY(pg_blocking_pids(a.pid));")"
  [[ "$n" =~ ^[0-9]+$ ]] || exit 1
  if (( n>waiters ));then waiters="$n";fi
  if (( waiters>=3 ));then break;fi
@@ -107,4 +122,4 @@ BEGIN
  OR v->>'isCertifiedProfit' IS DISTINCT FROM 'false'
  THEN RAISE EXCEPTION 'D22_CLOSE_SNAPSHOT_INVALID';END IF;
 END \$assert\$;" >/dev/null
-echo "D22_CLOSE_FIRST_THREE_WRITERS_BLOCKED_FOUR_BACKENDS_PASS waiters=$waiters deadlocks_added=0"
+echo "D22_CLOSE_FIRST_THREE_WRITERS_BLOCKED_FOUR_BACKENDS_PASS waiters=$waiters deadlocks_added=0 canonical_key_waiters=3 actual_close_holder=true"

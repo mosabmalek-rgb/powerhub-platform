@@ -1688,7 +1688,7 @@ export const powerhubInventoryRouter = router({
       if (spanDays > 365) issue.addIssue({ code: z.ZodIssueCode.custom, path: ["toDate"], message: "لا يمكن أن يتجاوز نطاق التقرير 366 يومًا." });
     }))
     .query(async ({ ctx, input }) => {
-      const access = await requireSupabaseSiteAnyCapability(ctx.user.id, input.siteId, ["viewInventoryReports"]);
+      const access = await requirePhaseDFinancialReadAccess(ctx.user.id, input.siteId);
       const { data, error } = await supabaseAdmin().rpc("powerhub_inventory_phase_d_financial_summary", {
         p_tenant_id: access.tenantId, p_site_id: input.siteId,
         p_from_date: input.fromDate, p_to_date: input.toDate,
@@ -2453,8 +2453,9 @@ export const powerhubInventoryRouter = router({
         p_operating_hours: input.operatingHours ?? null, p_reference_no: input.referenceNo || null,
         p_notes: input.notes || null, p_operation_key: input.operationKey,
       };
+      const admin = supabaseAdmin();
       const { data, error } = await retryRolledBackRpc(args.p_operation_key,
-        () => supabaseAdmin().rpc("powerhub_inventory_record_fuel_fill", args));
+        () => admin.rpc("powerhub_inventory_record_fuel_fill", args));
       if (error || !data?.[0]) mapFuelDatabaseError(error, "تعذر تسجيل تعبئة الوقود واحتساب تكلفة الصرف للمولد.");
       if (access.allowedCapabilities.includes("viewInventoryReports")) return data[0];
       const { total_cost_amount: _totalCost, ...withoutCost } = data[0];

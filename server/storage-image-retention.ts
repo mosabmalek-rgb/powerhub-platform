@@ -1,5 +1,6 @@
 import { supabaseAdmin } from "./supabase-admin";
 import { STORAGE_BUCKET } from "./storage";
+import {cleanLaunchMessagingBlocked as cleanLaunchPreparationBlocked} from "./launch-messaging-admission";
 export const STORAGE_IMAGE_RETENTION_DAYS=15;
 export const STORAGE_IMAGE_RETENTION_PREFIXES=["payment-receipts","subscriber-readings","chat"] as const;
 const BUCKET="powerhub-private", PAGE=1000, MAX_DEPTH=20;
@@ -17,6 +18,7 @@ async function scan(a:Admin,prefix:string,cutoff:Date,protectedSet:Set<string>,d
 function parseClaim(d:unknown,requested:string[]){if(!d||typeof d!=="object"||Array.isArray(d))throw Error("Invalid atomic claim response");const r=d as Record<string,unknown>;if(!Array.isArray(r.claimedKeys)||!r.referencesDetached||typeof r.referencesDetached!=="object")throw Error("Incomplete atomic claim response");const claimed=r.claimedKeys as unknown[];if(claimed.some(k=>typeof k!=="string"||!requested.includes(k)||!isEligibleImageRetentionKey(k))||new Set(claimed).size!==claimed.length)throw Error("Out-of-scope claim response");const raw=r.referencesDetached as Record<string,unknown>,counts={...ZERO};for(const k of Object.keys(counts) as Array<keyof Counts>){if(!Number.isSafeInteger(raw[k])||Number(raw[k])<0)throw Error("Invalid detached-reference count");counts[k]=Number(raw[k])}return{claimed:claimed as string[],counts}}
 const msg=(e:unknown)=>e instanceof Error?e.message.slice(0,500):"Retention operation failed";
 export async function cleanupExpiredStorageImages(now=new Date(),options:{dryRun?:boolean}={}){
+ if(cleanLaunchPreparationBlocked())throw Error("CB_A_STORAGE_RETENTION_PREPARATION_CLOSED");
  const a=supabaseAdmin() as unknown as Admin,dryRun=options.dryRun??process.env.POWERHUB_IMAGE_RETENTION_DRY_RUN!=="false",cutoff=new Date(now.getTime()-15*86400000);
  const out={retentionDays:15,dryRun,cutoff:cutoff.toISOString(),bucket:STORAGE_BUCKET,eligiblePrefixes:[...STORAGE_IMAGE_RETENTION_PREFIXES],bucketsScanned:0,filesScanned:0,protectedBrandImages:0,expiredImagesFound:0,claimedForRemoval:0,deferredOrAlreadyCompleted:0,referencesDetached:{...ZERO},deleted:0,failed:0,claimTrackingFailures:0,skippedWithoutCreatedAt:0,dryRunEffects:{databaseWrites:0,storageDeleteRequests:0},failures:[] as Array<{bucket:string;stage:string;message:string}>};
  if(STORAGE_BUCKET!==BUCKET){out.failed=1;out.failures.push({bucket:STORAGE_BUCKET,stage:"bucket-validation",message:"Retention is restricted to powerhub-private"});return out}out.bucketsScanned=1;

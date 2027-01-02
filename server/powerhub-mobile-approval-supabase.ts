@@ -47,6 +47,9 @@ export async function approveAndIssueMobileReadingSupabase(input: {
     if (message.includes("TARIFF_NOT_FOUND")) {
       throw new TRPCError({ code: "NOT_FOUND", message: "لا توجد تعرفة فعالة يمكن استخدامها لإصدار الفاتورة." });
     }
+    if (error.code === "P0001" && message === "MOBILE_READING_STALE_BASELINE") throw new TRPCError({ code: "CONFLICT", message: "تغيرت القراءة السابقة المعتمدة؛ راجع القراءة قبل الاعتماد." });
+    if (error.code === "P0001" && message === "MOBILE_READING_OUT_OF_ORDER") throw new TRPCError({ code: "CONFLICT", message: "توجد قراءة معتمدة بتاريخ أحدث؛ يلزم مراجعة القراءة." });
+    if (error.code === "P0001" && message === "MOBILE_READING_PROVENANCE_UNVERIFIED") throw new TRPCError({ code: "CONFLICT", message: "تعذر التحقق من مصدر القراءة الميدانية؛ يلزم مراجعتها." });
     throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "تعذر اعتماد القراءة وإصدار الفاتورة في Supabase." });
   }
 

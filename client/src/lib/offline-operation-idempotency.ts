@@ -1,3 +1,5 @@
+import { offlineWorkspaceDatabaseName } from "./offline-auth";
+
 const DATABASE_NAME = "powerhub-operation-idempotency";
 const DATABASE_VERSION = 1;
 const STORE_NAME = "operations";
@@ -53,7 +55,7 @@ function openDatabase(): Promise<IDBDatabase> {
     return Promise.reject(new Error("التخزين المحلي الآمن غير متاح؛ لم تُرسل العملية."));
   }
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DATABASE_NAME, DATABASE_VERSION);
+    const request = indexedDB.open(offlineWorkspaceDatabaseName(DATABASE_NAME), DATABASE_VERSION);
     request.onupgradeneeded = () => {
       if (!request.result.objectStoreNames.contains(STORE_NAME)) {
         const store = request.result.createObjectStore(STORE_NAME, { keyPath: "key" });

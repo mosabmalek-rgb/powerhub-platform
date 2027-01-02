@@ -8,7 +8,8 @@
       "fix/public-invoice-load-timeout": false,
       "fix/invoice-preview-handshake": false,
       "fix/public-invoice-route-asset-isolation": false,
-      "feat/auth-local-first-single-pr": false
+      "feat/auth-local-first-single-pr": false,
+      "test/cba-runtime-integration-20261207": false
     }
   },
   "installCommand": "pnpm install --frozen-lockfile",

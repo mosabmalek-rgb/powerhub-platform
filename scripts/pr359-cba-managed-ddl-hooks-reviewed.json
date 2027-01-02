@@ -1,0 +1,89 @@
+[
+  {
+    "evtname": "issue_graphql_placeholder",
+    "evtevent": "sql_drop",
+    "evtenabled": "O",
+    "evttags": [
+      "DROP EXTENSION"
+    ],
+    "prosecdef": false,
+    "owner": "supabase_admin",
+    "proconfig": [
+      "search_path=pg_catalog, pg_temp"
+    ],
+    "routine": "extensions.set_graphql_placeholder",
+    "sha256": "ad05e527e817c5e5db7c7de4729ce5a9d3c013a398549930f1038b9af597e44c"
+  },
+  {
+    "evtname": "issue_pg_cron_access",
+    "evtevent": "ddl_command_end",
+    "evtenabled": "O",
+    "evttags": [
+      "CREATE EXTENSION"
+    ],
+    "prosecdef": false,
+    "owner": "supabase_admin",
+    "proconfig": [
+      "search_path=pg_catalog, pg_temp"
+    ],
+    "routine": "extensions.grant_pg_cron_access",
+    "sha256": "c026523873a4e8193fd502e54adce9d3b870139dad30fca81ddf9ab5527b4af0"
+  },
+  {
+    "evtname": "issue_pg_graphql_access",
+    "evtevent": "ddl_command_end",
+    "evtenabled": "O",
+    "evttags": [
+      "CREATE EXTENSION"
+    ],
+    "prosecdef": false,
+    "owner": "supabase_admin",
+    "proconfig": [
+      "search_path=pg_catalog, pg_temp"
+    ],
+    "routine": "extensions.grant_pg_graphql_access",
+    "sha256": "6919041a93119532e0b3e1af95d36bdf969ab3847e921c938916f83af9f3d6ac"
+  },
+  {
+    "evtname": "issue_pg_net_access",
+    "evtevent": "ddl_command_end",
+    "evtenabled": "O",
+    "evttags": [
+      "CREATE EXTENSION",
+      "ALTER EXTENSION"
+    ],
+    "prosecdef": false,
+    "owner": "supabase_admin",
+    "proconfig": [
+      "search_path=pg_catalog, pg_temp"
+    ],
+    "routine": "extensions.grant_pg_net_access",
+    "sha256": "121b4851d313e01ac77abbac9cb2628c44007f61d0c6f74c8867566d19e9115d"
+  },
+  {
+    "evtname": "pgrst_ddl_watch",
+    "evtevent": "ddl_command_end",
+    "evtenabled": "O",
+    "evttags": null,
+    "prosecdef": false,
+    "owner": "supabase_admin",
+    "proconfig": [
+      "search_path=pg_catalog, pg_temp"
+    ],
+    "routine": "extensions.pgrst_ddl_watch",
+    "sha256": "c582bd3b5394047eef834a850794f3156f81f0852cc10d93c16c6701f64f43a8"
+  },
+  {
+    "evtname": "pgrst_drop_watch",
+    "evtevent": "sql_drop",
+    "evtenabled": "O",
+    "evttags": null,
+    "prosecdef": false,
+    "owner": "supabase_admin",
+    "proconfig": [
+      "search_path=pg_catalog, pg_temp"
+    ],
+    "routine": "extensions.pgrst_drop_watch",
+    "sha256": "c9092abacaa82c133e880a482323a6a9ee6cc0f06245ef46fe3f045098e34aa6"
+  }
+]

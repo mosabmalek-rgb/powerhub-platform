@@ -1,0 +1,832 @@
+name: CB-A local historical schema replay and draft composition
+on:
+  push:
+    branches: [test/cba-runtime-integration-20261207]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: cba-schema-replay-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
+jobs:
+  historical-schema:
+    outputs:
+      candidate_package_verified: ${{ steps.candidate_package_verify.outcome }}
+    if: github.ref == 'refs/heads/test/cba-runtime-integration-20261207'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: supabase/setup-cli@v3
+        with:
+          version: 3.5.0
+      - name: Validate replay and larger batch diagnostics before starting Docker
+        run: |
+          bash -n scripts/pr359-cba-rls-history-probe.sh
+          bash scripts/pr359-cba-park-cron-launcher.test.sh
+          node --check scripts/pr359-cba-dated-lookahead.mjs
+          node scripts/pr359-cba-dated-lookahead.mjs --self-test
+          node --test scripts/pr359-cba-compare-raw-replays.test.mjs
+      - name: Prepare fresh unlinked local project
+        run: |
+          bash scripts/pr359-cba-prepare-local-project.sh pr359-cba-local-schema
+      - name: Start verified unlinked local stack
+        id: local_start
+        run: |
+          set -euo pipefail
+          cd "$LOCAL_PROJECT"
+          test ! -e supabase/.temp/project-ref
+          # Use the same managed-schema services as the isolated local stack
+          # probe. Keep the independent application/runtime stack separate.
+          SECONDS=0
+          supabase start --exclude studio,imgproxy,mailpit,edge-runtime,logflare,vector,supavisor,postgres-meta
+          test "$(docker --host unix:///var/run/docker.sock inspect -f '{{.State.Running}}' supabase_db_pr359-cba-local-schema)" = true
+          echo "POWERHUB_CBA_LOCAL_STACK_START profile=history seconds=$SECONDS"
+      - name: Verify immutable raw history negative control (0005 / 42883)
+        id: historical_replay
+        run: |
+          set -euo pipefail
+          cd "$LOCAL_PROJECT"
+          test ! -e supabase/.temp/project-ref
+          test "$(git hash-object "$GITHUB_WORKSPACE/supabase/migrations/0005_restrict_rls_event_trigger.sql")" = df8b565d89f58827780fa720df850cdd81765d51
+          cp "$GITHUB_WORKSPACE"/supabase/migrations/*.sql supabase/migrations/
+          raw_log="$RUNNER_TEMP/cba-raw-history-control.log"
+          reset_help="$(supabase db reset --help)"
+          reset_args=(db reset --no-seed)
+          if grep -q -- '--local' <<< "$reset_help"; then
+            reset_args+=(--local)
+          fi
+          if supabase "${reset_args[@]}" > "$raw_log" 2>&1; then
+            cat "$raw_log"
+            echo 'CB_A_RAW_HISTORY_UNEXPECTED_SUCCESS: investigate provenance before using a different baseline' >&2
+            exit 1
+          fi
+          cat "$raw_log"
+          test "$(grep '^Applying migration ' "$raw_log" | tail -n 1)" = 'Applying migration 0005_restrict_rls_event_trigger.sql...'
+          test "$(grep -m 1 '^ERROR:' "$raw_log")" = 'ERROR: function public.rls_auto_enable() does not exist (SQLSTATE 42883)'
+          echo 'PR359_CBA_IMMUTABLE_RAW_HISTORY_EXPECTED_FAILURE; historical acceptance remains false'
+      - name: Execute pinned historical repairs and all 624 dated files on disposable stack
+        id: candidate_compose
+        env:
+          CBA_SCHEMA_SNAPSHOT: ${{ runner.temp }}/cba-public-schema-candidate
+        run: bash scripts/pr359-cba-rls-history-probe.sh
+      - name: Publish exact repaired replay ledger
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-repaired-historical-execution-ledger
+          path: |
+            ${{ runner.temp }}/cba-repaired-historical-execution.json
+            ${{ runner.temp }}/cba-repaired-dated-execution.tsv
+          if-no-files-found: error
+          retention-days: 14
+      - name: Verify candidate package identity and checksums
+        if: always() && steps.candidate_compose.outcome == 'success'
+        id: candidate_package_verify
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/cba-public-schema-candidate"
+          sha256sum -c SHA256SUMS
+          grep -Fxq "commit=$GITHUB_SHA" manifest.txt
+          grep -Fxq 'release_authorized=false' manifest.txt
+          node --input-type=module -e '
+          import assert from "node:assert/strict";
+          import fs from "node:fs";
+          const r=JSON.parse(fs.readFileSync("source-inventory.json","utf8"));
+          assert.equal(r.revision,process.env.GITHUB_SHA);
+          assert.equal(r.releaseAuthorized,false);
+          assert.equal(r.counts.datedMigrationFiles,624);
+          assert.equal(r.candidateInputs.length,r.counts.candidateInputs);
+          assert.ok(r.candidateInputs.length>10);
+          const c=JSON.parse(fs.readFileSync("candidate-identity-comparison.json","utf8"));
+          assert.equal(c.revision,process.env.GITHUB_SHA);
+          assert.equal(c.ownershipApproved,false);
+          assert.equal(c.releaseAuthorized,false);
+          assert.equal(c.counts.historical,978);
+          assert.equal(c.counts.matched+c.counts.historicalOnly,978);
+          assert.equal(c.fingerprints.summary.matched,c.counts.matched);
+          assert.equal(c.fingerprints.summary.exact+c.fingerprints.summary.changed,c.counts.matched);
+          assert.equal(c.fingerprints.ownershipApproved,false);
+          assert.equal(c.fingerprints.fullRelationDdlProven,false);
+          assert.equal(c.sourceReview.counts.total,c.counts.historicalOnly+c.counts.candidateOnly+c.fingerprints.summary.changed);
+          assert.equal(c.sourceReview.counts.withReferences+c.sourceReview.counts.withoutReferences,c.sourceReview.counts.total);
+          assert.equal(c.sourceReview.fullCallerClosureApproved,false);
+          assert.equal(c.sourceReview.releaseAuthorized,false);
+          assert.ok(fs.statSync("application-schema.sql").size>0);
+          console.log("PR359_CBA_SCHEMA_PACKAGE_IDENTITY_PASS; candidate only");
+          '
+      - name: Upload candidate schema and identity comparison after successful local composition
+        if: always() && steps.candidate_package_verify.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-public-schema-candidate
+          path: ${{ runner.temp }}/cba-public-schema-candidate/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload raw pre-composition probe catalog
+        if: always() && steps.candidate_compose.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-raw-probe-catalog
+          path: |
+            ${{ runner.temp }}/cba-raw-probe-catalog.json
+            ${{ runner.temp }}/cba-raw-probe-revision.txt
+            ${{ runner.temp }}/cba-raw-probe-dependencies.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Classify disposable PostgreSQL failure without exposing log contents
+        if: failure() && steps.local_start.outcome == 'success'
+        run: |
+          set -euo pipefail
+          docker --host unix:///var/run/docker.sock logs --since 20m supabase_db_pr359-cba-local-schema 2>&1 | python3 -c '
+          import sys
+          patterns = {
+              "recovery": ("database system is in recovery mode", "redo starts at", "automatic recovery"),
+              "backend_exit": ("terminated by signal", "server process was terminated", "terminating any other active server processes"),
+              "panic": ("panic:",),
+              "resource": ("no space left on device", "out of memory", "cannot allocate memory"),
+          }
+          counts = dict.fromkeys(patterns, 0)
+          for line in sys.stdin:
+              line = line.lower()
+              for key, terms in patterns.items():
+                  if any(term in line for term in terms):
+                      counts[key] += 1
+          print("PR359_CBA_LOCAL_POSTGRES_DIAGNOSTIC_COUNTS " + " ".join(f"{k}={v}" for k, v in counts.items()))
+          ' || echo 'PR359_CBA_LOCAL_POSTGRES_DIAGNOSTIC_UNAVAILABLE'
+      - name: Cleanup disposable local stack
+        if: always()
+        run: |
+          LOCAL_PROJECT="$RUNNER_TEMP/pr359-cba-local-schema"
+          if test -f "$LOCAL_PROJECT/supabase/config.toml" || test -f "$LOCAL_PROJECT/supabase/config.jsonc" || test -f "$LOCAL_PROJECT/supabase/config.json"; then
+            cd "$LOCAL_PROJECT"
+            supabase stop --no-backup
+          fi
+      - name: Preserve non-authorizing boundary
+        if: always()
+        run: echo 'HISTORICAL_REPLAY_ACCEPTANCE=FALSE; FULL_SCHEMA_ACCEPTANCE=FALSE; FULL_CALLER_CLOSURE_APPROVED=FALSE; CB_A_FINAL_APPROVED=FALSE'
+
+  independent-schema-restore:
+    needs: historical-schema
+    if: ${{ always() && needs.historical-schema.outputs.candidate_package_verified == 'success' && github.ref == 'refs/heads/test/cba-runtime-integration-20261207' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: supabase/setup-cli@v3
+        with:
+          version: 3.5.0
+      - uses: actions/download-artifact@v4
+        with:
+          name: cba-public-schema-candidate
+          path: ${{ runner.temp }}/cba-independent-input
+      - name: Verify and classify the complete A5 identity union
+        run: |
+          set -euo pipefail
+          node scripts/pr359-cba-a5-disposition.mjs "$RUNNER_TEMP/cba-independent-input" "$RUNNER_TEMP/cba-a5-disposition.json"
+          node --input-type=module -e '
+          import assert from "node:assert/strict";
+          import fs from "node:fs";
+          const r=JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP+"/cba-a5-disposition.json","utf8"));
+          assert.equal(r.revision,process.env.GITHUB_SHA);
+          assert.equal(r.counts.total,r.counts.candidate+r.counts.historicalProtected);
+          assert.equal(r.counts.unboundManagedSections,0);
+          assert.equal(r.counts.historicalWithoutGroup,0);
+          assert.deepEqual(r.destructiveAllowlist,[]);
+          assert.equal(r.ownershipApproved,false);
+          assert.equal(r.dependencyClosureApproved,false);
+          assert.equal(r.releaseAuthorized,false);
+          '
+      - name: Upload verified A5 disposition evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-a5-disposition
+          path: ${{ runner.temp }}/cba-a5-disposition.json
+          if-no-files-found: error
+          retention-days: 14
+      - run: npm install --global pnpm@10.34.5
+      - run: pnpm install --frozen-lockfile
+      - name: Prepare second fresh unlinked project on independent runner
+        run: bash scripts/pr359-cba-prepare-local-project.sh pr359-cba-independent-restore
+      - name: Start independent disposable stack on the exact reviewed build
+        run: |
+          set -euo pipefail
+          [[ "$LOCAL_PROJECT" == "$RUNNER_TEMP/pr359-cba-independent-restore" ]]
+          source scripts/pr359-cba-reviewed-disposable-image.sh
+          cd "$LOCAL_PROJECT"
+          test ! -e supabase/.temp/project-ref
+          test ! -L supabase/.temp/project-ref
+          test -z "$(find supabase/migrations -maxdepth 1 -name '*.sql' -print)"
+          docker_local() { docker --host unix:///var/run/docker.sock "$@"; }
+          name=supabase_db_pr359-cba-independent-restore
+          if docker_local inspect "$name" >/dev/null 2>&1; then exit 2; fi
+          # Optional Storage backend probe may run only on a fresh project with
+          # no pre-existing project containers, networks or volumes. Do not
+          # inspect or print container environment values.
+          names="$(docker_local ps -a --format '{{.Names}}')"
+          volumes="$(docker_local volume ls --format '{{.Name}}')"
+          networks="$(docker_local network ls --format '{{.Name}}')"
+          if [[ "$names" != *pr359-cba-independent-restore* && "$volumes" != *pr359-cba-independent-restore* && "$networks" != *pr359-cba-independent-restore* ]]; then
+            (umask 077; printf '{"fresh":true,"revision":"%s"}\n' "$GITHUB_SHA" > "$RUNNER_TEMP/cba-storage-local-fresh-preflight.json")
+          fi
+          mkdir -p supabase/.temp
+          test ! -e supabase/.temp/postgres-version
+          test ! -L supabase/.temp/postgres-version
+          printf '%s\n' 17.12.0.012 > supabase/.temp/postgres-version
+          # Preserve Auth, REST, Realtime, Storage and browser checks on
+          # the independent runner; omit dashboard and log collection only.
+          SECONDS=0
+          (umask 077; supabase start --exclude studio,logflare,vector > "$RUNNER_TEMP/cba-independent-build-start.log" 2>&1) || {
+            echo 'CB_A_INDEPENDENT_BUILD_START_FAILED; raw log withheld'
+            exit 1
+          }
+          test "$(docker_local inspect -f '{{.State.Running}}' "$name")" = true
+          observed="$(docker_local inspect -f '{{.Config.Image}}' "$name")"
+          observed_id="$(docker_local inspect -f '{{.Image}}' "$name")"
+          cba_require_reviewed_disposable_image "$observed" "$observed_id"
+          echo "POWERHUB_CBA_LOCAL_STACK_START profile=independent build=17.12.0.012 seconds=$SECONDS"
+      - name: Import and compare expanded schema independently
+        env:
+          CBA_PAYMENT_DOC_BROWSER_PROOF: ${{ contains(github.event.head_commit.message, '[public-payment-doc-browser]') && '1' || '0' }}
+        run: bash scripts/pr359-cba-independent-restore.sh
+      - name: Record exact pgcrypto managed custody from the disposable provider
+        run: |
+          set -euo pipefail
+          project=pr359-cba-independent-restore
+          [[ "$LOCAL_PROJECT" == "$RUNNER_TEMP/$project" ]]
+          test ! -e "$LOCAL_PROJECT/supabase/.temp/project-ref"
+          test ! -L "$LOCAL_PROJECT/supabase/.temp/project-ref"
+          docker_local() { docker --host unix:///var/run/docker.sock "$@"; }
+          name="supabase_db_$project"
+          id="$(docker_local inspect -f '{{.Id}}' "$name")"
+          [[ "$id" =~ ^[a-f0-9]{64}$ && "$(docker_local inspect -f '{{.Name}}|{{.State.Running}}' "$id")" == "/$name|true" ]]
+          sql() { docker_local exec -i "$id" psql -X -w -h /var/run/postgresql -U postgres -d postgres -v ON_ERROR_STOP=1 -qAt "$@"; }
+          [[ "$(sql -c "SELECT current_database()='postgres' AND current_user='postgres' AND inet_server_addr() IS NULL AND NOT pg_is_in_recovery() AND current_setting('cron.launch_active_jobs',true)='off' AND current_setting('pg_net.database_name',true)='pr359_cba_cron_idle';" </dev/null)" == t ]]
+          node --test scripts/pr359-cba-pgcrypto-custody.test.mjs
+          evidence="$RUNNER_TEMP/cba-pgcrypto-custody-disposable.json"
+          sql < scripts/pr359-cba-pgcrypto-custody.sql > "$evidence"
+          node --input-type=module - "$evidence" <<'JS'
+          import assert from "node:assert/strict";
+          import {readFileSync} from "node:fs";
+          const j=JSON.parse(readFileSync(process.argv[2]));
+          assert.equal(j.format,"powerhub-cba-pgcrypto-custody-v1");
+          assert.deepEqual(j.rows.map(r=>r.arguments),["bytea, text","text, text"]);
+          console.log("PR359_CBA_PGCRYPTO_CUSTODY_CAPTURED hosted_compatibility=false");
+          JS
+      - name: Upload pgcrypto custody metadata only
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-pgcrypto-custody-disposable
+          path: ${{ runner.temp }}/cba-pgcrypto-custody-disposable.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Verify package repair composition on the exact restored archive
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/cba-verified-baseline-candidate"
+          checksum="$(awk '$2=="verified-import.sql" {print $1}' "$dir/SHA256SUMS")"
+          [[ "$checksum" =~ ^[0-9a-f]{64}$ ]]
+          CBA_VERIFIED_IMPORT_TEST_FILE="$dir/verified-import.sql" CBA_VERIFIED_IMPORT_TEST_SHA256="$checksum" \
+            node --test scripts/pr359-cba-compose-package-repairs.test.mjs
+          node --test scripts/pr359-cba-verify-repaired-peer.test.mjs
+          node --input-type=module - "$dir/verified-import.sql" "$checksum" <<'JS' > "$RUNNER_TEMP/cba-package-repair-composition.json"
+          import { readFileSync } from "node:fs";
+          import { composePackageRepairs } from "./scripts/pr359-cba-compose-package-repairs.mjs";
+          const {draftSql: _discarded, ...evidence} = composePackageRepairs(readFileSync(process.argv[2]), process.argv[3]);
+          process.stdout.write(JSON.stringify(evidence) + "\n");
+          JS
+          echo 'PR359_CBA_PACKAGE_REPAIR_COMPOSITION_PASS hosted=false source_only=true'
+      - name: Upload package repair composition evidence only
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-package-repair-composition
+          path: ${{ runner.temp }}/cba-package-repair-composition.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload exact committed preparation inventory (non-authorizing)
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-prepared-lane-inventory
+          path: ${{ runner.temp }}/cba-prepared-lane-inventory.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Bind the closed launch candidate to measured source and routine hashes
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/cba-verified-baseline-candidate"
+          out="$RUNNER_TEMP/cba-closed-launch-candidate"
+          mkdir -m 700 "$out"
+          (cd "$dir" && sha256sum --strict -c SHA256SUMS)
+          node --test scripts/pr359-cba-launch-candidate-manifest.test.mjs
+          node --input-type=module - "$dir" "$RUNNER_TEMP/cba-prepared-lane-inventory.json" "$GITHUB_SHA" "$out" <<'JS'
+          import assert from 'node:assert/strict';
+          import {readFileSync,writeFileSync} from 'node:fs';
+          import {bindLaunchCandidate} from './scripts/pr359-cba-launch-candidate-manifest.mjs';
+          import {reviewedLaunchOrigin} from './scripts/pr359-cba-clean-launch-origin-check.mjs';
+          const [dir,prepared,revision,out]=process.argv.slice(2),read=n=>readFileSync(dir+'/'+n),json=n=>JSON.parse(read(n));
+          const manifest=bindLaunchCandidate({revision,archive:read('verified-import.sql'),catalog:json('candidate-catalog.json'),receipt:json('repaired-package-disposable-receipt.json'),sourceInventory:json('source-inventory.json'),kernel:readFileSync('supabase/tests/pr359_cba_repaired_peer_prepare_kernel.sql','utf8'),prepared:JSON.parse(readFileSync(prepared)),origin:reviewedLaunchOrigin});
+          assert.equal(manifest.routines.length,15);assert.equal(manifest.registry.decisions.every(d=>d.approved===false),true);
+          for(const k of ['installed','executionAuthorized','activationAuthorized','installAuthorized','releaseAuthorized'])assert.equal(manifest[k],false);
+          writeFileSync(out+'/launch-candidate-manifest.json',JSON.stringify(manifest,null,2)+'\n',{flag:'wx',mode:0o600});
+          console.log('PR359_CBA_CLOSED_LAUNCH_SOURCE_MANIFEST_PASS routines=15 all_lanes_closed=true executable_sql=false installed=false release_authorized=false');
+          JS
+          (cd "$out" && sha256sum launch-candidate-manifest.json > SHA256SUMS && sha256sum --strict -c SHA256SUMS)
+      - name: Upload closed launch candidate metadata only
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-closed-launch-candidate
+          path: ${{ runner.temp }}/cba-closed-launch-candidate/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload standalone disposable closed preparation package
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-disposable-preparation-package
+          path: ${{ runner.temp }}/cba-disposable-preparation-package/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload repaired package disposable restore receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-package-repair-disposable-restore-evidence
+          path: ${{ runner.temp }}/cba-package-repair-disposable-restore.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Verify schema-only top-level commands on the exact restored archive
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/cba-verified-baseline-candidate"
+          checksum="$(awk '$2=="verified-import.sql" {print $1}' "$dir/SHA256SUMS")"
+          [[ "$checksum" =~ ^[0-9a-f]{64}$ ]]
+          python3 scripts/pr359-cba-audit-inert-import.test.py
+          node --test scripts/pr359-cba-managed-ddl-hooks.test.mjs
+          CBA_VERIFIED_IMPORT_TEST_FILE="$dir/verified-import.sql" CBA_VERIFIED_IMPORT_TEST_SHA256="$checksum" node --test scripts/pr359-cba-app-worker-footprint.test.mjs
+          node scripts/pr359-cba-app-worker-footprint.mjs "$dir/verified-import.sql" "$checksum" > "$RUNNER_TEMP/cba-app-worker-footprint.json"
+          report="$RUNNER_TEMP/cba-inert-import-static-evidence.json"
+          python3 scripts/pr359-cba-audit-inert-import.py "$dir/verified-import.sql" "$checksum" > "$report"
+          cat "$report"
+      - name: Upload schema-only command census
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-inert-import-static-evidence
+          path: ${{ runner.temp }}/cba-inert-import-static-evidence.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload application worker path source inventory (non-authorizing)
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-app-worker-footprint
+          path: ${{ runner.temp }}/cba-app-worker-footprint.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload exact independently restored baseline candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-verified-baseline-candidate
+          path: ${{ runner.temp }}/cba-verified-baseline-candidate/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload exact independently restored catalog comparison evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-parked-schema-join
+          path: ${{ runner.temp }}/cba-parked-schema-join/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload independent parity report even when the strict comparison fails
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-independent-parity-report
+          path: ${{ runner.temp }}/cba-independent-parity-report.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Verify optional local private Storage backend bytes after baseline artifacts
+        if: success()
+        continue-on-error: true
+        run: pnpm exec tsx scripts/pr359-cba-storage-api-local.mjs
+      - name: Upload isolated Storage backend receipt (non-authorizing)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-local-storage-backend
+          path: ${{ runner.temp }}/cba-local-storage-api-evidence.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Classify independent local PostgreSQL failure without exposing logs
+        if: failure()
+        run: |
+          set -euo pipefail
+          docker --host unix:///var/run/docker.sock logs --since 25m supabase_db_pr359-cba-independent-restore 2>&1 | python3 -c '
+          import sys
+          groups = {
+              "non_backend_signal": ("is not a postgresql backend process",),
+              "backend_exit": ("terminated by signal", "server process was terminated", "terminating any other active server processes"),
+              "recovery": ("database system is in recovery mode", "redo starts at", "automatic recovery"),
+              "panic": ("panic:",),
+              "resource": ("no space left on device", "out of memory", "cannot allocate memory"),
+          }
+          counts = dict.fromkeys(groups, 0)
+          for line in sys.stdin:
+              line = line.lower()
+              for key, terms in groups.items():
+                  if any(term in line for term in terms):
+                      counts[key] += 1
+          print("PR359_CBA_INDEPENDENT_POSTGRES_DIAGNOSTIC_COUNTS " + " ".join(f"{k}={v}" for k,v in counts.items()))
+          ' || echo 'PR359_CBA_INDEPENDENT_POSTGRES_DIAGNOSTIC_UNAVAILABLE'
+      - name: Classify local GoTrue failure without exposing credentials or log payloads
+        if: failure()
+        run: |
+          set -euo pipefail
+          project=pr359-cba-independent-restore
+          test "${LOCAL_PROJECT:-}" = "$RUNNER_TEMP/$project"
+          test ! -e "$LOCAL_PROJECT/supabase/.temp/project-ref"
+          test ! -L "$LOCAL_PROJECT/supabase/.temp/project-ref"
+          docker_local() { docker --host unix:///var/run/docker.sock "$@"; }
+          auth_name="supabase_auth_$project"
+          auth_id="$(docker_local inspect -f '{{.Id}}' "$auth_name" 2>/dev/null)" || {
+            echo PR359_CBA_GOTRUE_DIAGNOSTIC_UNAVAILABLE; exit 0;
+          }
+          [[ "$auth_id" =~ ^[a-f0-9]{64}$ ]]
+          [[ "$(docker_local inspect -f '{{.Name}}' "$auth_id")" == "/$auth_name" ]]
+          docker_local logs --since 25m --tail 500 "$auth_id" 2>&1 | python3 -c '
+          import json, re, sys
+          groups = {
+              "connection": ("failed to connect", "connection refused", "broken pipe", "connection reset"),
+              "privilege": ("permission denied", "insufficient privilege"),
+              "relation": ("does not exist", "undefined table", "undefined column"),
+              "constraint": ("violates", "duplicate key"),
+              "transaction": ("errors occurred during transaction", "transaction is aborted"),
+              "create_user": ("database error creating new user", "error creating user"),
+          }
+          allowed = set("08000 08001 08003 08004 08006 08P01 22023 23502 23503 23505 23514 25P02 28000 28P01 3D000 3F000 42501 42601 42703 42883 42P01 53300 55000 57P01 57P03 XX000 P0001".split())
+          counts = dict.fromkeys(groups, 0)
+          codes = set()
+          relevant = 0
+          for line in sys.stdin:
+              try:
+                  record = json.loads(line)
+              except ValueError:
+                  continue
+              if not isinstance(record, dict):
+                  continue
+              if record.get("level") not in ("error", "fatal", "panic") and record.get("status") != 500:
+                  continue
+              relevant += 1
+              error = " ".join(str(record.get(k, "")) for k in ("error", "msg", "message"))
+              codes.update(set(re.findall(r"SQLSTATE\s+([0-9A-Z]{5})\b", error)) & allowed)
+              for key, terms in groups.items():
+                  counts[key] += any(term in error.lower() for term in terms)
+          print("PR359_CBA_GOTRUE_FAILURE_CLASSES rows=" + str(relevant)
+                + " sqlstates=" + (",".join(sorted(codes)) or "none")
+                + " " + " ".join(f"{key}={value}" for key, value in counts.items()))
+          ' || echo PR359_CBA_GOTRUE_DIAGNOSTIC_UNAVAILABLE
+          db_name="supabase_db_$project"
+          db_id="$(docker_local inspect -f '{{.Id}}' "$db_name" 2>/dev/null)" || exit 0
+          [[ "$db_id" =~ ^[a-f0-9]{64}$ ]]
+          [[ "$(docker_local inspect -f '{{.Name}}' "$db_id")" == "/$db_name" ]]
+          docker_local exec -i "$db_id" psql -X -w -h /var/run/postgresql -U postgres -d postgres -v ON_ERROR_STOP=1 -qAt 2>/dev/null <<'SQL' || echo PR359_CBA_GOTRUE_CATALOG_DIAGNOSTIC_UNAVAILABLE
+          BEGIN READ ONLY;
+          SELECT 'PR359_CBA_GOTRUE_CATALOG users_insert='
+              || has_table_privilege('supabase_auth_admin','auth.users','INSERT')
+              || ' identities_insert='
+              || has_table_privilege('supabase_auth_admin','auth.identities','INSERT')
+              || ' auth_schema=' || has_schema_privilege('supabase_auth_admin','auth','USAGE')
+              || ' enabled_user_triggers='
+              || (SELECT count(*) FROM pg_trigger WHERE tgrelid='auth.users'::regclass AND NOT tgisinternal AND tgenabled<>'D');
+          ROLLBACK;
+          SQL
+      - name: Cleanup independent local stack
+        if: always()
+        run: |
+          project="$RUNNER_TEMP/pr359-cba-independent-restore"
+          if test -f "$project/supabase/config.toml"; then
+            cd "$project"
+            test ! -e supabase/.temp/project-ref
+            supabase stop --no-backup
+          fi
+      - name: Preserve non-authorizing boundary
+        if: always()
+        run: echo 'FULL_SCHEMA_ACCEPTANCE=FALSE; OWNERSHIP_APPROVED=FALSE; CB_A_FINAL_APPROVED=FALSE'
+
+  repaired-storage-preparation:
+    # Explicit optional verification lane: a dedicated Storage or native
+    # local REST readiness request incurs an extra fresh stack. The native
+    # REST check is read-only and does not run Storage unless requested.
+    # This is not one of the existing acceptance gates.
+    needs: independent-schema-restore
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/test/cba-runtime-integration-20261207' && (contains(github.event.head_commit.message, '[repaired-storage]') || contains(github.event.head_commit.message, '[native-staff-rest]')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    continue-on-error: true
+    env:
+      POWERHUB_CBA_REPAIRED_STORAGE_PREP: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: supabase/setup-cli@v3
+        with:
+          version: 3.5.0
+      - uses: actions/download-artifact@v4
+        with:
+          name: cba-verified-baseline-candidate
+          path: ${{ runner.temp }}/cba-verified-baseline-candidate
+      - uses: actions/download-artifact@v4
+        with:
+          name: cba-parked-schema-join
+          path: ${{ runner.temp }}/cba-parked-schema-join
+      - name: Prepare dedicated fresh unlinked local project
+        run: bash scripts/pr359-cba-prepare-local-project.sh pr359-cba-independent-restore
+      - name: Start dedicated disposable stack on exact reviewed build
+        run: |
+          set -euo pipefail
+          [[ "$LOCAL_PROJECT" == "$RUNNER_TEMP/pr359-cba-independent-restore" ]]
+          source scripts/pr359-cba-reviewed-disposable-image.sh
+          cd "$LOCAL_PROJECT"
+          test ! -e supabase/.temp/project-ref
+          test ! -L supabase/.temp/project-ref
+          test -z "$(find supabase/migrations -maxdepth 1 -name '*.sql' -print)"
+          docker_local() { docker --host unix:///var/run/docker.sock "$@"; }
+          names="$(docker_local ps -a --format '{{.Names}}')"
+          volumes="$(docker_local volume ls --format '{{.Name}}')"
+          networks="$(docker_local network ls --format '{{.Name}}')"
+          [[ "$names" != *pr359-cba-independent-restore* && "$volumes" != *pr359-cba-independent-restore* && "$networks" != *pr359-cba-independent-restore* ]]
+          (umask 077; printf '{"fresh":true,"revision":"%s"}\n' "$GITHUB_SHA" > "$RUNNER_TEMP/cba-storage-local-fresh-preflight.json")
+          mkdir -p supabase/.temp
+          test ! -e supabase/.temp/postgres-version
+          test ! -L supabase/.temp/postgres-version
+          printf '%s\n' 17.12.0.012 > supabase/.temp/postgres-version
+          (umask 077; supabase start --exclude studio,logflare,vector > "$RUNNER_TEMP/cba-repaired-storage-start.log" 2>&1) || {
+            echo 'CB_A_REPAIRED_STORAGE_STACK_START_FAILED; raw log withheld'
+            exit 1
+          }
+          name=supabase_db_pr359-cba-independent-restore
+          test "$(docker_local inspect -f '{{.State.Running}}' "$name")" = true
+          cba_require_reviewed_disposable_image "$(docker_local inspect -f '{{.Config.Image}}' "$name")" "$(docker_local inspect -f '{{.Image}}' "$name")"
+      - name: Reconstruct and verify exact repaired default postgres
+        run: bash -n scripts/pr359-cba-prepare-repaired-storage-local.sh && bash scripts/pr359-cba-prepare-repaired-storage-local.sh
+      - name: Upload dedicated repaired Storage preparation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-repaired-storage-prep
+          path: ${{ runner.temp }}/cba-repaired-storage-prep-evidence.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Verify native local PostgREST readiness without application writes
+        if: success() && contains(github.event.head_commit.message, '[native-staff-rest]')
+        continue-on-error: true
+        env:
+          POWERHUB_CBA_NATIVE_REST_PROOF: '1'
+        run: node scripts/pr359-cba-native-rest-local.mjs
+      - name: Upload separate native local REST receipt
+        if: always() && contains(github.event.head_commit.message, '[native-staff-rest]')
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-native-local-rest
+          path: ${{ runner.temp }}/cba-native-local-rest-evidence.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Verify native local synthetic Auth and REST linkage
+        if: success() && contains(github.event.head_commit.message, '[native-auth-linkage]') && contains(github.event.head_commit.message, '[native-staff-rest]')
+        continue-on-error: true
+        env:
+          POWERHUB_CBA_NATIVE_REST_PROOF: '1'
+          POWERHUB_CBA_NATIVE_AUTH_LINKAGE_PROOF: '1'
+        run: node scripts/pr359-cba-native-auth-linkage-local.mjs
+      - name: Upload separate native Auth linkage receipt
+        if: always() && contains(github.event.head_commit.message, '[native-auth-linkage]')
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-native-local-auth-linkage
+          path: ${{ runner.temp }}/cba-native-local-auth-linkage-evidence.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Install exact dependencies for native reference application proof
+        if: success() && contains(github.event.head_commit.message, '[native-reference-app]')
+        run: |
+          npm install --global pnpm@10.34.5
+          pnpm install --frozen-lockfile
+      - name: Verify source-bound native reference seed through ordinary mounted app
+        if: success() && contains(github.event.head_commit.message, '[native-reference-app]') && contains(github.event.head_commit.message, '[native-auth-linkage]') && contains(github.event.head_commit.message, '[native-staff-rest]')
+        continue-on-error: true
+        env:
+          POWERHUB_CBA_NATIVE_REST_PROOF: '1'
+          POWERHUB_CBA_NATIVE_AUTH_LINKAGE_PROOF: '1'
+          POWERHUB_CBA_NATIVE_REFERENCE_APP_PROOF: '1'
+        run: pnpm exec tsx scripts/pr359-cba-native-reference-app-local.mjs
+      - name: Upload separate native reference application receipt
+        if: always() && contains(github.event.head_commit.message, '[native-reference-app]')
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-native-local-reference-app
+          path: ${{ runner.temp }}/cba-native-local-reference-app-evidence.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Rehearse exact one-time synthetic first-owner fixture
+        if: success() && contains(github.event.head_commit.message, '[native-first-owner-fixture]') && contains(github.event.head_commit.message, '[native-reference-app]') && contains(github.event.head_commit.message, '[native-auth-linkage]') && contains(github.event.head_commit.message, '[native-staff-rest]')
+        continue-on-error: true
+        env:
+          POWERHUB_CBA_NATIVE_REST_PROOF: '1'
+          POWERHUB_CBA_NATIVE_AUTH_LINKAGE_PROOF: '1'
+          POWERHUB_CBA_NATIVE_REFERENCE_APP_PROOF: '1'
+          POWERHUB_CBA_NATIVE_FIRST_OWNER_FIXTURE: '1'
+          POWERHUB_CBA_NATIVE_TENANT_OWNER_FIXTURE: ${{ contains(github.event.head_commit.message, '[native-tenant-owner-fixture]') && '1' || '' }}
+          POWERHUB_CBA_NATIVE_STAFF_FIXTURE: ${{ contains(github.event.head_commit.message, '[native-staff-fixture]') && '1' || '' }}
+          POWERHUB_CBA_NATIVE_STAFF_BROWSER: ${{ contains(github.event.head_commit.message, '[native-staff-browser]') && '1' || '' }}
+          POWERHUB_CBA_NATIVE_STAFF_RECOVERY: ${{ contains(github.event.head_commit.message, '[native-staff-recovery]') && '1' || '' }}
+          POWERHUB_CBA_NATIVE_MAINTENANCE_FIXTURE: ${{ contains(github.event.head_commit.message, '[native-maintenance]') && '1' || '' }}
+          POWERHUB_CBA_NATIVE_SUBSCRIBER_LIFECYCLE: ${{ contains(github.event.head_commit.message, '[native-subscriber-lifecycle]') && '1' || '' }}
+          POWERHUB_CBA_NATIVE_WORKER_OBSERVATION: ${{ contains(github.event.head_commit.message, '[native-worker-observation]') && '1' || '' }}
+          POWERHUB_CBA_NATIVE_FUEL_FIXTURE: ${{ contains(github.event.head_commit.message, '[native-fuel]') && '1' || '' }}
+          POWERHUB_CBA_NATIVE_PAYMENT_RECEIPT_FIXTURE: ${{ contains(github.event.head_commit.message, '[native-payment-receipt]') && '1' || '' }}
+          POWERHUB_CBA_NATIVE_PAYROLL_APPROVAL: ${{ contains(github.event.head_commit.message, '[native-payroll-approval]') && '1' || '' }}
+          POWERHUB_CBA_NATIVE_SETTLEMENT_APPROVAL: ${{ contains(github.event.head_commit.message, '[native-settlement-approval]') && '1' || '' }}
+          POWERHUB_CBA_NATIVE_SETTLEMENT_LOCK: ${{ contains(github.event.head_commit.message, '[native-settlement-lock]') && '1' || '' }}
+          POWERHUB_CBA_NATIVE_MESSAGE_CONFIG: ${{ contains(github.event.head_commit.message, '[native-message-config]') && '1' || '' }}
+        run: pnpm exec tsx scripts/pr359-cba-native-first-owner-fixture-local.mjs
+      - name: Upload separate synthetic first-owner receipt
+        if: always() && contains(github.event.head_commit.message, '[native-first-owner-fixture]')
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-native-local-first-owner-fixture
+          path: ${{ runner.temp }}/cba-native-local-first-owner-fixture-evidence.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Upload separate synthetic tenant owner receipt
+        if: always() && contains(github.event.head_commit.message, '[native-tenant-owner-fixture]')
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-native-local-tenant-owner-fixture
+          path: ${{ runner.temp }}/cba-native-local-tenant-owner-fixture-evidence.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Upload separate synthetic staff receipt
+        if: always() && contains(github.event.head_commit.message, '[native-staff-fixture]')
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-native-local-staff-fixture
+          path: ${{ runner.temp }}/cba-native-local-staff-fixture-evidence.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Upload separate synthetic staff recovery receipt
+        if: always() && contains(github.event.head_commit.message, '[native-staff-recovery]')
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-native-local-staff-recovery
+          path: ${{ runner.temp }}/cba-native-local-staff-recovery-evidence.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Upload separate synthetic repaired maintenance receipt
+        if: always() && contains(github.event.head_commit.message, '[native-maintenance]')
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-native-local-repaired-maintenance
+          path: ${{ runner.temp }}/cba-native-local-repaired-maintenance-evidence.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Upload separate synthetic subscriber lifecycle receipt
+        if: always() && contains(github.event.head_commit.message, '[native-subscriber-lifecycle]')
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-native-local-subscriber-lifecycle
+          path: ${{ runner.temp }}/cba-native-local-subscriber-lifecycle-evidence.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Upload separate guarded native worker-path observation
+        if: always() && contains(github.event.head_commit.message, '[native-worker-observation]')
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-native-local-worker-path-observation
+          path: ${{ runner.temp }}/cba-native-local-worker-path-observation.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Upload separate synthetic fuel receipt
+        if: always() && contains(github.event.head_commit.message, '[native-fuel]')
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-native-local-fuel
+          path: ${{ runner.temp }}/cba-native-local-fuel-evidence.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Upload separate synthetic staff browser receipt
+        if: always() && contains(github.event.head_commit.message, '[native-staff-browser]')
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-native-local-staff-browser
+          path: ${{ runner.temp }}/cba-native-local-staff-browser-evidence.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Upload separate synthetic repaired payment receipt
+        if: always() && contains(github.event.head_commit.message, '[native-payment-receipt]')
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-native-local-repaired-payment-receipt
+          path: ${{ runner.temp }}/cba-native-local-repaired-payment-receipt-evidence.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Upload separate synthetic messaging config receipt
+        if: always() && contains(github.event.head_commit.message, '[native-message-config]')
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-native-local-message-config
+          path: ${{ runner.temp }}/cba-native-local-message-config-evidence.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Install exact application dependencies for isolated Storage API authorization
+        if: success() && contains(github.event.head_commit.message, '[repaired-storage]')
+        run: |
+          npm install --global pnpm@10.34.5
+          pnpm install --frozen-lockfile
+      - name: Verify actual repaired private Storage read with synthetic GoTrue identities
+        if: success() && contains(github.event.head_commit.message, '[repaired-storage]')
+        continue-on-error: true
+        env:
+          POWERHUB_CBA_LOCAL_REALTIME_PROOF: ${{ contains(github.event.head_commit.message, '[native-realtime]') }}
+        run: pnpm exec tsx scripts/pr359-cba-repaired-storage-api-local.mjs
+      - name: Upload dedicated repaired Storage API receipt
+        if: always() && contains(github.event.head_commit.message, '[repaired-storage]')
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-repaired-storage-api
+          path: ${{ runner.temp }}/cba-repaired-storage-api-evidence.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Cleanup dedicated local stack
+        if: always()
+        run: |
+          project="$RUNNER_TEMP/pr359-cba-independent-restore"
+          if test -f "$project/supabase/config.toml"; then
+            cd "$project"
+            test ! -e supabase/.temp/project-ref
+            test ! -L supabase/.temp/project-ref
+            supabase stop --no-backup
+          fi
+      - name: Preserve non-authorizing preparation scope
+        if: always()
+        run: echo 'REPAIRED_STORAGE_ACTUAL_API_ACCEPTED=FALSE; RELEASE_AUTHORIZED=FALSE'
+
+  disposable-provider-build-probe:
+    needs: historical-schema
+    if: github.ref == 'refs/heads/test/cba-runtime-integration-20261207'
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: supabase/setup-cli@v3
+        with:
+          version: 3.5.0
+      - uses: actions/download-artifact@v4
+        with:
+          name: cba-public-schema-candidate
+          path: ${{ runner.temp }}/cba-independent-input
+      - name: Prepare an unlinked provider-image check
+        run: bash scripts/pr359-cba-prepare-local-project.sh pr359-cba-independent-restore
+      - name: Verify exact provider build and rollback a DDL sample
+        run: bash scripts/pr359-cba-local-provider-build-probe.sh
+      # Separate feasibility experiment. A failure is explicitly preserved;
+      # the existing strict parked restore and provider gates remain required.
+      - name: Rehearse schema-only import with preloaded workers and no egress
+        id: unparked_schema_proof
+        continue-on-error: true
+        run: bash scripts/pr359-cba-unparked-schema-proof.sh
+      - name: Record separate non-authorizing experiment outcome
+        if: always()
+        env:
+          PROBE_OUTCOME: ${{ steps.unparked_schema_proof.outcome }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/cba-disposable-provider-build"
+          printf '%s\n' "$PROBE_OUTCOME" > "$RUNNER_TEMP/cba-disposable-provider-build/unparked-schema-proof-outcome.txt"
+      - name: Upload disposable provider configuration evidence only
+        uses: actions/upload-artifact@v4
+        with:
+          name: cba-disposable-provider-build-probe
+          path: ${{ runner.temp }}/cba-disposable-provider-build/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Stop only this disposable local stack
+        if: always()
+        run: |
+          set -euo pipefail
+          p="$RUNNER_TEMP/pr359-cba-independent-restore"
+          if test -f "$p/supabase/config.toml"; then
+            cd "$p"
+            test ! -e supabase/.temp/project-ref
+            test ! -L supabase/.temp/project-ref
+            supabase stop --no-backup
+          fi

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import BillingPage from "./BillingPage";
@@ -14,6 +14,8 @@ import SettingsPage from "./SettingsPage";
 import SubscriberPortalSettingsPage from "./SubscriberPortalSettingsPage";
 import PaymentDocumentationPage from "./PaymentDocumentationPage";
 import PublicInvoice from "./PublicInvoice";
+import type { PowerCapability } from "@shared/powerhub-rbac";
+import { firstPermittedTenantRoute, tenantMenuRouteAllowed } from "@/lib/tenant-menu-access";
 
 const mocks = vi.hoisted(() => {
   const queryCache = new Map<string, { data: unknown; isLoading: boolean; isFetching: boolean }>();
@@ -24,6 +26,9 @@ const mocks = vi.hoisted(() => {
     queryCalls.push({ key, input, enabled: options?.enabled });
   },
   activeRole: "viewer",
+  activePermissions: undefined as PowerCapability[] | undefined,
+  staffPermissionCatalog: ["recordReadings", "accessFieldApp", "collectPayments", "viewFinancialReports", "viewInventoryReports"] as PowerCapability[],
+  createStaffMutate: vi.fn(),
   location: "/readings",
   site: { id: 1, name: "محطة الاختبار", code: "TEST-01" },
   user: { id: 1, role: "owner", platformRole: "platform_owner", accountStatus: "active" },
@@ -109,7 +114,7 @@ vi.mock("@/lib/trpc", () => ({
       siteBillingPolicy: { get: { useQuery: () => mocks.query({ automaticFractionDiscountEnabled: false, fractionCarryEnabled: false }) }, save: { useMutation: mocks.mutation } },
       reportBranding: { get: { useQuery: () => mocks.query({ companyName: "PowerHub", logoUrl: null }) }, update: { useMutation: mocks.mutation } },
       readingCycle: { get: { useQuery: () => mocks.query({ cycleType: "MONTHLY", weeklyStartDay: 7, monthlyStartDay: 1 }) }, currentBounds: { useQuery: () => mocks.query({ cycleKey: "2026-10", cycleLabel: "أكتوبر 2026", billingPeriod: "2026-10", startAt: "2026-10-01T00:00:00.000Z", endAt: "2026-10-31T20:59:59.999Z" }) }, boundsAt: { useQuery: () => mocks.query({ cycleKey: "2026-09", cycleLabel: "سبتمبر 2026", billingPeriod: "2026-09", startAt: "2026-09-01T00:00:00.000Z", endAt: "2026-09-30T20:59:59.999Z" }) }, save: { useMutation: mocks.mutation } },
-      staff: { myAccess: { useQuery: () => mocks.query({ role: mocks.activeRole }) }, readingDistribution: { useQuery: () => mocks.query({ isEnabled: false, readerUserIds: [], assignedSubscriberCount: 0, unassignedSubscriberCount: 0 }) }, configureReadingDistribution: { useMutation: mocks.mutation }, fieldReaderAssignments: { useQuery: () => mocks.query({ items: [], totalCount: 0 }) }, moveFieldReaderSubscriber: { useMutation: mocks.mutation }, directory: { useQuery: () => mocks.query([]) }, list: { useQuery: () => mocks.query([]) }, archived: { useQuery: () => mocks.query([]) }, allowedSubaccountRoles: { useQuery: () => mocks.query({ roles: ["manager", "accountant", "collector", "technician", "viewer"], fieldUserLimit: 4, fieldUserCount: 0, fieldUserRemaining: 4 }) }, permissionCatalog: { useQuery: () => ({ ...mocks.query(["recordReadings", "accessFieldApp", "collectPayments", "viewFinancialReports", "viewInventoryReports"]), isFetchedAfterMount: true }) }, assign: { useMutation: mocks.mutation }, archive: { useMutation: mocks.mutation }, restore: { useMutation: mocks.mutation }, setActive: { useMutation: mocks.mutation }, suspend: { useMutation: mocks.mutation }, clearSuspension: { useMutation: mocks.mutation }, create: { useMutation: mocks.mutation }, activity: { useQuery: () => mocks.query([]) }, resetPassword: { useMutation: mocks.mutation }, customRoles: { useQuery: () => mocks.query([]) }, permissionChanges: { useQuery: () => mocks.query([]) }, updatePermissions: { useMutation: mocks.mutation }, updateExpandedPermissions: { useMutation: () => ({ mutate: mocks.updateExpandedPermissionsMutate, isPending: false }) }, saveCustomRole: { useMutation: () => ({ mutate: vi.fn(), mutateAsync: mocks.saveCustomRoleMutateAsync, isPending: false }) }, deleteCustomRole: { useMutation: mocks.mutation } },
+      staff: { myAccess: { useQuery: () => mocks.query({ role: mocks.activeRole, permissions: mocks.activePermissions }) }, readingDistribution: { useQuery: () => mocks.query({ isEnabled: false, readerUserIds: [], assignedSubscriberCount: 0, unassignedSubscriberCount: 0 }) }, configureReadingDistribution: { useMutation: mocks.mutation }, fieldReaderAssignments: { useQuery: () => mocks.query({ items: [], totalCount: 0 }) }, moveFieldReaderSubscriber: { useMutation: mocks.mutation }, directory: { useQuery: () => mocks.query([]) }, list: { useQuery: () => mocks.query([]) }, archived: { useQuery: () => mocks.query([]) }, allowedSubaccountRoles: { useQuery: () => mocks.query({ roles: ["manager", "accountant", "collector", "technician", "viewer"], fieldUserLimit: 4, fieldUserCount: 0, fieldUserRemaining: 4 }) }, permissionCatalog: { useQuery: () => ({ ...mocks.query(mocks.staffPermissionCatalog), isFetchedAfterMount: true }) }, assign: { useMutation: mocks.mutation }, archive: { useMutation: mocks.mutation }, restore: { useMutation: mocks.mutation }, setActive: { useMutation: mocks.mutation }, suspend: { useMutation: mocks.mutation }, clearSuspension: { useMutation: mocks.mutation }, create: { useMutation: () => ({ mutate: mocks.createStaffMutate, isPending: false }) }, activity: { useQuery: () => mocks.query([]) }, resetPassword: { useMutation: mocks.mutation }, customRoles: { useQuery: () => mocks.query([]) }, permissionChanges: { useQuery: () => mocks.query([]) }, updatePermissions: { useMutation: mocks.mutation }, updateExpandedPermissions: { useMutation: () => ({ mutate: mocks.updateExpandedPermissionsMutate, isPending: false }) }, saveCustomRole: { useMutation: () => ({ mutate: vi.fn(), mutateAsync: mocks.saveCustomRoleMutateAsync, isPending: false }) }, deleteCustomRole: { useMutation: mocks.mutation } },
       meters: { list: { useQuery: () => mocks.query([]) }, create: { useMutation: mocks.mutation } },
       readings: { list: { useQuery: () => mocks.query([]) }, page: { useQuery: (input?: unknown, options?: { enabled?: boolean }) => { mocks.recordQuery("readings.page", input, options); return mocks.query({ items: [], hasNext: false, nextCursor: null }); } }, create: { useMutation: () => ({ mutate: mocks.createReadingMutate, mutateAsync: mocks.createReadingMutateAsync, isPending: false }) }, getImage: { useMutation: mocks.mutation }, updatePending: { useMutation: mocks.mutation }, deletePending: { useMutation: mocks.mutation }, approve: { useMutation: mocks.mutation } }, mobileSync: { approveAndIssue: { useMutation: mocks.mutation } },
       tariffs: { list: { useQuery: () => mocks.query([]) }, history: { useQuery: () => mocks.query({ items: [], total: 0, hasNext: false }) }, create: { useMutation: mocks.mutation }, update: { useMutation: mocks.mutation } },
@@ -128,9 +133,10 @@ vi.mock("@/lib/trpc", () => ({
         quota: { useQuery: (input?: unknown, options?: { enabled?: boolean }) => { mocks.recordQuery("subscribers.quota", input, options); return mocks.query({ limit: 100, currentCount: mocks.subscribers.length, remaining: 100 - mocks.subscribers.length, plan: "basic" }); } },
         phoneReview: { useQuery: () => mocks.query([]) },
         securityDepositAccounts: { useQuery: (input?: unknown, options?: { enabled?: boolean }) => { mocks.recordQuery("subscribers.securityDepositAccounts", input, options); return mocks.query([{ id: 90, name: "كاش", accountType: "cash", balance: 1000 }]); } },
+        securityDepositReceiptAccounts: { useQuery: (input?: unknown, options?: { enabled?: boolean }) => { mocks.recordQuery("subscribers.securityDepositReceiptAccounts", input, options); return mocks.query([{ id: 90, name: "كاش", accountType: "cash" }]); } },
         securityDepositOverview: { useQuery: (input?: unknown, options?: { enabled?: boolean }) => { mocks.recordQuery("subscribers.securityDepositOverview", input, options); return mocks.query({ totalAmount: "0", subscriberCount: 0, items: [] }); } },
         balanceSnapshot: { useQuery: (input?: unknown, options?: { enabled?: boolean }) => { mocks.recordQuery("subscribers.balanceSnapshot", input, options); return mocks.query({ availableCredit: "0", securityDeposit: "0" }); } },
-        create: { useMutation: () => ({ mutate: mocks.createSubscriberMutate, isPending: false }) },
+        create: { useMutation: () => ({ mutate: mocks.createSubscriberMutate, mutateAsync: mocks.createSubscriberMutate, isPending: false }) },
         bulkImport: { useMutation: mocks.mutation }, update: { useMutation: mocks.mutation }, applyPhoneNormalization: { useMutation: mocks.mutation }
       },
       generators: { list: { useQuery: (input?: unknown, options?: { enabled?: boolean }) => { mocks.recordQuery("generators.list", input, options); return mocks.query([]); } }, create: { useMutation: () => ({ mutate: mocks.createGeneratorMutate, isPending: false }) }, update: { useMutation: mocks.mutation } },
@@ -168,7 +174,7 @@ vi.mock("@/lib/trpc", () => ({
   },
 }));
 
-afterEach(() => { cleanup(); mocks.queryCalls.length = 0; vi.restoreAllMocks(); mocks.createSubscriberMutate.mockClear(); mocks.createGeneratorMutate.mockClear(); mocks.createReadingMutate.mockClear(); mocks.createReadingMutateAsync.mockClear(); mocks.createPaymentMutateAsync.mockClear(); mocks.activeRole = "viewer"; mocks.location = "/readings"; mocks.paymentDocumentationAccessError = false; mocks.subscribers = []; mocks.invoices = []; mocks.notifications = []; mocks.bulkInvoiceSends = []; mocks.bulkInvoiceSendDetails = { items: [] }; mocks.payments = []; mocks.publicPaymentContext = { siteId: 1, paymentDocumentationAvailable: true, invoice: { id: 551, invoiceNo: "INV-TEST-0551", billingPeriod: "2026-10", previousReading: 10, currentReading: 10.5, consumptionKwh: 0.5, pricePerKwh: 30, fixedFee: 0, taxAmount: 0, discountAmount: 0.4, totalAmount: 30, paidAmount: 0, balanceDue: 30, status: "issued" }, subscriber: { subscriberId: 21, fullName: "مشترك اختبار التوثيق", subscriberNo: "TEST-021" }, accounts: [{ id: 90, name: "حساب الاستلام", accountType: "jawwal_pay", phoneNumber: "0590000000" }], lines: [{ id: 1, lineType: "energy", description: "استهلاك الكهرباء", amount: 15, displayOrder: 1 }, { id: 2, lineType: "other", description: "تسوية الحد الأدنى للاستهلاك", amount: 15, displayOrder: 2 }, { id: 3, lineType: "discount", description: "خصم تلقائي لتسوية كسر الفاتورة", amount: 0.4, displayOrder: 3 }, { id: 4, lineType: "other", description: "كسر مُرحّل إلى الفاتورة التالية", amount: -0.8, displayOrder: 4 }] }; mocks.createShareLink.mockReset(); mocks.sendDeferredInvoices.mockReset(); mocks.sendPendingSms.mockReset(); mocks.sendBulkInvoiceSms.mockReset(); mocks.retryFailedInvoiceNotification.mockReset(); mocks.retryFailedInvoiceNotifications.mockReset(); mocks.sendPaymentReceiptSms.mockReset(); });
+afterEach(() => { cleanup(); mocks.activePermissions = undefined; mocks.staffPermissionCatalog = ["recordReadings", "accessFieldApp", "collectPayments", "viewFinancialReports", "viewInventoryReports"]; mocks.createStaffMutate.mockClear(); mocks.queryCalls.length = 0; vi.restoreAllMocks(); mocks.createSubscriberMutate.mockClear(); mocks.createGeneratorMutate.mockClear(); mocks.createReadingMutate.mockClear(); mocks.createReadingMutateAsync.mockClear(); mocks.createPaymentMutateAsync.mockClear(); mocks.activeRole = "viewer"; mocks.location = "/readings"; mocks.paymentDocumentationAccessError = false; mocks.subscribers = []; mocks.invoices = []; mocks.notifications = []; mocks.bulkInvoiceSends = []; mocks.bulkInvoiceSendDetails = { items: [] }; mocks.payments = []; mocks.publicPaymentContext = { siteId: 1, paymentDocumentationAvailable: true, invoice: { id: 551, invoiceNo: "INV-TEST-0551", billingPeriod: "2026-10", previousReading: 10, currentReading: 10.5, consumptionKwh: 0.5, pricePerKwh: 30, fixedFee: 0, taxAmount: 0, discountAmount: 0.4, totalAmount: 30, paidAmount: 0, balanceDue: 30, status: "issued" }, subscriber: { subscriberId: 21, fullName: "مشترك اختبار التوثيق", subscriberNo: "TEST-021" }, accounts: [{ id: 90, name: "حساب الاستلام", accountType: "jawwal_pay", phoneNumber: "0590000000" }], lines: [{ id: 1, lineType: "energy", description: "استهلاك الكهرباء", amount: 15, displayOrder: 1 }, { id: 2, lineType: "other", description: "تسوية الحد الأدنى للاستهلاك", amount: 15, displayOrder: 2 }, { id: 3, lineType: "discount", description: "خصم تلقائي لتسوية كسر الفاتورة", amount: 0.4, displayOrder: 3 }, { id: 4, lineType: "other", description: "كسر مُرحّل إلى الفاتورة التالية", amount: -0.8, displayOrder: 4 }] }; mocks.createShareLink.mockReset(); mocks.sendDeferredInvoices.mockReset(); mocks.sendPendingSms.mockReset(); mocks.sendBulkInvoiceSms.mockReset(); mocks.retryFailedInvoiceNotification.mockReset(); mocks.retryFailedInvoiceNotifications.mockReset(); mocks.sendPaymentReceiptSms.mockReset(); });
 
 describe("role guards in administration UI", () => {
   it("keeps invoice issuance automatic and hides manual issue controls from the viewer", () => {
@@ -294,6 +300,37 @@ describe("role guards in administration UI", () => {
     await waitFor(() => expect(mocks.createSubscriberMutate).toHaveBeenCalledTimes(1));
   });
 
+  it("requires an explicit deposit account and preserves decimal amount and keys on retry", async () => {
+    mocks.activeRole = "owner";
+    mocks.createSubscriberMutate.mockRejectedValueOnce(new Error("fixture retry")).mockResolvedValueOnce({ subscriberNo: "TEST-021" });
+    const alert = vi.spyOn(window, "alert").mockImplementation(() => undefined);
+    render(<NetworkDirectoryPage kind="subscribers" />);
+    fireEvent.click(screen.getByRole("button", { name: "فتح البطاقة" }));
+    fireEvent.change(screen.getByLabelText("الاسم"), { target: { value: "مشترك تجريبي" } });
+    fireEvent.change(screen.getByLabelText("رقم الجوال"), { target: { value: "0599000000" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: /تسجيل مبلغ تأمين/ }));
+    fireEvent.change(screen.getByLabelText("مبلغ التأمين"), { target: { value: "1.13" } });
+    const account = screen.getByLabelText("حساب إيداع التأمين");
+    const form = account.closest("form")!;
+    expect(account).toHaveValue("");
+    fireEvent.submit(form);
+    expect(alert).toHaveBeenCalledOnce();
+    expect(mocks.createSubscriberMutate).not.toHaveBeenCalled();
+    fireEvent.change(account, { target: { value: "90" } });
+    fireEvent.submit(form);
+    await waitFor(() => expect(mocks.createSubscriberMutate).toHaveBeenCalledTimes(1));
+    const first = mocks.createSubscriberMutate.mock.calls[0][0];
+    expect(first).toMatchObject({
+      siteId: 1, securityDepositAmount: 1.13, securityDepositCompanyAccountId: 90,
+      securityDepositPaymentMethod: "cash", securityDepositOperationId: expect.any(String),
+      clientOperationId: expect.any(String), securityDepositPaymentNo: expect.any(String),
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: "إضافة المشترك" })).toBeEnabled());
+    fireEvent.submit(form);
+    await waitFor(() => expect(mocks.createSubscriberMutate).toHaveBeenCalledTimes(2));
+    expect(mocks.createSubscriberMutate.mock.calls[1][0]).toEqual(first);
+  });
+
   it("submits a new generator through the real create mutation path", async () => {
     mocks.activeRole = "technician";
     mocks.createGeneratorMutate.mockImplementation((input: unknown) => {
@@ -381,6 +418,34 @@ describe("role guards in administration UI", () => {
     expect(screen.getByText(/الرقم المرجعي مع رقم هاتفه الدولي المسجل/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "نسخ الرقم المرجعي" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /إضافة المشترك/ })).not.toBeInTheDocument();
+  });
+
+  it("shows ordinary subscriber entry to a customized accountant without presenting unassigned deposit controls", () => {
+    mocks.activeRole = "accountant";
+    mocks.activePermissions = ["manageSubscribers"];
+    mocks.location = "/subscribers";
+    const { rerender } = render(<NetworkDirectoryPage kind="subscribers" />);
+    fireEvent.click(screen.getByRole("button", { name: "فتح البطاقة" }));
+    expect(screen.getByRole("button", { name: "إضافة المشترك" })).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: /تسجيل مبلغ تأمين/ })).not.toBeInTheDocument();
+    expect(mocks.queryCalls.some((call) => call.key === "subscribers.securityDepositReceiptAccounts" && call.enabled === true)).toBe(false);
+    mocks.activePermissions = ["manageSubscribers", "collectPayments"];
+    rerender(<NetworkDirectoryPage kind="subscribers" />);
+    expect(screen.getByRole("checkbox", { name: /تسجيل مبلغ تأمين/ })).toBeInTheDocument();
+  });
+
+  it("keeps the ordinary subscriber workspace read-only for an accountant assigned collection only", () => {
+    mocks.activeRole = "accountant";
+    mocks.activePermissions = ["collectPayments"];
+    mocks.location = "/subscribers";
+    // Subscriber lookup is an assigned collection workflow; editing is separate.
+    expect(tenantMenuRouteAllowed("/subscribers", "accountant", mocks.activePermissions, true)).toBe(true);
+    const { rerender } = render(<OperationsPage section="subscribers" />);
+    expect(screen.getByText(/لا يتيح دورك تنفيذ هذه العملية/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "فتح تبويب المشتركين" })).not.toBeInTheDocument();
+    mocks.activePermissions = ["collectPayments", "manageSubscribers"];
+    rerender(<OperationsPage section="subscribers" />);
+    expect(screen.getByRole("button", { name: "فتح تبويب المشتركين" })).toBeEnabled();
   });
 
   it("shows generator creation to the technician but keeps it read-only for the accountant", () => {
@@ -499,6 +564,64 @@ describe("role guards in administration UI", () => {
     mocks.location = "/staff";
     render(<SettingsPage />);
     expect(screen.getByRole("button", { name: /حفظ الدور/ })).toBeInTheDocument();
+  });
+
+  it.each([false, true])("submits owner-selected staff permissions through Settings and applies the returned selection in the reading workspace (custom=%s)", (customize) => {
+    // UI regression only: the normal Settings and MeterReadings components are
+    // mounted, while the tRPC creation/result boundary remains synthetic.
+    const rights: PowerCapability[] = ["recordReadings", "approveReadings", "issueInvoices", "collectPayments", "viewFinancialReports"];
+    const originalUser = mocks.user;
+    mocks.activeRole = "owner";
+    mocks.activePermissions = [...rights, "manageTeam"];
+    mocks.staffPermissionCatalog = rights;
+    mocks.location = "/staff";
+    const settings = render(<SettingsPage />);
+    const permissionRegion = within(screen.getByRole("region", { name: "تخصيص صلاحيات المستخدم الفرعي" }));
+    fireEvent.change(screen.getByLabelText("الدور الافتراضي للحساب الفرعي"), { target: { value: "accountant" } });
+    const reading = permissionRegion.getByRole("checkbox", { name: "تسجيل القراءات" });
+    expect(reading).toBeChecked();
+    for (const label of ["اعتماد القراءات", "إصدار الفواتير", "تسجيل التحصيلات", "عرض التقارير والبيانات المالية"]) {
+      const checkbox = permissionRegion.getByRole("checkbox", { name: label });
+      expect(checkbox).toBeChecked();
+      if (customize) fireEvent.click(checkbox);
+    }
+    fireEvent.change(screen.getByPlaceholderText("الاسم الكامل للمستخدم"), { target: { value: "موظف تجريبي" } });
+    fireEvent.change(screen.getByPlaceholderText("accountant@example.com"), { target: { value: "staff-local@example.invalid" } });
+    fireEvent.change(screen.getByLabelText("كلمة المرور المؤقتة"), { target: { value: "SyntheticFixture123!" } });
+    fireEvent.click(screen.getByRole("button", { name: "إنشاء الحساب الفرعي بالصلاحيات المختارة" }));
+    expect(mocks.createStaffMutate).toHaveBeenCalledTimes(1);
+    const request = mocks.createStaffMutate.mock.calls[0][0] as {
+      siteId: number; role: "accountant"; permissions: PowerCapability[];
+    };
+    expect(request).toMatchObject({ siteId: 1, role: "accountant", allBranches: false, name: "موظف تجريبي", email: "staff-local@example.invalid" });
+    expect([...request.permissions].sort()).toEqual((customize ? ["recordReadings"] : rights).slice().sort());
+
+    settings.unmount();
+    try {
+      // Simulate the ordinary post-login access response using exactly the
+      // requested synthetic rights; this is not persistence or Auth proof.
+      mocks.user = { id: 20, role: "user", platformRole: "", accountStatus: "active" };
+      mocks.activeRole = request.role;
+      mocks.activePermissions = request.permissions;
+      mocks.location = "/readings";
+      expect(tenantMenuRouteAllowed("/readings", request.role, request.permissions, true)).toBe(true);
+      expect(tenantMenuRouteAllowed("/collections", request.role, request.permissions, true)).toBe(!customize);
+      expect(tenantMenuRouteAllowed("/invoices", request.role, request.permissions, true)).toBe(!customize);
+      expect(tenantMenuRouteAllowed("/reports", request.role, request.permissions, true)).toBe(!customize);
+      if (customize) expect(firstPermittedTenantRoute(request.role, request.permissions, true)).toBe("/readings");
+      render(<MeterReadingsPage />);
+      expect(screen.getByRole("heading", { name: "إضافة قراءة" })).toBeInTheDocument();
+      if (customize) {
+        expect(screen.getByText(/يتطلب صلاحيات تسجيل القراءة واعتمادها وإصدار الفاتورة/)).toBeInTheDocument();
+        expect(screen.queryByText("تسجيل قراءة")).not.toBeInTheDocument();
+        expect(screen.queryByText("إدخال قراءات جماعي")).not.toBeInTheDocument();
+      } else {
+        expect(screen.getByText("تسجيل قراءة")).toBeInTheDocument();
+        expect(screen.getByText("إدخال قراءات جماعي")).toBeInTheDocument();
+      }
+    } finally {
+      mocks.user = originalUser;
+    }
   });
 
   it("reflects the effective payment-documentation state from the feature access query", () => {
@@ -761,7 +884,7 @@ describe("role guards in administration UI", () => {
     mocks.activeRole = "owner";
     const subscribersView = render(<NetworkDirectoryPage kind="subscribers" />);
     let enabled = mocks.queryCalls.filter((call) => call.enabled === true).map((call) => call.key).sort();
-    expect(enabled).toEqual(["dashboard.financialOverview", "subscribers.directoryPage", "subscribers.quota", "subscribers.securityDepositAccounts", "subscribers.securityDepositOverview"].sort());
+    expect(enabled).toEqual(["dashboard.financialOverview", "subscribers.directoryPage", "subscribers.quota", "subscribers.securityDepositReceiptAccounts", "subscribers.securityDepositOverview"].sort());
     subscribersView.unmount();
     mocks.queryCalls.length = 0;
     const generatorsView = render(<NetworkDirectoryPage kind="generators" />);

@@ -1,0 +1,47 @@
+{
+  "format": "powerhub-cba-hosted-provider-observation-v1",
+  "environment": "powerhub-staging-dr",
+  "observedDate": "2026-12-17",
+  "scope": "read-only catalog observation; not a compatibility decision",
+  "fingerprint": {
+    "format": "powerhub-cba-provider-fingerprint-v1",
+    "symbols": {
+      "auth.uid": {
+        "sha256": "8292e21c1f8327b35e9e564271dff687461db90e5ad909b81c1fdc30f068b420",
+        "variants": 1
+      },
+      "auth.users": {
+        "sha256": "b48158375e90b47189ed03b1c20b364553bb8bf08d561e0976941da07ef66c71",
+        "variants": 1
+      },
+      "realtime.send": {
+        "sha256": "d3247e0cc30cd7f8daafdf2de9f8498440ae98844d90303995be30ec992fb15c",
+        "variants": 1
+      },
+      "extensions.digest": {
+        "sha256": "6f974623bf2273c102b44c87ff9a346a21290e8b748d7524c668d1ac0e0dca02",
+        "variants": 2
+      },
+      "extensions.gin_trgm_ops": {
+        "sha256": "54ad2ccebb799b4e7dc43f1ced7f960a21c43bcad9285212179cafda9483fb47",
+        "variants": 1
+      },
+      "realtime.broadcast_changes": {
+        "sha256": "da77cc6c1715038fc4e418678436fe29d8e35fff9cf3b19ea0cc0075f8733fde",
+        "variants": 1
+      }
+    },
+    "extensions": {
+      "pg_trgm": {
+        "schema": "extensions",
+        "version": "1.6"
+      },
+      "pgcrypto": {
+        "schema": "extensions",
+        "version": "1.3"
+      }
+    },
+    "postgresMajor": 17
+  },
+  "hostedCompatibilityApproved": false
+}

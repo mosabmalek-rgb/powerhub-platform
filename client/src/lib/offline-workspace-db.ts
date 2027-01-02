@@ -1,3 +1,5 @@
+import { isCleanOfflineWorkspace, offlineWorkspaceDatabaseName } from "./offline-auth";
+
 /**
  * Canonical IndexedDB schema for operational offline work.
  * All writers use the same DB version so the first opener creates every store.
@@ -28,7 +30,7 @@ export function openOfflineWorkspaceDatabase(): Promise<IDBDatabase> {
     return Promise.reject(new Error("لا يدعم هذا المتصفح التخزين المحلي لعمليات PowerHub."));
   }
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(OFFLINE_WORKSPACE_DATABASE_NAME, OFFLINE_WORKSPACE_DATABASE_VERSION);
+    const request = indexedDB.open(offlineWorkspaceDatabaseName(OFFLINE_WORKSPACE_DATABASE_NAME), OFFLINE_WORKSPACE_DATABASE_VERSION);
     request.onupgradeneeded = () => {
       const db = request.result;
       const tx = request.transaction!;
@@ -92,7 +94,9 @@ export async function openLegacyOfflineDatabaseIfPresent(
   databaseName: string,
   requiredStores: readonly string[],
 ): Promise<IDBDatabase | null> {
-  if (typeof indexedDB === "undefined") return null;
+  // A clean target must never migrate unidentified legacy rows. Leave the
+  // old IndexedDB database untouched for separate, authorized reconciliation.
+  if (isCleanOfflineWorkspace() || typeof indexedDB === "undefined") return null;
   const factory = indexedDB as IDBFactory & { databases?: () => Promise<Array<{ name?: string }>> };
   if (typeof factory.databases === "function") {
     try {

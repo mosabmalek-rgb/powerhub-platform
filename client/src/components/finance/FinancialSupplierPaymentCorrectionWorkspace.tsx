@@ -1,3 +1,4 @@
+import { supplierCorrectionReplayBusyNotice } from "@shared/supplier-correction-replay";
 import { useEffect, useRef, useState } from "react";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { Button } from "@/components/ui/button";
@@ -109,8 +110,11 @@ export default function FinancialSupplierPaymentCorrectionWorkspace({
       setReviewId(null);setReviewConfirmed(false);
       await refreshFinancial();
     },
-    onError:()=>{
-      setNotice("لم يُؤكد الاعتماد. أعِد جلب الحالة قبل تكرار الطلب.");
+    onError:(error)=>{
+      setReviewConfirmed(false);
+      setNotice(error.data?.code==="CONFLICT"&&error.message===supplierCorrectionReplayBusyNotice
+        ?supplierCorrectionReplayBusyNotice
+        :"لم يُؤكد الاعتماد. أعِد جلب الحالة قبل تكرار الطلب.");
       void pending.refetch();
     },
   });

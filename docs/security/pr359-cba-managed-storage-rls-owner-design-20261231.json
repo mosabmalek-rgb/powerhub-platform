@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "decision": "MANAGED_STORAGE_RLS_ONLY_DESIGN_APPROVED",
+  "ownerDecisionAt": "2026-12-31T20:22:30+02:00",
+  "scope": "PowerHub clean-launch candidate managed Storage and Realtime access design only",
+  "selectedDesign": {
+    "originalProviderAclUnchanged": true,
+    "explicitRlsPoliciesExpected": 11,
+    "dependencyPairsExpected": 12,
+    "privateBucketMetadata": true,
+    "restrictiveBrowserWrites": true,
+    "anonymousReadDenied": true,
+    "authScopedRead": true,
+    "serviceRoleAccessPreserved": true
+  },
+  "evidence": {
+    "revision": "987c45c908a6ef056e532d873886ff7fac5a43ff",
+    "workflowRunId": 53015562347,
+    "independentRestoreJobId": 164158192331,
+    "metadataAccessAndRollbackPassed": true,
+    "realStorageApiExercised": false,
+    "hosted": false
+  },
+  "acceptance": {
+    "ownerDesignApproved": true,
+    "historicalRawAclMatched": false,
+    "metadataOnlyEvidence": true,
+    "actualStorageApiAcceptance": false,
+    "semanticOperationalAcceptance": false,
+    "hostedInstallAuthorized": false,
+    "releaseAuthorized": false
+  },
+  "remainingVerification": [
+    "Actual application upload and authorized private read via isolated Storage API with synthetic bytes and correct database/filesystem binding.",
+    "Confirm authorized role and caller paths and denial for unrelated/anonymous requests without changing provider grants or weakening protections.",
+    "Retain strict historical ACL result as unaccepted, separately verify actual semantic operational acceptance before any prospective install or release."
+  ],
+  "references": [
+    "https://supabase.com/kb/troubleshooting/revoking-privileges-on-storage-pg_cron-vault-and-extension-objects-has-no-effect-916576",
+    "https://supabase.com/docs/guides/storage/security/access-control",
+    "https://supabase.com/docs/guides/storage/management/delete-objects"
+  ]
+}

@@ -1,16 +1,17 @@
-const SHELL_CACHE = "powerhub-shell-v8";
+const SHELL_CACHE = "powerhub-shell-v9";
 const ASSET_CACHE = "powerhub-assets-v7";
 const CACHE_PREFIX = "powerhub-";
-const APP_SHELL = ["/", "/login", "/workspace", "/manifest.json"];
+const NAVIGATION_SHELLS = ["/", "/login", "/workspace"];
+const APP_SHELL = [...NAVIGATION_SHELLS, "/manifest.json"];
 
 function isApiOrServiceWorker(url) {
-  return url.pathname.startsWith("/api/") || url.pathname === "/sw.js";
+  return /^\/(?:api|brand-assets|manus-storage)(?:\/|$)/i.test(url.pathname) || url.pathname === "/sw.js";
 }
 
 function isPublicInvoiceNavigation(url) {
   // Share tokens live in the path. Never cache token-bearing navigation HTML
   // or return a stale shell for a shared invoice after a slow network fetch.
-  return /^\/invoice\/[^/]+\/?$/.test(url.pathname);
+  return /^\/invoice(?:\.html\/?$|\/|$)/i.test(url.pathname);
 }
 
 function isCacheableStaticAsset(url) {
@@ -51,22 +52,24 @@ self.addEventListener("fetch", (event) => {
   if (request.method !== "GET" || url.origin !== self.location.origin || isApiOrServiceWorker(url)) return;
   if (url.pathname.startsWith("/@") || url.pathname.includes("/node_modules/")) return;
 
-  // Let Vercel serve the current HTML directly. Public invoice URLs carry a
+  // Let the server serve the current HTML directly. Public invoice URLs carry a
   // share token in their pathname, so they must not enter Cache Storage.
   if (request.mode === "navigate" && isPublicInvoiceNavigation(url)) return;
 
   if (request.mode === "navigate") {
     event.respondWith((async () => {
       const cache = await caches.open(SHELL_CACHE);
+      const cacheableShell = !url.search && NAVIGATION_SHELLS.includes(url.pathname);
       try {
         const response = await fetch(request, { cache: "no-store" });
-        if (response.ok && (response.headers.get("content-type") || "").includes("text/html")) {
-          // Keep only a generic SPA shell key; do not persist query strings/tokens.
+        if (cacheableShell && !response.redirected && response.ok &&
+          (response.headers.get("content-type") || "").includes("text/html")) {
+          // Never persist arbitrary navigation paths or redirect responses.
           await cache.put(normalizedUrl(request.url), response.clone());
         }
         return response;
       } catch {
-        const cached = await cache.match(normalizedUrl(request.url));
+        const cached = cacheableShell ? await cache.match(normalizedUrl(request.url)) : null;
         return cached || await cache.match("/workspace") || await cache.match("/");
       }
     })());

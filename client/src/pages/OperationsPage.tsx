@@ -183,14 +183,15 @@ export default function OperationsPage({ section }: { section: Section }) {
   const canQuery = Boolean(siteId && isAuthenticated);
   const accessQuery = trpc.powerhub.staff.myAccess.useQuery({ siteId: siteId ?? 0 }, { enabled: canQuery });
   const powerRole = accessQuery.data?.role;
-  const canCreateFinancialRecord = can(powerRole, "collectPayments");
-  const canManageExpenses = can(powerRole, "manageExpenses");
-  const canManageReadings = can(powerRole, "recordReadings");
-  const canManageInvoices = can(powerRole, "issueInvoices");
-  const canSendReceipts = can(powerRole, "manageMessaging");
-  const canManageSubscribers = can(powerRole, "manageSubscribers");
-  const canManageGenerators = can(powerRole, "manageGenerators");
-  const canViewAudit = can(powerRole, "viewAudit");
+  const effectivePermissions = accessQuery.data?.permissions;
+  const canCreateFinancialRecord = can(powerRole, "collectPayments", effectivePermissions);
+  const canManageExpenses = can(powerRole, "manageExpenses", effectivePermissions);
+  const canManageReadings = can(powerRole, "recordReadings", effectivePermissions);
+  const canManageInvoices = can(powerRole, "issueInvoices", effectivePermissions);
+  const canSendReceipts = can(powerRole, "manageMessaging", effectivePermissions);
+  const canManageSubscribers = can(powerRole, "manageSubscribers", effectivePermissions);
+  const canManageGenerators = can(powerRole, "manageGenerators", effectivePermissions);
+  const canViewAudit = can(powerRole, "viewAudit", effectivePermissions);
   // Keep only the data dependencies required by the currently visible operational section.
   const needsSubscribers = section === "subscribers" || section === "readings" || section === "collections";
   const needsGenerators = section === "generators" || section === "expenses";

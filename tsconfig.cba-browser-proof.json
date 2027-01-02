@@ -1,0 +1,5 @@
+{
+  "extends": "./tsconfig.json",
+  "include": ["scripts/pr359-canonical/offline-reading-browser-proof.ts"],
+  "compilerOptions": {"incremental": false, "tsBuildInfoFile": null}
+}

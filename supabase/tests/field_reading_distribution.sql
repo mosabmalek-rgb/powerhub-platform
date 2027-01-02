@@ -49,6 +49,10 @@ $function$;
 
 \ir ../migrations/20261102143834_powerhub_field_reader_management.sql
 \ir ../migrations/20261102150000_powerhub_membership_expiry_mobile_atomicity.sql
+\if :{?cba_order_candidate}
+\ir fixtures/pr359_cba_field_reader_order_candidate_20261210.sql
+\ir fixtures/pr359_cba_mobile_reading_intent_candidate_20261216.sql
+\endif
 
 insert into public.tenants values (1),(2);
 insert into public.sites(id,tenant_id) values (11,1),(22,2);
@@ -268,6 +272,36 @@ begin
 end
 $mobile_atomic_test$;
 
+\if :{?cba_order_candidate}
+DO $intent$
+DECLARE v_read record; variant text; denied boolean;
+BEGIN
+ SELECT * INTO STRICT v_read FROM public.meter_readings WHERE client_operation_id='550e8400-e29b-41d4-a716-446655440001';
+ FOREACH variant IN ARRAY ARRAY['value','timestamp','site','capture','notes','image','reset','verified','latitude','longitude'] LOOP
+  denied:=false;
+  BEGIN
+   PERFORM * FROM public.powerhub_mobile_create_field_reading(
+    1,CASE WHEN variant='site' THEN 22 ELSE 11 END,11,110,'550e8400-e29b-41d4-a716-446655440001',
+    CASE WHEN variant='timestamp' THEN v_read.reading_at+interval '1 second' ELSE v_read.reading_at END,
+    CASE WHEN variant='value' THEN 121 ELSE 120.500 END,
+    CASE WHEN variant='capture' THEN 'photo' ELSE 'manual' END,NULL,
+    CASE WHEN variant='image' THEN repeat('a',64) ELSE NULL END,
+    CASE WHEN variant='notes' THEN 'changed' ELSE '' END,
+    variant='reset',variant='verified','technician',
+    CASE WHEN variant='latitude' THEN 1 ELSE NULL END,CASE WHEN variant='longitude' THEN 1 ELSE NULL END);
+  EXCEPTION WHEN unique_violation THEN
+   IF SQLERRM<>'MOBILE_READING_IDEMPOTENCY_KEY_REUSED' THEN RAISE; END IF;
+   denied:=true;
+  END;
+  IF NOT denied THEN RAISE EXCEPTION 'mobile changed intent accepted: %',variant; END IF;
+ END LOOP;
+ IF (SELECT count(*) FROM public.meter_readings WHERE client_operation_id='550e8400-e29b-41d4-a716-446655440001')<>1 THEN
+  RAISE EXCEPTION 'mobile intent duplicated reading';
+ END IF;
+ RAISE NOTICE 'PR359_CBA_MOBILE_READING_CHANGED_INTENT_DENIAL_PASS variants=10';
+END $intent$;
+\endif
+
 do $acl$
 begin
  if has_table_privilege('anon','public.field_reading_distribution_settings','SELECT')
@@ -337,3 +371,90 @@ BEGIN
  IF before_state IS DISTINCT FROM after_state THEN RAISE EXCEPTION 'reconciliation rollback leaked durable effects'; END IF;
 END $reconcile_rollback$;
 SELECT 'PR359_FIELD_RECONCILIATION_ATOMIC_ROLLBACK_PASS';
+
+\if :{?cba_order_candidate}
+-- Ordinary multi-site reconciliation: create a second eligible branch, then
+-- remove one reader through the normal membership lifecycle. Verify the
+-- already-established two-reader branch and the new branch both reconcile.
+BEGIN;
+INSERT INTO public.sites(id,tenant_id) VALUES (12,1);
+INSERT INTO public.staff_profiles(tenant_id,site_id,user_id,role,permissions) VALUES
+ (1,12,11,'technician','["recordReadings","accessFieldApp"]'),
+ (1,12,12,'technician','["recordReadings","accessFieldApp"]');
+INSERT INTO public.subscribers(id,tenant_id,site_id,address) VALUES (120,1,12,'Second branch');
+SELECT * FROM public.powerhub_configure_field_reading_distribution(1,12,1,true,ARRAY[11,12]::bigint[]);
+DO $multi_site$
+DECLARE baseline bigint; touched bigint[]; other_before jsonb; sig text; def text;
+BEGIN
+ IF (SELECT count(*) FROM public.field_reading_distribution_settings s
+ WHERE s.tenant_id=1 AND s.site_id IN(11,12) AND s.is_enabled AND s.reader_user_ids @> ARRAY[11,12]::bigint[])<>2
+ THEN RAISE EXCEPTION 'CB_A_FIELD_ORDER_MULTI_SITE_PRECONDITION'; END IF;
+ -- Fail even if a small fixture happens to scan the unordered index in order.
+ FOREACH sig IN ARRAY ARRAY['public.powerhub_reconcile_field_reader_selection_at(bigint,bigint,bigint,timestamp with time zone)','public.powerhub_reconcile_field_reader_selection(bigint,bigint,bigint)'] LOOP
+  SELECT pg_get_functiondef(to_regprocedure(sig)) INTO STRICT def;
+  IF def IS NULL OR position(E'order by settings.tenant_id, settings.site_id\n     for update' IN def)=0 THEN
+   RAISE EXCEPTION 'CB_A_FIELD_ORDER_UNSORTED_ENTRYPOINT: %',sig;
+  END IF;
+ END LOOP;
+ SELECT coalesce(max(id),0) INTO baseline FROM public.audit_logs;
+ SELECT jsonb_agg(to_jsonb(s) ORDER BY s.id) INTO other_before FROM public.subscribers s WHERE s.tenant_id=2;
+ UPDATE public.tenant_members SET is_active=false WHERE tenant_id=1 AND user_id=11;
+ SELECT array_agg(a.site_id ORDER BY a.id) INTO touched FROM public.audit_logs a
+ WHERE a.id>baseline AND a.tenant_id=1 AND a.action='auto_disable_no_active_readers';
+ IF touched IS DISTINCT FROM ARRAY[11,12]::bigint[]
+ OR EXISTS(SELECT 1 FROM public.field_reading_distribution_settings s WHERE s.tenant_id=1 AND s.site_id IN(11,12)
+   AND (s.is_enabled OR cardinality(s.reader_user_ids)<>0))
+ OR EXISTS(SELECT 1 FROM public.subscribers s WHERE s.tenant_id=1 AND s.site_id IN(11,12) AND s.assigned_reader_user_id IS NOT NULL)
+ OR (SELECT jsonb_agg(to_jsonb(s) ORDER BY s.id) FROM public.subscribers s WHERE s.tenant_id=2) IS DISTINCT FROM other_before
+ THEN RAISE EXCEPTION 'CB_A_FIELD_ORDER_MULTI_SITE_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_FIELD_RECONCILIATION_ORDER_BEHAVIOR_PASS sites=2 ordered_audits=2; local fixture only';
+END $multi_site$;
+ROLLBACK;
+\endif
+
+\if :{?cba_order_candidate}
+-- Lower reader ID is selected only on the higher site. Old reader-first
+-- processing therefore emits audits in reverse branch order in a single batch.
+BEGIN;
+INSERT INTO public.tenants VALUES (810);
+INSERT INTO public.sites(id,tenant_id) VALUES (812,810),(811,810),(813,810);
+INSERT INTO public.users(id) VALUES (831),(832),(833),(834);
+INSERT INTO public.tenant_members(tenant_id,user_id,role,expires_at)
+VALUES (810,831,'member',now()+interval '1 day'),(810,832,'member',now()+interval '1 day'),
+       (810,833,'member',NULL),(810,834,'member',NULL);
+INSERT INTO public.staff_profiles(tenant_id,user_id,role)
+VALUES (810,831,'technician'),(810,832,'technician'),(810,833,'technician'),(810,834,'technician');
+INSERT INTO public.field_reading_distribution_settings(tenant_id,site_id,is_enabled,reader_user_ids)
+VALUES (810,812,true,ARRAY[831,833,834]),(810,811,true,ARRAY[832,833,834]),
+       (810,813,false,ARRAY[]::bigint[]);
+INSERT INTO public.subscribers(id,tenant_id,site_id) VALUES (851,810,813);
+-- Simulate an old assignment left behind on a disabled branch.
+UPDATE public.subscribers SET assigned_reader_user_id=831 WHERE id=851;
+DO $expiry_batch$
+DECLARE checked_at timestamptz:=now()+interval '2 days'; processed integer; audits bigint[];
+BEGIN
+ -- Including the assignment-only site must not consume another reader slot.
+ BEGIN
+  processed:=public.powerhub_reconcile_expired_field_readers(checked_at,1);
+  IF processed<>1 OR NOT EXISTS(SELECT 1 FROM public.field_reading_distribution_settings
+       WHERE tenant_id=810 AND site_id=811 AND 832=ANY(reader_user_ids))
+     OR EXISTS(SELECT 1 FROM public.subscribers WHERE id=851 AND assigned_reader_user_id IS NOT NULL)
+     OR NOT EXISTS(SELECT 1 FROM public.audit_logs WHERE tenant_id=810 AND site_id=812 AND action='remove_ineligible_reader')
+  THEN RAISE EXCEPTION 'CB_A_FIELD_EXPIRY_BATCH_LIMIT_OR_ASSIGNMENT_MISMATCH'; END IF;
+  RAISE SQLSTATE 'A3001';
+ EXCEPTION WHEN SQLSTATE 'A3001' THEN NULL;
+ END;
+ processed:=public.powerhub_reconcile_expired_field_readers(checked_at,2);
+ SELECT array_agg(site_id ORDER BY id) INTO audits
+ FROM public.audit_logs WHERE tenant_id=810 AND action='remove_ineligible_reader';
+ IF processed<>2 OR audits IS DISTINCT FROM ARRAY[811,812]::bigint[]
+    OR EXISTS(SELECT 1 FROM public.subscribers WHERE id=851 AND assigned_reader_user_id IS NOT NULL)
+    OR (SELECT count(*) FROM public.field_reading_distribution_settings WHERE tenant_id=810 AND site_id IN (811,812)
+        AND is_enabled AND reader_user_ids=ARRAY[833,834]::bigint[])<>2
+ THEN RAISE EXCEPTION 'CB_A_FIELD_EXPIRY_BATCH_ORDER_MISMATCH'; END IF;
+ IF public.powerhub_reconcile_expired_field_readers(checked_at,2)<>0
+ THEN RAISE EXCEPTION 'CB_A_FIELD_EXPIRY_BATCH_REPLAY_MISMATCH'; END IF;
+ RAISE NOTICE 'PR359_CBA_FIELD_EXPIRY_BATCH_ORDER_PASS; site order; distinct reader limit; assignment cleanup; idempotent replay';
+END $expiry_batch$;
+ROLLBACK;
+\endif

@@ -15,6 +15,8 @@ import { aiSupportRouter } from "./ai-support-router";
 import { platformAnnouncementsRouter } from "./platform-announcements-router";
 import { adminFeatureControlsRouter } from "./admin-feature-controls-router";
 import { adminPerformanceRouter } from "./admin-performance-router";
+import { financialDepositCorrectionCandidateRouter } from "./financial-deposit-correction-candidate-router";
+import { offlineReadingRuntimeRouter } from "./offline-reading-runtime-router";
 
 const adminRuntimeRouter = router({
   ...adminRouterWithSupabasePlatformSetting._def.record,
@@ -22,9 +24,17 @@ const adminRuntimeRouter = router({
   ...adminRolePolicyRouter._def.record,
   ...adminFeatureControlsRouter._def.record,
   ...adminPerformanceRouter._def.record,
+  // Clean-start login acceptance needs to distinguish the owner from a
+  // platform admin. This checks only the authenticated caller's current role.
+  ownerAccessCheck: authenticatedProcedure.query(({ ctx }) => {
+    if (ctx.user.role !== "admin" || ctx.user.platformRole !== "platform_owner" || ctx.user.accountStatus !== "active") {
+      throw new TRPCError({ code: "FORBIDDEN", message: "هذا التحقق مخصص لمالك المنصة النشط." });
+    }
+    return { ownerAccess: true } as const;
+  }),
 });
 
-const powerhubAppRouter = mergeRouters(powerhubRuntimeRouter, router({ performance: powerhubDashboardRouter }));
+const powerhubAppRouter = mergeRouters(powerhubRuntimeRouter, router({ performance: powerhubDashboardRouter, depositCorrectionsCandidate: financialDepositCorrectionCandidateRouter, offlineReadings: offlineReadingRuntimeRouter }));
 
 const platformContactSettingsRouter = router({
   public: publicProcedure.query(async () => {

@@ -31,8 +31,11 @@ describe("tenant subscription gate integration contract", () => {
 
   it("applies membership expiry to the fallback tenant resolver", () => {
     const trpc = readFileSync(resolve(process.cwd(), "server/_core/trpc.ts"), "utf8");
-    expect(trpc).toContain(".or(activeTenantMembershipOrFilter())");
-    expect(trpc).toContain("isTenantMembershipUnexpired(membership)");
+    expect(trpc).toContain("await enforceTenantWritableForRequest(opts.ctx, input);");
+    const transport = readFileSync(resolve(process.cwd(), "server/_core/request-security-transport.ts"), "utf8");
+    expect(transport).toContain("if (!tenantId && !pinned)");
+    expect(transport).toContain(".or(activeTenantMembershipOrFilter())");
+    expect(transport).toContain("isTenantMembershipUnexpired(membership)");
   });
 
   it("does not show expired owner or staff memberships as active in admin views", () => {
