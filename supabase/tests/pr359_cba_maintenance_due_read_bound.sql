@@ -340,3 +340,74 @@ BEGIN
 END
 $maintenance_max_prefix$;
 COMMIT;
+
+-- Disposable-only, rollback-only planner experiment. The logical prefix
+-- alone does not prove a physical bound: the existing timestamp index may
+-- still scan/sort the complete generator history. Compare the natural plan
+-- with a prospective partial value-order index; do not force planner switches
+-- or change the application schema/migrations.
+BEGIN;
+DO $index_guard$
+BEGIN
+  IF current_database()<>'maintenance_phase_c_test' OR current_user<>'postgres'
+    OR session_user<>current_user OR pg_is_in_recovery()
+    OR to_regclass('public.cba_fixture_maintenance_hours_value_idx') IS NOT NULL
+    OR (SELECT count(*) FROM public.generator_fuel_readings r
+        WHERE r.tenant_id=10 AND r.site_id=100 AND r.generator_id=10000
+          AND r.reading_type='operating_hours' AND r.operation_key LIKE 'delta-bounded-reading-%')<>500
+  THEN RAISE EXCEPTION 'CBA_MAINTENANCE_INDEX_DISPOSABLE_FIXTURE_ONLY'; END IF;
+END
+$index_guard$;
+DO $index_plan$
+DECLARE
+  v_query constant text:='SELECT id,tenant_id,reading_value FROM public.generator_fuel_readings
+    WHERE tenant_id=10 AND site_id=100 AND generator_id=10000
+      AND reading_type=''operating_hours'' AND reading_value IS NOT NULL
+    ORDER BY reading_value DESC,id DESC LIMIT 3';
+  v_before jsonb; v_after jsonb;
+  v_before_rows numeric; v_after_rows numeric;
+  v_before_sort boolean; v_after_sort boolean; v_candidate_selected boolean;
+  v_old_ids bigint[]; v_new_ids bigint[];
+BEGIN
+  EXECUTE 'SELECT array_agg(q.id ORDER BY q.reading_value DESC,q.id DESC) FROM ('||v_query||') q' INTO v_old_ids;
+  IF cardinality(v_old_ids)<>3 THEN RAISE EXCEPTION 'CBA_MAINTENANCE_INDEX_SOURCE_FIXTURE'; END IF;
+  EXECUTE 'EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) '||v_query INTO v_before;
+  EXECUTE 'CREATE INDEX cba_fixture_maintenance_hours_value_idx
+    ON public.generator_fuel_readings(tenant_id,site_id,generator_id,reading_value DESC,id DESC)
+    WHERE reading_type=''operating_hours'' AND reading_value IS NOT NULL';
+  EXECUTE 'EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) '||v_query INTO v_after;
+  EXECUTE 'SELECT array_agg(q.id ORDER BY q.reading_value DESC,q.id DESC) FROM ('||v_query||') q' INTO v_new_ids;
+  IF v_new_ids IS DISTINCT FROM v_old_ids THEN RAISE EXCEPTION 'CBA_MAINTENANCE_INDEX_CHANGED_PREFIX'; END IF;
+  WITH RECURSIVE nodes(n) AS (
+    SELECT v_before->0->'Plan' UNION ALL
+    SELECT child FROM nodes CROSS JOIN LATERAL jsonb_array_elements(coalesce(n->'Plans','[]'::jsonb)) child
+  )
+  SELECT coalesce(sum(coalesce((n->>'Actual Rows')::numeric,0)*coalesce((n->>'Actual Loops')::numeric,0))
+      FILTER (WHERE n->>'Relation Name'='generator_fuel_readings'),0),
+    coalesce(bool_or(n->>'Node Type' IN ('Sort','Incremental Sort')),false)
+    INTO v_before_rows,v_before_sort FROM nodes;
+  WITH RECURSIVE nodes(n) AS (
+    SELECT v_after->0->'Plan' UNION ALL
+    SELECT child FROM nodes CROSS JOIN LATERAL jsonb_array_elements(coalesce(n->'Plans','[]'::jsonb)) child
+  )
+  SELECT coalesce(sum(coalesce((n->>'Actual Rows')::numeric,0)*coalesce((n->>'Actual Loops')::numeric,0))
+      FILTER (WHERE n->>'Relation Name'='generator_fuel_readings'),0),
+    coalesce(bool_or(n->>'Node Type' IN ('Sort','Incremental Sort')),false),
+    coalesce(bool_or(n->>'Index Name'='cba_fixture_maintenance_hours_value_idx'),false)
+    INTO v_after_rows,v_after_sort,v_candidate_selected FROM nodes;
+  IF v_before_rows<3 OR v_after_rows<3 THEN RAISE EXCEPTION 'CBA_MAINTENANCE_INDEX_PLAN_UNOBSERVED'; END IF;
+  -- A plan may legitimately vary with statistics/cost settings. Never claim
+  -- a fixture bound when the candidate was not selected or still sorts.
+  RAISE NOTICE 'PR359_CBA_MAINTENANCE_INDEX_PLAN_OBSERVED actual_fixture=true prefix_equal=true raw_before_output_rows=% raw_after_output_rows=% sort_before=% sort_after=% candidate_selected=% fixture_prefix_plan_bounded=% correction_lookup_cost_verified=false runtime_budget_verified=false rollback_only=true activation_authorized=false release_authorized=false',
+    v_before_rows,v_after_rows,v_before_sort,v_after_sort,v_candidate_selected,
+    (v_candidate_selected AND NOT v_after_sort AND v_after_rows=3);
+END
+$index_plan$;
+ROLLBACK;
+DO $index_rollback$
+BEGIN
+  IF to_regclass('public.cba_fixture_maintenance_hours_value_idx') IS NOT NULL
+  THEN RAISE EXCEPTION 'CBA_MAINTENANCE_INDEX_NOT_ROLLED_BACK'; END IF;
+  RAISE NOTICE 'PR359_CBA_MAINTENANCE_INDEX_ROLLBACK_PASS installed=false release_authorized=false';
+END
+$index_rollback$;
