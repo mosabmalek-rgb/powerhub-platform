@@ -542,6 +542,11 @@ SQL
  [[ "$(git hash-object server/invoice-scheduler-budget-candidate.ts)" == ae44310d5e4471904da14d46b4391daa59b9ce11 ]]
  [[ "$(git hash-object server/invoice-schedule-inspector-candidate.ts)" == b2edc1081ab822aec3a582b9fca42482e0271636 ]]
  runtime_sql -qAt < supabase/candidates/pr359_cba_invoice_due_preparation_read_v1.sql
+ # Owner Jan 2 approved the isolated preparation-state binding. Reuse the
+ # exact restored clone only, with private synthetic positive input distinct
+ # from the actual empty application due page and no app producer changes.
+ source scripts/pr359-cba-invoice-prepare-binding-local.sh
+ cba_invoice_prepare_binding
  # Repeat the composed late-discovery and real documentation backlog
  # checks in this independent restore. The backlog itself rolls back.
  runtime_sql < supabase/tests/pr359_cba_composed_late_payment_fixture.sql

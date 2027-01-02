@@ -1,27 +1,27 @@
 {
   "format": "PR359_CB_A_NONLITERAL_CANDIDATE_SOURCE_REVIEW_V1",
-  "reviewed_commit": "cd768a10cc1f1e1d72f4c43d0df1982a035b8031",
+  "reviewed_commit": "16c8f186ca9392ab45365c9b39612448361840b9",
   "historical_reference_blob": "47476cee7da4e4ab78cf6f43f215b5aa49c1beec",
   "scope": "Exact lexical sites and bounded targets; financial rollback retry and disposable HTTP replay. Non-authorizing.",
   "review": [
     {
       "file": "client/src/pages/SupportCenterPage.tsx",
-      "blob": "040ac425cb65db415be776273b27882b0a86e1b8",
+      "blob": "4ac296cd98fe1bb6449f0d40a721ab1122effacb",
       "line": 408,
       "classification": "unused_local_helper_candidate",
       "targets": [],
-      "observation": "Only declaration of saveAdminRpc found in exact file; not proof of global dead code."
+      "observation": "Re-reviewed exact blob after unrelated notification-watch change: one saveAdminRpc declaration; call site and arguments unchanged. Not proof of global dead code."
     },
     {
       "file": "client/src/pages/SupportCenterPage.tsx",
-      "blob": "040ac425cb65db415be776273b27882b0a86e1b8",
+      "blob": "4ac296cd98fe1bb6449f0d40a721ab1122effacb",
       "line": 455,
       "classification": "local_literal_union",
       "targets": [
         "chat_send_internal_note",
         "chat_send_message"
       ],
-      "observation": "Exact historical blob retained; current source inspected."
+      "observation": "Re-reviewed exact changed SupportCenter blob: the two literal choices and branch-specific arguments are unchanged."
     },
     {
       "file": "server/powerhub-maintenance-router.ts",
