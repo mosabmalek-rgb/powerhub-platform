@@ -40,7 +40,14 @@ export async function verifyRepairedRealtime({binding, api, owner, ids, onStage}
   // The ordinary client decoder is exercised on actual wire payloads, rather
   // than a hand-built packet or a raw SQL realtime.send call.
   const roomEvents = [], inboxEvents = [];
-  let channelError = false;
+  const joinEvidence = {room:{status:"NOT_STARTED",reason:null},inbox:{status:"NOT_STARTED",reason:null}};
+  const streamError = {room:false,inbox:false};
+  const classify = error => {
+    const message = typeof error?.message === "string" ? error.message : "";
+    if (/unauthoriz|forbidden|permission|policy|not allowed|access denied/i.test(message)) return "authorization";
+    if (/timeout|timed out|connect|socket|network/i.test(message)) return "transport";
+    return message ? "other" : null;
+  };
   const room = client.channel("chat:conversation:" + ids.conversation, {config:{private:true}});
   for (const event of ["chat_message","chat_receipt","chat_receipt_refresh"]) {
     room.on("broadcast",{event}, ({payload}) => {
@@ -54,21 +61,36 @@ export async function verifyRepairedRealtime({binding, api, owner, ids, onStage}
     if (decoded) inboxEvents.push(decoded);
   });
   const channels = [room,inbox];
-  function joined(channel) {
-    return new Promise((resolve,reject) => {
-      const timer = setTimeout(() => reject(Error("local realtime join deadline")),12000);
-      channel.subscribe(status => {
-        if (status === "SUBSCRIBED") {clearTimeout(timer);resolve();}
+  function joined(channel, kind) {
+    return new Promise(resolve => {
+      let settled = false;
+      const finish = (status, reason) => {
+        if (settled) return;
+        settled = true; clearTimeout(timer);
+        joinEvidence[kind] = {status,reason};
+        resolve(status === "SUBSCRIBED");
+      };
+      const timer = setTimeout(() => finish("DEADLINE","transport"),12000);
+      channel.subscribe((status,error) => {
+        if (status === "SUBSCRIBED") finish(status,null);
         else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") {
-          channelError = true;clearTimeout(timer);reject(Error("local realtime join unavailable"));
+          if (settled) streamError[kind] = true;
+          finish(status,classify(error));
         }
       });
     });
   }
   try {
     onStage("realtime-private-join");
-    await Promise.all(channels.map(joined));
-    assert.equal(channelError, false);
+    const [roomJoined,inboxJoined] = await Promise.all([joined(room,"room"),joined(inbox,"inbox")]);
+    // Keep actual positive proof on one channel even if the other was denied.
+    // Do not retry a join or relax its policy. This is diagnostic partial
+    // evidence, not full Realtime acceptance.
+    console.log("PR359_CBA_REPAIRED_REALTIME_JOIN_OBSERVATION "+JSON.stringify(joinEvidence));
+    const baseline = {privateRoomJoined:roomJoined,privateInboxJoined:inboxJoined,
+      joinEvidence,syntheticOnly:true,providerDispatch:false,hosted:false,releaseAuthorized:false};
+    if (!roomJoined && !inboxJoined) return {...baseline,outcome:"FAILED",sourceCommitted:false,
+      actualRealtimeTransport:false,actualMessageEvent:false,actualDeliveredEvent:false,actualReadEvent:false,actualInboxEvent:false};
     onStage("realtime-committed-source");
     const result = JSON.parse(binding.sql(readFileSync("supabase/tests/pr359_cba_repaired_realtime_local.sql","utf8"),[
       "-v","tenant=" + ids.tenant, "-v","conversation=" + ids.conversation,
@@ -87,15 +109,22 @@ export async function verifyRepairedRealtime({binding, api, owner, ids, onStage}
         e.message_id === result.message && e.conversation_id === ids.conversation),
     });
     onStage("realtime-actual-delivery");
-    for (let i=0;i<60 && !Object.values(observed()).every(Boolean);i++) {
-      assert.equal(channelError,false);
-      await delay(250);
-    }
-    assert.deepEqual(observed(),{message:true,delivered:true,read:true,inbox:true});
-    assert.equal(channelError,false);
-    return {actualRealtimeTransport:true,privateRoomJoined:true,privateInboxJoined:true,
-      actualMessageEvent:true,actualDeliveredEvent:true,actualReadEvent:true,actualInboxEvent:true,
-      syntheticOnly:true,providerDispatch:false,hosted:false,releaseAuthorized:false};
+    const requiredObserved = () => {
+      const o=observed();
+      return (!roomJoined || (o.message && o.delivered && o.read)) && (!inboxJoined || o.inbox);
+    };
+    for (let i=0;i<60 && !requiredObserved();i++) await delay(250);
+    const o=observed();
+    const actualMessageEvent=roomJoined && !streamError.room && o.message;
+    const actualDeliveredEvent=roomJoined && !streamError.room && o.delivered;
+    const actualReadEvent=roomJoined && !streamError.room && o.read;
+    const actualInboxEvent=inboxJoined && !streamError.inbox && o.inbox;
+    const roomComplete=actualMessageEvent && actualDeliveredEvent && actualReadEvent;
+    const complete=roomComplete && actualInboxEvent;
+    const partial=actualMessageEvent || actualDeliveredEvent || actualReadEvent || actualInboxEvent;
+    return {...baseline,outcome:complete?"PASS":partial?"PARTIAL":"FAILED",sourceCommitted:true,
+      actualRealtimeTransport:partial,actualMessageEvent,actualDeliveredEvent,actualReadEvent,
+      actualInboxEvent,streamError:{...streamError}};
   } finally {
     await Promise.allSettled(channels.map(channel => client.removeChannel(channel)));
     client.realtime.disconnect();

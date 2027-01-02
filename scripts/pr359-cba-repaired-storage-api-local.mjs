@@ -207,8 +207,11 @@ try {
   const result = await main();
   fs.writeFileSync(out, JSON.stringify(result)+"\n", { flag:"wx", mode:0o600 });
   console.log("PR359_CBA_REPAIRED_STORAGE_AUTHENTICATED_READ_PASS same_db=true actual_bytes=true outsider_denied=true anon_denied=true protected_app_read=false hosted=false");
-  if (result.realtime?.actualRealtimeTransport === true)
-    console.log("PR359_CBA_REPAIRED_REALTIME_POSITIVE_TRANSPORT_PASS private_room=true private_inbox=true actual_message=true actual_delivered=true actual_read=true actual_inbox=true actual_app_decoder=true synthetic_only=true hosted=false release_authorized=false");
+  if (result.realtime) {
+    console.log("PR359_CBA_REPAIRED_REALTIME_TRANSPORT_OBSERVATION "+JSON.stringify(result.realtime));
+    if (result.realtime.outcome === "PASS")
+      console.log("PR359_CBA_REPAIRED_REALTIME_POSITIVE_TRANSPORT_PASS private_room=true private_inbox=true actual_message=true actual_delivered=true actual_read=true actual_inbox=true actual_app_decoder=true synthetic_only=true hosted=false release_authorized=false");
+  }
 } catch {
   if (stage.startsWith("synthetic-auth-") && diagnosticSql) {
     try {
